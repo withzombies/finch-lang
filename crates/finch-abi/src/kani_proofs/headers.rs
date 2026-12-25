@@ -3,8 +3,8 @@
 use super::ABI_KANI_DESC;
 use crate::header::{
     BUFFER_HEADER_SIZE, BufferHeader, CycleColor, EMPTY_BUFFER_HANDLE, ObjHeader, RcMode,
-    aligned_payload_offset, buffer_cap, buffer_data_ptr, buffer_len, is_empty_buffer_handle,
-    pack_tagged_desc, unpack_buffered, unpack_cycle_color, unpack_desc_ptr,
+    UNCOUNTED, aligned_payload_offset, buffer_cap, buffer_data_ptr, buffer_len,
+    is_empty_buffer_handle, pack_tagged_desc, unpack_buffered, unpack_cycle_color, unpack_desc_ptr,
 };
 use core::ptr;
 use core::sync::atomic::Ordering::{Acquire, Relaxed};
@@ -246,6 +246,80 @@ fn check_state(buf: &BufferHeader, word: isize, pins: usize) {
     );
 }
 
+/// Nobody edits or frees a buffer that nobody counts, and it can be in
+/// read-only memory. A pin must leave every byte of its header alone.
+fn uncounted_pins(buf: &BufferHeader, pins: usize) {
+    assert_eq!(
+        buf.acquire_foreign_borrow(),
+        1,
+        "an uncounted buffer needs no pin"
+    );
+    check_state(buf, UNCOUNTED, pins);
+    assert_eq!(
+        buf.release_foreign_borrow(),
+        0,
+        "an uncounted buffer keeps no pin"
+    );
+    check_state(buf, UNCOUNTED, pins);
+    #[cfg(kani)]
+    kani::cover!(pins == 0, "borrow a text literal");
+}
+
+fn counted_pins(buf: &BufferHeader, word: isize, pins: usize) {
+    if pins < usize::MAX {
+        assert_eq!(
+            buf.acquire_foreign_borrow(),
+            pins + 1,
+            "report the acquired pin"
+        );
+        check_state(buf, word, pins + 1);
+        assert_eq!(
+            buf.release_foreign_borrow(),
+            pins,
+            "report all remaining pins"
+        );
+        check_state(buf, word, pins);
+    } else {
+        // The public wrapper panics after this refusal. Check its atomic
+        // update here, and test the panic boundary in native Rust.
+        let before = buf.fetch_adjust_borrows(1);
+        assert!(
+            before == usize::MAX && buf.foreign_borrows.load(Relaxed) == usize::MAX,
+            "overflow must leave every existing pin in place"
+        );
+        #[cfg(kani)]
+        kani::cover!(
+            word == -1 && !buf.is_uniquely_owned(),
+            "overflow cannot authorize mutation"
+        );
+    }
+    if pins > 0 {
+        assert_eq!(
+            buf.release_foreign_borrow(),
+            pins - 1,
+            "report all remaining pins"
+        );
+        check_state(buf, word, pins - 1);
+        assert_eq!(
+            buf.acquire_foreign_borrow(),
+            pins,
+            "report the acquired pin"
+        );
+        check_state(buf, word, pins);
+    } else {
+        let before = buf.fetch_adjust_borrows(-1);
+        assert!(
+            before == 0 && buf.foreign_borrows.load(Relaxed) == 0,
+            "an unmatched release must leave the count at zero"
+        );
+        #[cfg(kani)]
+        kani::cover!(
+            word == 1 && buf.is_uniquely_owned(),
+            "underflow cannot create pins"
+        );
+    }
+}
+
 /// Each legal edge starts from an arbitrary representable count. Taking
 /// and returning one pin is an identity, as is the reverse order.
 pub(super) fn pins(word: isize, pins: usize, shared: bool, a: usize, b: usize, shift: u32) {
@@ -269,57 +343,10 @@ pub(super) fn pins(word: isize, pins: usize, shared: bool, a: usize, b: usize, s
     buf.header.count.store(word, Relaxed);
     buf.foreign_borrows.store(pins, Relaxed);
     check_state(&buf, word, pins);
-    if pins < usize::MAX {
-        assert_eq!(
-            buf.acquire_foreign_borrow(),
-            pins + 1,
-            "report the acquired pin"
-        );
-        check_state(&buf, word, pins + 1);
-        assert_eq!(
-            buf.release_foreign_borrow(),
-            pins,
-            "report all remaining pins"
-        );
-        check_state(&buf, word, pins);
+    if word == UNCOUNTED {
+        uncounted_pins(&buf, pins);
     } else {
-        // The public wrapper panics after this refusal. Check its atomic
-        // update here, and test the panic boundary in native Rust.
-        let before = buf.fetch_adjust_borrows(1);
-        assert!(
-            before == usize::MAX && buf.foreign_borrows.load(Relaxed) == usize::MAX,
-            "overflow must leave every existing pin in place"
-        );
-        #[cfg(kani)]
-        kani::cover!(
-            word == -1 && !buf.is_uniquely_owned(),
-            "overflow cannot authorize mutation"
-        );
-    }
-    if pins > 0 {
-        assert_eq!(
-            buf.release_foreign_borrow(),
-            pins - 1,
-            "report all remaining pins"
-        );
-        check_state(&buf, word, pins - 1);
-        assert_eq!(
-            buf.acquire_foreign_borrow(),
-            pins,
-            "report the acquired pin"
-        );
-        check_state(&buf, word, pins);
-    } else {
-        let before = buf.fetch_adjust_borrows(-1);
-        assert!(
-            before == 0 && buf.foreign_borrows.load(Relaxed) == 0,
-            "an unmatched release must leave the count at zero"
-        );
-        #[cfg(kani)]
-        kani::cover!(
-            word == 1 && buf.is_uniquely_owned(),
-            "underflow cannot create pins"
-        );
+        counted_pins(&buf, word, pins);
     }
     #[cfg(kani)]
     {

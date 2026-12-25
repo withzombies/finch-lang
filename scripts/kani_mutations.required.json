@@ -564,10 +564,12 @@
     "abi-capacity-reports-length",
     "abi-fixed-payload-alignment",
     "abi-ignore-large-empty-alignment",
+    "abi-pin-uncounted-buffer",
     "abi-shared-buffer-local",
     "abi-truncate-length",
     "abi-truncate-pin-count",
     "abi-truncate-remaining-borrows",
+    "abi-unpin-uncounted-buffer",
     "abi-wrap-pin-acquire",
     "abi-wrap-pin-release"
   ],

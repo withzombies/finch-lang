@@ -115,7 +115,13 @@ pub fn proof_buffer_header_uniqueness_and_borrow_pinning() {
         kani::any(),
     );
     #[cfg(not(kani))]
-    for (word, pins, shift) in [(1, 0, 0), (-1, 1, 3), (2, 2, 4), (0, usize::MAX, 63)] {
+    for (word, pins, shift) in [
+        (1, 0, 0),
+        (-1, 1, 3),
+        (2, 2, 4),
+        (0, usize::MAX, 63),
+        (isize::MIN, 0, 1),
+    ] {
         headers::pins(word, pins, word < 0, 3, usize::MAX, shift);
     }
 }

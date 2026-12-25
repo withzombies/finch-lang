@@ -1170,6 +1170,30 @@
     "expect": "preserve the requested buffer mode"
   },
   {
+    "id": "abi-pin-uncounted-buffer",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "if self.header.is_uncounted() {\n            return 1;\n        }",
+    "after": "",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "an uncounted buffer needs no pin",
+    "related": [
+      "foreign_borrows counter overflow",
+      "store the exact pin count"
+    ]
+  },
+  {
+    "id": "abi-unpin-uncounted-buffer",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "if self.header.is_uncounted() {\n            return 0;\n        }",
+    "after": "",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "an uncounted buffer keeps no pin",
+    "related": [
+      "foreign_borrows counter underflow",
+      "store the exact pin count"
+    ]
+  },
+  {
     "id": "abi-truncate-pin-count",
     "path": "crates/finch-abi/src/header.rs",
     "before": "self.foreign_borrows.load(Ordering::Acquire) == 0",
