@@ -85,6 +85,7 @@ func checkMySql(_ report: Report, _ s: Settings) {
         cancelledInside(done(kit.connect(), "connect")?, done(kit.connect(), "connect")?, words(.mysql), "inner_cancelled")
     }
     report.check("statements that commit inside") { myCommitsInside(kit) }
+    report.check("conflicts that run again") { repeatsConflicts(kit.make(2)) }
     report.check("a row that changed after the read") {
         let db = done(kit.connect(), "connect")?
         // MariaDB refuses the write if this is on. MySQL has no such setting and overwrites.

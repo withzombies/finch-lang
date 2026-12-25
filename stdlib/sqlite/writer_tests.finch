@@ -438,6 +438,8 @@ func sqliteWriterClearsRecordedPurposeOnExitAndError() {
     #expect(done.isOk)
 }
 
+class MeddledOnce { let times: Atomic<Int> = Atomic(0) }
+
 @Test
 func sqliteConflictIsNoLockTimeout() {
     let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
@@ -457,6 +459,15 @@ func sqliteConflictIsNoLockTimeout() {
                 return sql.exec(tx, "UPDATE t SET n = $1", params: [.int(n + 1)])
             }.isOk)
             #expect(counter(reader) == .ok(2))
+            // The second run reads what the other connection has written.
+            let meddled = MeddledOnce()
+            let repeated = sql.withTransaction(reader, attempts: 3) { tx in
+                let n = counter(tx)?
+                if meddled.times.add(1) == 1 { _ = sql.exec(writer, "UPDATE t SET n = 10")? }
+                return sql.exec(tx, "UPDATE t SET n = $1", params: [.int(n + 1)])
+            }
+            #expect(repeated.isOk && meddled.times.read() == 2 && counter(reader) == .ok(11))
+            _ = sql.exec(reader, "UPDATE t SET n = 2")?
             // A lock that stays is not worth a repeat, alone, in a transaction and at BEGIN.
             let second = openPool(path, maxConnections: 1)?
             _ = second.execBatch("PRAGMA busy_timeout = 30")?

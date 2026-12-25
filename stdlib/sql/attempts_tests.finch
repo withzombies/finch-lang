@@ -1,0 +1,66 @@
+// Which errors make a transaction run again, and how often.
+
+func updates(_ db: MockSqlDb, _ errors: [SqlError?], attempts: Int) -> Result<ExecOutcome, SqlError> {
+    for error in errors {
+        if let error = error { db.expectError("UPDATE", error: error) } else { db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil) }
+    }
+    return withTransaction(db, attempts: attempts) { tx in exec(tx, "UPDATE t") }
+}
+
+func runs(_ db: MockSqlDb) -> Int { db.executedSql().filter { text in text == "BEGIN" }.count }
+
+@Test
+func onlyAConflictRunsTheBlockAgain() {
+    let conflict: SqlError = .tryAgain("deadlock")
+    let db = MockSqlDb.create()
+    #expect(updates(db, [.some(conflict), .some(conflict), nil], attempts: 3).isOk && runs(db) == 3)
+    #expect(db.executedSql() == ["BEGIN", "UPDATE t", "ROLLBACK", "BEGIN", "UPDATE t", "ROLLBACK", "BEGIN", "UPDATE t", "COMMIT"])
+    let tooMany = MockSqlDb.create()
+    #expect(updates(tooMany, [.some(conflict), .some(conflict), nil], attempts: 2) == .err(conflict) && runs(tooMany) == 2)
+    for attempts in [1, 0, -3] {
+        let once = MockSqlDb.create()
+        #expect(updates(once, [.some(conflict), nil], attempts: attempts) == .err(conflict) && runs(once) == 1)
+    }
+    for other in [SqlError.lockTimeout("wait"), .connection("gone"), .transaction("over"), .busy("full"), .server("no")] {
+        let once = MockSqlDb.create()
+        #expect(updates(once, [.some(other), nil], attempts: 5) == .err(other) && runs(once) == 1)
+    }
+}
+
+enum StockError: Equatable, Debug {
+    case soldOut
+    case sql(SqlError)
+}
+
+@Test
+func aBlockWithItsOwnErrorSaysWhatAConflictIs() {
+    let db = MockSqlDb.create()
+    db.expectError("COMMIT", error: .tryAgain("serialization"))
+    let isConflict = { (error: StockError) -> Bool in if case .sql(.tryAgain(_)) = error { true } else { false } }
+    let kept = withTransaction(db, attempts: 2, mapError: { e in StockError.sql(e) }, tryAgainAfter: isConflict) { _ in .ok(1) }
+    #expect(kept == .ok(1) && runs(db) == 2)
+    let other = MockSqlDb.create()
+    let refused: Result<Int, StockError> = withTransaction(
+        other, attempts: 2, mapError: { e in StockError.sql(e) }, tryAgainAfter: isConflict
+    ) { _ in .err(.soldOut) }
+    #expect(refused == .err(.soldOut) && runs(other) == 1)
+}
+
+@Test
+func aRepeatIsNeverAPartOfAnotherTransaction() {
+    let db = MockSqlDb.create()
+    let outer = withTransaction(db) { tx in
+        let inner = withTransaction(tx, attempts: 3) { _ in .ok(1) }
+        #expect(match inner { case let .err(.transaction(why)) => why.contains("attempts:") case _ => false })
+        return .ok(2)
+    }
+    #expect(outer == .ok(2) && db.executedSql() == ["BEGIN", "COMMIT"])
+}
+
+@Test
+func pausesStayShort() {
+    for run in 1..<80 {
+        let pause = pauseAfter(run).asMilliseconds()
+        #expect(pause >= 1 && pause <= 200)
+    }
+}

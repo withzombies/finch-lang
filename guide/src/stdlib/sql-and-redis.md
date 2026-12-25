@@ -693,7 +693,54 @@ Two cases tell you whether a repeat helps:
 - `.lockTimeout` means that somebody else kept a lock for the whole wait. Nothing says that the
   lock is free now, so a repeat could wait just as long.
 
-Neither says whether the transaction is still open. `sql.withTransaction` finds that out and
+`attempts:` does that repeat for you. It runs the block at most that many times, with a short random
+pause in between, and only after `.tryAgain`. Everything in the block can happen more than once, so
+return what you need and send the mail after the call:
+
+```finch
+import sql
+import sqlite
+
+func take<DB: sql.SqlExecutor>(_ db: DB, item: Int) -> Result<Int, sql.SqlError> {
+    let left = sql.withTransaction(db, attempts: 3) { tx in
+        let left = sql.queryOne(tx, "SELECT n FROM stock WHERE id = ?", params: [.int(item)]) { row in row.int("n") }?
+        if left == 0 { return .err(.server("sold out")) }
+        _ = sql.exec(tx, "UPDATE stock SET n = ? WHERE id = ?", params: [.int(left - 1), .int(item)])?
+        return .ok(left - 1)
+    }?
+    // The work is stored now, once.
+    return .ok(left)
+}
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execBatch("CREATE TABLE stock (id INT, n INT); INSERT INTO stock VALUES (7, 2)")?
+    precondition(take(db, item: 7) == .ok(1))
+    return .ok(())
+}
+```
+
+Such a block is always the outermost, since a database can only repeat a whole transaction. Inside
+another one, the call returns `.err(.transaction(...))`. A block with its own error type also passes
+`tryAgainAfter:`, which says which of its errors was a conflict.
+
+**Reject** a block that writes to a variable around it, because a repeat would write twice:
+
+```finch,compile_fail
+import sql
+
+func names<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
+    var names: [String] = []
+    sql.withTransaction(db, attempts: 3) { tx in
+        // error[E0422]: cannot write to captured `var names` from a closure that runs on another task
+        names = names.appending("wren")
+        return sql.exec(tx, "DELETE FROM birds")
+    }?
+    return .ok(names)
+}
+```
+
+Neither `.tryAgain` nor `.lockTimeout` says whether the transaction is still open. `sql.withTransaction` finds that out and
 rolls back what is left. `BEGIN` and `COMMIT` keep the case of their cause and name the statement
 in the text. A connection that breaks during `COMMIT` is `.connection`. The database may
 or may not have stored the work, so check that before you repeat it.

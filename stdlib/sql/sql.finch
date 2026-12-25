@@ -219,7 +219,7 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
     db.pinned(mapError: mapError) { conn in
         let isInner = conn.transactionDepth() > 0
         if outermost && isInner {
-            return .err(mapError(.transaction("this block asked for `outermost: true`, but a transaction is already open")))
+            return .err(mapError(.transaction("a transaction is already open, and a block with `outermost: true` or `attempts:` cannot be a part of it")))
         }
         match conn.beginTransaction() {
             case .ok(_) => {}

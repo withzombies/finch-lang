@@ -59,6 +59,34 @@ func deadlock<DB: sql.SqlExecutor & Send>(
     return alive(two, "a deadlock")
 }
 
+/// Two tasks lock two rows in opposite order. Without a repeat some of them fail. PostgreSQL
+/// notices each deadlock after a second, so there are few.
+func repeatsConflicts<DB: sql.SqlExecutor & Send>(_ pool: DB) -> Result<Void, String> {
+    _ = run(pool, "DROP TABLE IF EXISTS repeated")?
+    _ = run(pool, "CREATE TABLE repeated (id INT PRIMARY KEY, n INT)")?
+    _ = run(pool, "INSERT INTO repeated VALUES (1, 0), (2, 0)")?
+    let runs = Counter()
+    let answers = upTo(8).parMapOrdered(limit: 2) { i in
+        let (first, second) = if i % 2 == 0 { (1, 2) } else { (2, 1) }
+        return sql.withTransaction(pool, attempts: 50) { tx in
+            _ = runs.count.add(1)
+            _ = sql.exec(tx, f"UPDATE repeated SET n = n + 1 WHERE id = {first}")?
+            tasks.sleep(time.Duration.milliseconds(5))
+            return sql.exec(tx, f"UPDATE repeated SET n = n + 1 WHERE id = {second}")
+        }
+    }
+    for answer in answers { that(answer.isOk, f"{answer!r}")? }
+    that(runs.count.read() > 8, "no conflict happened, so this proves nothing")?
+    print(f"{runs.count.read()} runs for 8 transactions")
+    // Each one is stored once.
+    let stored = sql.queryAll(pool, "SELECT n FROM repeated") { row in row.intAt(0) }
+    same(stored, .ok([8, 8]), "stored")?
+    _ = run(pool, "DROP TABLE repeated")?
+    return .ok(())
+}
+
+class Counter { let count: Atomic<Int> = Atomic(0) }
+
 /// `CREATE TABLE` stores everything at once, also the work of the block around it.
 func myCommitsInside(_ kit: MyKit) -> Result<Void, String> {
     let db = done(kit.connect(), "connect")?

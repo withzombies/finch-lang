@@ -391,6 +391,7 @@ standard_modules! {
         "sql/violation",
         "sql/pool",
         "sql/transactions",
+        "sql/attempts",
         "sql/statements",
         "sql/values",
         "sql/rows",
@@ -400,6 +401,7 @@ standard_modules! {
         "sql/mock",
         "sql/conversions",
         "sql/query_tests",
+        "sql/attempts_tests",
         "sql/row_stream_tests",
     ],
     "mysql" => STD_MYSQL [

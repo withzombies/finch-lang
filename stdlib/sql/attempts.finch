@@ -1,0 +1,53 @@
+// Run a transaction again after a conflict with another one, such as a deadlock.
+// ```finch
+// import sql
+// let db = sql.MockSqlDb.create()
+// db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
+// db.expectError("COMMIT", error: .tryAgain("deadlock"))
+// db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
+// let done = sql.withTransaction(db, attempts: 3) { tx in sql.exec(tx, "UPDATE birds SET weight = 9") }
+// precondition(done.isOk && db.executedSql().filter { text in text == "COMMIT" }.count == 2)
+// ```
+
+import random
+import tasks
+import time
+
+/// Runs `body` in a transaction, and again from the start if that ends with `.tryAgain`. **So
+/// everything in `body` can happen more than once.** Return what you need and send the mail
+/// after this call.
+///
+/// There are at most `attempts` runs in all, and a value below 1 counts as 1. A short random
+/// pause comes before each repeat. No other error leads to one. After `.lockTimeout` somebody
+/// may still have the lock, and after `.connection` the work can be stored already.
+///
+/// The transaction is always the outermost, because a database can only repeat all of it.
+/// Inside another one this returns `.transaction` and does not run `body`.
+pub func withTransaction<DB: SqlExecutor, T>(
+    _ db: DB, attempts: Int, body: ((DB) -> Result<T, SqlError>) & Send
+) -> Result<T, SqlError> {
+    let isConflict = { (error: SqlError) -> Bool in if case .tryAgain(_) = error { true } else { false } }
+    return withTransaction(db, attempts: attempts, mapError: { e in e }, tryAgainAfter: isConflict, body: body)
+}
+
+/// Like the other `withTransaction` with `attempts:`, for a block with its own error type.
+/// `tryAgainAfter` says which of these errors came from a `SqlError.tryAgain`.
+pub func withTransaction<DB: SqlExecutor, T, E>(
+    _ db: DB, attempts: Int, mapError: ((SqlError) -> E) & Send, tryAgainAfter: (E) -> Bool,
+    body: ((DB) -> Result<T, E>) & Send
+) -> Result<T, E> {
+    var run = 1
+    while true {
+        let result = withTransaction(db, outermost: true, mapError: mapError, body: body)
+        guard case let .err(error) = result, run < attempts, tryAgainAfter(error) else { return result }
+        tasks.sleep(pauseAfter(run))
+        run += 1
+    }
+}
+
+// Both sides of a conflict may repeat, so the pause is random. It does not grow for long,
+// since the other transaction has usually finished.
+func pauseAfter(_ run: Int) -> time.Duration {
+    let most = if run < 5 { 10 << run } else { 200 }
+    return time.Duration.milliseconds(random.int(through: 1...most).unwrapOr(most))
+}
