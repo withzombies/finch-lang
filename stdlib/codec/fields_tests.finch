@@ -1,0 +1,202 @@
+// `Decode.visitFields`: which fields a type has, before there is a value of it.
+
+import json
+
+enum FieldSize: Encode, Decode, Equatable {
+    case small
+    case large(centimeters: Int)
+}
+
+/// Refuses most texts, so made-up values would not find it.
+struct FieldEmail: Encode, Equatable {
+    let text: String
+}
+
+impl Decode for FieldEmail {
+    static func decode<D: Decoder>(from decoder: D) -> Result<FieldEmail, DecodeError> {
+        let text = decoder.string()?
+        guard text.contains("@") else { return .err(.invalidValue("email")) }
+        return .ok(FieldEmail(text: text))
+    }
+}
+
+struct FieldPeriod {
+    let first: Int
+    let last: Int
+}
+
+impl Decode for FieldPeriod {
+    static func decode<D: Decoder>(from decoder: D) -> Result<FieldPeriod, DecodeError> {
+        let record = decoder.record("FieldPeriod")?
+        return .ok(FieldPeriod(first: record.required("first")?, last: record.required("last")?))
+    }
+
+    static func visitFields<V: FieldVisitor>(_ visitor: V) -> Bool {
+        visitor.field<Int>("first", hasDefault: false)
+        visitor.field<Int>("last", hasDefault: false)
+        return true
+    }
+}
+
+struct FieldNest: Encode, Decode, Equatable {
+    let place: String
+    let height: Float64 = 1.5
+}
+
+struct FieldBird: Encode, Decode, Equatable {
+    let name: String
+    let size: FieldSize
+    let email: FieldEmail
+    let nest: FieldNest
+    let age: Int = 1 + 2
+    let note: String?
+    let remark: String? = nil
+    let young: [FieldBird]
+}
+
+struct FieldPage<T: Encode & Decode>: Encode, Decode {
+    let items: [T]
+    let next: T? = nil
+}
+
+struct FieldNothing: Encode, Decode {}
+
+/// Notes each name, with `=` after a field that has a default.
+class FieldNames {
+    var all: [String] = []
+}
+
+impl FieldVisitor for FieldNames {
+    func field<T: Decode>(_ name: String, hasDefault: Bool) {
+        self.all = self.all.appending(if hasDefault { f"{name}=" } else { name })
+    }
+}
+
+/// Writes the path of every value inside a record, down to `depth` records.
+class FieldPaths {
+    let prefix: String
+    let depth: Int
+    var all: [String] = []
+}
+
+impl FieldVisitor for FieldPaths {
+    func field<T: Decode>(_ name: String, hasDefault: Bool) {
+        let inner = FieldPaths(prefix: f"{self.prefix}{name}.", depth: self.depth - 1)
+        if self.depth > 0 && T.visitFields(inner) {
+            self.all = self.all.appending(contentsOf: inner.all)
+        } else {
+            self.all = self.all.appending(f"{self.prefix}{name}")
+        }
+    }
+}
+
+/// Keeps the names that a synthesized `encode` writes, and drops the values.
+class FieldKeys {
+    var all: [String] = []
+}
+
+impl Encoder for FieldKeys {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        self.all = self.all.appending(name)
+        return .ok(())
+    }
+    func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+}
+
+func fieldNames<T: Decode>(of type: (T) -> Void) -> [String]? {
+    let names = FieldNames()
+    return if T.visitFields(names) { .some(names.all) } else { nil }
+}
+
+func fieldBird() -> FieldBird {
+    FieldBird(
+        name: "Wren", size: .small, email: FieldEmail(text: "wren@example.org"),
+        nest: FieldNest(place: "hedge"), note: nil, young: [])
+}
+
+@Test
+func a_struct_tells_its_fields_in_the_order_of_the_declaration() {
+    let names = FieldNames()
+    assert(FieldBird.visitFields(names))
+    assert(names.all == ["name", "size", "email", "nest", "age=", "note", "remark=", "young"])
+}
+
+@Test
+func the_names_are_those_that_encode_writes() {
+    let written = FieldKeys()
+    assert(fieldBird().encode(to: written) == .ok(()))
+    let visited = FieldPaths(prefix: "", depth: 0)
+    assert(FieldBird.visitFields(visited))
+    assert(visited.all == written.all)
+}
+
+@Test
+func json_may_leave_out_exactly_the_fields_with_a_default() {
+    let parts = [
+        ("name", "\"name\":\"Wren\""),
+        ("size", "\"size\":{\"case\":\"small\"}"),
+        ("email", "\"email\":\"wren@example.org\""),
+        ("nest", "\"nest\":{\"place\":\"hedge\"}"),
+        ("age", "\"age\":3"),
+        ("note", "\"note\":null"),
+        ("remark", "\"remark\":null"),
+        ("young", "\"young\":[]"),
+    ]
+    let names = FieldNames()
+    assert(FieldBird.visitFields(names))
+    for (left, _) in parts {
+        let rest = parts.filter { part in part.0 != left }.map { part in part.1 }
+        let read: Result<FieldBird, JsonError> = json.decode(f"{{{rest.join(",")}}}")
+        if names.all.contains(f"{left}=") {
+            assert(read == .ok(fieldBird()))
+        } else {
+            assert(read == .err(.missingKey(left)))
+        }
+    }
+}
+
+@Test
+func a_visitor_can_ask_the_type_of_a_field_further() {
+    let paths = FieldPaths(prefix: "", depth: 3)
+    assert(FieldBird.visitFields(paths))
+    assert(
+        paths.all
+            == [
+                "name", "size", "email", "nest.place", "nest.height", "age", "note", "remark", "young",
+    ])
+}
+
+@Test
+func a_generic_struct_and_one_without_fields_have_a_list() {
+    assert(fieldNames { (page: FieldPage<FieldBird>) in } == .some(["items", "next="]))
+    assert(FieldPage<Int>.visitFields(FieldNames()))
+    assert(fieldNames { (nothing: FieldNothing) in } == .some([]))
+}
+
+@Test
+func a_handwritten_decode_can_tell_its_fields_or_answer_false() {
+    assert(fieldNames { (period: FieldPeriod) in } == .some(["first", "last"]))
+    assert(fieldNames { (email: FieldEmail) in } == nil)
+    assert(!FieldEmail.visitFields(FieldNames()))
+}
+
+@Test
+func a_type_that_is_no_record_answers_false_without_a_call() {
+    let names = FieldNames()
+    assert(!FieldSize.visitFields(names))
+    assert(!Int.visitFields(names))
+    assert(!String.visitFields(names))
+    assert(!Array<FieldBird>.visitFields(names))
+    assert(fieldNames { (list: [FieldBird]) in } == nil)
+    assert(fieldNames { (maybe: FieldBird?) in } == nil)
+    assert(fieldNames { (table: [String: FieldBird]) in } == nil)
+    assert(names.all.isEmpty)
+}
+
+@Test
+func several_tasks_can_ask_one_type() {
+    let lists = [1, 2, 3, 4, 5, 6, 7, 8].parMap { _ in fieldNames { (bird: FieldBird) in } }
+    assert(lists.allSatisfy { list in list?.count == .some(8) })
+}

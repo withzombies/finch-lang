@@ -36,6 +36,7 @@ pub(super) enum Owner {
     Requirement(WellKnown),
     StaticRequirement(WellKnown),
     DefaultMethod(WellKnown),
+    StaticDefaultMethod(WellKnown),
 }
 
 pub(super) struct Parameter {
@@ -363,7 +364,7 @@ impl SemaContext {
                 DefKind::TraitMethod,
                 Some(id.def_id()),
             ),
-            DefaultMethod(id) => (
+            DefaultMethod(id) | StaticDefaultMethod(id) => (
                 FuncKind::TraitDefault,
                 DefKind::TraitMethod,
                 Some(id.def_id()),
@@ -386,7 +387,10 @@ impl SemaContext {
             .unzip();
         let sig = FuncSig {
             vis,
-            is_static: matches!(owner, Static(_) | StaticPrimitive(_) | StaticRequirement(_)),
+            is_static: matches!(
+                owner,
+                Static(_) | StaticPrimitive(_) | StaticRequirement(_) | StaticDefaultMethod(_)
+            ),
             owner_def,
             owner_ty: decl.receiver.or_else(|| is_trait.then_some(Ty::SelfTy)),
             trait_def: owner_def.filter(|_| is_trait),
@@ -426,7 +430,10 @@ impl SemaContext {
                 .entry(id.def_id())
                 .or_default()
                 .push(def_id),
-            Requirement(id) | StaticRequirement(id) | DefaultMethod(id) => {
+            Requirement(id)
+            | StaticRequirement(id)
+            | DefaultMethod(id)
+            | StaticDefaultMethod(id) => {
                 if let Some(t) = self.traits.get_mut(&id.def_id()) {
                     t.methods.push(def_id);
                 }

@@ -63,11 +63,109 @@ pub trait Encode {
 
 pub trait Decode {
     static func decode<D: Decoder>(from decoder: D) -> Result<Self, DecodeError>
+    static func visitFields<V: FieldVisitor>(_ visitor: V) -> Bool   // default provided
 }
 ```
 
 - **Standard conformances**: `Bool`, all integer types, `Float64`, `String`, `Optional<T>` (when `T` conforms), `[T]` (when `T` conforms), and `[String: V]` (when `V` conforms).
 - **Generic decoding**: Because `decode(from:)` is a `static` trait method, invoke it via a named generic parameter (`T.decode(from: decoder)?`), never through `any Decode`.
+
+### Ask a type for its fields
+
+A library that maps a struct to a table, a form or a schema needs the names
+of its fields before there is a value. `visitFields` calls a `FieldVisitor`
+once for each field that `decode` reads, in the order of the declaration:
+
+```finch
+pub trait FieldVisitor {
+    func field<T: Decode>(_ name: String, hasDefault: Bool)
+}
+```
+
+```finch
+struct Nest: Decode { let place: String; let height: Float64 }
+
+struct Bird: Decode {
+    let name: String
+    let nest: Nest
+    let age: Int = 0
+}
+
+/// `nest.place` for a field inside a field.
+class Columns {
+    let prefix: String
+    var names: [String] = []
+}
+
+impl FieldVisitor for Columns {
+    func field<T: Decode>(_ name: String, hasDefault: Bool) {
+        let inner = Columns(prefix: f"{self.prefix}{name}.")
+        if T.visitFields(inner) {
+            self.names = self.names.appending(contentsOf: inner.names)
+        } else {
+            self.names = self.names.appending(f"{self.prefix}{name}")
+        }
+    }
+}
+
+func main() {
+    let columns = Columns(prefix: "")
+    precondition(Bird.visitFields(columns))
+    precondition(columns.names == ["name", "nest.place", "nest.height", "age"])
+}
+```
+
+- The result is `true` for a struct with a synthesized `decode`. **`false`
+  means that the type has no list to give**: a number, a text, an array, an
+  optional, an enum, or a type whose `decode` is written by hand. The visitor
+  is not called then.
+- `hasDefault` says whether the input may leave the field out. An optional
+  field without `= nil` has no default.
+- No value is made and no default is evaluated.
+- A struct can contain itself, as in `let young: [Bird]`. A visitor that also
+  follows the elements has to decide how deep it goes.
+
+**A handwritten `decode` can tell its fields** if it writes `visitFields` as
+well. The compiler cannot check that the two agree:
+
+```finch
+struct Period {
+    let first: Int
+    let last: Int
+}
+
+impl Decode for Period {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Period, DecodeError> {
+        let record = decoder.record("Period")?
+        return .ok(Period(first: record.required("first")?, last: record.required("last")?))
+    }
+
+    static func visitFields<V: FieldVisitor>(_ visitor: V) -> Bool {
+        visitor.field<Int>("first", hasDefault: false)
+        visitor.field<Int>("last", hasDefault: false)
+        return true
+    }
+}
+```
+
+**Reject** a field whose type cannot be decoded, and a type that is not
+`Decode`:
+
+```finch,compile_fail
+struct Secret { let text: String }
+
+class Names { var count: Int = 0 }
+
+impl FieldVisitor for Names {
+    func field<T: Decode>(_ name: String, hasDefault: Bool) { self.count = self.count + 1 }
+}
+
+func main() {
+    let names = Names()
+    names.field<Secret>("text", hasDefault: false)   // `Secret` does not conform to `Decode`
+    let _ = Secret.visitFields(names)                 // `Secret` has no `visitFields`
+}
+```
 
 ### `Encoder`
 

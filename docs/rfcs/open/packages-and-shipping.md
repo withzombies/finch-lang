@@ -4,7 +4,7 @@
 
 **Different from the text:** a repository with names that differ only in case is refused, also where the disk could hold both. The wrappers did not become one Cargo workspace, because two packages may have local crates of the same name. Cargo resolves each wrapper from the common `finch-rust.lock`, and Finch refuses a crate that the file does not have. A project whose Rust code is all its own needs no such file, so existing projects still build. `finch fetch` warns about links, submodules and Git LFS files, and a package that needs one fails later with the message for a missing file.
 
-**Changed since it was written:** the linker drops unused code now, on macOS and on Linux. The section with packed files must be marked so that it stays, and a test has to look for it in a release build. There is no Linux x64 machine at hand, and step B.1 needs one.
+**Changed since it was written:** the linker drops unused code now, on macOS and on Linux. The section with packed files must be marked so that it stays, and a test has to look for it in a release build. Linux x64 programs run here in Colima with Rosetta, which is enough for step B.1.
 
 The two parts do not need each other. **Part A** is about packages, **Part B** about files. Accept either alone.
 

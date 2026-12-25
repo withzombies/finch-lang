@@ -304,6 +304,16 @@ impl<'pkg> LowerCtx<'pkg> {
         conf.method_impls.get(key).copied()
     }
 
+    /// Whether `method` is the `visitFields` that comes with a synthesized
+    /// `decode`. It has an id of its own in each type.
+    fn lists_fields(&self, method: DefId) -> bool {
+        let declared = finch_sema::WellKnown::DecodeVisitFieldsMethod.def_id();
+        self.functions.get(&method).is_some_and(|f| {
+            f.trait_def == Some(finch_sema::WellKnown::Decode.def_id())
+                && self.package.prelude_requirements.get(&declared) == Some(&f.callable_key)
+        })
+    }
+
     /// Sema rejects overlaps. Reuse its structural matcher so repeated
     /// parameters agree and projections can use the same substitution.
     fn find_conformance(

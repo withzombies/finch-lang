@@ -61,6 +61,7 @@ Debug	Provides a representation intended for diagnostics and debugging.
 Debug.debugDescription	Returns diagnostic text that can include details omitted from normal display.
 Decode	Constructs a value from a format-independent decoder.
 Decode.decode	Reads one value of the requested type and reports malformed or missing data.
+Decode.visitFields	Calls the visitor once for each field in declaration order and returns `true`, or returns `false` without a call if this type has no list of fields. A synthesized `decode` brings the list with it. A type with its own `decode` answers `false` unless it writes this method too.
 DecodeError	Describes a missing, unknown or duplicate key, or a value the decoder cannot accept.
 DecodeError.case.duplicateKey	The input specifies the named field more than once.
 DecodeError.case.invalidValue	The input fails a type check or a validation rule.
@@ -113,6 +114,8 @@ Feeder.pushAll	Offers items in array order, skipping any the worklist rejects.
 Field	Distinguishes a missing record field from a present value, including an explicit null.
 Field.case.missing	The record did not contain this field.
 Field.case.present	The record contained this field. An optional value can be explicitly `nil`.
+FieldVisitor	Receives the fields of a type from `Decode.visitFields`, before there is a value of that type.
+FieldVisitor.field	One field: its name in the encoded form, its declared type as `T`, and whether the input may leave it out.
 File	A task-local open file. Aliases share the file position and the same close operation. Tasks that read in parallel share an `io.SharedFile`.
 File.close	Closes the file for all aliases. Repeated closes are harmless.
 File.open	Opens an existing file. If write access is denied or the filesystem is read-only, retries with read access alone.

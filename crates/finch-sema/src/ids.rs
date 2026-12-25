@@ -616,6 +616,11 @@ well_known! {
     SocketUnconfirmedBytesMethod = 511,
     SharedFileFromInput = 512,
     SharedFileMetadata = 513,
+
+    // ---- The fields of a record type (`guide/src/stdlib/codecs.md#ask-a-type-for-its-fields`) ----
+    FieldVisitor = 514,
+    FieldVisitorFieldMethod = 515,
+    DecodeVisitFieldsMethod = 516,
 }
 
 impl WellKnown {

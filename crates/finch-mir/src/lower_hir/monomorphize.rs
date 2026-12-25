@@ -86,6 +86,10 @@ fn synthesized_signature(
             params.push(("encoder", type_arg()));
             encoded
         }
+        Some(Decode) if method == DecodeVisitFieldsMethod.def_id() => {
+            params = vec![("visitor", type_arg())];
+            Ty::Bool
+        }
         Some(Decode) => {
             params = vec![("decoder", type_arg())];
             decoded(target)
@@ -593,8 +597,13 @@ impl<'pkg> LowerCtx<'pkg> {
             self.package.def_name(method_def),
             self.fresh_synthetic_id()
         );
+        let requirement = if self.lists_fields(method_def) {
+            WellKnown::DecodeVisitFieldsMethod.def_id()
+        } else {
+            method_def
+        };
         let (params, result) =
-            synthesized_signature(trait_def, method_def, target_ty, type_args.first());
+            synthesized_signature(trait_def, requirement, target_ty, type_args.first());
         let params = params
             .into_iter()
             .map(|(name, ty)| (Some(name.into()), self.lower_ty(&ty), Span::DUMMY))
@@ -673,6 +682,8 @@ impl<'pkg> LowerCtx<'pkg> {
             Some(
                 WellKnown::EncodeMethod
                     | WellKnown::DecodeMethod
+                    | WellKnown::DecodeVisitFieldsMethod
+                    | WellKnown::FieldVisitorFieldMethod
                     | WellKnown::EncoderFieldMethod
                     | WellKnown::DecoderOptionalMethod
                     | WellKnown::RecordDecoderFieldMethod
@@ -1075,6 +1086,12 @@ impl<'pkg> LowerCtx<'pkg> {
                 };
                 b.return_value(Operand::move_local(rendered), span);
             }
+            // Only a synthesized `decode` comes with a list of its fields.
+            Some(WellKnown::Decode)
+                if method_def == WellKnown::DecodeVisitFieldsMethod.def_id() =>
+            {
+                self.emit_codec_default(&mut b, &target_ty, method_def, &type_args, span);
+            }
             Some(codec @ (WellKnown::Encode | WellKnown::Decode)) => {
                 let [format] = type_args.as_slice() else {
                     self.emit_internal_error("missing format for synthesized codec", span);
@@ -1087,10 +1104,17 @@ impl<'pkg> LowerCtx<'pkg> {
                     } else {
                         (target_ty.clone(), WellKnown::DecodeError)
                     };
-                    let ret = Ty::result(ok, Ty::well_known_enum(err, vec![]));
+                    let visits = self.lists_fields(method_def);
+                    let ret = if visits {
+                        Ty::Bool
+                    } else {
+                        Ty::result(ok, Ty::well_known_enum(err, vec![]))
+                    };
                     let mut lower =
                         FnLowerer::new(self, b, subst, Some(target_ty.clone()), ret, false);
-                    if codec == WellKnown::Encode {
+                    if visits {
+                        lower.visit_fields(&target_ty, format, span);
+                    } else if codec == WellKnown::Encode {
                         lower.encode_record(&target_ty, format, span);
                     } else {
                         lower.decode_record(&target_ty, format, span);

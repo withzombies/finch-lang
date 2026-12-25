@@ -242,6 +242,35 @@ impl FnLowerer<'_, '_> {
         }
     }
 
+    /// Tell the visitor in the first argument about every field that
+    /// [`Self::decode_record`] reads. An enum has cases and no fields.
+    pub(super) fn visit_fields(&mut self, target: &Ty, visitor: &Ty, span: Span) {
+        let record = match target {
+            Ty::Struct { def, .. } => self.ctx.structs.get(def).copied(),
+            _ => None,
+        };
+        for field in record.iter().flat_map(|record| &record.fields) {
+            let ty = self.resolve_ty(&field.ty);
+            let Some(visit) = self.ctx.resolve_trait_method_func(
+                WellKnown::FieldVisitor.def_id(),
+                WellKnown::FieldVisitorFieldMethod.def_id(),
+                visitor,
+                std::slice::from_ref(&ty),
+            ) else {
+                self.emit_internal_error("missing FieldVisitor.field", span);
+                return;
+            };
+            let args = vec![
+                Operand::copy_local(LocalId::new(1)),
+                self.codec_string(&field.name, field.span),
+                Operand::const_bool(field.has_default),
+            ];
+            self.call_direct(visit, args, None, field.span);
+        }
+        self.b
+            .return_value(Operand::const_bool(record.is_some()), span);
+    }
+
     /// If every value of a case has a default, `data` can be missing too.
     /// Old messages stay readable when a case gets its first value.
     fn default_data(&self, record: DefId, ty: &Ty, span: Span) -> Option<HirField> {

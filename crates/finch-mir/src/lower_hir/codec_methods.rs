@@ -14,6 +14,7 @@ pub(super) enum DefaultMethod {
     UnsupportedEncoding(&'static str),
     UnsupportedDecoding(&'static str),
     RequiredField,
+    NoFieldList,
 }
 
 pub(super) fn default_method(method: DefId) -> Option<DefaultMethod> {
@@ -25,6 +26,7 @@ pub(super) fn default_method(method: DefId) -> Option<DefaultMethod> {
         WellKnown::DecoderBooleanMethod => DefaultMethod::UnsupportedDecoding("Bool"),
         WellKnown::DecoderFloatMethod => DefaultMethod::UnsupportedDecoding("Float64"),
         WellKnown::RecordDecoderRequiredMethod => DefaultMethod::RequiredField,
+        WellKnown::DecodeVisitFieldsMethod => DefaultMethod::NoFieldList,
         _ => return None,
     })
 }
@@ -70,6 +72,10 @@ impl LowerCtx<'_> {
             }
             (Some(DefaultMethod::RequiredField), [inner]) => {
                 self.emit_required_field(b, target, inner, span);
+            }
+            // A type with its own `decode` has no list unless it writes one.
+            (Some(DefaultMethod::NoFieldList), [_visitor]) => {
+                b.return_value(Operand::const_bool(false), span);
             }
             _ => self.emit_internal_error("invalid codec default method", span),
         }

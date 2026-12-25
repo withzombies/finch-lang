@@ -1,7 +1,13 @@
 # RFC — Let a library ask a type for its fields
 
-**Status** — Proposed, not implemented. *Today* describes the compiler at `b752845d`
-(December 2026). Examples marked `ignore` show the proposed functions and do not compile.
+**Status** — Implemented on 25 December 2026, after Ryan accepted question 86. See
+[ask a type for its fields](../../../guide/src/stdlib/codecs.md#ask-a-type-for-its-fields).
+*Today* describes the compiler at `b752845d`, before the change. The names of an enum's
+cases, question 87, are not part of it.
+
+**Different from the text:** a type that already had a static `visitFields` of its own gets
+no error. `Bird.visitFields(…)` calls the type's own, and a library that asks `T.visitFields(…)`
+gets the list. This is how `encode` and `decode` already behave.
 
 ## Summary
 
@@ -159,8 +165,7 @@ pub trait Decode {
   that type, as with every generic function. A call costs one call for each field.
 - **Existing code.** A handwritten `impl Decode` compiles unchanged and answers `false`. A library
   that moves from made-up values to `visitFields` no longer finds the fields of a handwritten
-  `decode`. Such a type then has to write its own `visitFields`. No model in Wisps is affected. A type that
-  already has a static `visitFields` of its own gets an error at its declaration.
+  `decode`. Such a type then has to write its own `visitFields`. No model in Wisps is affected.
 
 ## Drawbacks
 
@@ -230,13 +235,13 @@ and its output can be old.
    chapter on [codecs](../../../guide/src/stdlib/codecs.md).
 2. `wisp_orm` uses it and drops the made-up values. This is work in Wisps.
 
-## Unresolved questions
+## Answered questions
 
-- **86. A method of `Decode`, and not a trait of its own that each struct has to name?**
-  Recommended: yes. Nothing to write in a struct, and it cannot differ from `decode`. The price is
-  that a type without a list is found at run time.
-- **87. Should an enum also tell the names of its cases now?** Recommended: no, later. It needs an
-  answer for cases with values, and no library has asked for it yet.
+- **86. A method of `Decode`, and not a trait of its own that each struct has to name?** Yes
+  (Ryan, 25 December 2026). Nothing to write in a struct, and it cannot differ from `decode`. The
+  price is that a type without a list is found at run time.
+- **87. Should an enum also tell the names of its cases now?** Not now (Ryan, 25 December 2026). It
+  needs an answer for cases with values, and no library has asked for it yet.
 
 ## Future possibilities
 

@@ -56,6 +56,7 @@ impl SemaContext {
         self.seed_trait(Encode, "Encode", &[], &[]);
         self.seed_trait(Encoder, "Encoder", &[], &[]);
         self.seed_trait(Decode, "Decode", &[], &[]);
+        self.seed_trait(FieldVisitor, "FieldVisitor", &[], &[]);
         self.seed_trait(RecordDecoder, "RecordDecoder", &[], &[]);
         self.seed_trait(Decoder, "Decoder", &[("Record", &[RecordDecoder])], &[]);
         self.seed_trait(Debug, "Debug", &[], &[]);
@@ -143,6 +144,17 @@ impl SemaContext {
         declare! { self, Owner::StaticRequirement(Decode);
             DecodeMethod "decode"(labeled("from", "decoder", decoder.ty()))
                 -> decoded(Ty::SelfTy), generic([decoder]);
+        }
+
+        let field = self.type_parameter("T", &[Decode]);
+        let visitor = self.type_parameter("V", &[FieldVisitor]);
+        declare! { self, Owner::Requirement(FieldVisitor);
+            FieldVisitorFieldMethod "field"(arg("name", Ty::String), named("hasDefault", Ty::Bool))
+                -> Ty::Void, generic([field]);
+        }
+        declare! { self, Owner::StaticDefaultMethod(Decode);
+            DecodeVisitFieldsMethod "visitFields"(arg("visitor", visitor.ty()))
+                -> Ty::Bool, generic([visitor]);
         }
 
         declare! { self, Owner::Requirement(Debug);

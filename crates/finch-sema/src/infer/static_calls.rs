@@ -68,7 +68,7 @@ impl FnChecker<'_> {
             }
         }
 
-        // 2. Built-in static trait methods (`defaultValue`, `decode`)
+        // 2. Built-in static trait methods (`defaultValue`, `decode`, `visitFields`)
         let target_ty = self.builtin_type(type_name, recv_targs, call.expected)?;
         self.check_builtin_static_trait_call(target_ty, call)
     }
@@ -141,7 +141,12 @@ impl FnChecker<'_> {
             ));
         }
 
-        if call.member.name == "decode"
+        let codec = match call.member.name.as_str() {
+            "decode" => Some(WellKnown::DecodeMethod),
+            "visitFields" => Some(WellKnown::DecodeVisitFieldsMethod),
+            _ => None,
+        };
+        if let Some(method) = codec
             && satisfies_trait(
                 self.ctx,
                 &target_ty,
@@ -149,14 +154,14 @@ impl FnChecker<'_> {
                 &self.where_env,
             )
         {
-            let sig = self.ctx.funcs[&WellKnown::DecodeMethod.def_id()].clone();
+            let sig = self.ctx.funcs[&method.def_id()].clone();
             if let Some(mapping) = match_call_arguments(&sig, call.labels, call.args) {
                 return Some(self.check_trait_method_call(
                     None,
                     &target_ty,
                     None,
                     WellKnown::Decode.def_id(),
-                    WellKnown::DecodeMethod.def_id(),
+                    method.def_id(),
                     call.type_args,
                     call.args,
                     &mapping,
