@@ -474,8 +474,13 @@ fn field_visit(second_first: bool) {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(4))]
 fn proof_codec_field_visit() {
+    // Each order has known keys, so the prover follows one search at a time.
     #[cfg(kani)]
-    field_visit(kani::any());
+    if kani::any() {
+        field_visit(true);
+    } else {
+        field_visit(false);
+    }
     #[cfg(not(kani))]
     {
         field_visit(true);
