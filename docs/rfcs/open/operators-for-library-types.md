@@ -1,6 +1,6 @@
 # RFC — Arithmetic operators for number types of the library
 
-**Status** — Accepted in part by Ryan on 25 December 2026: stages 1 and 2. Question 101, on mixed forms such as `wait * 3`, is open. Not implemented. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](decimal-and-money.md): keep `Decimal` in the library "and add standard overloads, heavily restricted so there's not a ton of shenanigans like they do in scapy".
+**Status** — Accepted by Ryan on 25 December 2026, stages 1 and 2, not implemented. Mixed forms such as `wait * 3` are left out for now, to be looked at again later. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](decimal-and-money.md): keep `Decimal` in the library "and add standard overloads, heavily restricted so there's not a ton of shenanigans like they do in scapy".
 
 ## Summary
 
@@ -311,8 +311,8 @@ Duration late = timeout.plus(Duration.ofSeconds(30));   // Java
 - **98.** **Operators only through standard traits, with one type on both sides and as the result, as comparing works today?** **Answered:** yes.
 - **99.** **Does `+` come together with `-`, and with nothing more?** **Answered:** yes.
 - **100.** **`/` and `%` through a trait `Divisible`, which stops for zero as `Int` does, and a lint in place of stricter rules?** **Answered:** yes.
-- **101.** **No mixed forms at first, so `wait.scaled(by: 3)` and not `wait * 3`, and no `end - start` that gives a duration?** *Recommendation:* yes. If they are missed, two closed traits can follow: one for a type times its one kind of factor, one for a point and its distance. Every other language with operators allows these, so this is the rule most likely to be regretted. **Not answered:** "I don't know yet". Stages 1 and 2 do not depend on it.
-- **102.** **Only structs, only in the module of the type, and no waiting in the methods?** **Answered:** yes, after asking why a class cannot: "I think structs only could be fine". The reasons are under rule 5.
+- **101.** **No mixed forms at first, so `wait.scaled(by: 3)` and not `wait * 3`, and no `end - start` that gives a duration?** **Answered:** "yes for now, revisit later". If they are missed, two closed traits can follow: one for a type times its one kind of factor, one for a point and its distance. Every other language with operators allows these.
+- **102.** **Only structs, only in the module of the type, and no waiting in the methods?** **Answered:** yes, "struct only". The reasons are under rule 5.
 - **103.** **Do `Int` and `Float64` implement the traits, and does `bignum.NumericRing` go, with `add` renamed to `adding`?** **Answered:** yes, "there are no existing programs".
 
 ## Future possibilities
