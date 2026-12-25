@@ -143,6 +143,7 @@ fn make_pkg(name: &str, deps: &[&str], dev_deps: &[&str]) -> PackageInfo {
         dependencies: dep_map,
         dev_dependencies: dev_map,
         rust_deps: BTreeMap::new(),
+        files: BTreeMap::new(),
     }
 }
 
