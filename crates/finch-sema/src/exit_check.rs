@@ -974,10 +974,6 @@ impl visit::Visitor<'_> for ExitSites<'_> {
     }
 }
 
-/// Verifies `impl Drop for Class` `drop()` hook:
-/// 1. Full `onExit` exit-safety checks (`ctx.exit_summaries[m.def_id].is_exit_safe()`).
-/// 2. Prevents `self` resurrection (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`):
-///    allows `self.field` reads/calls, rejects passing/storing/returning/capturing bare `self`!
 /// A sign must not hide a wait: the method behind an operator cannot
 /// suspend, block a worker or start a task. It may allocate and may trap.
 fn verify_operator(ctx: &SemaContext, method: &HirFunction, bag: &mut DiagnosticBag) {
@@ -1026,6 +1022,10 @@ fn verify_operator(ctx: &SemaContext, method: &HirFunction, bag: &mut Diagnostic
     bag.emit(error);
 }
 
+/// Verifies `impl Drop for Class` `drop()` hook:
+/// 1. Full `onExit` exit-safety checks (`ctx.exit_summaries[m.def_id].is_exit_safe()`).
+/// 2. Prevents `self` resurrection (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`):
+///    allows `self.field` reads/calls, rejects passing/storing/returning/capturing bare `self`!
 fn verify_drop_hook(ctx: &SemaContext, m: &HirFunction, bag: &mut DiagnosticBag) {
     if let Some(sum) = ctx.exit_summaries.get(&m.def_id)
         && !sum.is_exit_safe()
