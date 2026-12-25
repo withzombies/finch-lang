@@ -93,9 +93,9 @@ func sqliteGeneratedColumnsAreCheckedAndCannotBeWritten() -> Result<Void, sql.Sq
 func sqliteStrictTableConvertsOnlyWithoutALoss() -> Result<Void, sql.SqlError> {
     let db = inMemory()?
     _ = db.execBatch("CREATE TABLE t (i INT, r REAL, t TEXT, b BLOB, a ANY) STRICT")?
-    let row = "INSERT INTO t VALUES (?, ?, ?, ?, ?) RETURNING *"
-    #expect(cellsOf(db, row, [.text("12"), .int(1), .int(5), .blob([1]), .text("007")])
-            == .ok([[.int(12), .float(1.0), .text("5"), .blob([1]), .text("007")]]))
+    // Not with RETURNING, see `sqliteColumnTypesConvertWhatTheyCanAndKeepTheRest`.
+    _ = db.execute("INSERT INTO t VALUES (?, ?, ?, ?, ?)", params: [.text("12"), .int(1), .int(5), .blob([1]), .text("007")])?
+    #expect(cellsOf(db, "SELECT * FROM t") == .ok([[.int(12), .float(1.0), .text("5"), .blob([1]), .text("007")]]))
     let refused: [(String, sql.SqlValue)] = [("i", .float(1.5)), ("i", .text("x")), ("r", .text("x")), ("t", .blob([0])), ("b", .text("x"))]
     for (column, value) in refused {
         guard case let .err(.constraint(violation)) = db.execute(f"INSERT INTO t ({column}) VALUES (?)", params: [value]) else {

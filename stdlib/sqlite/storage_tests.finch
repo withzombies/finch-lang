@@ -37,7 +37,8 @@ func sqliteColumnTypesConvertWhatTheyCanAndKeepTheRest() -> Result<Void, sql.Sql
         (.nullValue, [.nullValue, .nullValue, .nullValue, .nullValue, .nullValue, .nullValue]),
     ]
     for (value, stored) in table {
-        #expect(cellsOf(db, "INSERT INTO t VALUES ($1, $1, $1, $1, $1, $1) RETURNING *", [value]) == .ok([stored]))
+        // SQLite 3.40.1 stores a whole number in a REAL column as a float, but RETURNING gives an integer.
+        _ = db.execute("INSERT INTO t VALUES ($1, $1, $1, $1, $1, $1)", params: [value])?
         #expect(cellsOf(db, "SELECT * FROM t ORDER BY rowid DESC LIMIT 1") == .ok([stored]))
     }
     return .ok(())
