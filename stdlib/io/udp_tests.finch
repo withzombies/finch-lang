@@ -218,6 +218,8 @@ func udpBatch(_ host: String) -> Result<Void, IOError> {
 // they took from the system still reaches `total`, which a time limit does not undo.
 // A lone reader does not wait for a turn, and changing senders give it more to do
 // between the system and the caller. So time often runs out right there.
+// The packets wait in the socket before anybody reads, and Linux drops what does not
+// fit. It counts about 1 KiB for a tiny packet, and most systems allow 208 KiB.
 @Test
 func udpBatchesSurviveShortTimeLimitsAndSeveralReaders() {
     let total: Atomic<Int> = Atomic(0)
@@ -225,25 +227,28 @@ func udpBatchesSurviveShortTimeLimitsAndSeveralReaders() {
         withUdpSocket("127.0.0.1:0") { server in
             let one = UdpSocket.connect(address: server.localAddress()?)?
             let two = UdpSocket.connect(address: server.localAddress()?)?
-            for round in 1...100 {
-                for _ in 0..<1000 {
+            let fitting = server.receiveBufferSize()? / 1280
+            let each = if fitting < 1000 { fitting } else { 1000 }
+            for round in 1...(100_000 / each) {
+                for _ in 0..<each {
                     one.send([1])?
                     two.send([1])?
                 }
                 withScope { scope in
                     for reader in 0..<(if round % 5 == 0 { 3 } else { 1 }) {
                         scope.spawn {
-                            while total.read() < round * 2000 {
+                            while total.read() < round * each * 2 {
                                 let _ = tasks.withTimeout(time.Duration.milliseconds(1)) { countPackets(server, reader, total) }
                             }
                         }
                     }
                 }
             }
+            #expect(total.read() == 100_000 / each * each * 2)
             return .ok(())
         }
     }
-    #expect(result == .ok(()) && total.read() == 200000)
+    #expect(result == .ok(()))
 }
 
 func countPackets(_ server: UdpSocket, _ reader: Int, _ total: Atomic<Int>) -> Result<Void, IOError> {
