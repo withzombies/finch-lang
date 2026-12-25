@@ -1,0 +1,200 @@
+// Servers that go away, refuse a connection or say why they hang up, and what a pool does then.
+
+import tasks
+import time
+@Test import trace
+
+/// What a server does with one connection.
+enum MyVisit {
+    case echoes
+    /// Hangs up without a greeting.
+    case hangsUp
+    /// Sends these bytes in place of a greeting and then hangs up.
+    case greets([UInt8])
+    /// Answers one query, then sends these bytes and hangs up.
+    case leaves([UInt8])
+    /// The same, but keeps the connection.
+    case adds([UInt8])
+}
+
+func myReceives(_ stream: connections.WireStream, _ visit: MyVisit) {
+    match visit {
+        case .hangsUp => { return stream.close() }
+        case let .greets(raw) => {
+            _ = stream.writeAll(raw)
+            return stream.close()
+        }
+        case _ => {}
+    }
+    _ = stream.writeAll(myPacket(0, myGreeting(myAbilities() | CLIENT_DEPRECATE_EOF)))
+    _ = readPacket(stream)
+    _ = stream.writeAll(myPacket(2, myBuildOkPacket(affected: 0, lastId: 0)))
+    match visit {
+        case let .leaves(raw) => {
+            _ = readPacket(stream)
+            _ = stream.writeAll(myPacket(1, myBuildOkPacket(affected: 0, lastId: 0)).appending(contentsOf: raw))
+            stream.close()
+        }
+        case let .adds(raw) => {
+            _ = readPacket(stream)
+            _ = stream.writeAll(myPacket(1, myBuildOkPacket(affected: 0, lastId: 0)).appending(contentsOf: raw))
+            while case .ok(_) = readPacket(stream) {}
+        }
+        case _ => echoMyQueries(stream, pause: {})
+    }
+}
+
+/// A pool of one connection whose server receives the visits in this order.
+func onMyVisits(_ visits: [MyVisit], _ body: (MySqlPool) -> Void) {
+    let network = connections.MemoryNetwork.create()
+    let listener = network.listen("db:3306")
+    withScope { scope in
+        scope.spawn {
+            for visit in visits {
+                guard case let .ok(stream) = listener.accept() else { return }
+                myReceives(stream, visit)
+            }
+        }
+        let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "pw", database: "")
+        let pool = MySqlPool.create(config.withDialer(connections.WireDialer.memory(network)), maxConnections: 1)
+        body(pool)
+        // Twice, since a program can have two owners.
+        pool.close()
+        pool.close()
+        #expect(pool.query("SELECT 1", params: []) == .err(.closed))
+        listener.close()
+    }
+}
+
+func myPoolEcho(_ pool: MySqlPool, _ text: String) -> Result<String, sql.SqlError> {
+    pool.query(text, params: []).andThen { result in result.rows[0].text("v") }
+}
+
+/// The caller sees the reason, and the pool has a free place for the next try.
+// https://github.com/blackbeam/mysql_async/blob/f5fe460cc6cc29538077ca94261935ee077d069a/src/pool/mod.rs#L767
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/test-pool-connect-error.test.mts#L7
+@Test
+func myPoolRecoversAfterARefusedConnection() {
+    let full = myPacket(0, myBuildErrPacket(code: 1040, state: "08004", msg: "Too many connections"))
+    onMyVisits([.hangsUp, .greets(full), .echoes]) { pool in
+        guard case .err(.connection(_)) = myPoolEcho(pool, "a") else { return #expect(false) }
+        #expect(myPoolEcho(pool, "b") == .err(.connection("Too many connections (1040, SQLSTATE 08004)")))
+        #expect(pool.idleCount() == 0)
+        #expect(myPoolEcho(pool, "c") == .ok("c") && pool.idleCount() == 1)
+    }
+    // Nobody listens at first.
+    let network = connections.MemoryNetwork.create()
+    let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "pw", database: "")
+    let pool = MySqlPool.create(config.withDialer(connections.WireDialer.memory(network)), maxConnections: 1)
+    for _ in 0..<3 {
+        guard case .err(.connection(_)) = myPoolEcho(pool, "a") else { return #expect(false) }
+    }
+    let listener = network.listen("db:3306")
+    withScope { scope in
+        scope.spawn { if case let .ok(stream) = listener.accept() { myReceives(stream, .echoes) } }
+        #expect(myPoolEcho(pool, "a") == .ok("a"))
+        pool.close()
+    }
+}
+
+/// Bytes that arrive while a connection is idle, whatever they are, end its use. The next caller
+/// gets another connection and sees nothing.
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/conncheck_error_test.go#L163
+@Test
+func myPoolReplacesAConnectionThatTheServerLeft() {
+    let bye = myPacket(0, myBuildErrPacket(code: 4031, state: "HY000", msg: "The client was disconnected by the server because of inactivity."))
+    let cases: [[UInt8]] = [bye, [], [10, 0], [10, 0, 0, 0, 255, 1, 0], [0, 0, 0, 0], myPacket(0, [255, 1, 0, 35, 72, 89]), myPacket(1, myBuildOkPacket(affected: 1, lastId: 5))]
+    for raw in cases {
+        for hangsUp in [true, false] {
+            if raw.isEmpty && !hangsUp { continue }
+            onMyVisits([if hangsUp { .leaves(raw) } else { .adds(raw) }, .echoes]) { pool in
+                _ = pool.query("SET a = 1", params: [])
+                #expect(myPoolEcho(pool, "a") == .ok("a"))
+                #expect(pool.openedCount() == 2)
+            }
+        }
+    }
+}
+
+/// After a protocol error the pool must not use the connection again.
+@Test
+func myPoolDropsAConnectionAfterABrokenReply() {
+    let network = connections.MemoryNetwork.create()
+    let listener = network.listen("db:3306")
+    withScope { scope in
+        scope.spawn {
+            guard case let .ok(stream) = listener.accept() else { return }
+            _ = stream.writeAll(myPacket(0, myGreeting(myAbilities())))
+            _ = readPacket(stream)
+            _ = stream.writeAll(myPacket(2, myBuildOkPacket(affected: 0, lastId: 0)))
+            _ = readPacket(stream)
+            _ = stream.writeAll(myPacket(1, myCommand(0xfb, "/etc/passwd")))
+            // It gets no file and no other byte.
+            #expect(readPacket(stream).isErr)
+            if case let .ok(next) = listener.accept() { myReceives(next, .echoes) }
+        }
+        let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "pw", database: "")
+        let pool = MySqlPool.create(config.withDialer(connections.WireDialer.memory(network)), maxConnections: 1)
+        guard case .err(.protocolError(_)) = myPoolEcho(pool, "a") else { return #expect(false) }
+        #expect(myPoolEcho(pool, "b") == .ok("b"))
+        pool.close()
+    }
+}
+
+/// A command that is too large gets its reason before the server hangs up.
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/packets_test.go#L802
+@Test
+func myFailedWriteReportsTheReasonOfTheServer() {
+    let text = "Got a packet bigger than 'max_allowed_packet' bytes"
+    let last = myPacket(1, myBuildErrPacket(code: 1153, state: "08S01", msg: text))
+    for (raw, reason) in [(last, Optional.some(f"{text} (1153, SQLSTATE 08S01)")), ([], nil), (last.prefix(9), nil), (myPacket(1, [0, 0, 0, 2, 0, 0, 0]), nil)] {
+        let (client, server) = connections.WireStream.memoryPair()
+        _ = server.writeAll(raw)
+        server.close()
+        let db = sharedMyConn(client)
+        let got = db.textQuery("x".repeating(3_000_000))
+        guard case let .err(.connection(message)) = got else { return #expect(false) }
+        #expect(reason.isNone || message == reason ?? "")
+        #expect(db.isClosed())
+    }
+}
+
+/// These states mean that the session is over. Others leave it as it was.
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/packets_test.go#L876
+@Test
+func myErrorsThatEndASession() {
+    for (code, state, ends) in [(1153, "08S01", true), (1040, "08004", true), (1053, "08S01", true), (4031, "HY000", true), (1927, "70100", true),
+        (1062, "23000", false), (1105, "HY000", false), (1317, "70100", false), (1290, "HY000", false)] {
+        let refused = myPacket(1, myBuildErrPacket(code: code, state: state, msg: "no"))
+        let (result, _) = onReplies([refused, myOk(myIdle)]) { db in (db.textQuery("x").err(), db.ping().isOk) }
+        #expect(result.0.map { error in error.description().contains(f"no ({code}, SQLSTATE {state})") } == .some(true))
+        #expect(result.1 != ends)
+    }
+}
+
+/// A task whose time is over sends nothing, so the connection stays good for the others.
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/connection_test.go#L172
+@Test
+func myLateCallsSendNothing() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    let calls: [() -> Result<Void, sql.SqlError>] = [
+        { db.ping() }, { db.textQuery("x").map { _ in () } }, { db.query("SELECT ?", params: [.int(1)]).map { _ in () } },
+        { db.withRows("SELECT 1", params: []) { rows in myNumbers(rows).map { _ in () } } },
+    ]
+    for call in calls {
+        for _ in 0..<3 {
+            let late = tasks.withTimeout(time.Duration.milliseconds(2)) {
+                let start = trace.Instant.now()
+                while trace.Instant.now().elapsed(since: start) < time.Duration.milliseconds(10) {}
+                return call()
+            }
+            #expect(late == .err(.expired))
+        }
+    }
+    #expect(!db.isClosed())
+    par let peer = echoMyQueries(server, pause: {})
+    #expect(myEcho(db, "first") == .ok("first"))
+    db.close()
+    _ = peer
+}

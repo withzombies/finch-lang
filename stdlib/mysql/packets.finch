@@ -108,8 +108,9 @@ let MYSQL_PACKET_LIMIT: Int = 16_777_215
 // The largest max_allowed_packet that a server can have.
 let MYSQL_MESSAGE_LIMIT: Int = 1_073_741_824
 
-// Servers allow 4,096 columns, and the reply to a prepare counts them with 16 bits.
-let MYSQL_COLUMN_LIMIT: Int = 65_535
+// The driver keeps the definition of each column. A table has at most 4,096, and a SELECT without
+// a table can have as many as its text holds.
+let MYSQL_COLUMN_LIMIT: Int = 1_000_000
 
 func writePacket(_ stream: connections.WireStream, seq: UInt8, payload: [UInt8]) -> Result<Void, sql.SqlError> {
     var start = 0

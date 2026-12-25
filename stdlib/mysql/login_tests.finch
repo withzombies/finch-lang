@@ -304,3 +304,13 @@ func mySilentPeer(_ listener: io.Listener, _ sent: [UInt8], hangsUp: Bool) -> Re
         count += more.count
     }
 }
+
+/// Without TLS the password is never sent as it is, and a transport of the caller gets no request
+/// for a key either, because nothing proves whose key it is.
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/test-public-key-retrieval-gate.test.mts#L179
+@Test
+func myFullLoginWithoutTlsSendsNothing() {
+    let (error, seen) = myLogsIn(myGreeting(myAbilities(), plugin: mySha2), [myPacket(2, myRaw("01 04"))])
+    guard case .some(.auth(_)) = error else { return #expect(false) }
+    #expect(seen.count == 1)
+}

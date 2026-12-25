@@ -144,8 +144,8 @@ func myMalformedRepliesCloseTheConnection() {
     let good = myPacket(2, myBuildColDef("n", colType: MYSQL_TYPE_LONGLONG))
     let heads: [[UInt8]] = [
         [], [0], [0, 0xfc], [0, 0], [0, 0, 0], [0, 0, 0, 2], [0xfc], [254, 1, 2], [255], [255, 1], [255, 1, 0, 35], [255, 1, 0, 35, 72, 89, 48, 48],
-        // No result has 0 columns, 65,536 or 2^40.
-        [0xfc, 0, 0], [0xfd, 0, 0, 1], [254, 0, 0, 0, 0, 0, 1, 0, 0], [254, 255, 255, 255, 255, 255, 255, 255, 255],
+        // No result has 0 columns, 1,000,001 or 2^40.
+        [0xfc, 0, 0], [0xfd, 0x41, 0x42, 0x0f], [254, 0, 0, 0, 0, 0, 1, 0, 0], [254, 255, 255, 255, 255, 255, 255, 255, 255],
     ]
     var replies = heads.map { head in myPacket(1, head) }
     let columns: [[UInt8]] = [[], [0xfc], [0], [0, 0, 0xfd], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0], [3, 100, 101, 102, 254]]

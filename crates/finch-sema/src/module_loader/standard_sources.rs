@@ -455,6 +455,7 @@ standard_modules! {
         "mysql/peer_tests",
         "mysql/login_tests",
         "mysql/length_tests",
+        "mysql/failure_tests",
     ],
     "tls" => STD_TLS [
         "tls/tls",

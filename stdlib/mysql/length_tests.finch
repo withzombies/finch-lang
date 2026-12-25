@@ -151,3 +151,25 @@ func myJsonAndVectorsInBothFormats() {
     #expect(binaryValue(myColumn(242), writtenCell(vector)) == .ok([.blob(vector), .int(77)]))
     #expect(decodeTextRow(writtenCell(vector), cols: [myColumn(242)]) == .ok([.blob(vector)]))
 }
+
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/unit/packets/test-ok-sessiontrack.test.mts#L24
+@Test
+func myOkPacketsWithStatesOfTheSession() {
+    for (raw, id, flags) in [("00 01 fe6596fc0200000000 0340 0000 00 0a1408fe60639b05000000", 50_108_005, 0x4003), ("00 01 05 0240 0000 05 68656c6c6f", 5, 0x4002)] {
+        #expect(parseOkPacket(myRaw(raw)) == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: .some(id))))
+        #expect(statusFlags(myRaw(raw), okLayout: true) == .ok(flags))
+    }
+}
+
+/// A DOUBLE in the text format has up to 17 digits, or many zeros.
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/unit/test-packet-parseFloat-precision.test.mts#L28
+@Test
+func myDoublesAsTextAreExact() {
+    let column = myColumn(MYSQL_TYPE_DOUBLE)
+    for (text, want) in [
+        ("50000.000000000000000000", 50000.0), ("0.1000000000000000055511151231257827", 0.1), ("1.7976931348623157e308", 1.7976931348623157e308), ("5e-324", 5e-324),
+        ("9007199254740993.0", 9007199254740992.0), ("-0.000001", -0.000001), ("123456789.12345679", 123456789.12345679), ("2.2250738585072011e-308", 2.2250738585072011e-308),
+    ] {
+        #expect(column.decodeText(text.utf8.toArray()) == .ok(.float(want)))
+    }
+}

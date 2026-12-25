@@ -15,6 +15,8 @@
 import bytes
 import connections
 import sql
+import tasks
+import time
 
 /// A MySQL 4.1+/8.0 connection (`Send`, implementing `sql.SqlExecutor`). Tasks can
 /// share it and take turns. A query that is cancelled halfway closes it, because the
@@ -327,7 +329,18 @@ impl MySqlWire {
     // Sends one command. The reply goes on with the numbers of its packets.
     func send(_ payload: [UInt8]) -> Result<Void, sql.SqlError> {
         self.state.expect(UInt8((payload.count / MYSQL_PACKET_LIMIT + 1) & 255))
-        return writePacket(self.stream, seq: 0, payload: payload)
+        return match writePacket(self.stream, seq: 0, payload: payload) {
+            case .ok(_) => .ok(())
+            case let .err(error) => .err(self.farewell() ?? error)
+        }
+    }
+
+    // A server that hangs up during a command has said why, for example that the command is larger
+    // than `max_allowed_packet`. The answer is there already, so do not wait long for it.
+    func farewell() -> sql.SqlError? {
+        let last = tasks.withTimeout(time.Duration.seconds(1)) { readPacket(self.stream, limit: MYSQL_LOGIN_LIMIT) }
+        guard case let .ok((_, body)) = last, body.first == .some(0xff) else { return nil }
+        return .some(parseErrPacket(body))
     }
 
     // Whether a transaction is open. After an error it asks, since the server rolls back a
