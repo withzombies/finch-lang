@@ -283,7 +283,11 @@ pub(super) fn proof_arc_uncounted_object_is_never_written() {
             !is_counted,
             "only a constant is not counted"
         );
-        assert_eq!(rc_dec_step_kernel(obj, check_cyclic), RcDecStep::KeepAlive);
+        assert_eq!(
+            rc_dec_step_kernel(obj, check_cyclic),
+            RcDecStep::KeepAlive,
+            "the object outlives this claim"
+        );
         assert_eq!((*raw).header.raw_count_word(Ordering::Relaxed), word);
         if is_counted {
             return;

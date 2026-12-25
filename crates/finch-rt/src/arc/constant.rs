@@ -43,7 +43,7 @@ pub unsafe extern "C" fn rt_constant_keep(slot: *const AtomicPtr<ObjHeader>, mad
                 visit(payload, collect_child_edge, (&raw mut work).cast());
             }
         }
-        let empty = core::ptr::null_mut();
+        let empty = core::ptr::null_mut::<ObjHeader>();
         // Release publishes the contents to the task that reads the slot.
         if (*slot)
             .compare_exchange(empty, made, Ordering::Release, Ordering::Relaxed)

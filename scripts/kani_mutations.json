@@ -4992,7 +4992,7 @@
     "before": "    } else if word == UNCOUNTED {\n        // It lasts",
     "after": "    } else if word == 0 {\n        // It lasts",
     "harness": "kani_proofs::arc::proof_arc_uncounted_object_is_never_written",
-    "expect": "only a constant is not counted"
+    "expect": "Function abort() was invoked"
   },
   {
     "id": "constant-is-released",
@@ -5000,7 +5000,7 @@
     "before": "    } else if word == UNCOUNTED {\n        RcDecStep::KeepAlive",
     "after": "    } else if word == UNCOUNTED {\n        RcDecStep::DestroyNow",
     "harness": "kani_proofs::arc::proof_arc_uncounted_object_is_never_written",
-    "expect": "a constant is never freed"
+    "expect": "the object outlives this claim"
   },
   {
     "id": "literal-is-appended-to",
@@ -5008,7 +5008,7 @@
     "before": "        if try_demote_unique_cow_buffer(lhs) {\n            return append_to_unique(lhs, more);",
     "after": "        if !lhs.is_null() {\n            return append_to_unique(lhs, more);",
     "harness": "kani_proofs::string::proof_string_concat_literal",
-    "expect": "nobody can append to a literal"
+    "expect": "crate::kani_proofs::string::only_owner(buf)"
   },
   {
     "id": "constant-parts-stay-counted",
@@ -5022,7 +5022,7 @@
     "id": "constant-replaces-the-first",
     "path": "crates/finch-rt/src/arc/constant.rs",
     "before": "            .compare_exchange(empty, made, Ordering::Release, Ordering::Relaxed)",
-    "after": "            .compare_exchange((*slot).load(Ordering::Relaxed), made, Ordering::Release, Ordering::Relaxed)",
+    "after": "            .compare_exchange(empty.max((*slot).load(Ordering::Relaxed)), made, Ordering::Release, Ordering::Relaxed)",
     "harness": "kani_proofs::publication::proof_constant_publication",
     "expect": "the first constant stays"
   },
@@ -5032,6 +5032,9 @@
     "before": "                (*obj).count.store(count, Ordering::Relaxed);",
     "after": "                let _ = (obj, count);",
     "harness": "kani_proofs::publication::proof_constant_publication",
-    "expect": "the second copy gets its counts back"
+    "expect": "the second copy gets its counts back",
+    "related": [
+      "only a second copy ends"
+    ]
   }
 ]
