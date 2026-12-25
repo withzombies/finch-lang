@@ -1,12 +1,12 @@
 # RFC — Exact decimals of a fixed size, and money that knows its currency
 
-**Status** — Accepted by Ryan on 25 December 2026, all four stages, not implemented. His answers are under [Unresolved questions](#unresolved-questions). Three things that he said changed the text: `Decimal` is a number of the language like `Int` and `Float64`, so `+`, `-` and `*` are its own and no type of the library gets a special rule. `Money` therefore has methods. And a `Decimal` can be written for a reader. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Two small prototypes were timed, see [What was checked](#what-was-checked). Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
+**Status** — Accepted by Ryan on 25 December 2026, all four stages, not implemented. His answers are under [Unresolved questions](#unresolved-questions). `Decimal` and `Money` are types of the library. Their `+`, `-` and `*` come from [the RFC on operators](operators-for-library-types.md), which is proposed and not accepted. Until it is, they have the methods `adding`, `subtracting` and `multiplied(by:)`. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Two small prototypes were timed, see [What was checked](#what-was-checked). Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
 
 ## Summary
 
 Finch has two ways to hold a price, and both are wrong for a shop. A `Float64` cannot hold `0.1`. A `bignum.BigDecimal` is exact, but each addition takes about 300 ns and memory from the heap. This proposes two things:
 
-1. **`Decimal`**, a third kind of number in the language, beside `Int` and `Float64`: exact, 16 bytes, up to 28 digits, of which up to 28 after the point. `+`, `-`, `*` and the comparisons work on it as on an `Int`. It needs no memory from the heap. An addition took 7 ns in a prototype.
+1. **`Decimal`**, an exact decimal number in 16 bytes: up to 28 digits, of which up to 28 after the point. `+`, `-`, `*` and the comparisons work on it as on an `Int`.
 2. **`money.Money`**, a type of the library: an amount with its currency. Adding euros to dollars stops the program, as an overflow of an `Int` does, and a bill can be divided without losing a cent.
 
 ```finch,ignore
@@ -14,7 +14,7 @@ import money
 
 let price = money.Money(Decimal.parse("19.99")?, money.Currency.eur)
 let tax = price.scaled(by: Decimal.parse("0.0725")?).rounded() // 1.45 EUR
-let total = price.adding(tax)                                  // 21.44 EUR
+let total = price + tax                                        // 21.44 EUR
 let shares = total.split(into: 3)                              // 7.15, 7.15, 7.14 EUR
 ```
 
@@ -72,7 +72,7 @@ print(f"{sum} {sum > price} {Decimal.parse("1.20")? == Decimal.parse("1.2")?}")
 // 59.97 true true
 ```
 
-A `Decimal` is a number like an `Int`, and needs no import. It is copied, it can be a key of a dictionary, and any task can have one. **`+`, `-` and `*` are those of an `Int`:** exact, and if a result needs more than 28 digits, the program stops, as it does when an `Int` overflows. `checkedAdd`, `checkedSubtract` and `checkedMultiply` return `nil` instead. Both sides must be a `Decimal`. Finch does not mix kinds of numbers, so three times a price is `price * Decimal(3)`.
+A `Decimal` is a value like an `Int`, and needs no import. It is copied, it can be a key of a dictionary, and any task can have one. **`+`, `-` and `*` are those of an `Int`:** exact, and if a result needs more than 28 digits, the program stops, as it does when an `Int` overflows. `checkedAdd`, `checkedSubtract` and `checkedMultiply` return `nil` instead. Both sides must be a `Decimal`. Finch does not mix kinds of numbers, so three times a price is `price * Decimal(3)`.
 
 **Dividing and rounding always say how,** so there is no `/`:
 
@@ -104,15 +104,15 @@ import money
 
 let eur = money.Currency.eur
 let price = money.Money(Decimal.parse("19.99")?, eur)
-let cart = price.adding(money.Money(Decimal.parse("5.00")?, eur))   // 24.99 EUR
+let cart = price + money.Money(Decimal.parse("5.00")?, eur)         // 24.99 EUR
 ```
 
-**Money follows the rules of `Int` too, with methods.** `Money` is a type of the library, and no type of the library has `+`. `adding` gives the sum or stops the program, and `checkedAdd` gives `nil` instead. Two currencies are treated like an overflow:
+**Money follows the rules of `Int` too.** `+` gives the sum or stops the program, and `checkedAdd` gives `nil` instead. Two currencies are treated like an overflow:
 
 ```finch,ignore
 let dollars = money.Money(Decimal(5), money.Currency.usd)
 price.checkedAdd(dollars)           // nil
-price.adding(dollars)               // stops: cannot add USD to EUR
+price + dollars                     // stops: cannot add USD to EUR
 ```
 
 Use `checkedAdd` where the currency comes from outside, such as the rows of a database. The text of the trap is not written yet.
@@ -145,8 +145,8 @@ money.Money.of(minor: 3000, money.Currency.jpy)          // 3000 JPY, and not 30
 ### `Decimal`
 
 ```finch,ignore
-// Decimal is a type of the language, as Int and Float64 are. It is Equatable, Comparable, Hashable,
-// Debug, Display, Default, Encode, Decode and Send. Inside: 96 bits of digits, a sign, a scale of 0 to 28.
+pub struct Decimal: Equatable, Comparable, Hashable, Additive, Signed, Multiplicative,
+                    Debug, Display, Default, Encode, Decode { /* 96 bits of digits, a sign, a scale of 0 to 28, hidden */ }
 
 impl Decimal {
     pub init(_ whole: Int)
@@ -175,8 +175,8 @@ impl Decimal {
 
 - **Size.** 96 bits hold every whole number of 28 digits. With a sign and a scale this is 16 bytes, the layout of .NET's `decimal` and of Rust's `rust_decimal`.
 - **Equal means equal in value.** `1.20 == 1.2`, they hash alike, and `<` orders by value. This is the rule of `BigDecimal`. A `Decimal` still remembers its scale for printing, so `1.20` prints as `1.20`.
-- **A number of the language.** Today no type of the library has `+`: `time.Duration` and `BigDecimal` both give `E0356`. Giving it to one type of the library by its name would be a special rule, and the next type would ask for the same. So `Decimal` joins `Int` and `Float64` in the compiler's own list of types. Its operators, its place in f-strings and its literal then use what those two use. The generic `bignum.NumericRing` is implemented too, so that `ringSum` takes a list of `Decimal`.
-- **Where the arithmetic is.** In the runtime, in Rust without unsafe code, where numbers of 128 bits exist. The compiler passes a `Decimal` as one value of 128 bits, which its back end and the runtime already use elsewhere. A sum is then a call into the runtime, unless the compiler writes the short case itself. What such a call costs was not measured: the prototypes were structs in Finch.
+- **The operators** come from the traits `Additive`, `Signed` and `Multiplicative` of [the RFC on operators](operators-for-library-types.md). `a + b` is `a.adding(b)`. There is no `Divisible`, because a division needs a scale and a rounding. `Decimal` replaces `bignum.NumericRing` by these traits too.
+- **Written in Finch.** No Rust and no unsafe code. The digits are three parts of 32 bits each in `UInt64` fields, so that a product of two parts fits.
 - **Nothing is lost in silence.** .NET rounds a product that has more than 28 places. Here `*` traps, and `mul(_:scale:rounding:)` is the form that rounds, with a product of 192 bits inside.
 - **Text.** `Display` writes plain digits with `.` and never an exponent. It is the form for files, logs and protocols, and it is the same on every machine.
 - **For a reader.** Some languages write `19,99`. That is the work of [`intl`](locale-formats.md): `Decimal` is one of the numbers that `locale.number` takes, so `de.number(price)` is `19,99`, and `locale.money` takes a `Money`. `Decimal` itself never looks at a locale.
@@ -209,6 +209,7 @@ impl Money {
     pub static func of(minor units: Int, _ currency: Currency) -> Money
     pub func minorUnits() -> Result<Int, MoneyError>
 
+    // impl Additive and Signed: a + b, a - b, -a
     pub func adding(_ other: Money) -> Money              // traps for two currencies and when it does not fit
     pub func subtracting(_ other: Money) -> Money
     pub func checkedAdd(_ other: Money) -> Money?         // nil for both
@@ -222,7 +223,7 @@ impl Money {
 }
 ```
 
-- **No operators for `Money`.** It is a type of the library, like `time.Duration`, and has the same names: `adding`, `subtracting`, `scaled(by:)`. Its amount is a `Decimal`, so `a.amount + b.amount` is there for a program with one currency.
+- **The operators of `Money`** are `+`, `-` and unary `-`, through `Additive` and `Signed`. A price times a rate has two types, so it is `scaled(by:)`.
 - **No order between currencies.** `Money` is not `Comparable`. Is one euro more than one dollar? Compare `a.amount < b.amount` after you know that the currencies agree.
 - **No rounding by itself.** Only `rounded`, `split`, `allocate`, `converted` and `minorUnits` look at the digits of the currency. Java's Moneta has a type that rounds after each step and [warns](https://raw.githubusercontent.com/JavaMoney/jsr354-ri/master/moneta-core/src/main/asciidoc/userguide.adoc) that it "may produce unwanted side effects".
 - **No rate from somewhere.** `converted` takes the rate as an argument. There is no table of rates and no default bank.
@@ -235,7 +236,7 @@ impl Money {
 - **Parallel use.** Both are immutable values and `Send`. Nothing is shared, so nothing waits and no task meets another.
 - **Tasks that move.** No state of a thread.
 - **Memory.** 16 bytes for a `Decimal`, and a `Money` beside it holds a code of three letters. Only `split`, `allocate` and the texts allocate, by the size of their result.
-- **The short call is the good one.** `+` and `adding` are exact or stop. The call that can lose digits has `rounding:` in its name. One and many workers behave alike.
+- **The short call is the good one.** `+` is exact or stops. The call that can lose digits has `rounding:` in its name. One and many workers behave alike.
 
 ### What it costs
 
@@ -252,11 +253,11 @@ The prototypes are structs written in Finch. They add two numbers of the same sc
 ## Drawbacks
 
 - A third kind of number beside `Float64` and `BigDecimal`, and people have to choose.
-- **A new number in the language** is more work than a type of the library: the compiler, the interpreter, the generated code, the runtime, the editor and the guide all learn it, and all their checks run.
-- **`Decimal` has `+` and `Money` has `adding`.** Two spellings for what feels like one thing.
+- **The signs wait for another RFC.** If it is turned down, sums are `a.adding(b)`.
+- **`price * rate` is not possible** for a `Money` and a `Decimal`, while `price + tax` is.
 - **No `19.99` until stage 3.** A literal with a point is a `Float64`, so a constant is `Decimal.of(units: 1999, scale: 2)` or `Decimal.parse` until then.
 - **No `/`.** People will look for it.
-- **Two currencies stop a program.** A server that adds the rows of a database with `adding` goes down for one wrong row. It has to use `checkedAdd` there, and nothing but its documentation says so.
+- **Two currencies stop a program.** A server that adds the rows of a database with `+` goes down for one wrong row. It has to use `checkedAdd` there, and nothing but its documentation says so.
 - 28 digits are not endless. A token with 18 places leaves 10 digits before the point. `BigDecimal` remains for that.
 - The table of currencies is data that ages. A new currency needs a new Finch, or `Currency.other`.
 
@@ -267,9 +268,9 @@ The prototypes are structs written in Finch. They add two numbers of the same sc
 - **64 bits of digits,** 18 digits, as Go's [`govalues/decimal`](https://github.com/govalues/decimal). Simpler, and 5.6 against 7.3 ns. But an amount of 12 digits times a rate of 10 places does not fit, and one euro in a token of 18 places is the whole range.
 - **128 bits,** as IEEE's decimal128. 34 digits that money does not use, one value can be written in several ways, and it is larger than 16 bytes with its scale.
 - **`BigDecimal` only,** as Java and Python. Right, and slow: memory from the heap for every sum. It stays for what does not fit.
-- **Rust's `rust_decimal` inside the runtime.** Proven, with the same layout, and the arithmetic is in the runtime in either case. To be decided in stage 1, by its size, its rounding rules and whether it traps where we want. Finch's own `BigDecimal` is the judge of either.
-- **A struct of the library with methods,** `a.add(b)`, as `BigDecimal` has them, written in Finch. No change in the compiler, and the prototypes show that it is fast. But a sum of prices is the most common line of such a program, and Ryan expected `+`.
-- **A struct of the library that the compiler knows by name,** so that `+` works for it alone. Less work than a new number. Ryan turned it down: it makes `+` a special rule for one type.
+- **Wrap Rust's `rust_decimal`.** Proven. But each sum would cross into Rust, and the type is small enough to write and test in Finch, against `BigDecimal`.
+- **Methods and no operators.** No change in the compiler. But a sum of prices is the most common line of such a program, and Ryan expected `+`.
+- **`Decimal` as a number of the language,** or a struct that the compiler knows by name. Ryan considered the first and then chose operators for the library: `time.Duration` and `BigInt` have the same need.
 - **Operators for every type,** through traits such as `Add`. It would give `Duration` and `BigDecimal` theirs too. It is a change of the language with its own questions, so it is not hidden in this proposal.
 - **A `/` that rounds to 28 places,** as .NET has. Then `Decimal(1) / Decimal(3) * Decimal(3)` is not one, and nobody chose the rounding.
 - **Adding money with a `Result`,** as Rust's `rusty_money` and Go's `go-money` have it. It forces every caller to think of two currencies. But a program with one currency would write `?` after every sum, and `Int` does not ask that for its overflow either. Ryan chose the rules of `Int`.
@@ -311,18 +312,18 @@ Both have a literal that is read from its digits (`m`, `dec!`) and both have `*`
 - **Against `BigDecimal`.** For random pairs, `+`, `-`, `*`, `div`, `round` and the comparison give what `bignum.BigDecimal` gives, or trap exactly when the result needs more than 28 digits. Finch has the judge already.
 - **Against others:** the tests of `rust_decimal`, the [General Decimal Arithmetic](https://speleotrove.com/decimal/dectest.html) cases as far as the rules agree (from memory that they are there), and the cases of Joda-Money and Ruby's `money` for `allocate`.
 - Every tie of every rounding mode, for positive and negative numbers.
-- The compiler: `a + b` for two `Decimal` compiles and traps where it should, in the built program and in the interpreter, and both agree. `price + 1`, `price / two`, `money + money` and `duration + duration` are refused, each at the operator.
+- With [the RFC on operators](operators-for-library-types.md): `a + b` gives what `a.adding(b)` gives for `Decimal` and `Money`, and `price + 1` and `money * money` are refused at the operator.
 - `split` and `allocate`: the shares add up to the whole, for random amounts, parts and currencies.
 - `Money.of(minor:)` and `minorUnits` are inverses for every currency of ISO 4217.
 - Text and JSON out and in again change nothing.
-- An addition takes under 20 ns and a multiplication under 60 ns, with one task and with one for each core. **If a call into the runtime costs more, the compiler writes the common case itself, two numbers of the same scale, before stage 1 lands.**
+- An addition takes under 20 ns and a multiplication under 60 ns, with one task and with one for each core. **If the type cannot be this fast in Finch, the question of wrapping Rust comes back.**
 
 ## Plan
 
 | Stage | Work | Must be true to go on |
 | --- | --- | --- |
-| **1. `Decimal`** | The number in the compiler, the interpreter and the runtime. `+`, `-`, `*`, unary `-` and the comparisons. Texts, `round`, `div`, the conversions, JSON. The guide chapter and the API page | It agrees with `BigDecimal`, and is as fast as said above. The compiler's and the runtime's whole checks pass on all three platforms |
-| **2. `money`** | `Currency` with the table of ISO 4217, `Money` with `adding`, `subtracting` and `scaled(by:)`, `split`, `allocate`, the smallest units, JSON. Written in Finch | Stage 1 |
+| **1. `Decimal`** | The struct with `adding`, `subtracting`, `multiplied(by:)`, texts, `round`, `div`, the conversions, JSON. Written in Finch. The guide chapter and the API page. The signs come when [the RFC on operators](operators-for-library-types.md) lands, before or after | It agrees with `BigDecimal`, and is as fast as said above |
+| **2. `money`** | `Currency` with the table of ISO 4217, `Money`, `split`, `allocate`, the smallest units, JSON | Stage 1 |
 | **3. Literals** | `let rate: Decimal = 0.0725` read from its digits, a whole literal such as `price * 3`, `{x:.2f}` and `{x:,}` | Stage 1 |
 | **4. Readers and databases** | [`locale.money(amount)`](locale-formats.md) takes a `Money`. `NUMERIC` columns of PostgreSQL, MySQL and SQLite as `Decimal` | Stage 2. How the drivers read `NUMERIC` today was not checked |
 
@@ -331,8 +332,8 @@ Both have a literal that is read from its digits (`m`, `dec!`) and both have `*`
 All were answered by Ryan on 25 December 2026.
 
 - **92.** **96 bits and 28 digits, and not 64 bits and 18?** **Answered:** yes.
-- **93.** **Is `Decimal` a type without an import, like `Int`, with `Money` and `Currency` in a module `money`?** **Answered:** yes, and then more: "maybe decimal should be first class then? to avoid allowing specializing +". So `Decimal` is a number of the language, and not a struct that the compiler knows by name.
-- **94.** **Is adding two currencies a `Result`, and not a trap?** **Answered:** no, "it should match int semantics", and then: "I kinda assumed we could use + on decimal, decimal+decimal". So `Decimal` has `+`, `-` and `*`, which trap as those of `Int` do, with `checkedAdd`, `checkedSubtract` and `checkedMultiply` beside them. Our reading, and not his word: `Money`, as a type of the library, has `adding` and `subtracting` with the same rules and no operators. There is no `/`, and `div` traps for zero and has `checkedDiv`.
+- **93.** **Is `Decimal` a type without an import, like `Int`, with `Money` and `Currency` in a module `money`?** **Answered:** yes. He then considered a number of the language, and chose: "keep decimal in the library and add standard overloads, heavily restricted". That is [the RFC on operators](operators-for-library-types.md).
+- **94.** **Is adding two currencies a `Result`, and not a trap?** **Answered:** no, "it should match int semantics", and then: "I kinda assumed we could use + on decimal, decimal+decimal". So `+`, `-` and `*` trap as those of `Int` do, with `checkedAdd`, `checkedSubtract` and `checkedMultiply` beside them. Our reading, and not his word: the same for `Money`, and `div` traps for zero and has `checkedDiv`.
 - **95.** **Does a `Decimal` that does not fit stop the program, as an `Int` does, with `checkedAdd` beside it?** **Answered:** yes.
 - **96.** **Later, a literal and operators for `Decimal` in the compiler?** **Answered:** yes. After his answer to 94 the operators moved to stage 1. The literal and the f-string codes are stage 3.
 - **97.** **JSON as a text, `"19.99"`?** **Answered:** yes, "with option for locale printing in the future (some languages use , for decimal points)". JSON keeps the `.`. The comma is written by `intl`, which takes a `Decimal` and a `Money`.
@@ -348,9 +349,9 @@ With these, [question 90](locale-formats.md#unresolved-questions) of the other R
 ## What was checked
 
 - **Run, the installed Finch** (`finchc` 0.1.0, runtime sources `d95e2484b3de1ca2`), macOS 27.2.1 arm64, Apple M5 Max: the program under *Motivation*, and the three timings. That `==` and `>` work for a struct with `Equatable` and `Comparable`, and that `+` is refused with `E0356` for `time.Duration` and for `BigDecimal`.
-- **Read:** `stdlib/bignum`, for the names, the rounding modes and the JSON form of `BigDecimal`. In `finch-sema`, that `Ty` lists `Int` and `Float64` as types of its own, and that the comparisons of other types go through `WellKnown::Equatable` and `WellKnown::Comparable`. That numbers of 128 bits appear in `finch-codegen`, `finch-mir` and `finch-rt`. How much work one more number is there was not read. The index of RFCs, where no earlier proposal for a decimal or for money was found.
+- **Read:** `stdlib/bignum`, for the names, the rounding modes and the JSON form of `BigDecimal`. For the operators, see [the RFC on operators](operators-for-library-types.md).
 - **Read through an agent:** everything under *Prior art* and *Rationale*.
-- **Not tried:** `Decimal` as a number of the language, a call into the runtime for a sum, a `Decimal` with two scales, multiplication, division, the JSON decoder with numbers, the database drivers, `rust_decimal` beside it, Linux and x64.
+- **Not tried:** a `Decimal` with two scales, multiplication, division, the JSON decoder with numbers, the database drivers, `rust_decimal` beside it, Linux and x64.
 - **From memory:** the two lines of C# and Rust, and the General Decimal Arithmetic cases.
 
 ## References
