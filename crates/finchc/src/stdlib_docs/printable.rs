@@ -51,6 +51,7 @@ const NOT_DATA: &[(&str, &[&str])] = &[
             "http.Client",
             "http.DefaultHeadersTransport",
             "http.GreenHttp1Transport",
+            "http.HeaderSourceTransport",
             "http.NativeHttpTransport",
             "http.RetryingTransport",
             "io.HttpConnectConnector",

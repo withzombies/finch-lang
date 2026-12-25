@@ -420,3 +420,18 @@ func traceIdsDifferBetweenTracersAndNeverRepeatWithinOne() {
     #expect(traces.count == 400)
     #expect(spans.count == 400)
 }
+
+@Test
+func traceIdsReachTheLogOfEveryTaskInASpan() {
+    let (tracer, _) = inMemoryTracer(serviceName: "shop")
+    let (base, sink) = log.memoryLogger(target: "shop")
+    let logger = base.withAttrs(from: { traceAttrs(tracer.currentContext()) })
+    let id = tracer.withSpan(name: "checkout") { span in
+        par let child = logger.info("reserve")
+        let _ = child
+        return span.context.traceId.toHex()
+    }
+    logger.info("idle")
+    #expect(sink.records()[0].attrs == [log.Attr.str("trace_id", id)])
+    #expect(sink.records()[1].attrs.isEmpty)
+}

@@ -350,3 +350,47 @@ func logTextFormatterLeavesOrdinaryTextAlone() {
     )
     #expect(TextFormatter.compact().format(record) == "INFO [app] " + message + " full name=\"Wren B\"")
 }
+
+class SourceCalls {
+    let count: Atomic<Int>
+}
+
+@Test
+func logSourcesAddOnlyMissingAttrsInTheTaskThatLogs() {
+    let (base, sink) = memoryLogger(target: "requests")
+    let key = tasks.Scoped<String?>(default: nil)
+    let shared = tasks.Scoped<[Attr]>(default: [])
+    let calls = SourceCalls(count: Atomic(0))
+    let logger = base.withContext(shared)
+        .withAttrs(from: {
+            let _ = calls.count.add(1)
+            guard let id = key.value() else { return [] }
+            return [Attr.str("trace_id", id)]
+        })
+        .withAttrs(from: { [Attr.str("trace_id", "second"), Attr.int("node", 4)] })
+        .withTarget("requests.child")
+    let node = Attr.int("node", 4)
+
+    logger.debug("below the level")
+    #expect(calls.count.read() == 0)
+    key.withValue(.some("t1")) {
+        par let child = logger.info("child")
+        let _ = child
+        logger.info("own", attrs: [Attr.str("trace_id", "event")])
+        logger.with(attrs: [Attr.str("trace_id", "base")]).info("base")
+        shared.withValue([Attr.str("trace_id", "context")]) { logger.info("context") }
+    }
+    logger.info("outside")
+
+    let attrs = { (message: String) -> [Attr] in
+        sink.records().first(where: { r in r.message == message }).map { r in r.attrs } ?? []
+    }
+    #expect(attrs("child") == [Attr.str("trace_id", "t1"), node])
+    #expect(attrs("own") == [Attr.str("trace_id", "event"), node])
+    #expect(attrs("base") == [Attr.str("trace_id", "base"), node])
+    #expect(attrs("context") == [Attr.str("trace_id", "context"), node])
+    #expect(attrs("outside") == [Attr.str("trace_id", "second"), node])
+    #expect(calls.count.read() == 5)
+    base.info("parent")
+    #expect(attrs("parent").isEmpty)
+}

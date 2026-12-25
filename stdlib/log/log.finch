@@ -63,6 +63,7 @@ pub struct Logger<S: LogSink> {
     pub let clockOrigin: Instant
     let counts: LoggerCounts
     let context: tasks.Scoped<[Attr]>? = nil
+    let sources: [(() -> [Attr]) & Send] = []
 }
 
 /// Console logger formatting records with `TextFormatter`.
@@ -93,6 +94,14 @@ impl<S: LogSink> Logger<S> {
     /// Read the current task's inherited attributes when emitting each record.
     pub func withContext(_ key: tasks.Scoped<[Attr]>) -> Self {
         self.copy(context: .some(key))
+    }
+
+    /// Returns a derived logger that calls `source` for each record it emits,
+    /// in the task that logs. It adds the attributes whose keys the record
+    /// does not have yet, after all others. With several sources the first
+    /// one to supply a key wins.
+    pub func withAttrs(from source: (() -> [Attr]) & Send) -> Self {
+        self.copy(sources: self.sources.appending(source))
     }
 
     /// Returns a derived logger writing under `target` while sharing the sink and clock.
@@ -138,7 +147,7 @@ impl<S: LogSink> Logger<S> {
             case let .some(key) => mergeAttrs(self.baseAttrs, key.value())
             case .none => self.baseAttrs
         }
-        let allAttrs = mergeAttrs(inherited, attrs)
+        let allAttrs = addMissingAttrs(mergeAttrs(inherited, attrs), from: self.sources)
         let record = LogRecord(
             level: level,
             target: self.target,
@@ -207,6 +216,16 @@ func mergeAttrs(_ first: [Attr], _ second: [Attr]) -> [Attr] {
     var out = first
     for item in second {
         out = out.appending(item)
+    }
+    return out
+}
+
+func addMissingAttrs(_ attrs: [Attr], from sources: [(() -> [Attr]) & Send]) -> [Attr] {
+    var out = attrs
+    for source in sources {
+        for item in source() {
+            if !out.contains(where: { have in have.key == item.key }) { out = out.appending(item) }
+        }
     }
     return out
 }

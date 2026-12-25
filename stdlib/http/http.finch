@@ -166,6 +166,21 @@ impl<T: HttpTransport> Client<T> {
         self.withDefaultHeaders(Headers.empty().set(name, value))
     }
 
+    /// Adds a header whose value can differ for each request. `source` runs in
+    /// the task that sends. It is not called if the request has the header, and
+    /// `nil` sends none.
+    ///
+    /// `client.withDefaultHeader(...).withRetries()` calls `source` for each attempt.
+    /// `client.withRetries().withDefaultHeader(...)` calls it once and repeats the value.
+    pub func withDefaultHeader<V: HeaderValue>(
+        _ name: String, from source: (() -> V?) & Send
+    ) -> Client<HeaderSourceTransport<T>> {
+        let transport = HeaderSourceTransport(
+            inner: self.transport, name: name, field: { source().map { value in value.headerField(name) } }
+        )
+        return Client(transport: transport, baseUrl: self.baseUrl)
+    }
+
     /// Wraps this client's transport with a default `User-Agent` header.
     pub func withUserAgent(_ userAgent: String) -> Client<DefaultHeadersTransport<T>> {
         self.withDefaultHeaders(Headers.userAgent(userAgent))

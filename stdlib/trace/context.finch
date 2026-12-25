@@ -12,7 +12,15 @@
 // ```
 
 import encoding
+import log
 import random
+
+/// Returns the attribute `trace_id` for a log record, or nothing outside a trace.
+/// Use it with `logger.withAttrs(from:)`.
+pub func traceAttrs(_ context: SpanContext?) -> [log.Attr] {
+    guard let span = context else { return [] }
+    return [log.Attr.str("trace_id", span.traceId.toHex())]
+}
 
 /// Immutable W3C Trace Context v1 propagation token (`trace-id`, `span-id`, `sampled`).
 pub struct SpanContext: Equatable, Hashable, Debug {

@@ -248,7 +248,7 @@ codecs are separate from connection negotiation.
 | `Method`, `Url`, `Headers`, `Request`, `Response`, `HttpError` | Value-type HTTP primitives with case-insensitive headers and JSON helpers (`Response.json`, `Request.json`). |
 | `HttpTransport: Send` | Pluggable transport trait implemented by `NativeHttpTransport` (`libcurl` HTTPS/H1.1/H2/H3), `GreenHttp1Transport` (pure-Finch H1.1 with chunked transfer, automatic `compress.gunzip`, redirects, SOCKS5 & HTTP `CONNECT` proxies), and `MockHttpTransport`. |
 | `Client<T>` & top-level helpers | `defaultClient()`, `resilientClient(...)`, `bearerClient(token:...)`, `mockClient(...)`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
-| Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
+| Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withDefaultHeader(_:from:)`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
 | Server | `Router`, `HttpHandler`, `Intake`, `Answer`, [`BodyWriter`](#sending-a-reply-in-pieces), [`EventWriter`](#sending-events-as-they-happen), `Refusal`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
 | Files as replies | [`Answer.file`](#sending-a-file) with ranges and `ETag`. |
 | Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
@@ -315,6 +315,36 @@ returns a plain `String`, which prints like any other.
 - A redirect to another origin does not receive a marked header. The request
   fails unless you decide otherwise. See
   [Secret headers and redirects](#secret-headers-and-redirects).
+
+### A header that differs for each request
+
+`client.withDefaultHeader(name, from:)` calls a closure for each request that
+does not have the header. The closure runs in the task that sends, so it can
+read a [task-scoped value](tasks.md#task-scoped-values). `nil` sends no
+header. The closure may return a `String` or a `mem.Secret<String>`, such as
+a token that expires.
+
+```finch
+import http
+import trace
+
+func main() {
+    let (tracer, _) = trace.inMemoryTracer(serviceName: "shop")
+    let mock = http.mockClient([("/stock", http.Response.ok("4"))])
+    let client = mock.withDefaultHeader("traceparent", from: {
+        tracer.currentContext().map { span in span.toTraceparent() }
+    })
+    tracer.withSpan(name: "checkout") { span in
+        assert(client.get("https://shop.example/stock").isOk)
+        let sent = mock.transport.recordedRequests()[0].headers.get("traceparent")
+        assert(sent == .some(span.context.toTraceparent()))
+    }
+}
+```
+
+With `withRetries`, the order matters. `client.withDefaultHeader(...).withRetries()`
+calls the closure again for each attempt.
+`client.withRetries().withDefaultHeader(...)` calls it once and repeats the value.
 
 ### Limit the response before reading it
 

@@ -319,6 +319,7 @@ standard_modules! {
         "http/replies_tests",
         "http/requests_tests",
         "http/closing_tests",
+        "http/header_source_tests",
         "http/sending_tests",
         "http/tls_tests",
         "http/http2_tests",

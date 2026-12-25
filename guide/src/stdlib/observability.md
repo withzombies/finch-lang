@@ -51,7 +51,7 @@ A `Logger<S: LogSink>` checks the severity level, builds a `LogRecord` and sends
 | `Level` | `.trace`, `.debug`, `.info`, `.warn`, `.error` (`Level.parse(_:)`, ordered comparison). |
 | `Attr` | Typed attributes, including `Attr.str`, `.int`, `.bool`, `.float`, `.list` and `.null`. `Attr.secret` hides its value. |
 | `LogSink: Send` | Use `ConsoleSink<F>` for formatted lines or `MemorySink` to capture records in a test. `LevelFilterSink<S>` can discard less severe entries. `makeRedactingSink(_:keys:)` hides the keys you list. |
-| `makeLogger(sink:target:)` | Creates a structured logger with `.trace`, `.debug`, `.info`, `.warn`, `.error`, and `.withTarget`, `.withAttrs`, `.withAttr`, `.withMinLevel` child scoping. |
+| `makeLogger(sink:target:)` | Creates a structured logger with `.trace`, `.debug`, `.info`, `.warn`, `.error`, and `.withTarget`, `.withAttrs`, `.withAttr`, `.withAttrs(from:)`, `.withMinLevel` child scoping. |
 | Convenience aliases & factories | `TextLogger`, `JsonLogger`, `MemoryLogger`, plus `consoleLogger`, `jsonLogger` and `memoryLogger`. |
 
 ```finch
@@ -169,6 +169,37 @@ func main() {
 }
 ```
 
+### Adding the trace ID to every record
+
+`logger.withAttrs(from:)` derives a logger that calls a closure for each
+record. The closure runs in the task that logs and after the level check.
+Its attributes come last. If the record already has an attribute with the
+same key, that one stays. `trace.traceAttrs` turns a span context into the
+attribute `trace_id`, or into nothing outside a span:
+
+```finch
+import log
+import trace
+
+func main() {
+    let (tracer, _) = trace.inMemoryTracer(serviceName: "shop")
+    let (base, sink) = log.memoryLogger(target: "shop")
+    let logger = base.withAttrs(from: { trace.traceAttrs(tracer.currentContext()) })
+    tracer.withSpan(name: "checkout") { span in
+        logger.info("paid")
+        let id = log.Attr.str("trace_id", span.context.traceId.toHex())
+        assert(sink.records()[0].attrs == [id])
+    }
+    logger.info("idle")
+    assert(sink.records()[1].attrs.isEmpty)
+}
+```
+
+A program that parses `traceparent` itself can keep the context in its own
+`tasks.Scoped<trace.SpanContext?>` and read `key.value()` in the closure.
+To send the header with each request, see
+[a header that differs for each request](tls-and-http.md#a-header-that-differs-for-each-request).
+
 ### One record per line
 
 `TextFormatter` writes control characters in a message, target or key as
@@ -254,6 +285,7 @@ not repeat them.
 | :--- | :--- |
 | `TraceId` / `SpanId` | 128-bit and 64-bit hex identifiers (`parseHex`, `toHex`, rejects all-zero invalid IDs). |
 | `SpanContext.parseTraceparent(_:)` / `.toTraceparent()` | Strict W3C `00-<trace-id>-<span-id>-<flags>` parsing and formatting. |
+| `traceAttrs(_:)` | The attribute `trace_id` for a log record. Empty for `nil`. |
 | `Tracer` / `InMemoryExporter` | Hierarchical parent-child span recording, attributes, events, and status codes. |
 | Convenience aliases & factories | `MemoryTracer`, `JsonLinesTracer`, `NoopTracer`, plus `inMemoryTracer(serviceName:)`, `jsonLinesTracer(serviceName:)`, and `noopTracer(serviceName:)`. |
 

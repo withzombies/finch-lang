@@ -67,6 +67,14 @@ impl<Inner: UploadTransport> UploadTransport for DefaultHeadersTransport<Inner> 
     }
 }
 
+impl<Inner: UploadTransport> UploadTransport for HeaderSourceTransport<Inner> {
+    func sendUpload(
+        _ request: Request, body: UploadBody, progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError> {
+        self.inner.sendUpload(self.prepared(request), body: body, progress: progress)
+    }
+}
+
 impl<Inner: UploadTransport> UploadTransport for BearerAuthTransport<Inner> {
     func sendUpload(
         _ request: Request, body: UploadBody, progress: (UploadProgress) -> Void

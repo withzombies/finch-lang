@@ -44,6 +44,16 @@ pub struct DefaultHeadersTransport<Inner: HttpTransport> {
     pub let defaults: Headers
 }
 
+/// Middleware transport that asks for one header each time it sends a request
+/// that does not have it. `Client.withDefaultHeader(_:from:)` creates it.
+pub struct HeaderSourceTransport<Inner: HttpTransport> {
+    /// Wrapped downstream transport.
+    pub let inner: Inner
+    /// Name of the header.
+    pub let name: String
+    let field: (() -> HeaderField?) & Send
+}
+
 impl<Inner: HttpTransport> HttpTransport for RetryingTransport<Inner> {
     func send(_ request: Request) -> Result<Response, HttpError> {
         if !request.canRetry() { return self.inner.send(request) }
@@ -81,6 +91,12 @@ impl<Inner: HttpTransport> HttpTransport for BearerAuthTransport<Inner> {
 impl<Inner: HttpTransport> HttpTransport for DefaultHeadersTransport<Inner> {
     func send(_ request: Request) -> Result<Response, HttpError> {
         self.inner.send(request.withDefaultHeaders(self.defaults))
+    }
+}
+
+impl<Inner: HttpTransport> HttpTransport for HeaderSourceTransport<Inner> {
+    func send(_ request: Request) -> Result<Response, HttpError> {
+        self.inner.send(self.prepared(request))
     }
 }
 
@@ -122,7 +138,21 @@ impl<Inner: StreamingTransport> StreamingTransport for DefaultHeadersTransport<I
     }
 }
 
+impl<Inner: StreamingTransport> StreamingTransport for HeaderSourceTransport<Inner> {
+    func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
+        self.inner.openResponse(self.prepared(request))
+    }
+}
+
 // Private helpers
+
+impl<Inner: HttpTransport> HeaderSourceTransport<Inner> {
+    func prepared(_ request: Request) -> Request {
+        if request.headers.contains(self.name) { return request }
+        guard let field = self.field() else { return request }
+        return request.copy(headers: Headers(entries: request.headers.entries.appending(field)))
+    }
+}
 
 impl Request {
     // The server may already have applied a request before the reply was lost.
