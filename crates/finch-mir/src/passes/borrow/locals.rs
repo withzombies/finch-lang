@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{changes_borrowed, changes_local};
 use crate::ir::{
-    AggregateKind, BasicBlock, BlockId, LocalId, LocalKind, MirCallee, MirConst, MirFunction, MirModule,
-    Operand, Place, Rvalue, StatementKind, Terminator, TerminatorKind,
+    AggregateKind, BasicBlock, BlockId, LocalId, LocalKind, MirCallee, MirConst, MirFunction,
+    MirModule, Operand, Place, Rvalue, StatementKind, Terminator, TerminatorKind,
 };
 
 /// Let variables of `func` read without a claim where a holder is certain.
@@ -102,8 +102,8 @@ fn candidates(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
                             read.insert(local);
                             moves.push((from.local, local));
                         }
-                        // Nobody counts a text literal, so its release would do nothing.
-                        Rvalue::Use(Operand::Const(MirConst::String(text))) if !text.is_empty() => {
+                        // Nobody counts a constant, so its release would do nothing.
+                        Rvalue::Use(Operand::Const(MirConst::String(_) | MirConst::Made(..))) => {
                             read.insert(local);
                         }
                         value if has_no_claim(module, func, value) => {}

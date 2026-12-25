@@ -656,9 +656,7 @@ The same rule applies to module constants, to
 [constants of a type](structs-and-classes.md#constants-of-a-type-with-static-let) and to the defaults of
 [struct fields](structs-and-classes.md#defaults-of-struct-fields),
 [values of enum cases](enums-and-matching.md#defaults-for-payload-values) and
-[parameters](functions-and-closures.md). A constant with a name is built again
-at each read, so for now it cannot contain a list or a dictionary with elements. Return
-such a table from a function, and keep the result in a variable if you read it in a loop.
+[parameters](functions-and-closures.md).
 
 ```finch
 struct Limit { let most: Int = 5; let name: String = "usual" }
@@ -671,6 +669,23 @@ func open(path: String, limit: Limit = strict, sizes: [Int] = [180, 360]) -> Int
 
 func main() {
     precondition(open(path: "a.txt") == 3)
+}
+```
+
+The program makes a constant list or dictionary once, at its first use, and keeps it until it
+ends. After that, a read copies nothing, however long the table is, and tasks that read the
+same one do not slow each other down. An edit works on a copy, as for every list:
+
+```finch
+let SIZES = [180, 360, 720]
+let PORTS = ["http": 80, "https": 443]
+
+func main() {
+    var sizes = SIZES
+    sizes[0] = 90
+    precondition(sizes == [90, 360, 720])
+    precondition(SIZES[0] == 180)
+    precondition(PORTS["https"] == .some(443))
 }
 ```
 

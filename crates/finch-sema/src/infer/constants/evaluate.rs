@@ -91,6 +91,7 @@ impl Evaluator<'_> {
             HirExprKind::FloatLit(value) => Ok(ConstValue::FloatBits(value.to_bits())),
             HirExprKind::BoolLit(value) => Ok(ConstValue::Bool(*value)),
             HirExprKind::StringLit(text) => Ok(ConstValue::String(text.clone())),
+            HirExprKind::Constant(value) => self.reuse(value, level, span),
             HirExprKind::NilLit => Ok(ConstValue::Nil),
             HirExprKind::Tuple(items) if items.is_empty() => Ok(ConstValue::Void),
             HirExprKind::Tuple(items) => Ok(ConstValue::Tuple(self.values(items, level)?)),

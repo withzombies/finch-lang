@@ -423,32 +423,33 @@ pub(super) fn check_concat(left: bool, right: bool, shared: bool) {
     }
 }
 
-/// A pinned string on the right, as compiled code stores a text literal: the
-/// program has the one claim, which counts as shared.
-pub(super) fn check_literal(start: bool) {
+/// A text that the program holds until its end, on either side.
+pub(super) fn check_literal(on_the_left: bool) {
     let literal = string_from_str("\0");
     // SAFETY: The literal lasts until its final release here. The operation
-    // consumes the claim on the left operand.
+    // consumes the claim on the left operand, and nobody counts a literal.
     unsafe {
-        (*literal).header.count.store(-1, Relaxed);
-        (*literal).foreign_borrows.store(1, Relaxed);
-        let left = string_from_str(if start { "é" } else { "" });
-        let result = rt_string_concat(left, literal);
-        assert!(result != literal, "a literal stays with the program");
-        assert!(
-            (*literal).header.count.load(Relaxed) == -1,
-            "nobody counts a literal"
-        );
-        check_text(result, if start { "é\0" } else { "\0" }.as_bytes());
-        string_free_storage_only(result.cast());
-        check_text(literal, b"\0");
+        (*literal).header.count.store(finch_abi::UNCOUNTED, Relaxed);
+        if on_the_left {
+            let more = string_from_str("é");
+            let joined = rt_string_concat(literal, more);
+            assert!(joined != literal, "nobody can append to a literal");
+            check_text(joined, "\0é".as_bytes());
+            string_free_storage_only(joined.cast());
+            string_free_storage_only(more.cast());
+        } else {
+            let joined = rt_string_concat(core::ptr::null_mut(), literal);
+            assert!(joined == literal, "read a literal without a copy");
+        }
+        assert!((*literal).header.is_uncounted(), "nobody counts a literal");
+        assert!(string_as_str(literal) == "\0", "nobody changes a literal");
         string_free_storage_only(literal.cast());
         super::super::table::no_leak();
     }
     #[cfg(kani)]
     {
-        kani::cover!(start, "append a literal in place");
-        kani::cover!(!start, "copy a literal");
+        kani::cover!(on_the_left, "copy a literal to append to it");
+        kani::cover!(!on_the_left, "read a literal in place");
     }
 }
 

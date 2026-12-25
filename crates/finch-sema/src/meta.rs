@@ -1193,6 +1193,10 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
             b.hash(h);
         }
         HirExprKind::NilLit => 3u8.hash(h),
+        HirExprKind::Constant(value) => {
+            31u8.hash(h);
+            value.hash(h);
+        }
         HirExprKind::StringLit(s) => {
             4u8.hash(h);
             s.hash(h);

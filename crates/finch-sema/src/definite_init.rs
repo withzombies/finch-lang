@@ -843,6 +843,7 @@ impl<'a> InitChecker<'a> {
             | HirExprKind::BoolLit(_)
             | HirExprKind::NilLit
             | HirExprKind::StringLit(_)
+            | HirExprKind::Constant(_)
             | HirExprKind::ModuleLet(_)
             | HirExprKind::EnumUnit { .. }
             | HirExprKind::Error => {}

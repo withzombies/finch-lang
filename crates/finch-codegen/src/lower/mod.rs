@@ -24,7 +24,7 @@ mod traps;
 use std::collections::{HashMap, HashSet};
 
 use cranelift_codegen::ir::{AbiParam, Signature, types};
-use cranelift_module::{DataId, FuncId as ClifFuncId, Linkage, Module};
+use cranelift_module::{DataDescription, DataId, FuncId as ClifFuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 use finch_abi::{SupportedTarget, symbols};
 use finch_mir::{
@@ -38,7 +38,7 @@ use crate::abi::{
 use crate::descriptors::DescriptorTable;
 use crate::error::CodegenError;
 use crate::isa::{OptLevel, build_object_module, default_call_conv};
-use crate::layout::{LayoutCache, PTR_CLIF_TYPE, StorageRepr};
+use crate::layout::{LayoutCache, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr};
 use crate::lower::emit::{ClifOutput, static_buffer};
 
 /// Configuration options controlling MIR-to-object compilation.
@@ -118,6 +118,16 @@ pub struct CompiledObject {
     pub clif_ir: Option<String>,
 }
 
+/// What a word for the whole process holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ModuleSlot {
+    /// An atomic or service, by its declaration. Two of them can have the same
+    /// spelling or initial value.
+    State(i128),
+    /// A constant, by the function that makes it.
+    Constant(FuncId),
+}
+
 /// Shared module-level compilation state passed into function lowering.
 pub struct ModuleCodegen<'a> {
     pub mir: &'a MirModule,
@@ -129,9 +139,7 @@ pub struct ModuleCodegen<'a> {
     actor_bodies: HashMap<FuncId, ClifFuncId>,
     frame_costs: stack::FrameCosts,
     frame_captures: captures::FrameCaptures,
-    /// Process-lifetime cells keyed by declaration, including distinct
-    /// globals with the same spelling or initial value.
-    module_slots: HashMap<i128, DataId>,
+    module_slots: HashMap<ModuleSlot, DataId>,
     source_map: Option<&'a finch_diagnostics::SourceMap>,
     debug: Option<debug::DebugInfo<'a>>,
     traps: traps::TrapTable,
@@ -338,6 +346,20 @@ impl<'a> ModuleCodegen<'a> {
             self.func_abis.insert(mir_fn.id, abi);
         }
         Ok(())
+    }
+
+    /// A word for the whole process that starts empty.
+    fn module_slot(&mut self, slot: ModuleSlot) -> Result<DataId, CodegenError> {
+        if let Some(&cell) = self.module_slots.get(&slot) {
+            return Ok(cell);
+        }
+        let cell = self.object_module.declare_anonymous_data(true, false)?;
+        let mut data = DataDescription::new();
+        data.set_align(PTR_ALIGN as u64);
+        data.define_zeroinit(PTR_SIZE);
+        self.object_module.define_data(cell, &data)?;
+        self.module_slots.insert(slot, cell);
+        Ok(cell)
     }
 
     fn declare_string_literals(&mut self) -> Result<(), CodegenError> {

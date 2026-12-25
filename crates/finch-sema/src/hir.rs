@@ -84,12 +84,17 @@ pub struct ConstParts {
 
 impl ConstParts {
     /// Expressions for the values inside `ty`, a use of the declared type.
-    fn rebuild(&self, ty: &Ty, span: Span) -> Vec<HirExpr> {
+    fn rebuild(
+        &self,
+        ty: &Ty,
+        span: Span,
+        build: fn(&ConstValue, Ty, Span) -> HirExpr,
+    ) -> Vec<HirExpr> {
         let args = ty.nominal_args();
         let subst = self.params.iter().copied().zip(args).collect();
         self.values
             .iter()
-            .map(|(ty, value)| HirExpr::from_const(value, ty.substitute(&subst, None), span))
+            .map(|(ty, value)| build(value, ty.substitute(&subst, None), span))
             .collect()
     }
 }
@@ -1103,7 +1108,31 @@ impl HirExpr {
     /// Rebuild an expression from a folded constant with its contextual type.
     /// Aggregates must go through ordinary HIR lowering so their tags, fields
     /// and ownership all use the same layout as an explicit constructor.
+    /// The program makes a list or dictionary once.
     pub fn from_const(cv: &ConstValue, ty: Ty, span: Span) -> Self {
+        match cv {
+            ConstValue::Array(items) if items.is_empty() => Self::build_const(cv, ty, span),
+            ConstValue::Dict(entries) if entries.is_empty() => Self::build_const(cv, ty, span),
+            ConstValue::Array(_) | ConstValue::Dict(_) => Self {
+                kind: HirExprKind::Constant(Box::new(cv.clone())),
+                ty,
+                span,
+            },
+            _ => Self::rebuild(cv, ty, span, Self::from_const),
+        }
+    }
+
+    /// The expression that makes a constant, with everything in it.
+    pub fn build_const(cv: &ConstValue, ty: Ty, span: Span) -> Self {
+        Self::rebuild(cv, ty, span, Self::build_const)
+    }
+
+    fn rebuild(
+        cv: &ConstValue,
+        ty: Ty,
+        span: Span,
+        build: fn(&ConstValue, Ty, Span) -> Self,
+    ) -> Self {
         let kind = match cv {
             ConstValue::Void => HirExprKind::Tuple(vec![]),
             ConstValue::Bool(b) => HirExprKind::BoolLit(*b),
@@ -1121,7 +1150,7 @@ impl HirExpr {
                 let items = items.iter();
                 HirExprKind::ArrayLit(
                     items
-                        .map(|item| Self::from_const(item, (**element).clone(), span))
+                        .map(|item| build(item, (**element).clone(), span))
                         .collect(),
                 )
             }
@@ -1131,14 +1160,14 @@ impl HirExpr {
                 };
                 let entries = entries.iter().map(|(k, v)| {
                     (
-                        Self::from_const(k, (**key).clone(), span),
-                        Self::from_const(v, (**value).clone(), span),
+                        build(k, (**key).clone(), span),
+                        build(v, (**value).clone(), span),
                     )
                 });
                 HirExprKind::DictLit(entries.collect())
             }
             ConstValue::Struct { struct_def, parts } => {
-                let args = parts.rebuild(&ty, span);
+                let args = parts.rebuild(&ty, span, build);
                 let target = CallTarget::StructInit {
                     struct_def: *struct_def,
                     type_args: ty.nominal_args(),
@@ -1151,7 +1180,7 @@ impl HirExpr {
                 tag,
                 parts,
             } => {
-                let args = parts.rebuild(&ty, span);
+                let args = parts.rebuild(&ty, span, build);
                 let target = CallTarget::EnumVariant {
                     enum_def: *enum_def,
                     tag: *tag,
@@ -1166,7 +1195,7 @@ impl HirExpr {
                 let Ty::Optional(inner) = &ty else {
                     return Self::error(span);
                 };
-                HirExprKind::some(Self::from_const(value, (**inner).clone(), span))
+                HirExprKind::some(build(value, (**inner).clone(), span))
             }
             ConstValue::Tuple(items) => {
                 let Ty::Tuple(fields) = &ty else {
@@ -1179,7 +1208,7 @@ impl HirExpr {
                     items
                         .iter()
                         .zip(fields)
-                        .map(|(item, field)| Self::from_const(item, field.ty.clone(), span))
+                        .map(|(item, field)| build(item, field.ty.clone(), span))
                         .collect(),
                 )
             }
@@ -1216,6 +1245,8 @@ pub enum HirExprKind {
     BoolLit(bool),
     NilLit,
     StringLit(String),
+    /// A list or dictionary that the program makes once, see [`HirExpr::from_const`].
+    Constant(Box<ConstValue>),
     InterpolatedString(Vec<HirStringPart>),
     Local(LocalId),
     /// Caller relinquishes this whole binding when the argument is evaluated.

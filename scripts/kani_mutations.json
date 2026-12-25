@@ -4928,14 +4928,6 @@
     "expect": "lost the external owner"
   },
   {
-    "id": "string-concat-counts-literal",
-    "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "            if (*rhs).foreign_borrows.load(AtomicOrdering::Acquire) != 0 {\n                return string_from_str(more);",
-    "after": "            if (*rhs).foreign_borrows.load(AtomicOrdering::Acquire) > 1 {\n                return string_from_str(more);",
-    "harness": "kani_proofs::string::proof_string_concat_literal",
-    "expect": "a literal stays with the program"
-  },
-  {
     "id": "actor-read-forgets-fields",
     "path": "crates/finch-rt/src/arc/actors/search.rs",
     "before": "Found::All => self.graph.add(obj, &edges, State::Read),",
@@ -4993,5 +4985,53 @@
     "after": "Some(length) if head.starts_with(&MAGIC) || length == 0 || length < HEAD =>",
     "harness": "kani_proofs::batteries_sys::proof_packed_table_bounds",
     "expect": "a table is as long as its head says"
+  },
+  {
+    "id": "constant-is-retained",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "    } else if word == UNCOUNTED {\n        // It lasts",
+    "after": "    } else if word == 0 {\n        // It lasts",
+    "harness": "kani_proofs::arc::proof_arc_uncounted_object_is_never_written",
+    "expect": "only a constant is not counted"
+  },
+  {
+    "id": "constant-is-released",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "    } else if word == UNCOUNTED {\n        RcDecStep::KeepAlive",
+    "after": "    } else if word == UNCOUNTED {\n        RcDecStep::DestroyNow",
+    "harness": "kani_proofs::arc::proof_arc_uncounted_object_is_never_written",
+    "expect": "a constant is never freed"
+  },
+  {
+    "id": "literal-is-appended-to",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "        if try_demote_unique_cow_buffer(lhs) {\n            return append_to_unique(lhs, more);",
+    "after": "        if !lhs.is_null() {\n            return append_to_unique(lhs, more);",
+    "harness": "kani_proofs::string::proof_string_concat_literal",
+    "expect": "nobody can append to a literal"
+  },
+  {
+    "id": "constant-parts-stay-counted",
+    "path": "crates/finch-rt/src/arc/constant.rs",
+    "before": "            header.count.store(UNCOUNTED, Ordering::Relaxed);",
+    "after": "            if obj == made {\n                header.count.store(UNCOUNTED, Ordering::Relaxed);\n            }",
+    "harness": "kani_proofs::publication::proof_constant_publication",
+    "expect": "nobody counts its parts"
+  },
+  {
+    "id": "constant-replaces-the-first",
+    "path": "crates/finch-rt/src/arc/constant.rs",
+    "before": "            .compare_exchange(empty, made, Ordering::Release, Ordering::Relaxed)",
+    "after": "            .compare_exchange((*slot).load(Ordering::Relaxed), made, Ordering::Release, Ordering::Relaxed)",
+    "harness": "kani_proofs::publication::proof_constant_publication",
+    "expect": "the first constant stays"
+  },
+  {
+    "id": "constant-loser-keeps-marks",
+    "path": "crates/finch-rt/src/arc/constant.rs",
+    "before": "                (*obj).count.store(count, Ordering::Relaxed);",
+    "after": "                let _ = (obj, count);",
+    "harness": "kani_proofs::publication::proof_constant_publication",
+    "expect": "the second copy gets its counts back"
   }
 ]

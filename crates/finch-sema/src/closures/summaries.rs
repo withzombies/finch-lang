@@ -883,6 +883,7 @@ impl<'a> Summary<'a> {
             | HirExprKind::BoolLit(_)
             | HirExprKind::NilLit
             | HirExprKind::StringLit(_)
+            | HirExprKind::Constant(_)
             | HirExprKind::ModuleLet(_)
             | HirExprKind::FuncRef { receiver: None, .. }
             | HirExprKind::EnumUnit { .. }

@@ -240,6 +240,7 @@ runtime_symbols! {
     // Sync / Atomics / Mutex / Semaphore / Service / Internal Channel / Par Tasks
     RT_ATOMIC_NEW(I64) -> Ptr = "rt_atomic_new";
     RT_MODULE_ATOMIC(Ptr, I64) -> Ptr = "rt_module_atomic";
+    RT_CONSTANT_KEEP(Ptr, Ptr) = "rt_constant_keep", takes(1);
     RT_ATOMIC_READ(Ptr) -> I64 = "rt_atomic_read";
     RT_ATOMIC_STORE(Ptr, I64) = "rt_atomic_store";
     RT_ATOMIC_ADD(Ptr, I64) -> I64 = "rt_atomic_add";

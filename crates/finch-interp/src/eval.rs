@@ -18,7 +18,12 @@ impl<'m> Heap<'m> {
                 signed,
             } => Value::Int(Integer::literal(*value, *bits, *signed)?),
             MirConst::Float64(bits) => Value::Float(f64::from_bits(*bits)),
-            MirConst::String(s) => self.text(s.clone())?,
+            MirConst::String(s) => self.literal(s)?,
+            MirConst::IsMade(maker) => Value::Bool(self.constant_made_by(*maker).is_some()),
+            MirConst::Made(maker, _) => self
+                .constant_made_by(*maker)
+                .ok_or_else(|| invalid("a constant is read before it is made"))?
+                .clone(),
             MirConst::NullPtr => Value::Null,
             MirConst::FnPtr(id) => Value::Function(*id),
             MirConst::PackedFiles(symbol) => {
@@ -147,13 +152,6 @@ impl<'m> Heap<'m> {
                             .is_some_and(|id| frame.function.is_borrowed(id)) =>
                     {
                         frame.read(self, from)?.clone()
-                    }
-                    Rvalue::Use(Operand::Const(MirConst::String(text)))
-                        if dest
-                            .whole()
-                            .is_some_and(|id| frame.function.is_borrowed(id)) =>
-                    {
-                        self.literal(text)?
                     }
                     _ => self.eval(frame, value, dest)?,
                 };

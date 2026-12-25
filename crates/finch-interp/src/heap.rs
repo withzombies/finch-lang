@@ -55,6 +55,9 @@ impl Data {
     }
 }
 
+/// The claims on an object that the program holds until its end.
+const UNCOUNTED: usize = usize::MAX;
+
 struct Object {
     data: Data,
     strong: usize,
@@ -72,6 +75,7 @@ pub(crate) struct Heap<'m> {
     dead: Vec<Id>,
     dropping: Option<Id>,
     literals: BTreeMap<String, Value>,
+    constants: BTreeMap<FuncId, Value>,
 }
 
 impl<'m> Heap<'m> {
@@ -88,6 +92,7 @@ impl<'m> Heap<'m> {
             dead: Vec::new(),
             dropping: None,
             literals: BTreeMap::new(),
+            constants: BTreeMap::new(),
         }
     }
 
@@ -152,12 +157,38 @@ impl<'m> Heap<'m> {
         self.alloc(Data::Text(text))
     }
 
+    /// Nobody counts this value and what it holds any more.
+    fn keep(&mut self, value: &Value) -> Eval<()> {
+        let mut work = Vec::new();
+        value.visit_refs(&mut |id| work.push(id));
+        while let Some(id) = work.pop() {
+            let obj = self.object_mut(id)?;
+            if obj.strong != UNCOUNTED {
+                obj.strong = UNCOUNTED;
+                obj.data.references(&mut |child| work.push(child));
+            }
+        }
+        Ok(())
+    }
+
+    /// A list or dictionary that `maker` made is there until the program ends.
+    pub fn keep_constant(&mut self, maker: FuncId, value: Value) -> Eval<()> {
+        self.keep(&value)?;
+        self.constants.insert(maker, value);
+        Ok(())
+    }
+
+    pub fn constant_made_by(&self, maker: FuncId) -> Option<&Value> {
+        self.constants.get(&maker)
+    }
+
     /// A text that the program holds until its end.
     pub fn literal(&mut self, text: &str) -> Eval<Value> {
         if let Some(value) = self.literals.get(text) {
             return Ok(value.clone());
         }
         let value = self.text(text.to_owned())?;
+        self.keep(&value)?;
         self.literals.insert(text.to_owned(), value.clone());
         Ok(value)
     }
@@ -266,7 +297,11 @@ impl<'m> Heap<'m> {
         value.visit_refs(&mut |id| {
             if result.is_ok() {
                 self.retains += 1;
-                result = self.object_mut(id).map(|obj| obj.strong += 1);
+                result = self.object_mut(id).map(|obj| {
+                    if obj.strong != UNCOUNTED {
+                        obj.strong += 1;
+                    }
+                });
             }
         });
         result
@@ -294,6 +329,9 @@ impl<'m> Heap<'m> {
 
     fn decrement(&mut self, id: Id) -> Eval<()> {
         let obj = self.object_mut(id)?;
+        if obj.strong == UNCOUNTED {
+            return Ok(());
+        }
         obj.strong -= 1;
         if obj.strong == 0 && self.dropping != Some(id) {
             self.dead.push(id);
@@ -415,8 +453,15 @@ impl<'m> Heap<'m> {
     }
 
     pub fn check_empty(&mut self) -> Eval<()> {
-        for text in std::mem::take(&mut self.literals).into_values() {
-            self.release(&text)?;
+        let kept = |obj: &&Id| self.objects[obj].strong == UNCOUNTED;
+        for id in self
+            .objects
+            .keys()
+            .filter(kept)
+            .copied()
+            .collect::<Vec<_>>()
+        {
+            self.remove(id)?;
         }
         if self.next_drop()?.is_some() {
             return Err(invalid("pending Drop hook after program exit"));

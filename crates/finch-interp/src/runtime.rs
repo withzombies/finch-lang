@@ -3,7 +3,7 @@
 mod endian;
 
 use finch_abi::{builtins::BuiltinId, symbols::*};
-use finch_mir::MirType;
+use finch_mir::{FuncId, MirType};
 use finch_text::Field;
 use std::collections::BTreeMap;
 use unicode_normalization::UnicodeNormalization;
@@ -198,6 +198,11 @@ impl<'a> Runtime<'a> {
                 };
                 heap.retain(counter)?;
                 Ok(counter.clone())
+            }
+            (RT_CONSTANT_KEEP, [maker, made]) => {
+                let maker = FuncId::new(maker.signed_word()? as u32);
+                heap.keep_constant(maker, made.clone())?;
+                Ok(Void)
             }
             (RT_ATOMIC_NEW, [initial]) => heap.counter(dest, initial.signed_word()?),
             (RT_ATOMIC_READ, [counter]) => Ok(Value::int(*heap.counter_mut(counter)?)),

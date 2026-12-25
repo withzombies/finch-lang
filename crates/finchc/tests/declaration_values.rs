@@ -37,43 +37,43 @@ actor Desk { var count: Int = 0 }
 func now() -> Int { 1 }
 "#;
 
-/// A type, a constant of it, and whether a module binding can hold it.
-const ACCEPTED: &[(&str, &str, bool)] = &[
-    ("Int", "base * 7 - 2", true),
-    ("Int", "Int.max", true),
-    ("UInt8", "UInt8(base + 1)", true),
-    ("Int", "base.saturatingAdd(Int.max)", true),
-    ("Int8", "-128", true),
-    ("Float64", "-2.5", true),
-    ("Bool", "!(base == 7) && name != \"owl\"", true),
-    ("String", "name", true),
-    ("(Int, String)", "nested", true),
-    ("Int?", "nil", true),
-    ("Int??", ".some(nil)", true),
-    ("[Int]", "[]", true),
-    ("[Int]", "[180, 360, base]", false),
-    ("[[String]]", "[[], [name, \"owl\"]]", false),
-    ("[String: Int]", "[:]", true),
-    ("[Int: String]", "[1: \"one\"]", false),
-    ("[Limit: Int]", "[Limit(): 1]", false),
-    ("[Shade: Int]", "[.gray(2): 1]", false),
-    ("Shade", ".none", true),
-    ("Shade", "Shade.none", true),
-    ("Shade", ".gray(base)", true),
-    ("Shade", "Shade.mix(red: 1, blue: 2)", true),
-    ("Way<Int>", ".blocked(9)", true),
-    ("Way<String>", "Way<String>.open", true),
-    ("Result<Int, String>", ".err(name)", true),
-    ("Limit", "Limit()", true),
-    ("Limit", "Limit(name: \"strict\")", true),
-    ("Limit?", ".some(Limit(most: 1))", true),
-    ("Rates", "Rates()", false),
-    ("Rates", "Rates(sizes: [])", true),
-    ("Pair<Int, String>", "Pair(first: 1, second: \"b\")", true),
-    ("Pair<Int?, [Int]>", "Pair(first: nil, second: [])", true),
-    ("Bool", "Limit() == Limit(most: 5)", true),
-    ("Bool", "[1: 2, 3: 4] == [3: 4, 1: 2]", true),
-    ("Bool", "Shade.gray(1) == .gray(2)", true),
+/// A type and a constant of it.
+const ACCEPTED: &[(&str, &str)] = &[
+    ("Int", "base * 7 - 2"),
+    ("Int", "Int.max"),
+    ("UInt8", "UInt8(base + 1)"),
+    ("Int", "base.saturatingAdd(Int.max)"),
+    ("Int8", "-128"),
+    ("Float64", "-2.5"),
+    ("Bool", "!(base == 7) && name != \"owl\""),
+    ("String", "name"),
+    ("(Int, String)", "nested"),
+    ("Int?", "nil"),
+    ("Int??", ".some(nil)"),
+    ("[Int]", "[]"),
+    ("[Int]", "[180, 360, base]"),
+    ("[[String]]", "[[], [name, \"owl\"]]"),
+    ("[String: Int]", "[:]"),
+    ("[Int: String]", "[1: \"one\"]"),
+    ("[Limit: Int]", "[Limit(): 1]"),
+    ("[Shade: Int]", "[.gray(2): 1]"),
+    ("Shade", ".none"),
+    ("Shade", "Shade.none"),
+    ("Shade", ".gray(base)"),
+    ("Shade", "Shade.mix(red: 1, blue: 2)"),
+    ("Way<Int>", ".blocked(9)"),
+    ("Way<String>", "Way<String>.open"),
+    ("Result<Int, String>", ".err(name)"),
+    ("Limit", "Limit()"),
+    ("Limit", "Limit(name: \"strict\")"),
+    ("Limit?", ".some(Limit(most: 1))"),
+    ("Rates", "Rates()"),
+    ("Rates", "Rates(sizes: [])"),
+    ("Pair<Int, String>", "Pair(first: 1, second: \"b\")"),
+    ("Pair<Int?, [Int]>", "Pair(first: nil, second: [])"),
+    ("Bool", "Limit() == Limit(most: 5)"),
+    ("Bool", "[1: 2, 3: 4] == [3: 4, 1: 2]"),
+    ("Bool", "Shade.gray(1) == .gray(2)"),
 ];
 
 /// Code after the refused part and the reason.
@@ -192,7 +192,7 @@ fn natively(source: &str) -> String {
 
 /// Print one of the accepted values from each place, after a local.
 fn uses(i: usize, places: &mut String, body: &mut String) -> usize {
-    let (ty, value, in_binding) = ACCEPTED[i];
+    let (ty, value) = ACCEPTED[i];
     writeln!(
         places,
         "struct Field{i} {{ let value: {ty} = {value} }}\n\
@@ -202,22 +202,20 @@ fn uses(i: usize, places: &mut String, body: &mut String) -> usize {
     )
     .unwrap();
     writeln!(body, "    let local{i}: {ty} = {value}").unwrap();
-    let mut names = vec![
+    writeln!(
+        places,
+        "let binding{i}: {ty} = {value}\n\
+         impl Field{i} {{ static let shared: {ty} = {value} }}"
+    )
+    .unwrap();
+    let names = [
         format!("local{i}"),
         format!("Field{i}().value"),
         format!("parameter{i}()"),
         format!("payload{i}(.made())"),
+        format!("binding{i}"),
+        format!("Field{i}.shared"),
     ];
-    if in_binding {
-        writeln!(
-            places,
-            "let binding{i}: {ty} = {value}\n\
-             impl Field{i} {{ static let shared: {ty} = {value} }}"
-        )
-        .unwrap();
-        names.push(format!("binding{i}"));
-        names.push(format!("Field{i}.shared"));
-    }
     // A tuple has no `Debug`, so print its parts.
     let parts: &[&str] = if ty.starts_with('(') {
         &[".0", ".1"]
@@ -327,21 +325,6 @@ fn every_place_gives_the_reason_at_the_part_that_is_not_constant() {
     for (value, part, reason) in [
         ("now()", "now()", "`now` is a function"),
         ("Limit(most: now())", "now()", "`now` is a function"),
-        (
-            "[1, 2]",
-            "[1, 2]",
-            "a list would be built again at each read",
-        ),
-        (
-            "Rates()",
-            "Rates()",
-            "a list would be built again at each read",
-        ),
-        (
-            "(1, [2: 3])",
-            "[2: 3]",
-            "a dictionary would be built again at each read",
-        ),
     ] {
         for declaration in [
             format!("let value = {value}"),

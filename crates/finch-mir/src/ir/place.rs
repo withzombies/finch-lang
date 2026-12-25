@@ -128,6 +128,12 @@ pub enum MirConst {
     Float64(u64),
     /// UTF-8 string literal.
     String(String),
+    /// A list or dictionary that the program makes once, by the function that
+    /// makes it. Nobody counts it. Read it only after [`Self::IsMade`] was true
+    /// or after calling that function.
+    Made(FuncId, MirType),
+    /// Whether the constant that this function makes exists.
+    IsMade(FuncId),
     /// Null raw pointer / empty handle sentinel.
     NullPtr,
     /// Address of a direct MIR function.
@@ -166,7 +172,7 @@ impl MirConst {
     pub fn ty(&self) -> MirType {
         match self {
             Self::Void => MirType::Void,
-            Self::Bool(_) => MirType::Bool,
+            Self::Bool(_) | Self::IsMade(_) => MirType::Bool,
             Self::Int { bits, signed, .. } => MirType::Int {
                 bits: *bits,
                 signed: *signed,
@@ -179,7 +185,7 @@ impl MirConst {
                 bits: 64,
                 signed: true,
             },
-            Self::EmptyBuffer(ty) => ty.clone(),
+            Self::EmptyBuffer(ty) | Self::Made(_, ty) => ty.clone(),
         }
     }
 }

@@ -7,14 +7,14 @@ use std::mem::offset_of;
 
 use cranelift_codegen::ir::{BlockArg, InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
-use cranelift_module::{DataDescription, Module};
 use finch_abi::BufferHeader;
 use finch_abi::symbols::*;
-use finch_mir::{MirConst, MirModule, MirType, Operand};
+use finch_mir::{FuncId, MirConst, MirModule, MirType, Operand};
 
 use super::{Call, boundary, callbacks, dispatch_status, service, tasks, unless_cancelled};
 use crate::error::CodegenError;
 use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE, TypeLayout, align_up};
+use crate::lower::ModuleSlot;
 use crate::lower::emit::{load, load_ptr, store, store_const};
 use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
 use crate::lower::rvalue::store_value_at;
@@ -324,6 +324,7 @@ pub(super) fn lower(
 ) -> Result<bool, CodegenError> {
     match name {
         RT_MODULE_ATOMIC | RT_MODULE_SERVICE => module_handle(fl, fb, name, call)?,
+        RT_CONSTANT_KEEP => keep_constant(fl, fb, call)?,
         RT_ACTOR_ENTER => {
             let actor = call.word(fl, 0)?;
             let (&[.., site, len], Some(cancel)) =
@@ -408,6 +409,25 @@ fn length(
     call.finish(fl, fb, LoweredValue::Scalar(length))
 }
 
+/// A new constant goes into the slot of the function that made it.
+fn keep_constant(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    call: &Call<'_>,
+) -> Result<(), CodegenError> {
+    let [Operand::Const(MirConst::Int { value, .. }), _] = call.operands else {
+        let message = "a constant needs the function that makes it";
+        return Err(fl.invalid(message, call.span));
+    };
+    let cell = fl
+        .cg
+        .module_slot(ModuleSlot::Constant(FuncId::new(*value as u32)))?;
+    let cell = fl.data_addr(fb, cell);
+    let made = call.word(fl, 1)?;
+    fl.call_runtime(fb, RT_CONSTANT_KEEP, &[cell, made])?;
+    call.finish(fl, fb, LoweredValue::ZeroSized)
+}
+
 /// A module-level atomic or service lives in one cell for the whole process.
 /// The first use creates the object.
 fn module_handle(
@@ -420,18 +440,7 @@ fn module_handle(
         let message = "module handle needs a declaration and initializer";
         return Err(fl.invalid(message, call.span));
     };
-    let cell = if let Some(&cell) = fl.cg.module_slots.get(value) {
-        cell
-    } else {
-        let module = &mut fl.cg.object_module;
-        let cell = module.declare_anonymous_data(true, false)?;
-        let mut data = DataDescription::new();
-        data.set_align(PTR_SIZE as u64);
-        data.define_zeroinit(PTR_SIZE);
-        module.define_data(cell, &data)?;
-        fl.cg.module_slots.insert(*value, cell);
-        cell
-    };
+    let cell = fl.cg.module_slot(ModuleSlot::State(*value))?;
     let cell = fl.data_addr(fb, cell);
     let initializer = call.word(fl, 1)?;
     let handle = fl.runtime_value(fb, name, &[cell, initializer])?;

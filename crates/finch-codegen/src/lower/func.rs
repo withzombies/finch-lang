@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
     AbiParam, Block as ClifBlock, ExtFuncData, ExternalName, Inst, InstBuilder, LibCall,
     MemFlagsData, Signature, StackSlot, StackSlotData, StackSlotKind, Value, types,
@@ -22,7 +23,7 @@ use crate::layout::{
 use crate::lower::emit::{
     ClifOutput, data_addr, define_body, field_addr, load, load_ptr, store, store_const,
 };
-use crate::lower::{ModuleCodegen, rvalue, stmt, term};
+use crate::lower::{ModuleCodegen, ModuleSlot, rvalue, stmt, term};
 
 /// Storage backing one MIR local slot (`_N`) inside a Cranelift function.
 #[derive(Debug, Clone, Copy)]
@@ -469,6 +470,19 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
     /// Imports the address of static data.
     pub fn data_addr(&mut self, fb: &mut FunctionBuilder<'_>, id: DataId) -> Value {
         data_addr(&mut self.cg.object_module, fb, id)
+    }
+
+    /// Reads the constant that `maker` makes, or null before that. Acquire goes
+    /// with the release in `rt_constant_keep`.
+    fn made_constant(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        maker: finch_mir::FuncId,
+    ) -> Result<Value, CodegenError> {
+        let slot = self.cg.module_slot(ModuleSlot::Constant(maker))?;
+        let slot = self.data_addr(fb, slot);
+        let flags = MemFlagsData::trusted();
+        Ok(fb.ins().atomic_load(PTR_CLIF_TYPE, flags, slot))
     }
 
     /// Imports the address of a compiled function.
@@ -1050,6 +1064,13 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
             finch_mir::MirConst::FnPtr(fid) => {
                 let clif_id = self.cg.func_ids[fid];
                 LoweredValue::Scalar(self.func_addr(fb, clif_id))
+            }
+            finch_mir::MirConst::Made(maker, _) => {
+                LoweredValue::Scalar(self.made_constant(fb, *maker)?)
+            }
+            finch_mir::MirConst::IsMade(maker) => {
+                let made = self.made_constant(fb, *maker)?;
+                LoweredValue::Scalar(fb.ins().icmp_imm_s(IntCC::NotEqual, made, 0))
             }
             finch_mir::MirConst::PackedFiles(symbol) => {
                 let id = self.cg.object_module.declare_data(

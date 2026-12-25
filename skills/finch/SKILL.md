@@ -171,8 +171,8 @@ Details that commonly cost a compile:
   dictionaries, enum cases and structs with the generated initializer. Calls of functions,
   a handwritten `init`, classes and closures are rejected (E0301). Pass the value when you
   build it. Class and actor fields take any expression, which runs for each object.
-- A module `let` and a `static let` take the same constants, but no list or dictionary with
-  elements yet (E0405). Return the table from a function.
+- A module `let` and a `static let` take the same constants, also long lists and dictionaries
+  (E0405 for anything else). The program makes such a table once, and a read copies nothing.
 - `static let` cannot share its name with a case or a `static func` that can be called
   without arguments, also one of a trait (E0230). Choose another name.
 - `case line(width: Int = 1)` is made with `.line()`, never `.line` (E0351). A pattern

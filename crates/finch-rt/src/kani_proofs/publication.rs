@@ -410,8 +410,105 @@ pub(super) fn proof_publication_shared_leaves() {
     check_ancestor(false, false);
 }
 
+#[cfg(kani)]
+static ENDED: core::sync::atomic::AtomicPtr<ObjHeader> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+#[cfg(kani)]
+unsafe fn end_on_stack(obj: *mut ObjHeader) {
+    assert!(ENDED.load(Ordering::Relaxed).is_null(), "end one copy once");
+    ENDED.store(obj, Ordering::Relaxed);
+}
+
+/// A constant with one part. The part can be a constant itself, and another
+/// task can have filled the slot.
+fn keep_constant(part_is_kept: bool, overtaken: bool) {
+    use crate::arc::constant::rt_constant_keep;
+    use core::sync::atomic::AtomicPtr;
+    use finch_abi::UNCOUNTED;
+
+    let mut part = Link::new(&LEAF, core::ptr::null_mut());
+    if part_is_kept {
+        part.header.count.store(UNCOUNTED, Ordering::Relaxed);
+    }
+    let mut whole = Link::new(&CONTAINER, (&raw mut part).cast());
+    let whole_ptr = (&raw mut whole).cast::<ObjHeader>();
+    let mut other = Link::new(&LEAF, core::ptr::null_mut());
+    other.header.count.store(UNCOUNTED, Ordering::Relaxed);
+    let other_ptr = (&raw mut other).cast::<ObjHeader>();
+    let slot = AtomicPtr::new(if overtaken {
+        other_ptr
+    } else {
+        core::ptr::null_mut()
+    });
+    // SAFETY: This passes the only claim on `whole`. The objects and the slot
+    // stay on this stack frame until the checks end.
+    unsafe { rt_constant_keep(&slot, whole_ptr) };
+    let kept = slot.load(Ordering::Acquire);
+    if overtaken {
+        assert!(kept == other_ptr, "the first constant stays");
+        assert!(
+            part.word() == if part_is_kept { UNCOUNTED } else { -1 },
+            "the second copy gets its counts back"
+        );
+    } else {
+        assert!(kept == whole_ptr, "everybody finds the constant");
+        assert!(whole.word() == UNCOUNTED, "nobody counts a constant");
+        assert!(part.word() == UNCOUNTED, "nobody counts its parts");
+    }
+    assert!(other.word() == UNCOUNTED);
+    #[cfg(kani)]
+    {
+        let ended = ENDED.load(Ordering::Relaxed);
+        assert!(
+            ended
+                == if overtaken {
+                    whole_ptr
+                } else {
+                    core::ptr::null_mut()
+                },
+            "only a second copy ends"
+        );
+        kani::cover!(overtaken && !part_is_kept, "a second copy goes away");
+        kani::cover!(
+            overtaken && part_is_kept,
+            "a second copy with a constant in it"
+        );
+        kani::cover!(!overtaken && !part_is_kept, "a new constant");
+        kani::cover!(
+            !overtaken && part_is_kept,
+            "a constant with a constant in it"
+        );
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::destroy::destroy_object_iterative, end_on_stack)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::unlink_suspect_current, never_buffered)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, never_buffered)
+)]
+pub(super) fn proof_constant_publication() {
+    #[cfg(kani)]
+    keep_constant(kani::any(), kani::any());
+    // The tests of `arc::constant` end a second copy on the heap.
+    #[cfg(not(kani))]
+    for part_is_kept in [false, true] {
+        keep_constant(part_is_kept, false);
+    }
+}
+
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn smoke() {
+    proof_constant_publication();
     proof_publication_graph();
     proof_publication_roots();
     proof_publication_transfer();

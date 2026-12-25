@@ -388,6 +388,8 @@ pub fn format_const(module: &MirModule, c: &MirConst) -> String {
         MirConst::Float64(bits) => format!("const {}_f64", f64::from_bits(*bits)),
         MirConst::String(s) => format!("const {s:?}"),
         MirConst::NullPtr => "const null".to_owned(),
+        MirConst::Made(by, _) => format!("const made by {by}"),
+        MirConst::IsMade(by) => format!("const is made by {by}"),
         MirConst::PackedFiles(symbol) => format!("const files {symbol}"),
         MirConst::FnPtr(fid) => {
             if let Some(f) = module.function(*fid) {

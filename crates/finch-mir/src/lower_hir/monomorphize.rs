@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
+use finch_sema::hir::{ConstValue, HirExpr};
 use finch_sema::{DefId, FuncKind, HirFunction, Ty, TypeParamId, WellKnown};
 
 use crate::builder::MirBuilder;
@@ -43,6 +44,8 @@ pub enum MonoKey {
         slot: usize,
         requirement: u32,
     },
+    /// Makes a list or dictionary that the program names as a constant.
+    Constant { value: ConstValue, ty: Ty },
     /// Closure-ABI adapter wrapping a direct function `(env_ptr, params...) -> ret`.
     FuncRefWrapper {
         target: FuncId,
@@ -616,6 +619,39 @@ impl<'pkg> LowerCtx<'pkg> {
         fid
     }
 
+    /// The function that makes a constant and puts it into its slot. Equal
+    /// constants of one type share it.
+    pub(super) fn request_constant(&mut self, value: &ConstValue, ty: &Ty, span: Span) -> FuncId {
+        let key = MonoKey::Constant {
+            value: value.clone(),
+            ty: ty.clone(),
+        };
+        if let Some(&fid) = self.mono_funcs.get(&key) {
+            return fid;
+        }
+        let symbol = format!("constant${}", self.fresh_synthetic_id());
+        let fid = self.reserve_func(symbol, Vec::new(), MirType::Void, span);
+        self.mono_funcs.insert(key.clone(), fid);
+        self.worklist.push_back(PendingMono { func_id: fid, key });
+        fid
+    }
+
+    fn lower_constant_maker(&mut self, id: FuncId, value: &ConstValue, ty: Ty) {
+        let mut b = self.take_builder(id);
+        b.func_mut().is_cancellable = false;
+        let span = b.func().span;
+        let mut fl = FnLowerer::new(self, b, HashMap::new(), None, Ty::Void, false);
+        let made = fl.lower_expr(&HirExpr::build_const(value, ty.clone(), span));
+        let ty = fl.lower_ty(&ty);
+        let made = fl.b.save(made, ty, span);
+        let slot = Operand::const_i64(id.index() as i64);
+        let args = vec![slot, Operand::move_local(made)];
+        fl.emit_runtime_call(symbols::RT_CONSTANT_KEEP, args, None, span);
+        fl.b.return_value(Operand::const_void(), span);
+        let func = fl.b.finish();
+        self.module.functions[id.index()] = func;
+    }
+
     /// One adapter per concrete function and closure layout. An actor
     /// also reports its call site in wait diagnostics, so preserve that span.
     pub fn request_func_ref_wrapper(
@@ -808,6 +844,9 @@ impl<'pkg> LowerCtx<'pkg> {
                         method_def,
                         type_args,
                     );
+                }
+                MonoKey::Constant { value, ty } => {
+                    self.lower_constant_maker(item.func_id, &value, ty);
                 }
                 MonoKey::WitnessAdapter {
                     slot, requirement, ..

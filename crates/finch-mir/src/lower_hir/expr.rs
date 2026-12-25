@@ -61,6 +61,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             HirExprKind::NilLit => self.lower_nil(&expr.ty, span),
 
             HirExprKind::StringLit(s) => Operand::const_str(s.clone()),
+            HirExprKind::Constant(value) => self.lower_constant(value, &expr.ty, span),
 
             HirExprKind::InterpolatedString(parts) => match update(expr) {
                 Some(join) => {
@@ -352,6 +353,30 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.internal_error_operand("unresolved expression reached MIR", &expr.ty, span)
             }
         }
+    }
+
+    /// Make the constant if this is its first use, and read it.
+    fn lower_constant(&mut self, value: &ConstValue, ty: &Ty, span: Span) -> Operand {
+        let ty = self.resolve_ty(ty);
+        let maker = self.ctx.request_constant(value, &ty, span);
+        let [make, read] = [self.b.new_block(), self.b.new_block()];
+        let is_made = Operand::Const(MirConst::IsMade(maker));
+        let is_made = self.b.save(is_made, MirType::Bool, span);
+        self.b
+            .branch(Operand::copy_local(is_made), read, make, span);
+        self.b.switch_to_block(make);
+        self.b.call(
+            MirCallee::Direct(maker),
+            vec![],
+            None,
+            read,
+            None,
+            None,
+            false,
+            span,
+        );
+        self.b.switch_to_block(read);
+        Operand::Const(MirConst::Made(maker, self.lower_ty(&ty)))
     }
 
     fn lower_module_let(&mut self, def_id: DefId, expr_ty: &Ty, span: Span) -> Operand {

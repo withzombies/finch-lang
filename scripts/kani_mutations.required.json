@@ -101,6 +101,10 @@
     "cycle-retire-live",
     "cycle-retire-shared"
   ],
+  "kani_proofs::arc::proof_arc_uncounted_object_is_never_written": [
+    "constant-is-retained",
+    "constant-is-released"
+  ],
   "kani_proofs::arc::proof_arc_weak_control_block_state_machine": [
     "weak-table-shift"
   ],
@@ -1238,6 +1242,11 @@
     "array-private-edit-copies"
   ],
   "kani_proofs::string::proof_string_concat_literal": [
-    "string-concat-counts-literal"
+    "literal-is-appended-to"
+  ],
+  "kani_proofs::publication::proof_constant_publication": [
+    "constant-parts-stay-counted",
+    "constant-replaces-the-first",
+    "constant-loser-keeps-marks"
   ]
 }

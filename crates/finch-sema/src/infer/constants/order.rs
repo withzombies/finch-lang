@@ -115,19 +115,7 @@ fn evaluate_binding(ctx: &mut SemaContext, id: DefId, init: &HirExpr) {
         return;
     };
     match result {
-        Ok(value) => {
-            if let Some(kind) = collection(&value) {
-                // Other constants may still use the value, so that one
-                // mistake has one message.
-                slot.const_error = Some(ConstantError::Rejected(
-                    collection_span(init).unwrap_or(init.span),
-                    format!(
-                        "{kind} would be built again at each read, so this is not possible yet"
-                    ),
-                ));
-            }
-            slot.const_val = Some(value);
-        }
+        Ok(value) => slot.const_val = Some(value),
         Err(Fault::Reported) => slot.const_error = Some(ConstantError::Reported),
         Err(Fault::Refused { span, reason, .. }) => {
             slot.const_error = Some(ConstantError::Rejected(span, reason));
@@ -161,31 +149,6 @@ fn process_state(ctx: &SemaContext, init: &HirExpr, ty: &Ty) -> Option<ConstValu
         },
         _ => None,
     }
-}
-
-/// A list or dictionary anywhere in the value. An empty one costs nothing.
-fn collection(value: &ConstValue) -> Option<&'static str> {
-    match value {
-        ConstValue::Array(items) if !items.is_empty() => Some("a list"),
-        ConstValue::Dict(entries) if !entries.is_empty() => Some("a dictionary"),
-        _ => value.children().into_iter().find_map(collection),
-    }
-}
-
-fn collection_span(init: &HirExpr) -> Option<Span> {
-    let mut found = None;
-    visit_expr(init, &mut |expr: &HirExpr| {
-        let filled = match &expr.kind {
-            HirExprKind::ArrayLit(items) => !items.is_empty(),
-            HirExprKind::DictLit(entries) => !entries.is_empty(),
-            _ => false,
-        };
-        if filled {
-            found.get_or_insert(expr.span);
-        }
-        found.is_none()
-    });
-    found
 }
 
 fn evaluate_default(ctx: &mut SemaContext, node: Node, default: &HirExpr, bag: &mut DiagnosticBag) {

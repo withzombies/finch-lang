@@ -94,6 +94,7 @@ fn expr(value: &HirExpr, child: SemaLocalId) -> Next {
         | HirExprKind::BoolLit(_)
         | HirExprKind::NilLit
         | HirExprKind::StringLit(_)
+        | HirExprKind::Constant(_)
         | HirExprKind::EnumUnit { .. } => Next::Read,
         HirExprKind::Move { local, .. } if *local == child => Next::Waits,
         HirExprKind::Unary { operand, .. } => expr(operand, child),

@@ -339,6 +339,7 @@ impl<'a> Paths<'a> {
             | HirExprKind::BoolLit(_)
             | HirExprKind::NilLit
             | HirExprKind::StringLit(_)
+            | HirExprKind::Constant(_)
             | HirExprKind::Local(_)
             | HirExprKind::Move { .. }
             | HirExprKind::ModuleLet(_)

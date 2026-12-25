@@ -799,6 +799,7 @@ impl<'a> Checker<'a> {
             | HirExprKind::BoolLit(_)
             | HirExprKind::NilLit
             | HirExprKind::StringLit(_)
+            | HirExprKind::Constant(_)
             | HirExprKind::EnumUnit { .. }
             | HirExprKind::Error => Roots::new(),
         };
