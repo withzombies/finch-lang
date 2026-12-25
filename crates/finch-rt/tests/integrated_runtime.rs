@@ -109,6 +109,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             finch_rt::core_io::rt_test_case_progress as *const () as usize,
         ),
         (
+            symbols::RT_CONSTANT_KEEP,
+            finch_rt::arc::constant::rt_constant_keep as *const () as usize,
+        ),
+        (
             symbols::RT_MODULE_ATOMIC,
             finch_rt::sync::atomic::rt_module_atomic as *const () as usize,
         ),

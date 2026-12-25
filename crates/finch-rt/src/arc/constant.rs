@@ -60,8 +60,26 @@ pub unsafe extern "C" fn rt_constant_keep(slot: *const AtomicPtr<ObjHeader>, mad
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collections::array::{array_elem_ops_rc, rt_array_new, rt_array_push};
     use crate::collections::string::string_from_str;
     use std::sync::Barrier;
+
+    /// A list with two texts, the second one twice.
+    fn list() -> *mut ObjHeader {
+        let ops = array_elem_ops_rc();
+        let [one, two] = ["one", "two"].map(string_from_str);
+        // SAFETY: The list retains each text, and the claims of this function
+        // on them end here.
+        unsafe {
+            let mut list = rt_array_new(3, &ops);
+            for text in [&one, &two, &two] {
+                list = rt_array_push(list, core::ptr::from_ref(text).cast(), &ops);
+            }
+            rt_rc_dec(one.cast());
+            rt_rc_dec(two.cast());
+            list.cast()
+        }
+    }
 
     static SLOT: AtomicPtr<ObjHeader> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -71,8 +89,8 @@ mod tests {
         let seen: Vec<usize> = std::thread::scope(|scope| {
             let task = || {
                 start.wait();
-                // SAFETY: Each thread passes its own new text to one slot.
-                unsafe { rt_constant_keep(&SLOT, string_from_str("table").cast()) };
+                // SAFETY: Each thread passes its own new list to one slot.
+                unsafe { rt_constant_keep(&SLOT, list()) };
                 let kept = SLOT.load(Ordering::Acquire);
                 // SAFETY: The slot keeps the object for good.
                 unsafe {
