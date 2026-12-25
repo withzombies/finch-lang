@@ -1,0 +1,184 @@
+// `RETURNING`: SQLite makes the changes, gives the rows, and only then stores the changes. The
+// last step can still fail. A link names the test that a case is adapted from.
+
+import sql
+import tempfile
+
+let familySchema = """
+    CREATE TABLE parents (id INTEGER PRIMARY KEY);
+    CREATE TABLE children (id INTEGER PRIMARY KEY, parent INT REFERENCES parents (id) DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO parents VALUES (1);
+    """
+
+// Reads at most `stop` rows and returns their number.
+func readUpTo(_ db: SqliteDb, _ text: String, stop: Int) -> Result<Int, sql.SqlError> {
+    db.withRows(text, params: []) { rows in
+        var seen = 0
+        if stop == 0 { return .ok(0) }
+        for row in rows {
+            _ = row?
+            seen += 1
+            if seen == stop { return .ok(seen) }
+        }
+        return .ok(seen)
+    }
+}
+
+func isForeignKey<T>(_ result: Result<T, sql.SqlError>) -> Bool {
+    if case let .err(.constraint(violation)) = result { violation.sort == .foreignKey } else { false }
+}
+
+func inFolder(_ body: (String) -> Result<Void, sql.SqlError>) -> Result<Void, sql.SqlError> {
+    let done = tempfile.withTempDir { dir in .ok(body(dir.path())) }
+    return done.unwrapOr(.err(.decode("no folder for the test")))
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L3197
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L3417
+@Test
+func sqliteAReturnedRowIsNoSuccessIfItsCommitFails() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch(familySchema)?
+    let bad = "INSERT INTO children VALUES (1, 1), (2, 9) RETURNING id"
+    #expect(isForeignKey(db.query(bad, params: [])) && isForeignKey(db.execute(bad, params: [])) && isForeignKey(db.execBatch(bad)))
+    #expect(isForeignKey(sql.execBatch(db, "INSERT INTO children VALUES (?, 9) RETURNING id", batch: [[.int(1)], [.int(2)]])))
+    #expect(cellsOf(db, "SELECT count(*) FROM children") == .ok([[.int(0)]]))
+    // The statement before it stays, the one after it does not run.
+    #expect(isForeignKey(db.execBatch(f"INSERT INTO parents VALUES (3); {bad}; INSERT INTO parents VALUES (4)")))
+    #expect(cellsOf(db, "SELECT id FROM parents") == .ok([[.int(1)], [.int(3)]]))
+    return .ok(())
+}
+
+// A block that stops early must hear of it too, for a few rows and for more than one read.
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L3197
+@Test
+func sqliteABlockThatStopsEarlyLearnsThatNothingWasStored() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch(familySchema)?
+    for count in [2, 1000] {
+        let numbers = f"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < {count})"
+        for stop in [0, 1, 2, count + 1] {
+            let bad = readUpTo(db, f"{numbers} INSERT INTO children SELECT i, 9 FROM c WHERE true RETURNING id", stop: stop)
+            #expect(isForeignKey(bad))
+            #expect(cellsOf(db, "SELECT count(*) FROM children") == .ok([[.int(0)]]))
+            // With a parent all of them are stored, not only those that were read.
+            let good = readUpTo(db, f"{numbers} INSERT INTO children SELECT i, 1 FROM c WHERE true RETURNING id", stop: stop)
+            #expect(good == .ok(if stop < count { stop } else { count }))
+            #expect(db.execute("DELETE FROM children", params: []).map { done in done.rowsAffected } == .ok(count))
+        }
+    }
+    // The own error of a block comes first.
+    let own: Result<Int, sql.SqlError> = db.withRows("INSERT INTO children VALUES (1, 9) RETURNING id", params: []) { _ in .err(.decode("own")) }
+    #expect(own == .err(.decode("own")))
+    // An error in a row that nobody reads is no error of the call.
+    let overflow = "SELECT abs(n) FROM (SELECT 1 AS n UNION ALL SELECT -9223372036854775808)"
+    #expect(readUpTo(db, overflow, stop: 1) == .ok(1))
+    #expect(readUpTo(db, overflow, stop: 2) == .err(.syntax("integer overflow (SQLite error 1)")))
+    return .ok(())
+}
+
+// A reader of a file without WAL lets a writer do everything except store it.
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1415
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_sql_test.go#L115
+@Test
+func sqliteAWriteThatFindsTheFileLockedAtItsEndSaysSo() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let writer = open(f"{folder}/a.db")?
+        let reader = open(f"{folder}/a.db")?
+        _ = writer.execBatch("PRAGMA busy_timeout = 20; CREATE TABLE t (n INT); INSERT INTO t VALUES (1), (2)")?
+        let locked: sql.SqlError? = .some(.lockTimeout("database is locked (SQLite error 5)"))
+        let insert = "INSERT INTO t VALUES (3), (4) RETURNING n"
+        let many = "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 1000) INSERT INTO t SELECT i FROM c WHERE true RETURNING n"
+        #expect(reader.withRows("SELECT i.n FROM t, t AS i", params: []) { rows in .ok(()) } == .ok(()))
+        let blocked = reader.withRows(f"SELECT (SELECT count(*) FROM t), i FROM ({endless})", params: []) { rows in
+            for row in rows {
+                #expect((row?).intAt(0) == .ok(2))
+                #expect(writer.execute("INSERT INTO t VALUES (3)", params: []).err() == locked)
+                #expect(writer.query(insert, params: []).err() == locked && writer.execBatch(insert).err() == locked)
+                for stop in [0, 1, 9] { #expect(readUpTo(writer, insert, stop: stop).err() == locked) }
+                for stop in [1, 5000] { #expect(readUpTo(writer, many, stop: stop).err() == locked) }
+                // A reader does not wait, and sees none of it.
+                #expect(cellsOf(writer, "SELECT count(*) FROM t") == .ok([[.int(2)]]))
+                break
+            }
+            return .ok(())
+        }
+        #expect(blocked == .ok(()))
+        #expect(readUpTo(writer, insert, stop: 1) == .ok(1))
+        #expect(cellsOf(reader, "SELECT n FROM t") == .ok([[.int(1)], [.int(2)], [.int(3)], [.int(4)]]))
+        return .ok(())
+    }
+}
+
+func readAfter(_ reading: Semaphore, _ writer: SqliteDb) -> Result<Int, sql.SqlError> {
+    reading.acquire()
+    return readUpTo(writer, "INSERT INTO t VALUES (2), (3) RETURNING n", stop: 1)
+}
+
+// The same lock, but the reader ends while the writer still waits.
+@Test
+func sqliteAWriteThatFindsTheFileLockedAtItsEndWaits() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let writer = open(f"{folder}/a.db")?
+        let reader = open(f"{folder}/a.db")?
+        _ = writer.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1)")?
+        let reading = Semaphore(1)
+        reading.acquire()
+        par let written = readAfter(reading, writer)
+        let read = reader.withRows(f"SELECT (SELECT count(*) FROM t), i FROM ({endless})", params: []) { rows in
+            var seen = 0
+            for row in rows {
+                #expect((row?).intAt(0) == .ok(1))
+                if seen == 0 { reading.release() }
+                seen += 1
+                if seen == 20_000 { break }
+            }
+            return .ok(seen)
+        }
+        #expect(read == .ok(20_000))
+        #expect(written == .ok(1))
+        #expect(cellsOf(reader, "SELECT n FROM t") == .ok([[.int(1)], [.int(2)], [.int(3)]]))
+        return .ok(())
+    }
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L3315
+@Test
+func sqliteReturningCountsTheRowsOfEveryStatement() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (id INTEGER PRIMARY KEY, n INT)")?
+    let steps: [(String, [sql.SqlValue], Int)] = [
+        ("INSERT INTO t (n) VALUES (1), (2) RETURNING id", [], 2), ("INSERT INTO t (n) VALUES ($1), ($1), ($1) RETURNING id", [.int(3)], 3),
+        ("UPDATE t SET n = n + 1 WHERE n < ? RETURNING n", [.int(3)], 2), ("DELETE FROM t WHERE n > ? RETURNING *", [.int(2)], 4),
+        ("DELETE FROM t WHERE n > 100 RETURNING *", [], 0),
+    ]
+    for isInTransaction in [false, true] {
+        for (text, params, count) in steps {
+            let run = { (on: SqliteDb) -> Result<sql.QueryResult, sql.SqlError> in on.query(text, params: params) }
+            let result = if isInTransaction { sql.withTransaction(db, body: run)? } else { run(db)? }
+            #expect(result.rowsAffected == count && result.rows.count == count)
+        }
+        _ = db.execute("DELETE FROM t", params: [])?
+    }
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L3026
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/21.statement.get.js#L35
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/22.statement.all.js#L46
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/23.statement.iterate.js#L69
+@Test
+func sqliteAStatementWithReturningLeavesTheFileFree() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let first = open(f"{folder}/a.db")?
+        let second = open(f"{folder}/a.db")?
+        _ = first.execBatch("CREATE TABLE t (id INTEGER PRIMARY KEY, n INT); PRAGMA busy_timeout = 0")?
+        _ = second.execBatch("PRAGMA busy_timeout = 0")?
+        let insert = "INSERT INTO t (n) VALUES (1), (2) RETURNING id"
+        #expect(first.execute(insert, params: []).isOk && second.execute(insert, params: []).isOk)
+        #expect(cellsOf(first, insert) == .ok([[.int(5)], [.int(6)]]) && second.execBatch(insert).isOk)
+        #expect(readUpTo(first, insert, stop: 1) == .ok(1) && readUpTo(second, insert, stop: 0) == .ok(0))
+        #expect(cellsOf(first, "SELECT count(*), max(id) FROM t") == .ok([[.int(12), .int(12)]]))
+        return .ok(())
+    }
+}

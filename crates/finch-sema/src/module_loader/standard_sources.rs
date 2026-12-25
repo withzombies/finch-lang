@@ -282,6 +282,7 @@ standard_modules! {
         "sqlite/storage_tests",
         "sqlite/statement_tests",
         "sqlite/constraint_tests",
+        "sqlite/returning_tests",
     ],
     "http" => STD_HTTP [
         "http/http",

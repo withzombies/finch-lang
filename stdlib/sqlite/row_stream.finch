@@ -31,6 +31,14 @@ class SqliteRows {
     let first: Mutex<SqliteBlock?>
     // Whether SQLite has more rows.
     let isOpen: Atomic<Int>
+    // What failed after the rows of the last block, until the reader comes to it.
+    let failure: Mutex<SqliteFailure?> = Mutex(nil)
+}
+
+// The number that the runtime gave for an error, see `classifySqliteError`, and its text.
+struct SqliteFailure {
+    let code: Int
+    let text: String
 }
 
 // Some rows as the runtime encoded them, from `start` in `wire`.
@@ -49,7 +57,7 @@ impl SqliteDb {
         var own: E? = nil
         let result = self.statement(sqlText, refusing: .some(sql.stillReading())) {
             // A write has made all its changes when this returns.
-            let opened = self.untilUnlocked { rt_sqlite_rows_open(self.handle.dbId, bound.0, bound.1, session == .kept) }
+            let opened = self.untilUnlocked { lockedAtTheEnd(rt_sqlite_rows_open(self.handle.dbId, bound.0, bound.1, session == .kept)) }
             let rows = self.noting(opened.andThen { wire in SqliteRows.over(self.handle.dbId, wire) })?
             return scoped {
                 sql.lendRows(rows, for: session, mapError: mapError, body).mapError { error -> sql.SqlError in
@@ -88,7 +96,8 @@ impl SqliteRows {
 impl sql.RowReply for SqliteRows {
     func next() -> Result<sql.RowBlock?, sql.SqlError> {
         let first = self.first.withLock { first in (nil, first) }
-        if let block = first { return .ok(self.block(block)) }
+        if let block = first { return self.block(block) }
+        if let failure = self.takeFailure() { return .err(failure.error()) }
         if self.isOpen.read() == 0 { return .ok(nil) }
         let wire = rt_sqlite_rows_next(self.dbId, self.number, false)
         if wire.count < 2 || wire[0] == 0 {
@@ -97,11 +106,13 @@ impl sql.RowReply for SqliteRows {
         }
         let isLast = wire[1] == 0
         if isLast { self.close() }
-        return .ok(self.block(SqliteBlock(wire: wire, start: 2, isLast: isLast)))
+        return self.block(SqliteBlock(wire: wire, start: 2, isLast: isLast))
     }
 
-    // SQLite has made every change with its first row, so nothing has to be read.
+    // SQLite has made every change with its first row, so nothing has to be read. But the block
+    // may have stopped before the error that undid them.
     func finish() -> Result<Void, sql.SqlError> {
+        if let failure = self.takeFailure(), failure.undoesTheStatement() { return .err(failure.error()) }
         if self.isOpen.read() == 0 { return .ok(()) }
         self.close()
         let wire = rt_sqlite_rows_next(self.dbId, self.number, true)
@@ -112,32 +123,69 @@ impl sql.RowReply for SqliteRows {
 impl SqliteRows {
     func close() { _ = self.isOpen.add(-self.isOpen.read()) }
 
+    func takeFailure() -> SqliteFailure? { self.failure.withLock { failure in (nil, failure) } }
+
     // Nil for the end, if no rows and no error came with it.
-    func block(_ block: SqliteBlock) -> sql.RowBlock? {
-        // A count of 0 and no error.
-        if block.isLast && block.wire.count - block.start == 5 { return nil }
+    func block(_ block: SqliteBlock) -> Result<sql.RowBlock?, sql.SqlError> {
         let columns = self.columns
-        return .some(sql.RowBlock.of(size: block.wire.count) { decodeSqliteBlock(block, columns) })
+        let size = block.wire.count
+        if !block.hasFailed() {
+            if block.isLast && size - block.start == 5 { return .ok(nil) }
+            return .ok(.some(sql.RowBlock.of(size: size) { block.decode(columns) }))
+        }
+        var rows: [[sql.SqlValue]] = []
+        let failure = block.read(columns.count) { cells in rows = rows.appending(cells) }?
+        if rows.isEmpty, let failure = failure { return .err(failure.error()) }
+        self.failure.withLock { _ in (failure, ()) }
+        let values = rows
+        return .ok(.some(sql.RowBlock.of(size: size) { sql.DecodedRows.of(columns: columns, values: values) }))
     }
 }
 
-func decodeSqliteBlock(_ block: SqliteBlock, _ columns: [String]) -> sql.DecodedRows {
-    let r = bytes.ByteReader.fromBytes(block.wire)
-    _ = r.skip(block.start)
-    var values: [[sql.SqlValue]] = []
-    let problem = readSqliteRows(r, columns.count) { cells in values = values.appending(cells) }
-    return sql.DecodedRows.of(columns: columns, values: values, problem: problem.err())
+impl SqliteFailure {
+    func error() -> sql.SqlError { classifySqliteError(self.code, self.text) }
+
+    // Only a write can fail like this after its first row, when SQLite stores its changes: the
+    // file is locked, broken or full, or a deferred key has no match. Another error is about a
+    // row that nobody asked for.
+    func undoesTheStatement() -> Bool {
+        (self.code > 200 && self.code < 249) || [5, 10, 13, 19, 199].contains(self.code)
+    }
 }
 
-func readSqliteRows(_ r: bytes.ByteReader, _ columns: Int, _ each: ([sql.SqlValue]) -> Void) -> Result<Void, sql.SqlError> {
-    let count = Int(mapPack(r.readU32BE(), "truncated sqlite row count")?)
-    for _ in 0..<count {
-        var cells: [sql.SqlValue] = []
-        for _ in 0..<columns { cells = cells.appending(readWireValue(r)?) }
-        each(cells)
+impl SqliteBlock {
+    // The runtime ends a block with 0 or with the number and the text of an error.
+    func hasFailed() -> Bool { self.isLast && self.wire[self.wire.count - 1] != 0 }
+
+    func decode(_ columns: [String]) -> sql.DecodedRows {
+        var values: [[sql.SqlValue]] = []
+        let problem = self.read(columns.count) { cells in values = values.appending(cells) }
+        return sql.DecodedRows.of(columns: columns, values: values, problem: problem.err())
     }
-    let code = Int(mapPack(r.readU8(), "truncated sqlite block end")?)
-    if code == 0 { return .ok(()) }
-    let text = mapPack(r.readExact(r.remaining()), "truncated sqlite error")?
-    return .err(classifySqliteError(code, String.fromUtf8Lossy(text)))
+
+    func read(_ columns: Int, _ each: ([sql.SqlValue]) -> Void) -> Result<SqliteFailure?, sql.SqlError> {
+        let r = bytes.ByteReader.fromBytes(self.wire)
+        _ = r.skip(self.start)
+        let count = Int(mapPack(r.readU32BE(), "truncated sqlite row count")?)
+        for _ in 0..<count {
+            var cells: [sql.SqlValue] = []
+            for _ in 0..<columns { cells = cells.appending(readWireValue(r)?) }
+            each(cells)
+        }
+        let code = Int(mapPack(r.readU8(), "truncated sqlite block end")?)
+        if code == 0 { return .ok(nil) }
+        let text = mapPack(r.readExact(r.remaining()), "truncated sqlite error")?
+        return .ok(.some(SqliteFailure(code: code, text: String.fromUtf8Lossy(text))))
+    }
+}
+
+// A write with RETURNING can find the file locked only when it stores its changes, after its
+// rows. SQLite has undone it and nobody has seen a row, so this gives the answer of a statement
+// that was refused at the start, and the caller tries again.
+func lockedAtTheEnd(_ wire: [UInt8]) -> [UInt8] {
+    if wire.isEmpty || wire[0] == 0 || wire[wire.count - 1] == 0 { return wire }
+    guard case let .ok(rows) = SqliteRows.over(0, wire), let block = rows.first.withLock({ first in (nil, first) }) else { return wire }
+    guard case let .ok(.some(failure)) = block.read(rows.columns.count, { _ in () }), failure.code == Int(SQL_LOCKED) else { return wire }
+    let start: [UInt8] = [0, SQL_LOCKED]
+    return start.appending(contentsOf: failure.text.utf8.toArray())
 }
