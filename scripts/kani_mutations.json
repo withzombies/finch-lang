@@ -2985,7 +2985,8 @@
     "before": "return unsafe { try_unlink_suspect_current(buf.cast::<ObjHeader>()) };",
     "after": "return true;",
     "harness": "kani_proofs::arc::proof_arc_buffer_cow_exclusivity_and_demotion",
-    "expect": "an edit in place needs the only claim, on no suspect list"
+    "expect": "an edit in place needs the only claim, on no suspect list",
+    "related": ["an edited buffer is on no suspect list"]
   },
   {
     "id": "unlink-suspect-of-another-list",
@@ -4962,8 +4963,8 @@
   {
     "id": "array-private-edit-copies",
     "path": "crates/finch-rt/src/arc/header.rs",
-    "before": "    if word == 1 {\n        return true;\n    }\n    if word == -1 {\n        // Acquire load of `-1`",
-    "after": "    if word == 1 {\n        return false;\n    }\n    if word == -1 {\n        // Acquire load of `-1`",
+    "before": "        }\n        return true;\n    }\n    if buf_ref.header.is_buffered() {",
+    "after": "        }\n        return false;\n    }\n    if buf_ref.header.is_buffered() {",
     "harness": "kani_proofs::array::edit::proof_array_direct_edit",
     "expect": "lost the external owner"
   },
