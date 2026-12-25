@@ -1,0 +1,72 @@
+@Test import decimal
+
+func dec(_ text: String) -> Decimal {
+    let parsed = Decimal.parse(text)
+    precondition(parsed.isOk)
+    return parsed.unwrapOr(Decimal.zero())
+}
+
+// A sum has the larger scale of its sides, in either order. Finch holds 28
+// digits where rust-decimal holds 96 bits, and refuses a 29th instead of
+// rounding the sum.
+// https://github.com/paupino/rust-decimal/blob/e50f9eada3f43994a829b44b6ab81aa2db5c2f57/tests/decimal_tests/arithmetic.rs#L38
+@Test
+func sumsKeepTheLargerScaleInEitherOrder() {
+    let rows = [("0", "0", "0"), ("0", "-0", "0"), ("-0", "-0", "0"), ("2", "3", "5"),
+                ("2454495034", "3451204593", "5905699627"),
+                ("24544.95034", "0.3451204593", "24545.2954604593"), ("0.1", "0.1", "0.2"),
+                ("0.10", "0.1", "0.20"), ("0.1", "-0.1", "0.0"), ("0", "1.001", "1.001"), ("2", "-3", "-1"),
+                ("-2", "3", "1"), ("-2", "-3", "-5"), ("3", "-2", "1"), ("-3", "2", "-1"),
+                ("1.234", "2.4567", "3.6907")]
+    for (a, b, expected) in rows {
+        #expect(f"{dec(a) + dec(b)}" == expected)
+        #expect(f"{dec(b) + dec(a)}" == expected)
+    }
+    let long = "11.815126050420168067226890757"
+    #expect(Decimal.parse(long) == .err(.tooManyDigits(long)))
+    #expect(dec("1.815126050420168067226890757").checkedAdd(dec("0.6386554621848739495798319328")) == nil)
+}
+
+// Finch gives exactly the scale asked for, so 6.1 at two places is 6.10.
+// Equal values of two scales round and compare alike.
+// https://github.com/paupino/rust-decimal/blob/e50f9eada3f43994a829b44b6ab81aa2db5c2f57/tests/decimal_tests/rounding.rs#L73
+@Test
+func tiesGoToTheEvenDigit() {
+    let rows = [("6.12345", 2, "6.12"), ("6.126", 2, "6.13"), ("-6.126", 2, "-6.13"), ("6.5", 0, "6"),
+                ("7.5", 0, "8"), ("1.2250", 2, "1.22"), ("1.2252", 2, "1.23"), ("1.2249", 2, "1.22"),
+                ("0.0000", 2, "0.00"), ("0.6666666666666666666666666666", 2, "0.67"), ("1.40", 0, "1"),
+                ("2.60", 0, "3")]
+    for (text, places, expected) in rows {
+        #expect(f"{dec(text).round(scale: places, mode: .halfEven)}" == expected)
+    }
+    #expect(f"{dec("6.1").round(scale: 2, mode: .halfEven)}" == "6.10")
+    // https://github.com/shopspring/decimal/blob/a5eee101f66d97f2d1bde1b6d1ebea3a93897354/decimal_test.go#L4647
+    let short = Decimal.of(units: 25, scale: 1)
+    let long = Decimal.of(units: 250, scale: 2)
+    #expect(short == long)
+    #expect(short.round(scale: 0, mode: .halfEven) == Decimal(2))
+    #expect(long.round(scale: 0, mode: .halfEven) == Decimal(2))
+    // https://github.com/shopspring/decimal/blob/a5eee101f66d97f2d1bde1b6d1ebea3a93897354/decimal_test.go#L3120
+    let a = Decimal(1_234_000)
+    let c = Decimal(12_340_000)
+    #expect(a == dec("1234000.0") && a != c && c > a && !(a > c) && a >= a && a < c && a <= c && !(c <= a))
+    #expect(Decimal(123_000) > Decimal(-123_400) && Decimal(123_000) < Decimal(123_400))
+}
+
+// CPython compares the hash with that of the equal integer. Finch promises
+// only that equal decimals hash alike, whatever their scale and sign of zero.
+// https://github.com/python/cpython/blob/cd85e0a16569ed0a9e4e4e41f8a0dbcc8332e055/Lib/test/test_decimal.py#L1912
+@Test
+func equalDecimalsOfTwoScalesAreOneKey() {
+    var seen: [Decimal: String] = [:]
+    for text in ["-1", "0", "10", "-23", "2.5", "112390.625", "-0.515625", "18446744078004518911"] {
+        seen[dec(text)] = text
+    }
+    let rows = [("-1.0", "-1"), ("-0", "0"), ("0.00", "0"), ("-0.000", "0"), ("10.0", "10"),
+                ("-23.00000", "-23"), ("2.50", "2.5"), ("112390.6250", "112390.625"),
+                ("-0.5156250", "-0.515625"), ("18446744078004518911.000", "18446744078004518911")]
+    for (text, key) in rows {
+        #expect(seen[dec(text)] == .some(key))
+    }
+    #expect(seen.count == 8 && seen[dec("2.51")] == nil)
+}

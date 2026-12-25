@@ -1,0 +1,193 @@
+// Calculate with amounts of money that know their currency. A sum of two
+// currencies stops the program, as an overflow of an `Int` does, and an
+// amount keeps all its digits until you round it.
+//
+// ```finch
+// import money
+//
+// func main() -> Result<Void, DecimalError> {
+//     let eur = money.Currency.eur
+//     let price = money.Money(Decimal.parse("19.99")?, eur)
+//     let tax = price.scaled(by: Decimal.parse("0.0725")?).rounded()
+//     precondition(f"{tax} {price + tax}" == "1.45 EUR 21.44 EUR")
+//     precondition(price.checkedAdd(money.Money(Decimal(5), money.Currency.usd)) == nil)
+//     precondition(price.minorUnits() == .ok(1999))
+//     return .ok(())
+// }
+// ```
+
+import bignum
+
+/// Why an amount or a currency was refused.
+pub enum MoneyError: Equatable, Debug {
+    /// No currency of ISO 4217 has this code, or the code or the digits of
+    /// another currency are not allowed.
+    case unknownCurrency(String)
+    /// The amount has more digits than the smallest unit. Round it first.
+    case tooPrecise(Money)
+    /// The amount in the smallest unit does not fit in an `Int`.
+    case tooLarge(Money)
+}
+
+impl Display for MoneyError {
+    func description() -> String {
+        match self {
+            case let .unknownCurrency(code) => f"unknown currency {code!r}"
+            case let .tooPrecise(amount) => f"{amount} has more digits than its currency. Round it first"
+            case let .tooLarge(amount) => f"{amount} is too large to count in its smallest unit"
+        }
+    }
+}
+
+/// An amount with its currency. It never rounds by itself: only `rounded`,
+/// `split`, `allocate`, `converted` and `minorUnits` look at the digits of
+/// the currency.
+pub struct Money: Equatable, Hashable {
+    /// The amount, with all the digits it was given.
+    pub let amount: Decimal
+    /// The currency of the amount.
+    pub let currency: Currency
+}
+
+impl Money {
+    /// `amount` in `currency`.
+    pub init(_ amount: Decimal, _ currency: Currency) {
+        self.amount = amount
+        self.currency = currency
+    }
+
+    /// An amount from a count of the smallest unit, as Stripe and Square
+    /// send it: `1999` is 19.99 EUR, and `3000` is 3000 JPY.
+    pub static func of(minor units: Int, _ currency: Currency) -> Money {
+        Money(Decimal.of(units: units, scale: currency.digits()), currency)
+    }
+
+    /// An amount from a count of a unit with `digits` places, for a service
+    /// whose list differs from ISO 4217. Stripe sends the Icelandic krona
+    /// with two.
+    pub static func of(minor units: Int, digits: Int, _ currency: Currency) -> Money {
+        Money(Decimal.of(units: units, scale: digits), currency)
+    }
+
+    /// The amount as a count of the smallest unit. `.tooPrecise` if it has
+    /// more digits than the currency, so nothing is rounded without a word.
+    pub func minorUnits() -> Result<Int, MoneyError> {
+        self.minorUnits(digits: self.currency.digits())
+    }
+
+    /// The amount as a count of a unit with `digits` places.
+    pub func minorUnits(digits: Int) -> Result<Int, MoneyError> {
+        if self.amount.normalized().scaleValue() > digits { return .err(.tooPrecise(self)) }
+        guard let units = self.amount.checkedMultiply(powerOfTen(digits))?.toInt(rounding: .down) else {
+            return .err(.tooLarge(self))
+        }
+        return .ok(units)
+    }
+
+    /// The sum, or `nil` for two currencies and for a sum of more than 28
+    /// digits. Use it where the currency comes from outside.
+    pub func checkedAdd(_ other: Money) -> Money? {
+        if self.currency != other.currency { return nil }
+        guard let sum = self.amount.checkedAdd(other.amount) else { return nil }
+        return .some(Money(sum, self.currency))
+    }
+
+    /// The difference, or `nil` for two currencies and for more than 28 digits.
+    pub func checkedSubtract(_ other: Money) -> Money? {
+        self.checkedAdd(other.negated())
+    }
+
+    /// The sum, which `+` calls. Stops the program for two currencies and
+    /// for a sum of more than 28 digits.
+    pub func adding(_ other: Money) -> Money {
+        precondition(self.currency == other.currency)
+        return Money(self.amount + other.amount, self.currency)
+    }
+
+    /// The difference, which `-` calls. Stops the program for two
+    /// currencies and for more than 28 digits.
+    pub func subtracting(_ other: Money) -> Money {
+        precondition(self.currency == other.currency)
+        return Money(self.amount - other.amount, self.currency)
+    }
+
+    /// The same amount with the other sign, which unary `-` calls.
+    pub func negated() -> Money {
+        Money(-self.amount, self.currency)
+    }
+
+    /// The amount times `factor`, exact: 19.99 EUR by 0.0725 is 1.449275
+    /// EUR. Stops the program if the product needs more than 28 digits.
+    pub func scaled(by factor: Decimal) -> Money {
+        Money(self.amount * factor, self.currency)
+    }
+
+    /// The amount with the digits of its currency: 1.449275 EUR becomes
+    /// 1.45 EUR, and 1.5 JPY becomes 2 JPY.
+    pub func rounded(_ mode: bignum.RoundingMode = .halfEven) -> Money {
+        Money(self.amount.round(scale: self.currency.digits(), mode: mode), self.currency)
+    }
+
+    /// The amount in another currency at `rate`, rounded to its digits.
+    /// There is no table of rates: the caller brings the rate.
+    pub func converted(to currency: Currency, rate: Decimal, rounding: bignum.RoundingMode) -> Money {
+        Money(self.amount.multiplied(by: rate, scale: currency.digits(), rounding: rounding), currency)
+    }
+}
+
+impl Additive for Money {
+    func adding(_ other: Money) -> Money {
+        self.adding(other)
+    }
+
+    func subtracting(_ other: Money) -> Money {
+        self.subtracting(other)
+    }
+}
+
+impl Signed for Money {
+    func negated() -> Money {
+        self.negated()
+    }
+}
+
+impl Display for Money {
+    /// The amount, a space and the code: `19.99 EUR`.
+    func description() -> String {
+        f"{self.amount} {self.currency}"
+    }
+}
+
+impl Debug for Money {
+    func debugDescription() -> String {
+        f"Money({self.amount} {self.currency})"
+    }
+}
+
+impl Encode for Money {
+    /// `{"amount":"19.99","currency":"EUR"}`.
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        MoneyRecord(amount: self.amount, currency: self.currency).encode(to: encoder)
+    }
+}
+
+impl Decode for Money {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Money, DecodeError> {
+        let record = MoneyRecord.decode(from: decoder)?
+        return .ok(Money(record.amount, record.currency))
+    }
+}
+
+// The form in JSON. `Money` has an initializer of its own, so the fields
+// are read through this record.
+struct MoneyRecord: Encode, Decode {
+    let amount: Decimal
+    let currency: Currency
+}
+
+// One followed by `places` zeros.
+func powerOfTen(_ places: Int) -> Decimal {
+    var power = Decimal(1)
+    for _ in 0..<places { power *= Decimal(10) }
+    return power
+}

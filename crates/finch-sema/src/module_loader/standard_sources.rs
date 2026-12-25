@@ -176,6 +176,14 @@ standard_modules! {
         "bignum/decimal_tests",
         "bignum/operators_tests",
     ],
+    "decimal" => STD_DECIMAL [
+        "decimal/decimal",
+        "decimal/arithmetic",
+        "decimal/convert",
+        "decimal/limbs",
+        "decimal/decimal_tests",
+    ],
+    "money" => STD_MONEY ["money/money", "money/currency", "money/shares", "money/money_tests"],
     "datetime" => STD_DATETIME [
         "datetime/datetime",
         "datetime/date",

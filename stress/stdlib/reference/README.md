@@ -1,8 +1,8 @@
 # Standard library tests from other projects
 
-The 52 importable modules and the prelude each have three test groups
+The 54 importable modules and the prelude each have three test groups
 inspired by three different projects. `sync` has three more for its cache,
-and `http` has seven more for forms with files and for ranges. The 169 groups draw on 70
+and `http` has seven more for forms with files and for ranges. The 175 groups draw on 75
 upstream repositories. The tables follow the [API index](../../../guide/src/api/index.md).
 Open a module to see its Finch assertions and the exact upstream test
 file, revision and line above each `@Test`. The projects in a row appear
@@ -74,6 +74,8 @@ also compare generated inputs against independent implementations.
 | --- | --- | --- |
 | [`math`](math.finch) | CPython, Go, .NET | Absolute tolerance, unordered NaNs, signed zeros |
 | [`bignum`](bignum.finch) | Go, num-bigint, CPython | Remainder signs, exact multiples, equivalent decimal keys |
+| [`decimal`](decimal.finch) | rust-decimal, shopspring/decimal, CPython | Sums of two scales, ties to the even digit, equal keys of two scales |
+| [`money`](money.finch) | Money for PHP, Joda-Money, Dinero.js | Shares that add up, two currencies, the odd cent |
 | [`bits`](bits.finch) | Go, CPython, .NET | Runs of bits, powers of two, complementary masks |
 | [`random`](random.finch) | Go, CPython, rand | Shuffle state, sampling by position, uneven populations |
 | [`uuid`](uuid.finch) | Swift Foundation, uuid-rs, CPython | Case normalization, version bits, network byte order |

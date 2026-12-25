@@ -28,7 +28,7 @@ In this example, `String` and `precondition` come from the prelude.
 
 | I want to… | Start here |
 | --- | --- |
-| Pick a data type | [Numbers](primitives-and-math.md), [collections](collections.md), [optionals and errors](option-and-result.md) |
+| Pick a data type | [Numbers](primitives-and-math.md), [decimals and money](decimal-and-money.md), [collections](collections.md), [optionals and errors](option-and-result.md) |
 | Work with text | [Unicode](strings.md), [formatting](fmt.md), [terminal output](term.md) |
 | Process a sequence | [Ranges](ranges.md), [iterators](binary-and-bignum.md#composable-sequence-algorithms-import-iter), [streams](streams.md) |
 | Share work safely | [Choosing a struct, class or actor](../choosing-a-type.md), [tasks](tasks.md), [locks](sync.md) |

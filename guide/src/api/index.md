@@ -19,6 +19,8 @@ walk through complete tasks and explain how to choose between modules.
 
 - [`math`](math.md) — Round numbers and use checked, saturating or modular arithmetic.
 - [`bignum`](bignum.md) — Calculate with integers and decimals that exceed fixed widths.
+- [`decimal`](decimal.md) — Calculate with exact decimal numbers of up to 28 digits.
+- [`money`](money.md) — Calculate with amounts of money that know their currency.
 - [`bits`](bits.md) — Count the set bits of a binary value.
 - [`random`](random.md) — Pick, shuffle and sample with a seeded random source.
 - [`uuid`](uuid.md) — Create, parse and format UUIDs.

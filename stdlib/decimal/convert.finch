@@ -1,0 +1,69 @@
+// Move a `Decimal` to and from the other numbers. Every way that can lose
+// digits says so in its name or returns an optional.
+//
+// ```finch
+// func main() {
+//     precondition(Decimal.nearest(to: 0.1 + 0.2, scale: 2) == .some(Decimal.of(units: 30, scale: 2)))
+//     precondition(Decimal.of(units: 1999, scale: 2).toInt(rounding: .down) == .some(19))
+//     precondition(Decimal.of(units: 5, scale: 1).toFloat() == 0.5)
+// }
+// ```
+
+import bignum
+import strings
+
+impl Decimal {
+    /// The decimal with `scale` places nearest to the shortest text that
+    /// reads back as `value`. A tie goes to the even digit. `nil` for NaN,
+    /// for an infinity and for a number of more than 28 digits.
+    pub static func nearest(to value: Float64, scale: Int) -> Decimal? {
+        precondition(scale >= 0 && scale <= Decimal.maxDigits)
+        if value.isNaN || value.isInfinite { return nil }
+        guard case let .ok(exact) = bignum.BigDecimal.parse(f"{value}") else { return nil }
+        guard let rounded = exact.checkedRound(scale: scale, mode: .halfEven) else { return nil }
+        return Decimal.fromBig(rounded)
+    }
+
+    /// The same number, or `nil` if it has more than 28 digits or more than
+    /// 28 places after the point.
+    pub static func fromBig(_ value: bignum.BigDecimal) -> Decimal? {
+        if let same = Decimal.fromBigScale(value) { return .some(same) }
+        // Zeros at the end may go, as in a sum.
+        return Decimal.fromBigScale(value.normalized())
+    }
+
+    static func fromBigScale(_ value: bignum.BigDecimal) -> Decimal? {
+        let scale = value.scaleValue()
+        if scale < 0 || scale > Decimal.maxDigits { return Decimal.parse(value.toString()).ok() }
+        let unscaled = value.unscaledValue()
+        guard case let .ok(digits) = Decimal.parse(unscaled.abs().toString()) else { return nil }
+        return .some(Decimal(limbs: digits.limbs(), scale: scale, negative: unscaled.signum() < 0))
+    }
+
+    /// The same number as a `bignum.BigDecimal`, with the same scale.
+    pub func toBig() -> bignum.BigDecimal {
+        bignum.BigDecimal.parse(self.description()).unwrapOr(bignum.BigDecimal.zero())
+    }
+
+    /// The whole number after rounding by `rounding`, or `nil` if it is
+    /// outside the range of `Int`.
+    pub func toInt(rounding: bignum.RoundingMode) -> Int? {
+        let whole = self.round(scale: 0, mode: rounding)
+        if whole.hi != 0 { return nil }
+        let size = (UInt64(whole.mid) << 32) | UInt64(whole.lo)
+        if size <= INT_MAX_SIZE {
+            let value = Int(truncatingIfNeeded: size)
+            return .some(if whole.isNegative() { -value } else { value })
+        }
+        // One more than `Int.max` is the size of `Int.min`.
+        if whole.isNegative() && size == INT_MAX_SIZE + 1 { return .some(Int.min) }
+        return nil
+    }
+
+    /// The nearest `Float64`. Most decimals have no exact one.
+    pub func toFloat() -> Float64 {
+        strings.parseFloat64(self.description()) ?? 0.0
+    }
+}
+
+let INT_MAX_SIZE: UInt64 = 9_223_372_036_854_775_807

@@ -1,0 +1,152 @@
+// The digits of a `Decimal`: a whole number below 2^96 in three parts of
+// 32 bits. Each part sits in a `UInt64`, so that a sum or a product of two
+// parts fits without a carry flag. Nothing here is public.
+//
+// ```finch
+// func main() -> Result<Void, DecimalError> {
+//     // 28 digits fit, and a 29th does not.
+//     let most = Decimal.parse("9999999999999999999999999999")?
+//     precondition(most.checkedAdd(Decimal(1)) == nil)
+//     precondition(f"{most - Decimal(1)}" == "9999999999999999999999999998")
+//     return .ok(())
+// }
+// ```
+
+struct Limbs {
+    let lo: UInt64
+    let mid: UInt64
+    let hi: UInt64
+}
+
+// Six parts hold the product of two numbers of three.
+struct Wide {
+    let l0: UInt64
+    let l1: UInt64
+    let l2: UInt64
+    let l3: UInt64
+    let l4: UInt64
+    let l5: UInt64
+}
+
+let PART_MASK: UInt64 = 4_294_967_295
+let PART_BASE: UInt64 = 4_294_967_296
+let NO_DIGITS = Limbs(lo: 0, mid: 0, hi: 0)
+let ONE_DIGIT = Limbs(lo: 1, mid: 0, hi: 0)
+// 10^28, the first number with 29 digits.
+let DIGIT_LIMIT = Limbs(lo: 268_435_456, mid: 1_042_612_833, hi: 542_101_086)
+let POWERS_OF_TEN: [UInt64] = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000]
+
+func isNoDigits(_ a: Limbs) -> Bool {
+    a.lo == 0 && a.mid == 0 && a.hi == 0
+}
+
+func compareLimbs(_ a: Limbs, _ b: Limbs) -> Ordering {
+    if a.hi != b.hi { return a.hi.compare(to: b.hi) }
+    if a.mid != b.mid { return a.mid.compare(to: b.mid) }
+    return a.lo.compare(to: b.lo)
+}
+
+// At most 28 digits.
+func fitsDigits(_ a: Limbs) -> Bool {
+    compareLimbs(a, DIGIT_LIMIT) == .less
+}
+
+// `nil` when the sum needs more than 96 bits.
+func addLimbs(_ a: Limbs, _ b: Limbs) -> Limbs? {
+    let lo = a.lo + b.lo
+    let mid = a.mid + b.mid + (lo >> 32)
+    let hi = a.hi + b.hi + (mid >> 32)
+    if hi >> 32 != 0 { return nil }
+    return .some(Limbs(lo: lo & PART_MASK, mid: mid & PART_MASK, hi: hi))
+}
+
+// `a - b` for `a >= b`.
+func subLimbs(_ a: Limbs, _ b: Limbs) -> Limbs {
+    let lo = a.lo + PART_BASE - b.lo
+    let mid = a.mid + PART_MASK + (lo >> 32) - b.mid
+    let hi = a.hi + PART_MASK + (mid >> 32) - b.hi
+    return Limbs(lo: lo & PART_MASK, mid: mid & PART_MASK, hi: hi & PART_MASK)
+}
+
+// `a * k` for `k < 2^32`. `nil` when the product needs more than 96 bits.
+func mulSmall(_ a: Limbs, _ k: UInt64) -> Limbs? {
+    let lo = a.lo * k
+    let mid = a.mid * k + (lo >> 32)
+    let hi = a.hi * k + (mid >> 32)
+    if hi >> 32 != 0 { return nil }
+    return .some(Limbs(lo: lo & PART_MASK, mid: mid & PART_MASK, hi: hi))
+}
+
+// The quotient and the remainder of `a / k` for `0 < k < 2^32`.
+func divSmall(_ a: Limbs, _ k: UInt64) -> (Limbs, UInt64) {
+    let hi = a.hi / k
+    let overMid = ((a.hi % k) << 32) | a.mid
+    let mid = overMid / k
+    let overLo = ((overMid % k) << 32) | a.lo
+    return (Limbs(lo: overLo / k, mid: mid, hi: hi), overLo % k)
+}
+
+// `a * 10^places`. `nil` when the product needs more than 96 bits.
+func scaleUp(_ a: Limbs, by places: Int) -> Limbs? {
+    var scaled = a
+    var left = places
+    while left > 0 {
+        let step = if left > 9 { 9 } else { left }
+        guard let next = mulSmall(scaled, POWERS_OF_TEN[step]) else { return nil }
+        scaled = next
+        left -= step
+    }
+    return .some(scaled)
+}
+
+// The exact product of two numbers below 2^96.
+func mulWide(_ a: Limbs, _ b: Limbs) -> Wide {
+    let p00 = a.lo * b.lo
+    let p01 = a.lo * b.mid
+    let p02 = a.lo * b.hi
+    let p10 = a.mid * b.lo
+    let p11 = a.mid * b.mid
+    let p12 = a.mid * b.hi
+    let p20 = a.hi * b.lo
+    let p21 = a.hi * b.mid
+    let p22 = a.hi * b.hi
+    // Each column adds at most six halves of 32 bits and a small carry.
+    let c1 = (p00 >> 32) + (p01 & PART_MASK) + (p10 & PART_MASK)
+    let c2 = (c1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p02 & PART_MASK) + (p11 & PART_MASK) + (p20 & PART_MASK)
+    let c3 = (c2 >> 32) + (p02 >> 32) + (p11 >> 32) + (p20 >> 32) + (p12 & PART_MASK) + (p21 & PART_MASK)
+    let c4 = (c3 >> 32) + (p12 >> 32) + (p21 >> 32) + (p22 & PART_MASK)
+    let c5 = (c4 >> 32) + (p22 >> 32)
+    return Wide(l0: p00 & PART_MASK, l1: c1 & PART_MASK, l2: c2 & PART_MASK, l3: c3 & PART_MASK,
+        l4: c4 & PART_MASK, l5: c5)
+}
+
+// The low three parts, if the upper three are empty and 28 digits hold it.
+func narrow(_ w: Wide) -> Limbs? {
+    if w.l3 != 0 || w.l4 != 0 || w.l5 != 0 { return nil }
+    let low = Limbs(lo: w.l0, mid: w.l1, hi: w.l2)
+    if !fitsDigits(low) { return nil }
+    return .some(low)
+}
+
+// A tenth of `w`, or `nil` if `w` does not end in a zero.
+func tenthOfWide(_ w: Wide) -> Wide? {
+    let o5 = w.l5
+    let o4 = ((o5 % 10) << 32) | w.l4
+    let o3 = ((o4 % 10) << 32) | w.l3
+    let o2 = ((o3 % 10) << 32) | w.l2
+    let o1 = ((o2 % 10) << 32) | w.l1
+    let o0 = ((o1 % 10) << 32) | w.l0
+    if o0 % 10 != 0 { return nil }
+    return .some(Wide(l0: o0 / 10, l1: o1 / 10, l2: o2 / 10, l3: o3 / 10, l4: o4 / 10, l5: o5 / 10))
+}
+
+// The digits in base ten, without leading zeros. `"0"` for no digits.
+func digitsText(_ a: Limbs) -> String {
+    let (overNine, low) = divSmall(a, 1_000_000_000)
+    if isNoDigits(overNine) { return f"{low}" }
+    let (overEighteen, middle) = divSmall(overNine, 1_000_000_000)
+    if isNoDigits(overEighteen) { return f"{middle}{low:09d}" }
+    let (top, high) = divSmall(overEighteen, 1_000_000_000)
+    if isNoDigits(top) { return f"{high}{middle:09d}{low:09d}" }
+    return f"{top.lo}{high:09d}{middle:09d}{low:09d}"
+}

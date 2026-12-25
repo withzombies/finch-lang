@@ -1,0 +1,114 @@
+// Check sums, rounding, shares and the border to payment services.
+
+import json
+
+func dec(_ text: String) -> Decimal {
+    let parsed = Decimal.parse(text)
+    precondition(parsed.isOk)
+    return parsed.unwrapOr(Decimal.zero())
+}
+
+func eur(_ text: String) -> Money {
+    Money(dec(text), Currency.eur)
+}
+
+func total(_ parts: [Money], _ currency: Currency) -> Money {
+    var sum = Money(Decimal(0), currency)
+    for part in parts { sum += part }
+    return sum
+}
+
+@Test
+func currenciesOfTheList() {
+    #expect(Currency.of("EUR") == .ok(Currency.eur) && Currency.of("JPY") == .ok(Currency.jpy))
+    #expect(Currency.of("KWD").map { c in c.digits() } == .ok(3))
+    #expect(Currency.of("CLF").map { c in c.digits() } == .ok(4))
+    #expect(Currency.of("ISK").map { c in c.digits() } == .ok(0))
+    #expect(Currency.of("XCG").isOk && Currency.of("ZWG").isOk)
+    for code in ["eur", "EURO", "", "XAU", "XXX", "BGN", "EU"] {
+        #expect(Currency.of(code) == .err(.unknownCurrency(code)))
+    }
+    #expect(f"{Currency.usd} {Currency.usd!r} {Currency.usd.code()}" == "USD Currency(USD, digits: 2) USD")
+}
+
+@Test
+func otherCurrencies() {
+    #expect(Currency.other(code: "POINTS", digits: 0).map { c in c.digits() } == .ok(0))
+    #expect(Currency.other(code: "ISK", digits: 2) != Currency.of("ISK"))
+    for (code, digits) in [("", 2), ("points", 0), ("TOO-LONG", 2), ("ABCDEFGHIJKLM", 2), ("BTC", 29), ("BTC", -1)] {
+        #expect(Currency.other(code: code, digits: digits) == .err(.unknownCurrency(code)))
+    }
+}
+
+@Test
+func sumsKeepTheirCurrency() {
+    let price = eur("19.99")
+    #expect(f"{price + eur("5.00")} {price - eur("20")} {-price}" == "24.99 EUR -0.01 EUR -19.99 EUR")
+    #expect(price + eur("0.01") == eur("20"))
+    #expect(price.checkedAdd(eur("0.01")) == .some(eur("20.00")))
+    let dollars = Money(Decimal(5), Currency.usd)
+    #expect(price.checkedAdd(dollars) == nil && price.checkedSubtract(dollars) == nil)
+    #expect(price != Money(dec("19.99"), Currency.usd))
+    #expect(Set.from([price, eur("19.990"), dollars]).count == 2)
+    #expect(f"{price!r}" == "Money(19.99 EUR)")
+}
+
+@Test
+func anAmountKeepsItsDigitsUntilRounded() {
+    let tax = eur("19.99").scaled(by: dec("0.0725"))
+    #expect(f"{tax} {tax.rounded()} {tax.rounded(.down)}" == "1.449275 EUR 1.45 EUR 1.44 EUR")
+    #expect(f"{Money(dec("1.5"), Currency.jpy).rounded()} {Money(dec("2.5"), Currency.jpy).rounded()}" == "2 JPY 2 JPY")
+    #expect(f"{Money(dec("1.2345"), Currency.of("KWD").unwrapOr(Currency.eur)).rounded()}" == "1.234 KWD")
+    #expect(f"{eur("7").rounded()}" == "7.00 EUR")
+    let yen = eur("100").converted(to: Currency.jpy, rate: dec("161.357"), rounding: .halfEven)
+    #expect(f"{yen}" == "16136 JPY")
+}
+
+@Test
+func smallestUnits() {
+    #expect(eur("19.99").minorUnits() == .ok(1999) && eur("-0.5").minorUnits() == .ok(-50))
+    #expect(Money.of(minor: 1999, Currency.eur) == eur("19.99"))
+    #expect(f"{Money.of(minor: 3000, Currency.jpy)} {Money.of(minor: 3000, digits: 2, Currency.jpy)}" == "3000 JPY 30.00 JPY")
+    #expect(Money(dec("30.00"), Currency.jpy).minorUnits() == .ok(30))
+    #expect(Money(dec("30.00"), Currency.jpy).minorUnits(digits: 2) == .ok(3000))
+    let fine = eur("1.449275")
+    #expect(fine.minorUnits() == .err(.tooPrecise(fine)))
+    #expect(fine.rounded().minorUnits() == .ok(145))
+    let huge = eur("99999999999999999999")
+    #expect(huge.minorUnits() == .err(.tooLarge(huge)))
+    #expect(f"{MoneyError.tooPrecise(fine)}" == "1.449275 EUR has more digits than its currency. Round it first")
+}
+
+@Test
+func sharesAddUpToTheWhole() {
+    let bill = eur("100")
+    #expect(f"{bill.split(into: 3)!r}" == "[Money(33.34 EUR), Money(33.33 EUR), Money(33.33 EUR)]")
+    #expect(f"{bill.allocate([70, 20, 10])!r}" == "[Money(70.00 EUR), Money(20.00 EUR), Money(10.00 EUR)]")
+    #expect(f"{eur("0.05").allocate([70, 30])!r}" == "[Money(0.04 EUR), Money(0.01 EUR)]")
+    #expect(f"{eur("0.01").allocate([0, 1, 1])!r}" == "[Money(0.00 EUR), Money(0.01 EUR), Money(0.00 EUR)]")
+    #expect(f"{eur("-1").split(into: 3)!r}" == "[Money(-0.34 EUR), Money(-0.33 EUR), Money(-0.33 EUR)]")
+    #expect(f"{Money(Decimal(10), Currency.jpy).split(into: 4)!r}" == "[Money(3 JPY), Money(3 JPY), Money(2 JPY), Money(2 JPY)]")
+    // An amount with more digits than its currency is shared in its own unit.
+    #expect(f"{eur("0.001").split(into: 2)!r}" == "[Money(0.001 EUR), Money(0.000 EUR)]")
+    for text in ["0", "0.01", "0.99", "1", "17.03", "100", "-250.75", "9999999999.99", "1.449275"] {
+        for parts in [1, 2, 3, 7, 12, 100] {
+            let whole = eur(text)
+            let shares = whole.split(into: parts)
+            #expect(shares.count == parts && total(shares, Currency.eur) == whole)
+            let uneven = whole.allocate([5, 0, 3, 1, parts])
+            #expect(total(uneven, Currency.eur) == whole && uneven[1].amount.isZero())
+        }
+    }
+}
+
+@Test
+func jsonHasTheAmountAsText() -> Result<Void, JsonError> {
+    let price = eur("19.90")
+    #expect(json.encode(price) == .ok(#"{"amount":"19.90","currency":"EUR"}"#))
+    let read: Money = json.decode(#"{"amount":"19.90","currency":"EUR"}"#)?
+    #expect(read == price && f"{read}" == "19.90 EUR")
+    let unknown: Result<Money, JsonError> = json.decode(#"{"amount":"1","currency":"EURO"}"#)
+    let float: Result<Money, JsonError> = json.decode(#"{"amount":1.5,"currency":"EUR"}"#)
+    #expect(unknown.isErr && float.isErr)
+    return .ok(())
+}

@@ -186,6 +186,10 @@ impl ModuleId {
     pub const STD_WEBSOCKET: Self = Self(59);
     /// Database and protocol connections that tasks share.
     pub const STD_CONNECTIONS: Self = Self(60);
+    /// The exact decimal number that needs no import.
+    pub const STD_DECIMAL: Self = Self(61);
+    /// Amounts of money with their currency.
+    pub const STD_MONEY: Self = Self(62);
     /// First module ID allocated to user/imported modules.
     pub const FIRST_USER: u32 = 64;
 }

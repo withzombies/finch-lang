@@ -1,0 +1,82 @@
+// Divide an amount so that no smallest unit is lost or invented.
+//
+// ```finch
+// import money
+//
+// func main() {
+//     let bill = money.Money(Decimal(100), money.Currency.eur)
+//     let thirds = bill.split(into: 3)
+//     precondition(f"{thirds[0]} {thirds[1]} {thirds[2]}" == "33.34 EUR 33.33 EUR 33.33 EUR")
+//     precondition(thirds[0] + thirds[1] + thirds[2] == bill)
+//     let parts = money.Money.of(minor: 5, money.Currency.eur).allocate([70, 30])
+//     precondition(f"{parts[0]} {parts[1]}" == "0.04 EUR 0.01 EUR")
+// }
+// ```
+
+impl Money {
+    /// `parts` equal shares that add up to the whole. What is left over
+    /// goes to the first shares, one smallest unit each. Stops the program
+    /// unless `parts` is above zero.
+    pub func split(into parts: Int) -> [Money] {
+        precondition(parts > 0)
+        var ratios: [Int] = []
+        for _ in 0..<parts { ratios = ratios.appending(1) }
+        return self.allocate(ratios)
+    }
+
+    /// One share for each ratio, in proportion, that add up to the whole.
+    /// What is left over goes to the first shares with a ratio above zero,
+    /// one smallest unit each. The unit is that of the currency, or of the
+    /// amount if it has more digits. Stops the program for no ratios, for a
+    /// negative ratio and when all are zero.
+    pub func allocate(_ ratios: [Int]) -> [Money] {
+        var sum = 0
+        for ratio in ratios {
+            precondition(ratio >= 0)
+            sum += ratio
+        }
+        precondition(sum > 0)
+        let places = self.unitPlaces()
+        let whole = self.amount.abs().toBig()
+        let divisor = bignum.BigDecimal.fromInt(sum)
+        var shares: [Decimal] = []
+        var given = Decimal(0)
+        for ratio in ratios {
+            let exact = whole * bignum.BigDecimal.fromInt(ratio)
+            let share = wholeUnits(exact, over: divisor, places: places)
+            shares = shares.appending(share)
+            given += share
+        }
+        // Fewer units are left than there are shares with a ratio.
+        let unit = Decimal.of(units: 1, scale: places)
+        var left = self.amount.abs() - given
+        var result: [Money] = []
+        for (at, share) in shares.enumerated() {
+            var mine = share
+            if ratios[at] > 0 && !left.isZero() {
+                mine += unit
+                left -= unit
+            }
+            let signed = if self.amount.isNegative() { -mine } else { mine }
+            result = result.appending(Money(signed, self.currency))
+        }
+        return result
+    }
+
+    // The digits of the unit that the shares are counted in.
+    func unitPlaces() -> Int {
+        let own = self.amount.normalized().scaleValue()
+        let usual = self.currency.digits()
+        return if own > usual { own } else { usual }
+    }
+}
+
+// `exact / divisor` in units of `places` digits, rounded down. It is no
+// larger than the amount it is a share of, so it fits.
+func wholeUnits(_ exact: bignum.BigDecimal, over divisor: bignum.BigDecimal, places: Int) -> Decimal {
+    guard case let .ok(quotient) = exact.div(by: divisor, scale: places, rounding: .down),
+    let share = Decimal.fromBig(quotient) else {
+        while true { precondition(false) }
+    }
+    return share
+}

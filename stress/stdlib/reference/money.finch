@@ -1,0 +1,59 @@
+import money
+
+func eur(minor units: Int) -> money.Money {
+    money.Money.of(minor: units, money.Currency.eur)
+}
+
+func minor(_ shares: [money.Money]) -> [Int] {
+    shares.map { share in share.minorUnits().unwrapOr(Int.min) }
+}
+
+// These rows give the same shares in both libraries. Where a unit is left
+// over, moneyphp hands it to the share with the largest fraction. Finch
+// hands it to the first shares, so 101 by 3 and 7 is 31 and 70.
+// https://github.com/moneyphp/money/blob/6f282ef46b5b8b8229be6950173755e9bc5ed97e/tests/MoneyTest.php#L142
+@Test
+func ratiosShareEveryUnit() {
+    let rows = [(100, [1, 1, 1], [34, 33, 33]), (101, [1, 1, 1], [34, 34, 33]), (5, [7, 3], [4, 1]),
+                (5, [7, 3, 0], [4, 1, 0]), (5, [0, 7, 3], [0, 4, 1]), (5, [7, 0, 3], [4, 0, 1]),
+                (5, [0, 0, 1], [0, 0, 5]), (0, [0, 0, 1], [0, 0, 0]), (2, [1, 1, 1], [1, 1, 0]),
+                (1, [1, 1], [1, 0]), (101, [7, 3], [71, 30])]
+    for (amount, ratios, expected) in rows {
+        #expect(minor(eur(minor: amount).allocate(ratios)) == expected)
+    }
+    #expect(minor(eur(minor: 101).allocate([3, 7])) == [31, 70])
+    // https://github.com/moneyphp/money/blob/6f282ef46b5b8b8229be6950173755e9bc5ed97e/tests/MoneyTest.php#L181
+    for (amount, parts, expected) in [(15, 2, [8, 7]), (10, 2, [5, 5]), (15, 3, [5, 5, 5]), (10, 3, [4, 3, 3])] {
+        #expect(minor(eur(minor: amount).split(into: parts)) == expected)
+    }
+}
+
+// Joda-Money throws for two currencies. In Finch `+` stops the program, and
+// the checked call returns nil.
+// https://github.com/JodaOrg/joda-money/blob/04cac00663c20dc85a935452368277f8e281c4f6/src/test/java/org/joda/money/TestMoney.java#L1336
+@Test
+func twoCurrenciesDoNotAdd() {
+    let gbp = money.Currency.gbp
+    let pounds = money.Money.of(minor: -578, gbp)
+    let dollars = money.Money.of(minor: 123, money.Currency.usd)
+    #expect(pounds.checkedAdd(dollars) == nil && pounds.checkedSubtract(dollars) == nil)
+    #expect(f"{money.Money.of(minor: 234, gbp) + money.Money.of(minor: 123, gbp)}" == "3.57 GBP")
+    #expect(f"{money.Money.of(minor: 234, gbp) + money.Money.of(minor: -123, gbp)}" == "1.11 GBP")
+    // https://github.com/JodaOrg/joda-money/blob/04cac00663c20dc85a935452368277f8e281c4f6/src/test/java/org/joda/money/TestMoney.java#L310
+    let small = money.Money.of(minor: 234, gbp)
+    #expect(small.currency == gbp && small.minorUnits() == .ok(234) && small.amount.scaleValue() == 2)
+    #expect(pounds.minorUnits() == .ok(-578))
+    #expect(money.Money.of(minor: 423, money.Currency.jpy).amount.scaleValue() == 0)
+}
+
+// https://github.com/dinerojs/dinero.js/blob/76b969e519dc44675d4af898d25629995d0b16f2/packages/dinero.js/src/api/__tests__/allocate.test.ts#L19
+@Test
+func theOddCentGoesToTheFirstShare() {
+    let usd = money.Currency.usd
+    let halves = money.Money.of(minor: 1003, usd).allocate([50, 50])
+    #expect(minor(halves) == [502, 501] && f"{halves[0]} {halves[1]}" == "5.02 USD 5.01 USD")
+    #expect(minor(money.Money.of(minor: 100, usd).allocate([1, 3])) == [25, 75])
+    #expect(minor(money.Money.of(minor: 1003, usd).allocate([0, 50, 50])) == [0, 502, 501])
+    let whole = money.Money.of(minor: 1003, usd)
+    #expect(halves[0] + halves[1] == whole)
+}

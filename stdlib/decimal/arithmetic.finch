@@ -1,0 +1,256 @@
+// The arithmetic of `Decimal`. A sum, a difference and a product are exact.
+// What does not fit in 28 digits stops the program or is `nil`. Only the
+// calls that name a rounding can lose digits.
+//
+// ```finch
+// func main() {
+//     let third = Decimal(10).div(by: Decimal(3), scale: 4, rounding: .halfEven)
+//     precondition(f"{third}" == "3.3333")
+//     precondition(Decimal(2).checkedMultiply(Decimal.of(units: 5, scale: 1)) == .some(Decimal(1)))
+//     precondition(Decimal(1).checkedDiv(by: Decimal(0), scale: 2, rounding: .down) == nil)
+// }
+// ```
+
+import bignum
+
+impl Decimal {
+    /// The exact sum, or `nil` if it needs more than 28 digits.
+    pub func checkedAdd(_ other: Decimal) -> Decimal? {
+        if let sum = exactSum(self, other) { return .some(sum) }
+        // `1.50` may fit beside a long number as `1.5`.
+        return exactSum(self.normalized(), other.normalized())
+    }
+
+    /// The exact difference, or `nil` if it needs more than 28 digits.
+    pub func checkedSubtract(_ other: Decimal) -> Decimal? {
+        self.checkedAdd(other.negated())
+    }
+
+    /// The exact product, or `nil` if it needs more than 28 digits or more
+    /// than 28 places after the point.
+    pub func checkedMultiply(_ other: Decimal) -> Decimal? {
+        var product = mulWide(self.limbs(), other.limbs())
+        var scale = self.scaleValue() + other.scaleValue()
+        let negative = self.isNegative() != other.isNegative()
+        while true {
+            if scale <= Decimal.maxDigits, let digits = narrow(product) {
+                return .some(Decimal(limbs: digits, scale: scale, negative: negative))
+            }
+            // Only zeros at the end can go without changing the value.
+            guard scale > 0, let tenth = tenthOfWide(product) else { return nil }
+            product = tenth
+            scale -= 1
+        }
+    }
+
+    /// The exact sum, which `+` calls. Stops the program if the sum needs
+    /// more than 28 digits, as `+` of `Int` does for an overflow.
+    pub func adding(_ other: Decimal) -> Decimal {
+        // The usual sum: two numbers of one sign and one scale.
+        if self.flags == other.flags {
+            let lo = UInt64(self.lo) + UInt64(other.lo)
+            let mid = UInt64(self.mid) + UInt64(other.mid) + (lo >> 32)
+            let hi = UInt64(self.hi) + UInt64(other.hi) + (mid >> 32)
+            if hi < DIGIT_LIMIT.hi {
+                return Decimal(lo: UInt32(truncatingIfNeeded: lo), mid: UInt32(truncatingIfNeeded: mid),
+                    hi: UInt32(truncatingIfNeeded: hi), flags: self.flags)
+            }
+        }
+        return requireFit(self.checkedAdd(other))
+    }
+
+    /// The exact difference, which `-` calls. Stops the program if it needs
+    /// more than 28 digits.
+    pub func subtracting(_ other: Decimal) -> Decimal {
+        // The usual difference: one sign, one scale, and the larger first.
+        if self.flags == other.flags && self.hi == other.hi && self.mid >= other.mid {
+            let lo = UInt64(self.lo) + PART_BASE - UInt64(other.lo)
+            let mid = UInt64(self.mid) + PART_MASK + (lo >> 32) - UInt64(other.mid)
+            if mid >> 32 != 0 {
+                let low = UInt32(truncatingIfNeeded: lo)
+                let middle = UInt32(truncatingIfNeeded: mid)
+                let flags = if low == 0 && middle == 0 {
+                    self.flags & SCALE_BITS
+                } else {
+                    self.flags
+                }
+                return Decimal(lo: low, mid: middle, hi: 0, flags: flags)
+            }
+        }
+        return requireFit(self.checkedSubtract(other))
+    }
+
+    /// The exact product, which `*` calls. Stops the program if it needs
+    /// more than 28 digits. `multiplied(by:scale:rounding:)` rounds instead.
+    pub func multiplied(by other: Decimal) -> Decimal {
+        // The usual product: two numbers below 2^32, such as a price in
+        // cents and a rate.
+        if self.hi == 0 && self.mid == 0 && other.hi == 0 && other.mid == 0 {
+            let scale = (self.flags & SCALE_BITS) + (other.flags & SCALE_BITS)
+            let product = UInt64(self.lo) * UInt64(other.lo)
+            if scale <= MOST_PLACES {
+                let sign: UInt32 = if product == 0 {
+                    0
+                } else {
+                    (self.flags ^ other.flags) & SIGN_BIT
+                }
+                return Decimal(lo: UInt32(truncatingIfNeeded: product),
+                    mid: UInt32(truncatingIfNeeded: product >> 32), hi: 0, flags: sign | scale)
+            }
+        }
+        return requireFit(self.checkedMultiply(other))
+    }
+
+    /// The product, rounded to `scale` places. Stops the program if the
+    /// rounded product needs more than 28 digits or `scale` is not 0 to 28.
+    pub func multiplied(by other: Decimal, scale: Int, rounding: bignum.RoundingMode) -> Decimal {
+        precondition(scale >= 0 && scale <= Decimal.maxDigits)
+        let exact = self.toBig().multiplied(by: other.toBig())
+        return requireFit(Decimal.fromBig(exact.round(scale: scale, mode: rounding)))
+    }
+
+    /// The quotient, rounded to `scale` places. `nil` for a division by
+    /// zero and for a quotient of more than 28 digits.
+    pub func checkedDiv(by other: Decimal, scale: Int, rounding: bignum.RoundingMode) -> Decimal? {
+        precondition(scale >= 0 && scale <= Decimal.maxDigits)
+        guard case let .ok(quotient) = self.toBig().div(by: other.toBig(), scale: scale, rounding: rounding) else {
+            return nil
+        }
+        return Decimal.fromBig(quotient)
+    }
+
+    /// The quotient, rounded to `scale` places. Stops the program for a
+    /// division by zero, as `/` of `Int` does, and for a quotient of more
+    /// than 28 digits.
+    pub func div(by other: Decimal, scale: Int, rounding: bignum.RoundingMode) -> Decimal {
+        requireFit(self.checkedDiv(by: other, scale: scale, rounding: rounding))
+    }
+
+    /// The number with exactly `scale` places. Fewer places are rounded by
+    /// `mode`, more are filled with zeros. Stops the program if `scale` is
+    /// not 0 to 28 or the zeros do not fit.
+    pub func round(scale: Int, mode: bignum.RoundingMode) -> Decimal {
+        precondition(scale >= 0 && scale <= Decimal.maxDigits)
+        let current = self.scaleValue()
+        if scale == current { return self }
+        if scale > current {
+            guard let digits = scaleUp(self.limbs(), by: scale - current), fitsDigits(digits) else {
+                return requireFit(nil)
+            }
+            return Decimal(limbs: digits, scale: scale, negative: self.isNegative())
+        }
+        let kept = dropPlaces(self.limbs(), current - scale, negative: self.isNegative(), mode: mode)
+        return Decimal(limbs: kept, scale: scale, negative: self.isNegative())
+    }
+}
+
+impl Additive for Decimal {
+    func adding(_ other: Decimal) -> Decimal {
+        self.adding(other)
+    }
+
+    func subtracting(_ other: Decimal) -> Decimal {
+        self.subtracting(other)
+    }
+}
+
+impl Signed for Decimal {
+    func negated() -> Decimal {
+        self.negated()
+    }
+}
+
+impl Multiplicative for Decimal {
+    func multiplied(by other: Decimal) -> Decimal {
+        self.multiplied(by: other)
+    }
+}
+
+impl bignum.NumericRing for Decimal {
+    static func zero() -> Decimal {
+        Decimal.zero()
+    }
+
+    static func one() -> Decimal {
+        Decimal.one()
+    }
+
+    func isZero() -> Bool {
+        self.isZero()
+    }
+}
+
+// The sum at the larger of the two scales, without looking for zeros to drop.
+func exactSum(_ a: Decimal, _ b: Decimal) -> Decimal? {
+    let scaleA = a.scaleValue()
+    let scaleB = b.scaleValue()
+    var digitsA = a.limbs()
+    var digitsB = b.limbs()
+    var scale = scaleA
+    if scaleA < scaleB {
+        guard let raised = scaleUp(digitsA, by: scaleB - scaleA) else { return nil }
+        digitsA = raised
+        scale = scaleB
+    } else if scaleB < scaleA {
+        guard let raised = scaleUp(digitsB, by: scaleA - scaleB) else { return nil }
+        digitsB = raised
+    }
+    if a.isNegative() == b.isNegative() {
+        guard let total = addLimbs(digitsA, digitsB) else { return nil }
+        return withinDigits(total, scale: scale, negative: a.isNegative())
+    }
+    let (larger, smaller, negative) = if compareLimbs(digitsA, digitsB) == .less {
+        (digitsB, digitsA, b.isNegative())
+    } else {
+        (digitsA, digitsB, a.isNegative())
+    }
+    return withinDigits(subLimbs(larger, smaller), scale: scale, negative: negative)
+}
+
+// A result of up to 96 bits as a `Decimal`. Zeros at the end go if that
+// makes it fit in 28 digits. Any other digit would be lost, so it is `nil`.
+func withinDigits(_ result: Limbs, scale: Int, negative: Bool) -> Decimal? {
+    var digits = result
+    var places = scale
+    while !fitsDigits(digits) {
+        let (tenth, last) = divSmall(digits, 10)
+        if places == 0 || last != 0 { return nil }
+        digits = tenth
+        places -= 1
+    }
+    return .some(Decimal(limbs: digits, scale: places, negative: negative))
+}
+
+func requireFit(_ value: Decimal?) -> Decimal {
+    guard let value else {
+        while true { precondition(false) }
+    }
+    return value
+}
+
+// `digits / 10^places`, rounded by `mode` for a number of this sign.
+func dropPlaces(_ digits: Limbs, _ places: Int, negative: Bool, mode: bignum.RoundingMode) -> Limbs {
+    var kept = digits
+    var left = places
+    while left > 0 {
+        let step = if left > 9 { 9 } else { left }
+        let (quotient, _) = divSmall(kept, POWERS_OF_TEN[step])
+        kept = quotient
+        left -= step
+    }
+    // Both fit: `kept * 10^places` is at most `digits`, and 10^28 has 94 bits.
+    guard let whole = scaleUp(kept, by: places), let unit = scaleUp(ONE_DIGIT, by: places) else { return kept }
+    let dropped = subLimbs(digits, whole)
+    if isNoDigits(dropped) { return kept }
+    let half = compareLimbs(addLimbs(dropped, dropped) ?? unit, unit)
+    let odd = kept.lo % 2 == 1
+    let away = match mode {
+        case .down => false
+        case .floor => negative
+        case .ceiling => !negative
+        case .halfUp => half != .less
+        case .halfEven => half == .greater || (half == .equal && odd)
+    }
+    if !away { return kept }
+    return addLimbs(kept, ONE_DIGIT) ?? kept
+}

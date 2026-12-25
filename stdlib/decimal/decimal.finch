@@ -1,0 +1,275 @@
+// Calculate with exact decimal numbers of up to 28 digits, such as prices
+// and rates. `+`, `-` and `*` are exact or stop the program, as those of an
+// `Int` do. Dividing and rounding always name a scale and a rounding mode.
+//
+// ```finch
+// func main() -> Result<Void, DecimalError> {
+//     let price = Decimal.parse("19.99")?
+//     let rate = Decimal.parse("0.0725")?
+//     let tax = (price * rate).round(scale: 2, mode: .halfEven)
+//     precondition(f"{tax} {price + tax}" == "1.45 21.44")
+//     precondition(Decimal.parse("0.1")? + Decimal.parse("0.2")? == Decimal.parse("0.3")?)
+//     return .ok(())
+// }
+// ```
+
+/// Why a text is not a `Decimal`.
+pub enum DecimalError: Equatable, Debug {
+    /// The text is not digits with at most one `-` in front and one `.` inside.
+    case invalidSyntax(String)
+    /// The text has more than 28 digits, or more than 28 after the point.
+    case tooManyDigits(String)
+}
+
+impl Display for DecimalError {
+    func description() -> String {
+        match self {
+            case let .invalidSyntax(text) => f"invalid decimal number {text!r}"
+            case let .tooManyDigits(text) => f"{text!r} has more than 28 digits"
+        }
+    }
+}
+
+/// An exact decimal number: up to 28 digits, of which up to 28 after the
+/// point. A value of 16 bytes that is copied, compared and hashed by its
+/// value, so `1.20 == 1.2`. It remembers its scale for printing.
+pub struct Decimal {
+    let lo: UInt32
+    let mid: UInt32
+    let hi: UInt32
+    // Bit 31 is the sign. Bits 16 to 23 are the scale, 0 to 28.
+    let flags: UInt32
+}
+
+impl Decimal {
+    /// The largest number of digits, and of digits after the point.
+    pub static let maxDigits: Int = 28
+
+    /// A whole number. Every `Int` fits.
+    pub init(_ whole: Int) {
+        let bits = UInt64(truncatingIfNeeded: whole)
+        let size = if whole < 0 { ~bits &+ 1 } else { bits }
+        self.lo = UInt32(truncatingIfNeeded: size)
+        self.mid = UInt32(truncatingIfNeeded: size >> 32)
+        self.hi = 0
+        self.flags = if whole < 0 { SIGN_BIT } else { 0 }
+    }
+
+    init(lo: UInt32, mid: UInt32, hi: UInt32, flags: UInt32) {
+        self.lo = lo
+        self.mid = mid
+        self.hi = hi
+        self.flags = flags
+    }
+
+    // The stored parts as they are. `limbs` has at most 28 digits, `scale`
+    // is 0 to 28, and zero is never negative.
+    init(limbs: Limbs, scale: Int, negative: Bool) {
+        self.lo = UInt32(truncatingIfNeeded: limbs.lo)
+        self.mid = UInt32(truncatingIfNeeded: limbs.mid)
+        self.hi = UInt32(truncatingIfNeeded: limbs.hi)
+        let sign = if negative && !isNoDigits(limbs) { SIGN_BIT } else { 0 }
+        self.flags = sign | (UInt32(truncatingIfNeeded: scale) << 16)
+    }
+
+    /// Zero, with no digits after the point.
+    pub static func zero() -> Decimal {
+        Decimal(0)
+    }
+
+    /// One, with no digits after the point.
+    pub static func one() -> Decimal {
+        Decimal(1)
+    }
+
+    /// `units` with the point moved `scale` places to the left: `1999` and
+    /// `2` is `19.99`. Stops the program unless `scale` is 0 to 28.
+    pub static func of(units: Int, scale: Int) -> Decimal {
+        precondition(scale >= 0 && scale <= Decimal.maxDigits)
+        let whole = Decimal(units)
+        return Decimal(limbs: whole.limbs(), scale: scale, negative: units < 0)
+    }
+
+    /// Reads `19.99`, `-0.5` or `7`: digits, with at most one `-` in front
+    /// and one `.` between digits. No exponent, no spaces and no `+`. The
+    /// zeros at the end are kept, so `1.20` prints as `1.20`.
+    pub static func parse(_ text: String) -> Result<Decimal, DecimalError> {
+        let bytes = text.utf8.toArray()
+        var at = 0
+        let negative = !bytes.isEmpty && bytes[0] == 45
+        if negative { at = 1 }
+        var digits = NO_DIGITS
+        var scale = 0
+        var seen = 0
+        var afterPoint = false
+        while at < bytes.count {
+            let byte = bytes[at]
+            at += 1
+            if byte == 46 {
+                // A point stands between two digits, once.
+                if afterPoint || seen == 0 || at == bytes.count { return .err(.invalidSyntax(text)) }
+                afterPoint = true
+                continue
+            }
+            if byte < 48 || byte > 57 { return .err(.invalidSyntax(text)) }
+            seen += 1
+            if afterPoint { scale += 1 }
+            guard let shifted = mulSmall(digits, 10),
+            let next = addLimbs(shifted, Limbs(lo: UInt64(byte - 48), mid: 0, hi: 0)),
+            fitsDigits(next), scale <= Decimal.maxDigits else {
+                return .err(.tooManyDigits(text))
+            }
+            digits = next
+        }
+        if seen == 0 { return .err(.invalidSyntax(text)) }
+        return .ok(Decimal(limbs: digits, scale: scale, negative: negative))
+    }
+
+    /// The number of digits after the point, 0 to 28. `1.20` has two.
+    pub func scaleValue() -> Int {
+        Int((self.flags >> 16) & 255)
+    }
+
+    /// `true` for zero, whatever its scale.
+    pub func isZero() -> Bool {
+        self.lo == 0 && self.mid == 0 && self.hi == 0
+    }
+
+    /// `true` below zero.
+    pub func isNegative() -> Bool {
+        self.flags & SIGN_BIT != 0
+    }
+
+    /// The same number with the other sign, which unary `-` calls.
+    pub func negated() -> Decimal {
+        Decimal(limbs: self.limbs(), scale: self.scaleValue(), negative: !self.isNegative())
+    }
+
+    /// The same number without its sign.
+    pub func abs() -> Decimal {
+        Decimal(limbs: self.limbs(), scale: self.scaleValue(), negative: false)
+    }
+
+    /// The same value without zeros at the end: `1.200` becomes `1.2`.
+    pub func normalized() -> Decimal {
+        var digits = self.limbs()
+        var scale = self.scaleValue()
+        while scale > 0 {
+            let (tenth, last) = divSmall(digits, 10)
+            if last != 0 { break }
+            digits = tenth
+            scale -= 1
+        }
+        return Decimal(limbs: digits, scale: scale, negative: self.isNegative())
+    }
+
+    func limbs() -> Limbs {
+        Limbs(lo: UInt64(self.lo), mid: UInt64(self.mid), hi: UInt64(self.hi))
+    }
+}
+
+let SIGN_BIT: UInt32 = 2_147_483_648
+// The scale in its place in `flags`, and 28 there.
+let SCALE_BITS: UInt32 = 16_711_680
+let MOST_PLACES: UInt32 = 1_835_008
+
+impl Display for Decimal {
+    /// Plain digits with `.`, never an exponent and never a locale.
+    func description() -> String {
+        let digits = digitsText(self.limbs())
+        let scale = self.scaleValue()
+        let sign = if self.isNegative() { "-" } else { "" }
+        if scale == 0 { return sign + digits }
+        let count = digits.utf8.count
+        if count <= scale {
+            return f"{sign}0.{"":0>{scale - count}}{digits}"
+        }
+        let whole = digits.slice(utf8: 0..<(count - scale)) ?? ""
+        let part = digits.slice(utf8: (count - scale)..<count) ?? ""
+        return f"{sign}{whole}.{part}"
+    }
+}
+
+impl Debug for Decimal {
+    func debugDescription() -> String {
+        f"Decimal({self})"
+    }
+}
+
+impl Default for Decimal {
+    static func defaultValue() -> Decimal {
+        Decimal(0)
+    }
+}
+
+impl Equatable for Decimal {
+    func equals(_ other: Decimal) -> Bool {
+        self.compare(to: other) == .equal
+    }
+}
+
+impl Comparable for Decimal {
+    func compare(to other: Decimal) -> Ordering {
+        if self.isNegative() != other.isNegative() {
+            return if self.isNegative() { .less } else { .greater }
+        }
+        let sizes = if self.flags == other.flags {
+            if self.hi != other.hi {
+                self.hi.compare(to: other.hi)
+            } else if self.mid != other.mid {
+                self.mid.compare(to: other.mid)
+            } else {
+                self.lo.compare(to: other.lo)
+            }
+        } else {
+            compareSizes(self, other)
+        }
+        if !self.isNegative() { return sizes }
+        return match sizes {
+            case .less => .greater
+            case .greater => .less
+            case .equal => .equal
+        }
+    }
+}
+
+impl Hashable for Decimal {
+    func hash(into hasher: Hasher) {
+        let plain = self.normalized()
+        hasher.combine(plain.lo)
+        hasher.combine(plain.mid)
+        hasher.combine(plain.hi)
+        hasher.combine(plain.flags)
+    }
+}
+
+impl Encode for Decimal {
+    /// A text such as `"19.99"`, so that no reader passes it through a float.
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.string(self.description())
+    }
+}
+
+impl Decode for Decimal {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Decimal, DecodeError> {
+        let raw = decoder.string()?
+        return match Decimal.parse(raw) {
+            case let .ok(value) => .ok(value)
+            case .err(_) => .err(.invalidValue("Decimal"))
+        }
+    }
+}
+
+// Compare without the signs. Scaling up the side with fewer places cannot
+// lose anything: if it no longer fits in 96 bits, it is the larger one.
+func compareSizes(_ a: Decimal, _ b: Decimal) -> Ordering {
+    let scaleA = a.scaleValue()
+    let scaleB = b.scaleValue()
+    if scaleA == scaleB { return compareLimbs(a.limbs(), b.limbs()) }
+    if scaleA < scaleB {
+        guard let raised = scaleUp(a.limbs(), by: scaleB - scaleA) else { return .greater }
+        return compareLimbs(raised, b.limbs())
+    }
+    guard let raised = scaleUp(b.limbs(), by: scaleA - scaleB) else { return .less }
+    return compareLimbs(a.limbs(), raised)
+}
