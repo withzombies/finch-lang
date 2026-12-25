@@ -1818,8 +1818,8 @@
   {
     "id": "set-keep-old-insert-claim",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "} else {\n                rt_rc_dec(self.buf.cast());\n            }",
-    "after": "}",
+    "before": "if !unique {\n                    rt_rc_dec(self.buf.cast());\n                }",
+    "after": "",
     "harness": "kani_proofs::set::proof_set_shared_insert",
     "expect": "consume the old set once on insertion"
   },
@@ -1946,8 +1946,8 @@
   {
     "id": "dict-shared-insert-owner-leak",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "} else {\n                rt_rc_dec(self.buf.cast());\n            }",
-    "after": "} else {\n                rt_rc_dec(core::ptr::null_mut());\n            }",
+    "before": "if !unique {\n                    rt_rc_dec(self.buf.cast());\n                }",
+    "after": "if !unique {\n                    rt_rc_dec(core::ptr::null_mut());\n                }",
     "harness": "kani_proofs::dictionary::proof_dict_shared_insert",
     "expect": "release one original claim on insertion"
   },
@@ -4385,6 +4385,14 @@
     "after": "if unique {\n            } else",
     "harness": "kani_proofs::table::proof_table_growth",
     "expect": "every table is freed once"
+  },
+  {
+    "id": "table-shared-growth-keeps-claim",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "} else {\n                rt_rc_dec(self.buf.cast());\n            }",
+    "after": "}",
+    "harness": "kani_proofs::table::proof_table_growth",
+    "expect": "assertion failed: claims(old) == 1 && rt_dict_len(old) == 6"
   },
   {
     "id": "table-replace-wrong-slot",

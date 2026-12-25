@@ -1026,7 +1026,8 @@
     "table-add-overwrites",
     "table-growth-copies-claims",
     "table-growth-leaks-storage",
-    "table-resize-borrows-entries"
+    "table-resize-borrows-entries",
+    "table-shared-growth-keeps-claim"
   ],
   "kani_proofs::task_contracts::proof_child_admission_contract": [
     "admit-after-cancel",
