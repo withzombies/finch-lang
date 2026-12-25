@@ -1,0 +1,197 @@
+// The steps of a login: SCRAM-SHA-256, its known answers, and servers that skip or change a step.
+
+import encoding
+
+// Answers the login of `config` with what `serve` sends, which gets the startup message first.
+func pgLoginWith(
+    password: String = "pencil", encrypted: Bool = true, _ serve: ((connections.WireStream) -> Void) & Send
+) -> Result<Void, sql.SqlError> {
+    let (client, server) = connections.WireStream.memoryPair()
+    let config = PostgresConfig.connect(host: "db", port: 5432, user: "finch", password: password, database: "app")
+    return withScope { scope in
+        scope.spawn {
+            guard case let .ok(head) = server.readExact(4) else { return }
+            let size = Int(bytes.ByteReader.fromBytes(head).readI32BE().unwrapOr(4))
+            _ = server.readExact(size - 4)
+            serve(server)
+            server.close()
+        }
+        let opened = PostgresConn.start(client, config, encrypted: encrypted)
+        client.close()
+        return opened.map { _ in () }
+    }
+}
+
+// The nonce of the first message of the client, or "".
+func pgClientNonce(_ s: connections.WireStream) -> String {
+    guard case let .ok((112, body)) = readBackendMessage(s) else { return "" }
+    let text = String.fromUtf8Lossy(body)
+    guard let nonce = text.split(separator: "r=").last else { return "" }
+    return nonce
+}
+
+let pgScramOnly: String = "SCRAM-SHA-256\0\0"
+
+/// The proof and the signature of the example in RFC 7677, and one with a short salt.
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/unit/client/sasl-scram-tests.js#L236
+@Test
+func pgScramMatchesKnownAnswers() -> Result<Void, encoding.EncodingError> {
+    let nonce = "rOprNGfwEbeRWgbNEkqO"
+    let both = nonce + "%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0"
+    let salt = encoding.decodeBase64("W22ZaJ0SNY7soEsUEjb6gQ==")?
+    let (proof, signature) = scramAnswers(
+        "pencil", salt: salt, iterations: 4096, f"n=user,r={nonce},r={both},s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096,c=biws,r={both}")
+    #expect(encoding.encodeBase64(proof) == "dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=")
+    #expect(encoding.encodeBase64(signature) == "6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+    let short = scramAnswers("password", salt: encoding.decodeBase64("abcd")?, iterations: 1, "n=*,r=a,r=ab,s=abcd,i=1,c=biws,r=ab")
+    #expect(encoding.encodeBase64(short.0) == "mU8grLfTjDrJer9ITsdHk0igMRDejG10EJPFbIBL3D0=")
+    #expect(encoding.encodeBase64(short.1) == "jwt97IHWFn7FEqHykPTxsoQrKGOMXJl/PJyJ1JXTBKc=")
+    return .ok(())
+}
+
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/unit/client/sasl-scram-tests.js#L264
+@Test
+func pgPasswordsWithInvisibleAndWideCharacters() {
+    #expect(preparedPassword("a\u{200B}b") == "a b")
+    #expect(preparedPassword("I\u{AD}X") == "IX")
+    #expect(preparedPassword("\u{2168}") == "IX")
+    #expect(preparedPassword("a\u{1}\u{7F}b") == "a\u{1}\u{7F}b")
+}
+
+/// Every first answer that a client must not accept. It must stop before it proves the password.
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/unit/client/sasl-scram-tests.js#L79
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgconn/auth_scram_test.go#L319
+@Test
+func pgScramRefusesABadFirstAnswer() {
+    let answers: [(String, ((String) -> String) & Send, String)] = [
+        ("no nonce", { _ in "s=abcd,i=4096" }, "nonce"),
+        ("only our nonce", { nonce in f"r={nonce},s=abcd,i=4096" }, "nonce"),
+        ("another nonce", { _ in "r=other,s=abcd,i=4096" }, "nonce"),
+        ("our nonce at the end", { nonce in f"r=x{nonce},s=abcd,i=4096" }, "nonce"),
+        ("no salt", { nonce in f"r={nonce}x,i=4096" }, "salt"),
+        ("a salt that is not base64", { nonce in f"r={nonce}x,s=a$cd,i=4096" }, "salt"),
+        ("no iterations", { nonce in f"r={nonce}x,s=abcd" }, "iteration"),
+        ("iterations in words", { nonce in f"r={nonce}x,s=abcd,i=many" }, "iteration"),
+        ("no iteration", { nonce in f"r={nonce}x,s=abcd,i=0" }, "iteration"),
+        ("negative iterations", { nonce in f"r={nonce}x,s=abcd,i=-1" }, "iteration"),
+        ("hours of iterations", { nonce in f"r={nonce}x,s=abcd,i=2000000000" }, "iteration"),
+        ("nothing", { _ in "" }, "nonce"),
+    ]
+    for (name, answer, reason) in answers {
+        let proved: Atomic<Int> = Atomic(0)
+        let result = pgLoginWith { s in
+            pgSendAuthInt(s, 10, extra: pgScramOnly.utf8.toArray())
+            pgSendAuthInt(s, 11, extra: answer(pgClientNonce(s)).utf8.toArray())
+            if readBackendMessage(s).isOk { _ = proved.add(1) }
+        }
+        guard case let .err(error) = result else {
+            #expect(pgNamed(name, false))
+            continue
+        }
+        #expect(pgNamed(f"{name}: {error}", f"{error}".contains(reason)))
+        #expect(pgNamed(name, proved.read() == 0))
+    }
+}
+
+/// The last answer must have the signature that only a server with the password can make.
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/unit/client/sasl-scram-tests.js#L385
+@Test
+func pgScramRefusesABadLastAnswer() {
+    for (last, reason) in [
+        ("v=", "signature"), ("v=abcd", "signature"), ("v=x1$", "signature"), ("x=1", "verifier"), ("", "verifier"),
+        ("e=invalid-proof", "invalid-proof"),
+    ] {
+        let result = pgLoginWith { s in
+            pgSendAuthInt(s, 10, extra: pgScramOnly.utf8.toArray())
+            pgSendAuthInt(s, 11, extra: f"r={pgClientNonce(s)}x,s=abcd,i=4096".utf8.toArray())
+            _ = readBackendMessage(s)
+            pgSendAuthInt(s, 12, extra: last.utf8.toArray())
+            pgSendAuthInt(s, 0, extra: [])
+            pgSendReady(s, status: pgIdle)
+        }
+        #expect(pgNamed(f"{last}: {result!r}", f"{result.err()!r}".contains(reason)))
+    }
+}
+
+/// The driver has no channel binding, so it takes the plain mechanism if the server offers it.
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgconn/auth_policy_test.go#L228
+@Test
+func pgScramChoosesItsMechanism() {
+    for (offered, isTaken) in [
+        ("SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0", true), ("SCRAM-SHA-256\0\0", true), ("SCRAM-SHA-256-PLUS\0\0", false),
+        ("SCRAM-SHA-1\0OAUTHBEARER\0\0", false), ("\0", false), ("SCRAM-SHA-256", false),
+    ] {
+        let answered: Atomic<Int> = Atomic(0)
+        let result = pgLoginWith { s in
+            pgSendAuthInt(s, 10, extra: offered.utf8.toArray())
+            if case let .ok((112, body)) = readBackendMessage(s) {
+                #expect(body.hasPrefix("SCRAM-SHA-256\0".utf8.toArray()))
+                _ = answered.add(1)
+            }
+        }
+        #expect(pgNamed(offered, result.isErr && (answered.read() == 1) == isTaken))
+    }
+}
+
+/// AuthenticationOk comes once, and before ReadyForQuery. Other methods have a name in the error.
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgconn/auth_policy_test.go#L70
+@Test
+func pgLoginNeedsAuthenticationOk() {
+    let ok = { (s: connections.WireStream) in pgSendAuthInt(s, 0, extra: []) }
+    let ready = { (s: connections.WireStream) in pgSendReady(s, status: pgIdle) }
+    let servers: [(String, ((connections.WireStream) -> Void) & Send, Bool)] = [
+        ("all of it", { s in ok(s); ready(s) }, true),
+        ("no AuthenticationOk", { s in ready(s) }, false),
+        ("AuthenticationOk twice", { s in ok(s); ok(s); ready(s) }, false),
+        ("a password after AuthenticationOk", { s in ok(s); pgSendAuthInt(s, 3, extra: []) }, false),
+        ("AuthenticationOk after SASL only", { s in pgSendAuthInt(s, 12, extra: []); ready(s) }, false),
+        ("an old kind of password", { s in pgSendAuthInt(s, 5, extra: [1, 2, 3, 4]) }, false),
+        ("a cut Authentication", { s in _ = s.writeAll(writeFramed(82, [0, 0])) }, false),
+        ("NegotiateProtocolVersion", { s in _ = s.writeAll(writeFramed(118, [0, 3, 0, 2, 0, 0, 0, 0])) }, false),
+        ("another encoding", { s in ok(s); _ = s.writeAll(writeFramed(83, "client_encoding\0LATIN1\0".utf8.toArray())); ready(s) }, false),
+        ("a row", { s in ok(s); pgSendDataRow(s, cells: [.some("1")]); ready(s) }, false),
+        // https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/integration/gh-issues/2627-tests.js
+        ("a MySQL server", { s in _ = s.writeAll("J\0\0\0\u{0A}8.0.28\0".utf8.toArray()) }, false),
+        ("no database", { s in ok(s); pgSendError(s, code: "3D000", msg: "no such database") }, false),
+    ]
+    for (name, serve, works) in servers { #expect(pgNamed(name, pgLoginWith(serve).isOk == works)) }
+}
+
+/// The server can hang up during a login too.
+@Test
+func pgLoginCutAtAnyByteIsAnError() {
+    let whole = pgRecorded { s in
+        pgSendAuthInt(s, 0, extra: [])
+        _ = s.writeAll(writeFramed(83, "TimeZone\0UTC\0".utf8.toArray()))
+        _ = s.writeAll(writeFramed(75, [0, 0, 0, 1, 0, 0, 0, 2]))
+        pgSendReady(s, status: pgIdle)
+    }
+    for cut in 0..<whole.count {
+        #expect(pgLoginWith { s in _ = s.writeAll(whole.slice(0..<cut)) }.isErr)
+    }
+    #expect(pgLoginWith { s in _ = s.writeAll(whole) }.isOk)
+}
+
+/// Bytes that come with the `S` were sent by anybody (CVE-2021-23222). They must not count as
+/// answers of the server that TLS proves.
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/sqlx-postgres/src/connection/tls.rs
+@Test
+func pgPlainBytesBeforeTlsAreNotAnswers() {
+    let forged = pgRecorded { s in
+        pgSendAuthInt(s, 0, extra: [])
+        pgSendReady(s, status: pgIdle)
+    }
+    for reply in [[UInt8(83)].appending(contentsOf: forged), [83, 83], [0], [66], [69, 0, 0, 0, 4], []] {
+        let (client, server) = connections.WireStream.memoryPair()
+        withScope { scope in
+            scope.spawn {
+                _ = server.readExact(8)
+                _ = server.writeAll(reply)
+                server.close()
+            }
+            let secured = pgSecure(client, connections.WireTlsPolicy.verified(serverName: "db.example.com"))
+            #expect(pgNamed(f"{reply!r}", secured.isErr))
+            client.close()
+        }
+    }
+}

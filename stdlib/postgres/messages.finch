@@ -30,6 +30,8 @@ import strings
 // The server closes the connection after a longer message, and builds none itself.
 let PG_MAX_MESSAGE: Int = 1_073_741_000
 
+let pgNoCopy: String = "COPY FROM STDIN and COPY TO STDOUT are not supported. Use executeEach or withRows"
+
 func writeCString(_ w: bytes.ByteWriter, _ text: String) {
     w.writeBytes(text.utf8.toArray())
     w.writeU8(0)
@@ -122,6 +124,18 @@ func readBackendMessages(_ stream: connections.WireStream) -> Result<[(UInt8, [U
         return (at - start, messages)
     }
     return .ok(if arrived.isEmpty { [readBackendMessage(stream)?] } else { arrived })
+}
+
+// A message that no reply of a statement contains. 'G', 'H' and 'W' start a COPY.
+func pgUnexpected(_ tag: UInt8) -> sql.SqlError {
+    .protocolError(if tag == 71 || tag == 72 || tag == 87 { pgNoCopy } else { f"unexpected postgres message tag {Int(tag)}" })
+}
+
+// Text would be stored and read as other characters, without an error.
+func needUtf8(_ encoding: String) -> Result<Void, sql.SqlError> {
+    let name = encoding.lowercased()
+    if name == "utf8" || name == "utf-8" { return .ok(()) }
+    return .err(.protocolError(f"the client_encoding of the session is {strings.escapeControls(encoding)}, but this driver needs UTF8"))
 }
 
 func readNullTermString(_ data: [UInt8], at start: Int) -> Result<(String, Int), sql.SqlError> {
@@ -263,13 +277,18 @@ func decodePgCell(_ meta: PgColMeta, _ raw: [UInt8]) -> Result<sql.SqlValue, sql
         if meta.format == 1 { return .ok(.blob(raw)) }
         return .ok(.blob(decodeByteaText(raw)?))
     }
+    // The driver asks for text, but a cursor that is declared as BINARY does not care.
+    if meta.format != 0 && !pgPlainText.contains(meta.oid) {
+        return .err(.decode(f"column '{meta.name}' arrived in the binary format. Declare the cursor without BINARY"))
+    }
     let text = sql.decodeUtf8(raw, column: meta.name)?
     if meta.oid == PG_OID_BOOL {
         let lower = text.lowercased()
         if lower == "t" || lower == "true" || lower == "1" {
             return .ok(.bool(true))
         }
-        return .ok(.bool(false))
+        if lower == "f" || lower == "false" || lower == "0" { return .ok(.bool(false)) }
+        return .err(.protocolError(f"invalid postgres boolean '{text}'"))
     }
     if meta.oid == PG_OID_INT2 || meta.oid == PG_OID_INT4 || meta.oid == PG_OID_INT8 {
         match strings.parseInt(text) {
@@ -341,6 +360,9 @@ func pgEncodeParamText(_ val: sql.SqlValue) -> [UInt8]? {
         case let .blob(b) => .some(("\\x" + sql.hexLower(b)).utf8.toArray())
     }
 }
+
+// name, text, json, xml, unknown, char and varchar are the same bytes in both formats.
+let pgPlainText: [Int] = [19, PG_OID_TEXT, 114, 142, 705, 1042, 1043]
 
 let PG_OID_BOOL: Int = 16
 

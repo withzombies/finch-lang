@@ -194,7 +194,7 @@ impl PostgresConn {
                 case let .err(refused) => { return .ok(.refused(refused)) }
             }
             wire.stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
-            return wire.readQueryCycle()
+            return wire.readQueryCycle(extended: true)
         }
     }
 
@@ -289,6 +289,7 @@ impl PostgresWire {
 
     func rememberSetting(_ payload: [UInt8]) -> Result<Void, sql.SqlError> {
         let (name, value) = parseParameter(payload)?
+        if name == "client_encoding" { needUtf8(value)? }
         self.state.serverParams.withLock { known in
             var next = known
             next[name] = value
@@ -302,8 +303,21 @@ impl PostgresWire {
         _ = self.state.txStatus.add(Int(status) - self.state.txStatus.read())
     }
 
+    // Refuses the data of a COPY, so that the reply comes to its end and the connection goes on.
+    func refuseCopy(_ tag: UInt8, extended: Bool) -> Result<sql.SqlError, sql.SqlError> {
+        if tag == 71 {
+            // 'G' CopyInResponse. The server waits for CopyFail ('f'). It has skipped the Sync that
+            // came with the statement, and after the error it waits for another one.
+            let reason = bytes.ByteWriter.empty()
+            writeCString(reason, "not supported by the client")
+            let end = if extended { writeFramed(83, []) } else { [] }
+            self.stream.writeAll(writeFramed(102, reason.toBytes()).appending(contentsOf: end)).mapError { e in sql.sqlErrorFromIO(e) }?
+        }
+        return .ok(.syntax(pgNoCopy))
+    }
+
     // ReadyForQuery ends every reply, so only that returns `.ok`.
-    func readQueryCycle() -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+    func readQueryCycle(extended: Bool = false) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         var metaCols: [PgColMeta] = []
         var names: [String] = []
         var cols: [sql.SqlColumn] = []
@@ -312,6 +326,7 @@ impl PostgresWire {
         var firstError: sql.SqlError? = nil
 
         var finished = false
+        var answered = false
         var done = false
         var batch: [(UInt8, [UInt8])] = []
         var next = 0
@@ -325,6 +340,12 @@ impl PostgresWire {
             }
             let (tag, payload) = batch[next]
             next += 1
+            if tag == 71 || tag == 72 {
+                // 'G' CopyInResponse, 'H' CopyOutResponse. Also after an error the server waits.
+                let refusal = self.refuseCopy(tag, extended: extended)?
+                if firstError.isNone { firstError = .some(refusal) }
+                continue
+            }
             // After an error, read the rest of the reply before returning.
             if firstError.isSome && tag != 90 && tag != 83 { continue }
             // A text can hold several statements. Each has its own result, and
@@ -337,6 +358,7 @@ impl PostgresWire {
                 rowsAffected = 0
                 finished = false
             }
+            if tag == 67 || tag == 73 { answered = true }
             if tag == 49 || tag == 50 || tag == 110 || tag == 73 || tag == 78 || tag == 65 {
                 // '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' Notice.
                 // 'A' is a notification for a session that listens. It can arrive at any time.
@@ -378,10 +400,12 @@ impl PostgresWire {
                 firstError = .some(parseErrorResponse(payload))
             } else if tag == 90 {
                 // 'Z' ReadyForQuery
+                // One that comes too early belongs to another reply, and all later ones would move.
+                if !answered && firstError.isNone { return .err(.protocolError("ReadyForQuery before the end of a statement")) }
                 self.rememberStatus(payload)
                 done = true
             } else {
-                return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}"))
+                return .err(pgUnexpected(tag))
             }
         }
 

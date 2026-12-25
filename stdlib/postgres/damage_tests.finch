@@ -1,0 +1,278 @@
+// Replies that end too early, come in the wrong order or belong to a COPY. The connection
+// answers with an error, and goes on only if it still knows where the next reply starts.
+
+// `isRight`, and prints which case is wrong.
+func pgNamed(_ name: String, _ isRight: Bool) -> Bool {
+    if !isRight { print(f"wrong: {name}") }
+    return isRight
+}
+
+// The bytes that `send` writes.
+func pgRecorded(_ send: (connections.WireStream) -> Void) -> [UInt8] {
+    let (reader, writer) = connections.WireStream.memoryPair()
+    send(writer)
+    writer.close()
+    var all: [UInt8] = []
+    while case let .ok(part) = reader.readBytes(maxBytes: 65_536) {
+        if part.isEmpty { break }
+        all = all.appending(contentsOf: part)
+    }
+    return all
+}
+
+// Asks a server that reads one request, sends these bytes and hangs up.
+func pgHangsUpAfter<T: Send>(_ reply: [UInt8], simple: Bool = false, _ ask: (PostgresConn) -> T) -> (T, Bool) {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    return withScope { scope in
+        scope.spawn {
+            if simple { _ = readBackendMessage(server) } else { _ = pgRequest(server) }
+            _ = server.writeAll(reply)
+            server.close()
+        }
+        let result = ask(db)
+        let isClosed = db.isClosed()
+        db.close()
+        return (result, isClosed)
+    }
+}
+
+/// A server or a proxy can disappear at any byte. The part that arrived is never the answer.
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg-protocol/src/inbound-parser.test.ts#L501
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/integration/gh-issues/3772-tests.js#L120
+@Test
+func pgReplyCutAtAnyByteIsAnError() {
+    let reply = pgRecorded { s in
+        pgHead(s, begins: false)
+        pgSendDataRow(s, cells: [.some("41")])
+        pgSendDataRow(s, cells: [nil])
+        pgSendCmdComplete(s, "SELECT 2")
+        pgSendReady(s, status: pgIdle)
+    }
+    for cut in 0..<reply.count {
+        let part = reply.slice(0..<cut)
+        let (query, queryClosed) = pgHangsUpAfter(part) { db in db.query("SELECT n", params: []).map { _ in () } }
+        let (text, textClosed) = pgHangsUpAfter(part, simple: true) { db in db.simpleQuery("SELECT n").map { _ in () } }
+        let (each, eachClosed) = pgHangsUpAfter(part) { db in db.executeEach("SELECT n", batch: [[]]).map { _ in () } }
+        let (rows, rowsClosed) = pgHangsUpAfter(part) { db in
+            db.withRows("SELECT n", params: []) { rows in
+                for row in rows { _ = row? }
+                return .ok(())
+            }
+        }
+        #expect(query.isErr && text.isErr && each.isErr && rows.isErr)
+        #expect(queryClosed && textClosed && eachClosed && rowsClosed)
+    }
+    let (whole, _) = pgHangsUpAfter(reply) { db in db.query("SELECT n", params: []).map { result in result.count() } }
+    #expect(whole == .ok(2))
+}
+
+/// Any byte of a reply can be wrong. The answer may be another one, but the program goes on.
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgproto3/fuzz_test.go#L12
+@Test
+func pgWrongBytesNeverStopTheProgram() {
+    let reply = pgRecorded { s in
+        pgHead(s, begins: false)
+        pgSendDataRow(s, cells: [.some("41")])
+        _ = s.writeAll(writeFramed(83, "TimeZone\0UTC\0".utf8.toArray()))
+        pgSendCmdComplete(s, "SELECT 1")
+        pgSendError(s, code: "23505", msg: "duplicate key")
+        pgSendReady(s, status: pgIdle)
+    }
+    var answered = 0
+    let wrongs: [UInt8] = [0, 1, 4, 71, 72, 127, 128, 255]
+    for at in 0..<reply.count {
+        for wrong in wrongs {
+            let changed = reply.slice(0..<at).appending(wrong).appending(contentsOf: reply.slice((at + 1)..<reply.count))
+            let (query, _) = pgHangsUpAfter(changed) { db in db.query("SELECT n", params: []).map { _ in () } }
+            let (each, _) = pgHangsUpAfter(changed) { db in db.executeEach("SELECT n", batch: [[]]).map { _ in () } }
+            let (rows, _) = pgHangsUpAfter(changed) { db in db.withRows("SELECT n", params: [], pgNumbers).map { _ in () } }
+            for result in [query, each, rows] { if result.isOk { answered += 1 } }
+        }
+    }
+    // The error is in every reply, unless its first byte is another one.
+    #expect(answered <= 24)
+}
+
+/// The statement is complete, but the session is not. The reason of the server is the error.
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgconn/pgconn_test.go#L3592
+@Test
+func pgFatalErrorAfterTheResultNamesItsReason() {
+    let reply = pgRecorded { s in
+        pgHead(s, begins: false)
+        pgSendCmdComplete(s, "SELECT 0")
+        _ = s.writeAll(writeFramed(69, "SFATAL\0VFATAL\0C57P01\0Mgoing down\0\0".utf8.toArray()))
+    }
+    let (query, queryClosed) = pgHangsUpAfter(reply) { db in db.query("SELECT n", params: []).map { _ in () } }
+    let (each, eachClosed) = pgHangsUpAfter(reply) { db in db.executeEach("SELECT n", batch: [[]]).map { _ in () } }
+    let (rows, rowsClosed) = pgHangsUpAfter(reply) { db in db.withRows("SELECT n", params: [], pgNumbers).map { _ in () } }
+    for result in [query, each, rows] {
+        guard case let .err(.connection(text)) = result else {
+            #expect(pgNamed(f"{result!r}", false))
+            continue
+        }
+        #expect(text == "going down (SQLSTATE 57P01)")
+    }
+    #expect(queryClosed && eachClosed && rowsClosed)
+}
+
+/// Some proxies send a message twice. A second ReadyForQuery would give every later caller the
+/// answer to the question before.
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/integration/gh-issues/3174-tests.js#L88
+@Test
+func pgLateMessagesNeverAnswerTheNextStatement() {
+    let late: [(String, (connections.WireStream) -> Void, Bool)] = [
+        ("ReadyForQuery", { s in pgSendReady(s, status: pgIdle) }, false),
+        ("ParseComplete", { s in _ = s.writeAll(writeFramed(49, [])) }, true),
+        ("CommandComplete", { s in pgSendCmdComplete(s, "f") }, true),
+        ("EmptyQueryResponse", { s in _ = s.writeAll(writeFramed(73, [])) }, true),
+        ("RowDescription", { s in pgSendRowDesc(s, cols: [("old", PG_OID_TEXT)]) }, true),
+        ("DataRow", { s in pgSendDataRow(s, cells: [.some("old")]) }, false),
+        ("PortalSuspended", { s in _ = s.writeAll(writeFramed(115, [])) }, false),
+        ("CopyData", { s in _ = s.writeAll(writeFramed(100, [1, 2, 3])) }, false),
+    ]
+    for (name, send, isHarmless) in late {
+        let (client, server) = connections.WireStream.memoryPair()
+        let db = sharedPgConn(client)
+        send(server)
+        withScope { scope in
+            scope.spawn {
+                _ = pgRequest(server)
+                pgHead(server, begins: false)
+                pgSendDataRow(server, cells: [.some("7")])
+                pgSendCmdComplete(server, "SELECT 1")
+                pgSendReady(server, status: pgIdle)
+            }
+            let got = db.query("SELECT n", params: [])
+            match got {
+                case let .ok(result) => {
+                    #expect(pgNamed(name, isHarmless && result.rows.map { row in row.values } == [[.int(7)]]))
+                }
+                case .err(.protocolError(_)) => { #expect(pgNamed(name, !isHarmless)) }
+                case .err(_) => { #expect(pgNamed(name, false)) }
+            }
+            db.close()
+        }
+    }
+    let early = pgRecorded { s in pgSendReady(s, status: pgIdle) }
+    let (each, isClosed) = pgHangsUpAfter(early) { db in db.executeEach("INSERT", batch: [[]]) }
+    #expect(match each { case .err(.protocolError(_)) => true; case _ => false })
+    #expect(isClosed)
+}
+
+// Reads what refuses a COPY, and answers as the server does.
+func pgEndCopy(_ s: connections.WireStream, extended: Bool) -> Bool {
+    guard case let .ok((tag, _)) = readBackendMessage(s) else { return false }
+    var isRight = tag == 102
+    // The server has skipped the Sync that came before the data.
+    if extended, case let .ok((next, _)) = readBackendMessage(s) { isRight = isRight && next == 83 }
+    pgSendError(s, code: "57014", msg: "COPY from stdin failed")
+    pgSendReady(s, status: pgIdle)
+    return isRight
+}
+
+/// The server would wait for data, and the client for the server. Refuse, and go on.
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgconn/pgconn_test.go#L2776
+@Test
+func pgCopyIsRefusedAndTheConnectionGoesOn() {
+    let copyIn = writeFramed(71, [0, 0, 1, 0, 0])
+    let asks: [(Bool, Bool, (PostgresConn) -> sql.SqlError?)] = [
+        (false, false, { db in db.simpleQuery("COPY t FROM STDIN").err() }),
+        // A row that cannot be read comes first.
+        (false, true, { db in db.simpleQuery("SELECT n; COPY t FROM STDIN").err() }),
+        (true, false, { db in db.query("COPY t FROM STDIN", params: []).err() }),
+        (true, false, { db in db.executeEach("COPY t FROM STDIN", batch: [[], []]).err() }),
+    ]
+    for (extended, hasBadRow, ask) in asks {
+        let (client, server) = connections.WireStream.memoryPair()
+        let db = sharedPgConn(client)
+        withScope { scope in
+            scope.spawn {
+                if extended { _ = pgRequest(server) } else { _ = readBackendMessage(server) }
+                if hasBadRow {
+                    pgSendRowDesc(server, cols: [("n", 20)])
+                    pgSendDataRow(server, cells: [.some("x")])
+                    pgSendCmdComplete(server, "SELECT 1")
+                }
+                _ = server.writeAll(copyIn)
+                #expect(pgEndCopy(server, extended: extended))
+                echoPgQueries(server) {}
+            }
+            match ask(db) {
+                case let .some(.syntax(text)) => { #expect(!hasBadRow && text.contains("COPY")) }
+                case .some(.protocolError(_)) => { #expect(hasBadRow) }
+                case let other => { #expect(pgNamed(f"{other!r}", false)) }
+            }
+            #expect(pgEcho(db, "after") == .ok("after"))
+            db.close()
+        }
+    }
+}
+
+@Test
+func pgCopyToStdoutIsReadAndForgotten() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    withScope { scope in
+        scope.spawn {
+            for extended in [false, true, true] {
+                if extended { _ = pgRequest(server) } else { _ = readBackendMessage(server) }
+                _ = server.writeAll(writeFramed(72, [0, 0, 1, 0, 0]))
+                for _ in 0..<3 { _ = server.writeAll(writeFramed(100, "1\n".utf8.toArray())) }
+                _ = server.writeAll(writeFramed(99, []))
+                pgSendCmdComplete(server, "COPY 3")
+                pgSendReady(server, status: pgIdle)
+            }
+            echoPgQueries(server) {}
+        }
+        let text = "COPY t TO STDOUT"
+        #expect(db.simpleQuery(text) == .err(.syntax(pgNoCopy)))
+        #expect(db.query(text, params: []) == .err(.syntax(pgNoCopy)))
+        #expect(db.executeEach(text, batch: [[]]) == .err(.syntax(pgNoCopy)))
+        #expect(pgEcho(db, "after") == .ok("after"))
+        db.close()
+    }
+}
+
+/// With another encoding the server would store other characters than the program sent.
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/conn_test.go
+@Test
+func pgSessionMustKeepUtf8() {
+    for (encoding, works) in [("UTF8", true), ("utf-8", true), ("LATIN1", false), ("SQL_ASCII", false)] {
+        let reply = pgRecorded { s in
+            pgSendCmdComplete(s, "SET")
+            _ = s.writeAll(writeFramed(83, f"client_encoding\0{encoding}\0".utf8.toArray()))
+            pgSendReady(s, status: pgIdle)
+        }
+        let (text, textClosed) = pgHangsUpAfter(reply, simple: true) { db in db.simpleQuery("SET").map { _ in () } }
+        let (each, eachClosed) = pgHangsUpAfter(reply) { db in db.executeEach("SET", batch: [[]]).map { _ in () } }
+        #expect(text.isOk == works && each.isOk == works)
+        #expect(textClosed != works && eachClosed != works)
+        if let error = text.err() { #expect(f"{error}".contains(encoding)) }
+    }
+}
+
+/// `DECLARE ... BINARY CURSOR` sends other bytes than the driver has asked for.
+@Test
+func pgBinaryCellsAreNotReadAsText() {
+    let cell = { (oid: Int, format: Int, raw: [UInt8]) in decodePgCell(PgColMeta(name: "c", oid: oid, format: format), raw) }
+    // The date 2000-02-03, the number 49 and the text "1".
+    let cells: [(Int, [UInt8])] = [(1082, [0, 0, 0, 33]), (PG_OID_INT4, [0, 0, 0, 49]), (PG_OID_INT2, [48, 49]), (PG_OID_BOOL, [1])]
+    for (oid, raw) in cells {
+        guard case let .err(.decode(text)) = cell(oid, 1, raw) else {
+            #expect(pgNamed(f"type {oid}", false))
+            continue
+        }
+        #expect(text.contains("'c'") && text.contains("BINARY"))
+    }
+    #expect(cell(PG_OID_TEXT, 1, [49]) == .ok(.text("1")))
+    #expect(cell(PG_OID_BYTEA, 1, [0, 255]) == .ok(.blob([0, 255])))
+}
+
+@Test
+func pgBooleanIsTrueOrFalse() {
+    let cell = { (text: String) in decodePgCell(PgColMeta(name: "c", oid: PG_OID_BOOL, format: 0), text.utf8.toArray()) }
+    #expect(cell("t") == .ok(.bool(true)))
+    #expect(cell("f") == .ok(.bool(false)))
+    #expect(cell("").isErr && cell("x").isErr && cell("tf").isErr)
+}

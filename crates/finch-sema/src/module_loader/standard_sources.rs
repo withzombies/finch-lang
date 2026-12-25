@@ -375,6 +375,8 @@ standard_modules! {
         "postgres/transaction_tests",
         "postgres/kit_tests",
         "postgres/login_tests",
+        "postgres/scram_tests",
+        "postgres/damage_tests",
         "postgres/batch_tests",
     ],
     "connections" => STD_CONNECTIONS [

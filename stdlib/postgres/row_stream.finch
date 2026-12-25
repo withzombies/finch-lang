@@ -80,7 +80,7 @@ impl PostgresWire {
                 _ = rest.finish()
                 return if self.stream.isClosed() { .err(error) } else { .ok(.refused(error)) }
             } else {
-                return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}"))
+                return .err(pgUnexpected(tag))
             }
         }
         return .err(.closed)
@@ -168,7 +168,7 @@ impl PostgresRows {
             return self.wire.rememberSetting(payload)
         } else if !(tag == 67 || tag == 73 || tag == 49 || tag == 50 || tag == 78 || tag == 65) {
             // 'C' CommandComplete, 'I' EmptyQueryResponse, and '1' and '2' for the COMMIT
-            return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}"))
+            return .err(pgUnexpected(tag))
         }
         return .ok(())
     }

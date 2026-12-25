@@ -86,6 +86,7 @@ impl PostgresWire {
     func readCounts() -> Result<connections.Reply<(Int, Bool), sql.SqlError>, sql.SqlError> {
         var total = 0
         var hasRows = false
+        var answered = false
         var failure: sql.SqlError? = nil
         while true {
             let arrived = readBackendMessages(self.stream)
@@ -97,18 +98,27 @@ impl PostgresWire {
                         // 'C' CommandComplete
                         let text = readNullTermString(payload, at: 0).map { pair in pair.0 }.unwrapOr("")
                         total += parseCommandCompleteRows(text)
+                        answered = true
                     }
                     case 69 => { if failure.isNone { failure = .some(parseErrorResponse(payload)) } }
+                    case 71 | 72 => {
+                        let refusal = self.refuseCopy(tag, extended: true)?
+                        if failure.isNone { failure = .some(refusal) }
+                    }
                     case 83 => { self.rememberSetting(payload)? }
                     case 84 => { hasRows = true }
                     case 90 => {
                         // 'Z' ReadyForQuery
+                        if !answered && failure.isNone { return .err(.protocolError("ReadyForQuery before the end of a statement")) }
                         self.rememberStatus(payload)
                         return .ok(if let error = failure { .refused(error) } else { .answer((total, hasRows)) })
                     }
                     // The same messages without a result as in `readQueryCycle`, and rows.
-                    case 49 | 50 | 65 | 68 | 73 | 78 | 110 => {}
-                    case _ => { return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}")) }
+                    case 73 => { answered = true }
+                    case 49 | 50 | 65 | 68 | 78 | 110 => {}
+                    // CopyData and CopyDone of a COPY that is refused.
+                    case 99 | 100 if failure.isSome => {}
+                    case _ => { return .err(pgUnexpected(tag)) }
                 }
             }
         }

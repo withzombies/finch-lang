@@ -444,6 +444,17 @@ database with the encoding `SQL_ASCII`. Every driver then returns
 `.err(.decode("column 'name' holds text that is not UTF-8"))` and changes
 nothing. Cast the column to bytes in the query to read it as a blob.
 
+A PostgreSQL type without its own `SqlValue` case, such as `numeric`, a date, an
+array or a range, arrives as `.text`, written as the server writes it. The driver
+always speaks UTF-8. If a statement changes `client_encoding` to anything else, it
+returns a `.protocolError` and the connection closes, because the next text could
+be stored as other characters. A cursor that is declared as `BINARY` can return
+only text and `bytea`. Other types give a `.decode` error.
+
+`COPY` with `STDIN` or `STDOUT` is not supported and returns a `.syntax` error. The
+connection stays usable, except inside `withRows`, which closes it. Use
+`executeEach` to store many rows and `withRows` to read them.
+
 ### Who closes a connection?
 
 Finch releases the native connection when the last reference to a
