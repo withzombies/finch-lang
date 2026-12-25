@@ -48,6 +48,15 @@ func owners(_ path: String, _ before: Int) -> Result<Void, IOError> {
     return .ok(())
 }
 
+// The same names below an open directory. A pipe without a writer must not wait.
+func belowRoot(_ folder: String) -> Result<Void, fs.FsError> {
+    let root = fs.openRoot(folder)?
+    for name in ["pipe", "folder", "none"] { print(f"{name} {root.openFile(name).isErr}") }
+    let film = root.openFile("film")?
+    print(f"film {film.size().ok()!r}")
+    return .ok(())
+}
+
 func main() -> Result<Void, fs.FsError> {
     tempfile.withTempDir { dir in
         let path = dir.childPath("film")
@@ -69,6 +78,8 @@ func main() -> Result<Void, fs.FsError> {
         for other in [pipe, dir.path(), "/dev/null", dir.childPath("none")] {
             print(f"{io.SharedFile.open(other).err()!r}")
         }
+        fs.createDir(dir.childPath("folder"))?
+        belowRoot(dir.path())?
         print(f"after refusals {openFiles() - before}")
         return .ok(())
     }
@@ -86,6 +97,7 @@ fn the_last_owner_closes_a_shared_file() {
             "after cancelled reads 0\na reader keeps 1\nafter the reader 0\n\
              some(IOError.unsupported)\nsome(IOError.unsupported)\n\
              some(IOError.unsupported)\nsome(IOError.notFound)\n\
+             pipe true\nfolder true\nnone true\nfilm some(1000000)\n\
              after refusals 0\n"
         );
     }
