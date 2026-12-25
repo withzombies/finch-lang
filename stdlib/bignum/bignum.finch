@@ -1,12 +1,14 @@
 // Choose `BigUInt` for a magnitude, `BigInt` for signed arithmetic or `BigDecimal`
-// for a decimal scale and rounding policy. `NumericRing` lets one algorithm operate
-// on several number types.
+// for a decimal scale and rounding policy. All three have `+`, `-` and `*`, and the
+// whole numbers `/` and `%`. `NumericRing` lets one algorithm operate on several
+// number types.
 //
 // ```finch
 // import bignum
 //
 // func main() {
 //     let side = bignum.BigInt.fromInt(3)
+//     precondition(side * side + side == bignum.BigInt.fromInt(12))
 //     let volume = bignum.ringPow(side, exp: 3)
 //     precondition(volume == .ok(bignum.BigInt.fromInt(27)))
 //     precondition(bignum.ringPow(side, exp: -1) == .err(.negativeExponent(-1)))
@@ -42,18 +44,13 @@ impl Display for BigNumError {
     }
 }
 
-/// Composable ring abstraction implemented by `BigUInt`, `BigInt`, and `BigDecimal`.
-pub trait NumericRing {
+/// A number with a zero and a one, for algorithms that start from either.
+/// `+`, `-` and `*` come from the standard `Multiplicative`.
+pub trait NumericRing: Multiplicative {
     /// Additive identity (`0`).
     static func zero() -> Self
     /// Multiplicative identity (`1`).
     static func one() -> Self
-    /// Returns `self + other`.
-    func add(_ other: Self) -> Self
-    /// Returns `self - other` (saturating at zero for unsigned rings).
-    func sub(_ other: Self) -> Self
-    /// Returns `self * other`.
-    func mul(_ other: Self) -> Self
     /// Returns `true` when `self` equals the additive identity.
     func isZero() -> Bool
 }
@@ -62,7 +59,7 @@ pub trait NumericRing {
 pub func ringSum<R: NumericRing>(_ values: [R]) -> R {
     var acc = R.zero()
     for v in values {
-        acc = acc.add(v)
+        acc += v
     }
     return acc
 }
@@ -77,11 +74,11 @@ pub func ringPow<R: NumericRing>(_ base: R, exp: Int) -> Result<R, BigNumError> 
     var remaining = exp
     while remaining > 0 {
         if remaining % 2 == 1 {
-            result = result.mul(factor)
+            result *= factor
         }
         remaining = remaining / 2
         if remaining > 0 {
-            factor = factor.mul(factor)
+            factor *= factor
         }
     }
     return .ok(result)

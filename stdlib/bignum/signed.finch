@@ -6,9 +6,9 @@
 //
 // func main() {
 //     let limit = bignum.BigInt.fromInt(Int.min)
-//     let smaller = limit.sub(bignum.BigInt.one())
+//     let smaller = limit.subtracting(bignum.BigInt.one())
 //     precondition(smaller.toInt() == nil)
-//     precondition(smaller.add(bignum.BigInt.one()).toInt() == .some(Int.min))
+//     precondition(smaller.adding(bignum.BigInt.one()).toInt() == .some(Int.min))
 // }
 // ```
 
@@ -111,8 +111,8 @@ impl BigInt {
         self.sign == 0
     }
 
-    /// Returns `self + other`.
-    pub func add(_ other: BigInt) -> BigInt {
+    /// Returns `self + other`, which `+` calls.
+    pub func adding(_ other: BigInt) -> BigInt {
         if self.sign == 0 {
             return other
         }
@@ -120,26 +120,26 @@ impl BigInt {
             return self
         }
         if self.sign == other.sign {
-            return canonicalBigInt(self.sign, self.mag.add(other.mag))
+            return canonicalBigInt(self.sign, self.mag.adding(other.mag))
         }
         return match self.mag.compare(to: other.mag) {
             case .equal => BigInt.zero()
-            case .greater => canonicalBigInt(self.sign, self.mag.sub(other.mag))
-            case .less => canonicalBigInt(other.sign, other.mag.sub(self.mag))
+            case .greater => canonicalBigInt(self.sign, self.mag.subtracting(other.mag))
+            case .less => canonicalBigInt(other.sign, other.mag.subtracting(self.mag))
         }
     }
 
-    /// Returns `self - other`.
-    pub func sub(_ other: BigInt) -> BigInt {
-        self.add(other.negated())
+    /// Returns `self - other`, which `-` calls.
+    pub func subtracting(_ other: BigInt) -> BigInt {
+        self.adding(other.negated())
     }
 
-    /// Returns `self * other`.
-    pub func mul(_ other: BigInt) -> BigInt {
+    /// Returns `self * other`, which `*` calls.
+    pub func multiplied(by other: BigInt) -> BigInt {
         if self.sign == 0 || other.sign == 0 {
             return BigInt.zero()
         }
-        return canonicalBigInt(self.sign * other.sign, self.mag.mul(other.mag))
+        return canonicalBigInt(self.sign * other.sign, self.mag.multiplied(by: other.mag))
     }
 
     /// Truncating division toward zero: `self == q * rhs + r` with `sign(r) == sign(self)` (or `0`).
@@ -163,6 +163,25 @@ impl BigInt {
     pub func rem(_ rhs: BigInt) -> Result<BigInt, BigNumError> {
         let pair = self.truncatingDivRem(rhs)?
         return .ok(pair.1)
+    }
+
+    /// Returns the quotient, which `/` calls: `self / other` of two `Int`
+    /// for any size. Stops the program when `other` is zero. `div` returns
+    /// a `Result`.
+    pub func divided(by other: BigInt) -> BigInt {
+        guard case let .ok(pair) = self.truncatingDivRem(other) else {
+            while true { precondition(false) }
+        }
+        return pair.0
+    }
+
+    /// Returns the remainder, which `%` calls: `self % other` of two `Int`
+    /// for any size. Stops the program when `other` is zero.
+    pub func remainder(dividingBy other: BigInt) -> BigInt {
+        guard case let .ok(pair) = self.truncatingDivRem(other) else {
+            while true { precondition(false) }
+        }
+        return pair.1
     }
 
     /// Euclidean division: `self == q * rhs + r` with `0 <= r < |rhs|`.
@@ -290,6 +309,38 @@ impl Default for BigInt {
     }
 }
 
+impl Additive for BigInt {
+    func adding(_ other: BigInt) -> BigInt {
+        self.adding(other)
+    }
+
+    func subtracting(_ other: BigInt) -> BigInt {
+        self.subtracting(other)
+    }
+}
+
+impl Signed for BigInt {
+    func negated() -> BigInt {
+        self.negated()
+    }
+}
+
+impl Multiplicative for BigInt {
+    func multiplied(by other: BigInt) -> BigInt {
+        self.multiplied(by: other)
+    }
+}
+
+impl Divisible for BigInt {
+    func divided(by other: BigInt) -> BigInt {
+        self.divided(by: other)
+    }
+
+    func remainder(dividingBy other: BigInt) -> BigInt {
+        self.remainder(dividingBy: other)
+    }
+}
+
 impl NumericRing for BigInt {
     static func zero() -> BigInt {
         BigInt.zero()
@@ -297,18 +348,6 @@ impl NumericRing for BigInt {
 
     static func one() -> BigInt {
         BigInt.one()
-    }
-
-    func add(_ other: BigInt) -> BigInt {
-        self.add(other)
-    }
-
-    func sub(_ other: BigInt) -> BigInt {
-        self.sub(other)
-    }
-
-    func mul(_ other: BigInt) -> BigInt {
-        self.mul(other)
     }
 
     func isZero() -> Bool {

@@ -7,7 +7,7 @@
 // func main() {
 //     let price = bignum.BigDecimal.parse("19.99")
 //     let total = price.map { amount in
-//         amount.mul(bignum.BigDecimal.fromInt(3)).toString()
+//         amount.multiplied(by: bignum.BigDecimal.fromInt(3)).toString()
 //     }
 //     precondition(total == .ok("59.97"))
 // }
@@ -190,35 +190,35 @@ impl BigDecimal {
     pub func checkedAdd(_ other: BigDecimal) -> BigDecimal? {
         let common = if self.scale > other.scale { self.scale } else { other.scale }
         guard let a = self.coefficient(at: common), let b = other.coefficient(at: common) else { return nil }
-        return decimalResult(a.add(b), common).ok()
+        return decimalResult(a.adding(b), common).ok()
     }
 
-    /// Returns the exact sum. Use `checkedAdd` when the scale difference is unknown.
-    pub func add(_ other: BigDecimal) -> BigDecimal {
+    /// Returns the exact sum, which `+` calls. Use `checkedAdd` when the scale difference is unknown.
+    pub func adding(_ other: BigDecimal) -> BigDecimal {
         requireDecimal(self.checkedAdd(other))
     }
 
     /// Returns the difference, or `nil` if the scales cannot be aligned.
-    pub func checkedSub(_ other: BigDecimal) -> BigDecimal? {
+    pub func checkedSubtract(_ other: BigDecimal) -> BigDecimal? {
         self.checkedAdd(other.negated())
     }
 
-    /// Returns the exact difference. Use `checkedSub` for untrusted scales.
-    pub func sub(_ other: BigDecimal) -> BigDecimal {
-        requireDecimal(self.checkedSub(other))
+    /// Returns the exact difference, which `-` calls. Use `checkedSubtract` for untrusted scales.
+    pub func subtracting(_ other: BigDecimal) -> BigDecimal {
+        requireDecimal(self.checkedSubtract(other))
     }
 
     /// Returns the exact product, or `nil` if its scale does not fit.
-    pub func checkedMul(_ other: BigDecimal) -> BigDecimal? {
+    pub func checkedMultiply(_ other: BigDecimal) -> BigDecimal? {
         guard let scale = self.scale.checkedAdd(other.scale) else { return nil }
-        let product = self.unscaled.mul(other.unscaled)
+        let product = self.unscaled.multiplied(by: other.unscaled)
         let stored = if product.isZero() && scale < 0 { 0 } else { scale }
         return decimalResult(product, stored).ok()
     }
 
-    /// Returns the exact product. Use `checkedMul` when the combined scale might overflow.
-    pub func mul(_ other: BigDecimal) -> BigDecimal {
-        requireDecimal(self.checkedMul(other))
+    /// Returns the exact product, which `*` calls. Use `checkedMultiply` when the combined scale might overflow.
+    pub func multiplied(by other: BigDecimal) -> BigDecimal {
+        requireDecimal(self.checkedMultiply(other))
     }
 
     /// Rounds to the requested scale, or returns `nil` if rescaling would overflow.
@@ -260,14 +260,14 @@ impl BigDecimal {
         if shift < 0 && shift <= -numerator.bitLength() {
             return roundedSmall(sign, targetScale, mode)
         }
-        let top = if shift > 0 { numerator.mul(pow10(shift)?) } else { numerator }
-        let bottom = if shift < 0 { denominator.mul(pow10(-shift)?) } else { denominator }
+        let top = if shift > 0 { numerator.multiplied(by: pow10(shift)?) } else { numerator }
+        let bottom = if shift < 0 { denominator.multiplied(by: pow10(-shift)?) } else { denominator }
         let (quotient, remainder) = top.divRem(bottom)?
         let increment = shouldRoundAway(
             sign: sign, quotientMag: quotient, remMag: remainder,
             divisorMag: bottom, mode: mode
         )
-        let magnitude = if increment { quotient.add(BigUInt.one()) } else { quotient }
+        let magnitude = if increment { quotient.adding(BigUInt.one()) } else { quotient }
         return decimalResult(canonicalBigInt(sign, magnitude), targetScale)
     }
 
@@ -347,6 +347,28 @@ impl Default for BigDecimal {
     }
 }
 
+impl Additive for BigDecimal {
+    func adding(_ other: BigDecimal) -> BigDecimal {
+        self.adding(other)
+    }
+
+    func subtracting(_ other: BigDecimal) -> BigDecimal {
+        self.subtracting(other)
+    }
+}
+
+impl Signed for BigDecimal {
+    func negated() -> BigDecimal {
+        self.negated()
+    }
+}
+
+impl Multiplicative for BigDecimal {
+    func multiplied(by other: BigDecimal) -> BigDecimal {
+        self.multiplied(by: other)
+    }
+}
+
 impl NumericRing for BigDecimal {
     static func zero() -> BigDecimal {
         BigDecimal.zero()
@@ -354,18 +376,6 @@ impl NumericRing for BigDecimal {
 
     static func one() -> BigDecimal {
         BigDecimal.one()
-    }
-
-    func add(_ other: BigDecimal) -> BigDecimal {
-        self.add(other)
-    }
-
-    func sub(_ other: BigDecimal) -> BigDecimal {
-        self.sub(other)
-    }
-
-    func mul(_ other: BigDecimal) -> BigDecimal {
-        self.mul(other)
     }
 
     func isZero() -> Bool {

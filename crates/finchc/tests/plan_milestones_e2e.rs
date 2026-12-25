@@ -1341,9 +1341,9 @@ func main() -> Result<Void, BigNumError> {
     precondition(BigUInt.parseRadix("?", radix: 16) == .err(.invalidSyntax("?")))
     let five = BigUInt.fromInt(5)?
     let six = BigUInt.fromInt(6)?
-    precondition(five.checkedSub(five) == .some(BigUInt.zero()))
-    precondition(five.checkedSub(six) == nil)
-    precondition(five.sub(six).isZero())
+    precondition(five.checkedSubtract(five) == .some(BigUInt.zero()))
+    precondition(five.checkedSubtract(six) == nil)
+    precondition(five.subtractingClamped(six).isZero())
     let neg = BigInt.fromInt(-7)
     let divisor = BigInt.fromInt(-3)
     let euclid = neg.euclideanDivRem(divisor)?

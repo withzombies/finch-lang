@@ -36,7 +36,7 @@ impl BigDecimal {
         if self.scale == target || self.isZero() { return .some(self.unscaled) }
         guard let shift = target.checkedSubtract(self.scale),
         let factor = pow10(shift).ok() else { return nil }
-        return .some(self.unscaled.mul(BigInt.fromBigUInt(factor)))
+        return .some(self.unscaled.multiplied(by: BigInt.fromBigUInt(factor)))
     }
 }
 

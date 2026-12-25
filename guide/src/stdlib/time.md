@@ -101,10 +101,18 @@ lists what each older call became.
 | `isZero` | `pub func isZero() -> Bool` | `true` when the duration is zero. |
 | `asMilliseconds` | `pub func asMilliseconds() -> Int` | Total duration in whole milliseconds for a protocol or a file format that counts them. |
 | `asSeconds` | `pub func asSeconds() -> Int` | Whole seconds component (truncated toward zero). |
-| `adding` | `pub func adding(_ other: Duration) -> Duration` | Sum of two durations. |
+| `adding` | `pub func adding(_ other: Duration) -> Duration` | Sum of two durations. `a + b` calls it. |
+| `subtracting` | `pub func subtracting(_ other: Duration) -> Duration` | Difference of two durations. `a - b` calls it. Stops the program if `other` is longer, as the subtraction of a `UInt` does. |
 | `subtractingClamped` | `pub func subtractingClamped(_ other: Duration) -> Duration` | Difference clamped at `Duration.zero` (never negative). |
 | `scaled` | `pub func scaled(by factor: Int) -> Duration` | Multiplies the duration by a non-negative integer factor (`Duration.zero` if `factor <= 0`). |
 | `compare` | `func compare(to other: Duration) -> Ordering` | `Comparable` conformance ordering shorter durations before longer ones. |
+
+`Duration` implements [`Additive`](../traits-and-generics.md#arithmetic-operators),
+so `+`, `-`, `+=` and `-=` work on two durations. A duration is never
+negative: `a - b` stops the program when `b` is longer, and
+`subtractingClamped` gives `Duration.zero` instead. There is no unary `-`
+and no `*`. Durations times durations are not a duration, so three times a
+duration is `scaled(by: 3)`.
 
 ### Measuring elapsed time
 
@@ -147,7 +155,9 @@ func main() {
     let budget = Duration.seconds(5)
     let backoff = Duration.milliseconds(2).scaled(by: 4)
     tasks.sleep(backoff)
-    precondition(budget.subtractingClamped(backoff).millis == 4_992)
+    precondition((budget - backoff).millis == 4_992)
+    precondition(backoff + backoff == backoff.scaled(by: 2))
+    precondition(backoff.subtractingClamped(budget).isZero())
 
     let valid: Result<Duration, JsonError> = json.decode("{\"millis\":5000}")
     let invalid: Result<Duration, JsonError> = json.decode("{\"millis\":-1}")

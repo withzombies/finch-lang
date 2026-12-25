@@ -19,15 +19,15 @@ func bignumDecimalExactPointOnePlusPointTwo() {
     let a = mustDec("0.1")
     let b = mustDec("0.2")
     let c = mustDec("0.3")
-    let sum = a.add(b)
+    let sum = a.adding(b)
     #expect(sum == c)
     #expect(sum.toString() == "0.3")
 
     // Exact multiplication & subtraction
     let price = mustDec("19.99")
     let qty = BigDecimal.fromInt(3)
-    #expect(price.mul(qty).toString() == "59.97")
-    #expect(mustDec("100.00").sub(mustDec("59.97")).toString() == "40.03")
+    #expect(price.multiplied(by: qty).toString() == "59.97")
+    #expect(mustDec("100.00").subtracting(mustDec("59.97")).toString() == "40.03")
 }
 
 @Test
@@ -77,23 +77,23 @@ func decimalScaleAndCanonicalScaleMustFit() {
     #expect(smallest.div(by: smallest, scale: 2, rounding: .halfEven) == .ok(BigDecimal.one()))
     #expect(smallest.div(by: largest, scale: 0, rounding: .halfEven) == .ok(BigDecimal.zero()))
     #expect(largest.div(by: smallest, scale: 0, rounding: .down).err() == .some(.overflow))
-    #expect(smallest.checkedMul(smallest).isNone && largest.checkedMul(largest).isNone)
-    #expect(smallest.checkedAdd(largest).isNone && largest.checkedSub(smallest).isNone)
+    #expect(smallest.checkedMultiply(smallest).isNone && largest.checkedMultiply(largest).isNone)
+    #expect(smallest.checkedAdd(largest).isNone && largest.checkedSubtract(smallest).isNone)
     #expect(largest.checkedRound(scale: 1, mode: .down).isNone)
-    #expect(smallest.checkedMul(largest) == .some(BigDecimal.one()))
+    #expect(smallest.checkedMultiply(largest) == .some(BigDecimal.one()))
 }
 
 @Test
 func decimalAlignmentPropagatesPowerLimitsAndHandlesExactSums() {
     let one = BigDecimal.one()
     let tiny = mustDec("1e-1000001")
-    #expect(one.checkedAdd(tiny).isNone && tiny.checkedSub(one).isNone)
+    #expect(one.checkedAdd(tiny).isNone && tiny.checkedSubtract(one).isNone)
     #expect(one.checkedRound(scale: 1_000_001, mode: .halfUp).isNone)
     #expect(tiny.checkedAdd(tiny) == .some(mustDec("2e-1000001")))
-    #expect(tiny.checkedSub(tiny) == .some(BigDecimal.zero()))
+    #expect(tiny.checkedSubtract(tiny) == .some(BigDecimal.zero()))
     #expect(mustDec("1.20").checkedAdd(one) == .some(mustDec("2.2")))
-    #expect(mustDec("4.30").checkedSub(one) == .some(mustDec("3.3")))
-    #expect(mustDec("-2.10").checkedMul(mustDec("1.50")) == .some(mustDec("-3.15")))
+    #expect(mustDec("4.30").checkedSubtract(one) == .some(mustDec("3.3")))
+    #expect(mustDec("-2.10").checkedMultiply(mustDec("1.50")) == .some(mustDec("-3.15")))
     #expect(mustDec("15").checkedRound(scale: -1, mode: .halfEven) == .some(mustDec("20")))
     #expect(mustDec("0.00").checkedRound(scale: 1_000_001, mode: .floor)?.toString() == .some("0e-1000001"))
 }

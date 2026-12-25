@@ -7,8 +7,9 @@
 // func main() {
 //     let budget = time.Duration.seconds(2)
 //     let elapsed = time.Duration.milliseconds(1250)
-//     let remaining = budget.subtractingClamped(elapsed)
+//     let remaining = budget - elapsed
 //     precondition(remaining.asMilliseconds() == 750)
+//     precondition(elapsed + remaining == budget)
 //     precondition(remaining.subtractingClamped(elapsed).isZero())
 // }
 // ```
@@ -72,9 +73,17 @@ impl Duration {
         self.millis / 1000
     }
 
-    /// Returns the sum of `self` and `other`.
+    /// Returns the sum of `self` and `other`, which `+` calls.
     pub func adding(_ other: Duration) -> Duration {
         Duration(millis: self.millis + other.millis)
+    }
+
+    /// Returns `self` shortened by `other`, which `-` calls. Stops the
+    /// program if `other` is longer, as the subtraction of a `UInt` does.
+    /// `subtractingClamped` gives `Duration.zero` instead.
+    pub func subtracting(_ other: Duration) -> Duration {
+        precondition(other.millis <= self.millis)
+        return Duration(millis: self.millis - other.millis)
     }
 
     /// Subtracts `other` from `self`, saturating at `Duration.zero` if `other` is longer.
@@ -97,6 +106,18 @@ impl Duration {
     // unit factories, and decoders must validate the wire value first.
     init(millis: Int) {
         self.millis = millis
+    }
+}
+
+// A duration is never negative, so it has no unary `-`. Durations times
+// durations are not a duration, so it has no `*`: use `scaled(by:)`.
+impl Additive for Duration {
+    func adding(_ other: Duration) -> Duration {
+        self.adding(other)
+    }
+
+    func subtracting(_ other: Duration) -> Duration {
+        self.subtracting(other)
     }
 }
 
@@ -165,6 +186,23 @@ func durationWholeSecondsTruncation() {
     #expect(Duration.milliseconds(999).asSeconds() == 0)
     #expect(Duration.milliseconds(1000).asSeconds() == 1)
     #expect(Duration.milliseconds(2999).asSeconds() == 2)
+}
+
+@Test
+func durationOperatorsAreTheMethods() {
+    let budget = Duration.seconds(2)
+    let spent = Duration.milliseconds(1250)
+    #expect(budget + spent == budget.adding(spent))
+    #expect(budget - spent == budget.subtracting(spent))
+    #expect((budget - spent).asMilliseconds() == 750)
+    #expect(spent + (budget - spent) == budget)
+    #expect(budget - budget == Duration.zero)
+    #expect(spent.subtractingClamped(budget) == Duration.zero)
+    var total = Duration.zero
+    for _ in 0..<4 { total += spent }
+    total -= Duration.seconds(1)
+    #expect(total.asMilliseconds() == 4000)
+    #expect(budget.asMilliseconds() == 2000)
 }
 
 @Test

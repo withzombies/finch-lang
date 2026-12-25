@@ -162,8 +162,8 @@ impl BigUInt {
         }
     }
 
-    /// Returns `self + other`.
-    pub func add(_ other: BigUInt) -> BigUInt {
+    /// Returns `self + other`, which `+` calls.
+    pub func adding(_ other: BigUInt) -> BigUInt {
         if self.bytes.isEmpty {
             return other
         }
@@ -174,20 +174,29 @@ impl BigUInt {
     }
 
     /// Returns `self - other`, or `nil` when `self < other`.
-    pub func checkedSub(_ other: BigUInt) -> BigUInt? {
+    pub func checkedSubtract(_ other: BigUInt) -> BigUInt? {
         guard let bytes = rt_bignum_checked_sub(self.bytes, other.bytes) else {
             return nil
         }
         return .some(makeBigUInt(bytes))
     }
 
-    /// Saturating subtraction returning `0` when `self < other`.
-    pub func sub(_ other: BigUInt) -> BigUInt {
-        self.checkedSub(other) ?? BigUInt.zero()
+    /// Returns `self - other`, which `-` calls. Stops the program when
+    /// `self < other`, as the subtraction of a `UInt` does.
+    pub func subtracting(_ other: BigUInt) -> BigUInt {
+        guard let difference = self.checkedSubtract(other) else {
+            while true { precondition(false) }
+        }
+        return difference
     }
 
-    /// Returns `self * other`.
-    pub func mul(_ other: BigUInt) -> BigUInt {
+    /// Returns `self - other`, or `0` when `self < other`.
+    pub func subtractingClamped(_ other: BigUInt) -> BigUInt {
+        self.checkedSubtract(other) ?? BigUInt.zero()
+    }
+
+    /// Returns `self * other`, which `*` calls.
+    pub func multiplied(by other: BigUInt) -> BigUInt {
         if self.bytes.isEmpty || other.bytes.isEmpty {
             return BigUInt.zero()
         }
@@ -215,6 +224,24 @@ impl BigUInt {
     pub func rem(_ rhs: BigUInt) -> Result<BigUInt, BigNumError> {
         let pair = self.divRem(rhs)?
         return .ok(pair.1)
+    }
+
+    /// Returns the quotient, which `/` calls. Stops the program when `other`
+    /// is zero, as the division of a `UInt` does. `div` returns a `Result`.
+    pub func divided(by other: BigUInt) -> BigUInt {
+        guard case let .ok(pair) = self.divRem(other) else {
+            while true { precondition(false) }
+        }
+        return pair.0
+    }
+
+    /// Returns the remainder, which `%` calls. Stops the program when
+    /// `other` is zero. `rem` returns a `Result`.
+    pub func remainder(dividingBy other: BigUInt) -> BigUInt {
+        guard case let .ok(pair) = self.divRem(other) else {
+            while true { precondition(false) }
+        }
+        return pair.1
     }
 
     /// Raises `self` to the non-negative power `exp`.
@@ -328,6 +355,32 @@ impl Default for BigUInt {
     }
 }
 
+impl Additive for BigUInt {
+    func adding(_ other: BigUInt) -> BigUInt {
+        self.adding(other)
+    }
+
+    func subtracting(_ other: BigUInt) -> BigUInt {
+        self.subtracting(other)
+    }
+}
+
+impl Multiplicative for BigUInt {
+    func multiplied(by other: BigUInt) -> BigUInt {
+        self.multiplied(by: other)
+    }
+}
+
+impl Divisible for BigUInt {
+    func divided(by other: BigUInt) -> BigUInt {
+        self.divided(by: other)
+    }
+
+    func remainder(dividingBy other: BigUInt) -> BigUInt {
+        self.remainder(dividingBy: other)
+    }
+}
+
 impl NumericRing for BigUInt {
     static func zero() -> BigUInt {
         BigUInt.zero()
@@ -335,18 +388,6 @@ impl NumericRing for BigUInt {
 
     static func one() -> BigUInt {
         BigUInt.one()
-    }
-
-    func add(_ other: BigUInt) -> BigUInt {
-        self.add(other)
-    }
-
-    func sub(_ other: BigUInt) -> BigUInt {
-        self.sub(other)
-    }
-
-    func mul(_ other: BigUInt) -> BigUInt {
-        self.mul(other)
     }
 
     func isZero() -> Bool {

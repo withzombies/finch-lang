@@ -98,7 +98,7 @@ func main() {
     print(chunks.count)
 
     match bignum.BigUInt.parse("340282366920938463463374607431768211456") {
-        case let .ok(big) => print(big.mul(big).toString().count)
+        case let .ok(big) => print(big.multiplied(by: big).toString().count)
         case .err(_) => print("bad bignum")
     }
 

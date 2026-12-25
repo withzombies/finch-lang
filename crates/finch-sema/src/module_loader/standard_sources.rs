@@ -174,6 +174,7 @@ standard_modules! {
         "bignum/rounding",
         "bignum/bignum_tests",
         "bignum/decimal_tests",
+        "bignum/operators_tests",
     ],
     "datetime" => STD_DATETIME [
         "datetime/datetime",

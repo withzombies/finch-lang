@@ -757,7 +757,7 @@ func main() {
     let fbits = (1.5).toBits()
     let fround = Float64.fromBits(fbits) == 1.5
     let bigOk = match bignum.BigInt.parse("123456789012345678901234567890") {
-        case let .ok(n) => n.mul(bignum.BigInt.fromInt(2)).toString() == "246913578024691357802469135780"
+        case let .ok(n) => n.multiplied(by: bignum.BigInt.fromInt(2)).toString() == "246913578024691357802469135780"
         case .err(_) => false
     }
     let ctOk = mem.constantTimeEq([1, 2, 3], [1, 2, 3])

@@ -15,12 +15,12 @@ func signedDivisionsMeetTheirOwnRemainderRules() {
 @Test
 func exactMultipleAndItsImmediateNeighbors() {
     let one = bignum.BigUInt.one()
-    let d = one.shl(141).add(one.shl(65)).add(one)
-    let q = one.shl(136).sub(one)
-    let product = d.mul(q)
+    let d = one.shl(141).adding(one.shl(65)).adding(one)
+    let q = one.shl(136).subtracting(one)
+    let product = d.multiplied(by: q)
     #expect(product.divRem(d) == .ok((q, bignum.BigUInt.zero())))
-    #expect(product.sub(one).divRem(d) == .ok((q.sub(one), d.sub(one))))
-    #expect(product.add(one).divRem(d) == .ok((q, one)))
+    #expect(product.subtracting(one).divRem(d) == .ok((q.subtracting(one), d.subtracting(one))))
+    #expect(product.adding(one).divRem(d) == .ok((q, one)))
 }
 
 // https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_decimal.py#L1912

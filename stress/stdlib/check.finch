@@ -298,7 +298,7 @@ func decimalCalculation(_ fields: [String]) -> String {
     let modes: [RoundingMode] = [.halfEven, .halfUp, .down, .floor, .ceiling]
     guard let a = BigDecimal.parse(fields[1]).ok(), let b = BigDecimal.parse(fields[2]).ok(),
     let scale = strings.parseInt(fields[3]).ok(), let index = strings.parseInt(fields[4]).ok(),
-    let sum = a.checkedAdd(b), let difference = a.checkedSub(b), let product = a.checkedMul(b),
+    let sum = a.checkedAdd(b), let difference = a.checkedSubtract(b), let product = a.checkedMultiply(b),
     let rounded = a.checkedRound(scale: scale, mode: modes[index]) else { return "error" }
     let q = a.div(by: b, scale: scale, rounding: modes[index])
     let ratio = q.map { number in number.toString() }.unwrapOr("error")

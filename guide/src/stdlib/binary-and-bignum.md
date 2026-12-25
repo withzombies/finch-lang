@@ -210,10 +210,10 @@ func main() {
 
 | Type | Key APIs |
 | :--- | :--- |
-| `BigUInt` | `parse`, `parseRadix`, `fromInt`, `add`, `checkedSub`, `sub`, `mul`, `divRem`, `pow`, `modPow`, `gcd`, `lcm`, `bitLength`, `toRadixString`. |
-| `BigInt` | Signed arbitrary-precision integer with `truncatingDivRem`, `euclideanDivRem`, `extendedGcd`, `modInverse`, `Encode`/`Decode`. |
-| `BigDecimal` | Exact base-10 decimal arithmetic (`RoundingMode` incl. `.halfEven` banker's rounding) for financial calculations. |
-| `NumericRing` | Shared algebraic trait implemented by `BigUInt`, `BigInt`, and `BigDecimal`. |
+| `BigUInt` | `+`, `-`, `*`, `/`, `%`, `parse`, `parseRadix`, `fromInt`, `checkedSubtract`, `subtractingClamped`, `divRem`, `pow`, `modPow`, `gcd`, `lcm`, `bitLength`, `toRadixString`. |
+| `BigInt` | Signed arbitrary-precision integer with `+`, `-`, `*`, `/`, `%`, unary `-`, `truncatingDivRem`, `euclideanDivRem`, `extendedGcd`, `modInverse`, `Encode`/`Decode`. |
+| `BigDecimal` | Exact base-10 decimal arithmetic with `+`, `-`, `*` and unary `-` (`RoundingMode` incl. `.halfEven` banker's rounding) for financial calculations. |
+| `NumericRing` | A `Multiplicative` number with `zero()` and `one()`, implemented by `BigUInt`, `BigInt`, and `BigDecimal`. |
 
 `BigUInt.parseRadix(_:radix:)` accepts bases 2 through 36 and allows
 `_` digit separators. `toRadixString(_:)` uses lowercase digits without
@@ -250,9 +250,46 @@ func main() {
 }
 ```
 
-For unsigned subtraction, `five.checkedSub(five)` returns `.some` with
-a zero value. `five.checkedSub(six)` returns `nil`. Use `sub` to saturate
-at zero instead.
+### Operators
+
+The three types implement the [standard arithmetic
+traits](../traits-and-generics.md#arithmetic-operators), so a formula reads
+as it does for an `Int`. Each operator has a method of the same meaning:
+`adding`, `subtracting`, `multiplied(by:)`, `divided(by:)`,
+`remainder(dividingBy:)` and `negated()`.
+
+```finch
+import bignum
+
+func main() -> Result<Void, BigNumError> {
+    let a = BigInt.parse("123456789012345678901234567890")?
+    let b = BigInt.fromInt(1_000_000_007)
+    let total = a * b + a - b
+    precondition(total == a.multiplied(by: b).adding(a).subtracting(b))
+    precondition((a / b) * b + a % b == a)
+    precondition(-a + a == BigInt.zero())
+
+    var price = BigDecimal.parse("19.99")?
+    price += BigDecimal.parse("0.01")?
+    print(f"{total} {price * BigDecimal.fromInt(3)}")
+    return .ok(())
+}
+```
+
+It prints `123456789999999990999999999098876543113 60.00`.
+
+The operators follow those of the built-in numbers:
+
+- `/` and `%` of a `BigInt` round toward zero, as those of an `Int` do. Use
+  `euclideanDivRem` for a remainder that is never negative.
+- Dividing by zero stops the program. `div`, `rem` and `divRem` return
+  `.err(.divisionByZero)` instead.
+- `a - b` of two `BigUInt` stops the program when `b` is larger, as the
+  subtraction of a `UInt` does. `five.checkedSubtract(six)` returns `nil`,
+  and `five.subtractingClamped(six)` returns zero.
+- `BigDecimal` has no `/`. A decimal division needs a scale and a rounding:
+  use `div(by:scale:rounding:)`.
+- Both sides have one type. Convert first: `a + BigInt.fromInt(1)`.
 
 ### Exact decimals and rounding
 
@@ -267,7 +304,7 @@ import bignum
 func main() -> Result<Void, BigNumError> {
     let a = BigDecimal.parse("0.10")?
     let b = BigDecimal.parse("0.20")?
-    precondition(a.add(b).toString() == "0.30")
+    precondition(a.adding(b).toString() == "0.30")
 
     let tie = BigDecimal.parse("1.245")?
     precondition(tie.round(scale: 2, mode: .halfEven).toString() == "1.24")
@@ -283,8 +320,8 @@ Use `.halfEven` to send a tie to the nearest even last digit and
 `.down` goes toward zero (`-2`), `.floor` goes toward negative infinity
 (`-3`) and `.ceiling` goes toward positive infinity (`-2`).
 
-When the scale comes from input, prefer `checkedAdd`, `checkedSub`,
-`checkedMul` and `checkedRound`. They return `nil` if the scale would
+When the scale comes from input, prefer `checkedAdd`, `checkedSubtract`,
+`checkedMultiply` and `checkedRound`. They return `nil` if the scale would
 overflow or an operation needs a power of ten beyond the runtime's
 1,000,000-place limit. Their ordinary counterparts trap on those
 conditions. `parse` and `div` return `.err(.overflow)` for an unsupported

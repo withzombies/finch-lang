@@ -1,0 +1,127 @@
+// Check that each operator of the big numbers is the method of its trait,
+// and that the operators keep what a reader expects of a number.
+
+func big(_ text: String) -> BigInt {
+    let parsed = BigInt.parse(text)
+    precondition(parsed.isOk)
+    return parsed.unwrapOr(BigInt.zero())
+}
+
+func unsigned(_ text: String) -> BigUInt {
+    let parsed = BigUInt.parse(text)
+    precondition(parsed.isOk)
+    return parsed.unwrapOr(BigUInt.zero())
+}
+
+func decimal(_ text: String) -> BigDecimal {
+    let parsed = BigDecimal.parse(text)
+    precondition(parsed.isOk)
+    return parsed.unwrapOr(BigDecimal.zero())
+}
+
+func sum<T: Additive>(_ values: [T], from start: T) -> T {
+    var total = start
+    for value in values { total += value }
+    return total
+}
+
+@Test
+func bigIntOperatorsAreTheMethods() {
+    let a = big("123456789012345678901234567890")
+    let b = big("-1000000007")
+    #expect(a + b == a.adding(b))
+    #expect(a - b == a.subtracting(b))
+    #expect(a * b == a.multiplied(by: b))
+    #expect(-a == a.negated())
+    #expect(a / b == a.divided(by: b))
+    #expect(a % b == a.remainder(dividingBy: b))
+    #expect((a + b).toString() == "123456789012345678900234567883")
+    #expect((a * b).toString() == "-123456789876543201987654320198641975230")
+}
+
+@Test
+func bigIntOperatorsKeepTheirLaws() {
+    let values = [big("0"), big("1"), big("-1"), big("97"), big("-340282366920938463463374607431768211456"),
+                  big("18446744073709551617")]
+    for a in values {
+        for b in values {
+            #expect(a + b == b + a)
+            #expect(a * b == b * a)
+            #expect((a + b) - b == a)
+            #expect(a - b == -(b - a))
+            if !b.isZero() {
+                #expect((a / b) * b + a % b == a)
+            }
+            for c in values {
+                #expect((a + b) + c == a + (b + c))
+                #expect(a * (b + c) == a * b + a * c)
+            }
+        }
+    }
+}
+
+@Test
+func bigIntDivisionRoundsTowardZeroLikeInt() {
+    for (a, b) in [(7, 2), (-7, 2), (7, -2), (-7, -2), (6, 3), (-1, 5), (0, 9)] {
+        #expect(BigInt.fromInt(a) / BigInt.fromInt(b) == BigInt.fromInt(a / b))
+        #expect(BigInt.fromInt(a) % BigInt.fromInt(b) == BigInt.fromInt(a % b))
+    }
+}
+
+@Test
+func bigUIntOperatorsAreTheMethods() {
+    let a = unsigned("340282366920938463463374607431768211456")
+    let b = unsigned("18446744073709551615")
+    #expect(a + b == a.adding(b))
+    #expect(a - b == a.subtracting(b))
+    #expect(a * b == a.multiplied(by: b))
+    #expect(a / b == a.divided(by: b))
+    #expect(a % b == a.remainder(dividingBy: b))
+    #expect((a / b) * b + a % b == a)
+    #expect((a - b) + b == a)
+    #expect(b.checkedSubtract(a) == nil)
+    #expect(b.subtractingClamped(a).isZero())
+    #expect(a.div(BigUInt.zero()) == .err(.divisionByZero))
+}
+
+@Test
+func bigDecimalOperatorsAreExact() {
+    let price = decimal("19.99")
+    let rate = decimal("0.0725")
+    #expect(price + rate == price.adding(rate))
+    #expect(price - rate == price.subtracting(rate))
+    #expect(price * rate == price.multiplied(by: rate))
+    #expect(-price == price.negated())
+    #expect((price * rate).toString() == "1.449275")
+    #expect((decimal("0.1") + decimal("0.2")).toString() == "0.3")
+    #expect((price + rate) - rate == price)
+    #expect(price * (rate + rate) == price * rate + price * rate)
+}
+
+@Test
+func compoundAssignmentReplacesTheValue() {
+    var total = big("10")
+    let kept = total
+    total += big("5")
+    total *= big("-3")
+    total -= big("1")
+    total /= big("4")
+    total %= big("7")
+    #expect(total == BigInt.fromInt(((10 + 5) * -3 - 1) / 4 % 7))
+    #expect(kept == big("10"))
+
+    var amount = decimal("1.10")
+    amount += decimal("2.20")
+    amount *= decimal("2")
+    #expect(amount.toString() == "6.60")
+}
+
+@Test
+func genericCodeAddsEveryNumber() {
+    #expect(sum([big("1"), big("2"), big("3")], from: BigInt.zero()) == big("6"))
+    #expect(sum([unsigned("1"), unsigned("2")], from: BigUInt.zero()) == unsigned("3"))
+    #expect(sum([decimal("0.1"), decimal("0.2")], from: BigDecimal.zero()).toString() == "0.3")
+    #expect(sum([1, 2, 3], from: 0) == 6)
+    #expect(ringSum([big("4"), big("5")]) == big("9"))
+    #expect(ringPow(decimal("1.5"), exp: 2) == .ok(decimal("2.25")))
+}
