@@ -1730,3 +1730,107 @@ exports = ["foo"]
         pub_diag.diagnostics
     );
 }
+
+/// Opens a file in the real program, with this home folder, and answers with
+/// the last diagnostics for it.
+fn diagnostics_with_home(home: &std::path::Path, file: &std::path::Path) -> Vec<Value> {
+    use std::process::{Command, Stdio};
+
+    let uri = path_to_file_uri(file);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_finch-lsp"))
+        .arg("--stdio")
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let document = json!({
+        "uri": uri,
+        "languageId": "finch",
+        "version": 1,
+        "text": fs::read_to_string(file).unwrap()
+    });
+    for msg in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": document}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null}),
+        json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+    ] {
+        write_frame(&mut stdin, &msg).unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let frames = parse_output_frames(&output.stdout);
+    let published = frames.iter().rev().find(|frame| {
+        frame["method"] == "textDocument/publishDiagnostics" && frame["params"]["uri"] == uri
+    });
+    let params = &published.expect("diagnostics")["params"];
+    params["diagnostics"].as_array().unwrap().clone()
+}
+
+#[test]
+fn e2e_packages_from_a_stored_repository_resolve() {
+    let tmp = TempDir::new().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let package = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[dependencies]\n{rest}")
+    };
+    let (rev, hash) = ("ab".repeat(20), "cd".repeat(32));
+    let store = format!("home/.finch/sources/{hash}");
+    let lib = "pub struct Word { pub let size: Int }\npub func word() -> Word { Word(size: 1) }\n";
+    let words = "[workspace]\nmembers = [\"greet\", \"words\"]\n[workspace.dependencies]\n";
+    write(
+        &format!("{store}/finch.toml"),
+        &format!("{words}words = {{ path = \"words\" }}\n"),
+    );
+    write(
+        &format!("{store}/greet/finch.toml"),
+        &package("greet", "words = { workspace = true }\n"),
+    );
+    let greet = "import words\npub func greet() -> words.Word { words.word() }\n";
+    write(&format!("{store}/greet/src/lib.finch"), greet);
+    write(&format!("{store}/words/finch.toml"), &package("words", ""));
+    write(&format!("{store}/words/src/lib.finch"), lib);
+
+    // The sources are at the root of a workspace, and a member uses them.
+    let git = "git = \"https://example.org/birds";
+    write(
+        "app/finch.toml",
+        &format!(
+            "[workspace]\nmembers = [\"tool\"]\n[sources.birds]\n{git}.git\"\nrev = \"{rev}\"\n"
+        ),
+    );
+    write(
+        "app/tool/finch.toml",
+        &package("tool", "greet = { from = \"birds\" }\n"),
+    );
+    let main = "import greet\nfunc main() { print(f\"{greet.greet().size}\") }\n";
+    write("app/tool/src/main.finch", main);
+    let (home, file) = (root.join("home"), root.join("app/tool/src/main.finch"));
+
+    let before = diagnostics_with_home(&home, &file);
+    assert!(!before.is_empty(), "no lock, so the package is unknown");
+    write(
+        "app/finch.lock",
+        &format!("[[source]]\n{git}\"\nrev = \"{rev}\"\nsha256 = \"{hash}\"\n"),
+    );
+    assert_eq!(diagnostics_with_home(&home, &file), Vec::<Value>::new());
+
+    // The editor does not follow a package out of its repository either.
+    write("words/finch.toml", &package("words", ""));
+    // Its type has no `size`, so reading it would give an error.
+    write("words/src/lib.finch", &lib.replace("size", "length"));
+    let outside = format!(
+        "{words}words = {{ path = \"{}\" }}\n",
+        root.join("words").display()
+    );
+    write(&format!("{store}/finch.toml"), &outside);
+    assert_eq!(diagnostics_with_home(&home, &file), Vec::<Value>::new());
+}

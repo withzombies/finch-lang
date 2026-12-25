@@ -12,6 +12,7 @@ use finch_abi::SupportedTarget;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::BindgenError;
+use crate::sources::{SourceTable, validate_sources};
 
 /// Top-level representation of a `finch.toml` package manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +29,9 @@ pub struct FinchManifest {
     /// Optional test-only Finch package dependencies (`[dev-dependencies]`).
     #[serde(rename = "dev-dependencies", default)]
     pub dev_dependencies: BTreeMap<String, DependencySpec>,
+    /// Git repositories that `from` refers to (`[sources.<name>]`).
+    #[serde(default)]
+    pub sources: SourceTable,
     /// Optional Rust crate imports (`[rust.<pkg_name>]`).
     #[serde(default)]
     pub rust: BTreeMap<String, RustPackageConfig>,
@@ -78,6 +82,9 @@ pub struct DetailedDependency {
     /// Optional local path to the dependency directory.
     #[serde(default)]
     pub path: Option<PathBuf>,
+    /// Name of an entry in `[sources]` whose repository has the package.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Whether to inherit this dependency from the enclosing `[workspace.dependencies]`.
     #[serde(default)]
     pub workspace: Option<bool>,
@@ -278,6 +285,11 @@ impl FinchManifest {
             validate_rust_package_config(pkg_name, cfg)?;
         }
 
+        validate_sources(&self.sources).map_err(|message| BindgenError::ManifestValidation {
+            package: None,
+            message,
+        })?;
+
         let shared = self.workspace.iter().flat_map(|ws| &ws.dependencies);
         for (name, spec) in self
             .dependencies
@@ -287,7 +299,7 @@ impl FinchManifest {
         {
             // An entry without a folder gets its own message later.
             if let DependencySpec::Detailed(dep) = spec
-                && (dep.path.is_some() || dep.workspace == Some(true))
+                && (dep.path.is_some() || dep.from.is_some() || dep.workspace == Some(true))
             {
                 refuse_unused_dependency_keys(dep.version.as_deref(), &dep.features).map_err(
                     |reason| BindgenError::ManifestValidation {
@@ -303,14 +315,14 @@ impl FinchManifest {
 }
 
 /// Refuses `version` and `features` in a dependency on a Finch package. Packages
-/// come from a folder and have no features, so these keys would do nothing.
+/// come as they are and have no features, so these keys would do nothing.
 pub fn refuse_unused_dependency_keys(
     version: Option<&str>,
     features: &[String],
 ) -> Result<(), String> {
     if let Some(version) = version {
         return Err(format!(
-            "`version = \"{version}\"` has no effect, because Finch uses the package in the folder as it is. Remove the key"
+            "`version = \"{version}\"` has no effect, because Finch uses the package as it is. Remove the key"
         ));
     }
     if !features.is_empty() {

@@ -6,8 +6,10 @@ use core::fmt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use finch_abi::SupportedTarget;
+use finch_bindgen::sources::{SourceTable, inside, repository_of};
 use finch_bindgen::{BindgenError, RustPackageConfig, validate_target};
 use finch_diagnostics::{DiagnosticBag, FileId};
 use finch_sema::ModuleInput;
@@ -18,6 +20,8 @@ use crate::manifest::{
     MANIFEST_FILE_NAME, ManifestError, PkgDependencySpec, RawManifest, WorkspaceDependencySpec,
     canonicalize_best_effort, find_enclosing_workspace, locate_manifest,
 };
+
+use crate::sources::{ProjectSources, SourceAccess, SourceError};
 
 #[cfg(any(kani, test))]
 mod contracts;
@@ -140,8 +144,10 @@ pub struct Workspace {
     pub target_dir: PathBuf,
     /// Shared cache directory (`<root_dir>/.finch-cache`).
     pub cache_dir: PathBuf,
-    /// Resolved `[workspace.dependencies]` map (`dep_name -> canonical_dir`).
-    pub workspace_deps: BTreeMap<String, PathBuf>,
+    /// What the packages of this workspace share. `None` for a package alone.
+    shared: Option<Arc<Shared>>,
+    /// The repositories that this project names, and where their files are.
+    pub sources: ProjectSources,
     /// Ordered list of workspace member package names (or single package name for standalone).
     pub members: Vec<String>,
     /// Current package corresponding to `cwd` / `--manifest-path` (`None` at a virtual workspace root).
@@ -159,6 +165,7 @@ pub struct Workspace {
 pub enum WorkspaceError {
     Manifest(ManifestError),
     Bindgen(BindgenError),
+    Source(SourceError),
     MemberNotFound {
         workspace_root: PathBuf,
         member: String,
@@ -219,6 +226,7 @@ pub enum WorkspaceError {
 finchc::wrap_errors!(WorkspaceError {
     Manifest(ManifestError),
     Bindgen(BindgenError),
+    Source(SourceError),
 });
 
 impl WorkspaceError {
@@ -235,6 +243,7 @@ impl fmt::Display for WorkspaceError {
         match self {
             Self::Manifest(err) => write!(f, "{err}"),
             Self::Bindgen(err) => write!(f, "{err}"),
+            Self::Source(err) => write!(f, "{err}"),
             Self::MemberNotFound {
                 workspace_root,
                 member,
@@ -353,6 +362,7 @@ impl Workspace {
         cwd: &Path,
         explicit_manifest_path: Option<&Path>,
         explicit_target: Option<&str>,
+        access: SourceAccess,
     ) -> Result<Self, WorkspaceError> {
         if let Some(triple) = explicit_target {
             let _ = validate_target(Some(triple))?;
@@ -375,19 +385,22 @@ impl Workspace {
         let root_dir = ws_root_opt.clone().unwrap_or_else(|| manifest_dir.clone());
         let target = manifest.resolve_target(explicit_target)?;
 
-        let workspace_deps = match (&ws_root_opt, &ws_manifest_opt) {
-            (Some(root), Some(manifest)) => shared_dependencies(root, manifest),
-            _ => BTreeMap::new(),
+        let shared = match (&ws_root_opt, &ws_manifest_opt) {
+            (Some(root), Some(manifest)) => Some(Arc::new(Shared::of(root, manifest))),
+            _ => None,
         };
+        let project = ws_manifest_opt.as_ref().unwrap_or(&manifest);
+        let sources = ProjectSources::new(&root_dir, &project.sources, access)?;
 
         let is_package = manifest.package.is_some();
         let mut loader = GraphLoader {
             discovered: Some((manifest_path, manifest, manifest_source)),
             workspace_root: ws_root_opt.clone(),
-            workspace_deps: &workspace_deps,
+            shared: shared.clone(),
+            sources,
             packages: BTreeMap::new(),
             dir_to_name: BTreeMap::new(),
-            other_workspaces: BTreeMap::new(),
+            owners: BTreeMap::new(),
             visiting_stack: Vec::new(),
         };
 
@@ -421,9 +434,11 @@ impl Workspace {
             members.push(pkg_name);
         }
 
+        loader.sources.finish()?;
         let GraphLoader {
             packages,
             dir_to_name,
+            sources,
             ..
         } = loader;
 
@@ -449,7 +464,8 @@ impl Workspace {
             root_dir,
             target_dir,
             cache_dir,
-            workspace_deps,
+            shared,
+            sources,
             members,
             current_package,
             packages,
@@ -464,10 +480,11 @@ impl Workspace {
         let mut loader = GraphLoader {
             discovered: None,
             workspace_root: self.workspace_root.clone(),
-            workspace_deps: &self.workspace_deps,
+            shared: self.shared.clone(),
+            sources: self.sources,
             packages: self.packages,
             dir_to_name: self.dir_to_name,
-            other_workspaces: BTreeMap::new(),
+            owners: BTreeMap::new(),
             visiting_stack: Vec::new(),
         };
         for name in selected {
@@ -482,7 +499,10 @@ impl Workspace {
             let manifest = RawManifest::parse_str(&pkg.manifest_path, &pkg.manifest_source)?;
             let mut resolved = BTreeMap::new();
             for (alias, spec) in manifest.dev_dependencies {
-                let dir = loader.resolve_dep_path(name, &directory, &alias, &spec)?;
+                let user = (name.as_str(), directory.as_path(), &manifest.sources);
+                let Some(dir) = loader.resolve_dep_path(user, &alias, &spec)? else {
+                    continue;
+                };
                 let package_name = loader.load_package_recursive(&dir, false)?;
                 resolved.insert(
                     alias.clone(),
@@ -498,9 +518,24 @@ impl Workspace {
             }
             compute_topo_order(&loader.packages, name, true)?;
         }
+        loader.sources.finish()?;
+        self.sources = loader.sources;
         self.packages = loader.packages;
         self.dir_to_name = loader.dir_to_name;
         Ok(self)
+    }
+
+    /// Name, version and place of a package, for messages.
+    pub fn describe(&self, package: &PackageInfo) -> String {
+        let PackageInfo {
+            name,
+            version,
+            manifest_dir,
+            ..
+        } = package;
+        let folder = || manifest_dir.display().to_string();
+        let place = self.sources.place(manifest_dir).unwrap_or_else(folder);
+        format!("{name} v{version} ({place})")
     }
 
     /// Looks up a package by name.
@@ -655,15 +690,38 @@ fn select_package_bin<'a>(
     })
 }
 
-struct GraphLoader<'a> {
+/// What a workspace gives to its members.
+#[derive(Debug, Clone)]
+struct Shared {
+    root: PathBuf,
+    dependencies: BTreeMap<String, WorkspaceDependencySpec>,
+    sources: SourceTable,
+}
+
+impl Shared {
+    fn of(root: &Path, manifest: &RawManifest) -> Self {
+        let section = manifest.workspace.as_ref();
+        Self {
+            root: root.to_path_buf(),
+            dependencies: section.map_or_else(BTreeMap::new, |s| s.dependencies.clone()),
+            sources: manifest.sources.clone(),
+        }
+    }
+}
+
+/// The package that declares a dependency: its name, folder and `[sources]`.
+type User<'a> = (&'a str, &'a Path, &'a SourceTable);
+
+struct GraphLoader {
     /// Reuse the manifest opened for workspace discovery when we visit its package.
     discovered: Option<(PathBuf, RawManifest, String)>,
     workspace_root: Option<PathBuf>,
-    workspace_deps: &'a BTreeMap<String, PathBuf>,
+    shared: Option<Arc<Shared>>,
+    sources: ProjectSources,
     packages: BTreeMap<String, PackageInfo>,
     dir_to_name: BTreeMap<PathBuf, String>,
-    /// Shared dependencies of packages that belong to another workspace.
-    other_workspaces: BTreeMap<PathBuf, Option<BTreeMap<String, PathBuf>>>,
+    /// The workspace of each package that asked for it.
+    owners: BTreeMap<PathBuf, Option<Arc<Shared>>>,
     visiting_stack: Vec<(PathBuf, String)>,
 }
 
@@ -679,21 +737,7 @@ fn owning_workspace(package: &Path) -> Result<Option<(PathBuf, RawManifest)>, Wo
     }))
 }
 
-fn shared_dependencies(root: &Path, manifest: &RawManifest) -> BTreeMap<String, PathBuf> {
-    let mut paths = BTreeMap::new();
-    let section = manifest.workspace.iter();
-    for (name, spec) in section.flat_map(|section| &section.dependencies) {
-        if let WorkspaceDependencySpec::Detailed(detail) = spec
-            && let Some(path) = &detail.path
-        {
-            // Joining an absolute path replaces the root.
-            paths.insert(name.clone(), canonicalize_best_effort(&root.join(path)));
-        }
-    }
-    paths
-}
-
-impl<'a> GraphLoader<'a> {
+impl GraphLoader {
     fn load_package_recursive(
         &mut self,
         dir: &Path,
@@ -744,12 +788,32 @@ impl<'a> GraphLoader<'a> {
             });
         }
 
+        if !raw.rust.is_empty() && repository_of(&canonical).is_some() {
+            return Err(SourceError::RustPart {
+                package: pkg_sec.name,
+            }
+            .into());
+        }
+        if !raw.sources.is_empty()
+            && let Some((root, _)) = owning_workspace(&canonical)?
+            && root != canonical
+        {
+            return Err(SourceError::InMember {
+                package: pkg_sec.name,
+                root,
+            }
+            .into());
+        }
+
         self.visiting_stack
             .push((canonical.clone(), pkg_sec.name.clone()));
 
         let mut resolved_deps = BTreeMap::new();
         for (alias, spec) in &raw.dependencies {
-            let dep_dir = self.resolve_dep_path(&pkg_sec.name, &canonical, alias, spec)?;
+            let user = (pkg_sec.name.as_str(), canonical.as_path(), &raw.sources);
+            let Some(dep_dir) = self.resolve_dep_path(user, alias, spec)? else {
+                continue;
+            };
             let dep_pkg_name = self.load_package_recursive(&dep_dir, false)?;
             resolved_deps.insert(
                 alias.clone(),
@@ -784,78 +848,98 @@ impl<'a> GraphLoader<'a> {
         Ok(pkg_sec.name)
     }
 
-    /// `workspace = true` refers to the package's own workspace, which can
-    /// differ from the one being built. A package below the current root
-    /// that no member list names keeps using the current one.
-    fn workspace_paths(
-        &mut self,
-        package: &Path,
-    ) -> Result<Option<&BTreeMap<String, PathBuf>>, WorkspaceError> {
-        if !self.other_workspaces.contains_key(package) {
-            let owner = owning_workspace(package)?;
-            let current = match (&owner, &self.workspace_root) {
-                (Some((root, _)), Some(current)) => root == current,
-                (None, Some(current)) => package.starts_with(current),
-                (_, None) => false,
-            };
-            if current {
-                return Ok(Some(self.workspace_deps));
-            }
-            let paths = owner.map(|(root, manifest)| shared_dependencies(&root, &manifest));
-            self.other_workspaces.insert(package.to_path_buf(), paths);
+    /// The workspace that a package belongs to, which can differ from the one
+    /// being built. A package below the current root that no member list names
+    /// keeps using the current one.
+    fn owner(&mut self, package: &Path) -> Result<Option<Arc<Shared>>, WorkspaceError> {
+        if let Some(owner) = self.owners.get(package) {
+            return Ok(owner.clone());
         }
-        Ok(self.other_workspaces.get(package).and_then(Option::as_ref))
+        let owner = match (owning_workspace(package)?, &self.workspace_root) {
+            (Some((root, _)), Some(current)) if root == *current => self.shared.clone(),
+            (Some((root, manifest)), _) => Some(Arc::new(Shared::of(&root, &manifest))),
+            (None, Some(current)) if package.starts_with(current) => self.shared.clone(),
+            (None, _) => None,
+        };
+        self.owners.insert(package.to_path_buf(), owner.clone());
+        Ok(owner)
     }
 
+    /// The folder of a dependency. `None` leaves it out of the graph.
     fn resolve_dep_path(
         &mut self,
-        pkg_name: &str,
-        pkg_dir: &Path,
+        (pkg_name, pkg_dir, own_sources): User<'_>,
         dep_alias: &str,
         spec: &PkgDependencySpec,
-    ) -> Result<PathBuf, WorkspaceError> {
-        let candidate = match spec {
-            PkgDependencySpec::Version(ver) => {
-                return Err(WorkspaceError::Manifest(
-                    ManifestError::UnsupportedRegistryDependency {
-                        manifest_path: pkg_dir.join(MANIFEST_FILE_NAME),
+    ) -> Result<Option<PathBuf>, WorkspaceError> {
+        let unsupported = |version: Option<&String>| {
+            WorkspaceError::Manifest(ManifestError::UnsupportedRegistryDependency {
+                manifest_path: pkg_dir.join(MANIFEST_FILE_NAME),
+                package: pkg_name.to_string(),
+                dependency: dep_alias.to_string(),
+                version: version.map_or_else(|| "*".to_string(), Clone::clone),
+            })
+        };
+        let detail = match spec {
+            PkgDependencySpec::Version(version) => return Err(unsupported(Some(version))),
+            PkgDependencySpec::Detailed(detail) => detail,
+        };
+        let owner = self.owner(pkg_dir)?;
+
+        // `workspace = true` stands for what the workspace says, seen from its root.
+        let (base, path, from, version) = if detail.workspace == Some(true) {
+            let Some(shared) = &owner else {
+                return Err(WorkspaceError::WorkspaceDependencyOutsideWorkspace {
+                    package: pkg_name.to_string(),
+                    dependency: dep_alias.to_string(),
+                });
+            };
+            match shared.dependencies.get(dep_alias) {
+                Some(WorkspaceDependencySpec::Detailed(d)) => {
+                    (shared.root.as_path(), &d.path, &d.from, &d.version)
+                }
+                _ => {
+                    return Err(WorkspaceError::UnknownWorkspaceDependency {
                         package: pkg_name.to_string(),
                         dependency: dep_alias.to_string(),
-                        version: ver.clone(),
-                    },
-                ));
-            }
-            PkgDependencySpec::Detailed(d) => {
-                if d.workspace == Some(true) {
-                    let Some(paths) = self.workspace_paths(pkg_dir)? else {
-                        return Err(WorkspaceError::WorkspaceDependencyOutsideWorkspace {
-                            package: pkg_name.to_string(),
-                            dependency: dep_alias.to_string(),
-                        });
-                    };
-                    paths.get(dep_alias).cloned().ok_or_else(|| {
-                        WorkspaceError::UnknownWorkspaceDependency {
-                            package: pkg_name.to_string(),
-                            dependency: dep_alias.to_string(),
-                        }
-                    })?
-                } else if let Some(rel) = &d.path {
-                    if rel.is_absolute() {
-                        rel.clone()
-                    } else {
-                        pkg_dir.join(rel)
-                    }
-                } else {
-                    return Err(WorkspaceError::Manifest(
-                        ManifestError::UnsupportedRegistryDependency {
-                            manifest_path: pkg_dir.join(MANIFEST_FILE_NAME),
-                            package: pkg_name.to_string(),
-                            dependency: dep_alias.to_string(),
-                            version: d.version.clone().unwrap_or_else(|| "*".to_string()),
-                        },
-                    ));
+                    });
                 }
             }
+        } else {
+            (pkg_dir, &detail.path, &detail.from, &detail.version)
+        };
+
+        let candidate = if let Some(path) = path {
+            match repository_of(pkg_dir) {
+                Some(repository) => {
+                    inside(&repository, base, path).map_err(|reason| SourceError::Outside {
+                        package: pkg_name.to_string(),
+                        reason,
+                    })?
+                }
+                // Joining an absolute path replaces the folder.
+                None => base.join(path),
+            }
+        } else if let Some(name) = from {
+            let shared = owner.as_ref().map(|owner| &owner.sources);
+            let spec = own_sources
+                .get(name)
+                .or_else(|| shared.and_then(|sources| sources.get(name)))
+                .ok_or_else(|| {
+                    let place = owner.as_ref().map_or(pkg_dir, |owner| owner.root.as_path());
+                    SourceError::UnknownName {
+                        package: pkg_name.to_string(),
+                        dependency: dep_alias.to_string(),
+                        name: name.clone(),
+                        manifest: place.join(MANIFEST_FILE_NAME),
+                    }
+                })?;
+            let user = (pkg_name, pkg_dir);
+            let found = self.sources.package(user, dep_alias, (name, spec))?;
+            let Some(folder) = found else { return Ok(None) };
+            folder
+        } else {
+            return Err(unsupported(version.as_ref()));
         };
 
         let dep_manifest = candidate.join(MANIFEST_FILE_NAME);
@@ -867,7 +951,7 @@ impl<'a> GraphLoader<'a> {
             });
         }
 
-        Ok(canonicalize_best_effort(&candidate))
+        Ok(Some(canonicalize_best_effort(&candidate)))
     }
 }
 

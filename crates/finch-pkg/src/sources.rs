@@ -1,0 +1,365 @@
+//! Which repositories a build may use, and where their files are.
+//!
+//! The project being built names every repository, by address. A package only
+//! says which address its `from` means, and which commit it was written with.
+
+use core::fmt;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use finch_bindgen::sources::{
+    LOCK_FILE_NAME, Lock, LockedSource, SourceSpec, SourceTable, find_package, short_rev, stored,
+};
+
+use crate::fetch::fetch;
+
+/// What a command may do to get the files of a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceAccess {
+    /// Download what `finch.lock` names, and check it.
+    Download,
+    /// Use only what is stored on this machine.
+    Offline,
+    /// `finch fetch`: also download commits that `finch.lock` does not name yet.
+    Update,
+    /// The command looks only at the project's own files, so leave out every
+    /// package from a repository.
+    Ignore,
+}
+
+/// A package whose repository the project does not name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnnamedUse {
+    package: String,
+    manifest_dir: PathBuf,
+    name: String,
+    spec: SourceSpec,
+}
+
+/// Why a package from a repository cannot be used.
+#[derive(Debug)]
+pub enum SourceError {
+    /// `from` names no entry of `[sources]`.
+    UnknownName {
+        package: String,
+        dependency: String,
+        name: String,
+        manifest: PathBuf,
+    },
+    /// Two entries of the project have the same address.
+    SameAddress {
+        first: String,
+        second: String,
+        address: String,
+    },
+    /// A member of a workspace has its own `[sources]`.
+    InMember { package: String, root: PathBuf },
+    /// `finch.lock` has no entry for the commit in `finch.toml`.
+    NotLocked { name: String, rev: String },
+    /// The files are not on this machine and the command may not download them.
+    NotStored { name: String, rev: String },
+    /// Packages use repositories that the project does not name.
+    Unnamed(Vec<UnnamedUse>),
+    /// The repository has no package with this name.
+    NoPackage { name: String, dependency: String },
+    /// A package from a repository builds Rust code.
+    RustPart { package: String },
+    /// A path in a package leads out of its repository.
+    Outside { package: String, reason: String },
+    /// Anything that needs no more than its text.
+    Failed(String),
+}
+
+impl fmt::Display for SourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownName {
+                package,
+                dependency,
+                name,
+                manifest,
+            } => write!(
+                f,
+                "`{package}` takes `{dependency}` from `{name}`, but there is no `[sources.{name}]` in `{}`",
+                manifest.display()
+            ),
+            Self::SameAddress {
+                first,
+                second,
+                address,
+            } => write!(
+                f,
+                "`[sources.{first}]` and `[sources.{second}]` are both {address}. A program has one commit of each repository\n  = help: keep one of them"
+            ),
+            Self::InMember { package, root } => write!(
+                f,
+                "`{package}` is a member of the workspace in `{}`, so its `[sources]` would have no effect\n  = help: move them to the `finch.toml` of the workspace",
+                root.display()
+            ),
+            Self::NotLocked { name, rev } => write!(
+                f,
+                "{LOCK_FILE_NAME} has no entry for `{name}` at {}\n  = help: run `finch fetch`, then commit {LOCK_FILE_NAME}",
+                short_rev(rev)
+            ),
+            Self::NotStored { name, rev } => write!(
+                f,
+                "`{name}` at {} is not on this machine, and this command does not download\n  = help: run `finch fetch` while there is a network",
+                short_rev(rev)
+            ),
+            Self::Unnamed(uses) => fmt_unnamed(uses, f),
+            Self::NoPackage { name, dependency } => write!(
+                f,
+                "`{name}` has no package `{dependency}`\n  = note: Finch looks at the package in the root of the repository and at the members of the workspace there"
+            ),
+            Self::RustPart { package } => write!(
+                f,
+                "`{package}` builds Rust code, and Finch cannot do that yet for a package from a repository\n  = help: use a copy of the repository with `path` for now"
+            ),
+            Self::Outside { package, reason } => write!(f, "cannot use `{package}`: {reason}"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for SourceError {}
+
+/// Writes one part for each missing address, with every commit that a package
+/// was written with.
+fn fmt_unnamed(uses: &[UnnamedUse], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let mut by_address: BTreeMap<&str, Vec<&UnnamedUse>> = BTreeMap::new();
+    for each in uses {
+        by_address
+            .entry(each.spec.address())
+            .or_default()
+            .push(each);
+    }
+    for (index, (address, uses)) in by_address.iter().enumerate() {
+        if index > 0 {
+            f.write_str("\nerror: ")?;
+        }
+        let Some(first) = uses.first() else { continue };
+        write!(
+            f,
+            "`{}` ({}) uses `{}` from {address}, which this project does not name",
+            first.package,
+            first.manifest_dir.display(),
+            first.name
+        )?;
+        let revs: BTreeSet<&str> = uses.iter().map(|each| each.spec.rev.as_str()).collect();
+        if revs.len() > 1 {
+            for each in uses {
+                write!(
+                    f,
+                    "\n  = note: `{}` was written with {}",
+                    each.package, each.spec.rev
+                )?;
+            }
+            f.write_str("\n  = help: choose one of these commits and add it to finch.toml:")?;
+        } else {
+            f.write_str("\n  = help: add the commit that it was written with to finch.toml:")?;
+        }
+        write!(
+            f,
+            "\n          [sources.{}]\n          git = \"{address}\"\n          rev = \"{}\"",
+            first.name, first.spec.rev
+        )?;
+    }
+    Ok(())
+}
+
+/// The repositories of the project being built.
+#[derive(Debug, Clone)]
+pub struct ProjectSources {
+    root: PathBuf,
+    named: BTreeMap<String, (String, SourceSpec)>,
+    access: SourceAccess,
+    /// Read at the first use, so that a project without repositories needs none.
+    lock: Option<Lock>,
+    /// The repositories used so far, by address.
+    used: BTreeMap<String, (PathBuf, LockedSource)>,
+    unnamed: Vec<UnnamedUse>,
+    /// Packages that were written with another commit than the project's.
+    other_commits: BTreeSet<String>,
+}
+
+impl ProjectSources {
+    pub(crate) fn new(
+        root: &Path,
+        sources: &SourceTable,
+        access: SourceAccess,
+    ) -> Result<Self, SourceError> {
+        let mut named: BTreeMap<String, (String, SourceSpec)> = BTreeMap::new();
+        for (name, spec) in sources {
+            let address = spec.address().to_owned();
+            if let Some((first, _)) = named.get(&address) {
+                return Err(SourceError::SameAddress {
+                    first: first.clone(),
+                    second: name.clone(),
+                    address,
+                });
+            }
+            named.insert(address, (name.clone(), spec.clone()));
+        }
+        Ok(Self {
+            root: root.to_path_buf(),
+            named,
+            access,
+            lock: None,
+            used: BTreeMap::new(),
+            unnamed: Vec::new(),
+            other_commits: BTreeSet::new(),
+        })
+    }
+
+    /// The folder of `dependency` in a repository. `None` means that the graph
+    /// goes on without it: the command ignores repositories, or the project
+    /// does not name this one, which `finish` reports.
+    pub(crate) fn package(
+        &mut self,
+        (package, manifest_dir): (&str, &Path),
+        dependency: &str,
+        (name, spec): (&str, &SourceSpec),
+    ) -> Result<Option<PathBuf>, SourceError> {
+        if self.access == SourceAccess::Ignore {
+            return Ok(None);
+        }
+        let Some((own_name, own)) = self.named.get(spec.address()).cloned() else {
+            self.unnamed.push(UnnamedUse {
+                package: package.to_owned(),
+                manifest_dir: manifest_dir.to_path_buf(),
+                name: name.to_owned(),
+                spec: spec.clone(),
+            });
+            return Ok(None);
+        };
+        if own.rev != spec.rev {
+            self.other_commits.insert(format!(
+                "`{package}` was written with {name} at {}, and this project uses {}",
+                short_rev(&spec.rev),
+                short_rev(&own.rev)
+            ));
+        }
+        let repository = self.repository(&own_name, &own)?;
+        match find_package(&repository, dependency).map_err(SourceError::Failed)? {
+            Some(folder) => Ok(Some(folder)),
+            None => Err(SourceError::NoPackage {
+                name: own_name,
+                dependency: dependency.to_owned(),
+            }),
+        }
+    }
+
+    fn repository(&mut self, name: &str, spec: &SourceSpec) -> Result<PathBuf, SourceError> {
+        let address = spec.address();
+        if let Some((folder, _)) = self.used.get(address) {
+            return Ok(folder.clone());
+        }
+        let lock = match &mut self.lock {
+            Some(lock) => lock,
+            none => none.insert(Lock::read(&self.root).map_err(SourceError::Failed)?),
+        };
+        let locked = lock.entry(spec).cloned();
+        if locked.is_none() && self.access != SourceAccess::Update {
+            return Err(SourceError::NotLocked {
+                name: name.to_owned(),
+                rev: spec.rev.clone(),
+            });
+        }
+        let present = locked.as_ref().and_then(|locked| stored(&locked.sha256));
+        let (folder, sha256) = match (present, locked) {
+            (Some(folder), Some(locked)) => (folder, locked.sha256),
+            _ if self.access == SourceAccess::Offline => {
+                return Err(SourceError::NotStored {
+                    name: name.to_owned(),
+                    rev: spec.rev.clone(),
+                });
+            }
+            (_, locked) => {
+                eprintln!(
+                    "    Fetching {name} ({address}) at {}",
+                    short_rev(&spec.rev)
+                );
+                let expected = locked.as_ref().map(|locked| locked.sha256.as_str());
+                let fetched = fetch(spec, expected).map_err(SourceError::Failed)?;
+                if let Some(sentence) = fetched.left_out.sentence() {
+                    eprintln!("warning: {name}: {sentence}");
+                }
+                (fetched.folder, fetched.sha256)
+            }
+        };
+        let entry = LockedSource {
+            git: address.to_owned(),
+            rev: spec.rev.clone(),
+            sha256,
+        };
+        self.used
+            .insert(address.to_owned(), (folder.clone(), entry));
+        Ok(folder)
+    }
+
+    /// Which repository a folder belongs to, such as `wisps at 4a972b9bc5f3`.
+    pub(crate) fn place(&self, folder: &Path) -> Option<String> {
+        let (address, (_, entry)) = self
+            .used
+            .iter()
+            .find(|(_, (copy, _))| folder.starts_with(copy))?;
+        let (name, _) = self.named.get(address)?;
+        Some(format!("{name} at {}", short_rev(&entry.rev)))
+    }
+
+    /// Reports all repositories that the project has to name, at once.
+    pub(crate) fn finish(&mut self) -> Result<(), SourceError> {
+        if self.unnamed.is_empty() {
+            Ok(())
+        } else {
+            Err(SourceError::Unnamed(std::mem::take(&mut self.unnamed)))
+        }
+    }
+
+    /// Sentences for `finch build -v`.
+    pub fn other_commits(&self) -> impl Iterator<Item = &str> {
+        self.other_commits.iter().map(String::as_str)
+    }
+
+    /// Names of `[sources]` that no package uses.
+    pub fn unused(&self) -> impl Iterator<Item = &str> {
+        let unused = |(address, _): &(&String, _)| !self.used.contains_key(*address);
+        let entries = self.named.iter().filter(unused);
+        entries.map(|(_, (name, _))| name.as_str())
+    }
+
+    /// Writes `finch.lock` for the repositories used so far. Answers whether
+    /// the file changed.
+    pub(crate) fn write_lock(&self) -> io::Result<bool> {
+        let path = self.root.join(LOCK_FILE_NAME);
+        let entries: Vec<_> = self.used.values().map(|(_, entry)| entry.clone()).collect();
+        let old = match fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if entries.is_empty() && old.is_none() {
+            return Ok(false);
+        }
+        let text = Lock::new(entries).to_text();
+        if old.as_deref() == Some(&text) {
+            return Ok(false);
+        }
+        // Replace it in one step, so that a build at the same time reads the
+        // old file or the new one.
+        let mut file = tempfile::Builder::new()
+            .prefix(".finch.lock-")
+            .permissions(readable())
+            .tempfile_in(&self.root)?;
+        io::Write::write_all(&mut file, text.as_bytes())?;
+        file.persist(&path).map_err(|error| error.error)?;
+        Ok(true)
+    }
+}
+
+/// A temporary file is private by default. The lock is like any other source.
+fn readable() -> fs::Permissions {
+    std::os::unix::fs::PermissionsExt::from_mode(0o644)
+}

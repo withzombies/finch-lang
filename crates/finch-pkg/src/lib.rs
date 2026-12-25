@@ -2,12 +2,14 @@
 //! scoped test runner, formatter CLI, and `finch` executable driver.
 
 pub mod cli;
+mod fetch;
 pub mod fmt_cmd;
 pub mod linker;
 pub mod lint_cmd;
 pub mod manifest;
 pub mod metadata;
 pub mod scaffold;
+pub mod sources;
 pub mod test_runner;
 pub mod tree;
 pub mod workspace;
@@ -24,8 +26,8 @@ use finch_diagnostics::ColorMode;
 use finchc::DriverError;
 
 pub use cli::{
-    BuildArgs, CheckArgs, CleanArgs, CliError, Command, DoctestArgs, FmtArgs, InitArgs, LintArgs,
-    LspArgs, NewArgs, RunArgs, TestArgs, TreeArgs, parse_args, render_help,
+    BuildArgs, CheckArgs, CleanArgs, CliError, Command, DoctestArgs, FetchArgs, FmtArgs, InitArgs,
+    LintArgs, LspArgs, NewArgs, RunArgs, TestArgs, TreeArgs, parse_args, render_help,
 };
 pub use fmt_cmd::{FmtCmdError, FmtOptions, FmtOutcome, run_fmt};
 pub use linker::{
@@ -42,6 +44,7 @@ pub use manifest::{
 pub use scaffold::{
     ScaffoldError, ScaffoldOutcome, TemplateKind, create_new_package, init_existing_package,
 };
+pub use sources::{ProjectSources, SourceAccess, SourceError};
 pub use test_runner::{TestRunOptions, run_workspace_tests};
 pub use tree::render_workspace_tree;
 pub use workspace::{
@@ -113,6 +116,14 @@ impl fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
+fn online(offline: bool) -> SourceAccess {
+    if offline {
+        SourceAccess::Offline
+    } else {
+        SourceAccess::Download
+    }
+}
+
 /// Executes a parsed [`Command`] from `cwd`, returning the process exit code.
 pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32, AppError> {
     match cmd {
@@ -158,8 +169,12 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(0)
         }
         Command::Check(args) => {
-            let ws =
-                Workspace::discover(cwd, args.manifest_path.as_deref(), args.target.as_deref())?;
+            let ws = Workspace::discover(
+                cwd,
+                args.manifest_path.as_deref(),
+                args.target.as_deref(),
+                online(args.offline),
+            )?;
             let selected = ws.select_packages(args.package.as_deref(), args.workspace)?;
             let cfg = BuildConfig {
                 release: args.release,
@@ -171,8 +186,17 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(0)
         }
         Command::Build(args) => {
-            let ws =
-                Workspace::discover(cwd, args.manifest_path.as_deref(), args.target.as_deref())?;
+            let ws = Workspace::discover(
+                cwd,
+                args.manifest_path.as_deref(),
+                args.target.as_deref(),
+                online(args.offline),
+            )?;
+            if args.verbose {
+                for sentence in ws.sources.other_commits() {
+                    eprintln!("        Note {sentence}");
+                }
+            }
             let selected = ws.select_packages(args.package.as_deref(), args.workspace)?;
             let cfg = BuildConfig {
                 release: args.release,
@@ -192,8 +216,12 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(0)
         }
         Command::Run(args) => {
-            let ws =
-                Workspace::discover(cwd, args.manifest_path.as_deref(), args.target.as_deref())?;
+            let ws = Workspace::discover(
+                cwd,
+                args.manifest_path.as_deref(),
+                args.target.as_deref(),
+                online(args.offline),
+            )?;
             let (pkg, bin) = ws.resolve_run_target(args.package.as_deref(), args.bin.as_deref())?;
             let cfg = BuildConfig {
                 release: args.release,
@@ -213,8 +241,12 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(status.code().unwrap_or(1))
         }
         Command::Test(args) => {
-            let ws =
-                Workspace::discover(cwd, args.manifest_path.as_deref(), args.target.as_deref())?;
+            let ws = Workspace::discover(
+                cwd,
+                args.manifest_path.as_deref(),
+                args.target.as_deref(),
+                online(args.offline),
+            )?;
             let selected = ws.select_packages(args.package.as_deref(), args.workspace)?;
             let cfg = BuildConfig {
                 release: args.release,
@@ -271,6 +303,7 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 manifest_path: args.manifest_path,
                 target: args.target,
                 target_path: args.target_path,
+                offline: args.offline,
             };
             let outcome = run_lint(cwd, &opts, color)?;
             print_lint_outcome(&outcome);
@@ -280,8 +313,39 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 Ok(0)
             }
         }
+        Command::Fetch(args) => {
+            let ws = Workspace::discover(
+                cwd,
+                args.manifest_path.as_deref(),
+                None,
+                SourceAccess::Update,
+            )?;
+            let members = ws.members.clone();
+            let ws = ws.with_dev_dependencies(&members)?;
+            let changed = ws
+                .sources
+                .write_lock()
+                .map_err(DriverError::io("write `finch.lock` in", &ws.root_dir))?;
+            for name in ws.sources.unused() {
+                eprintln!("warning: no package uses `[sources.{name}]`");
+            }
+            for sentence in ws.sources.other_commits() {
+                eprintln!("note: {sentence}");
+            }
+            if changed {
+                eprintln!("       Wrote finch.lock. Commit it with finch.toml");
+            } else {
+                eprintln!("    Finished, and finch.lock did not change");
+            }
+            Ok(0)
+        }
         Command::Metadata(args) => {
-            let ws = Workspace::discover(cwd, args.manifest_path.as_deref(), None)?;
+            let ws = Workspace::discover(
+                cwd,
+                args.manifest_path.as_deref(),
+                None,
+                SourceAccess::Offline,
+            )?;
             let members = ws.members.clone();
             let ws = ws.with_dev_dependencies(&members)?;
             metadata::write(&ws, args.release, std::io::stdout().lock()).map_err(
@@ -290,7 +354,12 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(0)
         }
         Command::Tree(args) => {
-            let ws = Workspace::discover(cwd, args.manifest_path.as_deref(), None)?;
+            let ws = Workspace::discover(
+                cwd,
+                args.manifest_path.as_deref(),
+                None,
+                online(args.offline),
+            )?;
             let selected = ws.select_packages(args.package.as_deref(), false)?;
             let ws = ws.with_dev_dependencies(&selected)?;
             let rendered = render_workspace_tree(&ws, args.package.as_deref())?;
@@ -298,7 +367,12 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(0)
         }
         Command::Clean(args) => {
-            let ws = Workspace::discover(cwd, args.manifest_path.as_deref(), None)?;
+            let ws = Workspace::discover(
+                cwd,
+                args.manifest_path.as_deref(),
+                None,
+                SourceAccess::Ignore,
+            )?;
             let mut removed_any = false;
             for dir in [&ws.target_dir, &ws.cache_dir] {
                 if dir.exists() {

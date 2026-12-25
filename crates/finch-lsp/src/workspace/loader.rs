@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use finch_abi::SupportedTarget;
+use finch_bindgen::sources::{SourceSpec, StoredSources, inside, read_sources, repository_of};
 use finch_bindgen::{
     BindgenError, DependencySpec, FinchManifest, ResolvedRustDep, RustImport, RustPackageConfig,
     WorkspaceSection, read_workspace_section_from_path,
@@ -443,6 +444,8 @@ struct DepLoadContext<'a> {
     overlays: &'a OverlayView<'a>,
     loader_caches: &'a Mutex<LoaderCaches>,
     visited: &'a mut BTreeSet<PathBuf>,
+    /// Repositories of the project whose file is open, also for its packages.
+    sources: &'a StoredSources,
     modules_out: &'a mut Vec<ModuleInput>,
     external_modules: &'a mut Vec<ExternalModuleSummary>,
     extras: &'a mut PackageLoadExtras,
@@ -466,11 +469,19 @@ fn load_dependencies(
         &mut input.external_modules,
         extras,
     );
+    let project = find_enclosing_workspace(manifest_dir)
+        .filter(|(root, section)| {
+            let mut members = section.members.iter();
+            let own = canonical_or_normalized(manifest_dir);
+            members.any(|member| canonical_or_normalized(&root.join(member)) == own)
+        })
+        .map_or_else(|| manifest_dir.to_path_buf(), |(root, _)| root);
     let mut dep_ctx = DepLoadContext {
         target,
         overlays,
         loader_caches,
         visited: &mut BTreeSet::from([canonical_or_normalized(manifest_dir)]),
+        sources: &StoredSources::of_project(&project),
         modules_out: &mut input.modules,
         external_modules: &mut input.external_modules,
         extras,
@@ -710,6 +721,7 @@ fn load_rust_bindings(
 
 pub(super) fn find_enclosing_workspace(start_dir: &Path) -> Option<(PathBuf, WorkspaceSection)> {
     let mut cursor = Some(start_dir);
+    let last = repository_of(start_dir);
     while let Some(dir) = cursor {
         let candidate = dir.join("finch.toml");
         if candidate.is_file()
@@ -717,7 +729,7 @@ pub(super) fn find_enclosing_workspace(start_dir: &Path) -> Option<(PathBuf, Wor
         {
             return Some((canonical_or_normalized(dir), ws));
         }
-        cursor = dir.parent();
+        cursor = dir.parent().filter(|_| last.as_deref() != Some(dir));
     }
     None
 }
@@ -731,25 +743,43 @@ pub(super) fn resolve_dep_dir(
     let DependencySpec::Detailed(d) = dep_spec else {
         return None;
     };
-    if let Some(rel_path) = &d.path {
-        return Some(if rel_path.is_absolute() {
-            rel_path.clone()
-        } else {
-            manifest_dir.join(rel_path)
-        });
+    // A package from a repository must not make the editor read other folders.
+    let folder = |base: &Path, path: &Path| match repository_of(manifest_dir) {
+        Some(repository) => inside(&repository, base, path).ok(),
+        None => Some(base.join(path)),
+    };
+    if let Some(path) = &d.path {
+        return folder(manifest_dir, path);
     }
     if d.workspace == Some(true)
         && let Some((ws_dir, ws)) = enclosing_ws
         && let Some(DependencySpec::Detailed(ws_dep)) = ws.dependencies.get(dep_name)
         && let Some(ws_path) = &ws_dep.path
     {
-        return Some(if ws_path.is_absolute() {
-            ws_path.clone()
-        } else {
-            ws_dir.join(ws_path)
-        });
+        return folder(ws_dir, ws_path);
     }
     None
+}
+
+/// What `from` means in a package: an entry of its own `[sources]` or of its workspace's.
+fn repository_spec(
+    manifest: &FinchManifest,
+    dep_name: &str,
+    dep_spec: &DependencySpec,
+    enclosing_ws: Option<&(PathBuf, WorkspaceSection)>,
+) -> Option<SourceSpec> {
+    let DependencySpec::Detailed(own) = dep_spec else {
+        return None;
+    };
+    let shared = || match enclosing_ws?.1.dependencies.get(dep_name)? {
+        DependencySpec::Detailed(shared) if own.workspace == Some(true) => shared.from.as_ref(),
+        _ => None,
+    };
+    let name = own.from.as_ref().or_else(shared)?;
+    manifest.sources.get(name).cloned().or_else(|| {
+        let (root, _) = enclosing_ws?;
+        read_sources(&root.join("finch.toml")).remove(name)
+    })
 }
 
 fn load_local_dependencies(
@@ -765,9 +795,11 @@ fn load_local_dependencies(
         .chain(manifest.dev_dependencies.iter().filter(|_| include_dev));
 
     for (dep_name, dep_spec) in all_deps {
-        let Some(dep_dir) =
-            resolve_dep_dir(manifest_dir, dep_name, dep_spec, enclosing_ws.as_ref())
-        else {
+        let local = resolve_dep_dir(manifest_dir, dep_name, dep_spec, enclosing_ws.as_ref());
+        let Some(dep_dir) = local.or_else(|| {
+            let spec = repository_spec(manifest, dep_name, dep_spec, enclosing_ws.as_ref())?;
+            dep_ctx.sources.package(&spec, dep_name)
+        }) else {
             continue;
         };
         if !dep_dir.is_dir() {
@@ -877,14 +909,17 @@ fn load_local_dependencies(
         };
 
         if let Some(dm) = &dep_manifest {
-            load_rust_bindings(
-                (&canon_dep, &dep_manifest_path, dm),
-                dep_ctx.target,
-                dep_ctx.overlays,
-                dep_ctx.loader_caches,
-                dep_ctx.external_modules,
-                dep_ctx.extras,
-            );
+            // Building Rust code runs it. Nobody allowed that for a repository.
+            if repository_of(&canon_dep).is_none() {
+                load_rust_bindings(
+                    (&canon_dep, &dep_manifest_path, dm),
+                    dep_ctx.target,
+                    dep_ctx.overlays,
+                    dep_ctx.loader_caches,
+                    dep_ctx.external_modules,
+                    dep_ctx.extras,
+                );
+            }
             load_local_dependencies(&canon_dep, dm, dep_ctx, false);
         }
     }

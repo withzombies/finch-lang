@@ -481,6 +481,7 @@ pub fn proof_manifest_accepts_workspace_true_inheritance() {
         let is_ws_true = matches!(
             map.get("shared"),
             Some(PkgDependencySpec::Detailed(PkgDetailedDep {
+                from: None,
                 workspace: Some(true),
                 path: None,
                 ..

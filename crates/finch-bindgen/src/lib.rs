@@ -13,6 +13,7 @@ mod registry;
 mod rust_dep;
 pub mod sema_bridge;
 pub mod shim_gen;
+pub mod sources;
 pub mod summary;
 
 use std::collections::BTreeMap;

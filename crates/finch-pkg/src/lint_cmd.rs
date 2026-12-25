@@ -31,6 +31,7 @@ pub struct LintOptions {
     pub manifest_path: Option<PathBuf>,
     pub target: Option<String>,
     pub target_path: Option<PathBuf>,
+    pub offline: bool,
 }
 
 fn merge_module_warnings(
@@ -186,7 +187,12 @@ fn lint_workspace(
     config: &mut LintConfig,
     color: ColorMode,
 ) -> Result<LintOutcome, LintCmdError> {
-    let ws = Workspace::discover(cwd, manifest_path, options.target.as_deref())?;
+    let ws = Workspace::discover(
+        cwd,
+        manifest_path,
+        options.target.as_deref(),
+        crate::online(options.offline),
+    )?;
     config.target = ws.target;
     let selected = ws.select_packages(options.package.as_deref(), options.workspace)?;
     let ws = ws.with_dev_dependencies(&selected)?;

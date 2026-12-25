@@ -1,0 +1,465 @@
+//! Downloading one commit of a git repository into `~/.finch/sources`.
+//!
+//! The installed `git` does the transfer and the signing in. The files are
+//! written from git's own objects, not from a checkout, so no filter, hook or
+//! line-ending setting of the user or the repository applies.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+
+use finch_bindgen::sources::{SourceSpec, short_rev, store};
+use sha2::{Digest, Sha256};
+
+/// Files that a repository has and its stored copy leaves out.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LeftOut {
+    links: usize,
+    submodules: usize,
+    large: usize,
+}
+
+impl LeftOut {
+    /// One sentence for the user, or nothing if the copy is complete.
+    pub(crate) fn sentence(self) -> Option<String> {
+        let parts: Vec<String> = [
+            (self.links, "symbolic links"),
+            (self.submodules, "submodules"),
+            (self.large, "contents of Git LFS files"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{what} ({count})"))
+        .collect();
+        (!parts.is_empty()).then(|| {
+            format!(
+                "Finch does not copy these parts of the repository: {}. A package that needs them does not work",
+                parts.join(", ")
+            )
+        })
+    }
+}
+
+/// A downloaded and stored commit.
+#[derive(Debug)]
+pub(crate) struct Fetched {
+    pub(crate) folder: PathBuf,
+    pub(crate) sha256: String,
+    pub(crate) left_out: LeftOut,
+}
+
+/// Downloads a commit. If `expected` is given and the files have another hash,
+/// nothing is stored.
+pub(crate) fn fetch(spec: &SourceSpec, expected: Option<&str>) -> Result<Fetched, String> {
+    let store = store().ok_or("cannot find the home folder, because `HOME` is not set")?;
+    let problem = |what: &str| {
+        let place = store.display().to_string();
+        let what = what.to_owned();
+        move |error: io::Error| format!("cannot {what} in `{place}`: {error}")
+    };
+    fs::create_dir_all(&store).map_err(problem("make a folder"))?;
+    // Beside its final place, so that the rename at the end is one step. The
+    // folder removes itself on every return.
+    let work = tempfile::Builder::new()
+        .prefix(".new-")
+        .tempdir_in(&store)
+        .map_err(problem("make a folder"))?;
+    let repository = work.path().join("git");
+    download(&repository, spec)?;
+    let files = work.path().join("files");
+    let (sha256, left_out) = write_files(&repository, &spec.rev, &files)?;
+    if let Some(expected) = expected
+        && expected != sha256
+    {
+        return Err(format!(
+            "the files of {} at {} are not those that finch.lock was written for\n  = note: finch.lock has the hash {expected}\n  = note: the downloaded files have {sha256}\n  = help: the repository or the lock was changed by somebody. Find out why before you trust either",
+            spec.address(),
+            short_rev(&spec.rev)
+        ));
+    }
+    let folder = store.join(&sha256);
+    if let Err(error) = fs::rename(&files, &folder)
+        // Another build stored the same files first.
+        && !folder.is_dir()
+    {
+        return Err(problem("store the files")(error));
+    }
+    Ok(Fetched {
+        folder: fs::canonicalize(&folder).map_err(problem("find the files"))?,
+        sha256,
+        left_out,
+    })
+}
+
+/// `git` without what a surrounding hook or script may have set for its own repository.
+fn git(repository: &Path) -> Command {
+    let mut command = Command::new("git");
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+    ] {
+        command.env_remove(name);
+    }
+    command
+        .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .arg("--git-dir")
+        .arg(repository)
+        .args(["-c", "core.hooksPath=/dev/null"]);
+    command
+}
+
+/// Runs `git` to its end and answers with what it wrote.
+fn run(mut command: Command) -> Result<Vec<u8>, String> {
+    // Git asks for passwords on the terminal itself, not here.
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(cannot_start)?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    let text = String::from_utf8_lossy(&output.stderr);
+    Err(text.trim().to_owned())
+}
+
+fn cannot_start(error: io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound {
+        "cannot find the program `git`, which Finch uses to download packages".to_owned()
+    } else {
+        format!("cannot start `git`: {error}")
+    }
+}
+
+/// Fetches the commit alone. Some servers give out only the ends of branches.
+/// Then the history of all branches and tags has to come too.
+fn download(repository: &Path, spec: &SourceSpec) -> Result<(), String> {
+    let context = |error: String| format!("cannot download {}\n{error}", spec.git);
+    let mut init = git(repository);
+    init.args([
+        "init",
+        "--quiet",
+        "--bare",
+        "--template=",
+        "--object-format=sha1",
+    ]);
+    run(init).map_err(context)?;
+
+    let fetch = |options: &[&str], what: &[&str]| {
+        let mut command = git(repository);
+        command
+            .args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"])
+            .args(options)
+            .arg("--")
+            .arg(&spec.git)
+            .args(what);
+        run(command)
+    };
+    if fetch(&["--depth=1"], &[&spec.rev]).is_err() {
+        let all = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"];
+        fetch(&[], &all).map_err(context)?;
+    }
+    let mut kind = git(repository);
+    kind.args(["cat-file", "-t", &spec.rev]);
+    match run(kind).as_deref() {
+        Ok(b"commit\n") => Ok(()),
+        _ => Err(format!("{} has no commit {}", spec.git, spec.rev)),
+    }
+}
+
+/// What git calls the mode of an entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Program,
+    Link,
+    Submodule,
+}
+
+struct Entry {
+    path: String,
+    kind: Kind,
+    object: String,
+}
+
+/// Writes the files of a commit into `folder` and hashes them.
+///
+/// The hash is SHA-256 over a first line, `finch sources 1`, and then for each
+/// entry, sorted by the bytes of its path: one letter for its kind (`f` file,
+/// `x` program, `l` link, `s` submodule), the length of the path and of the
+/// contents, each as eight bytes with the lowest first, the path and the
+/// contents. Those of a link are its target, those of a submodule its commit.
+fn write_files(repository: &Path, rev: &str, folder: &Path) -> Result<(String, LeftOut), String> {
+    let mut list = git(repository);
+    list.args(["ls-tree", "-r", "-z", "--full-tree", rev]);
+    let mut entries = parse_tree(&run(list)?)?;
+    entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    refuse_same_names(&entries)?;
+
+    let mut objects = Objects::open(repository)?;
+    let mut hash = Sha256::new();
+    hash.update(b"finch sources 1\n");
+    let mut left_out = LeftOut::default();
+    let failed = |path: &str| {
+        let path = path.to_owned();
+        move |error: io::Error| format!("cannot copy `{path}` out of the repository: {error}")
+    };
+    fs::create_dir(folder).map_err(failed("."))?;
+    for Entry { path, kind, object } in &entries {
+        let failed = failed(path);
+        let mut head = |letter: &[u8], length: u64| {
+            hash.update(letter);
+            hash.update((path.len() as u64).to_le_bytes());
+            hash.update(length.to_le_bytes());
+            hash.update(path.as_bytes());
+        };
+        let program = match kind {
+            Kind::Submodule => {
+                left_out.submodules += 1;
+                head(b"s", object.len() as u64);
+                hash.update(object.as_bytes());
+                continue;
+            }
+            Kind::Link => {
+                left_out.links += 1;
+                let size = objects.next(object).map_err(&failed)?;
+                head(b"l", size);
+                objects
+                    .copy(size, &mut hash, &mut io::sink())
+                    .map_err(&failed)?;
+                continue;
+            }
+            Kind::File => false,
+            Kind::Program => true,
+        };
+        let target = folder.join(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(&failed)?;
+        }
+        let size = objects.next(object).map_err(&failed)?;
+        head(if program { b"x" } else { b"f" }, size);
+        // `create_new` also refuses two names that this disk takes for one.
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if program { 0o555 } else { 0o444 })
+            .open(&target)
+            .map_err(&failed)?;
+        let mut file = Written::new(file);
+        objects.copy(size, &mut hash, &mut file).map_err(&failed)?;
+        left_out.large += usize::from(file.finish().map_err(&failed)?);
+    }
+    let digest = hash.finalize();
+    let hex = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok((hex, left_out))
+}
+
+fn parse_tree(list: &[u8]) -> Result<Vec<Entry>, String> {
+    let mut entries = Vec::new();
+    for line in list
+        .split(|byte| *byte == 0)
+        .filter(|line| !line.is_empty())
+    {
+        let line = std::str::from_utf8(line).map_err(|_| {
+            let name = String::from_utf8_lossy(line);
+            format!("the repository has a file whose name is not UTF-8: {name}")
+        })?;
+        let unknown = || format!("git listed something unknown: {line}");
+        let (about, path) = line.split_once('\t').ok_or_else(unknown)?;
+        let mut words = about.split(' ');
+        let kind = match words.next() {
+            Some("100644" | "100664") => Kind::File,
+            Some("100755") => Kind::Program,
+            Some("120000") => Kind::Link,
+            Some("160000") => Kind::Submodule,
+            _ => return Err(unknown()),
+        };
+        let object = words.nth(1).ok_or_else(unknown)?;
+        // Git refuses most of these in its own checkout. There is none here.
+        let safe = path
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"));
+        if !safe {
+            return Err(format!(
+                "the repository has a file with a name that leads elsewhere: {path:?}"
+            ));
+        }
+        entries.push(Entry {
+            path: path.to_owned(),
+            kind,
+            object: object.to_owned(),
+        });
+    }
+    Ok(entries)
+}
+
+/// Two names that differ only in case are one file on most Macs and two on
+/// Linux. Refuse them everywhere, so that a package means the same on both.
+fn refuse_same_names(entries: &[Entry]) -> Result<(), String> {
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for Entry { path, .. } in entries {
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        for end in ends.chain([path.len()]) {
+            let name = path.get(..end).unwrap_or(path);
+            let first = *seen.entry(name.to_lowercase()).or_insert(name);
+            if first != name {
+                return Err(format!(
+                    "the repository has `{first}` and `{name}`, which are the same file on many disks"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A file being written, which notices a pointer of Git LFS.
+struct Written {
+    file: BufWriter<File>,
+    start: Vec<u8>,
+}
+
+const LFS_POINTER: &[u8] = b"version https://git-lfs.github.com/spec/";
+
+impl Written {
+    fn new(file: File) -> Self {
+        Self {
+            file: BufWriter::new(file),
+            start: Vec::new(),
+        }
+    }
+
+    fn finish(self) -> io::Result<bool> {
+        self.file
+            .into_inner()
+            .map_err(io::IntoInnerError::into_error)?;
+        Ok(self.start == LFS_POINTER)
+    }
+}
+
+impl Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = self.file.write(bytes)?;
+        let missing = LFS_POINTER.len().saturating_sub(self.start.len());
+        self.start.extend(bytes.iter().take(count.min(missing)));
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// `git cat-file --batch`, which answers one question after the other.
+struct Objects {
+    child: std::process::Child,
+    questions: ChildStdin,
+    answers: BufReader<ChildStdout>,
+}
+
+impl Objects {
+    fn open(repository: &Path) -> Result<Self, String> {
+        let mut child = git(repository)
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(cannot_start)?;
+        match (child.stdin.take(), child.stdout.take()) {
+            (Some(questions), Some(answers)) => Ok(Self {
+                child,
+                questions,
+                answers: BufReader::new(answers),
+            }),
+            _ => Err("cannot talk to `git`".to_owned()),
+        }
+    }
+
+    /// Asks for a blob and answers with its size. `copy` has to follow.
+    fn next(&mut self, object: &str) -> io::Result<u64> {
+        writeln!(self.questions, "{object}")?;
+        self.questions.flush()?;
+        let mut line = String::new();
+        self.answers.read_line(&mut line)?;
+        let size = line.trim_end().strip_prefix(object);
+        let size = size.and_then(|rest| rest.strip_prefix(" blob "));
+        size.and_then(|size| size.parse().ok())
+            .ok_or_else(|| io::Error::other(format!("git answered {line:?}")))
+    }
+
+    fn copy(&mut self, size: u64, hash: &mut Sha256, file: &mut dyn Write) -> io::Result<()> {
+        let mut rest = size;
+        while rest > 0 {
+            let bytes = self.answers.fill_buf()?;
+            if bytes.is_empty() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let count = bytes.len().min(usize::try_from(rest).unwrap_or(usize::MAX));
+            let part = bytes.get(..count).unwrap_or(bytes);
+            hash.update(part);
+            file.write_all(part)?;
+            self.answers.consume(count);
+            rest -= count as u64;
+        }
+        // The answer ends with an empty line.
+        self.answers.read_exact(&mut [0])
+    }
+}
+
+impl Drop for Objects {
+    fn drop(&mut self) {
+        // It holds no work. Killing it also ends it after an error in the middle.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn tree(paths: &[&str]) -> Vec<u8> {
+        let line = |path: &&str| format!("100644 blob {}\t{path}\0", "a".repeat(40));
+        paths.iter().map(line).collect::<String>().into_bytes()
+    }
+
+    #[test]
+    fn names_that_lead_elsewhere_are_refused() {
+        assert_eq!(
+            parse_tree(&tree(&["a/b.finch", "..a/.gitignore"]))
+                .unwrap()
+                .len(),
+            2
+        );
+        for path in [
+            "../a",
+            "a/../b",
+            "/a",
+            "a//b",
+            "./a",
+            ".git/config",
+            "a/.GIT/hooks/x",
+        ] {
+            assert!(parse_tree(&tree(&[path])).is_err(), "{path}");
+        }
+        assert!(parse_tree(b"100644 blob aaaa\t\xff\0").is_err());
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_are_refused() {
+        let check = |paths: &[&str]| refuse_same_names(&parse_tree(&tree(paths)).unwrap());
+        assert!(check(&["a/x", "a/y", "b/x"]).is_ok());
+        assert!(check(&["Readme", "readme"]).is_err());
+        let error = check(&["Src/a", "src/b"]).unwrap_err();
+        assert!(error.contains("`Src` and `src`"), "{error}");
+    }
+}

@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
+use finch_bindgen::sources::{SourceTable, repository_of, validate_sources};
 use finch_bindgen::{
     BindgenError, PackageSection, RustPackageConfig, refuse_unused_dependency_keys, validate_target,
 };
@@ -33,6 +34,9 @@ pub struct RawManifest {
     /// Test-only Finch package dependencies (`[dev-dependencies]`).
     #[serde(rename = "dev-dependencies", default)]
     pub dev_dependencies: BTreeMap<String, PkgDependencySpec>,
+    /// Git repositories that `from` refers to (`[sources.<name>]`).
+    #[serde(default)]
+    pub sources: SourceTable,
     /// Rust crate bindings (`[rust.<pkg>]`).
     #[serde(default)]
     pub rust: BTreeMap<String, RustPackageConfig>,
@@ -67,6 +71,9 @@ pub struct WorkspaceDetailedDep {
     /// Local path relative to the workspace root.
     #[serde(default)]
     pub path: Option<PathBuf>,
+    /// Name of an entry in `[sources]` whose repository has the package.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Optional version requirement.
     #[serde(default)]
     pub version: Option<String>,
@@ -92,6 +99,9 @@ pub struct PkgDetailedDep {
     /// Local path relative to the declaring package directory.
     #[serde(default)]
     pub path: Option<PathBuf>,
+    /// Name of an entry in `[sources]` whose repository has the package.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Inherit dependency path from enclosing `[workspace.dependencies]`.
     #[serde(default)]
     pub workspace: Option<bool>,
@@ -118,6 +128,8 @@ pub enum ManifestError {
     InvalidPackageName { path: PathBuf, name: String },
     /// Target triple validation failed.
     Target(BindgenError),
+    /// An entry of `[sources]` is wrong.
+    InvalidSource { path: PathBuf, reason: String },
     /// Dependency uses a version-only third-party registry specification.
     UnsupportedRegistryDependency {
         manifest_path: PathBuf,
@@ -172,6 +184,7 @@ impl fmt::Display for ManifestError {
                 path.display()
             ),
             Self::Target(err) => write!(f, "{err}"),
+            Self::InvalidSource { path, reason } => write!(f, "{reason} (`{}`)", path.display()),
             Self::UnsupportedRegistryDependency {
                 manifest_path,
                 package,
@@ -179,7 +192,7 @@ impl fmt::Display for ManifestError {
                 version,
             } => write!(
                 f,
-                "third-party registry dependencies are deferred: `{dependency} = \"{version}\"` in `{package}` (`{}`) cannot be fetched from a registry yet; use a local path `{dependency} = {{ path = \"../{dependency}\" }}` or workspace dependency `{dependency} = {{ workspace = true }}`",
+                "third-party registry dependencies are deferred: `{dependency} = \"{version}\"` in `{package}` (`{}`) cannot be fetched from a registry yet; name a git repository in `[sources]` and write `{dependency} = {{ from = \"<source>\" }}`, or use a local path `{dependency} = {{ path = \"../{dependency}\" }}` or workspace dependency `{dependency} = {{ workspace = true }}`",
                 manifest_path.display()
             ),
             Self::InvalidDependencySpec {
@@ -246,6 +259,11 @@ impl RawManifest {
             }
         }
 
+        validate_sources(&self.sources).map_err(|reason| ManifestError::InvalidSource {
+            path: path.to_path_buf(),
+            reason,
+        })?;
+
         if let Some(ws) = &self.workspace {
             for (dep_name, spec) in &ws.dependencies {
                 match spec {
@@ -257,7 +275,9 @@ impl RawManifest {
                             version: ver.clone(),
                         });
                     }
-                    WorkspaceDependencySpec::Detailed(d) if d.path.is_none() => {
+                    WorkspaceDependencySpec::Detailed(d)
+                        if d.path.is_none() && d.from.is_none() =>
+                    {
                         return Err(ManifestError::UnsupportedRegistryDependency {
                             manifest_path: path.to_path_buf(),
                             package: "[workspace.dependencies]".to_string(),
@@ -266,14 +286,17 @@ impl RawManifest {
                         });
                     }
                     WorkspaceDependencySpec::Detailed(d) => {
-                        refuse_unused_dependency_keys(d.version.as_deref(), &d.features).map_err(
-                            |reason| ManifestError::InvalidDependencySpec {
+                        let both = d.path.is_some() && d.from.is_some();
+                        refuse_two_places(both)
+                            .and_then(|()| {
+                                refuse_unused_dependency_keys(d.version.as_deref(), &d.features)
+                            })
+                            .map_err(|reason| ManifestError::InvalidDependencySpec {
                                 manifest_path: path.to_path_buf(),
                                 package: "[workspace.dependencies]".to_string(),
                                 dependency: dep_name.clone(),
                                 reason,
-                            },
-                        )?;
+                            })?;
                     }
                 }
             }
@@ -300,6 +323,13 @@ impl RawManifest {
     }
 }
 
+fn refuse_two_places(both: bool) -> Result<(), String> {
+    if both {
+        return Err("cannot specify both `path` and `from`".to_owned());
+    }
+    Ok(())
+}
+
 fn validate_dep_table(
     manifest_path: &Path,
     pkg_name: &str,
@@ -317,23 +347,27 @@ fn validate_dep_table(
             }
             PkgDependencySpec::Detailed(d) => {
                 let uses_ws = d.workspace == Some(true);
-                if uses_ws && d.path.is_some() {
+                let has_place = d.path.is_some() || d.from.is_some();
+                if uses_ws && has_place {
                     return Err(ManifestError::InvalidDependencySpec {
                         manifest_path: manifest_path.to_path_buf(),
                         package: pkg_name.to_string(),
                         dependency: dep_name.clone(),
-                        reason: "cannot specify both `workspace = true` and `path`".to_string(),
+                        reason: format!(
+                            "cannot specify both `workspace = true` and `{}`",
+                            if d.path.is_some() { "path" } else { "from" }
+                        ),
                     });
                 }
-                if d.workspace == Some(false) && d.path.is_none() {
+                if d.workspace == Some(false) && !has_place {
                     return Err(ManifestError::InvalidDependencySpec {
                         manifest_path: manifest_path.to_path_buf(),
                         package: pkg_name.to_string(),
                         dependency: dep_name.clone(),
-                        reason: "`workspace = false` requires a local `path = \"...\"`".to_string(),
+                        reason: "`workspace = false` requires a local `path = \"...\"` or `from = \"...\"`".to_string(),
                     });
                 }
-                if !uses_ws && d.path.is_none() {
+                if !uses_ws && !has_place {
                     return Err(ManifestError::UnsupportedRegistryDependency {
                         manifest_path: manifest_path.to_path_buf(),
                         package: pkg_name.to_string(),
@@ -341,14 +375,15 @@ fn validate_dep_table(
                         version: d.version.clone().unwrap_or_else(|| "*".to_string()),
                     });
                 }
-                refuse_unused_dependency_keys(d.version.as_deref(), &d.features).map_err(
-                    |reason| ManifestError::InvalidDependencySpec {
+                let both = d.path.is_some() && d.from.is_some();
+                refuse_two_places(both)
+                    .and_then(|()| refuse_unused_dependency_keys(d.version.as_deref(), &d.features))
+                    .map_err(|reason| ManifestError::InvalidDependencySpec {
                         manifest_path: manifest_path.to_path_buf(),
                         package: pkg_name.to_string(),
                         dependency: dep_name.clone(),
                         reason,
-                    },
-                )?;
+                    })?;
             }
         }
     }
@@ -402,10 +437,12 @@ pub fn find_nearest_manifest(start_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Walks upward from `start_dir` looking for an ancestor `finch.toml` declaring `[workspace]`.
+/// In a stored repository, the search ends at the root of the repository.
 pub fn find_enclosing_workspace(
     start_dir: &Path,
 ) -> Result<Option<(PathBuf, RawManifest)>, ManifestError> {
     let mut cur = canonicalize_best_effort(start_dir);
+    let last = repository_of(&cur);
     loop {
         let candidate = cur.join(MANIFEST_FILE_NAME);
         if candidate.is_file() {
@@ -414,7 +451,7 @@ pub fn find_enclosing_workspace(
                 return Ok(Some((cur, parsed)));
             }
         }
-        if !cur.pop() {
+        if last.as_ref() == Some(&cur) || !cur.pop() {
             return Ok(None);
         }
     }

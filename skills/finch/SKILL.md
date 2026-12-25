@@ -63,7 +63,16 @@ can reach it. A dependency on another local package goes in `finch.toml`:
 ```toml
 [dependencies]
 metrics = { path = "../metrics" }
+sparrow = { from = "birds" }       # a package from a git repository
+
+[sources.birds]
+git = "https://example.org/birds"
+rev = "4a972b9bc5f3e2f77ebcda63b46ab100fb196f77"   # always a full commit
 ```
+
+After changing `[sources]`, run `finch fetch` and commit `finch.lock`. The
+project names every repository, also those that only its libraries use. There
+is no registry: `sparrow = "0.3"` is an error.
 
 ## Know the differences from Swift
 

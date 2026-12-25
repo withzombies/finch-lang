@@ -186,12 +186,7 @@ pub fn check_workspace_packages(
         for dep_name in &topo {
             let dep_pkg = ws.package(dep_name)?;
             if dep_pkg.targets.lib.is_some() && checked_libs.insert(dep_name.clone()) {
-                let line = format!(
-                    "    Checking {} v{} ({})",
-                    dep_pkg.name,
-                    dep_pkg.version,
-                    dep_pkg.manifest_dir.display()
-                );
+                let line = format!("    Checking {}", ws.describe(dep_pkg));
                 eprintln!("{line}");
                 report.status_lines.push(line);
 
@@ -458,12 +453,7 @@ impl<'a> BuildSession<'a> {
             && fingerprint_path.is_file()
             && fs::read_to_string(&fingerprint_path)
                 .is_ok_and(|stored| stored.trim() == fingerprint);
-        let described = format!(
-            "{} v{} ({})",
-            pkg.name,
-            pkg.version,
-            pkg.manifest_dir.display()
-        );
+        let described = self.ws.describe(pkg);
         if was_fresh {
             if self.config.verbose {
                 self.status(format!("       Fresh {described}"));

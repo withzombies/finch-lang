@@ -190,7 +190,8 @@ mod tests {
         root: &Path,
         bin_name: Option<&str>,
     ) -> (PackageInfo, Option<BinTarget>, PackageInput) {
-        let ws = Workspace::discover(root, None, None).expect("load package");
+        let ws = Workspace::discover(root, None, None, crate::SourceAccess::Offline)
+            .expect("load package");
         let pkg = ws.package("sample").expect("sample");
         let bin = bin_name.map(|name| {
             pkg.targets

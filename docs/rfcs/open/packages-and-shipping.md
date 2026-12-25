@@ -1,6 +1,8 @@
 # RFC — Packages from elsewhere, and programs that ship as one file
 
-**Status** — Accepted by Ryan on 24 December 2026, both parts with the recommended answers, in the session that works on `wisp`. Its authors wrote this RFC. *Done* on `main`: step A.1, and of step B.3 that a changed Rust part links again without compiling. *Today* describes Finch at `925013a7` and Wisps at `4a972b9`, so the text still shows the faults that step A.1 removed. Examples marked `ignore` show proposed syntax.
+**Status** — Accepted by Ryan on 24 December 2026, both parts with the recommended answers, in the session that works on `wisp`. Its authors wrote this RFC. *Done* on `main`: steps A.1 and A.2, and of step B.3 that a changed Rust part links again without compiling. *Today* describes Finch at `925013a7` and Wisps at `4a972b9`, so the text still shows the faults that step A.1 removed. Examples marked `ignore` show proposed syntax.
+
+**Different from the text:** a repository with names that differ only in case is refused, also where the disk could hold both. Until step A.3, a package from a repository that has a `[rust]` section is refused. `finch fetch` warns about links, submodules and Git LFS files, and a package that needs one fails later with the message for a missing file.
 
 **Changed since it was written:** the linker drops unused code now, on macOS and on Linux. The section with packed files must be marked so that it stays, and a test has to look for it in a release build. There is no Linux x64 machine at hand, and step B.1 needs one.
 
@@ -233,7 +235,7 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 
 **Part A**
 1. *Done.* Refuse `version` and `features` on Finch dependencies. Make the names of Rust wrappers private to a package. Both are useful alone.
-2. `[sources]`, `from`, `finch fetch`, the lock and `--offline`, for packages without Rust. `wisp new` uses it.
+2. *Done.* `[sources]`, `from`, `finch fetch`, the lock and `--offline`, for packages without Rust. `wisp new` can use it. The [guide](../../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository) describes the result.
 3. Rust parts: permission, `finch-rust.lock` and `--locked`.
 4. `finch add` and `finch update`, then `finch.local.toml`. Until then people edit `finch.toml` and use `path`.
 

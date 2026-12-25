@@ -100,6 +100,10 @@ pub enum ProjectError {
         dependency: String,
         version: String,
     },
+    /// `finchc` compiles folders. Repositories and their lock are for `finch`.
+    PackageFromRepository {
+        dependency: String,
+    },
     CyclicPathDependency {
         chain: Vec<PathBuf>,
     },
@@ -153,6 +157,10 @@ impl fmt::Display for ProjectError {
             } => write!(
                 f,
                 "dependency `{dependency} = \"{version}\"` in `{package}` has no `path`: registry Finch dependencies are not yet supported (use `{dependency} = {{ path = \"...\" }}`)"
+            ),
+            Self::PackageFromRepository { dependency } => write!(
+                f,
+                "`{dependency}` comes from a repository in `[sources]`, which `finchc` does not read. Use `finch` for this project"
             ),
             Self::CyclicPathDependency { chain } => {
                 let rendered: Vec<String> = chain.iter().map(|p| p.display().to_string()).collect();
@@ -426,6 +434,11 @@ fn resolve_finch_dependencies(
             }
             DependencySpec::Detailed(d) => match &d.path {
                 Some(p) => p,
+                None if d.from.is_some() => {
+                    return Err(ProjectError::PackageFromRepository {
+                        dependency: dep_name.clone(),
+                    });
+                }
                 None => {
                     return Err(ProjectError::UnsupportedRegistryDependency {
                         package: manifest.package.name.clone(),

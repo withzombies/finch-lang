@@ -51,13 +51,7 @@ fn render_root_tree(
     visited: &mut BTreeSet<String>,
     out: &mut String,
 ) {
-    let _ = writeln!(
-        out,
-        "{} v{} ({})",
-        pkg.name,
-        pkg.version,
-        pkg.manifest_dir.display()
-    );
+    let _ = writeln!(out, "{}", ws.describe(pkg));
     visited.insert(pkg.name.clone());
 
     let normal_children = collect_normal_children(ws, pkg);
@@ -128,10 +122,8 @@ fn render_child(
             let dup_marker = if already_seen { " (*)" } else { "" };
             let _ = writeln!(
                 out,
-                "{prefix}{branch}{} v{} ({}){alias_suffix}{dup_marker}",
-                pkg.name,
-                pkg.version,
-                pkg.manifest_dir.display()
+                "{prefix}{branch}{}{alias_suffix}{dup_marker}",
+                ws.describe(pkg)
             );
 
             if !already_seen {

@@ -20,6 +20,7 @@ pub enum Command {
     Doctest(DoctestArgs),
     Fmt(FmtArgs),
     Lint(LintArgs),
+    Fetch(FetchArgs),
     Metadata(crate::metadata::MetadataArgs),
     Tree(TreeArgs),
     Clean(CleanArgs),
@@ -47,6 +48,8 @@ pub struct InitArgs {
 /// `finch check [-p <pkg>] [--workspace] [--release] [--target <name>] [--manifest-path <path>]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CheckArgs {
+    /// Use only repositories that are on this machine already.
+    pub offline: bool,
     pub package: Option<String>,
     pub workspace: bool,
     pub release: bool,
@@ -58,6 +61,8 @@ pub struct CheckArgs {
 /// `finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--manifest-path <path>] [-v|--verbose]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BuildArgs {
+    /// Use only repositories that are on this machine already.
+    pub offline: bool,
     pub package: Option<String>,
     pub workspace: bool,
     pub bin: Option<String>,
@@ -73,6 +78,8 @@ pub struct BuildArgs {
 /// `finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--manifest-path <path>] [-- <args...>]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
+    /// Use only repositories that are on this machine already.
+    pub offline: bool,
     pub package: Option<String>,
     pub bin: Option<String>,
     pub release: bool,
@@ -86,6 +93,8 @@ pub struct RunArgs {
 /// `finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--target <name>] [--manifest-path <path>] [filter]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TestArgs {
+    /// Use only repositories that are on this machine already.
+    pub offline: bool,
     pub workers: Option<usize>,
     pub package: Option<String>,
     pub workspace: bool,
@@ -113,6 +122,8 @@ pub struct FmtArgs {
 /// `finch lint [--manifest-path <path>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LintArgs {
+    /// Use only repositories that are on this machine already.
+    pub offline: bool,
     pub list: bool,
     pub extended: bool,
     pub fix: bool,
@@ -129,7 +140,15 @@ pub struct LintArgs {
 /// `finch tree [-p <pkg>] [--manifest-path <path>]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TreeArgs {
+    /// Use only repositories that are on this machine already.
+    pub offline: bool,
     pub package: Option<String>,
+    pub manifest_path: Option<PathBuf>,
+}
+
+/// `finch fetch [--manifest-path <path>]`
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FetchArgs {
     pub manifest_path: Option<PathBuf>,
 }
 
@@ -249,6 +268,7 @@ where
         "fmt" => finish("fmt", parse_fmt(rest), Command::Fmt),
         "lint" => finish("lint", parse_lint(rest), Command::Lint),
         "metadata" => finish("metadata", crate::metadata::parse(rest), Command::Metadata),
+        "fetch" => finish("fetch", parse_fetch(rest), Command::Fetch),
         "tree" => finish("tree", parse_tree(rest), Command::Tree),
         "clean" => finish("clean", parse_clean(rest), Command::Clean),
         "lsp" => Ok(Command::Lsp(LspArgs {
@@ -263,16 +283,17 @@ pub fn render_help(topic: Option<&str>) -> String {
     let help = match topic {
         Some("new") => "Usage: finch new <path> [--bin | --lib] [--name <name>]\n\nCreate a new Finch package in a new directory.\n".to_string(),
         Some("init") => "Usage: finch init [path] [--bin | --lib] [--name <name>]\n\nInitialize a Finch package in an existing directory.\n".to_string(),
-        Some("check") => "Usage: finch check [-p <pkg>] [--workspace] [--release] [--target <name>] [--manifest-path <path>]\n\nType-check Finch packages and workspace members without linking.\n".to_string(),
-        Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
-        Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
-        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases.\n".to_string(),
+        Some("check") => "Usage: finch check [-p <pkg>] [--workspace] [--release] [--target <name>] [--offline] [--manifest-path <path>]\n\nType-check Finch packages and workspace members without linking.\n".to_string(),
+        Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
+        Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
+        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--offline] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases.\n".to_string(),
         Some("interpret") => finchc::interpret::help("finch"),
         Some("doctest") => finchc::doctest::command::help("finch"),
         Some("fmt") => "Usage: finch fmt [--check] [-v] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch files in place. Explicit file or directory paths override package discovery.\n  --check        Print a unified diff and exit 1 if any file would change. Writes nothing.\n  -v, --verbose  List the files formatted in place\n".to_string(),
-        Some("lint") => "Usage: finch lint [--list] [--extended] [--fix] [--dry-run] [--manifest-path <path>] [-p <pkg>] [--workspace] [--target <name>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks after parsing and type-checking.\n  --list      Show all rules, groups and available fixes\n  --extended  Include additional checks for API design\n  --fix       Apply checked edits and report remaining warnings\n  --dry-run   Preview edits without writing (also with --fix)\n".to_string(),
+        Some("lint") => "Usage: finch lint [--list] [--extended] [--fix] [--dry-run] [--offline] [--manifest-path <path>] [-p <pkg>] [--workspace] [--target <name>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks after parsing and type-checking.\n  --list      Show all rules, groups and available fixes\n  --extended  Include additional checks for API design\n  --fix       Apply checked edits and report remaining warnings\n  --dry-run   Preview edits without writing (also with --fix)\n".to_string(),
         Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
-        Some("tree") => "Usage: finch tree [-p <pkg>] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
+        Some("tree") => "Usage: finch tree [-p <pkg>] [--offline] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
+        Some("fetch") => "Usage: finch fetch [--manifest-path <path>]\n\nDownload the git repositories that `finch.toml` names in `[sources]`, for all packages and their tests, and write `finch.lock`. Commit both files. The other commands download only what `finch.lock` names.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
         Some("lsp") => "Usage: finch lsp [args...]\n\nLaunch the `finch-lsp` language server forwarding arguments and stdio.\n".to_string(),
         _ => concat!(
@@ -289,6 +310,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  doctest  Verify (and optionally `--run`) Markdown ` ```finch ` doctests\n",
             "  fmt      Format `.finch` source files (`--check` for CI diffs)\n",
             "  lint     Run static lint checks (`--deny-warnings` for CI gates)\n",
+            "  fetch    Download the repositories in `[sources]` and write `finch.lock`\n",
             "  metadata Print workspace, package and target information in JSON\n",
             "  tree     Display the ASCII workspace dependency tree\n",
             "  clean    Remove `target/` and `.finch-cache/` build artifacts\n",
@@ -363,6 +385,7 @@ fn parse_check(args: &[String]) -> Parsed<CheckArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
+            "--offline" => out.offline = true,
             "--workspace" => out.workspace = true,
             "--release" => out.release = true,
             "-v" | "--verbose" => out.verbose = true,
@@ -383,6 +406,7 @@ fn parse_build(args: &[String]) -> Parsed<BuildArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
+            "--offline" => out.offline = true,
             "--workspace" => out.workspace = true,
             "--bins" => out.bins = true,
             "--lib" => out.lib = true,
@@ -412,6 +436,7 @@ fn parse_run(args: &[String]) -> Parsed<RunArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
+            "--offline" => out.offline = true,
             "--" => out.app_args = args.remaining(),
             "--release" => out.release = true,
             "-v" | "--verbose" => out.verbose = true,
@@ -434,6 +459,7 @@ fn parse_test(args: &[String]) -> Parsed<TestArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
+            "--offline" => out.offline = true,
             "--workspace" => out.workspace = true,
             "--lib" => out.lib = true,
             "--release" => out.release = true,
@@ -484,6 +510,7 @@ fn parse_lint(args: &[String]) -> Parsed<LintArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
+            "--offline" => out.offline = true,
             "--fix" => out.fix = true,
             "--dry-run" => out.dry_run = true,
             "--list" => out.list = true,
@@ -508,7 +535,23 @@ fn parse_tree(args: &[String]) -> Parsed<TreeArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
+            "--offline" => out.offline = true,
             _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
+            }
+            _ => return Err(args.unexpected()),
+        }
+    }
+    Ok(Some(out))
+}
+
+fn parse_fetch(args: &[String]) -> Parsed<FetchArgs> {
+    let mut out = FetchArgs::default();
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
             _ if let Some(v) = args.value(&["--manifest-path"])? => {
                 out.manifest_path = Some(v.into())
             }

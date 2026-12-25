@@ -1,0 +1,532 @@
+//! Packages from git repositories, with the real `finch` and `git`. Each test
+//! has its own home folder, so the store of whoever runs it is not touched.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct World {
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let world = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        world.write(
+            "home/.gitconfig",
+            "[user]\nname = t\nemail = t@example.org\n",
+        );
+        world
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn run(&self, program: &str, folder: &str, args: &[&str]) -> Output {
+        Command::new(program)
+            .args(args)
+            .current_dir(self.path(folder))
+            .env("HOME", self.path("home"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            // As in a hook, where git points at another repository.
+            .env("GIT_DIR", self.path("nowhere"))
+            .env("GIT_OBJECT_DIRECTORY", self.path("nowhere"))
+            .output()
+            .unwrap()
+    }
+
+    fn git(&self, folder: &str, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(self.path(folder))
+            .env("HOME", self.path("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {}", text(&output));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// Commits everything in a folder and answers with the commit.
+    fn commit(&self, folder: &str) -> String {
+        if !self.path(folder).join(".git").exists() {
+            self.git(folder, &["init", "-q", "-b", "main"]);
+        }
+        self.git(folder, &["add", "-A"]);
+        self.git(folder, &["commit", "-q", "-m", "x"]);
+        self.git(folder, &["rev-parse", "HEAD"])
+    }
+
+    fn source(&self, name: &str, folder: &str, rev: &str) -> String {
+        let git = self.path(folder);
+        format!(
+            "[sources.{name}]\ngit = \"file://{}\"\nrev = \"{rev}\"\n",
+            git.display()
+        )
+    }
+
+    fn package(&self, folder: &str, rest: &str, code: &str) {
+        let name = Path::new(folder).file_name().unwrap().to_str().unwrap();
+        self.write(
+            &format!("{folder}/finch.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{rest}"),
+        );
+        let file = if code.contains("func main") {
+            "main"
+        } else {
+            "lib"
+        };
+        self.write(&format!("{folder}/src/{file}.finch"), code);
+    }
+
+    /// A repository with two packages in a workspace. `greet` uses `words`.
+    fn birds(&self) -> String {
+        self.write(
+            "birds/finch.toml",
+            "[workspace]\nmembers = [\"crates/greet\", \"crates/words\"]\n[workspace.dependencies]\nwords = { path = \"crates/words\" }\n",
+        );
+        self.package(
+            "birds/crates/greet",
+            "[dependencies]\nwords = { workspace = true }\n",
+            "import words\npub func greet() -> String { words.word() + \"!\" }\n",
+        );
+        self.package(
+            "birds/crates/words",
+            "",
+            "pub func word() -> String { \"tweet\" }\n",
+        );
+        self.commit("birds")
+    }
+
+    fn app(&self, rest: &str) {
+        self.package(
+            "app",
+            rest,
+            "import greet\nfunc main() { print(greet.greet()) }\n",
+        );
+    }
+
+    fn finch(&self, args: &[&str]) -> Output {
+        self.run(env!("CARGO_BIN_EXE_finch"), "app", args)
+    }
+
+    #[track_caller]
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.finch(args);
+        assert!(output.status.success(), "{args:?}: {}", text(&output));
+        text(&output)
+    }
+
+    #[track_caller]
+    fn fails(&self, args: &[&str], parts: &[&str]) {
+        let output = self.finch(args);
+        let text = text(&output);
+        assert!(!output.status.success(), "{args:?}: {text}");
+        for part in parts {
+            assert!(text.contains(part), "{args:?}: no {part:?} in\n{text}");
+        }
+    }
+
+    fn lock(&self) -> String {
+        fs::read_to_string(self.path("app/finch.lock")).unwrap()
+    }
+
+    fn stored(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.path("home/.finch/sources")) else {
+            return Vec::new();
+        };
+        let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
+        names.collect()
+    }
+
+    fn empty_store(&self) {
+        fs::remove_dir_all(self.path("home/.finch")).unwrap();
+    }
+}
+
+fn text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+}
+
+const GREET: &str = "[dependencies]\ngreet = { from = \"birds\" }\n";
+
+#[test]
+fn a_package_from_a_repository_builds_from_the_lock_alone() {
+    let world = World::new();
+    let rev = world.birds();
+    let source = world.source("birds", "birds", &rev);
+    world.app(&(GREET.to_owned() + &source));
+
+    // Only `fetch` writes the lock.
+    world.fails(
+        &["check"],
+        &["finch.lock has no entry for `birds`", "run `finch fetch`"],
+    );
+    assert!(!world.path("app/finch.lock").exists());
+    assert!(world.ok(&["fetch"]).contains("Wrote finch.lock"));
+    let lock = world.lock();
+    assert!(lock.contains(&rev), "{lock}");
+    assert!(world.ok(&["fetch"]).contains("did not change"));
+    assert!(!world.path("nowhere").exists());
+    assert!(world.ok(&["check", "--offline"]).contains("Finished"));
+    let tree = world.ok(&["tree", "--offline"]);
+    let words = format!("words v0.1.0 (birds at {})", &rev[..12]);
+    assert!(tree.contains(&words), "{tree}");
+    assert!(world.ok(&["metadata"]).contains("greet"));
+
+    // A second machine: the lock says what to download.
+    world.empty_store();
+    world.fails(&["check", "--offline"], &["is not on this machine"]);
+    world.fails(&["metadata"], &["is not on this machine"]);
+    assert!(world.ok(&["fmt", "--check"]).is_empty());
+    assert!(world.stored().is_empty());
+    assert!(world.ok(&["check"]).contains("Fetching birds"));
+    assert_eq!(world.lock(), lock);
+
+    // The store is enough when the repository is gone.
+    fs::remove_dir_all(world.path("birds")).unwrap();
+    world.ok(&["check"]);
+    assert!(!world.ok(&["check"]).contains("Fetching"));
+    world.ok(&["clean"]);
+}
+
+#[test]
+fn a_new_commit_needs_a_new_fetch() {
+    let world = World::new();
+    let old = world.birds();
+    world.app(&(GREET.to_owned() + &world.source("birds", "birds", &old)));
+    world.ok(&["fetch"]);
+    world.package(
+        "birds/crates/words",
+        "",
+        "pub func word() -> String { \"chirp\" }\n",
+    );
+    let new = world.commit("birds");
+    world.app(&(GREET.to_owned() + &world.source("birds", "birds", &new)));
+    world.fails(&["check"], &["has no entry for `birds`"]);
+    world.ok(&["fetch"]);
+    let lock = world.lock();
+    assert!(lock.contains(&new) && !lock.contains(&old), "{lock}");
+    // An address with `.git` or `/` is the same repository.
+    let source = world
+        .source("birds", "birds", &new)
+        .replace("birds\"\nrev", "birds/\"\nrev");
+    world.app(&(GREET.to_owned() + &source));
+    world.ok(&["check", "--offline"]);
+}
+
+#[test]
+fn other_files_than_the_lock_names_are_never_used() {
+    let world = World::new();
+    let rev = world.birds();
+    world.app(&(GREET.to_owned() + &world.source("birds", "birds", &rev)));
+    world.ok(&["fetch"]);
+    world.empty_store();
+    let hash = world.lock().split("sha256 = \"").nth(1).unwrap()[..64].to_owned();
+    let changed = world.lock().replace(&hash, &"0".repeat(64));
+    world.write("app/finch.lock", &changed);
+    for command in ["check", "fetch"] {
+        world.fails(
+            &[command],
+            &["are not those that finch.lock was written for", &hash],
+        );
+    }
+    assert_eq!(world.lock(), changed);
+    assert!(world.stored().is_empty());
+}
+
+#[test]
+fn a_server_that_gives_out_only_branches_works_too() {
+    let world = World::new();
+    let old = world.birds();
+    world.write("birds/more", "x");
+    world.commit("birds");
+    world.write("home/.gitconfig", "[protocol]\nversion = 0\n");
+    world.app(&(GREET.to_owned() + &world.source("birds", "birds", &old)));
+    world.ok(&["fetch"]);
+    world.fails_for_missing_commit();
+}
+
+impl World {
+    fn fails_for_missing_commit(&self) {
+        let rev = "0123456789".repeat(4);
+        self.app(&(GREET.to_owned() + &self.source("birds", "birds", &rev)));
+        self.fails(&["fetch"], &["has no commit 0123456789"]);
+        self.app(&(GREET.to_owned() + &self.source("birds", "missing", &rev)));
+        self.fails(&["fetch"], &["cannot download file://"]);
+    }
+}
+
+#[test]
+fn the_project_names_every_repository() {
+    let world = World::new();
+    let rev = world.birds();
+    let source = world.source("birds", "birds", &rev);
+    world.package(
+        "song",
+        &format!(
+            "[dependencies]\ngreet = {{ from = \"their_name\" }}\n{}",
+            source.replace("birds]", "their_name]")
+        ),
+        "import greet\npub func song() -> String { greet.greet() }\n",
+    );
+    let app = |rest: &str| {
+        let code = "import song\nfunc main() { print(song.song()) }\n";
+        world.package(
+            "app",
+            &format!("[dependencies]\nsong = {{ path = \"../song\" }}\n{rest}"),
+            code,
+        );
+    };
+    app("");
+    world.fails(
+        &["fetch"],
+        &[
+            "`song` (",
+            "which this project does not name",
+            "[sources.their_name]",
+            &format!("rev = \"{rev}\""),
+        ],
+    );
+    app(&source);
+    world.ok(&["fetch"]);
+    world.ok(&["check"]);
+
+    // The commit of the project counts, not that of the package.
+    world.write("birds/more", "x");
+    let new = world.commit("birds");
+    app(&world.source("birds", "birds", &new));
+    assert!(world.ok(&["fetch"]).contains("was written with"));
+    assert!(world.lock().contains(&new) && !world.lock().contains(&rev));
+}
+
+#[test]
+fn packages_that_disagree_are_all_listed() {
+    let world = World::new();
+    let first = world.birds();
+    world.write("birds/more", "x");
+    let second = world.commit("birds");
+    for (name, rev) in [("one", &first), ("two", &second)] {
+        world.package(
+            name,
+            &format!("{GREET}{}", world.source("birds", "birds", rev)),
+            "pub func f() -> Int { 1 }\n",
+        );
+    }
+    let rest = "[dependencies]\none = { path = \"../one\" }\ntwo = { path = \"../two\" }\n";
+    world.package("app", rest, "func main() {}\n");
+    let one = format!("`one` was written with {first}");
+    let two = format!("`two` was written with {second}");
+    world.fails(&["fetch"], &[&one, &two, "choose one of these commits"]);
+}
+
+#[test]
+fn a_workspace_and_its_tests_use_the_sources_at_the_root() {
+    let world = World::new();
+    let rev = world.birds();
+    let source = world.source("birds", "birds", &rev);
+    world.write(
+        "app/finch.toml",
+        &format!("[workspace]\nmembers = [\"tool\"]\n[workspace.dependencies]\ngreet = {{ from = \"birds\" }}\n{source}"),
+    );
+    let tool = "[dev-dependencies]\ngreet = { workspace = true }\n";
+    world.package("app/tool", tool, "func main() {}\n");
+    // `fetch` also looks at the packages that only tests use.
+    world.ok(&["fetch"]);
+    assert!(world.lock().contains(&rev));
+    assert!(world.ok(&["tree", "--offline"]).contains("greet"));
+
+    world.package("app/tool", &format!("{tool}{source}"), "func main() {}\n");
+    world.fails(&["check"], &["is a member of the workspace", "move them"]);
+}
+
+#[test]
+fn a_package_cannot_reach_out_of_its_repository() {
+    let world = World::new();
+    world.package("secret", "", "pub func f() -> Int { 1 }\n");
+    let secret = world.path("secret").display().to_string();
+    // From the store, `../..` is the folder `.finch`.
+    for path in ["../secret", "../../../../secret", secret.as_str()] {
+        let rest = format!("[dependencies]\nsecret = {{ path = \"{path}\" }}\n");
+        world.package(
+            "bad",
+            &rest,
+            "import secret\npub func g() -> Int { secret.f() }\n",
+        );
+        let rev = world.commit("bad");
+        let source = world.source("bad", "bad", &rev);
+        let rest = format!("[dependencies]\nbad = {{ from = \"bad\" }}\n{source}");
+        world.package(
+            "app",
+            &rest,
+            "import bad\nfunc main() { print(f\"{bad.g()}\") }\n",
+        );
+        world.fails(&["fetch"], &["leads out of its repository"]);
+    }
+    let members = format!("[workspace]\nmembers = [\"{secret}\"]\n");
+    world.write("bad/finch.toml", &members);
+    let rev = world.commit("bad");
+    let source = world.source("bad", "bad", &rev);
+    world.package(
+        "app",
+        &format!("[dependencies]\nsecret = {{ from = \"bad\" }}\n{source}"),
+        "func main() {}\n",
+    );
+    world.fails(&["fetch"], &["leads out of its repository"]);
+}
+
+#[test]
+fn the_search_for_a_workspace_ends_at_the_repository() {
+    let world = World::new();
+    // A workspace of the user, above the store.
+    world.write(
+        "home/finch.toml",
+        "[workspace]\nmembers = []\n[workspace.dependencies]\nwords = { path = \"/\" }\n",
+    );
+    world.package(
+        "lone",
+        "[dependencies]\nwords = { workspace = true }\n",
+        "pub func f() -> Int { 1 }\n",
+    );
+    let rev = world.commit("lone");
+    let source = world.source("lone", "lone", &rev);
+    world.package(
+        "app",
+        &format!("[dependencies]\nlone = {{ from = \"lone\" }}\n{source}"),
+        "func main() {}\n",
+    );
+    world.fails(&["fetch"], &["no enclosing `[workspace]`"]);
+    // Finch does not even read it.
+    world.write("home/finch.toml", "this is no manifest");
+    world.fails(&["fetch"], &["no enclosing `[workspace]`"]);
+}
+
+#[test]
+fn what_is_left_out_is_said_and_links_are_not_followed() {
+    let world = World::new();
+    world.birds();
+    std::os::unix::fs::symlink(
+        "/etc/passwd",
+        world.path("birds/crates/words/src/link.finch"),
+    )
+    .unwrap();
+    world.write(
+        "birds/big.bin",
+        "version https://git-lfs.github.com/spec/v1\noid sha256:0\n",
+    );
+    // A checkout would change these bytes. The stored copy must not.
+    world.write("birds/.gitattributes", "*.txt text eol=crlf ident\n");
+    world.write("birds/a.txt", "one\n$Id$\n");
+    let rev = world.commit("birds");
+    world.app(&(GREET.to_owned() + &world.source("birds", "birds", &rev)));
+    let said = world.ok(&["fetch"]);
+    assert!(
+        said.contains("symbolic links (1), contents of Git LFS files (1)"),
+        "{said}"
+    );
+    world.ok(&["check"]);
+    let copy = world.path("home/.finch/sources").join(&world.stored()[0]);
+    assert!(!copy.join("crates/words/src/link.finch").is_symlink());
+    assert_eq!(
+        fs::read_to_string(copy.join("a.txt")).unwrap(),
+        "one\n$Id$\n"
+    );
+    assert!(
+        fs::metadata(copy.join("a.txt"))
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+}
+
+#[test]
+fn rust_code_from_a_repository_is_refused() {
+    let world = World::new();
+    world.package(
+        "native",
+        "[rust.part]\npath = \"part\"\nexports = \"*\"\n",
+        "pub func f() -> Int { 1 }\n",
+    );
+    let rev = world.commit("native");
+    let source = world.source("native", "native", &rev);
+    world.package(
+        "app",
+        &format!("[dependencies]\nnative = {{ from = \"native\" }}\n{source}"),
+        "func main() {}\n",
+    );
+    world.fails(&["fetch"], &["`native` builds Rust code"]);
+}
+
+#[test]
+fn mistakes_in_the_manifest_are_explained() {
+    let world = World::new();
+    let rev = world.birds();
+    let source = world.source("birds", "birds", &rev);
+    let cases = [
+        (GREET.to_owned(), "there is no `[sources.birds]`"),
+        (
+            GREET.to_owned() + &world.source("birds", "birds", "main"),
+            "must be the full hash of a commit",
+        ),
+        (
+            GREET.to_owned() + &source.replace("file://", ""),
+            "must begin with",
+        ),
+        (
+            GREET.to_owned() + &source + &world.source("same", "birds/", &rev),
+            "one commit of each",
+        ),
+        (
+            format!("[dependencies]\neagle = {{ from = \"birds\" }}\n{source}"),
+            "`birds` has no package `eagle`",
+        ),
+        (
+            GREET.replace("from", "path = \"x\", from") + &source,
+            "both `path` and `from`",
+        ),
+        (
+            GREET.replace("from", "workspace = true, from") + &source,
+            "both `workspace = true` and `from`",
+        ),
+        (
+            GREET.replace("from", "version = \"1\", from") + &source,
+            "has no effect",
+        ),
+    ];
+    for (rest, part) in cases {
+        world.app(&rest);
+        let output = world.finch(&["fetch"]);
+        let text = text(&output);
+        assert!(!output.status.success(), "{part}: {text}");
+        assert!(
+            text.to_lowercase().contains(&part.to_lowercase()),
+            "{part}: {text}"
+        );
+    }
+}
+
+#[test]
+fn builds_at_the_same_time_share_one_download() {
+    let world = World::new();
+    let rev = world.birds();
+    world.app(&(GREET.to_owned() + &world.source("birds", "birds", &rev)));
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| world.ok(&["fetch"]));
+        }
+    });
+    assert_eq!(world.stored().len(), 1, "{:?}", world.stored());
+    world.ok(&["check", "--offline"]);
+}

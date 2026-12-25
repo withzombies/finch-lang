@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use finch_diagnostics::{ColorMode, DiagnosticEmitter};
 use finch_fmt::{FormatConfig, FormatError, format_file};
 
+use crate::sources::SourceAccess;
 use crate::workspace::{Workspace, WorkspaceError, collect_finch_files};
 
 /// Options for `finch fmt`.
@@ -143,7 +144,12 @@ fn collect_target_files(cwd: &Path, options: &FmtOptions) -> Result<Vec<PathBuf>
             }
         }
     } else {
-        let ws = Workspace::discover(cwd, options.manifest_path.as_deref(), None)?;
+        let ws = Workspace::discover(
+            cwd,
+            options.manifest_path.as_deref(),
+            None,
+            SourceAccess::Ignore,
+        )?;
         let selected = ws.select_packages(options.package.as_deref(), options.workspace)?;
         for pkg_name in selected {
             let pkg = ws.package(&pkg_name)?;

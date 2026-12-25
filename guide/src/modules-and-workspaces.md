@@ -134,7 +134,76 @@ can identify both unused and misplaced imports. An integration suite in `tests/`
 `finch check`, `finch build` and `finch run` skip development dependencies.
 Testing a package never loads its dependencies’ private test suites.
 
-> **Note:** Local `{ path = "..." }` and `{ workspace = true }` Finch dependencies and [Rust crate imports](rust-interop.md) are supported today. Remote third-party registry dependencies are not yet enabled; specifying a bare version string produces a diagnostic directing you to `{ path = "..." }` or `{ workspace = true }`. A local dependency has no keys `version` and `features`. Finch uses the package in the folder as it is and refuses both.
+A dependency is a folder (`path`), an entry of the workspace
+(`workspace = true`) or a package from [a git repository](#packages-from-a-git-repository)
+(`from`). Finch has no package registry yet and refuses a version such as
+`wisp = "0.3"`. It uses each package as it is, so a dependency has no keys
+`version` and `features`. For Rust crates, see [Rust interop](rust-interop.md).
+
+## Packages from a git repository
+
+Name the repository once, by exact commit. Any number of packages can then
+come `from` it:
+
+```toml
+[sources.birds]
+git = "https://example.org/birds"
+rev = "4a972b9bc5f3e2f77ebcda63b46ab100fb196f77"
+
+[dependencies]
+sparrow = { from = "birds" }
+wren = { from = "birds" }
+```
+
+Then download it, and commit `finch.toml` and `finch.lock`:
+
+```sh
+finch fetch            # downloads what finch.toml names, and writes finch.lock
+finch build            # downloads only what finch.lock names, and never writes it
+finch build --offline  # downloads nothing
+```
+
+A colleague or a CI job runs `finch build`. The lock holds a hash of the
+files, so a build uses the same files everywhere or stops with an error. After
+changing `rev`, run `finch fetch` again.
+
+- `rev` is the full hash of a commit. A branch, a tag or a short hash could mean
+  something else tomorrow. `git ls-remote https://example.org/birds` lists the commits of
+  branches and tags.
+- `git` is an `https`, `ssh` or `file` address without a password. Finch runs
+  the `git` on your machine, which signs in as it always does.
+- The key of a dependency is the `name` in the `[package]` section of the
+  library. Finch finds it in the root of the repository or among the `members`
+  of the workspace there.
+- In a workspace, `[sources]` belongs to the `finch.toml` at the root.
+- `check`, `build`, `run`, `test`, `lint` and `tree` download what is missing and accept
+  `--offline`. `metadata` and the editor never download. Run `finch fetch` if
+  the editor does not find a package.
+
+**Your project names every repository**, also those that only its libraries
+use. A program therefore has one commit of each, and nothing comes from an
+address that your `finch.toml` does not show. If one is missing, the error has the lines to add:
+
+```text
+error: `sparrow` (…/crates/sparrow) uses `html` from https://example.org/html, which this project does not name
+  = help: add the commit that it was written with to finch.toml:
+          [sources.html]
+          git = "https://example.org/html"
+          rev = "7c1f0e4b9a52d8836e0d4f7715c2ab90e36d1f48"
+```
+
+If a library was written with another commit than the one you name, yours is
+used. `finch fetch` and `finch build -v` say so.
+
+Downloading and checking a package runs none of its code. A path in it cannot
+lead out of its repository. Finch does not copy symbolic links, submodules
+or files of Git LFS, and `finch fetch` warns about them. It refuses names that
+differ only in case, because they are one file on most Macs. A package from
+a repository cannot have a `[rust]` section yet.
+
+The copies are in `~/.finch/sources`, one folder for each hash, and all
+projects share them. You can delete that folder. The next build downloads what
+it needs.
 
 ## Multi-package workspaces
 
