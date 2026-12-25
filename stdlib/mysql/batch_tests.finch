@@ -61,3 +61,20 @@ func mysqlBatchPreparesOncePerGroup() {
         #expect(db.ping().isOk && server.count(COM_STMT_EXECUTE) == 3 && server.count(COM_STMT_CLOSE) == 1)
     }
 }
+
+/// MySQL keeps a parameter as a DOUBLE after it was one, so another type needs a new statement.
+@Test
+func mysqlBatchPreparesAgainAfterAFloat() {
+    let cases: [([sql.SqlValue], Int)] = [
+        ([.float(1.5), .float(2.5), .nullValue, .float(3.5)], 1), ([.int(1), .text("a"), .float(1.5)], 1), ([.float(1.5), .text("a"), .text("b")], 2),
+        ([.float(1.5), .nullValue, .int(7), .float(2.5), .bool(true)], 3),
+    ]
+    for (values, prepares) in cases {
+        onMyBatchServer { db, server in
+            #expect(sql.execBatch(db, "INSERT INTO birds VALUES ($1)", batch: values.map { value in [value] }) == .ok(values.count))
+            #expect(db.ping().isOk)
+            let counts = [server.count(COM_STMT_PREPARE), server.count(COM_STMT_EXECUTE), server.count(COM_STMT_CLOSE)]
+            #expect(counts == [prepares, values.count, prepares])
+        }
+    }
+}
