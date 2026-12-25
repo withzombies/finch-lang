@@ -447,41 +447,6 @@ pub fn takes_argument(name: &str, index: usize) -> bool {
 /// name in their header.
 pub const STRING_DESCRIPTOR: &str = "rt_string_type_desc";
 
-/// Does this routine only read the string in this argument? It neither keeps
-/// it nor returns it, so a text literal can be passed without a claim. An
-/// append to an empty string returns a pinned text as a copy.
-pub fn only_reads_text(name: &str, index: usize) -> bool {
-    match name {
-        RT_STRING_EQ | RT_STRING_CMP | RT_STRING_HAS_PREFIX | RT_STRING_HAS_SUFFIX
-        | RT_STRING_CONTAINS | RT_STRING_REPLACING | RT_STRING_BYTE_LEN | RT_PRINT_STR => true,
-        RT_STRING_BYTE_OFFSET_OF => index <= 1,
-        RT_STRING_HASH
-        | RT_STRING_CLUSTER_COUNT
-        | RT_STRING_SCALAR_COUNT
-        | RT_STRING_LINES
-        | RT_STRING_UTF8_TO_ARRAY
-        | RT_STRING_SCALARS_TO_ARRAY
-        | RT_STRING_SLICE_UTF8
-        | RT_STRING_REPEATING
-        | RT_CODEC_JSON_QUOTE
-        | RT_CODEC_PARSE_JSON => index == 0,
-        RT_STRING_CONCAT
-        | RT_STRING_SPLIT
-        | RT_ARRAY_JOIN_STRINGS
-        | RT_DICT_GET
-        | RT_DICT_CONTAINS_KEY
-        | RT_DICT_REMOVE
-        | RT_SET_CONTAINS
-        | RT_SET_REMOVE
-        | RT_CODEC_ENC_BEGIN_RECORD
-        | RT_CODEC_ENC_FIELD_KEY
-        | RT_CODEC_ENC_STRING
-        | RT_CODEC_DEC_RECORD
-        | RT_CODEC_REC_FIELD_DECODER => index == 1,
-        _ => false,
-    }
-}
-
 /// Does this call edit or release the collection or string in argument 0?
 pub fn consumes_first_argument(name: &str) -> bool {
     takes_argument(name, 0)
@@ -522,58 +487,6 @@ mod tests {
         );
         assert!(lookup_runtime_symbol(RT_UNPACK_PAR_ERR).is_some());
         assert!(lookup_runtime_symbol("rt_file_open").is_none());
-    }
-
-    #[test]
-    fn pure_text_readers_are_marked_only_on_borrowed_string_indices() {
-        assert!(only_reads_text(RT_STRING_REPLACING, 0));
-        assert!(only_reads_text(RT_STRING_REPLACING, 1));
-        assert!(only_reads_text(RT_STRING_REPLACING, 2));
-        assert!(only_reads_text(RT_STRING_BYTE_OFFSET_OF, 0));
-        assert!(only_reads_text(RT_STRING_BYTE_OFFSET_OF, 1));
-        assert!(!only_reads_text(RT_STRING_BYTE_OFFSET_OF, 2));
-        for sym in [
-            RT_STRING_HASH,
-            RT_STRING_CLUSTER_COUNT,
-            RT_STRING_SCALAR_COUNT,
-            RT_STRING_LINES,
-            RT_STRING_UTF8_TO_ARRAY,
-            RT_STRING_SCALARS_TO_ARRAY,
-            RT_STRING_SLICE_UTF8,
-            RT_STRING_REPEATING,
-            RT_CODEC_JSON_QUOTE,
-            RT_CODEC_PARSE_JSON,
-        ] {
-            assert!(only_reads_text(sym, 0), "{sym}[0]");
-            assert!(!only_reads_text(sym, 1), "{sym}[1]");
-        }
-        for sym in [
-            RT_STRING_CONCAT,
-            RT_STRING_SPLIT,
-            RT_ARRAY_JOIN_STRINGS,
-            RT_DICT_GET,
-            RT_DICT_CONTAINS_KEY,
-            RT_DICT_REMOVE,
-            RT_SET_CONTAINS,
-            RT_SET_REMOVE,
-            RT_CODEC_ENC_BEGIN_RECORD,
-            RT_CODEC_ENC_FIELD_KEY,
-            RT_CODEC_ENC_STRING,
-            RT_CODEC_DEC_RECORD,
-            RT_CODEC_REC_FIELD_DECODER,
-        ] {
-            assert!(!only_reads_text(sym, 0), "{sym}[0]");
-            assert!(only_reads_text(sym, 1), "{sym}[1]");
-        }
-        for sym in [
-            RT_STRING_TRIMMED,
-            RT_STRING_PREFIX,
-            RT_STRING_SUFFIX,
-            RT_STRING_DROP_FIRST,
-            RT_STRING_DROP_LAST,
-        ] {
-            assert!(!only_reads_text(sym, 0), "{sym}");
-        }
     }
 
     #[test]

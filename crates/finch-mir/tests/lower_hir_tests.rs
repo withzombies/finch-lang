@@ -3141,26 +3141,7 @@ func main() {
 /// The first separator becomes a static buffer and the later ones share a
 /// local. That local starts after the first separator, which may not read it.
 #[test]
-fn a_static_literal_does_not_read_the_local_of_later_ones() {
-    let src = r#"
-func text(_ a: Int, _ b: UInt32) -> String {
-    f"{a} {b} {b}"
-}
-
-func main() {
-    print(text(3, 4))
-}
-"#;
-    let (_, dump) = lower_ok(src);
-    let text = dump.split("fn text").nth(1).expect("text");
-    let text = text.split("\nfn ").next().expect("text");
-    // One for each static separator and one that the fills of the fields share.
-    // The verifier refuses the function if a separator reads the shared one.
-    assert_eq!(text.matches("const \" \"").count(), 3, "{text}");
-}
-
-#[test]
-fn debug_collection_uses_array_join_strings_and_loop_string_literals_hoist() {
+fn debug_collection_joins_pieces_and_a_loop_makes_no_literal() {
     let src = r#"
 let PREFIX = "item="
 
@@ -3194,17 +3175,15 @@ func main() {
     assert_eq!(
         render.matches("const \"item=\"").count(),
         1,
-        "module-let string constant inside loop must be hoisted once without redundant MakeShared:\n{render}"
+        "a module constant is read where it is used:\n{render}"
     );
     assert!(
         !render.contains("MakeShared"),
         "local-only module-let string must not emit eager MakeShared:\n{render}"
     );
-    // Preheader before loop header `bb2:` initializes `"item="` outside the loop.
-    let pre_loop = render.split("bb2:").next().expect("preheader");
     assert!(
-        pre_loop.contains("const \"item=\""),
-        "hoisted literal must be initialized in loop preheader before bb2:\n{render}"
+        !render.contains("rt_string_from_utf8"),
+        "a literal is not made in the loop:\n{render}"
     );
 
     let show = section("show_dict");

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::{
     BufferHeader, CycleColor, MAX_STRONG_COUNT, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader,
-    TypeDesc,
+    TypeDesc, UNCOUNTED,
 };
 
 use crate::arc::actors::roots;
@@ -490,6 +490,8 @@ pub unsafe extern "C" fn rt_rc_inc(obj: *mut ObjHeader) {
         if hdr.cycle_color() == CycleColor::Purple {
             hdr.set_cycle_color(CycleColor::Black);
         }
+    } else if word == UNCOUNTED {
+        // It lasts as long as the program, perhaps in read-only memory.
     } else if word < 0 {
         // The actor collector must hear of a client claim that moves from one
         // graph node to another during its last comparison. No release takes
@@ -557,6 +559,8 @@ pub(crate) unsafe fn rc_dec_step_kernel(obj: *mut ObjHeader, check_cyclic: bool)
         } else {
             RcDecStep::KeepAlive
         }
+    } else if word == UNCOUNTED {
+        RcDecStep::KeepAlive
     } else if word < 0 {
         // Shared mode: atomic decrement (`-n + 1 = -(n - 1)`), with Release
         // ordering to publish prior reads/writes to the eventual destroyer.

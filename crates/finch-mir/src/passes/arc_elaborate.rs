@@ -21,7 +21,7 @@ use finch_diagnostics::Span;
 
 use super::last_use;
 use crate::ir::{
-    BlockId, FuncId, HandoffMeta, HandoffMode, LocalDecl, LocalId, LocalKind, MirCallee, MirConst,
+    BlockId, FuncId, HandoffMeta, HandoffMode, LocalDecl, LocalId, LocalKind, MirCallee,
     MirFunction, MirModule, MirType, Operand, Place, Rvalue, ScopeId, Statement, StatementKind,
     Terminator, TerminatorKind,
 };
@@ -555,11 +555,10 @@ impl Elaborator<'_> {
                 self.operand(arg, &mut cleared, span);
                 continue;
             }
-            // Evaluating a nonempty literal or a subscript produces
+            // Evaluating a subscript produces
             // a fresh owned handle, even when the callee borrows it.
             // Give that claim the same cleanup as a borrowed move.
             let fresh = match arg {
-                Operand::Const(MirConst::String(text)) if !text.is_empty() => Some(MirType::String),
                 Operand::Copy(p) | Operand::Move(p) if p.is_array_element() => {
                     let ty = self.module.place_ty_ref(self.func, p);
                     ty.filter(|ty| ty.needs_arc(self.module)).cloned()
@@ -580,14 +579,8 @@ impl Elaborator<'_> {
             } else if let Some(ty) = fresh {
                 let local = self.temp(ty, false, "", span, ScopeId::ROOT);
                 let value = std::mem::replace(arg, Operand::copy_local(local));
-                // The program holds a literal for a routine that only reads.
-                let reads = matches!((&value, &*callee), (Operand::Const(_), MirCallee::Runtime(name))
-                    if symbols::only_reads_text(name, index));
-                self.func.locals[local.index()].is_borrowed = reads;
                 self.assign(local, Rvalue::Use(value), span);
-                if !reads {
-                    borrowed.push((local, InitState::Init));
-                }
+                borrowed.push((local, InitState::Init));
             } else if let Some(local) = arg.moved()
                 && self.func.owns_claim(self.module, local)
             {

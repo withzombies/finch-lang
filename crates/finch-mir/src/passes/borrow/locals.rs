@@ -2,12 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use finch_abi::symbols;
-
 use super::{changes_borrowed, changes_local};
 use crate::ir::{
-    AggregateKind, BasicBlock, BlockId, LocalId, LocalKind, MirCallee, MirConst, MirFunction,
-    MirModule, MirType, Operand, Place, Rvalue, StatementKind, Terminator, TerminatorKind,
+    AggregateKind, BasicBlock, BlockId, LocalId, LocalKind, MirCallee, MirConst, MirFunction, MirModule,
+    Operand, Place, Rvalue, StatementKind, Terminator, TerminatorKind,
 };
 
 /// Let variables of `func` read without a claim where a holder is certain.
@@ -30,7 +28,6 @@ pub(in crate::passes) fn locals(module: &MirModule, func: &mut MirFunction) -> u
         }
         borrows.retain(|local| !failed.contains(local));
     }
-    borrows.extend(literals(module, func));
     for &local in &borrows {
         func.locals[local.index()].is_borrowed = true;
     }
@@ -105,6 +102,10 @@ fn candidates(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
                             read.insert(local);
                             moves.push((from.local, local));
                         }
+                        // Nobody counts a text literal, so its release would do nothing.
+                        Rvalue::Use(Operand::Const(MirConst::String(text))) if !text.is_empty() => {
+                            read.insert(local);
+                        }
                         value if has_no_claim(module, func, value) => {}
                         _ => {
                             found.remove(&local);
@@ -175,75 +176,6 @@ fn candidates(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
     }
 }
 
-/// Locals that only pass a text literal to runtime routines that read it. The
-/// program holds the literal, so these need no string of their own.
-///
-/// Any other use could retain it. That would be correct, but tasks that share
-/// nothing would then meet at the count of one literal.
-pub(in crate::passes) fn literals(module: &MirModule, func: &MirFunction) -> Vec<LocalId> {
-    let mut uses: BTreeMap<LocalId, [usize; 2]> = BTreeMap::new();
-    let mut allowed = |local: LocalId| uses.entry(local).or_default()[0] += 1;
-    for block in &func.blocks {
-        for stmt in &block.statements {
-            match &stmt.kind {
-                StatementKind::Assign {
-                    dest,
-                    value: Rvalue::Use(Operand::Const(MirConst::String(_))),
-                } => dest.whole().into_iter().for_each(&mut allowed),
-                StatementKind::RcDec { place, .. } => {
-                    place.whole().into_iter().for_each(&mut allowed);
-                }
-                _ => {}
-            }
-        }
-        if let Some(Terminator {
-            kind:
-                TerminatorKind::Call {
-                    callee: MirCallee::Runtime(name),
-                    args,
-                    ..
-                },
-            ..
-        }) = &block.terminator
-        {
-            for (index, arg) in args.iter().enumerate() {
-                if symbols::only_reads_text(name, index)
-                    && let Some(local) = arg.place().and_then(Place::whole)
-                {
-                    allowed(local);
-                }
-            }
-        }
-    }
-    for block in &func.blocks {
-        let mut used = |place: &Place| {
-            if let Some([_, all]) = uses.get_mut(&place.local) {
-                *all += 1;
-            }
-        };
-        for stmt in &block.statements {
-            stmt.kind.for_each_place(&mut used);
-        }
-        if let Some(term) = &block.terminator {
-            term.kind.for_each_place(&mut used);
-        }
-    }
-    let tracked = |local| {
-        let slots = func.locals.iter().filter_map(|d| d.kind.tracked_slot());
-        let resources = func.exit_actions.iter().filter_map(|a| a.resource_local);
-        slots.chain(resources).any(|other| other == local)
-    };
-    uses.retain(|&local, [allowed, all]| {
-        let decl = &func.locals[local.index()];
-        allowed == all
-            && decl.ty == MirType::String
-            && matches!(decl.kind, LocalKind::User | LocalKind::Temp)
-            && func.owns_claim(module, local)
-            && !tracked(local)
-    });
-    uses.into_keys().collect()
-}
-
 /// Can `local` borrow what it reads from `from`? A function releases its
 /// locals from the last to the first. The holder has to come after the
 /// borrower in that order, as it does today.
@@ -254,7 +186,6 @@ fn holds(module: &MirModule, func: &MirFunction, local: LocalId, from: &Place) -
 /// A constant or enum case without a reference needs no holder.
 fn has_no_claim(module: &MirModule, func: &MirFunction, value: &Rvalue) -> bool {
     let free = |op: &Operand| match op {
-        Operand::Const(MirConst::String(text)) => text.is_empty(),
         Operand::Const(_) => true,
         _ => module
             .operand_ty(func, op)

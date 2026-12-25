@@ -13,7 +13,7 @@ use cranelift_codegen::{Context, verify_function};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
-use finch_abi::{BufferHeader, ObjHeader};
+use finch_abi::{BufferHeader, ObjHeader, UNCOUNTED};
 
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE;
@@ -112,10 +112,8 @@ pub(crate) fn constant(
 
 /// A read-only buffer that lasts as long as the program and that no task owns.
 ///
-/// Only routines that read without taking or returning a claim (`only_reads_text`)
-/// receive this buffer; its count is shared (`-1`) and `foreign_borrows` is `1`
-/// (pinned), so it lives in read-only `.data.rel.ro` / `__DATA_CONST` and no
-/// task ever writes to or counts it.
+/// Its count is `UNCOUNTED`, so retaining and releasing it write nothing and an
+/// edit copies it. It can be in read-only `.data.rel.ro` / `__DATA_CONST`.
 pub(crate) fn static_buffer(
     module: &mut ObjectModule,
     symbol: &str,
@@ -129,10 +127,9 @@ pub(crate) fn static_buffer(
     let mut word = |offset: usize, value: usize| {
         bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     };
-    word(offset_of!(ObjHeader, count), usize::MAX);
+    word(offset_of!(ObjHeader, count), UNCOUNTED as usize);
     word(offset_of!(BufferHeader, len), length);
     word(offset_of!(BufferHeader, cap), length);
-    word(offset_of!(BufferHeader, foreign_borrows), 1);
     bytes.extend_from_slice(contents);
     let id = module.declare_data(symbol, Linkage::Local, false, false)?;
     let descriptor = [(offset_of!(ObjHeader, tagged_desc), descriptor)];

@@ -107,9 +107,6 @@ impl LoweredValue {
 /// Per-function reusable scratch stack slots with strictly non-overlapping lifetimes.
 #[derive(Default)]
 pub struct ScratchSlots {
-    /// 8-byte pointer out-slot for `eval_const(MirConst::String)` (`rt_string_from_utf8`),
-    /// loaded into an SSA register on the immediately following instruction.
-    const_string: Option<StackSlot>,
     /// Call result / `OutcomeHeader` / `sret` / optional-or-checked assembly buffer.
     /// Live only within a single MIR `Call` terminator after operand evaluation until
     /// copied/loaded into `dest` (or forwarded to `fl.outcome_ptr`) before jumping out.
@@ -622,11 +619,6 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         }
     }
 
-    /// Reusable 8-byte pointer out-slot for `eval_const(MirConst::String)`.
-    pub fn const_string_slot(&mut self, fb: &mut FunctionBuilder<'_>) -> Value {
-        reuse_or_alloc_slot(&mut self.scratch.const_string, fb, PTR_SIZE, PTR_ALIGN)
-    }
-
     /// Reusable call return / `OutcomeHeader` buffer slot, grown to the maximum size/alignment needed.
     pub fn call_result_slot(
         &mut self,
@@ -1072,15 +1064,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 if s.is_empty() {
                     LoweredValue::Scalar(fb.ins().iconst(PTR_CLIF_TYPE, 0))
                 } else {
-                    let data_id = self.cg.string_literals[s];
-                    let literal = self.data_addr(fb, data_id);
-                    let bytes_ptr =
-                        field_addr(fb, literal, finch_abi::BufferHeader::data_offset(1));
-                    let byte_len = fb.ins().iconst(types::I64, s.len() as i64);
-                    let out = self.const_string_slot(fb);
-                    let args = [bytes_ptr, byte_len, out];
-                    self.call_runtime(fb, symbols::RT_STRING_FROM_UTF8, &args)?;
-                    LoweredValue::Scalar(load_ptr(fb, out, 0))
+                    LoweredValue::Scalar(self.data_addr(fb, self.cg.string_literals[s]))
                 }
             }
         };

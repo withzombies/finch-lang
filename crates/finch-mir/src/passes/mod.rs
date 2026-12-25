@@ -18,7 +18,6 @@ pub mod cursor_sroa;
 pub mod handoff;
 mod last_use;
 pub mod recursion;
-pub mod string_hoist;
 pub mod tail_loop;
 
 pub use arc_elaborate::{ArcElaborateStats, run_arc_elaboration};
@@ -173,7 +172,6 @@ fn prepare(module: &MirModule, func: &mut MirFunction, optimize: bool) -> Cursor
     handoff::publish_initial_state(module, func);
     if optimize {
         let stats = run_cursor_sroa(module, func);
-        string_hoist::run_string_hoist(module, func);
         stats
     } else {
         CursorSroaStats::default()

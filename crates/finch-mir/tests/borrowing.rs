@@ -556,7 +556,7 @@ func main() {
 }
 
 #[test]
-fn a_literal_that_is_only_read_makes_no_string() {
+fn a_literal_needs_no_claim_where_it_is_only_read() {
     let source = r#"
 class Box { var text: String }
 func same(_ k: String) -> Bool { k == "GET" }
@@ -593,7 +593,7 @@ func main() {
     let names = [
         "same", "which", "holds", "glued", "looked", "kept", "stored", "both",
     ];
-    assert_eq!(names.map(strings), [0, 0, 0, 0, 0, 1, 1, 1]);
+    assert_eq!(names.map(strings), [0, 0, 0, 0, 0, 1, 1, 0]);
     assert_eq!(counted(&module, "same"), 0);
 
     // Nothing may release or hand out what belongs to the program.
@@ -652,7 +652,7 @@ func main() { print(size(Named(name: "a"))) }
                 Place::local(local),
                 Rvalue::Aggregate {
                     kind: AggregateKind::Tuple,
-                    operands: vec![Operand::Const(MirConst::String("new".into()))],
+                    operands: vec![Operand::Copy(Place::local(LocalId::new(1)))],
                 },
                 Span::DUMMY,
             );
@@ -690,17 +690,6 @@ func main() { print(start("a")) }
             projections: vec![field],
         });
         args[1] = Operand::move_local(owner);
-    });
-}
-
-#[test]
-fn a_new_string_needs_an_owner_during_the_call() {
-    let source = r#"
-func size(_ text: String) -> Int { text.utf8.count }
-func main() { print(size("tree")) }
-"#;
-    refused(source, "finch_main", "nothing releases a string", |func| {
-        call(func, direct)[0] = Operand::Const(MirConst::String("tree".into()));
     });
 }
 
@@ -906,7 +895,7 @@ func again(_ body: Body) -> Int { last(body) + 1 }
 func waits(_ body: Body, _ other: Body) -> Int { let n = size(body); return n + size(other) }
 func above(_ body: Body, _ other: Body) -> Int { waits(body, other) }
 func allocates(_ body: Body) -> Reply { let n = size(body); return Reply(size: n) }
-func writes(_ body: Body) -> String { let n = size(body); return if n > 1 { "many" } else { "" } }
+func writes(_ body: Body) -> [Int] { let n = size(body); return if n > 1 { [n] } else { [] } }
 func loops(_ body: Body, _ n: Int) -> Int {
     var left = size(body)
     while left > n { left = left - n }
@@ -922,7 +911,7 @@ func reads(_ body: Body) -> Int { let n = size(Body(text: "")); return n + body.
 func main() {
     let body = Body(text: "text")
     print(last(body) + twice(body) + again(body) + above(body, body) + allocates(body).size)
-    print(writes(body).utf8.count + loops(body, 2) + renamed(body) + reads(body) + onePath(body, false))
+    print(writes(body).count + loops(body, 2) + renamed(body) + reads(body) + onePath(body, false))
 }
 "#;
 

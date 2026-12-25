@@ -13,8 +13,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::{
     BufferHeader, CACHE_LINE_BYTES, CycleColor, DESC_TAG_MASK, MAX_STRONG_COUNT, OBJ_HEADER_SIZE,
-    OUTCOME_HEADER_SIZE, ObjHeader, STACK_ALIGNMENT_BYTES, TypeDesc, TypeFlags, pack_tagged_desc,
-    unpack_buffered, unpack_cycle_color, unpack_desc_ptr,
+    OUTCOME_HEADER_SIZE, ObjHeader, STACK_ALIGNMENT_BYTES, TypeDesc, TypeFlags, UNCOUNTED,
+    pack_tagged_desc, unpack_buffered, unpack_cycle_color, unpack_desc_ptr,
 };
 
 use crate::arc::cycles::{
@@ -25,7 +25,7 @@ use crate::arc::destroy::{DestroyWorklist, destroy_object_hooks_and_free_with_vi
 use crate::arc::header::{
     RcDecStep, alloc_obj_local, alloc_obj_shared, dealloc_fixed_object, fixed_object_layout,
     flip_unbuffered_header_to_shared, rc_dec_step_kernel, rt_rc_inc, rt_rc_is_unique,
-    try_demote_unique_cow_buffer, try_inc_nonzero,
+    try_demote_unique_cow_buffer, try_edit_unique_cow_buffer, try_inc_nonzero,
 };
 use crate::arc::outcome::{outcome_layout, outcome_payload_ptr, rt_outcome_free, rt_outcome_new};
 use crate::arc::weak::{
@@ -256,6 +256,67 @@ fn bimodal(desc: &'static TypeDesc) {
     }
 
     assert!(MAX_STRONG_COUNT < (isize::MAX as usize));
+}
+
+/// The program holds a text literal in read-only memory. No claim, release, pin,
+/// edit or publication may write to it or free it.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_arc_uncounted_object_is_never_written() {
+    let check_cyclic: bool = kani::any();
+    let is_counted: bool = kani::any();
+    let mut buf = BufferHeader::new_shared(&KANI_PLAIN_DESC, 0, 4);
+    if !is_counted {
+        buf.header.count.store(UNCOUNTED, Ordering::Relaxed);
+    }
+    let word = buf.header.raw_count_word(Ordering::Relaxed);
+    let raw = core::ptr::addr_of_mut!(buf);
+    // SAFETY: The buffer stays on this stack frame, and nothing here frees it.
+    unsafe {
+        let obj = raw.cast::<ObjHeader>();
+        rt_rc_inc(obj);
+        let retained = (*raw).header.raw_count_word(Ordering::Relaxed);
+        #[cfg(kani)]
+        kani::cover!(retained != word, "an ordinary shared object counts");
+        assert_eq!(
+            retained == word,
+            !is_counted,
+            "only a constant is not counted"
+        );
+        assert_eq!(rc_dec_step_kernel(obj, check_cyclic), RcDecStep::KeepAlive);
+        assert_eq!((*raw).header.raw_count_word(Ordering::Relaxed), word);
+        if is_counted {
+            return;
+        }
+        #[cfg(kani)]
+        kani::cover!(true, "an object that nobody counts");
+        // Without a claim of its own, a release still changes nothing.
+        assert_eq!(
+            rc_dec_step_kernel(obj, check_cyclic),
+            RcDecStep::KeepAlive,
+            "a constant is never freed"
+        );
+        (*raw).acquire_foreign_borrow();
+        assert_eq!(
+            (*raw).foreign_borrows.load(Ordering::Relaxed),
+            0,
+            "a constant is not pinned"
+        );
+        (*raw).release_foreign_borrow();
+        assert!(!rt_rc_is_unique(obj));
+        assert!(
+            !try_demote_unique_cow_buffer(raw),
+            "an edit copies a constant"
+        );
+        assert!(!try_edit_unique_cow_buffer(raw, true));
+        flip_unbuffered_header_to_shared(obj);
+        assert_eq!(
+            (*raw).header.raw_count_word(Ordering::Relaxed),
+            word,
+            "nobody wrote the count"
+        );
+        assert_eq!((*raw).foreign_borrows.load(Ordering::Relaxed), 0);
+    }
 }
 
 /// Proves `BufferHeader` CoW exclusivity (`strong == 1 && foreign_borrows == 0`)
@@ -629,6 +690,7 @@ pub(super) fn run_smoke_proofs() {
     proof_actor_graph_lifetime();
     proof_arc_header_tag_and_mode_invariants();
     proof_arc_bimodal_inc_dec_and_alloc_conservation();
+    proof_arc_uncounted_object_is_never_written();
     proof_arc_buffer_cow_exclusivity_and_demotion();
     proof_arc_publication_promotion_monotonicity();
     proof_arc_outcome_layout_and_lifecycle();
@@ -757,7 +819,8 @@ pub(crate) fn live_or_empty(obj: *const finch_abi::ObjHeader) -> bool {
     // SAFETY: Kani has checked the complete header is readable. Only inspect
     // its atomic word. The descriptor may refer to separate storage.
     let count = unsafe { (*obj).strong_count(Ordering::Relaxed) };
-    count != 0 && count <= MAX_STRONG_COUNT
+    let uncounted = unsafe { (*obj).is_uncounted() };
+    uncounted || (count != 0 && count <= MAX_STRONG_COUNT)
 }
 
 /// During group teardown the collector reserves one extra pin even when

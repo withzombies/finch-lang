@@ -16,7 +16,6 @@
 use crate::ffi::{Input, borrow_finch_string, output_slot};
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
-use core::sync::atomic::Ordering as AtomicOrdering;
 use std::alloc::Layout;
 use std::cmp::Ordering as CmpOrdering;
 use std::str::Utf8Error;
@@ -564,12 +563,6 @@ pub unsafe extern "C" fn rt_string_concat(
         let old = Claim::<true>::take(lhs.cast());
         let start = string_as_str(lhs);
         if start.is_empty() {
-            // Nobody can append to a pinned text, such as a literal. A claim
-            // on it would only make the next append copy it. Every task that
-            // uses the literal would also meet at its count.
-            if (*rhs).foreign_borrows.load(AtomicOrdering::Acquire) != 0 {
-                return string_from_str(more);
-            }
             return Claim::<true>::retain(rhs.cast_mut().cast())
                 .into_raw()
                 .cast();

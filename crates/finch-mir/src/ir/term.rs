@@ -360,12 +360,9 @@ impl TerminatorKind {
     terminator_visitors!(for_each_operand, for_each_place, place);
     terminator_visitors!(for_each_operand_mut, for_each_place_mut, place_mut, mut);
 
-    /// Returns `true` if executing this terminator calls a function or
-    /// materializes a non-empty string literal.
+    /// Returns `true` if executing this terminator calls a function.
     pub fn does_work(&self) -> bool {
-        let mut works = matches!(self, Self::Call { .. });
-        self.for_each_operand(|op| works |= crate::ir::stmt::operand_makes_string(op));
-        works
+        matches!(self, Self::Call { .. })
     }
 }
 

@@ -812,7 +812,7 @@ fn capturing_clif_preserves_object_bytes_and_emission_order() {
 }
 
 #[test]
-fn clif_snapshot_string_slot_reuse_large_memmove_and_enum_walk_switch() {
+fn clif_snapshot_static_strings_large_memmove_and_enum_walk_switch() {
     let mut m = MirModule::new("codegen_wave3c");
 
     // 1. Class + 4-ARC-variant enum inside a Holder class so generated `destroy_fields`
@@ -871,7 +871,7 @@ fn clif_snapshot_string_slot_reuse_large_memmove_and_enum_walk_switch() {
         Span::DUMMY,
     );
     b.func_mut().is_cancellable = false;
-    // Evaluate 4 distinct string literals without MIR optimization so all 4 reach `eval_const`.
+    // Four distinct literals, without MIR optimization.
     for lit in ["alpha", "beta", "gamma", "delta"] {
         let s = b.new_temp(MirType::String, None, Span::DUMMY);
         b.assign(s, Rvalue::Use(Operand::const_str(lit)), Span::DUMMY);
@@ -907,8 +907,8 @@ fn clif_snapshot_string_slot_reuse_large_memmove_and_enum_walk_switch() {
         .unwrap();
     assert_eq!(
         exercise.matches("explicit_slot 8").count(),
-        1,
-        "all 4 MirConst::String evaluations must reuse a single 8-byte out slot:\n{exercise}"
+        0,
+        "a text literal is an address in the program:\n{exercise}"
     );
     assert!(
         exercise.contains("%Memmove"),

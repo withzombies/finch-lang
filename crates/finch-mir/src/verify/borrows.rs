@@ -456,12 +456,6 @@ impl Checker<'_, '_, '_> {
     /// The caller holds a lent argument until the call returns.
     fn lend(&mut self, arg: &Operand, given: &BTreeSet<LocalId>) {
         let place = match arg {
-            Operand::Const(MirConst::String(text)) if !text.is_empty() => {
-                self.reject(LocalId::RETURN_PLACE, || {
-                    "nothing releases a string that was made for a borrowed parameter".into()
-                });
-                return;
-            }
             Operand::Const(_) => return,
             Operand::Move(place) => {
                 self.reject(place.local, || {
@@ -541,7 +535,6 @@ impl Checker<'_, '_, '_> {
 
     fn is_free(&self, op: &Operand) -> bool {
         match op {
-            Operand::Const(MirConst::String(text)) => text.is_empty(),
             Operand::Const(_) => true,
             Operand::Copy(place) | Operand::Move(place) => !self.counted(place),
         }

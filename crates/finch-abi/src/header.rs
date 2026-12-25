@@ -26,6 +26,12 @@ pub const DESC_BUFFERED_BIT: usize = 0b100;
 /// Maximum safe strong reference count before overflow traps.
 pub const MAX_STRONG_COUNT: usize = (isize::MAX as usize) >> 1;
 
+/// The count of an object that lasts as long as the program, such as a text
+/// literal. Nobody counts its owners, so it can be in read-only memory and
+/// tasks that use it do not meet. It is negative like the count of a shared
+/// object, and too large for one, so an edit makes a copy.
+pub const UNCOUNTED: isize = isize::MIN;
+
 /// Size in bytes of `ObjHeader` (16 bytes on 64-bit targets).
 pub const OBJ_HEADER_SIZE: usize = size_of::<ObjHeader>();
 /// Alignment in bytes of `ObjHeader` (8 bytes on 64-bit targets).
@@ -149,6 +155,7 @@ pub struct ObjHeader {
     /// - `> 0`: `Local` with strong count `count as usize`
     /// - `< 0`: `Shared` with strong count `count.unsigned_abs()`
     /// - `== 0`: `Dead`
+    /// - [`UNCOUNTED`]: `Shared`, and nobody writes to the header
     pub count: AtomicIsize,
     /// Tagged pointer to static `TypeDesc` with low 3 bits storing
     /// `(color: 2 bits) | (buffered: 1 bit)`.
@@ -204,6 +211,12 @@ impl ObjHeader {
     /// Returns `true` if the object is currently in `Shared` (atomic) mode.
     pub fn is_shared(&self, order: Ordering) -> bool {
         self.count.load(order) < 0
+    }
+
+    /// Whether this object lasts as long as the program, see [`UNCOUNTED`].
+    #[inline]
+    pub fn is_uncounted(&self) -> bool {
+        self.count.load(Ordering::Relaxed) == UNCOUNTED
     }
 
     /// Returns `true` if the strong reference count is exactly 1 (either
@@ -353,10 +366,14 @@ impl BufferHeader {
             .unwrap_or_else(core::convert::identity)
     }
 
-    /// Records a new pinned FFI borrow, returning the new borrow count.
+    /// Records a new pinned FFI borrow, returning the new borrow count. An
+    /// object that nobody counts needs no pin, since nobody edits or frees it.
     ///
     /// Panics on counter overflow without changing the count.
     pub fn acquire_foreign_borrow(&self) -> usize {
+        if self.header.is_uncounted() {
+            return 1;
+        }
         let prev = self.fetch_adjust_borrows(1);
         assert!(prev < usize::MAX, "foreign_borrows counter overflow");
         prev + 1
@@ -366,6 +383,9 @@ impl BufferHeader {
     ///
     /// Panics on underflow without changing the count.
     pub fn release_foreign_borrow(&self) -> usize {
+        if self.header.is_uncounted() {
+            return 0;
+        }
         let prev = self.fetch_adjust_borrows(-1);
         assert!(prev > 0, "foreign_borrows counter underflow");
         prev - 1

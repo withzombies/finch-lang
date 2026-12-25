@@ -558,24 +558,34 @@ fn arc_elaborate_last_use_move_vs_retained_copy() {
 }
 
 #[test]
-fn borrowed_string_literals_release_on_every_call_exit() {
+fn a_borrowed_element_is_released_on_every_call_exit() {
     use finch_mir::{StatementKind, TerminatorKind};
 
-    let module = MirModule::new("borrowed_literals");
+    let module = MirModule::new("borrowed_elements");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
         "replace",
-        vec![],
+        vec![
+            (
+                Some("all".into()),
+                MirType::Array(Box::new(MirType::String)),
+                Span::DUMMY,
+            ),
+            (Some("at".into()), MirType::i64(), Span::DUMMY),
+        ],
         MirType::String,
         Span::DUMMY,
     );
     let ok = b.new_block();
     let err = b.new_block();
     let cancel = b.new_block();
+    let element = Place {
+        local: LocalId::new(1),
+        projections: vec![finch_mir::Projection::Index(LocalId::new(2))],
+    };
     b.call(
-        // `only_reads_text` does not list the first argument of this routine.
         MirCallee::runtime(symbols::RT_STRING_SPLIT),
-        vec![Operand::const_str("owned"), Operand::const_str("")],
+        vec![Operand::Copy(element.clone()), Operand::const_str("a")],
         Some(Place::local(LocalId::RETURN_PLACE)),
         ok,
         Some(err),
@@ -606,11 +616,11 @@ fn borrowed_string_literals_release_on_every_call_exit() {
         panic!("lost call exits");
     };
     let Operand::Copy(owner) = &args[0] else {
-        panic!("a nonempty literal needs an owner");
+        panic!("an element needs an owner");
     };
-    assert_eq!(args[1], Operand::const_str(""));
+    assert_eq!(args[1], Operand::const_str("a"), "a literal needs none");
     assert!(entry.statements.iter().any(|s| matches!(&s.kind,
-        StatementKind::Assign {dest, value: Rvalue::Use(op)} if dest == owner && *op == Operand::const_str("owned")
+        StatementKind::Assign {dest, value: Rvalue::Use(op)} if dest == owner && *op == Operand::Copy(element.clone())
     )));
     for edge in [ok, err, cancel] {
         let cleanup = &f.blocks[edge.index()];
