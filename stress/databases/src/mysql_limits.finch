@@ -1,0 +1,205 @@
+// Sizes and values at the limits of MySQL and MariaDB, read in all three ways that the driver has.
+// Most ideas come from the suites that stress/stdlib/reference/README.md names.
+
+import mysql
+
+let myPacketLimit = 16_777_215
+
+/// Run one query as text, as a prepared statement and as a stream. All must return the same row.
+func myThreeWays(_ db: mysql.MySqlConn, _ text: String) -> Result<[sql.SqlValue], String> {
+    let plain = (done(db.textQuery(text), text)?).rows[0].values
+    let prepared = (done(db.executePrepared(text, params: none), text)?).rows[0].values
+    that(prepared == plain, f"{text}: text {short(f"{plain!r}")}, prepared {short(f"{prepared!r}")}")?
+    let streamed = done(db.withRows(text, params: []) { rows in
+        var all: [[sql.SqlValue]] = []
+        for row in rows { all = all.appending((row?).values) }
+        return .ok(all)
+    }, text)?
+    that(streamed == [plain], f"{text}: the stream differs")?
+    return .ok(plain)
+}
+
+/// A row is longer than its value: 4 or 9 bytes of length, and 2 more in a binary row. These sizes
+/// put the end of the row before, on and after the end of a packet, and of a second one.
+func myRowsAtThePacketLimit(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    for size in [0, 1, 250, 251, 65_535, 65_536] { myRowOf(db, size)? }
+    for more in [-7, -6, -5, -4, -3, 0, 1] { myRowOf(db, myPacketLimit + more)? }
+    for more in [-12, -11, -10, -9, -8] { myRowOf(db, 2 * myPacketLimit + more)? }
+    return .ok(())
+}
+
+func myRowOf(_ db: mysql.MySqlConn, _ size: Int) -> Result<Void, String> {
+    let row = myThreeWays(db, f"SELECT REPEAT('x', {size}) AS v, 'end' AS e")?
+    guard case let .text(value) = row[0] else { return .err(f"{size}: {short(row[0].description())}") }
+    that(value == "x".repeating(size), f"{size} bytes changed, got {value.utf8.count}")?
+    same(row[1], .text("end"), f"the column after {size} bytes")?
+    return alive(db, f"a value of {size} bytes")
+}
+
+/// The same for what the driver sends. The statement number and the types come before the value.
+func mySendsAtThePacketLimit(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    for size in [250, 251, 65_535, 65_536] { mySend(db, size)? }
+    for more in [-20, -19, -18, -17, -16, 0, 1] { mySend(db, myPacketLimit + more)? }
+    for more in [-24, -23, -22] { mySend(db, 2 * myPacketLimit + more)? }
+    // A whole text of exactly one packet, with the command byte, and its neighbours.
+    let start = "SELECT LENGTH('"
+    for total in [myPacketLimit - 1, myPacketLimit, myPacketLimit + 1] {
+        let size = total - 1 - start.utf8.count - 2
+        same(one(db, start + "x".repeating(size) + "')")?, .int(size), f"a command of {total} bytes")?
+        alive(db, f"a command of {total} bytes")?
+    }
+    return .ok(())
+}
+
+func mySend(_ db: mysql.MySqlConn, _ size: Int) -> Result<Void, String> {
+    let text = "x".repeating(size - 1) + "y"
+    let row = done(sql.queryOne(db, "SELECT LENGTH($1), RIGHT($1, 2), $2", params: [.text(text), .int(7)]) { row in .ok(row.values) }, f"{size} bytes")?
+    same(row, [.int(size), .text("xy"), .int(7)], f"{size} bytes")?
+    return alive(db, f"a parameter of {size} bytes")
+}
+
+/// A server with a small `max_allowed_packet` refuses a larger message and hangs up.
+func myPacketTooLarge(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
+    let admin = done(kit.connect(), "connect")?
+    let before = one(admin, "SELECT @@GLOBAL.max_allowed_packet")?
+    _ = run(admin, "SET GLOBAL max_allowed_packet = 1048576")?
+    let result = myRefusesLarge(kit)
+    _ = done(sql.exec(admin, "SET GLOBAL max_allowed_packet = " + before.description()), "restore")?
+    return result
+}
+
+func myRefusesLarge(_ kit: MyKit) -> Result<Void, String> {
+    let pool = kit.make(1)
+    same(one(pool, "SELECT @@max_allowed_packet")?, .int(1_048_576), "the limit")?
+    let fits = "x".repeating(1_000_000)
+    same(one(pool, "SELECT LENGTH($1)", [.text(fits)])?, .int(1_000_000), "a message below the limit")?
+    for size in [1_048_576, 3_000_000, 20_000_000] {
+        let large = "x".repeating(size)
+        // The server gives the reason and hangs up while the driver still writes.
+        let prepared = fails(sql.queryOne(pool, "SELECT LENGTH($1)", params: [.text(large)]) { row in row.intAt(0) }, "connection", f"{size} bytes")?
+        that(prepared.contains("1153"), f"no reason: {prepared}")?
+        alive(pool, f"{size} bytes as a parameter")?
+        let plain = fails(pool.query(f"SELECT LENGTH('{large}')", params: none), "connection", f"a text of {size} bytes")?
+        that(plain.contains("1153"), f"no reason: {plain}")?
+        alive(pool, f"{size} bytes as text")?
+    }
+    // A result above the limit is NULL with a warning, and not an error.
+    same(one(pool, "SELECT REPEAT('x', 1048577)")?, .nullValue, "a result above the limit")?
+    kit.close(pool)
+    return .ok(())
+}
+
+/// The reply to INSERT has the number without a sign, also for a column that has one.
+func myGeneratedIds(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let cases: [(String, String, Int?)] = [
+        ("BIGINT", "NULL", .some(1)), ("BIGINT", "41", .some(41)), ("BIGINT", "9223372036854775806", .some(Int.max - 1)),
+        ("BIGINT", "-10", nil), ("BIGINT UNSIGNED", "9223372036854775808", nil),
+    ]
+    for (type, id, want) in cases {
+        _ = run(db, f"CREATE TEMPORARY TABLE ids (id {type} AUTO_INCREMENT PRIMARY KEY, n INT UNIQUE)")?
+        let plain = run(db, f"INSERT INTO ids VALUES ({id}, 1)")?
+        same(plain, sql.ExecOutcome(rowsAffected: 1, lastInsertId: want), f"{type} {id}")?
+        alive(db, f"{type} {id}")?
+        _ = run(db, "DELETE FROM ids")?
+        let prepared = done(sql.exec(db, f"INSERT INTO ids VALUES ({id}, $1)", params: [.int(1)]), id)?
+        same(prepared.rowsAffected, 1, f"prepared {type} {id}")?
+        same(one(db, "SELECT COUNT(*) FROM ids")?, .int(1), f"rows {type} {id}")?
+        _ = run(db, "DROP TEMPORARY TABLE ids")?
+    }
+    // Several rows return the first number. A row that is updated counts twice.
+    _ = run(db, "CREATE TEMPORARY TABLE ids (id BIGINT AUTO_INCREMENT PRIMARY KEY, n INT UNIQUE)")?
+    same(run(db, "INSERT INTO ids (n) VALUES (1), (2), (3)")?, sql.ExecOutcome(rowsAffected: 3, lastInsertId: .some(1)), "three rows")?
+    let again = run(db, "INSERT INTO ids (n) VALUES (2) ON DUPLICATE KEY UPDATE n = 20, id = LAST_INSERT_ID(id)")?
+    same(again, sql.ExecOutcome(rowsAffected: 2, lastInsertId: .some(2)), "ON DUPLICATE KEY UPDATE")?
+    same((run(db, "REPLACE INTO ids VALUES (1, 100)")?).rowsAffected, 2, "REPLACE")?
+    return .ok(())
+}
+
+/// A program can change what the server sends. Text must never arrive changed without an error.
+func myCharacterSets(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    for (charset, value) in [
+        ("latin1", "é ß ÿ"), ("utf8mb3", "é €"), ("utf8mb4", "é € 🐦"), ("utf16", "é € 🐦"), ("utf32", "🐦"), ("ucs2", "é €"),
+        ("cp1251", "Привет"), ("koi8r", "Привет"), ("sjis", "表示"), ("gbk", "中文"), ("big5", "中文"), ("euckr", "한국"), ("ascii", "a"),
+    ] {
+        _ = run(db, f"CREATE TEMPORARY TABLE words (id INT, v VARCHAR(20) CHARACTER SET {charset}, t TEXT CHARACTER SET {charset})")?
+        _ = done(sql.exec(db, "INSERT INTO words VALUES (1, $1, $1)", params: [.text(value)]), charset)?
+        _ = run(db, f"INSERT INTO words VALUES (2, '{value}', '{value}')")?
+        for id in [1, 2] { same(myThreeWays(db, f"SELECT v, t FROM words WHERE id = {id}")?, [.text(value), .text(value)], charset)? }
+        same(one(db, "SELECT COUNT(*) FROM words WHERE v = $1", [.text(value)])?, .int(2), f"a comparison in {charset}")?
+        _ = run(db, "DROP TEMPORARY TABLE words")?
+    }
+    _ = run(db, "SET character_set_results = latin1")?
+    for prepared in [false, true] {
+        let got = if prepared { db.executePrepared("SELECT 'é' AS v", params: none) } else { db.textQuery("SELECT 'é' AS v") }
+        that((fails(got, "decode", "latin1")?).contains("'v'"), "the error names the column")?
+        alive(db, "text in latin1")?
+    }
+    _ = run(db, "SET character_set_results = utf8mb4")?
+    return same(one(db, "SELECT 'é' AS v")?, .text("é"), "after the change back")
+}
+
+func myWarnings(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(db, "SET sql_mode = ''")?
+    _ = run(db, "CREATE TEMPORARY TABLE short (v VARCHAR(2))")?
+    let want: [[sql.SqlValue]] = [[.text("Warning"), .int(1265), .text("Data truncated for column 'v' at row 1")]]
+    let lists: [[sql.SqlValue]] = [[.text("long")], []]
+    for params in lists {
+        let text = if params.isEmpty { "INSERT INTO short VALUES ('long')" } else { "INSERT INTO short VALUES ($1)" }
+        same((done(sql.exec(db, text, params: params), text)?).rowsAffected, 1, text)?
+        let seen = done(db.query("SHOW WARNINGS", params: none), "SHOW WARNINGS")?
+        same(seen.rows.map { row in row.values }, want, text)?
+    }
+    same(myThreeWays(db, "SELECT v FROM short LIMIT 1")?, [.text("lo")], "the value")?
+    return .ok(())
+}
+
+/// The driver keeps the texts that it has read. A changed table must not matter for them.
+func mySchemaChanges(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let other = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(other, "DROP TABLE IF EXISTS finch_changes")?
+    _ = run(other, "CREATE TABLE finch_changes (id INT, v INT)")?
+    _ = run(other, "INSERT INTO finch_changes VALUES (1, 5)")?
+    let read = { () -> Result<([String], [sql.SqlValue]), String> in
+        let result = done(db.query("SELECT * FROM finch_changes WHERE id = $1", params: [.int(1)]), "SELECT *")?
+        return .ok((result.columnNames(), result.rows[0].values))
+    }
+    let expect = { (names: [String], values: [sql.SqlValue]) -> Result<Void, String> in
+        let got = read()?
+        same(got.0, names, "columns")?
+        return same(got.1, values, "values")
+    }
+    expect(["id", "v"], [.int(1), .int(5)])?
+    _ = run(other, "ALTER TABLE finch_changes ADD COLUMN w VARCHAR(5) DEFAULT 'new' FIRST")?
+    expect(["w", "id", "v"], [.text("new"), .int(1), .int(5)])?
+    _ = run(other, "ALTER TABLE finch_changes MODIFY v VARCHAR(20), DROP COLUMN w")?
+    expect(["id", "v"], [.int(1), .text("5")])?
+    _ = run(other, "ALTER TABLE finch_changes DROP COLUMN v")?
+    expect(["id"], [.int(1)])?
+    _ = run(other, "DROP TABLE finch_changes")?
+    _ = fails(db.query("SELECT * FROM finch_changes WHERE id = $1", params: [.int(1)]), "syntax", "a table that is gone")?
+    return alive(db, "a table that is gone")
+}
+
+/// `KILL QUERY` ends the statement and keeps the session.
+func myKillsQuery(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let admin = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    for stream in [false, true] {
+        let text = f"SELECT /* finch slow {stream} */ COUNT(*) AS n FROM ({manyRows()}) x JOIN ({manyRows()}) y WHERE SHA2(CONCAT(x.n, y.n), 512) = 'x'"
+        par let slow = if stream { readAll(db, text).map { all in all.count } } else { sql.queryOne(db, text) { row in row.intAt(0) } }
+        // The server lists the text during a prepare too, and a kill at that time would miss the statement.
+        let command = if stream { "Execute" } else { "Query" }
+        let running = f"SELECT COUNT(*) FROM information_schema.processlist WHERE id = {db.connectionId} AND command = '{command}' AND info LIKE '%finch slow%'"
+        while one(admin, running)? != .int(1) { tasks.yieldNow() }
+        _ = run(admin, f"KILL QUERY {db.connectionId}")?
+        that((fails(slow, "server", "KILL QUERY")?).contains("1317"), "no code 1317")?
+        same(one(db, "SELECT CAST(CONNECTION_ID() AS SIGNED)")?, .int(db.connectionId), "the session")?
+    }
+    return .ok(())
+}

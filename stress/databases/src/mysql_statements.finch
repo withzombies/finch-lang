@@ -1,0 +1,252 @@
+// Statements and their parameters on MySQL and MariaDB, where other drivers had bugs.
+
+import bytes
+import mysql
+
+func myStatementChecks(_ report: Report, _ s: Settings) {
+    report.check("statement: FLOAT in every format") { myFloats(s) }
+    report.check("statement: types of parameters") { myParameterTypes(s) }
+    report.check("statement: parameter marks") { myMarks(s) }
+    report.check("statement: nothing but a comment") { myEmptyStatements(s) }
+    report.check("statement: many columns") { myWideRows(s) }
+    report.check("statement: rows that exist already") { myUpserts(s) }
+    report.check("statement: names and letters") { myNamesAndLetters(s) }
+    report.check("statement: tables of the server") { myServerTables(s) }
+    report.check("statement: a text parameter uses the index") { myUsesIndex(s) }
+}
+
+func myTable(_ db: mysql.MySqlConn, _ columns: String) -> Result<Void, String> {
+    _ = run(db, "DROP TABLE IF EXISTS finch_statements")?
+    return run(db, f"CREATE TABLE finch_statements ({columns})").map { _ in () }
+}
+
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/driver_test.go#L545
+func myFloats(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    myTable(db, "id INT, f FLOAT, d DOUBLE")?
+    for n in [42.23, 0.1, -1.5, 1e-10, 3.4e38] {
+        _ = run(db, f"INSERT INTO finch_statements VALUES (1, {n!r}, {n!r})")?
+        _ = done(sql.exec(db, "INSERT INTO finch_statements VALUES (2, $1, $1)", params: [.float(n)]), "write")?
+        for id in [1, 2] {
+            same(myThreeWays(db, f"SELECT f, d FROM finch_statements WHERE id = {id}")?, [.float(n), .float(n)], f"{n}")?
+        }
+        _ = run(db, "DELETE FROM finch_statements")?
+    }
+    // The server itself writes only six digits into a row of the text format.
+    _ = run(db, "INSERT INTO finch_statements VALUES (1, 16777216, 16777216)")?
+    let exact = done(db.executePrepared("SELECT f FROM finch_statements", params: none), "prepared")?
+    same(exact.rows[0].values, [.float(16777216.0)], "a large FLOAT, prepared")?
+    return same((done(db.textQuery("SELECT f FROM finch_statements"), "text")?).rows[0].values, [.float(16777200.0)], "a large FLOAT as text")
+}
+
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-execute-integer-parameters.test.mts#L23
+func myParameterTypes(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    myTable(db, "id INT AUTO_INCREMENT PRIMARY KEY, n INT, big BIGINT, t TIME(6), b BIT(64), one BIT(1)")?
+    let rows = upTo(4).map { n -> [sql.SqlValue] in [.int(n + 5)] }
+    same(done(sql.execBatch(db, "INSERT INTO finch_statements (n) VALUES ($1)", batch: rows), "rows")?, 4, "rows")?
+    let ids = { (text: String, params: [sql.SqlValue]) -> Result<[Int], String> in done(sql.queryAll(db, text, params: params) { row in row.intAt(0) }, text) }
+    same(ids("SELECT id FROM finch_statements ORDER BY id LIMIT $1", [.int(2)])?, [1, 2], "LIMIT")?
+    same(ids("SELECT id FROM finch_statements ORDER BY id LIMIT $1 OFFSET $2", [.int(2), .int(2)])?, [3, 4], "OFFSET")?
+    same(ids("SELECT id FROM finch_statements WHERE n = $1", [.text("7")])?, [3], "text for a number")?
+    same(ids("SELECT id FROM finch_statements WHERE n = $1", [.float(7.5)])?, [], "a fraction for a number")?
+    // One prepared statement gets another type with each row. None may take the type of the first.
+    let mixed: [sql.SqlValue] = [.float(1.0), .int(9_007_199_254_740_993), .text("9007199254740993"), .nullValue, .int(Int.max), .bool(true)]
+    let want: [sql.SqlValue] = [.text("1"), .text("9007199254740993"), .text("9007199254740993"), .nullValue, .text("9223372036854775807"), .text("1")]
+    for backwards in [false, true] {
+        _ = run(db, "TRUNCATE finch_statements")?
+        let values = if backwards { mixed.reversed() } else { mixed }
+        same(done(sql.execBatch(db, "INSERT INTO finch_statements (big) VALUES ($1)", batch: values.map { value in [value] }), "mixed")?, 6, "mixed")?
+        let read = done(sql.queryAll(db, "SELECT CAST(big AS CHAR) FROM finch_statements ORDER BY id") { row in .ok(row.values[0]) }, "mixed")?
+        same(read, if backwards { want.reversed() } else { want }, "values of several types")?
+    }
+    // The same in the columns where a change of the digits would hurt most.
+    for column in ["VARCHAR(30)", "DECIMAL(30,2)"] {
+        myTable(db, f"id INT AUTO_INCREMENT PRIMARY KEY, v {column}")?
+        let amount = "12345678901234567.89"
+        _ = done(sql.execBatch(db, "INSERT INTO finch_statements (v) VALUES ($1)", batch: [[.float(1.5)], [.text(amount)], [.float(2.5)], [.text(amount)]]), column)?
+        let read = done(sql.queryAll(db, "SELECT v FROM finch_statements WHERE id % 2 = 0") { row in row.textAt(0) }, column)?
+        same(read, [amount, amount], f"text after a float in {column}")?
+    }
+    myTable(db, "id INT AUTO_INCREMENT PRIMARY KEY, t TIME(6), b BIT(64), one BIT(1)")?
+    for (n, bit) in [(5, 1), (9_007_199_254_740_993, 0), (Int.max, 1)] {
+        _ = run(db, "TRUNCATE finch_statements")?
+        _ = done(sql.exec(db, "INSERT INTO finch_statements (b, one) VALUES ($1, $2)", params: [.int(n), .int(bit)]), "BIT")?
+        let row = myThreeWays(db, "SELECT CAST(b AS UNSIGNED), CAST(one AS UNSIGNED) FROM finch_statements")?
+        same(row, [.int(n), .int(bit)], "integers in BIT columns")?
+    }
+    for time in ["-12:34:56.000001", "838:59:59.000000", "00:00:00.500000"] {
+        _ = run(db, "TRUNCATE finch_statements")?
+        _ = done(sql.exec(db, "INSERT INTO finch_statements (t) VALUES ($1)", params: [.text(time)]), time)?
+        same(one(db, "SELECT t FROM finch_statements WHERE t = CAST($1 AS TIME(6))", [.text(time)])?, .text(time), "TIME as a parameter")?
+    }
+    return .ok(())
+}
+
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-execute-excess-parameters.test.mts#L37
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/connection_test.go#L255
+func myMarks(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let three: [sql.SqlValue] = [.int(1), .int(2), .int(3)]
+    for (text, count) in [
+        ("SELECT ? AS v, '?' AS m /* ? */", 1), ("SELECT '?' AS m /* ? */", 0), ("SELECT ?, ? -- ?", 2), ("SELECT `?`.v, ? FROM (SELECT 1 AS v) `?`", 1),
+        ("SELECT 1 --\u{b}?\n, ?", 1), ("SELECT 1 --\u{c}?\n, ?", 1), ("SELECT 1 --\u{1}?\n, ?", 1), ("SELECT ? --\u{c} don't\n, '?'", 1),
+        ("SELECT /*/ ? */ ?", 1), ("SELECT /*/ ' */ ?, '?'", 1), ("SELECT 5--?", 1),
+    ] {
+        for given in 0...3 {
+            // Without a value the text goes to the server as it is.
+            if given == 0 && count > 0 { continue }
+            let got = db.query(text, params: three.prefix(given))
+            if given == count { _ = done(got, text)? } else { _ = fails(got, "syntax", f"{text} with {given} values")? }
+        }
+        alive(db, text)?
+    }
+    let long = "SELECT \"é🚀\" AS a, ? AS b -- " + "x".repeating(5000)
+    let row = done(sql.queryOne(db, long, params: [.int(1)]) { row in .ok(row.values) }, "a long text")?
+    return same(row, [.text("é🚀"), .int(1)], "a long text")
+}
+
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/driver_test.go#L299
+func myEmptyStatements(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let isMaria = db.serverVersion.contains("MariaDB")
+    for text in ["-- ", "-- x", "# x", "/* x */", " ", ";"] {
+        if text == " " || text == ";" {
+            _ = fails(db.textQuery(text), "syntax", f"{text!r} as text")?
+            _ = fails(db.executePrepared(text, params: none), "syntax", f"{text!r} prepared")?
+            _ = fails(readAll(db, text), "syntax", f"{text!r} as a stream")?
+        } else {
+            same((done(db.textQuery(text), text)?).rows.count, 0, f"{text!r} as text")?
+            // MySQL does not prepare a comment, and MariaDB returns no rows.
+            for got in [db.executePrepared(text, params: none).map { result in result.rows.count }, readAll(db, text).map { all in all.count }] {
+                if isMaria { same(done(got, text)?, 0, f"{text!r} prepared")? } else { that((fails(got, "server", text)?).contains("1295"), "no code 1295")? }
+            }
+        }
+        alive(db, text)?
+    }
+    return .ok(())
+}
+
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/driver_test.go#L1933
+func myWideRows(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    for count in [200, 300] {
+        myTable(db, (0..<count).stream().map { n in f"c{n} INT" }.toArray().join(","))?
+        let values = (0..<count).stream().map { n -> sql.SqlValue in if n % 3 == 0 { .nullValue } else { .int(n) } }.toArray()
+        let marks = values.map { _ in "?" }.join(",")
+        _ = done(sql.exec(db, f"INSERT INTO finch_statements VALUES ({marks})", params: values), f"{count} columns")?
+        same(myThreeWays(db, "SELECT * FROM finch_statements")?, values, f"{count} columns")?
+    }
+    // As many columns as a statement can have parameters.
+    let all = "SELECT " + (0..<65_535).stream().map { _ in "?" }.toArray().join(",")
+    for value in [sql.SqlValue.nullValue, .text("")] {
+        let row = done(sql.queryOne(db, all, params: (0..<65_535).stream().map { _ in value }.toArray()) { row in .ok(row.values) }, "65,535 columns")?
+        that(row.count == 65_535 && row.filter { v in v != value }.isEmpty, "65,535 columns changed")?
+    }
+    let ones = done(db.textQuery("SELECT 1" + ",1".repeating(69_999)), "70,000 columns")?
+    same(ones.rows[0].values.count, 70_000, "70,000 columns")?
+    return alive(db, "wide rows")
+}
+
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/mysql/mysql.rs#L757
+// https://github.com/PyMySQL/PyMySQL/blob/7b9584ff127fac3138668b01a321ebace725663c/pymysql/tests/test_basic.py#L380
+func myUpserts(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    myTable(db, "id INT PRIMARY KEY, `a%b` VARCHAR(20)")?
+    let text = "INSERT INTO finch_statements VALUES ($1, $2) ON DUPLICATE KEY UPDATE `a%b` = VALUES(`a%b`)"
+    // The server counts a new or equal row once and a changed row twice.
+    for (word, want) in [("100%", 1), ("100%", 1), ("50% ?", 2)] {
+        same((done(sql.exec(db, text, params: [.int(1), .text(word)]), word)?).rowsAffected, want, f"rows for {word}")?
+    }
+    same(done(sql.execBatch(db, text, batch: [[.int(1), .text("x")], [.int(2), .text("y")], [.int(2), .text("y")]]), "batch")?, 4, "rows of a batch")?
+    let rows = done(sql.queryAll(db, "SELECT * FROM finch_statements ORDER BY id") { row in row.text("a%b") }, "read")?
+    same(rows, ["x", "y"], "the rows")?
+    // A row without any values.
+    myTable(db, "id INT AUTO_INCREMENT PRIMARY KEY")?
+    same(done(sql.execBatch(db, "INSERT INTO finch_statements VALUES ()", batch: [[], [], []]), "empty lists")?, 3, "empty lists")?
+    return same(one(db, "SELECT COUNT(*) FROM finch_statements")?, .int(3), "empty lists")
+}
+
+// https://github.com/PyMySQL/PyMySQL/blob/7b9584ff127fac3138668b01a321ebace725663c/pymysql/tests/test_issues.py#L188
+func myNamesAndLetters(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(db, "DROP TABLE IF EXISTS `heiße`")?
+    _ = run(db, "CREATE TABLE `heiße` (`größe` INT)")?
+    _ = done(sql.exec(db, "INSERT INTO `heiße` VALUES ($1)", params: [.int(5)]), "insert")?
+    same(done(sql.queryOne(db, "SELECT `größe` FROM `heiße` WHERE `größe` = $1", params: [.int(5)]) { row in row.int("größe") }, "select")?, 5, "names")?
+    _ = run(db, "DROP TABLE `heiße`")?
+    same(myThreeWays(db, "SELECT NULL, '', NULL AS n, 'é' AS e")?, [.nullValue, .text(""), .nullValue, .text("é")], "values without a table")?
+    // Every scalar value of the first two planes, and the last ones. A surrogate is none.
+    let raw = bytes.ByteWriter.empty()
+    for n in 0..<0x20000 {
+        if n >= 0xd800 && n < 0xe000 { continue }
+        if n < 0x80 { raw.writeU8(UInt8(n)) } else if n < 0x800 {
+            raw.writeBytes([UInt8(0xc0 | (n >> 6)), UInt8(0x80 | (n & 63))])
+        } else if n < 0x10000 {
+            raw.writeBytes([UInt8(0xe0 | (n >> 12)), UInt8(0x80 | ((n >> 6) & 63)), UInt8(0x80 | (n & 63))])
+        } else {
+            raw.writeBytes([UInt8(0xf0 | (n >> 18)), UInt8(0x80 | ((n >> 12) & 63)), UInt8(0x80 | ((n >> 6) & 63)), UInt8(0x80 | (n & 63))])
+        }
+    }
+    raw.writeBytes([0xf4, 0x8f, 0xbf, 0xbf])
+    guard let letters = String.fromUtf8(raw.toBytes()) else { return .err("not UTF-8") }
+    myTable(db, "v LONGTEXT CHARACTER SET utf8mb4, b LONGBLOB")?
+    _ = done(sql.exec(db, "INSERT INTO finch_statements VALUES ($1, $2)", params: [.text(letters), .blob(raw.toBytes())]), "write")?
+    return same(myThreeWays(db, "SELECT v, b FROM finch_statements")?, [.text(letters), .blob(raw.toBytes())], "every letter")
+}
+
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-execute-nocolumndef.test.mts#L265
+// https://github.com/PyMySQL/PyMySQL/blob/7b9584ff127fac3138668b01a321ebace725663c/pymysql/tests/test_issues.py#L455
+func myServerTables(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    // A prepare of EXPLAIN announces no columns, and the execute then returns some.
+    let plan = "EXPLAIN SELECT 1 AS n"
+    let prepared = done(db.executePrepared(plan, params: none), plan)?
+    same(prepared.columnNames(), (done(db.textQuery(plan), plan)?).columnNames(), "columns of EXPLAIN")?
+    same(prepared.rows.count, 1, "rows of EXPLAIN")?
+    same(done(db.withRows(plan, params: []) { rows in
+        var count = 0
+        for row in rows { count += if (row?).values.count > 5 { 1 } else { 0 } }
+        return .ok(count)
+    }, plan)?, 1, "rows of EXPLAIN as a stream")?
+    // Without an order the server may return the same rows in another one.
+    for table in ["mysql.user ORDER BY 1, 2", "information_schema.columns ORDER BY 2, 3, 5", "information_schema.character_sets ORDER BY 1", "information_schema.plugins ORDER BY 1"] {
+        let text = f"SELECT * FROM {table}"
+        let plain = done(db.textQuery(text), table)?
+        let binary = done(db.executePrepared(text, params: none), table)?
+        that(plain.rows.count > 0 && plain.rows.count == binary.rows.count, f"{table}: {plain.rows.count} and {binary.rows.count} rows")?
+        for (index, row) in plain.rows.enumerated() { same(binary.rows[index].values, row.values, f"{table}, row {index}")? }
+    }
+    // Number of the system, byte order, kind, count and then the points.
+    let line = bytes.ByteWriter.empty()
+    line.writeBytes([0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 0])
+    for n in [1.1, 2.2, 3.5, -4.0, 0.0, 1e10] { line.writeF64LE(n) }
+    same(myThreeWays(db, "SELECT ST_GeomFromText('LINESTRING(1.1 2.2, 3.5 -4, 0 1e10)') AS g")?, [.blob(line.toBytes())], "LINESTRING")?
+    // The type says NOT NULL, and the join has no such row.
+    myTable(db, "id INT NOT NULL, w VARCHAR(3) NOT NULL")?
+    let join = "SELECT b.id, b.w, a.n FROM (SELECT 5 AS n) a LEFT JOIN finch_statements b ON b.id = a.n"
+    return same(myThreeWays(db, join)?, [.nullValue, .nullValue, .int(5)], "NULL in a column that has none")
+}
+
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-typed-parameter-plan.test.mts#L44
+func myUsesIndex(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    for charset in ["utf8mb4", "latin1"] {
+        myTable(db, f"id INT PRIMARY KEY, code VARCHAR(16) CHARACTER SET {charset}, KEY (code)")?
+        let rows = (0..<2000).stream().map { n -> [sql.SqlValue] in [.int(n), .text(f"{n:06d}")] }.toArray()
+        same(done(sql.execBatchTransactional(db, "INSERT INTO finch_statements VALUES ($1, $2)", batch: rows), "rows")?, 2000, "rows")?
+        let reads = { () -> Result<Int, String> in
+            let text = "SELECT CAST(SUM(variable_value) AS SIGNED) FROM " + (if db.serverVersion.contains("MariaDB") { "information_schema" } else { "performance_schema" }) +
+                ".session_status WHERE variable_name IN ('Handler_read_next', 'Handler_read_rnd_next', 'Handler_read_first')"
+            guard case let .int(count) = one(db, text)? else { return .err("no count") }
+            return .ok(count)
+        }
+        // The question itself reads some rows, so measure it first.
+        let start = reads()?
+        let own = reads()? - start
+        same(one(db, "SELECT id FROM finch_statements WHERE code = $1", [.text("001000")])?, .int(1000), "the row")?
+        let read = reads()? - start - 2 * own
+        that(read < 100, f"{charset}: the server read {read} rows and not one")?
+    }
+    return .ok(())
+}

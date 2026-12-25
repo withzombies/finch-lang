@@ -95,6 +95,19 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("implicit commit") { myImplicitCommit(kit) }
     report.check("several statements in one text") { mySeveral(s) }
     report.check("procedures") { myProcedures(s) }
+    report.check("limit: rows of whole packets") { myRowsAtThePacketLimit(s) }
+    report.check("limit: commands of whole packets") { mySendsAtThePacketLimit(s) }
+    report.check("limit: max_allowed_packet") { myPacketTooLarge(s, kit) }
+    report.check("limit: generated numbers") { myGeneratedIds(s) }
+    report.check("limit: character sets") { myCharacterSets(s) }
+    report.check("limit: warnings") { myWarnings(s) }
+    report.check("limit: changed tables") { mySchemaChanges(s) }
+    report.check("limit: exact numbers") { myExactNumbers(s) }
+    report.check("limit: fractions of a second") { myFractions(s) }
+    report.check("limit: other types") { myOtherTypes(s) }
+    report.check("limit: KILL QUERY") { myKillsQuery(s) }
+    myStatementChecks(report, s)
+    mySessionChecks(report, s, kit)
     if s.prepared.isEmpty {
         report.skip("logins and TLS", because: "needs the accounts of a prepared server")
         report.skip("server restart", because: "needs a container")
@@ -158,7 +171,7 @@ func myTypes(_ s: Settings) -> Result<Void, String> {
         for (literal, want) in values.appending(("NULL", .nullValue)) {
             _ = run(db, f"INSERT INTO finch_types VALUES ({id}, {literal}, 77)")?
             let text = f"SELECT v, after_v FROM finch_types WHERE id = {id}"
-            let binary = done(db.query(text, params: none), f"{type} {literal}")?
+            let binary = done(db.executePrepared(text, params: none), f"{type} {literal}")?
             same(binary.rows[0].values, [want, .int(77)], f"{type} {literal}")?
             let plain = done(db.textQuery(text), f"{type} {literal} as text")?
             same(plain.rows[0].values, [want, .int(77)], f"{type} {literal} as text")?
@@ -192,11 +205,10 @@ func myTimes(_ s: Settings) -> Result<Void, String> {
     _ = run(db, "CREATE TEMPORARY TABLE z (a DATE, b DATETIME, c DATETIME(2))")?
     _ = run(db, "INSERT INTO z VALUES ('0000-00-00', '0000-00-00', '0000-00-00')")?
     let want: [sql.SqlValue] = [.text("0000-00-00"), .text("0000-00-00 00:00:00"), .text("0000-00-00 00:00:00.00")]
-    same((done(db.query("SELECT * FROM z", params: none), "zero")?).rows[0].values, want, "zero dates")?
+    same((done(db.executePrepared("SELECT * FROM z", params: none), "zero")?).rows[0].values, want, "zero dates")?
     same((done(db.textQuery("SELECT * FROM z"), "zero")?).rows[0].values, want, "zero dates as text")?
     for text in ["SELECT NOW(6) = NOW(6) AS v", "SELECT DATE_ADD('2026-12-31', INTERVAL 1 DAY) AS v", "SELECT TIMEDIFF('10:00:00.5', '11:00:00') AS v", "SELECT CAST('2026-12-22 10:11:12.5' AS DATETIME(1)) AS v"] {
-        let binary = one(db, text)?
-        same((done(db.textQuery(text), text)?).rows[0].values, [binary], text)?
+        _ = myThreeWays(db, text)?
     }
     return .ok(())
 }
@@ -284,7 +296,7 @@ func myProcedures(_ s: Settings) -> Result<Void, String> {
     _ = run(db, "CREATE PROCEDURE finch_two() BEGIN SELECT 1 AS a; SELECT 2 AS b; END")?
     for prepared in [true, false] {
         let called = if prepared {
-            db.query("CALL finch_two()", params: none)
+            db.executePrepared("CALL finch_two()", params: none)
         } else {
             db.textQuery("CALL finch_two()")
         }

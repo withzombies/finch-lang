@@ -1,0 +1,233 @@
+// What happens to a session of MySQL or MariaDB: settings, limits and the end of it.
+
+import mysql
+import time
+
+func mySessionChecks(_ report: Report, _ s: Settings, _ kit: MyKit) {
+    report.check("session: backslashes") { myBackslashes(s, kit) }
+    report.check("session: idle for too long") { myIdleSession(s, kit) }
+    report.check("session: too many connections") { myTooManyConnections(s, kit) }
+    report.check("session: statements leave the server") { myStatementsLeave(s, kit) }
+    report.check("session: calls and errors of many tasks") { myMixedCalls(s, kit) }
+    report.check("session: tasks that give up") { myRandomEnds(s, kit) }
+    report.check("session: 10,000 tasks on one pool") { myManyTasks(kit) }
+    report.check("session: time limits") { myTimeLimits(s) }
+    report.check("session: settings") { mySettings(s) }
+}
+
+/// Runs `body` with a global setting and puts the old value back.
+func myWithGlobal(_ admin: mysql.MySqlConn, _ name: String, _ value: String, _ body: () -> Result<Void, String>) -> Result<Void, String> {
+    let before = match one(admin, f"SELECT @@GLOBAL.{name}")? {
+        case let .text(t) => f"'{t}'"
+        case let other => other.description()
+    }
+    _ = run(admin, f"SET GLOBAL {name} = {value}")?
+    let result = body()
+    _ = run(admin, f"SET GLOBAL {name} = {before}")?
+    return result
+}
+
+func myUntil(_ admin: mysql.MySqlConn, _ text: String, _ want: sql.SqlValue) -> Result<Void, String> {
+    while one(admin, text)? != want { tasks.yieldNow() }
+    return .ok(())
+}
+
+/// A backslash is a letter or not, and the driver must know which before it looks for parameters.
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-no-backslash-escapes.test.mts#L58
+func myBackslashes(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
+    let admin = done(kit.connect(), "connect")?
+    let plain = "SELECT 'a\\', ? AS v"
+    let escaped = "SELECT 'it\\'s ?', ? AS v"
+    let read = { (db: mysql.MySqlConn, text: String) -> Result<[sql.SqlValue], String> in
+        done(sql.queryOne(db, text, params: [.int(7)]) { row in .ok(row.values) }, text)
+    }
+    myWithGlobal(admin, "sql_mode", "'NO_BACKSLASH_ESCAPES'") {
+        // The first statement of a session depends on the reply to the login.
+        let db = done(kit.connect(), "connect")?
+        same(read(db, plain)?, [.text("a\\"), .int(7)], "the first statement")?
+        for _ in 0..<3 {
+            _ = run(db, "SET sql_mode = ''")?
+            same(read(db, escaped)?, [.text("it's ?"), .int(7)], "with escapes")?
+            _ = run(db, "SET sql_mode = 'NO_BACKSLASH_ESCAPES'")?
+            // The end of a result has the setting too.
+            same(one(db, "SELECT 1")?, .int(1), "a query")?
+            same(read(db, plain)?, [.text("a\\"), .int(7)], "without escapes")?
+        }
+        return .ok(())
+    }?
+    // A routine keeps the setting that it was made with, and the session keeps its own.
+    _ = run(admin, "SET sql_mode = 'NO_BACKSLASH_ESCAPES'")?
+    _ = run(admin, "DROP FUNCTION IF EXISTS finch_mode")?
+    _ = run(admin, "CREATE FUNCTION finch_mode() RETURNS INT DETERMINISTIC RETURN 5")?
+    _ = run(admin, "SET sql_mode = ''")?
+    same(one(admin, "SELECT finch_mode()")?, .int(5), "the routine")?
+    same(read(admin, escaped)?, [.text("it's ?"), .int(7)], "after the routine")?
+    return run(admin, "DROP FUNCTION finch_mode").map { _ in () }
+}
+
+/// The server ends a session that is idle for too long. MySQL says so before it hangs up.
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/test-server-close.test.mts#L16
+func myIdleSession(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
+    let admin = done(kit.connect(), "connect")?
+    let db = done(kit.connect(), "connect")?
+    let pool = kit.make(1)
+    guard case let .int(lent) = one(pool, kit.session())? else { return .err("no session") }
+    _ = run(db, "SET wait_timeout = 1")?
+    _ = run(pool, "SET wait_timeout = 1")?
+    myUntil(admin, f"SELECT COUNT(*) FROM information_schema.processlist WHERE id IN ({db.connectionId}, {lent})", .int(0))?
+    let error = fails(db.query("SELECT 1", params: none), "connection", "an idle session")?
+    that(db.serverVersion.contains("MariaDB") || error.contains("4031"), f"no reason: {error}")?
+    that(db.isClosed(), "the connection is open")?
+    // A pool looks before it lends the connection, so its caller sees nothing of this.
+    that(one(pool, kit.session())? != .int(lent), "the same session")?
+    same(kit.opened(pool), 2, "opened connections")?
+    kit.close(pool)
+    return .ok(())
+}
+
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/driver_test.go#L1964
+func myTooManyConnections(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
+    let admin = done(kit.connect(), "connect")?
+    myWithGlobal(admin, "max_connections", "10") {
+        let pool = kit.make(30)
+        let refused = Atomic(0)
+        let wrong = Atomic(0)
+        withScope { scope in
+            for _ in 0..<30 {
+                scope.spawn {
+                    // Each task keeps its session until one was refused.
+                    let result = sql.withTransaction(pool) { db in
+                        let n = echo(db, 1)?
+                        while refused.read() == 0 { tasks.yieldNow() }
+                        return .ok(n)
+                    }
+                    if case let .err(error) = result {
+                        if kind(error) != "connection" || !error.description().contains("1040") { _ = wrong.add(1) }
+                        _ = refused.add(1)
+                    }
+                }
+            }
+        }
+        same(wrong.read(), 0, "other errors")?
+        alive(pool, "a refused connection")?
+        kit.close(pool)
+        return .ok(())
+    }
+}
+
+/// Each statement that the driver prepares must leave the server again.
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/mysql/mysql.rs#L292
+func myStatementsLeave(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
+    let db = done(kit.connect(), "connect")?
+    let count = { () -> Result<Int, String> in
+        done(sql.queryOne(db, "SHOW GLOBAL STATUS LIKE 'Prepared_stmt_count'") { row in row.textAt(1).map { t in strings.parseInt(t).unwrapOr(-1) } }, "count")
+    }
+    let before = count()?
+    myWithGlobal(db, "max_prepared_stmt_count", f"{before + 10}") {
+        for n in 0..<300 {
+            same(one(db, f"SELECT ? + {n}", [.int(1)])?, .int(n + 1), "a statement")?
+            _ = fails(db.query(f"SELECT (SELECT {n} UNION SELECT ?)", params: [.int(-1)]), "server", "two rows in one place")?
+            let first = db.withRows(f"SELECT {n} AS n UNION ALL SELECT ?", params: [.int(1)]) { rows in
+                for row in rows { return (row?).int("n") }
+                return .ok(-1)
+            }
+            same(done(first, "a stream that ends early")?, n, "the first row")?
+        }
+        same(count()?, before, "statements in the server")
+    }
+}
+
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-pipelining.test.mts#L21
+func myMixedCalls(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
+    let db = done(kit.connect(), "connect")?
+    _ = run(db, "CREATE TEMPORARY TABLE calls (n INT PRIMARY KEY)")?
+    let wrong = (0..<300).stream().toArray().parMapOrdered(limit: 20) { n -> String? in
+        match n % 7 {
+            case 0 => if case .err(.syntax(_)) = db.query(f"SELECT {n} FROM no_such_table", params: none) { nil } else { .some(f"{n}: no .syntax") }
+            case 1 => if sql.exec(db, "INSERT INTO calls VALUES ($1)", params: [.int(n)]) == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)) { nil } else { .some(f"{n}: insert") }
+            // A client that has not offered local files may not ask for them.
+            case 2 => if db.textQuery("LOAD DATA LOCAL INFILE 'x' INTO TABLE calls").isErr { nil } else { .some(f"{n}: a local file") }
+            case 3 => if one(db, f"SELECT {n}") == .ok(.int(n)) { nil } else { .some(f"{n}: text") }
+            case _ => if echo(db, n) == .ok(n) { nil } else { .some(f"{n}: prepared") }
+        }
+    }.compactMap { text in text }
+    same(wrong, [], "wrong answers")?
+    return same(one(db, "SELECT COUNT(*) FROM calls")?, .int(43), "stored rows")
+}
+
+/// Tasks give up at any point of a query. Nobody may get the answer of somebody else.
+// https://github.com/blackbeam/mysql_async/blob/f5fe460cc6cc29538077ca94261935ee077d069a/src/pool/mod.rs#L949
+func myRandomEnds(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
+    let pool = kit.make(4)
+    let wrong = Atomic(0)
+    withScope { scope in
+        for n in 0..<400 {
+            scope.spawn {
+                let result = tasks.withTimeout(time.Duration.milliseconds(n * 37 % 9)) { echo(pool, n) }
+                match result {
+                    case let .ok(got) if got == n => {}
+                    case .err(.expired) => {}
+                    case _ => { _ = wrong.add(1) }
+                }
+            }
+        }
+    }
+    same(wrong.read(), 0, "wrong answers")?
+    let rest = (0..<50).stream().toArray().parMapOrdered(limit: 20) { n in echo(pool, n) }
+    for (n, got) in rest.enumerated() { same(done(got, "later")?, n, "later")? }
+    that(kit.idle(pool) <= 4, f"{kit.idle(pool)} open connections")?
+    kit.close(pool)
+    return .ok(())
+}
+
+// https://github.com/blackbeam/mysql_async/blob/f5fe460cc6cc29538077ca94261935ee077d069a/src/pool/mod.rs#L595
+func myManyTasks(_ kit: MyKit) -> Result<Void, String> {
+    let pool = kit.make(8)
+    let right = Atomic(0)
+    withScope { scope in
+        for n in 0..<10_000 { scope.spawn { if echo(pool, n) == .ok(n) { _ = right.add(1) } } }
+    }
+    same(right.read(), 10_000, "right answers")?
+    that(kit.opened(pool) <= 8, f"{kit.opened(pool)} connections")?
+    kit.close(pool)
+    return .ok(())
+}
+
+/// The server can limit the time of a statement. That is no reason to lose the session.
+// https://github.com/PyMySQL/PyMySQL/blob/7b9584ff127fac3138668b01a321ebace725663c/pymysql/tests/test_cursor.py#L168
+func myTimeLimits(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let slow = f"COUNT(*) AS n FROM ({manyRows()}) x JOIN ({manyRows()}) y WHERE SHA2(CONCAT(x.n, y.n), 512) = 'x'"
+    let isMaria = db.serverVersion.contains("MariaDB")
+    let text = if isMaria { "SET STATEMENT max_statement_time = 0.05 FOR SELECT " + slow } else { "SELECT /*+ MAX_EXECUTION_TIME(50) */ " + slow }
+    for error in [db.textQuery(text).err(), db.executePrepared(text, params: none).err(), readAll(db, text).err()] {
+        guard let error = error else { return .err("the statement ended") }
+        that(error.description().contains(if isMaria { "1969" } else { "3024" }), f"another error: {error}")?
+        same(one(db, "SELECT CAST(CONNECTION_ID() AS SIGNED)")?, .int(db.connectionId), "the session")?
+    }
+    return .ok(())
+}
+
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/driver_test.go#L2324
+func mySettings(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let home = one(db, "SELECT DATABASE()")?
+    _ = run(db, "USE information_schema")?
+    same(one(db, "SELECT DATABASE()")?, .text("information_schema"), "USE")?
+    guard case let .text(name) = home else { return .err("no database") }
+    _ = run(db, f"USE `{name}`")?
+    _ = run(db, "DROP TABLE IF EXISTS finch_settings")?
+    _ = run(db, "CREATE TABLE finch_settings (j JSON)")?
+    _ = run(db, "SET SESSION TRANSACTION READ ONLY")?
+    for text in ["INSERT INTO finch_settings VALUES ('1')", "DROP TABLE finch_settings"] {
+        that((fails(sql.exec(db, text), "transaction", text)?).contains("1792"), "no code 1792")?
+    }
+    _ = run(db, "SET SESSION TRANSACTION READ WRITE")?
+    // MySQL refuses the value, and MariaDB has a rule for the column.
+    let broken = sql.exec(db, "INSERT INTO finch_settings VALUES ($1)", params: [.text("{\"k\": \"v\"")])
+    let isMaria = db.serverVersion.contains("MariaDB")
+    that((fails(broken, if isMaria { "constraint" } else { "server" }, "broken JSON")?).contains(if isMaria { "4025" } else { "3140" }), "another code")?
+    _ = done(sql.exec(db, "INSERT INTO finch_settings VALUES ($1)", params: [.text("{\"k\": \"v\"}")]), "JSON")?
+    same(one(db, "SELECT j FROM finch_settings")?, .text("{\"k\": \"v\"}"), "JSON")?
+    return run(db, "DROP TABLE finch_settings").map { _ in () }
+}

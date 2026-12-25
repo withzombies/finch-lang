@@ -1,0 +1,87 @@
+// Values at the limits of their types. `myTypes` in mysql.finch has one or two values of every type.
+
+import mysql
+
+/// Store each literal in a column and read it in all three ways.
+func myStored(_ db: mysql.MySqlConn, _ type: String, _ values: [(String, sql.SqlValue)]) -> Result<Void, String> {
+    _ = run(db, "DROP TABLE IF EXISTS finch_limits")?
+    _ = run(db, f"CREATE TABLE finch_limits (id INT PRIMARY KEY, v {type}, after_v INT)")?
+    for (id, (literal, want)) in values.enumerated() {
+        _ = run(db, f"INSERT INTO finch_limits VALUES ({id}, {literal}, 77)")?
+        same(myThreeWays(db, f"SELECT v, after_v FROM finch_limits WHERE id = {id}")?, [want, .int(77)], f"{type} {literal}")?
+    }
+    return run(db, "DROP TABLE finch_limits").map { _ in () }
+}
+
+func myExactNumbers(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let nines = "9".repeating(65)
+    let point = "9".repeating(35) + "." + "9".repeating(30)
+    myStored(db, "DECIMAL(65,0)", [(nines, .text(nines)), ("-" + nines, .text("-" + nines)), ("0", .text("0"))])?
+    myStored(db, "DECIMAL(65,30)", [(point, .text(point)), ("-" + point, .text("-" + point)), ("0", .text("0." + "0".repeating(30)))])?
+    myStored(db, "DECIMAL(5,5)", [("0.00001", .text("0.00001")), ("-0.99999", .text("-0.99999"))])?
+    myStored(db, "DECIMAL(5,2) UNSIGNED", [("999.99", .text("999.99"))])?
+    // The zeros in front belong to the display and not to the number.
+    myStored(db, "INT(8) ZEROFILL", [("42", .int(42)), ("4294967295", .int(4_294_967_295))])?
+    myStored(db, "BIGINT(20) UNSIGNED ZEROFILL", [("7", .int(7)), ("18446744073709551615", .text("18446744073709551615"))])?
+    myStored(db, "BIT(64)", [("b'1'", .blob([0, 0, 0, 0, 0, 0, 0, 1])), ("~0", .blob([255, 255, 255, 255, 255, 255, 255, 255]))])?
+    myStored(db, "DOUBLE", [("5e-324", .float(5e-324)), ("2.2250738585072014e-308", .float(2.2250738585072014e-308)), ("-0.0", .float(-0.0))])?
+    // A sum is DECIMAL and a count is an integer, with and without rows.
+    let row = myThreeWays(db, "SELECT SUM(n), AVG(n), COUNT(n), MAX(n), SUM(n / 4e0) FROM (SELECT 1 AS n UNION ALL SELECT 2) t")?
+    same(row, [.text("3"), .text("1.5000"), .int(2), .int(2), .float(0.75)], "aggregates")?
+    let nothing = myThreeWays(db, "SELECT SUM(n), AVG(n), COUNT(n), MAX(n) FROM (SELECT 1 AS n) t WHERE n > 1")?
+    return same(nothing, [.nullValue, .nullValue, .int(0), .nullValue], "aggregates of nothing")
+}
+
+func myFractions(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(db, "SET sql_mode = 'ALLOW_INVALID_DATES', time_zone = '+00:00'")?
+    let micros = "123456"
+    for digits in 0...6 {
+        let suffix = if digits == 0 { "" } else { "." + micros.prefix(digits) }
+        let zeros = if digits == 0 { "" } else { "." + "0".repeating(digits) }
+        // The server rounds the seventh digit, so store no more than the column holds.
+        myStored(db, f"DATETIME({digits})", [
+            (f"'9999-12-31 23:59:59{suffix}'", .text(f"9999-12-31 23:59:59{suffix}")), ("'1000-01-01'", .text(f"1000-01-01 00:00:00{zeros}")),
+            ("'0000-00-00'", .text(f"0000-00-00 00:00:00{zeros}")), (f"'2026-00-00 00:00:00{suffix}'", .text(f"2026-00-00 00:00:00{suffix}")),
+        ])?
+        myStored(db, f"TIMESTAMP({digits}) NULL", [
+            (f"'2038-01-19 03:14:07{zeros}'", .text(f"2038-01-19 03:14:07{zeros}")), (f"'1970-01-01 00:00:01{suffix}'", .text(f"1970-01-01 00:00:01{suffix}")),
+            ("0", .text(f"0000-00-00 00:00:00{zeros}")),
+        ])?
+        myStored(db, f"TIME({digits})", [
+            (f"'-00:00:00{suffix}'", .text(if digits == 0 { "00:00:00" } else { f"-00:00:00{suffix}" })), (f"'-837:59:59{suffix}'", .text(f"-837:59:59{suffix}")),
+            (f"'838:59:59{zeros}'", .text(f"838:59:59{zeros}")), (f"'24:00:00{suffix}'", .text(f"24:00:00{suffix}")), (f"'100:00:01{suffix}'", .text(f"100:00:01{suffix}")),
+        ])?
+    }
+    myStored(db, "DATE", [("'2026-00-00'", .text("2026-00-00")), ("'2026-02-31'", .text("2026-02-31")), ("'0000-00-00'", .text("0000-00-00"))])?
+    return alive(db, "the dates")
+}
+
+/// MariaDB has types of its own. They arrive as the text or the bytes that the server gives them.
+func myOtherTypes(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let members = upTo(64).map { n in f"m{n}" }
+    myStored(db, "SET(" + members.map { m in f"'{m}'" }.join(",") + ")", [("'m0,m63'", .text("m0,m63")), ("~0", .text(members.join(",")))])?
+    myStored(db, "VARCHAR(10)", [("'ab  '", .text("ab  "))])?
+    myStored(db, "CHAR(10)", [("'ab  '", .text("ab"))])?
+    myStored(db, "VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", [("'Äb'", .text("Äb"))])?
+    myStored(db, "VARCHAR(5) CHARACTER SET binary", [("'ab'", .blob([97, 98]))])?
+    if db.serverVersion.contains("MariaDB") {
+        myStored(db, "UUID", [("'123e4567-e89b-12d3-a456-426655440000'", .text("123e4567-e89b-12d3-a456-426655440000"))])?
+        myStored(db, "INET6", [("'2001:db8::ff00:42:8329'", .text("2001:db8::ff00:42:8329"))])?
+        myStored(db, "INET4", [("'192.0.2.1'", .text("192.0.2.1"))])?
+        // Two numbers of 32 bits, the lowest byte first.
+        myStored(db, "VECTOR(2)", [("Vec_FromText('[1,-2]')", .blob([0, 0, 128, 63, 0, 0, 0, 192]))])?
+        _ = run(db, "CREATE TEMPORARY TABLE spots (v VECTOR(3))")?
+        _ = done(sql.exec(db, "INSERT INTO spots VALUES ($1)", params: [.blob([0, 0, 192, 63, 0, 0, 16, 192, 0, 0, 112, 64])]), "write a vector")?
+        same(one(db, "SELECT Vec_ToText(v) FROM spots")?, .text("[1.5,-2.25,3.75]"), "a written vector")?
+        myStored(db, "JSON", [("'{\"a\":[1,\"é\"]}'", .text("{\"a\":[1,\"é\"]}"))])?
+        _ = run(db, "CREATE TEMPORARY TABLE given (id INT AUTO_INCREMENT PRIMARY KEY, v TEXT)")?
+        let rows = done(db.query("INSERT INTO given (v) VALUES ($1), ($2) RETURNING id, v", params: [.text("a"), .nullValue]), "RETURNING")?
+        same(rows.rows.map { row in row.values }, [[.int(1), .text("a")], [.int(2), .nullValue]], "RETURNING")?
+    } else {
+        myStored(db, "JSON", [("'{\"b\": 1.50, \"a\": [true, null, \"é\"]}'", .text("{\"a\": [true, null, \"é\"], \"b\": 1.5}")), ("'null'", .text("null"))])?
+    }
+    return alive(db, "other types")
+}
