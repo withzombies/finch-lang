@@ -1,6 +1,6 @@
 # RFC — Dates, numbers and texts in the language of the reader
 
-**Status** — Proposed. Stage 0, the linker, is accepted and implemented. The rest is not. *Today* describes the compiler at `925013a7` (December 2026). With the installed `6ca47d3d` the program under *Motivation* prints the same, and `print("hi")` takes 11.5 MB. Code marked `ignore` shows the proposal. A prototype of stages 1 to 3 was run, see [What was checked](#what-was-checked). The proposal comes from the authors of `wisp`, a web framework written in Finch.
+**Status** — Paused on 25 December 2026. Ryan has put the subject aside for now, so nobody works on it, and nothing else waits for it. Only stage 0, the linker, is implemented. The rest is proposed, and its [questions](#unresolved-questions) stay here. *Today* describes the compiler at `925013a7` (December 2026). With the installed `6ca47d3d` the program under *Motivation* prints the same, and `print("hi")` takes 11.5 MB. Code marked `ignore` shows the proposal. A prototype of stages 1 to 3 was run, see [What was checked](#what-was-checked). The proposal comes from the authors of `wisp`, a web framework written in Finch.
 
 **Decided by Ryan on 24 December 2026**, in the session that works on `wisp`, while the rest stays proposed:
 

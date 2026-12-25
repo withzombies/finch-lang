@@ -4,14 +4,6 @@ Written on 22 December 2026. Each has a recommendation, so "yes" is enough, for 
 "1 to 4 yes, 5 no". Remove a question here when it is answered and record the answer in
 its RFC. The numbers do not change when others are removed.
 
-## [Dates, numbers and texts in the language of the reader](open/localization.md)
-
-- **78.** **ICU4X, or tables of our own?** *Recommendation:* ICU4X, only its stable crates.
-- **80.** **Texts in files with generated functions, or sentences in the code as in Swift?** *Recommendation:* files. The language does not have to change.
-- **81.** **MessageFormat 2, although translation tools do not read it yet?** *Recommendation:* yes, with PO for the exchange.
-- **82.** **Is a missing translation an error unless the language is listed as unfinished?** *Recommendation:* yes.
-- **83.** **Is the written file committed, or made by `finch build`?** *Recommendation:* committed at first. `finch build` can do it later without changing a program.
-- **84.** **Invisible direction marks only where the letters differ, against the default of the standard?** *Recommendation:* yes. Otherwise a test that compares texts fails for a reason nobody can see.
-- **85.** **Is the module called `intl`?** *Recommendation:* yes. `locale` would collide with the most natural name of a variable, and a module cannot be renamed when it is imported.
+No question is waiting now. Those of a paused RFC stay in the RFC.
 
 The next free number is 88.
