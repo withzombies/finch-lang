@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use finch_bindgen::rust_lock::RUST_LOCK_FILE_NAME;
 use finch_bindgen::sources::{
-    LOCK_FILE_NAME, Lock, LockedSource, SourceSpec, SourceTable, find_package, short_rev, stored,
+    LOCAL_FILE_NAME, LOCK_FILE_NAME, Lock, LockedSource, SourceSpec, SourceTable, find_package,
+    read_local, short_rev, stored,
 };
 
 use crate::fetch::fetch;
@@ -33,10 +34,10 @@ pub enum SourceAccess {
 /// A package whose repository the project does not name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnnamedUse {
-    package: String,
-    manifest_dir: PathBuf,
-    name: String,
-    spec: SourceSpec,
+    pub(crate) package: String,
+    pub(crate) manifest_dir: PathBuf,
+    pub(crate) name: String,
+    pub(crate) spec: SourceSpec,
 }
 
 /// Why a package from a repository cannot be used.
@@ -182,10 +183,12 @@ pub struct ProjectSources {
     root: PathBuf,
     named: BTreeMap<String, (String, SourceSpec)>,
     access: SourceAccess,
+    /// Folders to use instead, by address.
+    local: BTreeMap<String, PathBuf>,
     /// Read at the first use, so that a project without repositories needs none.
     lock: Option<Lock>,
     /// The repositories used so far, by address.
-    used: BTreeMap<String, (PathBuf, LockedSource)>,
+    used: BTreeMap<String, (PathBuf, Option<LockedSource>)>,
     unnamed: Vec<UnnamedUse>,
     /// Packages that were written with another commit than the project's.
     other_commits: BTreeSet<String>,
@@ -209,7 +212,20 @@ impl ProjectSources {
             }
             named.insert(address, (name.clone(), spec.clone()));
         }
+        let mut local = BTreeMap::new();
+        // The lock is for everybody, so `finch fetch` ignores the folders of one user.
+        if matches!(access, SourceAccess::Download | SourceAccess::Offline) {
+            for (name, folder) in read_local(root).map_err(SourceError::Failed)? {
+                let Some(spec) = sources.get(&name) else {
+                    return Err(SourceError::Failed(format!(
+                        "{LOCAL_FILE_NAME} has `[sources.{name}]`, which finch.toml does not have"
+                    )));
+                };
+                local.insert(spec.address().to_owned(), folder);
+            }
+        }
         Ok(Self {
+            local,
             root: root.to_path_buf(),
             named,
             access,
@@ -263,6 +279,14 @@ impl ProjectSources {
         if let Some((folder, _)) = self.used.get(address) {
             return Ok(folder.clone());
         }
+        if let Some(folder) = self.local.get(address).cloned() {
+            eprintln!(
+                "       Using {} for {name} ({LOCAL_FILE_NAME})",
+                folder.display()
+            );
+            self.used.insert(address.to_owned(), (folder.clone(), None));
+            return Ok(folder);
+        }
         let lock = match &mut self.lock {
             Some(lock) => lock,
             none => none.insert(Lock::read(&self.root).map_err(SourceError::Failed)?),
@@ -302,7 +326,7 @@ impl ProjectSources {
             sha256,
         };
         self.used
-            .insert(address.to_owned(), (folder.clone(), entry));
+            .insert(address.to_owned(), (folder.clone(), Some(entry)));
         Ok(folder)
     }
 
@@ -342,7 +366,7 @@ impl ProjectSources {
             .iter()
             .find(|(_, (copy, _))| folder.starts_with(copy))?;
         let (name, _) = self.named.get(address)?;
-        Some(format!("{name} at {}", short_rev(&entry.rev)))
+        Some(format!("{name} at {}", short_rev(&entry.as_ref()?.rev)))
     }
 
     /// Reports all repositories that the project has to name, at once.
@@ -352,6 +376,11 @@ impl ProjectSources {
         } else {
             Err(SourceError::Unnamed(std::mem::take(&mut self.unnamed)))
         }
+    }
+
+    /// Whether a folder of the user stands in for a repository.
+    pub(crate) fn has_local(&self) -> bool {
+        !self.local.is_empty()
     }
 
     /// Sentences for `finch build -v`.
@@ -369,7 +398,11 @@ impl ProjectSources {
     /// Writes `finch.lock` for the repositories used so far. Answers whether
     /// the file changed.
     pub(crate) fn write_lock(&self) -> io::Result<bool> {
-        let entries: Vec<_> = self.used.values().map(|(_, entry)| entry.clone()).collect();
+        let entries: Vec<_> = self
+            .used
+            .values()
+            .filter_map(|(_, entry)| entry.clone())
+            .collect();
         let text = (!entries.is_empty()).then(|| Lock::new(entries).to_text());
         write_lock_file(&self.root.join(LOCK_FILE_NAME), text.as_deref())
     }

@@ -142,34 +142,42 @@ A dependency is a folder (`path`), an entry of the workspace
 
 ## Packages from a git repository
 
-Name the repository once, by exact commit. Any number of packages can then
+`finch add` writes a dependency into `finch.toml` and downloads it:
+
+```sh
+finch add sparrow wren --git https://example.org/birds            # the newest commit
+finch add sparrow wren --git https://example.org/birds --tag v0.3 # or that of a tag
+```
+
+The result names the repository once, by exact commit. Any number of packages
 come `from` it:
 
 ```toml
-[sources.birds]
-git = "https://example.org/birds"
-rev = "4a972b9bc5f3e2f77ebcda63b46ab100fb196f77"
-
 [dependencies]
 sparrow = { from = "birds" }
 wren = { from = "birds" }
+
+[sources.birds]
+git = "https://example.org/birds"
+rev = "4a972b9bc5f3e2f77ebcda63b46ab100fb196f77" # tag v0.3
 ```
 
-Then download it, and commit `finch.toml` and `finch.lock`:
+The tag is only a comment. If somebody moves it, your project does not
+change. Commit `finch.toml` and the new file `finch.lock`. These commands do the rest:
 
 ```sh
-finch fetch            # downloads what finch.toml names, and writes finch.lock
 finch build            # downloads only what finch.lock names, and never writes it
 finch build --offline  # downloads nothing
+finch update birds     # a newer commit, or the one of --tag, --branch or --rev
+finch fetch            # after editing finch.toml by hand: downloads and writes finch.lock
 ```
 
 A colleague or a CI job runs `finch build`. The lock holds a hash of the
-files, so a build uses the same files everywhere or stops with an error. After
-changing `rev`, run `finch fetch` again.
+files, so a build uses the same files everywhere or stops with an error.
 
 - `rev` is the full hash of a commit. A branch, a tag or a short hash could mean
-  something else tomorrow. `git ls-remote https://example.org/birds` lists the commits of
-  branches and tags.
+  something else tomorrow. `add` and `update` find it for you, and
+  take a commit only if it belongs to a branch or tag of that repository.
 - `git` is an `https`, `ssh` or `file` address without a password. Finch runs
   the `git` on your machine, which signs in as it always does.
 - The key of a dependency is the `name` in the `[package]` section of the
@@ -182,7 +190,8 @@ changing `rev`, run `finch fetch` again.
 
 **Your project names every repository**, also those that only its libraries
 use. A program therefore has one commit of each, and nothing comes from an
-address that your `finch.toml` does not show. If one is missing, the error has the lines to add:
+address that your `finch.toml` does not show. `finch add` writes these
+entries too. If you edit the file by hand and one is missing, the error has the lines to add:
 
 ```text
 error: `sparrow` (…/crates/sparrow) uses `html` from https://example.org/html, which this project does not name
@@ -224,6 +233,19 @@ delete the file and fetch again.
 
 A project whose Rust code is all its own can do without the file. Cargo
 then chooses the versions on each machine.
+
+### Changing a library and a program together
+
+Put a file `finch.local.toml` beside the `finch.toml` that has the `[sources]`:
+
+```toml
+[sources.birds]
+path = "../birds"
+```
+
+Your builds and the editor then use that folder as it is, and each build says
+so. `finch.toml` and `finch.lock` do not change. Do not commit this file. `finch new` adds it
+to `.gitignore`.
 
 ### Where the copies are
 

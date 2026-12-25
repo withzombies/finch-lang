@@ -10,7 +10,9 @@ use std::time::SystemTime;
 
 use finch_abi::SupportedTarget;
 use finch_bindgen::rust_lock::{CargoPolicy, RUST_LOCK_FILE_NAME};
-use finch_bindgen::sources::{SourceSpec, StoredSources, inside, read_sources, repository_of};
+use finch_bindgen::sources::{
+    SourceSpec, StoredSources, inside, read_local, read_sources, repository_of,
+};
 use finch_bindgen::{
     BindgenError, DependencySpec, FinchManifest, ResolvedRustDep, RustImport, RustPackageConfig,
     WorkspaceSection, read_workspace_section_from_path,
@@ -460,7 +462,9 @@ impl Project {
             .map_or_else(|| manifest_dir.to_path_buf(), |(root, _)| root);
         Self {
             sources: StoredSources::of_project(&root),
-            cargo: CargoPolicy::read(&root).unwrap_or_default(),
+            cargo: CargoPolicy::read(&root)
+                .unwrap_or_default()
+                .may_add(read_local(&root).is_ok_and(|local| !local.is_empty())),
             rust_lock: file_stamp(&root.join(RUST_LOCK_FILE_NAME)),
         }
     }

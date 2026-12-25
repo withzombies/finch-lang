@@ -716,3 +716,229 @@ fn a_crate_from_the_registry_is_locked_too() {
     world.package("app", "", "func main() {}\n");
     assert!(world.ok(&["fetch"]).contains("Removed finch-rust.lock"));
 }
+
+impl World {
+    fn manifest(&self) -> String {
+        fs::read_to_string(self.path("app/finch.toml")).unwrap()
+    }
+
+    fn address(&self, folder: &str) -> String {
+        format!("file://{}", self.path(folder).display())
+    }
+}
+
+#[test]
+fn add_and_update_write_exact_commits() {
+    let world = World::new();
+    let first = world.birds();
+    world.git("birds", &["tag", "-a", "v1", "-m", "x"]);
+    world.app("# Why we need them:\n[dependencies] # keep\n");
+    let before = world.manifest();
+    let git = world.address("birds");
+
+    // Nothing stays behind when something is wrong.
+    let cases: [(&[&str], &str); 6] = [
+        (
+            &["add", "eagle", "--git", &git],
+            "`birds` has no package `eagle`",
+        ),
+        (
+            &["add", "greet", "--git", &git, "--tag", "v9"],
+            "has no tag v9",
+        ),
+        (
+            &["add", "greet", "--git", &git, "--branch", "v1"],
+            "has no branch v1",
+        ),
+        (
+            &["add", "greet", "--git", "https://me:hunter2@a.org/x"],
+            "must not contain a password",
+        ),
+        (
+            &["add", "greet", "--git", &git, "--rev", "main"],
+            "must be the full hash",
+        ),
+        (&["add", "greet"], "--git <address>"),
+    ];
+    for (args, part) in cases {
+        world.fails(args, &[part]);
+        assert_eq!(world.manifest(), before, "{args:?}");
+        assert!(!world.path("app/finch.lock").exists());
+    }
+    world.fails(&["add"], &["<package>"]);
+
+    world.ok(&["add", "greet", "--git", &git, "--tag", "v1"]);
+    let after = world.manifest();
+    for part in [
+        "# Why we need them:\n[dependencies] # keep\ngreet = { from = \"birds\" }\n",
+        &format!("[sources.birds]\ngit = \"{git}\"\nrev = \"{first}\" # tag v1\n"),
+    ] {
+        assert!(after.contains(part), "no {part:?} in\n{after}");
+    }
+    world.ok(&["check", "--offline"]);
+    // The project has one commit of it, so another package needs no address.
+    world.ok(&["add", "words", "--dev"]);
+    assert!(
+        world
+            .manifest()
+            .contains("[dev-dependencies]\nwords = { from = \"birds\" }")
+    );
+    world.fails(&["add", "greet"], &["is in `[dependencies]` already"]);
+    let args = ["add", "words", "--git", &git, "--tag", "v1"];
+    world.fails(&args, &["use `finch update birds`"]);
+
+    world.write("birds/more", "x");
+    let second = world.commit("birds");
+    assert!(
+        world
+            .ok(&["update", "birds"])
+            .contains("Updated birds from")
+    );
+    let after = world.manifest();
+    assert!(
+        after.contains(&format!("rev = \"{second}\"\n")) && !after.contains("tag v1"),
+        "{after}"
+    );
+    assert!(world.lock().contains(&second));
+    assert!(world.ok(&["update", "birds"]).contains("Unchanged birds"));
+    world.ok(&["update", "birds", "--rev", &first]);
+    assert!(world.manifest().contains(&first));
+    world.fails(
+        &["update", "bees"],
+        &["there is no `[sources.bees]`", "birds"],
+    );
+}
+
+#[test]
+fn a_commit_that_no_branch_has_is_not_added() {
+    let world = World::new();
+    world.birds();
+    // As in a fork: the objects are there, and no branch leads to them.
+    world.git("birds", &["checkout", "-q", "-b", "fork"]);
+    world.write("birds/evil", "x");
+    let fork = world.commit("birds");
+    world.git("birds", &["checkout", "-q", "main"]);
+    world.git("birds", &["branch", "-D", "fork"]);
+    world.app("");
+    let git = world.address("birds");
+    world.fails(
+        &["add", "greet", "--git", &git, "--rev", &fork],
+        &["no branch or tag of"],
+    );
+    assert!(!world.manifest().contains("sources"));
+}
+
+#[test]
+fn add_brings_the_repositories_that_a_package_needs() {
+    let world = World::new();
+    let birds = world.birds();
+    let source = world.source("feathered", "birds", &birds);
+    let rest = format!("[dependencies]\ngreet = {{ from = \"feathered\" }}\n{source}");
+    world.package(
+        "song",
+        &rest,
+        "import greet\npub func song() -> String { greet.greet() }\n",
+    );
+    world.commit("song");
+    let code = "import song\nfunc main() { print(song.song()) }\n";
+    // A member of a workspace: the sources go to the root.
+    world.write("app/finch.toml", "[workspace]\nmembers = [\"tool\"]\n");
+    world.package("app/tool", "", code);
+    let git = world.address("song");
+    world.fails(
+        &["add", "song", "--git", &git],
+        &["workspace without a package"],
+    );
+    let output = world.run(
+        env!("CARGO_BIN_EXE_finch"),
+        "app/tool",
+        &["add", "song", "--git", &git],
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    let root = world.manifest();
+    assert!(
+        root.contains("[sources.song]") && root.contains("[sources.feathered]"),
+        "{root}"
+    );
+    assert!(
+        root.contains(&format!("\"{birds}\" # used by song")),
+        "{root}"
+    );
+    let tool = fs::read_to_string(world.path("app/tool/finch.toml")).unwrap();
+    assert!(
+        tool.contains("song = { from = \"song\" }") && !tool.contains("sources"),
+        "{tool}"
+    );
+    world.ok(&["check", "--offline"]);
+}
+
+#[test]
+fn adding_rust_code_leaves_the_permission_to_the_user() {
+    let world = World::new();
+    world.publish("dice", "1.0.0", 1);
+    world.native("native", "1");
+    world.commit("native");
+    world.package(
+        "app",
+        "",
+        "import native\nfunc main() { print(f\"rolled {native.roll()}\") }\n",
+    );
+    world.fails(
+        &["add", "native", "--git", &world.address("native")],
+        &["builds Rust code", "rust = [\"native\"]"],
+    );
+    let manifest = world.manifest();
+    assert!(manifest.contains("[sources.native]"), "{manifest}");
+    world.write(
+        "app/finch.toml",
+        &(manifest.trim_end().to_owned() + "\n" + ALLOW),
+    );
+    world.ok(&["fetch"]);
+    // An update keeps the permission.
+    world.write("native/more", "x");
+    world.commit("native");
+    world.ok(&["update", "native"]);
+    assert!(world.ok(&["run", "--offline"]).contains("rolled 1"));
+}
+
+#[test]
+fn a_local_folder_stands_in_for_a_repository() {
+    let world = World::new();
+    let rev = world.birds();
+    world.app(&(GREET.to_owned() + &world.source("birds", "birds", &rev)));
+    world.ok(&["fetch"]);
+    let lock = world.lock();
+    // Not committed, and still used.
+    world.package(
+        "birds/crates/words",
+        "",
+        "pub func word() -> String { \"chirp\" }\n",
+    );
+    assert!(world.ok(&["run"]).contains("tweet!"));
+    world.write(
+        "app/finch.local.toml",
+        "[sources.birds]\npath = \"../birds\"\n",
+    );
+    let said = world.ok(&["run", "--offline"]);
+    assert!(
+        said.contains("chirp!") && said.contains("(finch.local.toml)"),
+        "{said}"
+    );
+    assert!(
+        world.ok(&["check"]).contains("(finch.local.toml)"),
+        "each time"
+    );
+    world.ok(&["fetch"]);
+    assert_eq!(world.lock(), lock);
+
+    for (local, part) in [
+        ("[sources.bees]\npath = \"../birds\"\n", "[sources.bees]"),
+        ("[sources.birds]\npath = \"../bees\"\n", "../bees"),
+        ("[source.birds]\npath = \"../birds\"\n", "finch.local.toml"),
+    ] {
+        world.write("app/finch.local.toml", local);
+        world.fails(&["check"], &[part]);
+    }
+    world.remove("app/finch.local.toml");
+    assert!(world.ok(&["run"]).contains("tweet!"));
+}

@@ -5,6 +5,8 @@ use finchc::args::{ArgError, Args, Parsed};
 pub use finchc::doctest::command::DoctestArgs;
 use std::path::PathBuf;
 
+use crate::edit::{AddArgs, UpdateArgs};
+use crate::fetch::Pick;
 use crate::scaffold::TemplateKind;
 
 /// Parsed top-level `finch` subcommand.
@@ -21,6 +23,8 @@ pub enum Command {
     Fmt(FmtArgs),
     Lint(LintArgs),
     Fetch(FetchArgs),
+    Add(AddArgs),
+    Update(UpdateArgs),
     Metadata(crate::metadata::MetadataArgs),
     Tree(TreeArgs),
     Clean(CleanArgs),
@@ -268,6 +272,8 @@ where
         "fmt" => finish("fmt", parse_fmt(rest), Command::Fmt),
         "lint" => finish("lint", parse_lint(rest), Command::Lint),
         "metadata" => finish("metadata", crate::metadata::parse(rest), Command::Metadata),
+        "add" => finish("add", parse_add(rest), Command::Add),
+        "update" => finish("update", parse_update(rest), Command::Update),
         "fetch" => finish("fetch", parse_fetch(rest), Command::Fetch),
         "tree" => finish("tree", parse_tree(rest), Command::Tree),
         "clean" => finish("clean", parse_clean(rest), Command::Clean),
@@ -293,6 +299,8 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("lint") => "Usage: finch lint [--list] [--extended] [--fix] [--dry-run] [--offline] [--manifest-path <path>] [-p <pkg>] [--workspace] [--target <name>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks after parsing and type-checking.\n  --list      Show all rules, groups and available fixes\n  --extended  Include additional checks for API design\n  --fix       Apply checked edits and report remaining warnings\n  --dry-run   Preview edits without writing (also with --fix)\n".to_string(),
         Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--offline] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
+        Some("add") => "Usage: finch add <package>... [--git <address>] [--tag <tag> | --branch <branch> | --rev <commit>] [--name <source>] [--dev] [--manifest-path <path>]\n\nAdd packages from a git repository to `finch.toml`, by exact commit, and fetch them. Without a choice, this is the newest commit of the main branch.\n  --git     Address of the repository. It can be left out if the project names one already\n  --name    Name in `[sources]`. The default is the last part of the address\n  --dev     Add to `[dev-dependencies]`\n".to_string(),
+        Some("update") => "Usage: finch update <source>... [--tag <tag> | --branch <branch> | --rev <commit>] [--manifest-path <path>]\n\nWrite a newer commit of repositories in `[sources]` into `finch.toml`, and fetch it. Without a choice, this is the newest commit of the main branch.\n".to_string(),
         Some("fetch") => "Usage: finch fetch [--manifest-path <path>]\n\nDownload the git repositories that `finch.toml` names in `[sources]`, and the Rust crates of all packages and their tests. Write `finch.lock` and `finch-rust.lock`, and commit both. The other commands use only what these files name.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
         Some("lsp") => "Usage: finch lsp [args...]\n\nLaunch the `finch-lsp` language server forwarding arguments and stdio.\n".to_string(),
@@ -310,6 +318,8 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  doctest  Verify (and optionally `--run`) Markdown ` ```finch ` doctests\n",
             "  fmt      Format `.finch` source files (`--check` for CI diffs)\n",
             "  lint     Run static lint checks (`--deny-warnings` for CI gates)\n",
+            "  add      Add packages from a git repository\n",
+            "  update   Use a newer commit of a repository in `[sources]`\n",
             "  fetch    Download packages and Rust crates, and write the lock files\n",
             "  metadata Print workspace, package and target information in JSON\n",
             "  tree     Display the ASCII workspace dependency tree\n",
@@ -542,6 +552,71 @@ fn parse_tree(args: &[String]) -> Parsed<TreeArgs> {
             }
             _ => return Err(args.unexpected()),
         }
+    }
+    Ok(Some(out))
+}
+
+/// `--tag`, `--branch` or `--rev`, of which there can be one.
+fn parse_pick(args: &mut Args<'_>, pick: &mut Pick) -> Result<bool, ArgError> {
+    type Kind = fn(String) -> Pick;
+    let kinds: [(_, Kind); 3] = [
+        ("--tag", Pick::Tag),
+        ("--branch", Pick::Branch),
+        ("--rev", Pick::Rev),
+    ];
+    for (flag, kind) in kinds {
+        if let Some(value) = args.value(&[flag])? {
+            if *pick != Pick::Newest {
+                return Err(ArgError::Conflict(
+                    "use one of `--tag`, `--branch` and `--rev`",
+                ));
+            }
+            *pick = kind(value);
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn parse_add(args: &[String]) -> Parsed<AddArgs> {
+    let mut out = AddArgs::default();
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
+            "--dev" => out.dev = true,
+            _ if parse_pick(&mut args, &mut out.pick)? => {}
+            _ if let Some(v) = args.value(&["--git"])? => out.git = Some(v),
+            _ if let Some(v) = args.value(&["--name"])? => out.name = Some(v),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
+            }
+            _ if arg.starts_with('-') => return Err(args.unexpected()),
+            _ => out.packages.push(arg.to_owned()),
+        }
+    }
+    if out.packages.is_empty() {
+        return Err(ArgError::MissingArgument("package"));
+    }
+    Ok(Some(out))
+}
+
+fn parse_update(args: &[String]) -> Parsed<UpdateArgs> {
+    let mut out = UpdateArgs::default();
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
+            _ if parse_pick(&mut args, &mut out.pick)? => {}
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
+            }
+            _ if arg.starts_with('-') => return Err(args.unexpected()),
+            _ => out.sources.push(arg.to_owned()),
+        }
+    }
+    if out.sources.is_empty() {
+        return Err(ArgError::MissingArgument("source"));
     }
     Ok(Some(out))
 }

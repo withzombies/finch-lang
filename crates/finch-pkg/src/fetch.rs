@@ -14,6 +14,88 @@ use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use finch_bindgen::sources::{SourceSpec, short_rev, store};
 use sha2::{Digest, Sha256};
 
+/// Which commit `finch add` and `finch update` write down.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Pick {
+    /// The newest one of the main branch.
+    #[default]
+    Newest,
+    Tag(String),
+    Branch(String),
+    Rev(String),
+}
+
+/// A commit, and a comment that says where it came from.
+#[derive(Debug, Clone)]
+pub(crate) struct Commit {
+    pub(crate) rev: String,
+    pub(crate) about: String,
+}
+
+/// Asks the repository for a commit. It always belongs to a branch or a tag:
+/// some hosts also hand out commits of anybody's fork under this address.
+pub(crate) fn choose_commit(spec: &SourceSpec, pick: &Pick) -> Result<Commit, String> {
+    let nowhere = tempfile::tempdir().map_err(|e| format!("cannot make a folder: {e}"))?;
+    let repository = nowhere.path().join("git");
+    let context = |error: String| format!("cannot ask {}\n{error}", spec.git);
+    if let Pick::Rev(rev) = pick {
+        let chosen = SourceSpec {
+            rev: rev.clone(),
+            ..spec.clone()
+        };
+        chosen.validate()?;
+        prepare(&repository).map_err(context)?;
+        // The commits without their files.
+        fetch_history(&repository, spec, &["--filter=tree:0"]).map_err(context)?;
+        let mut holders = git(&repository);
+        holders.args([
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "--count=1",
+            "--contains",
+        ]);
+        holders.arg(rev);
+        let found = run(holders).unwrap_or_default();
+        if found.is_empty() {
+            return Err(format!(
+                "no branch or tag of {} has the commit {rev}\n  = note: a host can show a commit of somebody else's fork under this address",
+                spec.git
+            ));
+        }
+        return Ok(Commit {
+            rev: rev.clone(),
+            about: String::new(),
+        });
+    }
+    let mut list = git(&repository);
+    list.args(["ls-remote", "--quiet", "--", &spec.git]);
+    let answer = run(list).map_err(context)?;
+    let answer = String::from_utf8_lossy(&answer);
+    let find = |name: &str| {
+        let mut lines = answer.lines().filter_map(|line| line.split_once('\t'));
+        lines
+            .find(|(_, its)| *its == name)
+            .map(|(rev, _)| rev.to_owned())
+    };
+    let (rev, about) = match pick {
+        // A tag can be an object of its own. `^{}` is the commit behind it.
+        Pick::Tag(tag) => (
+            find(&format!("refs/tags/{tag}^{{}}")).or_else(|| find(&format!("refs/tags/{tag}"))),
+            format!("tag {tag}"),
+        ),
+        Pick::Branch(branch) => (
+            find(&format!("refs/heads/{branch}")),
+            format!("branch {branch}"),
+        ),
+        Pick::Newest | Pick::Rev(_) => (find("HEAD"), String::new()),
+    };
+    match rev {
+        Some(rev) => Ok(Commit { rev, about }),
+        None if about.is_empty() => Err(format!("{} has no main branch", spec.git)),
+        None => Err(format!("{} has no {about}", spec.git)),
+    }
+}
+
 /// Files that a repository has and its stored copy leaves out.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeftOut {
@@ -139,33 +221,42 @@ fn cannot_start(error: io::Error) -> String {
     }
 }
 
+fn prepare(repository: &Path) -> Result<(), String> {
+    let mut init = git(repository);
+    init.args(["init", "--quiet", "--bare"]);
+    init.args(["--template=", "--object-format=sha1"]);
+    run(init).map(drop)
+}
+
+fn fetch_from(
+    repository: &Path,
+    spec: &SourceSpec,
+    options: &[&str],
+    what: &[&str],
+) -> Result<(), String> {
+    let mut command = git(repository);
+    command
+        .args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"])
+        .args(options)
+        .arg("--")
+        .arg(&spec.git)
+        .args(what);
+    run(command).map(drop)
+}
+
+/// All commits of all branches and tags.
+fn fetch_history(repository: &Path, spec: &SourceSpec, options: &[&str]) -> Result<(), String> {
+    let all = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"];
+    fetch_from(repository, spec, options, &all)
+}
+
 /// Fetches the commit alone. Some servers give out only the ends of branches.
 /// Then the history of all branches and tags has to come too.
 fn download(repository: &Path, spec: &SourceSpec) -> Result<(), String> {
     let context = |error: String| format!("cannot download {}\n{error}", spec.git);
-    let mut init = git(repository);
-    init.args([
-        "init",
-        "--quiet",
-        "--bare",
-        "--template=",
-        "--object-format=sha1",
-    ]);
-    run(init).map_err(context)?;
-
-    let fetch = |options: &[&str], what: &[&str]| {
-        let mut command = git(repository);
-        command
-            .args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"])
-            .args(options)
-            .arg("--")
-            .arg(&spec.git)
-            .args(what);
-        run(command)
-    };
-    if fetch(&["--depth=1"], &[&spec.rev]).is_err() {
-        let all = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"];
-        fetch(&[], &all).map_err(context)?;
+    prepare(repository).map_err(context)?;
+    if fetch_from(repository, spec, &["--depth=1"], &[&spec.rev]).is_err() {
+        fetch_history(repository, spec, &[]).map_err(context)?;
     }
     let mut kind = git(repository);
     kind.args(["cat-file", "-t", &spec.rev]);

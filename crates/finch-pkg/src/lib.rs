@@ -2,7 +2,8 @@
 //! scoped test runner, formatter CLI, and `finch` executable driver.
 
 pub mod cli;
-mod fetch;
+pub mod edit;
+pub mod fetch;
 pub mod fmt_cmd;
 pub mod linker;
 pub mod lint_cmd;
@@ -122,6 +123,35 @@ fn online(offline: bool) -> SourceAccess {
     } else {
         SourceAccess::Download
     }
+}
+
+/// Downloads what the manifests of a project name, for all its packages and
+/// their tests, and writes the lock files.
+fn fetch_project(cwd: &Path, manifest_path: Option<&Path>) -> Result<(), AppError> {
+    let ws = Workspace::discover(cwd, manifest_path, None, SourceAccess::Update)?;
+    let members = ws.members.clone();
+    let ws = ws.with_dev_dependencies(&members)?;
+    // This one can fail, so it goes first.
+    let changed_rust = linker::lock_rust_crates(&ws)?;
+    let changed = ws
+        .sources
+        .write_lock()
+        .map_err(DriverError::io("write `finch.lock` in", &ws.root_dir))?;
+    for name in ws.sources.unused() {
+        eprintln!("warning: no package uses `[sources.{name}]`");
+    }
+    for sentence in ws.sources.other_commits() {
+        eprintln!("note: {sentence}");
+    }
+    for (name, changed) in [("finch.lock", changed), ("finch-rust.lock", changed_rust)] {
+        match (changed, ws.root_dir.join(name).exists()) {
+            (true, true) => eprintln!("       Wrote {name}. Commit it with finch.toml"),
+            (true, false) => eprintln!("     Removed {name}, which has nothing to lock"),
+            (false, true) => eprintln!("   Unchanged {name}"),
+            (false, false) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Executes a parsed [`Command`] from `cwd`, returning the process exit code.
@@ -314,33 +344,17 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             }
         }
         Command::Fetch(args) => {
-            let ws = Workspace::discover(
-                cwd,
-                args.manifest_path.as_deref(),
-                None,
-                SourceAccess::Update,
-            )?;
-            let members = ws.members.clone();
-            let ws = ws.with_dev_dependencies(&members)?;
-            let changed = ws
-                .sources
-                .write_lock()
-                .map_err(DriverError::io("write `finch.lock` in", &ws.root_dir))?;
-            let changed_rust = linker::lock_rust_crates(&ws)?;
-            for name in ws.sources.unused() {
-                eprintln!("warning: no package uses `[sources.{name}]`");
-            }
-            for sentence in ws.sources.other_commits() {
-                eprintln!("note: {sentence}");
-            }
-            for (name, changed) in [("finch.lock", changed), ("finch-rust.lock", changed_rust)] {
-                match (changed, ws.root_dir.join(name).exists()) {
-                    (true, true) => eprintln!("       Wrote {name}. Commit it with finch.toml"),
-                    (true, false) => eprintln!("     Removed {name}, which has nothing to lock"),
-                    (false, true) => eprintln!("   Unchanged {name}"),
-                    (false, false) => {}
-                }
-            }
+            fetch_project(cwd, args.manifest_path.as_deref())?;
+            Ok(0)
+        }
+        Command::Add(args) => {
+            let fetch = || fetch_project(cwd, args.manifest_path.as_deref());
+            edit::add(cwd, &args, fetch)?;
+            Ok(0)
+        }
+        Command::Update(args) => {
+            let fetch = || fetch_project(cwd, args.manifest_path.as_deref());
+            edit::update(cwd, &args, fetch)?;
             Ok(0)
         }
         Command::Metadata(args) => {

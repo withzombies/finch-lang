@@ -1,6 +1,6 @@
 # RFC — Packages from elsewhere, and programs that ship as one file
 
-**Status** — Accepted by Ryan on 24 December 2026, both parts with the recommended answers, in the session that works on `wisp`. Its authors wrote this RFC. *Done* on `main`: steps A.1 to A.3, and of step B.3 that a changed Rust part links again without compiling. *Today* describes Finch at `925013a7` and Wisps at `4a972b9`, so the text still shows the faults that step A.1 removed. Examples marked `ignore` show proposed syntax.
+**Status** — Accepted by Ryan on 24 December 2026, both parts with the recommended answers, in the session that works on `wisp`. Its authors wrote this RFC. *Done* on `main`: all of Part A, and of step B.3 that a changed Rust part links again without compiling. *Today* describes Finch at `925013a7` and Wisps at `4a972b9`, so the text still shows the faults that step A.1 removed. Examples marked `ignore` show proposed syntax.
 
 **Different from the text:** a repository with names that differ only in case is refused, also where the disk could hold both. The wrappers did not become one Cargo workspace, because two packages may have local crates of the same name. Cargo resolves each wrapper from the common `finch-rust.lock`, and Finch refuses a crate that the file does not have. A project whose Rust code is all its own needs no such file, so existing projects still build. `finch fetch` warns about links, submodules and Git LFS files, and a package that needs one fails later with the message for a missing file.
 
@@ -237,7 +237,7 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 1. *Done.* Refuse `version` and `features` on Finch dependencies. Make the names of Rust wrappers private to a package. Both are useful alone.
 2. *Done.* `[sources]`, `from`, `finch fetch`, the lock and `--offline`, for packages without Rust. `wisp new` can use it. The [guide](../../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository) describes the result.
 3. *Done.* Rust parts: permission, `finch-rust.lock` and `--locked`.
-4. `finch add` and `finch update`, then `finch.local.toml`. Until then people edit `finch.toml` and use `path`.
+4. *Done.* `finch add` and `finch update`, then `finch.local.toml`.
 
 **Part B**
 1. A section with one file in it, linked and read on macOS arm64, Linux arm64 and Linux x64. If one of them cannot do it, the design of the section changes before anything is built on it.

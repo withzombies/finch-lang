@@ -16,6 +16,9 @@ use crate::manifest::is_valid_package_name;
 /// The file beside the project's `finch.toml` that holds the hashes.
 pub const LOCK_FILE_NAME: &str = "finch.lock";
 
+/// The file beside it that puts a folder in place of a repository, on one machine.
+pub const LOCAL_FILE_NAME: &str = "finch.local.toml";
+
 /// One repository, by exact commit: `[sources.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,7 +43,8 @@ impl SourceSpec {
         git.strip_suffix(".git").unwrap_or(git)
     }
 
-    fn validate(&self) -> Result<(), String> {
+    /// Checks the address and the commit.
+    pub fn validate(&self) -> Result<(), String> {
         validate_address(&self.git)?;
         validate_rev(&self.rev)
     }
@@ -266,9 +270,11 @@ impl StoredSources {
     pub fn of_project(root: &Path) -> Self {
         let sources = read_sources(&root.join("finch.toml"));
         let lock = Lock::read(root).unwrap_or_default();
+        let mut local = read_local(root).unwrap_or_default();
         let mut found = Self::default();
-        for spec in sources.values() {
-            let copy = lock.entry(spec).and_then(|entry| stored(&entry.sha256));
+        for (name, spec) in &sources {
+            let copy = || stored(&lock.entry(spec)?.sha256);
+            let copy = local.remove(name).or_else(copy);
             if let Some(copy) = copy {
                 found.rust.insert(copy.clone(), spec.rust.clone());
                 found.folders.insert(spec.address().to_owned(), copy);
@@ -290,6 +296,37 @@ impl StoredSources {
     pub fn package(&self, spec: &SourceSpec, name: &str) -> Option<PathBuf> {
         find_package(self.folders.get(spec.address())?, name).ok()?
     }
+}
+
+/// The folders in `finch.local.toml`, by the name of their source.
+pub fn read_local(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Local {
+        #[serde(default)]
+        sources: BTreeMap<String, Folder>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Folder {
+        path: PathBuf,
+    }
+    let file = root.join(LOCAL_FILE_NAME);
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(format!("cannot read `{}`: {error}", file.display())),
+    };
+    let local: Local =
+        toml::from_str(&text).map_err(|e| format!("cannot use `{}`: {e}", file.display()))?;
+    let folder = |(name, Folder { path }): (String, Folder)| {
+        let path = root.join(path);
+        let found = fs::canonicalize(&path);
+        let found = found
+            .map_err(|e| format!("cannot use {LOCAL_FILE_NAME}: `{}`: {e}", path.display()))?;
+        Ok((name, found))
+    };
+    local.sources.into_iter().map(folder).collect()
 }
 
 /// Reads only the `[sources]` table. A manifest with a mistake in it has none.

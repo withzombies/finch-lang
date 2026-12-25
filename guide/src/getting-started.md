@@ -223,6 +223,8 @@ finch run -- --verbose
 | `finch test` | Runs all `@Test` unit tests in `src/` and integration tests in `tests/` |
 | `finch fmt` | Formats all `.finch` files in the package in place (`--check` verifies formatting for CI) |
 | `finch lint` | Runs 12 Clippy-style static lint rules (`--deny-warnings` / `-D warnings` fails on warnings) |
+| `finch add` | Adds packages from a [git repository](modules-and-workspaces.md#packages-from-a-git-repository) to `finch.toml` |
+| `finch update` | Uses a newer commit of such a repository |
 | `finch fetch` | Downloads the [git repositories](modules-and-workspaces.md#packages-from-a-git-repository) in `finch.toml` and the Rust crates, and writes `finch.lock` and `finch-rust.lock` |
 | `finch tree` | Displays the package's Finch and Rust dependency graph |
 | `finch clean` | Removes `target/` and cached build artifacts |

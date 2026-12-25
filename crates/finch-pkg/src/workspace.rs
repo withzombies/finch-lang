@@ -396,7 +396,8 @@ impl Workspace {
         let cargo = CargoPolicy::read(&root_dir)
             .map_err(SourceError::Failed)?
             .offline(access == SourceAccess::Offline)
-            .may_add(access == SourceAccess::Update);
+            // A changed library may need a crate that the lock does not have yet.
+            .may_add(access == SourceAccess::Update || sources.has_local());
 
         let is_package = manifest.package.is_some();
         let mut loader = GraphLoader {
@@ -736,7 +737,9 @@ struct GraphLoader {
 }
 
 /// The nearest workspace above a package, if its member list names it.
-fn owning_workspace(package: &Path) -> Result<Option<(PathBuf, RawManifest)>, WorkspaceError> {
+pub(crate) fn owning_workspace(
+    package: &Path,
+) -> Result<Option<(PathBuf, RawManifest)>, WorkspaceError> {
     let found = find_enclosing_workspace(package)?;
     Ok(found.filter(|(root, manifest)| {
         root == package
