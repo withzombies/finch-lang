@@ -1,0 +1,389 @@
+// Redis and Valkey: one command for each shape of reply and each way to write arguments.
+// The upstream suites have a test for each command. These have the same shapes.
+
+import connections
+import redis
+
+/// A reply on one line, with its type. Maps and sets are sorted, because they have no order.
+func rdShow(_ value: redis.RespValue) -> String {
+    let list = { (items: [redis.RespValue]) -> [String] in items.map { item in rdShow(item) } }
+    return match value {
+        case let .simpleString(text) => "+" + text
+        case let .serverError(text) => "-" + (text.split(separator: " ").first ?? "")
+        case let .integer(n) => f"{n}"
+        case let .bulkString(text) => f"'{text}'"
+        case .nullValue => "nil"
+        case let .boolean(yes) => if yes { "#t" } else { "#f" }
+        case let .double(n) => f",{n}"
+        case let .bigNumber(text) => "(" + text
+        case let .verbatim(kind, text) => f"={kind}:{text}"
+        case let .array(items) => "[" + list(items).join(" ") + "]"
+        case let .set(items) => "~[" + list(items).sorted().join(" ") + "]"
+        case let .push(items) => ">[" + list(items).join(" ") + "]"
+        case let .map(entries) => "{" + entries.map({ e in rdShow(e.key) + ":" + rdShow(e.value) }).sorted().join(" ") + "}"
+    }
+}
+
+/// A command, its reply in RESP2 and, where it differs, its reply in RESP3.
+struct Asked {
+    let line: String
+    let two: String
+    let three: String
+}
+
+func ask(_ line: String, _ two: String, _ three: String = "") -> Asked {
+    Asked(line: line, two: two, three: if three.isEmpty { two } else { three })
+}
+
+func rdAsk(_ db: redis.RedisConn, _ version: Int, _ rows: [Asked]) -> Result<Void, String> {
+    let replies = done(db.pipeline(rows.map { row in row.line.split(separator: " ") }), "pipeline")?
+    var wrong: [String] = []
+    for i in 0..<rows.count {
+        let got = rdShow(replies[i])
+        let want = if version == 3 { rows[i].three } else { rows[i].two }
+        if got != want { wrong = wrong.appending(f"{rows[i].line}: got {got}, want {want}") }
+    }
+    return that(wrong.isEmpty, wrong.join("\n  "))
+}
+
+func rdIsValkey(_ db: redis.RedisConn) -> Result<Bool, String> {
+    .ok(((done(db.command(["INFO", "server"]), "INFO")?).asText() ?? "").contains("valkey_version:"))
+}
+
+func checkRedisCommands(_ report: Report, _ s: Settings) {
+    for version in [2, 3] {
+        let label = f"RESP{version}"
+        let groups: [(String, (() -> [Asked]) & Send)] = [
+            // https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/commands_test.go#L1870
+            // https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/commands_test.go#L2350
+            ("strings", rdStrings),
+            // https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L3382
+            // https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/commands_test.go#L4615
+            ("hashes, lists and sets", rdCollections),
+            // https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L6421
+            // https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/commands_test.go#L6937
+            ("scores", rdScores),
+            // https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L8227
+            ("streams", rdStreams),
+            // https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L7390
+            ("places", rdPlaces),
+            // https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_scripting.py#L205
+            // https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_function.py#L152
+            // https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/commands_test.go#L9960
+            ("scripts", rdScripts),
+        ]
+        for (name, rows) in groups {
+            report.check(f"{label} replies of {name}") {
+                let db = done(rdConnect(s, version).andThen { c in c.command(["SELECT", "7"]).map { _ in c } }, "connect")?
+                _ = done(db.command(["FLUSHDB"]), "FLUSHDB")?
+                rdAsk(db, version, rows())?
+                _ = done(db.command(["FLUSHDB"]), "FLUSHDB")?
+                return .ok(())
+            }
+        }
+        report.check(label + " replies about the server") { rdServerReplies(done(rdConnect(s, version), "connect")?, version) }
+        report.check(label + " replies of Redis modules") { rdModules(done(rdConnect(s, version), "connect")?, version) }
+        report.check(label + " scans") { rdScans(done(rdConnect(s, version), "connect")?, version) }
+        report.check(label + " replies from random values") { rdRandom(done(rdConnect(s, version), "connect")?, version) }
+    }
+    report.check("the engine in memory answers as the server") { rdEngine(s) }
+}
+
+func rdStrings() -> [Asked] {
+    [
+        ask("SET s abc", "+OK"), ask("SET s x NX", "nil"), ask("SET s xyz XX GET", "'abc'"), ask("SET none x XX", "nil"),
+        ask("GETRANGE s 1 -1", "'yz'"), ask("SETRANGE s 5 !", "6"), ask("GET s", "'xyz\0\0!'"), ask("APPEND s 12", "8"),
+        ask("MSET a 1 b 2", "+OK"), ask("MGET a none b", "['1' nil '2']"), ask("MSETNX a 1 c 2", "0"), ask("GETDEL a", "'1'"),
+        ask("GETEX b EX 100", "'2'"), ask("TTL b", "100"), ask("TTL s", "-1"), ask("TTL none", "-2"),
+        ask("INCRBYFLOAT f 1.5", "'1.5'"), ask("INCRBYFLOAT f -1.5e1", "'-13.5'"), ask("INCRBYFLOAT f nan", "-ERR"),
+        ask("SETBIT bits 7 1", "0"), ask("BITCOUNT bits", "1"), ask("BITPOS bits 1", "7"), ask("BITOP NOT inv none", "0"),
+        ask("BITFIELD bf SET i8 0 100 GET i8 0 OVERFLOW FAIL INCRBY i8 0 100", "[0 100 nil]"), ask("BITFIELD_RO bf GET u4 0", "[6]"),
+        ask("SET l1 ohmytext", "+OK"), ask("SET l2 mynewtext", "+OK"), ask("LCS l1 l2", "'mytext'"), ask("LCS l1 l2 LEN", "6"),
+        ask("LCS l1 l2 IDX WITHMATCHLEN", "['matches' [[[4 7] [5 8] 4] [[2 3] [0 1] 2]] 'len' 6]", "{'len':6 'matches':[[[4 7] [5 8] 4] [[2 3] [0 1] 2]]}"),
+        ask("PFADD hll a b c", "1"), ask("PFCOUNT hll none", "3"), ask("PFMERGE to hll", "+OK"),
+        ask("TYPE s", "+string"), ask("TYPE none", "+none"), ask("OBJECT ENCODING b", "'int'"), ask("OBJECT REFCOUNT none", "nil"),
+        ask("COPY s s2", "1"), ask("RENAME s2 s3", "+OK"), ask("RENAME s2 s3", "-ERR"), ask("RENAMENX s3 b", "0"), ask("UNLINK s3 none", "1"),
+        ask("TOUCH s none", "1"), ask("PERSIST b", "1"), ask("EXPIRE b 10 XX", "0"), ask("EXPIREAT b 1", "1"), ask("RANDOMKEY none", "-ERR"),
+    ]
+}
+
+func rdCollections() -> [Asked] {
+    [
+        ask("HSET h a 1 b 2", "2"), ask("HMGET h a none", "['1' nil]"), ask("HGETALL h", "['a' '1' 'b' '2']", "{'a':'1' 'b':'2'}"),
+        ask("HKEYS h", "['a' 'b']"), ask("HGETALL none", "[]", "{}"), ask("HINCRBYFLOAT h a 0.5", "'1.5'"), ask("HSTRLEN h a", "3"),
+        ask("HRANDFIELD h 0", "[]"), ask("HDEL h a", "1"), ask("HRANDFIELD h", "'b'"),
+        ask("HRANDFIELD h 5 WITHVALUES", "['b' '2']", "[['b' '2']]"), ask("HRANDFIELD none", "nil"),
+        ask("HEXPIRE h 100 FIELDS 2 b none", "[1 -2]"), ask("HTTL h FIELDS 2 b none", "[100 -2]"), ask("HPERSIST h FIELDS 1 b", "[1]"),
+        ask("RPUSH l a b c b", "4"), ask("LPOS l b COUNT 0", "[1 3]"), ask("LPOS l none", "nil"), ask("LINSERT l BEFORE none x", "-1"),
+        ask("LINDEX l -1", "'b'"), ask("LSET l 9 x", "-ERR"), ask("LTRIM l 0 2", "+OK"), ask("LPOP l 2", "['a' 'b']"), ask("LPOP none 2", "nil"),
+        ask("LMOVE l l2 LEFT RIGHT", "'c'"), ask("LMOVE l l2 LEFT RIGHT", "nil"), ask("LMPOP 2 l l2 LEFT COUNT 5", "['l2' ['c']]"), ask("LMPOP 1 l LEFT", "nil"),
+        ask("SADD s1 a b c", "3"), ask("SADD s2 c", "1"), ask("SINTER s1 s2", "['c']", "~['c']"), ask("SMEMBERS none", "[]", "~[]"),
+        ask("SMISMEMBER s1 a z", "[1 0]"), ask("SINTERCARD 2 s1 s2 LIMIT 1", "1"), ask("SPOP s2 2", "['c']", "~['c']"), ask("SPOP s2", "nil"),
+        ask("SRANDMEMBER s2 3", "[]"), ask("SDIFFSTORE to s1 s2", "3"), ask("SMOVE s1 s2 a", "1"),
+        ask("RPUSH nums 10 9 1", "3"), ask("SORT nums", "['1' '9' '10']"), ask("SORT nums BY nosort GET # GET v_* LIMIT 0 2", "['10' nil '9' nil]"), ask("SORT_RO nums DESC ALPHA", "['9' '10' '1']"),
+        ask("SORT nums STORE sorted", "3"), ask("LPUSH s1 x", "-WRONGTYPE"),
+    ]
+}
+
+func rdScores() -> [Asked] {
+    [
+        ask("ZADD z 1 a 2.5 b +inf c -inf d", "4"), ask("ZSCORE z b", "'2.5'", ",2.5"), ask("ZSCORE z c", "'inf'", ",inf"), ask("ZSCORE z none", "nil"),
+        ask("ZMSCORE z a none d", "['1' nil '-inf']", "[,1 nil ,-inf]"), ask("ZADD z XX INCR 3 a", "'4'", ",4"), ask("ZADD z NX INCR 1 a", "nil"),
+        ask("ZADD z XX CH 5 a", "1"), ask("ZINCRBY z 1e17 b", "'100000000000000000'", ",100000000000000000"), ask("ZADD z 0.1 b", "0"), ask("ZSCORE z b", "'0.1'", ",0.1"),
+        ask("ZRANGE z 0 -1", "['d' 'b' 'a' 'c']"), ask("ZRANGE z 1 2 WITHSCORES", "['b' '0.1' 'a' '5']", "[['b' ,0.1] ['a' ,5]]"),
+        ask("ZRANGEBYSCORE z (0.1 +inf LIMIT 0 1", "['a']"), ask("ZREVRANGE z 0 0 WITHSCORES", "['c' 'inf']", "[['c' ,inf]]"),
+        ask("ZRANK z a WITHSCORE", "[2 '5']", "[2 ,5]"), ask("ZRANK z none WITHSCORE", "nil"), ask("ZRANK z none", "nil"),
+        ask("ZPOPMAX z", "['c' 'inf']", "['c' ,inf]"), ask("ZPOPMIN z 1", "['d' '-inf']", "[['d' ,-inf]]"), ask("ZPOPMIN none", "[]"),
+        ask("ZMPOP 2 none z MAX", "['z' [['a' '5']]]", "['z' [['a' ,5]]]"), ask("ZMPOP 1 none MAX", "nil"),
+        ask("ZADD y 2 b 3 e", "2"), ask("ZUNION 2 z y WEIGHTS 10 1 WITHSCORES", "['b' '3' 'e' '3']", "[['b' ,3] ['e' ,3]]"),
+        ask("ZDIFF 2 y z WITHSCORES", "['e' '3']", "[['e' ,3]]"), ask("ZINTERCARD 2 z y", "1"), ask("ZRANDMEMBER z 1 WITHSCORES", "['b' '0.1']", "[['b' ,0.1]]"),
+        ask("ZLEXCOUNT y - +", "2"), ask("ZRANGESTORE to y 0 -1", "2"), ask("ZADD z nan x", "-ERR"), ask("BZPOPMIN none y 1", "['y' 'b' '2']", "['y' 'b' ,2]"),
+        ask("BZMPOP 1 1 y MIN", "['y' [['e' '3']]]", "['y' [['e' ,3]]]"),
+    ]
+}
+
+func rdStreams() -> [Asked] {
+    [
+        ask("XADD x 1-1 a 1 b 2", "'1-1'"), ask("XADD x 1-* a 3", "'1-2'"), ask("XADD x 1-1 a 1", "-ERR"), ask("XADD none NOMKSTREAM * a 1", "nil"), ask("XLEN x", "2"),
+        ask("XRANGE x - + COUNT 1", "[['1-1' ['a' '1' 'b' '2']]]"), ask("XREVRANGE x + -", "[['1-2' ['a' '3']] ['1-1' ['a' '1' 'b' '2']]]"),
+        ask("XREAD COUNT 1 STREAMS x none 0 0", "[['x' [['1-1' ['a' '1' 'b' '2']]]]]", "{'x':[['1-1' ['a' '1' 'b' '2']]]}"), ask("XREAD STREAMS x $", "nil"),
+        ask("XGROUP CREATE x g 0", "+OK"), ask("XGROUP CREATE x g 0", "-BUSYGROUP"), ask("XGROUP CREATECONSUMER x g ann", "1"),
+        ask("XREADGROUP GROUP g ann COUNT 1 STREAMS x >", "[['x' [['1-1' ['a' '1' 'b' '2']]]]]", "{'x':[['1-1' ['a' '1' 'b' '2']]]}"),
+        ask("XREADGROUP GROUP none ann STREAMS x >", "-NOGROUP"), ask("XPENDING x g", "[1 '1-1' '1-1' [['ann' '1']]]"), ask("XCLAIM x g bob 0 1-1 JUSTID", "['1-1']"),
+        ask("XDEL x 1-1", "1"), ask("XREADGROUP GROUP g bob STREAMS x 0", "[['x' [['1-1' nil]]]]", "{'x':[['1-1' nil]]}"),
+        ask("XAUTOCLAIM x g ann 0 0", "['0-0' [] ['1-1']]"), ask("XACK x g 1-1 9-9", "0"), ask("XPENDING x g", "[0 nil nil nil]"), ask("XTRIM x MAXLEN = 0", "1"), ask("XINFO STREAM none", "-ERR"),
+        ask("XGROUP DESTROY x g", "1"),
+        ask("XINFO GROUPS x", "[]"), ask("XSETID x 5-0", "+OK"), ask("XRANGE x - +", "[]"),
+    ]
+}
+
+func rdPlaces() -> [Asked] {
+    [
+        ask("GEOADD g 13.361389 38.115556 Palermo 15.087269 37.502669 Catania", "2"), ask("GEODIST g Palermo Catania km", "'166.2742'"), ask("GEODIST g Palermo none", "nil"),
+        ask("GEOHASH g Palermo none", "['sqc8b49rny0' nil]"),
+        ask("GEOSEARCH g FROMLONLAT 15 37 BYRADIUS 200 km ASC", "['Catania' 'Palermo']"),
+        ask("GEOSEARCH g FROMLONLAT 15 37 BYRADIUS 200 km ASC COUNT 1 WITHDIST WITHHASH", "[['Catania' '56.4413' 3479447370796909]]"),
+        ask("GEOPOS none a", "[nil]"), ask("GEOSEARCHSTORE to g FROMMEMBER Palermo BYBOX 400 400 km", "2"),
+        ask("GEOADD g 200 100 bad", "-ERR"),
+    ]
+}
+
+func rdScripts() -> [Asked] {
+    let words = { (script: String) -> String in script.replacing("~", with: "\t") }
+    return [
+        ask(words("EVAL return~{1,'a',nil,3} 0"), "[1 'a']"), ask(words("EVAL return~{1,false,{2,{true}},3.99} 0"), "[1 nil [2 [1]] 3]"),
+        ask(words("EVAL return~{KEYS[1],ARGV[1],#ARGV} 1 k é x"), "['k' 'é' 2]"), ask(words("EVAL return~{ok='FINE'} 0"), "+FINE"), ask(words("EVAL return~{err='MINE~no'} 0"), "-MINE\tno"),
+        ask(words("EVAL redis.setresp(3)~return~{double=1.5} 0"), "'1.5'", ",1.5"), ask(words("EVAL redis.setresp(3)~return~{map={a=1}} 0"), "['a' 1]", "{'a':1}"),
+        ask(words("EVAL redis.setresp(3)~return~{set={a=true}} 0"), "['a']", "~['a']"), ask(words("EVAL redis.setresp(3)~return~true 0"), "1", "#t"),
+        ask(words("EVAL redis.setresp(3)~return~false 0"), "0", "#f"), ask(words("EVAL return~nil 0"), "nil"),
+        ask(words("EVAL return~{1,{err='IN~here'},2} 0"), "[1 -IN\there 2]"), ask(words("EVAL return~redis.pcall('NOSUCH') 0"), "-ERR"), ask("EVAL error('x') 0", "-ERR"), ask("EVAL nonsense( 0", "-ERR"),
+        ask(words("EVAL_RO return~redis.call('SET',KEYS[1],1) 1 k"), "-ERR"), ask(words("EVAL return~1 9"), "-ERR"),
+        ask(words("SCRIPT LOAD return~7"), "'f5339c044e00f2edb11c1e7e249ade4369a642b3'"), ask("EVALSHA ffffffffffffffffffffffffffffffffffffffff 0", "-NOSCRIPT"),
+        ask("SCRIPT EXISTS ffffffffffffffffffffffffffffffffffffffff", "[0]"),
+        ask(words("FUNCTION LOAD REPLACE #!lua~name=finchlib\nredis.register_function('finchget',function(k,a)~return~{k[1],a[1]}~end)"), "'finchlib'"),
+        ask("FCALL finchget 1 k v", "['k' 'v']"), ask("FCALL finchnone 0", "-ERR"), ask("FCALL_RO finchget 1 k v", "-ERR"),
+        ask("FUNCTION DELETE finchlib", "+OK"), ask("FUNCTION DELETE finchlib", "-ERR"), ask("FUNCTION KILL", "-NOTBUSY"), ask("SCRIPT KILL", "-NOTBUSY"),
+    ]
+}
+
+/// The pairs of a RESP2 array or the entries of a RESP3 map.
+func rdFields(_ value: redis.RespValue) -> [String: redis.RespValue] {
+    var out: [String: redis.RespValue] = [:]
+    match value {
+        case let .map(entries) => { for e in entries { out = out.inserting(e.value, forKey: e.key.asText() ?? "") } }
+        case let other => {
+            let items = other.asArray() ?? []
+            for i in 0..<(items.count / 2) { out = out.inserting(items[2 * i + 1], forKey: items[2 * i].asText() ?? "") }
+        }
+    }
+    return out
+}
+
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L711
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L338
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/commands_test.go#L849
+func rdServerReplies(_ db: redis.RedisConn, _ version: Int) -> Result<Void, String> {
+    let ask = { (line: String) -> Result<redis.RespValue, String> in done(db.command(line.split(separator: " ")), line) }
+    let isMap = { (value: redis.RespValue) -> Bool in match value { case .map(_) => version == 3 case .array(_) => version == 2 case _ => false } }
+    // Text for people is verbatim in RESP3.
+    for line in ["INFO", "CLIENT LIST", "CLIENT INFO", "LATENCY DOCTOR", "MEMORY DOCTOR"] {
+        let isText = match ask(line)? { case let .verbatim(kind, text) => version == 3 && kind == "txt" && !text.isEmpty case .bulkString(_) => version == 2 case _ => false }
+        that(isText, f"{line} is no text")?
+    }
+    let settings = ask("CONFIG GET max* port")?
+    same(isMap(settings), true, "CONFIG GET")?
+    same(rdFields(settings).get("maxclients", default: .nullValue), .bulkString("60"), "maxclients")?
+    same(rdFields(settings).get("port", default: .nullValue), .bulkString("6379"), "port")?
+    let info = (ask("COMMAND INFO GET nosuch")?).asArray() ?? []
+    same(info.count, 2, "COMMAND INFO")?
+    same([(info[0].asArray() ?? [.nullValue])[0], info[1]], [.bulkString("get"), .nullValue], "COMMAND INFO")?
+    that(((ask("COMMAND")?).asArray() ?? []).count > 200, "COMMAND")?
+    let docs = ask("COMMAND DOCS")?
+    that(isMap(docs) && isMap(rdFields(docs).get("set", default: .nullValue)), "COMMAND DOCS")?
+    same(ask("COMMAND GETKEYS MSET a 1 b 2")?, .array([.bulkString("a"), .bulkString("b")]), "COMMAND GETKEYS")?
+    let user = rdFields(ask("ACL GETUSER reader")?)
+    same(user.get("keys", default: .nullValue), .bulkString("~r:*"), "ACL GETUSER")?
+    same(ask("ACL GETUSER nosuch")?, .nullValue, "ACL GETUSER of nobody")?
+    same(ask("ACL WHOAMI")?, .bulkString("default"), "ACL WHOAMI")?
+    that(rdFields(ask("MEMORY STATS")?).get("peak.allocated", default: .nullValue).asInt() ?? 0 > 0, "MEMORY STATS")?
+    let clock = ((ask("TIME")?).asArray() ?? []).map { part in part.asText() ?? "" }
+    that(clock.count == 2 && clock[0].utf8.count == 10, f"TIME: {clock!r}")?
+    same(ask("CONFIG SET slowlog-log-slower-than 0")?, .simpleString("OK"), "CONFIG SET")?
+    _ = ask("ECHO slow")?
+    same(ask("CONFIG SET slowlog-log-slower-than 10000")?, .simpleString("OK"), "CONFIG SET")?
+    let slow = (ask("SLOWLOG GET 20")?).asArray() ?? []
+    let wanted = redis.RespValue.array([.bulkString("ECHO"), .bulkString("slow")])
+    that(!slow.filter({ entry in (entry.asArray() ?? []).contains(wanted) }).isEmpty, "SLOWLOG GET")?
+    let role = (ask("ROLE")?).asArray() ?? []
+    same(role[0], .bulkString("master"), "ROLE")?
+    same(ask("WAIT 0 10")?, .integer(0), "WAIT")?
+    return same(db.ping(), .ok("PONG"), "the next command")
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/array_commands_test.go#L1836
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_vsets.py#L296
+func rdModules(_ db: redis.RedisConn, _ version: Int) -> Result<Void, String> {
+    if rdIsValkey(db)? {
+        // The command is unknown, and the connection goes on.
+        return rdAsk(db, version, [ask("JSON.GET none", "-ERR"), ask("HIMPORT DISCARDALL", "-ERR"), ask("PING", "+PONG")])
+    }
+    let rows = [
+        ask("DEL finch:j finch:v finch:a finch:b finch:t", "0"),
+        ask("JSON.SET finch:j $ {\"a\":[1,2.5,null]}", "+OK"), ask("JSON.GET finch:j $.a", "'[[1,2.5,null]]'"), ask("JSON.ARRLEN finch:j $.a", "[3]"),
+        ask("JSON.TYPE finch:j $.a[0]", "['integer']", "[['integer']]"), ask("JSON.NUMINCRBY finch:j $.a[0] 2", "'[3]'", "[3]"),
+        ask("ARSET finch:a 18446744073709551614 v", "1"), ask("ARGET finch:a 18446744073709551614", "'v'"), ask("ARLEN finch:a", "'18446744073709551615'", "(18446744073709551615"),
+        ask("ARSCAN finch:a 0 18446744073709551614", "[['18446744073709551614' 'v']]", "[[(18446744073709551614 'v']]"),
+        ask("VADD finch:v VALUES 2 1 0 east NOQUANT", "1", "#t"), ask("VSIM finch:v VALUES 2 1 0 WITHSCORES", "['east' '1']", "{'east':,1}"), ask("VDIM finch:v", "2"),
+        ask("BF.ADD finch:b x", "1", "#t"), ask("BF.EXISTS finch:b y", "0", "#f"),
+        ask("TS.ADD finch:t 1000 1.5", "1000"), ask("TS.GET finch:t", "[1000 +1.5]", "[1000 ,1.5]"),
+        ask("DEL finch:j finch:v finch:a finch:b finch:t", "5"),
+    ]
+    return rdAsk(db, version, rows)
+}
+
+/// All keys, fields or members that a scan finds, and how many calls it took.
+func rdScanAll(_ db: redis.RedisConn, _ before: [String], _ after: [String]) -> Result<([String], Int), String> {
+    var found: [String] = []
+    var cursor = "0"
+    for calls in 1..<10_000 {
+        let page = (done(db.command(before.appending(cursor).appending(contentsOf: after)), before.join(" "))?).asArray() ?? []
+        that(page.count == 2, "a page of a scan")?
+        cursor = page[0].asText() ?? "no cursor"
+        found = found.appending(contentsOf: (page[1].asArray() ?? []).map { item in item.asText() ?? "?" })
+        if cursor == "0" { return .ok((found, calls)) }
+    }
+    return .err("the scan does not end")
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/iterator_test.go#L138
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L4721
+func rdScans(_ db: redis.RedisConn, _ version: Int) -> Result<Void, String> {
+    let names = upTo(500).map { n in f"finch:scan:{n}" }
+    _ = done(db.pipeline(names.map { name in ["SET", name, "x"] }.appending(["SADD", "finch:scan:set", "x"])), "SET")?
+    let (keys, calls) = rdScanAll(db, ["SCAN"], ["MATCH", "finch:scan:*", "COUNT", "20", "TYPE", "string"])?
+    same(Set.from(keys), Set.from(names), "SCAN")?
+    that(calls > 5, f"SCAN took {calls} calls")?
+    same((rdScanAll(db, ["SCAN"], ["MATCH", "finch:nothing:*"])?).0, [], "SCAN without a match")?
+    let fields = upTo(700).flatMap { n in [f"f{n}", f"v{n}"] }
+    for (add, scan, items) in [("HSET", "HSCAN", fields), ("SADD", "SSCAN", names)] {
+        _ = done(db.command([add, "finch:scan:big"].appending(contentsOf: items)), add)?
+        let (found, pages) = rdScanAll(db, [scan, "finch:scan:big"], ["COUNT", "50"])?
+        that(Set.from(found) == Set.from(items) && pages > 5, f"{scan} found {found.count} of {items.count} in {pages} calls")?
+        _ = done(db.del(["finch:scan:big"]), "DEL")?
+    }
+    // Scores are text here in both protocols.
+    _ = done(db.command(["ZADD", "finch:scan:big", "1.5", "a"]), "ZADD")?
+    same(db.command(["ZSCAN", "finch:scan:big", "0"]), .ok(.array([.bulkString("0"), .array([.bulkString("a"), .bulkString("1.5")])])), "ZSCAN")?
+    // A cursor is 64 bits without a sign.
+    same(db.command(["SCAN", "18446744073709551615", "COUNT", "1"]).isOk, true, "the largest cursor")?
+    that(match db.command(["SCAN", "x"]) { case .err(.server(_)) => true case _ => false }, "a wrong cursor")?
+    _ = done(db.del(names.appending("finch:scan:set").appending("finch:scan:big")), "DEL")?
+    return .ok(())
+}
+
+// Lua makes the values, so that server and driver share no code.
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L9966
+func rdRandom(_ db: redis.RedisConn, _ version: Int) -> Result<Void, String> {
+    let script = """
+        math.randomseed(tonumber(ARGV[1]))
+        local seen = {}
+        local function make(depth)
+            local kind = math.random(1, depth < 6 and 5 or 3)
+            if kind == 1 then local n = math.random(0, 1000000); seen[#seen + 1] = tostring(n); return n end
+            if kind == 2 then local s = string.rep('é\\r\\n', math.random(0, 40)); seen[#seen + 1] = s; return s end
+            if kind == 3 then seen[#seen + 1] = 'nil'; return false end
+            local out = {}
+            for i = 1, math.random(0, 6) do out[i] = make(depth + 1) end
+            return out
+        end
+        local value = make(0)
+        return {value, table.concat(seen, '|')}
+        """
+    for seed in 0..<200 {
+        let reply = (done(db.command(["EVAL", script, "0", f"{seed}"]), "EVAL")?).asArray() ?? []
+        that(reply.count == 2, f"seed {seed}: {reply!r}")?
+        same(rdLeaves(reply[0]).join("|"), reply[1].asText() ?? "", f"seed {seed}")?
+    }
+    // As deep as Lua can nest and the driver allows, and a wide reply.
+    let deep = done(db.command(["EVAL", "local t = 7 for i = 1, tonumber(ARGV[1]) do t = {t} end return t", "0", "60"]), "60 levels")?
+    same(rdLeaves(deep), ["7"], "60 levels")?
+    let wide = done(db.command(["EVAL", "local t = {} for i = 1, 300000 do t[i] = {i, 'x'} end return t", "0"]), "300,000 pairs")?
+    let pairs = wide.asArray() ?? []
+    return that(pairs.count == 300_000 && pairs[299_999] == .array([.integer(300_000), .bulkString("x")]), "300,000 pairs")
+}
+
+func rdLeaves(_ value: redis.RespValue) -> [String] {
+    match value {
+        case let .array(items) => items.flatMap { item in rdLeaves(item) }
+        case .nullValue => ["nil"]
+        case let .integer(n) => [f"{n}"]
+        case let other => [other.asText() ?? "?"]
+    }
+}
+
+/// Applications test against `InMemoryKvStore`, so it must answer as a server does.
+func rdEngine(_ s: Settings) -> Result<Void, String> {
+    let keys = ["finch:e:a", "finch:e:b", "finch:e:c"]
+    let values = ["1", "x", "", "-5", "+5", "007", "9223372036854775807", " 1"]
+    let numbers = ["0", "-1", "1", "2", "-9223372036854775808", "9223372036854775807", "x", "1.0", "-0"]
+    let names = [
+        "GET", "SET", "SETNX", "DEL", "EXISTS", "INCR", "DECR", "INCRBY", "DECRBY", "HSET", "HGET", "HGETALL",
+        "LPUSH", "RPUSH", "LPOP", "RPOP", "LRANGE", "SADD", "SMEMBERS", "ECHO", "PING",
+    ]
+    for version in [2, 3] {
+        let db = done(rdConnect(s, version), "connect")?
+        let engine = redis.KvEngine.create()
+        _ = done(db.del(keys), "DEL")?
+        var state = 11
+        let pick = { (items: [String]) -> String in
+            state = (state * 48271) % 2147483647
+            return items[state / 7 % items.count]
+        }
+        var log: [String] = []
+        for step in 0..<6000 {
+            let name = pick(names)
+            var args = [name]
+            if name != "ECHO" && name != "PING" { args = args.appending(pick(keys)) }
+            let extra = match name { case "LRANGE" | "HSET" | "HGET" => 2 case "GET" | "INCR" | "DECR" | "HGETALL" | "SMEMBERS" | "LPOP" | "RPOP" => 0 case _ => 1 }
+            let pool = if name == "LRANGE" || name.hasSuffix("BY") { numbers } else if name == "DEL" || name == "EXISTS" { keys } else { values }
+            for _ in 0..<(if name == "HGET" { 1 } else { extra }) { args = args.appending(pick(pool)) }
+            // Sometimes one word too few or too many. The engine has no LPOP with a count.
+            if step % 17 == 0 && !name.hasSuffix("POP") { args = args.appending(pick(values)) }
+            if step % 19 == 0 && args.count > 1 { args = args.prefix(args.count - 1) }
+            log = log.appending(args.join(" "))
+            let ours = rdShow(rdSorted(engine.execute(args, database: 0, protocolVersion: version)))
+            let theirs = rdShow(rdSorted((done(db.pipeline([args]), "pipeline")?)[0]))
+            same(ours, theirs, f"RESP{version} step {step} {args!r}")?
+        }
+        _ = done(db.del(keys), "DEL")?
+    }
+    return .ok(())
+}
+
+/// Hashes and sets have no order in RESP2 either.
+func rdSorted(_ value: redis.RespValue) -> redis.RespValue {
+    match value {
+        case let .array(items) => .set(items)
+        case let other => other
+    }
+}

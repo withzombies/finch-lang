@@ -1,0 +1,299 @@
+// Redis and Valkey: logins, blocking commands, transactions and errors that concern the
+// connection. After each one the next caller must get its own reply.
+
+import connections
+import redis
+import tasks
+
+func checkRedisSessions(_ report: Report, _ s: Settings) {
+    for version in [2, 3] {
+        let label = f"RESP{version}"
+        report.check(label + " blocking commands") { rdBlocking(s, version) }
+        report.check(label + " blocking commands that are cancelled") { rdCancelsEach(s, version) }
+        report.check(label + " unblocked by another client") { rdUnblocked(s, version) }
+        report.check(label + " transactions of many tasks") { rdOptimistic(s, version) }
+        report.check(label + " mistakes in a transaction") { rdMistakes(s, version) }
+        report.check(label + " errors of a busy or full server") { rdTrouble(s, version) }
+        report.check(label + " prepared field sets") { rdFieldSets(s, version) }
+        report.check(label + " accounts") { rdAccounts(s, version) }
+    }
+    checkRedisMessages(report, s)
+    if s.prepared == "yes" { report.check("TLS with a client certificate") { rdCertificate(s) } }
+}
+
+func rdFresh(_ s: Settings, _ version: Int, _ keys: [String]) -> Result<redis.RedisConn, String> {
+    let db = done(rdConnect(s, version), "connect")?
+    _ = done(db.del(keys), "DEL")?
+    return .ok(db)
+}
+
+let blockingCommands = [
+    // The command, what lets it go on, and its answer in RESP2 and RESP3.
+    ("BRPOP finch:b 0", "RPUSH finch:b v", "['finch:b' 'v']", ""),
+    ("BLMOVE finch:b finch:c LEFT LEFT 0", "RPUSH finch:b v", "'v'", ""),
+    ("BLMPOP 0 1 finch:b LEFT COUNT 2", "RPUSH finch:b v w", "['finch:b' ['v' 'w']]", ""),
+    ("BZPOPMAX finch:b 0", "ZADD finch:b 1.5 v", "['finch:b' 'v' '1.5']", "['finch:b' 'v' ,1.5]"),
+    ("BZMPOP 0 1 finch:b MIN", "ZADD finch:b 1.5 v", "['finch:b' [['v' '1.5']]]", "['finch:b' [['v' ,1.5]]]"),
+    ("XREAD BLOCK 0 STREAMS finch:b 0-0", "XADD finch:b 1-1 a 1", "[['finch:b' [['1-1' ['a' '1']]]]]", "{'finch:b':[['1-1' ['a' '1']]]}"),
+]
+
+/// Wait until the server says that this connection is blocked.
+func rdIsBlocked(_ admin: redis.RedisConn, _ id: Int) -> Result<Void, String> {
+    rdUntil("a blocked client") { .ok(((done(admin.command(["CLIENT", "LIST", "ID", f"{id}"]), "CLIENT LIST")?).asText() ?? "").contains("flags=b")) }
+}
+
+func rdId(_ db: redis.RedisConn) -> Result<Int, String> { .ok((done(db.command(["CLIENT", "ID"]), "CLIENT ID")?).asInt() ?? 0) }
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/commands_test.go#L4683
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_blocking_command_timeouts.py#L183
+func rdBlocking(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let admin = rdFresh(s, version, ["finch:b", "finch:c"])?
+    let db = done(rdConnect(s, version), "connect")?
+    let id = rdId(db)?
+    for (wait, release, two, three) in blockingCommands {
+        par let answer = db.command(wait.split(separator: " "))
+        rdIsBlocked(admin, id)?
+        _ = done(admin.command(release.split(separator: " ")), release)?
+        same(rdShow(done(answer, wait)?), if version == 3 && !three.isEmpty { three } else { two }, wait)?
+        // The time runs out on the server.
+        _ = done(admin.del(["finch:b", "finch:c"]), "DEL")?
+        let short = wait.split(separator: " ").map { word in if word == "0" { "0.01" } else { word } }
+        let ended = if wait.hasPrefix("XREAD") { db.command(["XREAD", "BLOCK", "10", "STREAMS", "finch:b", "0-0"]) } else { db.command(short) }
+        same(ended, .ok(.nullValue), wait + " without an answer")?
+        same(db.command(["ECHO", wait]), .ok(.bulkString(wait)), "after " + wait)?
+    }
+    return .ok(())
+}
+
+// The deadline, a race and the end of a scope each cancel a command. The value stays in the
+// list for the next client, and the reply that never came answers nobody.
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/tests/test_async.rs#L2117
+func rdCancelsEach(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let admin = rdFresh(s, version, ["finch:b", "finch:c"])?
+    let pool = rdPool(s, version, 1)
+    for (wait, release, two, three) in blockingCommands {
+        let id = (done(pool.command(["CLIENT", "ID"]), "CLIENT ID")?).asInt() ?? 0
+        let first = tasks.parRace({ () -> Result<String, String> in done(pool.command(wait.split(separator: " ")), wait).map { v in rdShow(v) } }) {
+            rdIsBlocked(admin, id).map { _ in "cancelled" }
+        }
+        same(first.mapError { e in f"{e!r}" }?, "cancelled", wait)?
+        for n in 0..<3 { same(pool.command(["ECHO", f"{n}"]), .ok(.bulkString(f"{n}")), "after " + wait)? }
+        // The server lets go of the lost client, which would take the value.
+        rdUntil("the end of the client") { .ok(((done(admin.command(["CLIENT", "LIST", "ID", f"{id}"]), "CLIENT LIST")?).asText() ?? "").isEmpty) }?
+        _ = done(admin.command(release.split(separator: " ")), release)?
+        same(rdShow(done(pool.command(wait.split(separator: " ")), wait)?), if version == 3 && !three.isEmpty { three } else { two }, wait + " again")?
+        _ = done(admin.del(["finch:b", "finch:c"]), "DEL")?
+    }
+    pool.close()
+    return .ok(())
+}
+
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L812
+func rdUnblocked(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let admin = rdFresh(s, version, ["finch:b"])?
+    let db = done(rdConnect(s, version), "connect")?
+    let id = rdId(db)?
+    par let ended = db.command(["BLPOP", "finch:b", "0"])
+    rdIsBlocked(admin, id)?
+    same(admin.command(["CLIENT", "UNBLOCK", f"{id}", "TIMEOUT"]), .ok(.integer(1)), "CLIENT UNBLOCK")?
+    same(ended, .ok(.nullValue), "as if the time ran out")?
+    par let failed = db.command(["BLPOP", "finch:b", "0"])
+    rdIsBlocked(admin, id)?
+    same(admin.command(["CLIENT", "UNBLOCK", f"{id}", "ERROR"]), .ok(.integer(1)), "CLIENT UNBLOCK")?
+    that(match failed { case let .err(.server(why)) => why.hasPrefix("UNBLOCKED") case _ => false }, f"unblocked: {failed!r}")?
+    same(db.ping(), .ok("PONG"), "the next command")?
+    // The server ends the connection in the middle of the wait.
+    par let killed = db.command(["BLPOP", "finch:b", "0"])
+    rdIsBlocked(admin, id)?
+    same(admin.command(["CLIENT", "KILL", "ID", f"{id}"]), .ok(.integer(1)), "CLIENT KILL")?
+    that(match killed { case .err(.closed) | .err(.connection(_)) => true case _ => false }, f"killed: {killed!r}")?
+    return same(db.ping(), .err(.closed), "after the end")
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/tx_test.go#L26
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/tests/test_async.rs#L2390
+func rdOptimistic(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let pool = rdPool(s, version, 6)
+    _ = done(pool.set("finch:count", value: "0"), "SET")?
+    let retries = Atomic(0)
+    let results = upTo(12).parMapOrdered(limit: 12) { _ -> Result<Int, redis.RedisError> in
+        var won = 0
+        while won < 20 {
+            let replies = pool.withConnection { db in
+                _ = db.command(["WATCH", "finch:count"])?
+                let n = strings.parseInt(db.get("finch:count")? ?? "0").unwrapOr(0)
+                return db.pipeline([["MULTI"], ["SET", "finch:count", f"{n + 1}"], ["EXEC"]])
+            }?
+            if replies[2].isNull() { _ = retries.add(1) } else { won += 1 }
+        }
+        return .ok(won)
+    }
+    for result in results { same(result, .ok(20), "a task")? }
+    same(pool.get("finch:count"), .ok(.some("240")), f"the sum after {retries.read()} retries")?
+    // EXEC ends a watch, so all connections stay.
+    same(pool.evictedCount(), 0, "evicted connections")?
+    _ = done(pool.del(["finch:count"]), "DEL")?
+    pool.close()
+    return .ok(())
+}
+
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_pipeline.py#L191
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/commands_test.go#L273
+func rdMistakes(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let pool = rdPool(s, version, 1)
+    let shown = { (commands: [[String]]) -> Result<String, String> in done(pool.pipeline(commands), "pipeline").map { all in all.map({ v in rdShow(v) }).join(" ") } }
+    let twice = shown([["MULTI"], ["MULTI"], ["PING"], ["EXEC"], ["PING"]])?
+    that(twice.hasPrefix("+OK -ERR") && twice.hasSuffix("+PONG"), f"MULTI in MULTI: {twice}")?
+    same(shown([["EXEC"], ["DISCARD"], ["PING"]])?, "-ERR -ERR +PONG", "without MULTI")?
+    same(shown([["MULTI"], ["GET"], ["PING"], ["EXEC"], ["PING"]])?, "+OK -ERR +QUEUED -EXECABORT +PONG", "a wrong command")?
+    same(shown([["MULTI"], ["EXEC"], ["PING"]])?, "+OK [] +PONG", "nothing to do")?
+    same(shown([["MULTI"], ["EVAL", "return redis.error_reply('MINE no')", "0"], ["ECHO", "x"], ["EXEC"]])?, "+OK +QUEUED +QUEUED [-MINE 'x']", "an error in a script")?
+    same(pool.openedCount(), 1, "opened connections")?
+    // A command that ends its own connection. The rest of the pipeline has no replies.
+    let id = (done(pool.command(["CLIENT", "ID"]), "CLIENT ID")?).asInt() ?? 0
+    let cut = pool.pipeline([["ECHO", "a"], ["CLIENT", "KILL", "ID", f"{id}", "SKIPME", "no"], ["ECHO", "b"]])
+    that(match cut { case .err(.closed) | .err(.connection(_)) => true case _ => false }, f"a pipeline that ends itself: {cut!r}")?
+    same(pool.command(["ECHO", "c"]), .ok(.bulkString("c")), "the next caller")?
+    pool.close()
+    return .ok(())
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/error_test.go#L35
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_connection_pool.py#L2941
+func rdTrouble(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let admin = rdFresh(s, version, ["finch:b"])?
+    let pool = rdPool(s, version, 1)
+    let config = { (name: String, value: String) -> Result<Void, String> in done(admin.command(["CONFIG", "SET", name, value]), name).map { _ in () } }
+    let refused = { (word: String, args: [String]) -> Result<Void, String> in
+        let got = pool.command(args)
+        that(match got { case let .err(.server(why)) => why.hasPrefix(word + " ") case _ => false }, f"{word}: {got!r}")?
+        // The connection is not at fault.
+        return same(pool.openedCount(), 1, word + ": opened connections")
+    }
+    config("maxmemory", "1")?
+    let full = refused("OOM", ["SET", "finch:b", "x"])
+    config("maxmemory", "0")?
+    full?
+    config("min-replicas-to-write", "1")?
+    let alone = refused("NOREPLICAS", ["SET", "finch:b", "x"])
+    config("min-replicas-to-write", "0")?
+    alone?
+    _ = done(admin.command(["REPLICAOF", "127.0.0.1", "1"]), "REPLICAOF")?
+    let copy = refused("READONLY", ["SET", "finch:b", "x"])
+    _ = done(admin.command(["REPLICAOF", "NO", "ONE"]), "REPLICAOF")?
+    copy?
+    // A script that does not end. The server answers others with BUSY until it is stopped.
+    config("busy-reply-threshold", "20")?
+    let runner = done(rdConnect(s, version), "connect")?
+    par let endless = runner.command(["EVAL", "while true do end", "0"])
+    let busy = rdUntil("BUSY") { .ok(match pool.ping() { case let .err(.server(why)) => why.hasPrefix("BUSY ") case _ => false }) }
+    let stopped = rdUntil("SCRIPT KILL") { .ok(admin.command(["SCRIPT", "KILL"]).isOk) }
+    let killed = endless
+    config("busy-reply-threshold", "5000")?
+    busy?
+    stopped?
+    that(match killed { case .err(.server(_)) => true case _ => false }, f"a stopped script: {killed!r}")?
+    same(runner.ping(), .ok("PONG"), "after the script")?
+    same(pool.set("finch:b", value: "x"), .ok(()), "SET")?
+    same(pool.openedCount(), 1, "opened connections")?
+    pool.close()
+    _ = done(admin.del(["finch:b"]), "DEL")?
+    return .ok(())
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/himport_commands_test.go#L164
+func rdFieldSets(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let admin = rdFresh(s, version, ["finch:h1", "finch:h2"])?
+    if rdIsValkey(admin)? { return .ok(()) }
+    let pool = rdPool(s, version, 1)
+    let refused = pool.command(["HIMPORT", "PREPARE", "fs", "a", "b"])
+    that(match refused { case .err(.unsupported(_)) => true case _ => false }, f"HIMPORT PREPARE on a pool: {refused!r}")?
+    let replies = done(pool.withConnection { db in
+        _ = db.command(["HIMPORT", "PREPARE", "fs", "a", "b"])?
+        return db.pipeline([["HIMPORT", "SET", "finch:h1", "fs", "1", "2"], ["HIMPORT", "SET", "finch:h2", "fs", "3"]])
+    }, "HIMPORT")?
+    same(rdShow(replies[0]), "+OK", "HIMPORT SET")?
+    that(rdShow(replies[1]).hasPrefix("-"), "a value is missing")?
+    same(admin.hgetall("finch:h1"), .ok(["a": "1", "b": "2"]), "HGETALL")?
+    // The next borrower has another connection and not the prepared fields.
+    let next = pool.command(["HIMPORT", "SET", "finch:h2", "fs", "1", "2"])
+    that(match next { case let .err(.server(why)) => why.contains("fieldset") case _ => false }, f"the next caller: {next!r}")?
+    same(pool.openedCount(), 2, "opened connections")?
+    pool.close()
+    _ = done(admin.del(["finch:h1", "finch:h2"]), "DEL")?
+    return .ok(())
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/auth_empty_password_test.go#L228
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/tests/test_basic.rs#L117
+func rdAccounts(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let admin = done(rdConnect(s, version), "connect")?
+    let user = f"finch{version}"
+    let plain = redis.RedisOptions.resp2().withProtocolVersion(version)
+    let rules = { (words: [String]) -> Result<Void, String> in done(admin.command(["ACL", "SETUSER", user].appending(contentsOf: words)), "ACL SETUSER").map { _ in () } }
+    let login = { (password: String) -> redis.RedisPool in
+        redis.RedisPool.create(f"{s.host}:{s.port}", options: plain.withAuth(username: user, password: password), dialer: connections.WireDialer.tcp(), maxConnections: 1)
+    }
+    let who = { (pool: redis.RedisPool) -> Result<redis.RespValue, redis.RedisError> in pool.command(["ACL", "WHOAMI"]) }
+    rules(["reset", "on", "nopass", "~*", "+@all"])?
+    same(who(login("")), .ok(.bulkString(user)), "a user without a password")?
+    let odd = "p w\"'\r\n\0é🐦"
+    rules(["resetpass", ">" + odd])?
+    let pool = login(odd)
+    same(who(pool), .ok(.bulkString(user)), "an odd password")?
+    // A new password ends no session, but the next login needs it.
+    rules(["resetpass", ">new"])?
+    same(who(pool), .ok(.bulkString(user)), "a session that is open")?
+    same(admin.command(["CLIENT", "KILL", "USER", user]).map { n in (n.asInt() ?? 0) > 0 }, .ok(true), "CLIENT KILL")?
+    rdUntil("the old password") { .ok(match who(pool) { case .err(.auth(_)) => true case _ => false }) }?
+    same(who(login("new")), .ok(.bulkString(user)), "the new password")?
+    rules(["off"])?
+    that(match who(login("new")) { case .err(.auth(_)) => true case _ => false }, "an account that is off")?
+    same(admin.command(["ACL", "DELUSER", user]), .ok(.integer(1)), "ACL DELUSER")?
+    // A change of the protocol stays with its borrower.
+    let shared = rdPool(s, version, 1)
+    let shape = { (value: redis.RespValue) -> Bool in match value { case .map(_) => true case _ => false } }
+    let changed = shared.withConnection { db in
+        _ = db.command(["HELLO", f"{5 - version}"])?
+        return db.command(["HGETALL", "finch:none"])
+    }
+    same(changed.map(shape), .ok(version == 2), "the other protocol")?
+    same(shared.command(["HGETALL", "finch:none"]).map(shape), .ok(version == 3), "the next caller")?
+    shared.close()
+    return .ok(())
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/tls_cert_auth_test.go#L43
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/stale_tls_conn_test.go#L146
+func rdCertificate(_ s: Settings) -> Result<Void, String> {
+    let admin = done(rdConnect(s, 3), "connect")?
+    let trust = trusting(s)?
+    let identity = trust.withClientIdentity(certPem: s.certificate("client.crt")?, keyPem: s.certificate("client.key")?)
+    let pool = { (config: tls.TlsClientConfig, options: redis.RedisOptions) -> redis.RedisPool in
+        redis.RedisPool.create(f"{s.host}:{s.tlsPort}", options: options, dialer: connections.WireDialer.tcp().withTls(serverName: "localhost", config: .some(config)), maxConnections: 1)
+    }
+    _ = done(admin.command(["CONFIG", "SET", "tls-auth-clients", "yes"]), "CONFIG SET")?
+    let result = { () -> Result<Void, String> in
+        let stranger = pool(trust, rdOptions(s, 3)).ping()
+        that(match stranger { case .err(.connection(_)) | .err(.closed) => true case _ => false }, f"no certificate: {stranger!r}")?
+        let known = pool(identity, rdOptions(s, 3))
+        for _ in 0..<3 {
+            let id = (done(known.command(["CLIENT", "ID"]), "CLIENT ID")?).asInt() ?? 0
+            same(admin.command(["CLIENT", "KILL", "ID", f"{id}"]), .ok(.integer(1)), "CLIENT KILL")?
+            // The end of the connection may arrive after the pool has looked. Then one command fails.
+            if known.ping() != .ok("PONG") { same(known.ping(), .ok("PONG"), "the second command")? }
+        }
+        same(known.openedCount(), 4, "opened connections")?
+        // An idle stream learns that the server closed it.
+        let stream = done(connections.WireDialer.tcp().withTls(serverName: "localhost", config: .some(identity)).dial(f"{s.host}:{s.tlsPort}"), "dial")?
+        _ = done(redis.redisHandshake(stream, options: rdOptions(s, 3)), "handshake")?
+        that(stream.isQuiet(), "a new stream")?
+        same(admin.command(["CLIENT", "KILL", "TYPE", "normal"]).isOk, true, "CLIENT KILL")?
+        rdUntil("the end of an idle stream") { .ok(!stream.isQuiet()) }?
+        stream.close()
+        known.close()
+        return .ok(())
+    }()
+    _ = done(admin.command(["CONFIG", "SET", "tls-auth-clients", "no"]), "CONFIG SET")?
+    return result
+}

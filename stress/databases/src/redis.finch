@@ -65,6 +65,8 @@ func checkRedis(_ report: Report, _ s: Settings) {
             return .ok(())
         }
     }
+    checkRedisCommands(report, s)
+    checkRedisSessions(report, s)
     report.check("databases") { rdDatabases(s) }
     if s.prepared.isEmpty {
         report.skip("logins, TLS and connection limit", because: "needs the accounts of a prepared server")

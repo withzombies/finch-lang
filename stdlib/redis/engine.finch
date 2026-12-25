@@ -347,8 +347,19 @@ func applyKv(
         return (.unchanged, .array(flat))
     }
     if name == "lpush" || name == "rpush" || name == "lpop" || name == "rpop" || name == "lrange" {
-        if argc < 2 {
+        let fits = match name { case "lrange" => argc == 4 case "lpop" | "rpop" => argc == 2 case _ => argc >= 3 }
+        if !fits {
             return (.unchanged, wrongArgs(name))
+        }
+        // Redis reads the numbers before it looks at the key.
+        var rawStart = 0
+        var rawStop = 0
+        if name == "lrange" {
+            guard let from = wholeNumber(args[2]), let to = wholeNumber(args[3]) else {
+                return (.unchanged, .serverError(notIntegerMessage()))
+            }
+            rawStart = from
+            rawStop = to
         }
         let key = prefix + args[1]
         var items: [String] = []
@@ -366,9 +377,6 @@ func applyKv(
             }
         }
         if name == "lpush" || name == "rpush" {
-            if argc < 3 {
-                return (.unchanged, wrongArgs(name))
-            }
             var i = 2
             while i < argc {
                 items = if name == "lpush" {
@@ -381,24 +389,12 @@ func applyKv(
             return (.stored(key, .list(items)), .integer(items.count))
         }
         if name == "lpop" || name == "rpop" {
-            if argc != 2 {
-                return (.unchanged, wrongArgs(name))
-            }
             if items.isEmpty {
                 return (.unchanged, .nullValue)
             }
             let popped = if name == "lpop" { items[0] } else { items[items.count - 1] }
             let rest = if name == "lpop" { items.removingFirst() } else { items.removingLast() }
             return (if rest.isEmpty { .removed([key]) } else { .stored(key, .list(rest)) }, .bulkString(popped))
-        }
-        if argc != 4 {
-            return (.unchanged, wrongArgs(name))
-        }
-        guard let rawStart = wholeNumber(args[2]) else {
-            return (.unchanged, .serverError(notIntegerMessage()))
-        }
-        guard let rawStop = wholeNumber(args[3]) else {
-            return (.unchanged, .serverError(notIntegerMessage()))
         }
         let len = items.count
         var start = if rawStart < 0 { len + rawStart } else { rawStart }
@@ -416,7 +412,7 @@ func applyKv(
         return (.unchanged, .array(bulkList(items.slice(start..<(stop + 1)))))
     }
     if name == "sadd" || name == "smembers" {
-        if argc < 2 {
+        if (name == "sadd" && argc < 3) || (name == "smembers" && argc != 2) {
             return (.unchanged, wrongArgs(name))
         }
         let key = prefix + args[1]
@@ -435,9 +431,6 @@ func applyKv(
             }
         }
         if name == "sadd" {
-            if argc < 3 {
-                return (.unchanged, wrongArgs(name))
-            }
             var added = 0
             var i = 2
             while i < argc {
@@ -448,9 +441,6 @@ func applyKv(
                 i += 1
             }
             return (.stored(key, .members(members)), .integer(added))
-        }
-        if argc != 2 {
-            return (.unchanged, wrongArgs(name))
         }
         let sorted = bulkList(members.toArray().sorted())
         if version >= 3 {

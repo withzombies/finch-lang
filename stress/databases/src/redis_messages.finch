@@ -1,0 +1,196 @@
+// Redis and Valkey: messages on a raw stream. The library has no type for a subscription,
+// so these checks do what an application does with `redisHandshake` and `readValue`.
+
+import connections
+import redis
+import tasks
+
+/// A stream that is logged in and takes any command.
+struct Listener {
+    let stream: connections.WireStream
+    let version: Int
+}
+
+impl Listener {
+    static func open(_ s: Settings, _ version: Int) -> Result<Listener, String> {
+        let stream = done(connections.WireDialer.tcp().dial(f"{s.host}:{s.port}"), "dial")?
+        _ = done(redis.redisHandshake(stream, options: rdOptions(s, version)), "handshake")?
+        return .ok(Listener(stream: stream, version: version))
+    }
+
+    func send(_ line: String) -> Result<Void, String> { done(self.stream.writeAll(redis.encodeCommand(line.split(separator: " "))), line) }
+
+    func next() -> Result<redis.RespValue, String> {
+        done(tasks.withTimeout(time.Duration.seconds(20)) { redis.readValue(from: self.stream) }, "the next message")
+    }
+
+    /// The next value must be a message with these parts. It is a push in RESP3 and an array before.
+    func hears(_ parts: String) -> Result<Void, String> {
+        same(rdShow(self.next()?), (if self.version == 3 { ">[" } else { "[" }) + parts + "]", "a message")
+    }
+
+    func answers(_ line: String, _ want: String) -> Result<Void, String> {
+        self.send(line)?
+        return same(rdShow(self.next()?), want, line)
+    }
+}
+
+/// Ask again until it holds. A busy machine only makes this slower.
+func rdUntil(_ what: String, _ holds: () -> Result<Bool, String>) -> Result<Void, String> {
+    for _ in 0..<3000 {
+        if holds()? { return .ok(()) }
+        tasks.sleep(time.Duration.milliseconds(10))
+    }
+    return .err("never: " + what)
+}
+
+func checkRedisMessages(_ report: Report, _ s: Settings) {
+    for version in [2, 3] {
+        let label = f"RESP{version}"
+        report.check(label + " subscriptions on a stream") { rdChannels(s, version) }
+        report.check(label + " messages after a lost connection") { rdResubscribes(s, version) }
+        report.check(label + " large and many messages") { rdManyMessages(s, version) }
+        report.check(label + " key events and MONITOR") { rdEvents(s, version) }
+    }
+    report.check("commands between messages") { rdBetween(s) }
+}
+
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_pubsub.py#L624
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_pubsub.py#L1237
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/pubsub_test.go#L174
+func rdChannels(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let db = done(rdConnect(s, version), "connect")?
+    let ear = Listener.open(s, version)?
+    ear.send("SUBSCRIBE finch:a finch:é")?
+    ear.hears("'subscribe' 'finch:a' 1")?
+    ear.hears("'subscribe' 'finch:é' 2")?
+    ear.send("PSUBSCRIBE finch:*")?
+    ear.hears("'psubscribe' 'finch:*' 3")?
+    ear.send("SSUBSCRIBE finch:shard")?
+    ear.hears("'ssubscribe' 'finch:shard' 1")?
+    same(db.command(["PUBLISH", "finch:a", "é\r\n1"]), .ok(.integer(2)), "PUBLISH")?
+    ear.hears("'message' 'finch:a' 'é\r\n1'")?
+    ear.hears("'pmessage' 'finch:*' 'finch:a' 'é\r\n1'")?
+    same(db.command(["SPUBLISH", "finch:shard", ""]), .ok(.integer(1)), "SPUBLISH")?
+    ear.hears("'smessage' 'finch:shard' ''")?
+    // A failure keeps the subscriptions.
+    ear.answers("SUBSCRIBE", "-ERR")?
+    ear.answers("PING", if version == 3 { "+PONG" } else { "['pong' '']" })?
+    ear.answers("PING hi", if version == 3 { "'hi'" } else { "['pong' 'hi']" })?
+    same(db.command(["PUBSUB", "NUMSUB", "finch:a", "none"]), .ok(.array([.bulkString("finch:a"), .integer(1), .bulkString("none"), .integer(0)])), "NUMSUB")?
+    ear.send("UNSUBSCRIBE finch:none")?
+    ear.hears("'unsubscribe' 'finch:none' 3")?
+    ear.send("PUNSUBSCRIBE")?
+    ear.hears("'punsubscribe' 'finch:*' 2")?
+    ear.send("SUNSUBSCRIBE")?
+    ear.hears("'sunsubscribe' 'finch:shard' 0")?
+    ear.send("UNSUBSCRIBE finch:a finch:é")?
+    ear.hears("'unsubscribe' 'finch:a' 1")?
+    ear.hears("'unsubscribe' 'finch:é' 0")?
+    ear.send("UNSUBSCRIBE")?
+    ear.hears("'unsubscribe' nil 0")?
+    // Without a subscription it is an ordinary connection again.
+    ear.answers("PING", "+PONG")?
+    ear.stream.close()
+    // This account may read keys and hear no channel.
+    let stream = done(connections.WireDialer.tcp().dial(f"{s.host}:{s.port}"), "dial")?
+    let options = redis.RedisOptions.resp2().withProtocolVersion(version).withAuth(username: "reader", password: s.password)
+    if s.prepared.isEmpty { return .ok(()) }
+    _ = done(redis.redisHandshake(stream, options: options), "reader")?
+    let reader = Listener(stream: stream, version: version)
+    reader.answers("SUBSCRIBE finch:a", "-NOPERM")?
+    return reader.answers("GET r:none", "nil")
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/pubsub_test.go#L494
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_pubsub.py#L703
+func rdResubscribes(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let db = done(rdConnect(s, version), "connect")?
+    let heard = { (n: Int) -> Result<Void, String> in
+        let ear = Listener.open(s, version)?
+        ear.send("SUBSCRIBE finch:again")?
+        ear.hears("'subscribe' 'finch:again' 1")?
+        same(db.command(["PUBLISH", "finch:again", f"{n}"]), .ok(.integer(1)), "PUBLISH")?
+        ear.hears(f"'message' 'finch:again' '{n}'")?
+        same(db.command(["CLIENT", "KILL", "TYPE", "pubsub"]), .ok(.integer(1)), "CLIENT KILL")?
+        let end = tasks.withTimeout(time.Duration.seconds(20)) { redis.readValue(from: ear.stream) }
+        // The end of a stream is no message and no wait.
+        return that(match end { case .err(.operation(.closed)) | .err(.operation(.connection(_))) => true case _ => false }, f"the end: {end!r}")
+    }
+    for n in 0..<5 { heard(n)? }
+    // Nobody listens now, so a message is lost. That is how these messages work.
+    return same(db.command(["PUBLISH", "finch:again", "lost"]), .ok(.integer(0)), "PUBLISH to nobody")
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/pubsub_test.go#L583
+func rdManyMessages(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let db = done(rdConnect(s, version), "connect")?
+    let ear = Listener.open(s, version)?
+    ear.send("SUBSCRIBE finch:big")?
+    ear.hears("'subscribe' 'finch:big' 1")?
+    let text = "é\r\n".repeating(1_000_000)
+    par let sent = db.command(["PUBLISH", "finch:big", text])
+    let got = (ear.next()?).asArray() ?? []
+    that(got.count == 3 && got[2] == .bulkString(text), "a message of 4 MB changed")?
+    same(sent, .ok(.integer(1)), "PUBLISH")?
+    par let all = db.pipeline(upTo(5000).map { n in ["PUBLISH", "finch:big", f"{n}"] })
+    for n in 0..<5000 { ear.hears(f"'message' 'finch:big' '{n}'")? }
+    same(all.map { replies in replies.count }, .ok(5000), "PUBLISH 5,000 times")?
+    ear.stream.close()
+    return .ok(())
+}
+
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_keyspace_notifications.py#L834
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_monitor.py#L66
+func rdEvents(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let db = done(rdConnect(s, version), "connect")?
+    let ear = Listener.open(s, version)?
+    _ = done(db.command(["CONFIG", "SET", "notify-keyspace-events", "KEA"]), "CONFIG SET")?
+    let result = { () -> Result<Void, String> in
+        ear.send("PSUBSCRIBE __key*__:finch:event del")?
+        ear.hears("'psubscribe' '__key*__:finch:event' 1")?
+        ear.hears("'psubscribe' 'del' 2")?
+        _ = done(db.pipeline([["SET", "finch:event", "x", "EX", "100"], ["DEL", "finch:event"]]), "SET")?
+        for event in ["set", "expire", "del"] { ear.hears(f"'pmessage' '__key*__:finch:event' '__keyspace@0__:finch:event' '{event}'")? }
+        return .ok(())
+    }()
+    _ = done(db.command(["CONFIG", "SET", "notify-keyspace-events", ""]), "CONFIG SET")?
+    result?
+    let watcher = Listener.open(s, version)?
+    watcher.answers("MONITOR", "+OK")?
+    _ = done(db.command(["ECHO", "fin\"ch\n"]), "ECHO")?
+    let line = (watcher.next()?).asText() ?? ""
+    return that(line.contains("\"ECHO\" \"fin\\\"ch\\n\""), f"MONITOR: {line}")
+}
+
+// In RESP3 a connection can hear messages and ask questions.
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/pubsub_invalidate_test.go#L18
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/tests/test_basic.rs#L256
+func rdBetween(_ s: Settings) -> Result<Void, String> {
+    let db = done(rdConnect(s, 3), "connect")?
+    let ear = Listener.open(s, 3)?
+    _ = done(db.set("finch:seen", value: "1"), "SET")?
+    ear.send("SUBSCRIBE finch:a")?
+    ear.hears("'subscribe' 'finch:a' 1")?
+    ear.answers("CLIENT TRACKING ON", "+OK")?
+    ear.answers("GET finch:seen", "'1'")?
+    _ = done(db.set("finch:seen", value: "2"), "SET")?
+    ear.hears("'invalidate' ['finch:seen']")?
+    ear.answers("GET finch:seen", "'2'")?
+    // A connection of the driver that tracks keys gets the same messages between its replies.
+    let answers = done(db.hold { held in
+        _ = held.command(["CLIENT", "TRACKING", "ON", "BCAST", "PREFIX", "finch:t"])?
+        var got: [String?] = []
+        for n in 0..<50 {
+            held.set("finch:t", value: f"{n}")?
+            got = got.appending(held.get("finch:t")?)
+        }
+        _ = held.command(["CLIENT", "TRACKING", "OFF"])?
+        return .ok(got)
+    }, "tracking")?
+    same(answers, upTo(50).map { n in Optional<String>.some(f"{n}") }, "replies between messages")?
+    same(db.del(["finch:seen", "finch:t"]), .ok(2), "DEL")?
+    ear.hears("'invalidate' ['finch:seen']")?
+    ear.stream.close()
+    return .ok(())
+}

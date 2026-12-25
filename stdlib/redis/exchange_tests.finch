@@ -260,4 +260,15 @@ func theEngineCountsOnlyWithPlainNumbers() {
         #expect(holds(run(["INCRBY", "other", text]) == .serverError(notIntegerMessage()), text))
     }
     #expect(run(["INCRBY", "other", "-5"]) == .integer(-5))
+    // The words of a command are checked before the key.
+    #expect(run(["SET", "text", "x"]) == .simpleString("OK"))
+    #expect(run(["LRANGE", "text", "x", "1"]) == .serverError(notIntegerMessage()))
+    for args in [["LRANGE", "text", "0"], ["RPUSH", "text"], ["LPOP", "text", "1"], ["SADD", "text"], ["SMEMBERS", "text", "1"]] {
+        #expect(run(args) == wrongArgs(args[0].lowercased()))
+        #expect(isWrongType(run([args[0], "text", "0", "1"].prefix(match args[0] { case "LRANGE" => 4 case "LPOP" | "SMEMBERS" => 2 case _ => 3 }))))
+    }
+}
+
+func isWrongType(_ value: RespValue) -> Bool {
+    match value { case let .serverError(why) => why.hasPrefix("WRONGTYPE") case _ => false }
 }
