@@ -247,6 +247,13 @@ func rdAccounts(_ s: Settings, _ version: Int) -> Result<Void, String> {
     same(admin.command(["CLIENT", "KILL", "USER", user]).map { n in (n.asInt() ?? 0) > 0 }, .ok(true), "CLIENT KILL")?
     rdUntil("the old password") { .ok(match who(pool) { case .err(.auth(_)) => true case _ => false }) }?
     same(who(login("new")), .ok(.bulkString(user)), "the new password")?
+    // Without the right to MULTI the server runs each command at once and answers all of them.
+    // https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/tx_multi_error_test.go#L22
+    rules(["-@transaction"])?
+    let limited = login("new")
+    let answers = done(limited.pipeline([["MULTI"], ["BLMOVE", "finch:none", "finch:none", "LEFT", "LEFT", "0.05"], ["EXEC"]]), "MULTI")?
+    same(answers.map { v in rdShow(v) }, ["-NOPERM", "nil", "-EXECABORT"], "a refused transaction")?
+    same(who(limited), .ok(.bulkString(user)), "the next caller")?
     rules(["off"])?
     that(match who(login("new")) { case .err(.auth(_)) => true case _ => false }, "an account that is off")?
     same(admin.command(["ACL", "DELUSER", user]), .ok(.integer(1)), "ACL DELUSER")?

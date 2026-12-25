@@ -248,6 +248,18 @@ func aWatchOnALostConnectionNeedsNoMoreCommands() {
     #expect(lost == .err(.closed) && asked == [["WATCH", "k"], ["GET", "k"]])
 }
 
+// A server does not answer an empty array, so the caller would wait for ever.
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/tests/test_basic.rs#L5984
+@Test
+func anEmptyCommandIsNotSent() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = RedisConn.over(client, options: RedisOptions())
+    #expect(isUnsupported(db.command([])))
+    #expect(isUnsupported(db.pipeline([["GET", "a"], [], ["GET", "b"]])))
+    #expect(server.bufferedCount() == 0 && server.isQuiet())
+    #expect(server.writeText("+PONG\r\n").isOk && db.ping() == .ok("PONG"))
+}
+
 // Redis takes a number only in its shortest form.
 // https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L2663
 @Test

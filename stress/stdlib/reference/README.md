@@ -153,4 +153,4 @@ also compare generated inputs against independent implementations.
 | [`postgres`](../../../stdlib/postgres/reference_tests.finch) | pgx, node-postgres, Psycopg | Bind lengths, empty result metadata, both `bytea` formats |
 | [`mysql`](../../../stdlib/mysql/reference_tests.finch) | go-sql-driver/mysql, mysql2, PyMySQL | Length prefixes, generated IDs, buffered rows |
 | [`redis`](redis.finch) | go-redis, redis-rs, redis-py | Consecutive bulk strings, partial nested replies, expiration |
-| [`redis` frames](../../../stdlib/redis/reference_tests.finch) and [exchanges](../../../stdlib/redis/exchange_tests.finch) | go-redis, redis-rs, redis-py | Broken frames, random pieces, logins, lost pipelines. [Servers](../../databases/src/redis_commands.finch) answer the rest |
+| [`redis` frames](../../../stdlib/redis/wire_tests.finch) and [exchanges](../../../stdlib/redis/exchange_tests.finch) | go-redis, redis-rs, redis-py | Broken frames, random pieces, logins, lost pipelines. [Servers](../../databases/src/redis_commands.finch) answer the rest |
