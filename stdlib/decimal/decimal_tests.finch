@@ -216,3 +216,23 @@ func zerosGoOnlyAsFarAsNeeded() {
     #expect(Decimal.nearest(to: 1e25, scale: 5) == nil)
     #expect(Decimal.fromBig(dec("12.50").toBig()) == .some(dec("12.5")))
 }
+
+@Test
+func powersAreRoundedOnce() {
+    #expect(Decimal(2).pow(10, scale: 0, rounding: .down) == Decimal(1024))
+    #expect(f"{dec("1.05").pow(2, scale: 4, rounding: .halfEven)} {dec("1.05").pow(2, scale: 3, rounding: .halfEven)}" == "1.1025 1.102")
+    #expect(f"{dec("1.05").pow(2, scale: 3, rounding: .halfUp)} {dec("-1.5").pow(3, scale: 2, rounding: .down)}" == "1.103 -3.37")
+    #expect(f"{dec("7.3").pow(0, scale: 2, rounding: .down)} {Decimal(0).pow(0, scale: 0, rounding: .down)} {Decimal(0).pow(5, scale: 1, rounding: .down)}" == "1.00 1 0.0")
+    #expect(f"{dec("19.99").pow(1, scale: 1, rounding: .halfEven)}" == "20.0")
+    // 1.0041666667 to the power of 12. Rounding each of 11 products to 8 places gives another last digit.
+    #expect(f"{dec("1.0041666667").pow(12, scale: 8, rounding: .halfEven)}" == "1.05116190")
+    #expect(f"{dec("1.0001").pow(35000, scale: 10, rounding: .halfEven)}" == "33.1096576479")
+    #expect(f"{dec("0.5").pow(90, scale: 28, rounding: .halfEven)}" == "0.0000000000000000000000000008")
+    #expect(f"{dec("0.9999999999999999999999999999").pow(35000, scale: 20, rounding: .down)}" == "0.99999999999999999999")
+    #expect(Decimal(10).pow(27, scale: 0, rounding: .down) == dec("1000000000000000000000000000"))
+    #expect(Decimal(10).checkedPow(28, scale: 0, rounding: .down) == nil)
+    #expect(Decimal(10).checkedPow(27, scale: 1, rounding: .down) == nil)
+    #expect(dec("9999999999999999999999999999").checkedPow(35000, scale: 0, rounding: .down) == nil)
+    #expect(dec("-1").pow(34999, scale: 0, rounding: .down) == Decimal(-1))
+    #expect(f"{dec("1.000000000000000000000000001").pow(35000, scale: 27, rounding: .halfEven)}" == "1.000000000000000000000035000")
+}

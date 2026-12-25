@@ -180,6 +180,7 @@ standard_modules! {
         "decimal/decimal",
         "decimal/arithmetic",
         "decimal/convert",
+        "decimal/power",
         "decimal/limbs",
         "decimal/decimal_tests",
     ],

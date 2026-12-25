@@ -18,7 +18,7 @@ right where an old RFC differs.
 | [Dates, numbers and texts in the language of the reader](open/localization.md) | Paused | Put aside by Ryan on 25 December 2026. Only stage 0 is built: the linker drops unused code. Its numbers, dates and money are now the RFC below. |
 | [Arithmetic operators for number types of the library](open/operators-for-library-types.md) | Implemented, except the mixed forms | On `main` since 25 December 2026. Four standard traits give `+`, `-`, `*`, `/` and `%` to structs, as `Comparable` gives `<`. Mixed forms such as `wait * 3` wait for another look. Not checked on Linux x64. |
 | [Numbers, dates and money in the format of the reader](open/locale-formats.md) | Accepted | Accepted on 25 December 2026. Ryan wants to look at it again before it is built. A module `intl` around ICU4X, without translated texts. Nothing is built. |
-| [Exact decimals of a fixed size, and money that knows its currency](open/decimal-and-money.md) | Being built | `Decimal` and the module `money` are on `main` since 25 December 2026. Literals and database columns are not started. Needs a look at how `Decimal` comes into scope without an import. Not checked on Linux x64. |
+| [Exact decimals of a fixed size, and money that knows its currency](open/decimal-and-money.md) | Being built | `Decimal` and the module `money` are on `main` since 25 December 2026. Literals and database columns are not started. Not checked on Linux x64. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

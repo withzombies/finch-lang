@@ -4,6 +4,7 @@
 Python's module is an implementation that Finch does not share code with.
 The script writes the cases, builds a Finch program that answers them, and
 compares every answer as text, so a missing or extra zero is a failure too.
+Powers are calculated exactly in Python and rounded once, as Finch does.
 
     python3 -I scripts/test-decimal.py            # 200,000 cases
     python3 -I scripts/test-decimal.py --cases 5000 --seed 7
@@ -114,6 +115,7 @@ func answer(_ p: [String]) -> String {
         case "div" => show(a.checkedDiv(by: dec(p[2]), scale: int(p[3]), rounding: mode(p[4])))
         case "int" => whole(a, mode(p[2]))
         case "norm" => f"{a.normalized()} {(-a).abs() == a.abs()}"
+        case "pow" => show(a.checkedPow(int(p[2]), scale: int(p[3]), rounding: mode(p[4])))
         case _ => aboutMoney(p)
     }
 }
@@ -192,7 +194,7 @@ def shares(units, ratios):
 def one_case(rng):
     a, b = some_decimal(rng), some_decimal(rng)
     x, y = Decimal(a), Decimal(b)
-    kind = rng.choice(["add", "sub", "mul", "cmp", "same", "round", "div", "int", "norm", "mround", "alloc", "minor"])
+    kind = rng.choice(["add", "sub", "mul", "cmp", "same", "round", "div", "int", "norm", "pow", "mround", "alloc", "minor"])
     scale, mode = rng.choice([0, 2, 2, 4, 10, 28]), rng.choice(list(MODES))
     unit = Decimal(1).scaleb(-scale)
     if kind == "add":
@@ -225,6 +227,18 @@ def one_case(rng):
             number //= 10
             places -= 1
         return f"norm {a}", text(number, places, x < 0) + " true"
+    if kind == "pow":
+        # Mostly numbers near one, as for interest, and now and then a long one.
+        if rng.random() < 0.6:
+            a = text(10**9 + rng.randrange(-(10**7), 10**8), 9, False)
+        exponent = rng.choice([0, 1, 2, 3, 12, 12, 24, 60, 360, rng.randint(0, 40), rng.randint(0, 2000)])
+        with decimal.localcontext() as exact:
+            # Room for the exact power and for 28 more places when it is rounded.
+            exact.prec = 30 * max(exponent, 1) + 100
+            exact.Emax = decimal.MAX_EMAX
+            power = Decimal(a) ** exponent if exponent else Decimal(1)
+            rounded = power.quantize(unit, rounding=MODES[mode]) if power.adjusted() < 60 else None
+        return f"pow {a} {exponent} {scale} {mode}", "nil" if rounded is None else at_scale(rounded)
     code = rng.choice(list(CURRENCIES))
     digits = CURRENCIES[code]
     if kind == "mround":

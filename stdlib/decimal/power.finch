@@ -1,0 +1,61 @@
+// Raise a `Decimal` to a whole power and round the result once, as for
+// interest that is added every month.
+//
+// ```finch
+// func main() -> Result<Void, DecimalError> {
+//     // 5 % a year, added monthly, for one year.
+//     let monthly = Decimal(1) + (Decimal.parse("0.05")?).div(by: Decimal(12), scale: 10, rounding: .halfEven)
+//     let growth = monthly.pow(12, scale: 8, rounding: .halfEven)
+//     precondition(f"{growth}" == "1.05116190")
+//     precondition(Decimal(2).pow(10, scale: 0, rounding: .down) == Decimal(1024))
+//     precondition(Decimal(10).checkedPow(28, scale: 0, rounding: .down) == nil)
+//     return .ok(())
+// }
+// ```
+
+import bignum
+
+impl Decimal {
+    /// The largest exponent of `pow`. An exact power of a number with 28
+    /// places then has 980,000 places, which `bignum` can still round.
+    pub static let maxExponent: Int = 35_000
+
+    /// The number multiplied by itself `exponent` times, rounded to `scale`
+    /// places. The power is calculated exactly and rounded once at the
+    /// end, so no step in between loses a digit. A power of 0 is 1. `nil`
+    /// if the result needs more than 28 digits with that many places.
+    /// Stops the program unless `exponent` is 0 to 35,000 and `scale` is
+    /// 0 to 28.
+    pub func checkedPow(_ exponent: Int, scale: Int, rounding: bignum.RoundingMode) -> Decimal? {
+        precondition(exponent >= 0 && exponent <= Decimal.maxExponent)
+        precondition(scale >= 0 && scale <= Decimal.maxDigits)
+        // From 1 on, a power only grows, so one that has left 28 digits
+        // behind will not come back. This keeps the whole numbers small.
+        let grows = self.abs() >= Decimal(1)
+        // 10^28, the first number of 29 digits.
+        let limit = bignum.BigDecimal.fromInt(10_000_000_000) * bignum.BigDecimal.fromInt(1_000_000_000_000_000_000)
+        var result = bignum.BigDecimal.one()
+        var square = self.toBig()
+        var left = exponent
+        while left > 0 {
+            if left % 2 == 1 {
+                guard let next = result.checkedMultiply(square) else { return nil }
+                result = next
+            }
+            left /= 2
+            if left == 0 { break }
+            if grows && (square.abs() >= limit || result.abs() >= limit) { return nil }
+            guard let next = square.checkedMultiply(square) else { return nil }
+            square = next
+        }
+        guard let rounded = result.checkedRound(scale: scale, mode: rounding) else { return nil }
+        return Decimal.fromBigScale(rounded)
+    }
+
+    /// The number multiplied by itself `exponent` times, rounded to `scale`
+    /// places. Stops the program if the result needs more than 28 digits
+    /// with that many places, as `*` does.
+    pub func pow(_ exponent: Int, scale: Int, rounding: bignum.RoundingMode) -> Decimal {
+        requireFit(self.checkedPow(exponent, scale: scale, rounding: rounding))
+    }
+}

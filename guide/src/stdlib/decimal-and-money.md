@@ -53,6 +53,8 @@ func main() -> Result<Void, DecimalError> {
 | Divide | `a.div(by: b, scale: 4, rounding: .halfEven)` | Stops the program, also for zero |
 | Divide, with a check | `a.checkedDiv(by: b, scale: 4, rounding: .down)` | `nil`, also for zero |
 | Round or add zeros | `a.round(scale: 2, mode: .halfEven)` | Stops the program |
+| A whole power | `a.pow(12, scale: 8, rounding: .halfEven)` | Stops the program |
+| A power, with a check | `a.checkedPow(12, scale: 8, rounding: .down)` | `nil` |
 
 There is no `/`. Most quotients have no end, such as a third, so a division
 names the number of places and the rounding. The modes are those of
@@ -63,6 +65,25 @@ func main() {
     let third = Decimal(10).div(by: Decimal(3), scale: 4, rounding: .halfEven)
     precondition(f"{third}" == "3.3333")
     precondition(Decimal(1).checkedDiv(by: Decimal(0), scale: 2, rounding: .down) == nil)
+}
+```
+
+### Powers
+
+`pow` multiplies a number by itself a whole number of times, exactly, and
+rounds once at the end. The exact `*` would run out of 28 digits after a
+few steps, and rounding every step would add up the errors. The exponent
+is 0 to 35,000.
+
+```finch
+func main() -> Result<Void, DecimalError> {
+    // 5 % a year, added every month, for one year.
+    let monthly = Decimal(1) + (Decimal.parse("0.05")?).div(by: Decimal(12), scale: 10, rounding: .halfEven)
+    let growth = monthly.pow(12, scale: 8, rounding: .halfEven)
+    precondition(f"{monthly} {growth}" == "1.0041666667 1.05116190")
+    precondition(Decimal(2).pow(10, scale: 0, rounding: .down) == Decimal(1024))
+    precondition(Decimal(10).checkedPow(28, scale: 0, rounding: .down) == nil)
+    return .ok(())
 }
 ```
 
@@ -182,7 +203,8 @@ func main() -> Result<Void, DecimalError> {
 
 There is nothing for interest, loans or other formulas of finance. Those
 need a rule for days, periods and rounding that differs from one contract
-to the next. Write them with `scaled(by:)` and `rounded`.
+to the next. Write them with `scaled(by:)`, [`Decimal.pow`](#powers) and
+`rounded`.
 
 ### Rounding is a decision
 
@@ -309,5 +331,6 @@ func main() -> Result<Void, JsonError> {
 
 `Decimal`, `Money` and `Currency` are plain values and can be sent to any
 task. No call waits, locks or keeps state. `+`, `-`, `*`, the comparisons,
-`round` and `toInt` allocate nothing. Dividing, shares and the conversions
-to and from a float or a `BigDecimal` go through `bignum` and allocate.
+`round` and `toInt` allocate nothing. Dividing, powers, shares and the
+conversions to and from a float or a `BigDecimal` go through `bignum` and
+allocate.
