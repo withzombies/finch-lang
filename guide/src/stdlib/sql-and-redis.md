@@ -150,6 +150,9 @@ With `execBatchTransactional` nothing stays, and it is faster too:
 | PostgreSQL | prepares once for 256 lists, one round trip for each | one round trip for up to 256 lists |
 | MySQL | prepares once for 256 lists, one round trip for each | the same |
 
+MySQL also prepares again when a parameter was `.float` in one list and has another type in a
+later one. The server would otherwise turn the later value into a `DOUBLE` and lose digits.
+
 Each connection also remembers its last 32 statements of up to 16 KiB. SQLite keeps them
 prepared. So write a statement once with placeholders, and do not put values into its text.
 
@@ -294,6 +297,13 @@ its WAL file grows as long as others write.
 MySQL `TEXT`, `VARCHAR` and `CHAR` columns arrive as `.text`. `BLOB`,
 `VARBINARY` and `BINARY` columns arrive as `.blob` with their bytes unchanged.
 
+Leave the character set of a MySQL session as it is. The driver always sends and expects UTF-8.
+After `SET NAMES latin1` the server would read your text as other letters and store those,
+without an error.
+
+A statement that is larger than the server's `max_allowed_packet` fails with `.connection` and
+the server's code 1153, and the server closes the connection.
+
 MySQL sometimes needs the password itself, for example on an account's first
 login after the server starts. With TLS, the driver sends it over the encrypted
 connection. Without TLS, it encrypts the password with a key from the server,
@@ -374,7 +384,10 @@ both give you `[0, 255]`. A binary result already contains the bytes.
 
 MySQL integers of every width become `.int`, with or without a sign, and so
 does `YEAR`. Only a `BIGINT UNSIGNED` above `Int.max` becomes `.text`, because
-no `Int` can hold it. `DATE`, `DATETIME`, `TIMESTAMP`, `TIME`, `DECIMAL` and
+no `Int` can hold it. The id of a new row is then missing: `lastInsertId` is `nil` for an
+id above `Int.max` and for a negative one. A `FLOAT` gives the number that you see in the MySQL
+client, such as `42.23`. Without parameters the server itself rounds a `FLOAT` to six digits,
+so `16777216` arrives as `16777200`. Use `DOUBLE` if that matters. `DATE`, `DATETIME`, `TIMESTAMP`, `TIME`, `DECIMAL` and
 `JSON` are `.text`, written as the MySQL client writes them. `BIT` and spatial
 values are `.blob`. A type that the driver does not know is a `.decode` error
 that names the column.
