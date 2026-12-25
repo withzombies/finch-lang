@@ -18,7 +18,7 @@ pub func qpackEncode(_ fields: [HeaderField]) -> [UInt8] {
     for field in fields {
         let name = field.name.lowercased()
         let value = field.value
-        match findStaticHeader(name, value, indices: 0..<99, entryAt: qpStaticEntry) {
+        match findStaticHeader(name, value, in: qpackStaticTable) {
             case let .exact(idx) if !field.isSecret => {
                 // Indexed Field Line (static): 1 1 Index(6+)
                 out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 6, flags: 192))
@@ -70,7 +70,7 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
                 return .err(.protocolError("QPACK dynamic table references are not supported"))
             }
             let (idx, nextPos) = hpackDecodeInt(block, offset: pos, prefixBits: 6)?
-            guard let entry = qpStaticEntry(idx) else {
+            guard let entry = qpackStaticTable.get(idx) else {
                 return .err(.protocolError("QPACK static index out of bounds"))
             }
             out = out.appending(entry)
@@ -81,7 +81,7 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
                 return .err(.protocolError("QPACK dynamic table name references are not supported"))
             }
             let (idx, p2) = hpackDecodeInt(block, offset: pos, prefixBits: 4)?
-            guard let entry = qpStaticEntry(idx) else {
+            guard let entry = qpackStaticTable.get(idx) else {
                 return .err(.protocolError("QPACK static name index out of bounds"))
             }
             if huffman.isNone && p2 < block.count && (Int(block[p2]) & 128) != 0 {
@@ -116,108 +116,105 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
 
 // Private helpers
 
-/// RFC 9204 Appendix A 99-entry QPACK static table (0-indexed `0...98`).
-func qpStaticEntry(_ index: Int) -> HeaderField? {
-    return match index {
-        case 0 => .some(HeaderField(name: ":authority", value: ""))
-        case 1 => .some(HeaderField(name: ":path", value: "/"))
-        case 2 => .some(HeaderField(name: "age", value: "0"))
-        case 3 => .some(HeaderField(name: "content-disposition", value: ""))
-        case 4 => .some(HeaderField(name: "content-length", value: "0"))
-        case 5 => .some(HeaderField(name: "cookie", value: ""))
-        case 6 => .some(HeaderField(name: "date", value: ""))
-        case 7 => .some(HeaderField(name: "etag", value: ""))
-        case 8 => .some(HeaderField(name: "if-modified-since", value: ""))
-        case 9 => .some(HeaderField(name: "if-none-match", value: ""))
-        case 10 => .some(HeaderField(name: "last-modified", value: ""))
-        case 11 => .some(HeaderField(name: "link", value: ""))
-        case 12 => .some(HeaderField(name: "location", value: ""))
-        case 13 => .some(HeaderField(name: "referer", value: ""))
-        case 14 => .some(HeaderField(name: "set-cookie", value: ""))
-        case 15 => .some(HeaderField(name: ":method", value: "CONNECT"))
-        case 16 => .some(HeaderField(name: ":method", value: "DELETE"))
-        case 17 => .some(HeaderField(name: ":method", value: "GET"))
-        case 18 => .some(HeaderField(name: ":method", value: "HEAD"))
-        case 19 => .some(HeaderField(name: ":method", value: "OPTIONS"))
-        case 20 => .some(HeaderField(name: ":method", value: "POST"))
-        case 21 => .some(HeaderField(name: ":method", value: "PUT"))
-        case 22 => .some(HeaderField(name: ":scheme", value: "http"))
-        case 23 => .some(HeaderField(name: ":scheme", value: "https"))
-        case 24 => .some(HeaderField(name: ":status", value: "103"))
-        case 25 => .some(HeaderField(name: ":status", value: "200"))
-        case 26 => .some(HeaderField(name: ":status", value: "304"))
-        case 27 => .some(HeaderField(name: ":status", value: "404"))
-        case 28 => .some(HeaderField(name: ":status", value: "503"))
-        case 29 => .some(HeaderField(name: "accept", value: "*/*"))
-        case 30 => .some(HeaderField(name: "accept", value: "application/dns-message"))
-        case 31 => .some(HeaderField(name: "accept-encoding", value: "gzip, deflate, br"))
-        case 32 => .some(HeaderField(name: "accept-ranges", value: "bytes"))
-        case 33 => .some(HeaderField(name: "access-control-allow-headers", value: "cache-control"))
-        case 34 => .some(HeaderField(name: "access-control-allow-headers", value: "content-type"))
-        case 35 => .some(HeaderField(name: "access-control-allow-origin", value: "*"))
-        case 36 => .some(HeaderField(name: "cache-control", value: "max-age=0"))
-        case 37 => .some(HeaderField(name: "cache-control", value: "max-age=2592000"))
-        case 38 => .some(HeaderField(name: "cache-control", value: "max-age=604800"))
-        case 39 => .some(HeaderField(name: "cache-control", value: "no-cache"))
-        case 40 => .some(HeaderField(name: "cache-control", value: "no-store"))
-        case 41 => .some(HeaderField(name: "cache-control", value: "public, max-age=31536000"))
-        case 42 => .some(HeaderField(name: "content-encoding", value: "br"))
-        case 43 => .some(HeaderField(name: "content-encoding", value: "gzip"))
-        case 44 => .some(HeaderField(name: "content-type", value: "application/dns-message"))
-        case 45 => .some(HeaderField(name: "content-type", value: "application/javascript"))
-        case 46 => .some(HeaderField(name: "content-type", value: "application/json"))
-        case 47 => .some(HeaderField(name: "content-type", value: "application/x-www-form-urlencoded"))
-        case 48 => .some(HeaderField(name: "content-type", value: "image/gif"))
-        case 49 => .some(HeaderField(name: "content-type", value: "image/jpeg"))
-        case 50 => .some(HeaderField(name: "content-type", value: "image/png"))
-        case 51 => .some(HeaderField(name: "content-type", value: "text/css"))
-        case 52 => .some(HeaderField(name: "content-type", value: "text/html; charset=utf-8"))
-        case 53 => .some(HeaderField(name: "content-type", value: "text/plain"))
-        case 54 => .some(HeaderField(name: "content-type", value: "text/plain;charset=utf-8"))
-        case 55 => .some(HeaderField(name: "range", value: "bytes=0-"))
-        case 56 => .some(HeaderField(name: "strict-transport-security", value: "max-age=31536000"))
-        case 57 => .some(HeaderField(name: "strict-transport-security", value: "max-age=31536000; includesubdomains"))
-        case 58 => .some(HeaderField(name: "strict-transport-security", value: "max-age=31536000; includesubdomains; preload"))
-        case 59 => .some(HeaderField(name: "vary", value: "accept-encoding"))
-        case 60 => .some(HeaderField(name: "vary", value: "origin"))
-        case 61 => .some(HeaderField(name: "x-content-type-options", value: "nosniff"))
-        case 62 => .some(HeaderField(name: "x-xss-protection", value: "1; mode=block"))
-        case 63 => .some(HeaderField(name: ":status", value: "100"))
-        case 64 => .some(HeaderField(name: ":status", value: "204"))
-        case 65 => .some(HeaderField(name: ":status", value: "206"))
-        case 66 => .some(HeaderField(name: ":status", value: "302"))
-        case 67 => .some(HeaderField(name: ":status", value: "400"))
-        case 68 => .some(HeaderField(name: ":status", value: "403"))
-        case 69 => .some(HeaderField(name: ":status", value: "421"))
-        case 70 => .some(HeaderField(name: ":status", value: "425"))
-        case 71 => .some(HeaderField(name: ":status", value: "500"))
-        case 72 => .some(HeaderField(name: "accept-language", value: ""))
-        case 73 => .some(HeaderField(name: "access-control-allow-credentials", value: "FALSE"))
-        case 74 => .some(HeaderField(name: "access-control-allow-credentials", value: "TRUE"))
-        case 75 => .some(HeaderField(name: "access-control-allow-headers", value: "*"))
-        case 76 => .some(HeaderField(name: "access-control-allow-methods", value: "get"))
-        case 77 => .some(HeaderField(name: "access-control-allow-methods", value: "get, post, options"))
-        case 78 => .some(HeaderField(name: "access-control-allow-methods", value: "options"))
-        case 79 => .some(HeaderField(name: "access-control-expose-headers", value: "content-length"))
-        case 80 => .some(HeaderField(name: "access-control-request-headers", value: "content-type"))
-        case 81 => .some(HeaderField(name: "access-control-request-method", value: "get"))
-        case 82 => .some(HeaderField(name: "access-control-request-method", value: "post"))
-        case 83 => .some(HeaderField(name: "alt-svc", value: "clear"))
-        case 84 => .some(HeaderField(name: "authorization", value: ""))
-        case 85 => .some(HeaderField(name: "content-security-policy", value: "script-src 'none'; object-src 'none'; base-uri 'none'"))
-        case 86 => .some(HeaderField(name: "early-data", value: "1"))
-        case 87 => .some(HeaderField(name: "expect-ct", value: ""))
-        case 88 => .some(HeaderField(name: "forwarded", value: ""))
-        case 89 => .some(HeaderField(name: "if-range", value: ""))
-        case 90 => .some(HeaderField(name: "origin", value: ""))
-        case 91 => .some(HeaderField(name: "purpose", value: "prefetch"))
-        case 92 => .some(HeaderField(name: "server", value: ""))
-        case 93 => .some(HeaderField(name: "timing-allow-origin", value: "*"))
-        case 94 => .some(HeaderField(name: "upgrade-insecure-requests", value: "1"))
-        case 95 => .some(HeaderField(name: "user-agent", value: ""))
-        case 96 => .some(HeaderField(name: "x-forwarded-for", value: ""))
-        case 97 => .some(HeaderField(name: "x-frame-options", value: "deny"))
-        case 98 => .some(HeaderField(name: "x-frame-options", value: "sameorigin"))
-        case _ => nil
-    }
-}
+/// The static table of RFC 9204 Appendix A. QPACK numbers its entries from 0.
+let qpackStaticTable = [
+    HeaderField(name: ":authority", value: ""),
+    HeaderField(name: ":path", value: "/"),
+    HeaderField(name: "age", value: "0"),
+    HeaderField(name: "content-disposition", value: ""),
+    HeaderField(name: "content-length", value: "0"),
+    HeaderField(name: "cookie", value: ""),
+    HeaderField(name: "date", value: ""),
+    HeaderField(name: "etag", value: ""),
+    HeaderField(name: "if-modified-since", value: ""),
+    HeaderField(name: "if-none-match", value: ""),
+    HeaderField(name: "last-modified", value: ""),
+    HeaderField(name: "link", value: ""),
+    HeaderField(name: "location", value: ""),
+    HeaderField(name: "referer", value: ""),
+    HeaderField(name: "set-cookie", value: ""),
+    HeaderField(name: ":method", value: "CONNECT"),
+    HeaderField(name: ":method", value: "DELETE"),
+    HeaderField(name: ":method", value: "GET"),
+    HeaderField(name: ":method", value: "HEAD"),
+    HeaderField(name: ":method", value: "OPTIONS"),
+    HeaderField(name: ":method", value: "POST"),
+    HeaderField(name: ":method", value: "PUT"),
+    HeaderField(name: ":scheme", value: "http"),
+    HeaderField(name: ":scheme", value: "https"),
+    HeaderField(name: ":status", value: "103"),
+    HeaderField(name: ":status", value: "200"),
+    HeaderField(name: ":status", value: "304"),
+    HeaderField(name: ":status", value: "404"),
+    HeaderField(name: ":status", value: "503"),
+    HeaderField(name: "accept", value: "*/*"),
+    HeaderField(name: "accept", value: "application/dns-message"),
+    HeaderField(name: "accept-encoding", value: "gzip, deflate, br"),
+    HeaderField(name: "accept-ranges", value: "bytes"),
+    HeaderField(name: "access-control-allow-headers", value: "cache-control"),
+    HeaderField(name: "access-control-allow-headers", value: "content-type"),
+    HeaderField(name: "access-control-allow-origin", value: "*"),
+    HeaderField(name: "cache-control", value: "max-age=0"),
+    HeaderField(name: "cache-control", value: "max-age=2592000"),
+    HeaderField(name: "cache-control", value: "max-age=604800"),
+    HeaderField(name: "cache-control", value: "no-cache"),
+    HeaderField(name: "cache-control", value: "no-store"),
+    HeaderField(name: "cache-control", value: "public, max-age=31536000"),
+    HeaderField(name: "content-encoding", value: "br"),
+    HeaderField(name: "content-encoding", value: "gzip"),
+    HeaderField(name: "content-type", value: "application/dns-message"),
+    HeaderField(name: "content-type", value: "application/javascript"),
+    HeaderField(name: "content-type", value: "application/json"),
+    HeaderField(name: "content-type", value: "application/x-www-form-urlencoded"),
+    HeaderField(name: "content-type", value: "image/gif"),
+    HeaderField(name: "content-type", value: "image/jpeg"),
+    HeaderField(name: "content-type", value: "image/png"),
+    HeaderField(name: "content-type", value: "text/css"),
+    HeaderField(name: "content-type", value: "text/html; charset=utf-8"),
+    HeaderField(name: "content-type", value: "text/plain"),
+    HeaderField(name: "content-type", value: "text/plain;charset=utf-8"),
+    HeaderField(name: "range", value: "bytes=0-"),
+    HeaderField(name: "strict-transport-security", value: "max-age=31536000"),
+    HeaderField(name: "strict-transport-security", value: "max-age=31536000; includesubdomains"),
+    HeaderField(name: "strict-transport-security", value: "max-age=31536000; includesubdomains; preload"),
+    HeaderField(name: "vary", value: "accept-encoding"),
+    HeaderField(name: "vary", value: "origin"),
+    HeaderField(name: "x-content-type-options", value: "nosniff"),
+    HeaderField(name: "x-xss-protection", value: "1; mode=block"),
+    HeaderField(name: ":status", value: "100"),
+    HeaderField(name: ":status", value: "204"),
+    HeaderField(name: ":status", value: "206"),
+    HeaderField(name: ":status", value: "302"),
+    HeaderField(name: ":status", value: "400"),
+    HeaderField(name: ":status", value: "403"),
+    HeaderField(name: ":status", value: "421"),
+    HeaderField(name: ":status", value: "425"),
+    HeaderField(name: ":status", value: "500"),
+    HeaderField(name: "accept-language", value: ""),
+    HeaderField(name: "access-control-allow-credentials", value: "FALSE"),
+    HeaderField(name: "access-control-allow-credentials", value: "TRUE"),
+    HeaderField(name: "access-control-allow-headers", value: "*"),
+    HeaderField(name: "access-control-allow-methods", value: "get"),
+    HeaderField(name: "access-control-allow-methods", value: "get, post, options"),
+    HeaderField(name: "access-control-allow-methods", value: "options"),
+    HeaderField(name: "access-control-expose-headers", value: "content-length"),
+    HeaderField(name: "access-control-request-headers", value: "content-type"),
+    HeaderField(name: "access-control-request-method", value: "get"),
+    HeaderField(name: "access-control-request-method", value: "post"),
+    HeaderField(name: "alt-svc", value: "clear"),
+    HeaderField(name: "authorization", value: ""),
+    HeaderField(name: "content-security-policy", value: "script-src 'none'; object-src 'none'; base-uri 'none'"),
+    HeaderField(name: "early-data", value: "1"),
+    HeaderField(name: "expect-ct", value: ""),
+    HeaderField(name: "forwarded", value: ""),
+    HeaderField(name: "if-range", value: ""),
+    HeaderField(name: "origin", value: ""),
+    HeaderField(name: "purpose", value: "prefetch"),
+    HeaderField(name: "server", value: ""),
+    HeaderField(name: "timing-allow-origin", value: "*"),
+    HeaderField(name: "upgrade-insecure-requests", value: "1"),
+    HeaderField(name: "user-agent", value: ""),
+    HeaderField(name: "x-forwarded-for", value: ""),
+    HeaderField(name: "x-frame-options", value: "deny"),
+    HeaderField(name: "x-frame-options", value: "sameorigin"),
+]

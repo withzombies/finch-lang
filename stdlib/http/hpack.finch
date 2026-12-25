@@ -21,12 +21,12 @@ pub func hpackEncode(_ fields: [HeaderField]) -> [UInt8] {
         let name = field.name.lowercased()
         let value = field.value
         let literal = if field.isSecret { 16 } else { 0 }
-        match findStaticHeader(name, value, indices: 1..<62, entryAt: hpStaticEntry) {
-            case let .exact(idx) if !field.isSecret => {
-                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 7, flags: 128))
+        match findStaticHeader(name, value, in: hpackStaticTable) {
+            case let .exact(row) if !field.isSecret => {
+                out = out.appending(contentsOf: hpackEncodeInt(row + 1, prefixBits: 7, flags: 128))
             }
-            case let .exact(idx) | .nameOnly(idx) => {
-                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: literal))
+            case let .exact(row) | .nameOnly(row) => {
+                out = out.appending(contentsOf: hpackEncodeInt(row + 1, prefixBits: 4, flags: literal))
                 out = out.appending(contentsOf: hpEncodeString(value))
             }
             case .missing => {
@@ -199,13 +199,10 @@ impl HpackDecoder {
         if index <= 0 {
             return .err(.protocolError("HPACK index must be >= 1"))
         }
-        if index <= 61 {
-            guard let entry = hpStaticEntry(index) else {
-                return .err(.protocolError("HPACK static index out of bounds"))
-            }
-            return .ok(entry)
+        if index <= hpackStaticTable.count {
+            return .ok(hpackStaticTable[index - 1])
         }
-        let dynIdx = index - 62
+        let dynIdx = index - hpackStaticTable.count - 1
         let count = self.entries.count - self.head
         if dynIdx >= count {
             return .err(.protocolError("HPACK dynamic index out of bounds"))
@@ -391,76 +388,72 @@ func hpDecodeString(_ bytes: [UInt8], offset: Int, tables: HuffmanTables? = nil)
     return .ok((s, dataStart + strLen))
 }
 
-/// RFC 7541 Appendix A 61-entry HPACK static table (1-indexed `1...61`).
-func hpStaticEntry(_ index: Int) -> HeaderField? {
-    return match index {
-        case 1 => .some(HeaderField(name: ":authority", value: ""))
-        case 2 => .some(HeaderField(name: ":method", value: "GET"))
-        case 3 => .some(HeaderField(name: ":method", value: "POST"))
-        case 4 => .some(HeaderField(name: ":path", value: "/"))
-        case 5 => .some(HeaderField(name: ":path", value: "/index.html"))
-        case 6 => .some(HeaderField(name: ":scheme", value: "http"))
-        case 7 => .some(HeaderField(name: ":scheme", value: "https"))
-        case 8 => .some(HeaderField(name: ":status", value: "200"))
-        case 9 => .some(HeaderField(name: ":status", value: "204"))
-        case 10 => .some(HeaderField(name: ":status", value: "206"))
-        case 11 => .some(HeaderField(name: ":status", value: "304"))
-        case 12 => .some(HeaderField(name: ":status", value: "400"))
-        case 13 => .some(HeaderField(name: ":status", value: "404"))
-        case 14 => .some(HeaderField(name: ":status", value: "500"))
-        case 15 => .some(HeaderField(name: "accept-charset", value: ""))
-        case 16 => .some(HeaderField(name: "accept-encoding", value: "gzip, deflate"))
-        case 17 => .some(HeaderField(name: "accept-language", value: ""))
-        case 18 => .some(HeaderField(name: "accept-ranges", value: ""))
-        case 19 => .some(HeaderField(name: "accept", value: ""))
-        case 20 => .some(HeaderField(name: "access-control-allow-origin", value: ""))
-        case 21 => .some(HeaderField(name: "age", value: ""))
-        case 22 => .some(HeaderField(name: "allow", value: ""))
-        case 23 => .some(HeaderField(name: "authorization", value: ""))
-        case 24 => .some(HeaderField(name: "cache-control", value: ""))
-        case 25 => .some(HeaderField(name: "content-disposition", value: ""))
-        case 26 => .some(HeaderField(name: "content-encoding", value: ""))
-        case 27 => .some(HeaderField(name: "content-language", value: ""))
-        case 28 => .some(HeaderField(name: "content-length", value: ""))
-        case 29 => .some(HeaderField(name: "content-location", value: ""))
-        case 30 => .some(HeaderField(name: "content-range", value: ""))
-        case 31 => .some(HeaderField(name: "content-type", value: ""))
-        case 32 => .some(HeaderField(name: "cookie", value: ""))
-        case 33 => .some(HeaderField(name: "date", value: ""))
-        case 34 => .some(HeaderField(name: "etag", value: ""))
-        case 35 => .some(HeaderField(name: "expect", value: ""))
-        case 36 => .some(HeaderField(name: "expires", value: ""))
-        case 37 => .some(HeaderField(name: "from", value: ""))
-        case 38 => .some(HeaderField(name: "host", value: ""))
-        case 39 => .some(HeaderField(name: "if-match", value: ""))
-        case 40 => .some(HeaderField(name: "if-modified-since", value: ""))
-        case 41 => .some(HeaderField(name: "if-none-match", value: ""))
-        case 42 => .some(HeaderField(name: "if-range", value: ""))
-        case 43 => .some(HeaderField(name: "if-unmodified-since", value: ""))
-        case 44 => .some(HeaderField(name: "last-modified", value: ""))
-        case 45 => .some(HeaderField(name: "link", value: ""))
-        case 46 => .some(HeaderField(name: "location", value: ""))
-        case 47 => .some(HeaderField(name: "max-forwards", value: ""))
-        case 48 => .some(HeaderField(name: "proxy-authenticate", value: ""))
-        case 49 => .some(HeaderField(name: "proxy-authorization", value: ""))
-        case 50 => .some(HeaderField(name: "range", value: ""))
-        case 51 => .some(HeaderField(name: "referer", value: ""))
-        case 52 => .some(HeaderField(name: "refresh", value: ""))
-        case 53 => .some(HeaderField(name: "retry-after", value: ""))
-        case 54 => .some(HeaderField(name: "server", value: ""))
-        case 55 => .some(HeaderField(name: "set-cookie", value: ""))
-        case 56 => .some(HeaderField(name: "strict-transport-security", value: ""))
-        case 57 => .some(HeaderField(name: "transfer-encoding", value: ""))
-        case 58 => .some(HeaderField(name: "user-agent", value: ""))
-        case 59 => .some(HeaderField(name: "vary", value: ""))
-        case 60 => .some(HeaderField(name: "via", value: ""))
-        case 61 => .some(HeaderField(name: "www-authenticate", value: ""))
-        case _ => nil
-    }
-}
+/// The static table of RFC 7541 Appendix A. HPACK numbers its entries from 1.
+let hpackStaticTable = [
+    HeaderField(name: ":authority", value: ""),
+    HeaderField(name: ":method", value: "GET"),
+    HeaderField(name: ":method", value: "POST"),
+    HeaderField(name: ":path", value: "/"),
+    HeaderField(name: ":path", value: "/index.html"),
+    HeaderField(name: ":scheme", value: "http"),
+    HeaderField(name: ":scheme", value: "https"),
+    HeaderField(name: ":status", value: "200"),
+    HeaderField(name: ":status", value: "204"),
+    HeaderField(name: ":status", value: "206"),
+    HeaderField(name: ":status", value: "304"),
+    HeaderField(name: ":status", value: "400"),
+    HeaderField(name: ":status", value: "404"),
+    HeaderField(name: ":status", value: "500"),
+    HeaderField(name: "accept-charset", value: ""),
+    HeaderField(name: "accept-encoding", value: "gzip, deflate"),
+    HeaderField(name: "accept-language", value: ""),
+    HeaderField(name: "accept-ranges", value: ""),
+    HeaderField(name: "accept", value: ""),
+    HeaderField(name: "access-control-allow-origin", value: ""),
+    HeaderField(name: "age", value: ""),
+    HeaderField(name: "allow", value: ""),
+    HeaderField(name: "authorization", value: ""),
+    HeaderField(name: "cache-control", value: ""),
+    HeaderField(name: "content-disposition", value: ""),
+    HeaderField(name: "content-encoding", value: ""),
+    HeaderField(name: "content-language", value: ""),
+    HeaderField(name: "content-length", value: ""),
+    HeaderField(name: "content-location", value: ""),
+    HeaderField(name: "content-range", value: ""),
+    HeaderField(name: "content-type", value: ""),
+    HeaderField(name: "cookie", value: ""),
+    HeaderField(name: "date", value: ""),
+    HeaderField(name: "etag", value: ""),
+    HeaderField(name: "expect", value: ""),
+    HeaderField(name: "expires", value: ""),
+    HeaderField(name: "from", value: ""),
+    HeaderField(name: "host", value: ""),
+    HeaderField(name: "if-match", value: ""),
+    HeaderField(name: "if-modified-since", value: ""),
+    HeaderField(name: "if-none-match", value: ""),
+    HeaderField(name: "if-range", value: ""),
+    HeaderField(name: "if-unmodified-since", value: ""),
+    HeaderField(name: "last-modified", value: ""),
+    HeaderField(name: "link", value: ""),
+    HeaderField(name: "location", value: ""),
+    HeaderField(name: "max-forwards", value: ""),
+    HeaderField(name: "proxy-authenticate", value: ""),
+    HeaderField(name: "proxy-authorization", value: ""),
+    HeaderField(name: "range", value: ""),
+    HeaderField(name: "referer", value: ""),
+    HeaderField(name: "refresh", value: ""),
+    HeaderField(name: "retry-after", value: ""),
+    HeaderField(name: "server", value: ""),
+    HeaderField(name: "set-cookie", value: ""),
+    HeaderField(name: "strict-transport-security", value: ""),
+    HeaderField(name: "transfer-encoding", value: ""),
+    HeaderField(name: "user-agent", value: ""),
+    HeaderField(name: "vary", value: ""),
+    HeaderField(name: "via", value: ""),
+    HeaderField(name: "www-authenticate", value: ""),
+]
 
-// HPACK numbers entries from 1, QPACK from 0. Neither table needs a
-// sentinel index. Only the two cases that reference a row carry an index.
+// A row of a static table, counted from 0.
 enum StaticHeaderMatch {
     case exact(Int)
     case nameOnly(Int)
@@ -468,12 +461,11 @@ enum StaticHeaderMatch {
 }
 
 func findStaticHeader(
-    _ name: String, _ value: String,
-    indices: Range<Int>, entryAt: (Int) -> HeaderField?
+    _ name: String, _ value: String, in table: [HeaderField]
 ) -> StaticHeaderMatch {
     var first: Int? = nil
-    for i in indices {
-        guard let entry = entryAt(i) else { continue }
+    for i in 0..<table.count {
+        let entry = table[i]
         if entry.name != name { continue }
         if entry.value == value { return .exact(i) }
         if first.isNone { first = .some(i) }

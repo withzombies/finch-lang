@@ -171,8 +171,7 @@ pub fn run_module_passes(
 fn prepare(module: &MirModule, func: &mut MirFunction, optimize: bool) -> CursorSroaStats {
     handoff::publish_initial_state(module, func);
     if optimize {
-        let stats = run_cursor_sroa(module, func);
-        stats
+        run_cursor_sroa(module, func)
     } else {
         CursorSroaStats::default()
     }

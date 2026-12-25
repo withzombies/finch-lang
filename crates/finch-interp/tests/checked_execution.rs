@@ -197,9 +197,15 @@ fn rejects_reads_from_each_non_live_state() {
 fn checks_real_claims_even_when_the_slots_look_balanced() {
     for retains in 0..=2 {
         let mut b = start();
-        let x = b.new_temp(MirType::String, None, S);
-        let y = b.new_temp(MirType::String, None, S);
-        b.assign(x, Rvalue::Use(Operand::const_str("owner")), S);
+        // Nobody counts a constant, so make the list here.
+        let list = MirType::Array(Box::new(MirType::i64()));
+        let x = b.new_temp(list.clone(), None, S);
+        let y = b.new_temp(list, None, S);
+        let made = Rvalue::Aggregate {
+            kind: AggregateKind::Array(MirType::i64()),
+            operands: vec![Operand::const_i64(1)],
+        };
+        b.assign(x, made, S);
         for _ in 0..retains {
             b.rc_inc(x, S);
         }
