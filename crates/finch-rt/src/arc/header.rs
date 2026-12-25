@@ -535,7 +535,7 @@ pub(crate) enum RcDecStep {
 /// # Safety
 /// If `obj` is non-null, the caller transfers one owned strong claim on `obj`.
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
-#[inline]
+#[inline(always)]
 #[cfg_attr(
     kani,
     kani::requires(crate::kani_proofs::arc::releasable_or_empty(obj))
@@ -588,7 +588,9 @@ pub(crate) unsafe fn rc_dec_step_kernel(obj: *mut ObjHeader, check_cyclic: bool)
 /// # Safety
 /// If `obj` is non-null, the caller transfers one owned strong claim on `obj`.
 // KANI: proof_arc_release_dispatch
-#[inline]
+// Each release runs this. As a function of its own it costs up to 20% in a
+// loop that makes small lists, and `check_cyclic` is known at each caller.
+#[inline(always)]
 unsafe fn rc_dec_impl(obj: *mut ObjHeader, check_cyclic: bool) {
     // SAFETY: Caller transfers one owned strong claim on `obj`.
     // KANI: proof_arc_release_dispatch

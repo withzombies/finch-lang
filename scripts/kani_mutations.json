@@ -5022,7 +5022,7 @@
     "id": "constant-replaces-the-first",
     "path": "crates/finch-rt/src/arc/constant.rs",
     "before": "            .compare_exchange(empty, made, Ordering::Release, Ordering::Relaxed)",
-    "after": "            .compare_exchange(empty.max((*slot).load(Ordering::Relaxed)), made, Ordering::Release, Ordering::Relaxed)",
+    "after": "            .compare_exchange((*slot).load(Ordering::Relaxed), made, Ordering::Release, Ordering::Relaxed)",
     "harness": "kani_proofs::publication::proof_constant_publication",
     "expect": "the first constant stays"
   },
