@@ -1,0 +1,149 @@
+// Which rule refused a row, for the tables and rules that violation_tests.finch does not have.
+// A link names the test that a case is adapted from.
+
+import sql
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_stmt_cache_test.go#L318
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/error_test.go#L163
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/error.rs#L22
+@Test
+func sqliteAForeignKeyKeepsItsSortWithEveryAction() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    for action in ["", "ON DELETE RESTRICT ON UPDATE RESTRICT", "ON DELETE NO ACTION", "ON DELETE SET DEFAULT ON UPDATE SET DEFAULT"] {
+        _ = db.execBatch(f"""
+            CREATE TABLE birds (id INTEGER PRIMARY KEY);
+            CREATE TABLE eggs (bird INT DEFAULT 99 REFERENCES birds (id) {action});
+            INSERT INTO birds VALUES (1);
+            INSERT INTO eggs VALUES (1);
+            """)?
+        for text in ["DELETE FROM birds", "UPDATE birds SET id = 2", "INSERT INTO eggs VALUES (7)"] {
+            let violation = slViolation(db, text)
+            #expect(violation.sort == .foreignKey && violation.text == "FOREIGN KEY constraint failed (SQLite error 19)")
+            #expect(violation.table.isNone && violation.columns.isEmpty && violation.name.isNone)
+        }
+        #expect(cellsOf(db, "SELECT id, bird FROM birds, eggs") == .ok([[.int(1), .int(1)]]))
+        _ = db.execBatch("DROP TABLE eggs; DROP TABLE birds")?
+    }
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/row.rs#L620
+@Test
+func sqliteTheTextOfATriggerIsNotTakenForAConstraint() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("""
+        CREATE TABLE t (n INT);
+        CREATE TRIGGER stops BEFORE INSERT ON t WHEN new.n = 1 BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: x.y'); END;
+        CREATE TRIGGER fails AFTER INSERT ON t WHEN new.n = 2 BEGIN SELECT RAISE(FAIL, 'enough'); END;
+        CREATE TRIGGER skips BEFORE INSERT ON t WHEN new.n = 3 BEGIN SELECT RAISE(IGNORE); END;
+        """)?
+    let looksUnique = slViolation(db, "INSERT INTO t VALUES (1)")
+    #expect(looksUnique.sort == .other && looksUnique.table.isNone && looksUnique.columns.isEmpty)
+    // FAIL keeps the rows before it, and the row itself. None of them comes back.
+    #expect(slViolation(db, "INSERT INTO t VALUES (10), (2), (11) RETURNING n").text == "enough (SQLite error 19)")
+    #expect(cellsOf(db, "SELECT n FROM t") == .ok([[.int(10)], [.int(2)]]))
+    let skipped = db.query("INSERT INTO t VALUES (3) RETURNING n", params: [])?
+    #expect(skipped.rows.isEmpty && skipped.rowsAffected == 0 && skipped.lastInsertId.isNone)
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1929
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/error_test.go#L265
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/20.statement.run.js#L83
+@Test
+func sqliteTableWithoutRowIdNamesItsKey() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (a TEXT, b INT, PRIMARY KEY (a, b)) WITHOUT ROWID; INSERT INTO t VALUES ('x', 1)")?
+    let twice = slViolation(db, "INSERT INTO t VALUES ('x', 1)")
+    #expect(twice.sort == .unique && twice.table == .some("t") && twice.columns == ["a", "b"])
+    // Only such a table refuses NULL in its key.
+    let null = slViolation(db, "INSERT INTO t VALUES (NULL, 1)")
+    #expect(null.sort == .notNull && null.columns == ["a"])
+    let replaced = db.query("INSERT OR REPLACE INTO t VALUES ('x', 1) RETURNING a, b", params: [])?
+    #expect(replaced.rowsAffected == 1 && replaced.lastInsertId.isNone && replaced.rows[0].values == [.text("x"), .int(1)])
+    #expect(cellsOf(db, "SELECT rowid FROM t") == .err(.syntax("no such column: rowid (SQLite error 1)")))
+    return .ok(())
+}
+
+@Test
+func sqliteGeneratedColumnsAreCheckedAndCannotBeWritten() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("""
+        CREATE TABLE t (a INT, twice INT GENERATED ALWAYS AS (a * 2) VIRTUAL, label TEXT AS ('n' || a) STORED UNIQUE,
+            CONSTRAINT small CHECK (twice < 100));
+        """)?
+    let stored: [[sql.SqlValue]] = [[.int(4), .int(8), .text("n4")]]
+    #expect(cellsOf(db, "INSERT INTO t VALUES (?) RETURNING *", [.int(4)]) == .ok(stored))
+    let same = slViolation(db, "INSERT INTO t (a) VALUES (4)")
+    #expect(same.sort == .unique && same.columns == ["label"])
+    let large = slViolation(db, "UPDATE t SET a = 50")
+    #expect(large.sort == .check && large.name == .some("small"))
+    for text in ["INSERT INTO t (a, twice) VALUES (5, 1)", "UPDATE t SET label = 'x'"] {
+        guard case let .err(.syntax(problem)) = db.execute(text, params: []) else {
+            #expect(false)
+            return .ok(())
+        }
+        #expect(problem.contains("generated column"))
+    }
+    #expect(cellsOf(db, "SELECT * FROM t") == .ok(stored))
+    return .ok(())
+}
+
+@Test
+func sqliteStrictTableConvertsOnlyWithoutALoss() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (i INT, r REAL, t TEXT, b BLOB, a ANY) STRICT")?
+    let row = "INSERT INTO t VALUES (?, ?, ?, ?, ?) RETURNING *"
+    #expect(cellsOf(db, row, [.text("12"), .int(1), .int(5), .blob([1]), .text("007")])
+        == .ok([[.int(12), .float(1.0), .text("5"), .blob([1]), .text("007")]]))
+    let refused: [(String, sql.SqlValue)] = [("i", .float(1.5)), ("i", .text("x")), ("r", .text("x")), ("t", .blob([0])), ("b", .text("x"))]
+    for (column, value) in refused {
+        guard case let .err(.constraint(violation)) = db.execute(f"INSERT INTO t ({column}) VALUES (?)", params: [value]) else {
+            #expect(false)
+            return .ok(())
+        }
+        #expect(violation.sort == .other && violation.text.contains(f"column t.{column}"))
+    }
+    #expect(cellsOf(db, "SELECT count(*) FROM t") == .ok([[.int(1)]]))
+    // The row id takes only whole numbers in every table.
+    _ = db.execBatch("CREATE TABLE keyed (id INTEGER PRIMARY KEY)")?
+    #expect(db.execute("INSERT INTO keyed VALUES (?)", params: [.text("x")]).err() == .some(.server("datatype mismatch (SQLite error 20)")))
+    return .ok(())
+}
+
+@Test
+func sqliteConstraintsWithUnusualNamesKeepThem() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("""
+        CREATE TABLE t (n TEXT CHECK (n <> ' constraint failed: '), CONSTRAINT "a: b, c.d" CHECK (length(n) < 30));
+        CREATE TABLE part (n INT, live INT);
+        CREATE UNIQUE INDEX one_live ON part (n) WHERE live;
+        CREATE UNIQUE INDEX "it's" ON part (abs(n)) WHERE live = 2;
+        INSERT INTO part VALUES (1, 1), (1, 0), (-5, 2);
+        """)?
+    #expect(slViolation(db, "INSERT INTO t VALUES (' constraint failed: ')").name == .some("n <> ' constraint failed: '"))
+    #expect(slViolation(db, "INSERT INTO t VALUES (hex(zeroblob(20)))").name == .some("a: b, c.d"))
+    let live = slViolation(db, "INSERT INTO part VALUES (1, 1)")
+    #expect(live.sort == .unique && live.table == .some("part") && live.columns == ["n"])
+    #expect(slViolation(db, "INSERT INTO part VALUES (5, 2)").name == .some("it's"))
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/error_test.go#L136
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/describe.rs#L327
+@Test
+func sqliteErrorsOfTheTextSayWhatIsWrong() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE foo (id INTEGER PRIMARY KEY)")?
+    let wrong = [
+        ("CREATE TABLE foo (id INTEGER PRIMARY KEY)", "table foo already exists"), ("SELECT 1 FROM not_found", "no such table: not_found"),
+        ("INSERT INTO foo (missing) VALUES (1)", "table foo has no column named missing"), ("SELECT missing FROM foo", "no such column: missing"),
+        ("INSERT INTO foo VALUES (1, 2)", "table foo has 1 columns but 2 values were supplied"), ("SELECT nope(1)", "no such function: nope"),
+    ]
+    for (text, problem) in wrong {
+        let error: sql.SqlError? = .some(.syntax(f"{problem} (SQLite error 1)"))
+        #expect(db.query(text, params: []).err() == error && db.execBatch(text).err() == error)
+        #expect(sql.execBatch(db, text, batch: [[]]).err() == error)
+    }
+    return .ok(())
+}

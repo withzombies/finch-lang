@@ -26,6 +26,8 @@ func violationOf(_ sort: Int, _ text: String) -> sql.Violation {
     return match sort {
         case 1 => sql.Violation(sort: .check, name: detail, text: msg)
         case 3 => sql.Violation(sort: .foreignKey, text: msg)
+        // SQLite builds ON DELETE RESTRICT and ON UPDATE RESTRICT from a trigger and says so.
+        case 7 if text == "FOREIGN KEY constraint failed" => sql.Violation(sort: .foreignKey, text: msg)
         case 5 => ofColumns(.notNull, detail ?? "", msg)
         // A primary key, a unique index and the row id.
         case 6 | 8 | 10 => ofColumns(.unique, detail ?? "", msg)
@@ -34,15 +36,15 @@ func violationOf(_ sort: Int, _ text: String) -> sql.Violation {
 }
 
 func ofColumns(_ sort: sql.ViolationSort, _ detail: String, _ msg: String) -> sql.Violation {
-    // An index on an expression has no columns to name.
+    // An index on an expression has no columns to name. This is the one name that SQLite quotes.
     if detail.hasPrefix("index '") && detail.hasSuffix("'") {
-        return sql.Violation(sort: sort, name: .some(detail.dropFirst(7).dropLast()), text: msg)
+        return sql.Violation(sort: sort, name: .some(detail.dropFirst(7).dropLast().replacing("''", with: "'")), text: msg)
     }
     var table: String? = nil
     var columns: [String] = []
     for part in detail.split(separator: ", ") {
         let names = part.split(separator: ".")
-        // SQLite quotes nothing, so a name with a dot or a comma has no clear end.
+        // Nothing is quoted here, so a name with a dot or a comma has no clear end.
         if names.count != 2 { return sql.Violation(sort: sort, text: msg) }
         table = .some(names[0])
         columns = columns.appending(names[1])
