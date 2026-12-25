@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use finch_abi::SupportedTarget;
 use finch_sema::{
@@ -17,7 +17,7 @@ use crate::inventory::FinchType;
 use crate::manifest::RustPackageConfig;
 use crate::shim_gen::ShimGenOptions;
 use crate::summary::{BindingPackageSummary, ExecutionMode, ParamOwnership};
-use crate::{GeneratedPackageBinding, generate_package_binding_from_dir};
+use crate::{CargoPolicy, GeneratedPackageBinding, generate_package_binding_from_dir};
 
 /// Converts a [`BindingPackageSummary`] produced by `finch-bindgen` into a
 /// [`finch_sema::ExternalModuleSummary`] ready for direct registration in
@@ -219,8 +219,9 @@ pub fn generate_rust_external_module(
     package_name: &str,
     rust_dep: &RustPackageConfig,
     target: SupportedTarget,
+    cargo: &CargoPolicy,
 ) -> Result<(GeneratedPackageBinding, ExternalModuleSummary), BindgenError> {
-    bind_package(manifest_dir, package_name, rust_dep, target, None)
+    bind_package(manifest_dir, package_name, rust_dep, target, None, cargo)
 }
 
 fn bind_package(
@@ -229,11 +230,13 @@ fn bind_package(
     rust_dep: &RustPackageConfig,
     target: SupportedTarget,
     finch_abi_path: Option<&Path>,
+    cargo: &CargoPolicy,
 ) -> Result<(GeneratedPackageBinding, ExternalModuleSummary), BindgenError> {
     let options = ShimGenOptions {
         manifest_dir: Some(manifest_dir.to_path_buf()),
         finch_abi_path: finch_abi_path.map(Path::to_path_buf),
         target_crate_ident: None,
+        cargo: cargo.clone(),
     };
     let binding = generate_package_binding_from_dir(
         package_name,
@@ -277,8 +280,14 @@ pub fn build_rust_wrapper_staticlib_with_options(
     release: bool,
     finch_abi_path: Option<&Path>,
 ) -> Result<(ExternalModuleSummary, PathBuf), BindgenError> {
-    let (binding, external) =
-        bind_package(manifest_dir, package_name, rust_dep, target, finch_abi_path)?;
+    let (binding, external) = bind_package(
+        manifest_dir,
+        package_name,
+        rust_dep,
+        target,
+        finch_abi_path,
+        &CargoPolicy::default(),
+    )?;
     let archive_path = build_generated_wrapper_staticlib(&binding, target, cache_dir, release)?;
     Ok((external, archive_path))
 }
@@ -315,36 +324,64 @@ pub fn build_generated_wrapper_staticlib(
     crate::shim_gen::write_if_changed(&meta_path, &summary_toml)?;
 
     let cargo_manifest = shim_dir.join("Cargo.toml");
-    let prefer_offline = binding.prefer_offline;
-
-    let output = run_cargo_build(
-        &cargo_manifest,
-        &target_dir,
-        target,
-        is_host_target,
-        release,
-        prefer_offline,
-        &binding.summary.package_name,
-    )?;
-
-    // If `--offline` failed solely due to an uncached registry dependency, retry online.
-    let output = if !output.status.success() && prefer_offline {
+    let alias = &binding.summary.package_name;
+    let run = |mode: &[&str]| {
+        let mut cargo = Command::new("cargo");
+        cargo
+            .arg("build")
+            .arg("--manifest-path")
+            .arg(&cargo_manifest);
+        cargo.arg("--target-dir").arg(&target_dir).args(mode);
+        if release {
+            cargo.arg("--release");
+        }
+        if !is_host_target {
+            cargo.arg("--target").arg(target.canonical_triple());
+        }
+        cargo
+            .output()
+            .map_err(|err| BindgenError::WrapperBuildFailed {
+                package: alias.clone(),
+                manifest_path: cargo_manifest.clone(),
+                status_code: None,
+                stdout: String::new(),
+                stderr: format!("failed to spawn `cargo`: {err}"),
+            })
+    };
+    let says = |output: &Output, words: &[&str]| {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("offline") || stderr.contains("no matching package named") {
-            run_cargo_build(
-                &cargo_manifest,
-                &target_dir,
-                target,
-                is_host_target,
-                release,
-                false,
-                &binding.summary.package_name,
-            )?
+        !output.status.success() && words.iter().any(|word| stderr.contains(word))
+    };
+
+    let policy = &binding.cargo;
+    let output = if policy.is_enforced() {
+        let mode: &[&str] = if policy.is_offline() {
+            &["--locked", "--offline"]
         } else {
-            output
+            &["--locked"]
+        };
+        // The wrapper's own lock from the last build usually still fits.
+        let mut output = None;
+        if policy.check(&shim_dir, alias).is_ok() {
+            output = Some(run(mode)?).filter(|output| !says(output, &["--locked"]));
+        }
+        match output {
+            Some(output) => output,
+            None => {
+                policy.prepare(&shim_dir, alias, target)?;
+                run(mode)?
+            }
+        }
+    } else if policy.is_offline() {
+        run(&["--offline"])?
+    } else if binding.prefer_offline {
+        // Go online only for a crate that is not cached.
+        match run(&["--offline"])? {
+            output if says(&output, &["offline", "no matching package named"]) => run(&[])?,
+            output => output,
         }
     } else {
-        output
+        run(&[])?
     };
 
     if !output.status.success() {
@@ -366,40 +403,6 @@ pub fn build_generated_wrapper_staticlib(
     }
 
     Ok(archive_path)
-}
-
-fn run_cargo_build(
-    manifest_path: &Path,
-    target_dir: &Path,
-    target: SupportedTarget,
-    is_host_target: bool,
-    release: bool,
-    offline: bool,
-    package_name: &str,
-) -> Result<std::process::Output, BindgenError> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("build")
-        .arg("--manifest-path")
-        .arg(manifest_path)
-        .arg("--target-dir")
-        .arg(target_dir);
-    if release {
-        cmd.arg("--release");
-    }
-    if !is_host_target {
-        cmd.arg("--target").arg(target.canonical_triple());
-    }
-    if offline {
-        cmd.arg("--offline");
-    }
-    cmd.output()
-        .map_err(|err| BindgenError::WrapperBuildFailed {
-            package: package_name.to_string(),
-            manifest_path: manifest_path.to_path_buf(),
-            status_code: None,
-            stdout: String::new(),
-            stderr: format!("failed to spawn `cargo`: {err}"),
-        })
 }
 
 /// Allocates a deterministic high-range synthetic [`DefId`] for an opaque Rust
@@ -470,9 +473,14 @@ pub fn multiply_ints(a: i64, b: i64) -> i64 {
             labels: BTreeMap::new(),
         };
 
-        let (_, ext) =
-            generate_rust_external_module(tmp.path(), "math", &cfg, SupportedTarget::MacOsArm64)
-                .expect("should generate external module summary");
+        let (_, ext) = generate_rust_external_module(
+            tmp.path(),
+            "math",
+            &cfg,
+            SupportedTarget::MacOsArm64,
+            &CargoPolicy::default(),
+        )
+        .expect("should generate external module summary");
 
         assert!(ext.is_rust_binding);
         assert_eq!(ext.package_name, "math");
@@ -623,9 +631,14 @@ impl Compiled {
             labels,
         };
 
-        let (_, ext) =
-            generate_rust_external_module(tmp.path(), "re", &cfg, SupportedTarget::MacOsArm64)
-                .expect("generate external module");
+        let (_, ext) = generate_rust_external_module(
+            tmp.path(),
+            "re",
+            &cfg,
+            SupportedTarget::MacOsArm64,
+            &CargoPolicy::default(),
+        )
+        .expect("generate external module");
 
         let compiled_ty = ext
             .types
@@ -805,6 +818,7 @@ pub fn bump(c: &Counter, delta: i64) -> i64 {
             "counters",
             &cfg,
             SupportedTarget::MacOsArm64,
+            &CargoPolicy::default(),
         )
         .expect("generate external module");
 

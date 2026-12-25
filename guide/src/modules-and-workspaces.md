@@ -198,8 +198,34 @@ used. `finch fetch` and `finch build -v` say so.
 Downloading and checking a package runs none of its code. A path in it cannot
 lead out of its repository. Finch does not copy symbolic links, submodules
 or files of Git LFS, and `finch fetch` warns about them. It refuses names that
-differ only in case, because they are one file on most Macs. A package from
-a repository cannot have a `[rust]` section yet.
+differ only in case, because they are one file on most Macs.
+
+### Rust code in a package
+
+[Rust code](rust-interop.md) can do anything on your machine while Cargo
+builds it, because a crate can have a build script. So a package from a repository may have a
+`[rust]` section only if your project allows it by name:
+
+```toml
+[sources.birds]
+git = "https://example.org/birds"
+rev = "4a972b9bc5f3e2f77ebcda63b46ab100fb196f77"
+rust = ["wren"]
+```
+
+This also holds if another library brought the package in, and for `finch check` and the editor.
+
+`finch fetch` then writes a second file, `finch-rust.lock`, with the exact
+version and hash of each Rust crate, for your own `[rust]` sections too. Commit
+it. Builds use only what it lists. If a changed dependency needs something
+else, the build stops and asks for `finch fetch`, which adds what is missing
+and keeps the other versions where they still fit. To get newer versions of all crates,
+delete the file and fetch again.
+
+A project whose Rust code is all its own can do without the file. Cargo
+then chooses the versions on each machine.
+
+### Where the copies are
 
 The copies are in `~/.finch/sources`, one folder for each hash, and all
 projects share them. You can delete that folder. The next build downloads what

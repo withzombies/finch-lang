@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use finch_abi::SupportedTarget;
 use finch_bindgen::sources::{SourceTable, inside, repository_of};
-use finch_bindgen::{BindgenError, RustPackageConfig, validate_target};
+use finch_bindgen::{BindgenError, CargoPolicy, RustPackageConfig, validate_target};
 use finch_diagnostics::{DiagnosticBag, FileId};
 use finch_sema::ModuleInput;
 use finch_syntax::lexer::lex;
@@ -148,6 +148,8 @@ pub struct Workspace {
     shared: Option<Arc<Shared>>,
     /// The repositories that this project names, and where their files are.
     pub sources: ProjectSources,
+    /// Which Rust crates Cargo may use for this project.
+    pub cargo: CargoPolicy,
     /// Ordered list of workspace member package names (or single package name for standalone).
     pub members: Vec<String>,
     /// Current package corresponding to `cwd` / `--manifest-path` (`None` at a virtual workspace root).
@@ -391,6 +393,10 @@ impl Workspace {
         };
         let project = ws_manifest_opt.as_ref().unwrap_or(&manifest);
         let sources = ProjectSources::new(&root_dir, &project.sources, access)?;
+        let cargo = CargoPolicy::read(&root_dir)
+            .map_err(SourceError::Failed)?
+            .offline(access == SourceAccess::Offline)
+            .may_add(access == SourceAccess::Update);
 
         let is_package = manifest.package.is_some();
         let mut loader = GraphLoader {
@@ -398,6 +404,7 @@ impl Workspace {
             workspace_root: ws_root_opt.clone(),
             shared: shared.clone(),
             sources,
+            has_rust_lock: cargo.has_lock(),
             packages: BTreeMap::new(),
             dir_to_name: BTreeMap::new(),
             owners: BTreeMap::new(),
@@ -466,6 +473,7 @@ impl Workspace {
             cache_dir,
             shared,
             sources,
+            cargo,
             members,
             current_package,
             packages,
@@ -482,6 +490,7 @@ impl Workspace {
             workspace_root: self.workspace_root.clone(),
             shared: self.shared.clone(),
             sources: self.sources,
+            has_rust_lock: self.cargo.has_lock(),
             packages: self.packages,
             dir_to_name: self.dir_to_name,
             owners: BTreeMap::new(),
@@ -718,6 +727,7 @@ struct GraphLoader {
     workspace_root: Option<PathBuf>,
     shared: Option<Arc<Shared>>,
     sources: ProjectSources,
+    has_rust_lock: bool,
     packages: BTreeMap<String, PackageInfo>,
     dir_to_name: BTreeMap<PathBuf, String>,
     /// The workspace of each package that asked for it.
@@ -788,11 +798,18 @@ impl GraphLoader {
             });
         }
 
-        if !raw.rust.is_empty() && repository_of(&canonical).is_some() {
-            return Err(SourceError::RustPart {
-                package: pkg_sec.name,
+        if !raw.rust.is_empty()
+            && let Some(repository) = repository_of(&canonical)
+        {
+            let paths = raw.rust.values().flat_map(|c| [&c.path, &c.adapter]);
+            for path in paths.flatten() {
+                inside(&repository, &canonical, path).map_err(|reason| SourceError::Outside {
+                    package: pkg_sec.name.clone(),
+                    reason,
+                })?;
             }
-            .into());
+            self.sources
+                .check_rust(&canonical, &pkg_sec.name, self.has_rust_lock)?;
         }
         if !raw.sources.is_empty()
             && let Some((root, _)) = owning_workspace(&canonical)?

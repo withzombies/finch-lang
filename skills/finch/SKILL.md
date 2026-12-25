@@ -70,7 +70,9 @@ git = "https://example.org/birds"
 rev = "4a972b9bc5f3e2f77ebcda63b46ab100fb196f77"   # always a full commit
 ```
 
-After changing `[sources]`, run `finch fetch` and commit `finch.lock`. The
+After changing `[sources]` or a `[rust]` section, run `finch fetch` and commit
+`finch.lock` and `finch-rust.lock`. A package from a repository that has Rust
+code needs `rust = ["its_name"]` in `[sources.birds]`. The
 project names every repository, also those that only its libraries use. There
 is no registry: `sparrow = "0.3"` is an error.
 

@@ -71,7 +71,7 @@ other native libraries may still require them on the destination.
 The first check may download crates. Cargo resolves the package and
 features for the target, and the wrapper uses the exact crate version
 Finch inspected. Here `=0.29.0` pins Crossterm itself. A fresh wrapper
-can still select newer compatible versions of its dependencies. A local
+can still select newer compatible versions of its dependencies, unless [`finch fetch`](modules-and-workspaces.md#rust-code-in-a-package) wrote a `finch-rust.lock`. A local
 Rust crate’s own `Cargo.lock` describes its standalone build. The
 generated wrapper is a separate Cargo project.
 

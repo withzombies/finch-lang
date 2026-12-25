@@ -326,16 +326,20 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 .sources
                 .write_lock()
                 .map_err(DriverError::io("write `finch.lock` in", &ws.root_dir))?;
+            let changed_rust = linker::lock_rust_crates(&ws)?;
             for name in ws.sources.unused() {
                 eprintln!("warning: no package uses `[sources.{name}]`");
             }
             for sentence in ws.sources.other_commits() {
                 eprintln!("note: {sentence}");
             }
-            if changed {
-                eprintln!("       Wrote finch.lock. Commit it with finch.toml");
-            } else {
-                eprintln!("    Finished, and finch.lock did not change");
+            for (name, changed) in [("finch.lock", changed), ("finch-rust.lock", changed_rust)] {
+                match (changed, ws.root_dir.join(name).exists()) {
+                    (true, true) => eprintln!("       Wrote {name}. Commit it with finch.toml"),
+                    (true, false) => eprintln!("     Removed {name}, which has nothing to lock"),
+                    (false, true) => eprintln!("   Unchanged {name}"),
+                    (false, false) => {}
+                }
             }
             Ok(0)
         }

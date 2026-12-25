@@ -12,7 +12,7 @@ use finch_sema::ExternalModuleSummary;
 
 use crate::error::BindgenError;
 use crate::manifest::RustPackageConfig;
-use crate::{GeneratedPackageBinding, generate_rust_external_module};
+use crate::{CargoPolicy, GeneratedPackageBinding, generate_rust_external_module};
 
 /// One `[rust.<alias>]` section and the folder of its manifest.
 #[derive(Clone, Copy)]
@@ -21,6 +21,8 @@ pub struct RustImport<'a> {
     pub alias: &'a str,
     pub config: &'a RustPackageConfig,
     pub target: SupportedTarget,
+    /// The crates of the project being built, not of the package.
+    pub cargo: &'a CargoPolicy,
 }
 
 /// A resolved `[rust.<alias>]` dependency, ready for semantic checking and for
@@ -44,6 +46,7 @@ impl ResolvedRustDep {
             import.alias,
             import.config,
             import.target,
+            import.cargo,
         )?;
         Ok(Self {
             package_name: import.alias.to_owned(),

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use finch_abi::SupportedTarget;
+use finch_bindgen::rust_lock::{CargoPolicy, RUST_LOCK_FILE_NAME};
 use finch_bindgen::sources::{SourceSpec, StoredSources, inside, read_sources, repository_of};
 use finch_bindgen::{
     BindgenError, DependencySpec, FinchManifest, ResolvedRustDep, RustImport, RustPackageConfig,
@@ -439,13 +440,38 @@ impl Workspace {
     }
 }
 
+/// What the project of an open file says about repositories and Rust crates.
+/// It also holds for the packages that the project uses.
+struct Project {
+    sources: StoredSources,
+    cargo: CargoPolicy,
+    rust_lock: Option<FileStamp>,
+}
+
+impl Project {
+    /// The project is the workspace that names the package, or the package itself.
+    fn of_package(manifest_dir: &Path) -> Self {
+        let own = canonical_or_normalized(manifest_dir);
+        let root = find_enclosing_workspace(manifest_dir)
+            .filter(|(root, section)| {
+                let mut members = section.members.iter();
+                members.any(|member| canonical_or_normalized(&root.join(member)) == own)
+            })
+            .map_or_else(|| manifest_dir.to_path_buf(), |(root, _)| root);
+        Self {
+            sources: StoredSources::of_project(&root),
+            cargo: CargoPolicy::read(&root).unwrap_or_default(),
+            rust_lock: file_stamp(&root.join(RUST_LOCK_FILE_NAME)),
+        }
+    }
+}
+
 struct DepLoadContext<'a> {
     target: SupportedTarget,
     overlays: &'a OverlayView<'a>,
     loader_caches: &'a Mutex<LoaderCaches>,
     visited: &'a mut BTreeSet<PathBuf>,
-    /// Repositories of the project whose file is open, also for its packages.
-    sources: &'a StoredSources,
+    project: &'a Project,
     modules_out: &'a mut Vec<ModuleInput>,
     external_modules: &'a mut Vec<ExternalModuleSummary>,
     extras: &'a mut PackageLoadExtras,
@@ -461,27 +487,22 @@ fn load_dependencies(
     input: &mut PackageInput,
     extras: &mut PackageLoadExtras,
 ) {
+    let project = &Project::of_package(manifest_dir);
     load_rust_bindings(
         (manifest_dir, manifest_path, manifest),
+        project,
         target,
         overlays,
         loader_caches,
         &mut input.external_modules,
         extras,
     );
-    let project = find_enclosing_workspace(manifest_dir)
-        .filter(|(root, section)| {
-            let mut members = section.members.iter();
-            let own = canonical_or_normalized(manifest_dir);
-            members.any(|member| canonical_or_normalized(&root.join(member)) == own)
-        })
-        .map_or_else(|| manifest_dir.to_path_buf(), |(root, _)| root);
     let mut dep_ctx = DepLoadContext {
         target,
         overlays,
         loader_caches,
         visited: &mut BTreeSet::from([canonical_or_normalized(manifest_dir)]),
-        sources: &StoredSources::of_project(&project),
+        project,
         modules_out: &mut input.modules,
         external_modules: &mut input.external_modules,
         extras,
@@ -629,6 +650,7 @@ fn compute_rust_binding_outcome(import: RustImport<'_>, manifest_path: &Path) ->
 
 fn load_rust_bindings(
     (manifest_dir, manifest_path, manifest): (&Path, &Path, &FinchManifest),
+    project: &Project,
     target: SupportedTarget,
     overlays: &OverlayView<'_>,
     loader_caches: &Mutex<LoaderCaches>,
@@ -645,14 +667,16 @@ fn load_rust_bindings(
             alias: rust_pkg,
             config: rust_cfg,
             target,
+            cargo: &project.cargo,
         };
         let key = RustBindingCacheKey {
             manifest_dir: canon_manifest_dir.clone(),
             rust_pkg: rust_pkg.clone(),
             target,
         };
-        let (crate_dirs, source_stamps) =
+        let (crate_dirs, mut source_stamps) =
             collect_rust_crate_dirs_and_stamps(manifest_dir, rust_cfg);
+        source_stamps.extend(project.rust_lock.clone());
         let overlay_touched =
             overlays.touches_manifest_or_rust_dirs(&canon_manifest_path, &crate_dirs);
 
@@ -798,7 +822,7 @@ fn load_local_dependencies(
         let local = resolve_dep_dir(manifest_dir, dep_name, dep_spec, enclosing_ws.as_ref());
         let Some(dep_dir) = local.or_else(|| {
             let spec = repository_spec(manifest, dep_name, dep_spec, enclosing_ws.as_ref())?;
-            dep_ctx.sources.package(&spec, dep_name)
+            dep_ctx.project.sources.package(&spec, dep_name)
         }) else {
             continue;
         };
@@ -909,10 +933,15 @@ fn load_local_dependencies(
         };
 
         if let Some(dm) = &dep_manifest {
-            // Building Rust code runs it. Nobody allowed that for a repository.
-            if repository_of(&canon_dep).is_none() {
+            // Building Rust code runs it, so the project has to allow it first.
+            if dep_ctx
+                .project
+                .sources
+                .may_use_rust(&canon_dep, &dm.package.name)
+            {
                 load_rust_bindings(
                     (&canon_dep, &dep_manifest_path, dm),
+                    dep_ctx.project,
                     dep_ctx.target,
                     dep_ctx.overlays,
                     dep_ctx.loader_caches,

@@ -10,6 +10,7 @@ use crate::error::BindgenError;
 use crate::inventory::{ReceiverKind, RustType, read_cargo_package_metadata};
 use crate::manifest::RustPackageConfig;
 use crate::naming::MappedPackage;
+use crate::rust_lock::CargoPolicy;
 use crate::summary::{
     BindingPackageSummary, ExecutionMode, ExportedFunctionSummary, sanitize_symbol_segment,
 };
@@ -32,6 +33,8 @@ pub struct ShimGenOptions {
     /// Optional override for the Rust dependency identifier referenced inside
     /// `src/lib.rs` (defaults to `finch_target`).
     pub target_crate_ident: Option<String>,
+    /// The crates that Cargo may choose.
+    pub cargo: CargoPolicy,
 }
 
 impl ShimGenOptions {

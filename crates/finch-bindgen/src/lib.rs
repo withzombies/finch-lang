@@ -11,6 +11,7 @@ pub mod manifest;
 pub mod naming;
 mod registry;
 mod rust_dep;
+pub mod rust_lock;
 pub mod sema_bridge;
 pub mod shim_gen;
 pub mod sources;
@@ -38,6 +39,7 @@ pub use naming::{
     map_package_names, snake_to_camel,
 };
 pub use rust_dep::{ResolvedRustDep, RustImport};
+pub use rust_lock::CargoPolicy;
 pub use sema_bridge::{
     binding_summary_to_external_module, build_generated_wrapper_staticlib,
     build_rust_wrapper_staticlib, build_rust_wrapper_staticlib_with_options, finch_type_to_sema_ty,
@@ -63,6 +65,8 @@ pub struct GeneratedPackageBinding {
     pub snapshot: ApiSnapshot,
     /// Local dependencies can try Cargo's offline mode first.
     prefer_offline: bool,
+    /// The crates that the wrapper may use.
+    cargo: CargoPolicy,
 }
 
 /// Runs the full bindgen pipeline for a single `[rust.<pkg>]` package using a
@@ -89,6 +93,7 @@ pub fn generate_package_binding_from_inventory(
         shim_crate,
         snapshot,
         prefer_offline: config.version.is_none(),
+        cargo: options.cargo.clone(),
     })
 }
 
@@ -145,6 +150,7 @@ pub fn generate_manifest_bindings(
         manifest_dir,
         finch_abi_path: finch_abi_path.map(Path::to_path_buf),
         target_crate_ident: None,
+        cargo: CargoPolicy::default(),
     };
 
     let mut results = BTreeMap::new();

@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use finch_abi::{SupportedTarget, TargetError};
 use finch_bindgen::{
-    BindgenError, DependencySpec, FinchManifest, ResolvedRustDep, RustImport, validate_target,
+    BindgenError, CargoPolicy, DependencySpec, FinchManifest, ResolvedRustDep, RustImport,
+    validate_target,
 };
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, PackageInput, load_directory_input,
@@ -339,12 +340,16 @@ fn load_manifest_project(
     }
 
     let mut rust_deps = Vec::new();
+    let cargo = CargoPolicy::read(manifest_dir).map_err(|message| BindgenError::Io {
+        path: manifest_dir.to_path_buf(),
+        message,
+    })?;
 
     // 1. Resolve `[rust.<pkg>]` bindings declared on the root manifest.
     let mut external_fingerprints = collect_rust_deps(
         manifest_dir,
         &manifest,
-        target,
+        (target, &cargo),
         &mut rust_deps,
         &mut package_input.external_modules,
     )?;
@@ -360,7 +365,7 @@ fn load_manifest_project(
     resolve_finch_dependencies(
         manifest_dir,
         &manifest,
-        target,
+        (target, &cargo),
         &mut stack,
         &mut visited,
         &mut finch_deps,
@@ -390,7 +395,7 @@ fn load_manifest_project(
 fn collect_rust_deps(
     manifest_dir: &Path,
     manifest: &FinchManifest,
-    target: SupportedTarget,
+    (target, cargo): (SupportedTarget, &CargoPolicy),
     rust_deps: &mut Vec<ResolvedRustDep>,
     external_modules: &mut Vec<ExternalModuleSummary>,
 ) -> Result<BTreeMap<String, u64>, ProjectError> {
@@ -401,6 +406,7 @@ fn collect_rust_deps(
             alias,
             config,
             target,
+            cargo,
         };
         let dep = ResolvedRustDep::resolve(import)?;
         let fingerprint = dep.binding.summary.fingerprint;
@@ -414,7 +420,7 @@ fn collect_rust_deps(
 fn resolve_finch_dependencies(
     manifest_dir: &Path,
     manifest: &FinchManifest,
-    target: SupportedTarget,
+    (target, cargo): (SupportedTarget, &CargoPolicy),
     stack: &mut Vec<PathBuf>,
     visited: &mut BTreeSet<PathBuf>,
     finch_deps_out: &mut Vec<ResolvedFinchDep>,
@@ -498,7 +504,7 @@ fn resolve_finch_dependencies(
         // Resolve transitive dependencies first so `finch_deps_out` is bottom-up topological.
         if let Some(dm) = &dep_manifest {
             dep_rust_fingerprints =
-                collect_rust_deps(&dep_dir, dm, target, rust_deps, external_modules)?;
+                collect_rust_deps(&dep_dir, dm, (target, cargo), rust_deps, external_modules)?;
             // The program links each wrapper once, but a cached summary of this
             // package depends on its own bindings only.
             let own = external_modules.iter().filter(|m| {
@@ -511,7 +517,7 @@ fn resolve_finch_dependencies(
             resolve_finch_dependencies(
                 &dep_dir,
                 dm,
-                target,
+                (target, cargo),
                 stack,
                 visited,
                 finch_deps_out,

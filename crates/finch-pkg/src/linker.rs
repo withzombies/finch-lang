@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
-use finch_bindgen::{BindgenError, RustImport, build_generated_wrapper_staticlib};
+use finch_bindgen::rust_lock::{RUST_LOCK_FILE_NAME, lock_wrappers};
+use finch_bindgen::{BindgenError, CargoPolicy, RustImport, build_generated_wrapper_staticlib};
 use finch_codegen::{CodegenError, LinkError, LinkOptions, LinkedExecutable, link_objects};
 use finch_diagnostics::ColorMode;
 use finch_sema::{
@@ -24,6 +25,7 @@ use finchc::backend::{LoweringError, Product};
 use finchc::{DriverError, RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
 use serde::{Deserialize, Serialize};
 
+use crate::sources::{SourceError, write_lock_file};
 use crate::workspace::{
     BinTarget, IntegrationTestTarget, PackageInfo, Workspace, WorkspaceError, load_library_modules,
     load_pure_main_modules,
@@ -728,7 +730,7 @@ fn assemble_package_input(
     graph: ImportGraph,
 ) -> Result<(PackageInput, Vec<ResolvedRustBinding>), BuildError> {
     let mut collector = DepCollector::new(rust_cache);
-    collector.collect_package_rust_deps(pkg, ws.target)?;
+    collector.collect_package_rust_deps(pkg, ws.target, &ws.cargo)?;
     collector.collect_transitive_deps(ws, pkg, graph != ImportGraph::Production)?;
     modules.extend(collector.dep_modules);
 
@@ -766,6 +768,7 @@ impl<'a> DepCollector<'a> {
         &mut self,
         pkg: &PackageInfo,
         target: SupportedTarget,
+        cargo: &CargoPolicy,
     ) -> Result<(), BuildError> {
         for (rust_alias, rust_cfg) in &pkg.rust_deps {
             let key = format!("{}:{rust_alias}", pkg.name);
@@ -774,6 +777,7 @@ impl<'a> DepCollector<'a> {
                 alias: rust_alias,
                 config: rust_cfg,
                 target,
+                cargo,
             };
             let resolved = if let Some(cached) = self.rust_cache.get(&key) {
                 cached.clone()
@@ -822,7 +826,7 @@ impl<'a> DepCollector<'a> {
             }
 
             if visited_pkgs.insert(dep_pkg_name) {
-                self.collect_package_rust_deps(dep_pkg, ws.target)?;
+                self.collect_package_rust_deps(dep_pkg, ws.target, &ws.cargo)?;
                 for sub_edge in dep_pkg.dependencies.values() {
                     queue.push((sub_edge.package_name.clone(), sub_edge.alias.clone()));
                 }
@@ -831,6 +835,24 @@ impl<'a> DepCollector<'a> {
 
         Ok(())
     }
+}
+
+/// Chooses the Rust crates for all packages of the project and their tests, and
+/// writes `finch-rust.lock`. Answers whether the file changed.
+pub(crate) fn lock_rust_crates(ws: &Workspace) -> Result<bool, BuildError> {
+    let mut cache = BTreeMap::new();
+    for package in ws.packages.values() {
+        DepCollector::new(&mut cache).collect_package_rust_deps(package, ws.target, &ws.cargo)?;
+    }
+    let wrappers: Vec<_> = cache.values().map(|dep| &dep.binding.shim_crate).collect();
+    let text = if wrappers.is_empty() {
+        None
+    } else {
+        let text = lock_wrappers(&wrappers, &ws.cargo);
+        Some(text.map_err(|e| WorkspaceError::from(SourceError::Failed(e)))?)
+    };
+    let path = ws.root_dir.join(RUST_LOCK_FILE_NAME);
+    Ok(write_lock_file(&path, text.as_deref()).map_err(DriverError::io("write", &path))?)
 }
 
 fn write_check_metadata(

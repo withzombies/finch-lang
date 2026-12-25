@@ -37,6 +37,8 @@ impl World {
             .args(args)
             .current_dir(self.path(folder))
             .env("HOME", self.path("home"))
+            .env("CARGO_HOME", self.path("cargo"))
+            .env("RUSTUP_HOME", rustup_home())
             .env_remove("XDG_CONFIG_HOME")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             // As in a hook, where git points at another repository.
@@ -160,6 +162,11 @@ fn text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
 }
 
+fn rustup_home() -> PathBuf {
+    let default = || Path::new(&std::env::var_os("HOME").unwrap()).join(".rustup");
+    std::env::var_os("RUSTUP_HOME").map_or_else(default, PathBuf::from)
+}
+
 const GREET: &str = "[dependencies]\ngreet = { from = \"birds\" }\n";
 
 #[test]
@@ -178,7 +185,7 @@ fn a_package_from_a_repository_builds_from_the_lock_alone() {
     assert!(world.ok(&["fetch"]).contains("Wrote finch.lock"));
     let lock = world.lock();
     assert!(lock.contains(&rev), "{lock}");
-    assert!(world.ok(&["fetch"]).contains("did not change"));
+    assert!(world.ok(&["fetch"]).contains("Unchanged finch.lock"));
     assert!(!world.path("nowhere").exists());
     assert!(world.ok(&["check", "--offline"]).contains("Finished"));
     let tree = world.ok(&["tree", "--offline"]);
@@ -452,24 +459,6 @@ fn what_is_left_out_is_said_and_links_are_not_followed() {
 }
 
 #[test]
-fn rust_code_from_a_repository_is_refused() {
-    let world = World::new();
-    world.package(
-        "native",
-        "[rust.part]\npath = \"part\"\nexports = \"*\"\n",
-        "pub func f() -> Int { 1 }\n",
-    );
-    let rev = world.commit("native");
-    let source = world.source("native", "native", &rev);
-    world.package(
-        "app",
-        &format!("[dependencies]\nnative = {{ from = \"native\" }}\n{source}"),
-        "func main() {}\n",
-    );
-    world.fails(&["fetch"], &["`native` builds Rust code"]);
-}
-
-#[test]
 fn mistakes_in_the_manifest_are_explained() {
     let world = World::new();
     let rev = world.birds();
@@ -529,4 +518,201 @@ fn builds_at_the_same_time_share_one_download() {
     });
     assert_eq!(world.stored().len(), 1, "{:?}", world.stored());
     world.ok(&["check", "--offline"]);
+}
+
+/// Rust parts. A folder stands in for crates.io, so nothing here needs a network.
+impl World {
+    /// Publishes a crate whose `side` function returns `side`.
+    fn publish(&self, name: &str, version: &str, side: u32) {
+        let folder = format!("registry/{name}-{version}");
+        self.write(
+            &format!("{folder}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
+        );
+        let code = format!("pub fn side() -> i64 {{ {side} }}\n");
+        self.write(&format!("{folder}/src/lib.rs"), &code);
+        let hash = format!("{side:064x}");
+        let sums = format!("{{\"files\":{{}},\"package\":\"{hash}\"}}");
+        self.write(&format!("{folder}/.cargo-checksum.json"), &sums);
+        let registry = self.path("registry");
+        self.write(
+            "cargo/config.toml",
+            &format!(
+                "[source.crates-io]\nreplace-with = \"test\"\n[source.test]\ndirectory = \"{}\"\n",
+                registry.display()
+            ),
+        );
+    }
+
+    /// A package `name` with a Rust crate `part` that uses `dice` and leaves a
+    /// file behind when Cargo builds it.
+    fn native(&self, name: &str, dice: &str) {
+        self.package(
+            name,
+            "[rust.part]\npath = \"part\"\nexports = \"*\"\n",
+            "import part\npub func roll() -> Int { part.roll() }\n",
+        );
+        self.write(
+            &format!("{name}/part/Cargo.toml"),
+            &format!("[package]\nname = \"part\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\ndice = \"{dice}\"\n"),
+        );
+        self.write(
+            &format!("{name}/part/src/lib.rs"),
+            "pub fn roll() -> i64 { dice::side() }\n",
+        );
+        let ran = self.path("ran");
+        self.write(
+            &format!("{name}/part/build.rs"),
+            &format!("fn main() {{ std::fs::write({ran:?}, \"\").unwrap(); }}\n"),
+        );
+    }
+
+    /// The app with `native` from its repository. `allow` is a line of `[sources.native]`.
+    fn roller(&self, rev: &str, allow: &str) {
+        let source = self.source("native", "native", rev);
+        self.package(
+            "app",
+            &format!("[dependencies]\nnative = {{ from = \"native\" }}\n{source}{allow}"),
+            "import native\nfunc main() { print(f\"rolled {native.roll()}\") }\n",
+        );
+    }
+
+    fn remove(&self, name: &str) {
+        fs::remove_file(self.path(name)).unwrap();
+    }
+}
+
+const ALLOW: &str = "rust = [\"native\"]\n";
+
+#[test]
+fn rust_code_from_a_repository_needs_permission_and_a_lock() {
+    let world = World::new();
+    world.publish("dice", "1.0.0", 1);
+    world.native("native", "1");
+    let rev = world.commit("native");
+
+    let refused = [
+        "`native` from `native` builds Rust code",
+        "rust = [\"native\"]",
+    ];
+    for allow in ["", "rust = []\n", "rust = [\"other\"]\n"] {
+        world.roller(&rev, allow);
+        world.fails(&["fetch"], &refused);
+    }
+    world.roller(&rev, ALLOW);
+    let said = world.ok(&["fetch"]);
+    assert!(
+        said.contains("Wrote finch.lock") && said.contains("Wrote finch-rust.lock"),
+        "{said}"
+    );
+    // Permission belongs to `finch.toml`, so taking it away counts at once.
+    world.roller(&rev, "");
+    world.fails(&["check"], &refused);
+    world.roller(&rev, ALLOW);
+    // Fetching and checking run none of the code.
+    world.ok(&["check", "--offline"]);
+    assert!(!world.path("ran").exists());
+    assert!(world.ok(&["run", "--offline"]).contains("rolled 1"));
+    assert!(world.path("ran").exists());
+
+    // A newer version of a crate changes nothing.
+    world.publish("dice", "1.1.0", 2);
+    world.ok(&["clean"]);
+    assert!(world.ok(&["run"]).contains("rolled 1"));
+    assert!(world.ok(&["fetch"]).contains("Unchanged finch-rust.lock"));
+
+    // Without the lock there is no choice of crates to build with.
+    let lock = fs::read_to_string(world.path("app/finch-rust.lock")).unwrap();
+    world.remove("app/finch-rust.lock");
+    world.fails(
+        &["run"],
+        &["there is no finch-rust.lock", "run `finch fetch`"],
+    );
+    world.write("app/finch-rust.lock", "version = 4\n");
+    world.fails(
+        &["run"],
+        &["finch-rust.lock has no entry for the crate `dice`"],
+    );
+    // The same version with other contents is another crate.
+    let hash = format!("{:064x}", 1);
+    world.write(
+        "app/finch-rust.lock",
+        &lock.replace(&hash, &"ab".repeat(32)),
+    );
+    let output = world.finch(&["run"]);
+    assert!(!output.status.success(), "{}", text(&output));
+    world.remove("app/finch-rust.lock");
+    world.ok(&["fetch"]);
+    assert!(world.ok(&["run"]).contains("rolled 2"));
+}
+
+#[test]
+fn a_rust_part_cannot_be_outside_of_the_repository() {
+    let world = World::new();
+    world.package(
+        "native",
+        "[rust.part]\npath = \"../part\"\nexports = \"*\"\n",
+        "pub func roll() -> Int { 1 }\n",
+    );
+    let rev = world.commit("native");
+    world.roller(&rev, ALLOW);
+    world.fails(&["fetch"], &["leads out of its repository"]);
+}
+
+#[test]
+fn packages_with_crates_of_the_same_name_share_one_lock() {
+    let world = World::new();
+    world.publish("dice", "1.0.0", 1);
+    world.publish("dice", "1.5.0", 15);
+    world.publish("dice", "2.0.0", 20);
+    for (name, dice) in [("one", "=1.0.0"), ("two", "1"), ("three", "2")] {
+        world.native(name, dice);
+    }
+    let rest = "[dependencies]\none = { path = \"../one\" }\ntwo = { path = \"../two\" }\nthree = { path = \"../three\" }\n";
+    let code = "import one\nimport two\nimport three\nfunc main() { print(f\"{one.roll()} {two.roll()} {three.roll()}\") }\n";
+    world.package("app", rest, code);
+    // Local Rust code needs neither permission nor a lock. With one, it counts.
+    world.ok(&["check"]);
+    world.ok(&["fetch"]);
+    let before = world.ok(&["run"]);
+    assert!(
+        before.contains("1 1 20"),
+        "one version where it fits: {before}"
+    );
+    world.publish("dice", "2.1.0", 21);
+    world.ok(&["clean"]);
+    assert!(world.ok(&["run"]).contains("1 1 20"));
+    world.native("three", "2.1");
+    world.fails(
+        &["run"],
+        &["no entry for the crate `dice` 2.1.0", "Run `finch fetch`"],
+    );
+    world.ok(&["fetch"]);
+    assert!(world.ok(&["run"]).contains("1 1 21"));
+    // A package that needs a newer version takes the others along.
+    world.native("one", "1");
+    world.native("two", "1.5");
+    world.ok(&["fetch"]);
+    let after = world.ok(&["run"]);
+    let lock = fs::read_to_string(world.path("app/finch-rust.lock")).unwrap();
+    assert!(after.contains("15 15 21"), "{after}{lock}");
+}
+
+#[test]
+fn a_crate_from_the_registry_is_locked_too() {
+    let world = World::new();
+    world.publish("dice", "1.0.0", 1);
+    let rest = "[rust.dice]\ncrate = \"dice\"\nversion = \"1\"\nexports = \"*\"\n";
+    world.package(
+        "app",
+        rest,
+        "import dice\nfunc main() { print(f\"rolled {dice.side()}\") }\n",
+    );
+    world.ok(&["fetch"]);
+    assert!(!world.path("app/finch.lock").exists());
+    world.publish("dice", "1.1.0", 2);
+    assert!(world.ok(&["run"]).contains("rolled 1"));
+    // The lock goes when there is nothing left to lock.
+    world.package("app", "", "func main() {}\n");
+    assert!(world.ok(&["fetch"]).contains("Removed finch-rust.lock"));
 }

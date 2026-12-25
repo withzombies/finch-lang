@@ -9,6 +9,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use finch_bindgen::rust_lock::RUST_LOCK_FILE_NAME;
 use finch_bindgen::sources::{
     LOCK_FILE_NAME, Lock, LockedSource, SourceSpec, SourceTable, find_package, short_rev, stored,
 };
@@ -64,8 +65,10 @@ pub enum SourceError {
     Unnamed(Vec<UnnamedUse>),
     /// The repository has no package with this name.
     NoPackage { name: String, dependency: String },
-    /// A package from a repository builds Rust code.
-    RustPart { package: String },
+    /// A package from a repository builds Rust code, and the project does not allow it.
+    RustPart { package: String, source: String },
+    /// There is no `finch-rust.lock` for the Rust code of a repository.
+    RustNotLocked { package: String },
     /// A path in a package leads out of its repository.
     Outside { package: String, reason: String },
     /// Anything that needs no more than its text.
@@ -113,9 +116,13 @@ impl fmt::Display for SourceError {
                 f,
                 "`{name}` has no package `{dependency}`\n  = note: Finch looks at the package in the root of the repository and at the members of the workspace there"
             ),
-            Self::RustPart { package } => write!(
+            Self::RustPart { package, source } => write!(
                 f,
-                "`{package}` builds Rust code, and Finch cannot do that yet for a package from a repository\n  = help: use a copy of the repository with `path` for now"
+                "`{package}` from `{source}` builds Rust code, which can do anything on this machine\n  = help: if you trust it, add \"{package}\" to the list `rust` in [sources.{source}], as in `rust = [\"{package}\"]`"
+            ),
+            Self::RustNotLocked { package } => write!(
+                f,
+                "`{package}` builds Rust code, and there is no {RUST_LOCK_FILE_NAME} for it\n  = help: run `finch fetch`, then commit {RUST_LOCK_FILE_NAME}"
             ),
             Self::Outside { package, reason } => write!(f, "cannot use `{package}`: {reason}"),
             Self::Failed(reason) => f.write_str(reason),
@@ -299,6 +306,35 @@ impl ProjectSources {
         Ok(folder)
     }
 
+    /// Refuses the Rust part of a package from a repository unless the project
+    /// allows it. Nothing asks Cargo about it before that.
+    pub(crate) fn check_rust(
+        &self,
+        folder: &Path,
+        package: &str,
+        has_lock: bool,
+    ) -> Result<(), SourceError> {
+        let copy = self
+            .used
+            .iter()
+            .find(|(_, (copy, _))| folder.starts_with(copy));
+        let Some((name, spec)) = copy.and_then(|(address, _)| self.named.get(address)) else {
+            return Ok(());
+        };
+        if !spec.rust.iter().any(|allowed| allowed == package) {
+            return Err(SourceError::RustPart {
+                package: package.to_owned(),
+                source: name.clone(),
+            });
+        }
+        if !has_lock && self.access != SourceAccess::Update {
+            return Err(SourceError::RustNotLocked {
+                package: package.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Which repository a folder belongs to, such as `wisps at 4a972b9bc5f3`.
     pub(crate) fn place(&self, folder: &Path) -> Option<String> {
         let (address, (_, entry)) = self
@@ -333,30 +369,36 @@ impl ProjectSources {
     /// Writes `finch.lock` for the repositories used so far. Answers whether
     /// the file changed.
     pub(crate) fn write_lock(&self) -> io::Result<bool> {
-        let path = self.root.join(LOCK_FILE_NAME);
         let entries: Vec<_> = self.used.values().map(|(_, entry)| entry.clone()).collect();
-        let old = match fs::read_to_string(&path) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        if entries.is_empty() && old.is_none() {
-            return Ok(false);
-        }
-        let text = Lock::new(entries).to_text();
-        if old.as_deref() == Some(&text) {
-            return Ok(false);
-        }
-        // Replace it in one step, so that a build at the same time reads the
-        // old file or the new one.
-        let mut file = tempfile::Builder::new()
-            .prefix(".finch.lock-")
-            .permissions(readable())
-            .tempfile_in(&self.root)?;
-        io::Write::write_all(&mut file, text.as_bytes())?;
-        file.persist(&path).map_err(|error| error.error)?;
-        Ok(true)
+        let text = (!entries.is_empty()).then(|| Lock::new(entries).to_text());
+        write_lock_file(&self.root.join(LOCK_FILE_NAME), text.as_deref())
     }
+}
+
+/// Makes a lock file have this text, or removes it if there is nothing to
+/// lock. Answers whether that changed anything.
+pub(crate) fn write_lock_file(path: &Path, text: Option<&str>) -> io::Result<bool> {
+    let old = match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if old.as_deref() == text {
+        return Ok(false);
+    }
+    let Some(text) = text else {
+        fs::remove_file(path)?;
+        return Ok(true);
+    };
+    // Replace it in one step, so that a build at the same time reads the old
+    // file or the new one.
+    let mut file = tempfile::Builder::new()
+        .prefix(".finch-lock-")
+        .permissions(readable())
+        .tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(true)
 }
 
 /// A temporary file is private by default. The lock is like any other source.

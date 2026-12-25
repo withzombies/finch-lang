@@ -3,10 +3,10 @@
 //! than one version of a package, so follow the root's direct dependency ID.
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use serde::Deserialize;
 
+use crate::rust_lock::metadata;
 use crate::shim_gen::dependency_fields;
 use crate::{BindgenError, RustPackageConfig, ShimGenOptions, SupportedTarget};
 
@@ -102,30 +102,16 @@ finch_target = {{ {dependency} }}
             message: e.to_string(),
         })?;
 
+    options.cargo.seed(dir.path())?;
     // An editor or repeated check of a cached import needs no network.
     // The fallback still respects Cargo's offline configuration.
-    let metadata = |offline: bool| {
-        let mut cargo = Command::new("cargo");
-        cargo
-            .args([
-                "metadata",
-                "--format-version",
-                "1",
-                "--filter-platform",
-                target.canonical_triple(),
-                "--manifest-path",
-            ])
-            .arg(&manifest);
-        if offline {
-            cargo.arg("--offline");
-        }
-        cargo
-            .output()
+    let ask = |offline: bool| {
+        metadata(&manifest, target, offline)
             .map_err(|e| error(format!("cannot run cargo metadata: {e}")))
     };
-    let mut result = metadata(true)?;
-    if !result.status.success() {
-        result = metadata(false)?;
+    let mut result = ask(true)?;
+    if !result.status.success() && !options.cargo.is_offline() {
+        result = ask(false)?;
     }
     if !result.status.success() {
         return Err(error(format!(
@@ -133,6 +119,7 @@ finch_target = {{ {dependency} }}
             String::from_utf8_lossy(&result.stderr).trim()
         )));
     }
+    options.cargo.check(dir.path(), alias)?;
     let graph: Metadata = serde_json::from_slice(&result.stdout)
         .map_err(|e| error(format!("invalid cargo metadata: {e}")))?;
     graph

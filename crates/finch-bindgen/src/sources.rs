@@ -24,6 +24,10 @@ pub struct SourceSpec {
     pub git: String,
     /// The full hash of a commit.
     pub rev: String,
+    /// Packages in it that may build Rust code. Only the entry of the project
+    /// being built counts.
+    #[serde(default)]
+    pub rust: Vec<String>,
 }
 
 /// The `[sources]` table of one manifest, by the name that `from` uses.
@@ -253,6 +257,8 @@ pub fn inside(repository: &Path, folder: &Path, path: &Path) -> Result<PathBuf, 
 #[derive(Debug, Clone, Default)]
 pub struct StoredSources {
     folders: BTreeMap<String, PathBuf>,
+    /// Which packages in each folder may build Rust code.
+    rust: BTreeMap<PathBuf, Vec<String>>,
 }
 
 impl StoredSources {
@@ -260,13 +266,24 @@ impl StoredSources {
     pub fn of_project(root: &Path) -> Self {
         let sources = read_sources(&root.join("finch.toml"));
         let lock = Lock::read(root).unwrap_or_default();
-        let folders = sources.values().filter_map(|spec| {
-            let folder = stored(&lock.entry(spec)?.sha256)?;
-            Some((spec.address().to_owned(), folder))
-        });
-        Self {
-            folders: folders.collect(),
+        let mut found = Self::default();
+        for spec in sources.values() {
+            let copy = lock.entry(spec).and_then(|entry| stored(&entry.sha256));
+            if let Some(copy) = copy {
+                found.rust.insert(copy.clone(), spec.rust.clone());
+                found.folders.insert(spec.address().to_owned(), copy);
+            }
         }
+        found
+    }
+
+    /// Whether the editor may ask Cargo about the Rust part of a package. One
+    /// in an ordinary folder needs no permission.
+    pub fn may_use_rust(&self, folder: &Path, package: &str) -> bool {
+        repository_of(folder).is_none_or(|copy| {
+            let allowed = self.rust.get(&copy);
+            allowed.is_some_and(|names| names.iter().any(|name| name == package))
+        })
     }
 
     /// The folder of a package from this repository.
@@ -303,6 +320,7 @@ mod tests {
         SourceSpec {
             git: git.to_owned(),
             rev: rev.to_owned(),
+            rust: Vec::new(),
         }
     }
 

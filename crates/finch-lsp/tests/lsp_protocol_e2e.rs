@@ -1833,4 +1833,26 @@ fn e2e_packages_from_a_stored_repository_resolve() {
     );
     write(&format!("{store}/finch.toml"), &outside);
     assert_eq!(diagnostics_with_home(&home, &file), Vec::<Value>::new());
+
+    // Nor does it look at Rust code before the project allows that. With it,
+    // the editor knows the type and that it has no `size`.
+    let native = package("greet", "").replace(
+        "[dependencies]",
+        "[rust.part]\npath = \"part\"\nexports = \"*\"",
+    );
+    write(&format!("{store}/greet/finch.toml"), &native);
+    write(
+        &format!("{store}/greet/part/Cargo.toml"),
+        "[package]\nname = \"part\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(
+        &format!("{store}/greet/part/src/lib.rs"),
+        "pub struct Bird(i64);\nimpl Bird { pub fn new() -> Self { Self(1) } }\n",
+    );
+    let greet = "import part\npub func greet() -> part.Bird { part.Bird() }\n";
+    write(&format!("{store}/greet/src/lib.finch"), greet);
+    assert_eq!(diagnostics_with_home(&home, &file), Vec::<Value>::new());
+    let project = fs::read_to_string(root.join("app/finch.toml")).unwrap();
+    write("app/finch.toml", &(project + "rust = [\"greet\"]\n"));
+    assert!(!diagnostics_with_home(&home, &file).is_empty());
 }

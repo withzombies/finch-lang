@@ -293,7 +293,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("lint") => "Usage: finch lint [--list] [--extended] [--fix] [--dry-run] [--offline] [--manifest-path <path>] [-p <pkg>] [--workspace] [--target <name>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks after parsing and type-checking.\n  --list      Show all rules, groups and available fixes\n  --extended  Include additional checks for API design\n  --fix       Apply checked edits and report remaining warnings\n  --dry-run   Preview edits without writing (also with --fix)\n".to_string(),
         Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--offline] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
-        Some("fetch") => "Usage: finch fetch [--manifest-path <path>]\n\nDownload the git repositories that `finch.toml` names in `[sources]`, for all packages and their tests, and write `finch.lock`. Commit both files. The other commands download only what `finch.lock` names.\n".to_string(),
+        Some("fetch") => "Usage: finch fetch [--manifest-path <path>]\n\nDownload the git repositories that `finch.toml` names in `[sources]`, and the Rust crates of all packages and their tests. Write `finch.lock` and `finch-rust.lock`, and commit both. The other commands use only what these files name.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
         Some("lsp") => "Usage: finch lsp [args...]\n\nLaunch the `finch-lsp` language server forwarding arguments and stdio.\n".to_string(),
         _ => concat!(
@@ -310,7 +310,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  doctest  Verify (and optionally `--run`) Markdown ` ```finch ` doctests\n",
             "  fmt      Format `.finch` source files (`--check` for CI diffs)\n",
             "  lint     Run static lint checks (`--deny-warnings` for CI gates)\n",
-            "  fetch    Download the repositories in `[sources]` and write `finch.lock`\n",
+            "  fetch    Download packages and Rust crates, and write the lock files\n",
             "  metadata Print workspace, package and target information in JSON\n",
             "  tree     Display the ASCII workspace dependency tree\n",
             "  clean    Remove `target/` and `.finch-cache/` build artifacts\n",
