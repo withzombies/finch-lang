@@ -273,6 +273,42 @@ On a user-defined `Comparable` type, `<`, `<=`, `>`, `>=` and `sorted()`
 all use `compare(to:)`. With the `Version` implementation above,
 `Version(major: 2, minor: 0) > Version(major: 1, minor: 9)` is true.
 
+### `Additive`, `Signed`, `Multiplicative` and `Divisible`
+
+```finch
+pub trait Additive {
+    func adding(_ other: Self) -> Self
+    func subtracting(_ other: Self) -> Self
+}
+
+pub trait Signed: Additive {
+    func negated() -> Self
+}
+
+pub trait Multiplicative: Additive {
+    func multiplied(by other: Self) -> Self
+}
+
+pub trait Divisible: Multiplicative {
+    func divided(by other: Self) -> Self
+    func remainder(dividingBy other: Self) -> Self
+}
+```
+
+These give a struct the arithmetic operators: `a + b` calls `adding`,
+`a - b` `subtracting`, `-a` `negated`, `a * b` `multiplied(by:)`, `a / b`
+`divided(by:)` and `a % b` `remainder(dividingBy:)`. See [arithmetic
+operators](../traits-and-generics.md#arithmetic-operators) for the rules.
+
+- **Standard conformances**: All integer types implement `Additive`,
+  `Multiplicative` and `Divisible`, and the signed ones `Signed`. `Float64`
+  implements `Additive`, `Signed` and `Multiplicative`. The methods trap
+  where the operators do.
+- **Only a struct** can implement them, and the methods cannot wait.
+- **Expect** `a + b == b + a`, `(a + b) - b == a` unless it stops, and
+  `(a / b) * b + a % b == a`. The compiler does not check these.
+- **Existentials**: Not object-safe (`Self` in signature); use `<T: Additive>`.
+
 ### `Display`
 
 ```finch

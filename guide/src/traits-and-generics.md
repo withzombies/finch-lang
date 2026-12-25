@@ -574,6 +574,116 @@ A default body follows the same rule. For a generic parameter, write
 A trait method also cannot receive a function that shares its own argument.
 See [functions that share an argument](functions-and-closures.md#functions-that-share-an-argument).
 
+## Arithmetic operators
+
+`+`, `-`, `*`, `/` and `%` work on the numbers of the language and, through
+four standard traits, on a struct that is a number. `a + b` calls
+`a.adding(b)`, as `a < b` calls `a.compare(to: b)`. You implement a trait.
+There is no way to write a function called `+`.
+
+| Trait | Methods | Gives |
+| --- | --- | --- |
+| `Additive` | `adding(_:)`, `subtracting(_:)` | `a + b`, `a - b`, `+=`, `-=` |
+| `Signed: Additive` | `negated()` | `-a` |
+| `Multiplicative: Additive` | `multiplied(by:)` | `a * b`, `*=` |
+| `Divisible: Multiplicative` | `divided(by:)`, `remainder(dividingBy:)` | `a / b`, `a % b`, `/=`, `%=` |
+
+```finch
+struct Meters: Equatable, Debug {
+    let value: Int
+}
+
+impl Additive for Meters {
+    func adding(_ other: Meters) -> Meters { Meters(value: self.value + other.value) }
+    func subtracting(_ other: Meters) -> Meters { Meters(value: self.value - other.value) }
+}
+
+impl Signed for Meters {
+    func negated() -> Meters { Meters(value: -self.value) }
+}
+
+func total<T: Additive>(_ items: [T], from start: T) -> T {
+    var sum = start
+    for item in items { sum += item }
+    return sum
+}
+
+func main() {
+    let walk = Meters(value: 300)
+    let climb = Meters(value: 40)
+    print(f"{walk + climb!r} {walk - climb!r} {-climb!r}")           // Meters(value: 340) Meters(value: 260) Meters(value: -40)
+    print(f"{total([walk, climb], from: Meters(value: 0))!r}")        // Meters(value: 340)
+    print(f"{total([1, 2, 3], from: 0)} {total([0.5, 0.25], from: 0.0)}")   // 6 0.75
+}
+```
+
+`Meters` is `Additive` and not `Multiplicative`: metres times metres are not
+metres. `Int`, its sized relatives and `Float64` implement the traits, so
+generic code can add either. An unsigned integer is not `Signed`, and
+`Float64` is not `Divisible`, because it has no `%`.
+
+The rules are few and the compiler checks each one:
+
+- **Both sides and the result have one type.** The left side selects the
+  method. Use a named method for another type, such as `scaled(by: 3)`.
+- **Only a struct** can implement these traits. Its receiver cannot change,
+  so `a + b` leaves `a` and `b` as they were.
+- **`a += b` is `a = a + b`.** It cannot be defined apart.
+- **The methods do not wait.** They cannot suspend, block a worker or start
+  a task, in anything they call. They may allocate, and they may stop the
+  program as `+` of `Int` does for an overflow. A call through a stored
+  closure is not followed.
+- **The package of the type writes the `impl`,** by the [coherence
+  rule](#coherence-one-field-wrappers-and-typealias) for every standard trait.
+- No other operator can be given to a type: not `<<`, `&`, `|`, a subscript
+  or a call.
+
+**Reject** two types. The error `E0356` is at the operator:
+
+```finch,compile_fail
+struct Meters { let value: Int }
+impl Additive for Meters {
+    func adding(_ other: Meters) -> Meters { Meters(value: self.value + other.value) }
+    func subtracting(_ other: Meters) -> Meters { Meters(value: self.value - other.value) }
+}
+func longer(_ walk: Meters) -> Meters { walk + 30 }
+```
+
+**Reject** a class. The error `E0280` is at the `impl`. With `a += b` the
+variable would name a new object, and every other holder of the old one
+would see no change:
+
+```finch,compile_fail
+class Counter { var count: Int }
+impl Additive for Counter {
+    func adding(_ other: Counter) -> Counter { Counter(count: self.count + other.count) }
+    func subtracting(_ other: Counter) -> Counter { Counter(count: self.count - other.count) }
+}
+```
+
+**Reject** a method that waits. The error `E0446` is at the method and
+names the path to the wait:
+
+```finch,compile_fail
+import tasks
+import time
+
+struct Report { let lines: Int }
+impl Additive for Report {
+    func adding(_ other: Report) -> Report {
+        tasks.sleep(time.Duration.milliseconds(5))
+        return Report(lines: self.lines + other.lines)
+    }
+    func subtracting(_ other: Report) -> Report { Report(lines: self.lines - other.lines) }
+}
+```
+
+The compiler cannot know that `adding` adds. A type can borrow `+` to join
+two lists, and it compiles. `finch lint` reports the plainest cases as
+[`operator-not-arithmetic`](testing-formatting-and-editors.md#lint-catalog): a
+method that joins a collection or a text of both sides, never reads its
+other side, or always stops the program. Give such an operation a name.
+
 ## Compiler-synthesized conformances
 
 You can request automatic compiler synthesis for standard traits directly in the header of a `struct` or `enum`:
@@ -595,6 +705,7 @@ Key synthesis rules:
   - `Equatable` (`equals(_:) -> Bool`, powers `==` and `!=`)
   - `Hashable: Equatable` (`hash(into: Hasher)`)
   - `Comparable: Equatable` (`compare(to:) -> Ordering`, powers `<`, `<=`, `>`, `>=`, and `.sorted()`)
+  - `Additive`, `Signed`, `Multiplicative` and `Divisible` (power `+`, `-`, `*`, `/` and `%`, see [arithmetic operators](#arithmetic-operators))
   - `Display` (`description() -> String`)
   - `Debug` (`debugDescription() -> String`)
   - `Default` (`static func defaultValue() -> Self`)
