@@ -67,10 +67,10 @@ pub unsafe extern "C" fn rt_array_set(
 /// `buf` must be a live `Array` buffer with matching `meta`, a claim that
 /// belongs to the caller and no other use of that claim.
 #[inline]
-// KANI: proof_array_layout_and_cow_operations
+// KANI: proof_array_set_snapshot
 unsafe fn can_edit(buf: *mut BufferHeader, meta: &ArrayMeta) -> bool {
     // SAFETY: The caller owns the claim. The metadata describes the elements.
-    // KANI: proof_array_layout_and_cow_operations
+    // KANI: proof_array_set_snapshot
     unsafe { try_edit_unique_cow_buffer(buf, meta.ops.retain.is_some()) }
 }
 

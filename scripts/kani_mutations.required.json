@@ -47,6 +47,9 @@
     "actor-keep-member-list",
     "actor-look-at-first-part-only"
   ],
+  "kani_proofs::actor_edges::proof_actor_edges_mutex": [
+    "mutex-visit-owned"
+  ],
   "kani_proofs::actor_edges::proof_actor_edges_report": [
     "actor-decide-over-reports",
     "actor-forget-report"
@@ -61,6 +64,9 @@
   ],
   "kani_proofs::actor_edges::proof_actor_search_pair": [
     "actor-check-first-candidate-only"
+  ],
+  "kani_proofs::actor_edges::proof_actor_search_read": [
+    "actor-read-forgets-fields"
   ],
   "kani_proofs::actor_edges::proof_actor_search_retain": [
     "actor-announce-over-retain",
@@ -697,6 +703,12 @@
     "shared-edit-accept-mark",
     "shared-edit-ignore-borrow"
   ],
+  "kani_proofs::retire::proof_release_dead_group": [
+    "actor-release-leaks-group"
+  ],
+  "kani_proofs::retire::proof_release_in_slices": [
+    "actor-slice-ends-early"
+  ],
   "kani_proofs::retire::proof_retire_group_fields": [
     "cycle-skip-invalidation"
   ],
@@ -786,7 +798,8 @@
     "claim-frame-swap-arguments"
   ],
   "kani_proofs::scope_and_sync::proof_mutex_in_its_object": [
-    "mutex-note-address-of-lock"
+    "mutex-note-address-of-lock",
+    "mutex-root-part-of-each-lock"
   ],
   "kani_proofs::scope_and_sync::proof_mutex_note": [
     "mutex-forget-note",

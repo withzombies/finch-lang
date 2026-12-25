@@ -33,8 +33,21 @@ static ACTOR: TypeDesc = TypeDesc {
     promote_children: None,
 };
 
+static MUTEX: TypeDesc = TypeDesc {
+    type_id: 0x656467655fa70002,
+    size: size_of::<Guarded>(),
+    // The lock is smaller in Kani.
+    payload_offset: core::mem::offset_of!(Guarded, fields),
+    flags: TypeFlags::SHAREABLE
+        .union(TypeFlags::IS_CLASS)
+        .union(TypeFlags::IS_MUTEX)
+        .union(TypeFlags::CAN_CYCLE)
+        .union(TypeFlags::REACHES_CYCLE),
+    ..ACTOR
+};
+
 extern "C" fn visit(payload: *mut u8, emit: VisitCallbackFn, ctx: *mut u8) {
-    // SAFETY: The descriptor owns exactly two initialized pointer slots.
+    // SAFETY: Both descriptors own exactly two initialized pointer slots.
     let Fields { idle, slots } = unsafe { payload.cast::<Fields>().read() };
     assert!(idle, "do not visit fields during a turn");
     emit(slots[0], ctx);
@@ -111,8 +124,8 @@ impl Slot {
     }
 }
 
-/// These graphs have neither a collection nor a mutex. `proof_visit_in_pieces`,
-/// `proof_dict_visit_in_pieces` and `proof_mutex_note` check the real functions.
+/// These graphs have no collection. `proof_visit_in_pieces` and
+/// `proof_dict_visit_in_pieces` check the real function.
 #[cfg(kani)]
 mod plain {
     use core::ops::Range;
@@ -126,11 +139,15 @@ mod plain {
         visit: VisitCallbackFn,
         ctx: *mut u8,
     ) -> Option<usize> {
-        assert!(core::ptr::eq(desc, &raw const super::ACTOR), "a class only");
+        assert!(!desc.flags.is_variable_size(), "no collection");
         assert!(range.start == 0, "a class has one piece");
         // SAFETY: The caller keeps the contract of `visit_some`.
         unsafe { crate::collections::visit::visit_whole(desc, payload, visit, ctx) };
         None
+    }
+
+    pub(super) fn no_actor(_: usize) -> bool {
+        panic!("the graph has no actor")
     }
 
     // SAFETY: This has the contract of the function that it replaces.
@@ -192,6 +209,25 @@ pub(super) mod turns {
         TABLE.noted[0].load(Relaxed) == actor || TABLE.noted[1].load(Relaxed) == actor
     }
 }
+/// The solver cannot settle early what the tag bits of a pointer say. It would
+/// follow every way through `read_fields` for each object. So each of these
+/// checks the header and then gives a plain value.
+#[cfg(kani)]
+mod plain_header {
+    use finch_abi::{ObjHeader, TypeDesc};
+
+    pub(super) fn desc_ptr(header: &ObjHeader) -> *const TypeDesc {
+        let word = header.tagged_desc.load(super::Ordering::Relaxed);
+        assert!(word.cast_const().cast() == &raw const super::ACTOR);
+        &raw const super::ACTOR
+    }
+
+    pub(super) fn is_buffered(header: &ObjHeader) -> bool {
+        assert!(header.tag_bits() == 0, "this object is in no list");
+        false
+    }
+}
+
 #[cfg(not(kani))]
 use crate::sync::actor::hold_turn;
 #[cfg(kani)]
@@ -260,6 +296,80 @@ pub(super) fn proof_actor_edges_alias_accounting() {
         for repeat in [true, false] {
             inspect(idle, repeat);
         }
+    }
+}
+
+#[repr(C)]
+struct Guarded {
+    mutex: crate::sync::mutex::RtMutex,
+    fields: Fields,
+}
+
+/// The value of a mutex is read only while nobody owns it, and its next owner
+/// finds the note.
+fn inspect_mutex(owned: bool) {
+    use crate::sync::{TaskId, mutex::RtMutex};
+    let _right = exclusive();
+    let mut guarded = Guarded {
+        mutex: RtMutex::with_owner(&MUTEX, owned.then_some(TaskId(7))),
+        fields: Fields {
+            idle: !owned,
+            slots: [ptr::null_mut(); 2],
+        },
+    };
+    let place = &raw mut guarded;
+    let obj = place.cast::<ObjHeader>();
+    let mut search = Search::begin(Vec::new);
+    #[cfg(kani)]
+    let mut edges = super::graph::list();
+    #[cfg(not(kani))]
+    let mut edges = Vec::new();
+    // SAFETY: The object outlives this, and no other thread knows it.
+    let (found, note) = unsafe {
+        (*place).fields.slots[0] = obj;
+        let found = search.read_fields(obj, 0, 16, &mut edges);
+        (found, (*place).mutex.take_note())
+    };
+    assert!(
+        matches!(found, Found::All) != owned && matches!(found, Found::InUse) == owned,
+        "an owner hides the value"
+    );
+    assert!(
+        edges.len() == usize::from(!owned) && edges.iter().all(|&edge| edge == obj),
+        "count the field once"
+    );
+    assert!(
+        note == (!owned).then_some(obj.addr()),
+        "the next owner reports what was read"
+    );
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::stub(crate::collections::visit::visit_some, plain::visit))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::sync::actor::registry::note_if_idle, plain::no_actor)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::sync::actor::registry::forget_note, turns::forget_note)
+)]
+pub(super) fn proof_actor_edges_mutex() {
+    #[cfg(kani)]
+    {
+        let owned = kani::any();
+        if owned {
+            inspect_mutex(true);
+        } else {
+            inspect_mutex(false);
+        }
+        kani::cover!(owned, "a task has the mutex");
+        kani::cover!(!owned, "a free mutex");
+    }
+    #[cfg(not(kani))]
+    for owned in [false, true] {
+        inspect_mutex(owned);
     }
 }
 
@@ -394,6 +504,68 @@ pub(super) fn proof_actor_search_call() {
     #[cfg(not(kani))]
     for phase in [Phase::Compare, Phase::Confirm, Phase::Detach] {
         search_group(Event::Call(phase));
+    }
+}
+
+/// The other proofs give the search what this reads. A field counts as a claim,
+/// and a busy actor is alive.
+fn read_one(idle: bool) {
+    use crate::arc::actors::graph::State;
+    let _right = exclusive();
+    let mut actor = Slot::new(idle);
+    let obj = actor.ring(false, false);
+    let turn = (!idle).then(|| hold_turn(obj.addr()));
+    let mut search = Search::begin(|| vec![obj]);
+    let graph = search.read_all();
+    assert!(
+        graph.state(obj) == if idle { State::Read } else { State::Alive },
+        "only the fields of an idle actor are known"
+    );
+    if idle {
+        assert!(
+            !graph.is_claimed(obj, -1) && graph.is_claimed(obj, -2),
+            "its own field explains one claim"
+        );
+    }
+    drop(search);
+    drop(turn);
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(finch_abi::ObjHeader::desc_ptr, plain_header::desc_ptr)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(finch_abi::ObjHeader::is_buffered, plain_header::is_buffered)
+)]
+#[cfg_attr(kani, kani::stub(crate::collections::visit::visit_some, plain::visit))]
+#[cfg_attr(kani, kani::stub(crate::sync::mutex::note_if_free, plain::no_mutex))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::sync::actor::registry::note_if_idle, turns::note_if_idle)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::sync::actor::registry::forget_note, turns::forget_note)
+)]
+pub(super) fn proof_actor_search_read() {
+    #[cfg(kani)]
+    {
+        let idle = kani::any();
+        if idle {
+            read_one(true);
+        } else {
+            read_one(false);
+        }
+        kani::cover!(idle, "read an idle actor");
+        kani::cover!(!idle, "keep a busy actor");
+    }
+    #[cfg(not(kani))]
+    for idle in [false, true] {
+        read_one(idle);
     }
 }
 
@@ -594,7 +766,9 @@ pub(super) unsafe fn unobserved(obj: Object) {
 pub(super) fn smoke() {
     proof_actor_edges_count_contract();
     proof_actor_edges_alias_accounting();
+    proof_actor_edges_mutex();
     proof_actor_search_group();
+    proof_actor_search_read();
     proof_actor_search_retain();
     proof_actor_search_call();
     proof_actor_search_pair();

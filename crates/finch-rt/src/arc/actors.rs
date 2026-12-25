@@ -77,7 +77,7 @@ pub(crate) fn paid_after(paid_at: u64, now: u64, cost: u64) -> u64 {
     paid_at.max(now).saturating_add(cost.saturating_mul(SHARE))
 }
 
-fn now_ns() -> u64 {
+pub(crate) fn now_ns() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     u64::try_from(START.get_or_init(Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
@@ -115,10 +115,8 @@ pub(crate) fn scan() -> MutexGuard<'static, Option<Box<Search>>> {
     let mut right = SEARCH.lock().unwrap_or_else(|e| e.into_inner());
     let retired = abandon(&mut right);
     WAITING.store(NOTHING, Ordering::Relaxed);
-    // SAFETY: No thread can use a retired object, and the tests have no
-    // cleanup that searches.
-    // KANI: proof_actor_search_group
-    unsafe { release_group(retired) };
+    // The tests have no cleanup that searches.
+    release(retired);
     right
 }
 
@@ -348,17 +346,17 @@ fn search_all(right: &mut Option<Box<Search>>) -> Vec<Retired> {
     }
 }
 
-fn release(retired: Vec<Retired>) -> usize {
+pub(crate) fn release(retired: Vec<Retired>) -> usize {
     let reclaimed = retired.len();
     // SAFETY: No thread can use a retired object. User code runs only after
     // the search has ended, and without its lock.
-    // KANI: proof_actor_search_group
+    // KANI: proof_release_dead_group
     unsafe { release_group(retired) };
     reclaimed
 }
 
 /// Fields or objects to release before the next look at the clock.
-const PIECE: usize = 64;
+const PIECE: usize = if cfg!(kani) { 2 } else { 64 };
 
 /// Frees a dead group for this long. A task does the rest, a slice at a time,
 /// and lets others run in between. If there are none, it goes on at once. The
@@ -377,19 +375,7 @@ fn release_with(retired: Vec<Retired>, nanos: u64, later: u64) -> usize {
         return release(retired);
     }
     let reclaimed = retired.len();
-    // SAFETY: As in `release`. The task goes on to the end.
-    // KANI: proof_retire_in_steps
-    let mut teardown = unsafe { Teardown::new(retired) };
-    let mut slice = move |nanos| {
-        let start = now_ns();
-        while teardown.step(PIECE) {
-            pace::count_step();
-            if now_ns().saturating_sub(start) >= nanos {
-                return true;
-            }
-        }
-        false
-    };
+    let mut slice = slices(retired);
     if slice(nanos) {
         let rest = move |_| {
             while slice(later) {
@@ -399,6 +385,24 @@ fn release_with(retired: Vec<Retired>, nanos: u64, later: u64) -> usize {
         scheduler_hooks().seat_child_task(Box::new(rest), Seat::Even);
     }
     reclaimed
+}
+
+/// Each call frees a part of the group for this long. It returns false once
+/// nothing is left. The caller goes on until then.
+pub(crate) fn slices(retired: Vec<Retired>) -> impl FnMut(u64) -> bool + Send {
+    // SAFETY: As in `release`. The caller goes on to the end.
+    // KANI: proof_release_in_slices
+    let mut teardown = unsafe { Teardown::new(retired) };
+    move |nanos| {
+        let start = now_ns();
+        while teardown.step(PIECE) {
+            pace::count_step();
+            if now_ns().saturating_sub(start) >= nanos {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[cfg(test)]

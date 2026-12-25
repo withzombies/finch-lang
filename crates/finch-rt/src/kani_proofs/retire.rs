@@ -129,6 +129,8 @@ pub(super) fn run_smoke_proofs() {
     proof_retire_group_fields();
     proof_retire_variable_fields();
     proof_retire_in_steps();
+    proof_release_dead_group();
+    proof_release_in_slices();
 }
 
 use crate::arc::header::{alloc_obj_local, dealloc_fixed_object, rt_rc_dec};
@@ -574,4 +576,91 @@ pub(super) fn proof_retire_in_steps() {
     for pinned in [false, true] {
         check_steps(pinned);
     }
+}
+
+/// A dead group of one member with two claims on itself.
+fn dead_group(probe: &mut Probe) -> Vec<crate::arc::retire::Retired> {
+    let watch = ptr::from_mut(probe);
+    // SAFETY: Both claims come from this member, and the caller releases it
+    // while the probe is still there.
+    unsafe {
+        let obj = allocate(watch, true);
+        connect(obj, obj, obj, -2);
+        vec![retire(obj, 2, vec![obj, obj])]
+    }
+}
+
+/// A thread that is no worker frees the whole group at once.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, invalidate))]
+#[cfg_attr(kani, kani::stub(crate::arc::header::dealloc_raw_storage_only, free))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::destroy::destroy_object_iterative, unexpected_final)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::release_unvisited, no_array)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_release_dead_group() {
+    let mut probe = Probe::new();
+    let group = dead_group(&mut probe);
+    let reclaimed = crate::arc::actors::release(group);
+    assert!(reclaimed == 1, "count what was freed");
+    probe.finish();
+    #[cfg(kani)]
+    kani::cover!(reclaimed == 1, "a whole group");
+}
+
+#[cfg(kani)]
+fn no_time() -> u64 {
+    0
+}
+
+/// A slice without any time still gets on, and the last one frees the group.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, invalidate))]
+#[cfg_attr(kani, kani::stub(crate::arc::header::dealloc_raw_storage_only, free))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::destroy::destroy_object_iterative, unexpected_final)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::release_unvisited, no_array)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(kani, kani::stub(crate::arc::actors::now_ns, no_time))]
+pub(super) fn proof_release_in_slices() {
+    let mut probe = Probe::new();
+    let mut slice = crate::arc::actors::slices(dead_group(&mut probe));
+    #[cfg(kani)]
+    {
+        let fields = slice(0);
+        assert!(fields && probe.freed == 0, "the storage goes last");
+        let storage = slice(0);
+        assert!(storage && probe.freed == 1, "the next slice goes on");
+        let more = slice(0);
+        assert!(!more, "nothing is left");
+        kani::cover!(fields && storage && !more, "two slices and the end");
+    }
+    #[cfg(not(kani))]
+    while slice(0) {}
+    drop(slice);
+    probe.finish();
 }

@@ -182,7 +182,7 @@ unsafe fn release_field(node: &Retired, at: usize) -> bool {
         return true;
     }
     // SAFETY: Only the collector can reach this live object.
-    // KANI: proof_array_release_unvisited
+    // KANI: proof_retire_in_steps, proof_array_release_unvisited
     unsafe { release_unvisited(node.obj) };
     false
 }

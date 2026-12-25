@@ -854,12 +854,19 @@ pub(super) fn proof_mutex_in_its_object() {
         (*header).count.store(count, Ordering::Relaxed);
         rt_mutex_init(mutex);
         assert!(id_of(mutex) > 0, "a lock has its number from the start");
+        let place = || crate::arc::actors::roots::place_of(header, &MUTEX_BOX, 64);
+        let part = place();
+        assert!(
+            part as u64 == crate::sync::ids::block_of(id_of(mutex)) % 64,
+            "the locks of one thread share a part of the root table"
+        );
         assert!((*mutex).take_note().is_none(), "a new lock has no note");
         assert!(note_if_free(mutex), "a new lock is free");
         assert!(
             (*mutex).take_note() == Some(mutex.addr()),
             "the lock belongs to its object"
         );
+        assert!(place() == part, "a root keeps its part while it lives");
         rt_mutex_destroy(mutex);
         assert!(
             (*header).count.load(Ordering::Relaxed) == count

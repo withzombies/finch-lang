@@ -174,17 +174,27 @@ fn lock(part: &'static Slot) -> MutexGuard<'static, Part> {
 /// `obj` is a live object with this descriptor, and [`can_close_cycle`].
 // KANI: proof_search_roots
 unsafe fn part_of(obj: Object, desc: &TypeDesc) -> &'static Slot {
-    let part = if PARTS == 1 {
+    // SAFETY: The caller keeps the same contract.
+    // KANI: proof_search_roots
+    &TABLE[unsafe { place_of(obj, desc, PARTS) }]
+}
+
+/// The place of a root among this many parts.
+///
+/// # Safety
+/// As for [`part_of`].
+// KANI: proof_search_roots, proof_mutex_in_its_object
+pub(crate) unsafe fn place_of(obj: Object, desc: &TypeDesc, parts: usize) -> usize {
+    if parts == 1 {
         0
     } else if desc.flags.is_mutex() {
         // SAFETY: An object with this flag has its lock behind the header, as
         // long as it lives.
         // KANI: proof_mutex_in_its_object
-        block_of(unsafe { mutex::id_of(obj.cast()) }) as usize % PARTS
+        block_of(unsafe { mutex::id_of(obj.cast()) }) as usize % parts
     } else {
-        shard_of(obj.addr() as u64, PARTS)
-    };
-    &TABLE[part]
+        shard_of(obj.addr() as u64, parts)
+    }
 }
 
 /// Counts one entry more or less. Returns the change to tell the others.

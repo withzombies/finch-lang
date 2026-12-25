@@ -4910,5 +4910,45 @@
     "after": "            if (*rhs).foreign_borrows.load(AtomicOrdering::Acquire) > 1 {\n                return string_from_str(more);",
     "harness": "kani_proofs::string::proof_string_concat_literal",
     "expect": "a literal stays with the program"
+  },
+  {
+    "id": "actor-read-forgets-fields",
+    "path": "crates/finch-rt/src/arc/actors/search.rs",
+    "before": "Found::All => self.graph.add(obj, &edges, State::Read),",
+    "after": "Found::All => self.graph.add(obj, &[], State::Read),",
+    "harness": "kani_proofs::actor_edges::proof_actor_search_read",
+    "expect": "its own field explains one claim"
+  },
+  {
+    "id": "mutex-visit-owned",
+    "path": "crates/finch-rt/src/arc/actors/search.rs",
+    "before": "if !unsafe { mutex::note_if_free(obj.cast()) } {",
+    "after": "if !unsafe { mutex::note_if_free(obj.cast()) } && false {",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_mutex",
+    "expect": "do not visit fields during a turn"
+  },
+  {
+    "id": "mutex-root-part-of-each-lock",
+    "path": "crates/finch-rt/src/arc/actors/roots.rs",
+    "before": "block_of(unsafe { mutex::id_of(obj.cast()) }) as usize % parts",
+    "after": "(unsafe { mutex::id_of(obj.cast()) }) as usize % parts",
+    "harness": "kani_proofs::scope_and_sync::proof_mutex_in_its_object",
+    "expect": "the locks of one thread share a part of the root table"
+  },
+  {
+    "id": "actor-release-leaks-group",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "    unsafe { release_group(retired) };\n    reclaimed",
+    "after": "    core::mem::forget(retired);\n    reclaimed",
+    "harness": "kani_proofs::retire::proof_release_dead_group",
+    "expect": "reclaim each member exactly once"
+  },
+  {
+    "id": "actor-slice-ends-early",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": ">= nanos {\n                return true;",
+    "after": ">= nanos {\n                return false;",
+    "harness": "kani_proofs::retire::proof_release_in_slices",
+    "expect": "the storage goes last"
   }
 ]

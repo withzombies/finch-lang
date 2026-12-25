@@ -296,6 +296,13 @@ impl Search {
         self.finish()
     }
 
+    /// The first phase of a search from given objects, and what it has found.
+    #[cfg(any(kani, feature = "kani-check"))]
+    pub(crate) fn read_all(&mut self) -> &Graph {
+        self.whole(Self::read);
+        &self.graph
+    }
+
     /// All pieces of one phase. The graph of a proof fits into one.
     #[cfg(any(kani, feature = "kani-check"))]
     fn whole(&mut self, piece: impl Fn(&mut Self) -> bool) {
@@ -323,7 +330,7 @@ impl Search {
                 // SAFETY: No report is waiting, and this object was not set
                 // aside. So all fields that led here are unchanged, and it is
                 // still in memory. Holding the desk keeps it so.
-                // KANI: proof_actor_search_group
+                // KANI: proof_actor_search_read
                 let next = unsafe { self.read_fields(obj, from, room, &mut edges) };
                 room = room.saturating_sub(edges.len());
                 match next {
@@ -366,7 +373,7 @@ impl Search {
     ///
     /// # Safety
     /// `obj` is live, and its memory stays until the caller drops the desk.
-    // KANI: proof_actor_search_group
+    // KANI: proof_actor_edges_alias_accounting
     #[cfg_attr(kani, kani::requires(!obj.is_null() && crate::kani_proofs::arc::live_or_empty(obj)))]
     pub(crate) unsafe fn read_fields(
         &mut self,
@@ -376,7 +383,7 @@ impl Search {
         edges: &mut Vec<Object>,
     ) -> Found {
         // SAFETY: The caller keeps the allocation and its descriptor alive.
-        // KANI: proof_actor_search_group
+        // KANI: proof_actor_edges_alias_accounting
         let (header, desc) = unsafe { (&*obj, (*obj).desc()) };
         // A task still has to look at an object on its list of suspects. The same
         // bit of a shared object means that this is a root.
@@ -385,7 +392,7 @@ impl Search {
             return Found::InUse;
         }
         // SAFETY: The offset of the descriptor is inside the live allocation.
-        // KANI: proof_actor_search_group
+        // KANI: proof_actor_edges_alias_accounting
         let payload = unsafe { obj.cast::<u8>().add(desc.payload_offset) };
         if desc.flags.is_actor() {
             if !actor::note_if_idle(obj.addr()) {
@@ -395,14 +402,14 @@ impl Search {
         } else if desc.flags.is_mutex() {
             // SAFETY: An object with this flag has its lock behind the
             // header, as long as it lives.
-            // KANI: proof_mutex_note
+            // KANI: proof_actor_edges_mutex
             if !unsafe { mutex::note_if_free(obj.cast()) } {
                 return Found::InUse;
             }
         }
         // SAFETY: Whoever changes the fields has to take the note away and
         // report first, which waits for the desk. `edges` outlives the visit.
-        // KANI: proof_actor_search_group
+        // KANI: proof_actor_edges_alias_accounting
         let next = unsafe {
             visit_some(
                 desc,
