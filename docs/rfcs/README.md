@@ -17,6 +17,7 @@ right where an old RFC differs.
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter and borrowing are in. Wisp answers 14.5% more requests with 8 tasks. One question about closures is open. |
 | [Defaults and constants that hold whole values](open/declaration-values.md) | Being built | Accepted on 24 December 2026. Defaults and `static let` first, then one object for each large constant. |
 | [Dates, numbers and texts in the language of the reader](open/localization.md) | Stage 0 accepted and built | Questions 78 and 80 to 85. A module `intl` and a command `finch texts`, from Wisps. Built: the linker drops unused code. |
+| [Let a library ask a type for its fields](open/field-lists.md) | Proposed | Questions 86 and 87. Asked for by Wisps, whose database library makes up values today. |
 | [Packages from elsewhere, and programs that ship as one file](open/packages-and-shipping.md) | Accepted, Part A done | Steps B.1 and B.2. Step B.1 needs a Linux x64 machine. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
