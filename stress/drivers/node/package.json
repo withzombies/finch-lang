@@ -1,0 +1,14 @@
+{
+  "name": "drivers",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Node side of the driver benchmark",
+  "dependencies": {
+    "better-sqlite3": "13.2.0",
+    "ioredis": "6.2.0",
+    "mysql2": "3.27.0",
+    "pg": "8.23.1",
+    "pg-query-stream": "4.17.1"
+  }
+}
