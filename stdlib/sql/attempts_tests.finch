@@ -64,3 +64,32 @@ func pausesStayShort() {
         #expect(pause >= 1 && pause <= 200)
     }
 }
+
+@Test
+func codeUnderTestCanAskForTheOutermostTransaction() {
+    let db = MockSqlDb.create()
+    db.expectError("UPDATE", error: .tryAgain("deadlock"))
+    db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
+    let done = withRollback(db) { tx in
+        #expect(withTransaction(tx, attempts: 2) { inner in exec(inner, "UPDATE t") }.isOk)
+        return withTransaction(tx, outermost: true) { inner in
+            #expect(inner.transactionDepth() > 0)
+            // The rule still holds inside.
+            #expect(withTransaction(inner, outermost: true) { _ in .ok(1) }.isErr)
+            return .ok(5)
+        }
+    }
+    #expect(done == .ok(5) && db.transactionDepth() == 0)
+    #expect(db.executedSql() == [
+        "BEGIN", "SAVEPOINT finch_2", "UPDATE t", "ROLLBACK TO SAVEPOINT finch_2", "RELEASE SAVEPOINT finch_2",
+        "SAVEPOINT finch_2", "UPDATE t", "RELEASE SAVEPOINT finch_2", "SAVEPOINT finch_2", "RELEASE SAVEPOINT finch_2",
+        "ROLLBACK",
+    ])
+    // The error of the block comes first, and otherwise that of the rollback.
+    let broken = MockSqlDb.create()
+    broken.expectError("ROLLBACK", error: .connection("gone"))
+    let lost = withRollback(broken) { _ in .ok(1) }
+    #expect(match lost { case .err(.connection(_)) => true case _ => false })
+    let refused: Result<Int, SqlError> = withRollback(broken) { _ in .err(.closed) }
+    #expect(refused == .err(.closed))
+}

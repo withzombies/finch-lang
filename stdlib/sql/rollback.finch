@@ -1,0 +1,79 @@
+// Test queries in a transaction that is always undone.
+// ```finch
+// import sql
+// let db = sql.MockSqlDb.create()
+// db.expectExec("INSERT", rowsAffected: 1, lastInsertId: nil)
+// let added = sql.withRollback(db) { tx in
+//     // The code under test can have transactions of its own.
+//     sql.withTransaction(tx, outermost: true) { inner in sql.exec(inner, "INSERT INTO birds VALUES (1)") }
+// }
+// precondition(added.isOk && db.executedSql().last == .some("ROLLBACK"))
+// ```
+
+/// Runs `body` in a transaction, undoes all of it and returns the answer of `body`. Use this
+/// in tests, so that one leaves nothing behind for the next.
+///
+/// The code under test calls `withTransaction` as usual. `outermost: true` and `attempts:`
+/// work too, as if there were no transaction around `body`.
+///
+/// Everything uses one connection, so this cannot show how parallel transactions behave. The
+/// numbers for new ids go on counting, a deferred constraint is never checked, and in MySQL
+/// `CREATE TABLE` stores everything before it. Give such a test a database of its own.
+pub func withRollback<DB: SqlExecutor, T>(
+    _ db: DB, body: (UndoneTransaction<DB>) -> Result<T, SqlError>
+) -> Result<T, SqlError> {
+    withRollback(db, mapError: { e in e }, body: body)
+}
+
+/// Like the other `withRollback`, for a block with its own error type.
+pub func withRollback<DB: SqlExecutor, T, E>(
+    _ db: DB, mapError: ((SqlError) -> E) & Send, body: (UndoneTransaction<DB>) -> Result<T, E>
+) -> Result<T, E> {
+    db.pinned(mapError: mapError) { conn in
+        if let error = conn.beginTransaction().err() { return .err(mapError(failed("BEGIN", error))) }
+        let result = conn.pinned(mapError: mapError) { tx in
+            // A transaction in `body` is one deeper than `tx`.
+            body(UndoneTransaction(db: tx, base: tx.transactionDepth() + 1))
+        }
+        let undone = conn.rollbackTransaction()
+        if result.isOk, let error = undone.err() { return .err(mapError(failed("ROLLBACK", error))) }
+        return result
+    }
+}
+
+/// The executor in a block of `withRollback`. It counts transactions from that block.
+pub struct UndoneTransaction<DB: SqlExecutor> {
+    let db: DB
+    let base: Int
+}
+
+impl<DB: SqlExecutor> SqlExecutor for UndoneTransaction<DB> {
+    func dialect() -> SqlDialect { self.db.dialect() }
+
+    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> { self.db.execute(sqlText, params: params) }
+
+    func executeEach(_ sqlText: String, batch: [[SqlValue]]) -> Result<Int, SqlError> { self.db.executeEach(sqlText, batch: batch) }
+
+    func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> { self.db.query(sqlText, params: params) }
+
+    func withRows<T, E>(
+        _ sqlText: String, params: [SqlValue], mapError: ((SqlError) -> E) & Send,
+        _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { self.db.withRows(sqlText, params: params, mapError: mapError, body) }
+
+    func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (UndoneTransaction<DB>) -> Result<T, E>) -> Result<T, E> {
+        self.db.pinned(mapError: mapError) { held in body(self.copy(db: held)) }
+    }
+
+    func transactionDepth() -> Int {
+        let depth = self.db.transactionDepth() - self.base
+        return if depth > 0 { depth } else { 0 }
+    }
+
+    // These three need the real depth, because even the outermost transaction is a savepoint here.
+    func beginTransaction() -> Result<Void, SqlError> { self.db.beginTransaction() }
+
+    func commitTransaction() -> Result<Void, SqlError> { self.db.commitTransaction() }
+
+    func rollbackTransaction() -> Result<Void, SqlError> { self.db.rollbackTransaction() }
+}

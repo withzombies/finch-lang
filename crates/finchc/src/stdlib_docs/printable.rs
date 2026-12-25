@@ -26,6 +26,7 @@ const NOT_DATA: &[(&str, &[&str])] = &[
             "http.UpgradedSocket",
             "redis.RedisPool",
             "sql.SqlPool",
+            "sql.UndoneTransaction",
             "sqlite.SqlitePool",
             "sync.ActorCell",
             "sync.ConcurrentMap",

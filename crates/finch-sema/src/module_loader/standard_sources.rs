@@ -392,6 +392,7 @@ standard_modules! {
         "sql/pool",
         "sql/transactions",
         "sql/attempts",
+        "sql/rollback",
         "sql/statements",
         "sql/values",
         "sql/rows",

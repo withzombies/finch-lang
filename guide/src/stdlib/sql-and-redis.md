@@ -657,6 +657,41 @@ func main() -> Result<Void, sql.SqlError> {
 }
 ```
 
+### Tests that leave nothing behind
+
+`sql.withRollback` runs a block in a transaction, always undoes it and returns the block's answer.
+The code under test can have transactions of its own, also with `outermost: true` or `attempts:`:
+
+```finch
+import sql
+import sqlite
+
+func addBird<DB: sql.SqlExecutor>(_ db: DB, _ name: String) -> Result<Void, sql.SqlError> {
+    sql.withTransaction(db, outermost: true) { tx in
+        sql.exec(tx, "INSERT INTO birds VALUES (?)", params: [.text(name)]).map { _ in () }
+    }
+}
+
+func count<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
+    sql.queryOne(db, "SELECT count(*) AS n FROM birds") { row in row.int("n") }
+}
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (name TEXT)")?
+    let seen = sql.withRollback(db) { tx in
+        addBird(tx, "wren")?
+        return count(tx)
+    }
+    precondition(seen == .ok(1) && count(db) == .ok(0))
+    return .ok(())
+}
+```
+
+The block receives an `UndoneTransaction` around your database, so the code under test has to accept
+any `sql.SqlExecutor`. All of it uses one connection. To test parallel requests, deferred constraints or
+`CREATE TABLE` in MySQL, use a database of its own.
+
 ### The database can end a transaction
 
 Some errors end the whole transaction and not only the statement: a deadlock in MySQL
