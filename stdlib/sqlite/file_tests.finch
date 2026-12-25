@@ -1,0 +1,343 @@
+// Databases in files: opening, locks between two connections, other databases on the same
+// connection, and what stays in the folder. A link names the test that a case is adapted from.
+
+import fs
+import sql
+
+func fileNames(_ folder: String) -> [String] {
+    fs.listDir(folder).map { found in found.map { entry in entry.name }.sorted() }.unwrapOr([])
+}
+
+func sizeOf(_ path: String) -> Int { fs.metadata(path).map { found in found.size }.unwrapOr(-1) }
+
+func isConnectionError<T>(_ result: Result<T, sql.SqlError>, _ text: String) -> Bool {
+    if case let .err(.connection(problem)) = result { problem.contains(text) } else { false }
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1509
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1593
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/10.database.open.js#L147
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L143
+@Test
+func sqliteFileThatCannotBeOpenedIsAConnectionErrorAndIsNotMade() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        for path in [f"{folder}/missing/a.db", folder] {
+            #expect(isConnectionError(open(path), "unable to open database file"))
+            #expect(openPool(path, maxConnections: 2).isErr)
+        }
+        #expect(isConnectionError(open(""), "must not be empty") && isConnectionError(open(f"{folder}/a\0b.db"), "NUL"))
+        #expect(isConnectionError(SqliteDb.openReadOnly(f"{folder}/none.db"), "unable to open database file"))
+        #expect(SqlitePool.openReadOnly(path: f"{folder}/none.db", maxConnections: 2).isErr)
+        #expect(fileNames(folder).isEmpty)
+        return .ok(())
+    }
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1525
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1494
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L81
+@Test
+func sqliteTakesAFileNameAsItIs() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let names = ["a b.db", "p%20c#x.db", "q?mode=memory", "what's \"this\".db", "ünï 🐦.db"]
+        for name in names {
+            let db = open(f"{folder}/{name}")?
+            _ = db.execBatch("CREATE TABLE t (name TEXT)")?
+            #expect(db.execute("INSERT INTO t VALUES (?)", params: [.text(name)]).isOk)
+            db.close()
+        }
+        #expect(fileNames(folder) == names.sorted())
+        for name in names {
+            #expect(cellsOf(SqliteDb.openReadOnly(f"{folder}/{name}")?, "SELECT name FROM t") == .ok([[.text(name)]]))
+        }
+        return .ok(())
+    }
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/error_test.go#L103
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1482
+@Test
+func sqliteFileThatIsNoDatabaseStaysAsItIs() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let path = f"{folder}/text.db"
+        #expect(fs.writeString(path, "hello").isOk)
+        for text in ["SELECT * FROM sqlite_master", "CREATE TABLE t (n INT)", "PRAGMA journal_mode"] {
+            let result = open(path).andThen { db in db.query(text, params: []) }
+            #expect(result.err() == .some(.connection("file is not a database (SQLite error 26)")))
+        }
+        #expect(isConnectionError(openPool(path, maxConnections: 1), "file is not a database"))
+        #expect(fs.readString(path) == .ok("hello"))
+        return .ok(())
+    }
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L201
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L2368
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/12.database.pragma.js#L52
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/14.database.exec.js#L22
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/20.statement.run.js#L107
+@Test
+func sqliteReadOnlyConnectionChangesNoFile() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let path = f"{folder}/a.db"
+        let writer = open(path)?
+        _ = writer.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1)")?
+        let db = SqliteDb.openReadOnly(path)?
+        let refused: sql.SqlError? = .some(.server("attempt to write a readonly database (SQLite error 8)"))
+        for text in [
+            "INSERT INTO t VALUES (2)", "UPDATE t SET n = 2 WHERE n = 99", "DELETE FROM t RETURNING n", "CREATE TABLE u (n INT)", "DROP TABLE t",
+            "PRAGMA user_version = 7", "PRAGMA journal_mode = WAL", "VACUUM",
+        ] {
+            #expect(db.query(text, params: []).err() == refused && db.execBatch(text).err() == refused)
+            #expect(readUpTo(db, text, stop: 1).err() == refused)
+        }
+        #expect(isConnectionError(db.execute("ATTACH ? AS other", params: [.text(f"{folder}/new.db")]), "unable to open database"))
+        // Its own temporary tables are no part of the file.
+        _ = db.execBatch("CREATE TEMP TABLE own (n INT); INSERT INTO own SELECT n FROM t")?
+        #expect(cellsOf(db, "SELECT count(*) FROM own") == .ok([[.int(1)]]))
+        // It sees what others write.
+        #expect(writer.execute("INSERT INTO t VALUES (3)", params: []).isOk)
+        #expect(cellsOf(db, "SELECT n FROM t") == .ok([[.int(1)], [.int(3)]]) && cellsOf(db, "PRAGMA user_version") == .ok([[.int(0)]]))
+        #expect(fileNames(folder) == ["a.db"])
+        return .ok(())
+    }
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/10.database.open.js#L42
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1461
+@Test
+func sqliteEveryMemoryDatabaseIsPrivateAndFilesAreNot() -> Result<Void, sql.SqlError> {
+    let first = inMemory()?
+    let second = open(":memory:")?
+    _ = first.execBatch("CREATE TABLE t (n INT)")?
+    #expect(second.query("SELECT * FROM t", params: []).isErr)
+    return inFolder { folder in
+        for n in 0..<3 {
+            let db = open(f"{folder}/a.db")?
+            _ = db.execBatch("CREATE TABLE IF NOT EXISTS t (n INT)")?
+            #expect(db.execute("INSERT INTO t VALUES (?)", params: [.int(n)]).isOk)
+            #expect(cellsOf(db, "SELECT count(*) FROM t") == .ok([[.int(n + 1)]]))
+            db.close()
+        }
+        return .ok(())
+    }
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/16.database.open-fd.js#L188
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/sqlite.rs#L1264
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/pragma.rs#L367
+@Test
+func sqliteAttachedDatabaseIsAPartOfTheTransaction() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let db = open(f"{folder}/a.db")?
+        #expect(db.execute("ATTACH ? AS other", params: [.text(f"{folder}/b.db")]).isOk)
+        _ = db.execBatch("""
+            CREATE TABLE near (n INT); CREATE TABLE other.far (id INTEGER PRIMARY KEY, n INT UNIQUE);
+            PRAGMA other.user_version = 3; INSERT INTO near VALUES (1)
+            """)?
+        let added = db.execute("INSERT INTO other.far VALUES (7, 4)", params: [])?
+        #expect(added.lastInsertId == .some(7) && added.rowsAffected == 1)
+        #expect(db.execute("INSERT INTO far (n) VALUES (5)", params: []).map { done in done.lastInsertId } == .ok(.some(8)))
+        let violation = slViolation(db, "INSERT INTO other.far (n) VALUES (4)")
+        #expect(violation.table == .some("far") && violation.columns == ["n"])
+        #expect(cellsOf(db, "SELECT far.n + near.n FROM other.far, main.near ORDER BY 1") == .ok([[.int(5)], [.int(6)]]))
+        let counts = "SELECT (SELECT count(*) FROM near), (SELECT count(*) FROM far)"
+        for isKept in [false, true] {
+            let result: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+                _ = tx.execute("INSERT INTO near VALUES (2)", params: [])?
+                _ = tx.execute("INSERT INTO far (n) VALUES (6)", params: [])?
+                #expect(tx.execute("DETACH other", params: []).isErr)
+                return if isKept { .ok(1) } else { .err(.decode("undo")) }
+            }
+            #expect(result.isOk == isKept)
+            #expect(cellsOf(db, counts) == .ok([[.int(if isKept { 2 } else { 1 }), .int(if isKept { 3 } else { 2 })]]))
+        }
+        _ = db.execBatch("DETACH other")?
+        #expect(cellsOf(db, counts) == .err(.syntax("no such table: far (SQLite error 1)")))
+        let other = open(f"{folder}/b.db")?
+        #expect(cellsOf(other, "SELECT max(n), (SELECT user_version FROM pragma_user_version) FROM far") == .ok([[.int(6), .int(3)]]))
+        return .ok(())
+    }
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/backup.rs#L338
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/backup_test.go#L245
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/backup_test.go#L254
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/36.database.backup.js#L39
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/36.database.backup.js#L52
+@Test
+func sqliteVacuumIntoMakesACopyWhileOthersUseTheFile() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let pool = openPool(f"{folder}/a.db", maxConnections: 2)?
+        _ = pool.execBatch("CREATE TABLE t (n INTEGER PRIMARY KEY, v BLOB); INSERT INTO t SELECT value, randomblob(900) FROM json_each('[1,2,3,4,5,6,7,8]')")?
+        let all = "SELECT n, v FROM t ORDER BY n"
+        let before = pool.query(all, params: [])?
+        let copy = "VACUUM INTO ?"
+        // The copy has what is stored, not what a transaction is still doing.
+        let result = sql.withTransaction(pool) { tx in
+            _ = tx.execute("DELETE FROM t", params: [])?
+            let source = open(f"{folder}/a.db")?
+            #expect(source.execute(copy, params: [.text(f"{folder}/copy.db")]).isOk)
+            return tx.execute("INSERT INTO t VALUES (100, NULL)", params: [])
+        }
+        #expect(result.isOk)
+        #expect((open(f"{folder}/copy.db")?).query(all, params: []) == .ok(before))
+        // It neither writes over a file nor makes a folder.
+        let source = open(f"{folder}/a.db")?
+        #expect(source.execute(copy, params: [.text(f"{folder}/copy.db")]) == .err(.syntax("output file already exists (SQLite error 1)")))
+        #expect(source.execute(copy, params: [.text(f"{folder}/none/copy.db")]).isErr)
+        #expect(cellsOf(open(f"{folder}/copy.db")?, "SELECT count(*) FROM t") == .ok([[.int(8)]]))
+        return .ok(())
+    }
+}
+
+// SQLite opens other files like the first one, so a flag for memory would lose them.
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/backup.rs#L418
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/36.database.backup.js#L64
+@Test
+func sqliteMemoryDatabaseCanUseAndMakeRealFiles() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        for (at, db) in [inMemory()?, SqliteDb.openInMemory()?, open(":memory:")?].enumerated() {
+            let copy = f"{folder}/copy{at}.db"
+            let other = f"{folder}/other{at}.db"
+            _ = db.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (5)")?
+            #expect(db.execute("VACUUM INTO ?", params: [.text(copy)]).isOk)
+            #expect(db.execute("ATTACH ? AS other", params: [.text(other)]).isOk)
+            _ = db.execBatch("CREATE TABLE other.t AS SELECT n + 1 AS n FROM main.t")?
+            db.close()
+            #expect(cellsOf(SqliteDb.openReadOnly(copy)?, "SELECT n FROM t") == .ok([[.int(5)]]))
+            #expect(cellsOf(SqliteDb.openReadOnly(other)?, "SELECT n FROM t") == .ok([[.int(6)]]))
+        }
+        let pool = openPool(":memory:", maxConnections: 1)?
+        _ = pool.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (7)")?
+        #expect(pool.execute("VACUUM INTO ?", params: [.text(f"{folder}/pool.db")]).isOk)
+        #expect(cellsOf(SqliteDb.openReadOnly(f"{folder}/pool.db")?, "SELECT n FROM t") == .ok([[.int(7)]]))
+        return .ok(())
+    }
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/wal.rs#L85
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/31.database.checkpoint.js#L36
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/41.at-exit.js#L28
+@Test
+func sqliteWalIsEmptiedByACheckpointAndGoneAfterTheLastClose() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let path = f"{folder}/a.db"
+        let db = open(path)?
+        // Nothing to do without WAL.
+        #expect(cellsOf(db, "PRAGMA wal_checkpoint") == .ok([[.int(0), .int(-1), .int(-1)]]))
+        #expect(cellsOf(db, "PRAGMA journal_mode = WAL") == .ok([[.text("wal")]]))
+        let other = open(path)?
+        _ = db.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1)")?
+        #expect(cellsOf(other, "SELECT n FROM t") == .ok([[.int(1)]]))
+        #expect(sizeOf(f"{path}-wal") > 0)
+        #expect(cellsOf(db, "PRAGMA wal_checkpoint(TRUNCATE)") == .ok([[.int(0), .int(0), .int(0)]]))
+        #expect(sizeOf(f"{path}-wal") == 0)
+        #expect(db.execute("INSERT INTO t VALUES (2)", params: []).isOk)
+        db.close()
+        #expect(fileNames(folder) == ["a.db", "a.db-shm", "a.db-wal"])
+        other.close()
+        #expect(fileNames(folder) == ["a.db"])
+        #expect(cellsOf(open(path)?, "SELECT n FROM t") == .ok([[.int(1)], [.int(2)]]))
+        return .ok(())
+    }
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L929
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/transaction.rs#L797
+@Test
+func sqliteAReaderKeepsItsViewWhileAnotherConnectionWrites() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let writer = open(f"{folder}/a.db")?
+        let reader = open(f"{folder}/a.db")?
+        _ = writer.execBatch("PRAGMA journal_mode = WAL; CREATE TABLE t (n INT); INSERT INTO t VALUES (1)")?
+        let count = "SELECT count(*) FROM t"
+        let one: Result<[[sql.SqlValue]], sql.SqlError> = .ok([[.int(1)]])
+        let seen = sql.withTransaction(reader) { tx in
+            #expect(cellsOf(tx, count) == one)
+            _ = writer.execute("INSERT INTO t VALUES (2)", params: [])?
+            #expect(cellsOf(writer, count) == .ok([[.int(2)]]) && cellsOf(tx, count) == one)
+            _ = writer.execBatch("CREATE TABLE late (n INT)")?
+            #expect(tx.query("SELECT * FROM late", params: []).isErr)
+            // It cannot write over what it has not seen.
+            return tx.execute("INSERT INTO t VALUES (3)", params: [])
+        }
+        #expect(seen.err() == .some(.tryAgain("database is locked (SQLite error 517)")))
+        #expect(cellsOf(reader, count) == .ok([[.int(2)]]) && cellsOf(reader, "SELECT count(*) FROM late") == .ok([[.int(0)]]))
+        return .ok(())
+    }
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/busy.rs#L118
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/16.database.open-fd.js#L363
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1415
+@Test
+func sqliteAnExclusiveLockStopsReadersUntilItEnds() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let first = open(f"{folder}/a.db")?
+        let second = open(f"{folder}/a.db")?
+        _ = first.execBatch("CREATE TABLE t (n INT)")?
+        _ = second.execBatch("PRAGMA busy_timeout = 0")?
+        let locked: sql.SqlError? = .some(.lockTimeout("database is locked (SQLite error 5)"))
+        let held = first.pinned { own in
+            _ = own.execBatch("BEGIN EXCLUSIVE; INSERT INTO t VALUES (1)")?
+            for text in ["SELECT * FROM t", "PRAGMA schema_version", "INSERT INTO t VALUES (2)"] {
+                #expect(second.query(text, params: []).err() == locked && second.execBatch(text).err() == locked)
+                #expect(readUpTo(second, text, stop: 1).err() == locked)
+            }
+            return own.execBatch("COMMIT")
+        }
+        #expect(held.isOk && cellsOf(second, "SELECT n FROM t") == .ok([[.int(1)]]))
+        // Both have read. Then only one can store a change, and both go on.
+        let outer = sql.withTransaction(first) { a in
+            #expect(cellsOf(a, "SELECT count(*) FROM t") == .ok([[.int(1)]]))
+            let inner = sql.withTransaction(second) { b in
+                #expect(cellsOf(b, "SELECT count(*) FROM t") == .ok([[.int(1)]]))
+                return b.execute("INSERT INTO t VALUES (2)", params: [])
+            }
+            #expect(inner.err() == .some(.lockTimeout("COMMIT failed: database is locked (SQLite error 5)")))
+            return a.execute("INSERT INTO t VALUES (3)", params: [])
+        }
+        #expect(outer.isOk && second.execute("INSERT INTO t VALUES (4)", params: []).isOk)
+        #expect(cellsOf(first, "SELECT n FROM t") == .ok([[.int(1)], [.int(3)], [.int(4)]]))
+        return .ok(())
+    }
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1553
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L3154
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/11.database.close.js#L35
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/sqlite.rs#L608
+@Test
+func sqliteCloseWaitsForTheBlockThatReads() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1), (2), (3)")?
+    let rows = db.query("SELECT n FROM t", params: [])?
+    let read = db.withRows("SELECT n FROM t", params: []) { rows in
+        var seen: [Int] = []
+        for row in rows {
+            seen = seen.appending((row?).intAt(0)?)
+            db.close()
+        }
+        return .ok(seen)
+    }
+    #expect(read == .ok([1, 2, 3]) && db.isClosed())
+    #expect(db.query("SELECT 1", params: []) == .err(.closed) && db.execBatch("SELECT 1") == .err(.closed))
+    #expect(readUpTo(db, "SELECT 1", stop: 1) == .err(.closed) && sql.execBatch(db, "SELECT 1", batch: [[]]) == .err(.closed))
+    db.close()
+    // A statement that has more rows than one read ends without an answer for ever.
+    let long = inMemory()?
+    let stopped = long.withRows(endless, params: []) { rows in
+        var seen = 0
+        for row in rows {
+            _ = row?
+            seen += 1
+            long.close()
+        }
+        return .ok(seen)
+    }
+    #expect(stopped.isErr && long.isClosed())
+    // The rows belong to the program.
+    #expect(rows.rows.map { row in row.values } == [[.int(1)], [.int(2)], [.int(3)]])
+    return .ok(())
+}

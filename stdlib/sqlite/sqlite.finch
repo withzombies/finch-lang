@@ -78,7 +78,9 @@ impl SqliteDb {
     // Every connection of Finch follows the same rules, alone or in a pool. Neither setting
     // needs a lock on the file. WAL does, and stays in the file, so only a pool sets it.
     static func opening(_ path: String, flags: Int) -> Result<SqliteDb, sql.SqlError> {
-        let db = SqliteDb.over(openRawSqlite(path, flags: flags)?)
+        // The name ":memory:" is enough. SQLite would use the flag for memory also for each file
+        // of an ATTACH or VACUUM INTO, and never write it.
+        let db = SqliteDb.over(openRawSqlite(path, flags: if flags == SQLITE_OPEN_MEMORY_MODE { SQLITE_OPEN_RW_CREATE } else { flags })?)
         let keys = if flags == SQLITE_OPEN_READONLY_MODE { "" } else { "PRAGMA foreign_keys=ON" }
         if let error = db.execBatch(f"PRAGMA busy_timeout={lockWait.asMilliseconds()}; {keys}").err() {
             db.close()
