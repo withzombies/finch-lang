@@ -988,6 +988,10 @@ pub fn satisfies_builtin_trait(
             _ => false,
         },
         WellKnown::Comparable => matches!(ty, Ty::Int(_) | Ty::Float64 | Ty::String),
+        WellKnown::Additive
+        | WellKnown::Signed
+        | WellKnown::Multiplicative
+        | WellKnown::Divisible => crate::operators::builtin(wk, ty),
         WellKnown::Encode | WellKnown::Decode => match ty {
             Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
             Ty::Optional(inner) | Ty::Array(inner) => satisfies(inner, wk.def_id()),

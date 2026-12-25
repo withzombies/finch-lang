@@ -621,6 +621,18 @@ well_known! {
     FieldVisitor = 514,
     FieldVisitorFieldMethod = 515,
     DecodeVisitFieldsMethod = 516,
+
+    // ---- Arithmetic operators through traits (`guide/src/traits-and-generics.md#arithmetic-operators`) ----
+    Additive = 520,
+    Signed = 521,
+    Multiplicative = 522,
+    Divisible = 523,
+    AdditiveAddingMethod = 524,
+    AdditiveSubtractingMethod = 525,
+    SignedNegatedMethod = 526,
+    MultiplicativeMultipliedMethod = 527,
+    DivisibleDividedMethod = 528,
+    DivisibleRemainderMethod = 529,
 }
 
 impl WellKnown {

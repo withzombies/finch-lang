@@ -458,6 +458,26 @@ impl FnLowerer<'_, '_> {
                     span,
                 )))
             }
+            WellKnown::Additive | WellKnown::Multiplicative | WellKnown::Divisible => {
+                let op = finch_sema::operators::of_method(WellKnown::from_def_id(method_def)?)?;
+                let [lhs, rhs] = call_args else { return None };
+                matches!(concrete_self, Ty::Int(_) | Ty::Float64).then(|| {
+                    let sides = ((lhs.clone(), span), (rhs.clone(), span));
+                    self.lower_eager_binary(op, sides.0, sides.1, concrete_self, concrete_self, span)
+                })
+            }
+            WellKnown::Signed if method_def == WellKnown::SignedNegatedMethod.def_id() => {
+                let [operand] = call_args else { return None };
+                if !matches!(concrete_self, Ty::Int(_) | Ty::Float64) {
+                    return None;
+                }
+                let negation = Rvalue::UnaryOp {
+                    op: UnaryOp::Neg,
+                    operand: operand.clone(),
+                };
+                let ty = self.lower_ty(concrete_self);
+                Some(Operand::move_local(self.b.compute(ty, negation, span)))
+            }
             WellKnown::Comparable if method_def == WellKnown::ComparableCompareMethod.def_id() => {
                 let [lhs, rhs] = call_args else { return None };
                 self.builtin_ordering(concrete_self, lhs, rhs, span)

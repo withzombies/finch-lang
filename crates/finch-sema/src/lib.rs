@@ -21,6 +21,7 @@ pub mod isolation;
 pub mod meta;
 pub mod module_loader;
 mod noncopyable;
+pub mod operators;
 mod ownership;
 pub use ownership::OwnershipSummary;
 pub mod presentation;

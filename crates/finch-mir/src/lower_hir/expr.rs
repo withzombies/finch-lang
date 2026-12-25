@@ -183,6 +183,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 if !self.is_live() {
                     return Operand::const_void();
                 }
+                let operand_ty = self.resolve_ty(&operand.ty);
+                if *op == AstUnOp::Neg && !matches!(operand_ty, Ty::Int(_) | Ty::Float64) {
+                    let (required, method) = finch_sema::operators::NEGATION;
+                    return self.operator_call(required, method, &operand_ty, vec![val], span);
+                }
                 let mir_op = match *op {
                     AstUnOp::Neg => UnaryOp::Neg,
                     AstUnOp::Not => UnaryOp::Not,
@@ -639,6 +644,34 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         )
     }
 
+    /// Call the method of a standard trait that an operator stands for.
+    pub(super) fn operator_call(
+        &mut self,
+        required: WellKnown,
+        method: WellKnown,
+        ty: &Ty,
+        args: Vec<Operand>,
+        span: Span,
+    ) -> Operand {
+        let found =
+            self.ctx
+                .resolve_trait_method_func(required.def_id(), method.def_id(), ty, &[]);
+        let Some(function) = found else {
+            self.emit_internal_error(
+                format!(
+                    "missing operator implementation for {}",
+                    self.ctx.package.display_ty(ty)
+                ),
+                span,
+            );
+            return Operand::const_void();
+        };
+        let result_ty = self.lower_ty(ty);
+        let result = self.b.new_temp(result_ty, None, span);
+        self.call_direct(function, args, Some(result), span);
+        Operand::move_local(result)
+    }
+
     pub(super) fn lower_eager_binary(
         &mut self,
         op: AstBinOp,
@@ -686,6 +719,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 span,
             );
             return Operand::move_local(ne);
+        }
+
+        // A struct's `+` is its `Additive.adding`, as its `<` is its `compare`.
+        if let Some((required, method)) = finch_sema::operators::binary(op)
+            && !matches!(lhs_ty, Ty::Int(_) | Ty::Float64 | Ty::String)
+        {
+            return self.operator_call(required, method, &lhs_ty, vec![lval, rval], span);
         }
 
         // 7. Primitive arithmetic, wrapping arithmetic, bitwise, and comparison operations.

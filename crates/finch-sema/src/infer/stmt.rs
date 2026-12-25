@@ -616,7 +616,7 @@ impl FnChecker<'_> {
             Diagnostic::error("arrays do not support compound assignment with `+=`")
                 .with_primary_label(span, "appending returns a new array")
                 .with_help(format!("{help} and assign the result back to the variable"))
-        } else if !supports_arithmetic(op, lhs) {
+        } else if !supports_arithmetic(op, lhs) && !self.has_operator(op, lhs) {
             Diagnostic::error(format!(
                 "compound assignment is not defined for `{}`",
                 self.ctx.display_ty(lhs)

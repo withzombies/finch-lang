@@ -530,14 +530,20 @@ impl FnChecker<'_> {
                         Ty::Bool
                     }
                     UnaryOp::Neg => {
-                        if !hop.ty.is_error() && !hop.ty.is_int() && hop.ty != Ty::Float64 {
+                        let signed = crate::operators::NEGATION.0.def_id();
+                        if !hop.ty.is_error()
+                            && !hop.ty.is_int()
+                            && hop.ty != Ty::Float64
+                            && !satisfies_trait(self.ctx, &hop.ty, signed, &self.where_env)
+                        {
                             self.bag.emit(
                                 Diagnostic::error(format!(
                                     "cannot negate value of type `{}`",
                                     self.ctx.display_ty(&hop.ty)
                                 ))
                                 .with_code("E0354")
-                                .with_primary_label(span, "expected numeric type"),
+                                .with_primary_label(span, "expected numeric type")
+                                .with_help("a struct gets unary `-` by implementing `Signed`"),
                             );
                         }
                         hop.ty.clone()
@@ -1003,7 +1009,9 @@ impl FnChecker<'_> {
             || self.invalid_array_operands(&hl.ty, before)
         {
             Ty::Error
-        } else if hl.ty == hr.ty && supports_arithmetic(op, &hl.ty) {
+        } else if hl.ty == hr.ty
+            && (supports_arithmetic(op, &hl.ty) || self.has_operator(op, &hl.ty))
+        {
             hl.ty.clone()
         } else if let Some(help) = array_addition_help(op, &hl.ty, &hr.ty) {
             self.bag.emit(
@@ -1024,28 +1032,40 @@ impl FnChecker<'_> {
             );
             Ty::Error
         } else if hl.ty == hr.ty {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "this operator is not defined for `{}`",
-                    self.ctx.display_ty(&hl.ty)
-                ))
-                .with_code("E0356")
-                .with_primary_label(span, "unsupported operation on this type"),
-            );
+            let mut error = Diagnostic::error(format!(
+                "this operator is not defined for `{}`",
+                self.ctx.display_ty(&hl.ty)
+            ))
+            .with_code("E0356")
+            .with_primary_label(span, "unsupported operation on this type");
+            if let Some((required, _)) = crate::operators::binary(op)
+                && hl.ty.nominal_def().is_some()
+            {
+                error = error.with_help(format!(
+                    "a struct gets this operator by implementing `{}`",
+                    self.ctx.def_name(required.def_id())
+                ));
+            }
+            self.bag.emit(error);
             Ty::Error
         } else {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "mismatched operand types `{}` and `{}` for binary operator",
-                    self.ctx.display_ty(&hl.ty),
-                    self.ctx.display_ty(&hr.ty)
-                ))
-                .with_code("E0356")
-                .with_primary_label(
-                    span,
-                    "operand types must match exactly (no implicit numeric conversions)",
-                ),
+            let mut error = Diagnostic::error(format!(
+                "mismatched operand types `{}` and `{}` for binary operator",
+                self.ctx.display_ty(&hl.ty),
+                self.ctx.display_ty(&hr.ty)
+            ))
+            .with_code("E0356")
+            .with_primary_label(
+                span,
+                "operand types must match exactly (no implicit numeric conversions)",
             );
+            if self.has_operator(op, &hl.ty) && !supports_arithmetic(op, &hl.ty) {
+                error = error.with_help(format!(
+                    "both sides of this operator are `{}`. Use a method for another type",
+                    self.ctx.display_ty(&hl.ty)
+                ));
+            }
+            self.bag.emit(error);
             Ty::Error
         };
 
@@ -1058,6 +1078,14 @@ impl FnChecker<'_> {
             ty,
             span,
         }
+    }
+
+    /// Whether a standard trait gives `ty` this operator, as `Comparable`
+    /// gives `<`. A number of the language answers through the same traits.
+    pub(super) fn has_operator(&self, op: BinaryOp, ty: &Ty) -> bool {
+        crate::operators::binary(op).is_some_and(|(required, _)| {
+            satisfies_trait(self.ctx, ty, required.def_id(), &self.where_env)
+        })
     }
 
     /// A type before the dot, local or from a module, including `Self`, an
