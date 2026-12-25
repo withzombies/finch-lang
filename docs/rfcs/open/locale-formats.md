@@ -1,6 +1,6 @@
 # RFC — Numbers, dates and money in the format of the reader
 
-**Status** — Accepted in part by Ryan on 25 December 2026, not implemented. Accepted: stages 1 and 2, and stage 3 except the type of an amount of money, which is [question 90](#unresolved-questions) and waits for [the RFC on decimals and money](decimal-and-money.md). *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables are real, but they come from ICU4X 2.4.0 called from Rust, not from Finch. See [What was checked](#what-was-checked).
+**Status** — Accepted by Ryan on 25 December 2026, all three stages, not implemented. Stage 3, money, needs the types of [Exact decimals of a fixed size, and money that knows its currency](decimal-and-money.md) first. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables are real, but they come from ICU4X 2.4.0 called from Rust, not from Finch. See [What was checked](#what-was-checked).
 
 This is the first, small part of [Dates, numbers and texts in the language of the reader](localization.md). That RFC is paused. Ryan asked on 25 December 2026 for a pass with numbers, dates and money only, and without translated texts. What he decided there on 24 December holds here: nothing that Finch has today changes with a locale, and the default is `en-US`.
 
@@ -12,7 +12,7 @@ Finch prints numbers, dates and money in one way, the English one. This proposes
 import intl
 
 let de = intl.Locale.of("de")?
-print(f"{de.number(1234567.5)} | {de.date(day)} | {de.money(price, intl.Currency.eur)}")
+print(f"{de.number(1234567.5)} | {de.date(day)} | {de.money(price)}")
 // 1.234.567,5 | 24.12.2026 | 1.234.567,50 €
 ```
 
@@ -71,7 +71,7 @@ Nothing reads the settings of the machine unless the program calls `ofUser`. A p
 
 Each row is one locale. The outputs are those of ICU4X 2.4.0:
 
-| | `number(1234567.5, twoDigits)` | `percent(0.125)` | `date(day)` | `time(at)` | `money(price, eur)` | `money(price, yen)` |
+| | `number(1234567.5, twoDigits)` | `percent(0.125)` | `date(day)` | `time(at)` | `money(euros)` | `money(yen)` |
 | --- | --- | --- | --- | --- | --- | --- |
 | `en-US` | 1,234,567.50 | 12.5% | Dec 24, 2026 | 3:04 PM | €1,234,567.50 | ¥1,234,568 |
 | `de` | 1.234.567,50 | 12,5 % | 24.12.2026 | 15:04 | 1.234.567,50 € | 1.234.568 ¥ |
@@ -84,8 +84,8 @@ The same code gives every row. Only the value `locale` differs:
 ```finch,ignore
 let twoDigits = intl.NumberStyle(digits: .exactly(2))        // a constant of the module
 
-func row(_ locale: intl.Locale, price: bignum.BigDecimal, day: datetime.CivilDate) -> String {
-    return f"{locale.number(1234567.5, twoDigits):>14} {locale.date(day):>14} {locale.money(price, intl.Currency.eur):>18}"
+func row(_ locale: intl.Locale, price: money.Money, day: datetime.CivilDate) -> String {
+    return f"{locale.number(1234567.5, twoDigits):>14} {locale.date(day):>14} {locale.money(price):>18}"
 }
 ```
 
@@ -99,29 +99,32 @@ intl.DateStyle(length: .long, weekday: true)                 // Donnerstag, 24. 
 intl.DateStyle(fields: .monthDay)                            // 24. Dez.
 intl.DateStyle(length: .long, fields: .yearMonth)            // Dezember 2026
 intl.TimeStyle(precision: .seconds)                          // 15:04:05
-intl.MoneyStyle(sign: .code)                                 // 1.234,50 CHF and -USD 1,234.50
+intl.MoneyStyle(sign: .code)                                 // -1.234,50 CHF and -USD 1,234.50
 ```
 
 **There are lengths and no patterns.** `"dd.MM.yyyy"` is a guess about somebody else's language. For a file or a protocol, use `formatIso`.
 
 ### Money is exact
 
+An amount is a [`money.Money`](decimal-and-money.md): an exact `Decimal` and its currency.
+
 ```finch,ignore
-let price = bignum.BigDecimal.parse("1234.5")?
-de.money(price, intl.Currency.eur)                 // 1.234,50 €
-de.money(minor: 123450, intl.Currency.eur)         // the same, from cents in an Int
-de.money(price, intl.Currency.of("JPY")?)          // 1.234 ¥, because yen has no smaller unit
+let price = money.Money(Decimal.parse("1234.5")?, money.Currency.eur)
+de.money(price)                                              // 1.234,50 €
+de.money(money.Money.of(minor: 123450, money.Currency.eur))  // the same, from cents in an Int
+de.money(money.Money(Decimal.parse("1234.5")?, money.Currency.jpy))   // 1.234 ¥, because yen has no smaller unit
+de.number(Decimal.parse("19.99")?)                           // 19,99
 ```
 
-The currency decides the digits: two for the euro, none for the yen, three for the Kuwaiti dinar. An amount with more digits is rounded half to even, as in `f"{x:.2f}"`.
+The currency decides the digits: two for the euro, none for the yen, three for the Kuwaiti dinar. An amount with more digits is rounded half to even, as in `f"{x:.2f}"`. The `Money` itself is not changed.
 
 **Reject** a `Float64` as an amount. `0.1 + 0.2` is not `0.3` there, and an invoice must not show the difference.
 
 ```finch,ignore
-de.money(1234.5, intl.Currency.eur)
+de.money(1234.5)
 ```
 
-`money` takes a `bignum.BigDecimal`, so this is the ordinary error for a wrong argument type, at the `1234.5`. Its help should name `BigDecimal.parse` and `money(minor:)`. The text of the message is not written yet.
+`money` takes a `money.Money`, so this is the ordinary error for a wrong argument type, at the `1234.5`. The only way from a `Float64` is `Decimal.nearest(to:scale:)`, which says what it does.
 
 ### A server
 
@@ -159,8 +162,7 @@ impl Locale {
     pub func date(_ day: datetime.CivilDate, _ style: DateStyle = DateStyle()) -> String
     pub func time(_ at: datetime.CivilTime, _ style: TimeStyle = TimeStyle()) -> String
     pub func dateTime(_ at: datetime.CivilDateTime, _ date: DateStyle = DateStyle(), _ time: TimeStyle = TimeStyle()) -> String
-    pub func money(_ amount: bignum.BigDecimal, _ currency: Currency, _ style: MoneyStyle = MoneyStyle()) -> String
-    pub func money(minor units: Int, _ currency: Currency, _ style: MoneyStyle = MoneyStyle()) -> String
+    pub func money(_ amount: money.Money, _ style: MoneyStyle = MoneyStyle()) -> String
 }
 
 pub struct NumberStyle: Equatable, Hashable, Debug {
@@ -180,15 +182,14 @@ pub struct MoneyStyle: Equatable, Hashable, Debug {
     pub let sign: CurrencySign = .symbol       // .symbol, .narrow, .code
     pub let negative: Negative = .minus        // .minus, .accounting
 }
-pub struct Currency: Equatable, Hashable, Debug, Display { /* the ISO 4217 code, hidden */ }
 ```
 
-`Numeric` is a trait of `intl` for `Int`, `Float64` and `bignum.BigDecimal`. Finch has no overloading by type, and one name for "write this number" is better than three. The skeleton of this API compiles today: a generic `number`, styles with defaults, a style as a constant of a module, and the result in an f-string with a width.
+`Numeric` is a trait of `intl` for `Int`, `Float64`, `Decimal` and `bignum.BigDecimal`. So this is also how a `Decimal` gets the comma of a language that writes `19,99`. Finch has no overloading by type, and one name for "write this number" is better than three. The skeleton of this API compiles today: a generic `number`, styles with defaults, a style as a constant of a module, and the result in an f-string with a width.
 
 - **Parallel use.** A `Locale` and every style are immutable values and `Send`. Any number of tasks use one at once, without a lock. There is no cache and no global table that tasks could meet at.
 - **Tasks that move.** Nothing is kept for a thread. A call does not wait, block or spawn.
 - **Memory.** A call allocates the text that it returns and nothing that stays.
-- **Failure.** Only making a `Locale` or a `Currency` can fail. Formatting cannot.
+- **Failure.** Only making a `Locale` can fail. Formatting cannot.
 - **No default locale in an argument.** The locale is the receiver, so it cannot be left out. Babel, Dart and JavaScript made it an optional argument, and the hidden default came back through it.
 
 ### Numbers
@@ -207,11 +208,9 @@ The clock, 12 or 24 hours, comes from the locale. `-u-hc-h23` in the tag changes
 
 ### Money
 
-`Currency.of("EUR")` checks the code against ISO 4217. ICU4X does not: it wrote `ABC 1.00` for a code that does not exist. `intl.Currency.eur`, `.usd`, `.gbp`, `.jpy`, `.chf` and `.cny` are constants.
+`money.Currency.of("EUR")` has checked the code against ISO 4217 before a `Money` exists. ICU4X does not check: it wrote `ABC 1.00` for a code that does not exist. A currency made with `Currency.other` is written with its code.
 
-Finch rounds before it calls ICU4X. ICU4X rounds half away from zero: `2.5` yen became `¥3`. Finch's rule everywhere else is half to even, and one invoice must not have two rules. For another rule, round the `BigDecimal` first.
-
-`money(minor:)` needs the number of digits of each currency in Finch. This is the same table that the rounding needs.
+Finch rounds before it calls ICU4X, to the digits that `money.Currency` has. ICU4X rounds half away from zero: `2.5` yen became `¥3`. Finch's rule everywhere else is half to even, and one invoice must not have two rules. For another rule, call `rounded` on the `Money` first.
 
 `.accounting` writes a negative amount the way bookkeeping does, in `en-US` as `($1,234.56)`. The name of a currency, "1.234,50 Euro", is not in this pass. It needs the larger data of names.
 
@@ -306,7 +305,7 @@ message.NewPrinter(language.German).Sprint(currency.EUR.Amount(1234.5))         
 - **A locale without data is refused.** ICU4X falls back without a word: `tlh` wrote `€ 5.00` and `12,345`. It has no call for "do you have this locale". [The issue](https://github.com/unicode-org/icu4x/issues/58) is open and planned for its release 2.5. But its data says how it answered. Finch asks for the names of the months, and gets with them the locale that had them. For `de`, `ja`, `th`, `zh-TW`, `en-SE` and 13 more this was the language itself or its parent. For `tlh`, `gsw`, `la`, `haw` and `xx` it was the root, whose months are `M01` to `M12`, and these are `.noData`. Numbers cannot be asked this way: `en`, `ja` and `th` share their separators with the root. Tried in Rust with the data that ICU4X ships.
 - Every locale that `of` accepts writes a number, a date and an amount, and no date has `M12` in it.
 - The table above, and 20 more locales, against an independent implementation: `Intl` in Node, which uses ICU and not ICU4X. Where the two have different data, the case is noted and left out.
-- Money: each currency of ISO 4217 with its digits. Ties round to even. `money(minor:)` agrees with `money` for every currency.
+- Money: each currency of ISO 4217 with its digits. Ties round to even. ICU4X and `money.Currency` agree on the digits of each currency, or the difference is listed.
 - `number` with `.exactly(n)` has the digits of `f"{x:.nf}"`, for random `Float64`.
 - 100,000 calls from eight tasks give the same text as from one, and take no longer for each task.
 - A program that does not import `intl` has the size that it had, on all three platforms. **If it does not, `intl` is not put into the runtime.**
@@ -318,7 +317,7 @@ message.NewPrinter(language.German).Sprint(currency.EUR.Amount(1234.5))         
 | --- | --- | --- |
 | **1. Locale and numbers** | `Locale` with `of`, `standard`, `ofUser`, `wishes`. `number`, `percent`, `NumberStyle`. The guide chapter and the API page | A locale without data is refused. A program without `intl` does not grow |
 | **2. Dates and times** | `date`, `time`, `dateTime`, their styles | Stage 1 on all three platforms |
-| **3. Money** | `Currency`, `money`, `MoneyStyle`, the digits of each currency | Stage 1. The amounts agree with Node for the 30 most used currencies in 20 locales |
+| **3. Money** | `money`, `MoneyStyle`, and `Decimal` as a `Numeric` | Stage 1, and stage 2 of [the RFC on decimals and money](decimal-and-money.md). The amounts agree with Node for the 30 most used currencies in 20 locales |
 
 Each stage is complete alone. Stages 2 and 3 do not need each other.
 
@@ -328,7 +327,7 @@ Each stage is complete alone. Stages 2 and 3 do not need each other.
 - **85.** **Is the module called `intl`?** **Answered** on 25 December 2026: yes.
 - **88.** **Money in this pass, although ICU4X calls that part experimental and passes 89.9% of Unicode's cases?** **Answered** on 25 December 2026: yes, as the last stage, and only if the amounts of the 30 most used currencies in 20 locales agree with Node.
 - **89.** **Options as style values, and not as labelled arguments?** **Answered** on 25 December 2026: yes.
-- **90.** **Does `money` refuse a `Float64`?** *Recommendation:* yes, with `BigDecimal` and `money(minor:)` as the two ways in. Ryan said "maybe" on 25 December 2026, and asked first for a look at a decimal type of fixed size for money, and at what Stripe and Square do. Until this is answered, the signatures of `money` above are not accepted. What the look found, the same day: Stripe, Square and Adyen send an integer of the smallest unit, and [disagree on how many digits](https://docs.adyen.com/development-resources/currency-codes) the krona, the Chilean peso and the rupiah have. Stripe needed [a decimal text beside it](https://docs.stripe.com/api/prices/object) for prices below a cent. The libraries made for money (Joda-Money, Shopify's, `ex_money`, `rusty_money`) keep a decimal amount with its currency. .NET and Rust's `rust_decimal` have a decimal of 16 bytes, with 96 bits of digits and up to 28 places, that needs no allocation. In Finch, adding with `BigDecimal` took about 300 ns (two million additions, 0.6 s, one machine, three runs). So the proposed answer is a `Decimal` of fixed size and a `Money` of amount and currency, in [an RFC of their own](decimal-and-money.md). If it is accepted, `money` here takes a `money.Money`, `intl.Currency` becomes `money.Currency`, and both forms of `money` above go.
+- **90.** **Does `money` refuse a `Float64`?** **Answered** on 25 December 2026, through [questions 92 to 97](decimal-and-money.md#unresolved-questions): yes. Ryan first said "maybe" and asked for a look at a decimal type of fixed size. `money` now takes a `money.Money`, whose amount is a `Decimal`.
 - **91.** **Do dates follow the calendar of the locale, so that `th` writes 2569?** **Answered** on 25 December 2026: yes. `-u-ca-gregory` in the tag turns it off.
 
 ## Future possibilities
@@ -345,7 +344,7 @@ Each stage is complete alone. Stages 2 and 3 do not need each other.
 - **Read:** the source of `icu_experimental` for the currency and percent formatters and its statement about versions. Finch's `datetime`, `bignum` and `fmt`.
 - **Read through agents:** everything under *Prior art*, and ICU4X's two issues, its tutorial on data and its changelog.
 - **Not tried:** ICU4X inside Finch's runtime, the size of a Finch program with and without `intl`, Linux, x64, `.accounting`, the narrow sign, `wishes`, `ofUser`, the building time of the runtime, and any timing.
-- **From memory:** the Swift and Go lines under *Prior art*, and that `money(minor:)` can get the digits of a currency from ISO 4217.
+- **From memory:** the Swift and Go lines under *Prior art*.
 
 ## References
 

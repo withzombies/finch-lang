@@ -16,8 +16,8 @@ right where an old RFC differs.
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, is built and also frees groups of mutexes. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter and borrowing are in. Wisp answers 14.5% more requests with 8 tasks. One question about closures is open. |
 | [Dates, numbers and texts in the language of the reader](open/localization.md) | Paused | Put aside by Ryan on 25 December 2026. Only stage 0 is built: the linker drops unused code. Its numbers, dates and money are now the RFC below. |
-| [Numbers, dates and money in the format of the reader](open/locale-formats.md) | Accepted in part | Numbers, dates and times are accepted on 25 December 2026, and money except the type of its amount: question 90. A module `intl` around ICU4X, without translated texts. Nothing is built. |
-| [Exact decimals of a fixed size, and money that knows its currency](open/decimal-and-money.md) | Proposed | Questions 92 to 97. A `Decimal` of 16 bytes and a module `money`, asked for by Ryan on 25 December 2026. Two prototypes were timed. Nothing is built. |
+| [Numbers, dates and money in the format of the reader](open/locale-formats.md) | Accepted | Accepted on 25 December 2026. A module `intl` around ICU4X, without translated texts. Money comes after the types of the RFC below. Nothing is built. |
+| [Exact decimals of a fixed size, and money that knows its currency](open/decimal-and-money.md) | Accepted | Accepted on 25 December 2026. A `Decimal` of 16 bytes and a module `money` with the rules of `Int`. Two prototypes were timed. Nothing is built. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

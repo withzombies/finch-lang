@@ -1,20 +1,20 @@
 # RFC — Exact decimals of a fixed size, and money that knows its currency
 
-**Status** — Proposed, not implemented. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Two small prototypes were timed, see [What was checked](#what-was-checked). Ryan asked for this RFC on 25 December 2026, while deciding how [money is written for a reader](locale-formats.md).
+**Status** — Accepted by Ryan on 25 December 2026, all four stages, not implemented. His answers are under [Unresolved questions](#unresolved-questions). Two of them changed the text: money follows the rules of `Int`, and a `Decimal` can be written for a reader. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Two small prototypes were timed, see [What was checked](#what-was-checked). Ryan asked for this RFC on 25 December 2026, while deciding how [money is written for a reader](locale-formats.md).
 
 ## Summary
 
 Finch has two ways to hold a price, and both are wrong for a shop. A `Float64` cannot hold `0.1`. A `bignum.BigDecimal` is exact, but each addition takes about 300 ns and memory from the heap. This proposes two things:
 
 1. **`Decimal`**, an exact decimal number in 16 bytes: up to 28 digits, of which up to 28 after the point. It needs no memory from the heap. An addition took 7 ns in a prototype.
-2. **`money.Money`**, an amount with its currency. Adding euros to dollars is an error, and a bill can be divided without losing a cent.
+2. **`money.Money`**, an amount with its currency. Adding euros to dollars stops the program, as an overflow of an `Int` does, and a bill can be divided without losing a cent.
 
 ```finch,ignore
 import money
 
 let price = money.Money(Decimal.parse("19.99")?, money.Currency.eur)
 let tax = price.mul(Decimal.parse("0.0725")?).rounded()        // 1.45 EUR
-let total = price.add(tax)?                                    // 21.44 EUR
+let total = price.add(tax)                                     // 21.44 EUR
 let shares = total.split(into: 3)                              // 7.15, 7.15, 7.14 EUR
 ```
 
@@ -77,7 +77,7 @@ A `Decimal` is a value like an `Int`. It is copied, it can be a key of a diction
 **Dividing and rounding always say how:**
 
 ```finch,ignore
-let third = Decimal(10).div(by: Decimal(3), scale: 4, rounding: .halfEven)?    // 3.3333
+let third = Decimal(10).div(by: Decimal(3), scale: 4, rounding: .halfEven)     // 3.3333
 let tax = price.mul(Decimal.parse("0.0725")?).round(scale: 2, mode: .halfEven) // 1.45
 ```
 
@@ -97,14 +97,18 @@ import money
 
 let eur = money.Currency.eur
 let price = money.Money(Decimal.parse("19.99")?, eur)
-let cart = price.add(money.Money(Decimal.parse("5.00")?, eur))?     // 24.99 EUR
+let cart = price.add(money.Money(Decimal.parse("5.00")?, eur))      // 24.99 EUR
 ```
 
-`add` returns a `Result`, because the currencies of two rows of a database are data, and they can differ:
+**Money follows the rules of `Int`.** `add` gives the sum or stops the program, and `checkedAdd` gives `nil` instead. Two currencies are treated like an overflow:
 
 ```finch,ignore
-let wrong = price.add(money.Money(Decimal(5), money.Currency.usd))  // .err(.currencyMismatch(EUR, USD))
+let dollars = money.Money(Decimal(5), money.Currency.usd)
+price.checkedAdd(dollars)           // nil
+price.add(dollars)                  // stops: cannot add USD to EUR
 ```
+
+Use `checkedAdd` where the currency comes from outside, such as the rows of a database. The text of the trap is not written yet.
 
 **An amount keeps all its digits until you round it.** `19.99` times `0.0725` is `1.449275`, and `rounded()` makes `1.45` of it, because the euro has two digits. The yen has none, and the Kuwaiti dinar three.
 
@@ -148,7 +152,8 @@ impl Decimal {
     pub func mul(_ other: Decimal) -> Decimal            // exact: the scales add up
     pub func checkedAdd(_ other: Decimal) -> Decimal?    // and checkedSub, checkedMul
     pub func mul(_ other: Decimal, scale: Int, rounding: bignum.RoundingMode) -> Decimal
-    pub func div(by other: Decimal, scale: Int, rounding: bignum.RoundingMode) -> Result<Decimal, DecimalError>
+    pub func div(by other: Decimal, scale: Int, rounding: bignum.RoundingMode) -> Decimal       // traps for zero, like `/` of Int
+    pub func checkedDiv(by other: Decimal, scale: Int, rounding: bignum.RoundingMode) -> Decimal?
     pub func round(scale: Int, mode: bignum.RoundingMode) -> Decimal
     pub func negated() -> Decimal
     pub func abs() -> Decimal
@@ -163,8 +168,9 @@ impl Decimal {
 - **Size.** 96 bits hold every whole number of 28 digits. With a sign and a scale this is 16 bytes, the layout of .NET's `decimal` and of Rust's `rust_decimal`. How Finch lays out the fields of a struct was not checked.
 - **Equal means equal in value.** `1.20 == 1.2`, they hash alike, and `<` orders by value. This is the rule of `BigDecimal`. A `Decimal` still remembers its scale for printing, so `1.20` prints as `1.20`.
 - **Nothing is lost in silence.** .NET rounds a product that has more than 28 places. Here `mul` traps, and `mul(_:scale:rounding:)` is the form that rounds, with a product of 192 bits inside.
-- **Text.** `Display` writes plain digits with `.` and never an exponent. It is the form for files, logs and protocols. Writing for a reader is the work of [`intl`](locale-formats.md).
-- **JSON.** A `Decimal` is written as a text, `"19.99"`, as Shopify, PayPal and Open Banking do. A JSON number goes through a `Float64` in many programs. Whether Finch's decoder can hand over the digits of a JSON number unchanged was not checked. If it can, a number is accepted too.
+- **Text.** `Display` writes plain digits with `.` and never an exponent. It is the form for files, logs and protocols, and it is the same on every machine.
+- **For a reader.** Some languages write `19,99`. That is the work of [`intl`](locale-formats.md): `Decimal` is one of the numbers that `locale.number` takes, so `de.number(price)` is `19,99`, and `locale.money` takes a `Money`. `Decimal` itself never looks at a locale.
+- **JSON.** A `Decimal` is written as a text, `"19.99"`, always with `.`, as Shopify, PayPal and Open Banking do. A JSON number goes through a `Float64` in many programs. Whether Finch's decoder can hand over the digits of a JSON number unchanged was not checked. If it can, a number is accepted too.
 - **Written in Finch.** No Rust and no unsafe code. The digits are three parts of 32 bits each in `UInt64` fields, so that a product of two parts fits.
 
 ### `money`
@@ -172,7 +178,6 @@ impl Decimal {
 ```finch,ignore
 pub enum MoneyError: Equatable, Debug, Display {
     case unknownCurrency(String)
-    case currencyMismatch(Currency, Currency)
     case tooPrecise(Money)              // minorUnits of 1.449275 EUR
     case tooLarge(Money)
 }
@@ -195,8 +200,10 @@ impl Money {
     pub static func of(minor units: Int, _ currency: Currency) -> Money
     pub func minorUnits() -> Result<Int, MoneyError>
 
-    pub func add(_ other: Money) -> Result<Money, MoneyError>
-    pub func sub(_ other: Money) -> Result<Money, MoneyError>
+    pub func add(_ other: Money) -> Money                 // traps for two currencies and when it does not fit
+    pub func sub(_ other: Money) -> Money
+    pub func checkedAdd(_ other: Money) -> Money?         // nil for both
+    pub func checkedSub(_ other: Money) -> Money?
     pub func mul(_ factor: Decimal) -> Money
     pub func negated() -> Money
     pub func rounded(_ mode: bignum.RoundingMode = .halfEven) -> Money              // to the digits of the currency
@@ -218,7 +225,7 @@ impl Money {
 - **Parallel use.** Both are immutable values and `Send`. Nothing is shared, so nothing waits and no task meets another.
 - **Tasks that move.** No state of a thread.
 - **Memory.** 16 bytes for a `Decimal`, and a `Money` beside it holds a code of three letters. Only `split`, `allocate` and the texts allocate, by the size of their result.
-- **The short call is the good one.** `add` is exact or stops. The call that can lose digits has `rounding:` in its name.
+- **The short call is the good one.** `add` is exact or stops. The call that can lose digits has `rounding:` in its name. One and many workers behave alike.
 
 ### What it costs
 
@@ -235,8 +242,8 @@ The prototypes add two numbers of the same scale and sign, and check the overflo
 ## Drawbacks
 
 - A third kind of number beside `Float64` and `BigDecimal`, and people have to choose.
-- **No `+` and no `19.99`.** Finch has no operators for a type of the library, and a literal with a point is a `Float64`. So a sum is `a.add(b)` and a constant is `Decimal.of(units: 1999, scale: 2)`. Both can be mended, but only in the compiler: see question 96.
-- `price.add(tax)?` has a `?` that a program with one currency never needs.
+- **No `+` and no `19.99` until stage 4.** Finch has no operators for a type of the library, and a literal with a point is a `Float64`. So a sum is `a.add(b)` and a constant is `Decimal.of(units: 1999, scale: 2)` until the compiler knows the type.
+- **Two currencies stop a program.** A server that adds the rows of a database with `add` goes down for one wrong row. It has to use `checkedAdd` there, and nothing but its documentation says so.
 - 28 digits are not endless. A token with 18 places leaves 10 digits before the point. `BigDecimal` remains for that.
 - The table of currencies is data that ages. A new currency needs a new Finch, or `Currency.other`.
 
@@ -248,7 +255,7 @@ The prototypes add two numbers of the same scale and sign, and check the overflo
 - **128 bits,** as IEEE's decimal128. 34 digits that money does not use, one value can be written in several ways, and it is larger than 16 bytes with its scale.
 - **`BigDecimal` only,** as Java and Python. Right, and slow: memory from the heap for every sum. It stays for what does not fit.
 - **Wrap Rust's `rust_decimal`.** Proven. But each sum would cross into Rust, and the type is small enough to write and test in Finch, against `BigDecimal`.
-- **Money that traps on two currencies,** like an overflow. Shorter. But the currency of a row is data from outside, and a server must not stop for it.
+- **`add` with a `Result`,** as Rust's `rusty_money` and Go's `go-money` have it. It forces every caller to think of two currencies. But a program with one currency would write `?` after every sum, and `Int` does not ask that for its overflow either. Ryan chose the rules of `Int`.
 - **Money that converts by itself,** as Ruby's `money` does by default. It needs a rate from somewhere, which is hidden state.
 - **A package instead of the library.** Possible. But a database driver, `intl` and a payment package must agree on the type, as with a locale.
 
@@ -261,7 +268,7 @@ Read on 25 December 2026 through a research agent, which opened the linked pages
 | **Stripe, Square, Adyen** | [An integer of the smallest unit](https://docs.stripe.com/currencies) and a code. [Square](https://developer.squareup.com/docs/build-basics/common-data-types/working-with-monetary-amounts): JPY `100` is ¥100. Stripe keeps the krona at two digits "for backward compatibility" | Right for a wire. The table of digits is the weak point, so the conversion gets a `digits:` |
 | **PayPal, Shopify, Open Banking** | A decimal text and a code. Shopify: ["serialized as a string"](https://shopify.dev/docs/api/admin-graphql/latest/scalars/Decimal) | JSON as a text |
 | **.NET, `decimal`** | [96 bits and a scale of 0 to 28](https://learn.microsoft.com/en-us/dotnet/api/system.decimal), "appropriate for financial calculations". Keeps zeros at the end, and rounds a product that is too long | The layout. Not the silent rounding |
-| **Rust, `rust_decimal` and `rusty_money`** | [The same layout](https://docs.rs/rust_decimal/latest/rust_decimal/). `rusty_money`: ["all arithmetic operations return `Result`"](https://raw.githubusercontent.com/varunsrin/rusty_money/master/README.md) for two currencies | `add` with a `Result` |
+| **Rust, `rust_decimal` and `rusty_money`** | [The same layout](https://docs.rs/rust_decimal/latest/rust_decimal/). `rusty_money`: ["all arithmetic operations return `Result`"](https://raw.githubusercontent.com/varunsrin/rusty_money/master/README.md) for two currencies | Two currencies are never added. Finch reports it as `Int` reports an overflow |
 | **Go** | None in the standard library. A decimal was [declined in 2016](https://github.com/golang/go/issues/12127), and [the other request](https://github.com/golang/go/issues/19787) is open since 2017. The most used package says of itself that it ["is less performant"](https://raw.githubusercontent.com/shopspring/decimal/master/README.md) | Without one in the library, every project chooses again |
 | **Swift, `Decimal`** | A literal [goes through a `Double`](https://forums.swift.org/t/how-to-initialize-decimal/53630): `3.133` becomes `3.132999999999999488` | A literal must be read from its digits, or not exist |
 | **Java** | `BigDecimal`: [`equals` wants the same scale](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/math/BigDecimal.html), and `new BigDecimal(0.1)` is not 0.1. Moneta has an exact `Money` and a `FastMoney` in a `long` with five places, which rounds what does not fit | Equal in value. No way in for a float. One type and not two |
@@ -299,18 +306,20 @@ Both have a literal that is read from its digits (`m`, `dec!`) and both have `*`
 | **1. `Decimal`** | The type, texts, comparison, `add`, `sub`, `mul`, `round`, `div`, the conversions, JSON. The guide chapter and the API page | It agrees with `BigDecimal`, and is as fast as said above |
 | **2. `money`** | `Currency` with the table of ISO 4217, `Money`, `split`, `allocate`, the smallest units, JSON | Stage 1 |
 | **3. Readers and databases** | [`locale.money(amount)`](locale-formats.md) takes a `Money`. `NUMERIC` columns of PostgreSQL, MySQL and SQLite as `Decimal` | Stage 2. How the drivers read `NUMERIC` today was not checked |
-| **4. The compiler** | `let rate: Decimal = 0.0725` read from its digits, `+`, `-`, `*` and comparison, `{x:.2f}` and `{x:,}` | Question 96, and the experience of stages 1 and 2 |
+| **4. The compiler** | `let rate: Decimal = 0.0725` read from its digits, `+`, `-`, `*` and comparison, `{x:.2f}` and `{x:,}` | Stages 1 and 2 are in use |
 
 ## Unresolved questions
 
-- **92.** **96 bits and 28 digits, and not 64 bits and 18?** *Recommendation:* yes. It costs 1.7 ns for an addition, and a price times a rate fits.
-- **93.** **Is `Decimal` a type without an import, like `Int`, with `Money` and `Currency` in a module `money`?** *Recommendation:* yes. It is a number, and stage 4 needs the compiler to know it.
-- **94.** **Is adding two currencies a `Result`, and not a trap?** *Recommendation:* yes. The currency of a row is data.
-- **95.** **Does a `Decimal` that does not fit stop the program, as an `Int` does, with `checkedAdd` beside it?** *Recommendation:* yes.
-- **96.** **Later, a literal and operators for `Decimal` in the compiler, as stage 4?** *Recommendation:* yes, but decided again when stages 1 and 2 are in use.
-- **97.** **JSON as a text, `"19.99"`?** *Recommendation:* yes.
+All were answered by Ryan on 25 December 2026.
 
-An answer to 92 to 95 also answers [question 90](locale-formats.md#unresolved-questions) of the other RFC: `intl` then writes a `Money`, and a `Float64` has no way in except `Decimal.nearest`.
+- **92.** **96 bits and 28 digits, and not 64 bits and 18?** **Answered:** yes.
+- **93.** **Is `Decimal` a type without an import, like `Int`, with `Money` and `Currency` in a module `money`?** **Answered:** yes.
+- **94.** **Is adding two currencies a `Result`, and not a trap?** **Answered:** no, "it should match int semantics". So `add` and `sub` trap, and `checkedAdd` and `checkedSub` give `nil`. Read in the same way, `div` traps for zero and has `checkedDiv`. That last step is our reading and not his word.
+- **95.** **Does a `Decimal` that does not fit stop the program, as an `Int` does, with `checkedAdd` beside it?** **Answered:** yes.
+- **96.** **Later, a literal and operators for `Decimal` in the compiler, as stage 4?** **Answered:** yes.
+- **97.** **JSON as a text, `"19.99"`?** **Answered:** yes, "with option for locale printing in the future (some languages use , for decimal points)". JSON keeps the `.`. The comma is written by `intl`, which takes a `Decimal` and a `Money`.
+
+With these, [question 90](locale-formats.md#unresolved-questions) of the other RFC is answered too: `intl` writes a `Money`, and a `Float64` has no way in except `Decimal.nearest`.
 
 ## Future possibilities
 
