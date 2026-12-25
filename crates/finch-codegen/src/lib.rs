@@ -14,6 +14,7 @@ pub mod kani_proofs;
 pub mod layout;
 pub mod link;
 pub mod lower;
+pub mod packed;
 
 pub use abi::{EntryMode, FuncAbi, FuncAbiMode, OutcomeAllocation, compute_func_abi};
 pub use descriptors::DescriptorTable;
@@ -29,6 +30,7 @@ pub use layout::{
 };
 pub use link::{LinkOptions, LinkedExecutable, link_executable, link_objects};
 pub use lower::{CodegenOptions, CompiledObject, ModuleCodegen};
+pub use packed::{PACKED_MAGIC, packed_object, packed_table};
 
 use finch_mir::{MirModule, VerifiedModule};
 

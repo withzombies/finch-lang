@@ -4,7 +4,7 @@
 
 **Different from the text:** a repository with names that differ only in case is refused, also where the disk could hold both. The wrappers did not become one Cargo workspace, because two packages may have local crates of the same name. Cargo resolves each wrapper from the common `finch-rust.lock`, and Finch refuses a crate that the file does not have. A project whose Rust code is all its own needs no such file, so existing projects still build. `finch fetch` warns about links, submodules and Git LFS files, and a package that needs one fails later with the message for a missing file.
 
-**Changed since it was written:** the linker drops unused code now, on macOS and on Linux. The section with packed files must be marked so that it stays, and a test has to look for it in a release build. Linux x64 programs run here in Colima with Rosetta, which is enough for step B.1.
+**Changed since it was written:** the linker drops unused code now, on macOS and on Linux. A section that the code names by a symbol stays, so it needs no mark. A test looks for it in a program linked that way. Linux x64 programs run here in Colima with Rosetta, which is enough for step B.1.
 
 The two parts do not need each other. **Part A** is about packages, **Part B** about files. Accept either alone.
 
@@ -240,7 +240,7 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 4. *Done.* `finch add` and `finch update`, then `finch.local.toml`.
 
 **Part B**
-1. A section with one file in it, linked and read on macOS arm64, Linux arm64 and Linux x64. If one of them cannot do it, the design of the section changes before anything is built on it.
+1. *Done* on macOS arm64, Linux arm64 and Linux x64 (Rosetta). [`packed.rs`](../../../crates/finch-codegen/src/packed.rs) writes the section for each platform from any host. Code names the section by a symbol, so the linker keeps it without a mark, and drops it if nothing uses it. A program with a file of 100 MB takes no memory for it until it reads it. Not tried: linking for another platform, which needs a linker for it.
 2. `[files]`, the module, the third storage and the list of new files, on all three, with a full compile after each change.
 3. *Done for a changed Rust part.* Keep the object file and only link. Today it is kept only in debug builds on macOS. This also helps everybody who changes a Rust part.
 
