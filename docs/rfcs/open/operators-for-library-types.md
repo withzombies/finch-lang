@@ -1,6 +1,6 @@
 # RFC — Arithmetic operators for number types of the library
 
-**Status** — Proposed, not implemented. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](decimal-and-money.md): keep `Decimal` in the library "and add standard overloads, heavily restricted so there's not a ton of shenanigans like they do in scapy".
+**Status** — Accepted in part by Ryan on 25 December 2026: stages 1 and 2. Question 101, on mixed forms such as `wait * 3`, is open. Not implemented. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](decimal-and-money.md): keep `Decimal` in the library "and add standard overloads, heavily restricted so there's not a ton of shenanigans like they do in scapy".
 
 ## Summary
 
@@ -174,7 +174,12 @@ They are known without an import, like `Comparable`. The compiler knows them by 
 2. **Only through the traits.** `a + b` is `a.adding(b)`, `a - b` is `a.subtracting(b)`, `a * b` is `a.multiplied(by: b)`, `a / b` is `a.divided(by: b)`, `a % b` is `a.remainder(dividingBy: b)`, `-a` is `a.negated()`.
 3. **One type.** Both sides and the result are `Self`. So the compiler looks at the left side, finds the one method and requires the right side to be the same type. There is no list of candidates to try.
 4. **`a += b` is `a = a + b`,** always. It cannot be defined apart.
-5. **Only a struct.** A struct has an immutable receiver, so `a + b` cannot change `a` or `b`. A class or an actor cannot implement these traits.
+5. **Only a struct.** A struct has an immutable receiver, so `a + b` cannot change `a` or `b`. A class or an actor cannot implement these traits, for three reasons:
+   - **`a += b` would mislead.** It is `a = a + b`, so `a` then names a new object, and every other holder of the old one sees no change. Python's lists do the opposite, and both surprise somebody.
+   - **A class may be changed by the method.** `a + b` could then alter `a`.
+   - **A shared class or an actor waits its turn,** which rule 7 forbids behind a sign.
+
+   A class whose fields never change has none of these problems. Allowing it later breaks no program, and taking it away would.
 6. **Only in the module of the type.** The traits belong to the language, so by [the rule for traits](../../../guide/src/traits-and-generics.md) only the module that defines a type can give it an operator. Nobody adds `+` to somebody else's type.
 7. **No hidden waiting.** Finch keeps the cost of work visible, and a sign must not hide a wait. The methods must not suspend, block, spawn or call what the compiler cannot see, searched through everything they call. They may allocate, since a large number needs memory, and they may stop the program, as `+` of `Int` does for an overflow. The compiler has this search already, for the actions at the end of a scope (`exit_check.rs`), with a stricter list. Whether it can be asked for this weaker list was not read.
 8. **Texts stay as they are.** `"a" + "b"` is the compiler's own, and `String` is not `Additive`.
@@ -303,12 +308,12 @@ Duration late = timeout.plus(Duration.ofSeconds(30));   // Java
 
 ## Unresolved questions
 
-- **98.** **Operators only through standard traits, with one type on both sides and as the result, as comparing works today?** *Recommendation:* yes.
-- **99.** **Does `+` come together with `-`, and with nothing more?** *Recommendation:* yes. `Money` then has `+`, and a generic sum is given its start.
-- **100.** **`/` and `%` through a trait `Divisible`, which stops for zero as `Int` does, and a lint in place of stricter rules?** *Recommendation:* yes, as Ryan said. `Decimal` and `BigDecimal` keep `div` with a scale and a rounding.
-- **101.** **No mixed forms at first, so `wait.scaled(by: 3)` and not `wait * 3`, and no `end - start` that gives a duration?** *Recommendation:* yes. If they are missed, two closed traits can follow: one for a type times its one kind of factor, one for a point and its distance. Every other language with operators allows these, so this is the rule most likely to be regretted.
-- **102.** **Only structs, only in the module of the type, and no waiting in the methods?** *Recommendation:* yes.
-- **103.** **Do `Int` and `Float64` implement the traits, and does `bignum.NumericRing` go, with `add` renamed to `adding`?** *Recommendation:* yes.
+- **98.** **Operators only through standard traits, with one type on both sides and as the result, as comparing works today?** **Answered:** yes.
+- **99.** **Does `+` come together with `-`, and with nothing more?** **Answered:** yes.
+- **100.** **`/` and `%` through a trait `Divisible`, which stops for zero as `Int` does, and a lint in place of stricter rules?** **Answered:** yes.
+- **101.** **No mixed forms at first, so `wait.scaled(by: 3)` and not `wait * 3`, and no `end - start` that gives a duration?** *Recommendation:* yes. If they are missed, two closed traits can follow: one for a type times its one kind of factor, one for a point and its distance. Every other language with operators allows these, so this is the rule most likely to be regretted. **Not answered:** "I don't know yet". Stages 1 and 2 do not depend on it.
+- **102.** **Only structs, only in the module of the type, and no waiting in the methods?** **Answered:** yes, after asking why a class cannot: "I think structs only could be fine". The reasons are under rule 5.
+- **103.** **Do `Int` and `Float64` implement the traits, and does `bignum.NumericRing` go, with `add` renamed to `adding`?** **Answered:** yes, "there are no existing programs".
 
 ## Future possibilities
 

@@ -1,6 +1,6 @@
 # RFC — Exact decimals of a fixed size, and money that knows its currency
 
-**Status** — Accepted by Ryan on 25 December 2026, all four stages, not implemented. His answers are under [Unresolved questions](#unresolved-questions). `Decimal` and `Money` are types of the library. Their `+`, `-` and `*` come from [the RFC on operators](operators-for-library-types.md), which is proposed and not accepted. Until it is, they have the methods `adding`, `subtracting` and `multiplied(by:)`. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Two small prototypes were timed, see [What was checked](#what-was-checked). Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
+**Status** — Accepted by Ryan on 25 December 2026, all four stages, not implemented. His answers are under [Unresolved questions](#unresolved-questions). `Decimal` and `Money` are types of the library. Their `+`, `-` and `*` come from [the RFC on operators](operators-for-library-types.md), which is accepted and not built. Until it is, they have the methods `adding`, `subtracting` and `multiplied(by:)`. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Two small prototypes were timed, see [What was checked](#what-was-checked). Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
 
 ## Summary
 
