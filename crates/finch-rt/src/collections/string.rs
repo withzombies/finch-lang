@@ -208,6 +208,17 @@ impl<'a> Unwritten<'a> {
 /// Allocates a string of exactly `len` bytes, which `fill` has to write.
 #[inline]
 fn string_with(len: usize, fill: impl FnOnce(&mut Unwritten<'_>)) -> *mut BufferHeader {
+    string_with_room(len, len, fill)
+}
+
+/// Like [`string_with`], with room for `cap` bytes.
+#[inline]
+fn string_with_room(
+    len: usize,
+    cap: usize,
+    fill: impl FnOnce(&mut Unwritten<'_>),
+) -> *mut BufferHeader {
+    assert!(len <= cap, "a string needs room for its bytes");
     if len == 0 {
         return EMPTY_BUFFER_HANDLE;
     }
@@ -215,7 +226,7 @@ fn string_with(len: usize, fill: impl FnOnce(&mut Unwritten<'_>)) -> *mut Buffer
     // All of them are written before the buffer is returned.
     // KANI: proof_string_concat_ownership
     unsafe {
-        let buf = buffer::allocate(allocation_layout(len), &STRING_TYPE_DESC, len, len);
+        let buf = buffer::allocate(allocation_layout(cap), &STRING_TYPE_DESC, len, cap);
         let data = buffer_data_ptr(buf, 1);
         let mut rest = Unwritten {
             next: data,
@@ -229,8 +240,11 @@ fn string_with(len: usize, fill: impl FnOnce(&mut Unwritten<'_>)) -> *mut Buffer
     }
 }
 
+/// An f-string appends its next part to the first two. Like
+/// [`grown_capacity`], leave it the rest of a word that is allocated anyway.
 fn join_two(first: &str, second: &str) -> *mut BufferHeader {
-    string_with(joined_len(first.len(), second.len()), |rest| {
+    let len = joined_len(first.len(), second.len());
+    string_with_room(len, len | 7, |rest| {
         rest.push(first);
         rest.push(second);
     })

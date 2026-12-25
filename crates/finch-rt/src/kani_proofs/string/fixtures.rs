@@ -236,8 +236,8 @@ pub(super) unsafe fn check_owned(handle: Handle, bytes: &[u8]) {
     // SAFETY: The caller gives us all of the live, initialized allocation.
     unsafe {
         assert!(
-            handle.is_null() || (*handle).len == (*handle).cap,
-            "a copy has no spare bytes"
+            handle.is_null() || [(*handle).len, (*handle).len | 7].contains(&(*handle).cap),
+            "a copy has at most the rest of a word to spare"
         );
         check_text(handle, bytes);
         if !handle.is_null() {
