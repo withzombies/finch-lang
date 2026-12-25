@@ -70,16 +70,16 @@ pub trait SqlExecutor {
     /// wraps another returns the depth of that one.
     func transactionDepth() -> Int
     /// Starts a transaction, or a savepoint in a deeper block. A connection returns
-    /// `.transaction` if a program has begun one by hand on this same executor.
-    func beginTransaction() -> Result<Void, SqlError> {
-        self.execute(beginStatement(at: self.transactionDepth(), for: self.dialect()), params: []).map { _ in () }
-    }
+    /// `.transaction` if a program has begun one by hand on this same executor. An executor
+    /// that wraps another calls this function of that one.
+    func beginTransaction() -> Result<Void, SqlError>
     /// Commits the open transaction. `.ok` means that the server stored the work. A driver
     /// returns `.transaction` if none is open any more. See `TransactionWatch`. In a deeper
     /// block this keeps the work since its savepoint as a part of the transaction.
-    func commitTransaction() -> Result<Void, SqlError> {
-        self.execute(commitStatement(at: self.transactionDepth()), params: []).map { _ in () }
-    }
+    ///
+    /// An executor that wraps another calls this function of that one. To send `COMMIT` as text
+    /// is not enough: PostgreSQL and MySQL accept it although they have stored nothing.
+    func commitTransaction() -> Result<Void, SqlError>
     /// Undoes the transaction, or in a deeper block the work since its savepoint.
     func rollbackTransaction() -> Result<Void, SqlError> {
         let depth = self.transactionDepth()

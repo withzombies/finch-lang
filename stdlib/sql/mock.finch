@@ -182,6 +182,14 @@ impl SqlExecutor for MockSqlDb {
 
     func transactionDepth() -> Int { self.depth }
 
+    func beginTransaction() -> Result<Void, SqlError> {
+        self.execute(beginStatement(at: self.depth, for: self.mockDialect), params: []).map { _ in () }
+    }
+
+    func commitTransaction() -> Result<Void, SqlError> {
+        self.execute(commitStatement(at: self.depth), params: []).map { _ in () }
+    }
+
     func dialect() -> SqlDialect {
         self.mockDialect
     }

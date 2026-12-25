@@ -74,6 +74,11 @@ func contract<DB: sql.SqlExecutor & Send>(
     report.check(label + " violations") { violations(done(open(), "connect")?, w, prefix + "_broken") }
     report.check(label + " transactions") { transactions(done(open(), "connect")?, w, prefix + "_tx") }
     report.check(label + " nested transaction") { nestedTransaction(done(open(), "connect")?, w, prefix + "_nested") }
+    report.check(label + " wrapped transactions") {
+        let db = Wrapped(db: done(open(), "connect")?)
+        nestedTransaction(db, w, prefix + "_wrapped")?
+        return ignoredError(db, w, prefix + "_wrapped_error")
+    }
     report.check(label + " ignored error in a transaction") { ignoredError(done(open(), "connect")?, w, prefix + "_ignored") }
 }
 
@@ -432,6 +437,31 @@ func transactions<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) ->
     same(count()?, .int(1), "rows after a failing statement")?
     _ = run(db, f"DROP TABLE {table}")?
     return alive(db, "the transactions")
+}
+
+/// An executor around another one, as a program writes it to count or time its statements.
+struct Wrapped<DB: sql.SqlExecutor & Send> { let db: DB }
+
+impl<DB: sql.SqlExecutor & Send> sql.SqlExecutor for Wrapped<DB> {
+    func dialect() -> sql.SqlDialect { self.db.dialect() }
+
+    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
+        self.db.execute(sqlText, params: params)
+    }
+
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.db.query(sqlText, params: params)
+    }
+
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Wrapped<DB>) -> Result<T, E>) -> Result<T, E> {
+        self.db.pinned(mapError: mapError) { inner in body(Wrapped(db: inner)) }
+    }
+
+    func transactionDepth() -> Int { self.db.transactionDepth() }
+
+    func beginTransaction() -> Result<Void, sql.SqlError> { self.db.beginTransaction() }
+
+    func commitTransaction() -> Result<Void, sql.SqlError> { self.db.commitTransaction() }
 }
 
 /// Blocks inside blocks. Each one stands or falls alone, and all of them with the outermost.

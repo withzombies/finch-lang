@@ -599,8 +599,12 @@ the last statement and writes the error.
 `transactionDepth` is that mark as a number, and has no default. It is 0 outside a transaction.
 In `pinned`, ask whether a transaction is open. If so, the connection of the block is one deeper than
 yours. `sql.beginStatement(at:for:)` and `sql.commitStatement(at:)` give the text for each depth,
-which is `BEGIN` and `COMMIT` at 0 and a savepoint below. An executor that wraps another one returns
-the depth of that one. With a wrong 0, it would send `BEGIN` inside a transaction.
+which is `BEGIN` and `COMMIT` at 0 and a savepoint below.
+
+An executor that wraps another one, to count or time its statements for example, forwards
+`transactionDepth`, `beginTransaction` and `commitTransaction`. None of them has a default. With a wrong
+depth it would send `BEGIN` inside a transaction, and without the commit of the driver it would
+report success for work that the database has thrown away.
 
 An executor must implement `withRows` and `pinned` with `mapError:`. The short forms forward to
 them. Without your implementation both return an error, because reading everything first or
