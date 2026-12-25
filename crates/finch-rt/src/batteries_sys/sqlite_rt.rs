@@ -182,7 +182,7 @@ mod os_impl {
         read_block, read_row,
     };
     use crate::batteries_sys::sqlite_short::{self, Instruction};
-    use crate::batteries_sys::sqlite_text::{insert_target, sql_tokens};
+    use crate::batteries_sys::sqlite_text::{can_repeat, insert_target, sql_tokens};
 
     use super::*;
 
@@ -385,6 +385,15 @@ mod os_impl {
         )
     }
 
+    /// After how many of its steps SQLite asks `check_progress`.
+    fn steps() -> c_int {
+        #[cfg(test)]
+        if let Some(steps) = tests::STEPS.get() {
+            return steps;
+        }
+        1024
+    }
+
     // SQLite invokes this synchronously on the calling thread. It observes
     // the time and the task's cancellation request, and never calls SQLite.
     extern "C" fn check_progress(_: *mut c_void) -> c_int {
@@ -437,7 +446,7 @@ mod os_impl {
             // borrowed state, and Drop removes it before releasing the lock.
             // KANI: proof_sqlite_wait_budget
             unsafe {
-                sqlite3_progress_handler(db, 1024, Some(check_progress), core::ptr::null_mut())
+                sqlite3_progress_handler(db, steps(), Some(check_progress), core::ptr::null_mut())
             };
             let mut guard = Self {
                 db,
@@ -477,6 +486,32 @@ mod os_impl {
                 self.installed = cap;
             }
             Ok(())
+        }
+
+        /// Lets a `COMMIT`, `ROLLBACK` or savepoint end undisturbed. SQLite can ask
+        /// whether to stop after one has done its work, and would then report an
+        /// interrupt for a transaction that is stored.
+        fn protect(&self, sql: &[u8], writes: bool) {
+            if !writes && !can_repeat(sql) {
+                // SAFETY: The connection is locked, and SQLite permits no handler.
+                // KANI: proof_sqlite_wait_budget
+                unsafe { sqlite3_progress_handler(self.db, 0, None, core::ptr::null_mut()) };
+            }
+        }
+
+        /// Whether this `COMMIT`, `ROLLBACK` or savepoint has no changes to write or to
+        /// undo. Then it ends at once.
+        fn ends_at_once(&self, sql: &[u8]) -> bool {
+            let is = |word: &[u8]| {
+                let first = sql_tokens(sql).find(|token| *token != b";");
+                first.is_some_and(|first| first.eq_ignore_ascii_case(word))
+            };
+            // SAFETY: the connection's mutex is held and its handle is live. Null
+            // asks for all its databases.
+            // KANI: proof_sqlite_wait_budget
+            let state = unsafe { sqlite3_txn_state(self.db, core::ptr::null()) };
+            let ends = is(b"COMMIT") || is(b"END") || is(b"ROLLBACK") || is(b"RELEASE");
+            is(b"SAVEPOINT") || (ends && state != SQLITE_TXN_WRITE)
         }
 
         /// Whether a write that is short in itself also waits for nothing else.
@@ -1061,6 +1096,9 @@ mod os_impl {
             // SAFETY: `db` is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
             let changes_before = unsafe { sqlite3_total_changes(db) };
+            // SAFETY: `stmt` is live.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            budget.protect(text, unsafe { sqlite3_stmt_readonly(stmt) } == 0);
             let mut cols: Option<Vec<String>> = None;
             let mut rows: Vec<Vec<SqlValue>> = Vec::new();
             loop {
@@ -1185,16 +1223,17 @@ mod os_impl {
         let place = bindings.place.filter(|_| pragma_tokens(text).is_none());
         // SAFETY: `stmt` is live.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
-        if place::is_trial() && unsafe { sqlite3_stmt_readonly(stmt) } == 0 {
+        if place::is_trial() && (!can_repeat(text) || unsafe { sqlite3_stmt_readonly(stmt) } == 0) {
             // Without a place the answer would be lost, and it costs more than it saves.
             let is_short = place.is_some()
                 && bindings.lists.len() == 1
-                && budget.waits_for_nothing(text)
-                && *kept
-                    .short
-                    // SAFETY: `db` is live, and the caller holds its mutex.
-                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                    .get_or_insert_with(|| unsafe { is_short(db, text) });
+                && (budget.ends_at_once(text)
+                    || budget.waits_for_nothing(text)
+                        && *kept
+                            .short
+                            // SAFETY: `db` is live, and the caller holds its mutex.
+                            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                            .get_or_insert_with(|| unsafe { is_short(db, text) }));
             if !is_short {
                 if let Some(place) = place {
                     conn.retain(place, kept);
@@ -1411,9 +1450,10 @@ mod os_impl {
         if writes && !may_write {
             return Err((SQL_BRIDGE_WRITES, String::new()));
         }
-        if writes && place::is_trial() {
+        if (writes || !can_repeat(text)) && place::is_trial() {
             return Err(begin_again());
         }
+        budget.protect(text, writes);
         let mut columns = None;
         // SAFETY: `stmt` is live, and `guard` holds the mutex of its connection.
         // KANI: proof_sqlite_block_copies
@@ -1548,6 +1588,7 @@ mod os_impl {
         thread_local! {
             /// How many statements this thread has prepared.
             pub(super) static PREPARED: Cell<usize> = const { Cell::new(0) };
+            pub(super) static STEPS: Cell<Option<c_int>> = const { Cell::new(None) };
         }
 
         /// Whether the statement ends on the worker, where a read may take a while.
@@ -1585,7 +1626,13 @@ mod os_impl {
             run("BEGIN")?;
             assert!(!stays(db, one, 1)?);
             run("COMMIT")?;
+            // Without changes the end of a transaction waits for nothing.
+            for end in ["COMMIT", "ROLLBACK"] {
+                assert!(stays(db, "BEGIN", 0)? && stays(db, end, 0)?);
+            }
             assert!(stays(db, "BEGIN IMMEDIATE", 0)?);
+            assert!(stays(db, "SAVEPOINT a", 0)? && !stays(db, "RELEASE a", 0)?);
+            run("RELEASE a")?;
             for short in [
                 one,
                 "INSERT INTO birds (name, n) VALUES (?1, ?2)",
@@ -1627,6 +1674,48 @@ mod os_impl {
             run("DROP INDEX by_n")?;
             let _ = stays(db, by_name, 1)?;
             assert!(!stays(db, by_name, 1)?);
+            // The changes go to the disk now.
+            assert!(!stays(db, "COMMIT", 0)?);
+            close_db(db)
+        }
+
+        /// SQLite can ask whether to stop after a COMMIT has stored everything, and
+        /// a slow disk makes the answer yes. The count of its steps decides when.
+        #[test]
+        fn a_commit_that_has_ended_does_not_begin_again() -> Result<(), (u8, String)> {
+            let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
+            query_db(db, "CREATE TABLE birds (n INT)", None)?;
+            let kept = SqlBindings {
+                place: Some(0),
+                lists: vec![vec![]],
+            };
+            for (begin, end) in [
+                ("BEGIN", "COMMIT"),
+                ("BEGIN", "END"),
+                ("SAVEPOINT a", "RELEASE a"),
+                ("BEGIN", "ROLLBACK"),
+            ] {
+                for steps in 1..12 {
+                    STEPS.set(Some(steps));
+                    for round in 0..12 {
+                        query_db(db, begin, None)?;
+                        query_db(db, "INSERT INTO birds VALUES (1)", None)?;
+                        // Its time on the worker is over from the start.
+                        let answer = place::with_test_trial(std::time::Duration::ZERO, || {
+                            query_db(db, end, Some(&kept))
+                        });
+                        if matches!(answer, Err((SQL_BRIDGE_MOVE, _))) {
+                            let is_open = in_transaction(db);
+                            assert_eq!(is_open, Some(true), "{end}, {steps} steps, round {round}");
+                            query_db(db, end, Some(&kept))?;
+                        } else {
+                            answer?;
+                        }
+                        assert_eq!(in_transaction(db), Some(false), "{end}");
+                    }
+                }
+            }
+            STEPS.set(None);
             close_db(db)
         }
 

@@ -5,6 +5,15 @@ fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
 }
 
+/// Whether the statement can begin again at any time. `sqlite3_stmt_readonly` is not
+/// enough, since it also says yes to `COMMIT`, `SAVEPOINT` and `ATTACH`.
+pub(super) fn can_repeat(sql: &[u8]) -> bool {
+    const READS: [&[u8]; 5] = [b"SELECT", b"WITH", b"VALUES", b"EXPLAIN", b"PRAGMA"];
+    sql_tokens(sql)
+        .find(|token| *token != b";")
+        .is_some_and(|word| READS.iter().any(|read| word.eq_ignore_ascii_case(read)))
+}
+
 /// Separate keywords, quoted tokens and punctuation, skipping SQLite
 /// whitespace and comments. Doubled quote escapes form adjacent quoted
 /// tokens, which also keeps every embedded semicolon inside a token.
