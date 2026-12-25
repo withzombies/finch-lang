@@ -1,0 +1,240 @@
+// RESP bytes from the tests of go-redis, redis-rs and redis-py: every type, every split,
+// broken frames and values that are made from random numbers.
+
+import tasks
+
+// A small generator, so that a failure can be repeated.
+class Dice { var state: UInt64 }
+
+impl Dice {
+    func below(_ limit: Int) -> Int {
+        self.state = self.state &* 6364136223846793005 &+ 1442695040888963407
+        return Int((self.state >> 33) % UInt64(limit))
+    }
+}
+
+// Says which of several cases failed.
+func holds(_ isRight: Bool, _ what: String) -> Bool {
+    if !isRight { print("wrong: " + what) }
+    return isRight
+}
+
+func isInvalid(_ step: RespParse) -> Bool {
+    match step { case .invalid(_) => true case _ => false }
+}
+
+func wireOf(_ text: String) -> [UInt8] { text.utf8.toArray() }
+
+let completeFrames = [
+    "+OK\r\n", "-ERR bad\r\n", ":42\r\n", "_\r\n", ",3.14\r\n", "#t\r\n", "(12345678901234567890\r\n",
+    "$5\r\nhello\r\n", "$0\r\n\r\n", "$-1\r\n", "*-1\r\n", "=15\r\ntxt:Some string\r\n", "!10\r\nERR failed\r\n",
+    "*0\r\n", "%0\r\n", "~0\r\n", ">0\r\n", "*2\r\n$1\r\na\r\n:1\r\n", "%1\r\n+k\r\n*2\r\n:1\r\n:2\r\n", "~2\r\n+a\r\n+b\r\n",
+    "|1\r\n+ttl\r\n:3\r\n$1\r\nv\r\n", "|0\r\n+v\r\n", "*2\r\n|1\r\n+a\r\n+b\r\n:1\r\n:2\r\n", "%1\r\n+k\r\n|1\r\n+a\r\n+b\r\n$1\r\nv\r\n",
+    "*2\r\n|1\r\n+a\r\n*2\r\n:7\r\n:8\r\n*1\r\n:1\r\n:2\r\n",
+]
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/internal/proto/reader_buffered_test.go#L56
+@Test
+func aFrameIsCompleteAtItsLastByteAndNotBefore() {
+    for text in completeFrames {
+        let frame = wireOf(text)
+        guard case let .complete(value, used) = parseResp(frame, from: 0) else { #expect(holds(false, text.debugDescription())); return }
+        #expect(holds(used == frame.count, text.debugDescription()))
+        #expect(holds(parseResp(wireOf(text + "$3\r\nab"), from: 0) == .complete(value, used), text.debugDescription()))
+        for cut in 0..<frame.count { #expect(holds(parseResp(frame.prefix(cut), from: 0) == .incomplete, text.debugDescription())) }
+    }
+    // An attribute belongs to the element after it and is not an element.
+    let marked = wireOf("*2\r\n|1\r\n+a\r\n+b\r\n:1\r\n:2\r\n")
+    #expect(parseResp(marked, from: 0) == .complete(.array([.integer(1), .integer(2)]), marked.count))
+    let keyed = wireOf("%1\r\n+k\r\n|1\r\n+a\r\n+b\r\n$1\r\nv\r\n")
+    #expect(parseResp(keyed, from: 0) == .complete(.map([RespEntry(key: .simpleString("k"), value: .bulkString("v"))]), keyed.count))
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/internal/proto/reader_limits_test.go#L31
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/src/parser.rs#L1821
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_connection.py#L4825
+let brokenFrames = [
+    "$-2\r\n", "$9223372036854775808\r\n", ">9223372036854775808\r\n", "%9223372036854775808\r\n", "%4611686018427387904\r\n",
+    "*9223372036854775807\r\n:1\r\n", "~-1\r\n", ">-1\r\n", "%-1\r\n", "|-1\r\n", "!-1\r\n", "=-1\r\n", "*1\r\n!-1\r\n",
+    "*?\r\n:1\r\n.\r\n", "$?\r\n;0\r\n", ":\r\n", ":-\r\n", ":+\r\n", ":abc\r\n", ": 7 \r\n", ":9223372036854775808\r\n", ":-9223372036854775809\r\n",
+    "$xyz\r\n", "$\r\n", "*abc\r\n", "*\r\n", "$3\r\nabcd\r\n", "$3\r\nabc\n\r", "=5\r\nhello\r\n", "=0\r\n\r\n", "#\r\n", ",\r\n", ",abc\r\n", "(\r\n", "(-\r\n",
+    "+OK\n", "x\r\n", "HTTP/1.1 400 Bad Request\r\n",
+]
+
+@Test
+func aBrokenFrameIsAnErrorEachTime() {
+    for text in brokenFrames {
+        #expect(holds(isInvalid(parseResp(wireOf(text), from: 0)), text.debugDescription()))
+        let (client, server) = connections.WireStream.memoryPair()
+        #expect(server.writeText(text + "+NEXT\r\n").isOk)
+        let first = readValue(from: client)
+        // The rest of the frame must not become the next value.
+        #expect(holds(first.isErr && readValue(from: client) == first, text.debugDescription()))
+    }
+}
+
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/src/parser.rs#L1628
+@Test
+func aBrokenElementIsReportedBeforeTheRestArrives() {
+    // Without a line end, as in the answer of a TLS server to plain text.
+    for text in ["?", "*2\r\n+a\r\n?aaaa", "*2\r\n*1\r\n:1\r\nxaaaa", "\u{15}\u{3}\u{1}", "*3\r\n:1\r\n:nope\r\n", "%2\r\n+a\r\n$-7\r\n"] {
+        #expect(holds(isInvalid(parseResp(wireOf(text), from: 0)), text.debugDescription()))
+    }
+    // A large count is only a promise.
+    #expect(parseResp(wireOf("*1000000000\r\n:1\r\n"), from: 0) == .incomplete)
+    #expect(parseResp(wireOf("$536870912\r\nab"), from: 0) == .incomplete)
+    #expect(isInvalid(parseResp(wireOf("$536870913\r\nab"), from: 0)))
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/internal/proto/reader_typed_error_test.go#L13
+@Test
+func anErrorInsideAReplyIsOneOfItsElements() {
+    let moved = RespValue.serverError("MOVED 1 h:1")
+    let cases: [(String, RespValue)] = [
+        ("*2\r\n-MOVED 1 h:1\r\n:5\r\n", .array([moved, .integer(5)])),
+        (">2\r\n-MOVED 1 h:1\r\n:5\r\n", .push([moved, .integer(5)])),
+        ("~1\r\n!11\r\nMOVED 1 h:1\r\n", .set([moved])),
+        ("%1\r\n+k\r\n-MOVED 1 h:1\r\n", .map([RespEntry(key: .simpleString("k"), value: moved)])),
+        ("*2\r\n*1\r\n-MOVED 1 h:1\r\n_\r\n", .array([.array([moved]), .nullValue])),
+    ]
+    for (text, want) in cases {
+        let (client, server) = connections.WireStream.memoryPair()
+        #expect(server.writeText(text + "+OK\r\n").isOk)
+        #expect(holds(readValue(from: client) == .ok(want) && readValue(from: client) == .ok(.simpleString("OK")), text.debugDescription()))
+    }
+}
+
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/src/parser.rs#L1758
+@Test
+func doublesInEverySpelling() {
+    let cases = [(",2.67923e+8", 267923000.0), (",2.67923E+8", 267923000.0), (",-2.67923E+8", -267923000.0), (",2.1E-2", 0.021), (",10", 10.0), (",-0", 0.0)]
+    for (text, want) in cases {
+        let frame = wireOf(text + "\r\n")
+        #expect(holds(parseResp(frame, from: 0) == .complete(.double(want), frame.count), text))
+    }
+}
+
+let words = ["OK", "", "x", "invalidate", "message", "a\r\nb", "é🐦", "$3\r\nabc\r\n", "txt:a"]
+
+func randomValue(_ dice: Dice, _ depth: Int) -> RespValue {
+    let word = words[dice.below(words.count)]
+    let line = if word.contains("\r") { "line" } else { word }
+    let items = { () -> [RespValue] in upTo(dice.below(5)).map { _ in randomValue(dice, depth + 1) } }
+    return match dice.below(if depth == 5 { 9 } else { 13 }) {
+        case 0 => .simpleString(line)
+        case 1 => .serverError(line)
+        case 2 => .integer(Int.max - dice.below(1_000_000_000))
+        case 3 => .integer(Int.min + dice.below(1_000_000_000))
+        case 4 => .nullValue
+        case 5 => .boolean(dice.below(2) == 0)
+        case 6 => .double(Float64(dice.below(1_000_000)) / 128.0)
+        case 7 => .bigNumber(f"-{dice.below(1_000_000_000)}123456789012345678")
+        case 8 => .verbatim("mkd", word)
+        case 9 => .array(items())
+        case 10 => .set(items())
+        case 11 => .map(items().map { item in RespEntry(key: .bulkString(word), value: item) })
+        case _ => .bulkString(word)
+    }
+}
+
+func upTo(_ end: Int) -> [Int] {
+    var out: [Int] = []
+    for n in 0..<end { out = out.appending(n) }
+    return out
+}
+
+/// Hands out what it holds in pieces of random size, and then the end.
+class Pieces {
+    let bytes: [UInt8]
+    let next: Atomic<Int> = Atomic(0)
+    let sizes: [Int]
+    let reads: Atomic<Int> = Atomic(0)
+}
+
+impl connections.WireTransport for Pieces {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let at = self.next.read()
+        let size = self.sizes[self.reads.fetchAdd(1) % self.sizes.count]
+        let end = at + [size, maxBytes, self.bytes.count - at].reduce(maxBytes) { least, n in if n < least { n } else { least } }
+        _ = self.next.add(end - at)
+        return .ok(self.bytes.slice(at..<end))
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .ok(()) }
+    func close() {}
+}
+
+func inPieces(_ bytes: [UInt8], _ sizes: [Int]) -> connections.WireStream { connections.WireStream.wrap(Pieces(bytes: bytes, sizes: sizes)) }
+
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/tests/parser.rs#L174
+@Test
+func randomValuesSurviveRandomPieces() {
+    let dice = Dice(state: 2026)
+    for round in 0..<300 {
+        let values = upTo(1 + dice.below(4)).map { _ in randomValue(dice, 0) }
+        var wire: [UInt8] = []
+        for value in values { wire = wire.appending(contentsOf: encodeResp(value).unwrapOr([])) }
+        let stream = inPieces(wire, upTo(5).map { _ in 1 + dice.below(32) })
+        for value in values { #expect(holds(readValue(from: stream) == .ok(value), f"round {round}: {value!r}")) }
+        #expect(holds(readValue(from: stream) == .err(.closed), f"round {round}: the end"))
+    }
+}
+
+// One wrong byte. In pieces it must give the same values and the same end as in one read.
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/src/parser.rs#L1565
+@Test
+func aWrongByteMeansTheSameInOnePieceAndInMany() {
+    let dice = Dice(state: 7)
+    let odd: [UInt8] = [0, 10, 13, 36, 42, 43, 45, 48, 57, 58, 63, 124, 126, 255]
+    for round in 0..<600 {
+        let good = encodeResp(.array([randomValue(dice, 0), randomValue(dice, 0)])).unwrapOr([])
+        let at = dice.below(good.count)
+        let wire = good.prefix(at).appending(odd[dice.below(odd.count)]).appending(contentsOf: good.slice((at + 1)..<good.count))
+        let whole = readUntilError(inPieces(wire, [wire.count]))
+        let pieces = readUntilError(inPieces(wire, upTo(4).map { _ in 1 + dice.below(9) }))
+        #expect(holds(whole == pieces, f"round {round}: {wire!r}"))
+    }
+}
+
+func readUntilError(_ stream: connections.WireStream) -> String {
+    var seen = ""
+    while true {
+        match readValue(from: stream) {
+            case let .ok(value) => { seen += f"{value!r};" }
+            case let .err(e) => { return seen + f"{e!r}" }
+        }
+    }
+    return seen
+}
+
+@Test
+func aCompleteElementIsNotReadAgain() {
+    let partial = PartialValue(depthLimit: nil)
+    #expect(partial.parse(wireOf("*3\r\n:1\r\n$2\r\nab\r\n:3"), from: 0) == .incomplete)
+    // A second look at the first elements would find these other bytes.
+    let rest = wireOf("*3\r\n:9\r\n$2\r\nzz\r\n:34\r\n")
+    #expect(partial.parse(rest, from: 0) == .complete(.array([.integer(1), .bulkString("ab"), .integer(34)]), rest.count))
+    #expect(partial.parse(rest, from: 4) == .complete(.integer(9), 8))
+}
+
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/src/parser.rs#L1651
+@Test
+func aLongReplyInSmallPiecesIsReadOnce() {
+    let count = 200_000
+    let wire = wireOf(f"*{count}\r\n" + ":7\r\n".repeating(count) + "+NEXT\r\n")
+    let stream = inPieces(wire, [64])
+    guard case let .ok(.array(items)) = readReply(stream) else { #expect(false); return }
+    #expect(items.count == count && items[count - 1] == .integer(7))
+    #expect(readReply(stream) == .ok(.simpleString("NEXT")))
+}
+
+// A task gives up in the middle of a message. The next one still gets it whole.
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_pubsub.py#L2980
+@Test
+func aMessageThatWasPartlyReadCanBeReadLater() {
+    let (client, server) = connections.WireStream.memoryPair()
+    #expect(server.writeText(">3\r\n+message\r\n$4\r\nne").isOk)
+    #expect(tasks.withTimeout(time.Duration.milliseconds(20)) { readValue(from: client) } == .err(.expired))
+    #expect(server.writeText("ws\r\n$2\r\nhi\r\n").isOk)
+    #expect(readValue(from: client) == .ok(.push([.simpleString("message"), .bulkString("news"), .bulkString("hi")])))
+}

@@ -32,7 +32,7 @@ struct ConnectionState: Equatable, Debug {
 }
 
 // Taken from the connection, transactions, pubsub, cluster and server groups of
-// the command reference for Redis 8.12 and Valkey 9.2.
+// the command reference for Redis 8.12 and Valkey 9.2, and `HIMPORT` from the hash group.
 func effectOf(_ args: [String]) -> ConnectionEffect {
     let part = if args.count > 1 { args[1].uppercased() } else { "" }
     return match (args.first ?? "").uppercased() {
@@ -46,6 +46,8 @@ func effectOf(_ args: [String]) -> ConnectionEffect {
         case "UNWATCH" => .unwatches
         case "SELECT" | "AUTH" | "HELLO" | "RESET" | "QUIT" => .changesSettings
         case "READONLY" | "READWRITE" | "ASKING" => .changesSettings
+        // A prepared field set belongs to the connection. `HIMPORT SET` only uses it.
+        case "HIMPORT" => if part == "SET" { .nothing } else { .changesSettings }
         case "SCRIPT" => if part == "DEBUG" { .changesSettings } else { .nothing }
         case "CLIENT" => match part {
             case "REPLY" => .otherReplies

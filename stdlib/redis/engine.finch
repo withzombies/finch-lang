@@ -78,6 +78,12 @@ func notIntegerMessage() -> String {
     "ERR value is not an integer or out of range"
 }
 
+// Redis takes a number only as it would write it, so not as "+5" or "007".
+func wholeNumber(_ text: String) -> Int? {
+    guard let n = parseDecimal(text), f"{n}" == text else { return nil }
+    return .some(n)
+}
+
 func wrongArgs(_ name: String) -> RespValue {
     .serverError("ERR wrong number of arguments for '" + name + "' command")
 }
@@ -164,7 +170,7 @@ func applyKv(
                 onlyIfMissing = true
                 i += 1
             } else if opt == "ex" && i + 1 < argc {
-                guard let secs = parseDecimal(args[i + 1]) else {
+                guard let secs = wholeNumber(args[i + 1]) else {
                     return (.unchanged, .serverError(notIntegerMessage()))
                 }
                 if secs <= 0 || secs > longestLifetimeSeconds {
@@ -188,7 +194,7 @@ func applyKv(
         if argc != 4 {
             return (.unchanged, wrongArgs(name))
         }
-        guard let count = parseDecimal(args[2]) else {
+        guard let count = wholeNumber(args[2]) else {
             return (.unchanged, .serverError(notIntegerMessage()))
         }
         let unit = if name == "setex" { 1000 } else { 1 }
@@ -235,7 +241,7 @@ func applyKv(
         }
         var delta = 1
         if wantsDelta {
-            guard let d = parseDecimal(args[2]) else {
+            guard let d = wholeNumber(args[2]) else {
                 return (.unchanged, .serverError(notIntegerMessage()))
             }
             delta = d
@@ -254,7 +260,7 @@ func applyKv(
             case let .some(entry) => {
                 match entry {
                     case let .text(v, exp) => {
-                        guard let n = parseDecimal(v) else {
+                        guard let n = wholeNumber(v) else {
                             return (.unchanged, .serverError(notIntegerMessage()))
                         }
                         current = n
@@ -388,10 +394,10 @@ func applyKv(
         if argc != 4 {
             return (.unchanged, wrongArgs(name))
         }
-        guard let rawStart = parseDecimal(args[2]) else {
+        guard let rawStart = wholeNumber(args[2]) else {
             return (.unchanged, .serverError(notIntegerMessage()))
         }
-        guard let rawStop = parseDecimal(args[3]) else {
+        guard let rawStop = wholeNumber(args[3]) else {
             return (.unchanged, .serverError(notIntegerMessage()))
         }
         let len = items.count

@@ -27,150 +27,171 @@ pub func parseResp(_ buf: [UInt8], from start: Int) -> RespParse {
 }
 
 func parseFrame(_ buf: [UInt8], from start: Int, depthLimit: Int?) -> RespParse {
-    if start < 0 { return .invalid("negative RESP offset") }
+    PartialValue(depthLimit: depthLimit).parse(buf, from: start)
+}
+
+/// A value that arrives over several reads. It keeps the elements that are complete, so that
+/// a large reply is not read from its first element again each time more bytes arrive.
+class PartialValue {
+    let depthLimit: Int?
     var stack: AggregateFrame? = nil
-    var depth = 0
-    var pos = start
-    while true {
-        if pos >= buf.count {
-            return .incomplete
-        }
-        let kind = Int(buf[pos])
-        var lineEnd = 0
-        match findLineEnd(buf, pos + 1) {
-            case let .found(i) => {
-                lineEnd = i
-            }
-            case .incomplete => {
+    var depth: Int = 0
+    // Where the next element starts, counted from the first byte of the value.
+    var done: Int = 0
+}
+
+impl PartialValue {
+    /// Goes on with the value that starts at `start`. After `.incomplete` call it again when
+    /// more bytes stand behind the same ones. After `.complete` it is ready for another value.
+    func parse(_ buf: [UInt8], from start: Int) -> RespParse {
+        if start < 0 { return .invalid("negative RESP offset") }
+        if start >= buf.count { return .incomplete }
+        var pos = start + self.done
+        while true {
+            self.done = pos - start
+            if pos >= buf.count {
                 return .incomplete
             }
-            case let .invalid(m) => {
-                return .invalid(m)
-            }
-        }
-        let lineStart = pos + 1
-        let next = lineEnd + 2
-        var completed: RespValue = .nullValue
-        pos = next
-
-        if kind == 43 || kind == 45 {
-            guard let text = decodeUtf8(buf, lineStart, lineEnd) else {
-                return .invalid("line is not valid UTF-8")
-            }
-            completed = if kind == 43 { .simpleString(text) } else { .serverError(text) }
-        } else if kind == 58 {
-            guard let n = parseIntBytes(buf, lineStart, lineEnd) else {
-                return .invalid("malformed integer reply")
-            }
-            completed = .integer(n)
-        } else if kind == 36 || kind == 33 || kind == 61 {
-            guard let n = parseIntBytes(buf, lineStart, lineEnd) else {
-                return .invalid("malformed bulk length")
-            }
-            match readBulk(buf, kind: kind, length: n, start: next) {
-                case let .complete(value, after) => {
-                    completed = value
-                    pos = after
+            let kind = Int(buf[pos])
+            // Another protocol can send no line end at all, so do not wait for one.
+            if !isTypeByte(kind) { return .invalid(f"unknown RESP type byte {kind}") }
+            var lineEnd = 0
+            match findLineEnd(buf, pos + 1) {
+                case let .found(i) => {
+                    lineEnd = i
                 }
-                case let .invalid(reason) => { return .invalid(reason) }
-                case .incomplete => { return .incomplete }
+                case .incomplete => {
+                    return .incomplete
+                }
+                case let .invalid(m) => {
+                    return .invalid(m)
+                }
             }
-        } else if kind == 42 || kind == 126 || kind == 62 || kind == 37 || kind == 124 {
-            guard let n = parseIntBytes(buf, lineStart, lineEnd) else {
-                return .invalid("malformed aggregate length")
-            }
-            if n == -1 && kind == 42 {
+            let lineStart = pos + 1
+            let next = lineEnd + 2
+            var completed: RespValue = .nullValue
+            pos = next
+
+            if kind == 43 || kind == 45 {
+                guard let text = decodeUtf8(buf, lineStart, lineEnd) else {
+                    return .invalid("line is not valid UTF-8")
+                }
+                completed = if kind == 43 { .simpleString(text) } else { .serverError(text) }
+            } else if kind == 58 {
+                guard let n = parseIntBytes(buf, lineStart, lineEnd) else {
+                    return .invalid("malformed integer reply")
+                }
+                completed = .integer(n)
+            } else if kind == 36 || kind == 33 || kind == 61 {
+                guard let n = parseIntBytes(buf, lineStart, lineEnd) else {
+                    return .invalid("malformed bulk length")
+                }
+                match readBulk(buf, kind: kind, length: n, start: next) {
+                    case let .complete(value, after) => {
+                        completed = value
+                        pos = after
+                    }
+                    case let .invalid(reason) => { return .invalid(reason) }
+                    case .incomplete => { return .incomplete }
+                }
+            } else if kind == 42 || kind == 126 || kind == 62 || kind == 37 || kind == 124 {
+                guard let n = parseIntBytes(buf, lineStart, lineEnd) else {
+                    return .invalid("malformed aggregate length")
+                }
+                if n == -1 && kind == 42 {
+                    completed = .nullValue
+                } else if n < 0 || n > RESP_MAX_ELEMENTS {
+                    return .invalid(f"aggregate length {n} out of range")
+                } else if n == 0 && kind != 124 {
+                    let emptyVals: [RespValue] = []
+                    let emptyEntries: [RespEntry] = []
+                    if kind == 42 {
+                        completed = .array(emptyVals)
+                    } else if kind == 126 {
+                        completed = .set(emptyVals)
+                    } else if kind == 62 {
+                        completed = .push(emptyVals)
+                    } else {
+                        completed = .map(emptyEntries)
+                    }
+                } else {
+                    if let limit = self.depthLimit, self.depth >= limit {
+                        return .invalid(f"RESP nesting exceeds {limit} levels")
+                    }
+                    let total = if kind == 37 {
+                        n * 2
+                    } else if kind == 124 {
+                        n * 2 + 1
+                    } else {
+                        n
+                    }
+                    self.stack = .some(AggregateFrame(kind: kind, remaining: total, parent: self.stack))
+                    self.depth += 1
+                    continue
+                }
+            } else if kind == 95 {
+                if lineEnd != lineStart {
+                    return .invalid("null must have an empty payload")
+                }
                 completed = .nullValue
-            } else if n < 0 || n > RESP_MAX_ELEMENTS {
-                return .invalid(f"aggregate length {n} out of range")
-            } else if n == 0 && kind != 124 {
-                let emptyVals: [RespValue] = []
-                let emptyEntries: [RespEntry] = []
-                if kind == 42 {
-                    completed = .array(emptyVals)
-                } else if kind == 126 {
-                    completed = .set(emptyVals)
-                } else if kind == 62 {
-                    completed = .push(emptyVals)
+            } else if kind == 35 {
+                if lineEnd != lineStart + 1 {
+                    return .invalid("boolean must be #t or #f")
+                }
+                let c = Int(buf[lineStart])
+                if c == 116 {
+                    completed = .boolean(true)
+                } else if c == 102 {
+                    completed = .boolean(false)
                 } else {
-                    completed = .map(emptyEntries)
+                    return .invalid("boolean must be #t or #f")
                 }
+            } else if kind == 44 {
+                guard let d = parseDoubleBytes(buf, lineStart, lineEnd) else {
+                    return .invalid("malformed double")
+                }
+                completed = .double(d)
+            } else if kind == 40 {
+                guard let text = asciiText(buf, lineStart, lineEnd) else {
+                    return .invalid("malformed big number")
+                }
+                if !isBigNumberText(text) {
+                    return .invalid("malformed big number")
+                }
+                completed = .bigNumber(text)
             } else {
-                if let limit = depthLimit, depth >= limit {
-                    return .invalid(f"RESP nesting exceeds {limit} levels")
-                }
-                let total = if kind == 37 {
-                    n * 2
-                } else if kind == 124 {
-                    n * 2 + 1
-                } else {
-                    n
-                }
-                stack = .some(AggregateFrame(kind: kind, remaining: total, parent: stack))
-                depth += 1
-                continue
+                return .invalid(f"unknown RESP type byte {kind}")
             }
-        } else if kind == 95 {
-            if lineEnd != lineStart {
-                return .invalid("null must have an empty payload")
-            }
-            completed = .nullValue
-        } else if kind == 35 {
-            if lineEnd != lineStart + 1 {
-                return .invalid("boolean must be #t or #f")
-            }
-            let c = Int(buf[lineStart])
-            if c == 116 {
-                completed = .boolean(true)
-            } else if c == 102 {
-                completed = .boolean(false)
-            } else {
-                return .invalid("boolean must be #t or #f")
-            }
-        } else if kind == 44 {
-            guard let d = parseDoubleBytes(buf, lineStart, lineEnd) else {
-                return .invalid("malformed double")
-            }
-            completed = .double(d)
-        } else if kind == 40 {
-            guard let text = asciiText(buf, lineStart, lineEnd) else {
-                return .invalid("malformed big number")
-            }
-            if !isBigNumberText(text) {
-                return .invalid("malformed big number")
-            }
-            completed = .bigNumber(text)
-        } else {
-            return .invalid(f"unknown RESP type byte {kind}")
-        }
 
-        while let top = stack {
-            // Attributes are consumed but only the annotated value
-            // itself is handed to the parent.
-            if top.kind != 124 {
-                let items = top.takeItems()
-                top.items = items.appending(completed)
+            while let top = self.stack {
+                // Attributes are consumed but only the annotated value
+                // itself is handed to the parent.
+                if top.kind != 124 {
+                    let items = top.takeItems()
+                    top.items = items.appending(completed)
+                }
+                top.remaining -= 1
+                if top.remaining > 0 { break }
+                self.stack = top.parent
+                self.depth -= 1
+                if top.kind == 42 {
+                    completed = .array(top.takeItems())
+                } else if top.kind == 126 {
+                    completed = .set(top.takeItems())
+                } else if top.kind == 62 {
+                    completed = .push(top.takeItems())
+                } else if top.kind == 37 {
+                    completed = .map(pairEntries(top.takeItems()))
+                }
+                // For `|` (124), `completed` is already the annotated value.
             }
-            top.remaining -= 1
-            if top.remaining > 0 { break }
-            stack = top.parent
-            depth -= 1
-            if top.kind == 42 {
-                completed = .array(top.takeItems())
-            } else if top.kind == 126 {
-                completed = .set(top.takeItems())
-            } else if top.kind == 62 {
-                completed = .push(top.takeItems())
-            } else if top.kind == 37 {
-                completed = .map(pairEntries(top.takeItems()))
+            if self.stack.isNone {
+                self.done = 0
+                return .complete(completed, pos)
             }
-            // For `|` (124), `completed` is already the annotated value.
         }
-        if stack.isNone {
-            return .complete(completed, pos)
-        }
+        return .incomplete
     }
-    return .incomplete
 }
 
 // Private helpers
@@ -200,6 +221,13 @@ impl AggregateFrame {
 let RESP_MAX_BULK = 536870912
 
 let RESP_MAX_ELEMENTS = 1073741824
+
+func isTypeByte(_ kind: Int) -> Bool {
+    match kind {
+        case 33 | 35 | 36 | 37 | 40 | 42 | 43 | 44 | 45 | 58 | 61 | 62 | 95 | 124 | 126 => true
+        case _ => false
+    }
+}
 
 func readBulk(_ buf: [UInt8], kind: Int, length: Int, start: Int) -> RespParse {
     if length == -1 && kind == 36 { return .complete(.nullValue, start) }

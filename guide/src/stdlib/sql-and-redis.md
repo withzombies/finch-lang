@@ -1023,7 +1023,7 @@ next command on another one, so `pool.command` returns
 | `MULTI`, `EXEC`, `DISCARD` | One `pool.pipeline` with the whole transaction, or `withConnection` |
 | `WATCH`, `UNWATCH` | `withConnection` for the watch and its transaction |
 | `SELECT`, `AUTH`, `HELLO` | `RedisOptions`, or `withConnection` |
-| `RESET`, `QUIT`, `READONLY`, `READWRITE`, `ASKING`, `SCRIPT DEBUG`, and `CLIENT` with `SETNAME`, `SETINFO`, `TRACKING`, `CACHING`, `NO-EVICT`, `NO-TOUCH`, `CAPA` or `IMPORT-SOURCE` | `withConnection` |
+| `RESET`, `QUIT`, `READONLY`, `READWRITE`, `ASKING`, `SCRIPT DEBUG`, `HIMPORT` except `HIMPORT SET`, and `CLIENT` with `SETNAME`, `SETINFO`, `TRACKING`, `CACHING`, `NO-EVICT`, `NO-TOUCH`, `CAPA` or `IMPORT-SOURCE` | `withConnection` |
 
 After `withConnection` the pool keeps the connection only if it is as it
 was before. It closes one with an open transaction, a watched key or a

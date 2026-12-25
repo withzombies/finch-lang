@@ -353,6 +353,8 @@ standard_modules! {
         "redis/tls_tests",
         "redis/sharing_tests",
         "redis/kit_tests",
+        "redis/reference_tests",
+        "redis/exchange_tests",
     ],
     "postgres" => STD_POSTGRES [
         "postgres/postgres",

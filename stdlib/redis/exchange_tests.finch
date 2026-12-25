@@ -1,0 +1,263 @@
+// Whole exchanges with a scripted server, from the tests of go-redis, redis-rs and
+// redis-py: logins, pipelines that break off, and commands that belong to a connection.
+
+import tasks
+
+// Answers each request with the next text. An empty text ends the connection.
+func answerInTurn(_ server: connections.WireStream, _ answers: [String]) -> [[String]] {
+    var asked: [[String]] = []
+    for answer in answers {
+        guard case let .ok(request) = readValue(from: server) else { break }
+        asked = asked.appending(requestArgs(request) ?? [])
+        if answer.isEmpty { break }
+        _ = server.writeText(answer)
+    }
+    server.close()
+    return asked
+}
+
+let helloAnswer = "%1\r\n$5\r\nproto\r\n:3\r\n"
+
+func isServer<T>(_ result: Result<T, RedisError>, _ start: String) -> Bool {
+    match result { case let .err(.server(why)) => why.hasPrefix(start) case _ => false }
+}
+
+func isAuth<T>(_ result: Result<T, RedisError>) -> Bool {
+    match result { case .err(.auth(_)) => true case _ => false }
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/auth_empty_password_test.go#L10
+@Test
+func aLoginSendsTheseCommands() {
+    let plain = RedisOptions.resp2()
+    let modern = RedisOptions.resp3()
+    let cases: [(RedisOptions, [[String]])] = [
+        (plain, []),
+        (plain.withPassword("p w"), [["AUTH", "p w"]]),
+        (plain.withAuth(username: "ann", password: "pw").withDatabase(4), [["AUTH", "ann", "pw"], ["SELECT", "4"]]),
+        // A user that needs no password.
+        (plain.withAuth(username: "ann", password: ""), [["AUTH", "ann", ""]]),
+        (modern, [["HELLO", "3"]]),
+        (modern.withPassword("pw"), [["HELLO", "3", "AUTH", "default", "pw"]]),
+        (modern.withAuth(username: "ann", password: "").withDatabase(2), [["HELLO", "3", "AUTH", "ann", ""], ["SELECT", "2"]]),
+    ]
+    for (options, want) in cases {
+        let (client, server) = connections.WireStream.memoryPair()
+        par let asked = answerInTurn(server, want.map { args in if args[0] == "HELLO" { helloAnswer } else { "+OK\r\n" } })
+        #expect(holds(redisHandshake(client, options: options).isOk, f"{options!r}"))
+        #expect(holds(asked == want, f"{options!r}"))
+    }
+}
+
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_hello_fallback.py#L137
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_connection_pool.py#L2897
+@Test
+func aRefusedLoginSaysWhyAndClosesTheStream() {
+    let ann = RedisOptions.resp3().withAuth(username: "ann", password: "s3cret").withDatabase(9)
+    let old = RedisOptions.resp2().withAuth(username: "ann", password: "s3cret").withDatabase(9)
+    let cases: [(RedisOptions, [String], (RedisError) -> Bool)] = [
+        (ann, ["-ERR unknown command 'HELLO'\r\n"], { e in e == .server("ERR unknown command 'HELLO'") }),
+        (ann, ["-NOPROTO unsupported protocol version\r\n"], { e in e == .server("NOPROTO unsupported protocol version") }),
+        (ann, ["-WRONGPASS invalid username-password pair\r\n"], { e in match e { case .auth(_) => true case _ => false } }),
+        (ann, ["*2\r\n+proto\r\n:2\r\n"], { e in match e { case .protocolError(_) => true case _ => false } }),
+        (old, ["-ERR invalid password\r\n"], { e in match e { case .auth(_) => true case _ => false } }),
+        (old, ["+OK\r\n", "-LOADING Redis is loading the dataset in memory\r\n"], { e in e == .server("LOADING Redis is loading the dataset in memory") }),
+        (old, ["+OK\r\n", "-ERR DB index is out of range\r\n"], { e in e == .server("ERR DB index is out of range") }),
+        (old, ["+OK\r\n", ""], { e in e == .closed }),
+    ]
+    for (options, answers, fits) in cases {
+        let (client, server) = connections.WireStream.memoryPair()
+        par let asked = answerInTurn(server, answers)
+        let result = RedisConn.open(client, options: options)
+        #expect(asked.count == answers.count)
+        guard case let .err(why) = result else { #expect(holds(false, f"{answers!r}")); return }
+        #expect(holds(fits(why) && !why.description().contains("s3cret"), f"{answers!r}: {why!r}"))
+        #expect(holds(client.isClosed(), f"{answers!r}"))
+    }
+}
+
+// A server that starts is no reason to give up the pool.
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_connection_pool.py#L2925
+@Test
+func aPoolTriesAgainAfterAServerThatWasStillLoading() {
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
+    withScope { scope in
+        scope.spawn {
+            if case let .ok(first) = hub.accept() { _ = answerInTurn(first, ["-LOADING wait\r\n"]) }
+            if case let .ok(second) = hub.accept() { _ = answerInTurn(second, ["+OK\r\n", "$1\r\nv\r\n"]) }
+        }
+        let pool = RedisPool.create("db", options: RedisOptions().withDatabase(1), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        #expect(pool.get("k") == .err(.server("LOADING wait")))
+        #expect(pool.get("k") == .ok(.some("v")))
+        pool.close()
+        hub.close()
+    }
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/error_wrapping_test.go#L754
+@Test
+func onlyALoginErrorIsAnAuthError() {
+    for text in ["NOAUTH Authentication required.", "WRONGPASS invalid username-password pair", "ERR invalid password"] {
+        #expect(holds(isAuth(checkReply(.serverError(text))), text))
+    }
+    // The words of a script or of a key are not a failed login.
+    for text in ["ERR user_script:1: invalid password in row 7", "NOPERM User ann has no permissions", "EXECABORT Transaction discarded", ""] {
+        #expect(holds(checkReply(.serverError(text)) == .err(.server(text)), text))
+    }
+}
+
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/src/auth.rs#L70
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_connection_pool.py#L2136
+@Test
+func noTextShowsThePassword() {
+    let options = RedisOptions.resp3().withAuth(username: "ann", password: "s3cret").withDatabase(2)
+    let server = RedisServer(address: "db:6379", options: options, dialer: connections.WireDialer.memory(connections.MemoryNetwork.create()))
+    for text in [options.debugDescription(), server.debugDescription()] {
+        #expect(holds(!text.contains("s3cret") && text.contains("ann") && text.contains("[REDACTED]"), text))
+    }
+    #expect(RedisOptions().debugDescription().contains("password: nil"))
+}
+
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_pipeline.py#L1168
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/pipeline_exec_test.go#L282
+@Test
+func aPipelineReadsTheReplyAfterEachKindOfError() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = RedisConn.over(client, options: RedisOptions.resp3())
+    let wire = "-LOADING busy\r\n!7\r\nERR a\r\n\r\n>1\r\n+news\r\n*2\r\n-ERR in\r\n:1\r\n-MOVED 1 h:1\r\n+last\r\n"
+    #expect(server.writeText(wire).isOk)
+    let replies = db.pipeline(upTo(5).map { n in ["ECHO", f"{n}"] })
+    #expect(replies == .ok([
+        .serverError("LOADING busy"), .serverError("ERR a\r\n"), .array([.serverError("ERR in"), .integer(1)]),
+        .serverError("MOVED 1 h:1"), .simpleString("last"),
+    ]))
+    #expect(!client.isClosed())
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/pipeline_exec_test.go#L182
+@Test
+func aPipelineThatBreaksOffGivesNoRepliesAndIsNotSentAgain() {
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
+    let commands = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            while case let .ok(server) = hub.accept() {
+                for _ in 0..<3 { if readValue(from: server).isOk { _ = commands.add(1) } }
+                _ = server.writeText(":1\r\n:2\r\n:")
+                server.close()
+            }
+        }
+        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        // INCR may have run, so only the caller can decide to repeat it.
+        #expect(pool.pipeline([["INCR", "a"], ["INCR", "a"], ["INCR", "a"]]) == .err(.closed))
+        #expect(commands.read() == 3 && pool.idleCount() == 0 && pool.openedCount() == 1)
+        pool.close()
+        hub.close()
+    }
+}
+
+// Takes a part of a command and then nothing more.
+class StuckTransport { let taken: Atomic<Int> }
+
+impl connections.WireTransport for StuckTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> { .ok("+OK\r\n".utf8.toArray()) }
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        _ = self.taken.add(1)
+        tasks.sleep(time.Duration.minutes(5))
+        return .ok(())
+    }
+    func close() {}
+}
+
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/tests/test_basic.rs#L4267
+@Test
+func aCommandCancelledWhileItIsWrittenClosesTheConnection() {
+    let transport = StuckTransport(taken: Atomic(0))
+    let db = RedisConn.over(connections.WireStream.wrap(transport), options: RedisOptions())
+    #expect(tasks.withTimeout(time.Duration.milliseconds(20)) { db.set("big", value: "x".repeating(100_000)) } == .err(.expired))
+    // The server would read this one as the rest of the first.
+    #expect(db.set("key", value: "v") == .err(.closed) && transport.taken.read() == 1)
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/internal/proto/reader_limits_test.go#L90
+@Test
+func aBrokenPushMessageIsNotFollowedByAReply() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = RedisConn.over(client, options: RedisOptions.resp3())
+    #expect(server.writeText(">2\r\n+message\r\n$-2\r\n+PONG\r\n").isOk)
+    #expect(match db.ping() { case .err(.protocolError(_)) => true case _ => false })
+    #expect(client.isClosed() && db.ping() == .err(.closed))
+}
+
+// https://github.com/redis-rs/redis-rs/blob/53f28dd21af37e612512963b4b0406e1e9f84e94/redis/src/aio/multiplexed_connection.rs#L1771
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/pubsub_invalidate_test.go#L18
+@Test
+func messagesOfEveryShapeAreNoReplies() {
+    let pushes = [
+        ">3\r\n$9\r\nsubscribe\r\n$1\r\na\r\n:1\r\n", ">2\r\n$10\r\ninvalidate\r\n_\r\n", ">2\r\n$10\r\ninvalidate\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n",
+        ">0\r\n", ">1\r\n-ERR odd\r\n", ">1\r\n>1\r\n:1\r\n",
+    ]
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = RedisConn.over(client, options: RedisOptions.resp3())
+    for push in pushes.appending(pushes.join("")) {
+        #expect(holds(server.writeText(push + "$1\r\nv\r\n" + push).isOk, push.debugDescription()))
+        #expect(holds(db.get("k") == .ok(.some("v")), push.debugDescription()))
+    }
+    #expect(server.writeText("|1\r\n+a\r\n:1\r\n>1\r\n+x\r\n$1\r\nv\r\n").isOk && db.get("k") == .ok(.some("v")))
+    #expect(!client.isClosed())
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/himport_commands_test.go#L65
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_himport_integration.py#L183
+@Test
+func aPreparedFieldSetStaysOnItsConnection() {
+    #expect(ConnectionState().after(effectOf(["himport", "prepare", "fs", "a"])).changed)
+    #expect(ConnectionState().after(effectOf(["HIMPORT", "DISCARDALL"])).changed)
+    #expect(ConnectionState().after(effectOf(["HIMPORT", "SET", "k", "fs", "1"])).isClean())
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
+    withScope { scope in
+        scope.spawn { while case let .ok(server) = hub.accept() { _ = answerInTurn(server, ["+OK\r\n", "+OK\r\n"]) } }
+        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        // The next command could use another connection.
+        #expect(isUnsupported(pool.command(["HIMPORT", "PREPARE", "fs", "a"])) && pool.openedCount() == 0)
+        let whole = pool.withConnection { db in
+            _ = db.command(["HIMPORT", "PREPARE", "fs", "a"])?
+            return db.command(["HIMPORT", "SET", "k", "fs", "1"])
+        }
+        #expect(whole == .ok(.simpleString("OK")) && pool.evictedCount() == 1)
+        pool.close()
+        hub.close()
+    }
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/tx_unwatch_test.go#L405
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_pipeline.py#L102
+@Test
+func aWatchOnALostConnectionNeedsNoMoreCommands() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = RedisConn.over(client, options: RedisOptions())
+    par let asked = answerInTurn(server, ["+OK\r\n", ""])
+    let lost: Result<Int, RedisError> = db.hold { held in
+        _ = held.command(["WATCH", "k"])?
+        _ = held.get("k")?
+        return .ok(1)
+    }
+    #expect(lost == .err(.closed) && asked == [["WATCH", "k"], ["GET", "k"]])
+}
+
+// Redis takes a number only in its shortest form.
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_commands.py#L2663
+@Test
+func theEngineCountsOnlyWithPlainNumbers() {
+    let engine = KvEngine.create()
+    let run = { (args: [String]) -> RespValue in engine.execute(args, database: 0, protocolVersion: 2) }
+    for text in ["+5", "007", "-0", " 5", "5 ", "", "9223372036854775808", "1.0"] {
+        #expect(run(["SET", "n", text]) == .simpleString("OK"))
+        #expect(holds(run(["INCR", "n"]) == .serverError(notIntegerMessage()), text))
+        #expect(holds(run(["INCRBY", "other", text]) == .serverError(notIntegerMessage()), text))
+    }
+    #expect(run(["INCRBY", "other", "-5"]) == .integer(-5))
+}

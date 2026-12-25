@@ -48,9 +48,10 @@ pub func redisHandshake(_ stream: connections.WireStream, options: RedisOptions)
 /// `RedisConn` and `RedisPool` read replies themselves. Use this for a server that sends
 /// messages of its own, after `redisHandshake` and a command like `SUBSCRIBE`.
 pub func readValue(from stream: connections.WireStream) -> Result<RespValue, RedisError> {
+    let partial = PartialValue(depthLimit: .some(RESP_STREAM_MAX_DEPTH))
     while true {
         let frame = stream.consume { bytes, start in
-            let step = parseFrame(bytes, from: start, depthLimit: .some(RESP_STREAM_MAX_DEPTH))
+            let step = partial.parse(bytes, from: start)
             return if case let .complete(_, end) = step { (end - start, step) } else { (0, step) }
         }
         match frame {
@@ -78,7 +79,7 @@ let PUSH_PREFIX: UInt8 = 62
 
 func classifyServerError(_ text: String) -> RedisError {
     let message = strings.escapeControls(text)
-    if message.hasPrefix("WRONGPASS") || message.hasPrefix("NOAUTH") || message.contains("invalid password") {
+    if message.hasPrefix("WRONGPASS") || message.hasPrefix("NOAUTH") || message.hasPrefix("ERR invalid password") {
         return .auth(message)
     }
     return .server(message)
@@ -92,9 +93,10 @@ func readReply(_ stream: connections.WireStream) -> Result<RespValue, RedisError
 // Reads this many replies and drops push messages. It takes all that have arrived at once,
 // because each use of the stream has a price, and a pipeline has many short replies.
 func readReplies(_ stream: connections.WireStream, _ count: Int) -> Result<[RespValue], RedisError> {
+    let partial = PartialValue(depthLimit: .some(RESP_STREAM_MAX_DEPTH))
     var replies: [RespValue] = []
     while true {
-        let (found, invalid) = stream.consume { bytes, start in arrivedReplies(bytes, start, count - replies.count) }
+        let (found, invalid) = stream.consume { bytes, start in arrivedReplies(bytes, start, count - replies.count, partial) }
         replies = replies.appending(contentsOf: found)
         if let text = invalid { return .err(.protocolError(text)) }
         if replies.count == count { return .ok(replies) }
@@ -104,11 +106,11 @@ func readReplies(_ stream: connections.WireStream, _ count: Int) -> Result<[Resp
 }
 
 // Returns how many bytes were used, the replies in them, and what is wrong with the next one.
-func arrivedReplies(_ bytes: [UInt8], _ start: Int, _ limit: Int) -> (Int, ([RespValue], String?)) {
+func arrivedReplies(_ bytes: [UInt8], _ start: Int, _ limit: Int, _ partial: PartialValue) -> (Int, ([RespValue], String?)) {
     var replies: [RespValue] = []
     var next = start
     while replies.count < limit {
-        match parseFrame(bytes, from: next, depthLimit: .some(RESP_STREAM_MAX_DEPTH)) {
+        match partial.parse(bytes, from: next) {
             case let .complete(value, end) => {
                 next = end
                 if case .push(_) = value { continue }
