@@ -415,13 +415,27 @@ func main() {
     if which == "limit" { _ = limited(200) { allHeld(2) } }
     if which == "three" { _ = limited(200) { allHeld(3) } }
     if which == "expired" {
-        // The signal is there before the tasks wait for each other.
+        // The signal is there before the tasks wait for each other, but only after
+        // both have begun. One that never began would leave the other alone.
         let r = ring(2)
-        _ = limited(20) {
-            withScope { scope in
-                for n in 0..<2 {
-                    scope.spawn { inTurn(r, n) { tasks.sleep(time.Duration.milliseconds(80)); takeTurn(r, r.next(n)) } }
+        let stop = tasks.Cancellation()
+        withScope { scope in
+            scope.spawn {
+                while r.ready.read() < 2 { tasks.yieldNow() }
+                stop.cancel()
+            }
+            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
+                withScope { both in
+                    for n in 0..<2 {
+                        both.spawn {
+                            inTurn(r, n) {
+                                while !stop.isCancelled() { tasks.yieldNow() }
+                                takeTurn(r, r.next(n))
+                            }
+                        }
+                    }
                 }
+                return .ok(())
             }
         }
     }
