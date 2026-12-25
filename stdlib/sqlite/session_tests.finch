@@ -1,0 +1,169 @@
+// Transactions and savepoints that the kit and transaction_tests.finch do not have, and what a
+// connection remembers between calls. A link names the test that a case is adapted from.
+
+import sql
+
+func sumOf(_ db: SqliteDb) -> Result<Int, sql.SqlError> {
+    sql.queryOne(db, "SELECT coalesce(sum(x), 0) AS total FROM foo") { row in row.int("total") }
+}
+
+func add(_ db: SqliteDb, _ x: Int) -> Result<Void, sql.SqlError> { db.execute("INSERT INTO foo VALUES (?)", params: [.int(x)]).map { _ in () } }
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/transaction.rs#L658
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/transaction.rs#L713
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/30.database.transaction.js#L102
+@Test
+func sqliteSavepointsFiveDeepUndoOnlyTheirOwnWork() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE foo (x INTEGER)")?
+    let undo: Result<Int, sql.SqlError> = .err(.decode("undo"))
+    let kept = sql.withTransaction(db) { tx in
+        add(tx, 1)?
+        #expect(sumOf(tx) == .ok(1))
+        let second = sql.withTransaction(tx) { sp in
+            add(sp, 2)?
+            let third = sql.withTransaction(sp) { sp in
+                add(sp, 4)?
+                let fourth = sql.withTransaction(sp) { sp in
+                    add(sp, 8)?
+                    let fifth = sql.withTransaction(sp) { sp in
+                        add(sp, 16)?
+                        return sumOf(sp)
+                    }
+                    #expect(fifth == .ok(31) && sumOf(sp) == .ok(31))
+                    return undo
+                }
+                #expect(fourth == undo && sumOf(sp) == .ok(7))
+                return sumOf(sp)
+            }
+            #expect(third == .ok(7) && sumOf(sp) == .ok(7))
+            return undo
+        }
+        #expect(second == undo && sumOf(tx) == .ok(1))
+        // Its number is free again.
+        #expect(sql.withTransaction(tx) { sp in add(sp, 32) }.isOk)
+        return sumOf(tx)
+    }
+    #expect(kept == .ok(33) && sumOf(db) == .ok(33))
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/transaction.rs#L747
+@Test
+func sqliteSavepointsAsTextMayShareAName() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE foo (x INTEGER)")?
+    let done = sql.withTransaction(db) { tx in
+        for (text, sum) in [
+            ("SAVEPOINT my_sp", 0), ("INSERT INTO foo VALUES (1)", 1), ("SAVEPOINT my_sp", 1), ("INSERT INTO foo VALUES (2)", 3),
+            ("ROLLBACK TO my_sp", 1), ("INSERT INTO foo VALUES (4)", 5), ("RELEASE my_sp", 5), ("ROLLBACK TO my_sp", 0),
+            ("INSERT INTO foo VALUES (8)", 8), ("RELEASE my_sp", 8),
+        ] {
+            _ = tx.execute(text, params: [])?
+            #expect(sumOf(tx) == .ok(sum))
+        }
+        #expect(tx.execute("RELEASE my_sp", params: []).err() == .some(.syntax("no such savepoint: my_sp (SQLite error 1)")))
+        return sumOf(tx)
+    }
+    #expect(done == .ok(8) && sumOf(db) == .ok(8))
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/transaction.rs#L731
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_session_test.go#L290
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L251
+@Test
+func sqliteADeferredKeyIsCheckedWhenTheWholeTransactionEnds() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch(familySchema)?
+    let count = { () -> Result<[[sql.SqlValue]], sql.SqlError> in cellsOf(db, "SELECT count(*) FROM children") }
+    // A savepoint may end with a key that has no match yet.
+    let mended = sql.withTransaction(db) { tx in
+        _ = sql.withTransaction(tx) { sp in sp.execute("INSERT INTO children VALUES (1, 9)", params: []) }?
+        return tx.execute("INSERT INTO parents VALUES (9)", params: [])
+    }
+    #expect(mended.isOk && count() == .ok([[.int(1)]]))
+    let failed = sql.withTransaction(db) { tx in
+        sql.withTransaction(tx) { sp in sp.execute("INSERT INTO children VALUES (2, 10)", params: []) }
+    }
+    #expect(isForeignKey(failed) && count() == .ok([[.int(1)]]))
+    // Nothing is left of the failed one.
+    #expect(sql.withTransaction(db) { tx in tx.execute("INSERT INTO children VALUES (2, 9)", params: []) }.isOk)
+    #expect(count() == .ok([[.int(2)]]))
+    // Only this transaction checks its keys late.
+    _ = db.execBatch("CREATE TABLE toys (child INT REFERENCES children (id))")?
+    let late = sql.withTransaction(db) { tx in
+        _ = tx.execute("PRAGMA defer_foreign_keys = ON", params: [])?
+        _ = tx.execute("INSERT INTO toys VALUES (50)", params: [])?
+        return tx.execute("INSERT INTO children VALUES (50, 1)", params: [])
+    }
+    #expect(late.isOk && isForeignKey(db.execute("INSERT INTO toys VALUES (51)", params: [])))
+    #expect(cellsOf(db, "PRAGMA defer_foreign_keys") == .ok([[.int(0)]]))
+    return .ok(())
+}
+
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/sqlite.rs#L1400
+@Test
+func sqliteAFullDatabaseEndsTheTransactionAndTheNextOneWorks() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("PRAGMA page_size = 512; PRAGMA max_page_count = 2; CREATE TABLE foo (x TEXT)")?
+    let full: sql.SqlError? = .some(.server("database or disk is full (SQLite error 13)"))
+    let result = sql.withTransaction(db) { tx in
+        add(tx, 1)?
+        return tx.execute("INSERT INTO foo VALUES (zeroblob(2048))", params: [])
+    }
+    #expect(result.err() == full && sumOf(db) == .ok(0))
+    // A block that goes on is told, and stores nothing.
+    let ignored = sql.withTransaction(db) { tx in
+        add(tx, 1)?
+        #expect(tx.execute("INSERT INTO foo VALUES (zeroblob(2048))", params: []).err() == full)
+        guard case .err(.transaction(_)) = add(tx, 2) else {
+            #expect(false)
+            return .ok(0)
+        }
+        return .ok(1)
+    }
+    #expect(ignored.isErr && sumOf(db) == .ok(0))
+    #expect(readUpTo(db, "INSERT INTO foo VALUES (zeroblob(2048)) RETURNING 1", stop: 1).err() == full)
+    #expect(sql.withTransaction(db) { tx in add(tx, 5) }.isOk && sumOf(db) == .ok(5))
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_session_test.go#L340
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/pragma.rs#L417
+@Test
+func sqliteAConnectionKeepsItsSettingsAndTemporaryTables() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TEMP TABLE foo (x INTEGER); PRAGMA cache_size = 77; PRAGMA recursive_triggers = ON")?
+    let undone: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        add(tx, 1)?
+        return .err(.decode("undo"))
+    }
+    #expect(undone.isErr && sumOf(db) == .ok(0))
+    for (name, value) in [("foreign_keys", 1), ("cache_size", 77), ("recursive_triggers", 1), ("busy_timeout", 5000)] {
+        #expect(cellsOf(db, f"PRAGMA {name}") == .ok([[.int(value)]]))
+    }
+    // SQLite takes no change of this one inside a transaction, and says nothing.
+    #expect(sql.withTransaction(db) { tx in tx.execute("PRAGMA foreign_keys = OFF", params: []) }.isOk)
+    #expect(cellsOf(db, "PRAGMA foreign_keys") == .ok([[.int(1)]]))
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_opt_fts3_test.go#L16
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_opt_fts3_test.go#L87
+@Test
+func sqliteFullTextTablesWorkLikeOthersIfTheLibraryHasThem() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    if (cellsOf(db, "SELECT 1 FROM pragma_module_list WHERE name = 'fts5'")?).isEmpty { return .ok(()) }
+    _ = db.execBatch("CREATE VIRTUAL TABLE notes USING fts5(body)")?
+    for (at, text) in ["今日の 晩御飯は 天麩羅よ", "今日は いい 天気だ", "today is fine"].enumerated() {
+        let added = db.execute("INSERT INTO notes VALUES (?)", params: [.text(text)])?
+        #expect(added.rowsAffected == 1 && added.lastInsertId == .some(at + 1))
+    }
+    let find = "SELECT rowid FROM notes WHERE notes MATCH ? ORDER BY rowid"
+    #expect(cellsOf(db, find, [.text("今日*")]) == .ok([[.int(1)], [.int(2)]]) && cellsOf(db, find, [.text("天麩羅よ")]) == .ok([[.int(1)]]))
+    #expect(cellsOf(db, find, [.text("fine NOT today")]) == .ok([]) && cellsOf(db, find, [.text("\"open")]).isErr)
+    #expect(db.execute("DELETE FROM notes WHERE notes MATCH ?", params: [.text("fine")]).map { done in done.rowsAffected } == .ok(1))
+    #expect(cellsOf(db, "SELECT count(*) FROM notes") == .ok([[.int(2)]]))
+    return .ok(())
+}
