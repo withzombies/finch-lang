@@ -43,8 +43,22 @@ class MySqlState {
     let status: Atomic<Int> = Atomic(0)
     // 1 after an error, because an error packet has no flags. It can have ended the transaction.
     let isStale: Atomic<Int> = Atomic(0)
+    // The number of the next packet from the server.
+    let next: Atomic<Int> = Atomic(0)
     let watch: sql.TransactionWatch = sql.TransactionWatch.create()
     let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
+}
+
+// Only the task whose turn it is writes these.
+impl MySqlState {
+    func keep(_ flags: Int) {
+        _ = self.status.add(flags - self.status.read())
+        _ = self.isStale.add(-self.isStale.read())
+    }
+
+    func expected() -> UInt8 { UInt8(self.next.read()) }
+
+    func expect(_ number: UInt8) { _ = self.next.add(Int(number) - self.next.read()) }
 }
 
 impl MySqlConn {
@@ -158,7 +172,7 @@ impl MySqlWire {
             case let .answer(statement) => statement
             case let .refused(error) => { return .ok(.refused(error)) }
         }
-        writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(statement, boundParams))?
+        self.send(buildStmtExecutePayload(statement, boundParams))?
         let result = self.readQueryResult(.binary)?
         self.closeStatement(statement)?
         return .ok(result)
@@ -171,7 +185,7 @@ impl MySqlWire {
         let prepW = bytes.ByteWriter.empty()
         prepW.writeU8(COM_STMT_PREPARE)
         prepW.writeBytes(nativeSql.utf8.toArray())
-        writePacket(self.stream, seq: 0, payload: prepW.toBytes())?
+        self.send(prepW.toBytes())?
 
         let prepared = match self.readReply()? {
             case let .ok(body) => body
@@ -189,12 +203,10 @@ impl MySqlWire {
         // Drain param definitions + column definitions sent after PREPARE_OK
         for count in [numParams, numCols] {
             if count == 0 { continue }
-            for _ in 0..<count {
-                _ = self.readResultPacket()?
-            }
-            if !self.deprecateEof {
-                _ = self.readResultPacket()?
-            }
+            // A definition starts with 3. Some servers count more of them than they send.
+            var seen = 0
+            while seen < count && !isEofPacket(self.readResultPacket()?, okLayout: false) { seen += 1 }
+            if seen == count && !self.deprecateEof { _ = self.readResultPacket()? }
         }
         // The server would read a wrong count of values as garbage.
         if numParams == boundParams.count { return .ok(.answer(stmtId)) }
@@ -207,7 +219,7 @@ impl MySqlWire {
         let closeW = bytes.ByteWriter.empty()
         closeW.writeU8(COM_STMT_CLOSE)
         closeW.writeU32LE(UInt32(statement))
-        return writePacket(self.stream, seq: 0, payload: closeW.toBytes())
+        return self.send(closeW.toBytes())
     }
 
     // Both protocols start with an OK packet or a column count. They differ
@@ -219,10 +231,13 @@ impl MySqlWire {
         }
         if body[0] == 0 {
             let outcome = parseOkPacket(body)?
-            self.remember(statusFlags(body, okLayout: true)?)
+            self.remember(statusFlags(body, okLayout: true)?)?
             return .ok(.answer(.outcome(outcome)))
         }
+        if body[0] == 0xfb { return .err(.protocolError("mysql server asked for a local file, which this driver never sends")) }
         let count = readLenEncInt(bytes.ByteReader.fromBytes(body))?
+        // The driver keeps the definitions of all columns, so a server may not name any number.
+        if count == 0 || count > MYSQL_COLUMN_LIMIT { return .err(.protocolError(f"mysql result has {count} columns")) }
         var definitions: [MySqlColDef] = []
         for _ in 0..<count { definitions = definitions.appending(parseColumnDef41(self.readResultPacket()?)?) }
         if !self.deprecateEof {
@@ -253,7 +268,9 @@ impl MySqlWire {
         var next = 0
         while true {
             if next == batch.count {
-                batch = readRowPackets(self.stream, okLayout: self.deprecateEof)?
+                let (arrived, number) = readRowPackets(self.stream, okLayout: self.deprecateEof, expecting: self.state.expected())?
+                batch = arrived
+                self.state.expect(number)
                 next = 0
             }
             let body = batch[next]
@@ -264,7 +281,7 @@ impl MySqlWire {
                 case let .err(refused) => { return .ok(.refused(refused)) }
             }
             if isEofPacket(packet, okLayout: self.deprecateEof) {
-                self.remember(statusFlags(packet, okLayout: self.deprecateEof)?)
+                self.remember(statusFlags(packet, okLayout: self.deprecateEof)?)?
                 break
             }
             // A malformed row still has a valid packet boundary. Consume the
@@ -295,14 +312,22 @@ impl MySqlWire {
     }
 
     func exchangeText(_ sqlText: String) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
-        writePacket(self.stream, seq: 0, payload: [COM_QUERY].appending(contentsOf: sqlText.utf8.toArray()))?
+        self.send([COM_QUERY].appending(contentsOf: sqlText.utf8.toArray()))?
         return self.readQueryResult(.text)
     }
 
-    // Only the task whose turn it is writes the flags.
-    func remember(_ flags: Int) {
-        _ = self.state.status.add(flags - self.state.status.read())
-        _ = self.state.isStale.add(-self.state.isStale.read())
+    // Fails if another result follows. The driver never asks for one, and the next statement
+    // would take it for its own.
+    func remember(_ flags: Int) -> Result<Void, sql.SqlError> {
+        self.state.keep(flags)
+        if (flags & SERVER_MORE_RESULTS_EXISTS) == 0 { return .ok(()) }
+        return .err(.protocolError("mysql server announced a second result, which this driver did not ask for"))
+    }
+
+    // Sends one command. The reply goes on with the numbers of its packets.
+    func send(_ payload: [UInt8]) -> Result<Void, sql.SqlError> {
+        self.state.expect(UInt8((payload.count / MYSQL_PACKET_LIMIT + 1) & 255))
+        return writePacket(self.stream, seq: 0, payload: payload)
     }
 
     // Whether a transaction is open. After an error it asks, since the server rolls back a
@@ -314,10 +339,10 @@ impl MySqlWire {
 
     // The reply to a ping has the flags too.
     func ping() -> Result<connections.Reply<Void, sql.SqlError>, sql.SqlError> {
-        writePacket(self.stream, seq: 0, payload: [COM_PING])?
+        self.send([COM_PING])?
         match self.readReply()? {
             case let .ok(body) => {
-                self.remember(statusFlags(body, okLayout: true)?)
+                self.remember(statusFlags(body, okLayout: true)?)?
                 return .ok(.answer(()))
             }
             case let .err(refused) => { return .ok(.refused(refused)) }
@@ -331,7 +356,8 @@ impl MySqlWire {
     // An error packet ends the reply and leaves the session usable, unless it
     // says that the server is about to hang up.
     func readReply() -> Result<Result<[UInt8], sql.SqlError>, sql.SqlError> {
-        let (_, body) = readPacket(self.stream)?
+        let (number, body) = readPacket(self.stream, expecting: .some(self.state.expected()))?
+        self.state.expect(number &+ 1)
         return self.check(body)
     }
 
@@ -340,7 +366,10 @@ impl MySqlWire {
         if body.isEmpty { return .err(.protocolError("empty mysql packet")) }
         if body[0] != 0xff { return .ok(.ok(body)) }
         let error = parseErrPacket(body)
-        if case .connection(_) = error { return .err(error) }
+        match error {
+            case .connection(_) | .protocolError(_) => { return .err(error) }
+            case _ => {}
+        }
         if self.state.isStale.read() == 0 { _ = self.state.isStale.add(1) }
         self.state.watch.ends(.some(error))
         return .ok(.err(error))

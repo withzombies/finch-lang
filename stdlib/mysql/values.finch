@@ -9,6 +9,7 @@
 // }
 // ```
 
+import endian
 import strings
 
 // How a value of each type travels. The numbers are those of the protocol.
@@ -33,7 +34,7 @@ func mysqlKind(_ colType: UInt8) -> MySqlKind {
         case 8 => .int(8) // BIGINT
         case 4 => .float
         case 5 => .double
-        case 10 => .date
+        case 10 | 14 => .date // DATE, NEWDATE
         case 7 | 12 => .dateTime // TIMESTAMP, DATETIME
         case 11 => .time
         case 0 | 245 | 246 | 247 | 248 => .text // DECIMAL, JSON, DECIMAL, ENUM, SET
@@ -43,7 +44,7 @@ func mysqlKind(_ colType: UInt8) -> MySqlKind {
     }
 }
 
-struct MySqlColDef {
+struct MySqlColDef: Equatable, Debug {
     let name: String
     let colType: UInt8
     let charset: UInt16
@@ -75,7 +76,11 @@ impl MySqlColDef {
             case .int(_) => {
                 if let n = strings.parseInt(text).ok() { return .ok(.int(n)) }
                 // The same rule as in a binary row for a number above Int.max.
-                if self.isUnsigned() && !raw.isEmpty && raw.filter({ byte in byte < 48 || byte > 57 }).isEmpty { return .ok(value) }
+                if self.isUnsigned() && !raw.isEmpty && raw.filter({ byte in byte < 48 || byte > 57 }).isEmpty {
+                    // ZEROFILL writes zeros in front.
+                    let start = raw.firstIndex { byte in byte != 48 } ?? 0
+                    return .ok(.text(String.fromUtf8Lossy(raw.dropFirst(start))))
+                }
                 return .err(.protocolError(f"invalid mysql integer '{text}'"))
             }
             case .float | .double => {
@@ -99,16 +104,23 @@ impl MySqlColDef {
                 for index in width..<8 { n = n | (UInt64(255) << UInt64(index * 8)) }
                 return .ok(.int(-1 - Int(n ^ UInt64.max)))
             }
-            case .float => { return .ok(.float((r.readF32LE().mapError { _ in truncated }?).toFloat64())) }
+            case .float => { return .ok(.float(shortened(r.readF32LE().mapError { _ in truncated }?))) }
             case .double => { return .ok(.float(r.readF64LE().mapError { _ in truncated }?)) }
             case .date | .dateTime => {
-                return self.decodeDate(bytes.ByteReader.fromBytes(readLenEncBytes(r)?)).mapError { _ in truncated }
+                return self.decodeDate(self.parts(r, sizes: [0, 4, 7, 11])?).mapError { _ in truncated }
             }
             case .time => {
-                return self.decodeTime(bytes.ByteReader.fromBytes(readLenEncBytes(r)?)).mapError { _ in truncated }
+                return self.decodeTime(self.parts(r, sizes: [0, 8, 12])?).mapError { _ in truncated }
             }
             case _ => { return self.decodeCounted(readLenEncBytes(r)?) }
         }
+    }
+
+    // A date or a time, which has one of these sizes.
+    func parts(_ r: bytes.ByteReader, sizes: [Int]) -> Result<bytes.ByteReader, sql.SqlError> {
+        let raw = readLenEncBytes(r)?
+        if sizes.contains(raw.count) { return .ok(bytes.ByteReader.fromBytes(raw)) }
+        return .err(.protocolError(f"mysql column '{strings.escapeControls(self.name)}' has a date or time of {raw.count} bytes"))
     }
 
     // The server leaves out trailing parts that are zero.
@@ -137,6 +149,18 @@ impl MySqlColDef {
         if self.decimals > 6 { return .ok(if micros == 0 { "" } else { "." + digits }) }
         return .ok(if self.decimals == 0 { "" } else { "." + digits.prefix(Int(self.decimals)) })
     }
+}
+
+// 42.23 is stored as 42.2299995422. A row in the text format has the short form, and so has a
+// `real` of PostgreSQL. Return the number that this text means, so that both formats agree.
+func shortened(_ value: endian.Float32) -> Float64 {
+    let exact = value.toFloat64()
+    // Six digits show each short form of a normal number. Below that a value has fewer exact digits.
+    let first = if exact < 1.17549435e-38 && exact > -1.17549435e-38 { 1 } else { 6 }
+    for digits in first...9 {
+        if let short = sql.parseFloat64(f"{exact:.{digits}g}"), endian.Float32.fromFloat64(short) == value { return short }
+    }
+    return exact
 }
 
 func nextPart(_ r: bytes.ByteReader) -> Result<Int, bytes.PackError> {

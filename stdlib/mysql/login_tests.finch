@@ -1,0 +1,306 @@
+// The login byte for byte: known greetings and proofs, and servers that ask for too much.
+
+import tasks
+import time
+
+struct MyOneStream { let stream: connections.WireStream }
+
+impl connections.WireConnector for MyOneStream {
+    func connect(_ endpoint: String) -> Result<connections.WireStream, io.IOError> { .ok(self.stream) }
+}
+
+let myNonce = "0123456789abcdefghij"
+
+func myAbilities() -> Int {
+    CLIENT_LONG_PASSWORD | CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_CONNECT_WITH_DB | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS |
+        CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
+}
+
+/// A greeting of protocol 10 with these abilities.
+func myGreeting(_ capabilities: Int, plugin: String = "mysql_native_password", version: String = "8.4.13", nonce: String = myNonce) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(10)
+    writeNullTerm(w, version)
+    w.writeU32LE(7)
+    w.writeBytes(nonce.utf8.toArray().prefix(8))
+    w.writeU8(0)
+    w.writeU16LE(UInt16(capabilities & 0xffff))
+    w.writeU8(45)
+    w.writeU16LE(2)
+    w.writeU16LE(UInt16(capabilities >> 16))
+    w.writeU8(21)
+    for _ in 0..<10 { w.writeU8(0) }
+    w.writeBytes(nonce.utf8.toArray().dropFirst(8))
+    w.writeU8(0)
+    writeNullTerm(w, plugin)
+    return w.toBytes()
+}
+
+/// Greets, answers each message of the client with the next bytes and returns all messages until
+/// the client hangs up.
+func myLoginPeer(_ server: connections.WireStream, _ greeting: [UInt8], _ answers: [[UInt8]]) -> [[UInt8]] {
+    var seen: [[UInt8]] = []
+    _ = server.writeAll(myPacket(0, greeting))
+    for answer in answers {
+        guard case let .ok((_, body)) = readPacket(server) else { return seen }
+        seen = seen.appending(body)
+        _ = server.writeAll(answer)
+    }
+    while case let .ok((_, body)) = readPacket(server) { seen = seen.appending(body) }
+    return seen
+}
+
+/// Logs in and hangs up. Returns the error, if any, and what the server has read.
+func myLogsIn(_ greeting: [UInt8], _ answers: [[UInt8]], password: String = "secret", database: String = "") -> (sql.SqlError?, [[UInt8]]) {
+    let (client, server) = connections.WireStream.memoryPair()
+    par let seen = myLoginPeer(server, greeting, answers)
+    let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: password, database: database)
+        .withDialer(connections.WireDialer.custom(MyOneStream(stream: client)))
+    let connected = MySqlConn.connect(config)
+    if case let .ok(db) = connected { db.close() }
+    return (connected.err(), seen)
+}
+
+func myRaw(_ hex: String) -> [UInt8] { encoding.decodeHex(hex.replacing(" ", with: "")).unwrapOr([]) }
+
+let mySha2 = "caching_sha2_password"
+let myNative = "mysql_native_password"
+
+func mySwitch(_ seq: Int, _ method: String, _ challenge: [UInt8]) -> [UInt8] {
+    myPacket(seq, myCommand(254, method).appending(0).appending(contentsOf: challenge))
+}
+
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/auth_test.go#L65
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/unit/commands/test-client-handshake-auth.test.mts#L52
+@Test
+func mySha2ProofsAreTheKnownOnes() {
+    // A wrong proof stays hidden on a real server, which then asks for the password itself.
+    let zeros = "00".repeating(20)
+    let go = "0a2f4a6f4b492230584c724a250d035052021715"
+    for (password, nonce, want) in [
+        ("secret", go, "f490e76f66d9d86665ce54d98c78d0acfe2fb0b08b423da807144873d30b312c"),
+        ("secret2", go, "abc3934a012cf342e876071c8ee202de51785b430258a7a0138bc79c4d800bc6"),
+        ("password1", zeros, "4424e93963ab71a1ed78d094c8a15772e069f5438c58bf231166e90861efd6a7"),
+        ("a".repeating(1000), zeros, "2293ef49b733625d57e55a180d3465da8f1e0829c45ab6c7dd5fd50303a299be"),
+        ("你好世界🌍", zeros, "436c5f139671609d6c73366a8e7f7d2accfeee3323916156b4b14ad0fb35f4f2"),
+    ] {
+        #expect(sql.hexLower(cachingSha2Scramble(password: password, nonce: myRaw(nonce))) == want)
+    }
+}
+
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/sqlx-mysql/src/protocol/connect/handshake.rs#L148
+@Test
+func myGreetingsOfRealServers() {
+    let mysql = myRaw("0a 382e302e313800 19000000 1134614230630667 00 ffff ff 0200 ffc7 15 00000000000000000000 744c03730f5b340d6c342e2000")
+        .appending(contentsOf: (mySha2 + "\u{0}").utf8.toArray())
+    let maria = myRaw("0a").appending(contentsOf: "5.5.5-10.4.7-MariaDB-1:10.4.7+maria~bionic\u{0}".utf8.toArray())
+        .appending(contentsOf: myRaw("0b000000")).appending(contentsOf: "t6L\\j\"dS\u{0}".utf8.toArray())
+        .appending(contentsOf: myRaw("fef7 08 0200 ff81 15 000000000000 07000000")).appending(contentsOf: "U14Oph9\"<H5n\u{0}mysql_native_password".utf8.toArray())
+    let first = parseInitialHandshake(mysql).ok()
+    #expect(first?.connectionId == .some(25) && first?.authPlugin == .some(mySha2) && first?.serverVersion == .some("8.0.18"))
+    #expect(first?.nonce == .some([17, 52, 97, 66, 48, 99, 6, 103, 116, 76, 3, 115, 15, 91, 52, 13, 108, 52, 46, 32]))
+    // The name of the method has no zero byte after it here.
+    let second = parseInitialHandshake(maria).ok()
+    #expect(second?.connectionId == .some(11) && second?.authPlugin == .some(myNative))
+    #expect(second?.nonce == .some("t6L\\j\"dSU14Oph9\"<H5n".utf8.toArray()))
+    // Any shorter part, up to the name of the method, is an error and not another greeting.
+    let whole = myGreeting(myAbilities())
+    for end in 0..<whole.count - myNative.count - 1 { #expect(parseInitialHandshake(whole.prefix(end)).isErr) }
+    // A false length would make a part of the challenge the name of the method.
+    let named = whole.count - myNative.count - 1
+    var wrong = whole
+    wrong[named - 24] = 255
+    #expect(parseInitialHandshake(wrong).isErr)
+}
+
+/// Bytes that arrive in plain text before the TLS handshake must not count as an answer inside TLS.
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/unit/connection/test-tls-prehandshake-injection.test.mts#L148
+@Test
+func myBytesBeforeTlsAreNotTakenForAnAnswer() {
+    for injected in [myPacket(2, myBuildOkPacket(affected: 0, lastId: 0)), [0x12, 0, 0, 2, 0, 0]] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let config = MySqlConfig.connect(host: "db", port: 3306, user: "wren", password: "pw", database: "")
+            .withTls(connections.WireTlsPolicy.verified(serverName: "db"))
+            .withDialer(connections.WireDialer.custom(MyOneStream(stream: client)))
+        _ = server.writeAll(myPacket(0, myGreeting(myAbilities() | CLIENT_SSL)).appending(contentsOf: injected))
+        par let connected = MySqlConn.connect(config)
+        // The request for TLS has the flag and nothing about the user.
+        let asked = readPacket(server).unwrapOr((0, []))
+        #expect(asked.0 == 1 && asked.1.count == 32 && (asked.1[1] & 8) != 0)
+        // End the handshake of a client that waits for the rest of a TLS record.
+        server.close()
+        #expect(connected.isErr)
+    }
+}
+
+@Test
+func myGreetingCanBeAnErrorWithoutAState() {
+    for (code, text) in [(0x0469, "Host '10.0.0.1' is blocked"), (0x0410, "Too many connections")] {
+        let packet: [UInt8] = [255, UInt8(code & 255), UInt8(code >> 8)]
+        let (error, seen) = myLogsIn(packet.appending(contentsOf: text.utf8.toArray()), [])
+        #expect(error == .some(.connection(f"{text} ({code})")))
+        #expect(seen.isEmpty)
+    }
+}
+
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/auth_security_test.go#L54
+@Test
+func myLoginEndsAfterItsLastStep() {
+    let more = [myRaw("01 03"), myRaw("01 04"), myRaw("01 2d2d"), myRaw("02 6f 00"), myCommand(254, myNative + "\u{0}" + myNonce)]
+    for extra in more {
+        // A proof was enough, and the server still asks.
+        let (error, seen) = myLogsIn(myGreeting(myAbilities(), plugin: mySha2), [
+            myPacket(2, myRaw("01 03")).appending(contentsOf: myPacket(3, extra)),
+        ])
+        #expect(error == .some(.protocolError("mysql server asked for more after the last step of the login")))
+        #expect(seen.count == 1)
+        // The password goes to the server once, also over TLS.
+        let (client, server) = connections.WireStream.memoryPair()
+        let greeting = parseInitialHandshake(myGreeting(myAbilities(), plugin: mySha2)).ok()
+        guard let greeting = greeting else { return #expect(false) }
+        let login = MySqlLogin(stream: client, server: greeting, capabilities: myAbilities(), nextSeq: 2, encrypted: true)
+        par let messages = myLoginPeer(server, [], [myPacket(3, myRaw("01 04")), myPacket(5, extra)])
+        _ = client.readExact(4)
+        let result = login.authenticate(MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "secret", database: ""))
+        client.close()
+        #expect(result == .err(.protocolError("mysql server asked for more after the last step of the login")))
+        #expect(messages.count == 2 && messages.last == .some("secret\u{0}".utf8.toArray()))
+    }
+}
+
+/// A proof for an empty or short challenge does not depend on the server, and somebody could use it again.
+@Test
+func myChallengeHasTwentyBytes() {
+    for (method, sizes) in [(mySha2, [0, 19, 21, 22]), (myNative, [0, 1, 19, 21])] {
+        for size in sizes {
+            let (error, seen) = myLogsIn(myGreeting(myAbilities()), [mySwitch(2, method, "x".repeating(size).utf8.toArray())])
+            #expect(error == .some(.protocolError(f"mysql login challenge has {size} bytes and not 20")))
+            #expect(seen.count == 1)
+        }
+    }
+}
+
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/auth_test.go#L1007
+@Test
+func myServerCanSwitchToSha2AndToAnEmptyPassword() {
+    let nonce: [UInt8] = [101, 11, 26, 18, 94, 97, 22, 72, 2, 46, 70, 106, 29, 55, 45, 94, 76, 90, 84, 50]
+    let done = myPacket(5, myBuildOkPacket(affected: 0, lastId: 0))
+    let (error, seen) = myLogsIn(myGreeting(myAbilities()), [
+        mySwitch(2, mySha2, nonce.appending(0)), myPacket(4, myRaw("01 03")).appending(contentsOf: done),
+    ])
+    #expect(error.isNone)
+    #expect(seen[1] == [219, 72, 64, 97, 56, 197, 167, 203, 64, 236, 168, 80, 223, 56, 103, 217, 196, 176, 124, 60, 253, 41, 195, 10, 205, 190, 177, 206, 63, 118, 211, 69])
+    for method in [mySha2, myNative] {
+        let (error, seen) = myLogsIn(myGreeting(myAbilities()), [
+            mySwitch(2, method, nonce.appending(0)), myPacket(4, myBuildOkPacket(affected: 0, lastId: 0)),
+        ], password: "")
+        #expect(error.isNone && seen.count == 3)
+        #expect(seen[1].isEmpty && seen[2] == [COM_QUIT])
+    }
+}
+
+/// Each of these methods would show the password to the server or is one that the driver does not have.
+@Test
+func myUnsupportedMethodsGetNoBytes() {
+    for method in ["mysql_clear_password", "mysql_old_password", "sha256_password", "client_ed25519", "parsec", "dialog", ""] {
+        for greeting in [myNative, method] {
+            let (error, seen) = myLogsIn(myGreeting(myAbilities(), plugin: greeting), [mySwitch(2, method, myNonce.utf8.toArray())])
+            #expect(error == .some(.auth(f"unsupported mysql authentication method {method}")))
+            #expect(seen.count == 1)
+            // An unknown default is no reason to give up before the server knows the user.
+            let proof = mysqlNativeScramble(password: "secret", nonce: myNonce.utf8.toArray())
+            #expect(seen[0].suffix(43) == [UInt8(20)].appending(contentsOf: proof).appending(contentsOf: (myNative + "\u{0}").utf8.toArray()))
+        }
+    }
+    let (old, _) = myLogsIn(myGreeting(myAbilities()), [myPacket(2, [254])])
+    #expect(old == .some(.auth("unsupported mysql authentication method mysql_old_password")))
+    // Without a zero byte the name could go on in another packet.
+    let (open, _) = myLogsIn(myGreeting(myAbilities()), [myPacket(2, myCommand(254, myNative))])
+    #expect(open == .some(.protocolError("unterminated mysql NUL string")))
+}
+
+@Test
+func myUnknownPacketsEndALogin() {
+    let key = [UInt8(1)].appending(contentsOf: TEST_KEY.utf8.toArray())
+    for (plugin, answer) in [
+        (myNative, myRaw("02 6f6b")), (myNative, myRaw("fd")), (myNative, myRaw("01 07")), (myNative, myRaw("01")), (myNative, []),
+        (mySha2, myRaw("01 05")), (mySha2, myRaw("01")), (mySha2, key), (mySha2, myRaw("00 00")), (mySha2, myRaw("ff 15")),
+    ] {
+        let (error, seen) = myLogsIn(myGreeting(myAbilities(), plugin: plugin), [myPacket(2, answer)])
+        guard case .some(.protocolError(_)) = error else { return #expect(false) }
+        #expect(seen.count == 1)
+    }
+    // The numbers go on from the greeting, but an error counts with any number.
+    let ok = myBuildOkPacket(affected: 0, lastId: 0)
+    let refused = myBuildErrPacket(code: 1045, state: "28000", msg: "Access denied")
+    #expect(myLogsIn(myGreeting(myAbilities()), [myPacket(3, ok)]).0 == .some(.protocolError("mysql packet has the number 3 and not 2")))
+    #expect(myLogsIn(myGreeting(myAbilities()), [myPacket(0, refused)]).0 == .some(.auth("Access denied (1045, SQLSTATE 28000)")))
+}
+
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-client-negotiated-capability-flags.test.mts#L154
+@Test
+func myLoginAsksOnlyForWhatTheServerHas() {
+    let ok = myPacket(2, myBuildOkPacket(affected: 0, lastId: 0))
+    let flags = { (login: [UInt8]) -> Int in Int(login[0]) | (Int(login[1]) << 8) | (Int(login[2]) << 16) | (Int(login[3]) << 24) }
+    // ClickHouse, and a server without named methods.
+    for abilities in [0x01288A08, CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_CONNECT_WITH_DB] {
+        let (error, seen) = myLogsIn(myGreeting(abilities), [ok], database: "app")
+        #expect(error.isNone)
+        // The first flag means that the client is no MariaDB client, which is right for every server.
+        #expect((flags(seen[0]) & ~abilities) == CLIENT_LONG_PASSWORD)
+        #expect(seen[0].slice(4..<9) == [0, 0, 0, 64, 45])
+        let name = (myNative + "\u{0}").utf8.toArray()
+        #expect((seen[0].suffix(name.count) == name) == ((abilities & CLIENT_PLUGIN_AUTH) != 0))
+    }
+    let (old, silent) = myLogsIn(myGreeting(CLIENT_SECURE_CONNECTION), [])
+    #expect(old == .some(.protocolError("this mysql server does not speak the protocol of version 4.1")) && silent.isEmpty)
+    let (blind, _) = myLogsIn(myGreeting(CLIENT_PROTOCOL_41), [], database: "app")
+    #expect(blind == .some(.connection("this mysql server cannot select a database during the login")))
+    // These versions describe fewer parameters than they count, and only the older format shows it.
+    for (version, isOld) in [("8.0.40", false), ("8.1.0", true), ("8.3.0-commercial", true), ("8.4.0", true), ("8.4.1", false), ("8.4.10", false), ("9.4.0", false), ("11.8.10-MariaDB", false)] {
+        let (_, seen) = myLogsIn(myGreeting(myAbilities() | CLIENT_DEPRECATE_EOF, version: version), [ok])
+        #expect(((flags(seen[0]) & CLIENT_DEPRECATE_EOF) == 0) == isOld)
+    }
+}
+
+/// A time limit ends a login at every step, and the server sees that the client is gone. This needs
+/// real sockets, because the last release of the connection closes it.
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/unit/connection/test-connect-timeout-covers-handshake.test.mts#L78
+@Test
+func mySilentServerDoesNotHoldALogin() -> Result<Void, io.IOError> {
+    let greeting = myPacket(0, myGreeting(myAbilities(), plugin: mySha2))
+    let cases: [([UInt8], Bool)] = [([], false), (greeting.prefix(20), false), (greeting, false), (greeting.prefix(20), true), ([], true)]
+    for (sent, hangsUp) in cases {
+        io.withListener("127.0.0.1:0") { listener in
+            par let left = mySilentPeer(listener, sent, hangsUp: hangsUp)
+            let config = MySqlConfig.connect(host: "127.0.0.1", port: listener.localPort(), user: "u", password: "pw", database: "")
+            let limit = time.Duration.milliseconds(if hangsUp { 10_000 } else { 50 })
+            let error = tasks.withTimeout(limit) { MySqlConn.connect(config) }.err()
+            if hangsUp {
+                #expect(if case .some(.operation(.connection(_))) = error { true } else { false })
+            } else {
+                #expect(error == .some(.expired))
+            }
+            // The server read to the end. Only a client with a whole greeting has sent its login.
+            #expect(left.map { count in count > 0 } == .ok(sent == greeting))
+            return .ok(())
+        }?
+    }
+    return .ok(())
+}
+
+/// Sends these bytes and then hangs up, or reads until the client does. Returns the bytes read.
+func mySilentPeer(_ listener: io.Listener, _ sent: [UInt8], hangsUp: Bool) -> Result<Int, io.IOError> {
+    let client = connections.WireStream.tcp(listener.accept()?)
+    client.writeAll(sent)?
+    var count = 0
+    if hangsUp {
+        client.close()
+        return .ok(0)
+    }
+    while true {
+        let more = client.readBytes(maxBytes: 1000)?
+        if more.isEmpty { return .ok(count) }
+        count += more.count
+    }
+}

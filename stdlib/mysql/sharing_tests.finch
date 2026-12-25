@@ -11,13 +11,15 @@ func sharedMyConn(_ stream: connections.WireStream) -> MySqlConn {
 
 // Answer every query with its own text. Stop in the middle to let other tasks run.
 func echoMyQueries(_ server: connections.WireStream, pause: () -> Void) {
-    while case let .ok((_, body)) = readPacket(server) {
+    while case let .ok((last, body)) = readPacket(server) {
         if body.first != .some(COM_QUERY) { return }
-        _ = writePacket(server, seq: 1, payload: [1])
-        _ = writePacket(server, seq: 2, payload: myBuildColDef("v", colType: MYSQL_TYPE_VAR_STRING))
+        // The numbers go on after those of a question in several packets.
+        _ = writePacket(server, seq: last + 1, payload: [1])
+        _ = writePacket(server, seq: last + 2, payload: myBuildColDef("v", colType: MYSQL_TYPE_VAR_STRING))
         pause()
-        _ = writePacket(server, seq: 3, payload: writtenCell(body.dropFirst(1)))
-        _ = writePacket(server, seq: 4, payload: myBuildEofPacket())
+        let cell = writtenCell(body.dropFirst(1))
+        _ = writePacket(server, seq: last + 3, payload: cell)
+        _ = writePacket(server, seq: last + 4 + UInt8(cell.count / MYSQL_PACKET_LIMIT), payload: myBuildEofPacket())
     }
 }
 

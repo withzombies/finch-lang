@@ -73,7 +73,7 @@ impl MySqlWire {
             case let .answer(statement) => statement
             case let .refused(error) => { return .ok(.refused(error)) }
         }
-        writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(statement, boundParams))?
+        self.send(buildStmtExecutePayload(statement, boundParams))?
         let (columns, isComplete): ([MySqlColDef], Int) = match self.readResultHead()? {
             case let .answer(.columns(columns)) => (columns, 0)
             case .answer(.outcome(_)) => ([], 1)
@@ -90,7 +90,7 @@ impl MySqlWire {
     // Closes the connection in the middle of a reply. The server ends its transaction.
     func abandon() {
         self.stream.close()
-        self.remember(self.state.status.read() & (SERVER_STATUS_IN_TRANS ^ 0xffff))
+        self.state.keep(self.state.status.read() & (SERVER_STATUS_IN_TRANS ^ 0xffff))
     }
 
     func settle(_ rows: MySqlRows) -> Result<Void, sql.SqlError> {
@@ -134,30 +134,41 @@ impl MySqlRows {
     // next one finds the same packet again.
     func part(_ data: [UInt8], _ start: Int) -> (Int, MySqlPart) {
         var at = start
+        let state = self.wire.state
+        var number = state.expected()
+        let rows = { () -> (Int, MySqlPart) in
+            state.expect(number)
+            return (at - start, .rows(data.slice(start..<at)))
+        }
         while true {
             let (end, isWhole) = mysqlMessageEnd(data, at)
             if end - at > MYSQL_MESSAGE_LIMIT { return (0, .invalid(.protocolError(f"mysql message exceeds {MYSQL_MESSAGE_LIMIT} bytes"))) }
             let isFirst = at == start
             if !isWhole {
-                return if isFirst { (0, .partial(end - start)) } else { (at - start, .rows(data.slice(start..<at))) }
+                return if isFirst { (0, .partial(end - start)) } else { rows() }
             }
             if end == at + 4 { return (0, .invalid(.protocolError("empty mysql packet"))) }
             let first = data[at + 4]
+            let next = mysqlNextNumber(data, at, end, number)
+            if next.isNone && first != 255 {
+                return (0, .invalid(.protocolError(f"mysql packet has the number {data[at + 3]} and not {number}")))
+            }
             // A row starts with 0. These packets are short.
             let isEnd = first == 255 || (first == 254 && isEofPacket(data.slice((at + 4)..<end), okLayout: self.wire.deprecateEof))
-            if !isFirst && (isEnd || end - start > mysqlBlockBytes) { return (at - start, .rows(data.slice(start..<at))) }
+            if !isFirst && (isEnd || end - start > mysqlBlockBytes) { return rows() }
             if isEnd {
                 if let error = self.note(data.slice((at + 4)..<end)).err() { return (0, .invalid(error)) }
                 return (end - start, .end)
             }
             at = end
+            number = next ?? number
         }
         return (0, .end)
     }
 
     func note(_ packet: [UInt8]) -> Result<Void, sql.SqlError> {
         match self.wire.check(packet)? {
-            case .ok(_) => { self.wire.remember(statusFlags(packet, okLayout: self.wire.deprecateEof)?) }
+            case .ok(_) => { self.wire.remember(statusFlags(packet, okLayout: self.wire.deprecateEof)?)? }
             // The server can also give up between two rows.
             case let .err(error) => { _ = self.failure.update { _ in .some(error) } }
         }
@@ -177,6 +188,18 @@ func mysqlMessageEnd(_ data: [UInt8], _ at: Int) -> (Int, Bool) {
         if size < MYSQL_PACKET_LIMIT { return (next, true) }
     }
     return (next + 4, false)
+}
+
+// The number after those of this message, or nil if they do not start with `number` and count up.
+func mysqlNextNumber(_ data: [UInt8], _ start: Int, _ end: Int, _ number: UInt8) -> UInt8? {
+    var at = start
+    var next = number
+    while at < end {
+        if data[at + 3] != next { return nil }
+        next = next &+ 1
+        at += 4 + MYSQL_PACKET_LIMIT
+    }
+    return .some(next)
 }
 
 func decodeMySqlRows(_ packets: [UInt8], _ columns: [MySqlColDef]) -> sql.DecodedRows {

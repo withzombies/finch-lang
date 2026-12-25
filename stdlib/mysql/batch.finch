@@ -49,7 +49,7 @@ impl MySqlWire {
             if refusal.isSome { break }
             match self.bind(sqlText, list) {
                 case let .ok((_, values)) => {
-                    writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(statement, values))?
+                    self.send(buildStmtExecutePayload(statement, values))?
                     match self.readQueryResult(.binary)? {
                         case let .answer(result) => { total += result.rowsAffected }
                         case let .refused(error) => { refusal = .some(error) }

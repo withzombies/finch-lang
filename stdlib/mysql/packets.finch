@@ -48,21 +48,30 @@ func readLenEncInt(_ r: bytes.ByteReader) -> Result<Int, sql.SqlError> {
 // A text cell can also start with 0xfb (NULL). Accept a prefix the row
 // decoder has already read so it never needs to rewind the reader.
 func readLenEncInt(_ r: bytes.ByteReader, first: UInt8) -> Result<Int, sql.SqlError> {
+    let v = readLenEncUInt(r, first: first)?
+    if v > UInt64(Int.max) { return .err(.protocolError("mysql integer exceeds Int.max")) }
+    return .ok(Int(v))
+}
+
+func readLenEncUInt(_ r: bytes.ByteReader) -> Result<UInt64, sql.SqlError> {
+    let first = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc int") }?
+    return readLenEncUInt(r, first: first)
+}
+
+func readLenEncUInt(_ r: bytes.ByteReader, first: UInt8) -> Result<UInt64, sql.SqlError> {
     if first < 251 {
-        return .ok(Int(first))
+        return .ok(UInt64(first))
     }
     if first == 252 {
         let v = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc u16") }?
-        return .ok(Int(v))
+        return .ok(UInt64(v))
     }
     if first == 253 {
         let raw = r.readExact(3).mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc u24") }?
-        return .ok(Int(raw[0]) + Int(raw[1]) * 256 + Int(raw[2]) * 65536)
+        return .ok(UInt64(Int(raw[0]) + Int(raw[1]) * 256 + Int(raw[2]) * 65536))
     }
     if first == 254 {
-        let v = r.readU64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc u64") }?
-        if v > UInt64(Int.max) { return .err(.protocolError("mysql integer exceeds Int.max")) }
-        return .ok(Int(v))
+        return r.readU64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc u64") }
     }
     return .err(.protocolError(f"invalid mysql length-encoded integer prefix {first}"))
 }
@@ -99,6 +108,9 @@ let MYSQL_PACKET_LIMIT: Int = 16_777_215
 // The largest max_allowed_packet that a server can have.
 let MYSQL_MESSAGE_LIMIT: Int = 1_073_741_824
 
+// Servers allow 4,096 columns, and the reply to a prepare counts them with 16 bits.
+let MYSQL_COLUMN_LIMIT: Int = 65_535
+
 func writePacket(_ stream: connections.WireStream, seq: UInt8, payload: [UInt8]) -> Result<Void, sql.SqlError> {
     var start = 0
     var next = seq
@@ -121,23 +133,33 @@ func writePacket(_ stream: connections.WireStream, seq: UInt8, payload: [UInt8])
 // the client store more.
 let MYSQL_LOGIN_LIMIT: Int = 65_536
 
-// Returns the whole message and the number of its last packet.
-func readPacket(_ stream: connections.WireStream, limit: Int = 1_073_741_824) -> Result<(UInt8, [UInt8]), sql.SqlError> {
+// Returns the whole message and the number of its last packet. `expecting` is the number that the
+// first one must have. Another number means that this is not the reply to the last command.
+func readPacket(
+    _ stream: connections.WireStream, limit: Int = 1_073_741_824, expecting: UInt8? = nil
+) -> Result<(UInt8, [UInt8]), sql.SqlError> {
     var message: [UInt8] = []
+    var wanted = expecting
     while true {
         let head = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
         let count = Int(head[0]) + Int(head[1]) * 256 + Int(head[2]) * 65536
         if message.count + count > limit { return .err(.protocolError(f"mysql message exceeds {limit} bytes")) }
         let part = stream.readExact(count).mapError { e in sql.sqlErrorFromIO(e) }?
+        if let number = wanted, number != head[3], !(message.isEmpty && part.first == .some(255)) {
+            return .err(.protocolError(f"mysql packet has the number {head[3]} and not {number}"))
+        }
         message = if message.isEmpty { part } else { message.appending(contentsOf: part) }
         if count < MYSQL_PACKET_LIMIT { return .ok((head[3], message)) }
+        wanted = .some(head[3] &+ 1)
     }
     return .err(.closed)
 }
 
 // Every whole packet of a result that has arrived, through the one that ends
-// it, or the next one after a wait. An error also ends a result.
-func readRowPackets(_ stream: connections.WireStream, okLayout: Bool) -> Result<[[UInt8]], sql.SqlError> {
+// it, or the next one after a wait. An error also ends a result. Returns the next number too.
+func readRowPackets(
+    _ stream: connections.WireStream, okLayout: Bool, expecting: UInt8
+) -> Result<([[UInt8]], UInt8), sql.SqlError> {
     let arrived = stream.consume { data, start in
         var packets: [[UInt8]] = []
         var at = start
@@ -146,19 +168,24 @@ func readRowPackets(_ stream: connections.WireStream, okLayout: Bool) -> Result<
             // The read below joins a message of several packets.
             if size == MYSQL_PACKET_LIMIT || at + 4 + size > data.count { break }
             let body = data.slice((at + 4)..<(at + 4 + size))
+            // The read below explains a wrong number.
+            if data[at + 3] != expecting &+ UInt8(packets.count & 255) { break }
             packets = packets.appending(body)
             at += 4 + size
             if body.first == .some(255) || isEofPacket(body, okLayout: okLayout) { break }
         }
         return (at - start, packets)
     }
-    return .ok(if arrived.isEmpty { [(readPacket(stream)?).1] } else { arrived })
+    if !arrived.isEmpty { return .ok((arrived, expecting &+ UInt8(arrived.count & 255))) }
+    let (number, body) = readPacket(stream, expecting: .some(expecting))?
+    return .ok(([body], number &+ 1))
 }
 
 // Many errors have the general state HY000 and only their number tells them
 // apart. The number comes first for that reason.
 func classifyMySqlErr(_ code: Int, _ state: String, _ text: String) -> sql.SqlError {
-    let msg = f"{text} ({code}, SQLSTATE {state})"
+    // Before the login the server leaves the state out.
+    let msg = if state.isEmpty { f"{text} ({code})" } else { f"{text} ({code}, SQLSTATE {state})" }
     match code {
         // The server is full or stops, or it ended this session.
         case 1040 | 1053 | 1129 | 1203 | 1226 | 1927 | 3169 | 4031 => { return .connection(msg) }
@@ -185,7 +212,8 @@ func parseErrPacket(_ body: [UInt8]) -> sql.SqlError {
     let code = Int(body[1]) + Int(body[2]) * 256
     var state = ""
     var msgStart = 3
-    if body.count >= 9 && body[3] == 35 {
+    if body.count > 3 && body[3] == 35 {
+        if body.count < 9 { return .protocolError("truncated mysql ERR_Packet") }
         // '#' followed by 5-byte SQLSTATE
         state = String.fromUtf8Lossy(body.slice(4..<9))
         msgStart = 9
@@ -202,8 +230,10 @@ func parseOkPacket(_ body: [UInt8]) -> Result<sql.ExecOutcome, sql.SqlError> {
     let r = bytes.ByteReader.fromBytes(body)
     let _ = r.readU8()
     let affected = readLenEncInt(r)?
-    let lastIdRaw = readLenEncInt(r)?
-    let lastId: Int? = if lastIdRaw > 0 { .some(lastIdRaw) } else { nil }
+    // A negative number and a BIGINT UNSIGNED above Int.max look the same here, and the row is
+    // stored. Report no number instead of a wrong one or an error.
+    let lastIdRaw = readLenEncUInt(r)?
+    let lastId: Int? = if lastIdRaw > 0 && lastIdRaw <= UInt64(Int.max) { .some(Int(lastIdRaw)) } else { nil }
     return .ok(sql.ExecOutcome(rowsAffected: affected, lastInsertId: lastId))
 }
 
@@ -212,8 +242,8 @@ func parseOkPacket(_ body: [UInt8]) -> Result<sql.ExecOutcome, sql.SqlError> {
 func statusFlags(_ body: [UInt8], okLayout: Bool) -> Result<Int, sql.SqlError> {
     let r = bytes.ByteReader.fromBytes(body.dropFirst(1))
     if okLayout {
-        _ = readLenEncInt(r)?
-        _ = readLenEncInt(r)?
+        _ = readLenEncUInt(r)?
+        _ = readLenEncUInt(r)?
     } else {
         _ = r.readU16LE()
     }
@@ -250,41 +280,21 @@ func parseInitialHandshake(_ body: [UInt8]) -> Result<MySqlHandshake, sql.SqlErr
     let scramble1 = r.readExact(8).mapError { _ in sql.SqlError.protocolError("truncated scramble1") }?
     let _ = r.readU8() // filler 0x00
     let capLo = Int(r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated cap_lo") }?)
-    var capHi = 0
-    var authDataLen = 0
-    var nonce = scramble1
+    if (capLo & CLIENT_PROTOCOL_41) == 0 {
+        return .err(.protocolError("this mysql server does not speak the protocol of version 4.1"))
+    }
+    r.skip(3).mapError { _ in sql.SqlError.protocolError("truncated server status") }? // charset, status flags
+    let capHi = Int(r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated cap_hi") }?)
+    let authDataLen = Int(r.readU8().mapError { _ in sql.SqlError.protocolError("truncated auth_data_len") }?)
+    r.skip(10).mapError { _ in sql.SqlError.protocolError("truncated mysql handshake") }? // reserved
+    let part2Len = if authDataLen > 21 { authDataLen - 8 } else { 13 }
+    let scramble2 = r.readExact(part2Len).mapError { _ in sql.SqlError.protocolError("truncated scramble2") }?
+    let nonce = scramble1.appending(contentsOf: if scramble2.last == .some(0) { scramble2.dropLast(1) } else { scramble2 })
     var plugin = "mysql_native_password"
-    if r.remaining() >= 15 {
-        let _ = r.readU8() // charset
-        let _ = r.readU16LE() // status flags
-        capHi = Int(r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated cap_hi") }?)
-        authDataLen = Int(r.readU8().mapError { _ in sql.SqlError.protocolError("truncated auth_data_len") }?)
-        let _ = r.readExact(10) // reserved
-        var part2Len = 13
-        if authDataLen > 8 && (authDataLen - 8) > 13 {
-            part2Len = authDataLen - 8
-        }
-        if r.remaining() >= part2Len {
-            let raw2 = r.readExact(part2Len).mapError { _ in sql.SqlError.protocolError("truncated scramble2") }?
-            var trimmed2 = raw2
-            if !trimmed2.isEmpty && trimmed2[trimmed2.count - 1] == 0 {
-                trimmed2 = trimmed2.slice(0..<(trimmed2.count - 1))
-            }
-            nonce = nonce.appending(contentsOf: trimmed2)
-        }
-        if r.remaining() > 0 {
-            let rest = r.readExact(r.remaining()).mapError { _ in sql.SqlError.protocolError("truncated plugin name") }?
-            var end = rest.count
-            var i = 0
-            while i < rest.count {
-                if rest[i] == 0 {
-                    end = i
-                    break
-                }
-                i += 1
-            }
-            plugin = String.fromUtf8Lossy(rest.slice(0..<end))
-        }
+    if r.remaining() > 0 {
+        // Some servers leave out the zero byte after the name.
+        let rest = r.readExact(r.remaining()).mapError { _ in sql.SqlError.protocolError("truncated plugin name") }?
+        plugin = String.fromUtf8Lossy(rest.prefix(rest.firstIndex { byte in byte == 0 } ?? rest.count))
     }
     let caps = capLo | (capHi << 16)
     return .ok(MySqlHandshake(serverVersion: version, connectionId: connId, capabilities: caps, nonce: nonce, authPlugin: plugin))
@@ -368,6 +378,7 @@ let CLIENT_DEPRECATE_EOF: Int = 16777216
 
 let SERVER_STATUS_IN_TRANS: Int = 1
 let SERVER_STATUS_AUTOCOMMIT: Int = 2
+let SERVER_MORE_RESULTS_EXISTS: Int = 8
 let SERVER_STATUS_NO_BACKSLASH_ESCAPES: Int = 512
 
 let COM_QUIT: UInt8 = 1

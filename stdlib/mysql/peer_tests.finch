@@ -1,0 +1,232 @@
+// What a server can send against the rules, by a mistake or on purpose, and rare replies that
+// follow the rules. Each test writes the bytes itself.
+
+import collections
+
+/// Runs `body` with a connection whose server answers each command with the next reply. Returns
+/// all commands up to the end too.
+func onReplies<T>(_ replies: [[UInt8]], deprecateEof: Bool = true, _ body: (MySqlConn) -> T) -> (T, [[UInt8]]) {
+    let (client, server) = connections.WireStream.memoryPair()
+    par let commands = { () -> [[UInt8]] in
+        var seen = myPeer(server, replies)
+        while case let .ok((_, more)) = readPacket(server) { seen = seen.appending(more) }
+        return seen
+    }()
+    let db = MySqlConn.over(
+        MySqlWire(stream: client, deprecateEof: deprecateEof, state: MySqlState()), serverVersion: "test", connectionId: 1
+    )
+    let result = body(db)
+    db.close()
+    return (result, commands)
+}
+
+func myJoined(_ packets: [[UInt8]]) -> [UInt8] {
+    packets.reduce([]) { all, packet in all.appending(contentsOf: packet) }
+}
+
+func isProtocolError<T>(_ result: Result<T, sql.SqlError>) -> Bool {
+    if case .err(.protocolError(_)) = result { true } else { false }
+}
+
+@Test
+func myOkPacketHasNoNumberForAnIdThatIntCannotHold() {
+    // -10 in a BIGINT column, and 2^63 in an unsigned one. The row is stored in both cases.
+    let ids: [[UInt8]] = [[0xf6, 255, 255, 255, 255, 255, 255, 255], [0, 0, 0, 0, 0, 0, 0, 0x80]]
+    for id in ids {
+        let ok = myPacket(1, myJoined([[0, 1, 254], id, [2, 0, 0, 0]]))
+        let (result, _) = onReplies([ok, myOk(myIdle)]) { db in
+            (sql.exec(db, "INSERT INTO birds VALUES (-10)"), db.ping())
+        }
+        #expect(result.0 == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+        #expect(result.1 == .ok(()))
+    }
+    let largest: [UInt8] = [0, 1, 254, 255, 255, 255, 255, 255, 255, 255, 127, 2, 0, 0, 0]
+    #expect(parseOkPacket(largest) == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: .some(Int.max))))
+}
+
+/// 0xfb asks for a local file. The driver never offers that, so it must send nothing and hang up.
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/infile_test.go#L186
+@Test
+func myServerCannotAskForALocalFile() {
+    let request = myPacket(1, myCommand(0xfb, "/etc/passwd"))
+    let error = sql.SqlError.protocolError("mysql server asked for a local file, which this driver never sends")
+    let (text, commands) = onReplies([request]) { db in (db.textQuery("SELECT 1"), db.isClosed(), db.ping()) }
+    #expect(text.0 == .err(error) && text.1 && text.2 == .err(.closed))
+    #expect(commands == [myCommand(COM_QUERY, "SELECT 1")])
+    let (stream, more) = onReplies([myPrepared(), request]) { db in
+        (db.withRows("SELECT n", params: []) { rows in myNumbers(rows) }, db.isClosed())
+    }
+    #expect(stream.0 == .err(error) && stream.1 && more.count == 2)
+}
+
+/// A packet that nobody asked for must not become the answer to the next statement.
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-protocol-errors.test.mts#L17
+@Test
+func myStrayPacketIsNotTheNextAnswer() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    par let first = db.textQuery("SELECT n FROM t")
+    _ = readPacket(server)
+    let row = myPacket(3, writtenCell("7".utf8.toArray()))
+    _ = server.writeAll(myJoined([myHead(), row, myEnd(myIdle)]))
+    #expect(first.map { result in result.rows[0].values } == .ok([.int(7)]))
+    // It arrives after the client has read the whole result.
+    _ = server.writeAll(myPacket(5, myBuildOkPacket(affected: 0, lastId: 0)))
+    #expect(db.textQuery("SELECT 2") == .err(.protocolError("mysql packet has the number 5 and not 1")))
+    #expect(db.isClosed())
+}
+
+@Test
+func myPacketNumbersCountUpInEveryResult() {
+    let number = { (n: Int, seq: Int) -> [UInt8] in myPacket(seq, [0, 0, UInt8(n), 0, 0, 0, 0, 0, 0, 0]) }
+    // More rows than numbers, so that they start again at 0.
+    let long = (0..<250).stream().map { n in number(n, n + 3) }.toArray()
+    let good = myJoined([myHead(), myJoined(long), number(1, 253), number(1, 254), number(1, 255), number(1, 0), myPacket(1, [254, 0, 0, 2, 0, 0, 0])])
+    let skipped = myJoined([myHead(), number(1, 3), number(2, 5), myPacket(6, [254, 0, 0, 2, 0, 0, 0])])
+    let error = Result<[Int], sql.SqlError>.err(.protocolError("mysql packet has the number 5 and not 4"))
+    for size in [1_000_000, 9] {
+        for stream in [false, true] {
+            let read = { (db: MySqlConn) -> Result<[Int], sql.SqlError> in
+                if stream { return db.withRows("SELECT n", params: []) { rows in myNumbers(rows) } }
+                return db.executePrepared("SELECT n", params: []).andThen { result in collections.collectResults(result.rows.map { row in row.int("n") }) }
+            }
+            let run = { (reply: [UInt8]) -> (Result<[Int], sql.SqlError>, Bool) in
+                let (client, server) = connections.WireStream.memoryPair()
+                par let commands = myPeer(server, [myPrepared(), reply, []], size: size)
+                let db = sharedMyConn(client)
+                let result = (read(db), db.isClosed())
+                db.close()
+                _ = commands
+                return result
+            }
+            let whole = run(good)
+            #expect(whole.0.map { all in all.count } == .ok(254) && !whole.1)
+            let broken = run(skipped)
+            #expect(broken.0 == error && broken.1)
+        }
+    }
+}
+
+/// A server says why it hangs up without a question, so an error counts with any number.
+@Test
+func myFarewellOfTheServerKeepsItsText() {
+    let text = "The client was disconnected by the server because of inactivity."
+    let bye = myPacket(0, myBuildErrPacket(code: 4031, state: "HY000", msg: text))
+    let (result, _) = onReplies([bye]) { db in (db.textQuery("SELECT 1"), db.isClosed()) }
+    #expect(result.0 == .err(.connection(f"{text} (4031, SQLSTATE HY000)")) && result.1)
+}
+
+/// The driver never asks for several results. A second one would answer the next statement.
+@Test
+func myAnnouncedSecondResultIsAnError() {
+    let error = sql.SqlError.protocolError("mysql server announced a second result, which this driver did not ask for")
+    let row = myPacket(3, [0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
+    for (replies, stream) in [([myOk(10)], false), ([myPrepared(), myJoined([myHead(), row, myEnd(10)])], false), ([myPrepared(), myJoined([myHead(), row, myEnd(10)])], true)] {
+        let (result, _) = onReplies(replies) { db in
+            let read = if stream {
+                db.withRows("SELECT n", params: []) { rows in myNumbers(rows).map { _ in () } }
+            } else if replies.count == 1 {
+                db.textQuery("CALL two()").map { _ in () }
+            } else {
+                db.executePrepared("CALL two()", params: []).map { _ in () }
+            }
+            return (read, db.isClosed())
+        }
+        #expect(result.0 == .err(error) && result.1)
+    }
+}
+
+/// Replies that end too early, or that no command has. All of them close the connection.
+// https://github.com/go-sql-driver/mysql/blob/ecd0b6f093c6713588a52e27eae1216098146ed5/packets_test.go#L678
+@Test
+func myMalformedRepliesCloseTheConnection() {
+    let one = myPacket(1, [1])
+    let good = myPacket(2, myBuildColDef("n", colType: MYSQL_TYPE_LONGLONG))
+    let heads: [[UInt8]] = [
+        [], [0], [0, 0xfc], [0, 0], [0, 0, 0], [0, 0, 0, 2], [0xfc], [254, 1, 2], [255], [255, 1], [255, 1, 0, 35], [255, 1, 0, 35, 72, 89, 48, 48],
+        // No result has 0 columns, 65,536 or 2^40.
+        [0xfc, 0, 0], [0xfd, 0, 0, 1], [254, 0, 0, 0, 0, 0, 1, 0, 0], [254, 255, 255, 255, 255, 255, 255, 255, 255],
+    ]
+    var replies = heads.map { head in myPacket(1, head) }
+    let columns: [[UInt8]] = [[], [0xfc], [0], [0, 0, 0xfd], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0], [3, 100, 101, 102, 254]]
+    for column in columns {
+        replies = replies.appending(one.appending(contentsOf: myPacket(2, column)))
+    }
+    let ends: [[UInt8]] = [[], [254], [254, 0xfc], [254, 0, 0], [254, 0, 0, 0]]
+    for end in ends { replies = replies.appending(myJoined([one, good, myPacket(3, end)])) }
+    for reply in replies {
+        for stream in [false, true] {
+            let (result, commands) = onReplies(if stream { [myPrepared(), reply] } else { [reply] }) { db in
+                let read = if stream {
+                    db.withRows("SELECT n", params: []) { rows in myNumbers(rows).map { _ in () } }
+                } else {
+                    db.textQuery("SELECT n").map { _ in () }
+                }
+                return (isProtocolError(read), db.isClosed(), db.ping() == .err(.closed))
+            }
+            #expect(result == (true, true, true))
+            #expect(commands.count == if stream { 2 } else { 1 })
+        }
+    }
+    let answers: [[UInt8]] = [[], [0], [0, 1, 0, 0, 0, 1, 0, 1], [1, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]
+    for prepared in answers {
+        let (result, _) = onReplies([myPacket(1, prepared)]) { db in (isProtocolError(db.executePrepared("SELECT 1", params: [])), db.isClosed()) }
+        #expect(result == (true, true))
+    }
+}
+
+/// MySQL 8.1.0 to 8.4.0 count a parameter in ORDER BY and then do not describe it.
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/global/integration/regressions/2052.test.mts#L9
+@Test
+func myParameterWithoutADescription() {
+    let eof = { (seq: Int) -> [UInt8] in myPacket(seq, [254, 0, 0, 2, 0]) }
+    let column = { (seq: Int, name: String) -> [UInt8] in myPacket(seq, myBuildColDef(name, colType: MYSQL_TYPE_LONGLONG)) }
+    let row = [UInt8(0), 0, 7, 0, 0, 0, 0, 0, 0, 0]
+    let result = myJoined([myPacket(1, [1]), column(2, "n"), eof(3), myPacket(4, row), eof(5)])
+    for (count, described) in [(1, 0), (2, 1), (2, 2)] {
+        let head = myPacket(1, [0, 9, 0, 0, 0, 1, 0, UInt8(count), 0, 0, 0, 0])
+        let parameters = [column(2, "?"), column(3, "?")].prefix(described)
+        let prepared = myJoined([head, myJoined(parameters), eof(2 + described), column(3 + described, "n"), eof(4 + described)])
+        let marks = if count == 1 { "$1" } else { "$1, $2" }
+        let (got, commands) = onReplies([prepared, result, [], myOk(myIdle)], deprecateEof: false) { db in
+            let read = db.query("SELECT n FROM t ORDER BY " + marks, params: (0..<count).stream().map { n -> sql.SqlValue in .int(n) }.toArray())
+            return (read.map { result in result.rows[0].values }, db.ping())
+        }
+        #expect(got == (.ok([.int(7)]), .ok(())))
+        #expect(commands.count == 5)
+    }
+}
+
+@Test
+func myServerCountsOtherParameters() {
+    let two = myPacket(1, [0, 9, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0])
+    let mark = myBuildColDef("?", colType: MYSQL_TYPE_VAR_STRING)
+    let (result, commands) = onReplies([myJoined([two, myPacket(2, mark), myPacket(3, mark)]), [], myOk(myIdle)]) { db in
+        (db.query("SELECT ?", params: [.int(1)]), db.ping())
+    }
+    #expect(result.0 == .err(.syntax("mysql expects 2 parameters, not 1")) && result.1 == .ok(()))
+    #expect(commands.slice(1..<3) == [[COM_STMT_CLOSE, 9, 0, 0, 0], [COM_PING]])
+    // An error in place of a definition keeps its text.
+    let stopped = myPacket(3, myBuildErrPacket(code: 1105, state: "HY000", msg: "gone"))
+    let (lost, _) = onReplies([myJoined([two, myPacket(2, mark), stopped])]) { db in (db.query("SELECT ?, ?", params: [.int(1), .int(2)]), db.isClosed()) }
+    #expect(lost.0 == .err(.server("gone (1105, SQLSTATE HY000)")) && lost.1)
+}
+
+/// The first query fails and the others have not been sent, so the server must see only one.
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-stream-errors.test.mts#L17
+@Test
+func myLostConnectionEndsEveryWaitingTask() {
+    let replies: [[UInt8]] = [[], myPacket(1, [1]), myHead(), myHead().appending(contentsOf: [10, 0])]
+    for reply in replies {
+        let (client, server) = connections.WireStream.memoryPair()
+        let db = sharedMyConn(client)
+        par let commands = { () -> Int in
+            let count = myPeer(server, [reply]).count
+            server.close()
+            return count
+        }()
+        let results = (0..<10).stream().toArray().parMapOrdered(limit: 10) { n in db.textQuery(f"SELECT {n}") }
+        #expect(results.filter { result in result.isErr }.count == 10)
+        #expect(commands == 1 && db.isClosed() && db.ping() == .err(.closed))
+    }
+}

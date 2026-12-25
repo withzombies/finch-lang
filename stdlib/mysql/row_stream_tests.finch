@@ -21,15 +21,19 @@ func myHead() -> [UInt8] {
     myPacket(1, [1]).appending(contentsOf: myPacket(2, myBuildColDef("n", colType: MYSQL_TYPE_LONGLONG)))
 }
 
-func myNumberRow(_ n: Int) -> [UInt8] {
-    myPacket(n % 200 + 3, [0, 0, UInt8(n % 256), UInt8(n / 256), 0, 0, 0, 0, 0, 0])
+func myNumberRow(_ n: Int, seq: Int) -> [UInt8] {
+    myPacket(seq, [0, 0, UInt8(n % 256), UInt8(n / 256), 0, 0, 0, 0, 0, 0])
 }
 
 // The packet after the last row, in the layout of an OK packet.
 func myEnd(_ status: Int) -> [UInt8] { myPacket(4, [254, 0, 0, UInt8(status), 0, 0, 0]) }
 
 func myRowsReply(_ numbers: [Int], end: [UInt8]) -> [UInt8] {
-    numbers.reduce(myHead()) { all, n in all.appending(contentsOf: myNumberRow(n)) }.appending(contentsOf: end)
+    var all = myHead()
+    for (at, n) in numbers.enumerated() { all = all.appending(contentsOf: myNumberRow(n, seq: at + 3)) }
+    var last = end
+    last[3] = UInt8((numbers.count + 3) % 256)
+    return all.appending(contentsOf: last)
 }
 
 /// Reads one command for each reply and returns the commands. COM_STMT_CLOSE has no reply.

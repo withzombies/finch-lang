@@ -452,6 +452,9 @@ standard_modules! {
         "mysql/ended_transaction_tests",
         "mysql/batch_tests",
         "mysql/kit_tests",
+        "mysql/peer_tests",
+        "mysql/login_tests",
+        "mysql/length_tests",
     ],
     "tls" => STD_TLS [
         "tls/tls",

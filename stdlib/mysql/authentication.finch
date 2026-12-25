@@ -47,11 +47,19 @@ struct MySqlLogin {
 
 impl MySqlLogin {
     static func greet(_ stream: connections.WireStream, _ config: MySqlConfig) -> Result<MySqlLogin, sql.SqlError> {
-        let (_, greeting) = readPacket(stream, limit: MYSQL_LOGIN_LIMIT)?
+        let (_, greeting) = readPacket(stream, limit: MYSQL_LOGIN_LIMIT, expecting: .some(0))?
         let server = parseInitialHandshake(greeting)?
-        var capabilities = CLIENT_LONG_PASSWORD | CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
-        if !config.database.isEmpty { capabilities = capabilities | CLIENT_CONNECT_WITH_DB }
-        capabilities = capabilities | (server.capabilities & CLIENT_DEPRECATE_EOF)
+        // MariaDB does not offer the first of these and still wants it.
+        let needed = CLIENT_LONG_PASSWORD | CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION
+        var wanted = CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_TRANSACTIONS | CLIENT_PLUGIN_AUTH
+        if !server.hidesParameters() { wanted = wanted | CLIENT_DEPRECATE_EOF }
+        if !config.database.isEmpty {
+            wanted = wanted | CLIENT_CONNECT_WITH_DB
+            if (server.capabilities & CLIENT_CONNECT_WITH_DB) == 0 {
+                return .err(.connection("this mysql server cannot select a database during the login"))
+            }
+        }
+        let capabilities = needed | (wanted & server.capabilities)
         let plain = MySqlLogin(stream: stream, server: server, capabilities: capabilities, nextSeq: 1, encrypted: false)
         if config.tls.mode == .disable { return .ok(plain) }
         if (server.capabilities & CLIENT_SSL) == 0 {
@@ -84,24 +92,30 @@ impl MySqlLogin {
         // has seen the user, so an unknown default is not an error yet.
         var method = self.server.authPlugin
         var nonce = self.server.nonce
-        if mysqlProof(method, config.password, nonce: nonce).isErr { method = "mysql_native_password" }
+        let namesMethod = (self.capabilities & CLIENT_PLUGIN_AUTH) != 0
+        if !namesMethod || mysqlProof(method, config.password, nonce: nonce).isErr { method = "mysql_native_password" }
         let proof = mysqlProof(method, config.password, nonce: nonce)?
         let response = self.header()
         writeNullTerm(response, config.user)
         response.writeU8(UInt8(proof.count))
         response.writeBytes(proof)
         if !config.database.isEmpty { writeNullTerm(response, config.database) }
-        writeNullTerm(response, method)
+        if namesMethod { writeNullTerm(response, method) }
         writePacket(self.stream, seq: self.nextSeq, payload: response.toBytes())?
 
         // The server accepts, refuses, asks for another method or wants more.
         var switched = false
+        // After the last step only OK or an error can follow. A server could otherwise ask for the
+        // password again and again.
+        var isLast = false
+        var number = self.nextSeq &+ 1
         while true {
-            let (seq, body) = readPacket(self.stream, limit: MYSQL_LOGIN_LIMIT)?
+            let (seq, body) = readPacket(self.stream, limit: MYSQL_LOGIN_LIMIT, expecting: .some(number))?
             if body.isEmpty { return .err(.protocolError("empty mysql auth response")) }
             let tag = body[0]
             if tag == 0 { return statusFlags(body, okLayout: true) }
             if tag == 255 { return .err(parseErrPacket(body)) }
+            if isLast { return .err(.protocolError("mysql server asked for more after the last step of the login")) }
             if tag == 254 {
                 // One request is enough. More would collect proofs or never end.
                 if switched { return .err(.protocolError("mysql server asked twice for another login method")) }
@@ -113,13 +127,18 @@ impl MySqlLogin {
                 nonce = request.readExact(request.remaining()).unwrapOr([])
                 if nonce.last == .some(0) { nonce = nonce.dropLast(1) }
                 writePacket(self.stream, seq: seq &+ 1, payload: mysqlProof(method, config.password, nonce: nonce)?)?
+                number = seq &+ 2
                 continue
             }
             if tag != 1 || body.count < 2 || method != "caching_sha2_password" {
                 return .err(.protocolError(f"unexpected mysql handshake reply tag {Int(tag)}"))
             }
             // Fast authentication succeeded. The next packet is OK.
-            if body[1] == 3 { continue }
+            isLast = true
+            if body[1] == 3 {
+                number = seq &+ 1
+                continue
+            }
             if body[1] != 4 {
                 return .err(.protocolError(f"unexpected mysql AuthMoreData code {Int(body[1])}"))
             }
@@ -136,14 +155,28 @@ impl MySqlLogin {
                 secret = sealed.1
             }
             writePacket(self.stream, seq: sendSeq, payload: secret)?
+            number = sendSeq &+ 1
         }
         return .err(.closed)
     }
 }
 
+impl MySqlHandshake {
+    // MySQL 8.1.0 to 8.4.0 count a parameter in ORDER BY that they do not describe. Only the older
+    // reply format marks where the descriptions end.
+    func hidesParameters() -> Bool {
+        let version = self.serverVersion
+        return version.hasPrefix("8.1.") || version.hasPrefix("8.2.") || version.hasPrefix("8.3.") ||
+            version == "8.4.0" || version.hasPrefix("8.4.0-")
+    }
+}
+
 // Shows that the client knows the password without sending it.
 func mysqlProof(_ method: String, _ password: String, nonce: [UInt8]) -> Result<[UInt8], sql.SqlError> {
-    match method {
+    let isKnown = method == "caching_sha2_password" || method == "mysql_native_password"
+    // A proof for a short challenge could be used again.
+    if isKnown && nonce.count != 20 { return .err(.protocolError(f"mysql login challenge has {nonce.count} bytes and not 20")) }
+    return match method {
         case "caching_sha2_password" => .ok(cachingSha2Scramble(password: password, nonce: nonce))
         case "mysql_native_password" => .ok(mysqlNativeScramble(password: password, nonce: nonce))
         case _ => .err(.auth(f"unsupported mysql authentication method {strings.escapeControls(method)}"))
