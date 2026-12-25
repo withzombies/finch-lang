@@ -244,6 +244,6 @@ macro_rules! traversal {
 
 traversal!(['hir] expressions);
 
-pub(crate) mod mutable {
+pub mod mutable {
     traversal!([] expressions_mut, mut);
 }

@@ -21,6 +21,7 @@ mod collections;
 mod combinators;
 mod integers;
 mod locks;
+mod reads;
 mod scopes;
 mod sort;
 mod streams;

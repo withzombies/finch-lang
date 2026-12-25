@@ -4,9 +4,11 @@ use finch_abi::symbols::*;
 use finch_diagnostics::Span;
 use finch_sema::{CallTarget, HirExpr, HirExprKind, HirParam, Ty, WellKnown};
 
+use super::super::closures::needs_no_object;
 use super::super::fn_lower::{FnLowerer, LocalBinding};
 use super::super::owners::{Held, Owner};
 use super::super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
+use super::reads;
 use crate::builder::{AcquireSpec, MirBuilder, ScopedBodyTargets, ScopedSpec};
 use crate::ir::{AggregateKind, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
 
@@ -383,7 +385,8 @@ impl FnLowerer<'_, '_> {
     }
 
     /// Call `work` with the guarded values. It returns their replacements,
-    /// as a tuple if there are several, and a reply.
+    /// as a tuple if there are several, and a reply. If it always returns the
+    /// values as they were, only the reply comes back and nothing is stored.
     fn replace_locked(
         &mut self,
         guard: Guard,
@@ -392,8 +395,25 @@ impl FnLowerer<'_, '_> {
         ret_ty: &Ty,
         span: Span,
     ) -> Option<Operand> {
-        let work = self.save_work(work, mutexes, true)?;
         let reply = self.lower_ty(ret_ty);
+        let values = |b: &mut MirBuilder| {
+            let value = |(mutex, state): &(LocalId, MirType)| {
+                let value = Operand::Copy(guarded(*mutex));
+                Operand::move_local(b.save(value, state.clone(), span))
+            };
+            mutexes.iter().map(value).collect::<Vec<_>>()
+        };
+        if needs_no_object(work)
+            && let Some(only) = reads::reply_only(work)
+        {
+            let work = self.save_work(&only, &[], false)?;
+            return Some(self.hold(guard, &reply, span, |b, exits| {
+                let args = values(b);
+                let dest = (!reply.is_void()).then_some(exits.result_local);
+                call_work(b, work, args, dest, exits.ok_block, &exits, span);
+            }));
+        }
+        let work = self.save_work(work, mutexes, true)?;
         let states: Vec<_> = mutexes.iter().map(|(_, state)| state.clone()).collect();
         let counted: Vec<_> = states
             .iter()
@@ -405,13 +425,7 @@ impl FnLowerer<'_, '_> {
         };
         let returned = MirType::Tuple(vec![replacements, reply.clone()]);
         Some(self.hold(guard, &reply, span, |b, exits| {
-            let args = mutexes
-                .iter()
-                .map(|(mutex, state)| {
-                    let value = Operand::Copy(guarded(*mutex));
-                    Operand::move_local(b.save(value, state.clone(), span))
-                })
-                .collect();
+            let args = values(b);
             let returned = b.new_temp(returned, None, span);
             let next = b.new_block();
             call_work(b, work, args, Some(returned), next, &exits, span);

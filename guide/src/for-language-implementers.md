@@ -244,6 +244,10 @@ only there. The compiler turns it into a function that takes the captured values
 no object is allocated for it, and they can be lent like any others. A closure that gives a captured object
 to another task keeps its object, because that has to be empty afterwards.
 
+Many blocks under a lock only read, as in `{ held in (held, held.count) }`. If every result has the guarded
+value as it came in, the function returns the reply alone and nothing is stored. Such a block costs as
+much as `read()`.
+
 What if a function passes a large text on, and then waits for a client? If the text were lent, it would
 stay in memory for the whole wait. So a function also takes a claim over if a call, an allocation or a
 loop can follow the place where its parameter ends. Lending never keeps a value for the time of other work.

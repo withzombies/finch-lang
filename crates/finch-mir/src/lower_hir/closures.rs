@@ -62,6 +62,11 @@ impl<'h> Written<'h> {
     }
 }
 
+/// Whether [`FnLowerer::lower_called_closure`] can lower this expression.
+pub(super) fn needs_no_object(expr: &HirExpr) -> bool {
+    Written::new(expr).is_some_and(|closure| !closure.captures.iter().any(is_consumed))
+}
+
 fn is_consumed(capture: &HirClosureCapture) -> bool {
     capture.mode == CaptureMode::ConsumingSend || capture.transfer_aliases.is_some()
 }
@@ -116,10 +121,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         expr: &HirExpr,
         held: &Held,
     ) -> Option<(FuncId, Vec<Operand>)> {
-        let closure = Written::new(expr)?;
-        if closure.captures.iter().any(is_consumed) {
+        if !needs_no_object(expr) {
             return None;
         }
+        let closure = Written::new(expr)?;
         let function = self.closure_function(closure, Some(held), true);
         let captures = function
             .captures

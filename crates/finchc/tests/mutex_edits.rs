@@ -24,6 +24,20 @@ fn check_both(name: &str, source: &str, expected: &str) {
     }
 }
 
+fn release_mir(source: &str) -> String {
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("main.finch");
+    std::fs::write(&path, source).expect("source");
+    let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
+        .arg("dump-mir")
+        .arg(&path)
+        .arg("--release")
+        .output()
+        .expect("finchc");
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 #[test]
 fn every_result_of_the_body_is_stored_as_written() {
     let source = r#"import sync
@@ -492,16 +506,116 @@ ok("now 5") err(Refused.full)
 gone!
 "#,
     );
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("in_place.finch");
-    std::fs::write(&path, source).expect("source");
-    let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
-        .arg("dump-mir")
-        .arg(&path)
-        .arg("--release")
-        .output()
-        .expect("finchc");
-    let mir = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{out:?}");
+    let mir = release_mir(source);
     assert_eq!(mir.matches("AllocClosure").count(), 2, "{mir}");
+}
+
+/// A body whose results all hold the value as it was returns only its reply.
+/// One other result, or another variable of the same name, and it stores.
+#[test]
+fn a_body_that_only_reads_stores_nothing() {
+    let source = r#"import sync
+
+class Name { let text: String }
+
+func look(_ m: Mutex<[Int]>, _ k: Int) -> String {
+    m.withLock { v in
+        if k < 0 { return (v, "low") }
+        for x in v { if x == k { return (v, f"has {x}") } }
+        guard k < 100 else { return (v, "high") }
+        match v.first {
+            case let .some(x) if x > 50 => (v, f"first {x}")
+            case .some(_) => { let n = v.count
+                (v, f"count {n}") }
+            case .none => (v, "empty")
+        }
+    }
+}
+
+func main() {
+    let m = Mutex([1, 2, 3])
+    for k in [-1, 2, 50, 100] { print(look(m, k)) }
+    // The reply can be the value itself, or a part of it.
+    let same = m.withLock { v in (v, v) }
+    m.withLock { v in (v.appending(4), ()) }
+    print(f"{same!r} {m.read()!r}")
+    let names = Mutex([Name(text: "a"), Name(text: "b")])
+    let first = names.withLock { v in (v, v.first) }
+    names.withLock { v in ([], ()) }
+    print(f"{first?.text!r} {names.read().count}")
+    // Edits of a copy stay out of the lock.
+    let sum = m.withLock { v in
+        var copy = v
+        copy[0] = 90
+        return (v, copy)
+    }
+    print(f"{sum!r} {m.read()!r}")
+    // These change something in one of their results.
+    let mixed = m.withLock { v in if v.count > 3 { return ([7], "cut") }
+        return (v, "kept") }
+    let again = m.withLock { v in if v.count > 3 { return ([7], "cut") }
+        return (v, "kept") }
+    print(f"{mixed} {again} {m.read()!r}")
+    let other = [8, 8]
+    print(f"{m.withLock { v in (other, v.count) }} {m.read()!r}")
+    let shadow = m.withLock { v in
+        let v = v.appending(9)
+        return (v, v.count)
+    }
+    print(f"{shadow} {m.read()!r}")
+    // Two locks, kept in order and swapped.
+    let a = Mutex(1)
+    let b = Mutex(2)
+    let kept = sync.withLocks(a, b) { x, y in ((x, y), x * 10 + y) }
+    let swapped = sync.withLocks(a, b) { x, y in ((y, x), x * 10 + y) }
+    print(f"{kept} {swapped} {a.read()} {b.read()}")
+    // No reply, and a return that belongs to another closure.
+    var seen = 0
+    m.withLock { v in
+        let twice = { (n: Int) -> (Int, Int) in return (n, n * 2) }
+        seen = twice(v.count).1
+        return (v, ())
+    }
+    print(f"{seen} {m.withLock { v in (v, { (n: Int) -> Int in n + v.count }) }(1)}")
+    let nested = a.withLock { x in (x, b.withLock { y in (y + 1, y) } + x) }
+    print(f"{nested} {a.read()} {b.read()}")
+}
+"#;
+    check_both(
+        "only_reads",
+        source,
+        r#"low
+has 2
+count 3
+high
+[1, 2, 3] [1, 2, 3, 4]
+some("a") 0
+[90, 2, 3, 4] [1, 2, 3, 4]
+cut kept [7]
+1 [8, 8]
+3 [8, 8, 9]
+12 12 2 1
+6 4
+3 2 2
+"#,
+    );
+    let stores = |body: &str| {
+        let mir = release_mir(&format!(
+            "func work(_ m: Mutex<[Int]>) -> Int {{ m.withLock {{ v in {body} }} }}\n\
+             func main() {{ print(work(Mutex([1]))) }}\n"
+        ));
+        let work = mir.split("fn work").nth(1).expect("work");
+        let work = work.split("\n  }").next().expect("body");
+        work.contains("MakeShared")
+    };
+    for body in [
+        "(v, v.count)",
+        "{ if v.isEmpty { return (v, 0) }\n return (v, 1) }()",
+        "if v.isEmpty { (v, 0) } else { (v, v[0]) }",
+    ] {
+        let reads = !body.starts_with('{');
+        assert_eq!(stores(body), !reads, "{body}");
+    }
+    assert!(stores("(v.appending(2), 1)"));
+    assert!(stores("if v.isEmpty { (v, 0) } else { ([], 1) }"));
 }
