@@ -206,7 +206,7 @@ used. `finch fetch` and `finch build -v` say so.
 
 Downloading and checking a package runs none of its code. A path in it cannot
 lead out of its repository. Finch does not copy symbolic links, submodules
-or files of Git LFS, and `finch fetch` warns about them. It refuses names that
+or files of Git LFS, and warns if a package that you use has any. It refuses names that
 differ only in case, because they are one file on most Macs.
 
 ### Rust code in a package

@@ -15,7 +15,7 @@ use finch_bindgen::sources::{
     read_local, short_rev, stored,
 };
 
-use crate::fetch::fetch;
+use crate::fetch::{LeftOut, fetch};
 
 /// What a command may do to get the files of a repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +189,9 @@ pub struct ProjectSources {
     lock: Option<Lock>,
     /// The repositories used so far, by address.
     used: BTreeMap<String, (PathBuf, Option<LockedSource>)>,
+    /// What the repositories downloaded just now are missing, by their folder.
+    left_out: BTreeMap<PathBuf, LeftOut>,
+    warned: BTreeSet<PathBuf>,
     unnamed: Vec<UnnamedUse>,
     /// Packages that were written with another commit than the project's.
     other_commits: BTreeSet<String>,
@@ -231,6 +234,8 @@ impl ProjectSources {
             access,
             lock: None,
             used: BTreeMap::new(),
+            left_out: BTreeMap::new(),
+            warned: BTreeSet::new(),
             unnamed: Vec::new(),
             other_commits: BTreeSet::new(),
         })
@@ -274,6 +279,19 @@ impl ProjectSources {
         }
     }
 
+    /// Says what a new copy of a package lacks. Other parts of its repository,
+    /// such as a linked README, do not matter to the project.
+    pub(crate) fn warn_left_out(&mut self, folder: &Path, package: &str) {
+        for (repository, left_out) in &self.left_out {
+            if let Ok(inside) = folder.strip_prefix(repository)
+                && let Some(sentence) = left_out.sentence(inside)
+                && self.warned.insert(folder.to_path_buf())
+            {
+                eprintln!("warning: {package}: {sentence}");
+            }
+        }
+    }
+
     fn repository(&mut self, name: &str, spec: &SourceSpec) -> Result<PathBuf, SourceError> {
         let address = spec.address();
         if let Some((folder, _)) = self.used.get(address) {
@@ -314,9 +332,8 @@ impl ProjectSources {
                 );
                 let expected = locked.as_ref().map(|locked| locked.sha256.as_str());
                 let fetched = fetch(spec, expected).map_err(SourceError::Failed)?;
-                if let Some(sentence) = fetched.left_out.sentence() {
-                    eprintln!("warning: {name}: {sentence}");
-                }
+                self.left_out
+                    .insert(fetched.folder.clone(), fetched.left_out);
                 (fetched.folder, fetched.sha256)
             }
         };

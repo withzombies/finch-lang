@@ -96,29 +96,34 @@ pub(crate) fn choose_commit(spec: &SourceSpec, pick: &Pick) -> Result<Commit, St
     }
 }
 
-/// Files that a repository has and its stored copy leaves out.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// What a repository has and its stored copy leaves out, with its paths.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct LeftOut {
-    links: usize,
-    submodules: usize,
-    large: usize,
+    links: Vec<String>,
+    submodules: Vec<String>,
+    large: Vec<String>,
 }
 
 impl LeftOut {
-    /// One sentence for the user, or nothing if the copy is complete.
-    pub(crate) fn sentence(self) -> Option<String> {
+    /// One sentence about what is missing in one folder of the repository.
+    pub(crate) fn sentence(&self, folder: &Path) -> Option<String> {
         let parts: Vec<String> = [
-            (self.links, "symbolic links"),
-            (self.submodules, "submodules"),
-            (self.large, "contents of Git LFS files"),
+            (&self.links, "symbolic links"),
+            (&self.submodules, "submodules"),
+            (&self.large, "contents of Git LFS files"),
         ]
         .into_iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, what)| format!("{what} ({count})"))
+        .filter_map(|(paths, what)| {
+            let count = paths
+                .iter()
+                .filter(|path| Path::new(path).starts_with(folder))
+                .count();
+            (count > 0).then(|| format!("{what} ({count})"))
+        })
         .collect();
         (!parts.is_empty()).then(|| {
             format!(
-                "Finch does not copy these parts of the repository: {}. A package that needs them does not work",
+                "Finch does not copy these parts of the package: {}. If it needs them, it does not work",
                 parts.join(", ")
             )
         })
@@ -314,13 +319,13 @@ fn write_files(repository: &Path, rev: &str, folder: &Path) -> Result<(String, L
         };
         let program = match kind {
             Kind::Submodule => {
-                left_out.submodules += 1;
+                left_out.submodules.push(path.clone());
                 head(b"s", object.len() as u64);
                 hash.update(object.as_bytes());
                 continue;
             }
             Kind::Link => {
-                left_out.links += 1;
+                left_out.links.push(path.clone());
                 let size = objects.next(object).map_err(&failed)?;
                 head(b"l", size);
                 objects
@@ -346,7 +351,9 @@ fn write_files(repository: &Path, rev: &str, folder: &Path) -> Result<(String, L
             .map_err(&failed)?;
         let mut file = Written::new(file);
         objects.copy(size, &mut hash, &mut file).map_err(&failed)?;
-        left_out.large += usize::from(file.finish().map_err(&failed)?);
+        if file.finish().map_err(&failed)? {
+            left_out.large.push(path.clone());
+        }
     }
     let digest = hash.finalize();
     let hex = digest.iter().map(|byte| format!("{byte:02x}")).collect();

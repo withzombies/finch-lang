@@ -12,7 +12,8 @@ use finch_bindgen::{
     BindgenError, PackageSection, RustPackageConfig, refuse_unused_dependency_keys, validate_target,
 };
 pub use finchc::scaffold::is_valid_package_name;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Canonical manifest filename recognized by `finch`.
 pub const MANIFEST_FILE_NAME: &str = "finch.toml";
@@ -54,14 +55,24 @@ pub struct WorkspaceSection {
     pub dependencies: BTreeMap<String, WorkspaceDependencySpec>,
 }
 
+/// Serde also fills a struct from a list, field by field. `x = ["../x"]` would
+/// then mean a path.
+fn table_only<'de, D: Deserializer<'de>, T: DeserializeOwned>(source: D) -> Result<T, D::Error> {
+    let table = toml::Table::deserialize(source)?;
+    T::deserialize(table).map_err(D::Error::custom)
+}
+
 /// Dependency entry inside `[workspace.dependencies]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "expected a table such as `{ path = \"../name\" }` or `{ from = \"source\" }`"
+)]
 pub enum WorkspaceDependencySpec {
     /// Shorthand version string (deferred until a third-party registry exists).
     Version(String),
     /// Detailed table (`{ path = "..." }`).
-    Detailed(WorkspaceDetailedDep),
+    Detailed(#[serde(deserialize_with = "table_only")] WorkspaceDetailedDep),
 }
 
 /// Detailed table entry in `[workspace.dependencies]`.
@@ -84,12 +95,15 @@ pub struct WorkspaceDetailedDep {
 
 /// Dependency entry inside `[dependencies]` or `[dev-dependencies]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "expected a table such as `{ path = \"../name\" }` or `{ from = \"source\" }`"
+)]
 pub enum PkgDependencySpec {
     /// Shorthand version requirement (e.g. `http = "0.2"`), currently deferred.
     Version(String),
     /// Detailed table (`{ path = "..." }` or `{ workspace = true }`).
-    Detailed(PkgDetailedDep),
+    Detailed(#[serde(deserialize_with = "table_only")] PkgDetailedDep),
 }
 
 /// Detailed dependency table in `[dependencies]` or `[dev-dependencies]`.

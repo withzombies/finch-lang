@@ -801,6 +801,7 @@ impl GraphLoader {
             });
         }
 
+        self.sources.warn_left_out(&canonical, &pkg_sec.name);
         if !raw.rust.is_empty()
             && let Some(repository) = repository_of(&canonical)
         {

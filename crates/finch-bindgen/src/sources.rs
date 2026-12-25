@@ -220,6 +220,11 @@ pub fn find_package(repository: &Path, name: &str) -> Result<Option<PathBuf>, St
     };
     let is_it = |manifest: &Manifest| manifest.package.as_ref().is_some_and(|p| p.name == name);
 
+    if !repository.join("finch.toml").exists() {
+        return Err(
+            "the repository has no finch.toml in its root, so it has no Finch packages".to_owned(),
+        );
+    }
     let root = read(repository)?;
     if is_it(&root) {
         return Ok(Some(repository.to_path_buf()));

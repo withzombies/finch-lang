@@ -436,13 +436,20 @@ fn what_is_left_out_is_said_and_links_are_not_followed() {
     // A checkout would change these bytes. The stored copy must not.
     world.write("birds/.gitattributes", "*.txt text eol=crlf ident\n");
     world.write("birds/a.txt", "one\n$Id$\n");
+    std::os::unix::fs::symlink("a.txt", world.path("birds/b.txt")).unwrap();
     let rev = world.commit("birds");
     world.app(&(GREET.to_owned() + &world.source("birds", "birds", &rev)));
     let said = world.ok(&["fetch"]);
     assert!(
-        said.contains("symbolic links (1), contents of Git LFS files (1)"),
+        said.matches(
+            "warning: words: Finch does not copy these parts of the package: symbolic links (1)."
+        )
+        .count()
+            == 1,
         "{said}"
     );
+    // Nothing else in the repository matters to the project.
+    assert!(!said.contains("LFS") && !said.contains("(2)"), "{said}");
     world.ok(&["check"]);
     let copy = world.path("home/.finch/sources").join(&world.stored()[0]);
     assert!(!copy.join("crates/words/src/link.finch").is_symlink());
@@ -941,4 +948,27 @@ fn a_local_folder_stands_in_for_a_repository() {
     }
     world.remove("app/finch.local.toml");
     assert!(world.ok(&["run"]).contains("tweet!"));
+}
+
+#[test]
+fn a_dependency_is_a_table_and_a_repository_has_a_manifest() {
+    let world = World::new();
+    world.birds();
+    world.package(
+        "app",
+        "[dependencies]\nwords = [\"../birds/crates/words\"]\n",
+        "func main() {}\n",
+    );
+    world.fails(&["check"], &["expected a table such as"]);
+    world.write(
+        "app/finch.toml",
+        "[workspace]\n[workspace.dependencies]\nwords = [\"../birds\"]\n",
+    );
+    world.fails(&["check"], &["expected a table such as"]);
+
+    world.write("empty/README", "x");
+    world.commit("empty");
+    world.app("");
+    let args = ["add", "words", "--git", &world.address("empty")];
+    world.fails(&args, &["the repository has no finch.toml in its root"]);
 }
