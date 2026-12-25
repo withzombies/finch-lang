@@ -1,6 +1,6 @@
 # RFC — Dates, numbers and texts in the language of the reader
 
-**Status** — Paused on 25 December 2026. Ryan has put the subject aside for now, so nobody works on it, and nothing else waits for it. Only stage 0, the linker, is implemented. The rest is proposed, and its [questions](#unresolved-questions) stay here. *Today* describes the compiler at `925013a7` (December 2026). With the installed `6ca47d3d` the program under *Motivation* prints the same, and `print("hi")` takes 11.5 MB. Code marked `ignore` shows the proposal. A prototype of stages 1 to 3 was run, see [What was checked](#what-was-checked). The proposal comes from the authors of `wisp`, a web framework written in Finch.
+**Status** — Paused on 25 December 2026. Ryan has put the subject aside for now, so nobody works on it, and nothing else waits for it. The same day he asked for a smaller pass with numbers, dates and money only: that is [a proposal of its own](locale-formats.md), which replaces `whole`, `number`, `date` and `time` of stage 1 here and takes questions 78 and 85 with it. Only stage 0, the linker, is implemented. The rest is proposed, and its [questions](#unresolved-questions) stay here. *Today* describes the compiler at `925013a7` (December 2026). With the installed `6ca47d3d` the program under *Motivation* prints the same, and `print("hi")` takes 11.5 MB. Code marked `ignore` shows the proposal. A prototype of stages 1 to 3 was run, see [What was checked](#what-was-checked). The proposal comes from the authors of `wisp`, a web framework written in Finch.
 
 **Decided by Ryan on 24 December 2026**, in the session that works on `wisp`, while the rest stays proposed:
 
@@ -313,14 +313,14 @@ The smallest useful first stage is `Locale`, `plural`, `whole` and `date`. The p
 ## Unresolved questions
 
 - **77.** **Does the linker drop unused code in release builds?** **Answered** on 24 December 2026: yes, without waiting for the rest. Debug builds do it too, because they link faster that way.
-- **78.** **ICU4X, or tables of our own?** *Recommendation:* ICU4X, only its stable crates.
+- **78.** **ICU4X, or tables of our own?** Moved to [the proposal for numbers, dates and money](locale-formats.md#unresolved-questions).
 - **79.** **Is there no current locale at all, also not for a command line program?** **Answered** on 24 December 2026: there is none. The default is `en-US`, and `ofUser` is one line in `main`.
 - **80.** **Texts in files with generated functions, or sentences in the code as in Swift?** *Recommendation:* files. The language does not have to change.
 - **81.** **MessageFormat 2, although translation tools do not read it yet?** *Recommendation:* yes, with PO for the exchange.
 - **82.** **Is a missing translation an error unless the language is listed as unfinished?** *Recommendation:* yes.
 - **83.** **Is the written file committed, or made by `finch build`?** *Recommendation:* committed at first. `finch build` can do it later without changing a program.
 - **84.** **Invisible direction marks only where the letters differ, against the default of the standard?** *Recommendation:* yes. Otherwise a test that compares texts fails for a reason nobody can see.
-- **85.** **Is the module called `intl`?** *Recommendation:* yes. `locale` would collide with the most natural name of a variable, and a module cannot be renamed when it is imported.
+- **85.** **Is the module called `intl`?** Moved to [the same proposal](locale-formats.md#unresolved-questions).
 
 ## Future possibilities
 
