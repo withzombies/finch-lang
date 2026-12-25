@@ -19,9 +19,15 @@ file the bug report in `docs/` and link the two.
 2. **Reproduce the problem** on the current `main` with a small program. Note the commit, the
    machine and the numbers.
 3. **Research how others solve it**, before you choose a design. See [Prior art](#prior-art).
-4. **Write `docs/rfcs/open/short-name.md`.** Name the file after the subject, such as
-   `timeouts.md`, without a number or a date. Use the [structure](#structure) below.
-5. **Add a row to the table** in [README.md](README.md): title, state and what it needs.
+4. **Write `docs/rfcs/NNNN-short-name.md`.** `NNNN` is the next free number in the
+   [index](README.md), with four digits, and the name is the subject, such as
+   `0025-timeouts.md`. A number is never used again, also not that of an RFC that was turned
+   down. The file keeps its number and its place for good, so a link to it stays right.
+   If two branches take the same number, the one that lands second takes the next.
+   Use the [structure](#structure) below.
+5. **Add a row to the table** in [README.md](README.md): number and title, state and what
+   it needs. In a text, name another RFC by its number and subject, as in
+   "RFC 0041 on operators", and link it.
 6. **Add each open question to [questions.md](questions.md)** with the next free number and a
    recommendation. Numbers are never used again. Use the same number in the RFC.
 7. **Do not start building** until Ryan has accepted the design. "Accepted in part" names
@@ -30,7 +36,7 @@ file the bug report in `docs/` and link the two.
 
 ## Keep the status right
 
-The **Status** line comes first and says what is true today:
+The line that begins with `**Status:**` comes first and says what is true today:
 
 | Status | Meaning |
 | --- | --- |
@@ -43,8 +49,8 @@ The **Status** line comes first and says what is true today:
 
 Change the status in the same commit as the work. Mark finished steps in the plan with
 *Done.* When a question is answered, record the answer in the RFC and remove the question
-from `questions.md`. When everything is implemented or the proposal is turned down, move the
-file to `closed/`, move its row in the index and correct every link to it. The guide describes
+from `questions.md`. When everything is implemented or the proposal is turned down, move its
+row in the index to *Closed*. The file stays where it is. The guide describes
 Finch as it is. An RFC never replaces the guide change.
 
 ## Structure
@@ -52,9 +58,9 @@ Finch as it is. An RFC never replaces the guide change.
 Copy this. Keep the order, and leave out a section only if it would be empty.
 
 ````markdown
-# RFC — What changes, in plain words
+# RFC 0042: What changes, in plain words
 
-**Status** — Proposed, not implemented. *Today* describes the compiler at `abc1234`
+**Status:** Proposed, not implemented. *Today* describes the compiler at `abc1234`
 (December 2026). Examples marked `ignore` show the proposed syntax and do not compile.
 
 ## Summary
@@ -164,6 +170,6 @@ Do not copy a design because it is popular. Say which of its reasons hold for Fi
 - [ ] Every question has a recommendation.
 - [ ] All links work, and *What was checked* separates run, read and guessed.
 
-Good examples: [passing shared objects](open/shared-object-calls.md) for a runtime change with
-measurements, [reading rows one at a time](open/streaming-queries.md) for an API, and
-[values that a block must give back](closed/lent-values.md) for one that was turned down.
+Good examples: [passing shared objects](0027-shared-object-calls.md) for a runtime change with
+measurements, [reading rows one at a time](0023-streaming-queries.md) for an API, and
+[values that a block must give back](0026-lent-values.md) for one that was turned down.

@@ -1,7 +1,7 @@
 # Bug — All tasks meet at one counter
 
 **Status** — Fixed on 23 December 2026. The counter is [divided into two parts for each
-core](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter). In
+core](rfcs/0028-unreachable-actors.md#the-proposal-divide-the-counter). In
 `stress/parallel_scaling.finch`, eight tasks with a shared object each took 73 to 84 times as long
 as one task, and now 2.2 to 2.3 times. With a shared closure each it was 124 to 125 times, and now
 1.4 times. How much a Wisp server gains is not measured yet. The text below describes the state before.
@@ -114,7 +114,7 @@ A small Wisp application, called without a network, answers about 70,000 request
 with one task and also with 16. With 8 tasks, one request takes 116 to 117 µs. In a copy of
 the program that skips the counter it takes 43 to 44 µs. That copy only shows the cost. It
 is not a repair, because the counter has a purpose. The RFC has
-[all the measurements](rfcs/open/shared-object-calls.md#how-much-each-cause-matters).
+[all the measurements](rfcs/0027-shared-object-calls.md#how-much-each-cause-matters).
 
 ## Cause
 
@@ -154,9 +154,9 @@ separate, smaller cost, which appears only if several tasks use the *same* objec
    all parts before it compares the counts. This covers every type, also closures and routes.
 
 Only the runtime changes. A mistake here could free an object that is still in use, so the
-proofs of the actor search, Miri and the sanitizers have to cover the new version. The RFC has [the design](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter),
-[the alternatives](rfcs/open/unreachable-actors.md#alternatives) and
-[the tests](rfcs/open/unreachable-actors.md#what-step-1-needs).
+proofs of the actor search, Miri and the sanitizers have to cover the new version. The RFC has [the design](rfcs/0028-unreachable-actors.md#the-proposal-divide-the-counter),
+[the alternatives](rfcs/0028-unreachable-actors.md#alternatives) and
+[the tests](rfcs/0028-unreachable-actors.md#what-step-1-needs).
 
 ## Until then
 

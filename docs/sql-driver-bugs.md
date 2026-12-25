@@ -3,7 +3,7 @@
 **Status** — A record of what was found at `427e241a`. Many of these were fixed
 later in December 2026. The list has not been checked again since.
 
-These were found while writing [the RFC on reading rows](rfcs/open/streaming-queries.md)
+These were found while writing [the RFC on reading rows](rfcs/0023-streaming-queries.md)
 and are independent of it. Every program ran on macOS arm64 with the compiler
 at `427e241a` on 2026-12-22. The results are what it printed. The servers were
 fresh PostgreSQL 17 and MySQL 8.4 containers with a throwaway password.

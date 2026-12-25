@@ -1,5 +1,5 @@
 //! Decide which calls and variables can read a value without a claim of
-//! their own (`docs/rfcs/open/shared-object-calls.md`).
+//! their own (`docs/rfcs/0027-shared-object-calls.md`).
 //!
 //! A function *keeps* a parameter if the last use of it stores, returns or
 //! captures it, gives it to another task or to an operation that can change

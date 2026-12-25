@@ -1,7 +1,7 @@
 # PostgreSQL text parameters need a cast
 
 **Status** — Open. Nothing is decided. It follows the
-[row streaming](rfcs/open/streaming-queries.md), which changes the same driver.
+[row streaming](rfcs/0023-streaming-queries.md), which changes the same driver.
 
 Reported by Wisps on 23 December 2026. We read the code, and did not run the statements
 ourselves yet.
