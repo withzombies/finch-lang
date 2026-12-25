@@ -3,6 +3,8 @@
 // parts fits without a carry flag. Nothing here is public.
 //
 // ```finch
+// import decimal
+//
 // func main() -> Result<Void, DecimalError> {
 //     // 28 digits fit, and a 29th does not.
 //     let most = Decimal.parse("9999999999999999999999999999")?

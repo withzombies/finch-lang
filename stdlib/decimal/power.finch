@@ -2,6 +2,8 @@
 // interest that is added every month.
 //
 // ```finch
+// import decimal
+//
 // func main() -> Result<Void, DecimalError> {
 //     // 5 % a year, added monthly, for one year.
 //     let monthly = Decimal(1) + (Decimal.parse("0.05")?).div(by: Decimal(12), scale: 10, rounding: .halfEven)

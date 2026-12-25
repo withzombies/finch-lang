@@ -638,22 +638,6 @@ fn collect_dir_modules(
     Ok(())
 }
 
-/// Whether a source names `Decimal`. That type is written in Finch in the
-/// module `decimal`, and is in scope without an import, as `Int` is. Its
-/// sources are loaded only for a module of a program that writes the name.
-/// A mention in a comment loads them too, which costs time and changes
-/// nothing else. A module of the library writes `import decimal`.
-fn names_decimal(source: &str) -> bool {
-    const NAME: &str = "Decimal";
-    let part_of_name = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    let bytes = source.as_bytes();
-    source.match_indices(NAME).any(|(at, _)| {
-        let before = at.checked_sub(1).and_then(|i| bytes.get(i));
-        let after = bytes.get(at + NAME.len());
-        !before.is_some_and(|&b| part_of_name(b)) && !after.is_some_and(|&b| part_of_name(b))
-    })
-}
-
 /// Parses all files in `input`, resolves module imports, and rejects cyclic imports.
 pub fn load_package(
     input: &PackageInput,
@@ -708,7 +692,6 @@ fn load_package_input(
     }
 
     let mut next_mod = ModuleId::FIRST_USER;
-    let mut decimal_users: HashSet<ModuleId> = HashSet::new();
 
     // Register external summaries first (intentionally shadowing stdlib names when
     // a package explicitly binds e.g. `[rust.math]`).
@@ -764,11 +747,6 @@ fn load_package_input(
         let mut parsed_files = Vec::with_capacity(mod_in.files.len() + siblings.len());
         let mut raw_imports = Vec::new();
         let mut raw_test_imports = Vec::new();
-        let names_decimal = mod_in
-            .files
-            .iter()
-            .chain(&siblings)
-            .any(|(_, source)| names_decimal(source));
         let include_tests = graph.includes_tests(pkg_id, mid == root_module);
         let mut test_files = Vec::new();
         let mut test_sources = Vec::new();
@@ -811,11 +789,6 @@ fn load_package_input(
         // predeclared module. Ordinary user modules retain self-import errors.
         let native_owner = input.modules.len() == 1
             && stdlib_module_id(&mod_in.name).is_some_and(|id| toolchain.owners.contains(&id));
-        // A module of the library imports `decimal` in writing. A word in
-        // one of its comments must not add an edge to the import graph.
-        if names_decimal && !native_owner {
-            decimal_users.insert(mid);
-        }
         let prev_id = if native_owner {
             module_by_name.get(&mod_in.name).copied()
         } else {
@@ -860,11 +833,6 @@ fn load_package_input(
     let mut pending_std: Vec<ModuleId> = Vec::new();
     for loaded in modules.values_mut() {
         let mut seen = HashSet::new();
-        if loaded.id != ModuleId::STD_DECIMAL && decimal_users.contains(&loaded.id) {
-            seen.insert(ModuleId::STD_DECIMAL);
-            loaded.resolved_imports.push(ModuleId::STD_DECIMAL);
-            pending_std.push(ModuleId::STD_DECIMAL);
-        }
         let include_tests = graph.includes_tests(loaded.package_id, loaded.id == root_module);
         let ordinary = loaded.raw_imports.iter().map(|edge| (edge, false));
         let tests = loaded

@@ -3,6 +3,7 @@
 // amount keeps all its digits until you round it.
 //
 // ```finch
+// import decimal
 // import money
 //
 // func main() -> Result<Void, DecimalError> {

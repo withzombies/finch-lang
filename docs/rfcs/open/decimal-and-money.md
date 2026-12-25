@@ -72,7 +72,7 @@ print(f"{sum} {sum > price} {Decimal.parse("1.20")? == Decimal.parse("1.2")?}")
 // 59.97 true true
 ```
 
-A `Decimal` is a value like an `Int`, and needs no import. It is copied, it can be a key of a dictionary, and any task can have one. **`+`, `-` and `*` are those of an `Int`:** exact, and if a result needs more than 28 digits, the program stops, as it does when an `Int` overflows. `checkedAdd`, `checkedSubtract` and `checkedMultiply` return `nil` instead. Both sides must be a `Decimal`. Finch does not mix kinds of numbers, so three times a price is `price * Decimal(3)`.
+A `Decimal` is a value like an `Int`. It comes with `import decimal`. It is copied, it can be a key of a dictionary, and any task can have one. **`+`, `-` and `*` are those of an `Int`:** exact, and if a result needs more than 28 digits, the program stops, as it does when an `Int` overflows. `checkedAdd`, `checkedSubtract` and `checkedMultiply` return `nil` instead. Both sides must be a `Decimal`. Finch does not mix kinds of numbers, so three times a price is `price * Decimal(3)`.
 
 **Dividing and rounding always say how,** so there is no `/`:
 
@@ -331,7 +331,7 @@ Both have a literal that is read from its digits (`m`, `dec!`) and both have `*`
 
 Stages 1 and 2 are the modules `decimal` and `money`, written in Finch without Rust or unsafe code. The build differs from the text above in these points:
 
-- **No import, by the name.** `Decimal` lives in a module `decimal`. The compiler loads that module for every module of a program whose source has the word `Decimal`, so no file imports it. A type of the program with that name is the program's own. A module of the library writes `import decimal`. Ryan decided on 25 December 2026: "decimal is a first class type like int or float so the import isnt needed".
+- **An explicit import.** `Decimal` is a type of the module `decimal`, and a file that uses it writes `import decimal`, as for every other module. `money` imports it for itself. Ryan decided this on 25 December 2026, after two other tries on the same day. First the compiler loaded the module for every source that had the word `Decimal`, so that no import was needed. He asked why `money` then had to import it, and why the type was special: "it either needs to be a type in the prelude like int float int8 int64 or an import we need explicitly", and then "we should put it in an explicit import and not prelude and not magically imported". The compiler now has no code for `Decimal`. Without the import it reports `E0213` and proposes `import decimal`.
 - **Powers.** Ryan asked on 25 December 2026 for `pow(_:scale:rounding:)` and `checkedPow`. The power is calculated exactly and rounded once. The exponent is 0 to 35,000, because `bignum` rounds a number of at most a million places.
 - **28 digits, not 96 bits.** The limit is 10^28. .NET and `rust_decimal` also take the 29-digit numbers below 2^96. One limit in digits is easier to say and to test.
 - **Names.** The rounded product is `multiplied(by:scale:rounding:)`, not `mul`. New are `normalized()`, `isNegative()`, `negated()`, `zero()` and `one()`. `Decimal` also implements the smaller `bignum.NumericRing`.
@@ -363,7 +363,7 @@ Not done: Linux x64, a product of large numbers in the timing, and the literals 
 All were answered by Ryan on 25 December 2026.
 
 - **92.** **96 bits and 28 digits, and not 64 bits and 18?** **Answered:** yes.
-- **93.** **Is `Decimal` a type without an import, like `Int`, with `Money` and `Currency` in a module `money`?** **Answered:** yes. He then considered a number of the language, and chose: "keep decimal in the library and add standard overloads, heavily restricted". That is [the RFC on operators](operators-for-library-types.md).
+- **93.** **Is `Decimal` a type without an import, like `Int`, with `Money` and `Currency` in a module `money`?** **Answered:** yes. He then considered a number of the language, and chose: "keep decimal in the library and add standard overloads, heavily restricted". That is [the RFC on operators](operators-for-library-types.md). **Changed on 25 December 2026:** `Decimal` needs `import decimal`, see [What was built](#what-was-built).
 - **94.** **Is adding two currencies a `Result`, and not a trap?** **Answered:** no, "it should match int semantics", and then: "I kinda assumed we could use + on decimal, decimal+decimal". So `+`, `-` and `*` trap as those of `Int` do, with `checkedAdd`, `checkedSubtract` and `checkedMultiply` beside them. Our reading, and not his word: the same for `Money`, and `div` traps for zero and has `checkedDiv`.
 - **95.** **Does a `Decimal` that does not fit stop the program, as an `Int` does, with `checkedAdd` beside it?** **Answered:** yes.
 - **96.** **Later, a literal and operators for `Decimal` in the compiler?** **Answered:** yes. After his answer to 94 the operators moved to stage 1. The literal and the f-string codes are stage 3.

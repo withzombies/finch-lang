@@ -3,6 +3,8 @@
 // calls that name a rounding can lose digits.
 //
 // ```finch
+// import decimal
+//
 // func main() {
 //     let third = Decimal(10).div(by: Decimal(3), scale: 4, rounding: .halfEven)
 //     precondition(f"{third}" == "3.3333")

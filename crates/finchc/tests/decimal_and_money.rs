@@ -1,5 +1,5 @@
-//! `Decimal` is written in Finch and is in scope without an import
-//! (`guide/src/stdlib/decimal-and-money.md`). `money` builds on it.
+//! `Decimal` is a type of the library module `decimal`, and `money` builds
+//! on it (`guide/src/stdlib/decimal-and-money.md`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[allow(dead_code)]
@@ -63,9 +63,11 @@ fn refused(source: &str, code: &str, part: &str) -> String {
 }
 
 #[test]
-fn decimal_needs_no_import() {
+fn a_program_imports_decimal() {
     let shown = output(
         r#"
+import decimal
+
 struct Line: Equatable, Debug {
     let price: Decimal
     let count: Int
@@ -98,6 +100,7 @@ func main() -> Result<Void, DecimalError> {
 fn money_adds_one_currency_and_shares_every_cent() {
     let shown = output(
         r#"
+import decimal
 import money
 
 func main() -> Result<Void, DecimalError> {
@@ -119,7 +122,7 @@ func main() -> Result<Void, DecimalError> {
          nil ok(1999)\n"
     );
     let shares = output(
-        "import money\n\
+        "import decimal\nimport money\n\
          func main() {\n    \
          print(f\"{money.Money(Decimal(100), money.Currency.eur).split(into: 3)!r}\")\n    \
          print(f\"{Decimal(10).div(by: Decimal(3), scale: 4, rounding: .halfEven)}\")\n}\n",
@@ -129,6 +132,23 @@ func main() -> Result<Void, DecimalError> {
         shares,
         "[Money(33.34 EUR), Money(33.33 EUR), Money(33.33 EUR)]\n3.3333\n"
     );
+}
+
+#[test]
+fn decimal_is_not_in_scope_without_its_import() {
+    let missing = refused(
+        "func main() {\n    let price: Decimal? = nil\n    print(price == nil)\n}\n",
+        "E0213",
+        "Decimal",
+    );
+    assert!(missing.contains("add `import decimal`"), "{missing}");
+    // `money` imports it for itself, and that does not reach its users.
+    let through = refused(
+        "import money\nfunc main() {\n    let price: Decimal? = nil\n    print(price == nil)\n}\n",
+        "E0213",
+        "Decimal",
+    );
+    assert!(through.contains("add `import decimal`"), "{through}");
 }
 
 #[test]
@@ -144,7 +164,7 @@ fn a_type_of_the_program_named_decimal_is_its_own() {
 #[test]
 fn both_sides_are_decimals_and_division_names_its_rounding() {
     let mixed = refused(
-        "func main() { print(f\"{Decimal(2) * 3}\") }\n",
+        "import decimal\nfunc main() { print(f\"{Decimal(2) * 3}\") }\n",
         "E0356",
         "Decimal(2) * 3",
     );
@@ -153,19 +173,19 @@ fn both_sides_are_decimals_and_division_names_its_rounding() {
         "{mixed}"
     );
     let float = refused(
-        "func main() { print(f\"{Decimal(2) + 0.5}\") }\n",
+        "import decimal\nfunc main() { print(f\"{Decimal(2) + 0.5}\") }\n",
         "E0356",
         "Decimal(2) + 0.5",
     );
     assert!(float.contains("`Decimal` and `Float64`"), "{float}");
     let divided = refused(
-        "func main() { print(f\"{Decimal(2) / Decimal(3)}\") }\n",
+        "import decimal\nfunc main() { print(f\"{Decimal(2) / Decimal(3)}\") }\n",
         "E0356",
         "Decimal(2) / Decimal(3)",
     );
     assert!(divided.contains("not defined for `Decimal`"), "{divided}");
     let scaled = refused(
-        "import money\n\
+        "import decimal\nimport money\n\
          func main() {\n    let price = money.Money(Decimal(2), money.Currency.eur)\n    print(f\"{price * price}\")\n}\n",
         "E0356",
         "price * price",
@@ -175,13 +195,13 @@ fn both_sides_are_decimals_and_division_names_its_rounding() {
 
 #[test]
 fn too_many_digits_and_two_currencies_stop_the_program() {
-    let overflow = "func main() -> Result<Void, DecimalError> {\n    \
+    let overflow = "import decimal\nfunc main() -> Result<Void, DecimalError> {\n    \
         let most = Decimal.parse(\"9999999999999999999999999999\")?\n    \
         print(f\"{most + Decimal(1)}\")\n    return .ok(())\n}\n";
-    let currencies = "import money\nfunc main() {\n    \
+    let currencies = "import decimal\nimport money\nfunc main() {\n    \
         let euros = money.Money(Decimal(1), money.Currency.eur)\n    \
         print(f\"{euros + money.Money(Decimal(1), money.Currency.usd)}\")\n}\n";
-    let order = "import money\nfunc main() {\n    \
+    let order = "import decimal\nimport money\nfunc main() {\n    \
         let euros = money.Money(Decimal(1), money.Currency.eur)\n    \
         print(euros < money.Money(Decimal(2), money.Currency.usd))\n}\n";
     for (source, place) in [

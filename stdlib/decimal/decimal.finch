@@ -3,6 +3,8 @@
 // `Int` do. Dividing and rounding always name a scale and a rounding mode.
 //
 // ```finch
+// import decimal
+//
 // func main() -> Result<Void, DecimalError> {
 //     let price = Decimal.parse("19.99")?
 //     let rate = Decimal.parse("0.0725")?

@@ -1,6 +1,7 @@
 // Divide an amount so that no smallest unit is lost or invented.
 //
 // ```finch
+// import decimal
 // import money
 //
 // func main() {

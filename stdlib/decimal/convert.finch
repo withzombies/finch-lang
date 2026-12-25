@@ -2,6 +2,8 @@
 // digits says so in its name or returns an optional.
 //
 // ```finch
+// import decimal
+//
 // func main() {
 //     precondition(Decimal.nearest(to: 0.1 + 0.2, scale: 2) == .some(Decimal.of(units: 30, scale: 2)))
 //     precondition(Decimal.of(units: 1999, scale: 2).toInt(rounding: .down) == .some(19))

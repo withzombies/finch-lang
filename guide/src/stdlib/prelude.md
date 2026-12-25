@@ -8,10 +8,6 @@ The Finch prelude is automatically available in every module without an `import`
 
 ---
 
-[`Decimal`](decimal-and-money.md), the exact decimal number, is in scope
-without an import too. It is written in Finch in the module `decimal`, and
-the compiler loads it for a module that writes its name.
-
 ## Prelude Functions
 
 ### `print`

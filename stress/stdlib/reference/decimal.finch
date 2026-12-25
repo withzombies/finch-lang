@@ -1,4 +1,4 @@
-@Test import decimal
+import decimal
 
 func dec(_ text: String) -> Decimal {
     let parsed = Decimal.parse(text)

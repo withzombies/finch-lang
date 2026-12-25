@@ -35,6 +35,7 @@ CURRENCIES = {"JPY": 0, "EUR": 2, "KWD": 3, "CLF": 4}
 
 CLIENT = r"""
 import bignum
+import decimal
 import fs
 import money
 import strings

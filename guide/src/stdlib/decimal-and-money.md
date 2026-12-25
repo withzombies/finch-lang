@@ -6,17 +6,19 @@ and `money.Money` adds the currency.
 
 | Type | Holds | Import |
 | --- | --- | --- |
-| `Decimal` | Up to 28 digits, of which up to 28 after the point | None |
+| `Decimal` | Up to 28 digits, of which up to 28 after the point | `import decimal` |
 | `money.Money` | A `Decimal` amount and its currency | `import money` |
 | `money.Currency` | A code such as `EUR` and the digits of its smallest unit | `import money` |
 | [`bignum.BigDecimal`](binary-and-bignum.md) | Any number of digits, on the heap | `import bignum` |
 
 ## Exact decimal numbers
 
-`Decimal` needs no import, as `Int` needs none. It is a value of 16 bytes
+`import decimal` brings `Decimal` into the file. It is a value of 16 bytes
 that is copied, compared and hashed by its value.
 
 ```finch
+import decimal
+
 func main() -> Result<Void, DecimalError> {
     let price = Decimal.parse("19.99")?
     let rate = Decimal.parse("0.0725")?
@@ -36,6 +38,8 @@ A result that needs more than 28 digits stops the program, as an overflow
 of an `Int` does. The `checked` calls return `nil` instead.
 
 ```finch
+import decimal
+
 func main() -> Result<Void, DecimalError> {
     let most = Decimal.parse("9999999999999999999999999999")?
     precondition(most.checkedAdd(Decimal(1)) == nil)
@@ -61,6 +65,8 @@ names the number of places and the rounding. The modes are those of
 [`bignum.RoundingMode`](binary-and-bignum.md).
 
 ```finch
+import decimal
+
 func main() {
     let third = Decimal(10).div(by: Decimal(3), scale: 4, rounding: .halfEven)
     precondition(f"{third}" == "3.3333")
@@ -76,6 +82,8 @@ few steps, and rounding every step would add up the errors. The exponent
 is 0 to 35,000.
 
 ```finch
+import decimal
+
 func main() -> Result<Void, DecimalError> {
     // 5 % a year, added every month, for one year.
     let monthly = Decimal(1) + (Decimal.parse("0.05")?).div(by: Decimal(12), scale: 10, rounding: .halfEven)
@@ -100,6 +108,8 @@ product and `round` have exactly the scale they name, or there is no
 result.
 
 ```finch
+import decimal
+
 func main() -> Result<Void, DecimalError> {
     let long = Decimal.parse("1.20")?
     let short = Decimal.parse("1.2")?
@@ -117,6 +127,7 @@ digits. It refuses an exponent, a space, a `+` and a comma. The text that a
 text such as `"19.99"`, so that no reader passes it through a float.
 
 ```finch
+import decimal
 import json
 
 struct Line: Equatable, Debug, Encode, Decode {
@@ -146,6 +157,8 @@ func main() -> Result<Void, JsonError> {
 | `bignum.BigDecimal` | `price.toBig()`, `Decimal.fromBig(big)` | Never. `nil` if it does not fit |
 
 ```finch
+import decimal
+
 func main() {
     precondition(Decimal.nearest(to: 0.1 + 0.2, scale: 2) == .some(Decimal.of(units: 30, scale: 2)))
     precondition(Decimal.of(units: 1999, scale: 2).toInt(rounding: .down) == .some(19))
@@ -162,6 +175,7 @@ An amount of money is a `Decimal` and a currency. `money.Money` keeps both
 together, so euros are never added to dollars by accident.
 
 ```finch
+import decimal
 import money
 
 func main() -> Result<Void, DecimalError> {
@@ -187,6 +201,7 @@ stop the program for two currencies too, and `checkedCompare(to:)` returns
 sign.
 
 ```finch
+import decimal
 import money
 
 func main() -> Result<Void, DecimalError> {
@@ -213,6 +228,7 @@ the digits of the currency, with a tie to the even digit unless you name
 another mode.
 
 ```finch
+import decimal
 import money
 
 func main() -> Result<Void, DecimalError> {
@@ -234,6 +250,7 @@ A third of 100.00 EUR is 33.33 EUR, and three of those are 99.99 EUR.
 so the shares always add up to the whole.
 
 ```finch
+import decimal
 import money
 
 func main() {
@@ -255,6 +272,7 @@ Finch. `Currency.eur`, `usd`, `gbp`, `jpy`, `chf` and `cny` need no lookup.
 have, such as points or a token.
 
 ```finch
+import decimal
 import money
 
 func main() -> Result<Void, money.MoneyError> {
@@ -275,6 +293,7 @@ reads that, and `minorUnits()` writes it. An amount with more digits than
 its currency is an error and is not rounded without a word.
 
 ```finch
+import decimal
 import money
 
 func main() -> Result<Void, DecimalError> {
@@ -298,6 +317,7 @@ There is no table of rates. The caller brings the rate, and names the
 rounding.
 
 ```finch
+import decimal
 import money
 
 func main() -> Result<Void, DecimalError> {
