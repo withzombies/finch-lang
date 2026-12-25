@@ -306,7 +306,7 @@ password and works without TLS too.
 
 | Module | Key Types | Highlights |
 | :--- | :--- | :--- |
-| `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, `execBatch`, nested `withSavepoint`. Every connection checks foreign keys and waits up to five seconds for a lock. File pools also use WAL mode. Opening fails if these cannot be set. Also top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |
+| `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, `execBatch`. Every connection checks foreign keys and waits up to five seconds for a lock. File pools also use WAL mode. Opening fails if these cannot be set. Also top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |
 | `import postgres` | `PostgresConfig`, `PostgresConn`, `PostgresPool` (`Send`) | PostgreSQL v3.0 wire protocol, 8-byte `SSLRequest` STARTTLS, RFC 5802/7677 `SCRAM-SHA-256`, pipelined Extended Query, SQLSTATE classification, SOCKS5 & HTTP `CONNECT` proxy support. |
 | `import mysql` | `MySqlConfig`, `MySqlConn`, `MySqlPool` (`Send`) | MySQL v10 binary protocol, `CLIENT_SSL` STARTTLS, `caching_sha2_password` & `mysql_native_password`, prepared binary statements (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`), `$1` -> `?` rewriting, SOCKS5 & HTTP `CONNECT` proxy support. |
 
@@ -466,7 +466,7 @@ their turn, so each task gets the answer to its own query. A task that is
 cancelled while it waits has sent nothing, and the connection stays open.
 
 `sql.withTransaction` holds the connection until it has committed or rolled
-back, and so does a SQLite savepoint. Other tasks wait, for a single statement
+back. Other tasks wait, for a single statement
 as well as for a transaction of their own. The block's argument stands for the
 connection during this one transaction. Statements sent through it belong to the
 transaction, from the block and from the tasks that it starts. Inside the block
@@ -593,15 +593,44 @@ func birds(_ config: postgres.PostgresConfig) -> postgres.PostgresPool {
 }
 ```
 
-### Transactions do not nest
+### Transactions inside transactions
 
-A second `sql.withTransaction` on a connection that
-already has one returns `.err(.transaction(...))`, because its `COMMIT` would
-end the outer one. Use `withSavepoint` for that in SQLite.
+A function that needs "all or nothing" calls `sql.withTransaction`, whether its caller has a
+transaction or not. Inside another one, the block becomes a savepoint. `.err` undoes only this
+block, and the work of `.ok` is stored when the outermost transaction commits:
 
-Inside a savepoint, use the argument of its block. The `tx` around it returns
+```finch
+import sql
+import sqlite
+
+func ship<DB: sql.SqlExecutor>(_ db: DB, order: Int, stock: Int) -> Result<Void, sql.SqlError> {
+    sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "INSERT INTO shipped VALUES (?)", params: [.int(order)])?
+        return if stock > 0 { .ok(()) } else { .err(.server("out of stock")) }
+    }
+}
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execBatch("CREATE TABLE shipped (id INT); CREATE TABLE late (id INT)")?
+    sql.withTransaction(db) { tx in
+        ship(tx, order: 1, stock: 5)?
+        // This one is undone, and the transaction goes on.
+        if ship(tx, order: 2, stock: 0).isErr { _ = sql.exec(tx, "INSERT INTO late VALUES (2)")? }
+        return .ok(())
+    }?
+    precondition(sql.queryAll(db, "SELECT id FROM shipped") { row in row.int("id") } == .ok([1]))
+    precondition(sql.queryAll(db, "SELECT id FROM late") { row in row.int("id") } == .ok([2]))
+    return .ok(())
+}
+```
+
+If something must follow the commit, such as a mail, ask for `outermost: true`. Inside another
+transaction, that returns `.err(.transaction(...))` and does not run the block.
+
+Inside an inner block, use its own argument. The `tx` around it returns
 `.err(.transaction(...))` there, as `db` does inside a transaction. Other tasks that hold
-`tx` wait until the savepoint has ended, so two savepoints of one transaction take turns:
+`tx` wait until the inner block has ended, so two blocks of one transaction take turns:
 
 ```finch
 import sql
@@ -612,7 +641,7 @@ func main() -> Result<Void, sql.SqlError> {
     _ = db.execBatch("CREATE TABLE birds (name TEXT)")?
     sql.withTransaction(db) { tx in
         let answers = ["wren", "robin"].parMapOrdered { name in
-            tx.withSavepoint("one_bird") { inner in
+            sql.withTransaction(tx) { inner in
                 precondition(sql.exec(tx, "DELETE FROM birds").isErr)
                 _ = sql.exec(inner, "INSERT INTO birds VALUES (?)", params: [.text(name)])?
                 // Only the wren is undone.
@@ -633,8 +662,9 @@ func main() -> Result<Void, sql.SqlError> {
 Some errors end the whole transaction and not only the statement: a deadlock in MySQL
 (error 1213), `INSERT OR ROLLBACK` or a stopped write in SQLite, and any error in PostgreSQL.
 A block that ignores such an error can store nothing any more. Each later statement and the
-commit return `.err(.transaction(...))`, and the text names the statement that ended the
-transaction. If the block returns an error of its own, you get that one:
+commit return an error, and the text names the statement that ended the transaction. The case
+is that of the cause for `.tryAgain` and `.lockTimeout`, and otherwise `.transaction`. PostgreSQL
+can undo a failed statement with the inner block around it, and the outer one goes on. If the block returns an error of its own, you get that one:
 
 ```finch
 import sql
@@ -678,8 +708,8 @@ it is refused, since nothing could undo it. The same rule holds if the block sen
 or `ROLLBACK` as text.
 
 `sql.withTransaction` commits a successful block and attempts a rollback
-if the block returns an error. Cancelling a running transaction or SQLite
-savepoint discards the connection. A surviving alias cannot commit the
+if the block returns an error. Cancelling a running transaction, or a block
+inside it, discards the connection. A surviving alias cannot commit the
 unfinished work. If the server already received `COMMIT`, a lost reply
 can leave the outcome unknown. Check the stored result before retrying.
 
@@ -699,8 +729,8 @@ an HTTP request, outside the block.
 Another pool or process can have the lock too. A write then keeps trying for up to
 five seconds and returns `.err(.lockTimeout("database is locked (SQLite error 5)"))`.
 
-Three kinds of work still wait inside SQLite, on a thread: `execBatch`, a statement
-after a `BEGIN` that you wrote yourself, and a savepoint outside a transaction.
+Two kinds of work still wait inside SQLite, on a thread: `execBatch`, and a statement
+after a `BEGIN` that you wrote yourself.
 Do not hold the lock with these while you wait for something else.
 
 ### A long SQLite query does not delay other tasks

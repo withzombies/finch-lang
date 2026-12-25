@@ -84,8 +84,8 @@ impl PostgresConfig {
 pub class PostgresConn {
     let wire: PostgresWire
     let link: connections.Link<sql.SqlError>
-    // Whether this belongs to a block inside a transaction.
-    let needsTransaction: Bool = false
+    // How deep in a transaction the block is that this belongs to.
+    let depth: Int = 0
 }
 
 // The messages of one connection. Whoever has the turn uses them.
@@ -213,7 +213,7 @@ impl PostgresConn {
     // Returns why the statement must not run, or nil. After an error the server refuses each
     // statement itself, except for `ROLLBACK TO`.
     func starts(_ sqlText: String) -> sql.SqlError? {
-        if self.needsTransaction && !self.wire.inTransaction() { return .some(self.wire.state.watch.refusal()) }
+        if self.depth > 0 && !self.wire.inTransaction() { return .some(self.wire.state.watch.refusal()) }
         match self.wire.state.txStatus.read() {
             case 84 => self.wire.state.watch.starts(sqlText)
             case 73 => self.wire.state.watch.isOver()
@@ -245,6 +245,12 @@ impl PostgresConn {
         let (native, _) = self.wire.state.statements.find(sqlText, for: .postgres, backslashEscapes: .some(escapes))?
         refuseNul(native.text, "statement")?
         return .ok(native)
+    }
+
+    // For a statement that needs a transaction in which nothing has failed.
+    func keeping(_ sqlText: String) -> Result<Void, sql.SqlError> {
+        let watch = self.wire.state.watch
+        return self.control(sqlText) { status in if status == 84 { nil } else { .some(watch.refusal()) } }
     }
 
     // Check the state and send the statement in one turn, so that no other
@@ -398,8 +404,8 @@ impl sql.SqlExecutor for PostgresConn {
         var own: E? = nil
         let result = self.link.hold { held in
             // Another task can have a transaction before this block has the connection.
-            let needs = self.needsTransaction || self.wire.inTransaction()
-            return body(PostgresConn(wire: self.wire, link: held, needsTransaction: needs)).mapError { error -> sql.SqlError in
+            let depth = if self.depth > 0 || self.wire.inTransaction() { self.depth + 1 } else { 0 }
+            return body(PostgresConn(wire: self.wire, link: held, depth: depth)).mapError { error -> sql.SqlError in
                 own = .some(error)
                 return .closed
             }
@@ -424,16 +430,17 @@ impl sql.SqlExecutor for PostgresConn {
         self.runExtended(sqlText, params: params)
     }
 
+    func transactionDepth() -> Int { self.depth }
+
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.control(self.dialect().beginStatement()) { status in
+        let text = sql.beginStatement(at: self.depth, for: .postgres)
+        if self.depth > 0 { return self.keeping(text) }
+        return self.control(text) { status in
             if status == 73 { nil } else { .some(.transaction("a transaction is already open on this connection")) }
         }
     }
 
     // After a failed statement the server would answer COMMIT with ROLLBACK
     // and no error, although it stored nothing. Without a transaction it only warns.
-    func commitTransaction() -> Result<Void, sql.SqlError> {
-        let watch = self.wire.state.watch
-        return self.control("COMMIT") { status in if status == 84 { nil } else { .some(watch.refusal()) } }
-    }
+    func commitTransaction() -> Result<Void, sql.SqlError> { self.keeping(sql.commitStatement(at: self.depth)) }
 }

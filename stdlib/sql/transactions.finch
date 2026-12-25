@@ -84,8 +84,28 @@ impl TransactionWatch {
             case let .refused(text) => f"this statement has ended it: {text}"
             case let .failed(text, error) => f"it ended when this statement failed: {text}: {error}"
         }
-        return .transaction(f"the transaction of this block is over, so nothing was sent; {cause}")
+        let text = f"the transaction of this block is over, so nothing was sent; {cause}"
+        // Whoever decides about a repeat needs the cause.
+        return match last {
+            case .failed(_, .tryAgain(_)) => .tryAgain(text)
+            case .failed(_, .lockTimeout(_)) => .lockTimeout(text)
+            case _ => .transaction(text)
+        }
     }
 
     func set(_ now: LastStatement) { _ = self.last.update { _ in now } }
 }
+
+/// The statement that begins a transaction at depth 0, and below that a savepoint. See
+/// `SqlExecutor.transactionDepth`.
+pub func beginStatement(at depth: Int, for dialect: SqlDialect) -> String {
+    if depth == 0 { dialect.beginStatement() } else { f"SAVEPOINT {savepoint(depth)}" }
+}
+
+/// The statement that keeps the work of the block which `beginStatement(at:for:)` began.
+pub func commitStatement(at depth: Int) -> String {
+    if depth == 0 { "COMMIT" } else { f"RELEASE SAVEPOINT {savepoint(depth)}" }
+}
+
+// MySQL drops an older savepoint of the same name, so each depth has its own.
+func savepoint(_ depth: Int) -> String { f"finch_{depth}" }

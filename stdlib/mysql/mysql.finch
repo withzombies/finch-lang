@@ -26,8 +26,8 @@ pub class MySqlConn {
     pub let connectionId: Int
     let wire: MySqlWire
     let link: connections.Link<sql.SqlError>
-    // Whether this belongs to a block inside a transaction.
-    let needsTransaction: Bool = false
+    // How deep in a transaction the block is that this belongs to.
+    let depth: Int = 0
 }
 
 // The packets of one connection. Whoever has the turn uses them.
@@ -113,12 +113,12 @@ impl MySqlConn {
     }
 
     // The same connection for a loan.
-    func over(_ link: connections.Link<sql.SqlError>) -> MySqlConn { self.over(link, needsTransaction: self.needsTransaction) }
+    func over(_ link: connections.Link<sql.SqlError>) -> MySqlConn { self.over(link, depth: self.depth) }
 
-    func over(_ link: connections.Link<sql.SqlError>, needsTransaction: Bool) -> MySqlConn {
+    func over(_ link: connections.Link<sql.SqlError>, depth: Int) -> MySqlConn {
         MySqlConn(
             serverVersion: self.serverVersion, connectionId: self.connectionId, wire: self.wire, link: link,
-            needsTransaction: needsTransaction
+            depth: depth
         )
     }
 
@@ -138,8 +138,8 @@ impl MySqlConn {
     // Returns why the statement must not run, or nil.
     func starts(_ sqlText: String, on wire: MySqlWire) -> Result<sql.SqlError?, sql.SqlError> {
         let watch = wire.state.watch
-        if self.needsTransaction && !(wire.confirmTransaction()?) { return .ok(.some(watch.refusal())) }
-        if self.needsTransaction || wire.inTransaction() { watch.starts(sqlText) } else { watch.isOver() }
+        if self.depth > 0 && !(wire.confirmTransaction()?) { return .ok(.some(watch.refusal())) }
+        if self.depth > 0 || wire.inTransaction() { watch.starts(sqlText) } else { watch.isOver() }
         return .ok(nil)
     }
 }
@@ -378,7 +378,8 @@ impl sql.SqlExecutor for MySqlConn {
             // Asked while this block has the connection, because another task can have a transaction
             // before that. Without autocommit, one is open after every statement.
             let isOpen = self.wire.inTransaction() && (self.wire.autocommits() || self.wire.state.watch.hasBegun())
-            return body(self.over(held, needsTransaction: self.needsTransaction || isOpen)).mapError { error -> sql.SqlError in
+            let depth = if self.depth > 0 || isOpen { self.depth + 1 } else { 0 }
+            return body(self.over(held, depth: depth)).mapError { error -> sql.SqlError in
                 own = .some(error)
                 return .closed
             }
@@ -406,15 +407,19 @@ impl sql.SqlExecutor for MySqlConn {
         return self.executePrepared(sqlText, params: params)
     }
 
+    func transactionDepth() -> Int { self.depth }
+
     // START TRANSACTION would silently commit an open transaction. Check and
     // send in one turn, so that no other task can begin one in between.
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.link.withTurn { stream in
+        let text = sql.beginStatement(at: self.depth, for: .mysql)
+        if self.depth > 0 { return self.textQuery(text).map { _ in () } }
+        return self.link.withTurn { stream in
             let wire = self.wire.copy(stream: stream)
             if wire.confirmTransaction()? {
                 return .ok(.refused(.transaction("a transaction is already open on this connection")))
             }
-            if case let .refused(error) = wire.exchangeText(self.dialect().beginStatement())? { return .ok(.refused(error)) }
+            if case let .refused(error) = wire.exchangeText(text)? { return .ok(.refused(error)) }
             wire.state.watch.begins()
             return .ok(.answer(()))
         }
@@ -425,12 +430,13 @@ impl sql.SqlExecutor for MySqlConn {
         self.link.withTurn { stream in
             let wire = self.wire.copy(stream: stream)
             if wire.confirmTransaction()? {
-                if case let .refused(error) = wire.exchangeText("COMMIT")? { return .ok(.refused(error)) }
+                if case let .refused(error) = wire.exchangeText(sql.commitStatement(at: self.depth))? { return .ok(.refused(error)) }
             } else if !wire.state.watch.lastSucceeded() {
                 return .ok(.refused(wire.state.watch.refusal()))
             }
             // Otherwise the last statement has committed the transaction, such as CREATE TABLE.
-            wire.state.watch.isOver()
+            // The commit of the block around this one comes to the same result.
+            if self.depth == 0 { wire.state.watch.isOver() }
             return .ok(.answer(()))
         }
     }

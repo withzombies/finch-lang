@@ -32,6 +32,7 @@ pub struct SqlitePool {
     // SQLite lets one connection write at a time. The writers of a pool queue here, in
     // order, before they borrow a connection. Readers do not come here.
     let writers: WriteTurn
+    let depth: Int = 0
 }
 
 // Opens the connections of a pool.
@@ -221,10 +222,12 @@ impl sql.SqlExecutor for SqlitePool {
         return self.writing(sqlText) { limit in self.lend(for: sqlText, limit) { conn in conn.query(sqlText, params: params) } }
     }
 
+    func transactionDepth() -> Int { self.depth }
+
     // A plain BEGIN takes the lock with the first change. SQLite refuses that at once
     // if another connection wrote after this one had read. Take the lock now instead.
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.lend(for: "BEGIN", self.pool.waitLimit) { conn in conn.starting("BEGIN IMMEDIATE") }
+        self.lend(for: "BEGIN", self.pool.waitLimit) { conn in conn.starting(with: "BEGIN IMMEDIATE") }
     }
 
     func commitTransaction() -> Result<Void, sql.SqlError> {
@@ -252,7 +255,7 @@ impl sql.SqlExecutor for SqlitePool {
         var own: E? = nil
         let result = self.writing("a transaction") { limit in
             self.lend(for: "a transaction", limit) { conn in conn.pinned { conn in
-                body(self.copy(pool: self.pool.lending(conn))).mapError { error -> sql.SqlError in
+                body(self.copy(pool: self.pool.lending(conn), depth: conn.transactionDepth())).mapError { error -> sql.SqlError in
                     own = .some(error)
                     return .closed
                 }

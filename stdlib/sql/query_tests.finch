@@ -508,3 +508,34 @@ func sqlBoolIsOnlyZeroOrOne() {
         }
     }
 }
+
+@Test
+func mockGivesEveryInnerBlockItsOwnSavepoint() {
+    let db = MockSqlDb.create()
+    db.expectExec("INSERT", rowsAffected: 1, lastInsertId: nil)
+    let done = withTransaction(db) { tx in
+        let lost: Result<Int, SqlError> = withTransaction(tx) { inner in
+            withTransaction(inner) { deepest in exec(deepest, "INSERT INTO t VALUES (1)") }.andThen { _ in .err(.closed) }
+        }
+        #expect(lost == .err(.closed))
+        return .ok(1)
+    }
+    #expect(done == .ok(1) && db.transactionDepth() == 0)
+    #expect(db.executedSql() == [
+        "BEGIN", "SAVEPOINT finch_2", "SAVEPOINT finch_4", "INSERT INTO t VALUES (1)", "RELEASE SAVEPOINT finch_4",
+        "ROLLBACK TO SAVEPOINT finch_2", "RELEASE SAVEPOINT finch_2", "COMMIT",
+    ])
+}
+
+@Test
+func aRefusalKeepsTheCauseThatDecidesAboutARepeat() {
+    let watch = TransactionWatch.create()
+    let after = { (error: SqlError) -> SqlError in
+        watch.starts("UPDATE t")
+        watch.ends(.some(error))
+        return watch.refusal()
+    }
+    #expect(match after(.tryAgain("deadlock")) { case let .tryAgain(why) => why.contains("UPDATE t") case _ => false })
+    #expect(match after(.lockTimeout("wait")) { case .lockTimeout(_) => true case _ => false })
+    #expect(match after(.server("full")) { case .transaction(_) => true case _ => false })
+}

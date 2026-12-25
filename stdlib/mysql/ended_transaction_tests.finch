@@ -51,7 +51,15 @@ func onMyLedger(_ body: (MySqlConn, MyLedger) -> Void) {
 }
 
 func isMyOver<T>(_ result: Result<T, sql.SqlError>, _ cause: String) -> Bool {
-    if case let .err(.transaction(text)) = result { text.contains("is over") && text.contains(cause) } else { false }
+    let text = match result {
+        case let .err(.transaction(text)) => text
+        case let .err(.tryAgain(text)) => text
+        case let .err(.lockTimeout(text)) => text
+        case _ => ""
+    }
+    // A repeat depends on the case, which has to be that of the cause.
+    let isConflict = match result { case .err(.tryAgain(_)) => true case _ => false }
+    return text.contains("is over") && text.contains(cause) && isConflict == text.contains("Deadlock")
 }
 
 @Test

@@ -37,8 +37,8 @@ pub func openPool(_ path: String, maxConnections: Int) -> Result<SqlitePool, sql
 pub class SqliteDb {
     let handle: SqliteHandle
     let turns: connections.Turns<sql.SqlError>
-    // Whether this belongs to a block inside a transaction or a savepoint.
-    let needsTransaction: Bool = false
+    // How deep in a transaction the block is that this belongs to.
+    let depth: Int = 0
 }
 
 // Shared by a connection and those that its blocks receive. The last one closes it.
@@ -135,8 +135,9 @@ impl SqliteDb {
     func block<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         self.turns.hold { held in
             let isOpen = held.run { .ok(self.handle.inTransaction()) }?
-            if isOpen && !self.needsTransaction { self.handle.watch.begins() }
-            let inner = SqliteDb(handle: self.handle, turns: held, needsTransaction: self.needsTransaction || isOpen)
+            if isOpen && self.depth == 0 { self.handle.watch.begins() }
+            let depth = if isOpen || self.depth > 0 { self.depth + 1 } else { 0 }
+            let inner = SqliteDb(handle: self.handle, turns: held, depth: depth)
             return inner.withLifetime(closeOnReturn: false, body)
         }
     }
@@ -149,7 +150,7 @@ impl SqliteDb {
         self.turns.run(refusing: refusing) {
             // Another task can close the connection while this one waits.
             if self.isClosed() { return .err(.closed) }
-            if !self.needsTransaction { return work() }
+            if self.depth == 0 { return work() }
             if !self.handle.inTransaction() { return .err(self.handle.watch.refusal()) }
             self.handle.watch.starts(sqlText)
             return work()
@@ -158,12 +159,12 @@ impl SqliteDb {
 
     // The same connection with turns for a loan.
     func copyFor(_ turns: connections.Turns<sql.SqlError>) -> SqliteDb {
-        SqliteDb(handle: self.handle, turns: turns, needsTransaction: self.needsTransaction)
+        SqliteDb(handle: self.handle, turns: turns, depth: self.depth)
     }
 
     // Notes how the statement ended. Only its own error can end the transaction.
     func noting<T>(_ result: Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if self.needsTransaction { self.handle.watch.ends(result.err()) }
+        if self.depth > 0 { self.handle.watch.ends(result.err()) }
         return result
     }
 
@@ -234,56 +235,20 @@ impl SqliteDb {
             pause = if pause < 8 { pause * 2 } else { 10 }
         }
     }
-
-    /// Runs `body` inside a named SQLite `SAVEPOINT`, releasing on `.ok` and
-    /// rolling back to the savepoint on `.err`.
-    pub func withSavepoint<T>(_ name: String, body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.block { connection in connection.savepoint(name, body) }
-    }
-
-    func savepoint<T>(_ name: String, _ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if self.isClosed() {
-            return .err(.closed)
-        }
-        let quoted = sql.SqlDialect.sqlite.quoteIdentifier(name)
-        let empty: [sql.SqlValue] = []
-        match self.execute(f"SAVEPOINT {quoted}", params: empty) {
-            case .ok(_) => {}
-            case let .err(e) => { return .err(.transaction(f"SAVEPOINT failed: {e}")) }
-        }
-        // `body` gets a connection that stops working before the savepoint ends.
-        let result = self.block(body)
-        match result {
-            case let .ok(v) => {
-                match self.ending(f"RELEASE SAVEPOINT {quoted}") {
-                    case .ok(_) => { return .ok(v) }
-                    case let .err(e) => {
-                        let _ = self.execute(f"ROLLBACK TO SAVEPOINT {quoted}", params: empty)
-                        let _ = self.execute(f"RELEASE SAVEPOINT {quoted}", params: empty)
-                        return .err(.transaction(f"RELEASE SAVEPOINT failed: {e}"))
-                    }
-                }
-            }
-            case let .err(e) => {
-                let _ = self.execute(f"ROLLBACK TO SAVEPOINT {quoted}", params: empty)
-                let _ = self.execute(f"RELEASE SAVEPOINT {quoted}", params: empty)
-                return .err(e)
-            }
-        }
-    }
 }
 
 impl SqliteDb {
     // SQLite calls a second BEGIN a syntax error. Say what the other databases say.
-    func starting(_ sqlText: String) -> Result<Void, sql.SqlError> {
-        let started = self.execute(sqlText, params: []).map { _ in () }
+    func starting(with first: String) -> Result<Void, sql.SqlError> {
+        let text = if self.depth == 0 { first } else { sql.beginStatement(at: self.depth, for: .sqlite) }
+        let started = self.execute(text, params: []).map { _ in () }
         if case .err(.syntax(_)) = started, self.handle.inTransaction() {
             return .err(.transaction("a transaction is already open on this connection"))
         }
         return started
     }
 
-    // Ends a transaction or savepoint, or says why there is none any more.
+    // Ends a transaction or a savepoint, or says why there is none any more.
     func ending(_ sqlText: String) -> Result<Void, sql.SqlError> {
         let bound = self.bind(sqlText, [])?
         return self.turns.run {
@@ -295,16 +260,18 @@ impl SqliteDb {
 }
 
 impl sql.SqlExecutor for SqliteDb {
-    func beginTransaction() -> Result<Void, sql.SqlError> { self.starting("BEGIN") }
+    func transactionDepth() -> Int { self.depth }
 
-    func commitTransaction() -> Result<Void, sql.SqlError> { self.ending("COMMIT") }
+    func beginTransaction() -> Result<Void, sql.SqlError> { self.starting(with: "BEGIN") }
+
+    func commitTransaction() -> Result<Void, sql.SqlError> { self.ending(sql.commitStatement(at: self.depth)) }
 
     // In a transaction many lists go to SQLite in one call. Elsewhere each one is stored on its
     // own, and a call that finds the file locked must not repeat those before it.
     func executeEach(_ sqlText: String, batch: [[sql.SqlValue]]) -> Result<Int, sql.SqlError> {
         if self.isClosed() { return .err(.closed) }
         let (native, place) = self.handle.statements.find(sqlText, for: .sqlite)?
-        let most = if self.needsTransaction { 256 } else { 1 }
+        let most = if self.depth > 0 { 256 } else { 1 }
         var total = 0
         var at = 0
         while at < batch.count {

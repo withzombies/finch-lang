@@ -50,6 +50,8 @@ pub class MockSqlDb {
     var history: [MockSqlCall]
     // While a `withRows` block runs.
     var isReading: Bool
+    var hasTransaction: Bool = false
+    var depth: Int = 0
 }
 
 impl MockSqlDb {
@@ -137,6 +139,20 @@ impl MockSqlDb {
         self.expectations = rest
         return matched
     }
+
+    func answer(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
+        match self.take(sqlText, params: params) {
+            case let .some(.exec(outcome)) => .ok(outcome)
+            case let .some(.rows(result)) => .ok(result.outcome())
+            case let .some(.rowsThenFailure(_, e)) => .err(e)
+            case let .some(.failure(e)) => .err(e)
+            case nil => if isTransactionControl(sqlText) {
+                .ok(ExecOutcome(rowsAffected: 0, lastInsertId: nil))
+            } else {
+                .err(.protocolError(f"MockSqlDb: unexpected statement: {sqlText}"))
+            }
+        }
+    }
 }
 
 impl SqlExecutor for MockSqlDb {
@@ -158,25 +174,25 @@ impl SqlExecutor for MockSqlDb {
     }
 
     func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (MockSqlDb) -> Result<T, E>) -> Result<T, E> {
-        body(self)
+        // Every block gets this same object, so the depth goes back afterwards.
+        let outer = self.depth
+        if outer > 0 || self.hasTransaction { self.depth = outer + 1 }
+        return scoped { body(self) } onExit: { self.depth = outer }
     }
+
+    func transactionDepth() -> Int { self.depth }
 
     func dialect() -> SqlDialect {
         self.mockDialect
     }
 
     func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
-        match self.take(sqlText, params: params) {
-            case let .some(.exec(outcome)) => .ok(outcome)
-            case let .some(.rows(result)) => .ok(result.outcome())
-            case let .some(.rowsThenFailure(_, e)) => .err(e)
-            case let .some(.failure(e)) => .err(e)
-            case nil => if isTransactionControl(sqlText) {
-                .ok(ExecOutcome(rowsAffected: 0, lastInsertId: nil))
-            } else {
-                .err(.protocolError(f"MockSqlDb: unexpected statement: {sqlText}"))
-            }
+        let result = self.answer(sqlText, params: params)
+        if result.isOk {
+            if sqlText == "COMMIT" || sqlText == "ROLLBACK" { self.hasTransaction = false }
+            if sqlText == self.mockDialect.beginStatement() { self.hasTransaction = true }
         }
+        return result
     }
 
     func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {

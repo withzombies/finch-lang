@@ -596,6 +596,12 @@ before each statement whether the database still has the transaction open, and o
 nothing. Implement `commitTransaction` with the same check. `sql.TransactionWatch` remembers
 the last statement and writes the error.
 
+`transactionDepth` is that mark as a number, and has no default. It is 0 outside a transaction.
+In `pinned`, ask whether a transaction is open. If so, the connection of the block is one deeper than
+yours. `sql.beginStatement(at:for:)` and `sql.commitStatement(at:)` give the text for each depth,
+which is `BEGIN` and `COMMIT` at 0 and a savepoint below. An executor that wraps another one returns
+the depth of that one. With a wrong 0, it would send `BEGIN` inside a transaction.
+
 An executor must implement `withRows` and `pinned` with `mapError:`. The short forms forward to
 them. Without your implementation both return an error, because reading everything first or
 changing the connection in a transaction would surprise the caller. In `pinned`,

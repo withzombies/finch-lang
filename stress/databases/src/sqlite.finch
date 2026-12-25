@@ -179,12 +179,12 @@ func liteSavepoints() -> Result<Void, String> {
     _ = run(db, "CREATE TABLE t (n INT)")?
     let result: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
         _ = sql.exec(tx, "INSERT INTO t VALUES (1)")?
-        let inner: Result<Int, sql.SqlError> = tx.withSavepoint("a b") { sp in
+        let inner: Result<Int, sql.SqlError> = sql.withTransaction(tx) { sp in
             _ = sql.exec(sp, "INSERT INTO t VALUES (2)")?
             return .err(.decode("inner"))
         }
         if inner != .err(.decode("inner")) { return .err(.decode("savepoint")) }
-        _ = tx.withSavepoint("c") { sp in sql.exec(sp, "INSERT INTO t VALUES (3)") }?
+        _ = sql.withTransaction(tx) { sp in sql.exec(sp, "INSERT INTO t VALUES (3)") }?
         return .ok(1)
     }
     same(result, .ok(1), "transaction")?

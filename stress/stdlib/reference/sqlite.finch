@@ -55,7 +55,7 @@ func aFailedSavepointLeavesTheOuterTransactionUsable() {
         #expect(conn.execBatch("CREATE TABLE spots (n INTEGER UNIQUE)").isOk)
         let saved: Result<Int, sql.SqlError> = sql.withTransaction(conn) { tx in
             let _ = tx.execute("INSERT INTO spots VALUES (4)", params: [])?
-            let failed = tx.withSavepoint("part") { inner in
+            let failed = sql.withTransaction(tx) { inner in
                 let _ = inner.execute("INSERT INTO spots VALUES (5)", params: [])?
                 return inner.execute("INSERT INTO spots VALUES (4)", params: [])
             }

@@ -67,6 +67,9 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("deferred constraint at commit") { pgDeferred(s) }
     report.check("deadlock and serialization failure") { pgConflicts(s) }
     report.check("ignored deadlock") { deadlock(.postgres, "") { kit.connect() } }
+    report.check("cancelled inner transaction") {
+        cancelledInside(done(kit.connect(), "connect")?, done(kit.connect(), "connect")?, words(.postgres), "inner_cancelled")
+    }
     report.check("a row that changed after the read") {
         staleRead("SET default_transaction_isolation = 'repeatable read'", refuses: true) { kit.connect() }
     }

@@ -44,6 +44,7 @@ pub struct SqlPool<D: SqlDriver & Send> where D.Connection: SqlExecutor, D.Failu
     /// The settings of every connection.
     pub let config: D.Config
     let pool: connections.Pool<D>
+    let depth: Int = 0
 }
 
 impl<D: SqlDriver & Send> SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
@@ -125,6 +126,8 @@ impl<D: SqlDriver & Send> SqlExecutor for SqlPool<D> where D.Connection: SqlExec
         self.pool.withConnection(for: sqlText) { conn in conn.query(sqlText, params: params) }
     }
 
+    func transactionDepth() -> Int { self.depth }
+
     func beginTransaction() -> Result<Void, SqlError> {
         self.pool.withConnection(for: "BEGIN") { conn in conn.beginTransaction() }
     }
@@ -158,7 +161,7 @@ impl<D: SqlDriver & Send> SqlExecutor for SqlPool<D> where D.Connection: SqlExec
     func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (SqlPool<D>) -> Result<T, E>) -> Result<T, E> {
         var own: E? = nil
         let result = self.pool.withConnection(for: "a transaction") { conn in conn.pinned { conn in
-            body(self.copy(pool: self.pool.lending(conn))).mapError { error -> SqlError in
+            body(self.copy(pool: self.pool.lending(conn), depth: conn.transactionDepth())).mapError { error -> SqlError in
                 own = .some(error)
                 return .closed
             }

@@ -46,12 +46,12 @@ func sqliteSavepointNestedCommitAndRollback() {
             #expect(db.execBatch("CREATE TABLE notes (v TEXT)").isOk)
             let txRes = sql.withTransaction(db, body: { tx in
                 let _ = tx.execute("INSERT INTO notes VALUES ('outer')", params: [])?
-                let innerFail: Result<Int, sql.SqlError> = tx.withSavepoint("sp_abort", body: { sp in
+                let innerFail: Result<Int, sql.SqlError> = sql.withTransaction(tx, body: { sp in
                     let _ = sp.execute("INSERT INTO notes VALUES ('rolled_back')", params: [])?
                     return .err(.server("nope"))
                 })
                 #expect(innerFail.isErr)
-                let innerOk = tx.withSavepoint("sp_keep", body: { sp in
+                let innerOk = sql.withTransaction(tx, body: { sp in
                     let _ = sp.execute("INSERT INTO notes VALUES ('kept')", params: [])?
                     return .ok(1)
                 })
@@ -378,11 +378,15 @@ func sqliteRefusesASecondTransactionOnOneConnection() {
 func beginsOnce<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let open = "a transaction is already open on this connection"
     _ = sql.exec(db, "CREATE TABLE once (n INT)")?
+    let twice = db.pinned { conn in
+        conn.beginTransaction()?
+        #expect(conn.beginTransaction() == .err(.transaction(open)))
+        return conn.rollbackTransaction()
+    }
+    #expect(twice.isOk)
     sql.withTransaction(db) { tx in
-        #expect(tx.beginTransaction() == .err(.transaction(open)))
-        let inner: Result<Void, sql.SqlError> = sql.withTransaction(tx) { _ in .ok(()) }
-        #expect(inner == .err(.transaction(f"BEGIN failed: {open}")))
-        // Both leave the first transaction as it was.
+        #expect(sql.exec(tx, "BEGIN") == .err(.syntax("cannot start a transaction within a transaction (SQLite error 1)")))
+        // It leaves the first transaction as it was.
         return sql.exec(tx, "INSERT INTO once VALUES (1)").map { _ in () }
     }?
     #expect(sql.queryOne(db, "SELECT count(*) AS n FROM once") { row in row.int("n") } == .ok(1))
@@ -419,7 +423,7 @@ func sqliteOtherTasksWaitForATransactionToEnd() -> Result<Void, sql.SqlError> {
     tasks.sleep(time.Duration.milliseconds(20))
     // These wait, so the failed transaction cannot take them with it.
     par let single = sql.exec(db, "INSERT INTO t VALUES (10)")
-    par let nested = db.withSavepoint("s") { inner in sql.exec(inner, "INSERT INTO t VALUES (20)") }
+    par let nested = sql.withTransaction(db) { inner in sql.exec(inner, "INSERT INTO t VALUES (20)") }
     #expect(failed == .err(.decode("undo")))
     #expect(single.isOk && nested.isOk)
     #expect(sql.queryOne(db, "SELECT sum(n) AS n FROM t") { row in row.int("n") } == .ok(30))
@@ -442,14 +446,14 @@ func sqliteDeferredConstraintKeepsItsCaseAtCommit() {
 // Two tasks of one transaction. Whatever a block answers has to be true afterwards.
 @Test
 func sqliteSavepointsOfTwoTasksTakeTurns() -> Result<Void, sql.SqlError> {
-    for name in ["a", "b"] {
+    for _ in 0..<2 {
         let db = inMemory()?
         _ = db.execBatch("CREATE TABLE t (n INT)")?
         let steps = SavepointSteps()
         sql.withTransaction(db) { tx in
             withScope { scope in
                 scope.spawn {
-                    let failed = tx.withSavepoint("a") { inner in
+                    let failed = sql.withTransaction(tx) { inner in
                         _ = sql.exec(inner, "INSERT INTO t VALUES (1)")?
                         // The second task now asks for its savepoint, and gets it only without the repair.
                         _ = steps.reached.add(1)
@@ -462,7 +466,7 @@ func sqliteSavepointsOfTwoTasksTakeTurns() -> Result<Void, sql.SqlError> {
                 }
                 while steps.reached.read() < 1 { tasks.yieldNow() }
                 _ = steps.reached.add(1)
-                let kept = tx.withSavepoint(name) { inner in
+                let kept = sql.withTransaction(tx) { inner in
                     _ = sql.exec(inner, "INSERT INTO t VALUES (2)")?
                     // Without the repair, let the first task undo its savepoint now.
                     for _ in 0..<5000 { if steps.failed.read() == 0 { tasks.yieldNow() } }
@@ -483,7 +487,7 @@ class SavepointSteps {
 }
 
 @Test
-func sqliteOuterConnectionIsRefusedInsideASavepoint() -> Result<Void, sql.SqlError> {
+func sqliteOuterConnectionIsRefusedInsideAnInnerBlock() -> Result<Void, sql.SqlError> {
     let db = inMemory()?
     _ = db.execBatch("CREATE TABLE t (n INT)")?
     let refused = { (result: Result<sql.ExecOutcome, sql.SqlError>) -> Bool in
@@ -494,11 +498,11 @@ func sqliteOuterConnectionIsRefusedInsideASavepoint() -> Result<Void, sql.SqlErr
         }
     }
     sql.withTransaction(db) { tx in
-        let failed = tx.withSavepoint("s") { inner in
+        let failed = sql.withTransaction(tx) { inner in
             par let child = sql.exec(tx, "INSERT INTO t VALUES (1)")
             #expect(refused(sql.exec(tx, "INSERT INTO t VALUES (2)")) && refused(child))
             #expect(refused(sql.exec(db, "INSERT INTO t VALUES (3)")))
-            let deep = inner.withSavepoint("s") { deepest in
+            let deep = sql.withTransaction(inner) { deepest in
                 #expect(refused(sql.exec(inner, "INSERT INTO t VALUES (4)")) && refused(sql.exec(tx, "INSERT INTO t VALUES (5)")))
                 return sql.exec(deepest, "INSERT INTO t VALUES (6)")
             }
@@ -508,7 +512,7 @@ func sqliteOuterConnectionIsRefusedInsideASavepoint() -> Result<Void, sql.SqlErr
         #expect(failed == .err(.closed))
         // Rows that are open belong to the turn of the block around them.
         let rows = tx.withRows("SELECT 1 AS n UNION SELECT 2", params: []) { rows -> Result<Int, sql.SqlError> in
-            let inside = tx.withSavepoint("r") { inner in sql.exec(inner, "INSERT INTO t VALUES (8)") }
+            let inside = sql.withTransaction(tx) { inner in sql.exec(inner, "INSERT INTO t VALUES (8)") }
             #expect(inside.isErr)
             return .ok(1)
         }
@@ -517,5 +521,40 @@ func sqliteOuterConnectionIsRefusedInsideASavepoint() -> Result<Void, sql.SqlErr
         return .ok(())
     }?
     #expect(sql.queryAll(db, "SELECT n FROM t") { row in row.intAt(0) } == .ok([9]))
+    return .ok(())
+}
+
+@Test
+func sqliteAnInnerBlockIsAPartOfTheTransaction() -> Result<Void, sql.SqlError> {
+    var seen: [Int] = []
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (n INT)")?
+    // What an inner block keeps goes with the transaction.
+    let undone: Result<Int, sql.SqlError> = sql.withTransaction(db, outermost: true) { tx in
+        seen = seen.appending(tx.transactionDepth())
+        _ = sql.withTransaction(tx) { inner in
+            seen = seen.appending(inner.transactionDepth())
+            return sql.exec(inner, "INSERT INTO t VALUES (1)")
+        }?
+        return .err(.closed)
+    }
+    #expect(undone == .err(.closed) && db.transactionDepth() == 0)
+    #expect(seen.count == 2 && 0 < seen[0] && seen[0] < seen[1])
+    let refused = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "INSERT INTO t VALUES (2)")?
+        // The block does not run, and the transaction goes on.
+        let last = sql.withTransaction(tx, outermost: true) { inner in sql.exec(inner, "INSERT INTO t VALUES (3)") }
+        #expect(match last { case let .err(.transaction(why)) => why.contains("outermost") case _ => false })
+        return .ok(())
+    }
+    #expect(refused.isOk)
+    // A transaction that the program began by hand is one too.
+    let byHand = db.pinned { conn in
+        _ = sql.exec(conn, "BEGIN")?
+        _ = sql.withTransaction(conn) { tx in sql.exec(tx, "INSERT INTO t VALUES (4)") }?
+        return sql.exec(conn, "ROLLBACK")
+    }
+    #expect(byHand.isOk)
+    #expect(sql.queryAll(db, "SELECT n FROM t") { row in row.intAt(0) } == .ok([2]))
     return .ok(())
 }

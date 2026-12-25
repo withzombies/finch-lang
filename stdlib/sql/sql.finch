@@ -65,15 +65,27 @@ pub trait SqlExecutor {
     func pinned<T>(_ body: (Self) -> Result<T, SqlError>) -> Result<T, SqlError> {
         self.pinned(mapError: { e in e }, body)
     }
-    /// Starts a transaction. A connection that already has one returns `.transaction`,
-    /// because an inner `COMMIT` would end the outer transaction.
+    /// 0 outside a transaction. If one is open, `pinned` lends an executor that is one deeper
+    /// than this one, so every block has a savepoint with a name of its own. An executor that
+    /// wraps another returns the depth of that one.
+    func transactionDepth() -> Int
+    /// Starts a transaction, or a savepoint in a deeper block. A connection returns
+    /// `.transaction` if a program has begun one by hand on this same executor.
     func beginTransaction() -> Result<Void, SqlError> {
-        self.execute(self.dialect().beginStatement(), params: []).map { _ in () }
+        self.execute(beginStatement(at: self.transactionDepth(), for: self.dialect()), params: []).map { _ in () }
     }
     /// Commits the open transaction. `.ok` means that the server stored the work. A driver
-    /// returns `.transaction` if none is open any more. See `TransactionWatch`.
+    /// returns `.transaction` if none is open any more. See `TransactionWatch`. In a deeper
+    /// block this keeps the work since its savepoint as a part of the transaction.
     func commitTransaction() -> Result<Void, SqlError> {
-        self.execute("COMMIT", params: []).map { _ in () }
+        self.execute(commitStatement(at: self.transactionDepth()), params: []).map { _ in () }
+    }
+    /// Undoes the transaction, or in a deeper block the work since its savepoint.
+    func rollbackTransaction() -> Result<Void, SqlError> {
+        let depth = self.transactionDepth()
+        if depth == 0 { return self.execute("ROLLBACK", params: []).map { _ in () } }
+        _ = self.execute(f"ROLLBACK TO SAVEPOINT {savepoint(depth)}", params: [])?
+        return self.execute(commitStatement(at: depth), params: []).map { _ in () }
     }
 }
 
@@ -180,29 +192,38 @@ pub func queryOptional<DB: SqlExecutor, T>(
 }
 
 /// Runs `body` inside `BEGIN` ... `COMMIT`, rolling back automatically when `body`
-/// returns `.err`. Pools pin a single connection for the whole transaction. Transactions
-/// do not nest: a second one on the same connection returns `.transaction`. A failed
-/// `COMMIT` is `.transaction` too, except for a deferred constraint, which is `.constraint`.
+/// returns `.err`. Pools pin a single connection for the whole transaction.
+///
+/// If `db` is in a transaction already, `body` becomes a part of it. `.err` then undoes only
+/// this block, and the work of `.ok` is stored when the outer transaction commits. If
+/// something must follow the commit, such as a mail, ask for `outermost: true`. That returns
+/// `.transaction` inside another transaction and does not run `body`.
 ///
 /// Use the argument of `body` for every statement, also in child tasks. Inside the block
 /// `db` returns `.transaction`, and so does the argument once the block has ended.
 ///
 /// A database can end a transaction by itself, for example after a deadlock. The argument
-/// then refuses every later statement with `.transaction`, and so does the commit.
-pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, SqlError>) -> Result<T, SqlError> {
-    withTransaction(db, mapError: { e in e }, body: body)
+/// then refuses every later statement, and so does the commit. The error has the case of its
+/// cause if that is `.tryAgain` or `.lockTimeout`, and otherwise it is `.transaction`.
+pub func withTransaction<DB: SqlExecutor, T>(
+    _ db: DB, outermost: Bool = false, body: (DB) -> Result<T, SqlError>
+) -> Result<T, SqlError> {
+    withTransaction(db, outermost: outermost, mapError: { e in e }, body: body)
 }
 
 /// Like the other `withTransaction`, for a block with its own error type. `mapError` turns the
 /// errors of the transaction itself into that type. An error of `body` stays as it is.
 pub func withTransaction<DB: SqlExecutor, T, E>(
-    _ db: DB, mapError: ((SqlError) -> E) & Send, body: (DB) -> Result<T, E>
+    _ db: DB, outermost: Bool = false, mapError: ((SqlError) -> E) & Send, body: (DB) -> Result<T, E>
 ) -> Result<T, E> {
     db.pinned(mapError: mapError) { conn in
-        let empty: [SqlValue] = []
+        let isInner = conn.transactionDepth() > 0
+        if outermost && isInner {
+            return .err(mapError(.transaction("this block asked for `outermost: true`, but a transaction is already open")))
+        }
         match conn.beginTransaction() {
             case .ok(_) => {}
-            case let .err(e) => { return .err(mapError(failed("BEGIN", e))) }
+            case let .err(e) => { return .err(mapError(failed(if isInner { "SAVEPOINT" } else { "BEGIN" }, e))) }
         }
         // The argument of `body` ends here, before COMMIT. A statement of a late task that
         // still waits for its turn would otherwise run after the transaction.
@@ -212,13 +233,13 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
                 match conn.commitTransaction() {
                     case .ok(_) => { return .ok(value) }
                     case let .err(e) => {
-                        let _ = conn.execute("ROLLBACK", params: empty)
-                        return .err(mapError(failed("COMMIT", e)))
+                        _ = conn.rollbackTransaction()
+                        return .err(mapError(failed(if isInner { "RELEASE SAVEPOINT" } else { "COMMIT" }, e)))
                     }
                 }
             }
             case let .err(e) => {
-                let _ = conn.execute("ROLLBACK", params: empty)
+                _ = conn.rollbackTransaction()
                 return .err(e)
             }
         }

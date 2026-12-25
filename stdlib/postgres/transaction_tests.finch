@@ -128,7 +128,7 @@ func pgBlockNamesTheStatementThatLostItsTransaction() {
         }
         let why = "COMMIT failed: the transaction of this block is over, so nothing was sent; it ended when this statement failed: " +
             "UPDATE a: conflict with another transaction: deadlock detected (SQLSTATE 40P01)"
-        #expect(aborted == .err(.transaction(why)))
+        #expect(aborted == .err(.tryAgain(why)))
         let ended = sql.withTransaction(db) { tx in
             _ = sql.exec(tx, "COMMIT")?
             return sql.exec(tx, "UPDATE b")

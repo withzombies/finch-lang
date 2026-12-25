@@ -1,8 +1,11 @@
 // Batches, and transactions that the database ends by itself. Nothing that the block does afterwards may be
 // stored, and the call must not return `.ok`.
 
-func isLost<T>(_ result: Result<T, sql.SqlError>, _ cause: String, _ what: String) -> Result<Void, String> {
-    let text = fails(result, "transaction", what)?
+/// The transaction is over. The error has the case `kind`, which a repeat depends on.
+func isLost<T>(
+    _ result: Result<T, sql.SqlError>, _ cause: String, _ what: String, kind: String = "transaction"
+) -> Result<Void, String> {
+    let text = fails(result, kind, what)?
     return that(text.contains("is over") && text.contains(cause), f"{what}: {text}")
 }
 
@@ -47,13 +50,38 @@ func deadlock<DB: sql.SqlExecutor & Send>(
     that(won == 1, f"one transaction wins: {results!r}")?
     for result in results {
         if result.isOk { continue }
-        isLost(result, if dialect == .mysql { "1213" } else { "40P01" }, "the victim")?
+        isLost(result, if dialect == .mysql { "1213" } else { "40P01" }, "the victim", kind: "tryAgain")?
     }
     let stored = done(sql.queryAll(admin, "SELECT n FROM deadlocked ORDER BY id") { row in row.int("n") }, "stored")?
     same(stored, [1, 1, 0], "stored by the winner only")?
     _ = run(admin, "DROP TABLE deadlocked")?
     alive(one, "a deadlock")?
     return alive(two, "a deadlock")
+}
+
+/// `CREATE TABLE` stores everything at once, also the work of the block around it.
+func myCommitsInside(_ kit: MyKit) -> Result<Void, String> {
+    let db = done(kit.connect(), "connect")?
+    for keeps in [true, false] {
+        for table in ["commits_a", "commits_b"] { _ = run(db, f"DROP TABLE IF EXISTS {table}")? }
+        _ = run(db, "CREATE TABLE commits_a (n INT)")?
+        let inside = Mutex<Bool>(false)
+        let outer = sql.withTransaction(db) { tx in
+            _ = sql.exec(tx, "INSERT INTO commits_a VALUES (1)")?
+            let inner = sql.withTransaction(tx) { inner in
+                _ = sql.exec(inner, "CREATE TABLE commits_b (n INT)")?
+                return if keeps { .ok(1) } else { .err(.closed) }
+            }
+            _ = inside.update { _ in inner.isOk == keeps }
+            return .ok(1)
+        }
+        that(inside.read(), "the inner block")?
+        // Nothing is lost if all of it was to be kept. Otherwise the outer block must not claim success.
+        same(outer.isOk, keeps, f"the outer block {outer!r}")?
+        alive(db, "a commit inside")?
+    }
+    for table in ["commits_a", "commits_b"] { _ = run(db, f"DROP TABLE {table}")? }
+    return .ok(())
 }
 
 /// Both read a row, and the other one writes it first.
@@ -122,7 +150,7 @@ func myLockTimeout(_ kit: MyKit) -> Result<Void, String> {
             _ = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 3")
             return .ok(1)
         }
-        let checked = if endsAll { isLost(result, "1205", "after a lock timeout") } else { same(result, .ok(1), "after a lock timeout") }
+        let checked = if endsAll { isLost(result, "1205", "after a lock timeout", kind: "lockTimeout") } else { same(result, .ok(1), "after a lock timeout") }
         _ = outcome.update { _ in checked }
         return .ok(())
     }

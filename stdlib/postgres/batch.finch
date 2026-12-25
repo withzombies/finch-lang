@@ -25,7 +25,7 @@ impl PostgresConn {
             let group = batch.slice(at..<end)
             total += self.statement(sqlText) { wire in
                 match self.nativeStatement(sqlText) {
-                    case let .ok(native) => wire.runGroup(native, group, together: self.needsTransaction)
+                    case let .ok(native) => wire.runGroup(native, group, together: self.depth > 0)
                     case let .err(refused) => .ok(.refused(refused))
                 }
             }?

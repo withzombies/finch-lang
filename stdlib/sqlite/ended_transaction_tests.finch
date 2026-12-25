@@ -81,19 +81,18 @@ func sqliteRefusesStatementsAfterTheDatabaseEndedTheTransaction() -> Result<Void
 func sqliteSavepointFollowsTheSameRule() -> Result<Void, sql.SqlError> {
     let db = inMemory()?
     _ = db.execBatch("CREATE TABLE birds (name TEXT UNIQUE); INSERT INTO birds VALUES ('old')")?
-    // A savepoint outside a transaction begins one.
-    let alone = db.withSavepoint("s") { held in
+    let alone = sql.withTransaction(db) { held in
         _ = insertBird(held, "first")?
         endsByConflict(held)
         #expect(isOver(insertBird(held, "second"), "UNIQUE"))
-        #expect(isOver(held.withSavepoint("t") { inner in insertBird(inner, "inner") }, "UNIQUE"))
+        #expect(isOver(sql.withTransaction(held) { inner in insertBird(inner, "inner") }, "UNIQUE"))
         #expect(isOver(held.execBatch("INSERT INTO birds VALUES ('batch')"), "UNIQUE"))
         return .ok(1)
     }
     #expect(isOver(alone, "UNIQUE") && birdsOf(db) == .ok(["old"]))
     // Inside a transaction it takes the whole transaction with it.
     let inside = sql.withTransaction(db) { tx in
-        let lost = tx.withSavepoint("s") { held in
+        let lost = sql.withTransaction(tx) { held in
             endsByConflict(held)
             return .ok(1)
         }

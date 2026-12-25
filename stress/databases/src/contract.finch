@@ -434,22 +434,85 @@ func transactions<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) ->
     return alive(db, "the transactions")
 }
 
-/// A second BEGIN would commit the outer work (MySQL) or let the inner COMMIT
-/// do it (PostgreSQL), so the outer rollback could no longer undo it.
-func nestedTransaction<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+/// Blocks inside blocks. Each one stands or falls alone, and all of them with the outermost.
+func nestedTransaction<DB: sql.SqlExecutor & Send>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
     _ = run(db, f"DROP TABLE IF EXISTS {table}")?
     _ = run(db, f"CREATE TABLE {table} (id {w.key})")?
-    let outer: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (1)")?
-        let inner = sql.withTransaction(tx) { again in sql.exec(again, f"INSERT INTO {table} VALUES (2)") }
-        if let error = inner.err() { return .err(error) }
+    let add = { (conn: DB, n: Int) -> Result<Void, sql.SqlError> in
+        sql.exec(conn, f"INSERT INTO {table} VALUES ({n})").map { _ in () }
+    }
+    let rows = { () -> Result<[Int], String> in
+        done(sql.queryAll(db, f"SELECT id FROM {table} ORDER BY id") { row in row.intAt(0) }, "rows")
+    }
+    var notes: [String] = []
+    let note = { (what: String, isRight: Bool) -> Void in if !isRight { notes = notes.appending(what) } }
+    let kept = sql.withTransaction(db, outermost: true) { tx in
+        add(tx, 1)?
+        // A failed statement ends only its own block, also on PostgreSQL.
+        let twice = sql.withTransaction(tx) { inner in
+            add(inner, 2)?
+            return add(inner, 1)
+        }
+        note(f"a duplicate: {twice!r}", match twice { case .err(.constraint(_)) => true case _ => false })
+        let deep: Result<Void, sql.SqlError> = sql.withTransaction(tx) { inner in
+            sql.withTransaction(inner) { deepest in add(deepest, 3) }?
+            note("the outer executor", add(tx, 9).isErr)
+            return .err(.closed)
+        }
+        note(f"the block's own error: {deep!r}", deep == .err(.closed))
+        sql.withTransaction(tx) { inner in
+            add(inner, 4)?
+            let lost: Result<Void, sql.SqlError> = sql.withTransaction(inner) { deepest in add(deepest, 5).andThen { _ in .err(.closed) } }
+            note(f"the deepest: {lost!r}", lost == .err(.closed))
+            return add(inner, 6)
+        }?
+        // An error that a block hides. PostgreSQL can store none of its work.
+        let hidden = sql.withTransaction(tx) { inner in
+            _ = add(inner, 1)
+            return .ok(())
+        }
+        note(f"a hidden error: {hidden!r}", hidden.isOk != (tx.dialect() == .postgres))
+        let last = sql.withTransaction(tx, outermost: true) { inner in add(inner, 7) }
+        note(f"outermost: {last!r}", match last { case .err(.transaction(_)) => true case _ => false })
+        // Two tasks take turns.
+        let both = [10, 11].parMapOrdered { n in
+            sql.withTransaction(tx) { inner in add(inner, n).andThen { _ -> Result<Int, sql.SqlError> in if n == 10 { .err(.closed) } else { .ok(n) } } }
+        }
+        note(f"two tasks: {both!r}", both == [.err(.closed), .ok(11)])
+        return add(tx, 8)
+    }
+    that(kept.isOk, f"the outer block: {kept!r}")?
+    same(notes, [], "inside")?
+    same(rows()?, [1, 4, 6, 8, 11], "rows")?
+    let undone: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+        sql.withTransaction(tx) { inner in add(inner, 20) }?
         return .err(.decode("undo everything"))
     }
-    that(outer.isErr, "the outer block")?
-    same(one(db, f"SELECT COUNT(*) FROM {table}")?, .int(0), "rows after the outer rollback")?
-    _ = fails(outer, "transaction", "a nested transaction")?
+    same(undone, .err(.decode("undo everything")), "the outer error")?
+    same(rows()?, [1, 4, 6, 8, 11], "rows after the outer rollback")?
     _ = run(db, f"DROP TABLE {table}")?
-    return alive(db, "a nested transaction")
+    return alive(db, "nested transactions")
+}
+
+/// The work of a cancelled inner block must not be stored by the block around it.
+func cancelledInside<DB: sql.SqlExecutor & Send>(_ db: DB, _ watcher: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    _ = run(watcher, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(watcher, f"CREATE TABLE {table} (id {w.key})")?
+    let outer = sql.withTransaction(db) { tx in
+        let late = tasks.withTimeout(time.Duration.milliseconds(100)) {
+            sql.withTransaction(tx) { inner in
+                _ = sql.exec(inner, f"INSERT INTO {table} VALUES (1)")?
+                tasks.sleep(time.Duration.seconds(5))
+                return .ok(1)
+            }
+        }
+        if late != .err(.expired) { return .err(.decode(f"{late!r}")) }
+        return .ok(1)
+    }
+    that(outer.isErr, f"the outer block: {outer!r}")?
+    same(one(watcher, f"SELECT COUNT(*) FROM {table}")?, .int(0), "rows")?
+    _ = run(watcher, f"DROP TABLE {table}")?
+    return .ok(())
 }
 
 /// PostgreSQL answers COMMIT with ROLLBACK after any error. Success must mean

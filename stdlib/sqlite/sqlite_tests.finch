@@ -50,8 +50,8 @@ func sqliteUseStillClosesIfTheTaskIsCancelled() {
 }
 
 @Test
-func cancelledTransactionAndSavepointCannotCommitThroughAnAlias() {
-    for savepoint in [true, false] {
+func cancelledTransactionsAndInnerOnesCannotCommitThroughAnAlias() {
+    for isInner in [true, false] {
         guard case let .ok(db) = inMemory() else {
             #expect(false)
             return
@@ -65,7 +65,7 @@ func cancelledTransactionAndSavepointCannotCommitThroughAnAlias() {
                 tasks.sleep(time.Duration.seconds(5))
                 return .ok(1)
             }
-            if savepoint { return db.withSavepoint("batch", body: change) }
+            if isInner { return sql.withTransaction(db) { tx in sql.withTransaction(tx, body: change) } }
             return sql.withTransaction(db, body: change)
         }
         #expect(timed == .err(.expired) && started)

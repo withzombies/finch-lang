@@ -81,6 +81,10 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("ignored deadlock on a pool") { deadlock(.mysql, "") { .ok(kit.make(1)) } }
     report.check("ignored deadlock without autocommit") { deadlock(.mysql, "SET autocommit = 0") { kit.connect() } }
     report.check("ignored lock timeout") { myLockTimeout(kit) }
+    report.check("cancelled inner transaction") {
+        cancelledInside(done(kit.connect(), "connect")?, done(kit.connect(), "connect")?, words(.mysql), "inner_cancelled")
+    }
+    report.check("statements that commit inside") { myCommitsInside(kit) }
     report.check("a row that changed after the read") {
         let db = done(kit.connect(), "connect")?
         // MariaDB refuses the write if this is on. MySQL has no such setting and overwrites.
