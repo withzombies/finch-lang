@@ -1,10 +1,22 @@
 # RFC — Defaults and constants that hold whole values
 
-**Status** — Accepted on 24 December 2026, being built. Ryan answered questions 61 to 64 with yes.
-Steps 1 and 2 of [the plan](#plan) are built. Steps 3 and 4 are not.
-Step 3 keeps its stop condition: it ends if ordinary counting gets slower. *Today* describes the compiler at `2704fca6` and the
-source at `70462fb6` (December 2026). Examples marked `ignore` show the proposed syntax and
-do not compile. Messages under *Today* were seen. Messages under *Proposed* are drafts.
+**Status** — Implemented. Ryan accepted it on 24 December 2026 and answered questions 61 to 64
+with yes. The guide says [what a constant can hold](../../../guide/src/actors-locks-and-cleanup.md#what-a-constant-can-hold)
+and describes [constants of a type](../../../guide/src/structs-and-classes.md#constants-of-a-type-with-static-let).
+*Today* describes the compiler at `2704fca6` and the source at `70462fb6` (December 2026).
+Examples marked `ignore` show the proposed syntax. Messages under *Today* were seen. Messages
+under *Proposed* are drafts.
+
+**Different from the text:** a text literal is data in the program file, so nothing makes it. A
+list or dictionary that is a default is one object too, not only one with a name. Lists inside a
+constant belong to it and get no slot of their own. Equal constants of one type share an object.
+In the library, `asn1` and `encoding` had no tables to replace. The static header tables of
+HTTP/2 and HTTP/3 did, and are constants now.
+
+**Measured** on Linux arm64 with 10 cores, medians. Five runs in turn for counting: an object of
+one task 3.26 ns before and 3.21 after, a shared object 5.28 both times, a text literal 4.43 and
+1.86. Three runs for reading one element of a constant list: 1.39 ns with one task and 1.48 for
+each of 8. A list in a local variable goes from 0.93 to 0.99 in the same way.
 
 ## Summary
 
@@ -100,7 +112,7 @@ only one is written down.
 
 ### How often it matters
 
-We counted in `stdlib/`, `examples/` and `stress/` at `70462fb6`, and in Wisps, a private
+We counted in `stdlib/`, `examples/` and `stress/` at `70462fb6`, and in Wisps, a
 web framework with two applications (`172e7d7`, 349 files). A script split the source into
 words, without comments and text, and looked at declarations and calls. It does not know
 types. It matches cases and structs by name, so read the numbers as close, not exact.
@@ -518,7 +530,7 @@ first use makes it and publishes it, as for module atomics now. If two tasks com
 same time, one copy is thrown away. That is harmless, because both are equal and making one
 has no effects. Nobody waits. Memory is bounded by the text of the program.
 
-All tasks would then share one reference count, and [shared counts are slow](shared-object-calls.md).
+All tasks would then share one reference count, and [shared counts are slow](../open/shared-object-calls.md).
 So these objects need a mark that says *never count this*. An edit makes a copy, as for each
 shared list. This is a change of the object header and the riskiest part. It is a step of
 its own. Until then, large values are allowed only as *defaults*. There building the value at
@@ -667,10 +679,10 @@ The sizes are guesses from reading the code.
 
 | Step | Work | Go on if |
 | --- | --- | --- |
-| 1. Constants in defaults | Lists, dictionaries, structs and enum cases as defaults of struct fields and parameters. Better reasons in `E0301`. Correct the guide about classes, and refuse a class default that makes its own class. About a week. | The shared list of expressions passes. The nine functions that add only `Limits()` and the like can go. |
-| 2. Enum defaults | Parser, matcher, `Decode`, package data and tools. With it `static let` for numbers, text, tuples, small structs and enum cases, without lists and dictionaries. A few days after step 1. | Old messages decode, and every pattern error points at its pattern. |
-| 3. One object for each constant | The mark in the object header, for text first, since every program has it. The repair of text literals, which has started on its own, may bring the part for text earlier. One to two weeks with the proofs. | Ordinary programs are not slower, and reads with 8 tasks are as fast for each task as with one. |
-| 4. Lists and dictionaries in module-level `let` and `static let` | Both together, with one evaluator. A few days. | `asn1` and `encoding` read better with it. Then decide which functions of the library change. |
+| 1. Constants in defaults | *Done.* Lists, dictionaries, structs and enum cases as defaults of struct fields and parameters. Better reasons in `E0301`. Correct the guide about classes, and refuse a class default that makes its own class. About a week. | The shared list of expressions passes. The nine functions that add only `Limits()` and the like can go. |
+| 2. Enum defaults | *Done.* Parser, matcher, `Decode`, package data and tools. With it `static let` for numbers, text, tuples, small structs and enum cases, without lists and dictionaries. A few days after step 1. | Old messages decode, and every pattern error points at its pattern. |
+| 3. One object for each constant | *Done.* The mark in the object header, for text first, since every program has it. The repair of text literals, which has started on its own, may bring the part for text earlier. One to two weeks with the proofs. | Ordinary programs are not slower, and reads with 8 tasks are as fast for each task as with one. |
+| 4. Lists and dictionaries in module-level `let` and `static let` | *Done.* Both together, with one evaluator. A few days. | `asn1` and `encoding` read better with it. Then decide which functions of the library change. |
 
 `static let` with numbers, text and small structs does not need step 3, so it is part of step 2.
 
@@ -740,7 +752,7 @@ The step sizes are guesses. Prior art was read on the web, except where it says
   [enums](../../../guide/src/enums-and-matching.md),
   [decoding rules](../../../guide/src/json-and-rust-interop.md#strict-decoding-rules-json) and
   [module-level state](../../../guide/src/actors-locks-and-cleanup.md#module-level-state-rules) in the guide.
-- [Passing shared objects](shared-object-calls.md), on the cost of shared counts.
+- [Passing shared objects](../open/shared-object-calls.md), on the cost of shared counts.
 - [`constants.rs`](../../../crates/finch-sema/src/infer/constants.rs),
   [`bindings.rs`](../../../crates/finch-sema/src/infer/constants/bindings.rs),
   [`isolation.rs`](../../../crates/finch-sema/src/isolation.rs) and

@@ -261,7 +261,7 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 - `finch vendor`, which puts the stored copies into the project, for repositories that may vanish.
 - `finch install --git`, so that `wisp new` can be had without a checkout or a download page.
 - The hash of each packed file, made at build time, so that `StaticFiles` need not hash on every request.
-- Large constants that are never copied, as step 3 of [Finch's RFC on constants](../open/declaration-values.md) plans, would let `readBytes` hand out packed bytes without a copy.
+- Large constants that are never copied, as step 3 of [Finch's RFC on constants](declaration-values.md) plans, would let `readBytes` hand out packed bytes without a copy.
 
 ## What was checked
 
