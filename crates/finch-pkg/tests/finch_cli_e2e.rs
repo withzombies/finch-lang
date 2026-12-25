@@ -833,7 +833,14 @@ fn a_new_build_of_the_tool_compiles_every_package_again() {
     })
     .expect("locate runtime");
     let tool = root.join("installed-finch");
-    fs::copy(finch_bin(), &tool).expect("install the tool");
+    // Another test can start a process while a file is open for writing here,
+    // and that process then holds it too. Linux runs no program that somebody
+    // can write, so a separate process makes the copies.
+    let install = |to: &Path| {
+        let status = Command::new("cp").arg(finch_bin()).arg(to).status();
+        assert!(status.expect("run cp").success());
+    };
+    install(&tool);
     write_sample_package(root, "main.finch", "func main() { print(42) }");
     let build = |expected: &str| {
         let out = Command::new(&tool)
@@ -850,7 +857,7 @@ fn a_new_build_of_the_tool_compiles_every_package_again() {
     build("Compiling sample");
     build("Fresh sample");
     let replacement = root.join("next-finch");
-    fs::copy(finch_bin(), &replacement).expect("build the tool again");
+    install(&replacement);
     fs::rename(replacement, &tool).expect("replace the tool");
     build("Compiling sample");
     build("Fresh sample");
