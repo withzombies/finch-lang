@@ -11,7 +11,11 @@ func fileNames(_ folder: String) -> [String] {
 func sizeOf(_ path: String) -> Int { fs.metadata(path).map { found in found.size }.unwrapOr(-1) }
 
 func isConnectionError<T>(_ result: Result<T, sql.SqlError>, _ text: String) -> Bool {
-    if case let .err(.connection(problem)) = result { problem.contains(text) } else { false }
+    if case let .err(.connection(problem)) = result {
+        problem.contains(text)
+    } else {
+        false
+    }
 }
 
 // https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1509
@@ -150,7 +154,11 @@ func sqliteAttachedDatabaseIsAPartOfTheTransaction() -> Result<Void, sql.SqlErro
                 return if isKept { .ok(1) } else { .err(.decode("undo")) }
             }
             #expect(result.isOk == isKept)
-            #expect(cellsOf(db, counts) == .ok([[.int(if isKept { 2 } else { 1 }), .int(if isKept { 3 } else { 2 })]]))
+            #expect(cellsOf(db, counts) == .ok([[.int(if isKept { 2 } else { 1 }), .int(if isKept {
+                3
+            } else {
+                2
+            })]]))
         }
         _ = db.execBatch("DETACH other")?
         #expect(cellsOf(db, counts) == .err(.syntax("no such table: far (SQLite error 1)")))
@@ -220,7 +228,7 @@ func sqliteMemoryDatabaseCanUseAndMakeRealFiles() -> Result<Void, sql.SqlError> 
 // https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/31.database.checkpoint.js#L36
 // https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/41.at-exit.js#L28
 @Test
-func sqliteWalIsEmptiedByACheckpointAndGoneAfterTheLastClose() -> Result<Void, sql.SqlError> {
+func sqliteWalIsEmptiedByACheckpointAndByTheLastClose() -> Result<Void, sql.SqlError> {
     inFolder { folder in
         let path = f"{folder}/a.db"
         let db = open(path)?
@@ -235,10 +243,11 @@ func sqliteWalIsEmptiedByACheckpointAndGoneAfterTheLastClose() -> Result<Void, s
         #expect(sizeOf(f"{path}-wal") == 0)
         #expect(db.execute("INSERT INTO t VALUES (2)", params: []).isOk)
         db.close()
-        #expect(fileNames(folder) == ["a.db", "a.db-shm", "a.db-wal"])
+        #expect(sizeOf(f"{path}-wal") > 0)
         other.close()
-        #expect(fileNames(folder) == ["a.db"])
-        #expect(cellsOf(open(path)?, "SELECT n FROM t") == .ok([[.int(1)], [.int(2)]]))
+        // The file has everything without its WAL, which macOS leaves behind.
+        #expect(fs.copyFile(from: path, to: f"{folder}/moved.db").isOk)
+        #expect(cellsOf(open(f"{folder}/moved.db")?, "SELECT n FROM t") == .ok([[.int(1)], [.int(2)]]))
         return .ok(())
     }
 }

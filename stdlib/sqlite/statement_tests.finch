@@ -95,7 +95,7 @@ func sqliteColumnsHaveTheirAliasOrTheirText() -> Result<Void, sql.SqlError> {
     #expect(namesOf(db.query("SELECT * FROM v", params: [])?) == ["seen", "B c"])
     #expect(namesOf(db.query("SELECT a, a, a AS \"\", t.\"B c\" AS 'x.y' FROM t", params: [])?) == ["a", "a", "", "x.y"])
     #expect(namesOf(db.query("SELECT 1 + 10, 'Hello', x'deadbeef', null, count(*) FROM t", params: [])?)
-        == ["1 + 10", "'Hello'", "x'deadbeef'", "null", "count(*)"])
+            == ["1 + 10", "'Hello'", "x'deadbeef'", "null", "count(*)"])
     #expect(namesOf(db.query("INSERT INTO t VALUES (1, 2) RETURNING a, \"B c\" * 2 AS twice", params: [])?) == ["a", "twice"])
     #expect(db.query("INSERT INTO t VALUES (1, 2)", params: []).map { result in result.columns.count } == .ok(0))
     return .ok(())

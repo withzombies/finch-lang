@@ -31,7 +31,11 @@ func sqliteChild(_ s: Settings) -> Result<Void, String> {
         _ = own.execBatch(work)?
         print("written")
         untilTold()
-        return if s.kind == "sqlite-child-lock" { own.execBatch("COMMIT").map { _ in () } } else { .ok(()) }
+        return if s.kind == "sqlite-child-lock" {
+            own.execBatch("COMMIT").map { _ in () }
+        } else {
+            .ok(())
+        }
     }
     return done(ended, "work in the child")
 }
@@ -54,7 +58,9 @@ func countInChild(_ path: String) -> Result<Void, String> {
 
 // Runs `body` with another process that uses the file at `path` for `job`.
 func inChild<T>(_ job: String, _ path: String, _ body: (process.Child) -> Result<T, process.ProcessError>) -> Result<T, String> {
-    let command = process.Command.new(process.args()[0]).env("FINCH_DB_KIND", "sqlite-child-" + job).env("FINCH_DB_NAME", path)
+    let command = process.Command.new(process.args()[0])
+        .env("FINCH_DB_KIND", "sqlite-child-" + job)
+        .env("FINCH_DB_NAME", path)
         .stdinPiped().timeout(time.Duration.seconds(60))
     return process.withChild(command, body: body).mapError { e in f"the process for {job}: {e}" }
 }

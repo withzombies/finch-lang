@@ -25,7 +25,11 @@ func readUpTo(_ db: SqliteDb, _ text: String, stop: Int) -> Result<Int, sql.SqlE
 }
 
 func isForeignKey<T>(_ result: Result<T, sql.SqlError>) -> Bool {
-    if case let .err(.constraint(violation)) = result { violation.sort == .foreignKey } else { false }
+    if case let .err(.constraint(violation)) = result {
+        violation.sort == .foreignKey
+    } else {
+        false
+    }
 }
 
 func inFolder(_ body: (String) -> Result<Void, sql.SqlError>) -> Result<Void, sql.SqlError> {
@@ -155,7 +159,11 @@ func sqliteReturningCountsTheRowsOfEveryStatement() -> Result<Void, sql.SqlError
     for isInTransaction in [false, true] {
         for (text, params, count) in steps {
             let run = { (on: SqliteDb) -> Result<sql.QueryResult, sql.SqlError> in on.query(text, params: params) }
-            let result = if isInTransaction { sql.withTransaction(db, body: run)? } else { run(db)? }
+            let result = if isInTransaction {
+                sql.withTransaction(db, body: run)?
+            } else {
+                run(db)?
+            }
             #expect(result.rowsAffected == count && result.rows.count == count)
         }
         _ = db.execute("DELETE FROM t", params: [])?
