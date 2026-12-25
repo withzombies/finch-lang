@@ -181,6 +181,7 @@ mod os_impl {
         Api, Connection, End, Kept, OpenRows, OwnedStmt, SQLITE_DONE, SQLITE_OK, SQLITE_ROW,
         read_block, read_row,
     };
+    use crate::batteries_sys::sqlite_short::{self, Instruction};
     use crate::batteries_sys::sqlite_text::{insert_target, sql_tokens};
 
     use super::*;
@@ -196,6 +197,8 @@ mod os_impl {
     }
 
     const SQLITE_BUSY: u8 = 5;
+    const SQLITE_TXN_WRITE: c_int = 2;
+    const SQLITE_STMTSTATUS_REPREPARE: c_int = 5;
     const SQLITE_INTERRUPT: c_int = 9;
     const SQLITE_TRANSIENT: isize = -1;
 
@@ -258,6 +261,8 @@ mod os_impl {
         fn sqlite3_column_blob(stmt: *mut Sqlite3Stmt, col: c_int) -> *const c_void;
         fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
         fn sqlite3_stmt_readonly(stmt: *mut Sqlite3Stmt) -> c_int;
+        fn sqlite3_stmt_status(stmt: *mut Sqlite3Stmt, what: c_int, reset: c_int) -> c_int;
+        fn sqlite3_txn_state(db: *mut Sqlite3Db, schema: *const c_char) -> c_int;
         fn sqlite3_get_autocommit(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_changes(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_total_changes(db: *mut Sqlite3Db) -> c_int;
@@ -494,6 +499,25 @@ mod os_impl {
                 self.installed = cap;
             }
             Ok(())
+        }
+
+        /// Whether a write that is short in itself also waits for nothing else.
+        /// One outside of a transaction waits for the disk at its end. In a
+        /// transaction the first one can wait for the lock of another connection.
+        /// `BEGIN` asks for that lock once, and then its task sleeps.
+        fn waits_for_nothing(&self, sql: &[u8]) -> bool {
+            // SAFETY: the connection's mutex is held and its handle is live.
+            // KANI: proof_sqlite_wait_budget
+            if unsafe { sqlite3_get_autocommit(self.db) } != 0 {
+                return self.installed == 0
+                    && sql_tokens(sql)
+                        .next()
+                        .is_some_and(|t| t.eq_ignore_ascii_case(b"BEGIN"));
+            }
+            // SAFETY: the connection's mutex is held and its handle is live. Null
+            // asks for all its databases.
+            // KANI: proof_sqlite_wait_budget
+            unsafe { sqlite3_txn_state(self.db, core::ptr::null()) == SQLITE_TXN_WRITE }
         }
 
         /// Turns a result code into its error while SQLite still has the text.
@@ -1162,6 +1186,7 @@ mod os_impl {
                         text: sql.to_owned(),
                         stmt: owner,
                         wanted,
+                        short: None,
                     });
                 }
                 if next <= offset || next >= text.len() {
@@ -1171,7 +1196,7 @@ mod os_impl {
             },
         };
         let mut outcome = Outcome::default();
-        let Some(kept) = kept else {
+        let Some(mut kept) = kept else {
             return outcome.encoded();
         };
         let Some(stmt) = kept.stmt.get() else {
@@ -1183,11 +1208,27 @@ mod os_impl {
         // SAFETY: `stmt` is live.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
         if place::is_trial() && unsafe { sqlite3_stmt_readonly(stmt) } == 0 {
-            if let Some(place) = place {
-                conn.retain(place, kept);
+            // Without a place the answer would be lost, and it costs more than it saves.
+            let is_short = place.is_some()
+                && bindings.lists.len() == 1
+                && budget.waits_for_nothing(text)
+                && *kept
+                    .short
+                    // SAFETY: `db` is live, and the caller holds its mutex.
+                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                    .get_or_insert_with(|| unsafe { is_short(db, text) });
+            if !is_short {
+                if let Some(place) = place {
+                    conn.retain(place, kept);
+                }
+                return Err(begin_again());
             }
-            return Err(begin_again());
+            place::stay();
         }
+        // SAFETY: `stmt` is live.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let plans = || unsafe { sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_REPREPARE, 0) };
+        let plan = plans();
         for (at, values) in bindings.lists.iter().enumerate() {
             if at > 0 {
                 kept.stmt.reset();
@@ -1199,10 +1240,70 @@ mod os_impl {
                 outcome.run(db, stmt, text, &mut budget)?;
             }
         }
+        // SQLite makes a new program if the tables have changed, for example after
+        // `DROP INDEX`. So this can run a long one here, but only once.
+        if plans() != plan {
+            kept.short = None;
+        }
         if let Some(place) = place {
             conn.retain(place, kept);
         }
         outcome.encoded()
+    }
+
+    /// Whether the program of this statement shows that it is short.
+    ///
+    /// # Safety
+    /// `db` is live, and the caller holds the mutex of its connection.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe fn is_short(db: *mut Sqlite3Db, text: &[u8]) -> bool {
+        let explain = [b"EXPLAIN ".as_slice(), text].concat();
+        let Ok(length) = c_int::try_from(explain.len()) else {
+            return false;
+        };
+        let mut raw = core::ptr::null_mut();
+        // SAFETY: `db` is live, the text has `length` bytes and `raw` is writable.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let rc = unsafe {
+            sqlite3_prepare_v2(
+                db,
+                explain.as_ptr().cast(),
+                length,
+                &mut raw,
+                core::ptr::null_mut(),
+            )
+        };
+        if rc != SQLITE_OK || raw.is_null() {
+            return false;
+        }
+        // SAFETY: SQLite just made this statement, and nobody else has it.
+        // KANI: proof_sqlite_open_statement
+        let _owner = unsafe { OwnedStmt::<System>::new(raw) };
+        let mut program = Vec::new();
+        loop {
+            // SAFETY: The statement is live. The columns of its row are the address,
+            // the name of the instruction and its operands.
+            // KANI: proof_sqlite_block_copies
+            let step = unsafe {
+                match sqlite3_step(raw) {
+                    SQLITE_DONE => break,
+                    SQLITE_ROW => (
+                        sqlite_text_from_raw(
+                            sqlite3_column_text(raw, 1),
+                            sqlite3_column_bytes(raw, 1),
+                        ),
+                        sqlite3_column_int64(raw, 2),
+                        sqlite3_column_int64(raw, 3),
+                    ),
+                    _ => return false,
+                }
+            };
+            let (Some(SqlValue::Text(name)), p1, p2) = step else {
+                return false;
+            };
+            program.push(Instruction { name, p1, p2 });
+        }
+        sqlite_short::is_short(&program)
     }
 
     /// Runs every statement of the text.
@@ -1417,6 +1518,79 @@ mod os_impl {
         thread_local! {
             /// How many statements this thread has prepared.
             pub(super) static PREPARED: Cell<usize> = const { Cell::new(0) };
+        }
+
+        /// Whether the statement ends on the worker, where a read may take a while.
+        fn stays(db: i64, sql: &str, given: usize) -> Result<bool, (u8, String)> {
+            let bindings = SqlBindings {
+                place: Some(0),
+                lists: vec![vec![SqlValue::Null; given]],
+            };
+            let answer = place::with_test_trial(std::time::Duration::from_secs(60), || {
+                query_db(db, sql, Some(&bindings))
+            });
+            match answer {
+                Err((SQL_BRIDGE_MOVE, _)) => Ok(false),
+                Err(error) => Err(error),
+                Ok(_) => Ok(true),
+            }
+        }
+
+        #[test]
+        fn only_a_write_that_is_certain_to_be_short_stays_on_the_worker() -> Result<(), (u8, String)>
+        {
+            let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
+            let run = |sql: &str| query_db(db, sql, None);
+            run("CREATE TABLE birds (id INTEGER PRIMARY KEY, name TEXT UNIQUE, n INT);
+                CREATE INDEX by_n ON birds (n);
+                CREATE TABLE keys (k TEXT PRIMARY KEY, v) WITHOUT ROWID;
+                CREATE TABLE seen (n INT);
+                CREATE TABLE noted (n INT);
+                CREATE TRIGGER note AFTER INSERT ON noted BEGIN INSERT INTO seen SELECT n FROM birds; END")?;
+            // The end of a write outside of a transaction waits for the disk.
+            let one = "UPDATE birds SET n = n + 1 WHERE id = ?1";
+            assert!(!stays(db, one, 1)?);
+            // The lock comes with the first change, and another connection can have it.
+            run("BEGIN")?;
+            assert!(!stays(db, one, 1)?);
+            run("COMMIT")?;
+            assert!(stays(db, "BEGIN IMMEDIATE", 0)?);
+            for short in [
+                one,
+                "INSERT INTO birds (name, n) VALUES (?1, ?2)",
+                "INSERT INTO birds (name, n) VALUES (?1, 1) ON CONFLICT (name) DO UPDATE SET n = excluded.n",
+                "INSERT INTO birds (id, name) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+                "INSERT OR REPLACE INTO keys VALUES ('a', ?1)",
+                "UPDATE birds SET n = ?1 WHERE name = ?2",
+                "DELETE FROM birds WHERE id = ?1",
+                "DELETE FROM birds WHERE name = ?1",
+                "INSERT INTO seen VALUES (?1)",
+            ] {
+                assert!(stays(db, short, short.matches('?').count())?, "{short}");
+            }
+            for long in [
+                // SQLite collects the rows and returns them in a loop.
+                "INSERT INTO birds (name, n) VALUES (?1, ?2) RETURNING id",
+                "UPDATE birds SET n = 1 WHERE n = ?1",
+                "UPDATE birds SET n = n + 1",
+                "UPDATE birds SET n = (SELECT count(*) FROM seen) WHERE id = ?1",
+                "INSERT INTO birds (n) SELECT n FROM birds",
+                "INSERT INTO noted VALUES (?1)",
+                "INSERT INTO seen VALUES (length(randomblob(?1)))",
+                "DELETE FROM seen",
+                "DELETE FROM birds WHERE id IN (1, 2)",
+                "CREATE TABLE more (n INT)",
+            ] {
+                assert!(!stays(db, long, long.matches('?').count())?, "{long}");
+            }
+            // The program changes with the tables. It is read again after the next run.
+            let by_name = "DELETE FROM birds WHERE n = ?1";
+            run("DELETE FROM birds; DROP INDEX by_n; CREATE UNIQUE INDEX by_n ON birds (n)")?;
+            assert!(stays(db, by_name, 1)?);
+            run("DROP INDEX by_n")?;
+            let _ = stays(db, by_name, 1)?;
+            assert!(!stays(db, by_name, 1)?);
+            close_db(db)
         }
 
         #[test]

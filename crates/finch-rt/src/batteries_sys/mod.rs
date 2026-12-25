@@ -27,6 +27,8 @@ pub(crate) mod sqlite_place;
 pub(crate) mod sqlite_rows;
 pub mod sqlite_rt;
 #[cfg_attr(any(miri, kani), allow(dead_code))]
+mod sqlite_short;
+#[cfg_attr(any(miri, kani), allow(dead_code))]
 mod sqlite_text;
 pub mod watch_rt;
 pub mod wire_sys;

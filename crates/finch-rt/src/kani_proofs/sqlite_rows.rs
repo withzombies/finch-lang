@@ -185,6 +185,7 @@ fn kept<'a>(stmt: &'a Stmt<'a>, text: &str) -> Kept<Model<'a>> {
         // SAFETY: Only this value ends the statement of the model.
         stmt: unsafe { OwnedStmt::new(stmt) },
         wanted: 0,
+        short: None,
     }
 }
 

@@ -139,6 +139,8 @@ pub(crate) struct Kept<A: Api> {
     pub(crate) stmt: OwnedStmt<A>,
     /// How many values it takes.
     pub(crate) wanted: usize,
+    /// Whether it is certain to be short. None until somebody asks.
+    pub(crate) short: Option<bool>,
 }
 
 /// A connection with room for one open statement, and for prepared ones that

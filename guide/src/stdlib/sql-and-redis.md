@@ -820,8 +820,12 @@ Do not hold the lock with these while you wait for something else.
 SQLite runs inside your process, and a statement keeps its thread until it ends. Tasks that
 have already run on that thread cannot move away from it. If there are any, a statement that
 writes, and a batch, run on a thread of their own. A read begins at once, because most reads
-are short. If it takes longer than one millisecond, it stops and begins again on another
-thread. You do not see any of this in the result.
+are short. If it takes longer than a millisecond, it stops and begins again on another
+thread. A write in a transaction also stays where it is if SQLite can only change a few
+rows, for example those with one primary key. That saves two changes of the thread for each
+statement, so put small writes that belong together in one `sql.withTransaction`. A trigger,
+`RETURNING` or a call of an SQL function makes a write count as a long one.
+You do not see any of this in the result.
 
 So a sibling that fails also stops a long statement, and `tasks.withTimeout` limits one:
 

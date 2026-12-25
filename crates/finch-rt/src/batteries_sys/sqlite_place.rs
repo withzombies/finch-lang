@@ -7,7 +7,8 @@
 //! its own while its task sleeps. A short read is not worth two thread
 //! switches. It begins on the worker, and if it takes too long it stops and
 //! begins again on the other thread. A statement that writes cannot do that,
-//! because stopping it can undo a whole transaction.
+//! because stopping it can undo a whole transaction. It stays on the worker only
+//! if its program shows that it is short, see `sqlite_short`.
 
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, OnceLock};
@@ -77,6 +78,11 @@ pub(super) fn is_stopped() -> bool {
 /// Whether this statement may only do a short read here.
 pub(super) fn is_trial() -> bool {
     MOVES_AT.get().is_some()
+}
+
+/// This statement is certain to be short, so it ends where it began.
+pub(super) fn stay() {
+    MOVES_AT.set(None);
 }
 
 /// When the short read on this worker must relocate to the blocking pool.
