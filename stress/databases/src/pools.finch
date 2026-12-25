@@ -224,7 +224,7 @@ func endsBeforeCommit<K: PoolKit>(_ kit: K) -> Result<Void, String> {
         tasks.sleep(time.Duration.milliseconds(300))
         return .ok(id)
     }
-    _ = fails(result, "transaction", "COMMIT")?
+    that((fails(result, "connection", "COMMIT")?).contains("may or may not be stored"), "the text does not say what is unknown")?
     same(echo(pool, 3), .ok(3), "the next caller")?
     same(kit.evicted(pool), 1, "evicted connections")?
     kit.close(pool)

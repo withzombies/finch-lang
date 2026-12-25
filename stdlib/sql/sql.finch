@@ -202,7 +202,7 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
         let empty: [SqlValue] = []
         match conn.beginTransaction() {
             case .ok(_) => {}
-            case let .err(e) => { return .err(mapError(.transaction(f"BEGIN failed: {reason(e)}"))) }
+            case let .err(e) => { return .err(mapError(failed("BEGIN", e))) }
         }
         // The argument of `body` ends here, before COMMIT. A statement of a late task that
         // still waits for its turn would otherwise run after the transaction.
@@ -213,9 +213,7 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
                     case .ok(_) => { return .ok(value) }
                     case let .err(e) => {
                         let _ = conn.execute("ROLLBACK", params: empty)
-                        // A deferred constraint is checked only here.
-                        if case .constraint(_) = e { return .err(mapError(e)) }
-                        return .err(mapError(.transaction(f"COMMIT failed: {reason(e)}")))
+                        return .err(mapError(failed("COMMIT", e)))
                     }
                 }
             }
@@ -227,12 +225,22 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
     }
 }
 
-// Without the words "transaction error", which the caller adds.
-func reason(_ error: SqlError) -> String {
-    if case let .transaction(text) = error {
-        text
-    } else {
-        f"{error}"
+// Says which statement failed, and keeps the case of the cause.
+func failed(_ what: String, _ error: SqlError) -> SqlError {
+    let named = { (text: String) -> String in f"{what} failed: {text}" }
+    // The answer is lost, and with it whether the database has stored the work.
+    let unknown = if what == "COMMIT" { "; the work may or may not be stored" } else { "" }
+    return match error {
+        case let .connection(text) => .connection(named(text) + unknown)
+        case let .protocolError(text) => .connection(named(f"protocol error: {text}") + unknown)
+        case let .transaction(text) => .transaction(named(text))
+        case let .tryAgain(text) => .tryAgain(named(text))
+        case let .lockTimeout(text) => .lockTimeout(named(text))
+        case let .server(text) => .server(named(text))
+        case let .busy(text) => .busy(named(text))
+        case let .syntax(text) => .syntax(named(text))
+        // A deferred constraint is checked by COMMIT. The other cases have no text of a server.
+        case _ => error
     }
 }
 
@@ -264,8 +272,15 @@ pub enum SqlError: Equatable, Debug {
     case columnNotFound(String)
     /// A single-row helper received a different number of rows.
     case unexpectedRowCount(Int)
-    /// Transaction control (`BEGIN` / `COMMIT` / `ROLLBACK`) failed.
+    /// The transaction is in the wrong state for this call. For example, there is none, one is
+    /// already open, or the database has ended it. The text says why.
     case transaction(String)
+    /// The work is in conflict with another transaction, such as in a deadlock. Run the whole
+    /// transaction again from the start. The other one has usually finished by then.
+    case tryAgain(String)
+    /// Somebody else kept a lock for the whole wait, and may still have it. A repeat could wait
+    /// just as long.
+    case lockTimeout(String)
     /// The server refused or stopped the statement for another reason, such as
     /// a division by zero, a missing permission or a timeout. The text ends
     /// with the server's error code and the connection stays usable.
@@ -314,6 +329,8 @@ impl Display for SqlError {
             case let .columnNotFound(column) => f"column '{column}' not found"
             case let .unexpectedRowCount(count) => f"expected exactly one row, got {count}"
             case let .transaction(msg) => f"transaction error: {msg}"
+            case let .tryAgain(msg) => f"conflict with another transaction: {msg}"
+            case let .lockTimeout(msg) => f"lock timeout: {msg}"
             case let .server(msg) => f"server error: {msg}"
             case let .protocolError(msg) => f"protocol error: {msg}"
             case let .decode(msg) => f"decode error: {msg}"

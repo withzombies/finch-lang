@@ -400,7 +400,9 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     let encoded = sqlite_rc_to_u8(rc);
     assert!(encoded > 0 && encoded < 0xf9);
     let sort = (rc >> 8) as u8;
-    if primary == 19 && sort > 0 && sort < 49 {
+    if primary == 5 && sort == 2 {
+        assert!(encoded == 199, "a conflict is no ordinary lock");
+    } else if primary == 19 && sort > 0 && sort < 49 {
         assert!(
             encoded == 200 + sort,
             "a violated constraint keeps its sort"
@@ -413,6 +415,7 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
         kani::cover!(rc > 0xff && encoded == 5, "extended SQLITE_BUSY");
         kani::cover!(primary >= 0xf9, "SQLite code in the reserved range");
         kani::cover!(encoded == 208, "SQLITE_CONSTRAINT_UNIQUE");
+        kani::cover!(encoded == 199, "SQLITE_BUSY_SNAPSHOT");
     }
 
     assert_eq!(resolve_sqlite_open_path("", 2), Ok(":memory:"));

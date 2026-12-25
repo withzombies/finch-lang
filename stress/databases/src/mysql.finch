@@ -81,6 +81,12 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("ignored deadlock on a pool") { deadlock(.mysql, "") { .ok(kit.make(1)) } }
     report.check("ignored deadlock without autocommit") { deadlock(.mysql, "SET autocommit = 0") { kit.connect() } }
     report.check("ignored lock timeout") { myLockTimeout(kit) }
+    report.check("a row that changed after the read") {
+        let db = done(kit.connect(), "connect")?
+        // MariaDB refuses the write if this is on. MySQL has no such setting and overwrites.
+        let strict = done(sql.queryAll(db, "SHOW VARIABLES LIKE 'innodb_snapshot_isolation'") { row in row.textAt(1) }, "setting")?
+        return staleRead("", refuses: strict == ["ON"]) { kit.connect() }
+    }
     report.check("implicit commit") { myImplicitCommit(kit) }
     report.check("several statements in one text") { mySeveral(s) }
     report.check("procedures") { myProcedures(s) }
@@ -233,7 +239,7 @@ func myErrors(_ s: Settings) -> Result<Void, String> {
 
 func myConflicts(_ s: Settings) -> Result<Void, String> {
     let pool = mysql.MySqlPool.create(myConfig(s), maxConnections: 2)
-    same(deadlock(pool, "finch_locks")?, ["transaction"], "one of two tasks loses")?
+    same(deadlock(pool, "finch_locks")?, ["tryAgain"], "one of two tasks loses")?
     let waited: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
         _ = sql.exec(tx, "UPDATE finch_locks SET n = 5 WHERE id = 1")?
         return sql.withTransaction(pool) { other in

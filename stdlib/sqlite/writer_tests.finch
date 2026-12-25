@@ -437,3 +437,43 @@ func sqliteWriterClearsRecordedPurposeOnExitAndError() {
     }
     #expect(done.isOk)
 }
+
+@Test
+func sqliteConflictIsNoLockTimeout() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        withCounter(folder.path()) { (path, _) in
+            let reader = SqliteDb.open(path)?
+            let writer = SqliteDb.open(path)?
+            _ = reader.execBatch("PRAGMA busy_timeout = 30")?
+            // Somebody else writes between the read and the write. To wait would not help.
+            let stale = sql.withTransaction(reader) { tx in
+                _ = counter(tx)?
+                _ = sql.exec(writer, "UPDATE t SET n = 1")?
+                return sql.exec(tx, "UPDATE t SET n = 2")
+            }
+            #expect(stale == .err(.tryAgain("database is locked (SQLite error 517)")))
+            #expect(sql.withTransaction(reader) { tx in
+                let n = counter(tx)?
+                return sql.exec(tx, "UPDATE t SET n = $1", params: [.int(n + 1)])
+            }.isOk)
+            #expect(counter(reader) == .ok(2))
+            // A lock that stays is not worth a repeat, alone, in a transaction and at BEGIN.
+            let second = openPool(path, maxConnections: 1)?
+            _ = second.execBatch("PRAGMA busy_timeout = 30")?
+            let held = writer.pinned { owner in
+                _ = owner.execBatch("BEGIN IMMEDIATE")?
+                let locked: Result<sql.ExecOutcome, sql.SqlError> = .err(.lockTimeout("database is locked (SQLite error 5)"))
+                #expect(sql.exec(reader, "UPDATE t SET n = 3") == locked)
+                #expect(sql.withTransaction(reader) { tx in sql.exec(tx, "UPDATE t SET n = 3") } == locked)
+                let begun = sql.withTransaction(second) { tx in sql.exec(tx, "UPDATE t SET n = 3") }
+                #expect(match begun { case let .err(.lockTimeout(why)) => why.hasPrefix("BEGIN failed: ") case _ => false })
+                return owner.execBatch("ROLLBACK")
+            }
+            #expect(held.isOk && counter(reader) == .ok(2))
+            second.close()
+            return .ok(())
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}

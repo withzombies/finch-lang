@@ -67,6 +67,10 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("deferred constraint at commit") { pgDeferred(s) }
     report.check("deadlock and serialization failure") { pgConflicts(s) }
     report.check("ignored deadlock") { deadlock(.postgres, "") { kit.connect() } }
+    report.check("a row that changed after the read") {
+        staleRead("SET default_transaction_isolation = 'repeatable read'", refuses: true) { kit.connect() }
+    }
+    report.check("lock timeout") { pgLockTimeout(s) }
     report.check("ignored deadlock on a pool") { deadlock(.postgres, "") { .ok(kit.make(1)) } }
     report.check("simple protocol") { pgSimple(s) }
     report.check("last of several results") { pgLastResult(s) }
@@ -265,12 +269,14 @@ func pgDeferred(_ s: Settings) -> Result<Void, String> {
 func pgConflicts(_ s: Settings) -> Result<Void, String> {
     let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 2)
     let errors = deadlock(pool, "finch_locks")?
-    same(errors, ["transaction"], "one of two tasks loses")?
+    same(errors, ["tryAgain"], "one of two tasks loses")?
+    // The pool refuses a second transaction inside its own block, so the other session has a connection.
+    let session = done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?
     let failed: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
         _ = sql.exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?
         _ = sql.queryOne(tx, "SELECT SUM(n) AS n FROM finch_locks") { row in row.get("n") }?
         // Another session changes and reads the same rows in between.
-        _ = sql.withTransaction(pool) { other in
+        _ = sql.withTransaction(session) { other in
             _ = sql.exec(other, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?
             _ = sql.queryOne(other, "SELECT SUM(n) AS n FROM finch_locks") { row in row.get("n") }?
             return sql.exec(other, "UPDATE finch_locks SET n = n + 1 WHERE id = 1")
@@ -278,7 +284,8 @@ func pgConflicts(_ s: Settings) -> Result<Void, String> {
         _ = sql.exec(tx, "UPDATE finch_locks SET n = n + 1 WHERE id = 2")?
         return .ok(1)
     }
-    _ = fails(failed, "transaction", "serialization failure")?
+    that((fails(failed, "tryAgain", "serialization failure")?).contains("40001"), "no code 40001")?
+    session.close()
     same(pool.evictedCount(), 0, "evicted connections")?
     _ = run(pool, "DROP TABLE finch_locks")?
     pool.close()

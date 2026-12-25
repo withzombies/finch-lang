@@ -295,7 +295,7 @@ func rowsAndTransactionsKeepTheErrorOfTheBlock() {
     #expect(db.executedSql().last == .some("ROLLBACK"))
     db.expectError("COMMIT", error: bad)
     let lost = withTransaction(db, mapError: { e in ExportError.sql(e) }) { _ in .ok(1) }
-    #expect(lost == .err(.sql(.transaction("COMMIT failed: server error: gone"))))
+    #expect(lost == .err(.sql(.server("COMMIT failed: gone"))))
 }
 
 @Test

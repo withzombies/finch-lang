@@ -78,6 +78,9 @@ pub func classifySqlState(_ code: String, _ message: String, fatal: Bool = false
     // Class 08 is a connection failure and 57P a server that shuts down.
     if fatal || code.hasPrefix("08") || code.hasPrefix("57P") { return .connection(message) }
     if code.hasPrefix("23") { return .constraint(Violation(sort: .other, text: message)) }
+    // Two transactions cannot both be stored, or wait for each other.
+    if code == "40001" || code == "40P01" { return .tryAgain(message) }
+    if code == "55P03" { return .lockTimeout(message) }
     if code.hasPrefix("25") || code.hasPrefix("40") { return .transaction(message) }
     // A missing permission has a code between those of syntax errors.
     if code.hasPrefix("42") && code != "42501" { return .syntax(message) }

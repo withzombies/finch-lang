@@ -4598,6 +4598,14 @@
     "expect": "SQLite does not wait if the task does"
   },
   {
+    "id": "sqlite-conflict-as-a-lock",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
+    "before": "return SQL_CONFLICT;",
+    "after": "return (rc & 0xFF) as u8;",
+    "harness": "kani_proofs::batteries_sys::proof_batt_sys_sqlite_tlv_and_flags",
+    "expect": "a conflict is no ordinary lock"
+  },
+  {
     "id": "sqlite-constraint-without-its-sort",
     "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
     "before": "return SQL_CONSTRAINT + sort as u8;",

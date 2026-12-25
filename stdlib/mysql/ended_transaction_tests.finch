@@ -60,7 +60,7 @@ func mysqlDeadlockEndsTheBlock() {
         let retried = sql.withTransaction(db) { tx in
             _ = sql.exec(tx, "UPDATE a")?
             #expect(sql.exec(tx, "UPDATE b /* deadlock */").isErr)
-            #expect(isMyOver(sql.exec(tx, "UPDATE b"), "UPDATE b /* deadlock */: transaction error: Deadlock found"))
+            #expect(isMyOver(sql.exec(tx, "UPDATE b"), "UPDATE b /* deadlock */: conflict with another transaction: Deadlock found"))
             #expect(isMyOver(tx.query("UPDATE b", params: [.int(1)]), "1213"))
             #expect(isMyOver(tx.withRows("SELECT b", params: []) { _ in .ok(1) }, "1213"))
             #expect(isMyOver(tx.pinned { inner in sql.exec(inner, "UPDATE c") }, "1213"))

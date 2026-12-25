@@ -14,7 +14,10 @@ func cross<DB: sql.SqlExecutor>(_ db: DB, _ crossing: Crossing, _ first: Int, _ 
         _ = sql.exec(tx, f"{add}{first}")?
         _ = crossing.arrived.add(1)
         while crossing.arrived.read() < 2 { tasks.sleep(time.Duration.milliseconds(1)) }
-        let isVictim = sql.exec(tx, f"{add}{second}").isErr
+        let refused = sql.exec(tx, f"{add}{second}")
+        let isVictim = refused.isErr
+        // Two transactions that wait for each other are a conflict on every database.
+        if isVictim { guard case .err(.tryAgain(_)) = refused else { return .err(.decode(f"{refused!r}")) } }
         // The database would store this at once.
         if isVictim { _ = sql.exec(tx, f"{add}3") }
         return .ok(isVictim)
@@ -53,6 +56,52 @@ func deadlock<DB: sql.SqlExecutor & Send>(
     return alive(two, "a deadlock")
 }
 
+/// Both read a row, and the other one writes it first.
+func staleRead<DB: sql.SqlExecutor & Send>(
+    _ begin: String, refuses: Bool, open: () -> Result<DB, sql.SqlError>
+) -> Result<Void, String> {
+    let db = done(open(), "connect")?
+    let other = done(open(), "connect")?
+    _ = run(db, "DROP TABLE IF EXISTS stale")?
+    _ = run(db, "CREATE TABLE stale (id INT PRIMARY KEY, n INT)")?
+    _ = run(db, "INSERT INTO stale VALUES (1, 0)")?
+    if !begin.isEmpty { _ = run(db, begin)? }
+    let result = sql.withTransaction(db) { tx in
+        _ = sql.queryOne(tx, "SELECT n FROM stale WHERE id = 1") { row in row.int("n") }?
+        _ = sql.exec(other, "UPDATE stale SET n = 5 WHERE id = 1")?
+        return sql.exec(tx, "UPDATE stale SET n = 1 WHERE id = 1")
+    }
+    if refuses { _ = fails(result, "tryAgain", "a row that has changed")? } else { that(result.isOk, f"{result!r}")? }
+    alive(db, "a conflict")?
+    same(one(db, "SELECT n FROM stale")?, .int(if refuses { 5 } else { 1 }), "stored")?
+    _ = run(db, "DROP TABLE stale")?
+    return .ok(())
+}
+
+/// A lock that is taken, without a wait and after one.
+func pgLockTimeout(_ s: Settings) -> Result<Void, String> {
+    let db = done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?
+    let holder = done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?
+    _ = run(db, "DROP TABLE IF EXISTS pg_locked")?
+    _ = run(db, "CREATE TABLE pg_locked (id INT)")?
+    _ = run(db, "INSERT INTO pg_locked VALUES (1)")?
+    _ = run(db, "SET lock_timeout = 100")?
+    let outcome = Mutex<Result<Void, String>>(.ok(()))
+    let held = sql.withTransaction(holder) { tx in
+        _ = sql.exec(tx, "UPDATE pg_locked SET id = 2")?
+        let checked = ["UPDATE pg_locked SET id = 3", "SELECT id FROM pg_locked FOR UPDATE NOWAIT"].map { text in
+            fails(db.query(text, params: none), "lockTimeout", text)
+        }
+        _ = outcome.update { _ in checked[0].andThen { _ in checked[1] }.map { _ in () } }
+        return .ok(())
+    }
+    that(held.isOk, f"the holder: {held!r}")?
+    outcome.read()?
+    alive(db, "a lock timeout")?
+    _ = run(db, "DROP TABLE pg_locked")?
+    return .ok(())
+}
+
 /// Error 1205 ends only the statement, unless the server has `innodb_rollback_on_timeout`.
 func myLockTimeout(_ kit: MyKit) -> Result<Void, String> {
     let holder = done(kit.connect(), "connect")?
@@ -69,7 +118,7 @@ func myLockTimeout(_ kit: MyKit) -> Result<Void, String> {
         let result = sql.withTransaction(db) { tx in
             _ = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 2")?
             let refused = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 1")
-            guard case let .err(.transaction(text)) = refused, text.contains("1205") else { return .err(.decode(f"{refused!r}")) }
+            guard case let .err(.lockTimeout(text)) = refused, text.contains("1205") else { return .err(.decode(f"{refused!r}")) }
             _ = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 3")
             return .ok(1)
         }

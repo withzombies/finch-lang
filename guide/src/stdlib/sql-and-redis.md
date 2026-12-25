@@ -380,8 +380,8 @@ that names the column.
 Control characters in the text of a server's error appear as escapes such as
 `\n`, so an error is always one line. It ends with the server's code, such as
 `(SQLSTATE 40001)`, `(1213, SQLSTATE 40001)` or `(SQLite error 5)`. The case
-tells you what to do next. `.constraint`, `.syntax`, `.transaction` and
-`.server` are about this statement, and the connection stays usable. `.server`
+tells you what to do next. `.constraint`, `.syntax`, `.transaction`, `.tryAgain`,
+`.lockTimeout` and `.server` leave the connection usable. `.server`
 covers everything without a case of its own, such as a division by zero, a
 missing permission or a statement timeout. After `.connection`,
 `.protocolError` or `.closed` the session is gone. A pool opens a new one for
@@ -634,8 +634,7 @@ Some errors end the whole transaction and not only the statement: a deadlock in 
 (error 1213), `INSERT OR ROLLBACK` or a stopped write in SQLite, and any error in PostgreSQL.
 A block that ignores such an error can store nothing any more. Each later statement and the
 commit return `.err(.transaction(...))`, and the text names the statement that ended the
-transaction. If the block returns an error of its own, you get that one. To try again, run
-the whole block again:
+transaction. If the block returns an error of its own, you get that one:
 
 ```finch
 import sql
@@ -655,6 +654,19 @@ func main() -> Result<Void, sql.SqlError> {
     return .ok(())
 }
 ```
+
+Two cases tell you whether a repeat helps:
+
+- `.tryAgain` is a conflict with another transaction, such as a deadlock. In SQLite, it means
+  that another connection wrote after this transaction had read. Run the whole block again
+  from the start. The other transaction has usually finished by then.
+- `.lockTimeout` means that somebody else kept a lock for the whole wait. Nothing says that the
+  lock is free now, so a repeat could wait just as long.
+
+Neither says whether the transaction is still open. `sql.withTransaction` finds that out and
+rolls back what is left. `BEGIN` and `COMMIT` keep the case of their cause and name the statement
+in the text. A connection that breaks during `COMMIT` is `.connection`. The database may
+or may not have stored the work, so check that before you repeat it.
 
 A lock timeout in MySQL (error 1205) ends only the statement, unless the server has
 `innodb_rollback_on_timeout`. The driver does not guess. After an error in a transaction it
@@ -685,8 +697,7 @@ waits with them. Use `SqlitePool.openReadOnly` for those. Keep slow work, such a
 an HTTP request, outside the block.
 
 Another pool or process can have the lock too. A write then keeps trying for up to
-five seconds and returns `.err(.server("database is locked (SQLite error 5)"))`.
-From `withTransaction` it is a `.transaction` error.
+five seconds and returns `.err(.lockTimeout("database is locked (SQLite error 5)"))`.
 
 Three kinds of work still wait inside SQLite, on a thread: `execBatch`, a statement
 after a `BEGIN` that you wrote yourself, and a savepoint outside a transaction.

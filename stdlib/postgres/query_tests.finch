@@ -107,7 +107,7 @@ func pgErrorResponseSqlStateMappingAndConnectionRecovery() {
                 #expect(isSyn)
                 let ser = conn.query("SELECT FORCE_SERIALIZE", params: [])
                 let isTx = match ser {
-                    case .err(.transaction(_)) => true
+                    case .err(.tryAgain(_)) => true
                     case _ => false
                 }
                 #expect(isTx)

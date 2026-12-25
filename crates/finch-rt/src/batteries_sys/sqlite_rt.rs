@@ -62,11 +62,19 @@ pub(crate) const fn map_sqlite_open_flags(flags: i64) -> Result<i32, &'static st
 /// is added to this. SQLite has no primary code nearby.
 pub(crate) const SQL_CONSTRAINT: u8 = 200;
 
-/// Keep the primary code of an extended SQLite error, or the sort of a violated
-/// constraint. An unexpected success or reserved wire tag falls back to
+/// A read transaction that wants to write after somebody else has. To wait for
+/// a lock would not help. SQLite has no primary code with this number either.
+pub(crate) const SQL_CONFLICT: u8 = 199;
+
+/// Keep the primary code of an extended SQLite error, the conflict, or the sort
+/// of a violated constraint. An unexpected success or reserved wire tag falls back to
 /// SQLITE_ERROR.
 pub(crate) const fn sqlite_rc_to_u8(rc: i32) -> u8 {
     const VIOLATION: u8 = 19;
+    const BUSY_SNAPSHOT: i32 = 517;
+    if rc & 0xFFFF == BUSY_SNAPSHOT {
+        return SQL_CONFLICT;
+    }
     let primary = (rc & 0xFF) as u8;
     let sort = (rc >> 8) & 0xFF;
     if primary == VIOLATION && sort > 0 && sort < (SQL_BRIDGE_MOVE - SQL_CONSTRAINT) as i32 {
@@ -187,7 +195,7 @@ mod os_impl {
         _private: [u8; 0],
     }
 
-    const SQLITE_BUSY: c_int = 5;
+    const SQLITE_BUSY: u8 = 5;
     const SQLITE_INTERRUPT: c_int = 9;
     const SQLITE_TRANSIENT: isize = -1;
 
@@ -501,12 +509,13 @@ mod os_impl {
             if rc & 0xFF == SQLITE_INTERRUPT && place::must_move() && !place::is_stopped() {
                 return begin_again();
             }
-            if self.task_waits && rc & 0xFF == SQLITE_BUSY {
-                return (SQL_BRIDGE_LOCKED, self.original.to_string());
-            }
             // SAFETY: the connection's mutex is held and its handle is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            unsafe { last_error(self.db, rc) }
+            let error = unsafe { last_error(self.db, rc) };
+            if self.task_waits && error.0 == SQLITE_BUSY {
+                return (SQL_BRIDGE_LOCKED, self.original.to_string());
+            }
+            error
         }
     }
 

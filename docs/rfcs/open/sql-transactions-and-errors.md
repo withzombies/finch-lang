@@ -1,6 +1,6 @@
 # RFC — Transactions inside transactions, and the causes of SQL errors
 
-**Status** — Accepted by Ryan on 24 December 2026 with the recommended answers, in the session that works on `wisp_orm`. Its authors wrote this RFC. Step 1, `.constraint(Violation)`, is built. The rest is not. *Today* describes Finch at `925013a7`. The two repairs that the text counts as given are on `main`: a block refuses to go on after the database has ended its transaction, and a savepoint has the connection to itself.
+**Status** — Accepted by Ryan on 24 December 2026 with the recommended answers, in the session that works on `wisp_orm`. Its authors wrote this RFC. `.constraint(Violation)`, `.tryAgain` and `.lockTimeout` are built. `attempts:`, savepoints and `withRollback` are not. *Today* describes Finch at `925013a7`. The two repairs that the text counts as given are on `main`: a block refuses to go on after the database has ended its transaction, and a savepoint has the connection to itself.
 
 **Changed since it was written:** a second `beginTransaction()` returns `.transaction` on SQLite too. `wisp_orm` has its own part of this work, which is in `crates/wisp_orm/rfcs/0004-transactions-and-errors.md` of `finch-wisps`. Links to `finch-wisps` are given as paths there.
 
@@ -73,7 +73,7 @@ case lockTimeout(String)    // new: somebody else kept a lock for the whole wait
 | Database | `.tryAgain` | `.lockTimeout` |
 | --- | --- | --- |
 | PostgreSQL | 40001, 40P01, also when `COMMIT` reports it | 55P03 |
-| MySQL | 1213 | 1205 |
+| MySQL | 1213, and 1020 in MariaDB: the row has changed since the transaction read it | 1205, and 3572 for `NOWAIT` |
 | SQLite | 517, `BUSY_SNAPSHOT`: another connection wrote after this one had read | Every other `BUSY` (5) and `LOCKED` (6) |
 
 **These are two promises.** After a deadlock the database has already chosen who goes first, so a repeat usually succeeds at once. After a lock timeout nothing has changed: the other one still has the lock. Each attempt could wait the full time again, by default 50 s on MySQL (from memory) and 5 s in a SQLite pool, and keep its own locks meanwhile. So `attempts:` never repeats `.lockTimeout`. Whoever knows better can match on it.

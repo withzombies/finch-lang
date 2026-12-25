@@ -168,8 +168,10 @@ func classifyMySqlErr(_ code: Int, _ state: String, _ text: String) -> sql.SqlEr
         case 1142 | 1143 | 1227 | 1370 => { return .server(msg) }
         // An ambiguous column has the state of a constraint.
         case 1052 => { return .syntax(msg) }
-        // A lock did not become free in time.
-        case 1205 => { return .transaction(msg) }
+        // A deadlock, and a row that changed since this transaction read it (MariaDB).
+        case 1213 | 1020 => { return .tryAgain(msg) }
+        // A lock did not become free in time, or at once with NOWAIT.
+        case 1205 | 3572 => { return .lockTimeout(msg) }
         case _ => {}
     }
     if let violation = violationOf(code, state, text, msg) { return .constraint(violation) }
