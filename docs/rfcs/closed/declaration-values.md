@@ -13,10 +13,16 @@ constant belong to it and get no slot of their own. Equal constants of one type 
 In the library, `asn1` and `encoding` had no tables to replace. The static header tables of
 HTTP/2 and HTTP/3 did, and are constants now.
 
-**Measured** on Linux arm64 with 10 cores, medians. Five runs in turn for counting: an object of
-one task 3.26 ns before and 3.21 after, a shared object 5.28 both times, a text literal 4.43 and
-1.86. Three runs for reading one element of a constant list: 1.39 ns with one task and 1.48 for
-each of 8. A list in a local variable goes from 0.93 to 0.99 in the same way.
+**Measured** on Linux arm64, medians. Reading one element of a constant list takes 1.39 ns with
+one task and 1.48 for each of 8. A list in a local variable goes from 0.93 to 0.99 in the same
+way. Then all 24 workloads of `stress/parallel_scaling.finch`, five runs in turn on one core, against
+the commit before: JSON takes 27% less time, texts 6%, dictionaries 5%. Objects, lists and
+closures of one task did not change. One workload got slower. Calls on a shared object with a
+literal in it take 0.25 ns more, or 6%, because each release has to look for a constant first.
+
+The first version was up to 20% slower with small lists and f-strings, and a benchmark of
+counting alone did not show it. The release was no longer inlined, and a joined text had no
+room for its next part.
 
 ## Summary
 
