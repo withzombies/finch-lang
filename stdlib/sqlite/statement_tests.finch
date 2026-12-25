@@ -1,0 +1,236 @@
+// The text of a statement: where it ends, what its columns are called, and how a statement that
+// a connection has kept follows a change of the tables. A link names the test that a case is
+// adapted from.
+
+import sql
+
+func namesOf(_ result: sql.QueryResult) -> [String] { result.columns.map { column in column.name } }
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/statement.rs#L1246
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/statement.rs#L1254
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/statement.rs#L1270
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L2402
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/sqlite.rs#L269
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/13.database.prepare.js#L32
+@Test
+func sqliteTextWithoutAStatementDoesNothing() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    let nothing = sql.QueryResult.fromRows(columns: [], rows: [])
+    for text in ["", "   \n\t", ";", ";;", "-- only a comment", "/* only a comment */", "-- one\n/* two */ ; -- three"] {
+        #expect(db.query(text, params: []) == .ok(nothing))
+        #expect(db.execBatch(text).map { done in done.rowsAffected } == .ok(0))
+        #expect(db.withRows(text, params: []) { rows in
+            for row in rows { return .ok((row?).values.count) }
+            return .ok(-1)
+        } == .ok(-1))
+        #expect(db.execute(text, params: [.int(1)]).isErr)
+    }
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_exec_trailing_test.go#L16
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/13.database.prepare.js#L66
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/statement.rs#L1262
+@Test
+func sqliteACommentAfterAStatementKeepsItsResult() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (id INTEGER PRIMARY KEY, n INT)")?
+    var id = 0
+    for tail in ["", ";", ";;", "; -- comment", " -- comment", ";\n-- end\n", "; /* a */ ; /* b */", "/* c */", ";\n\n  "] {
+        for head in ["", "/* first */ ", "-- first\n", "; "] {
+            let added = db.execute(f"{head}INSERT INTO t (n) VALUES (?){tail}", params: [.int(id)])?
+            id += 1
+            #expect(added.rowsAffected == 1 && added.lastInsertId == .some(id))
+            #expect(cellsOf(db, f"{head}SELECT n FROM t WHERE id = ?{tail}", [.int(id)]) == .ok([[.int(id - 1)]]))
+        }
+    }
+    let batch = db.execBatch("INSERT INTO t (n) VALUES (1), (2); -- comment\n;")?
+    #expect(batch.rowsAffected == 2 && batch.lastInsertId == .some(id + 2))
+    return .ok(())
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/13.database.prepare.js#L36
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1655
+@Test
+func sqliteAnythingElseAfterAStatementIsRefused() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (n INT)")?
+    for tail in ["/", "-", "--\n/", "/**/-", "SELECT 2", "(", "\"", "; x"] {
+        #expect(db.execute(f"INSERT INTO t VALUES (1);{tail}", params: []).isErr)
+    }
+    for text in ["INSERT INTO t VALUES (1); /* open", "/* open", "INSERT INTO t VALUES ('open)", "SEELCT 1", "INSERT INTO t VALUES (1"] {
+        guard case .err(.syntax(_)) = db.execute(text, params: []) else {
+            #expect(false)
+            return .ok(())
+        }
+    }
+    #expect(cellsOf(db, "SELECT count(*) FROM t") == .ok([[.int(0)]]))
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L2336
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L2373
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/14.database.exec.js#L19
+@Test
+func sqliteABatchKeepsWhatRanBeforeItsError() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (n INT)")?
+    // The second statement wants a value, the third one does not parse.
+    #expect(db.execBatch("INSERT INTO t VALUES (7); INSERT INTO t VALUES (?); INSERT INTO t VALUES (9)").isErr)
+    #expect(db.execBatch("INSERT INTO t VALUES (8); INSERT INTO t VALUES (; INSERT INTO t VALUES (9)").isErr)
+    #expect(cellsOf(db, "SELECT n FROM t") == .ok([[.int(7)], [.int(8)]]))
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/column.rs#L425
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1672
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/25.statement.columns.js#L17
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/describe.rs#L61
+@Test
+func sqliteColumnsHaveTheirAliasOrTheirText() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (a INT, \"B c\" INT); CREATE VIEW v AS SELECT a AS seen, \"B c\" FROM t")?
+    // Also without a row.
+    #expect(namesOf(db.query("SELECT * FROM t", params: [])?) == ["a", "B c"])
+    #expect(namesOf(db.query("SELECT * FROM v", params: [])?) == ["seen", "B c"])
+    #expect(namesOf(db.query("SELECT a, a, a AS \"\", t.\"B c\" AS 'x.y' FROM t", params: [])?) == ["a", "a", "", "x.y"])
+    #expect(namesOf(db.query("SELECT 1 + 10, 'Hello', x'deadbeef', null, count(*) FROM t", params: [])?)
+        == ["1 + 10", "'Hello'", "x'deadbeef'", "null", "count(*)"])
+    #expect(namesOf(db.query("INSERT INTO t VALUES (1, 2) RETURNING a, \"B c\" * 2 AS twice", params: [])?) == ["a", "twice"])
+    #expect(db.query("INSERT INTO t VALUES (1, 2)", params: []).map { result in result.columns.count } == .ok(0))
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/pragma.rs#L335
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/pragma.rs#L344
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/pragma.rs#L410
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/sqlite.rs#L135
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/12.database.pragma.js#L26
+@Test
+func sqlitePragmasAnswerLikeQueries() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE tweet (id BIGINT NOT NULL PRIMARY KEY, text TEXT NOT NULL, is_sent BOOLEAN NOT NULL DEFAULT TRUE, n INT DEFAULT 0)")?
+    #expect(cellsOf(db, "PRAGMA user_version = 5") == .ok([]))
+    #expect(cellsOf(db, "PRAGMA user_version") == .ok([[.int(5)]]))
+    #expect(cellsOf(db, "SELECT user_version FROM pragma_user_version") == .ok([[.int(5)]]))
+    // An argument that is a value needs the function form.
+    let columns: Result<[[sql.SqlValue]], sql.SqlError> = .ok([
+        [.text("id"), .nullValue], [.text("text"), .nullValue], [.text("is_sent"), .text("TRUE")], [.text("n"), .text("0")],
+    ])
+    #expect(cellsOf(db, "SELECT name, dflt_value FROM pragma_table_info(?)", [.text("tweet")]) == columns)
+    #expect(cellsOf(db, "SELECT * FROM pragma_table_info(?)", [.text("no such table")]) == .ok([]))
+    #expect(cellsOf(db, "PRAGMA no_such_pragma") == .ok([]))
+    return .ok(())
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/15.database.explain.js#L24
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/15.database.explain.js#L49
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/statement.rs#L1301
+@Test
+func sqliteExplainsAStatementWithoutRunningIt() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (n INTEGER PRIMARY KEY)")?
+    let program = db.query("EXPLAIN INSERT INTO t VALUES (?)", params: [.int(1)])?
+    #expect(namesOf(program).prefix(3) == ["addr", "opcode", "p1"] && program.rows.count > 3 && program.rowsAffected == 0)
+    let plan = db.query("EXPLAIN QUERY PLAN SELECT * FROM t WHERE n = ?", params: [.int(1)])?
+    #expect(namesOf(plan) == ["id", "parent", "notused", "detail"] && plan.rows.count == 1)
+    #expect((plan.rows[0].text("detail")?).contains("INTEGER PRIMARY KEY"))
+    #expect(cellsOf(db, "SELECT count(*) FROM t") == .ok([[.int(0)]]))
+    return .ok(())
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/20.statement.run.js#L99
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/20.statement.run.js#L27
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/lib.rs#L1869
+@Test
+func sqliteCountsNoRowsThatOtherRulesChanged() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("""
+        CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE eggs (person INT REFERENCES people (id) ON UPDATE CASCADE ON DELETE CASCADE);
+        INSERT INTO people VALUES (1, 'foo'), (2, 'bar');
+        INSERT INTO eggs VALUES (1), (1), (1), (2);
+        CREATE TABLE base (n INT);
+        CREATE VIEW seen AS SELECT n FROM base;
+        CREATE TRIGGER add_two INSTEAD OF INSERT ON seen BEGIN INSERT INTO base VALUES (new.n), (new.n + 1); END;
+        """)?
+    let changed = { (text: String) -> Result<Int, sql.SqlError> in db.execute(text, params: []).map { done in done.rowsAffected } }
+    #expect(changed("UPDATE people SET id = 10 WHERE id = 1") == .ok(1))
+    #expect(cellsOf(db, "SELECT count(*) FROM eggs WHERE person = 10") == .ok([[.int(3)]]))
+    // These follow a statement that changed a row, and change none themselves.
+    #expect(changed("CREATE TABLE IF NOT EXISTS people (x)") == .ok(0) && changed("SELECT * FROM people") == .ok(0))
+    #expect(changed("DELETE FROM people WHERE id = 10") == .ok(1))
+    #expect(cellsOf(db, "SELECT count(*) FROM eggs") == .ok([[.int(1)]]))
+    // The trigger of a view does all the work.
+    let through = db.execute("INSERT INTO seen VALUES (5)", params: [])?
+    #expect(through.rowsAffected == 0 && through.lastInsertId.isNone)
+    #expect(cellsOf(db, "SELECT n FROM base") == .ok([[.int(5)], [.int(6)]]))
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L382
+@Test
+func sqliteAnUpsertCountsEveryTime() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE foo (name TEXT PRIMARY KEY, counter INTEGER)")?
+    for i in 0..<10 {
+        let text = "INSERT INTO foo VALUES ($1, 1) ON CONFLICT (name) DO UPDATE SET counter = counter + 1 RETURNING counter"
+        let result = db.query(text, params: [.text("key")])?
+        #expect(result.rowsAffected == 1 && result.rows[0].int("counter") == .ok(i + 1))
+    }
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_stmt_cache_test.go#L151
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_stmt_cache_test.go#L220
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/cache.rs#L282
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/25.statement.columns.js#L30
+@Test
+func sqliteAKeptStatementFollowsItsTable() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    let text = "SELECT * FROM t WHERE n = ?"
+    let names = { () -> Result<[String], sql.SqlError> in db.query(text, params: [.int(1)]).map { result in namesOf(result) } }
+    _ = db.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1)")?
+    #expect(names() == .ok(["n"]))
+    _ = db.execBatch("ALTER TABLE t ADD COLUMN m INT DEFAULT 7")?
+    #expect(names() == .ok(["n", "m"]) && cellsOf(db, text, [.int(1)]) == .ok([[.int(1), .int(7)]]))
+    // A temporary table hides the other one.
+    _ = db.execBatch("CREATE TEMP TABLE t (n INT, temporary INT)")?
+    #expect(names() == .ok(["n", "temporary"]) && cellsOf(db, text, [.int(1)]) == .ok([]))
+    _ = db.execBatch("DROP TABLE temp.t")?
+    #expect(names() == .ok(["n", "m"]))
+    // A change that is undone.
+    let undone: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = tx.execute("ALTER TABLE t ADD COLUMN late INT", params: [])?
+        #expect(names().isErr)
+        #expect(tx.query(text, params: [.int(1)]).map { result in namesOf(result) } == .ok(["n", "m", "late"]))
+        return .err(.decode("undo"))
+    }
+    #expect(undone == .err(.decode("undo")) && names() == .ok(["n", "m"]))
+    _ = db.execBatch("ALTER TABLE t RENAME COLUMN n TO k")?
+    #expect(names() == .err(.syntax("no such column: n (SQLite error 1)")))
+    _ = db.execBatch("DROP TABLE t; CREATE VIEW t AS SELECT 1 AS n, 'view' AS kind")?
+    #expect(names() == .ok(["n", "kind"]))
+    return .ok(())
+}
+
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/sqlite.rs#L535
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/sqlite.rs#L554
+@Test
+func sqliteARowThatWasReadDoesNotHoldItsTable() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    for stop in [1, 2, 3] {
+        _ = db.execBatch("CREATE TABLE foobar (id INTEGER); INSERT INTO foobar VALUES (42), (43)")?
+        #expect(sql.queryOptional(db, "SELECT id FROM foobar WHERE id = 42") { row in row.int("id") } == .ok(.some(42)))
+        #expect(db.withRows("SELECT id FROM foobar", params: []) { rows in
+            var seen = 0
+            for row in rows {
+                seen += (row?).int("id")?
+                if seen >= stop * 42 { return .ok(seen) }
+            }
+            return .ok(seen)
+        } == .ok(if stop == 1 { 42 } else { 85 }))
+        _ = db.execBatch("DROP TABLE foobar")?
+    }
+    return .ok(())
+}

@@ -1,0 +1,207 @@
+// What SQLite stores for a value, and what comes back. A link names the test
+// that a case is adapted from.
+
+import sql
+
+// The values of every row.
+func cellsOf(_ db: SqliteDb, _ text: String, _ params: [sql.SqlValue] = []) -> Result<[[sql.SqlValue]], sql.SqlError> {
+    db.query(text, params: params).map { result in result.rows.map { row in row.values } }
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/types/mod.rs#L352
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/40.bigints.js#L31
+@Test
+func sqliteColumnTypesConvertWhatTheyCanAndKeepTheRest() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    // SQLite reads STRING as a number, unlike TEXT.
+    _ = db.execBatch("CREATE TABLE t (i INTEGER, r REAL, t TEXT, s STRING, b BLOB, x)")?
+    let nonsense = sql.SqlValue.text("nonsense")
+    let blob = sql.SqlValue.blob([49])
+    let table: [(sql.SqlValue, [sql.SqlValue])] = [
+        // A double cannot hold this one.
+        (.int(1006028374637854687), [
+            .int(1006028374637854687), .float(1006028374637854656.0), .text("1006028374637854687"), .int(1006028374637854687),
+            .int(1006028374637854687), .int(1006028374637854687),
+        ]),
+        (.float(1.0), [.int(1), .float(1.0), .text("1.0"), .int(1), .float(1.0), .float(1.0)]),
+        (.float(1.5), [.float(1.5), .float(1.5), .text("1.5"), .float(1.5), .float(1.5), .float(1.5)]),
+        (.text("1e3"), [.int(1000), .float(1000.0), .text("1e3"), .int(1000), .text("1e3"), .text("1e3")]),
+        (.text(" 7 "), [.int(7), .float(7.0), .text(" 7 "), .int(7), .text(" 7 "), .text(" 7 ")]),
+        (.text("9223372036854775807"), [
+            .int(Int.max), .float(9223372036854775808.0), .text("9223372036854775807"), .int(Int.max),
+            .text("9223372036854775807"), .text("9223372036854775807"),
+        ]),
+        (.bool(true), [.int(1), .float(1.0), .text("1"), .int(1), .int(1), .int(1)]),
+        (nonsense, [nonsense, nonsense, nonsense, nonsense, nonsense, nonsense]),
+        (blob, [blob, blob, blob, blob, blob, blob]),
+        (.nullValue, [.nullValue, .nullValue, .nullValue, .nullValue, .nullValue, .nullValue]),
+    ]
+    for (value, stored) in table {
+        #expect(cellsOf(db, "INSERT INTO t VALUES ($1, $1, $1, $1, $1, $1) RETURNING *", [value]) == .ok([stored]))
+        #expect(cellsOf(db, "SELECT * FROM t ORDER BY rowid DESC LIMIT 1") == .ok([stored]))
+    }
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/types/mod.rs#L257
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/types/mod.rs#L402
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L710
+@Test
+func sqliteColumnReadAsAnotherTypeIsAnErrorWithItsName() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (b BLOB, t TEXT, i INTEGER, f FLOAT, n)")?
+    let row = "INSERT INTO t VALUES (X'0102', 'text', 1, 1.5, NULL) RETURNING *"
+    #expect(sql.queryOne(db, row) { row in
+        #expect(row.blob("b") == .ok([1, 2]) && row.text("t") == .ok("text") && row.int("i") == .ok(1) && row.float("f") == .ok(1.5))
+        for name in ["b", "t", "f", "n"] { #expect(row.int(name) == .err(.typeMismatch(name, "Int"))) }
+        for name in ["b", "i", "f", "n"] { #expect(row.text(name) == .err(.typeMismatch(name, "String"))) }
+        for name in ["b", "t", "n"] { #expect(row.float(name).isErr) }
+        for name in ["b", "t", "f", "n"] { #expect(row.bool(name) == .err(.typeMismatch(name, "Bool"))) }
+        for name in ["i", "f", "n"] { #expect(row.blob(name).isErr) }
+        // A whole number is a fraction too, but 1.0 is no whole number.
+        #expect(row.float("i") == .ok(1.0) && row.bool("i") == .ok(true))
+        #expect(row.int("missing") == .err(.columnNotFound("missing")))
+        #expect(row.optionalText("n") == .ok(nil) && row.optionalText("i").isErr)
+        return .ok(1)
+    } == .ok(1))
+    #expect(sql.queryOne(db, "SELECT 2 AS two, 1.0 AS one") { row in
+        #expect(row.bool("two").isErr && row.int("one").isErr)
+        return .ok(1)
+    } == .ok(1))
+    // The declared type of a column does not keep a text out.
+    #expect(cellsOf(db, "CREATE TABLE flags (f BOOLEAN)").isOk)
+    for value in [sql.SqlValue.bool(true), .bool(false), .text("nonsense")] {
+        #expect(db.execute("INSERT INTO flags VALUES ($1)", params: [value]).isOk)
+    }
+    let flags = sql.queryAll(db, "SELECT f FROM flags ORDER BY rowid LIMIT 2") { row in row.bool("f") }
+    #expect(flags == .ok([true, false]))
+    #expect(sql.queryAll(db, "SELECT f FROM flags") { row in row.bool("f") } == .err(.typeMismatch("f", "Bool")))
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_rows_test.go#L13
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/sqlite.rs#L21
+@Test
+func sqliteColumnMayChangeItsTypeWithEveryRow() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    let text = "VALUES (1, 'a'), ('one', x''), (1.5, NULL), (NULL, -9223372036854775808), (x'00ff', '')"
+    let want: [[sql.SqlValue]] = [
+        [.int(1), .text("a")], [.text("one"), .blob([])], [.float(1.5), .nullValue], [.nullValue, .int(Int.min)], [.blob([0, 255]), .text("")],
+    ]
+    #expect(cellsOf(db, text) == .ok(want))
+    // Earlier rows keep their values while the statement goes on.
+    let kept = db.withRows(text, params: []) { rows in
+        var seen: [[sql.SqlValue]] = []
+        for row in rows { seen = seen.appending((row?).values) }
+        return .ok(seen)
+    }
+    #expect(kept == .ok(want))
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L1251
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/statement.rs#L1292
+@Test
+func sqliteTextWithAZeroByteIsComparedWhole() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (id INTEGER, v TEXT)")?
+    let first = "text\0string"
+    let second = "text\0other"
+    for (id, value) in [(1, first), (2, second), (3, "\0"), (4, "text")] {
+        #expect(db.execute("INSERT INTO t VALUES (?, ?)", params: [.int(id), .text(value)]).isOk)
+    }
+    #expect(cellsOf(db, "SELECT id, v FROM t WHERE v = ?", [.text(first)]) == .ok([[.int(1), .text(first)]]))
+    #expect(cellsOf(db, "SELECT id FROM t WHERE v IN ($1, $2, $2) ORDER BY id", [.text(second), .text("\0")]) == .ok([[.int(2)], [.int(3)]]))
+    #expect(cellsOf(db, "SELECT hex(v) FROM t WHERE id = 3") == .ok([[.text("00")]]))
+    // SQLite counts characters only up to the zero byte.
+    #expect(cellsOf(db, "SELECT length(v), length(CAST(v AS BLOB)) FROM t WHERE id = 1") == .ok([[.int(4), .int(11)]]))
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/statement.rs#L1278
+@Test
+func sqliteDatabaseInUtf16GivesTheSameTexts() -> Result<Void, sql.SqlError> {
+    for encoding in ["UTF-16le", "UTF-16be", "UTF-8"] {
+        let db = inMemory()?
+        _ = db.execBatch(f"PRAGMA encoding = '{encoding}'; CREATE TABLE t (\"テスト\" TEXT)")?
+        #expect(cellsOf(db, "PRAGMA encoding") == .ok([[.text(encoding)]]))
+        for value in ["テスト", "🐦\0é", ""] {
+            #expect(cellsOf(db, "INSERT INTO t VALUES (?) RETURNING *", [.text(value)]) == .ok([[.text(value)]]))
+            let found = db.query("SELECT * FROM t WHERE \"テスト\" = ?", params: [.text(value)])?
+            #expect(found.columns.map { column in column.name } == ["テスト"] && found.rows.count == 1)
+            #expect(found.rows[0].text("テスト") == .ok(value))
+        }
+    }
+    return .ok(())
+}
+
+@Test
+func sqliteTextThatIsNoUtf8IsRefusedAndItsBytesAreNotLost() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (v TEXT)")?
+    // A lone byte, a surrogate, a long form of zero, and a text that ends too early.
+    let broken: [[UInt8]] = [[255, 65], [237, 160, 128], [192, 128], [97, 240, 159, 144]]
+    for raw in broken {
+        #expect(db.execute("DELETE FROM t", params: []).isOk)
+        #expect(db.execute("INSERT INTO t VALUES (CAST(? AS TEXT))", params: [.blob(raw)]).isOk)
+        #expect(cellsOf(db, "SELECT v FROM t") == .err(.decode("column 'v' holds text that is not UTF-8")))
+        #expect(cellsOf(db, "SELECT typeof(v), CAST(v AS BLOB) FROM t") == .ok([[.text("text"), .blob(raw)]]))
+    }
+    return .ok(())
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L2176
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L2231
+@Test
+func sqliteAnEmptyBlobIsNotNull() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (v BLOB NOT NULL)")?
+    #expect(db.execute("INSERT INTO t VALUES (?)", params: [.blob([])]).isOk)
+    guard case let .err(.constraint(violation)) = db.execute("INSERT INTO t VALUES (?)", params: [.nullValue]) else {
+        #expect(false)
+        return .ok(())
+    }
+    #expect(violation.sort == .notNull && violation.columns == ["v"])
+    #expect(cellsOf(db, "SELECT v, v IS NULL, typeof(v), length(v) FROM t") == .ok([[.blob([]), .int(0), .text("blob"), .int(0)]]))
+    return .ok(())
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/40.bigints.js#L13
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/any.rs#L21
+@Test
+func sqliteWholeNumbersAreExactUpToTheLimits() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER UNIQUE)")?
+    let numbers = [Int.min, Int.min + 1, -9007199254740993, -1, 0, 4294967296, 9007199254740993, Int.max - 1, Int.max]
+    for n in numbers {
+        let added = db.execute("INSERT INTO t VALUES ($1, $1)", params: [.int(n)])?
+        #expect(added.lastInsertId == .some(n))
+        #expect(cellsOf(db, "SELECT id, n FROM t WHERE n = ? AND typeof(n) = 'integer'", [.int(n)]) == .ok([[.int(n), .int(n)]]))
+    }
+    #expect(cellsOf(db, "SELECT n FROM t ORDER BY n") == .ok(numbers.map { n in [.int(n)] }))
+    // One more is a fraction in an expression and an error in a sum.
+    #expect(cellsOf(db, "SELECT ? + 1", [.int(Int.max)]) == .ok([[.float(9223372036854775808.0)]]))
+    #expect(cellsOf(db, "SELECT sum(n) FROM t WHERE n >= ?", [.int(Int.max - 1)]).isErr)
+    // SQLite finds a row id of its own while there is room below the highest one.
+    let next = db.execute("INSERT INTO t (n) VALUES (5)", params: [])?
+    #expect(next.lastInsertId.isSome && (cellsOf(db, "SELECT count(*) FROM t")?)[0] == [.int(numbers.count + 1)])
+    return .ok(())
+}
+
+// https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/limits.rs#L143
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/types.rs#L41
+@Test
+func sqliteAValueOverTheLimitIsRefusedAndTheConnectionGoesOn() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    guard case let .err(.server(text)) = cellsOf(db, "SELECT zeroblob(2147483647)") else {
+        #expect(false)
+        return .ok(())
+    }
+    #expect(text == "string or blob too big (SQLite error 18)")
+    // A blob that needs many pages keeps every byte.
+    let data = (0..<300_000).stream().map { i in UInt8(i % 251) }.toArray()
+    _ = db.execBatch("CREATE TABLE t (v BLOB)")?
+    #expect(cellsOf(db, "INSERT INTO t VALUES (?) RETURNING v", [.blob(data)]) == .ok([[.blob(data)]]))
+    #expect(cellsOf(db, "SELECT substr(v, 299991) FROM t") == .ok([[.blob(data.slice(299_990..<300_000))]]))
+    return .ok(())
+}
