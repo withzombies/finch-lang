@@ -799,6 +799,7 @@ fn check_loaded_project_with_mode(
                 .cloned()
                 .collect(),
             external_modules: project.package_input.external_modules.clone(),
+            packed_modules: Vec::new(),
         };
         effective_input
             .external_modules

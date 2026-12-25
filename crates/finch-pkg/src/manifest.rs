@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
+use finch_bindgen::files::{FileTable, validate_files};
 use finch_bindgen::sources::{SourceTable, repository_of, validate_sources};
 use finch_bindgen::{
     BindgenError, PackageSection, RustPackageConfig, refuse_unused_dependency_keys, validate_target,
@@ -38,6 +39,9 @@ pub struct RawManifest {
     /// Git repositories that `from` refers to (`[sources.<name>]`).
     #[serde(default)]
     pub sources: SourceTable,
+    /// Folders that a program of this package carries (`[files]`).
+    #[serde(default)]
+    pub files: FileTable,
     /// Rust crate bindings (`[rust.<pkg>]`).
     #[serde(default)]
     pub rust: BTreeMap<String, RustPackageConfig>,
@@ -144,6 +148,8 @@ pub enum ManifestError {
     Target(BindgenError),
     /// An entry of `[sources]` is wrong.
     InvalidSource { path: PathBuf, reason: String },
+    /// An entry of `[files]` is wrong.
+    InvalidFiles { path: PathBuf, reason: String },
     /// Dependency uses a version-only third-party registry specification.
     UnsupportedRegistryDependency {
         manifest_path: PathBuf,
@@ -198,7 +204,9 @@ impl fmt::Display for ManifestError {
                 path.display()
             ),
             Self::Target(err) => write!(f, "{err}"),
-            Self::InvalidSource { path, reason } => write!(f, "{reason} (`{}`)", path.display()),
+            Self::InvalidSource { path, reason } | Self::InvalidFiles { path, reason } => {
+                write!(f, "{reason} (`{}`)", path.display())
+            }
             Self::UnsupportedRegistryDependency {
                 manifest_path,
                 package,
@@ -277,6 +285,18 @@ impl RawManifest {
             path: path.to_path_buf(),
             reason,
         })?;
+
+        validate_files(&self.files)
+            .and_then(|()| match &self.package {
+                None if !self.files.is_empty() => {
+                    Err("`[files]` belongs into the manifest of a package".to_owned())
+                }
+                _ => Ok(()),
+            })
+            .map_err(|reason| ManifestError::InvalidFiles {
+                path: path.to_path_buf(),
+                reason,
+            })?;
 
         if let Some(ws) = &self.workspace {
             for (dep_name, spec) in &ws.dependencies {

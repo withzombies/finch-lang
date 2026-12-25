@@ -37,8 +37,8 @@ impl SharedFile {
 impl Root {
     /// Open a regular file for reading. Any number of tasks can read it, each at
     /// its own place, with `file.reader(at:)` from `io`. No part of the name can be a link. The file stays
-    /// the same one if its name is replaced later. A root of `MemFs` has no
-    /// open files and answers `.unsupported`.
+    /// the same one if its name is replaced later. A root of `MemFs` or of
+    /// the files in the program has no open files and answers `.unsupported`.
     pub func openFile(_ name: String) -> Result<SharedFile, FsError> {
         let relative = relativeName(name, directory: false)?
         match self.storage {
@@ -52,6 +52,7 @@ impl Root {
                 }
             }
             case .memory(_, _) => { return .err(.unsupported("MemFs has no open files")) }
+            case .packed(_) => { return .err(.unsupported("the files in a program are not open files")) }
         }
     }
 }

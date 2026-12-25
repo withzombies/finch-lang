@@ -48,6 +48,7 @@ pub(crate) fn distinct_files(source: (u64, u64), dest: (u64, u64)) -> bool {
 mod directories;
 mod glob;
 mod handles;
+pub(crate) mod packed;
 mod roots;
 mod tree;
 mod writers;
@@ -992,6 +993,22 @@ fn root_open_input(id: i64, name: Input<'_>, token: Input<'_>) -> Handle {
         result.extend_from_slice(&handle.to_be_bytes());
         Ok(result)
     })
+}
+
+buffer_export! {
+    /// Up to `limit` bytes of a packed file, from `from`.
+    fn rt_fs_packed_bytes(table: packed, name: input, from: i64, limit: i64) -> Handle => packed_bytes;
+}
+fn packed_bytes(table: packed::Table, name: Input<'_>, from: i64, limit: i64) -> Handle {
+    run_handle(|| packed::bytes(table, path(name)?, from, limit))
+}
+
+buffer_export! {
+    /// The entries of a packed folder. An empty name is the whole table.
+    fn rt_fs_packed_list(table: packed, name: input) -> Handle => packed_list;
+}
+fn packed_list(table: packed::Table, name: Input<'_>) -> Handle {
+    run(|| packed::list(table, temp_dir(name)?))
 }
 
 /// The file behind an input of `rt_fs_root_open_input`, for `fs.SharedFile`.

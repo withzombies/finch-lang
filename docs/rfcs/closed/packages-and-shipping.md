@@ -1,10 +1,12 @@
 # RFC — Packages from elsewhere, and programs that ship as one file
 
-**Status** — Accepted by Ryan on 24 December 2026, both parts with the recommended answers, in the session that works on `wisp`. Its authors wrote this RFC. *Done* on `main`: all of Part A, and of step B.3 that a changed Rust part links again without compiling. *Today* describes Finch at `925013a7` and Wisps at `4a972b9`, so the text still shows the faults that step A.1 removed. Examples marked `ignore` show proposed syntax.
+**Status** — Implemented. Accepted by Ryan on 24 December 2026, both parts with the recommended answers, in the session that works on `wisp`. Its authors wrote this RFC. The guide has the rules for [packages from a git repository](../../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository) and for [files in the program](../../../guide/src/modules-and-workspaces.md#files-in-the-program). *Today* describes Finch at `925013a7` and Wisps at `4a972b9`.
 
 **Different from the text:** a repository with names that differ only in case is refused, also where the disk could hold both. The wrappers did not become one Cargo workspace, because two packages may have local crates of the same name. Cargo resolves each wrapper from the common `finch-rust.lock`, and Finch refuses a crate that the file does not have. A project whose Rust code is all its own needs no such file, so existing projects still build. `finch fetch` warns about links, submodules and Git LFS files, and a package that needs one fails later with the message for a missing file.
 
 **Changed since it was written:** the linker drops unused code now, on macOS and on Linux. A section that the code names by a symbol stays, so it needs no mark. A test looks for it in a program linked that way. Linux x64 programs run here in Colima with Rosetta, which is enough for step B.1.
+
+**Different in Part B:** the build asks the compiled program which packed folders it names, so a folder of a library that the program does not use is not read, packed or listed. `finch test` packs files too and does not list them. A folder in `[files]` cannot be a link itself or be spelled differently on disk. `openFile` answers `.unsupported`, since there is no file to open.
 
 The two parts do not need each other. **Part A** is about packages, **Part B** about files. Accept either alone.
 
@@ -241,8 +243,8 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 
 **Part B**
 1. *Done* on macOS arm64, Linux arm64 and Linux x64 (Rosetta). [`packed.rs`](../../../crates/finch-codegen/src/packed.rs) writes the section for each platform from any host. Code names the section by a symbol, so the linker keeps it without a mark, and drops it if nothing uses it. A program with a file of 100 MB takes no memory for it until it reads it. Not tried: linking for another platform, which needs a linker for it.
-2. `[files]`, the module, the third storage and the list of new files, on all three, with a full compile after each change.
-3. *Done for a changed Rust part.* Keep the object file and only link. Today it is kept only in debug builds on macOS. This also helps everybody who changes a Rust part.
+2. *Done.* `[files]`, the module, the third storage and the list of new files. One [test](../../../crates/finch-pkg/tests/packed_files.rs) reads the same folder on disk, in memory and packed, and compares every answer.
+3. *Done.* Keep the object file and only link, after a changed Rust part and after a changed file.
 
 ## Unresolved questions
 
@@ -259,7 +261,7 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 - `finch vendor`, which puts the stored copies into the project, for repositories that may vanish.
 - `finch install --git`, so that `wisp new` can be had without a checkout or a download page.
 - The hash of each packed file, made at build time, so that `StaticFiles` need not hash on every request.
-- Large constants that are never copied, as step 3 of [Finch's RFC on constants](declaration-values.md) plans, would let `readBytes` hand out packed bytes without a copy.
+- Large constants that are never copied, as step 3 of [Finch's RFC on constants](../open/declaration-values.md) plans, would let `readBytes` hand out packed bytes without a copy.
 
 ## What was checked
 
@@ -269,3 +271,5 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 - **Read:** Finch's build tool, `fs.Root` and the guide. The linked pages, several only as search results or summaries: Bazel, Chainguard, pnpm, Hex, Spring, Gradle, Bundler 2.6, `go.work`, both Go issues, the Cargo issue and two of the Swift threads.
 - **Not tried on Linux, neither arm64 nor x64:** anything here. The one section that was linked, in the C program, was Mach-O on macOS arm64. ELF was not tried, nor building for another platform.
 - **Not tried anywhere:** any change to Finch itself, the lock, a `path` package with `[sources]`, fetching from GitHub or another host, the third storage, a packed section in a real Finch program, and linking without compiling. Maven, and how Zig packs files, were not looked up.
+- **Run, the finished Part B** (Apple M5 Max, one run each): a small program builds in 0.12 s and links again in 0.04 s after a changed style. One with a file of 100 MB builds in 0.22 s, uses 7.5 MB of memory if it does not read the file, and reads it in 16 KiB pieces in 0.06 s.
+- **Not tried in Part B:** building for another platform than the one at hand, which needs a linker for it.

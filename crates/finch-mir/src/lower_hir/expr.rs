@@ -1142,8 +1142,23 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if let CallTarget::Direct { def_id, .. } = target
             && let Some(&id) = self.ctx.package.runtime_builtins.get(def_id)
             && (self.ctx.options.optimize
-                || id.declaration().lowering == finch_abi::builtins::Lowering::Runtime)
+                || id.declaration().lowering != finch_abi::builtins::Lowering::Popcount)
         {
+            if id.declaration().lowering == finch_abi::builtins::Lowering::PackedFiles {
+                return match args {
+                    [
+                        HirExpr {
+                            kind: HirExprKind::StringLit(symbol),
+                            ..
+                        },
+                    ] => Operand::Const(MirConst::PackedFiles(symbol.clone())),
+                    _ => self.internal_error_operand(
+                        "packed files need a name that is known now",
+                        ret_ty,
+                        span,
+                    ),
+                };
+            }
             let Some(operands) = self.eval_all(Vec::new(), args) else {
                 return Operand::const_void();
             };

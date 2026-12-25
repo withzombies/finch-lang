@@ -228,7 +228,7 @@ unfinished = ["fr"]          # gaps show the source, and each run counts them
 - **A region of its own:** `texts.De.new(region: "AT")`. Giving it any locale would be wrong. English texts with the formats of `sv` gave "birds on 24 december 2026".
 - **Right to left:** a name in the other direction can throw a sentence into disorder. The generated function puts U+2068 and U+2069 around a `String`, but only if it holds letters of the other direction. The standard does it more often. Users of Fluent [reported the invisible characters as a bug](https://github.com/projectfluent/fluent-rs/issues/172).
 
-**Neither files in a program nor `static let` is needed.** The texts become ordinary code. Packing files into a program (part B of `crates/wisp_cli/rfcs/0001-packages-and-shipping.md` in `finch-wisps`, not accepted) is needed only for stage 5. The written file is committed, so `finch build` works without the tool, and `finch texts --check` tells CI if somebody forgot to run it.
+**Neither files in a program nor `static let` is needed.** The texts become ordinary code. Packing files into a program (part B of `crates/wisp_cli/rfcs/0001-packages-and-shipping.md` in `finch-wisps`, now [implemented](../closed/packages-and-shipping.md)) is needed only for stage 5. The written file is committed, so `finch build` works without the tool, and `finch texts --check` tells CI if somebody forgot to run it.
 
 **Extraction.** There is none, and so nothing to miss. The sentence starts in the file, and the function follows.
 

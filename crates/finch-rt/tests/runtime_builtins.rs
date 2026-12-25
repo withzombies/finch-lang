@@ -19,6 +19,7 @@ type IntOut = *mut i64;
 type WordOut = *mut u64;
 type FloatOut = *mut f64;
 type FlagOut = *mut u8;
+type Files = *const u8;
 type Void = ();
 
 macro_rules! scalar {
@@ -33,6 +34,10 @@ macro_rules! scalar {
     };
     (f64) => {
         Scalar::F64
+    };
+    // Finch passes the address of packed files as an `Int`.
+    (Files) => {
+        Scalar::I64
     };
     ($handle:ident) => {
         Scalar::Pointer
@@ -217,6 +222,8 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((i64) -> Owned; rt_fs_output_finish, rt_fs_output_discard);
     verify!((i64, Borrow) -> Owned; rt_fs_output_write);
     verify!((i64, Borrow) -> Owned; rt_fs_root_read_bytes, rt_fs_root_read_dir, rt_fs_root_create_dirs);
+    verify!((Files, Borrow, i64, i64) -> Owned; rt_fs_packed_bytes);
+    verify!((Files, Borrow) -> Owned; rt_fs_packed_list);
     verify!((i64, Borrow, Borrow, u8) -> Owned; rt_fs_root_create_new, rt_fs_root_write_atomic);
     verify!((Borrow, Borrow, Borrow, i64) -> Owned; rt_crypto_hkdf_sha256);
     verify!((i64, Borrow, Borrow, Borrow, Borrow) -> Owned;

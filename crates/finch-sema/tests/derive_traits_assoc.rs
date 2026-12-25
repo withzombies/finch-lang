@@ -103,6 +103,7 @@ struct Point: Debug, Debug {
             ],
             }],
             external_modules: vec![],
+            packed_modules: Vec::new(),
         };
     let out = check_package(&input, SemaConfig::default());
     assert!(!out.is_ok());
@@ -287,6 +288,7 @@ impl Fmt.Serialize for Uuid.Id {
             root_module_name: "app".to_string(),
             modules: vec![uuid_mod.clone(), fmt_mod.clone(), bad_direct],
             external_modules: vec![],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -315,6 +317,7 @@ impl Fmt.Serialize for LocalId {
             root_module_name: "app".to_string(),
             modules: vec![uuid_mod.clone(), fmt_mod.clone(), bad_alias],
             external_modules: vec![],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -345,6 +348,7 @@ impl Fmt.Serialize for PublicID {
             root_module_name: "app".to_string(),
             modules: vec![uuid_mod, fmt_mod, ok_wrapper],
             external_modules: vec![],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );

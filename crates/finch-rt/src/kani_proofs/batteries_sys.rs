@@ -59,6 +59,43 @@ pub(super) fn proof_fs_root_components() {
     assert_eq!(valid_components(bytes), legal);
 }
 
+/// A table reaches exactly as far as its head says, and other bytes are no table.
+/// The search and the lists read it through checked slices.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(34))]
+pub(super) fn proof_packed_table_bounds() {
+    use crate::batteries_sys::fs_rt::packed::Table;
+    use finch_abi::packed::{HEAD, MAGIC};
+    let mut bytes = kani::any::<[u8; HEAD + 8]>();
+    // The packer never names more bytes than it wrote.
+    let length = kani::any::<usize>() % (bytes.len() + 1);
+    bytes[8..16].copy_from_slice(&(length as u64).to_le_bytes());
+    let known = kani::any::<bool>();
+    if known {
+        bytes[..8].copy_from_slice(&MAGIC);
+    } else {
+        kani::assume(bytes[..8] != MAGIC);
+    }
+    let owned = Box::into_raw(Box::new(bytes));
+    // SAFETY: Nothing changes the bytes before they are freed below, and they hold a
+    // whole table, as far as its head says.
+    // KANI: proof_packed_table_bounds
+    let (table, none) = unsafe { (Table::at(owned.cast()), Table::at(core::ptr::null())) };
+    let expected = if known { &bytes[..length] } else { &[] };
+    assert!(
+        table.contents() == expected,
+        "a table is as long as its head says"
+    );
+    assert!(none.contents().is_empty(), "null is no table");
+    #[cfg(kani)]
+    kani::cover!(known && length == bytes.len(), "a whole table");
+    #[cfg(kani)]
+    kani::cover!(!known, "other bytes");
+    // SAFETY: The box above is freed once, and its slices are not used again.
+    // KANI: proof_packed_table_bounds
+    drop(unsafe { Box::from_raw(owned) });
+}
+
 /// Any two names for the same live inode must fail the truncate gate.
 /// Native tests obtain the identities via same paths, symlinks and hard links.
 #[cfg_attr(kani, kani::proof)]
@@ -756,6 +793,7 @@ pub fn run_smoke_proofs() {
     proof_process_capture_budget();
     proof_fs_copy_identity();
     proof_fs_root_components();
+    proof_packed_table_bounds();
     proof_batt_sys_u8_array_and_string_handles();
     proof_batt_sys_fs_op_validation_and_metadata();
     proof_batt_sys_watch_wire_and_diff();

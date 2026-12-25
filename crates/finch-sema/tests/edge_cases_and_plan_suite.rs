@@ -416,6 +416,7 @@ func bad() {
             root_module_name: "main".to_string(),
             modules: vec![main_mod],
             external_modules: vec![ffi],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -465,6 +466,7 @@ impl Drop for Sub {
             root_module_name: "main".to_string(),
             modules: vec![res_mod, bad_mod],
             external_modules: vec![],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -743,6 +745,7 @@ fn public_class_never_exports_synthesized_init() {
             root_module_name: "main".to_string(),
             modules: vec![lib, client],
             external_modules: vec![],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -1015,6 +1018,7 @@ fn external_module_function_with_audited_exit_summary() {
             root_module_name: "main".to_string(),
             modules: vec![main_mod],
             external_modules: vec![ext],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -1323,6 +1327,7 @@ impl Token {
                     },
                 ],
                 external_modules: vec![],
+                packed_modules: Vec::new(),
             },
             SemaConfig::default(),
         );

@@ -9,6 +9,8 @@ use finch_codegen::LinkOptions;
 use finch_sema::PackageInput;
 use finchc::DriverError;
 
+use crate::packed::PackedFolder;
+
 use super::{BuildConfig, BuildError, COMPILER_VERSION, ResolvedRustBinding};
 use crate::workspace::{BinTarget, PackageInfo};
 
@@ -74,6 +76,13 @@ pub(super) fn compute(
         }
     }
 
+    // Only which files a program can have. What is in them belongs to `binary`.
+    hash.update_u64(input.packed_modules.len() as u64);
+    for module in &input.packed_modules {
+        hash.update_str(&module.name);
+        hash.update_str(&module.symbol);
+    }
+
     hash.update_u64(upstream.len() as u64);
     for (name, fingerprint) in upstream {
         hash.update_str(name);
@@ -89,7 +98,11 @@ pub(super) fn compute(
 
 /// The source prefix lets a cold build defer resolving archives until after
 /// type checking. A warm build must match all native inputs in link order.
-pub(super) fn binary(source_key: &str, options: &LinkOptions) -> Result<String, BuildError> {
+pub(super) fn binary(
+    source_key: &str,
+    options: &LinkOptions,
+    packed: &[PackedFolder],
+) -> Result<String, BuildError> {
     let mut hash = Fingerprint::default();
     // A different Linux sysroot or target toolchain can use the very
     // same object inputs. Re-link a warm package when its driver changes.
@@ -107,6 +120,10 @@ pub(super) fn binary(source_key: &str, options: &LinkOptions) -> Result<String, 
         hash.update_bytes(archive.as_os_str().as_encoded_bytes());
         hash.contents(archive)
             .map_err(DriverError::io("fingerprint native archive", archive))?;
+    }
+    // These bytes are the same for the same files.
+    for folder in packed {
+        hash.update_bytes(&folder.object);
     }
     Ok(format!("{source_key} {}", hash.finish_hex()))
 }
@@ -235,8 +252,8 @@ mod tests {
             LinkOptions::new(SupportedTarget::LinuxX64, "output").with_driver("toolchain-a/cc");
         let second = first.clone().with_driver("toolchain-b/cc");
         assert_ne!(
-            binary("fixture", &first).expect("initial link"),
-            binary("fixture", &second).expect("changed linker"),
+            binary("fixture", &first, &[]).expect("initial link"),
+            binary("fixture", &second, &[]).expect("changed linker"),
         );
     }
 

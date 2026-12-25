@@ -6,7 +6,8 @@ use std::path::Path;
 use std::process::Command;
 
 use finch_codegen::{
-    LinkOptions, SupportedTarget, host_target, link_objects, packed_object, packed_table,
+    LinkOptions, SupportedTarget, host_target, link_objects, packed_object, packed_symbols,
+    packed_table,
 };
 use object::{Object, ObjectSection, ObjectSymbol};
 
@@ -31,8 +32,8 @@ static uint64_t word(uint64_t at) {
 }
 int main(int argc, char **argv) {
     if (memcmp(finch_files_birds_pages, "finchpk1", 8)) return 1;
-    for (uint64_t i = 0; i < word(8); i++) {
-        uint64_t entry = 16 + 32 * i, length = word(entry + 24), sum = 0;
+    for (uint64_t i = 0; i < word(16); i++) {
+        uint64_t entry = 24 + 32 * i, length = word(entry + 24), sum = 0;
         const char *name = (const char *)finch_files_birds_pages + word(entry);
         const unsigned char *bytes = finch_files_birds_pages + word(entry + 16);
         for (int a = 1; a < argc; a++)
@@ -73,8 +74,13 @@ fn compile_c(dir: &Path, source: &str) -> Vec<u8> {
 fn link(dir: &Path, main: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
     let target = host_target().unwrap();
     let packed = packed_object(target, "finch_files_birds_pages", files).unwrap();
+    let main = compile_c(dir, main);
+    // A build asks the program which files it uses, before it packs them.
+    let used = packed_symbols(&main).unwrap();
+    assert!(used.is_empty() || used.iter().eq(["finch_files_birds_pages"]));
+    assert!(packed_symbols(&packed).unwrap().is_empty());
     let options = LinkOptions::new(target, dir.join("birds")).with_system_libs(false);
-    link_objects(&[&compile_c(dir, main), &packed], &options)
+    link_objects(&[&main, &packed], &options)
         .unwrap()
         .output_path
 }
@@ -193,5 +199,7 @@ fn the_same_files_give_the_same_bytes_in_any_order() {
     assert_eq!(one, packed_table(&[("a", b"1"), ("b", b"2")]).unwrap());
     assert_ne!(one, packed_table(&[("a", b"1"), ("b", b"3")]).unwrap());
     assert!(packed_table(&[("a", b"1"), ("a", b"2")]).is_err());
-    assert_eq!(packed_table(&[]).unwrap().len(), 16);
+    assert_eq!(packed_table(&[]).unwrap().len(), 24);
+    // The table knows its own length.
+    assert_eq!(one[8..16], (one.len() as u64).to_le_bytes());
 }

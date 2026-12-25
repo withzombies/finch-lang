@@ -77,6 +77,16 @@ code needs `rust = ["its_name"]` in `[sources.birds]`. The
 project names every repository, also those that only its libraries use. There
 is no registry: `sparrow = "0.3"` is an error.
 
+To ship styles, templates or SQL inside the program, name their folder:
+
+```toml
+[files]
+pages = "public"     # makes the module my_app.pages
+```
+
+`import my_app.pages`, then `pages.root()` is an `fs.Root` that can only be read. Everybody who has
+the program can read these files, so keep secrets out of the folder. The build lists new files.
+
 ## Know the differences from Swift
 
 | Habit | In Finch |

@@ -253,6 +253,57 @@ The copies are in `~/.finch/sources`, one folder for each hash, and all
 projects share them. You can delete that folder. The next build downloads what
 it needs.
 
+## Files in the program
+
+A program can carry its styles, pictures, templates or SQL files, so that you copy one file to a
+server and nothing else. Name the folder in `finch.toml`:
+
+```toml
+[files]
+pages = "public"
+```
+
+This makes a module `birds.pages` in the package `birds`. It has one function, `root()`, which
+returns an [`fs.Root`](stdlib/fs-and-process.md#writing-below-a-directory) for the files:
+
+```finch,ignore
+import birds.pages
+import fs
+import process
+
+pub func files() -> Result<fs.Root, fs.FsError> {
+    if let folder = process.envVar("APP_FILES") { return fs.openRoot(folder) }
+    return .ok(pages.root())
+}
+```
+
+`readBytes`, `readString`, `readChunks` and `readDir` work as they do for a folder on disk, from any
+number of tasks. Whatever would change a file answers `.unsupported`, and so does `openFile`, because
+there is no file to open. The system reads a file from the disk only when the program does, so a large one
+that nobody asks for takes no memory.
+
+The function above takes the files from the disk if `APP_FILES` names a folder. Start the program with
+`APP_FILES=public` while you work on the pages, and a changed style is there without a build. Without
+`APP_FILES` it uses what it carries, wherever it runs.
+
+**Everybody who has the program can read these files.** The build cannot know what is secret, so it
+lists each file that was not in the last program, and what it left out:
+
+```text
+     Packing birds.pages from public: 3 files, 1.0 MB
+             new: config.json
+             left out: .DS_Store
+```
+
+- Every regular file below the folder goes in. Names that begin with a dot do not, such as `.env`.
+- The folder lies in the package and has at least one file. A link in it is an error.
+- Empty folders, times and owners are not kept. The same files give the same program.
+- A changed file only links the program again. Your code is not compiled.
+- A library can have `[files]` too. They are in a program only if it uses them.
+- A folder `src/pages` would be the same module, so it is an error to have both.
+- `finch test` packs the files as well, so a test can ask for those that a page needs. A file that
+  `finchc` builds alone has no `finch.toml` and so no `[files]`.
+
 ## Multi-package workspaces
 
 When an application grows into multiple shared libraries and executables, group them in a **workspace** so they share one `target/` directory, build cache, and consistent dependency versions.

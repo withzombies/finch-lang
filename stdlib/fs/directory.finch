@@ -33,9 +33,11 @@ impl Root {
         let relative = relativeName(name, directory: false)?
         match self.storage {
             case let .native(dir) => { return unwrapWireString(rt_fs_root_file_token(dir.id, relative)) }
+            case let .packed(table) => { return packedToken(table, relative) }
             case let .memory(files, identity) => {
                 let st = files.state.read()
                 let key = memRootName(st, identity, relative)?
+                memCheckAncestorsAreDirs(st.nodes, key)?
                 match st.nodes[key] {
                     case .none => { return .err(.notFound(key)) }
                     case .some(.dir(_, _)) => { return .err(.isDirectory(key)) }
@@ -54,9 +56,12 @@ impl Root {
                 if let token { return unwrapWireVoid(rt_fs_root_remove_matching(dir.id, relative, token)) }
                 return unwrapWireVoid(rt_fs_root_remove_file(dir.id, relative))
             }
+            case .packed(_) => { return .err(packedIsReadOnly()) }
             case let .memory(files, identity) => {
                 return files.state.withLock { st in
-                    let key = memRootName(st, identity, relative)
+                    let key = memRootName(st, identity, relative).andThen { key in
+                        memCheckAncestorsAreDirs(st.nodes, key).map { _ in key }
+                    }
                     match key {
                         case let .err(e) => { return (st, .err(e)) }
                         case let .ok(path) => {
@@ -86,6 +91,7 @@ impl Root {
                 let root = Root(storage: .native(NativeDirectory(id: id)))
                 return .ok(PendingDirectory(storage: .disk(DirectoryStageHandle(id: id)), staged: root))
             }
+            case .packed(_) => { return .err(packedIsReadOnly()) }
             case let .memory(files, identity) => {
                 let _ = memDestination(files.state.read(), identity, relative)?
                 let temp = MemFs.empty()

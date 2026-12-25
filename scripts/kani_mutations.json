@@ -4974,5 +4974,24 @@
     "after": ">= nanos {\n                return false;",
     "harness": "kani_proofs::retire::proof_release_in_slices",
     "expect": "the storage goes last"
+  },
+  {
+    "id": "packed-table-longer-than-its-head",
+    "path": "crates/finch-rt/src/batteries_sys/fs_rt/packed.rs",
+    "before": "core::slice::from_raw_parts(address, length)",
+    "after": "core::slice::from_raw_parts(address, length + 1)",
+    "harness": "kani_proofs::batteries_sys::proof_packed_table_bounds",
+    "expect": "a table is as long as its head says",
+    "related": [
+      "dereference failure: pointer invalid"
+    ]
+  },
+  {
+    "id": "packed-table-without-its-mark",
+    "path": "crates/finch-rt/src/batteries_sys/fs_rt/packed.rs",
+    "before": "Some(length) if head.starts_with(&MAGIC) =>",
+    "after": "Some(length) if head.starts_with(&MAGIC) || length == 0 || length < HEAD =>",
+    "harness": "kani_proofs::batteries_sys::proof_packed_table_bounds",
+    "expect": "a table is as long as its head says"
   }
 ]

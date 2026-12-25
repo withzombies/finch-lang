@@ -21,6 +21,9 @@ impl<'m> Heap<'m> {
             MirConst::String(s) => self.text(s.clone())?,
             MirConst::NullPtr => Value::Null,
             MirConst::FnPtr(id) => Value::Function(*id),
+            MirConst::PackedFiles(symbol) => {
+                return Err(unsupported(format!("packed files {symbol}")));
+            }
             MirConst::EmptyBuffer(
                 ty @ (MirType::String | MirType::Array(_) | MirType::Dict(..) | MirType::Set(_)),
             ) => Value::Empty(ty.clone()),

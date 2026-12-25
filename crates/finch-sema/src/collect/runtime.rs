@@ -224,7 +224,7 @@ impl SemaContext {
             })
             .collect();
         for decl in finch_abi::builtins::ALL {
-            if decl.lowering == finch_abi::builtins::Lowering::Runtime
+            if decl.lowering.is_declared()
                 && modules.iter().any(|module| decl.modules.contains(module))
             {
                 self.seed_private_runtime_intrinsic(target_mid, decl);

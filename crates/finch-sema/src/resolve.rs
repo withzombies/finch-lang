@@ -628,7 +628,7 @@ pub fn resolve_qualified_call(
         if matched.len() == 1 {
             let (def_id, param_mapping) = matched.remove(0);
             let sig = &ctx.funcs[&def_id];
-            if target_mid != caller_mid && !sig.vis.is_pub() {
+            if !sig.vis.is_pub() && !ctx.shares_private(caller_mid, target_mid) {
                 use finch_abi::builtins::BuiltinId;
                 let mut diag = Diagnostic::error(format!(
                     "function `{mod_name}.{}` is private to module `{mod_name}`",

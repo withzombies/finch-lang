@@ -587,6 +587,7 @@ func main() {
                     files: vec![("client.finch".to_string(), client.replace("NEXT", next))],
                 }],
                 external_modules: vec![external.clone()],
+                packed_modules: Vec::new(),
             },
             SemaConfig::default(),
         );
@@ -1359,6 +1360,7 @@ func main() {
             root_module_name: "main".to_string(),
             modules: vec![tools, caller],
             external_modules: vec![],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -1518,6 +1520,7 @@ func bad(_ p: lib.Point) {
             root_module_name: "client".to_string(),
             modules: vec![client],
             external_modules: vec![renamed_ext],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );

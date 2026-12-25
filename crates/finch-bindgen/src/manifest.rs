@@ -12,6 +12,7 @@ use finch_abi::SupportedTarget;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::BindgenError;
+use crate::files::{FileTable, validate_files};
 use crate::sources::{SourceTable, validate_sources};
 
 /// Top-level representation of a `finch.toml` package manifest.
@@ -32,6 +33,9 @@ pub struct FinchManifest {
     /// Git repositories that `from` refers to (`[sources.<name>]`).
     #[serde(default)]
     pub sources: SourceTable,
+    /// Folders that a program of this package carries (`[files]`).
+    #[serde(default)]
+    pub files: FileTable,
     /// Optional Rust crate imports (`[rust.<pkg_name>]`).
     #[serde(default)]
     pub rust: BTreeMap<String, RustPackageConfig>,
@@ -285,10 +289,12 @@ impl FinchManifest {
             validate_rust_package_config(pkg_name, cfg)?;
         }
 
-        validate_sources(&self.sources).map_err(|message| BindgenError::ManifestValidation {
-            package: None,
-            message,
-        })?;
+        validate_sources(&self.sources)
+            .and_then(|()| validate_files(&self.files))
+            .map_err(|message| BindgenError::ManifestValidation {
+                package: None,
+                message,
+            })?;
 
         let shared = self.workspace.iter().flat_map(|ws| &ws.dependencies);
         for (name, spec) in self

@@ -418,6 +418,7 @@ impl MetaCache {
             root_module_name: module_input.name.clone(),
             modules: vec![module_input.clone()],
             external_modules: upstream_externals,
+            packed_modules: Vec::new(),
         };
         let sema_out =
             check_package_for(&pkg_input, SemaConfig { target }, ImportGraph::Production);
@@ -1168,6 +1169,7 @@ impl Feed for NumFeed {
                 )],
             }],
             external_modules: vec![ext],
+            packed_modules: Vec::new(),
         };
         let out = finch_sema::check_package(&client_pkg, SemaConfig { target });
         assert!(

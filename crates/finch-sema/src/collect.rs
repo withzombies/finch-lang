@@ -439,6 +439,8 @@ pub struct ModuleScope {
     pub id: ModuleId,
     /// Canonical module identity supplied by the loader for toolchain sources.
     pub trusted_toolchain: Vec<ModuleId>,
+    /// See [`crate::PackedModule`].
+    pub packed_files: bool,
     /// For diagnostics only. Never seed declarations from an incomplete manifest.
     pub(crate) unlisted_source: Option<(finch_diagnostics::FileId, HashSet<&'static str>)>,
     pub files: Vec<finch_diagnostics::FileId>,
@@ -632,6 +634,14 @@ impl SemaContext {
                 .modules
                 .get(&mid)
                 .is_some_and(|m| m.package_id == PackageId::STD || !m.trusted_toolchain.is_empty())
+    }
+
+    /// Whether `caller` can use what `target` keeps private. Only the module of
+    /// packed files can, and only in `fs`.
+    pub(crate) fn shares_private(&self, caller: ModuleId, target: ModuleId) -> bool {
+        caller == target
+            || (target == ModuleId::STD_FS
+                && self.modules.get(&caller).is_some_and(|m| m.packed_files))
     }
 
     pub(crate) fn note_import(&mut self, from: ModuleId, target: ModuleId, span: Span) {
@@ -840,6 +850,7 @@ impl SemaContext {
 
             if let Some(scope) = ctx.modules.get_mut(&mid) {
                 scope.trusted_toolchain.clone_from(&lm.trusted_toolchain);
+                scope.packed_files = lm.packed_files;
                 if mid == loaded.root_module {
                     scope.unlisted_source =
                         crate::module_loader::unlisted_toolchain_source(lm, &loaded.source_map);
@@ -1284,9 +1295,7 @@ pub fn collect_package<'src>(
             continue;
         };
         for decl in finch_abi::builtins::ALL {
-            if decl.lowering == finch_abi::builtins::Lowering::Runtime
-                || !decl.modules.contains(&owner)
-            {
+            if decl.lowering.is_declared() || !decl.modules.contains(&owner) {
                 continue;
             }
             let Some(ids) = ctx.modules[&mid].funcs_by_base.get(decl.symbol) else {

@@ -511,8 +511,8 @@ pub fn multiply_ints(a: i64, b: i64) -> i64 {
                     "import math\nfunc main() {\n    let answer = math.addInts(19, 23)\n    print(answer)\n}\n".to_string(),
                 )],
             }],
-            external_modules: vec![ext.clone()],
-        };
+            external_modules: vec![ext.clone()], packed_modules: Vec::new(),
+};
         let ok_out = check_package(&ok_pkg, SemaConfig::default());
         assert!(
             ok_out.is_ok(),
@@ -533,8 +533,8 @@ pub fn multiply_ints(a: i64, b: i64) -> i64 {
                     "import math\nfunc main() {\n    let answer = math.multiplyInts(6, 7)\n    print(answer)\n}\n".to_string(),
                 )],
             }],
-            external_modules: vec![ext],
-        };
+            external_modules: vec![ext], packed_modules: Vec::new(),
+};
         let bad_out = check_package(&bad_pkg, SemaConfig::default());
         assert!(
             !bad_out.is_ok(),

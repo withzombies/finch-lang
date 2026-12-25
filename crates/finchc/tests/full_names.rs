@@ -142,6 +142,7 @@ func main() {{
             root_module_name: "app".to_string(),
             modules: vec![module("zoo", shared), module("app", &main)],
             external_modules: vec![],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );

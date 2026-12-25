@@ -594,6 +594,7 @@ func dispatch(_ p: boxes.Parcel<Int>) {
                 )],
             }],
             external_modules: vec![ext.clone()],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -625,6 +626,7 @@ func dispatch(_ p: boxes.Parcel<() -> Int>) {
                 )],
             }],
             external_modules: vec![ext.clone()],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -659,6 +661,7 @@ func dispatch(_ p: boxes.NonTransferableBox<Int>) {
                 )],
             }],
             external_modules: vec![ext],
+            packed_modules: Vec::new(),
         },
         SemaConfig::default(),
     );
@@ -1011,6 +1014,7 @@ fn compile_meta_external(module_name: &str, src: &str) -> finch_sema::ExternalMo
             files: vec![(format!("{module_name}.finch"), src.to_string())],
         }],
         external_modules: Vec::new(),
+        packed_modules: Vec::new(),
     };
     let out = check_package(&pkg, SemaConfig::default());
     assert!(
@@ -1097,6 +1101,7 @@ pub func exercise() -> Int {
             files: vec![("main.finch".to_string(), downstream_src.to_string())],
         }],
         external_modules: vec![config_ext],
+        packed_modules: Vec::new(),
     };
     let out = check_package(&pkg, SemaConfig::default());
     assert!(
@@ -1172,6 +1177,7 @@ pub let same = custom.guest == custom.Token(raw: "GUEST")
             files: vec![("main.finch".to_string(), bad_const_eq.to_string())],
         }],
         external_modules: vec![custom_ext.clone()],
+        packed_modules: Vec::new(),
     };
     let out1 = check_package(&pkg1, SemaConfig::default());
     assert!(out1.diagnostics.has_errors());
@@ -1206,6 +1212,7 @@ pub func make() -> custom.Policy {
             files: vec![("main.finch".to_string(), bad_enum_label.to_string())],
         }],
         external_modules: vec![custom_ext],
+        packed_modules: Vec::new(),
     };
     let out2 = check_package(&pkg2, SemaConfig::default());
     assert!(out2.diagnostics.has_errors());

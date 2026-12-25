@@ -53,6 +53,13 @@ func checkRoot<F: FileSystem>(_ files: F, _ base: String) {
         return .err(.io("stop"))
     }
     precondition(stopped == .err(.io("stop")) && visits == 1)
+    // A file has nothing below it, on disk and in memory.
+    for refused in [root.fileToken("input/x").err(), root.removeFile("input/x").err()] {
+        guard case .some(.notDirectory(_)) = refused else {
+            precondition(false)
+            return
+        }
+    }
     precondition(root.atomicWriteBytes("input", []).isOk)
     let empty = root.readChunks("input") { _ in
         visits += 1

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use finch_abi::SupportedTarget;
+use finch_bindgen::files::packed_modules;
 use finch_bindgen::rust_lock::{CargoPolicy, RUST_LOCK_FILE_NAME};
 use finch_bindgen::sources::{
     SourceSpec, StoredSources, inside, read_local, read_sources, repository_of,
@@ -18,7 +19,8 @@ use finch_bindgen::{
     WorkspaceSection, read_workspace_section_from_path,
 };
 use finch_sema::{
-    ExternalModuleSummary, ModuleInput, PackageInput, child_module_name, module_loader,
+    ExternalModuleSummary, ModuleInput, PackageInput, PackedModule, child_module_name,
+    module_loader,
 };
 
 use super::discovery::{dir_has_package_boundary_manifest, is_ignored_module_subdir_name};
@@ -311,6 +313,7 @@ impl Workspace {
                         files,
                     }],
                     external_modules: vec![],
+                    packed_modules: Vec::new(),
                 };
                 (input, PackageLoadExtras::default())
             }
@@ -410,6 +413,7 @@ impl Workspace {
             root_module_name: standalone_mod_name.clone(),
             modules: Vec::new(),
             external_modules: Vec::new(),
+            packed_modules: Vec::new(),
         };
 
         // Include the enclosing package's library modules from `src/` (excluding `src/bin/`
@@ -478,6 +482,7 @@ struct DepLoadContext<'a> {
     project: &'a Project,
     modules_out: &'a mut Vec<ModuleInput>,
     external_modules: &'a mut Vec<ExternalModuleSummary>,
+    packed_modules: &'a mut Vec<PackedModule>,
     extras: &'a mut PackageLoadExtras,
 }
 
@@ -491,6 +496,8 @@ fn load_dependencies(
     input: &mut PackageInput,
     extras: &mut PackageLoadExtras,
 ) {
+    let own = &manifest.package.name;
+    input.packed_modules = packed_modules(own, own, manifest_path, &manifest.files);
     let project = &Project::of_package(manifest_dir);
     load_rust_bindings(
         (manifest_dir, manifest_path, manifest),
@@ -509,6 +516,7 @@ fn load_dependencies(
         project,
         modules_out: &mut input.modules,
         external_modules: &mut input.external_modules,
+        packed_modules: &mut input.packed_modules,
         extras,
     };
     load_local_dependencies(manifest_dir, manifest, &mut dep_ctx, true);
@@ -937,6 +945,9 @@ fn load_local_dependencies(
         };
 
         if let Some(dm) = &dep_manifest {
+            let name = &dm.package.name;
+            let files = packed_modules(name, dep_name, &dep_manifest_path, &dm.files);
+            dep_ctx.packed_modules.extend(files);
             // Building Rust code runs it, so the project has to allow it first.
             if dep_ctx
                 .project
@@ -1150,6 +1161,7 @@ pub(super) fn load_bounded_directory_input(
         root_module_name: package_name.to_string(),
         modules,
         external_modules: Vec::new(),
+        packed_modules: Vec::new(),
     }
 }
 

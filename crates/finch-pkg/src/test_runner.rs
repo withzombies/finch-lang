@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use finch_codegen::{CompiledObject, link_executable};
+use finch_codegen::{CompiledObject, link_objects, packed_symbols};
 use finch_diagnostics::{DiagnosticBag, FileId};
 use finch_sema::{ImportGraph, target_env_for};
 use finch_syntax::{ast::DeclKind, parse_with_target};
@@ -17,6 +17,7 @@ use crate::linker::{
     assemble_integration_test_input, assemble_library_package_input, read_source,
     run_sema_reporting,
 };
+use crate::packed::{self, PackedFolder};
 use crate::workspace::{BinTarget, IntegrationTestTarget, PackageInfo, Workspace, WorkspaceError};
 
 /// Options controlling `finch test` execution.
@@ -42,6 +43,7 @@ struct CompiledSuite {
     tests: Vec<String>,
     object: Option<CompiledObject>,
     rust_bindings: Vec<ResolvedRustBinding>,
+    packed: Vec<PackedFolder>,
 }
 
 /// Run the suites of all `selected_packages`. Returns whether every test passed.
@@ -189,7 +191,12 @@ impl TestSession<'_> {
             let program = Product::Tests.lower(sema, ws.target, self.config.release)?;
             Some(program.emit()?)
         };
+        let packed = match &object {
+            Some(object) => packed::pack(ws, &input, &packed_symbols(&object.object_bytes)?)?,
+            None => Vec::new(),
+        };
         Ok(CompiledSuite {
+            packed,
             label,
             executable,
             tests,
@@ -221,7 +228,10 @@ impl TestSession<'_> {
             &deps_dir.join(&suite.executable),
             &suite.rust_bindings,
         )?;
-        let linked = link_executable(object, &options)?;
+        let linked = link_objects(
+            &packed::objects(&object.object_bytes, &suite.packed),
+            &options,
+        )?;
 
         let tests = &suite.tests;
         println!(

@@ -1755,6 +1755,49 @@ func main() {
 }
 
 #[test]
+fn packed_files_of_a_package_and_of_its_library_resolve() {
+    let tmp = TempDir::new().unwrap();
+    for (name, rest) in [
+        ("wren", ""),
+        ("app", "[dependencies]\nwren = { path = \"../wren\" }\n"),
+    ] {
+        let dir = tmp.path().join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[files]\n{name}_pages = \"public\"\n{rest}"
+        );
+        fs::write(dir.join("finch.toml"), manifest).unwrap();
+    }
+    fs::write(
+        tmp.path().join("wren/src/lib.finch"),
+        "pub func one() -> Int { 1 }\n",
+    )
+    .unwrap();
+    let main = tmp.path().join("app/src/main.finch");
+    let text = "import app.app_pages\nimport wren.wren_pages\n\nfunc main() {\n    print(app_pages.root().readString(\"a\").isOk)\n    print(wren_pages.root().readString(\"a\").isOk)\n}\n";
+    fs::write(&main, text).unwrap();
+    let uri = path_to_file_uri(&main);
+    let mut h = LspHarness::new(Some(path_to_file_uri(&tmp.path().join("app"))));
+    h.open_clean(&uri, text);
+    for (call, manifest) in [
+        ("root().readString", "app/finch.toml"),
+        ("root().readString(\"a\").isOk)\n}", "wren/finch.toml"),
+    ] {
+        let at = find_pos(text, call);
+        let hover = h.hover(&uri, at).expect("hover");
+        let shown = &hover.contents.value;
+        assert!(shown.contains("pub func root() -> Root"), "{shown}");
+        assert!(
+            shown.contains("The files that this program carries."),
+            "{shown}"
+        );
+        // The entry in the manifest is what makes the module.
+        let def = h.definition(&uri, at).expect("definition");
+        assert!(def.uri.ends_with(manifest), "{}", def.uri);
+    }
+}
+
+#[test]
 fn goto_and_hover_rust_ffi_crate_bindings() {
     let tmp = TempDir::new().unwrap();
 

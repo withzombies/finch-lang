@@ -9,6 +9,7 @@ pub mod linker;
 pub mod lint_cmd;
 pub mod manifest;
 pub mod metadata;
+mod packed;
 pub mod scaffold;
 pub mod sources;
 pub mod test_runner;

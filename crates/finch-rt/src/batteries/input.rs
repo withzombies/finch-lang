@@ -67,6 +67,7 @@ macro_rules! buffer_export {
         /// # Safety
         /// Each pointer must be null or a live Finch string, opaque handle,
         /// or array of the declared unpadded integer or Unicode scalar type.
+        /// A `packed` address is null or starts a table of `finch_abi::packed`.
         /// The caller keeps all objects alive and buffers immutable until return.
         // SAFETY: Each invocation defines one unique C entry point. Its caller
         // maintains the live immutable buffer contract documented above.
@@ -86,6 +87,7 @@ macro_rules! buffer_export {
     (@raw u64) => { u64 };
     (@raw i64) => { i64 };
     (@raw f64) => { f64 };
+    (@raw packed) => { *const u8 };
     (@raw $kind:ident) => { *const finch_abi::ObjHeader };
     (@get udp $arg:ident) => {{
         // SAFETY: The caller holds a live socket claim through this call.
@@ -94,6 +96,12 @@ macro_rules! buffer_export {
         unsafe { $crate::arc::rt_handle::borrow_from_slot::<$crate::io::UdpSocket>(
             &$arg, &$crate::io::udp_bridge::UDP,
         ) }
+    }};
+    (@get packed $arg:ident) => {{
+        // SAFETY: The declaration requires null or the address of packed files,
+        // which only `fs` has. They stay readable while the program runs.
+        // KANI: proof_packed_table_bounds
+        unsafe { $crate::batteries_sys::fs_rt::packed::Table::at($arg) }
     }};
     (@get u8 $arg:ident) => { $arg };
     (@get u64 $arg:ident) => { $arg };

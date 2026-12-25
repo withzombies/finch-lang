@@ -2243,6 +2243,7 @@ func main() {
             },
         ],
         external_modules: Vec::new(),
+        packed_modules: Vec::new(),
     };
 
     let sema = check_package(&input, SemaConfig::default());
@@ -2313,6 +2314,7 @@ func main() {
                 exit_summary: None,
             }],
         }],
+        packed_modules: Vec::new(),
     };
 
     let sema = check_package(&input, SemaConfig::default());

@@ -1059,6 +1059,15 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 let clif_id = self.cg.func_ids[fid];
                 LoweredValue::Scalar(self.func_addr(fb, clif_id))
             }
+            finch_mir::MirConst::PackedFiles(symbol) => {
+                let id = self.cg.object_module.declare_data(
+                    symbol,
+                    cranelift_module::Linkage::Import,
+                    false,
+                    false,
+                )?;
+                LoweredValue::Scalar(self.data_addr(fb, id))
+            }
             finch_mir::MirConst::String(s) => {
                 if s.is_empty() {
                     LoweredValue::Scalar(fb.ins().iconst(PTR_CLIF_TYPE, 0))

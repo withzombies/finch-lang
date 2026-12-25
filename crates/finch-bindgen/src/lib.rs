@@ -4,6 +4,7 @@
 
 mod call_abi;
 pub mod error;
+pub mod files;
 pub mod inventory;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;

@@ -14,17 +14,20 @@ use std::process::Command;
 use finch_abi::{ABI_VERSION, SupportedTarget};
 use finch_bindgen::rust_lock::{RUST_LOCK_FILE_NAME, lock_wrappers};
 use finch_bindgen::{BindgenError, CargoPolicy, RustImport, build_generated_wrapper_staticlib};
-use finch_codegen::{CodegenError, LinkError, LinkOptions, LinkedExecutable, link_objects};
+use finch_codegen::{
+    CodegenError, LinkError, LinkOptions, LinkedExecutable, link_objects, packed_symbols,
+};
 use finch_diagnostics::ColorMode;
 use finch_sema::{
-    ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, PackageInput, SemaConfig,
-    SemaOutput, check_package_for,
+    ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, PackageInput, PackedModule,
+    SemaConfig, SemaOutput, check_package_for,
 };
 pub use finchc::ResolvedRustDep as ResolvedRustBinding;
 use finchc::backend::{LoweringError, Product};
 use finchc::{DriverError, RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
 use serde::{Deserialize, Serialize};
 
+use crate::packed::{self, PackedFolder, Record};
 use crate::sources::{SourceError, write_lock_file};
 use crate::workspace::{
     BinTarget, IntegrationTestTarget, PackageInfo, Workspace, WorkspaceError, load_library_modules,
@@ -117,6 +120,12 @@ pub enum BuildError {
         path: PathBuf,
         message: String,
     },
+    /// A folder of `[files]` cannot be packed.
+    Files {
+        manifest: PathBuf,
+        name: String,
+        reason: String,
+    },
 }
 
 finchc::wrap_errors!(BuildError {
@@ -145,6 +154,14 @@ impl BuildError {
                 archive.display(),
                 status_code,
                 stderr.trim()
+            ),
+            Self::Files {
+                manifest,
+                name,
+                reason,
+            } => format!(
+                "error: cannot pack `{name}` of `[files]` in `{}`: {reason}\n",
+                manifest.display()
             ),
             Self::Serialize { path, message } => {
                 format!(
@@ -361,6 +378,7 @@ struct BuildSession<'a> {
 struct BinaryLink {
     options: LinkOptions,
     fingerprint: String,
+    packed: Vec<PackedFolder>,
 }
 
 impl<'a> BuildSession<'a> {
@@ -389,17 +407,19 @@ impl<'a> BuildSession<'a> {
         stem: &str,
         bindings: &[ResolvedRustBinding],
         source_key: &str,
+        packed: Vec<PackedFolder>,
     ) -> Result<BinaryLink, BuildError> {
         let options = self
             .native
             .link_options(self.ws, self.config, output, bindings)?;
-        let fingerprint = fingerprint::binary(source_key, &options)?;
+        let fingerprint = fingerprint::binary(source_key, &options, &packed)?;
         // The debugger on macOS reads this file. Everywhere, a build that finds
         // only native code changed links it again.
         let options = options.with_keep_object(self.deps_dir().join(format!("{stem}.finch.o")));
         Ok(BinaryLink {
             options,
             fingerprint,
+            packed,
         })
     }
 
@@ -538,12 +558,28 @@ impl<'a> BuildSession<'a> {
         // Validate native archives on a possible hit. On a cold build, report
         // Finch diagnostics before invoking Cargo or looking for a runtime.
         let stored = fs::read_to_string(&fp_path).ok();
+        // The last build of the same sources tells which packed folders they use.
+        let record_path = deps_dir.join(format!("{stem}.files.json"));
+        let record = if pkg_input.packed_modules.is_empty() {
+            None
+        } else {
+            Some(Record::read(&record_path))
+        };
         let candidate = if binary_path.is_file()
+            && record.as_ref().is_none_or(|r| r.source_key == source_key)
             && stored
                 .as_ref()
                 .is_some_and(|key| key.starts_with(&source_key))
         {
-            Some(self.prepare_binary_link(&binary_path, &stem, &rust_bindings, &source_key)?)
+            let used = record.as_ref().map(Record::used).unwrap_or_default();
+            let packed = packed::pack(self.ws, &pkg_input, &used)?;
+            Some(self.prepare_binary_link(
+                &binary_path,
+                &stem,
+                &rust_bindings,
+                &source_key,
+                packed,
+            )?)
         } else {
             None
         };
@@ -598,9 +634,13 @@ impl<'a> BuildSession<'a> {
 
         let link = match candidate {
             Some(link) => link,
-            None => self.prepare_binary_link(&binary_path, &stem, &rust_bindings, &source_key)?,
+            None => {
+                let packed = packed::pack(self.ws, &pkg_input, &packed_symbols(&object)?)?;
+                self.prepare_binary_link(&binary_path, &stem, &rust_bindings, &source_key, packed)?
+            }
         };
-        let linked: LinkedExecutable = link_objects(&[&object], &link.options)?;
+        let linked: LinkedExecutable =
+            link_objects(&packed::objects(&object, &link.packed), &link.options)?;
 
         fs::create_dir_all(&deps_dir)
             .map_err(DriverError::io("create deps directory", &deps_dir))?;
@@ -608,6 +648,12 @@ impl<'a> BuildSession<'a> {
             &object_key_path,
             fingerprint::object(&source_key, &object).as_bytes(),
         )?;
+        if let Some(before) = record {
+            write_json_atomic(&record_path, &Record::new(&source_key, &link.packed))?;
+            for line in before.describe(&link.packed) {
+                self.status(line);
+            }
+        }
         write_bytes_atomic(&fp_path, link.fingerprint.as_bytes())?;
 
         Ok(BuiltBinary {
@@ -731,6 +777,8 @@ fn assemble_package_input(
 ) -> Result<(PackageInput, Vec<ResolvedRustBinding>), BuildError> {
     let mut collector = DepCollector::new(rust_cache);
     collector.collect_package_rust_deps(pkg, ws.target, &ws.cargo)?;
+    packed::check(pkg)?;
+    collector.packed_modules = pkg.packed_modules(&pkg.name);
     collector.collect_transitive_deps(ws, pkg, graph != ImportGraph::Production)?;
     modules.extend(collector.dep_modules);
 
@@ -739,6 +787,7 @@ fn assemble_package_input(
         root_module_name,
         modules,
         external_modules: collector.external_modules,
+        packed_modules: collector.packed_modules,
     };
     Ok((input, collector.rust_bindings))
 }
@@ -750,6 +799,7 @@ pub struct DepCollector<'a> {
     pub dep_modules: Vec<ModuleInput>,
     pub rust_bindings: Vec<ResolvedRustBinding>,
     pub external_modules: Vec<ExternalModuleSummary>,
+    pub packed_modules: Vec<PackedModule>,
 }
 
 impl<'a> DepCollector<'a> {
@@ -760,6 +810,7 @@ impl<'a> DepCollector<'a> {
             dep_modules: Vec::new(),
             rust_bindings: Vec::new(),
             external_modules: Vec::new(),
+            packed_modules: Vec::new(),
         }
     }
 
@@ -823,6 +874,9 @@ impl<'a> DepCollector<'a> {
             if seen_mod_keys.insert((dep_pkg_name.clone(), import_alias.clone())) {
                 let dep_mods = load_library_modules(dep_pkg, &import_alias)?;
                 self.dep_modules.extend(dep_mods);
+                packed::check(dep_pkg)?;
+                self.packed_modules
+                    .extend(dep_pkg.packed_modules(&import_alias));
             }
 
             if visited_pkgs.insert(dep_pkg_name) {

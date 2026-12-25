@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use finch_abi::SupportedTarget;
+use finch_bindgen::files::{FileTable, packed_modules};
 use finch_bindgen::sources::{SourceTable, inside, repository_of};
 use finch_bindgen::{BindgenError, CargoPolicy, RustPackageConfig, validate_target};
 use finch_diagnostics::{DiagnosticBag, FileId};
-use finch_sema::ModuleInput;
+use finch_sema::{ModuleInput, PackedModule};
 use finch_syntax::lexer::lex;
 use finch_syntax::lexer::token::{Keyword, TokenKind};
 
@@ -102,9 +103,16 @@ pub struct PackageInfo {
     pub dependencies: BTreeMap<String, ResolvedDepEdge>,
     pub dev_dependencies: BTreeMap<String, ResolvedDepEdge>,
     pub rust_deps: BTreeMap<String, RustPackageConfig>,
+    /// Folders that a program carries, by the name of their module.
+    pub files: FileTable,
 }
 
 impl PackageInfo {
+    /// The modules for `[files]`, for somebody who imports this package as `alias`.
+    pub(crate) fn packed_modules(&self, alias: &str) -> Vec<PackedModule> {
+        packed_modules(&self.name, alias, &self.manifest_path, &self.files)
+    }
+
     /// Returns the package's `src/` directory if it exists, otherwise the manifest directory.
     pub fn source_root(&self) -> PathBuf {
         let src = self.manifest_dir.join("src");
@@ -861,6 +869,7 @@ impl GraphLoader {
             dependencies: resolved_deps,
             dev_dependencies: BTreeMap::new(),
             rust_deps: raw.rust,
+            files: raw.files,
         };
 
         self.dir_to_name.insert(canonical, pkg_sec.name.clone());

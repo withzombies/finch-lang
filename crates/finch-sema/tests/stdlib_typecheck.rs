@@ -1098,6 +1098,7 @@ fn combined_core_sources_keep_each_owner_and_reject_an_untrusted_sibling() {
             files: files.to_vec(),
         }],
         external_modules: vec![],
+        packed_modules: Vec::new(),
     };
     assert!(finch_sema::check_package(&input, SemaConfig::default()).is_ok());
     input.modules[0].files.push((
@@ -1251,6 +1252,7 @@ fn bare_toolchain_directories_keep_their_own_native_imports() {
             files: vec![("user.finch".into(), "import io".into())],
         }],
         external_modules: vec![],
+        packed_modules: Vec::new(),
     };
     assert!(!finch_sema::check_package(&input, SemaConfig::default()).is_ok());
 }
@@ -1305,6 +1307,7 @@ fn private_builtins_require_toolchain_membership_and_declaration_identity() {
             ],
         }],
         external_modules: vec![],
+        packed_modules: Vec::new(),
     };
     assert!(!finch_sema::check_package(&fake_package, SemaConfig::default()).is_ok());
     assert_reject(

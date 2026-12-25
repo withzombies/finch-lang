@@ -70,6 +70,7 @@ fn check_multi(
         root_module_name: root_name,
         modules,
         external_modules: externals,
+        packed_modules: Vec::new(),
     };
     check_package(&input, SemaConfig::default())
 }

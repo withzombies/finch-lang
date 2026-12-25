@@ -229,6 +229,36 @@ pub struct PackageInput {
     pub root_module_name: String,
     pub modules: Vec<ModuleInput>,
     pub external_modules: Vec<ExternalModuleSummary>,
+    pub packed_modules: Vec<PackedModule>,
+}
+
+/// A module that the compiler writes for an entry of `[files]` in a manifest.
+/// It has only `root()`, which opens the files that the program carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackedModule {
+    /// `birds.pages` for the entry `pages` of the package `birds`.
+    pub name: String,
+    pub package_name: String,
+    /// The name of the files for the linker, from `finch_abi::packed::symbol`.
+    pub symbol: String,
+    /// The manifest, to which messages and the editor point.
+    pub manifest: String,
+}
+
+impl PackedModule {
+    /// Only [`load_package_with_imports`] passes this text to the checker. The two
+    /// functions of `fs` are private, and it allows them to no other module.
+    fn source(&self) -> ModuleInput {
+        let text = format!(
+            "import fs\n/// The files that this program carries.\npub func root() -> fs.Root {{ fs.packedRoot(fs.rt_fs_packed_table({:?})) }}\n",
+            self.symbol
+        );
+        ModuleInput {
+            name: self.name.clone(),
+            package_name: Some(self.package_name.clone()),
+            files: vec![(self.manifest.clone(), text)],
+        }
+    }
 }
 
 impl PackageInput {
@@ -243,6 +273,7 @@ impl PackageInput {
                 files: vec![(file_name.into(), source.into())],
             }],
             external_modules: Vec::new(),
+            packed_modules: Vec::new(),
         }
     }
 }
@@ -287,6 +318,8 @@ pub struct LoadedModule {
     /// Set only for embedded toolchain files or a standalone module whose
     /// sources belong to one directory in the toolchain manifest.
     pub trusted_toolchain: Vec<ModuleId>,
+    /// The compiler wrote it, for a [`PackedModule`].
+    pub packed_files: bool,
     pub id: ModuleId,
     pub package_id: PackageId,
     pub package_name: String,
@@ -546,6 +579,7 @@ pub fn load_directory_input(
         root_module_name,
         modules,
         external_modules: Vec::new(),
+        packed_modules: Vec::new(),
     })
 }
 
@@ -684,7 +718,9 @@ fn load_package_input(
     // Parse all Finch source modules.
     let mut root_module = ModuleId::new(next_mod);
     let mut user_module_names: HashSet<String> = HashSet::new();
-    for mod_in in &input.modules {
+    let packed: Vec<ModuleInput> = input.packed_modules.iter().map(|m| m.source()).collect();
+    let written = input.modules.iter().map(|module| (module, false));
+    for (mod_in, packed_files) in written.chain(packed.iter().map(|module| (module, true))) {
         let mid = ModuleId::new(next_mod);
         next_mod += 1;
         if mod_in.name == input.root_module_name {
@@ -761,9 +797,15 @@ fn load_package_input(
         if !user_module_names.insert(mod_in.name.clone())
             || (prev_id.is_some() && stdlib_module_id(&mod_in.name).is_none())
         {
-            bag.emit(
-                Diagnostic::error(format!("duplicate module `{}`", mod_in.name)).with_code("E0201"),
-            );
+            let mut diag =
+                Diagnostic::error(format!("duplicate module `{}`", mod_in.name)).with_code("E0201");
+            if packed_files {
+                diag = diag.with_help(format!(
+                    "`[files]` in {} makes this module. Rename that entry or the folder of the other module",
+                    mod_in.files[0].0
+                ));
+            }
+            bag.emit(diag);
         }
 
         modules.insert(
@@ -771,6 +813,7 @@ fn load_package_input(
             LoadedModule {
                 id: mid,
                 trusted_toolchain: toolchain.owners,
+                packed_files,
                 package_id: pkg_id,
                 package_name: pkg_name,
                 name: mod_in.name.clone(),
@@ -798,7 +841,12 @@ fn load_package_input(
             .filter(|_| include_tests)
             .map(|edge| (edge, true));
         for ((imp_name, span), test_only) in ordinary.chain(tests) {
-            let mut target = module_by_name.get(imp_name).copied();
+            // A package can have an `fs` of its own. The files need the real one.
+            let mut target = if loaded.packed_files {
+                stdlib_module_id(imp_name)
+            } else {
+                module_by_name.get(imp_name).copied()
+            };
             // The alias of a Rust part belongs to the package that declares it.
             let is_private = |id: &ModuleId| {
                 external_modules.get(id).is_some_and(|ext| {
@@ -924,6 +972,7 @@ fn load_package_input(
             LoadedModule {
                 id: std_mid,
                 trusted_toolchain: vec![std_mid],
+                packed_files: false,
                 package_id: PackageId::STD,
                 package_name: "std".to_string(),
                 name: mod_name.to_string(),

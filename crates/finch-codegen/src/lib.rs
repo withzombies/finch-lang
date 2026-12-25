@@ -30,7 +30,7 @@ pub use layout::{
 };
 pub use link::{LinkOptions, LinkedExecutable, link_executable, link_objects};
 pub use lower::{CodegenOptions, CompiledObject, ModuleCodegen};
-pub use packed::{PACKED_MAGIC, packed_object, packed_table};
+pub use packed::{packed_object, packed_symbols, packed_table};
 
 use finch_mir::{MirModule, VerifiedModule};
 

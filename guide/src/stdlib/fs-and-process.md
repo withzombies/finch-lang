@@ -185,6 +185,9 @@ func main() -> Result<Void, fs.FsError> {
 }
 ```
 
+The files that a [program carries with it](../modules-and-workspaces.md#files-in-the-program) are an
+`fs.Root` as well, which can only be read.
+
 For a disk directory, use `fs.openRoot(path)`. `readDir(".")` lists
 the root. `readBytes`, `readString`, `createDirAll`, `createNewBytes`,
 `atomicWriteBytes` and `atomicWriteString` accept names below it. File

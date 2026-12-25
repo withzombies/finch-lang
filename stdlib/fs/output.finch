@@ -61,6 +61,7 @@ impl Root {
             case let .native(dir) => {
                 return openOutputWire(rt_fs_stage_file(dir.id, relative, createParents, !replace))
             }
+            case .packed(_) => { return .err(packedIsReadOnly()) }
             case let .memory(files, identity) => {
                 let parent = memParentPath(relative)
                 if createParents && !parent.isEmpty && parent != "." {

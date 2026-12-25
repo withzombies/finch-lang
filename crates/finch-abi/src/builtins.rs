@@ -134,6 +134,16 @@ pub enum Lowering {
     Runtime,
     /// Optional acceleration of the public Finch body on supported targets.
     Popcount,
+    /// The address of the packed files that the literal argument names. The
+    /// linker fills it in, and no call happens.
+    PackedFiles,
+}
+
+impl Lowering {
+    /// Whether the compiler declares it. The others have a body in Finch.
+    pub const fn is_declared(self) -> bool {
+        !matches!(self, Self::Popcount)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -284,6 +294,9 @@ registry! {
     rt_fs_root_create_dirs ["fs"] (Int, Text) -> Bytes, Blocking;
     rt_fs_root_create_new ["fs"] (Int, Text, Bytes, Bool) -> Bytes, Blocking;
     rt_fs_root_write_atomic ["fs"] (Int, Text, Bytes, Bool) -> Bytes, Blocking;
+    rt_fs_packed_table ["fs"] (Text) -> Int, Pure, PackedFiles;
+    rt_fs_packed_bytes ["fs"] (Int, Text, Int, Int) -> Bytes, Blocking;
+    rt_fs_packed_list ["fs"] (Int, Text) -> Bytes, Blocking;
     rt_fs_walk_dir ["fs"] (Text) -> Bytes, Blocking;
     rt_fs_disk_usage ["fs"] (Text) -> Bytes, Blocking;
     rt_fs_read_bytes ["fs"] (Text) -> Bytes, Blocking;
