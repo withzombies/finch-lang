@@ -8,4 +8,6 @@ Those of a paused RFC stay in the RFC.
 
 No question is waiting now.
 
-The next free number is 105.
+Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions).
+
+The next free number is 113.
