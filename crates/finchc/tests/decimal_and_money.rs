@@ -181,9 +181,13 @@ fn too_many_digits_and_two_currencies_stop_the_program() {
     let currencies = "import money\nfunc main() {\n    \
         let euros = money.Money(Decimal(1), money.Currency.eur)\n    \
         print(f\"{euros + money.Money(Decimal(1), money.Currency.usd)}\")\n}\n";
+    let order = "import money\nfunc main() {\n    \
+        let euros = money.Money(Decimal(1), money.Currency.eur)\n    \
+        print(euros < money.Money(Decimal(2), money.Currency.usd))\n}\n";
     for (source, place) in [
         (overflow, "stdlib/decimal/arithmetic.finch"),
         (currencies, "stdlib/money/money.finch"),
+        (order, "stdlib/money/money.finch"),
     ] {
         for args in [&["run"][..], &["run", "--release"]] {
             let output = run(source, args);

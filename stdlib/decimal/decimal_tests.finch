@@ -201,3 +201,18 @@ func wholeNumbersAtTheEndsOfInt() {
     #expect(dec("-0.4").toInt(rounding: .halfEven) == .some(0) && dec("-0.5").toInt(rounding: .floor) == .some(-1))
     #expect(f"{dec("-0.4").round(scale: 0, mode: .halfEven)}" == "0")
 }
+
+@Test
+func zerosGoOnlyAsFarAsNeeded() {
+    // 28 digits hold the sum with 20 places, not with the 28 of the left side.
+    #expect(f"{dec("-0.0300000000000000000000000000") + dec("39297414.39")}" == "39297414.36000000000000000000")
+    #expect(f"{dec("0.0000000000000000000000000000") - dec("71279875432")}" == "-71279875432.00000000000000000")
+    #expect(dec("0.0000000000000000000000000001").checkedAdd(dec("39297414.39")) == nil)
+    // A quotient or a rounded product has the places asked for, or there is none.
+    #expect(Decimal(1).checkedDiv(by: Decimal(8), scale: 28, rounding: .down) == .some(dec("0.1250000000000000000000000000")))
+    #expect(dec("913276.1288").checkedDiv(by: Decimal(8), scale: 28, rounding: .down) == nil)
+    #expect(dec("913276.1288").checkedDiv(by: Decimal(8), scale: 4, rounding: .down) == .some(dec("114159.5161")))
+    #expect(Decimal.nearest(to: 1e25, scale: 2) == .some(dec("10000000000000000000000000.00")))
+    #expect(Decimal.nearest(to: 1e25, scale: 5) == nil)
+    #expect(Decimal.fromBig(dec("12.50").toBig()) == .some(dec("12.5")))
+}

@@ -15,17 +15,19 @@ import strings
 impl Decimal {
     /// The decimal with `scale` places nearest to the shortest text that
     /// reads back as `value`. A tie goes to the even digit. `nil` for NaN,
-    /// for an infinity and for a number of more than 28 digits.
+    /// for an infinity and for a number that needs more than 28 digits with
+    /// that many places.
     pub static func nearest(to value: Float64, scale: Int) -> Decimal? {
         precondition(scale >= 0 && scale <= Decimal.maxDigits)
         if value.isNaN || value.isInfinite { return nil }
         guard case let .ok(exact) = bignum.BigDecimal.parse(f"{value}") else { return nil }
         guard let rounded = exact.checkedRound(scale: scale, mode: .halfEven) else { return nil }
-        return Decimal.fromBig(rounded)
+        return Decimal.fromBigScale(rounded)
     }
 
     /// The same number, or `nil` if it has more than 28 digits or more than
-    /// 28 places after the point.
+    /// 28 places after the point. Zeros at the end go if it only fits
+    /// without them.
     pub static func fromBig(_ value: bignum.BigDecimal) -> Decimal? {
         if let same = Decimal.fromBigScale(value) { return .some(same) }
         // Zeros at the end may go, as in a sum.

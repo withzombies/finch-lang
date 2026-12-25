@@ -304,6 +304,8 @@ For archive changes also run `python3 -I scripts/test-archives.py` to
 exchange ZIP and tar files with independent readers and writers.
 For JSON, TOML, regex or Unicode changes run `python3 -I scripts/test-conformance.py`
 against the [offline upstream suites](stress/stdlib/conformance/README.md).
+For `Decimal` or `money` changes run `python3 -I scripts/test-decimal.py` to
+compare random cases with Python's `decimal`.
 
 For compiler changes run `python3 -I scripts/test-compiler.py` with the
 rebuilt release compiler. The [edit suite](stress/README.md#incomplete-editor-input)

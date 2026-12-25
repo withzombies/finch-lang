@@ -12,6 +12,7 @@
 //     precondition(f"{tax} {price + tax}" == "1.45 EUR 21.44 EUR")
 //     precondition(price.checkedAdd(money.Money(Decimal(5), money.Currency.usd)) == nil)
 //     precondition(price.minorUnits() == .ok(1999))
+//     precondition(tax < price && tax.isPositive() && (tax - price).abs() < price)
 //     return .ok(())
 // }
 // ```
@@ -117,6 +118,41 @@ impl Money {
         Money(-self.amount, self.currency)
     }
 
+    /// The same amount without its sign.
+    pub func abs() -> Money {
+        Money(self.amount.abs(), self.currency)
+    }
+
+    /// `true` for an amount of zero.
+    pub func isZero() -> Bool {
+        self.amount.isZero()
+    }
+
+    /// `true` above zero.
+    pub func isPositive() -> Bool {
+        !self.amount.isZero() && !self.amount.isNegative()
+    }
+
+    /// `true` below zero.
+    pub func isNegative() -> Bool {
+        self.amount.isNegative()
+    }
+
+    /// Which amount is larger, or `nil` for two currencies. Use it where
+    /// the currency comes from outside.
+    pub func checkedCompare(to other: Money) -> Ordering? {
+        if self.currency != other.currency { return nil }
+        return .some(self.amount.compare(to: other.amount))
+    }
+
+    /// Which amount is larger, which `<`, `<=`, `>` and `>=` call. Stops
+    /// the program for two currencies, as `+` does. Sorting a list of
+    /// several currencies stops it too.
+    pub func compare(to other: Money) -> Ordering {
+        precondition(self.currency == other.currency)
+        return self.amount.compare(to: other.amount)
+    }
+
     /// The amount times `factor`, exact: 19.99 EUR by 0.0725 is 1.449275
     /// EUR. Stops the program if the product needs more than 28 digits.
     pub func scaled(by factor: Decimal) -> Money {
@@ -149,6 +185,12 @@ impl Additive for Money {
 impl Signed for Money {
     func negated() -> Money {
         self.negated()
+    }
+}
+
+impl Comparable for Money {
+    func compare(to other: Money) -> Ordering {
+        self.compare(to: other)
     }
 }
 

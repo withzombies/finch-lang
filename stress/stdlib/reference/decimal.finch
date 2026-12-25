@@ -27,11 +27,12 @@ func sumsKeepTheLargerScaleInEitherOrder() {
     #expect(dec("1.815126050420168067226890757").checkedAdd(dec("0.6386554621848739495798319328")) == nil)
 }
 
-// Finch gives exactly the scale asked for, so 6.1 at two places is 6.10.
 // Equal values of two scales round and compare alike.
-// https://github.com/paupino/rust-decimal/blob/e50f9eada3f43994a829b44b6ab81aa2db5c2f57/tests/decimal_tests/rounding.rs#L73
+// https://github.com/shopspring/decimal/blob/a5eee101f66d97f2d1bde1b6d1ebea3a93897354/decimal_test.go#L4647
 @Test
 func tiesGoToTheEvenDigit() {
+    // Finch gives exactly the scale asked for, so 6.1 at two places is 6.10.
+    // https://github.com/paupino/rust-decimal/blob/e50f9eada3f43994a829b44b6ab81aa2db5c2f57/tests/decimal_tests/rounding.rs#L73
     let rows = [("6.12345", 2, "6.12"), ("6.126", 2, "6.13"), ("-6.126", 2, "-6.13"), ("6.5", 0, "6"),
         ("7.5", 0, "8"), ("1.2250", 2, "1.22"), ("1.2252", 2, "1.23"), ("1.2249", 2, "1.22"),
         ("0.0000", 2, "0.00"), ("0.6666666666666666666666666666", 2, "0.67"), ("1.40", 0, "1"),
@@ -40,7 +41,6 @@ func tiesGoToTheEvenDigit() {
         #expect(f"{dec(text).round(scale: places, mode: .halfEven)}" == expected)
     }
     #expect(f"{dec("6.1").round(scale: 2, mode: .halfEven)}" == "6.10")
-    // https://github.com/shopspring/decimal/blob/a5eee101f66d97f2d1bde1b6d1ebea3a93897354/decimal_test.go#L4647
     let short = Decimal.of(units: 25, scale: 1)
     let long = Decimal.of(units: 250, scale: 2)
     #expect(short == long)

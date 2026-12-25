@@ -14,11 +14,19 @@
 import bignum
 
 impl Decimal {
-    /// The exact sum, or `nil` if it needs more than 28 digits.
+    /// The exact sum, or `nil` if it needs more than 28 digits. It has the
+    /// larger scale of the two. If that does not fit in 28 digits, zeros
+    /// at the end go, as few as possible, and never another digit.
     pub func checkedAdd(_ other: Decimal) -> Decimal? {
         if let sum = exactSum(self, other) { return .some(sum) }
         // `1.50` may fit beside a long number as `1.5`.
-        return exactSum(self.normalized(), other.normalized())
+        guard let short = exactSum(self.normalized(), other.normalized()) else { return nil }
+        let wanted = if self.scaleValue() > other.scaleValue() {
+            self.scaleValue()
+        } else {
+            other.scaleValue()
+        }
+        return .some(withZeros(short, upTo: wanted))
     }
 
     /// The exact difference, or `nil` if it needs more than 28 digits.
@@ -102,21 +110,23 @@ impl Decimal {
     }
 
     /// The product, rounded to `scale` places. Stops the program if the
-    /// rounded product needs more than 28 digits or `scale` is not 0 to 28.
+    /// product with that many places needs more than 28 digits or `scale`
+    /// is not 0 to 28.
     pub func multiplied(by other: Decimal, scale: Int, rounding: bignum.RoundingMode) -> Decimal {
         precondition(scale >= 0 && scale <= Decimal.maxDigits)
         let exact = self.toBig().multiplied(by: other.toBig())
-        return requireFit(Decimal.fromBig(exact.round(scale: scale, mode: rounding)))
+        return requireFit(Decimal.fromBigScale(exact.round(scale: scale, mode: rounding)))
     }
 
     /// The quotient, rounded to `scale` places. `nil` for a division by
-    /// zero and for a quotient of more than 28 digits.
+    /// zero and for a quotient that needs more than 28 digits with that
+    /// many places.
     pub func checkedDiv(by other: Decimal, scale: Int, rounding: bignum.RoundingMode) -> Decimal? {
         precondition(scale >= 0 && scale <= Decimal.maxDigits)
         guard case let .ok(quotient) = self.toBig().div(by: other.toBig(), scale: scale, rounding: rounding) else {
             return nil
         }
-        return Decimal.fromBig(quotient)
+        return Decimal.fromBigScale(quotient)
     }
 
     /// The quotient, rounded to `scale` places. Stops the program for a
@@ -253,4 +263,17 @@ func dropPlaces(_ digits: Limbs, _ places: Int, negative: Bool, mode: bignum.Rou
     }
     if !away { return kept }
     return addLimbs(kept, ONE_DIGIT) ?? kept
+}
+
+// The same value with zeros at the end, up to `places` of them after the
+// point and as many as 28 digits hold.
+func withZeros(_ value: Decimal, upTo places: Int) -> Decimal {
+    var digits = value.limbs()
+    var scale = value.scaleValue()
+    while scale < places {
+        guard let longer = mulSmall(digits, 10), fitsDigits(longer) else { break }
+        digits = longer
+        scale += 1
+    }
+    return Decimal(limbs: digits, scale: scale, negative: value.isNegative())
 }

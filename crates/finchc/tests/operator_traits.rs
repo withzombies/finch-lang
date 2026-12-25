@@ -318,7 +318,7 @@ fn the_method_behind_an_operator_cannot_wait() {
     // Allocating and stopping the program are allowed.
     let checked = finch_sema::check_source(
         "operators.finch",
-        &format!(
+        format!(
             "{TYPES}\nstruct Strict {{ let n: Int }}\n\
          impl Additive for Strict {{\n\
              func adding(_ other: Strict) -> Strict {{ precondition(other.n > 0); return Strict(n: self.n + other.n) }}\n\

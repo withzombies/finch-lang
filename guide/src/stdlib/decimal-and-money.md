@@ -72,6 +72,12 @@ A `Decimal` remembers how many places it was written with. `1.20` prints as
 `1.20`. It is still equal to `1.2` and has the same hash, so both find the
 same entry of a dictionary. `normalized()` drops the zeros at the end.
 
+A sum has the larger scale of its two sides, and a product has the sum of
+both. If that many places do not fit in 28 digits, zeros at the end go, as
+few as possible. No other digit is ever dropped. A division, a rounded
+product and `round` have exactly the scale they name, or there is no
+result.
+
 ```finch
 func main() -> Result<Void, DecimalError> {
     let long = Decimal.parse("1.20")?
@@ -153,6 +159,30 @@ use `checkedAdd` and `checkedSubtract`, which return `nil`.
 
 `Money` has no `*`. Euros times euros means nothing. `scaled(by:)` takes a
 plain `Decimal`, such as a tax rate or a count.
+
+Amounts of one currency have an order, so `<` and `sorted()` work. They
+stop the program for two currencies too, and `checkedCompare(to:)` returns
+`nil`. `isZero()`, `isPositive()`, `isNegative()` and `abs()` look at the
+sign.
+
+```finch
+import money
+
+func main() -> Result<Void, DecimalError> {
+    let eur = money.Currency.eur
+    let price = money.Money(Decimal.parse("19.99")?, eur)
+    let budget = money.Money(Decimal(15), eur)
+    let short = budget - price
+    precondition(budget < price && short.isNegative() && f"{short.abs()}" == "4.99 EUR")
+    precondition([price, budget].sorted() == [budget, price])
+    precondition(price.checkedCompare(to: money.Money(Decimal(5), money.Currency.usd)) == nil)
+    return .ok(())
+}
+```
+
+There is nothing for interest, loans or other formulas of finance. Those
+need a rule for days, periods and rounding that differs from one contract
+to the next. Write them with `scaled(by:)` and `rounded`.
 
 ### Rounding is a decision
 

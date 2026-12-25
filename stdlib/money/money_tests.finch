@@ -113,3 +113,21 @@ func jsonHasTheAmountAsText() -> Result<Void, JsonError> {
     #expect(unknown.isErr && float.isErr)
     return .ok(())
 }
+
+@Test
+func amountsOfOneCurrencyHaveAnOrder() {
+    #expect(eur("1.45") < eur("19.99") && eur("19.99") > eur("1.45") && eur("2.50") <= eur("2.5") && eur("2.5") >= eur("2.50"))
+    #expect(eur("-3") < eur("0") && !(eur("0") < eur("-3")))
+    #expect([eur("3"), eur("-1.5"), eur("2.50"), eur("0")].sorted() == [eur("-1.5"), eur("0"), eur("2.5"), eur("3")])
+    #expect(eur("1").checkedCompare(to: eur("2")) == .some(.less) && eur("2").checkedCompare(to: eur("2.00")) == .some(.equal))
+    #expect(eur("1").checkedCompare(to: Money(Decimal(2), Currency.usd)) == nil)
+}
+
+@Test
+func signs() {
+    #expect(eur("0.00").isZero() && !eur("0.00").isPositive() && !eur("0.00").isNegative())
+    #expect(eur("0.01").isPositive() && !eur("0.01").isNegative() && !eur("0.01").isZero())
+    #expect(eur("-0.01").isNegative() && !eur("-0.01").isPositive())
+    #expect(f"{eur("-19.99").abs()} {eur("19.99").abs()} {eur("-0.00").abs()}" == "19.99 EUR 19.99 EUR 0.00 EUR")
+    #expect((eur("1") - eur("3")).abs() == eur("2"))
+}
