@@ -15,6 +15,9 @@ use tempfile::TempDir;
 
 const CONNECTIONS: usize = 50;
 
+/// Tasks of a server that wait for clients, `httpAcceptors` in `http/server.finch`.
+const ACCEPTORS: usize = 16;
+
 const SERVER: &str = r#"
 import http
 import io
@@ -188,14 +191,21 @@ fn spread(main: &str, beside: usize) {
 
     println!("{threads:?}");
     let workers = std::thread::available_parallelism().unwrap().get();
-    assert_eq!(
-        threads.len(),
-        workers.min(CONNECTIONS / 2),
-        "a thread has no clients"
-    );
+    let limit = if beside == 0 {
+        assert_eq!(
+            threads.len(),
+            workers.min(CONNECTIONS / 2),
+            "a thread has no clients"
+        );
+        CONNECTIONS / workers + 3
+    } else {
+        // The short requests keep the waiting tasks busy, and those count when a
+        // thread is chosen. A thread with several of them may have no client here.
+        (CONNECTIONS + ACCEPTORS).div_ceil(workers) + 3
+    };
     let most = threads.values().max().copied().unwrap();
     assert!(
-        most <= CONNECTIONS / workers + 3,
-        "one of {workers} threads has {most} clients"
+        most <= limit,
+        "one of {workers} threads has {most} clients, more than {limit}"
     );
 }
