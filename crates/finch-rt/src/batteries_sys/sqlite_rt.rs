@@ -453,36 +453,14 @@ mod os_impl {
         /// As for `install`.
         // KANI: proof_sqlite_wait_budget
         unsafe fn busy_timeout(db: *mut Sqlite3Db) -> Result<c_int, (u8, String)> {
-            let mut raw_stmt = core::ptr::null_mut();
-            // SAFETY: The connection is locked, the SQL literal is terminated,
-            // and raw_stmt is live writable storage. SQLite permits a null tail.
+            // SAFETY: As for `install`.
             // KANI: proof_sqlite_wait_budget
-            let rc = unsafe {
-                sqlite3_prepare_v2(
-                    db,
-                    c"PRAGMA busy_timeout".as_ptr(),
-                    -1,
-                    &mut raw_stmt,
-                    core::ptr::null_mut(),
-                )
-            };
-            if rc != SQLITE_OK || raw_stmt.is_null() {
-                return Err((
+            let millis = unsafe { own_number(db, b"PRAGMA busy_timeout") }.ok_or_else(|| {
+                (
                     SQL_BRIDGE_FAILURE,
                     "cannot read SQLite busy policy".to_owned(),
-                ));
-            }
-            // SAFETY: SQLite just made this statement, and nobody else has it.
-            // KANI: proof_sqlite_open_statement
-            let _statement = unsafe { OwnedStmt::<System>::new(raw_stmt) };
-            // SAFETY: The statement is live and fully owned by this guard.
-            // KANI: proof_sqlite_wait_budget
-            if unsafe { sqlite3_step(raw_stmt) } != SQLITE_ROW {
-                return Err((SQL_BRIDGE_FAILURE, "missing SQLite busy policy".to_owned()));
-            }
-            // SAFETY: PRAGMA busy_timeout produced one row with one integer column.
-            // KANI: proof_sqlite_wait_budget
-            let millis = unsafe { sqlite3_column_int64(raw_stmt, 0) };
+                )
+            })?;
             Ok(millis.clamp(0, i64::from(c_int::MAX)) as c_int)
         }
 
@@ -1251,59 +1229,111 @@ mod os_impl {
         outcome.encoded()
     }
 
-    /// Whether the program of this statement shows that it is short.
+    /// Prepares a statement of the driver itself.
     ///
     /// # Safety
-    /// `db` is live, and the caller holds the mutex of its connection.
+    /// `db` is live, and the caller holds the mutex of its connection for as long
+    /// as the statement exists.
     // KANI: proof_batt_sys_sqlite_tlv_and_flags
-    unsafe fn is_short(db: *mut Sqlite3Db, text: &[u8]) -> bool {
-        let explain = [b"EXPLAIN ".as_slice(), text].concat();
-        let Ok(length) = c_int::try_from(explain.len()) else {
-            return false;
-        };
+    unsafe fn own_statement(db: *mut Sqlite3Db, sql: &[u8]) -> Option<OwnedStmt<System>> {
+        let length = c_int::try_from(sql.len()).ok()?;
         let mut raw = core::ptr::null_mut();
         // SAFETY: `db` is live, the text has `length` bytes and `raw` is writable.
+        // SQLite permits a null tail.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
         let rc = unsafe {
             sqlite3_prepare_v2(
                 db,
-                explain.as_ptr().cast(),
+                sql.as_ptr().cast(),
                 length,
                 &mut raw,
                 core::ptr::null_mut(),
             )
         };
         if rc != SQLITE_OK || raw.is_null() {
-            return false;
+            return None;
         }
         // SAFETY: SQLite just made this statement, and nobody else has it.
         // KANI: proof_sqlite_open_statement
-        let _owner = unsafe { OwnedStmt::<System>::new(raw) };
+        Some(unsafe { OwnedStmt::new(raw) })
+    }
+
+    /// The first number that a statement of the driver itself returns.
+    ///
+    /// # Safety
+    /// As for `own_statement`. The rows have a column.
+    // KANI: proof_sqlite_wait_budget
+    unsafe fn own_number(db: *mut Sqlite3Db, sql: &[u8]) -> Option<i64> {
+        // SAFETY: As above. The statement is live until the end.
+        // KANI: proof_sqlite_wait_budget
+        unsafe {
+            let owner = own_statement(db, sql)?;
+            let stmt = owner.get()?;
+            (sqlite3_step(stmt) == SQLITE_ROW).then(|| sqlite3_column_int64(stmt, 0))
+        }
+    }
+
+    /// Whether the program of this statement shows that it is short.
+    ///
+    /// # Safety
+    /// `db` is live, and the caller holds the mutex of its connection.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe fn is_short(db: *mut Sqlite3Db, text: &[u8]) -> bool {
+        // SAFETY: As above.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let Some(program) = (unsafe { program_of(db, text) }) else {
+            return false;
+        };
+        let find = b"SELECT rootpage FROM main.sqlite_master WHERE name = 'sqlite_sequence'";
+        // SAFETY: As above.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        sqlite_short::is_short(&program, unsafe { own_number(db, find) })
+    }
+
+    /// The instructions of a statement, which does not run.
+    ///
+    /// # Safety
+    /// `db` is live, and the caller holds the mutex of its connection.
+    // KANI: proof_sqlite_block_copies
+    unsafe fn program_of(db: *mut Sqlite3Db, text: &[u8]) -> Option<Vec<Instruction>> {
+        // SAFETY: As above.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let owner = unsafe { own_statement(db, &[b"EXPLAIN ".as_slice(), text].concat()) }?;
+        let stmt = owner.get()?;
+        let columns = ["addr", "opcode", "p1", "p2", "p3", "p4"].map(str::to_owned);
         let mut program = Vec::new();
         loop {
-            // SAFETY: The statement is live. The columns of its row are the address,
-            // the name of the instruction and its operands.
+            // SAFETY: The statement is live.
             // KANI: proof_sqlite_block_copies
-            let step = unsafe {
-                match sqlite3_step(raw) {
-                    SQLITE_DONE => break,
-                    SQLITE_ROW => (
-                        sqlite_text_from_raw(
-                            sqlite3_column_text(raw, 1),
-                            sqlite3_column_bytes(raw, 1),
-                        ),
-                        sqlite3_column_int64(raw, 2),
-                        sqlite3_column_int64(raw, 3),
-                    ),
-                    _ => return false,
-                }
+            match unsafe { sqlite3_step(stmt) } {
+                SQLITE_DONE => return Some(program),
+                SQLITE_ROW => {}
+                _ => return None,
+            }
+            // SAFETY: The step returned a row, and it starts with these columns.
+            // KANI: proof_sqlite_block_copies
+            let row = unsafe { read_row::<System>(stmt, &columns) }.ok()?;
+            let mut row = row.into_iter().skip(1);
+            let Some(SqlValue::Text(name)) = row.next() else {
+                return None;
             };
-            let (Some(SqlValue::Text(name)), p1, p2) = step else {
-                return false;
+            let mut number = || match row.next() {
+                Some(SqlValue::Int(number)) => Some(number),
+                _ => None,
             };
-            program.push(Instruction { name, p1, p2 });
+            let (p1, p2, p3) = (number()?, number()?, number()?);
+            let p4 = match row.next() {
+                Some(SqlValue::Text(p4)) => p4,
+                _ => String::new(),
+            };
+            program.push(Instruction {
+                name,
+                p1,
+                p2,
+                p3,
+                p4,
+            });
         }
-        sqlite_short::is_short(&program)
     }
 
     /// Runs every statement of the text.
@@ -1545,6 +1575,7 @@ mod os_impl {
                 CREATE INDEX by_n ON birds (n);
                 CREATE TABLE keys (k TEXT PRIMARY KEY, v) WITHOUT ROWID;
                 CREATE TABLE seen (n INT);
+                CREATE TABLE counted (id INTEGER PRIMARY KEY AUTOINCREMENT, n INT);
                 CREATE TABLE noted (n INT);
                 CREATE TRIGGER note AFTER INSERT ON noted BEGIN INSERT INTO seen SELECT n FROM birds; END")?;
             // The end of a write outside of a transaction waits for the disk.
@@ -1565,14 +1596,20 @@ mod os_impl {
                 "DELETE FROM birds WHERE id = ?1",
                 "DELETE FROM birds WHERE name = ?1",
                 "INSERT INTO seen VALUES (?1)",
+                "UPDATE birds SET n = max(n, ?1) WHERE id = 1 RETURNING n, name",
+                "INSERT INTO birds (name, n) VALUES (lower(?1), unixepoch()) RETURNING id",
+                "INSERT INTO counted (n) VALUES (?1)",
+                "INSERT INTO counted (n) VALUES (?1) RETURNING id",
             ] {
                 assert!(stays(db, short, short.matches('?').count())?, "{short}");
             }
             for long in [
-                // SQLite collects the rows and returns them in a loop.
-                "INSERT INTO birds (name, n) VALUES (?1, ?2) RETURNING id",
                 "UPDATE birds SET n = 1 WHERE n = ?1",
                 "UPDATE birds SET n = n + 1",
+                "UPDATE birds SET n = 1 WHERE n = ?1 RETURNING id",
+                "INSERT INTO birds (n) SELECT n FROM birds RETURNING id",
+                "INSERT INTO counted (n) SELECT n FROM birds",
+                "INSERT INTO seen VALUES (?1 LIKE '%a%b%')",
                 "UPDATE birds SET n = (SELECT count(*) FROM seen) WHERE id = ?1",
                 "INSERT INTO birds (n) SELECT n FROM birds",
                 "INSERT INTO noted VALUES (?1)",
