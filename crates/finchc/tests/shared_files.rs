@@ -14,7 +14,18 @@ import tasks
 import tempfile
 import time
 
-func openFiles() -> Int { fs.readDir("/dev/fd").map { all in all.count }.unwrapOr(-1) }
+// The runtime on Linux opens queues for the kernel when it needs them, and keeps them.
+func isQueue(_ number: String) -> Bool {
+    fs.readLink(f"/proc/self/fd/{number}").unwrapOr("").hasPrefix("anon_inode:")
+}
+
+func openFiles() -> Int {
+    var count = 0
+    for entry in fs.readDir("/dev/fd").unwrapOr([]) {
+        if !isQueue(entry.name) { count += 1 }
+    }
+    return count
+}
 
 func readForever(_ film: io.SharedFile) -> Result<Void, IOError> {
     while true {
