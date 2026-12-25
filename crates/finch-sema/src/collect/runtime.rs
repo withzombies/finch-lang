@@ -61,7 +61,8 @@ impl SemaContext {
 
     /// A `SharedFile` is the open file behind a `File`. Only operations that
     /// leave its position alone exist for it, so several tasks can use it.
-    pub(super) fn seed_shared_file_operations(&mut self, module: ModuleId) {
+    /// `fs` owns the type and opens files.
+    pub(super) fn seed_shared_file(&mut self, module: ModuleId) {
         let id = WellKnown::SharedFile;
         self.seed_opaque(
             id,
@@ -73,11 +74,22 @@ impl SemaContext {
             true,
         );
         let shared = || handle(id, []);
-        let receiver = || arg("file", shared());
         let refused = "file I/O can suspend the task";
         declare! { self, Owner::Private(module);
             SharedFileOpen "rt_finch_file_open_read_only"(arg("path", Ty::String))
                 -> io_result(shared()), parks("rt_finch_file_open_read_only", refused);
+            SharedFileFromInput "rt_finch_file_from_input"(arg("input", Ty::int()))
+                -> io_result(shared());
+            SharedFileMetadata "rt_finch_file_metadata"(arg("file", shared()))
+                -> io_result(Ty::array(Ty::u8())), parks("rt_finch_file_metadata", refused);
+        }
+    }
+
+    /// `io` reads it.
+    pub(super) fn seed_shared_file_operations(&mut self, module: ModuleId) {
+        let receiver = || arg("file", handle(WellKnown::SharedFile, []));
+        let refused = "file I/O can suspend the task";
+        declare! { self, Owner::Private(module);
             SharedFileReader "rt_finch_file_reader_at"(receiver(), arg("offset", Ty::int()))
                 -> io_result(handle(WellKnown::Reader, [])),
                 parks("rt_finch_file_reader_at", refused);

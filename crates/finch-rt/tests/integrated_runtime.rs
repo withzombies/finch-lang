@@ -785,6 +785,14 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             finch_rt::io::rt_finch_file_size as *const () as usize,
         ),
         (
+            symbols::RT_FINCH_FILE_FROM_INPUT,
+            finch_rt::io::rt_finch_file_from_input as *const () as usize,
+        ),
+        (
+            symbols::RT_FINCH_FILE_METADATA,
+            finch_rt::io::rt_finch_file_metadata as *const () as usize,
+        ),
+        (
             symbols::RT_FINCH_READER_READ_LINE,
             finch_rt::io::rt_finch_reader_read_line as *const () as usize,
         ),

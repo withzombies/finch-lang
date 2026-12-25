@@ -196,6 +196,41 @@ For explicit publication, `root.stageFile(name)` returns a task-local
 publish or `discard()` to clean up. Use `abandon()` in an exit action
 to cover cancellation.
 
+To hand a file below the root to several tasks, or to
+[`http.Answer.file`](tls-and-http.md#sending-a-file), use
+`root.openFile(name)`. It returns the same [`SharedFile`](io.md#iosharedfile) as `io.SharedFile.open`.
+No part of the name can be a link or lead out of the folder, so the
+name may come from a request:
+
+```finch
+import fs
+import io
+import tempfile
+
+func firstLine(_ songs: fs.Root, _ name: String) -> String? {
+    guard let song = songs.openFile(name).ok() else { return nil }
+    let line = song.reader(at: 0).andThen { reader in reader.readLine() }
+    return line.ok()
+}
+
+func main() -> Result<Void, fs.FsError> {
+    tempfile.withTempDir { dir in
+        fs.writeString(dir.childPath("secret"), "key")?
+        fs.createDir(dir.childPath("songs"))?
+        let songs = fs.openRoot(dir.childPath("songs"))?
+        songs.atomicWriteString("wren.txt", "trill\n")?
+        precondition(firstLine(songs, "wren.txt") == .some("trill"))
+        precondition(firstLine(songs, "../secret") == nil)
+        return .ok(())
+    }
+}
+```
+
+`file.metadata()` gives the size and the time of the last change of this open
+file, even if another file has its name by now. A program that reads it needs
+`import io`, because the readers belong there. A `MemFs` has no open files, so
+`openFile` returns `.unsupported` there. Use `readBytes` or `readChunks` in such tests.
+
 Use `root.readChunks(name) { chunk in … }` to process a large regular
 file in nonempty chunks of at most 16 KiB. An empty file makes no calls.
 Returning an error stops the traversal and closes the input. With

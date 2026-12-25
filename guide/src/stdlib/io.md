@@ -105,6 +105,11 @@ It has no `close()` or `use`.
 | `SharedFile.open` | `static func open(_ path: String) -> Result<SharedFile, IOError>` | No (parks) | Opens an existing regular file for reading. Anything else is `.unsupported`. |
 | `reader(at:)` | `func reader(at: Int) -> Result<Reader, IOError>` | No (parks) | Creates a reader that starts at this byte. Past the end it reads nothing. |
 | `size` | `func size() -> Result<Int, IOError>` | No (parks) | The size in bytes at this moment. |
+| `metadata` | `func metadata() -> Result<fs.Metadata, IOError>` | No (parks) | The size, permissions and time of the last change of the open file. |
+
+If the name comes from somebody else, open the file with
+[`openFile`](fs-and-process.md#writing-below-a-directory) of an `fs.Root`. The type
+belongs to `fs`, and `io.SharedFile` is another name for it.
 
 `File` and `SharedFile` both implement `io.OpenFile`, which has the last two methods.
 Write `func send<F: io.OpenFile>(_ file: F)` for a function that takes either.

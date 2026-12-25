@@ -985,8 +985,9 @@ func oneFilm(_ film: io.SharedFile) -> Result<http.Router, http.HttpError> {
 The server then keeps sending the file that it opened, also when a new version gets
 the same name. That fits a version in `etag:` that does not change.
 
-**You open the file, so you decide which paths exist.** Never join a path from
-the request to a folder without a check. The content type is not guessed.
+**You open the file, so you decide which paths exist.** If the name comes from
+the request, open it with `openFile` of an [`fs.Root`](fs-and-process.md#writing-below-a-directory),
+which never leaves its folder. Never join it to a path yourself. The content type is not guessed.
 
 The client can ask for one part with `Range`, to move a film forward or to go on
 with a download. `for:` takes the request, so that the answer can fit it:

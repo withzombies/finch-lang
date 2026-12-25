@@ -14,11 +14,12 @@ use core::ffi::c_void;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::CString;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
+use crate::batteries_sys::wire_sys::{FS_KIND_FILE, encode_fs_metadata_present};
 use crate::ffi::bridge::{call_blocking_owned, call_blocking_with};
 use crate::io::socket::IoError;
 use crate::io::socket::read::{MAX_LINE, take_first};
@@ -267,6 +268,14 @@ impl Drop for FileInner {
 #[derive(Clone)]
 pub struct File {
     inner: Arc<FileInner>,
+}
+
+impl From<std::fs::File> for File {
+    fn from(file: std::fs::File) -> Self {
+        Self {
+            inner: FileInner::new(file.into_raw_fd()),
+        }
+    }
 }
 
 impl File {
@@ -556,6 +565,31 @@ impl File {
 
     /// The current size of a regular file in bytes. Other kinds are `Unsupported`.
     pub fn size(&self) -> Result<u64, IoError> {
+        self.status(|status| regular_size(status.st_mode, status.st_size))
+    }
+
+    /// The size, permissions and time of change of a regular file, as the wire
+    /// form that `fs.metadata` also uses.
+    pub(crate) fn metadata(&self) -> Result<[u8; 27], IoError> {
+        self.status(|status| {
+            let size = regular_size(status.st_mode, status.st_size)?;
+            let nanos = u32::try_from(status.st_mtime_nsec).unwrap_or(0);
+            let mode = u32::from(status.st_mode);
+            Ok(encode_fs_metadata_present(
+                FS_KIND_FILE,
+                size,
+                mode,
+                status.st_mtime,
+                nanos,
+            ))
+        })
+    }
+
+    /// Asks the open descriptor, whatever its name leads to by now.
+    fn status<T: Send + 'static>(
+        &self,
+        read: fn(&libc::stat) -> Result<T, IoError>,
+    ) -> Result<T, IoError> {
         let deadline = crate::scope::deadline::current();
         check_file_deadline(deadline)?;
         if self.inner.is_closed() {
@@ -565,8 +599,7 @@ impl File {
         let inner = Arc::clone(&self.inner);
         call_blocking_owned(move || {
             let lease = inner.independent()?;
-            let status = file_status(lease.as_raw_fd())?;
-            regular_size(status.st_mode, status.st_size)
+            read(&file_status(lease.as_raw_fd())?)
         })
         .map_err(map_blocking_err)?
     }

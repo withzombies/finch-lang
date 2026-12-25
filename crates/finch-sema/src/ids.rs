@@ -614,6 +614,8 @@ well_known! {
     SocketFinishMethod = 508,
     ListenerLocalEndpoint = 510,
     SocketUnconfirmedBytesMethod = 511,
+    SharedFileFromInput = 512,
+    SharedFileMetadata = 513,
 }
 
 impl WellKnown {

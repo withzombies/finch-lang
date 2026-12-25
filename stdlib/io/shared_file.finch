@@ -26,20 +26,9 @@ pub trait OpenFile {
     func size() -> Result<Int, IOError>
 }
 
-impl SharedFile {
-    /// Open an existing regular file for reading. A folder, a pipe or a device
-    /// is `.unsupported`, and a missing file is `.notFound`.
-    pub static func open(_ path: String) -> Result<SharedFile, IOError> {
-        // Opening a pipe would wait for somebody who writes to it. Ask first.
-        if let found = fs.metadata(path).ok() {
-            if found.exists && !found.isFile() { return .err(.unsupported) }
-        }
-        let file = rt_finch_file_open_read_only(path)?
-        // The name can have changed hands since. What is open now decides.
-        file.size()?
-        return .ok(file)
-    }
-}
+/// An open file for any number of tasks. Get one with `io.SharedFile.open(path)`,
+/// or with `openFile` of an `fs.Root` if the name comes from somebody else.
+pub typealias SharedFile = fs.SharedFile
 
 impl OpenFile for SharedFile {
     func reader(at start: Int) -> Result<Reader, IOError> {

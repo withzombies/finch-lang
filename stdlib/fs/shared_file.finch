@@ -1,0 +1,57 @@
+// Open a file for many tasks, by a path that you trust or below an open directory.
+// ```finch
+// import fs
+// import tempfile
+// let read = tempfile.withTempDir { dir in
+//     let root = fs.openRoot(dir.path())?
+//     root.atomicWriteString("robin.txt", "tweet")?
+//     let song = root.openFile("robin.txt")?
+//     precondition(root.openFile("../secret").isErr)
+//     return .ok((song.metadata().ok()?.size).unwrapOr(0))
+// }
+// precondition(read == .ok(5))
+// ```
+
+impl SharedFile {
+    /// Open an existing regular file for reading. A folder, a pipe or a device
+    /// is `.unsupported`, and a missing file is `.notFound`.
+    pub static func open(_ path: String) -> Result<SharedFile, IOError> {
+        // Opening a pipe would wait for somebody who writes to it. Ask first.
+        if let found = metadata(path).ok() {
+            if found.exists && !found.isFile() { return .err(.unsupported) }
+        }
+        let file = rt_finch_file_open_read_only(path)?
+        // The name can have changed hands since. What is open now decides.
+        file.metadata()?
+        return .ok(file)
+    }
+
+    /// Return the size, permissions and time of the last change at this moment.
+    /// This asks the open file, so it describes what a reader reads, even if the
+    /// name leads to another file by now.
+    pub func metadata() -> Result<Metadata, IOError> {
+        decodeMetadataWire(rt_finch_file_metadata(self)?).mapError { e in IOError.other(e.description()) }
+    }
+}
+
+impl Root {
+    /// Open a regular file for reading. Any number of tasks can read it, each at
+    /// its own place, with `file.reader(at:)` from `io`. No part of the name can be a link. The file stays
+    /// the same one if its name is replaced later. A root of `MemFs` has no
+    /// open files and answers `.unsupported`.
+    pub func openFile(_ name: String) -> Result<SharedFile, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => {
+                let input = decodeCopyCountWire(rt_fs_root_open_input(dir.id, relative, ""))?
+                return scoped {
+                    rt_finch_file_from_input(input).mapError { e in FsError.io(e.description()) }
+                } onExit: {
+                    // Nothing is left to do after success.
+                    let _ = rt_fs_dispose_input(input)
+                }
+            }
+            case .memory(_, _) => { return .err(.unsupported("MemFs has no open files")) }
+        }
+    }
+}

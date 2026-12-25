@@ -3510,6 +3510,22 @@
     "expect": "a missing file has no size"
   },
   {
+    "id": "io-missing-file-has-metadata",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    reply.finish(resource.metadata()",
+    "after": "    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })\n    else {\n        return STATUS_OK;\n    };\n    reply.finish(resource.metadata()",
+    "harness": "kani_proofs::io_calls::proof_io_absent_file",
+    "expect": "a missing file has no metadata"
+  },
+  {
+    "id": "io-absent-input-becomes-a-file",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "take_input(input).ok_or(IoError::Closed)",
+    "after": "take_input(input).ok_or(IoError::Unsupported)",
+    "harness": "kani_proofs::io_calls::acquisition::proof_io_file_open",
+    "expect": "an input requires a recipient and exists"
+  },
+  {
     "id": "io-reader-created-from-missing-file",
     "path": "crates/finch-rt/src/io/finch_io.rs",
     "before": "return IOERR_CLOSED;\n    };\n    if !reply.requested() {\n        return IOERR_OTHER;\n    }\n    reply.finish(resource.reader(),",

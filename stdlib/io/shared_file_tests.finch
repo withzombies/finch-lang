@@ -159,3 +159,88 @@ func cancelledReadersLeaveTheFileToTheOthers() {
     }
     #expect(read == .ok(true))
 }
+
+// Files below an open directory
+
+@Test
+func aFileBelowARootIsReadByManyTasks() {
+    let read: Result<Int, fs.FsError> = tempfile.withTempDir { dir in
+        let root = fs.openRoot(dir.path())?
+        root.atomicWriteString("birds/list", "robin\nfinch\n", createParents: true)?
+        let file = root.openFile("birds/list")?
+        let right = Atomic(0)
+        withScope { scope in
+            for n in 0..<200 {
+                scope.spawn {
+                    let expected = if n % 2 == 0 { "robin" } else { "finch" }
+                    if lineAt(file, n % 2 * 6) == .ok(expected) { _ = right.add(1) }
+                }
+            }
+        }
+        return .ok(right.read())
+    }
+    #expect(read == .ok(200))
+}
+
+@Test
+func anOpenFileStaysTheSameOne() {
+    let read: Result<Void, fs.FsError> = tempfile.withTempDir { dir in
+        let root = fs.openRoot(dir.path())?
+        root.atomicWriteString("bird", "robin")?
+        let old = root.openFile("bird")?
+        #expect(old.metadata().ok() == fs.metadata(dir.childPath("bird")).ok())
+        root.atomicWriteString("bird", "goldfinch")?
+        #expect(lineAt(old, 0) == .ok("robin"))
+        #expect(old.metadata().ok()?.size == .some(5))
+        #expect(old.size() == .ok(5))
+        #expect((root.openFile("bird")?).metadata().ok()?.size == .some(9))
+        // The size at this moment, and not that of the first question.
+        let growing = root.openFile("bird")?
+        fs.append(dir.childPath("bird"), "es")?
+        #expect(growing.metadata().ok()?.size == .some(11))
+        return .ok(())
+    }
+    #expect(read.isOk)
+}
+
+@Test
+func onlyRegularFilesBelowTheRootAreOpened() {
+    let read: Result<Void, fs.FsError> = tempfile.withTempDir { dir in
+        fs.writeString(dir.childPath("secret"), "key")?
+        fs.createDirAll(dir.childPath("public/deep"))?
+        let disk = fs.OsFs.default()
+        disk.symlink(target: dir.childPath("secret"), link: dir.childPath("public/link"))?
+        disk.symlink(target: dir.path(), link: dir.childPath("public/up"))?
+        let root = fs.openRoot(dir.childPath("public"))?
+        for name in ["link", "up/secret", "../secret", "/etc/hosts", "", ".", "a//b"] {
+            #expect(root.openFile(name).isErr)
+        }
+        guard case .err(.notFound(_)) = root.openFile("none") else { return .err(.io("a missing file has its own error")) }
+        #expect(root.openFile("deep").isErr)
+        return .ok(())
+    }
+    #expect(read.isOk)
+}
+
+@Test
+func manyOpensLeaveNothingOpen() {
+    let read: Result<Int, fs.FsError> = tempfile.withTempDir { dir in
+        let root = fs.openRoot(dir.path())?
+        root.atomicWriteString("bird", "robin")?
+        var good = 0
+        for _ in 0..<20_000 {
+            if root.openFile("bird").isOk { good = good + 1 }
+        }
+        return .ok(good)
+    }
+    #expect(read == .ok(20_000))
+}
+
+@Test
+func memoryHasNoOpenFiles() {
+    let files = fs.MemFs.empty()
+    let made = files.openRoot("/").andThen { root in
+        root.atomicWriteString("bird", "robin").andThen { _ in root.openFile("bird") }
+    }
+    guard case .err(.unsupported(_)) = made else { return #expect(false) }
+}

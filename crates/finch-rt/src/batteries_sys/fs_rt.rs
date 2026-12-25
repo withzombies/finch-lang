@@ -994,6 +994,11 @@ fn root_open_input(id: i64, name: Input<'_>, token: Input<'_>) -> Handle {
     })
 }
 
+/// The file behind an input of `rt_fs_root_open_input`, for `fs.SharedFile`.
+pub(crate) fn take_input(id: i64) -> Option<std::fs::File> {
+    roots::take_input(id)
+}
+
 buffer_export! {
     fn rt_fs_read_chunk(id: i64) -> Handle => read_chunk;
 }

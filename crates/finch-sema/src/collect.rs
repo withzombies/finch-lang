@@ -869,6 +869,9 @@ impl SemaContext {
                 ctx.seed_udp_operations(mid);
                 ctx.seed_shared_file_operations(mid);
             }
+            if lm.trusted_toolchain.contains(&ModuleId::STD_FS) {
+                ctx.seed_shared_file(mid);
+            }
             if lm.trusted_toolchain.contains(&ModuleId::STD_JSON) {
                 ctx.seed_json_error_place(mid);
             }

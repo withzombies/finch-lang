@@ -219,6 +219,7 @@ standard_modules! {
         "fs/root",
         "fs/directory",
         "fs/output",
+        "fs/shared_file",
         "fs/walk",
         "fs/filesystem_tests",
         "fs/metadata_tests",

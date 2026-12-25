@@ -673,6 +673,30 @@ pub unsafe extern "C" fn rt_finch_file_open_read_only(
     })
 }
 
+/// Turns an input of `rt_fs_root_open_input` into a file handle. The number
+/// is used up, so it cannot make a second one.
+///
+/// # Safety
+/// Non-null outputs are writable and disjoint.
+// SAFETY: The typed Finch ABI supplies slots valid for this call.
+// KANI: proof_io_file_open
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_file_from_input(
+    input: i64,
+    out_ok: *mut *mut ObjHeader,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    let no_name = std::ptr::null();
+    // SAFETY: There is no name, and the caller lends writable output slots.
+    // Taking the input requires a recipient.
+    // KANI: proof_io_file_open
+    let Some((_, reply)) = (unsafe { call::acquisition(&no_name, &out_ok, &out_err_msg) }) else {
+        return IOERR_OTHER;
+    };
+    let file = crate::batteries_sys::fs_rt::take_input(input).ok_or(IoError::Closed);
+    reply.finish(file, |file| new_handle(&FILE, File::from(file)))
+}
+
 /// Reads the next `\n`-terminated UTF-8 line from `file`.
 ///
 /// # Safety
@@ -855,6 +879,28 @@ pub unsafe extern "C" fn rt_finch_file_size(
         return IOERR_CLOSED;
     };
     reply.finish(resource.size(), |size| size)
+}
+
+/// Describes the regular file behind `file` in the wire form of `rt_fs_metadata`.
+///
+/// # Safety
+/// - `file` must be null or a live `File` handle.
+/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+// KANI: proof_io_absent_file
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_file_metadata(
+    file: *mut ObjHeader,
+    out_ok: *mut *mut BufferHeader,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: The caller holds the resource through this call and
+    // lends each selected output slot exclusively.
+    // KANI: proof_io_absent_file
+    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })
+    else {
+        return IOERR_CLOSED;
+    };
+    reply.finish(resource.metadata(), |wire| alloc_finch_u8_array(&wire))
 }
 
 /// Closes `file` idempotently without parking (exit-action safe).

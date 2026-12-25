@@ -211,6 +211,15 @@ pub(super) fn release_input(id: i64) {
     drop(INPUTS.take(id));
 }
 
+/// Hands the open file over. Reading and disposing find nothing under `id` then.
+pub(super) fn take_input(id: i64) -> Option<File> {
+    let file = Arc::into_inner(INPUTS.take(id)?)?;
+    // It was opened without waiting, in case the name was a pipe. For a
+    // regular file, an older io_uring would answer `EAGAIN` because of that.
+    fs::fcntl_setfl(&file, OFlags::empty()).ok()?;
+    Some(file)
+}
+
 pub(super) fn read(id: i64, path: &str) -> io::Result<Vec<u8>> {
     let (dir, leaf) = parent(id, path, false)?;
     let mut input = regular_input(&dir, leaf)?;

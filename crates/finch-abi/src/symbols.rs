@@ -308,6 +308,8 @@ runtime_symbols! {
     RT_FINCH_FILE_READER(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_reader", parks;
     RT_FINCH_FILE_READER_AT(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_file_reader_at", parks;
     RT_FINCH_FILE_SIZE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_size", parks;
+    RT_FINCH_FILE_FROM_INPUT(I64, Ptr, Ptr) -> I32 = "rt_finch_file_from_input";
+    RT_FINCH_FILE_METADATA(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_metadata", parks;
     RT_FINCH_READER_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_reader_read_line", parks;
     RT_FINCH_SOCKET_CONNECT_HOST(Ptr, I64, I64, Ptr, Ptr) -> I32 = "rt_finch_socket_connect_host", parks;
     RT_FINCH_SOCKET_READ(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_socket_read", parks;

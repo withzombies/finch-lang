@@ -116,6 +116,8 @@ pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
         SharedFileOpen => RT_FINCH_FILE_OPEN_READ_ONLY,
         SharedFileReader => RT_FINCH_FILE_READER_AT,
         SharedFileSize => RT_FINCH_FILE_SIZE,
+        SharedFileFromInput => RT_FINCH_FILE_FROM_INPUT,
+        SharedFileMetadata => RT_FINCH_FILE_METADATA,
         ReaderReadLineMethod => RT_FINCH_READER_READ_LINE,
         ReaderReadBytesMethod => RT_FINCH_READER_READ_BYTES,
         _ => return None,

@@ -165,6 +165,11 @@ fn open_empty(omitted: bool) {
             rt_finch_file_open_read_only(null(), output, &mut error) == expected,
             "read-only open requires a recipient and reports missing paths"
         );
+        let expected = if omitted { IOERR_OTHER } else { IOERR_CLOSED };
+        assert!(
+            rt_finch_file_from_input(0, output, &mut error) == expected,
+            "an input requires a recipient and exists"
+        );
     }
     assert!(
         file == dangling_mut() && error == dangling_mut(),
