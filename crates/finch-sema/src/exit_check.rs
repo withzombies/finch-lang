@@ -456,6 +456,19 @@ impl<'a> Effects<'a> {
 
     /// Binary operators and collection operations acquire their implicit
     /// callees during MIR lowering. Follow the same concrete witnesses here.
+    /// An operator on a struct runs the method of its standard trait.
+    fn operator(&mut self, op: BinaryOp, ty: &Ty) {
+        if let Some((_, method)) = crate::operators::binary(op) {
+            self.operator_method(method, ty);
+        }
+    }
+
+    fn operator_method(&mut self, method: WellKnown, ty: &Ty) {
+        if !matches!(ty, Ty::Int(_) | Ty::Float64 | Ty::String | Ty::Error) {
+            self.resolve_witness(ty, method);
+        }
+    }
+
     fn witness(&mut self, ty: &Ty, method: WellKnown) {
         match ty {
             Ty::Void | Ty::Never | Ty::String | Ty::Error => {}
@@ -627,7 +640,12 @@ impl visit::Visitor<'_> for Effects<'_> {
                 ExitViolationKind::UnboundedLoop,
                 "`for` loop has no proven constant iteration bound",
             ),
-            HirStmtKind::Assign { target, value, .. } => self.write_target(target, &value.ty),
+            HirStmtKind::Assign { target, op, value } => {
+                if let Some(binary) = op.binary() {
+                    self.operator(binary, &value.ty);
+                }
+                self.write_target(target, &value.ty);
+            }
             _ => {}
         }
     }
@@ -686,8 +704,12 @@ impl visit::Visitor<'_> for Effects<'_> {
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                     self.witness(&lhs.ty, WellKnown::ComparableCompareMethod);
                 }
-                _ => {}
+                _ => self.operator(*op, &lhs.ty),
             },
+            HirExprKind::Unary {
+                op: crate::hir::UnaryOp::Neg,
+                operand,
+            } => self.operator_method(crate::operators::NEGATION.1, &operand.ty),
             _ => {}
         }
         true
@@ -752,6 +774,7 @@ fn verify_exit_sites(
         if function.trait_def == Some(WellKnown::Drop.def_id()) && function.name == "drop" {
             verify_drop_hook(ctx, function, bag);
         }
+        verify_operator(ctx, function, bag);
     }
     if pending.is_empty() {
         return;
@@ -955,6 +978,54 @@ impl visit::Visitor<'_> for ExitSites<'_> {
 /// 1. Full `onExit` exit-safety checks (`ctx.exit_summaries[m.def_id].is_exit_safe()`).
 /// 2. Prevents `self` resurrection (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`):
 ///    allows `self.field` reads/calls, rejects passing/storing/returning/capturing bare `self`!
+/// A sign must not hide a wait: the method behind an operator cannot
+/// suspend, block a worker or start a task. It may allocate and may trap.
+fn verify_operator(ctx: &SemaContext, method: &HirFunction, bag: &mut DiagnosticBag) {
+    use ExitViolationKind::{BlocksWorker, Parks, PendingParLetJoin, SpawnsChild};
+    let Some(required) = method
+        .trait_def
+        .filter(|&def| crate::operators::TRAITS.iter().any(|wk| wk.def_id() == def))
+    else {
+        return;
+    };
+    let Some(sum) = ctx.exit_summaries.get(&method.def_id) else {
+        return;
+    };
+    let does = if sum.can_park {
+        "can suspend"
+    } else if sum.can_block {
+        "can block a worker thread"
+    } else if sum.can_spawn {
+        "can start a task"
+    } else {
+        return;
+    };
+    let mut error = Diagnostic::error(format!(
+        "`{}.{}` {does}",
+        ctx.def_name(required),
+        method.name
+    ))
+    .with_code("E0446")
+    .with_primary_label(
+        method.span,
+        "the method behind an operator must not wait, block or start a task",
+    );
+    for reason in &sum.reasons {
+        if matches!(
+            reason.kind,
+            Parks | PendingParLetJoin | BlocksWorker | SpawnsChild
+        ) {
+            let chain = reason.call_chain.join(" -> ");
+            error = error.with_note(if reason.call_chain.len() > 1 {
+                format!("{} ({chain})", reason.detail)
+            } else {
+                reason.detail.clone()
+            });
+        }
+    }
+    bag.emit(error);
+}
+
 fn verify_drop_hook(ctx: &SemaContext, m: &HirFunction, bag: &mut DiagnosticBag) {
     if let Some(sum) = ctx.exit_summaries.get(&m.def_id)
         && !sum.is_exit_safe()

@@ -52,6 +52,27 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             continue;
         }
 
+        // An operator works on values. A class could change its receiver, and
+        // `a += b` would replace an object that others still hold.
+        if crate::operators::TRAITS
+            .iter()
+            .any(|wk| wk.def_id() == trait_def)
+            && !matches!(imp.target_ty, Ty::Struct { .. })
+        {
+            bag.emit(
+                Diagnostic::error(format!(
+                    "only a `struct` can implement `{trait_name}`, found `{}`",
+                    ctx.display_ty(&imp.target_ty)
+                ))
+                .with_code("E0280")
+                .with_primary_label(
+                    imp.span,
+                    "an operator takes two values and gives a new one. Give this type a named method instead",
+                ),
+            );
+            continue;
+        }
+
         // 2. Special `DefId` rule: standard `Cursor` requires a `class` receiver (`guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`).
         if trait_def == WellKnown::Cursor.def_id()
             && (!matches!(imp.target_ty, Ty::Class { .. }) || ctx.is_actor(&imp.target_ty))

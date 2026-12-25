@@ -463,7 +463,14 @@ impl FnLowerer<'_, '_> {
                 let [lhs, rhs] = call_args else { return None };
                 matches!(concrete_self, Ty::Int(_) | Ty::Float64).then(|| {
                     let sides = ((lhs.clone(), span), (rhs.clone(), span));
-                    self.lower_eager_binary(op, sides.0, sides.1, concrete_self, concrete_self, span)
+                    self.lower_eager_binary(
+                        op,
+                        sides.0,
+                        sides.1,
+                        concrete_self,
+                        concrete_self,
+                        span,
+                    )
                 })
             }
             WellKnown::Signed if method_def == WellKnown::SignedNegatedMethod.def_id() => {

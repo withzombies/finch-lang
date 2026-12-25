@@ -1039,10 +1039,10 @@ impl FnChecker<'_> {
             .with_code("E0356")
             .with_primary_label(span, "unsupported operation on this type");
             if let Some((required, _)) = crate::operators::binary(op)
-                && hl.ty.nominal_def().is_some()
+                && (hl.ty.nominal_def().is_some() || matches!(hl.ty, Ty::Param { .. }))
             {
                 error = error.with_help(format!(
-                    "a struct gets this operator by implementing `{}`",
+                    "`{}` gives this operator to a struct that implements it",
                     self.ctx.def_name(required.def_id())
                 ));
             }

@@ -653,9 +653,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         args: Vec<Operand>,
         span: Span,
     ) -> Operand {
-        let found =
-            self.ctx
-                .resolve_trait_method_func(required.def_id(), method.def_id(), ty, &[]);
+        let found = self
+            .ctx
+            .resolve_trait_method_func(required.def_id(), method.def_id(), ty, &[]);
         let Some(function) = found else {
             self.emit_internal_error(
                 format!(
