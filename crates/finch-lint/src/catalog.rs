@@ -97,6 +97,8 @@ define_lints! {
         "An update in a loop copies the whole collection on every iteration.";
     L0030, "collection-copied-through-variable", false,
         "A collection is changed in a variable while its old place still holds it.";
+    L0031, "operator-not-arithmetic", false,
+        "The method behind an arithmetic operator joins its sides, ignores one or always stops.";
 }
 
 impl LintCode {

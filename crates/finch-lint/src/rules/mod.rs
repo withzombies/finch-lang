@@ -10,6 +10,7 @@ pub(crate) mod loops;
 pub(crate) mod matches;
 pub(crate) mod mutability;
 pub(crate) mod nesting;
+pub(crate) mod operators;
 pub(crate) mod perf_and_concurrency;
 pub(crate) mod recursion;
 pub(crate) mod signatures;

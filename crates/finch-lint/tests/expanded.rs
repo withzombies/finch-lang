@@ -413,3 +413,62 @@ fn copies_through_a_variable_are_reported_when_the_place_still_holds_the_value()
         assert!(!codes(&source).iter().any(|c| c == "L0030"), "{silent}");
     }
 }
+
+#[test]
+fn an_operator_that_does_no_arithmetic_is_reported() {
+    let types = "struct Layer: Equatable { let name: String }\n\
+                 struct Packet { let layers: [Layer]; let label: String; let tags: Set<Int>; let size: Int }\n";
+    let rest = "func subtracting(_ other: Packet) -> Packet { Packet(layers: self.layers, label: self.label, tags: self.tags, size: self.size - other.size) }";
+    for (reported, part) in [
+        // scapy's `IP() / TCP()`, written with `+`.
+        (
+            "func adding(_ other: Packet) -> Packet { Packet(layers: self.layers.appending(contentsOf: other.layers), label: self.label, tags: self.tags, size: self.size) }",
+            "joins",
+        ),
+        (
+            "func adding(_ other: Packet) -> Packet { let all = other.layers.appending(contentsOf: self.layers)  return Packet(layers: all, label: self.label, tags: self.tags, size: 0) }",
+            "joins",
+        ),
+        (
+            "func adding(_ other: Packet) -> Packet { Packet(layers: self.layers, label: self.label + other.label, tags: self.tags, size: 0) }",
+            "joins",
+        ),
+        (
+            "func adding(_ other: Packet) -> Packet { Packet(layers: self.layers, label: f\"{self.label}/{other.label}\", tags: self.tags, size: 0) }",
+            "joins",
+        ),
+        (
+            "func adding(_ other: Packet) -> Packet { Packet(layers: self.layers, label: self.label, tags: self.tags.union(other.tags), size: 0) }",
+            "joins",
+        ),
+        (
+            "func adding(_ other: Packet) -> Packet { self }",
+            "never reads its other side",
+        ),
+        (
+            "func adding(_ other: Packet) -> Packet { precondition(false)  return self }",
+            "always stops",
+        ),
+    ] {
+        let source = format!("{types}impl Additive for Packet {{\n{reported}\n{rest}\n}}");
+        let report = lint_source("program.finch", &source, &LintConfig::new());
+        let shown = report.render(ColorMode::Plain);
+        assert_eq!(codes(&source), ["L0031"], "{reported}\n{shown}");
+        assert!(shown.contains(part), "{reported}\n{shown}");
+    }
+    for silent in [
+        // A number may keep its digits in an array.
+        "func adding(_ other: Packet) -> Packet { Packet(layers: self.layers, label: self.label, tags: self.tags, size: self.size + other.size) }",
+        "func adding(_ other: Packet) -> Packet { precondition(other.size > 0)  return Packet(layers: [], label: \"\", tags: self.tags, size: self.size + other.size) }",
+        "func adding(_ other: Packet) -> Packet { let longer = self.layers.appending(contentsOf: self.layers)  return Packet(layers: longer, label: self.label, tags: self.tags, size: other.size) }",
+        "func adding(_ other: Packet) -> Packet { Packet(layers: self.layers.appending(Layer(name: \"carry\")), label: self.label, tags: self.tags, size: self.size + other.size) }",
+        "// finch-lint: allow(operator-not-arithmetic)\nfunc adding(_ other: Packet) -> Packet { self }",
+    ] {
+        let source = format!("{types}impl Additive for Packet {{\n{silent}\n{rest}\n}}");
+        assert!(codes(&source).is_empty(), "{silent}");
+    }
+    // A method of the same name outside the traits is not an operator.
+    let named =
+        format!("{types}impl Packet {{ func adding(_ other: Packet) -> Packet {{ self }} }}");
+    assert!(codes(&named).is_empty());
+}

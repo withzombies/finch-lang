@@ -292,6 +292,7 @@ pub fn analyze_modules<'a>(
     // Typed HIR passes (fused per-body walk + whole-program recursion check)
     rules::run_hir_body_passes(modules, conformances, exit_summaries, &mut ctx);
     rules::recursion::check_modules(modules, &mut ctx);
+    rules::operators::check_modules(modules, &mut ctx);
 
     // Surface AST passes
     rules::imports::check_modules(modules, &asts, &mut ctx);
