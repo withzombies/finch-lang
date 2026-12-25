@@ -1,0 +1,113 @@
+// Run one kind of call from many tasks, and print what it cost.
+
+import meter
+import process
+import strings
+
+// What `run.py` asks for.
+struct Settings {
+    let server: String
+    let driver: String
+    let work: String
+    let callers: Int
+    // Connections in the pool.
+    let pool: Int
+    // How long the measured part should take.
+    let millis: Int
+    // The exact number of calls, without a part to warm up, or 0.
+    let calls: Int
+    let host: String
+    let port: Int
+    let password: String
+    let file: String
+}
+
+impl Settings {
+    static func fromEnvironment() -> Result<Settings, String> {
+        let text = { (name: String) -> String in process.envVar("BENCH_" + name) ?? "" }
+        let number = { (name: String) -> Result<Int, String> in
+            strings.parseInt(text(name)).mapError { _ in f"BENCH_{name} is not a number" }
+        }
+        return .ok(Settings(
+            server: text("SERVER"), driver: text("DRIVER"), work: text("WORK"), callers: number("CALLERS")?,
+            pool: number("POOL")?, millis: number("MILLIS")?, calls: number("CALLS")?, host: text("HOST"),
+            port: number("PORT")?, password: text("PASSWORD"), file: text("FILE")
+        ))
+    }
+}
+
+let warmupNanos: Int = 250_000_000
+
+// Runs `call` from all callers and prints the result. Each call gets a number of its own.
+// `check` runs after the clock has stopped and receives the number of all calls.
+func measure(
+    _ s: Settings, check: (Int) -> Result<Void, String>, _ call: ((Int) -> Result<Void, String>) & Send
+) -> Result<Void, String> {
+    let next = Atomic(0)
+    let callers = numbers(s.callers)
+    var calls = s.calls
+    if calls == 0 {
+        // Opens the connections, prepares the statements and finds the pace.
+        let begin = meter.nanos()
+        let warm = callers.parMap(limit: s.callers) { _ -> Result<Void, String> in
+            while true {
+                call(next.fetchAdd(1))?
+                if meter.nanos() - begin >= warmupNanos { return .ok(()) }
+            }
+            return .ok(())
+        }
+        for done in warm { done? }
+        let nanos = meter.nanos() - begin
+        calls = next.read() * s.millis * 1_000_000 / nanos
+        if calls < s.callers * 2 { calls = s.callers * 2 }
+    }
+    let first = next.read()
+    let last = first + calls
+    let cpu = meter.cpuMicros()
+    let begin = meter.nanos()
+    let lists = callers.parMap(limit: s.callers) { _ -> Result<[Int], String> in
+        var times: [Int] = []
+        while true {
+            let number = next.fetchAdd(1)
+            if number >= last { return .ok(times) }
+            let start = meter.nanos()
+            call(number)?
+            times = times.appending(meter.nanos() - start)
+        }
+        return .ok(times)
+    }
+    let nanos = meter.nanos() - begin
+    let used = meter.cpuMicros() - cpu
+    let peak = meter.peakKib()
+    var times: [Int] = []
+    for list in lists { times = times.appending(contentsOf: list?) }
+    if times.count != calls { return .err(f"{times.count} calls instead of {calls}") }
+    check(last)?
+    let sorted = times.sorted()
+    let half = sorted[sorted.count / 2] / 1000
+    let slow = sorted[sorted.count * 99 / 100] / 1000
+    print(f"result calls={calls} wall={nanos / 1000} cpu={used} p50={half} p99={slow} peak={peak}")
+    return .ok(())
+}
+
+func measure(_ s: Settings, _ call: ((Int) -> Result<Void, String>) & Send) -> Result<Void, String> {
+    measure(s, check: { _ in .ok(()) }, call)
+}
+
+// The row for a call. Neighbouring calls read rows that are far apart.
+func rowFor(_ number: Int, below limit: Int = 100_000) -> Int { number * 7919 % limit + 1 }
+
+func need(_ isTrue: Bool, _ what: String) -> Result<Void, String> {
+    if isTrue {
+        .ok(())
+    } else {
+        .err("wrong answer: " + what)
+    }
+}
+
+// 0, 1 and so on.
+func numbers(_ count: Int) -> [Int] {
+    var all: [Int] = []
+    for i in 0..<count { all = all.appending(i) }
+    return all
+}

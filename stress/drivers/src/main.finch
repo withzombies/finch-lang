@@ -1,0 +1,13 @@
+// The Finch side of the driver benchmark. `run.py` starts it once for each measurement. The
+// programs in `rust` and `node` do the same work with other drivers.
+
+func main() -> Result<Void, String> {
+    let settings = Settings.fromEnvironment()?
+    match settings.server {
+        case "postgres" => benchPostgres(settings)
+        case "mysql" => benchMySql(settings)
+        case "sqlite" => benchSqlite(settings)
+        case "redis" => benchRedis(settings)
+        case let other => .err(f"unknown server '{other}'")
+    }
+}

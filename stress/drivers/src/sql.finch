@@ -1,0 +1,168 @@
+// The work for the three SQL databases. The statements are the same for all, except for the
+// parameters.
+
+import mysql
+import postgres
+import sql
+import sqlite
+
+let itemCount: Int = 100_000
+
+// The statements with the parameters of one database.
+struct Statements {
+    let one: String
+    let hundred: String
+    let all: String = "SELECT id, name, qty, price, note FROM items ORDER BY id"
+    let insert: String
+    let echo: String
+}
+
+let dollars = Statements(
+    one: "SELECT id, name, qty, price, note FROM items WHERE id = $1",
+    hundred: "SELECT id, name, qty, price, note FROM items WHERE id >= $1 ORDER BY id LIMIT 100",
+    insert: "INSERT INTO sink (n, name, price) VALUES ($1, $2, $3)",
+    echo: "SELECT $1::bytea AS v"
+)
+
+let marks = Statements(
+    one: "SELECT id, name, qty, price, note FROM items WHERE id = ?",
+    hundred: "SELECT id, name, qty, price, note FROM items WHERE id >= ? ORDER BY id LIMIT 100",
+    insert: "INSERT INTO sink (n, name, price) VALUES (?, ?, ?)",
+    echo: "SELECT ? AS v"
+)
+
+func benchPostgres(_ s: Settings) -> Result<Void, String> {
+    let config = postgres.PostgresConfig.connect(host: s.host, port: s.port, user: "bench", password: s.password, database: "bench")
+    if s.work == "connect" {
+        return measure(s) { _ in
+            let connection = postgres.PostgresConn.connect(config).mapError(told)?
+            connection.close()
+            return .ok(())
+        }
+    }
+    return bench(postgres.PostgresPool.create(config, maxConnections: s.pool), dollars, s)
+}
+
+func benchMySql(_ s: Settings) -> Result<Void, String> {
+    let config = mysql.MySqlConfig.connect(host: s.host, port: s.port, user: "bench", password: s.password, database: "bench")
+    if s.work == "connect" {
+        return measure(s) { _ in
+            let connection = mysql.MySqlConn.connect(config).mapError(told)?
+            connection.close()
+            return .ok(())
+        }
+    }
+    let echo = marks.copy(echo: "SELECT CAST(? AS BINARY) AS v")
+    return bench(mysql.MySqlPool.create(config, maxConnections: s.pool), echo, s)
+}
+
+func benchSqlite(_ s: Settings) -> Result<Void, String> {
+    if s.work == "connect" {
+        return measure(s) { number in
+            let connection = sqlite.open(s.file).mapError(told)?
+            readOne(connection, marks, rowFor(number))?
+            connection.close()
+            return .ok(())
+        }
+    }
+    let pool = sqlite.openPool(s.file, maxConnections: s.pool).mapError(told)?
+    return bench(pool, marks, s)
+}
+
+func bench<DB: sql.SqlExecutor & Send>(_ db: DB, _ text: Statements, _ s: Settings) -> Result<Void, String> {
+    match s.work {
+        case "one" => measure(s) { number in readOne(db, text, rowFor(number)) }
+        case "hundred" => measure(s) { number in readHundred(db, text, rowFor(number, below: itemCount - 100)) }
+        case "stream" => measure(s) { _ in readAll(db, text) }
+        case "insert" => measure(s, check: { calls in stored(db, calls) }) { number in
+            insert(db, text, number)
+        }
+        case "transaction" => measure(s, check: { calls in stored(db, calls * 10) }) { number in
+            sql.withTransaction(db, mapError: told) { tx in
+                for i in 0..<10 { insert(tx, text, number * 10 + i)? }
+                return .ok(())
+            }
+        }
+        case "batch" => measure(s, check: { calls in stored(db, calls * 1000) }) { number in
+            let lists = numbers(1000).map { i in values(number * 1000 + i) }
+            let count = sql.execBatchTransactional(db, text.insert, batch: lists).mapError(told)?
+            return need(count == 1000, "rows of a batch")
+        }
+        case "echo" => {
+            let megabyte = numbers(1_048_576).map { i in UInt8(i * 31 & 255) }
+            return measure(s) { _ in
+                let back = sql.queryOne(db, text.echo, params: [.blob(megabyte)]) { row in row.blob("v") }.mapError(told)?
+                return need(back == megabyte, "the bytes that came back")
+            }
+        }
+        case let other => .err(f"unknown work '{other}'")
+    }
+}
+
+func told(_ error: sql.SqlError) -> String { f"{error}" }
+
+func readOne<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements, _ id: Int) -> Result<Void, String> {
+    let item = sql.queryOne(db, text.one, params: [.int(id)], decodeRow: itemOf).mapError(told)?
+    item.check(id)?
+    return need(item.name == f"item-{id:08d}" && item.note == f"{id:032x}", "the texts of a row")
+}
+
+func readHundred<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements, _ first: Int) -> Result<Void, String> {
+    let items = sql.queryAll(db, text.hundred, params: [.int(first)], decodeRow: itemOf)
+        .mapError(told)?
+    var id = first
+    for item in items {
+        item.check(id)?
+        id += 1
+    }
+    return need(items.count == 100, "rows")
+}
+
+func readAll<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements) -> Result<Void, String> {
+    let count = db.withRows(text.all, params: [], mapError: told) { rows in
+        var id = 0
+        for row in rows {
+            id += 1
+            (itemOf(row?).mapError(told)?).check(id)?
+        }
+        return .ok(id)
+    }?
+    return need(count == itemCount, "rows of the stream")
+}
+
+func values(_ n: Int) -> [sql.SqlValue] { [.int(n), .text(f"name-{n}"), .float(Float64(n) * 0.5)] }
+
+func insert<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements, _ n: Int) -> Result<Void, String> {
+    let outcome = sql.exec(db, text.insert, params: values(n)).mapError(told)?
+    return need(outcome.rowsAffected == 1, "rows of an insert")
+}
+
+// Every row is there once. The numbers start at 0.
+func stored<DB: sql.SqlExecutor>(_ db: DB, _ count: Int) -> Result<Void, String> {
+    let (rows, sum) = sql.queryOne(db, "SELECT count(*) AS c, CAST(sum(n) AS CHAR(30)) AS s FROM sink") { row in
+        .ok((row.int("c")?, row.text("s")?))
+    }.mapError(told)?
+    return need(rows == count && sum.trimmed() == f"{count * (count - 1) / 2}", f"{rows} stored rows with the sum {sum}, not {count}")
+}
+
+struct Item {
+    let id: Int
+    let name: String
+    let qty: Int
+    let price: Float64
+    let note: String
+}
+
+func itemOf(_ row: sql.SqlRow) -> Result<Item, sql.SqlError> {
+    .ok(Item(
+        id: row.int("id")?, name: row.text("name")?, qty: row.int("qty")?, price: row.float("price")?, note: row.text("note")?
+    ))
+}
+
+impl Item {
+    func check(_ id: Int) -> Result<Void, String> {
+        need(
+            self.id == id && self.qty == id * 7 % 1000 && self.price == Float64(id) * 0.25 && self.name.utf8.count == 13
+                && self.note.utf8.count == 32, f"row {id}")
+    }
+}

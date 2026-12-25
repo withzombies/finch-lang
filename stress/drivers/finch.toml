@@ -1,0 +1,8 @@
+[package]
+name = "drivers"
+version = "0.1.0"
+
+[rust.meter]
+crate = "meter"
+path = "meter"
+exports = ["nanos", "cpu_micros", "peak_kib"]

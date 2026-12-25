@@ -1,0 +1,72 @@
+// The work for Redis. The driver `finch` has a pool, and `finch-one` shares one connection
+// between all callers.
+
+import connections
+import redis
+
+func benchRedis(_ s: Settings) -> Result<Void, String> {
+    let address = f"{s.host}:{s.port}"
+    let options = redis.RedisOptions.resp3().withPassword(s.password)
+    let dialer = connections.WireDialer.tcp()
+    let connect = { () -> Result<redis.RedisConn, String> in
+        redis.RedisConn.connect(address, options: options, dialer: dialer).mapError(refused)
+    }
+    if s.work == "connect" {
+        return measure(s) { _ in
+            let connection = connect()?
+            connection.close()
+            return .ok(())
+        }
+    }
+    if s.driver == "finch-one" {
+        let connection = connect()?
+        return benchStore(connection, s) { commands in connection.pipeline(commands) }
+    }
+    let pool = redis.RedisPool.create(address, options: options, dialer: dialer, maxConnections: s.pool)
+    return benchStore(pool, s) { commands in pool.pipeline(commands) }
+}
+
+func benchStore<S: redis.KvStore & Send>(
+    _ store: S, _ s: Settings, pipeline: (([[String]]) -> Result<[redis.RespValue], redis.RedisError>) & Send
+) -> Result<Void, String> {
+    match s.work {
+        case "get" => measure(s) { number in
+            let i = number % 100
+            return need((store.get(f"k:{i}").mapError(refused)?) == .some(f"value-{i:010d}"), "a value")
+        }
+        case "set" => measure(s, check: { _ in
+            need((store.get("s:7").mapError(refused)?) == .some("value-0000000007"), "a stored value")
+        }) { number in
+            let i = number % 100
+            return store.set(f"s:{i}", value: f"value-{i:010d}").mapError(refused)
+        }
+        case "echo" => {
+            let megabyte = "0123456789abcdef".repeating(65_536)
+            return measure(s) { number in
+                let key = f"big:{number % 16}"
+                store.set(key, value: megabyte).mapError(refused)?
+                return need((store.get(key).mapError(refused)?) == .some(megabyte), "the text that came back")
+            }
+        }
+        case "pipeline" => measure(s) { _ in
+            let commands = numbers(100).map { i in ["GET", f"k:{i}"] }
+            let replies = pipeline(commands).mapError(refused)?
+            need(replies.count == 100, "replies")?
+            for (i, reply) in replies.enumerated() { need(reply.asText() == .some(f"value-{i:010d}"), "a value in a pipeline")? }
+            return .ok(())
+        }
+        case "hgetall" => measure(s) { _ in
+            let fields = store.hgetall("hash").mapError(refused)?
+            return need(fields.count == 100 && fields["f42"] == .some("value-0000000042"), "a hash")
+        }
+        case "incr" => {
+            _ = store.del(["counter"]).mapError(refused)?
+            return measure(s, check: { calls in
+                need((store.get("counter").mapError(refused)?) == .some(f"{calls}"), "the counter")
+            }) { _ in store.incrBy("counter", by: 1).map { _ in () }.mapError(refused) }
+        }
+        case let other => .err(f"unknown work '{other}'")
+    }
+}
+
+func refused(_ error: redis.RedisError) -> String { f"{error}" }
