@@ -81,6 +81,8 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("notifications") { pgNotifications(s) }
     report.check("comments and quotes") { pgQuotes(s) }
     report.check("NUL in a statement") { pgNulStatement(s) }
+    checkPostgresValues(report, s)
+    checkPostgresSession(report, s)
     if s.prepared.isEmpty {
         report.skip("logins and TLS", because: "needs the accounts of a prepared server")
         report.skip("server restart", because: "needs a container")

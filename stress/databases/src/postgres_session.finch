@@ -1,0 +1,298 @@
+// What one PostgreSQL session does besides queries: COPY, cursors, notices, changed tables,
+// changed settings, and texts with several statements.
+
+import postgres
+
+func checkPostgresSession(_ report: Report, _ s: Settings) {
+    report.check("COPY is refused") { pgCopyRefused(s) }
+    report.check("binary cursor") { pgBinaryCursor(pgAdmin(s)?) }
+    report.check("another client_encoding") { pgOtherEncoding(s) }
+    report.check("notices between rows") { pgNoticesBetweenRows(pgAdmin(s)?) }
+    report.check("tables and types that change") { pgChangedSchema(pgAdmin(s)?) }
+    report.check("forgotten session state") { pgForgets(pgAdmin(s)?) }
+    report.check("no columns and no statements") { pgNothing(pgAdmin(s)?) }
+    report.check("one text is one transaction") { pgOneText(pgAdmin(s)?) }
+    report.check("counts of all commands") { pgCounts(pgAdmin(s)?) }
+    report.check("error after the last row") { pgErrorAfterRows(pgAdmin(s)?) }
+    report.check("exclusion violation") { pgExclusion(pgAdmin(s)?) }
+    report.check("session that the server ends while it is idle") { pgIdleTimeout(s) }
+}
+
+/// Each COPY gives an error, and the same session answers the next statement.
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgconn/pgconn_test.go#L2704
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/postgres/postgres.rs
+func pgCopyRefused(_ s: Settings) -> Result<Void, String> {
+    let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 1)
+    let session = one(pool, "SELECT pg_backend_pid()")?
+    _ = run(pool, "DROP TABLE IF EXISTS finch_copy")?
+    _ = run(pool, "CREATE TABLE finch_copy (id int)")?
+    let reads = ["COPY finch_copy FROM STDIN", "COPY finch_copy FROM STDIN (FORMAT binary)", "SELECT 1; COPY finch_copy FROM STDIN; SELECT 2"]
+    let writes = ["COPY (SELECT 1) TO STDOUT", "COPY (SELECT generate_series(1, 200000)) TO STDOUT", "COPY finch_copy TO STDOUT"]
+    for text in reads.appending(contentsOf: writes) {
+        let simple = fails(sql.exec(pool, text), "syntax", text)?
+        that(simple.contains("not supported"), simple)?
+        if !text.contains(";") { _ = fails(pool.query(text, params: none), "syntax", "extended " + text)? }
+        if !text.contains(";") { _ = fails(pool.executeEach(text, batch: [[], []]), "syntax", "batch " + text)? }
+        same(one(pool, "SELECT pg_backend_pid()")?, session, "the session after " + text)?
+    }
+    let failed = sql.withTransaction(pool) { tx in
+        _ = sql.exec(tx, "INSERT INTO finch_copy VALUES (1)")?
+        return sql.exec(tx, "COPY finch_copy FROM STDIN")
+    }
+    _ = fails(failed, "syntax", "COPY in a transaction")?
+    same(one(pool, "SELECT count(*) FROM finch_copy")?, .int(0), "rows of the undone transaction")?
+    // The server finds these errors before it asks for data.
+    that((fails(sql.exec(pool, "COPY finch_missing FROM STDIN"), "syntax", "a missing table")?).contains("42P01"), "no code 42P01")?
+    _ = fails(sql.exec(pool, "COPY FROM STDIN"), "syntax", "a wrong COPY")?
+    same(one(pool, "SELECT pg_backend_pid()")?, session, "the session at the end")?
+    same(pool.evictedCount(), 0, "evicted connections")?
+    // Rows that are read one after the other give up the connection.
+    for text in [reads[0], writes[0]] {
+        let rows = pool.withRows(text, params: none) { rows in
+            for row in rows { _ = row? }
+            return .ok(())
+        }
+        that(rows.isErr, "withRows accepts " + text)?
+        alive(pool, "withRows with " + text)?
+    }
+    _ = run(pool, "DROP TABLE finch_copy")?
+    pool.close()
+    return .ok(())
+}
+
+/// The cells of such a cursor are not text. Before the end of the reply comes a COPY that waits.
+func pgBinaryCursor(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    let declare = "DECLARE c BINARY CURSOR FOR SELECT '2000-02-03'::date AS day; FETCH ALL FROM c; "
+    for tail in ["", "CREATE TEMP TABLE finch_wait (a int); COPY finch_wait FROM STDIN; "] {
+        let got = fails(db.simpleQuery(declare + tail), "decode", "a binary date")?
+        that(got.contains("'day'") && got.contains("BINARY"), got)?
+        same(db.transactionStatus(), "I", "the transaction of the text")?
+    }
+    let texts = done(db.simpleQuery("DECLARE c BINARY CURSOR FOR SELECT 'é'::text, '\\x00ff'::bytea, NULL::date; FETCH c"), "binary text")?
+    same(texts.rows[0].values, [.text("é"), .blob([0, 255]), .nullValue], "binary text")?
+    let scrolled = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "DECLARE d SCROLL CURSOR FOR SELECT g FROM generate_series(1, 5) g")?
+        let first = tx.query("FETCH 2 FROM d", params: none)?
+        let moved = sql.exec(tx, "MOVE FORWARD 2 FROM d")?
+        let last = tx.query("FETCH LAST FROM d", params: none)?
+        return .ok((first.rows.count, moved.rowsAffected, last.rows[0].values))
+    }
+    let (fetched, moved, last) = done(scrolled, "a cursor")?
+    same([fetched, moved], [2, 2], "rows of FETCH and MOVE")?
+    return same(last, [.int(5)], "FETCH LAST")
+}
+
+func pgOtherEncoding(_ s: Settings) -> Result<Void, String> {
+    let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 1)
+    let session = one(pool, "SELECT pg_backend_pid()")?
+    _ = run(pool, "SET NAMES 'UTF8'")?
+    same(one(pool, "SELECT pg_backend_pid()")?, session, "the session after SET NAMES 'UTF8'")?
+    let got = fails(sql.exec(pool, "SET client_encoding = 'LATIN1'"), "protocolError", "LATIN1")?
+    that(got.contains("LATIN1") && got.contains("UTF8"), got)?
+    // The next session has UTF-8 again.
+    same(one(pool, "SELECT octet_length($1::text) AS n", [.text("é")])?, .int(2), "bytes of é")?
+    same(one(pool, "SELECT 'é'::text")?, .text("é"), "é")?
+    same(pool.evictedCount(), 1, "evicted connections")?
+    pool.close()
+    return .ok(())
+}
+
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgconn/pgconn_test.go#L3142
+func pgNoticesBetweenRows(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, """
+        CREATE FUNCTION pg_temp.noisy(n int) RETURNS int LANGUAGE plpgsql AS
+        $$ BEGIN RAISE NOTICE 'row % %', n, repeat('x', 500); RETURN n; END $$
+        """)?
+    let text = "SELECT pg_temp.noisy(g) AS n FROM generate_series(1, 2000) g"
+    let want = (1...2000).stream().map { n -> [sql.SqlValue] in [.int(n)] }.toArray()
+    that((done(db.query(text, params: none), "query")?).rows.map { row in row.values } == want, "rows of query")?
+    that((done(db.simpleQuery(text), "simpleQuery")?).rows.map { row in row.values } == want, "rows of simpleQuery")?
+    same((done(readAll(db, text), "withRows")?).count, 2000, "rows of withRows")?
+    _ = run(db, "SET client_min_messages = debug5")?
+    same(one(db, "SELECT 1")?, .int(1), "with debug messages")?
+    // The server answers in the middle of a long request.
+    let marks = (1...65_535).stream().map { n in f"(${n}::text)" }.toArray().join(", ")
+    let texts = (1...65_535).stream().map { n -> sql.SqlValue in .text(f"{n}") }.toArray()
+    let long = done(db.query("VALUES " + marks, params: texts), "65535 parameters")?
+    same([long.rows.count, long.rows[65_534].values.count], [65_535, 1], "rows of 65535 parameters")?
+    _ = run(db, "RESET client_min_messages")?
+    _ = run(db, "DROP TABLE IF EXISTS finch_never_there")?
+    return alive(db, "notices")
+}
+
+/// Other drivers keep prepared statements, which such a change makes wrong.
+// https://github.com/MagicStack/asyncpg/blob/13b01910da3fe01b8241c31cc86eccb1301a2d39/tests/test_cache_invalidation.py
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/conn_test.go
+func pgChangedSchema(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, "CREATE TEMP TABLE changing (a int)")?
+    let insert = "INSERT INTO changing VALUES ($1)"
+    let read = "SELECT * FROM changing WHERE $1::int > 0 ORDER BY 1"
+    let look = { () -> Result<([String], [[sql.SqlValue]]), String> in
+        let got = done(db.query(read, params: [.int(1)]), read)?
+        return .ok((got.columnNames(), got.rows.map { row in row.values }))
+    }
+    same(done(db.executeEach(insert, batch: [[.int(1)], [.int(2)]]), "batch")?, 2, "batch")?
+    same((look()?).1, [[.int(1)], [.int(2)]], "before")?
+    _ = run(db, "ALTER TABLE changing ADD COLUMN b text DEFAULT 'new'")?
+    let (names, rows) = look()?
+    same(names, ["a", "b"], "columns after ADD COLUMN")?
+    same(rows, [[.int(1), .text("new")], [.int(2), .text("new")]], "rows after ADD COLUMN")?
+    _ = run(db, "ALTER TABLE changing DROP COLUMN b, ALTER COLUMN a TYPE text")?
+    same((look()?).1, [[.text("1")], [.text("2")]], "rows after another type")?
+    let changed = sql.withTransaction(db) { tx in
+        _ = tx.executeEach(insert, batch: [[.text("3")]])?
+        _ = sql.exec(tx, "ALTER TABLE changing ADD COLUMN c int")?
+        _ = tx.executeEach(insert, batch: [[.text("4")], [.text("5")]])?
+        return tx.query("SELECT a, c FROM changing WHERE a > $1 ORDER BY a", params: [.text("2")])
+    }
+    same((done(changed, "a transaction")?).rows.count, 3, "rows in a transaction")?
+    // The type has the same name and another number.
+    for round in 0..<2 {
+        _ = run(db, "DROP TYPE IF EXISTS finch_again")?
+        _ = run(db, f"CREATE TYPE finch_again AS ENUM ('a{round}')")?
+        same(one(db, "SELECT $1::finch_again", [.text(f"a{round}")])?, .text(f"a{round}"), "a type made again")?
+    }
+    _ = run(db, "DROP TYPE finch_again")?
+    // The same text means another table.
+    _ = run(db, "CREATE SCHEMA IF NOT EXISTS finch_other")?
+    _ = run(db, "CREATE TABLE IF NOT EXISTS finch_other.changing AS SELECT 9 AS z")?
+    _ = run(db, "SET search_path = finch_other, pg_temp")?
+    same((look()?).0, ["z"], "columns with another search_path")?
+    _ = run(db, "RESET search_path")?
+    _ = run(db, "DROP SCHEMA finch_other CASCADE")?
+    return .ok(())
+}
+
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/postgres/postgres.rs
+func pgForgets(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    let read = "SELECT $1::int + $1::int AS n"
+    for text in ["DEALLOCATE ALL", "DISCARD PLANS", "DISCARD ALL", "RESET ALL"] {
+        same(one(db, read, [.int(4)])?, .int(8), "before " + text)?
+        _ = run(db, text)?
+        same(one(db, read, [.int(5)])?, .int(10), "after " + text)?
+    }
+    same(one(db, "SELECT count(*) FROM pg_prepared_statements")?, .int(0), "statements left on the server")?
+    _ = run(db, "SET application_name = 'before'")?
+    var inside: String? = nil
+    let undone: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "SET application_name = 'inside'")?
+        inside = db.parameter("application_name")
+        return .err(.decode("undo this"))
+    }
+    that(undone.isErr, "the transaction was kept")?
+    same(inside, .some("inside"), "a setting inside a transaction")?
+    same(db.parameter("application_name"), .some("before"), "the setting after ROLLBACK")?
+    return .ok(())
+}
+
+// https://github.com/MagicStack/asyncpg/blob/13b01910da3fe01b8241c31cc86eccb1301a2d39/tests/test_execute.py
+func pgNothing(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    for (text, count) in [("SELECT", 1), ("SELECT FROM generate_series(1, 3)", 3), ("SELECT WHERE false", 0)] {
+        for result in [db.query(text, params: none), db.simpleQuery(text)] {
+            let got = done(result, text)?
+            same(got.columnNames(), [], text)?
+            same(got.rows.count, count, text)?
+            for row in got.rows { same(row.values, none, text)? }
+        }
+        let streamed = db.withRows(text, params: none) { rows in
+            var seen = 0
+            for row in rows { seen += 1 + (row?).values.count }
+            return .ok(seen)
+        }
+        same(done(streamed, text)?, count, "withRows " + text)?
+    }
+    for text in ["", " ", ";", "-- nothing", "/* nothing */"] {
+        for result in [db.query(text, params: none), db.simpleQuery(text)] { same((done(result, f"{text!r}")?).count(), 0, f"{text!r}")? }
+    }
+    same((done(db.simpleQuery(";; SELECT 1 AS a ;; -- the end"), "semicolons")?).rows.count, 1, "semicolons")?
+    // The extended protocol takes one statement.
+    that((fails(db.query("SELECT 1; SELECT 2", params: none), "syntax", "two statements")?).contains("42601"), "no code 42601")?
+    return alive(db, "empty statements")
+}
+
+func pgOneText(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, "CREATE TEMP TABLE finch_text (n int)")?
+    for (text, left) in [
+        ("INSERT INTO finch_text VALUES (1); INSERT INTO finch_text VALUES (2); SELECT 1 / 0", 0),
+        ("INSERT INTO finch_text VALUES (1); COMMIT; INSERT INTO finch_text VALUES (2); SELECT 1 / 0", 1),
+        ("BEGIN; INSERT INTO finch_text VALUES (1); COMMIT; INSERT INTO finch_text VALUES (2); SELECT 1 / 0", 1),
+    ] {
+        _ = fails(db.simpleQuery(text), "server", text)?
+        same(db.transactionStatus(), "I", text)?
+        same(one(db, "SELECT count(*) FROM finch_text")?, .int(left), text)?
+        _ = run(db, "TRUNCATE finch_text")?
+    }
+    return .ok(())
+}
+
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgconn/pgconn_test.go
+func pgCounts(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    for (text, count) in [
+        ("CREATE TEMP TABLE counted AS SELECT g AS n FROM generate_series(1, 5) g", 5), ("INSERT INTO counted SELECT 6", 1),
+        ("UPDATE counted SET n = n + 1 WHERE n > 3", 3), ("UPDATE counted SET n = n WHERE false", 0),
+        ("MERGE INTO counted c USING (VALUES (1), (100)) v(n) ON c.n = v.n WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES (v.n)", 2),
+        ("DELETE FROM counted RETURNING n", 6), ("SET application_name = 'x 7'", 0), ("CREATE TEMP TABLE t2 (a int)", 0),
+        ("DO $$ BEGIN PERFORM 1; END $$", 0), ("SELECT 1 UNION ALL SELECT 2", 2),
+    ] { same((run(db, text)?).rowsAffected, count, text)? }
+    _ = run(db, "CREATE PROCEDURE pg_temp.twice(INOUT n int) LANGUAGE plpgsql AS $$ BEGIN n := n * 2; END $$")?
+    same(one(db, "CALL pg_temp.twice($1::int)", [.int(21)])?, .int(42), "the result of CALL")?
+    _ = run(db, "CREATE FUNCTION pg_temp.split(n int, OUT tens int, OUT ones int) LANGUAGE sql AS 'SELECT n / 10, n % 10'")?
+    let split = done(db.query("SELECT * FROM pg_temp.split($1::int)", params: [.int(42)]), "OUT parameters")?
+    same(split.columnNames(), ["tens", "ones"], "names of OUT parameters")?
+    return same(split.rows[0].values, [.int(4), .int(2)], "OUT parameters")
+}
+
+/// Outside a transaction a deferred constraint fails after CommandComplete, so nothing is stored.
+// https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/query_test.go
+func pgErrorAfterRows(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, "CREATE TEMP TABLE late (id int, n int, CONSTRAINT once UNIQUE (n) DEFERRABLE INITIALLY DEFERRED)")?
+    _ = run(db, "INSERT INTO late VALUES (1, 1), (2, 2)")?
+    let text = "UPDATE late SET n = 1 WHERE id = $1::int RETURNING n"
+    let two: [sql.SqlValue] = [.int(2)]
+    var seen = 0
+    let rows: Result<Void, sql.SqlError> = db.withRows(text, params: two) { rows in
+        for row in rows {
+            _ = row?
+            seen += 1
+        }
+        return .ok(())
+    }
+    same(seen, 1, "rows before the error")?
+    for result in [
+        rows, db.query(text, params: two).map { _ in () }, db.executeEach(text, batch: [two]).map { _ in () },
+        db.simpleQuery("UPDATE late SET n = 1 WHERE id = 2 RETURNING n").map { _ in () },
+    ] {
+        that((fails(result, "constraint", "a deferred constraint")?).contains("23505"), "no code 23505")?
+        same(one(db, "SELECT n FROM late WHERE id = 2")?, .int(2), "the row after the error")?
+    }
+    return .ok(())
+}
+
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/postgres/error.rs
+func pgExclusion(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, "CREATE TEMP TABLE circles (c circle, CONSTRAINT apart EXCLUDE USING gist (c WITH &&))")?
+    _ = run(db, "INSERT INTO circles VALUES ('<(0,0),5>')")?
+    match sql.exec(db, "INSERT INTO circles VALUES ('<(0,2),2>')") {
+        case let .err(.constraint(violation)) => {
+            same(violation.name, .some("apart"), "the constraint")?
+            same(violation.table, .some("circles"), "the table")?
+            that(violation.text.contains("23P01"), violation.text)
+        }
+        case let other => .err(f"exclusion: {other!r}")
+    }
+}
+
+/// The reason waits in the connection before the next statement is sent.
+func pgIdleTimeout(_ s: Settings) -> Result<Void, String> {
+    let watcher = pgAdmin(s)?
+    let db = pgAdmin(s)?
+    guard case let .int(id) = one(db, "SELECT pg_backend_pid()")? else { return .err("no session") }
+    _ = run(db, "SET idle_session_timeout = 50")?
+    // The server itself waits here until the other session is gone.
+    _ = run(watcher, f"DO $$ BEGIN WHILE EXISTS (SELECT FROM pg_stat_activity WHERE pid = {id}) LOOP PERFORM pg_sleep(0.01), pg_stat_clear_snapshot(); END LOOP; END $$")?
+    match db.query("SELECT 1", params: none) {
+        case .err(.connection(_)) => {}
+        case let other => { return .err(f"after the end of the session: {other!r}") }
+    }
+    that(db.isClosed(), "the connection counts as open")
+}

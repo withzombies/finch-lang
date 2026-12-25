@@ -151,6 +151,8 @@ also compare generated inputs against independent implementations.
 | [`sql`](sql.finch) | Go, CPython, rusqlite | Nullable blobs, repeated labels, wide rows |
 | [`sqlite`](sqlite.finch) | CPython, SQLx, better-sqlite3 | Rollback snapshots, empty blobs, partial rollback |
 | [`postgres`](../../../stdlib/postgres/reference_tests.finch) | pgx, node-postgres, Psycopg | Bind lengths, empty result metadata, both `bytea` formats |
+| [`postgres` replies](../../../stdlib/postgres/damage_tests.finch) and [logins](../../../stdlib/postgres/scram_tests.finch) | pgx, node-postgres, SQLx | Cut and late messages, COPY, SCRAM answers, skipped login steps |
+| [PostgreSQL values](../../databases/src/postgres_values.finch) and [sessions](../../databases/src/postgres_session.finch) | pgx, rust-postgres, asyncpg, SQLx | Limits of every type, changed tables, notices, several statements |
 | [`mysql`](../../../stdlib/mysql/reference_tests.finch) | go-sql-driver/mysql, mysql2, PyMySQL | Length prefixes, generated IDs, buffered rows |
 | [`redis`](redis.finch) | go-redis, redis-rs, redis-py | Consecutive bulk strings, partial nested replies, expiration |
 | [`redis` frames](../../../stdlib/redis/wire_tests.finch) and [exchanges](../../../stdlib/redis/exchange_tests.finch) | go-redis, redis-rs, redis-py | Broken frames, random pieces, logins, lost pipelines. [Servers](../../databases/src/redis_commands.finch) answer the rest |

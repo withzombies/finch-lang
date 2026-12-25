@@ -1,0 +1,212 @@
+// The text of every kind of PostgreSQL value, at the ends of its range. The cases come from the
+// type tests of these projects. Finch returns a type without a native value as `.text`.
+// https://github.com/jackc/pgx/tree/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgtype
+// https://github.com/rust-postgres/rust-postgres/blob/fba8a4ba40e3bda6cdee5b821c7ebc4e4e5e5d33/tokio-postgres/tests/test/types/mod.rs
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/postgres/types.rs
+// https://github.com/MagicStack/asyncpg/blob/13b01910da3fe01b8241c31cc86eccb1301a2d39/tests/test_codecs.py
+
+import postgres
+
+func checkPostgresValues(_ report: Report, _ s: Settings) {
+    report.check("values at their limits") {
+        let db = pgAdmin(s)?
+        roundTrips(db, pgNumberTexts())?
+        roundTrips(db, pgTimeTexts())?
+        return roundTrips(db, pgOtherTexts())
+    }
+    report.check("arrays, ranges and records") {
+        let db = pgAdmin(s)?
+        roundTrips(db, pgArrayTexts())?
+        return pgRecords(db)
+    }
+    report.check("very long numerics") { pgLongNumerics(pgAdmin(s)?) }
+    report.check("values of newer servers") { pgNewValues(pgAdmin(s)?) }
+    report.check("types of extensions") { pgExtensions(pgAdmin(s)?) }
+    report.check("values that are not text") { pgNativeValues(pgAdmin(s)?) }
+    report.check("texts that no type accepts") { pgBadTexts(pgAdmin(s)?) }
+    report.check("styles of a session") { pgStyles(pgAdmin(s)?) }
+}
+
+/// Reads each value with both protocols, and then sends its text as a parameter of that type.
+func roundTrips(_ db: postgres.PostgresConn, _ values: [(String, String, String)]) -> Result<Void, String> {
+    for (type, given, want) in values {
+        let literal = given.replacing("'", with: "''")
+        let text = f"SELECT '{literal}'::{type} AS v"
+        same(one(db, text)?, .text(want), text)?
+        same((done(db.simpleQuery(text), text)?).rows[0].values, [.text(want)], "simple " + text)?
+        for sent in [given, want] { same(one(db, f"SELECT CAST($1 AS {type}) AS v", [.text(sent)])?, .text(want), f"{type} from {sent}")? }
+    }
+    return .ok(())
+}
+
+func pgNumberTexts() -> [(String, String, String)] {
+    [
+        ("numeric", "NaN", "NaN"), ("numeric", "inf", "Infinity"), ("numeric", "-Infinity", "-Infinity"),
+        ("numeric", "0.001000", "0.001000"), ("numeric", "1.00000", "1.00000"), ("numeric", "-0", "0"), ("numeric", "0.00", "0.00"),
+        ("numeric", "1e5", "100000"), ("numeric", "10000", "10000"), ("numeric", "0.0001", "0.0001"), ("numeric", "0.00001234", "0.00001234"),
+        ("numeric", "-99999999999999999999.99999999999999999999", "-99999999999999999999.99999999999999999999"),
+        ("numeric", "100000000000000000000000000000000000000000", "100000000000000000000000000000000000000000"),
+        ("numeric(3,-2)", "12345", "12300"), ("numeric(2,4)", "0.0012", "0.0012"),
+        ("money", "-92233720368547758.08", "-$92,233,720,368,547,758.08"), ("money", "0.01", "$0.01"),
+        ("oid", "4000000000", "4000000000"), ("xid", "4294967295", "4294967295"), ("xid8", "18446744073709551615", "18446744073709551615"),
+        ("tid", "(42,43)", "(42,43)"), ("tid", "(4294967295,65535)", "(4294967295,65535)"), ("pg_lsn", "2B/A1757980", "2B/A1757980"),
+        ("oidvector", "0 1 2", "0 1 2"), ("int2vector", "0 1 -2", "0 1 -2"), ("regclass", "pg_class", "pg_class"),
+        ("bit(8)", "00000001", "00000001"), ("varbit", "", ""), ("varbit", "010110001010010110100000111", "010110001010010110100000111"),
+    ]
+}
+
+func pgTimeTexts() -> [(String, String, String)] {
+    [
+        ("date", "4714-11-24 BC", "4714-11-24 BC"), ("date", "0001-01-01 BC", "0001-01-01 BC"), ("date", "0001-01-01", "0001-01-01"),
+        ("date", "12200-01-02", "12200-01-02"), ("date", "5874897-12-31", "5874897-12-31"), ("date", "-infinity", "-infinity"),
+        ("date", "2000-02-29", "2000-02-29"), ("time", "24:00:00", "24:00:00"), ("time", "00:00:00.000001", "00:00:00.000001"),
+        ("timetz", "00:00:00+15:59:59", "00:00:00+15:59:59"), ("timetz", "23:59:59.999999-15:59", "23:59:59.999999-15:59"),
+        ("timestamp", "4714-11-24 00:00:00 BC", "4714-11-24 00:00:00 BC"), ("timestamp", "0001-01-01 00:00:00 BC", "0001-01-01 00:00:00 BC"),
+        ("timestamp", "10000-01-02 03:04:05.123456", "10000-01-02 03:04:05.123456"), ("timestamp", "infinity", "infinity"),
+        ("timestamp", "1969-12-31 23:59:58.99", "1969-12-31 23:59:58.99"), ("timestamp(3)", "2020-01-01 00:00:00.123456", "2020-01-01 00:00:00.123"),
+        ("timestamptz", "-infinity", "-infinity"), ("timestamptz", "294276-12-31 23:59:59.999999+00", "294276-12-31 23:59:59.999999+00"),
+        ("timestamptz", "2012-03-29 10:05:45.555-06", "2012-03-29 16:05:45.555+00"),
+        ("interval", "0", "00:00:00"), ("interval", "178000000 years", "178000000 years"), ("interval", "-178000000 years", "-178000000 years"),
+        ("interval", "-1 year -2 mons +3 days -04:05:06.7", "-1 years -2 mons +3 days -04:05:06.7"),
+        ("interval", "1 mon -1 day 0.000001 sec", "1 mon -1 days +00:00:00.000001"), ("interval", "2562047788:00:54.775807", "2562047788:00:54.775807"),
+        ("interval", "-1 microsecond", "-00:00:00.000001"),
+    ]
+}
+
+func pgOtherTexts() -> [(String, String, String)] {
+    [
+        ("inet", "127.0.0.1/8", "127.0.0.1/8"), ("inet", "12.34.56.0/32", "12.34.56.0"), ("inet", "::/0", "::/0"), ("inet", "::1/128", "::1"),
+        ("inet", "2607:f8b0:4009:80b::200e/64", "2607:f8b0:4009:80b::200e/64"), ("cidr", "0.0.0.0/0", "0.0.0.0/0"), ("cidr", "::1", "::1/128"),
+        ("macaddr8", "01:23:45:67:89:ab:01:08", "01:23:45:67:89:ab:01:08"), ("uuid", "A0EEBC999C0B4EF8BB6D6BB9BD380A11", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+        ("point", "(NaN,Infinity)", "(NaN,Infinity)"), ("line", "{1,2,3}", "{1,2,3}"), ("lseg", "[(1,2),(3,4)]", "[(1,2),(3,4)]"),
+        ("box", "(1,2),(3,4)", "(3,4),(1,2)"), ("path", "((1,2),(3,4))", "((1,2),(3,4))"), ("path", "[(1,2),(3.5,4)]", "[(1,2),(3.5,4)]"),
+        ("polygon", "((0,0),(0,1),(1,0))", "((0,0),(0,1),(1,0))"), ("circle", "<(1,2),3.5>", "<(1,2),3.5>"),
+        ("json", " {\"b\" : 1,\n \"b\":2 } ", " {\"b\" : 1,\n \"b\":2 } "), ("json", "null", "null"), ("jsonb", "42", "42"), ("jsonb", "\"a\\tb\"", "\"a\\tb\""),
+        ("jsonpath", "$.a[*] ? (@ > 1)", "$.\"a\"[*]?(@ > 1)"), ("tsvector", "'don''t':2,33A 'a:b'", "'a:b' 'don''t':2,33A"),
+        ("tsvector", "'café' 'naïve' '日本語'", "'café' 'naïve' '日本語'"), ("tsquery", "b & (c | !d)", "'b' & ( 'c' | !'d' )"),
+        ("text", "'; DROP TABLE x; -- \\", "'; DROP TABLE x; -- \\"), ("text", " \t\n\r\u{b} ", " \t\n\r\u{b} "), ("text", "\u{feff}é👩‍👩‍👧", "\u{feff}é👩‍👩‍👧"),
+        ("\"char\"", "", ""), ("name", "x".repeating(63), "x".repeating(63)), ("char(3)", "é", "é  "),
+    ]
+}
+
+func pgArrayTexts() -> [(String, String, String)] {
+    [
+        ("int4[]", "[1:3][-1:0]={{1,2},{4,5},{6,7}}", "[1:3][-1:0]={{1,2},{4,5},{6,7}}"), ("int4[]", "[4:4]={1}", "[4:4]={1}"),
+        ("int4[]", "{{{1,2},{3,4}},{{5,6},{7,NULL}}}", "{{{1,2},{3,4}},{{5,6},{7,NULL}}}"), ("int4[]", "{ 1 , null }", "{1,NULL}"),
+        ("text[]", "{\"NULL\",NULL,\"\",\" \"}", "{\"NULL\",NULL,\"\",\" \"}"), ("text[]", "{\"a{b\",\"a\\\\b\",\"a\\\"b\",\"a\nb\"}", "{\"a{b\",\"a\\\\b\",\"a\\\"b\",\"a\nb\"}"),
+        ("bool[]", "{true,f,null}", "{t,f,NULL}"), ("bytea[]", "{\"\\\\x00ff\",\"\"}", "{\"\\\\x00ff\",\"\\\\x\"}"),
+        ("float8[]", "{NaN,Infinity,-0,1e-7}", "{NaN,Infinity,-0,1e-07}"), ("numeric[]", "{1.10,NaN}", "{1.10,NaN}"),
+        ("box[]", "{(2,2),(1,1);(4,4),(3,3)}", "{(2,2),(1,1);(4,4),(3,3)}"), ("date[]", "{0044-03-15 BC,infinity}", "{\"0044-03-15 BC\",infinity}"),
+        ("jsonb[]", "{\"{\\\"a\\\": 1}\",\"null\"}", "{\"{\\\"a\\\": 1}\",\"null\"}"), ("uuid[]", "{}", "{}"),
+        ("int4range", "empty", "empty"), ("int4range", "(,)", "(,)"), ("int4range", "(1,5]", "[2,6)"), ("int4range", "[3,3)", "empty"),
+        ("numrange", "[1.50,2.5]", "[1.50,2.5]"), ("daterange", "[2020-01-01,infinity)", "[2020-01-01,infinity)"),
+        ("tstzrange", "[2020-01-01 00:00:00+00,)", "[\"2020-01-01 00:00:00+00\",)"), ("int4range[]", "{\"[1,2)\",empty}", "{\"[1,2)\",empty}"),
+        ("int4multirange", "{[1,5),[7,9)}", "{[1,5),[7,9)}"), ("int4multirange", "{[1,5),[4,9)}", "{[1,9)}"), ("nummultirange", "{}", "{}"),
+    ]
+}
+
+func pgRecords(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    for text in [
+        "DROP TABLE IF EXISTS finch_pairs", "DROP TYPE IF EXISTS finch_pair", "DROP DOMAIN IF EXISTS finch_id", "DROP TYPE IF EXISTS finch_hue",
+        "CREATE TYPE finch_pair AS (name text, size int4)", "CREATE DOMAIN finch_id AS bytea CHECK (octet_length(VALUE) = 2)",
+        "CREATE TYPE finch_hue AS ENUM ('red', 'dark blue')", "CREATE TABLE finch_pairs (p finch_pair, all_of finch_pair[], id finch_id)",
+    ] { _ = run(db, text)? }
+    for (text, want) in [
+        ("ROW()", "()"), ("ROW(NULL)", "()"), ("ROW('foo'::text, ARRAY[1, 2, NULL, 4], 42)", "(foo,\"{1,2,NULL,4}\",42)"),
+        ("ROW('a\"b', 'c,d', NULL, '', ' ')", "(\"a\"\"b\",\"c,d\",,\"\",\" \")"), ("ROW('x', 1)::finch_pair", "(x,1)"),
+        ("ARRAY[ROW('x y', 1), NULL]::finch_pair[]", "{\"(\\\"x y\\\",1)\",NULL}"), ("ARRAY['red', 'dark blue']::finch_hue[]", "{red,\"dark blue\"}"),
+    ] { same(one(db, f"SELECT {text} AS v")?, .text(want), text)? }
+    let row: [sql.SqlValue] = [.text("(\"x y\",7)"), .text("{\"(a,1)\",\"(,)\"}"), .blob([0, 255])]
+    _ = done(sql.exec(db, "INSERT INTO finch_pairs VALUES ($1::finch_pair, $2::finch_pair[], $3)", params: row), "a record")?
+    let got = done(db.query("SELECT *, (p).size, all_of[2] IS NULL AS n FROM finch_pairs", params: none), "a record")?
+    same(got.rows[0].values, row.appending(contentsOf: [.int(7), .bool(true)]), "a record")?
+    let refused = fails(sql.exec(db, "INSERT INTO finch_pairs (id) VALUES ($1)", params: [.blob([1])]), "constraint", "a domain")?
+    that(refused.contains("finch_id_check"), f"no name of the domain in {refused}")?
+    _ = run(db, "DROP TABLE finch_pairs")?
+    return .ok(())
+}
+
+func pgLongNumerics(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    let whole = "9".repeating(131_072)
+    let small = "0." + "0".repeating(16_382) + "1"
+    for text in [whole, "-" + whole + ".5", small, "0." + "0".repeating(999) + "1"] {
+        same(one(db, "SELECT CAST($1 AS numeric) AS v", [.text(text)])? == .text(text), true, f"a numeric of {text.utf8.count} characters")?
+    }
+    return .ok(())
+}
+
+func pgNewValues(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    guard case let .int(version) = one(db, "SELECT current_setting('server_version_num')::int")? else { return .err("no version") }
+    if version >= 170_000 { roundTrips(db, [("interval", "infinity", "infinity"), ("interval", "-infinity", "-infinity")])? }
+    if version >= 190_000 {
+        roundTrips(db, [("oid8", "18446744073709551615", "18446744073709551615"), ("regdatabase", "postgres", "postgres")])?
+    }
+    // A byte that is not ASCII. PostgreSQL 15 and later write it as an escape.
+    return same(one(db, "SELECT (-56)::\"char\"")?, .text("\\310"), "a byte")
+}
+
+func pgExtensions(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    let kinds = [
+        ("hstore", [("hstore", "a=>1, b=>NULL, \"c d\"=>\"\"", "\"a\"=>\"1\", \"b\"=>NULL, \"c d\"=>\"\""), ("hstore", "", "")]),
+        ("ltree", [
+            ("ltree", "Top.Science.Astronomy", "Top.Science.Astronomy"), ("ltree", "", ""), ("lquery", "b.*{1,2}.d|e", "b.*{1,2}.d|e"),
+            ("ltxtquery", "b@* & !c", "b@* & !c"), ("ltree[]", "{a.b.c,e.f.g}", "{a.b.c,e.f.g}"),
+        ]),
+        ("citext", [("citext", "FooBar", "FooBar"), ("citext[]", "{a,B}", "{a,B}")]),
+        ("cube", [("cube", "(1,2),(3,4)", "(1, 2),(3, 4)")]),
+    ]
+    for (name, values) in kinds {
+        // A server can come without the extra packages.
+        if one(db, "SELECT count(*) FROM pg_available_extensions WHERE name = $1", [.text(name)])? == .int(0) { continue }
+        _ = run(db, f"CREATE EXTENSION IF NOT EXISTS {name}")?
+        roundTrips(db, values)?
+        _ = run(db, f"DROP EXTENSION {name}")?
+    }
+    return .ok(())
+}
+
+func pgNativeValues(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    for (text, want) in [
+        ("9419.122::float4", sql.SqlValue.float(9419.122)), ("'1e-45'::float4", .float(1e-45)), ("'3.4028235e38'::float4", .float(3.4028235e38)),
+        ("'-9.223372036854775808e18'::float8", .float(-9.223372036854775808e18)), ("'1e15'::float8", .float(1e15)),
+        ("pg_sleep(0)", .text("")), ("NULL::numeric", .nullValue), ("NULL::record", .nullValue), ("NULL::int4[]", .nullValue),
+        ("decode(repeat('00', 32768), 'hex')", .blob("\0".repeating(32_768).utf8.toArray())), ("'\\\\'::bytea", .blob([92])),
+    ] {
+        same(one(db, f"SELECT {text} AS v")?, want, text)?
+        same((done(db.simpleQuery(f"SELECT {text} AS v"), text)?).rows[0].values, [want], "simple " + text)?
+    }
+    return .ok(())
+}
+
+/// The server refuses the text, and the connection goes on.
+func pgBadTexts(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    for (type, text, code) in [
+        ("date", "2023-02-29", "22008"), ("date", "5874898-01-01", "22008"), ("date", "10000-02-30", "22008"), ("time", "25:00:00", "22008"),
+        ("time", "12-34-56", "22009"), ("timestamp", "294277-01-01 00:00:00", "22008"), ("interval", "178956971 years", "22008"),
+        ("uuid", "a0eebc99X9c0bX4ef8Xbb6dX6bb9bd380a11", "22P02"), ("inet", "256.1.1.1", "22P02"), ("point", "(123.123,54.1sad2)", "22P02"),
+        ("numeric", "1e131073", "22003"), ("numeric", "1.2.3", "22P02"), ("int4range", "[5,1)", "22000"), ("bit(3)", "12", "22P02"),
+        ("int4[]", "{{{{{{{1}}}}}}}", "54000"), ("int4[]", "{1,2", "22P02"), ("int4[]", "{{1},{2,3}}", "22P02"), ("text", "a\0b", "22021"),
+        ("jsonb", "\"\\u0000\"", "22P05"), ("tid", "(1,65536)", "22P02"), ("macaddr", "01:23:45", "22P02"), ("cidr", "192.168.0.1/24", "22P02"),
+    ] {
+        let got = fails(db.query(f"SELECT CAST($1 AS {type}) AS v", params: [.text(text)]), "server", f"{type} {text!r}")?
+        that(got.contains(code), f"{type} {text!r}: no code {code} in {got}")?
+    }
+    return alive(db, "refused texts")
+}
+
+/// A program may choose how the server writes a value. Bytes and numbers stay what they are.
+func pgStyles(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    for (setting, text, want) in [
+        ("DateStyle = 'German, DMY'", "'2026-12-22'::date", sql.SqlValue.text("22.12.2026")), ("DateStyle = 'ISO'", "'2026-12-22'::date", .text("2026-12-22")),
+        ("IntervalStyle = 'iso_8601'", "'1 year 2 mons 3 days 04:05:06.7'::interval", .text("P1Y2M3DT4H5M6.7S")),
+        ("TimeZone = 'XXX-16'", "'2024-07-01 00:00:00+00'::timestamptz", .text("2024-07-01 16:00:00+16")),
+        ("bytea_output = 'escape'", "'\\x005c41ff27'::bytea", .blob([0, 92, 65, 255, 39])), ("bytea_output = 'escape'", "'\\x'::bytea", .blob([])),
+        ("extra_float_digits = 3", "0.1::float8", .float(0.1)), ("lc_monetary = 'C'", "12.34::money", .text("$12.34")),
+    ] {
+        _ = run(db, "SET " + setting)?
+        same(one(db, f"SELECT {text} AS v")?, want, f"{text} with {setting}")?
+    }
+    same(db.parameter("DateStyle"), .some("ISO, DMY"), "the setting that the server reports")?
+    same(db.parameter("TimeZone"), .some("XXX-16"), "the time zone that the server reports")?
+    return .ok(())
+}
