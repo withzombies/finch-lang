@@ -1,6 +1,6 @@
 # RFC — Exact decimals of a fixed size, and money that knows its currency
 
-**Status** — Being built. Stages 1 and 2, `Decimal` and `money`, are finished on the branch `wip/locale-formats` and are not on `main` yet. Stages 3 and 4 are not started, and stage 4 waits for [the formats of the reader](locale-formats.md). The guide chapter is [Decimals and money](../../../guide/src/stdlib/decimal-and-money.md), and [What was built](#what-was-built) lists where the build differs from this text. Accepted by Ryan on 25 December 2026, all four stages. His answers are under [Unresolved questions](#unresolved-questions). The `+`, `-` and `*` come from [the RFC on operators](operators-for-library-types.md). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written. Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
+**Status** — Being built. Stages 1 and 2, `Decimal` and `money`, are on `main` since 25 December 2026, checked on macOS arm64 and Linux arm64. Stages 3 and 4 are not started, and stage 4 waits for [the formats of the reader](locale-formats.md). The guide chapter is [Decimals and money](../../../guide/src/stdlib/decimal-and-money.md), and [What was built](#what-was-built) lists where the build differs from this text. Accepted by Ryan on 25 December 2026, all four stages. His answers are under [Unresolved questions](#unresolved-questions). The `+`, `-` and `*` come from [the RFC on operators](operators-for-library-types.md). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written. Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
 
 ## Summary
 
@@ -355,7 +355,7 @@ Measured on a MacBook Pro with an M5 Max under macOS, release build, 20 million 
 | `Money` `+` | 52 ns |
 | `BigDecimal` `+` | 310 ns |
 
-Not done: Linux arm64 and Linux x64, a product of large numbers in the timing, and the literals of stage 3.
+Not done: Linux x64, a product of large numbers in the timing, and the literals of stage 3.
 
 ## Unresolved questions
 

@@ -1,6 +1,6 @@
 # RFC — Arithmetic operators for number types of the library
 
-**Status** — Being built. Stages 1 and 2 are finished on the branch `wip/locale-formats` and are not on `main` yet. They were checked on macOS arm64 only, see [What was built](#what-was-built). Accepted by Ryan on 25 December 2026. Mixed forms such as `wait * 3` are left out for now, to be looked at again later. The rules are in the guide under [Arithmetic operators](../../../guide/src/traits-and-generics.md#arithmetic-operators). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](decimal-and-money.md).
+**Status** — Implemented, except the mixed forms. Stages 1 and 2 are on `main` since 25 December 2026, checked on macOS arm64 and Linux arm64 and not on Linux x64, see [What was built](#what-was-built). Accepted by Ryan on 25 December 2026. Mixed forms such as `wait * 3` are left out for now, to be looked at again later. The rules are in the guide under [Arithmetic operators](../../../guide/src/traits-and-generics.md#arithmetic-operators). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](decimal-and-money.md).
 
 ## Summary
 
@@ -318,7 +318,7 @@ The build differs from the text above in these points:
 - **Renamed in `bignum`:** `add`, `sub` and `mul` are `adding`, `subtracting` and `multiplied(by:)`, and `checkedSub` and `checkedMul` are `checkedSubtract` and `checkedMultiply`.
 - **New codes:** `E0280` for a class, actor or enum that implements one of the traits, `E0446` for a method that can wait, and the lint `L0031`.
 
-Not done: the comparison of the machine code for `Int` and `Float64` before and after, the time to compile a long chain of `+`, and every check on Linux arm64 and Linux x64.
+Not done: the comparison of the machine code for `Int` and `Float64` before and after, the time to compile a long chain of `+`, and every check on Linux x64.
 
 ## Unresolved questions
 
