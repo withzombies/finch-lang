@@ -2110,3 +2110,40 @@ fn cow_shared_pop_remove_dict_set_promotion_and_large_zst_elements() {
 
     assert_eq!(snap.delta_live(), 0);
 }
+
+/// An edit in place takes its buffer off the list of candidates. A buffer
+/// that carries the mark of a list that does not hold it is copied instead.
+#[test]
+fn a_unique_candidate_leaves_its_list_for_an_edit() {
+    use finch_rt::arc::cycles::{suspect_count_current, with_current_suspects};
+    let _guard = lock_telemetry();
+    let snap = TelemetrySnapshot::capture();
+    // SAFETY: The test owns the only claim on a live local buffer.
+    unsafe {
+        let buf = string_from_str("candidate");
+        let obj = buf.cast::<ObjHeader>();
+        with_current_suspects(|list| list.record_suspect(obj));
+        assert!((*buf).header.is_buffered());
+        assert_eq!(suspect_count_current(), 1);
+
+        assert!(try_demote_unique_cow_buffer(buf));
+        assert!(!(*buf).header.is_buffered());
+        assert_eq!(suspect_count_current(), 0);
+
+        // The mark of a list that this task does not have.
+        (*buf).header.set_buffered(true);
+        assert!(!try_demote_unique_cow_buffer(buf));
+        assert!((*buf).header.is_buffered());
+        (*buf).header.set_buffered(false);
+
+        // Two claims: the list keeps its candidate.
+        rt_rc_inc(obj);
+        with_current_suspects(|list| list.record_suspect(obj));
+        assert!(!try_demote_unique_cow_buffer(buf));
+        assert_eq!(suspect_count_current(), 1);
+        with_current_suspects(|list| list.unlink(obj));
+        rt_rc_dec(obj);
+        rt_rc_dec(obj);
+    }
+    assert_eq!(snap.delta_live(), 0);
+}

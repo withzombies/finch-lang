@@ -93,6 +93,9 @@
   "kani_proofs::arc::proof_actor_graph_lifetime": [
     "actor-pin-acyclic"
   ],
+  "kani_proofs::arc::proof_arc_buffer_cow_exclusivity_and_demotion": [
+    "demote-keep-suspect-on-list"
+  ],
   "kani_proofs::arc::proof_arc_bimodal_inc_dec_and_alloc_conservation": [
     "arc-ignore-described-alignment"
   ],
@@ -322,6 +325,9 @@
   ],
   "kani_proofs::cycles::proof_cycle_task_unlink": [
     "publication-keep-only-suspect"
+  ],
+  "kani_proofs::cycles::proof_cycle_task_unlink_at_rest": [
+    "unlink-suspect-of-another-list"
   ],
   "kani_proofs::cycles::proof_cycle_trace": [
     "cycle-skip-trial-decrement"

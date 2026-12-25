@@ -155,6 +155,7 @@ pub(super) fn run_smoke_proofs() {
     proof_cycle_last_owner();
     proof_cycle_dispatch();
     proof_cycle_task_unlink();
+    proof_cycle_task_unlink_at_rest();
     proof_cycle_task_barriers();
 }
 
@@ -540,6 +541,52 @@ pub(super) fn proof_cycle_task_unlink() {
     );
     #[cfg(kani)]
     kani::cover!(!header.is_buffered(), "detached from the original owner");
+    finish_task();
+}
+
+/// An edit takes its own buffer off the list of the task, and only that.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(kani, kani::stub(crate::sched::worker::current_task_id, owner))]
+#[cfg_attr(kani, kani::stub(crate::arc::cycles::before_join, expect_empty))]
+pub(super) fn proof_cycle_task_unlink_at_rest() {
+    use crate::arc::cycles::{
+        finish_task, record_suspect_current, suspect_count_current, try_unlink_suspect_current,
+    };
+    let mut header = ObjHeader::new_local(&EMPTY);
+    let obj = &raw mut header;
+    let mut stranger = ObjHeader::new_local(&EMPTY);
+    let other = &raw mut stranger;
+    // SAFETY: Both headers stay on this frame and belong to this task.
+    unsafe {
+        assert!(
+            !try_unlink_suspect_current(obj),
+            "a task without a list holds nothing"
+        );
+        record_suspect_current(obj);
+        assert!(
+            !try_unlink_suspect_current(other),
+            "a header that the list does not hold stays as it is"
+        );
+        assert_eq!(suspect_count_current(), 1);
+        assert!(
+            try_unlink_suspect_current(obj),
+            "an edit takes its buffer off the list"
+        );
+        assert!(
+            !try_unlink_suspect_current(obj),
+            "a buffer leaves the list once"
+        );
+    }
+    assert!(
+        suspect_count_current() == 0
+            && !header.is_buffered()
+            && header.cycle_color() == CycleColor::Black,
+        "an edited buffer is no candidate"
+    );
+    assert!(!stranger.is_buffered());
+    #[cfg(kani)]
+    kani::cover!(!header.is_buffered(), "the buffer left the list");
     finish_task();
 }
 

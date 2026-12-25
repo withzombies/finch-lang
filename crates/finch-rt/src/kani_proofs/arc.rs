@@ -323,11 +323,31 @@ pub(super) fn proof_arc_uncounted_object_is_never_written() {
     }
 }
 
+/// Whether the list of the task gives up a buffer in this run of the proof.
+static LIST_AT_REST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Stands for `try_unlink_suspect_current`: the list holds the buffer and is
+/// at rest, or it is not.
+#[cfg(kani)]
+unsafe fn unlink_if_at_rest(obj: *mut ObjHeader) -> bool {
+    let at_rest = LIST_AT_REST.load(Ordering::Relaxed);
+    if at_rest {
+        // SAFETY: The proof passes its own live header.
+        unsafe { suspect_clear_unlinked_header(obj) };
+    }
+    at_rest
+}
+
 /// Proves `BufferHeader` CoW exclusivity (`strong == 1 && foreign_borrows == 0`)
 /// and `try_demote_unique_cow_buffer` invariants across symbolic count words,
-/// foreign borrow counts, buffered flags, and null pointer input.
+/// foreign borrow counts, buffered flags, and null pointer input. A local
+/// buffer with one claim leaves the suspect list, if the list lets it go.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::try_unlink_suspect_current, unlink_if_at_rest)
+)]
 pub(super) fn proof_arc_buffer_cow_exclusivity_and_demotion() {
     // SAFETY: Null pointer is explicitly handled by `try_demote_unique_cow_buffer`.
     assert!(!unsafe { try_demote_unique_cow_buffer(core::ptr::null_mut()) });
@@ -357,15 +377,42 @@ pub(super) fn proof_arc_buffer_cow_exclusivity_and_demotion() {
     let expected_unique = (count_word == 1 || count_word == -1) && foreign_borrows == 0;
     assert_eq!(buf.is_uniquely_owned(), expected_unique);
 
-    let expected_demote = expected_unique && !buffered;
+    // Outside Kani the real list answers, and it does not hold `buf`.
+    #[cfg(kani)]
+    let at_rest: bool = kani::any();
+    #[cfg(not(kani))]
+    let at_rest = false;
+    LIST_AT_REST.store(at_rest, Ordering::Relaxed);
+
+    let leaves_list = count_word == 1 && at_rest;
+    let expected_demote = expected_unique && (!buffered || leaves_list);
     // SAFETY: `buf` is exclusively owned on this stack frame.
     let demoted = unsafe { try_demote_unique_cow_buffer(core::ptr::addr_of_mut!(buf)) };
-    assert_eq!(demoted, expected_demote);
+    assert!(
+        demoted == expected_demote,
+        "an edit in place needs the only claim, on no suspect list"
+    );
 
     if demoted {
         assert_eq!(buf.header.raw_count_word(Ordering::Acquire), 1);
+        assert!(
+            !buf.header.is_buffered(),
+            "an edited buffer is on no suspect list"
+        );
+        #[cfg(kani)]
+        kani::cover!(buffered, "a candidate left its list for an edit");
     } else {
         assert_eq!(buf.header.raw_count_word(Ordering::Acquire), count_word);
+        assert_eq!(
+            buf.header.is_buffered(),
+            buffered,
+            "a refused edit leaves the list alone"
+        );
+        #[cfg(kani)]
+        kani::cover!(
+            buffered && expected_unique,
+            "a candidate stayed and the edit copies"
+        );
     }
 }
 

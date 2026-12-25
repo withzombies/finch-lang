@@ -83,6 +83,32 @@ pub(crate) unsafe fn unlink_suspect_current(obj: *mut ObjHeader) {
     with_current_suspects(|list| unsafe { list.unlink(obj) });
 }
 
+/// Takes `obj` off this task's list, if it is there and the list is at rest.
+/// `false` if another list holds it, or if a pass is at work: a hook that
+/// runs after a sweep may edit a buffer while the map is still in use.
+///
+/// # Safety
+/// `obj` has a valid header and is local to this task.
+// KANI: proof_cycle_task_unlink_at_rest
+pub(crate) unsafe fn try_unlink_suspect_current(obj: *mut ObjHeader) -> bool {
+    LISTS.with(|lists| {
+        let Ok(mut lists) = lists.try_borrow_mut() else {
+            return false;
+        };
+        let Some(list) = lists.get_mut(&current_task_id()) else {
+            return false;
+        };
+        if list.sweeping || !list.contains(obj) {
+            return false;
+        }
+        // SAFETY: The list holds this live header, and nothing reads the
+        // list while this borrow lasts.
+        // KANI: proof_cycle_task_unlink_at_rest
+        unsafe { list.unlink(obj) };
+        true
+    })
+}
+
 /// Run one pass. The tracing phase never yields or runs user code.
 ///
 /// # Safety

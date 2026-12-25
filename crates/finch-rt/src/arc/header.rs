@@ -11,7 +11,9 @@ use finch_abi::{
 };
 
 use crate::arc::actors::roots;
-use crate::arc::cycles::{record_suspect_current, unlink_suspect_current};
+use crate::arc::cycles::{
+    record_suspect_current, try_unlink_suspect_current, unlink_suspect_current,
+};
 use crate::arc::destroy::destroy_object_iterative;
 use crate::arc::weak::invalidate_weak_for;
 use crate::collections::array::ElemOps;
@@ -685,8 +687,10 @@ pub unsafe extern "C" fn rt_rc_is_unique(obj: *const ObjHeader) -> bool {
 /// outer buffer to `Local(1)` (`+1`) while leaving all child elements in their
 /// own modes (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 ///
-/// Returns `true` iff `buf` is non-null, unpinned, unbuffered, and now in
-/// `Local(1)` mode ready for in-place mutation.
+/// Returns `true` iff `buf` is non-null, unpinned, off every suspect list, and
+/// now in `Local(1)` mode ready for in-place mutation. A local buffer with one
+/// claim leaves the list of the current task here. A shared one that is on a
+/// list is refused.
 ///
 /// **Call ONLY at proven exclusive in-place CoW mutation sites.** Reads, drops,
 /// and retains must NEVER call this function.
@@ -707,12 +711,25 @@ pub unsafe fn try_demote_unique_cow_buffer(buf: *mut BufferHeader) -> bool {
     if buf_ref.foreign_borrows.load(Ordering::Acquire) != 0 {
         return false;
     }
-    if buf_ref.header.is_buffered() {
-        return false;
-    }
     let word = buf_ref.header.count.load(Ordering::Acquire);
     if word == 1 {
+        if buf_ref.header.is_buffered() {
+            // The caller's claim is the only one, so the buffer is alive
+            // whatever a search for circles would find. The edit may move it,
+            // and the list of candidates must not keep the old address. A
+            // later release that leaves a claim puts it on the list again.
+            // Without this, an array whose elements can close a circle was
+            // copied whole at every edit after `items = items.appending(x)`.
+            // If the list is in use or another list holds the buffer, the
+            // edit copies as before.
+            // SAFETY: The header is live and local, and the caller owns it.
+            // KANI: proof_arc_buffer_cow_exclusivity_and_demotion
+            return unsafe { try_unlink_suspect_current(buf.cast::<ObjHeader>()) };
+        }
         return true;
+    }
+    if buf_ref.header.is_buffered() {
+        return false;
     }
     if word == -1 {
         // Acquire load of `-1` synchronizes with all prior remote `Release`

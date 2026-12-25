@@ -192,6 +192,8 @@ REQUIRED = {
         "kani_proofs::cycles::proof_cycle_trace_root": 2,
         "kani_proofs::cycles::proof_cycle_reachable_child": 2,
         "kani_proofs::cycles::proof_cycle_task_unlink": 2,
+        "kani_proofs::cycles::proof_cycle_task_unlink_at_rest": 1,
+        "kani_proofs::arc::proof_arc_buffer_cow_exclusivity_and_demotion": 2,
         "kani_proofs::cycles::proof_cycle_task_barriers": 2,
         "kani_proofs::cycles::proof_cycle_dispatch": 2,
         "kani_proofs::cycles::proof_cycle_last_owner": 2,

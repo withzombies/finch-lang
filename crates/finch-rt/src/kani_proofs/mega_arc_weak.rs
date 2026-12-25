@@ -593,8 +593,18 @@ pub fn proof_arc_demotion_precondition_exact() {
     }
 }
 
+/// The list of the task holds no fixture of this file, so it gives up none.
+#[cfg(kani)]
+unsafe fn list_holds_nothing(_: *mut ObjHeader) -> bool {
+    false
+}
+
 /// 12. Real `BufferHeader` + `try_demote_unique_cow_buffer` matches exact model invariants.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::try_unlink_suspect_current, list_holds_nothing)
+)]
 pub fn proof_arc_real_buffer_header_demotion() {
     let word = any_isize_range(-4, 4);
     let foreign = any_usize_range(0, 3);

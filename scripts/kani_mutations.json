@@ -2980,6 +2980,22 @@
     "expect": "promotion can unlink a task suspect"
   },
   {
+    "id": "demote-keep-suspect-on-list",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "return unsafe { try_unlink_suspect_current(buf.cast::<ObjHeader>()) };",
+    "after": "return true;",
+    "harness": "kani_proofs::arc::proof_arc_buffer_cow_exclusivity_and_demotion",
+    "expect": "an edit in place needs the only claim, on no suspect list"
+  },
+  {
+    "id": "unlink-suspect-of-another-list",
+    "path": "crates/finch-rt/src/arc/cycles/current.rs",
+    "before": "if list.sweeping || !list.contains(obj) {",
+    "after": "if list.sweeping {",
+    "harness": "kani_proofs::cycles::proof_cycle_task_unlink_at_rest",
+    "expect": "a header that the list does not hold stays as it is"
+  },
+  {
     "id": "ffi-expand-empty-text",
     "path": "crates/finch-bindgen/src/shim_gen/spans.rs",
     "before": "let span = unsafe { bytes(ptr, len) };",

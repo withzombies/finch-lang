@@ -311,7 +311,8 @@ pub(crate) extern "C" fn collect_child_edge(child: *mut ObjHeader, ctx: *mut u8)
 mod current;
 mod trial;
 pub(crate) use current::{
-    before_join, collect_if_due, finish_task, record_suspect_current, unlink_suspect_current,
+    before_join, collect_if_due, finish_task, record_suspect_current, try_unlink_suspect_current,
+    unlink_suspect_current,
 };
 pub use current::{
     collect_cycles_current, flush_suspects_current, is_sweeping_current, suspect_count_current,
