@@ -1,6 +1,6 @@
 # RFC — Exact decimals of a fixed size, and money that knows its currency
 
-**Status** — Being built. Stages 1 and 2, `Decimal` and `money`, are on `main` since 25 December 2026, checked on macOS arm64 and Linux arm64. Stages 3 and 4 are not started, and stage 4 waits for [the formats of the reader](locale-formats.md). The guide chapter is [Decimals and money](../../../guide/src/stdlib/decimal-and-money.md), and [What was built](#what-was-built) lists where the build differs from this text. Accepted by Ryan on 25 December 2026, all four stages. His answers are under [Unresolved questions](#unresolved-questions). The `+`, `-` and `*` come from [the RFC on operators](operators-for-library-types.md). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written. Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
+**Status** — Implemented, except literals, the money of a reader and database columns. Stages 1 and 2 are on `main` since 25 December 2026, checked on macOS arm64 and Linux arm64 and not on Linux x64: `Decimal` in the module `decimal`, used with `import decimal`, and the module `money`. Stage 3, literals, waits for [question 104](#unresolved-questions), because it was planned for a type without an import. Stage 4 waits for [the formats of the reader](locale-formats.md), which is paused. Nobody works on either. The guide chapter is [Decimals and money](../../../guide/src/stdlib/decimal-and-money.md), and [What was built](#what-was-built) lists where the build differs from this text. Accepted by Ryan on 25 December 2026, all four stages. The `+`, `-` and `*` come from [the RFC on operators](operators-for-library-types.md). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written, without the import. Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
 
 ## Summary
 
@@ -324,8 +324,8 @@ Both have a literal that is read from its digits (`m`, `dec!`) and both have `*`
 | --- | --- | --- |
 | **1. `Decimal`** | *Done.* The struct with `adding`, `subtracting`, `multiplied(by:)`, texts, `round`, `div`, the conversions, JSON. Written in Finch. The guide chapter and the API page. The signs come when [the RFC on operators](operators-for-library-types.md) lands, before or after | It agrees with `BigDecimal`, and is as fast as said above |
 | **2. `money`** | *Done.* `Currency` with the table of ISO 4217, `Money`, `split`, `allocate`, the smallest units, JSON | Stage 1 |
-| **3. Literals** | `let rate: Decimal = 0.0725` read from its digits, a whole literal such as `price * 3`, `{x:.2f}` and `{x:,}` | Stage 1 |
-| **4. Readers and databases** | [`locale.money(amount)`](locale-formats.md) takes a `Money`. `NUMERIC` columns of PostgreSQL, MySQL and SQLite as `Decimal` | Stage 2. How the drivers read `NUMERIC` today was not checked |
+| **3. Literals** | `let rate: Decimal = 0.0725` read from its digits, a whole literal such as `price * 3`, `{x:.2f}` and `{x:,}`. Not started: see question 104 | Stage 1, and an answer to question 104 |
+| **4. Readers and databases** | Not started. [`locale.money(amount)`](locale-formats.md) takes a `Money`, once that RFC is taken up again. `NUMERIC` columns of PostgreSQL, MySQL and SQLite as `Decimal` | Stage 2. How the drivers read `NUMERIC` today was not checked |
 
 ### What was built
 
@@ -368,6 +368,10 @@ All were answered by Ryan on 25 December 2026.
 - **95.** **Does a `Decimal` that does not fit stop the program, as an `Int` does, with `checkedAdd` beside it?** **Answered:** yes.
 - **96.** **Later, a literal and operators for `Decimal` in the compiler?** **Answered:** yes. After his answer to 94 the operators moved to stage 1. The literal and the f-string codes are stage 3.
 - **97.** **JSON as a text, `"19.99"`?** **Answered:** yes, "with option for locale printing in the future (some languages use , for decimal points)". JSON keeps the `.`. The comma is written by `intl`, which takes a `Decimal` and a `Money`.
+
+One question is new since the build:
+
+- **104.** **`Decimal` is now a type of the library behind `import decimal`. Do the literals of stage 3 go?** `let rate: Decimal = 0.0725` and `price * 3` would make the compiler know one type of the library again, which the explicit import ended. Without them a program writes `Decimal.parse("0.0725")?`, `Decimal.of(units: 725, scale: 4)` and `price * Decimal(3)`. The format codes `{x:.2f}` and `{x:,}` would stay as stage 3. How an f-string could hand a code to a type of the library was not looked at. *Recommendation:* yes, leave the literals out and keep the format codes.
 
 With these, [question 90](locale-formats.md#unresolved-questions) of the other RFC is answered too: `intl` writes a `Money`, and a `Float64` has no way in except `Decimal.nearest`.
 

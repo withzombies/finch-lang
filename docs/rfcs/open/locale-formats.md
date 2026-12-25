@@ -1,6 +1,6 @@
 # RFC — Numbers, dates and money in the format of the reader
 
-**Status** — Accepted by Ryan on 25 December 2026, all three stages, not implemented. On the same day he asked to look at it again before it is built, so nobody builds it yet. Stage 3, money, needs the types of [Exact decimals of a fixed size, and money that knows its currency](decimal-and-money.md) first. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables are real, but they come from ICU4X 2.4.0 called from Rust, not from Finch. See [What was checked](#what-was-checked).
+**Status** — Paused since 25 December 2026. Ryan accepted the design on that day, all three stages, and then put it aside: "We'll revisit locale formats after, i think it needs to bake a bit more". Nothing is built, nothing is saved elsewhere and nobody works on it. The types that stage 3, money, needs exist since the same day: `Decimal` with `import decimal` and `money.Money`, see [Exact decimals of a fixed size, and money that knows its currency](decimal-and-money.md). The examples below were written before that and leave out `import decimal`. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables are real, but they come from ICU4X 2.4.0 called from Rust, not from Finch. See [What was checked](#what-was-checked).
 
 This is the first, small part of [Dates, numbers and texts in the language of the reader](localization.md). That RFC is paused. Ryan asked on 25 December 2026 for a pass with numbers, dates and money only, and without translated texts. What he decided there on 24 December holds here: nothing that Finch has today changes with a locale, and the default is `en-US`.
 
@@ -317,7 +317,7 @@ message.NewPrinter(language.German).Sprint(currency.EUR.Amount(1234.5))         
 | --- | --- | --- |
 | **1. Locale and numbers** | `Locale` with `of`, `standard`, `ofUser`, `wishes`. `number`, `percent`, `NumberStyle`. The guide chapter and the API page | A locale without data is refused. A program without `intl` does not grow |
 | **2. Dates and times** | `date`, `time`, `dateTime`, their styles | Stage 1 on all three platforms |
-| **3. Money** | `money`, `MoneyStyle`, and `Decimal` as a `Numeric` | Stage 1, and stage 2 of [the RFC on decimals and money](decimal-and-money.md). The amounts agree with Node for the 30 most used currencies in 20 locales |
+| **3. Money** | `money`, `MoneyStyle`, and `Decimal` as a `Numeric` | Stage 1, and stage 2 of [the RFC on decimals and money](decimal-and-money.md), which is done. The amounts agree with Node for the 30 most used currencies in 20 locales |
 
 Each stage is complete alone. Stages 2 and 3 do not need each other.
 
