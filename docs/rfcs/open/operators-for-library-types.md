@@ -1,6 +1,6 @@
 # RFC — Arithmetic operators for number types of the library
 
-**Status** — Accepted by Ryan on 25 December 2026, stages 1 and 2, not implemented. Mixed forms such as `wait * 3` are left out for now, to be looked at again later. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](decimal-and-money.md): keep `Decimal` in the library "and add standard overloads, heavily restricted so there's not a ton of shenanigans like they do in scapy".
+**Status** — Being built. Stages 1 and 2 are finished on the branch `wip/locale-formats` and are not on `main` yet. They were checked on macOS arm64 only, see [What was built](#what-was-built). Accepted by Ryan on 25 December 2026. Mixed forms such as `wait * 3` are left out for now, to be looked at again later. The rules are in the guide under [Arithmetic operators](../../../guide/src/traits-and-generics.md#arithmetic-operators). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](decimal-and-money.md).
 
 ## Summary
 
@@ -300,11 +300,25 @@ Duration late = timeout.plus(Duration.ofSeconds(30));   // Java
 
 | Stage | Work | Must be true to go on |
 | --- | --- | --- |
-| **1. The traits and the compiler** | The four traits. The operators and their assignments for types that implement them. `Int` and `Float64` implement them. The messages, the lint, the guide | Built-in numbers are as fast as before. All checks of the compiler pass on three platforms |
-| **2. The library** | `BigInt`, `BigUInt`, `BigDecimal`, `time.Duration`. `NumericRing` goes. The list of breaking changes | Stage 1 |
+| **1. The traits and the compiler** | *Done.* The four traits. The operators and their assignments for types that implement them. `Int` and `Float64` implement them. The messages, the lint, the guide | Built-in numbers are as fast as before. All checks of the compiler pass on three platforms |
+| **2. The library** | *Done.* `BigInt`, `BigUInt`, `BigDecimal`, `time.Duration`. `NumericRing` goes. The list of breaking changes | Stage 1 |
 | **3. Later, if asked for** | The two mixed forms of question 101 | A decision of its own |
 
-`Decimal` does not wait for this. Its methods are those of the traits, so it can be built first and gets its signs when stage 1 lands.
+`Decimal` was built after stage 1 and has its signs from the start.
+
+### What was built
+
+The build differs from the text above in these points:
+
+- **`NumericRing` stays, smaller.** It is now `trait NumericRing: Multiplicative` with `zero()`, `one()` and `isZero()`. `ringSum` and `ringPow` need a zero and a one, which the four traits do not have.
+- **`Float64` is not `Divisible`.** It has `/` and no `%`, and the trait asks for both.
+- **`time.Duration` is `Additive` and not `Signed`.** A duration is never negative. `a - b` stops the program if `b` is longer, and `BigUInt` does the same below zero. `subtractingClamped` is the form that stops at zero.
+- **The rule of place is per package,** as for every trait: the package of the type, since the traits belong to the language.
+- **The check for waiting** follows named calls. It does not follow a closure that is passed in, or a call through `any Trait`.
+- **Renamed in `bignum`:** `add`, `sub` and `mul` are `adding`, `subtracting` and `multiplied(by:)`, and `checkedSub` and `checkedMul` are `checkedSubtract` and `checkedMultiply`.
+- **New codes:** `E0280` for a class, actor or enum that implements one of the traits, `E0446` for a method that can wait, and the lint `L0031`.
+
+Not done: the comparison of the machine code for `Int` and `Float64` before and after, the time to compile a long chain of `+`, and every check on Linux arm64 and Linux x64.
 
 ## Unresolved questions
 

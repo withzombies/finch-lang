@@ -1,6 +1,6 @@
 # RFC — Numbers, dates and money in the format of the reader
 
-**Status** — Accepted by Ryan on 25 December 2026, all three stages, not implemented. Stage 3, money, needs the types of [Exact decimals of a fixed size, and money that knows its currency](decimal-and-money.md) first. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables are real, but they come from ICU4X 2.4.0 called from Rust, not from Finch. See [What was checked](#what-was-checked).
+**Status** — Accepted by Ryan on 25 December 2026, all three stages, not implemented. On the same day he asked to look at it again before it is built, so nobody builds it yet. Stage 3, money, needs the types of [Exact decimals of a fixed size, and money that knows its currency](decimal-and-money.md) first. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables are real, but they come from ICU4X 2.4.0 called from Rust, not from Finch. See [What was checked](#what-was-checked).
 
 This is the first, small part of [Dates, numbers and texts in the language of the reader](localization.md). That RFC is paused. Ryan asked on 25 December 2026 for a pass with numbers, dates and money only, and without translated texts. What he decided there on 24 December holds here: nothing that Finch has today changes with a locale, and the default is `en-US`.
 

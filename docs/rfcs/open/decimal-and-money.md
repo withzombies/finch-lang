@@ -1,6 +1,6 @@
 # RFC — Exact decimals of a fixed size, and money that knows its currency
 
-**Status** — Accepted by Ryan on 25 December 2026, all four stages, not implemented. His answers are under [Unresolved questions](#unresolved-questions). `Decimal` and `Money` are types of the library. Their `+`, `-` and `*` come from [the RFC on operators](operators-for-library-types.md), which is accepted and not built. Until it is, they have the methods `adding`, `subtracting` and `multiplied(by:)`. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. Two small prototypes were timed, see [What was checked](#what-was-checked). Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
+**Status** — Being built. Stages 1 and 2, `Decimal` and `money`, are finished on the branch `wip/locale-formats` and are not on `main` yet. Stages 3 and 4 are not started, and stage 4 waits for [the formats of the reader](locale-formats.md). The guide chapter is [Decimals and money](../../../guide/src/stdlib/decimal-and-money.md), and [What was built](#what-was-built) lists where the build differs from this text. Accepted by Ryan on 25 December 2026, all four stages. His answers are under [Unresolved questions](#unresolved-questions). The `+`, `-` and `*` come from [the RFC on operators](operators-for-library-types.md). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written. Ryan asked for this RFC while deciding how [money is written for a reader](locale-formats.md).
 
 ## Summary
 
@@ -322,10 +322,38 @@ Both have a literal that is read from its digits (`m`, `dec!`) and both have `*`
 
 | Stage | Work | Must be true to go on |
 | --- | --- | --- |
-| **1. `Decimal`** | The struct with `adding`, `subtracting`, `multiplied(by:)`, texts, `round`, `div`, the conversions, JSON. Written in Finch. The guide chapter and the API page. The signs come when [the RFC on operators](operators-for-library-types.md) lands, before or after | It agrees with `BigDecimal`, and is as fast as said above |
-| **2. `money`** | `Currency` with the table of ISO 4217, `Money`, `split`, `allocate`, the smallest units, JSON | Stage 1 |
+| **1. `Decimal`** | *Done.* The struct with `adding`, `subtracting`, `multiplied(by:)`, texts, `round`, `div`, the conversions, JSON. Written in Finch. The guide chapter and the API page. The signs come when [the RFC on operators](operators-for-library-types.md) lands, before or after | It agrees with `BigDecimal`, and is as fast as said above |
+| **2. `money`** | *Done.* `Currency` with the table of ISO 4217, `Money`, `split`, `allocate`, the smallest units, JSON | Stage 1 |
 | **3. Literals** | `let rate: Decimal = 0.0725` read from its digits, a whole literal such as `price * 3`, `{x:.2f}` and `{x:,}` | Stage 1 |
 | **4. Readers and databases** | [`locale.money(amount)`](locale-formats.md) takes a `Money`. `NUMERIC` columns of PostgreSQL, MySQL and SQLite as `Decimal` | Stage 2. How the drivers read `NUMERIC` today was not checked |
+
+### What was built
+
+Stages 1 and 2 are the modules `decimal` and `money`, written in Finch without Rust or unsafe code. The build differs from the text above in these points:
+
+- **No import, by the name.** `Decimal` lives in a module `decimal`. The compiler loads that module for every module whose source has the word `Decimal`, so no file imports it. A type of the program with that name is the program's own. This was not in the text and wants a look from Ryan: the other way is a plain `import decimal`.
+- **28 digits, not 96 bits.** The limit is 10^28. .NET and `rust_decimal` also take the 29-digit numbers below 2^96. One limit in digits is easier to say and to test.
+- **Names.** The rounded product is `multiplied(by:scale:rounding:)`, not `mul`. New are `normalized()`, `isNegative()`, `negated()`, `zero()` and `one()`. `Decimal` also implements the smaller `bignum.NumericRing`.
+- **A sum drops zeros to fit.** If a result has more than 28 digits and ends in zeros after the point, the zeros go. Any other digit is never dropped.
+- **JSON** takes a text only. A JSON number is refused.
+- **Dividing, shares and the conversions** to a float and to `BigDecimal` go through `bignum` and allocate. `+`, `-`, `*`, the comparisons, `round` and `toInt` do not.
+- **`money`** has two forms more for services that count a currency in another unit: `Money.of(minor:digits:_:)` and `minorUnits(digits:)`. A currency of `Currency.other` is not read from JSON, because JSON holds the code only.
+- **The table of ISO 4217** is list one of 17 September 2026: 165 codes with a smallest unit. The 13 codes without one, such as gold, are left out.
+- **Shares.** What is left over goes to the first shares. Money for PHP gives it to the share with the largest fraction, and Dinero.js to the first.
+
+Measured on a MacBook Pro with an M5 Max under macOS, release build, 20 million rounds, three runs that agreed within 3 %:
+
+| Operation | Time |
+| --- | --- |
+| `Decimal` `+`, same scale | 18 ns |
+| `Decimal` `+`, two scales | about 130 ns |
+| `Decimal` `*`, both below 2^32 | 17 ns |
+| `Decimal` `<` | 12 ns |
+| `Decimal.round` | 124 ns |
+| `Money` `+` | 52 ns |
+| `BigDecimal` `+` | 310 ns |
+
+Not done: Linux arm64 and Linux x64, a product of large numbers in the timing, and the literals of stage 3.
 
 ## Unresolved questions
 
