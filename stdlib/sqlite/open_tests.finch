@@ -33,3 +33,27 @@ func sqliteEveryConnectionChecksForeignKeysAndWaitsForALock() -> Result<Void, sq
     #expect(done == .ok(.ok(())))
     return .ok(())
 }
+
+// SQLite answers that the file is locked, without a wait, to all but one of those that change it
+// to WAL together. Each of them tries again.
+@Test
+func sqliteManyPoolsCanOpenOneNewFileTogether() {
+    let refused = Mutex<[sql.SqlError]>([])
+    let done = tempfile.withTempDir { (dir) -> Result<Void, fs.FsError> in
+        for round in 0..<60 {
+            withScope { scope in
+                for _ in 0..<12 {
+                    scope.spawn {
+                        match openPool(f"{dir.path()}/{round}.db", maxConnections: 1) {
+                            case let .ok(pool) => pool.close()
+                            case let .err(error) => { _ = refused.update { all in all.appending(error) } }
+                        }
+                    }
+                }
+            }
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+    #expect(refused.read() == [])
+}

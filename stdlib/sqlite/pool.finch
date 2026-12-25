@@ -186,9 +186,7 @@ impl SqliteFile {
         while true {
             guard let error = db.execBatch("PRAGMA journal_mode=WAL").err() else { return .ok(()) }
             let waited = (rt_monotonic_micros() - start) / 1000
-            if error != .server("database is locked (SQLite error 5)") || waited >= lockWait.asMilliseconds() {
-                return .err(error)
-            }
+            guard case .lockTimeout(_) = error, waited < lockWait.asMilliseconds() else { return .err(error) }
             tasks.sleep(time.Duration.milliseconds(5))
         }
     }
