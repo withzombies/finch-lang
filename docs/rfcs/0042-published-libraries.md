@@ -1,19 +1,19 @@
 # RFC 0042: Libraries are published with a git tag and chosen by version
 
-**Status:** Proposed, not implemented. *Today* describes the compiler at `b83b42d7` (26 December 2026), with the tools installed from `2917c3e1`; no commit between the two changes a tool. Programs were run on macOS arm64.
+**Status:** Proposed, not implemented. Ryan answered all ten questions on 26 December 2026, and [three answers](#unresolved-questions) changed the first design. He has not said to start building. *Today* describes the compiler at `b83b42d7` (26 December 2026), with the tools installed from `2917c3e1`; no commit between the two changes a tool. Programs were run on macOS arm64.
 
-This builds on [RFC 0036](0036-packages-and-shipping.md), which gave Finch packages from a git repository by exact commit. It changes one answer that Ryan gave there on 24 December 2026: question 1, "exact commits only, no branches or tags in the manifest". Ryan asked for this on 26 December 2026: "it needs to be local and via git/https (with tags and branch names and hashes)", and no website like crates.io. Everything else in RFC 0036 stays.
+This builds on [RFC 0036](0036-packages-and-shipping.md), which gave Finch packages from a git repository by exact commit. It changes one answer that Ryan gave there on 24 December 2026: question 1, "exact commits only, no branches or tags in the manifest". Ryan asked for this on 26 December 2026: "it needs to be local and via git/https (with tags and branch names and hashes)", and no website like crates.io. He confirmed the change on the same day. Everything else in RFC 0036 stays.
 
 ## Summary
 
 **A library is published by a git tag `v0.3.1`. There is nothing to upload.** `finch publish` checks the library the way a user will get it, and then makes the tag.
 
-**A project names a release, a tag, a branch or a commit.** `finch.lock` holds the commit and the hash of the files, as it does today.
+**A project names a release, a tag, a branch or a commit of a git repository, or an archive on an https server.** `finch.lock` holds the commit and the hash of the files, as it does today.
 
 ```toml
 [sources.birds]
 git = "https://example.org/birds"
-version = "0.3.1"        # or tag = "…", branch = "…", rev = "…"
+version = "0.3.1"        # or tag = "…", branch = "…", rev = "…"; or url = "…" in place of git
 
 [dependencies]
 sparrow = { from = "birds" }
@@ -21,7 +21,7 @@ sparrow = { from = "birds" }
 
 **A library says the least it needs, and the project says what is built.** If two libraries need different releases of a third, Finch takes the higher one. It never takes a release that nobody named, so a build does not change because somebody published something.
 
-No registry, no server and no account. A repository can be on a host, on a shared disk or in a folder beside the project.
+No registry and no account. A repository can be on a host, on a shared disk or in a folder beside the project.
 
 ## Motivation
 
@@ -80,9 +80,13 @@ finch publish --check    # only the checks
 `finch publish` exports the commit into an empty folder, the way `finch fetch` would for a user, and builds and tests it there. It stops if the work tree has changes, if a path leads out of the repository, if the tag exists, or if the public API lost something and the version does not say so. A draft of that message:
 
 ```text
-error: feathers 0.2.1 removes `pub func plume() -> String`, which 0.2.0 had
-  = help: a release that can break its users is 0.3.0. Write that in finch.toml, or keep the function
+error: feathers 1.2.1 removes `pub func plume() -> String`, which 1.2.0 had
+  = help: a release that can break its users is 2.0.0. Write that in finch.toml, or keep the function
 ```
+
+A release before 1.0 promises nothing, so there the same finding is only printed.
+
+It also stops if a source is named by `branch`. A branch is for the time before a release, when a library and what it needs are changed together. The message has the line to write instead, with the newest release of that repository, or with the commit from the lock if it has none.
 
 A release is never changed. To take one back, publish the next one and name the bad one in it:
 
@@ -98,7 +102,7 @@ finch add sparrow --git https://example.org/sparrow    # the newest release
 finch add sparrow --git … --branch main                # or a branch, a tag, a commit
 finch update                # the newest releases that fit, for every source
 finch update feathers       # for one
-finch update feathers --breaking   # also across a breaking version
+finch update feathers --breaking   # also from 1.x to 2.x
 finch update --check        # only lists them
 ```
 
@@ -110,12 +114,11 @@ The example of the motivation then goes like this (a draft):
 $ finch update wren
      Updated wren from 1.0.0 to 1.1.0
      Updated feathers from 0.1.0 to 0.2.0, which wren 1.1.0 needs
-  = note: 0.2.0 may break sparrow 1.0.0, which was written with feathers 0.1.0
 ```
 
-Before 1.0 the second number is the breaking one, so the last line is a warning. `sparrow` is still compiled, and the compiler finds a real break. After 1.0 the same case is an error that names both libraries, because Finch builds one copy of each package.
+`sparrow` was written with `feathers` 0.1.0 and is now built with 0.2.0. Before 1.0 a release may break anything, so Finch says nothing more, and the compiler finds a real break. From 1.0 on, the first number says it: if one library needs `feathers` 1 and another `feathers` 2, the build stops with an error that names both, because Finch builds one copy of each package.
 
-### The four ways to name a source
+### The five ways to name a source
 
 | In `[sources.x]` | Means | Changes when |
 | --- | --- | --- |
@@ -123,17 +126,27 @@ Before 1.0 the second number is the breaking one, so the last line is a warning.
 | `tag = "nightly-12-01"` | That tag. For tags that are not versions | Never |
 | `branch = "main"` | The commit that `finch.lock` holds for that branch | You run `finch update` |
 | `rev = "4a97…f77"` | That commit, in full | Never |
+| `url = "https://…/birds-0.3.1.tar.gz"` | That archive, in place of `git` | Never |
 
-In each case the lock holds the commit and the hash of the files. If a tag points to another commit than the lock says, the build stops:
+In each case the lock holds the hash of the files, and for git the commit. If a tag points to another commit than the lock says, the build stops:
 
 ```text
 error: the tag v0.3.1 of birds was 4a972b9bc5f3 and is now 90d5b11e02aa
   = help: somebody moved it. Ask the authors, and do not delete finch.lock to get past this
 ```
 
+### An archive in place of a repository
+
+```toml
+[sources.birds]
+url = "https://example.org/dl/birds-0.3.1.tar.gz"
+```
+
+This is for a library whose author offers a download and no git, and for a machine that may reach a file server and nothing else. `finch add sparrow --url https://…` writes it. The lock holds the same hash of the files as for git, so the same files give the same hash by either way. An archive has no tags, so nothing is chosen: it is exact, like `rev`. Its version is the one in its `finch.toml`.
+
 ### Local repositories
 
-`git` may be `file:///srv/git/birds`. The examples above were run that way. A team without a host can publish to a shared disk. To work on a library and a program together, [`finch.local.toml`](../../guide/src/modules-and-workspaces.md#changing-a-library-and-a-program-together) stays as it is.
+`git` may be `file:///srv/git/birds`. The examples above were run that way. A team without a host can publish to a shared disk. `url` may be a `file://` address too. To work on a library and a program together, [`finch.local.toml`](../../guide/src/modules-and-workspaces.md#changing-a-library-and-a-program-together) stays as it is.
 
 ## Reference-level explanation
 
@@ -145,7 +158,7 @@ A release is a tag `v<major>.<minor>.<patch>` of the repository, with an optiona
 
 ### What a manifest may say
 
-A `[sources.<name>]` has `git` and exactly one of `version`, `tag`, `branch` and `rev`. `version` is a full version without `v` and without an operator. `tag` is refused if the tag is a version tag, with the line to write instead. `rev` stays a full commit.
+A `[sources.<name>]` has `git` and exactly one of `version`, `tag`, `branch` and `rev`, or it has `url` and none of them. `version` is a full version without `v` and without an operator. `tag` is refused if the tag is a version tag, with the line to write instead. `rev` stays a full commit.
 
 `[sources.<name>]` may also have `replaces = "<address>"`. The project then uses this repository wherever a library names the other address. Only the project being built may say this. It is how a fork is used until a fix is published.
 
@@ -156,7 +169,7 @@ A `[sources.<name>]` has `git` and exactly one of `version`, `tag`, `branch` and
 The rule is that of [Go](https://research.swtch.com/vgo-mvs): the least that satisfies everybody.
 
 - A `version` in a library is a minimum. `0.3.1` means "0.3.1 or a later release that does not break it".
-- A later release breaks an earlier one if the first number differs, or, when the first is 0, if the second differs.
+- A later release may break an earlier one if the first number differs. A release with the first number 0 promises nothing, as [SemVer says](https://semver.org/spec/v2.0.0.html#spec-item-4): every 0.x release counts as later and fitting, and Finch does not warn.
 - For each repository Finch takes the highest minimum that the project and its libraries name. It never looks for something newer than that.
 - A release with `-pre` is used only if somebody names it exactly.
 
@@ -165,6 +178,8 @@ The rule is that of [Go](https://research.swtch.com/vgo-mvs): the least that sat
 To choose, Finch needs the tags of a repository and the `finch.toml` of the releases that somebody names. `git ls-remote` gives the first in one request. The second is one commit without history for each. No other release is read, and nothing is solved.
 
 If the project names a repository by `branch`, `tag` or `rev`, that is used, and libraries that need a version of it get today's note. A commit has no order, so Finch cannot check it.
+
+A library may name a `branch` while it is not published. The project that uses it names that repository too, as always, and the project's entry and lock decide the commit.
 
 ### The lock
 
@@ -188,13 +203,23 @@ In this order, and nothing is written before the last step:
 
 1. The work tree has no changes, and `finch.local.toml` is not used.
 2. The version is valid, is higher than every release tag that the commit descends from, and its tag does not exist here or at `origin`.
-3. No `[sources]` entry names a `branch`. A library's lock does not count for its users, so a branch would mean another commit for each of them. A `rev` is allowed and gets a note.
+3. No `[sources]` entry names a `branch`. A library's lock does not count for its users, so a branch would mean another commit for each of them. The message has the line with a release or the locked commit. A `rev` or a `url` is allowed and gets a note.
 4. `finch.lock` fits `finch.toml`.
 5. The commit is exported as `finch fetch` does it: files from git's objects, no links, no submodules, no Git LFS. What `fetch` would warn about is an error here. `finch build`, `finch test` and `finch lint` run in that folder with `--offline`.
-6. The public API is compared with that of the release before. Something removed or changed needs a breaking version. Something added needs more than a patch.
+6. The public API is compared with that of the release before. From 1.0 on, something removed or changed needs a new first number, and something added needs more than a patch. Before 1.0 the differences are printed and nothing is refused.
 7. The annotated tag `v<version>` is made. `--push` pushes the tag, and only the tag.
 
 Step 6 uses the catalog of public declarations that `finchc` makes for the [API pages](../../guide/src/api/index.md) of the standard library. It compares names and signatures. It cannot see a function that keeps its type and changes what it does.
+
+### Archives
+
+- `url` is an `https` or `file` address of a `.tar.gz` or `.zip` file. `http` is refused.
+- The files are those of the archive, without its one top folder if it has one. The rules of a fetched repository hold: no path that leads out, no absolute path, no names that differ only in case, and links are not created.
+- The lock entry has `url` and `sha256`. The hash is over path, executable bit and bytes of each file, as for git. The bytes of the archive itself do not count, so packing it again changes nothing.
+- A source is known by its address, and the address of an archive changes with each release. So a library and the project agree on an archive only if they name the same one. If libraries name the git repository and the project wants the archive, the project adds `replaces = "<address of the repository>"`. The version in the archive's `finch.toml` is then checked against what the libraries need.
+- `finch update` does nothing for a `url`. `finch publish` makes no archive. An author who offers one packs the tagged commit, for example with `git archive`.
+
+Finch fetches repositories with the installed `git` and has no client for https of its own today. Which one it uses for archives is open: the installed `curl`, or a Rust crate in `finch-pkg`.
 
 ### Copies, mirrors and forks
 
@@ -209,6 +234,8 @@ Signing in stays with `git`. `fetch` should set `GIT_TERMINAL_PROMPT=0`, so that
 - **A commit was a fact, and a tag is a promise.** `finch.toml` alone no longer fixes the bytes. The lock does, and the two checks above report a moved tag. A project that deletes its lock trusts the host again.
 - **One copy of each package.** If two libraries need `html` 1 and `html` 2, the build stops until one of them moves. Go avoids this with `/v2` in the name.
 - **The version of a release is the author's word.** The API check sees types, not behaviour.
+- **Before 1.0 a version says nothing about breaks**, and every Finch library is before 1.0. An update can break a build without a warning. The API report of `finch publish` is the only help, and it is not an error there.
+- **Archives are a second way to fetch**, with its own code for unpacking and for https, and without versions to choose from.
 - **One version for a repository.** A small fix in one of seven packages makes a release of all seven.
 - **The lowest version is also the least tested combination** for a library that asks for an old minimum. Go lives with this.
 - **Reversing an answer after two days** costs trust in the others. Existing `rev` entries keep working, and nothing has to be rewritten.
@@ -222,8 +249,11 @@ Signing in stays with `git`. `fetch` should set `GIT_TERMINAL_PROMPT=0`, so that
 - **A version on each dependency**, `sparrow = { from = "birds", version = "0.3" }`. Two packages of one repository could then ask for two releases of one commit.
 - **Tags for each package**, `sparrow/v0.3.1`, as Go has for a module in a subfolder. Go's own guide [advises one module at the root](https://go.dev/doc/modules/managing-source) to avoid them.
 - **Forbid `rev` in a published library**, as SwiftPM does. Its users [found two classes of dependency that block each other](https://forums.swift.org/t/swiftpm-must-relax-its-versioning-requirements-for-dependencies/63969). A commit is exact, so it is allowed.
+- **Allow a branch in a published library too.** Each user would then get the commit of their own day. A branch is allowed up to the release, where it helps, and `finch publish` writes what replaces it.
+- **The second number breaks before 1.0**, as in Cargo. It gives authors of 0.x libraries a way to say "this breaks". Ryan chose the plain rule of SemVer and Go: before 1.0 nothing is promised, and there is one rule less.
 - **A registry that is a git repository**, as [Julia](https://pkgdocs.julialang.org/v1/registries/), [vcpkg](https://learn.microsoft.com/en-us/vcpkg/concepts/registries) and [Bazel](https://bazel.build/external/registry) have. It gives short names and one place to look. It also needs somebody who accepts entries. Nothing here stands in its way: such a list would map a name to an address, and the rest stays.
-- **Archives over https with a hash**, as Zig has. An archive is not what git holds: `export-subst` changes files, and [GitHub's archives changed their bytes in 2023](https://blog.bazel.build/2023/02/15/github-archive-checksum.html). Finch would need a second way to fetch, and tags would mean nothing there.
+- **Git only, without archives.** This was the first design, because an archive is not what git holds: `export-subst` changes files while packing, and [GitHub's archives changed their bytes in 2023](https://blog.bazel.build/2023/02/15/github-archive-checksum.html). Ryan chose to have archives too. Hashing the files and not the archive answers the second fault. The first remains: an archive made with `export-subst` has another hash than the commit.
+- **Archives as the only way**, as Zig has. Then there are no tags, and so no versions to choose from.
 - **`finch publish` pushes by default.** A tag that is public cannot be taken back. Making it here first leaves one step to think.
 
 ## Prior art
@@ -235,7 +265,7 @@ Signing in stays with `git`. `fetch` should set `GIT_TERMINAL_PROMPT=0`, so that
 | **Cargo** | [`branch`, `tag` or `rev`](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html) on a git dependency; the lock holds the commit and no hash of the files. `version` beside `git` is only checked | The same crate from two addresses is [two crates whose types do not fit](https://users.rust-lang.org/t/cargo-pulled-in-the-same-package-twice-as-two-copies/103375). One name, one package avoids that. [`cargo package`](https://doc.rust-lang.org/cargo/commands/cargo-package.html) builds from a clean copy, the model for step 5 |
 | **Kotlin, Gradle** | Libraries come from Maven repositories by group, name and version *(from memory)* | Chose a server. The file layout of a Maven repository can be a folder on disk, which is why "local" is cheap there *(from memory)* |
 | **Elm** | [`elm publish`](https://github.com/elm/compiler/blob/master/terminal/src/Publish.hs) compares the API with the last release and refuses a version that does not fit. It checks the tag, and builds what the host serves | The model for step 6. [Its limit](https://discourse.elm-lang.org/t/semver-enforcement/9263): the same type with other behaviour is a patch |
-| **Zig** | An address and a hash of the files in each manifest. No selection: two pins give two copies. [Conflict resolution to the newest](https://codeberg.org/ziglang/zig/issues/36473) is planned | Began where Finch is and now adds versions. "`url` is just one of many possible mirrors" [(a review)](https://nesbitt.io/2026/07/09/unboxed-zig.html) is how `vendor` and mirrors work here |
+| **Zig** | An address of an archive and a hash of the files in each manifest. No selection: two pins give two copies. [Conflict resolution to the newest](https://codeberg.org/ziglang/zig/issues/36473) is planned | Began where Finch is and now adds versions. "`url` is just one of many possible mirrors" [(a review)](https://nesbitt.io/2026/07/09/unboxed-zig.html) is how `vendor`, mirrors and `url` work here. Whoever changes the address by hand must remember the hash, so `finch add --url` writes both |
 | **Dart pub** | Since 3.9, [`tag_pattern`](https://dart.dev/tools/pub/dependencies) lets the solver choose among git tags | The same wish, added late. pub.dev refuses git dependencies, so two worlds remain |
 | **Nix flakes** | The lock holds what was asked and what it became, with [a hash of the unpacked tree](https://nix.dev/manual/nix/latest/command-ref/new-cli/nix3-flake.html). `follows` makes two inputs one | The lock format with both lines. Without `follows` each input [brings its own copies](https://discourse.nixos.org/t/flake-lock-duplicates-and-transitive-dependencies-why/71174); naming each repository once is the same cure, without asking |
 | **Deno** | Addresses in the source first, then a registry | [Its account](https://deno.com/blog/http-imports): an exact address for each import gives many copies of one library. "Semantic versioning helps deduplicate dependencies" |
@@ -252,6 +282,8 @@ Signing in stays with `git`. `fetch` should set `GIT_TERMINAL_PROMPT=0`, so that
 - A machine without a network and with `vendor/` builds. A changed byte in `vendor/` stops it.
 - A repository with 1,000 tags: `finch update --check` makes one request for each source.
 - A private address without a credential fails at once, and does not ask.
+- An archive and the git commit it was packed from give the same hash. Hostile archives: `..`, absolute paths, links, a file of 10 GB behind a small download, two top folders.
+- A library with a `branch` source: a project builds with it, and `finch publish` refuses it with the line to write.
 - The guide's chapter on packages, and `finch new`, which should write nothing that the publish check refuses.
 
 ## Plan
@@ -259,26 +291,30 @@ Signing in stays with `git`. `fetch` should set `GIT_TERMINAL_PROMPT=0`, so that
 1. **Versions that mean something.** Check `version`. `[workspace] version`. `version`, `tag` and `branch` in `[sources]`, the new line in the lock, and the check for a moved tag. `add` and `update` write releases. No selection yet: a library's `version` is checked against the project's and reported.
 2. **Selection.** The highest minimum, `update` for all sources, `--check` and `--breaking`, and the locks of libraries as witnesses.
 3. **`finch publish`**, steps 1 to 5 and 7, and `withdrawn`.
-4. **The API check**, step 6. It reports for one release of Finch, and is an error after that.
+4. **The API check**, step 6. It reports for one release of Finch, and is an error after that for libraries from 1.0 on.
 5. **`replaces` and `finch vendor`.**
+6. **Archives:** `url`, `finch add --url`, and `replaces` for them.
 
 Each stage is useful alone, and each updates the [guide](../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository).
 
 ## Unresolved questions
 
-113. **May `finch.toml` name a release, a tag or a branch, and leave the commit to the lock?** Recommended: yes. This reverses question 1 of RFC 0036. A hash has no order, so two libraries cannot agree by hashes.
-114. **Is a release a tag `vX.Y.Z` of the repository, with one version for all its packages?** Recommended: yes.
-115. **Does Finch take the highest release that somebody names, and never a newer one by itself?** Recommended: yes. Builds then do not change with the date, and no solver is needed.
-116. **Before 1.0, is the second number the breaking one?** Recommended: yes, as in Cargo. Every Finch library will be 0.x for some time, and they need a way to say "this breaks".
-117. **Does the project still name every repository, with `add` and `update` writing and raising the entries?** Recommended: yes. One file then lists exactly what is built.
-118. **One copy of each package in a program, also when two libraries need releases that break each other?** Recommended: yes, an error that names both. Two copies would give two types with one name.
-119. **Does `finch publish` make the tag here and push only with `--push`?** Recommended: yes.
-120. **May a published library name a commit, but not a branch?** Recommended: yes.
-121. **Should `finch publish` refuse a version that does not fit the change in the public API?** Recommended: yes, after one release in which it only reports.
-122. **Git only, and no archives over plain https?** Recommended: yes, for now.
+None is open. Ryan answered all ten on 26 December 2026.
+
+113. **May `finch.toml` name a release, a tag or a branch, and leave the commit to the lock?** Answered: yes. This reverses question 1 of RFC 0036.
+114. **Is a release a tag `vX.Y.Z` of the repository, with one version for all its packages?** Answered: yes.
+115. **Does Finch take the highest release that somebody names, and never a newer one by itself?** Answered: yes.
+116. **Before 1.0, is the second number the breaking one?** Answered: no, "0.x promises nothing". The recommendation was yes. Only the first number counts, and the API check refuses nothing before 1.0.
+117. **Does the project still name every repository, with `add` and `update` writing and raising the entries?** Answered: yes.
+118. **One copy of each package in a program, also when two libraries need releases that break each other?** Answered: yes, an error that names both.
+119. **Does `finch publish` make the tag here and push only with `--push`?** Answered: yes.
+120. **May a published library name a commit, but not a branch?** Answered: "i think a branch is nice if youre doing local dev in lock step before publishing". Read as: a library may name a branch until it is published, a project builds with such a library, and `finch publish` still refuses the branch and says what to write. *Ryan has not confirmed this reading.* The other reading is that a published library may keep a branch.
+121. **Should `finch publish` refuse a version that does not fit the change in the public API?** Answered: yes, after one release in which it only reports. With answer 116 this holds from 1.0 on.
+122. **Git only, and no archives over plain https?** Answered: no, "also https archives". The recommendation was git only. [Archives](#archives) is the design for it, and it is new: exact like `rev`, the hash of the files, and `replaces` to stand for a repository. *Ryan has not seen these details.*
 
 ## Future possibilities
 
+- `finch publish --archive`, which packs the tagged commit the way `fetch` reads it.
 - A list of names in a git repository, which maps `sparrow` to an address. `finch add sparrow` would then be enough.
 - A file of hashes that several projects share, for those who want more witnesses than the locks of their libraries.
 - `finch publish` for a program: `finch install --git`, from RFC 0036.
@@ -297,7 +333,7 @@ Each stage is useful alone, and each updates the [guide](../../guide/src/modules
 
 **Read:** RFC 0036, the [guide chapter](../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository), and [`fetch.rs`](../../crates/finch-pkg/src/fetch.rs), which asks for one commit with `--depth=1`, allows `https`, `ssh` and `file`, and does not set `GIT_TERMINAL_PROMPT`. The pages linked in *Prior art* were read on 26 December 2026 by two research passes; rows marked *(from memory)* were not.
 
-**Guessed:** that the catalog of public declarations which `finchc` makes for the standard library can be made for any package without much work. That reading the `finch.toml` of each named release is fast enough with one shallow fetch each. How a prompt for a password behaves in CI today. None of the messages marked as drafts exist.
+**Guessed:** how archives are downloaded, and that unpacking with the rules of a fetched repository needs no more than a small crate. that the catalog of public declarations which `finchc` makes for the standard library can be made for any package without much work. That reading the `finch.toml` of each named release is fast enough with one shallow fetch each. How a prompt for a password behaves in CI today. None of the messages marked as drafts exist.
 
 **Not checked:** Linux, and any host other than a local folder.
 
