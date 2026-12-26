@@ -548,7 +548,13 @@ impl FnChecker<'_> {
                     error.with_secondary_label(sig.span, format!("the one of `{name}` is here"));
             }
         }
-        let first = &names[0];
+        // A trait that inherits another candidate would be ambiguous again.
+        let alone = candidates.iter().position(|c| {
+            let inherited = crate::traits::erased_bounds(self.ctx, &[c.trait_def]);
+            let mut others = candidates.iter().filter(|o| o.trait_def != c.trait_def);
+            others.all(|other| !inherited.contains(&other.trait_def))
+        });
+        let first = &names[alone.unwrap_or(0)];
         self.bag.emit(error.with_help(if is_static {
             format!("choose one in a function with a bound, as in `<T: {first}>`")
         } else {

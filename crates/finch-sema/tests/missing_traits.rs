@@ -114,3 +114,21 @@ fn other_places_explain_it_too() {
         assert!(label.contains(reason), "{source}\n{label}");
     }
 }
+
+/// The declarations have their own error. The call names each trait once.
+#[test]
+fn a_ring_is_explained_once() {
+    let source = "trait A { func a() }
+        trait B { func b() }
+        impl<T: B> A for T { func a() {} }
+        impl<T: A> B for T { func b() {} }
+        struct S {}
+        func f<T: A>(_ t: T) {}
+        func use() { f(S()) }";
+    let checked = check_source("ring.finch", source);
+    let errors = checked.diagnostics.diagnostics();
+    let code = |d: &finch_sema::Diagnostic| d.code.map(|c| c.to_string());
+    let call = errors.iter().find(|d| code(d).as_deref() == Some("E0368"));
+    let notes = call.map(|d| d.notes.clone()).unwrap_or_default();
+    assert_eq!(notes, ["`S` has no `A`, which `B` needs"], "{errors:#?}");
+}

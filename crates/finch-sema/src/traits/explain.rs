@@ -123,6 +123,7 @@ impl SemaContext {
             ctx: self,
             env,
             steps: Vec::new(),
+            seen: Vec::new(),
         };
         let last = why.follow(ty, bound);
         let mut steps = why.steps.into_iter();
@@ -158,6 +159,8 @@ struct Why<'a> {
     ctx: &'a SemaContext,
     env: &'a WhereEnv,
     steps: Vec<String>,
+    /// Two implementations can need each other. Say so once.
+    seen: Vec<(Ty, DefId)>,
 }
 
 impl Why<'_> {
@@ -166,9 +169,11 @@ impl Why<'_> {
         let ctx = self.ctx;
         let ty = self.env.normalize(ctx, ty);
         let lacks = |ty: &Ty, bound| !satisfies_trait(ctx, ty, bound, self.env);
-        if self.steps.len() >= MAX_STEPS || !lacks(&ty, bound) {
+        let question = (ty.clone(), bound);
+        if self.steps.len() >= MAX_STEPS || self.seen.contains(&question) || !lacks(&ty, bound) {
             return None;
         }
+        self.seen.push(question);
         // A native type can depend on its parts, as `[T]: Equatable` does.
         let part = RefCell::new(None);
         if let Some(known) = WellKnown::from_def_id(bound) {
