@@ -37,7 +37,7 @@ use crate::ty::Ty;
 /// Version 6 numbers user declarations from 1024 instead of 512. An older
 /// summary could name a built-in declaration by mistake.
 /// Version 7 records labels and defaults of enum cases, and public constants.
-pub const META_FORMAT_VERSION: u32 = 7;
+pub const META_FORMAT_VERSION: u32 = 8;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 

@@ -86,6 +86,8 @@ zero, so both reads produce `9`.
 promises an integer. A stored property and a getter also cannot both be
 named `total` on the same type. A read must select a single declaration.
 
+A trait can [require a property](traits-and-generics.md#properties-in-a-trait).
+
 ## Memberwise construction and synthesized `copy`
 
 When a `struct` does not define an explicit `init`, the compiler automatically generates two operations for it:

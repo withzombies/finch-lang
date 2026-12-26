@@ -2,10 +2,11 @@
 //! optional receiver and the type of the overall expression differ.
 
 use super::{CallContext, FnChecker, OptionalMember, ast};
+use crate::collect::{FuncSig, SemaContext};
 use crate::hints::{self, WithHint};
 use crate::hir::{HirExpr, HirExprKind, bind_generics};
-use crate::traits::satisfies_trait;
-use crate::{DefId, Diagnostic, Span, Ty, WellKnown};
+use crate::traits::{check_existential_object_safety, satisfies_trait};
+use crate::{CallableKey, DefId, Diagnostic, ModuleId, Span, Ty, WellKnown};
 
 /// A builtin's index is local to its receiver type. Its source name is
 /// retained for diagnostics, navigation and intrinsic lowering.
@@ -51,9 +52,66 @@ fn builtin(ty: &Ty, name: &str) -> Option<(usize, Ty)> {
 
 /// Resolve once, then move the receiver into the selected operation.
 /// This keeps direct reads and calls of function-valued fields identical.
-pub(super) struct Property {
-    ty: Ty,
+pub(crate) struct Property {
+    pub(crate) ty: Ty,
     access: Access,
+    /// The type that declares it, unless anybody can read it.
+    private_to: Option<DefId>,
+}
+
+/// A native, stored or computed property that the type itself has.
+pub(crate) fn own_property(ctx: &SemaContext, ty: &Ty, name: &str) -> Option<Property> {
+    let native = builtin(ty, name).map(|(index, ty)| Property {
+        ty,
+        access: Access::Stored {
+            index,
+            class: false,
+            weak: false,
+        },
+        private_to: None,
+    });
+    native.or_else(|| declared(ctx, ty, name))
+}
+
+fn declared(ctx: &SemaContext, ty: &Ty, name: &str) -> Option<Property> {
+    if let Ty::Tuple(fields) = ty {
+        let (index, element) = fields
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.label.as_deref() == Some(name))?;
+        return Some(Property {
+            ty: element.ty.clone(),
+            access: Access::Tuple(index as u32),
+            private_to: None,
+        });
+    }
+    let (Ty::Struct { def, args } | Ty::Class { def, args }) = ty else {
+        return None;
+    };
+    let (access, member_ty, vis) =
+        if let Some(f) = ctx.stored_fields(*def).iter().find(|f| f.name == name) {
+            let access = Access::Stored {
+                index: f.index,
+                class: matches!(ty, Ty::Class { .. }),
+                weak: f.is_weak,
+            };
+            (access, &f.ty, f.vis)
+        } else {
+            let mut computed = ctx.computed_properties(*def).iter();
+            let prop = computed.find(|p| p.name == name)?;
+            (Access::Getter(prop.def_id), &prop.ty, prop.vis)
+        };
+    let ty = if args.is_empty() {
+        member_ty.clone()
+    } else {
+        let subst = bind_generics(ctx.nominal_generics(*def), args);
+        member_ty.substitute(&subst, None)
+    };
+    Some(Property {
+        ty,
+        access,
+        private_to: (!vis.is_pub()).then_some(*def),
+    })
 }
 
 enum Access {
@@ -67,6 +125,11 @@ enum Access {
 }
 
 impl Property {
+    pub(crate) fn is_visible_in(&self, ctx: &SemaContext, module: ModuleId) -> bool {
+        self.private_to
+            .is_none_or(|owner| ctx.def_module(owner) == Some(module))
+    }
+
     pub(super) fn read(self, rec: HirExpr, field: &ast::Ident, span: Span) -> HirExpr {
         let receiver = Box::new(rec);
         let kind = match self.access {
@@ -193,68 +256,68 @@ impl FnChecker<'_> {
         field: &ast::Ident,
     ) -> Option<Property> {
         let name = field.name.as_str();
-        if let Ty::Tuple(fields) = ty {
-            let (index, element) = fields
-                .iter()
-                .enumerate()
-                .find(|(_, f)| f.label.as_deref() == Some(name))?;
-            return Some(Property {
-                ty: element.ty.clone(),
-                access: Access::Tuple(index as u32),
-            });
-        }
-        let (Ty::Struct { def, args } | Ty::Class { def, args }) = ty else {
-            return None;
-        };
-        let def = *def;
-        let class = matches!(ty, Ty::Class { .. });
-        let (access, member_ty, public, what) =
-            if let Some(f) = self.ctx.stored_fields(def).iter().find(|f| f.name == name) {
-                (
-                    Access::Stored {
-                        index: f.index,
-                        class,
-                        weak: f.is_weak,
-                    },
-                    &f.ty,
-                    f.vis.is_pub(),
-                    "field",
-                )
-            } else {
-                let prop = self
-                    .ctx
-                    .computed_properties(def)
-                    .iter()
-                    .find(|p| p.name == name)?;
-                (
-                    Access::Getter(prop.def_id),
-                    &prop.ty,
-                    prop.vis.is_pub(),
-                    "property",
-                )
-            };
-        if !public && self.ctx.def_module(def) != Some(self.module_id) {
+        let property = declared(self.ctx, ty, name)?;
+        let stored = matches!(property.access, Access::Stored { .. });
+        if !property.is_visible_in(self.ctx, self.module_id)
+            && let Some(owner) = property.private_to
+        {
+            let what = if stored { "field" } else { "property" };
+            let class = matches!(ty, Ty::Class { .. });
             let kind = if class { "class" } else { "struct" };
-            let owner = self.ctx.def_name(def);
+            let owner = self.ctx.def_name(owner);
             self.bag.emit(
                 Diagnostic::error(format!("{what} `{name}` of {kind} `{owner}` is private"))
                     .with_code("E0339")
                     .with_primary_label(field.span, format!("private {what}")),
             );
         }
-        let member_ty = if args.is_empty() {
-            member_ty.clone()
-        } else {
-            let subst = bind_generics(self.ctx.nominal_generics(def), args);
-            member_ty.substitute(&subst, None)
-        };
-        if matches!(access, Access::Stored { .. }) && self.ctx.is_actor(ty) {
+        if stored && self.ctx.is_actor(ty) {
             self.check_actor_field(rec, name, field.span);
         }
-        Some(Property {
-            ty: member_ty,
-            access,
-        })
+        Some(property)
+    }
+
+    /// Reads a property that a trait of the receiver declares. It is a method
+    /// without parameters. `Err` says that the error is reported.
+    pub(super) fn trait_property(
+        &mut self,
+        rec: HirExpr,
+        ty: &Ty,
+        field: &ast::Ident,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Result<HirExpr, Option<HirExpr>> {
+        let accept = |sig: &FuncSig| sig.callable_key.is_property.then(Vec::new);
+        let key = CallableKey::property(&field.name);
+        let hit = match self.select_trait_member(ty, &key, accept, false, field.span) {
+            Ok(Some(hit)) => hit,
+            Ok(None) => return Err(Some(rec)),
+            Err(()) => return Err(None),
+        };
+        let erased = matches!(ty, Ty::Existential { .. });
+        if erased
+            && !check_existential_object_safety(
+                &self.ctx.funcs[&hit.method],
+                &self.ctx.def_name(hit.trait_def),
+                field.span,
+                self.bag,
+            )
+        {
+            return Err(None);
+        }
+        Ok(self.check_trait_method_call(
+            Some(rec),
+            ty,
+            hit.conformance,
+            hit.trait_def,
+            hit.method,
+            &[],
+            &[],
+            &hit.mapping,
+            CallContext::Direct(expected),
+            erased,
+            span,
+        ))
     }
 
     pub(super) fn check_property(
@@ -266,16 +329,10 @@ impl FnChecker<'_> {
         span: Span,
     ) -> HirExpr {
         let name = field.name.as_str();
-        if let Some((index, ty)) = builtin(&rec_ty, name) {
-            return Property {
-                ty,
-                access: Access::Stored {
-                    index,
-                    class: false,
-                    weak: false,
-                },
-            }
-            .read(rec, field, span);
+        if builtin(&rec_ty, name).is_some()
+            && let Some(property) = own_property(self.ctx, &rec_ty, name)
+        {
+            return property.read(rec, field, span);
         }
         if let Some(property) = self.declared_property(&rec, &rec_ty, field) {
             return property.read(rec, field, span);
@@ -311,7 +368,12 @@ impl FnChecker<'_> {
                 }
             }
         }
-        if !rec_ty.is_error() {
+        let rec = match self.trait_property(rec, &rec_ty, field, expected, span) {
+            Ok(value) => return value,
+            Err(Some(rec)) => rec,
+            Err(None) => return HirExpr::error(span),
+        };
+        if !rec.ty.is_error() && !rec_ty.is_error() {
             self.bag.emit(
                 Diagnostic::error(format!(
                     "value of type `{}` has no member `{name}`",

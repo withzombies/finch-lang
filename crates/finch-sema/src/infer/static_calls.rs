@@ -471,11 +471,26 @@ impl FnChecker<'_> {
         is_static: bool,
         span: Span,
     ) -> Result<Option<TraitMethod>, ()> {
+        let key = CallableKey::new(name, labels.to_vec());
+        let accept = |sig: &FuncSig| match_call_arguments(sig, labels, args);
+        self.select_trait_member(receiver, &key, accept, is_static, span)
+    }
+
+    /// The method or property `key` of one trait. `accept` picks the full
+    /// names that fit and says which argument each parameter takes.
+    pub(super) fn select_trait_member(
+        &mut self,
+        receiver: &Ty,
+        key: &CallableKey,
+        accept: impl Fn(&FuncSig) -> Option<Vec<usize>>,
+        is_static: bool,
+        span: Span,
+    ) -> Result<Option<TraitMethod>, ()> {
         let mut candidates = lookup_trait_method_on_ty(
             self.ctx,
             receiver,
-            name,
-            |sig| match_call_arguments(sig, labels, args),
+            &key.base_name,
+            accept,
             &self.where_env,
             is_static,
         );
@@ -507,19 +522,30 @@ impl FnChecker<'_> {
         candidates.sort_by_cached_key(by_name);
         let names: Vec<_> = candidates.iter().map(by_name).collect();
         let mut error = Diagnostic::error(format!(
-            "ambiguous call to trait method `{}` on `{}` (provided by traits: {})",
-            CallableKey::new(name, labels.to_vec()),
+            "ambiguous {} `{key}` on `{}` (provided by traits: {})",
+            if key.is_property {
+                "read of trait property"
+            } else {
+                "call to trait method"
+            },
             self.ctx.display_ty(receiver),
             names.join(", ")
         ))
         .with_code("E0278")
-        .with_primary_label(span, "ambiguous trait method call");
+        .with_primary_label(
+            span,
+            if key.is_property {
+                "ambiguous trait property"
+            } else {
+                "ambiguous trait method call"
+            },
+        );
         for (candidate, name) in candidates.iter().zip(&names) {
             if let Some(sig) = self.ctx.funcs.get(&candidate.method)
                 && !sig.span.is_dummy()
             {
                 error =
-                    error.with_secondary_label(sig.span, format!("the method of `{name}` is here"));
+                    error.with_secondary_label(sig.span, format!("the one of `{name}` is here"));
             }
         }
         let first = &names[0];
@@ -551,7 +577,7 @@ impl FnChecker<'_> {
             self.ctx,
             receiver,
             &method.name,
-            |_| Some(vec![]),
+            |sig| (!sig.callable_key.is_property).then(Vec::new),
             &self.where_env,
             is_static,
         );

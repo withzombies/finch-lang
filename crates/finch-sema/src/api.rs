@@ -239,7 +239,12 @@ impl Printer<'_> {
             .collect();
         for method in &entry.methods {
             if !defaults.contains(&&method.callable_key) {
-                body.push(format!("func {}", called(&method.callable_key)));
+                let word = if method.callable_key.is_property {
+                    "var"
+                } else {
+                    "func"
+                };
+                body.push(format!("{word} {}", called(&method.callable_key)));
             }
         }
         if !body.is_empty() {
@@ -261,6 +266,11 @@ impl Printer<'_> {
     /// One line for the function with the parameters that every call writes,
     /// and one line for each parameter that a call may leave out.
     fn function_of(&mut self, owner: &str, entry: &MetaFuncEntry) {
+        if entry.callable_key.is_property {
+            let text = format!("var {}: {}", entry.name, self.ty(&entry.ret_ty));
+            self.add(format!("{owner}.{}", entry.name), text);
+            return;
+        }
         let (optional, required): (Vec<_>, Vec<_>) = entry
             .params
             .iter()
@@ -306,6 +316,9 @@ impl Printer<'_> {
 
 /// `longer(by:times:)`
 fn called(key: &CallableKey) -> String {
+    if key.is_property {
+        return key.base_name.clone();
+    }
     let labels: String = key
         .labels
         .iter()

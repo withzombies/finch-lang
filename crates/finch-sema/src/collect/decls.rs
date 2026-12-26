@@ -690,6 +690,7 @@ pub(super) fn collect_test_cases(
             test_cases: Vec::new(),
             vis: ast::Visibility::Private,
             is_static: false,
+            is_property: false,
             name: ast::Ident::new(&case.name, span),
             generics: Vec::new(),
             params: Vec::new(),
@@ -1079,7 +1080,8 @@ pub(super) fn collect_impl<'src>(
         info.methods = methods;
         info.inits = inits;
     }
-    blocks::divide(ctx, impl_def, bag);
+    let parts = blocks::divide(ctx, impl_def, bag);
+    properties::read_from_type(ctx, &parts, imp.target_ty.span, bodies);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1125,6 +1127,16 @@ pub(super) fn collect_func_sig(
         None => Ty::Void,
     };
     let where_predicates = resolve_where_clause(ctx, scope, f.where_clause.as_ref(), bag);
+    let mut callable = FuncSig::new(
+        def_id,
+        (mid, pkg_id),
+        kind,
+        &f.name.name,
+        params,
+        ret_ty,
+        f.span,
+    );
+    callable.callable_key.is_property = f.is_property;
 
     ctx.funcs.insert(
         def_id,
@@ -1139,15 +1151,7 @@ pub(super) fn collect_func_sig(
             generics,
             where_predicates,
             has_body: f.body.is_some(),
-            ..FuncSig::new(
-                def_id,
-                (mid, pkg_id),
-                kind,
-                &f.name.name,
-                params,
-                ret_ty,
-                f.span,
-            )
+            ..callable
         },
     );
 

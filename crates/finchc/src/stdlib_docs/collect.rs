@@ -277,6 +277,11 @@ impl Catalog<'_> {
                 }
                 return Err(format!("no signature for {}", def.name));
             };
+            let kind = if sig.callable_key.is_property {
+                Kind::Property
+            } else {
+                kind
+            };
             let nominal = sig
                 .owner_def
                 .or(sig.trait_def)

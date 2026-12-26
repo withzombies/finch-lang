@@ -316,6 +316,9 @@ pub(crate) fn match_call_arguments(
     labels: &[Option<String>],
     args: &[CallArg],
 ) -> Option<Vec<usize>> {
+    if sig.callable_key.is_property {
+        return None;
+    }
     match_arguments(
         sig.params.len(),
         |i| LabelSlot::from(&sig.params[i]),

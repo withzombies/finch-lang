@@ -6,11 +6,12 @@ use super::*;
 
 /// Moves each method that a supertrait declares into an implementation of that
 /// supertrait, with the parameters and conditions of the block. A method that
-/// no trait declares stays, and `traits::check_methods` reports it.
-pub(super) fn divide(ctx: &mut SemaContext, block: DefId, bag: &mut DiagnosticBag) {
+/// no trait declares stays, and `traits::check_methods` reports it. Returns the
+/// implementations.
+pub(super) fn divide(ctx: &mut SemaContext, block: DefId, bag: &mut DiagnosticBag) -> Vec<DefId> {
     let info = &ctx.impls[&block];
     let Some(own) = info.trait_def else {
-        return;
+        return vec![];
     };
     let declares = |bound: &DefId, method: &FuncSig| {
         ctx.traits.get(bound).is_some_and(|t| {
@@ -56,6 +57,7 @@ pub(super) fn divide(ctx: &mut SemaContext, block: DefId, bag: &mut DiagnosticBa
     let moved = moved.into_iter().map(|(at, ids)| (supertraits[at], ids));
     let mut parts = vec![(own, block, kept)];
     parts.extend(moved.map(|(bound, ids)| (bound, ctx.def_gen.next_id(), ids)));
+    let ids = parts.iter().map(|(_, part, _)| *part).collect();
     for (bound, part, methods) in parts {
         if part != block {
             let mut implementation = ctx.impls[&block].clone();
@@ -87,4 +89,5 @@ pub(super) fn divide(ctx: &mut SemaContext, block: DefId, bag: &mut DiagnosticBa
             ctx.check_test_impl(nominal, span, "a `Drop` implementation", bag);
         }
     }
+    ids
 }

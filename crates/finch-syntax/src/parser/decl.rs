@@ -418,6 +418,7 @@ impl<'src> Parser<'src> {
             test_cases: Vec::new(),
             vis,
             is_static,
+            is_property: false,
             name,
             generics,
             params,
@@ -426,6 +427,94 @@ impl<'src> Parser<'src> {
             body,
             span: start.merge_or_self(end),
         }
+    }
+
+    /// `var count: Int` in a trait, with a body for a default, and
+    /// `var count: Int { ... }` in an implementation of a trait.
+    fn parse_trait_property(
+        &mut self,
+        doc: Option<String>,
+        vis: Visibility,
+        allow_bodyless: bool,
+        start: Span,
+        bag: &mut DiagnosticBag,
+    ) -> Option<FuncDecl> {
+        self.bump(); // 'var'
+        let Some(name) = self.expect_ident(bag) else {
+            self.sync_to_next_stmt();
+            return None;
+        };
+        self.expect(&TokenKind::Colon, bag);
+        let ty = self.parse_type(bag);
+        let accessor = |kind: &TokenKind| matches!(kind, TokenKind::Ident(word) if word == "get" || word == "set");
+        let mut body = None;
+        let mut end = ty.span;
+        if allow_bodyless
+            && self.at(&TokenKind::LBrace)
+            && accessor(&self.peek_nth(1).kind)
+            && (self.peek_nth(2).kind == TokenKind::RBrace || accessor(&self.peek_nth(2).kind))
+        {
+            let mut braces = self.cur_span();
+            while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+                self.bump();
+            }
+            braces = braces.merge_or_self(self.bump().span);
+            let shown = self.source_slice(ty.span);
+            bag.emit(
+                Diagnostic::error("a property of a trait has no `get` or `set`")
+                    .with_code("E0123")
+                    .with_primary_label(braces, "remove this")
+                    .with_help(format!(
+                        "write `var {}: {shown}`. A trait can only read it. Use a method for a change",
+                        name.name
+                    )),
+            );
+        } else if self.at(&TokenKind::LBrace) {
+            let block = self.parse_block(bag);
+            end = block.span;
+            body = Some(block);
+        } else if self.at(&TokenKind::Eq) || !allow_bodyless {
+            let (message, help) = if allow_bodyless {
+                (
+                    "a property of a trait has no stored value",
+                    format!("write a default as `var {}: ... {{ value }}`", name.name),
+                )
+            } else {
+                (
+                    "a stored field belongs in the type",
+                    format!(
+                        "a field `{0}` of the type satisfies the trait without this line. Compute it with `var {0}: ... {{ value }}`",
+                        name.name
+                    ),
+                )
+            };
+            bag.emit(
+                Diagnostic::error(message)
+                    .with_code("E0123")
+                    .with_primary_label(self.cur_span(), "expected a body `{ ... }`")
+                    .with_help(help),
+            );
+            self.sync_to_next_stmt();
+            return None;
+        }
+        self.eat(&TokenKind::Semi);
+        Some(FuncDecl {
+            id: self.next_id(),
+            doc,
+            is_test: false,
+            test_attr_span: None,
+            test_cases: Vec::new(),
+            vis,
+            is_static: false,
+            is_property: true,
+            name,
+            generics: Vec::new(),
+            params: Vec::new(),
+            ret_ty: Some(ty),
+            where_clause: None,
+            body,
+            span: start.merge_or_self(end),
+        })
     }
 
     fn parse_init_decl(
@@ -872,16 +961,25 @@ impl<'src> Parser<'src> {
                 let method =
                     this.parse_func_decl(item_doc, None, m_vis, is_static, true, item_start, bag);
                 methods.push(method);
+            } else if !is_static && this.at_kw(Keyword::Var) {
+                methods.extend(this.parse_trait_property(item_doc, m_vis, true, item_start, bag));
             } else {
                 let span = this.cur_span();
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "expected `associatedtype` or `func` inside `trait`, found {}",
-                        this.cur_kind().describe()
-                    ))
-                    .with_code("E0100")
-                    .with_primary_label(span, "unexpected item in trait"),
-                );
+                let mut diagnostic = Diagnostic::error(format!(
+                    "expected `associatedtype`, `func` or `var` inside `trait`, found {}",
+                    this.cur_kind().describe()
+                ))
+                .with_code("E0100")
+                .with_primary_label(span, "unexpected item in trait");
+                if this.at_kw(Keyword::Let) {
+                    diagnostic = diagnostic.with_help(
+                        "write `var`. A `let` field of a type also satisfies the property",
+                    );
+                } else if this.at_kw(Keyword::Var) {
+                    diagnostic =
+                        diagnostic.with_help("write `static func`. Only a value has properties");
+                }
+                bag.emit(diagnostic);
                 this.bump();
                 this.sync_to_next_stmt();
             }
@@ -997,6 +1095,9 @@ impl<'src> Parser<'src> {
                 let method =
                     this.parse_func_decl(item_doc, None, m_vis, is_static, false, item_start, bag);
                 items.push(ImplItem::Method(method));
+            } else if !is_static && trait_ref.is_some() && this.at_kw(Keyword::Var) {
+                let property = this.parse_trait_property(item_doc, m_vis, false, item_start, bag);
+                items.extend(property.map(ImplItem::Method));
             } else if is_static && this.at_kw(Keyword::Let) {
                 if trait_ref.is_some() {
                     let target = this.source_slice(target_ty.span);

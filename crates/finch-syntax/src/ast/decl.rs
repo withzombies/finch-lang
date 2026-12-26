@@ -99,6 +99,7 @@ pub struct TestCase {
 }
 
 /// Function or method declaration (free function, inherent method, or trait requirement/default).
+/// A property of a trait is the method that reads it, without parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuncDecl {
     pub id: NodeId,
@@ -108,6 +109,8 @@ pub struct FuncDecl {
     pub test_cases: Vec<TestCase>,
     pub vis: Visibility,
     pub is_static: bool,
+    /// `var count: Int` in a trait or in one of its implementations.
+    pub is_property: bool,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,

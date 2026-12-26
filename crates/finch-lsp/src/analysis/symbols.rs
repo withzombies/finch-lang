@@ -176,7 +176,7 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
                 });
             }
             for m in &t.methods {
-                children.push(func_to_document_symbol(src_file, m, SymbolKind::Method));
+                children.push(func_to_document_symbol(src_file, m, member_kind(m)));
             }
             Some(DocumentSymbol {
                 name: t.name.name.clone(),
@@ -202,7 +202,7 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
                         });
                     }
                     ImplItem::Method(m) => {
-                        children.push(func_to_document_symbol(src_file, m, SymbolKind::Method));
+                        children.push(func_to_document_symbol(src_file, m, member_kind(m)));
                     }
                     ImplItem::Constant(c) => {
                         children.push(constant_symbol(src_file, c, c.span));
@@ -238,14 +238,28 @@ fn constant_symbol(
     }
 }
 
+/// A trait and its implementations keep properties beside their methods.
+fn member_kind(member: &ast::FuncDecl) -> SymbolKind {
+    if member.is_property {
+        SymbolKind::Property
+    } else {
+        SymbolKind::Method
+    }
+}
+
 fn func_to_document_symbol(
     src_file: &SourceFile,
     f: &ast::FuncDecl,
     kind: SymbolKind,
 ) -> DocumentSymbol {
-    let mut detail = render_param_list_brief(&f.params);
+    let mut detail = String::new();
+    if !f.is_property {
+        detail = render_param_list_brief(&f.params);
+    }
     if let Some(ret) = &f.ret_ty {
-        detail.push_str(" -> ");
+        if !f.is_property {
+            detail.push_str(" -> ");
+        }
         detail.push_str(&render_type_expr(ret));
     }
     if f.is_test {
@@ -326,7 +340,7 @@ fn collect_workspace_symbols_from_decl(
             for m in &t.methods {
                 push_if_match(
                     &m.name.name,
-                    SymbolKind::Method,
+                    member_kind(m),
                     m.name.span,
                     Some(&t.name.name),
                 );
@@ -336,7 +350,7 @@ fn collect_workspace_symbols_from_decl(
             let target_name = render_type_expr(&imp.target_ty);
             for item in &imp.items {
                 let (name, kind) = match item {
-                    ImplItem::Method(m) => (&m.name, SymbolKind::Method),
+                    ImplItem::Method(m) => (&m.name, member_kind(m)),
                     ImplItem::Constant(c) => (&c.name, SymbolKind::Constant),
                     ImplItem::Init(_) => continue,
                 };

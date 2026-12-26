@@ -115,6 +115,11 @@ pub fn format_func_sig(ctx: &SemaContext, sig: &FuncSig) -> String {
     if sig.vis.is_pub() {
         out.push_str("pub ");
     }
+    if sig.callable_key.is_property {
+        let ty = ctx.display_ty(&sig.ret_ty);
+        out.push_str(&format!("var {}: {ty}", sig.name));
+        return out;
+    }
     if sig.is_static && !matches!(sig.kind, FuncKind::Init | FuncKind::SynthesizedInit) {
         out.push_str("static ");
     }

@@ -312,3 +312,78 @@ func main() {
     );
     assert_eq!(shown, "[40, 42] xy! 40\nxy!xy!\n40 true\nxy!\n");
 }
+
+/// A trait asks for a property. Generic code, a default, a blanket and an
+/// erased value read it from a field, a getter, a native type and an `impl`.
+#[test]
+fn a_trait_requires_a_property() {
+    let shown = output(
+        r#"
+trait Sized {
+    var count: Int
+    var isEmpty: Bool { self.count == 0 }
+    func shown() -> String { f"{self.count}{if self.isEmpty { "-" } else { "+" }}" }
+}
+trait Named { var name: String }
+trait Listed: Sized & Named { var line: String { f"{self.name}={self.shown()}" } }
+trait Ends { associatedtype Item
+    var first: Self.Item?
+    var last: Self.Item? }
+
+struct Shelf { let count: Int
+    let name: String }
+impl Listed for Shelf {}
+impl Sized for Shelf {}
+impl Named for Shelf {}
+class Pile<T> { var items: [T]
+    var count: Int { self.items.count }
+    var first: T? { self.items.first } }
+impl<T> Sized for Pile<T> { var isEmpty: Bool { false } }
+impl<T> Ends for Pile<T> { var last: T? { self.items.last } }
+enum Coin { case heads
+    case tails }
+impl Listed for Coin { var name: String { match self { case .heads => "h"
+    case .tails => "t" } }
+    var count: Int { 2 } }
+impl<T> Sized for [T] {}
+impl<T> Ends for [T] {}
+impl<K: Hashable, V> Sized for [K: V] {}
+impl<T: Hashable> Sized for Set<T> {}
+impl Sized for String {}
+trait Twice { var twice: Int }
+impl<T: Sized> Twice for T { var twice: Int { self.count * 2 } }
+trait Runs { var run: (Int) -> Int }
+struct Job { let run: (Int) -> Int }
+impl Runs for Job {}
+
+func size<S: Sized>(_ s: S) -> String { f"{s.count}{s.isEmpty} {s.shown()} {s.twice}" }
+func erased(_ s: any Sized) -> String { f"{s.count}{s.isEmpty} {s.shown()}" }
+func ends<E: Ends>(_ e: E, _ other: E.Item) -> E.Item { e.first ?? e.last ?? other }
+func runs<R: Runs>(_ r: R) -> Int { r.run(20) + 1 }
+
+func main() {
+    let shelf = Shelf(count: 3, name: "oak")
+    print(f"{shelf.line} {Coin.tails.line} {Coin.heads.count}")
+    print(size(shelf)); print(size(Pile(items: [1]))); print(size([1, 2])); print(size(["a": 1]))
+    print(size(Set.from([7]))); print(size("")); print("four".twice)
+    print(erased(shelf)); print(erased(["x"])); print(erased("")); print(erased(Pile(items: [0])))
+    let listed: any Listed = Coin.heads
+    print(f"{listed.line} {erased(listed)}")
+    let maybe: (any Named)? = .some(shelf)
+    print(maybe?.name ?? "none")
+    print(f"{ends([4, 5], 0)} {ends(Pile(items: ["z"]), "")}")
+    print(runs(Job(run: { n in n + n })))
+    let pile = Pile(items: [1])
+    let kept: any Sized = pile
+    pile.items = [1, 2, 3]
+    print(f"{kept.count}")
+}
+"#,
+    );
+    assert_eq!(
+        shown,
+        "oak=3+ t=2+ 2\n3false 3+ 6\n1false 1+ 2\n2false 2+ 4\n1false 1+ 2\n\
+         1false 1+ 2\n0true 0- 0\n8\n3false 3+\n1false 1+\n0true 0-\n1false 1+\n\
+         h=2+ 2false 2+\noak\n4 z\n41\n3\n"
+    );
+}

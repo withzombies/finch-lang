@@ -56,6 +56,61 @@ trait Readable: Seekable {}
 trait Seekable: Readable {}
 ```
 
+### Properties in a trait
+
+A trait can require a property. Write it as `var` with a type and no body.
+A body makes it a default:
+
+```finch
+trait Sized {
+    var count: Int
+    var isEmpty: Bool { self.count == 0 }
+}
+
+struct Shelf { let count: Int }
+impl Sized for Shelf {}
+
+impl<T> Sized for [T] {}
+
+enum Coin { case heads; case tails }
+impl Sized for Coin { var count: Int { 2 } }
+
+func summary<S: Sized>(_ items: S) -> String {
+    if items.isEmpty { "nothing" } else { f"{items.count} items" }
+}
+
+func main() {
+    assert(summary(Shelf(count: 0)) == "nothing")
+    assert(summary(["a", "b"]) == "2 items")
+    let erased: any Sized = Coin.heads
+    assert(erased.count == 2)
+}
+```
+
+The type can already have a property of that name. A stored field, a computed
+property and a native one such as `count` of an array all work, and the `impl`
+stays empty. It also replaces a default: an array answers `isEmpty` itself.
+Otherwise write the property in the `impl`, as for `Coin`.
+
+A trait can only read a property. A type may declare it with `let` or `var`.
+Use a method where a caller changes something. In a trait
+[with `any`](#dynamic-dispatch-with-any-trait), each read calls the getter of
+the value inside.
+
+**Reject** an `impl` without the property. `E0274` says to give `Crate` a
+property `count`, or to write one in the block. A method `count()` does not
+count as one:
+
+```finch,compile_fail
+trait Sized { var count: Int }
+
+struct Crate {}
+impl Crate { func count() -> Int { 3 } }
+impl Sized for Crate {}
+
+func main() {}
+```
+
 ### One block for a trait and its supertraits
 
 An `impl` block can hold the methods of the trait that it names and of every

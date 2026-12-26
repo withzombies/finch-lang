@@ -44,7 +44,7 @@ mod constants;
 mod function_values;
 mod or_patterns;
 mod patterns;
-mod properties;
+pub(crate) mod properties;
 mod results;
 mod static_calls;
 mod static_constants;

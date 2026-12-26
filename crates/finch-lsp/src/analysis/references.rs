@@ -165,6 +165,10 @@ impl Visitor<'_> for Uses<'_> {
     }
 
     fn expression(&mut self, expr: &HirExpr) -> bool {
+        // The compiler wrote this, for example to read a field for a trait.
+        if expr.span.is_empty() {
+            return true;
+        }
         match self.target {
             SymbolTarget::Local { local_id, .. } => {
                 if let HirExprKind::Local(id) | HirExprKind::Move { local: id, .. } = &expr.kind

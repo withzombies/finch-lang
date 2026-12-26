@@ -9,6 +9,7 @@ use crate::assoc::WhereEnv;
 use crate::collect::{FuncSig, ImplInfo, SemaContext, TraitInfo};
 use crate::hir::{HirConformance, HirGenericParam, HirWherePredicate};
 use crate::ids::{CallableKey, DefId, TypeParamId};
+use crate::infer::properties::own_property;
 use crate::ty::Ty;
 
 /// Selects a method or a default for each requirement of the trait. Every
@@ -49,7 +50,9 @@ pub(super) fn check_methods(
 
     for req in requirements.clone() {
         let Some(&method) = written.get(&req.callable_key) else {
-            if req.has_body {
+            if let Some(method) = written.get(&twin(&req.callable_key)) {
+                bag.emit(kind_mismatch(info, req, method));
+            } else if req.has_body {
                 selected.insert(req.callable_key.clone(), req.def_id);
             } else {
                 // `impl Debug for AccessToken {}` ends here.
@@ -101,13 +104,15 @@ pub(super) fn check_methods(
 
     for method in &imp.methods {
         let sig = &ctx.funcs[method];
+        let twin = twin(&sig.callable_key);
         if !requirements
             .clone()
-            .any(|req| req.callable_key == sig.callable_key)
+            .any(|req| req.callable_key == sig.callable_key || req.callable_key == twin)
         {
             bag.emit(
                 Diagnostic::error(format!(
-                    "method `{}` is not a member of trait `{}`{}",
+                    "{} `{}` is not a member of trait `{}`{}",
+                    kind_of(sig),
                     sig.callable_key,
                     info.name,
                     if info.supertraits.is_empty() {
@@ -124,26 +129,77 @@ pub(super) fn check_methods(
     selected
 }
 
+/// The property of the same name as a method without parameters, and the other
+/// way around.
+fn twin(key: &CallableKey) -> CallableKey {
+    CallableKey {
+        is_property: !key.is_property,
+        ..key.clone()
+    }
+}
+
+fn kind_of(sig: &FuncSig) -> &'static str {
+    if sig.callable_key.is_property {
+        "property"
+    } else {
+        "method"
+    }
+}
+
+fn kind_mismatch(info: &TraitInfo, req: &FuncSig, method: &FuncSig) -> Diagnostic {
+    let name = &req.name;
+    let form = if req.callable_key.is_property {
+        format!("write `var {name}: ... {{ ... }}`")
+    } else {
+        format!("write `func {name}() -> ... {{ ... }}`")
+    };
+    Diagnostic::error(format!(
+        "`{name}` is a {} of trait `{}`, and this is a {}",
+        kind_of(req),
+        info.name,
+        kind_of(method)
+    ))
+    .with_code("E0275")
+    .with_primary_label(method.span, form)
+    .with_secondary_label(req.span, "the trait declares it here")
+}
+
 fn missing_method(
     ctx: &SemaContext,
     imp: &ImplInfo,
     info: &TraitInfo,
     req: &FuncSig,
 ) -> Diagnostic {
+    let target = ctx.display_ty(&imp.target_ty);
+    let help = if req.callable_key.is_property {
+        let name = &req.name;
+        let ty = ctx.display_ty(&req.ret_ty.substitute(&HashMap::new(), Some(&imp.target_ty)));
+        let private = own_property(ctx, &imp.target_ty, name).is_some();
+        if private {
+            format!(
+                "make `{name}` of `{target}` public, or write `var {name}: {ty} {{ ... }}` here"
+            )
+        } else {
+            format!(
+                "give `{target}` a property `{name}`, or write `var {name}: {ty} {{ ... }}` here"
+            )
+        }
+    } else {
+        "implement the missing method, or request compiler synthesis on the type declaration"
+            .to_owned()
+    };
     Diagnostic::error(format!(
-        "missing required method `{}` in `impl {} for {}`",
+        "missing required {} `{}` in `impl {} for {target}`",
+        kind_of(req),
         req.callable_key,
         info.name,
-        ctx.display_ty(&imp.target_ty)
     ))
     .with_code("E0274")
     .with_primary_label(
         imp.span,
         format!("missing implementation of `{}`", req.callable_key),
     )
-    .with_help(
-        "implement the missing method, or request compiler synthesis on the type declaration",
-    )
+    .with_help(help)
 }
 
 fn static_mismatch(req: &FuncSig, method: &FuncSig) -> Diagnostic {
@@ -242,16 +298,18 @@ impl MethodCheck<'_> {
             }
         }
         if let Some((expected, found)) = mismatch(&self.req.ret_ty, &self.method.ret_ty) {
+            let (what, label) = if key.is_property {
+                ("type", "a property of type")
+            } else {
+                ("return type", "return type")
+            };
             bag.emit(
                 Diagnostic::error(format!(
-                    "return type of `{key}` is `{found}`, expected `{expected}` to match trait `{name}`",
+                    "{what} of `{key}` is `{found}`, expected `{expected}` to match trait `{name}`",
                 ))
                 .with_code("E0273")
-                .with_primary_label(
-                    self.method.span,
-                    format!("expected return type `{expected}`"),
-                )
-                .with_secondary_label(self.req.span, "the trait declares the method here"),
+                .with_primary_label(self.method.span, format!("expected {label} `{expected}`"))
+                .with_secondary_label(self.req.span, "the trait declares it here"),
             );
         }
     }

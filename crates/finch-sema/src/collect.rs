@@ -27,6 +27,7 @@ mod blocks;
 mod builtin;
 mod handles;
 mod prelude;
+mod properties;
 mod runtime;
 mod search;
 mod standard;

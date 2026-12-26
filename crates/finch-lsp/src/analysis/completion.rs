@@ -308,7 +308,17 @@ impl<'a> DotCollector<'a> {
             })
             .or_else(|| native_doc_for_def(self.ctx, sig.def_id))
             .map(MarkupContent::markdown);
-        let key = format!("fn:{}", sig.callable_key.selector_string());
+        let property = sig.callable_key.is_property;
+        let key = format!(
+            "{}:{}",
+            if property { "prop" } else { "fn" },
+            sig.callable_key.selector_string()
+        );
+        let kind = if property {
+            CompletionItemKind::Property
+        } else {
+            kind
+        };
         let sort_text = format!("{sort_group}_{label}");
         self.push_item(
             key,
@@ -1030,7 +1040,9 @@ fn complete_identifiers(
 }
 
 fn format_completion_callable_label(sig: &FuncSig) -> String {
-    if sig.params.is_empty() {
+    if sig.callable_key.is_property {
+        sig.name.clone()
+    } else if sig.params.is_empty() {
         format!("{}()", sig.name)
     } else {
         let labels: Vec<String> = sig

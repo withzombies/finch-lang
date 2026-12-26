@@ -678,6 +678,9 @@ pub struct CallableKey {
     pub base_name: String,
     /// Ordered external argument labels (`None` denotes `_` unlabeled).
     pub labels: Vec<Option<String>>,
+    /// A property of a trait, which is read without parentheses. A method of
+    /// the same name is something else.
+    pub is_property: bool,
 }
 
 impl CallableKey {
@@ -686,20 +689,29 @@ impl CallableKey {
         Self {
             base_name: base_name.into(),
             labels,
+            is_property: false,
         }
     }
 
     /// Constructs a zero-argument callable key `name()`.
     pub fn zero_arg(base_name: impl Into<String>) -> Self {
+        Self::new(base_name, Vec::new())
+    }
+
+    /// Constructs the key of a trait property.
+    pub fn property(base_name: impl Into<String>) -> Self {
         Self {
-            base_name: base_name.into(),
-            labels: Vec::new(),
+            is_property: true,
+            ..Self::zero_arg(base_name)
         }
     }
 
     /// Formats the key in Finch selector notation, e.g. `scoped(_:onExit:)`,
-    /// `find(byID:)`, or `points()`.
+    /// `find(byID:)`, or `points()`. A property is only its name.
     pub fn selector_string(&self) -> String {
+        if self.is_property {
+            return self.base_name.clone();
+        }
         if self.labels.is_empty() {
             return format!("{}()", self.base_name);
         }

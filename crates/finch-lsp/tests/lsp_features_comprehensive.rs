@@ -3749,3 +3749,52 @@ fn private_channel_hidden_and_shared_native_docs_exposed_in_lsp() {
         );
     }
 }
+
+/// A trait property is offered, found and listed without parentheses. The type
+/// that has a field of that name gets no reference that nobody wrote.
+#[test]
+fn trait_properties_complete_and_resolve_as_properties() {
+    let src = r#"trait Sized {
+    var count: Int
+    var isEmpty: Bool { self.count == 0 }
+}
+
+struct Shelf {
+    let count: Int
+}
+
+impl Sized for Shelf {}
+
+enum Coin { case heads }
+impl Sized for Coin { var count: Int { 1 } }
+
+func size<S: Sized>(_ item: S) -> Int {
+    item.count
+}
+
+func main() {
+    let shelf = Shelf(count: 1)
+    print(shelf.count + size(shelf))
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let items = h.completion(&uri, find_pos_after(src, "item.")).items;
+    let count = items.iter().find(|i| i.label == "count").expect("count");
+    assert_eq!(
+        count.kind,
+        Some(finch_lsp::protocol::CompletionItemKind::Property as u8)
+    );
+    assert_eq!(count.detail.as_deref(), Some("var count: Int"));
+    assert!(items.iter().any(|i| i.label == "isEmpty"));
+
+    let generic = find_pos(src, "count\n}\n\nfunc main");
+    let found = h.definition(&uri, generic).expect("requirement");
+    assert_eq!(found.range.start.line, find_pos(src, "var count: Int").line);
+    let hover = format!("{:?}", h.hover(&uri, generic));
+    assert!(hover.contains("var count: Int"), "{hover}");
+
+    // The declaration, the label and one read.
+    let field = find_pos(src, "count: Int\n}\n\nimpl");
+    let found = h.references(&uri, field, true);
+    assert_eq!(found.len(), 3, "{found:#?}");
+}

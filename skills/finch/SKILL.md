@@ -103,6 +103,8 @@ the program can read these files, so keep secrets out of the folder. The build l
 | `mutating func` | Return a replacement with `self.copy(field: value)` |
 | `extension Type: P` | `impl P for Type {}`, methods in `impl Type {}` |
 | `protocol`, `some P` | `trait`, generics such as `<T: P>`, or `any P` |
+| `var count: Int { get }` in a protocol | `var count: Int`. A field, a computed or a native property satisfies it |
+| `any P & Sendable` | `any P` if the trait says `trait P: Send`, otherwise `any P & Send` |
 | `array.append(x)` | `items += [x]`, or `items.appending(x)` inside an expression. `a + b` joins two arrays, `items += x` is an error |
 | `names.joined(separator: ", ")` | `names.join(", ")` |
 | `rows.sorted { $0.n > $1.n }` | `rows.sorted(by: { a, b in a.n > b.n })` |

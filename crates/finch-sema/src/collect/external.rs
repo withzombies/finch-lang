@@ -1159,6 +1159,7 @@ impl SemaContext {
                     FuncSig {
                         vis: Vis::Pub,
                         is_static: m.is_static,
+                        callable_key: m.callable_key.clone(),
                         owner_def: Some(def_id),
                         owner_ty: Some(Ty::SelfTy),
                         trait_def: Some(def_id),
@@ -1290,6 +1291,7 @@ impl SemaContext {
                 FuncSig {
                     vis: Vis::Pub,
                     is_static: ef.is_static,
+                    callable_key: key.clone(),
                     owner_def,
                     owner_ty,
                     impl_id,

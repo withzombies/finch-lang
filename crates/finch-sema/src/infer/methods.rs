@@ -513,6 +513,27 @@ impl FnChecker<'_> {
             let field = property.read(hrec, method, method.span);
             return self.check_indirect_call(field, type_args.len(), args, arg_labels, span);
         }
+        let hrec = match self.trait_property(hrec, &rec_ty, method, None, method.span) {
+            Ok(field) if matches!(field.ty, Ty::Fn { .. }) => {
+                return self.check_indirect_call(field, type_args.len(), args, arg_labels, span);
+            }
+            Ok(field) => {
+                if !field.ty.is_error() {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "`{}` is a property of `{}`, not a method",
+                            method.name,
+                            self.ctx.display_ty(&rec_ty)
+                        ))
+                        .with_code("E0358")
+                        .with_primary_label(method.span, "read it without parentheses"),
+                    );
+                }
+                return HirExpr::error(span);
+            }
+            Err(Some(hrec)) => hrec,
+            Err(None) => return HirExpr::error(span),
+        };
 
         // 9. Check if `receiver` is `any Trait` calling a non-object-safe method (like `any Cursor.next()` or `any Decode.decode`)!
         if let Ty::Existential { traits, .. } = &rec_ty {
