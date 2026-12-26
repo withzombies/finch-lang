@@ -32,7 +32,7 @@ import strings
 
 @Test
 func readsAPort() -> Result<Void, strings.ParseIntError> {
-    let port = strings.parseInt("8080")?
+    let port = Int.parse("8080")?
     #expect(port == 8080)
     return .ok(())
 }
@@ -40,7 +40,7 @@ func readsAPort() -> Result<Void, strings.ParseIntError> {
 
 A test that returns `.err` fails like a failed `#expect`, and the other
 tests still run. The message has the name of the test, the line of its
-declaration and the error. With `strings.parseInt("http")?` it includes
+declaration and the error. With `Int.parse("http")?` it includes
 
 ```text
 test readsAPort returned an error
@@ -661,7 +661,7 @@ There it only gives advice and `--fix` changes nothing.
 ### Checking imports
 
 `finch lint` follows the compiler's name resolution. A call to the
-unqualified `parseInt("42")` counts as a use of `import strings`. A
+unqualified `words("a b")` counts as a use of `import strings`. A
 comment that mentions `strings`, a string literal and a local variable
 named `strings` do not count. If another file needs the import, the warning
 points at a use in that file. One declaration still covers the module.

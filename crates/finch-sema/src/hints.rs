@@ -35,7 +35,10 @@ pub(crate) fn value(name: &str) -> Option<&'static str> {
         "await" | "async" => "call the function directly. Use `par let` to overlap calls",
         "null" | "None" | "undefined" => "use `nil`",
         "this" => "use `self`",
-        "String" | "Int" | "Bool" | "Float64" | "UInt8" => {
+        "Int" | "Float64" | "UInt8" => {
+            "this is a type. To read a number from text, import `strings` and call `Int.parse(\"42\")`. For an optional write `.some(value)`"
+        }
+        "String" | "Bool" => {
             "this is a type. Call a method on a value, as in `\"ab\".repeating(2)`, or write `.some(value)` for an optional"
         }
         _ => return None,
@@ -66,6 +69,7 @@ pub(crate) fn labels(name: &str, count: usize) -> Option<&'static str> {
         ("precondition" | "assert", 2) => Some(
             "it takes only the condition and prints the source line. Put the reason in a comment, or return a `Result` with it",
         ),
+        ("parseInt", 1) => Some("use `Int.parse(text)` for a decimal number"),
         ("print", 2..) => Some("print one value, as in `print(f\"{a} {b}\")`"),
         _ => None,
     }

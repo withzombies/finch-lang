@@ -18,7 +18,7 @@ func roundTrip() {
 func main() {
     let args = process.args()
     precondition(args.count == 4)
-    let count = strings.parseInt(args[1]).unwrapOr(-1)
+    let count = Int.parse(args[1]).unwrapOr(-1)
     precondition(count >= 0)
     let gzip = args[2] == "gzip"
     let marker = args[3]

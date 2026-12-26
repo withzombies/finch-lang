@@ -114,7 +114,7 @@ pub(super) fn index(out: &mut String, modules: &BTreeMap<String, Module>) {
         ));
     }
     let modules = modules.len() - 1;
-    out.push_str(&format!("<div class=\"api-finder\" hidden><label for=\"api-query\">Search {count} declarations in the prelude and {modules} modules</label><input id=\"api-query\" type=\"search\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Try strings.parseFloat64, Request.get or Mutex\" aria-controls=\"api-results\"><div class=\"api-count\" role=\"status\"></div><ol id=\"api-results\"></ol></div>\n\n"));
+    out.push_str(&format!("<div class=\"api-finder\" hidden><label for=\"api-query\">Search {count} declarations in the prelude and {modules} modules</label><input id=\"api-query\" type=\"search\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Try strings.splitOnce, Request.get or Mutex\" aria-controls=\"api-results\"><div class=\"api-count\" role=\"status\"></div><ol id=\"api-results\"></ol></div>\n\n"));
 }
 
 fn example_id(name: &str, path: &str) -> String {

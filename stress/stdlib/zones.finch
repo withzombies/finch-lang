@@ -13,7 +13,7 @@ func main() -> Result<Void, DateTimeError> {
             let civil = CivilDateTime.parseIso(sample)?
             print(resolve(civil, inZone: zone)?)
         } else {
-            guard let seconds = strings.parseInt(sample).ok() else {
+            guard let seconds = Int.parse(sample).ok() else {
                 return .err(.invalidFormat(sample))
             }
             let instant = Instant.fromEpochSeconds(seconds)

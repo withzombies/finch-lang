@@ -799,7 +799,7 @@ func main() {
     assert(err != err2)
 
     // Qualified + unqualified `strings`
-    let n1 = strings.parseInt("42")
+    let n1 = Int.parse("42")
     let n2 = parseInt("ff", radix: 16)
     assert(n1.unwrapOr(0) == 42 && n2.unwrapOr(0) == 255)
 

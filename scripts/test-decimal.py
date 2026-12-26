@@ -45,7 +45,7 @@ func dec(_ text: String) -> Decimal {
 }
 
 func int(_ text: String) -> Int {
-    strings.parseInt(text).unwrapOr(-777)
+    Int.parse(text).unwrapOr(-777)
 }
 
 func show(_ value: Decimal?) -> String {

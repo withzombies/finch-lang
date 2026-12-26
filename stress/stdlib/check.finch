@@ -20,7 +20,7 @@ import strings
 import uri
 
 func date(_ text: String) -> String {
-    guard let days = strings.parseInt(text).ok(),
+    guard let days = Int.parse(text).ok(),
     let day = datetime.CivilDate.fromDaysSinceEpoch(days).ok() else { return "error" }
     let (weekYear, week) = day.isoWeek()
     let iso = day.formatIso()
@@ -30,7 +30,7 @@ func date(_ text: String) -> String {
 
 func address(_ literal: String, _ width: String) -> String {
     guard let addr = ip.IpAddress.parse(literal).ok(),
-    let bits = strings.parseInt(width).ok(),
+    let bits = Int.parse(width).ok(),
     let mask = ip.IpPrefix.containing(addr, length: bits).ok() else { return "error" }
     let bytes = encoding.encodeHex(addr.bytes())
     let network = encoding.encodeHex(mask.network().bytes())
@@ -41,8 +41,8 @@ func address(_ literal: String, _ width: String) -> String {
 }
 
 func integer(_ left: String, _ right: String) -> String {
-    guard let a = strings.parseInt(left).ok(),
-    let b = strings.parseInt(right).ok() else { return "error" }
+    guard let a = Int.parse(left).ok(),
+    let b = Int.parse(right).ok() else { return "error" }
     let add = a.saturatingAdd(b)
     let sub = a.saturatingSubtract(b)
     let mul = a.saturatingMultiply(b)
@@ -143,7 +143,7 @@ func varint(_ hex: String) -> String {
 }
 
 func floating(_ decimal: String) -> String {
-    guard let wide = strings.parseFloat64(decimal) else { return "error" }
+    guard let wide = Float64.parse(decimal).ok() else { return "error" }
     let narrow = endian.Float32.fromFloat64(wide)
     return f"{wide.toBits()} {narrow.toBits()} {narrow.toFloat64().toBits()}"
 }
@@ -166,9 +166,9 @@ func comparisons(_ hex: String) -> String {
 }
 
 func steps(_ low: String, _ high: String, _ stride: String) -> String {
-    guard let a = strings.parseInt(low).ok(),
-    let b = strings.parseInt(high).ok(),
-    let n = strings.parseInt(stride).ok() else { return "error" }
+    guard let a = Int.parse(low).ok(),
+    let b = Int.parse(high).ok(),
+    let n = Int.parse(stride).ok() else { return "error" }
     let forward = ranges.closedView(a...b).stepBy(n)
     let backward = ranges.reverseHalfOpen(a..<b).stepBy(n)
     let it = forward.iter()
@@ -262,7 +262,7 @@ func link(_ base: String, _ relative: String) -> String {
 
 func decompressed(_ format: String, _ wire: String, _ limit: String) -> String {
     guard let data = encoding.decodeHex(wire).ok(),
-    let cap = strings.parseInt(limit).ok() else { return "error" }
+    let cap = Int.parse(limit).ok() else { return "error" }
     let result = if format == "gzip" {
         compress.gunzip(data, maxOutputBytes: cap)
     } else if format == "zlib" {
@@ -297,7 +297,7 @@ func regexOffsets(_ pattern: String, _ text: String) -> String {
 func decimalCalculation(_ fields: [String]) -> String {
     let modes: [RoundingMode] = [.halfEven, .halfUp, .down, .floor, .ceiling]
     guard let a = BigDecimal.parse(fields[1]).ok(), let b = BigDecimal.parse(fields[2]).ok(),
-    let scale = strings.parseInt(fields[3]).ok(), let index = strings.parseInt(fields[4]).ok(),
+    let scale = Int.parse(fields[3]).ok(), let index = Int.parse(fields[4]).ok(),
     let sum = a.checkedAdd(b), let difference = a.checkedSubtract(b), let product = a.checkedMultiply(b),
     let rounded = a.checkedRound(scale: scale, mode: modes[index]) else { return "error" }
     let q = a.div(by: b, scale: scale, rounding: modes[index])

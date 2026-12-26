@@ -135,6 +135,6 @@ func stream(_ kind: String, _ mebibytes: Int) -> Result<Void, IOError> {
 
 func main() -> Result<Void, IOError> {
     let args = process.args()
-    let number = strings.parseInt(args[3]).unwrapOr(0)
+    let number = Int.parse(args[3]).unwrapOr(0)
     return if args[1] == "check" { check(args[2], number) } else { stream(args[2], number) }
 }

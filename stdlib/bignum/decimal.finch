@@ -252,7 +252,7 @@ impl strings.FromText for BigDecimal {
             guard let expStr = s.slice(utf8: (expPos + 1)..<bytes.count) else {
                 return .err(.invalidSyntax(s))
             }
-            expAdjust = strings.parseInt(expStr).mapError { error in
+            expAdjust = Int.parse(expStr).mapError { error in
                 if error == .overflow { return BigNumError.overflow }
                 return BigNumError.invalidSyntax(s)
             }?

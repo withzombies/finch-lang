@@ -59,7 +59,8 @@ func main() {
 
 #[test]
 fn a_function_that_needs_a_call_shows_the_closure() {
-    let shared = "import http
+    let shared = "import compress
+import http
 import strings
 struct Order { let size: Int }
 impl Order {
@@ -71,16 +72,16 @@ func double(_ n: Int, times: Int) -> Int { n * times }
 ";
     for (body, code, place, help) in [
         (
-            "print([\"1\"].map(strings.parseInt).count)",
+            "print([\"1\"].map(compress.gzipString).count)",
             "E0357",
-            "strings.parseInt",
-            "`{ text in strings.parseInt(text) }`",
+            "compress.gzipString",
+            "`{ text in compress.gzipString(text) }`",
         ),
         (
-            "let f = strings.parseInt(_:)",
+            "let f = compress.gzipString(_:)",
             "E0357",
-            "strings.parseInt(_:)",
-            "`{ text in strings.parseInt(text) }`",
+            "compress.gzipString(_:)",
+            "`{ text in compress.gzipString(text) }`",
         ),
         (
             "let f = http.isToken(_:)",
@@ -132,7 +133,7 @@ func double(_ n: Int, times: Int) -> Int { n * times }
     }
     accepted(&format!(
         "{shared}func main() {{
-    let a = [\"1\"].map {{ text in strings.parseInt(text) }}
+    let a = [\"1\"].map {{ text in compress.gzipString(text) }}
     let b = [\"1\"].map(http.isToken)
     let c = [\"a\"].map {{ text in Order.parse(text) }}
     let d = [Order(size: 1)].map {{ value in value.grown(by: 2) }}

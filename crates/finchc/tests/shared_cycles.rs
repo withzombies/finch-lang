@@ -438,7 +438,7 @@ impl Desk {
 }
 func main() {
     let keep = ring(60_000)
-    let more = ring(strings.parseInt(process.args()[2]).unwrapOr(1))
+    let more = ring(Int.parse(process.args()[2]).unwrapOr(1))
     print("end")
     if process.args().contains("trap") { precondition(keep.token.number < 0) }
     if process.args().contains("stuck") {

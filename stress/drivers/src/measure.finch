@@ -26,7 +26,7 @@ impl Settings {
     static func fromEnvironment() -> Result<Settings, String> {
         let text = { (name: String) -> String in process.envVar("BENCH_" + name) ?? "" }
         let number = { (name: String) -> Result<Int, String> in
-            strings.parseInt(text(name)).mapError { _ in f"BENCH_{name} is not a number" }
+            Int.parse(text(name)).mapError { _ in f"BENCH_{name} is not a number" }
         }
         return .ok(Settings(
             server: text("SERVER"), driver: text("DRIVER"), work: text("WORK"), callers: number("CALLERS")?,

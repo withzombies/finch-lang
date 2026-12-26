@@ -165,7 +165,7 @@ func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig
     guard let iterText = attrs["i"] else {
         return .err(.protocolError("SCRAM server-first-message missing iteration count"))
     }
-    let iterations = strings.parseInt(iterText).mapError { _ in sql.SqlError.protocolError("invalid SCRAM iteration count") }?
+    let iterations = Int.parse(iterText).mapError { _ in sql.SqlError.protocolError("invalid SCRAM iteration count") }?
     if iterations < 1 || iterations > 1000000 {
         return .err(.protocolError(f"SCRAM iteration count out of range: {iterations}"))
     }

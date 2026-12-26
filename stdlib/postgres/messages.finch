@@ -304,7 +304,7 @@ func decodePgCell(_ meta: PgColMeta, _ raw: [UInt8]) -> Result<sql.SqlValue, sql
         return .err(.protocolError(f"invalid postgres boolean '{text}'"))
     }
     if meta.oid == PG_OID_INT2 || meta.oid == PG_OID_INT4 || meta.oid == PG_OID_INT8 {
-        match strings.parseInt(text) {
+        match Int.parse(text) {
             case let .ok(n) => { return .ok(.int(n)) }
             case .err(_) => { return .err(.protocolError(f"invalid postgres integer '{text}'")) }
         }
@@ -354,7 +354,7 @@ func parseCommandCompleteRows(_ tag: String) -> Int {
         return 0
     }
     let last = parts[parts.count - 1]
-    return match strings.parseInt(last) {
+    return match Int.parse(last) {
         case let .ok(n) => n
         case .err(_) => 0
     }

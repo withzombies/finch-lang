@@ -202,7 +202,7 @@ See [traits and associated types](traits-and-generics.md) for complete examples.
 import strings
 
 func seatLabel(_ number: String) -> Result<String, ParseIntError> {
-    let n = strings.parseInt(number)?
+    let n = Int.parse(number)?
     return .ok(f"C{n:02d}")
 }
 

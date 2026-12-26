@@ -74,7 +74,7 @@ impl MySqlColDef {
         guard case let .text(text) = value else { return .ok(value) }
         match mysqlKind(self.colType) {
             case .int(_) => {
-                if let n = strings.parseInt(text).ok() { return .ok(.int(n)) }
+                if let n = Int.parse(text).ok() { return .ok(.int(n)) }
                 // The same rule as in a binary row for a number above Int.max.
                 if self.isUnsigned() && !raw.isEmpty && raw.filter({ byte in byte < 48 || byte > 57 }).isEmpty {
                     // ZEROFILL writes zeros in front.

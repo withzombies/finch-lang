@@ -66,7 +66,7 @@ impl Decimal {
 
     /// The nearest `Float64`. Most decimals have no exact one.
     pub func toFloat() -> Float64 {
-        strings.parseFloat64(self.description()) ?? 0.0
+        Float64.parse(self.description()).unwrapOr(0.0)
     }
 }
 

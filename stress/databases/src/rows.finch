@@ -397,7 +397,7 @@ func rowRequests<DB: sql.SqlExecutor & Send>(_ main: DB, _ lookup: DB) -> Result
 func residentBytes() -> Int? {
     guard let text = fs.readString("/proc/self/statm").ok() else { return nil }
     let words = text.split(separator: " ")
-    return if words.count > 1 { strings.parseInt(words[1]).ok().map { pages in pages * 4096 } } else { nil }
+    return if words.count > 1 { Int.parse(words[1]).ok().map { pages in pages * 4096 } } else { nil }
 }
 
 /// 100,000 rows of 1,000 bytes. All together they would need 100 MB.

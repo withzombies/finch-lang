@@ -53,7 +53,7 @@ their own JSON dependency. A comment mentioning `json` does not count as a use.
 
 **Decimal conversion.** SQL and Redis used 15 significant digits, which
 could turn `1.0000000000000002` into `1`. Both now reparse the compact
-spelling and use 17 digits when needed. They share `strings.parseFloat64`
+spelling and use 17 digits when needed. They share `Float64.parse`
 with TOML for finite decimals. The [SQL](../stdlib/sql/query_tests.finch),
 [Redis](../stdlib/redis/resp_tests.finch) and [TOML](../stdlib/toml/literals_tests.finch)
 tests check bit patterns down to `5e-324`. Each format still controls its

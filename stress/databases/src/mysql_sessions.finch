@@ -126,7 +126,7 @@ func myStatementsLeave(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
     let count = { () -> Result<Int, String> in
         // The text protocol, so that counting needs no statement of its own.
         let read = done(admin.textQuery("SHOW GLOBAL STATUS LIKE 'Prepared_stmt_count'"), "count")?
-        return done(read.rows[0].textAt(1).map { t in strings.parseInt(t).unwrapOr(-1) }, "count")
+        return done(read.rows[0].textAt(1).map { t in Int.parse(t).unwrapOr(-1) }, "count")
     }
     let before = count()?
     myWithGlobal(admin, "max_prepared_stmt_count", f"{before + 10}") {

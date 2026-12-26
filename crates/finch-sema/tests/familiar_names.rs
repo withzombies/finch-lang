@@ -38,6 +38,7 @@ const BODIES: &[(&str, &str, &str)] = &[
     ("Float64(value)", "let a = Double(1)", "let a = Float64(1)"),
     ("`value.count`", "let a = len([1])", "let a = [1].count"),
     ("`print(value)`", "println(1)", "print(1)"),
+    ("import `strings`", "let a = Int.parse(\"1\")", "let a = 1"),
     (
         "`if ok { a } else { b }`",
         "let a = 1 ? 2 : 3",

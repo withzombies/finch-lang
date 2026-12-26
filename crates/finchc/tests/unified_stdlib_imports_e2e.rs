@@ -239,7 +239,7 @@ func userMathAndTimeTest() {
 
 @Test
 func userStringsAndCollectionsTest() {
-    #expect(strings.parseInt("123").unwrapOr(0) == 123)
+    #expect(Int.parse("123").unwrapOr(0) == 123)
     #expect(collections.chunked([1, 2, 3, 4], size: 2).count == 2)
 }
 "#,

@@ -96,7 +96,7 @@ func parsePortText(_ portText: String) -> Result<Int?, UriError> {
     if !strings.isAsciiDigits(portText) {
         return .err(.invalidPort(portText))
     }
-    let parsed = strings.parseInt(portText).unwrapOr(-1)
+    let parsed = Int.parse(portText).unwrapOr(-1)
     if parsed < 0 || parsed > Int(UInt16.max) {
         return .err(.invalidPort(portText))
     }

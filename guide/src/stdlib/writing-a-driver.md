@@ -554,7 +554,7 @@ impl sql.RowReply for Numbers {
             return .ok(nil)
         }
         return .ok(.some(sql.RowBlock.of(size: line.utf8.count) {
-            match strings.parseInt(line) {
+            match Int.parse(line) {
                 case let .ok(n) => sql.DecodedRows.of(columns: ["n"], values: [[.int(n)]], problem: nil)
                 case .err(_) => sql.DecodedRows.of(columns: ["n"], values: [], problem: .some(.decode(f"no number: {line}")))
             }

@@ -35,9 +35,9 @@ pub func formatFloat64(_ value: Float64) -> String {
     if value.isNaN { return "NaN" }
     if !value.isFinite { return f"{value}" }
     let compact = f"{value:.15g}"
-    let text = if strings.parseFloat64(compact) == .some(value) { compact } else { f"{value:.17g}" }
+    let text = if Float64.parse(compact) == .ok(value) { compact } else { f"{value:.17g}" }
     if let (digits, power) = strings.splitOnce(text, separator: "e") {
-        let exponent = strings.parseInt(power).unwrapOr(0)
+        let exponent = Int.parse(power).unwrapOr(0)
         // SQL's compact decimal spelling retains the fixed 10^-5 interval.
         if exponent == -5 { return f"{value}" }
         let mantissa = if digits.contains(".") { digits } else { digits + ".0" }
@@ -49,7 +49,7 @@ pub func formatFloat64(_ value: Float64) -> String {
 /// Parses decimal floating-point text (`"1.5"`, `"-2e3"`, `"NaN"`, `"Infinity"`).
 pub func parseFloat64(_ text: String) -> Float64? {
     let trimmed = text.trimmed()
-    if let number = strings.parseFloat64(trimmed) { return .some(number) }
+    if let number = Float64.parse(trimmed).ok() { return .some(number) }
     let lower = trimmed.lowercased()
     if lower == "nan" { return .some(0.0 / 0.0) }
     if lower == "infinity" || lower == "inf" || lower == "+infinity" || lower == "+inf" {

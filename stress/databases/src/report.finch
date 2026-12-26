@@ -31,7 +31,7 @@ struct Settings {
 impl Settings {
     static func fromEnvironment() -> Settings {
         let read = { (key: String) -> String in process.envVar("FINCH_DB_" + key) ?? "" }
-        let port = strings.parseInt(read("PORT")).unwrapOr(0)
+        let port = Int.parse(read("PORT")).unwrapOr(0)
         return Settings(
             kind: read("KIND"),
             host: read("HOST"),
@@ -41,7 +41,7 @@ impl Settings {
             name: read("NAME"),
             prepared: read("FULL"),
             certs: read("CERTS"),
-            tlsPort: strings.parseInt(read("TLS_PORT")).unwrapOr(port),
+            tlsPort: Int.parse(read("TLS_PORT")).unwrapOr(port),
             docker: read("DOCKER"),
             container: read("CONTAINER"),
             client: read("CLIENT").split(separator: "\n").filter { word in !word.isEmpty },

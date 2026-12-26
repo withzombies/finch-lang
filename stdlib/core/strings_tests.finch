@@ -2,12 +2,12 @@
 
 @Test
 func stringsParseIntDecimalAndSigns() {
-    #expect(parseInt("0") == .ok(0))
-    #expect(parseInt("42") == .ok(42))
-    #expect(parseInt("+12345") == .ok(12345))
-    #expect(parseInt("-98765") == .ok(-98765))
-    #expect(parseInt("9223372036854775807") == .ok(Int.max))
-    #expect(parseInt("-9223372036854775808") == .ok(Int.min))
+    #expect(Int.parse("0") == .ok(0))
+    #expect(Int.parse("42") == .ok(42))
+    #expect(Int.parse("+12345") == .ok(12345))
+    #expect(Int.parse("-98765") == .ok(-98765))
+    #expect(Int.parse("9223372036854775807") == .ok(Int.max))
+    #expect(Int.parse("-9223372036854775808") == .ok(Int.min))
 }
 
 @Test
@@ -22,15 +22,15 @@ func stringsParseIntRadixAndCaseInsensitive() {
 
 @Test
 func stringsParseIntErrors() {
-    #expect(parseInt("") == .err(.empty))
-    #expect(parseInt("-") == .err(.empty))
-    #expect(parseInt("+") == .err(.empty))
+    #expect(Int.parse("") == .err(.empty))
+    #expect(Int.parse("-") == .err(.empty))
+    #expect(Int.parse("+") == .err(.empty))
     #expect(parseInt("12", radix: 1) == .err(.invalidRadix(1)))
     #expect(parseInt("12", radix: 37) == .err(.invalidRadix(37)))
-    #expect(parseInt("12x3") == .err(.invalidDigit("x")))
+    #expect(Int.parse("12x3") == .err(.invalidDigit("x")))
     #expect(parseInt("2", radix: 2) == .err(.invalidDigit("2")))
-    #expect(parseInt("9223372036854775808") == .err(.overflow))
-    #expect(parseInt("-9223372036854775809") == .err(.overflow))
+    #expect(Int.parse("9223372036854775808") == .err(.overflow))
+    #expect(Int.parse("-9223372036854775809") == .err(.overflow))
 }
 
 @Test
@@ -487,21 +487,21 @@ func scalarConversionsDistinguishCodePointsFromGraphemes() {
 
 @Test
 func errorsAndLineEndingsPreserveOriginalText() {
-    #expect(parseInt("1é") == .err(.invalidDigit("é")))
-    #expect(parseInt("-🐦") == .err(.invalidDigit("🐦")))
+    #expect(Int.parse("1é") == .err(.invalidDigit("é")))
+    #expect(Int.parse("-🐦") == .err(.invalidDigit("🐦")))
     #expect("one\r\ntwo\r".lines() == ["one", "two\r"])
     #expect("a\r\r\n".lines() == ["a\r"])
 }
 
 @Test
 func finiteDecimalRoundsOnce() {
-    #expect(parseFloat64("5e-324")?.toBits() == .some(UInt64(1)))
-    #expect(parseFloat64("0e999") == .some(0.0))
-    #expect(parseFloat64("-1e-999")?.toBits() == .some((-0.0).toBits()))
-    #expect(parseFloat64("+.25e2") == .some(25.0))
-    #expect(parseFloat64("0.29999999999999993") == .some(0.29999999999999993))
+    #expect(Float64.parse("5e-324").ok()?.toBits() == .some(UInt64(1)))
+    #expect(Float64.parse("0e999") == .ok(0.0))
+    #expect(Float64.parse("-1e-999").ok()?.toBits() == .some((-0.0).toBits()))
+    #expect(Float64.parse("+.25e2") == .ok(25.0))
+    #expect(Float64.parse("0.29999999999999993") == .ok(0.29999999999999993))
     for bad in ["", " 1", "1 ", "1_2", "1e+", "1e500", "-1e999", "NaN", "inf", "١"] {
-        #expect(parseFloat64(bad).isNone)
+        #expect(Float64.parse(bad).isErr)
     }
 }
 
@@ -527,7 +527,7 @@ func parseIntAgreesInEachForm() {
     ]
     for text in texts {
         let general = parseInt(text, radix: 10)
-        #expect((text, parseInt(text)) == (text, general))
+        #expect((text, Int.parse(text)) == (text, general))
         let bytes = ("7" + text + "8").utf8.toArray()
         #expect((text, parseInt(utf8: bytes, in: 1..<(bytes.count - 1))) == (text, general.ok()))
     }

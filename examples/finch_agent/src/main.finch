@@ -87,13 +87,13 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
                 return .ok(f"Started command #{id}.")
             }
             case "/result" => {
-                guard let id = strings.parseInt(text).ok(), let job = self.jobs[id] else {
+                guard let id = Int.parse(text).ok(), let job = self.jobs[id] else {
                     return .err("Choose a job ID from /jobs.")
                 }
                 return self.result(job, share: false)
             }
             case "/cancel" => {
-                guard let id = strings.parseInt(text).ok() else {
+                guard let id = Int.parse(text).ok() else {
                     return .err("Choose a job ID from /jobs.")
                 }
                 return self.cancel(id)

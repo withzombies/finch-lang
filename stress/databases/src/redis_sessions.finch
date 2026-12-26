@@ -121,7 +121,7 @@ func rdOptimistic(_ s: Settings, _ version: Int) -> Result<Void, String> {
         while won < 20 {
             let replies = pool.withConnection { db in
                 _ = db.command(["WATCH", "finch:count"])?
-                let n = strings.parseInt(db.get("finch:count")? ?? "0").unwrapOr(0)
+                let n = Int.parse(db.get("finch:count")? ?? "0").unwrapOr(0)
                 return db.pipeline([["MULTI"], ["SET", "finch:count", f"{n + 1}"], ["EXEC"]])
             }?
             if replies[2].isNull() { _ = retries.add(1) } else { won += 1 }

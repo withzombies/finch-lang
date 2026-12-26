@@ -321,11 +321,11 @@ func main() {
     precondition(Float32.fromFloat64(tie).toBits() == 0x3f80_0000)
     let tinyPayload = Float64.fromBits(0xfff0_0000_0000_0001)
     precondition(Float32.fromFloat64(tinyPayload).toBits() == 0xff80_0001)
-    precondition(strings.parseFloat64("+.25e2") == .some(25.0))
-    let zero = strings.parseFloat64("-1e-500").unwrapOr(1.0)
+    precondition(Float64.parse("+.25e2") == .ok(25.0))
+    let zero = Float64.parse("-1e-500").unwrapOr(1.0)
     precondition(zero.toBits() == 0x8000_0000_0000_0000)
     for bad in ["NaN", "inf", "1e999", " 1", "1_2", "1e"] {
-        precondition(strings.parseFloat64(bad).isNone)
+        precondition(Float64.parse(bad).isErr)
     }
     print(words.count)
 }

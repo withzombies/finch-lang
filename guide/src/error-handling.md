@@ -109,7 +109,7 @@ payload while debugging.
 import strings
 
 func main() {
-    if let error = strings.parseInt("12x").err() {
+    if let error = Int.parse("12x").err() {
         assert(f"cannot read the count: {error}" == "cannot read the count: invalid digit \"x\"")
         assert(f"{error!r}" == "ParseIntError.invalidDigit(\"x\")")
     }

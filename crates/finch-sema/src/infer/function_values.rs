@@ -4,7 +4,7 @@
 
 use super::*;
 
-/// What stands before the dot in `strings.parseInt` or `Order.parse`.
+/// What stands before the dot in `compress.gzipString` or `Order.parse`.
 enum Qualifier {
     Module(ModuleId),
     Type(DefId),

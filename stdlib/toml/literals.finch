@@ -139,7 +139,7 @@ func parseTomlFloat(_ raw: String, _ line: Int, _ col: Int) -> Result<TomlValue,
     }
 
     let decimal = if separated { raw.replacing("_", with: "") } else { raw }
-    guard let value = strings.parseFloat64(decimal) else {
+    guard let value = Float64.parse(decimal).ok() else {
         return .err(.syntax(line, col, "invalid or out-of-range float literal"))
     }
     return .ok(.float(value))

@@ -188,10 +188,10 @@ fn all_modules_have_linked_pages_examples_and_documentation() {
     }
     let strings = &modules["strings"].items;
     assert_eq!(
-        strings["parseFloat64"][0].signature,
-        "pub func parseFloat64(_ text: String) -> Float64?"
+        strings["parseInt"][0].signature,
+        "pub func parseInt(utf8 bytes: [UInt8], in range: Range<Int>) -> Int?"
     );
-    assert_eq!(strings["parseInt"].len(), 3);
+    assert_eq!(strings["parseInt"].len(), 2);
     assert!(
         strings["TextDecoder"][0]
             .members
@@ -245,9 +245,9 @@ fn mdbook_checks_expanded_examples_and_preserves_diagnostic_order() {
         check_mdbook_preprocessor_json(&input.to_string(), None, false, ColorMode::Plain).unwrap();
     let book: serde_json::Value = serde_json::from_str(&json).unwrap();
     let markdown = book["items"][0]["Chapter"]["content"].as_str().unwrap();
-    assert!(markdown.contains("id=\"api-strings-parseFloat64\""));
+    assert!(markdown.contains("id=\"api-strings-formatInt\""));
     assert!(markdown.contains("id=\"api-strings-parseInt-2\""));
-    assert!(markdown.contains("pub func parseFloat64(_ text: String) -&gt; Float64?"));
+    assert!(markdown.contains("pub func chr(_ code: Int) -&gt; String?"));
     assert!(!markdown.contains("rt_text_parse_float64") && !markdown.contains(MARKER));
     assert_eq!(report.files_scanned, 2);
     assert!(report.passed >= 3);

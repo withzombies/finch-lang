@@ -365,7 +365,7 @@ impl Order {
 }
 
 func main() {
-    let numbers = ["1", "2"].map { text in strings.parseInt(text) }
+    let numbers = ["1", "2"].map { text in Int.parse(text) }
     let orders = ["a", "bb"].map { text in Order.parse(text) }
     precondition(numbers.count == 2 && orders[1].size == 2)
 }

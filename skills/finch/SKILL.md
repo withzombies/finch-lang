@@ -149,7 +149,7 @@ func parseOrder(_ text: String) -> Result<Order, OrderError> {
     let parts = text.split(separator: " ")
     guard let item = parts.first, !item.isEmpty else { return .err(.empty) }
     if parts.count == 1 { return .ok(Order(item: item)) }
-    let count = strings.parseInt(parts[1]).mapError { _ in OrderError.badCount(parts[1]) }?
+    let count = Int.parse(parts[1]).mapError { _ in OrderError.badCount(parts[1]) }?
     return .ok(Order(item: item, count: count))
 }
 

@@ -70,7 +70,7 @@ func span(_ start: Int, _ end: Int, _ text: String) -> String {
 func inspectRegex(_ input: String) -> String {
     let fields = input.split(separator: ":")
     guard fields.count == 5, let pattern = unpack(fields[0]), let text = unpack(fields[1]),
-    let limit = strings.parseInt(fields[2]).ok() else { return "bad input" }
+    let limit = Int.parse(fields[2]).ok() else { return "bad input" }
     let options = regex.RegexOptions(caseInsensitive: fields[3] == "1")
     guard let re = regex.Regex.compileWith(pattern, options: options).ok() else { return "invalid" }
     let found = re.findAll(text, maxMatches: limit)

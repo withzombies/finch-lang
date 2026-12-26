@@ -16,13 +16,13 @@ when you qualify a name (`sync.Mutex`) or use its other functions
 import strings
 
 func main() {
-    let price = strings.parseFloat64("12.50")
-    precondition(price == .some(12.5))
+    let name = strings.splitOnce("bird:finch", separator: ":")
+    precondition(name?.1 == .some("finch"))
 }
 ```
 
 In this example, `String` and `precondition` come from the prelude.
-[`parseFloat64`](../api/strings.md#api-strings-parseFloat64) belongs to `strings`.
+[`splitOnce`](../api/strings.md#api-strings-splitOnce) belongs to `strings`.
 
 ### Standard Library Modules at a Glance
 

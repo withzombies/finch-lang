@@ -37,7 +37,7 @@ let SQL_LOCKED: UInt8 = 251
 // How many milliseconds to keep trying, if the answer says that the file is locked.
 func lockLimit(_ wire: [UInt8]) -> Int? {
     if wire.count < 2 || wire[0] != 0 || wire[1] != SQL_LOCKED { return nil }
-    return strings.parseInt(String.fromUtf8Lossy(wire.slice(2..<wire.count))).ok()
+    return Int.parse(String.fromUtf8Lossy(wire.slice(2..<wire.count))).ok()
 }
 
 // The low byte of SQLite's error number, 199 for a conflict (517, BUSY_SNAPSHOT: another

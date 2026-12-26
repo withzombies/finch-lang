@@ -89,7 +89,7 @@ impl connections.Driver for RdTested {
 }
 
 func rdNumber(_ reply: redis.RespValue) -> Result<Int, redis.RedisError> {
-    strings.parseInt(reply.asText() ?? "").mapError { _ in redis.RedisError.typeMismatch(f"no number: {reply}") }
+    Int.parse(reply.asText() ?? "").mapError { _ in redis.RedisError.typeMismatch(f"no number: {reply}") }
 }
 
 impl connections.TestedDriver for RdTested {

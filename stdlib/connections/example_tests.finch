@@ -78,7 +78,7 @@ impl TestedDriver for NoteServer {
 }
 
 func noteNumber(_ text: Result<String, NoteError>) -> Result<Int, NoteError> {
-    text.andThen { text in strings.parseInt(text).mapError { _ in NoteError.notAReply(text) } }
+    text.andThen { text in Int.parse(text).mapError { _ in NoteError.notAReply(text) } }
 }
 
 func serveNotes(_ stream: WireStream) {
