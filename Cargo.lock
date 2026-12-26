@@ -631,6 +631,7 @@ dependencies = [
  "finch-abi",
  "finch-diagnostics",
  "finch-sema",
+ "finch-syntax",
  "semver",
  "serde",
  "serde_json",

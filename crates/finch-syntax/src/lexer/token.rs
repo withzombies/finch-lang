@@ -4,133 +4,78 @@ use finch_diagnostics::Span;
 
 use super::cursor::Cursor;
 
-/// Reserved keywords in Finch.
-///
-/// Contextual `actor` and `move`, and identifiers such as `type`, `scoped`, `onExit`, `withScope`,
-/// `async`, `await`, `try`, `catch`, `throw`, `throws`, `defer`, and `mutating`
-/// are deliberately NOT keywords and lex as [`TokenKind::Ident`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Keyword {
-    Import,
-    Pub,
-    Func,
-    Static,
-    Init,
-    Struct,
-    Class,
-    Enum,
-    Case,
-    Trait,
-    Impl,
-    For,
-    Associatedtype,
-    Typealias,
-    Where,
-    Let,
-    Var,
-    Weak,
-    Return,
-    If,
-    Else,
-    Guard,
-    While,
-    In,
-    Match,
-    Break,
-    Continue,
-    Par,
-    SelfLower,
-    SelfUpper,
-    Any,
-    True,
-    False,
-    Nil,
-    Underscore,
+/// The reserved words, each with its exact source spelling. The enum, both
+/// directions of the lookup and [`Keyword::ALL`] come from this one table.
+macro_rules! keywords {
+    ($($name:ident = $text:literal,)+) => {
+        /// Reserved keywords in Finch.
+        ///
+        /// Contextual `actor` and `move`, and identifiers such as `type`, `scoped`, `onExit`, `withScope`,
+        /// `async`, `await`, `try`, `catch`, `throw`, `throws`, `defer`, and `mutating`
+        /// are deliberately NOT keywords and lex as [`TokenKind::Ident`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Keyword {
+            $($name,)+
+        }
+
+        impl Keyword {
+            /// Every reserved keyword, in the order of the table.
+            pub const ALL: &[Self] = &[$(Self::$name,)+];
+
+            /// Looks up a reserved keyword from its exact source spelling.
+            pub fn parse(s: &str) -> Option<Self> {
+                match s {
+                    $($text => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
+
+            /// Returns the source spelling of this keyword.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$name => $text,)+
+                }
+            }
+        }
+    };
 }
 
-impl Keyword {
-    /// Looks up a reserved keyword from its exact source spelling.
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "import" => Some(Self::Import),
-            "pub" => Some(Self::Pub),
-            "func" => Some(Self::Func),
-            "static" => Some(Self::Static),
-            "init" => Some(Self::Init),
-            "struct" => Some(Self::Struct),
-            "class" => Some(Self::Class),
-            "enum" => Some(Self::Enum),
-            "case" => Some(Self::Case),
-            "trait" => Some(Self::Trait),
-            "impl" => Some(Self::Impl),
-            "for" => Some(Self::For),
-            "associatedtype" => Some(Self::Associatedtype),
-            "typealias" => Some(Self::Typealias),
-            "where" => Some(Self::Where),
-            "let" => Some(Self::Let),
-            "var" => Some(Self::Var),
-            "weak" => Some(Self::Weak),
-            "return" => Some(Self::Return),
-            "if" => Some(Self::If),
-            "else" => Some(Self::Else),
-            "guard" => Some(Self::Guard),
-            "while" => Some(Self::While),
-            "in" => Some(Self::In),
-            "match" => Some(Self::Match),
-            "break" => Some(Self::Break),
-            "continue" => Some(Self::Continue),
-            "par" => Some(Self::Par),
-            "self" => Some(Self::SelfLower),
-            "Self" => Some(Self::SelfUpper),
-            "any" => Some(Self::Any),
-            "true" => Some(Self::True),
-            "false" => Some(Self::False),
-            "nil" => Some(Self::Nil),
-            "_" => Some(Self::Underscore),
-            _ => None,
-        }
-    }
-
-    /// Returns the source spelling of this keyword.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Import => "import",
-            Self::Pub => "pub",
-            Self::Func => "func",
-            Self::Static => "static",
-            Self::Init => "init",
-            Self::Struct => "struct",
-            Self::Class => "class",
-            Self::Enum => "enum",
-            Self::Case => "case",
-            Self::Trait => "trait",
-            Self::Impl => "impl",
-            Self::For => "for",
-            Self::Associatedtype => "associatedtype",
-            Self::Typealias => "typealias",
-            Self::Where => "where",
-            Self::Let => "let",
-            Self::Var => "var",
-            Self::Weak => "weak",
-            Self::Return => "return",
-            Self::If => "if",
-            Self::Else => "else",
-            Self::Guard => "guard",
-            Self::While => "while",
-            Self::In => "in",
-            Self::Match => "match",
-            Self::Break => "break",
-            Self::Continue => "continue",
-            Self::Par => "par",
-            Self::SelfLower => "self",
-            Self::SelfUpper => "Self",
-            Self::Any => "any",
-            Self::True => "true",
-            Self::False => "false",
-            Self::Nil => "nil",
-            Self::Underscore => "_",
-        }
-    }
+keywords! {
+    Import = "import",
+    Pub = "pub",
+    Func = "func",
+    Static = "static",
+    Init = "init",
+    Struct = "struct",
+    Class = "class",
+    Enum = "enum",
+    Case = "case",
+    Trait = "trait",
+    Impl = "impl",
+    For = "for",
+    Associatedtype = "associatedtype",
+    Typealias = "typealias",
+    Where = "where",
+    Let = "let",
+    Var = "var",
+    Weak = "weak",
+    Return = "return",
+    If = "if",
+    Else = "else",
+    Guard = "guard",
+    While = "while",
+    In = "in",
+    Match = "match",
+    Break = "break",
+    Continue = "continue",
+    Par = "par",
+    SelfLower = "self",
+    SelfUpper = "Self",
+    Any = "any",
+    True = "true",
+    False = "false",
+    Nil = "nil",
+    Underscore = "_",
 }
 
 /// Numeric radix of an integer literal.
@@ -270,6 +215,13 @@ impl TokenKind {
     }
 }
 
+const fn ascii(bytes: &'static [u8]) -> &'static str {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => "",
+    }
+}
+
 /// Operators and punctuation, longest first so that the first match wins.
 macro_rules! punctuation {
     ($($name:ident = $($byte:literal)+,)+) => {
@@ -283,14 +235,15 @@ macro_rules! punctuation {
             pub const ALL: &[Self] = &[$(Self::$name,)+];
 
             pub const fn text(self) -> &'static str {
-                const fn ascii(bytes: &'static [u8]) -> &'static str {
-                    match std::str::from_utf8(bytes) {
-                        Ok(text) => text,
-                        Err(_) => "",
-                    }
-                }
                 match self {
                     $(Self::$name => const { ascii(&[$($byte),+]) },)+
+                }
+            }
+
+            /// The spelling between backticks, as a diagnostic names the token.
+            pub const fn quoted(self) -> &'static str {
+                match self {
+                    $(Self::$name => const { ascii(&[b'`', $($byte,)+ b'`']) },)+
                 }
             }
 
@@ -311,6 +264,16 @@ macro_rules! punctuation {
             fn from(kind: PunctKind) -> Self {
                 match kind {
                     $(PunctKind::$name => Self::$name,)+
+                }
+            }
+        }
+
+        impl TokenKind {
+            /// The operator or punctuation that this token is, if it is one.
+            pub const fn punct(&self) -> Option<PunctKind> {
+                match self {
+                    $(Self::$name => Some(PunctKind::$name),)+
+                    _ => None,
                 }
             }
         }
@@ -379,6 +342,9 @@ punctuation! {
 impl TokenKind {
     /// Human-readable description for parser diagnostics.
     pub fn describe(&self) -> &'static str {
+        if let Some(punct) = self.punct() {
+            return punct.quoted();
+        }
         match self {
             Self::Kw(kw) => kw.as_str(),
             Self::Ident(_) => "identifier",
@@ -394,64 +360,10 @@ impl TokenKind {
             Self::FormatAtom(_) => "format character",
             Self::StringEnd => "closing quote",
             Self::DocComment(_) => "doc comment",
-            Self::QuestionDot => "`?.`",
-            Self::QuestionQuestion => "`??`",
-            Self::AmpPlus => "`&+`",
-            Self::AmpMinus => "`&-`",
-            Self::AmpStar => "`&*`",
-            Self::DotDotLt => "`..<`",
-            Self::DotDotDot => "`...`",
-            Self::Arrow => "`->`",
-            Self::FatArrow => "`=>`",
-            Self::PlusEq => "`+=`",
-            Self::MinusEq => "`-=`",
-            Self::StarEq => "`*=`",
-            Self::SlashEq => "`/=`",
-            Self::PercentEq => "`%=`",
-            Self::AmpPlusEq => "`&+=`",
-            Self::AmpMinusEq => "`&-=`",
-            Self::AmpStarEq => "`&*=`",
-            Self::AmpEq => "`&=`",
-            Self::PipeEq => "`|=`",
-            Self::CaretEq => "`^=`",
-            Self::LtLtEq => "`<<=`",
-            Self::GtGtEq => "`>>=`",
-            Self::EqEq => "`==`",
-            Self::BangEq => "`!=`",
-            Self::LtEq => "`<=`",
-            Self::GtEq => "`>=`",
-            Self::AmpAmp => "`&&`",
-            Self::PipePipe => "`||`",
-            Self::LtLt => "`<<`",
-            Self::GtGt => "`>>`",
-            Self::Question => "`?`",
-            Self::Bang => "`!`",
-            Self::Plus => "`+`",
-            Self::Minus => "`-`",
-            Self::Star => "`*`",
-            Self::Slash => "`/`",
-            Self::Percent => "`%`",
-            Self::Lt => "`<`",
-            Self::Gt => "`>`",
-            Self::Amp => "`&`",
-            Self::Pipe => "`|`",
-            Self::Caret => "`^`",
-            Self::Tilde => "`~`",
-            Self::Eq => "`=`",
-            Self::Colon => "`:`",
-            Self::Comma => "`,`",
-            Self::Dot => "`.`",
-            Self::Semi => "`;`",
-            Self::At => "`@`",
-            Self::Hash => "`#`",
-            Self::LParen => "`(`",
-            Self::RParen => "`)`",
-            Self::LBracket => "`[`",
-            Self::RBracket => "`]`",
-            Self::LBrace => "`{`",
-            Self::RBrace => "`}`",
             Self::VirtualSemi => "newline",
             Self::Eof => "end of file",
+            // Operators and punctuation returned above.
+            _ => "",
         }
     }
 }

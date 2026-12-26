@@ -120,43 +120,7 @@ fn any_bytes<const N: usize>() -> [u8; N] {
     out
 }
 
-const ALL_KEYWORDS: [Keyword; 35] = [
-    Keyword::Import,
-    Keyword::Pub,
-    Keyword::Func,
-    Keyword::Static,
-    Keyword::Init,
-    Keyword::Struct,
-    Keyword::Class,
-    Keyword::Enum,
-    Keyword::Case,
-    Keyword::Trait,
-    Keyword::Impl,
-    Keyword::For,
-    Keyword::Associatedtype,
-    Keyword::Typealias,
-    Keyword::Where,
-    Keyword::Let,
-    Keyword::Var,
-    Keyword::Weak,
-    Keyword::Return,
-    Keyword::If,
-    Keyword::Else,
-    Keyword::Guard,
-    Keyword::While,
-    Keyword::In,
-    Keyword::Match,
-    Keyword::Break,
-    Keyword::Continue,
-    Keyword::Par,
-    Keyword::SelfLower,
-    Keyword::SelfUpper,
-    Keyword::Any,
-    Keyword::True,
-    Keyword::False,
-    Keyword::Nil,
-    Keyword::Underscore,
-];
+const ALL_KEYWORDS: &[Keyword] = Keyword::ALL;
 
 const FORBIDDEN_KEYWORDS: [&str; 19] = [
     "async",
@@ -1929,7 +1893,7 @@ mod smoke_tests {
         SMOKE_STEP.store(0, core::sync::atomic::Ordering::Relaxed);
 
         // Exhaustive concrete sweep across all keywords and all forbidden words.
-        for &kw in &ALL_KEYWORDS {
+        for &kw in ALL_KEYWORDS {
             assert_eq!(Keyword::parse(kw.as_str()), Some(kw));
             let (toks, bag) = lex_str(kw.as_str());
             assert!(!bag.has_errors());

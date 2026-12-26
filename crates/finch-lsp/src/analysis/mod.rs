@@ -23,50 +23,24 @@ use finch_sema::{
     HirPatternKind, LocalId, ModuleId, Ty, TypeFacts, Vis, WellKnown,
 };
 use finch_syntax::ast;
+use finch_syntax::lexer::token::Keyword;
 
 use crate::position::span_to_range;
 use crate::protocol::{Location, Range};
 use crate::workspace::AnalysisSnapshot;
 
-/// Finch keyword completions, including contextual `actor` and `move`.
-pub const FINCH_KEYWORDS: [&str; 36] = [
-    "import",
-    "pub",
-    "func",
-    "static",
-    "init",
-    "struct",
-    "class",
-    "actor",
-    "enum",
-    "case",
-    "trait",
-    "impl",
-    "for",
-    "associatedtype",
-    "typealias",
-    "where",
-    "let",
-    "var",
-    "weak",
-    "return",
-    "if",
-    "else",
-    "guard",
-    "while",
-    "in",
-    "match",
-    "break",
-    "continue",
-    "par",
-    "self",
-    "Self",
-    "any",
-    "move",
-    "true",
-    "false",
-    "nil",
-];
+/// Words that the parser reads as keywords only in one position.
+const CONTEXTUAL_KEYWORDS: [&str; 2] = ["actor", "move"];
+
+/// Finch keyword completions: every reserved word of the lexer except `_`,
+/// and the contextual `actor` and `move`.
+pub fn keyword_completions() -> impl Iterator<Item = &'static str> {
+    Keyword::ALL
+        .iter()
+        .filter(|&&keyword| keyword != Keyword::Underscore)
+        .map(|keyword| keyword.as_str())
+        .chain(CONTEXTUAL_KEYWORDS)
+}
 
 /// Use exactly the modules recognized by the resolver, including new libraries.
 pub use finch_sema::module_loader::STDLIB_MODULES;

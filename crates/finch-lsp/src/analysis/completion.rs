@@ -16,9 +16,9 @@ use crate::analysis::member_lookup::{
     unwrap_optional_chain_ty, visible_synthesized_copy,
 };
 use crate::analysis::{
-    FINCH_KEYWORDS, STDLIB_MODULES, builtin_properties_for_ty, find_enclosing_function,
-    find_innermost_expr, format_func_sig, format_struct_copy_sig, in_test_body, is_ident_continue,
-    is_visible_from, lookup_ident_ty, native_doc_for_def, native_doc_for_enum_case,
+    STDLIB_MODULES, builtin_properties_for_ty, find_enclosing_function, find_innermost_expr,
+    format_func_sig, format_struct_copy_sig, in_test_body, is_ident_continue, is_visible_from,
+    keyword_completions, lookup_ident_ty, native_doc_for_def, native_doc_for_enum_case,
     resolve_module_qualifier, resolve_qualified_def, resolve_visible_type,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
@@ -1026,7 +1026,7 @@ fn complete_identifiers(
     }
 
     // 5. Reserved and contextual keywords.
-    for kw in FINCH_KEYWORDS {
+    for kw in keyword_completions() {
         if matches(kw) && seen.insert(format!("kw:{kw}")) {
             items.push(CompletionItem {
                 detail: Some("keyword".to_string()),

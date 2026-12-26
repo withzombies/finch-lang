@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use finch_diagnostics::{BytePos, SourceMap, Span};
-use finch_lsp::analysis::FINCH_KEYWORDS;
+use finch_lsp::analysis::keyword_completions;
 use finch_lsp::position::{
     apply_range_edit, byte_pos_to_utf16, file_uri_to_path, path_to_file_uri, span_to_range,
     utf16_pos_to_byte_offset_str, utf16_to_byte_pos,
@@ -13,6 +13,7 @@ use finch_lsp::position::{
 use finch_lsp::protocol::{IncomingMessage, Position, Range, RequestId};
 use finch_lsp::transport::{TransportError, read_message, write_frame};
 use finch_lsp::{ExitStatus, Server};
+use finch_syntax::lexer::token::Keyword;
 use serde_json::json;
 
 #[test]
@@ -246,17 +247,22 @@ fn transport_framing_edge_cases_and_error_recovery() {
 
 #[test]
 fn reserved_and_contextual_keyword_completions() {
-    assert_eq!(FINCH_KEYWORDS.len(), 36);
-    assert!(!FINCH_KEYWORDS.contains(&"sending"));
-    assert!(FINCH_KEYWORDS.contains(&"actor"));
-    assert!(FINCH_KEYWORDS.contains(&"move"));
-    assert!(FINCH_KEYWORDS.contains(&"par"));
-    assert!(FINCH_KEYWORDS.contains(&"associatedtype"));
-    assert!(FINCH_KEYWORDS.contains(&"weak"));
-    assert!(!FINCH_KEYWORDS.contains(&"async"));
-    assert!(!FINCH_KEYWORDS.contains(&"await"));
-    assert!(!FINCH_KEYWORDS.contains(&"try"));
-    assert!(!FINCH_KEYWORDS.contains(&"newtype"));
+    let keywords: Vec<&str> = keyword_completions().collect();
+    // Every reserved word but `_`, and the contextual `actor` and `move`.
+    assert_eq!(keywords.len(), Keyword::ALL.len() + 1);
+    assert_eq!(keywords.len(), 36);
+    assert!(!keywords.contains(&"_"));
+    assert!(keywords.contains(&"init"));
+    assert!(!keywords.contains(&"sending"));
+    assert!(keywords.contains(&"actor"));
+    assert!(keywords.contains(&"move"));
+    assert!(keywords.contains(&"par"));
+    assert!(keywords.contains(&"associatedtype"));
+    assert!(keywords.contains(&"weak"));
+    assert!(!keywords.contains(&"async"));
+    assert!(!keywords.contains(&"await"));
+    assert!(!keywords.contains(&"try"));
+    assert!(!keywords.contains(&"newtype"));
 }
 
 #[test]

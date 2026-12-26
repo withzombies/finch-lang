@@ -4,51 +4,17 @@
 
 use std::collections::BTreeMap;
 
+use finch_syntax::lexer::token::Keyword;
+
 use crate::error::BindgenError;
 use crate::inventory::{ResolvedExports, RustFunctionItem, RustTypeItem};
 use crate::manifest::{RustPackageConfig, is_valid_finch_ident};
 use crate::summary::ExecutionMode;
 
-/// Finch reserved keywords that cannot be used as bare function or type names.
-const FINCH_KEYWORDS: &[&str] = &[
-    "any",
-    "associatedtype",
-    "break",
-    "case",
-    "class",
-    "continue",
-    "else",
-    "enum",
-    "false",
-    "for",
-    "func",
-    "guard",
-    "if",
-    "impl",
-    "import",
-    "in",
-    "let",
-    "match",
-    "nil",
-    "par",
-    "pub",
-    "return",
-    "self",
-    "Self",
-    "static",
-    "struct",
-    "trait",
-    "true",
-    "typealias",
-    "var",
-    "weak",
-    "where",
-    "while",
-];
-
-/// Returns `true` if `ident` is a reserved Finch keyword.
+/// Returns `true` if the Finch lexer reads `ident` as a reserved keyword, so
+/// that it cannot be a bare function, type or parameter name.
 pub fn is_finch_keyword(ident: &str) -> bool {
-    FINCH_KEYWORDS.contains(&ident)
+    Keyword::parse(ident).is_some()
 }
 
 /// Converts a Rust `snake_case` identifier to Finch `camelCase`.
@@ -519,6 +485,58 @@ exports = "*"
         assert!(matches!(err, BindgenError::InvalidRename { .. }));
     }
 
+    /// `init` lexes as a keyword, so a binding with that name could not parse.
+    #[test]
+    fn rejects_rust_function_named_init_until_renamed() {
+        let src = r#"
+pub fn init(init: i64) -> i64 { init }
+"#;
+        let manifest = |renames: &str| {
+            format!(
+                r#"
+[package]
+name = "app"
+version = "0.1.0"
+
+[rust.kw]
+path = "../kw"
+exports = "*"
+{renames}"#
+            )
+        };
+        let map = |toml: &str| {
+            let (m, target) = FinchManifest::parse_str(toml, Some("aarch64-apple-darwin")).unwrap();
+            let inv = parse_rust_source("kw", src, &ExtractContext::new(target, [])).unwrap();
+            let resolved = resolve_exports("kw", &m.rust["kw"], &inv).unwrap();
+            map_package_names(&resolved, &m.rust["kw"])
+        };
+
+        let err = map(&manifest("")).expect_err("`init` is a Finch keyword");
+        let BindgenError::InvalidRename {
+            target_name,
+            reason,
+            ..
+        } = err
+        else {
+            panic!("expected an invalid rename, got {err:?}");
+        };
+        assert_eq!(target_name, "init");
+        assert_eq!(
+            reason,
+            "`init` is a reserved Finch keyword; add an entry in `[rust.kw].renames`"
+        );
+
+        let mapped = map(&manifest(r#"renames = { "init" = "setUp" }"#)).unwrap();
+        let [func] = mapped.functions.as_slice() else {
+            panic!("expected one function");
+        };
+        assert_eq!(func.canonical_callable_key(), "setUp(_:)");
+        let [param] = func.params.as_slice() else {
+            panic!("expected one parameter");
+        };
+        assert_eq!(param.internal_name, "arg_init");
+    }
+
     #[test]
     fn custom_labels_disambiguate_same_base_name() {
         let src = r#"
@@ -557,6 +575,7 @@ labels = { "find_by_id" = ["byID"], "find_by_name" = ["byName"] }
         assert!(!is_finch_keyword("scoped"));
         assert!(is_finch_keyword("guard"));
         assert!(is_finch_keyword("match"));
+        assert!(is_finch_keyword("init"));
         assert!(!is_finch_keyword("sending"));
         let _ = SupportedTarget::MacOsArm64;
     }

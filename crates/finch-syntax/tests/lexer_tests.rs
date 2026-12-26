@@ -1,5 +1,5 @@
 use finch_syntax::lexer::newlines::{insert_virtual_semicolons, newline_terminates_stmt};
-use finch_syntax::lexer::token::{IntBase, Keyword, Token, TokenKind};
+use finch_syntax::lexer::token::{IntBase, Keyword, PunctKind, Token, TokenKind};
 use finch_syntax::{DiagnosticBag, FileId, lex};
 
 fn lex_ok(src: &str) -> Vec<Token> {
@@ -488,4 +488,38 @@ fn newline_virtual_semicolon_rules() {
         &TokenKind::Ident("x".into()),
         0
     ));
+}
+
+#[test]
+fn keyword_table_round_trips_and_lexes() {
+    assert_eq!(Keyword::ALL.len(), 35);
+    for &keyword in Keyword::ALL {
+        let text = keyword.as_str();
+        assert_eq!(Keyword::parse(text), Some(keyword), "`{text}`");
+        assert_eq!(TokenKind::Kw(keyword).describe(), text);
+        let mut bag = DiagnosticBag::new();
+        let tokens = lex(FileId::new(0), text, &mut bag);
+        assert!(!bag.has_errors(), "`{text}`");
+        assert_eq!(
+            tokens.first().map(|token| &token.kind),
+            Some(&TokenKind::Kw(keyword)),
+            "`{text}`"
+        );
+    }
+    assert_eq!(Keyword::parse("actor"), None);
+    assert_eq!(Keyword::parse("move"), None);
+}
+
+#[test]
+fn punctuation_is_described_by_its_quoted_spelling() {
+    assert_eq!(PunctKind::ALL.len(), 56);
+    for &punct in PunctKind::ALL {
+        let kind = TokenKind::from(punct);
+        assert_eq!(kind.punct(), Some(punct));
+        assert_eq!(kind.describe(), format!("`{}`", punct.text()));
+    }
+    assert_eq!(TokenKind::LtLtEq.describe(), "`<<=`");
+    assert_eq!(TokenKind::Eof.punct(), None);
+    assert_eq!(TokenKind::Eof.describe(), "end of file");
+    assert_eq!(TokenKind::VirtualSemi.describe(), "newline");
 }
