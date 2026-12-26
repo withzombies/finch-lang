@@ -345,7 +345,7 @@ These traits replace the sentence above that there is none for changing or looki
 **Small traits that build on each other.** Ryan likes traits that compose, so each one stands for a single ability, and a function asks for those it needs, as in `<D: Lookup & Container>`. Three splits follow, and each has been tried in a program:
 
 - **`Lookup` apart from `Keyed`.** Something can be read by key and not changed: settings, a layer of defaults over another one, a view of request headers. A `Layers<A, B>` of two `Lookup`s is one short type.
-- **`Addable` apart from `Additive`.** `Additive` asks for `+` and `-` together, which a list or a text cannot give. With `Additive: Addable`, every sign has one trait, `Joinable` is not needed, and one `total` adds distances, lists and texts.
+- **`Addable` apart from `Additive`.** This would change answer 99 of [RFC 0041](0041-operators-for-library-types.md), where `+` and `-` come together. That RFC was about numbers. A list or a text has no `-`. With `Additive: Addable`, every sign has one trait, `Joinable` is not needed, and one `total` adds distances, lists and texts.
 - **`Container` is `Sequence` with a size,** as described above.
 
 A trait is split only if a real type has one half without the other. `Equatable` and `Hashable`, or the reading and writing half of a codec, are at that point already.

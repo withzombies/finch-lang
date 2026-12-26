@@ -320,6 +320,25 @@ The build differs from the text above in these points:
 
 Not done: the comparison of the machine code for `Int` and `Float64` before and after, the time to compile a long chain of `+`, and every check on Linux x64.
 
+## Assignments for every operator
+
+Accepted by Ryan on 26 December 2026. Not built.
+
+**The rule:** if `a op b` can be stored in `a`, then `a op= b` exists and means `a = a op b`. The place on the left is evaluated once.
+
+| Group | Today | New |
+| --- | --- | --- |
+| Arithmetic | `+=` `-=` `*=` `/=` `%=` | |
+| Wrapping | | `&+=` `&-=` `&*=` |
+| Bits | | `&=` `\|=` `^=` `<<=` `>>=` |
+| Default | | `??=` |
+| Logic | | `&&=` `\|\|=` |
+
+- **`??=`, `&&=` and `\|\|=` evaluate the right side only if it is needed,** as `??`, `&&` and `\|\|` do. `rooms[name] ??= []` is `rooms[name] = rooms[name] ?? []`: the entry exists afterwards.
+- **Comparisons and ranges have none.** `a < b` gives a `Bool` and `a..<b` a range, so the result has another type than `a`. `<=` and `>=` stay comparisons.
+- **The compiler has one table** from the assignment to its operator, and the rest follows from the operator. A new operator gets its assignment with one line. A test goes through all operators, so none is forgotten.
+- **To watch:** `>>=` after a type with two closing brackets, as in `let x: Box<Box<Int>>= y`, and `??=` after an optional of an optional. The parser already splits `>>` there and has to do the same for these.
+
 ## Unresolved questions
 
 - **98.** **Operators only through standard traits, with one type on both sides and as the result, as comparing works today?** **Answered:** yes.
@@ -328,6 +347,7 @@ Not done: the comparison of the machine code for `Int` and `Float64` before and 
 - **101.** **No mixed forms at first, so `wait.scaled(by: 3)` and not `wait * 3`, and no `end - start` that gives a duration?** **Answered:** "yes for now, revisit later". If they are missed, two closed traits can follow: one for a type times its one kind of factor, one for a point and its distance. Every other language with operators allows these.
 - **102.** **Only structs, only in the module of the type, and no waiting in the methods?** **Answered:** yes, "struct only". The reasons are under rule 5.
 - **103.** **Do `Int` and `Float64` implement the traits, and does `bignum.NumericRing` go, with `add` renamed to `adding`?** **Answered:** yes, "there are no existing programs".
+- **139.** **Should the bit and wrapping operators get their assignments?** **Answered** on 26 December 2026: every operator should. "All operations that are some symbol followed by an equals should exist as the updated replacement shorthand version." See [assignments for every operator](#assignments-for-every-operator). Not built.
 
 ## Future possibilities
 
