@@ -106,6 +106,8 @@ the program can read these files, so keep secrets out of the folder. The build l
 | `array.append(x)` | `items += [x]`, or `items.appending(x)` inside an expression. `a + b` joins two arrays, `items += x` is an error |
 | `names.joined(separator: ", ")` | `names.join(", ")` |
 | `rows.sorted { $0.n > $1.n }` | `rows.sorted(by: { a, b in a.n > b.n })` |
+| `rows.sorted { ($0.a, $0.b) < ($1.a, $1.b) }` | `rows.sorted(byKey: { row in (row.a, row.b) })` |
+| `a.merging(b, uniquingKeysWith: +)` | `a.merging(b) { old, new in old + new }` |
 | `counts[key] += 1` | `counts[key] = (counts[key] ?? 0) + 1` |
 | `text[0]`, `text.count` as bytes | No integer indexing. `text.utf8.count` for bytes |
 | `{ $0 + 1 }` | `{ n in n + 1 }` |

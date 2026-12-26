@@ -1,0 +1,108 @@
+// Merging dictionaries with a rule for the keys on both sides, and filtering sets.
+
+class Room {
+    let guests: Int
+}
+
+struct Shelf {
+    let id: Int
+    let books: [String: Int]
+}
+
+@Test
+func theRuleDecidesForKeysOnBothSides() {
+    let left = ["wren": 1, "owl": 2, "kite": 3]
+    let right = ["owl": 10, "finch": 20, "kite": 30]
+    var asked: [(Int, Int)] = []
+    let merged = left.merging(right) { old, new in
+        asked = asked.appending((old, new))
+        return old - new
+    }
+    #expect(merged == ["wren": 1, "owl": -8, "kite": -27, "finch": 20])
+    #expect(asked.sorted() == [(2, 10), (3, 30)])
+    #expect(left["owl"] == .some(2) && right["owl"] == .some(10) && right.count == 3)
+
+    let none: [String: Int] = [:]
+    #expect(none.merging(left) { _, _ in 0 } == left)
+    #expect(left.merging(none) { _, _ in 0 } == left)
+    #expect(left.merging(left) { old, new in old + new } == left.mapValues { n in 2 * n })
+    #expect(left.merging(right) { _, new in new } == left.merging(right))
+}
+
+@Test
+func copiesKeepTheirEntriesWhenAVariableIsMerged() {
+    var totals = ["a": 1]
+    let before = totals
+    for part in [["a": 2, "b": 3], ["b": 4]] {
+        totals = totals.merging(part) { old, new in old + new }
+    }
+    #expect(totals == ["a": 3, "b": 7] && before == ["a": 1])
+
+    var shelf = Shelf(id: 1, books: ["x": 1])
+    let first = shelf
+    shelf = shelf.copy(books: shelf.books.merging(["x": 5, "y": 6]) { old, new in old * new })
+    #expect(shelf.books == ["x": 5, "y": 6] && first.books == ["x": 1])
+    shelf = shelf.copy(books: shelf.books.inserting(1, forKey: "z").merging(["z": 2]) { old, new in old + new }.removing("x"))
+    #expect(shelf.books == ["y": 6, "z": 3])
+}
+
+@Test
+func missingAndStoredNilStayApartInARule() {
+    let old: [String: Int?] = ["a": nil, "b": .some(1)]
+    let new: [String: Int?] = ["a": .some(5), "b": nil, "c": nil]
+    let merged = old.merging(new) { a, b in if a == nil { b } else { a } }
+    #expect(merged["a"] == .some(.some(5)) && merged["b"] == .some(.some(1)))
+    #expect(merged["c"] == .some(nil) && merged["d"] == nil)
+}
+
+@Test
+func listsAndObjectsCanBeCombined() {
+    let groups = ["x": [1], "y": [2]].merging(["x": [3], "z": [4]]) { old, new in old + new }
+    #expect(groups == ["x": [1, 3], "y": [2], "z": [4]])
+    var rooms = ["hall": Room(guests: 2)]
+    rooms = rooms.merging(["hall": Room(guests: 3), "bar": Room(guests: 1)]) { old, new in
+        if old.guests > new.guests {
+            old
+        } else {
+            new
+        }
+    }
+    #expect((rooms["hall"].map { room in room.guests }) == .some(3) && rooms.count == 2)
+}
+
+@Test
+func aRuleCanChangeTheVariableThatIsMerged() {
+    var totals = ["a": 1, "b": 2]
+    totals = totals.merging(["a": 10]) { old, new in
+        totals = [:]
+        return old + new
+    }
+    #expect(totals == ["a": 11, "b": 2])
+}
+
+@Test
+func partsOfAParallelReductionAreMerged() {
+    let words = ["wren", "owl", "wren", "kite", "owl", "wren"]
+    let counts = words.parReduce(
+        identity: { Map<String, Int>() },
+        fold: { seen, word in seen.inserting(seen.get(word, default: 0) + 1, forKey: word) },
+        merge: { a, b in a.merging(b) { old, new in old + new } }
+    )
+    #expect(counts == ["wren": 3, "owl": 2, "kite": 1])
+}
+
+@Test
+func aSetKeepsTheMembersThatPass() {
+    let numbers = Set.from([1, 2, 3, 4, 5])
+    var asked = 0
+    let even = numbers.filter { n in
+        asked += 1
+        return n % 2 == 0
+    }
+    #expect(even == Set.from([2, 4]) && asked == 5 && numbers.count == 5)
+    #expect(numbers.filter { _ in false }.isEmpty && numbers.filter { _ in true } == numbers)
+    let names = Set.from(["Ada", "", "Lin"]).filter { name in !name.isEmpty }
+    #expect(names.toArray().sorted() == ["Ada", "Lin"])
+    let none: Set<Int> = Set()
+    #expect(none.filter { _ in true }.isEmpty)
+}

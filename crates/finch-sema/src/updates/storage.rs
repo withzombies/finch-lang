@@ -46,7 +46,7 @@ pub fn keeps_old(
     foreign_key(key, declarations)
         .map(KeepsOld::Key)
         .or_else(|| {
-            (kind == UpdateKind::DictMerge
+            (matches!(kind, UpdateKind::DictMerge | UpdateKind::DictCombine)
                 && release_runs_code(collection, declarations, &mut HashSet::new()))
             .then_some(KeepsOld::Values)
         })

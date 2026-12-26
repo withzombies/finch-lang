@@ -426,7 +426,7 @@ A trait is split only if a real type has one half without the other. `Equatable`
 ## Plan
 
 0. **Updates in place for library types,** and then the traits for `[]`, literals and `+`. Steps 3 to 6 wait for them, and what they say about native code is then looked at again.
-1. **Small additions:** `merging` with a rule, `Set.filter`, `min` and `max`. Remove `Stack`, `Counter`, `MultiMap` and the doubled functions.
+1. **Small additions:** `merging` with a rule, `Set.filter`, `min` and `max`. Remove `Stack`, `Counter`, `MultiMap` and the doubled functions. *Done.*
 2. **The changing order.** Early, because every later test then runs with it. Repair the tests that it breaks.
 3. **`Container`** and **`DefaultDict`** over the existing update of an entry. Then look at the single lookup.
 4. **`Deque`** with its native ring. Remove `Queue` and `mem.RingBuffer`, and tell the authors of `finch-wisps` which places can use it.

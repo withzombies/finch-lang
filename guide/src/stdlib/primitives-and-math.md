@@ -22,7 +22,7 @@ Finch's primitive types are stack-allocated value types that conform to `Send`. 
 All these types support `Equatable`, `Debug` and `Send`. The remaining
 traits depend on the operation.
 
-- **Ordering.** Integers and `Float64` implement `Comparable`.
+- **Ordering.** `Bool`, integers and `Float64` implement `Comparable`. `false` comes before `true`.
 - **Dictionary keys and sets.** Every type above except `Float64` is `Hashable`.
 - **Text and codecs.** Every type above except `Void` implements `Display`, `Encode` and `Decode`.
 

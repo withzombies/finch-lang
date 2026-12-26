@@ -1517,11 +1517,36 @@ func check(_ item: Ticket?, _ scalar: UnicodeScalar, _ result: StartupError<Stri
     }
     for source in [
         "func bad<T>(_ x: T) -> Bool { x < x }",
-        "func bad(_ x: Bool) -> Bool { x < false }",
-        "func bad(_ x: Bool) -> [Bool] { [x].sorted() }",
+        "func bad(_ x: [Int: Int]) -> Bool { x < x }",
+        "func bad(_ x: Set<Int>) -> [Set<Int>] { [x].sorted() }",
+        "struct Ticket { let rank: Int } func bad(_ x: Ticket) -> Bool { (1, x) < (2, x) }",
+        "struct Ticket { let rank: Int } func bad(_ x: Ticket) -> Ticket? { [x].min() }",
+        "struct Ticket { let rank: Int } func bad(_ x: [Ticket?]) -> Ticket?? { x.max() }",
+        "struct Ticket { let rank: Int } func bad(_ x: [Ticket]) -> [Ticket] { x.sorted(byKey: { t in t }) }",
+        "func bad<T>(_ x: [T]) -> [[T]] { [x].sorted() }",
     ] {
         assert_reject(source, "Comparable");
     }
+}
+
+#[test]
+fn accept_an_order_of_parts_that_have_one() {
+    assert_ok(
+        r#"
+func least<T: Comparable>(_ items: [T]) -> T? { items.sorted().first }
+func nested<T: Comparable>(_ a: [(T, Bool)?], _ b: [(T, Bool)?]) -> Bool { a < b }
+func check(_ on: Bool, _ name: String?) {
+    _ = on < false
+    _ = least([(1, "b"), (1, "a")])
+    let rows: [(Int, Bool)?] = [.some((1, on)), nil]
+    _ = nested(rows, rows)
+    _ = [name, nil].max()
+    _ = (1, "a")...(2, "b")
+    let seats: Set<(Int, String)> = Set.from([(4, "A")])
+    let _: [(Int, String): Bool] = [(4, "A"): seats.contains((4, "A"))]
+}
+"#,
+    );
 }
 
 #[test]
@@ -1529,6 +1554,7 @@ fn reject_unhashable_keys_where_the_collection_is_introduced() {
     for source in [
         "func bad() { _ = [2.5: 1] }",
         "func bad() { _ = Set.from([0.0 / 0.0]) }",
+        "func bad() { _ = Set.from([(1, 2.5)]) }",
         "class Token { let n: Int } func bad() { let _: [Token: Int] = [:] }",
         "struct Key: Equatable { let n: Int } func bad(_ k: Key) { _ = [k: 2] }",
         "func bad<T>(_ t: T) { _ = [t: 1] }",

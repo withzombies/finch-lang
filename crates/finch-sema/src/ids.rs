@@ -446,6 +446,9 @@ well_known! {
     ArrayCursorInMethod = 264,
     ArrayBufferMethod = 265,
     ArrayLatestMethod = 266,
+    ArraySortedByKeyMethod = 267,
+    ArrayMinMethod = 268,
+    ArrayMaxMethod = 269,
 
     // ---- Dictionary<K, V> / Map<K, V> methods ----
     DictContainsKeyMethod = 270,
@@ -456,6 +459,7 @@ well_known! {
     DictFilterMethod = 275,
     DictKeysMethod = 276,
     DictValuesMethod = 277,
+    DictMergingCombineMethod = 278,
 
     // ---- Set<T> methods ----
     SetContainsMethod = 285,
@@ -469,6 +473,7 @@ well_known! {
     SetIsSupersetOfMethod = 293,
     SetIsDisjointWithMethod = 294,
     SetToArrayMethod = 295,
+    SetFilterMethod = 296,
 
     // ---- Numeric methods ----
     IntCheckedDivMethod = 305,

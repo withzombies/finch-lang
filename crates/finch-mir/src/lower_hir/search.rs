@@ -6,6 +6,7 @@ use finch_abi::{builtins::BuiltinId, symbols};
 use finch_diagnostics::Span;
 use finch_sema::{HirExpr, Ty, WellKnown};
 
+use super::builtins::Order;
 use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 use crate::ir::{
@@ -738,7 +739,10 @@ impl Scan<'_, '_, '_> {
                     MirType::String,
                 ))
             }
-            Search::Sort => self.f.emit_sorted(out, &Ty::String, callback, span),
+            Search::Sort => {
+                let order = callback.map_or(Order::Natural(&Ty::String), Order::Before);
+                self.f.emit_sorted(out, MirType::String, order, span)
+            }
             _ => Operand::move_local(out),
         }
     }

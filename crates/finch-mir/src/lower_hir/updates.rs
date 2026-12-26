@@ -12,6 +12,7 @@ use finch_sema::hir::HirStringPart;
 use finch_sema::updates::{Operands, UpdateKind};
 
 use super::fn_lower::FnLowerer;
+use super::types::OPT_SOME_TAG;
 use crate::ir::{BinaryOp, LocalId, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
@@ -28,6 +29,7 @@ impl FnLowerer<'_, '_> {
         let Some((old, args)) = self.save_update_inputs(receiver, ty, operands, span) else {
             return Operand::const_void();
         };
+        let (kind, args) = self.run_callbacks(kind, old, args, span);
         Operand::move_local(self.apply_update(kind, old, &args, span))
     }
 
@@ -50,6 +52,71 @@ impl FnLowerer<'_, '_> {
         }
         let old = self.save_operand(receiver, ty, span);
         Some((old, self.save_operands(operands, span)?))
+    }
+
+    /// Call the closures of an update while the old value is still complete.
+    /// What remains to be applied runs no user code and cannot be cancelled.
+    pub(super) fn run_callbacks(
+        &mut self,
+        kind: UpdateKind,
+        old: LocalId,
+        args: Vec<LocalId>,
+        span: Span,
+    ) -> (UpdateKind, Vec<LocalId>) {
+        match (kind, args.as_slice()) {
+            (UpdateKind::DictCombine, &[more, combine]) => {
+                let decided = self.combine_entries(old, more, combine, span);
+                (UpdateKind::DictMerge, vec![decided])
+            }
+            _ => (kind, args),
+        }
+    }
+
+    /// The entries of `more`, where a key that `old` has too gets the value
+    /// that `combine` returns for both.
+    fn combine_entries(
+        &mut self,
+        old: LocalId,
+        more: LocalId,
+        combine: LocalId,
+        span: Span,
+    ) -> LocalId {
+        let ty = self.b.func().locals[more.index()].ty.clone();
+        let MirType::Dict(key_ty, value_ty) = ty.clone() else {
+            self.emit_internal_error("expected a dictionary to merge", span);
+            return more;
+        };
+        let keys = vec![Operand::copy_local(more)];
+        let keys_ty = MirType::array((*key_ty).clone());
+        let keys = self
+            .b
+            .runtime_value(symbols::RT_DICT_KEYS_ARRAY, keys, keys_ty, span);
+        let decided = self.reopen(more, span);
+        let count = self.b.array_length(keys, span);
+        let scan = self.b.count(Operand::const_i64(0), count, span);
+        let key = self.b.array_item(keys, scan.index, *key_ty, span);
+        let present = self.dict_value(&Place::local(old), key, span);
+        let (both, next) = self.b.branch_on_tag(present, OPT_SOME_TAG, span);
+        self.b.switch_to_block(both);
+        let added = self.dict_value(&Place::local(decided), key, span);
+        let args = [present, added]
+            .map(|found| self.take_payload(found, OPT_SOME_TAG, (*value_ty).clone(), span));
+        let value = self.b.new_temp((*value_ty).clone(), None, span);
+        self.call_closure_into(combine, args.into(), Some(value), span);
+        let entry = [
+            Operand::copy_local(decided),
+            Operand::move_local(key),
+            Operand::move_local(value),
+            Operand::NULL,
+        ];
+        let updated = self
+            .b
+            .runtime_value(symbols::RT_DICT_INSERT, entry.into(), ty, span);
+        self.b.set(decided, Operand::move_local(updated), span);
+        self.b.goto(next, span);
+        self.b.switch_to_block(next);
+        self.finish_indexed_loop(scan, span);
+        decided
     }
 
     pub(super) fn save_operand(&mut self, value: Operand, ty: MirType, span: Span) -> LocalId {
@@ -252,17 +319,26 @@ impl FnLowerer<'_, '_> {
         }
         match (kind, args) {
             (UpdateKind::ArrayReplace, &[at, _]) | (UpdateKind::ArrayRemove, &[at]) => {
-                Some(self.array_element(old, at, span))
+                self.displaced_element(old, at, span)
             }
             (UpdateKind::ArrayRemoveFirst | UpdateKind::ArrayRemoveLast, []) => {
                 let at = self.end_index(kind, old, span);
-                Some(self.array_element(old, at, span))
+                self.displaced_element(old, at, span)
             }
             (UpdateKind::DictInsert, &[_, key]) | (UpdateKind::DictRemove, &[key]) => {
                 Some(self.dict_value(&Place::local(old), key, span))
             }
             _ => None,
         }
+    }
+
+    fn displaced_element(&mut self, array: LocalId, at: LocalId, span: Span) -> Option<LocalId> {
+        let MirType::Array(element) = self.b.func().locals[array.index()].ty.clone() else {
+            self.emit_internal_error("expected an array", span);
+            return None;
+        };
+        let optional = self.ctx.ensure_optional_mir(&element);
+        Some(self.array_element(array, at, optional, span))
     }
 
     /// The value stored for `key`, as an optional with its own claim.

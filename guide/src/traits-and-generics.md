@@ -747,7 +747,7 @@ Key synthesis rules:
 - **Core standard library traits** you will implement or derive frequently:
   - `Equatable` (`equals(_:) -> Bool`, powers `==` and `!=`)
   - `Hashable: Equatable` (`hash(into: Hasher)`)
-  - `Comparable: Equatable` (`compare(to:) -> Ordering`, powers `<`, `<=`, `>`, `>=`, and `.sorted()`)
+  - `Comparable: Equatable` (`compare(to:) -> Ordering`, powers `<`, `<=`, `>`, `>=`, `sorted()`, `min()` and `max()`)
   - `Additive`, `Signed`, `Multiplicative` and `Divisible` (power `+`, `-`, `*`, `/` and `%`, see [arithmetic operators](#arithmetic-operators))
   - `Display` (`description() -> String`)
   - `Debug` (`debugDescription() -> String`)

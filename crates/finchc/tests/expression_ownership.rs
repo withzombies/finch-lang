@@ -1587,6 +1587,7 @@ fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&s
     }
     let source = format!(
         "import sync\nclass Item {{ let n: Int }}\ntypealias V = {ty}\n\
+         func sum(_ a: Int, _ b: Int) -> Int {{ a + b }}\n\
          class Field {{ var v: V }}\n\
          struct Part {{ let id: Int\n    let v: V }}\n\
          class Holder {{ var part: Part }}\n\
@@ -1634,6 +1635,7 @@ fn dictionary_updates_do_not_copy_in_any_place() {
             ("OLD.inserting(i, forKey: i + SIZE)", 1),
             ("OLD.removing(i)", -1),
             ("OLD.merging([i + SIZE: 1])", 1),
+            ("OLD.merging([i + SIZE: 1, i: 2], sum)", 1),
         ],
     );
 }
@@ -2188,4 +2190,161 @@ func main() {
 "#;
     // 20 + 9 + 10 + 6 + 11 + 11 in the loop, and 1 in `order`.
     check_both("unused_tail", source, "1\n68\n");
+}
+
+/// A closure that decides between two values runs before the dictionary gives
+/// up its storage. A copy in every round would exceed the time limit.
+#[test]
+fn merging_with_a_rule_updates_in_place() {
+    let source = r#"
+class Totals {
+    var counts: [Int: Int] = [:]
+    var parts: [[Int: Int]] = []
+    var byName: [String: [Int: Int]] = [:]
+}
+func main() {
+    var big: [Int: Int] = [:]
+    for i in 0..<100_000 { big[i] = i }
+    let totals = Totals(counts: big, parts: [big], byName: ["a": big])
+    var local = big
+    var calls = 0
+    for i in 0..<10_000 {
+        let more = [i: 1, i + 100_000: 2]
+        totals.counts = totals.counts.merging(more) { old, new in
+            calls += 1
+            return old + new
+        }
+        totals.parts[0] = totals.parts[0].merging(more) { old, new in old - new }
+        totals.byName["a"] = (totals.byName["a"] ?? [:]).merging(more) { old, new in old * new }
+        local = local.merging(more) { _, new in new }
+    }
+    print(f"{calls} {totals.counts.count} {totals.counts[9]!r} {totals.parts[0][9]!r}")
+    print(f"{(totals.byName["a"] ?? [:]).count} {local[9]!r} {big[9]!r} {big.count}")
+}
+"#;
+    let expected = "10000 110000 some(10) some(8)\n110000 some(1) some(9) 100000\n";
+    check_runs("merge_growth", source, expected, |binary| {
+        let mut limited = Command::new("sh");
+        limited
+            .args(["-c", "ulimit -t 10 && exec \"$0\""])
+            .arg(binary);
+        limited
+    });
+}
+
+/// Every closure sees the old value complete. One that is stopped stores
+/// nothing, and each object is released once.
+#[test]
+fn stopped_closures_of_collection_methods_leave_everything_as_it_was() {
+    let source = r#"
+import sync
+import tasks
+import time
+let made = Atomic(0)
+let dropped = Atomic(0)
+class Token { let n: Int }
+impl Drop for Token { func drop() { _ = dropped.add(1) } }
+func token(_ n: Int) -> Token {
+    _ = made.add(1)
+    return Token(n: n)
+}
+class Shop {
+    var stock: [String: Token] = [:]
+    var lists: [String: [Int]] = [:]
+}
+func pausing(_ calls: Atomic<Int>) {
+    if calls.add(1) == 2 { tasks.sleep(time.Duration.seconds(60)) }
+}
+func stopped(_ body: (Atomic<Int>) -> Int) -> Bool {
+    let calls = Atomic(0)
+    let result = tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Never> in .ok(body(calls)) }
+    return result.isErr && calls.read() == 2
+}
+func run() {
+    let shop = Shop()
+    for name in ["a", "b", "c"] {
+        shop.stock[name] = token(1)
+        shop.lists[name] = [1]
+    }
+    let names = Set.from(["a", "b", "c"])
+    let tokens = [token(3), token(1), token(2)]
+    print(stopped { calls in
+        shop.stock = shop.stock.merging(["a": token(2), "b": token(2), "c": token(2)]) { old, new in
+            precondition(shop.stock.count == 3)
+            pausing(calls)
+            return if old.n > new.n { old } else { token(old.n + new.n) }
+        }
+        return 1
+    })
+    print(stopped { calls in
+        shop.lists = shop.lists.merging(["a": [2], "b": [2], "c": [2]]) { old, new in
+            pausing(calls)
+            return old + new
+        }
+        return 1
+    })
+    print(stopped { calls in names.filter { _ in
+        pausing(calls)
+        return true
+    }.count })
+    print(stopped { calls in tokens.sorted(byKey: { token in
+        pausing(calls)
+        return token.n
+    }).count })
+    print(shop.stock.values().allSatisfy { token in token.n == 1 })
+    print(shop.lists.values() == [[1], [1], [1]])
+    shop.stock = shop.stock.merging(["a": token(5), "z": token(6)]) { old, new in token(old.n + new.n) }
+    print(shop.stock.values().map { token in token.n }.sorted().map { n in f"{n}" }.join(" "))
+    print(tokens.sorted(byKey: { token in (token.n > 1, 0 - token.n) }).map { token in f"{token.n}" }.join(" "))
+}
+func main() {
+    run()
+    print(made.read() - dropped.read())
+}
+"#;
+    let expected = "true\ntrue\ntrue\ntrue\ntrue\ntrue\n1 1 6 6\n1 3 2\n0\n";
+    check_both("stopped_closures", source, expected);
+}
+
+/// The order of nested values calls `compare(to:)` for the parts, which can
+/// be stopped, and compares no part after the first difference.
+#[test]
+fn an_order_of_parts_stops_at_the_first_difference() {
+    let source = r#"
+import sync
+import tasks
+import time
+let compared = Atomic(0)
+class Grade { let n: Int }
+impl Equatable for Grade { func equals(_ other: Grade) -> Bool { self.n == other.n } }
+impl Comparable for Grade {
+    func compare(to other: Grade) -> Ordering {
+        if compared.add(1) == 1_000 { tasks.sleep(time.Duration.seconds(60)) }
+        return self.n.compare(to: other.n)
+    }
+}
+func calls(_ body: () -> Bool) {
+    let before = compared.read()
+    let result = body()
+    print(f"{result} {compared.read() - before}")
+}
+func main() {
+    let (low, high) = (Grade(n: 1), Grade(n: 2))
+    calls { (low, high) < (high, low) }
+    calls { (low, high) > (low, low) }
+    calls { [low, low, low] <= [low, low] }
+    calls { ("a", low) < ("b", low) }
+    let some: Grade? = .some(low)
+    let none: Grade? = nil
+    calls { none < some }
+    calls { some >= .some(low) }
+    let rows = (0..<600).stream().map { n in (Grade(n: 0), [Grade(n: 600 - n)]) }.toArray()
+    let result = tasks.withTimeout(time.Duration.milliseconds(200)) { () -> Result<Int, Never> in
+        .ok(rows.sorted().count)
+    }
+    print(result.isErr && compared.read() == 1_000)
+}
+"#;
+    let expected = "true 1\ntrue 2\nfalse 2\ntrue 0\ntrue 0\ntrue 1\ntrue\n";
+    check_both("nested_order", source, expected);
 }

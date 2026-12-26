@@ -64,7 +64,7 @@ also compare generated inputs against independent implementations.
 | [`strings`](strings.finch) | Go, CPython, Rust | Cuts at the ends, exact matching, incomplete UTF-8 |
 | [`fmt`](fmt.finch) | CPython, Rust, Go | Unicode fill, odd center padding, truncation |
 | [`regex`](regex.finch) | Rust regex, CPython, Go | UTF-8 offsets, absent captures, limited splits |
-| [`collections`](collections.finch) | CPython, Go, Swift Algorithms | Search boundaries, chunk snapshots, stable grouping |
+| [`collections`](collections.finch) | CPython, Go, Swift Algorithms | Search boundaries, chunk snapshots, stable grouping, merging with a rule, order by key |
 | [`iter`](iter.finch) | CPython, Rust, Swift Algorithms | Combination order, zip consumption, lazy chaining |
 | [`ranges`](ranges.finch) | Swift Algorithms, range-v3, Rust | Whole windows, partial chunks, stepping a live iterator |
 

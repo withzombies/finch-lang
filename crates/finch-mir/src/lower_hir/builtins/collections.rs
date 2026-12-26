@@ -10,8 +10,9 @@ use finch_sema::{HirExpr, Ty, WellKnown};
 
 use super::super::fn_lower::FnLowerer;
 use super::super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
+use super::Order;
 use crate::emit::CountLoop;
-use crate::ir::{AggregateKind, BinaryOp, LocalId, MirType, Operand, Place, Rvalue};
+use crate::ir::{AggregateKind, BinaryOp, EnumId, LocalId, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
     /// Save the receiver before evaluating any argument.
@@ -215,12 +216,21 @@ impl FnLowerer<'_, '_> {
             }
             ArraySortedMethod | ArraySortedByMethod => {
                 let order = match args {
-                    [order] => Some(self.save_expr(order)?),
-                    _ => None,
+                    [order] => Order::Before(self.save_expr(order)?),
+                    _ => Order::Natural(element),
                 };
-                return Some(self.emit_sorted(array, element, order, span));
+                return Some(self.emit_sorted(array, item_ty, order, span));
             }
-            ArrayGetMethod => self.array_element(array, position?, span),
+            ArraySortedByKeyMethod => {
+                return self.sort_by_key(array, item_ty, args.first()?, span);
+            }
+            ArrayMinMethod | ArrayMaxMethod => {
+                self.lower_extreme(wk == ArrayMinMethod, array, item_ty, element, span)
+            }
+            ArrayGetMethod => {
+                let optional = self.ctx.ensure_optional_enum(element);
+                self.array_element(array, position?, optional, span)
+            }
             ArraySliceMethod => self.lower_array_slice(array, position?, ret_ty, span),
             _ => {
                 self.emit_internal_error(format!("no lowering for {wk:?}"), span);
@@ -228,6 +238,85 @@ impl FnLowerer<'_, '_> {
             }
         };
         Some(Operand::move_local(result))
+    }
+
+    /// Pair each element with its key, sort the pairs and keep the elements.
+    fn sort_by_key(
+        &mut self,
+        array: LocalId,
+        item_ty: MirType,
+        key: &HirExpr,
+        span: Span,
+    ) -> Option<Operand> {
+        let Ty::Fn { ret, .. } = self.resolve_ty(&key.ty) else {
+            self.emit_internal_error("expected a closure for the key", span);
+            return None;
+        };
+        let callback = self.save_expr(key)?;
+        let pair = MirType::Tuple(vec![self.ctx.lower_ty(&ret), item_ty.clone()]);
+        let len = self.b.array_length(array, span);
+        let pairs = self.buffer_with_capacity(
+            symbols::RT_ARRAY_NEW,
+            MirType::array(pair.clone()),
+            Operand::copy_local(len),
+            span,
+        );
+        self.each(array, item_ty.clone(), span, |f, _, item| {
+            let key = f.call_closure(callback, vec![Operand::copy_local(item)], span)?;
+            let value = Rvalue::Aggregate {
+                kind: AggregateKind::Tuple,
+                operands: vec![Operand::move_local(key), Operand::move_local(item)],
+            };
+            let value = f.b.compute(pair.clone(), value, span);
+            f.push_array_item(pairs, Operand::move_local(value), span);
+            Some(())
+        })?;
+        let sorted = self.emit_sorted(pairs, pair.clone(), Order::First(&ret), span);
+        let sorted = self.b.save(sorted, MirType::array(pair.clone()), span);
+        let result = self.buffer_with_capacity(
+            symbols::RT_ARRAY_NEW,
+            MirType::array(item_ty),
+            Operand::move_local(len),
+            span,
+        );
+        self.each(sorted, pair, span, |f, _, pair| {
+            f.push_array_item(result, Operand::field(pair, 1), span);
+            Some(())
+        })?;
+        Some(Operand::move_local(result))
+    }
+
+    /// The first of the smallest or largest elements. An empty array has no
+    /// element 0, so the result is `nil`.
+    fn lower_extreme(
+        &mut self,
+        smallest: bool,
+        array: LocalId,
+        item_ty: MirType,
+        element: &Ty,
+        span: Span,
+    ) -> LocalId {
+        let best = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.set(best, Operand::const_i64(0), span);
+        let len = self.b.array_length(array, span);
+        let scan = self.b.count(Operand::const_i64(1), len, span);
+        let [candidate, held] = [scan.index, best].map(|index| {
+            let item = self.b.array_item(array, index, item_ty.clone(), span);
+            Operand::move_local(item)
+        });
+        let better = if smallest {
+            self.ordered_before(element, candidate, held, span)
+        } else {
+            self.ordered_before(element, held, candidate, span)
+        };
+        let (replace, next) = self.b.fork(better, span);
+        self.b.switch_to_block(replace);
+        self.b.set(best, Operand::copy_local(scan.index), span);
+        self.b.goto(next, span);
+        self.b.switch_to_block(next);
+        self.finish_indexed_loop(scan, span);
+        let optional = self.ctx.ensure_optional_enum(element);
+        self.array_element(array, best, optional, span)
     }
 
     /// Pass one element to a callback and append what it selects.
@@ -323,6 +412,7 @@ impl FnLowerer<'_, '_> {
         &mut self,
         array: LocalId,
         idx: LocalId,
+        optional: EnumId,
         span: Span,
     ) -> LocalId {
         let len = self.b.array_length(array, span);
@@ -343,7 +433,6 @@ impl FnLowerer<'_, '_> {
             MirType::Array(element) => (**element).clone(),
             other => other.clone(),
         };
-        let optional = self.ctx.ensure_optional_mir(&element);
         let out = self.b.new_temp(MirType::Enum(optional), None, span);
         let (some, none) = self.b.fork(valid, span);
         let done = self.b.new_block();
@@ -431,10 +520,46 @@ impl FnLowerer<'_, '_> {
         Some(Operand::move_local(out))
     }
 
-    /// `mapValues` and `filter`
-    pub(super) fn lower_dict_transform(
+    /// The members of a set or the entries of a dictionary that pass a test.
+    pub(super) fn lower_table_filter(
         &mut self,
-        wk: WellKnown,
+        (table, source): (Operand, &Ty),
+        args: &[HirExpr],
+        span: Span,
+    ) -> Option<Operand> {
+        let ty = self.ctx.lower_ty(source);
+        let (key_ty, value_ty, insert) = match ty.clone() {
+            MirType::Set(key) => (*key, None, symbols::RT_SET_INSERT),
+            MirType::Dict(key, value) => (*key, Some(*value), symbols::RT_DICT_INSERT),
+            _ => {
+                self.emit_internal_error("expected a dictionary or a set", span);
+                return None;
+            }
+        };
+        let table = self.b.save(table, ty.clone(), span);
+        let callback = self.save_expr(args.first()?)?;
+        let (keys, values) = self.ctx.snapshot(&mut self.b, table.into(), source, span);
+        let result = self.empty_buffer(ty, span);
+        self.each(keys, key_ty, span, |f, scan, key| {
+            let value = values.zip(value_ty);
+            let value = value.map(|(values, ty)| f.b.array_item(values, scan.index, ty, span));
+            let entry: Vec<_> = std::iter::once(key)
+                .chain(value)
+                .map(Operand::copy_local)
+                .collect();
+            let keep = f.call_closure(callback, entry.clone(), span)?;
+            let (keeps, next) = f.b.fork(keep, span);
+            f.b.switch_to_block(keeps);
+            f.insert_into(insert, result, entry, span);
+            f.b.goto(next, span);
+            f.b.switch_to_block(next);
+            Some(())
+        })?;
+        Some(Operand::move_local(result))
+    }
+
+    pub(super) fn lower_dict_map_values(
+        &mut self,
         (dict, source): (Operand, &Ty),
         args: &[HirExpr],
         ret_ty: &Ty,
@@ -451,29 +576,15 @@ impl FnLowerer<'_, '_> {
         let (keys, Some(values)) = self.ctx.snapshot(&mut self.b, dict.into(), source, span) else {
             return None;
         };
-        let result = self.empty_buffer(ty.clone(), span);
-        if wk == WellKnown::DictMapValuesMethod {
-            // The result has the same keys, so make room for all of them.
-            let count = self.b.array_length(keys.clone(), span);
-            let room = vec![Operand::move_local(count)];
-            let made = self.b.runtime_value(symbols::RT_DICT_NEW, room, ty, span);
-            self.b.set(result, Operand::move_local(made), span);
-        }
+        // The result has the same keys, so make room for all of them.
+        let count = self.b.array_length(keys.clone(), span);
+        let count = Operand::move_local(count);
+        let result = self.buffer_with_capacity(symbols::RT_DICT_NEW, ty, count, span);
         self.each(keys, *key_ty, span, |f, scan, key| {
             let value = f.b.array_item(values, scan.index, *value_ty, span);
-            if wk == WellKnown::DictMapValuesMethod {
-                let mapped = f.call_closure(callback, vec![Operand::move_local(value)], span)?;
-                let entry = vec![Operand::move_local(key), Operand::move_local(mapped)];
-                f.insert_into(symbols::RT_DICT_INSERT, result, entry, span);
-                return Some(());
-            }
-            let entry = vec![Operand::copy_local(key), Operand::copy_local(value)];
-            let keep = f.call_closure(callback, entry.clone(), span)?;
-            let (insert, next) = f.b.fork(keep, span);
-            f.b.switch_to_block(insert);
+            let mapped = f.call_closure(callback, vec![Operand::move_local(value)], span)?;
+            let entry = vec![Operand::move_local(key), Operand::move_local(mapped)];
             f.insert_into(symbols::RT_DICT_INSERT, result, entry, span);
-            f.b.goto(next, span);
-            f.b.switch_to_block(next);
             Some(())
         })?;
         Some(Operand::move_local(result))

@@ -180,7 +180,7 @@ pub trait Hashable: Equatable {
 Feeds a value's salient components into a `Hasher` so the value can serve as a `Dictionary` key or `Set` element.
 
 - **Supertrait**: `Equatable`. Equal values must feed the same sequence of values into `hasher`.
-- **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `String` (exact UTF-8 bytes), plus `Optional<T>`, `[T]`, and `Set<T>` when their elements conform to `Hashable`. (`Float64` does **not** conform to `Hashable`.)
+- **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `String` (exact UTF-8 bytes), plus `Optional<T>`, `[T]`, `Set<T>` and tuples when their parts conform to `Hashable`. (`Float64` does **not** conform to `Hashable`.)
 - **Synthesis**: Supported on `struct` and `enum` (`: Hashable`; requires `Equatable`).
 
 Arrays hash their elements in index order. Sets with the same members
@@ -236,7 +236,7 @@ pub trait Comparable: Equatable {
 generic code a total order.
 
 - **Supertrait**: `Equatable`.
-- **Standard conformances**: All integer types, `Float64`, and `String` (lexicographic UTF-8 byte order).
+- **Standard conformances**: `Bool` (`false` first), all integer types, `Float64`, and `String` (lexicographic UTF-8 byte order), plus tuples, `Optional<T>` (`nil` first) and `[T]` when their parts conform to `Comparable`. Tuples and arrays compare part by part. An array that is the start of another one comes first.
 - **Existentials**: Not object-safe (`Self` in signature); use `<T: Comparable>`.
 
 For `Float64`, `compare(to:)` places NaNs after all numbers. Two NaNs

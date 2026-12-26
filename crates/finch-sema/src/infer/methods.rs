@@ -714,7 +714,18 @@ impl FnChecker<'_> {
         let mut subst: HashMap<TypeParamId, Ty> = HashMap::new();
 
         if let Ty::Array(elem) = rec_ty
-            && mdef == WellKnown::ArraySortedMethod.def_id()
+            && let Some(help) = match WellKnown::from_def_id(mdef) {
+                Some(WellKnown::ArraySortedMethod) => Some(
+                    "implement Comparable, or pass a key to `sorted(byKey:)` or a predicate to `sorted(by:)`",
+                ),
+                Some(WellKnown::ArrayMinMethod) => {
+                    Some("implement Comparable or compare a key with `collections.minByKey`")
+                }
+                Some(WellKnown::ArrayMaxMethod) => {
+                    Some("implement Comparable or compare a key with `collections.maxByKey`")
+                }
+                _ => None,
+            }
             && !satisfies_trait(
                 self.ctx,
                 elem,
@@ -724,12 +735,13 @@ impl FnChecker<'_> {
         {
             self.bag.emit(
                 Diagnostic::error(format!(
-                    "sorted() requires elements conforming to `Comparable`, found `{}`",
+                    "{}() requires elements conforming to `Comparable`, found `{}`",
+                    sig.name,
                     self.ctx.display_ty(elem)
                 ))
                 .with_code("E0371")
                 .with_primary_label(hrec.span, "these elements have no default order")
-                .with_help("implement Comparable or pass a predicate to `sorted(by:)`"),
+                .with_help(help),
             );
         }
         if let Ty::Array(elem) = rec_ty

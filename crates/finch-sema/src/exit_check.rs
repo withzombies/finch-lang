@@ -286,7 +286,12 @@ impl<'a> Effects<'a> {
             && receiver.is_some_and(|ty| {
                 matches!(
                     ty,
-                    Ty::Array(_) | Ty::Dict(..) | Ty::Optional(_) | Ty::Result { .. } | Ty::String
+                    Ty::Array(_)
+                        | Ty::Dict(..)
+                        | Ty::Set(_)
+                        | Ty::Optional(_)
+                        | Ty::Result { .. }
+                        | Ty::String
                 ) || ty.nominal_def() == Some(Utf8View.def_id())
             })
         {
@@ -310,6 +315,7 @@ impl<'a> Effects<'a> {
                 | DictRemovingMethod
                 | DictInsertingForKeyMethod
                 | DictMergingMethod
+                | DictMergingCombineMethod
                 | DictMapValuesMethod
                 | DictFilterMethod,
                 Some(Ty::Dict(key, _)),
@@ -327,7 +333,8 @@ impl<'a> Effects<'a> {
                 | SetSymmetricDifferenceMethod
                 | SetIsSubsetOfMethod
                 | SetIsSupersetOfMethod
-                | SetIsDisjointWithMethod,
+                | SetIsDisjointWithMethod
+                | SetFilterMethod,
                 Some(Ty::Set(key)),
                 _,
             ) => {
@@ -336,8 +343,13 @@ impl<'a> Effects<'a> {
             (RangeContainsMethod | ClosedRangeContainsMethod, _, [value]) => {
                 self.witness(&value.ty, ComparableCompareMethod);
             }
-            (ArraySortedMethod, Some(Ty::Array(item)), _) => {
+            (ArraySortedMethod | ArrayMinMethod | ArrayMaxMethod, Some(Ty::Array(item)), _) => {
                 self.witness(item, ComparableCompareMethod)
+            }
+            (ArraySortedByKeyMethod, _, [key]) => {
+                if let Ty::Fn { ret, .. } = &key.ty {
+                    self.witness(ret, ComparableCompareMethod);
+                }
             }
             (
                 ArrayContainsMethod

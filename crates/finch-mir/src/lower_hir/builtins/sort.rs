@@ -4,40 +4,48 @@
 
 use super::{BinaryOp, BlockId, FnLowerer, LocalId, MirType, Operand, Place, Rvalue, Span, Ty};
 
+/// What decides the order of two elements.
+#[derive(Clone, Copy)]
+pub(in crate::lower_hir) enum Order<'t> {
+    /// The order of the element type itself.
+    Natural(&'t Ty),
+    /// A closure that returns whether its first argument comes first.
+    Before(LocalId),
+    /// The elements are pairs, and only the first part of each counts.
+    First(&'t Ty),
+}
+
 impl FnLowerer<'_, '_> {
     pub(in crate::lower_hir) fn emit_sorted(
         &mut self,
         source: LocalId,
-        element: &Ty,
-        comparator: Option<LocalId>,
+        item_ty: MirType,
+        order: Order<'_>,
         span: Span,
     ) -> Operand {
-        let item_ty = self.ctx.lower_ty(element);
         let length = self.b.array_length(source, span);
         Sort {
             f: self,
             source,
             length,
-            element,
             item_ty,
-            comparator,
+            order,
             span,
         }
         .emit()
     }
 }
 
-struct Sort<'b, 'a, 'pkg> {
+struct Sort<'b, 'a, 'pkg, 't> {
     f: &'b mut FnLowerer<'a, 'pkg>,
     source: LocalId,
     length: LocalId,
-    element: &'b Ty,
     item_ty: MirType,
-    comparator: Option<LocalId>,
+    order: Order<'t>,
     span: Span,
 }
 
-impl Sort<'_, '_, '_> {
+impl Sort<'_, '_, '_, '_> {
     fn emit(&mut self) -> Operand {
         let span = self.span;
         let merge = self.f.b.new_block();
@@ -101,7 +109,7 @@ impl Sort<'_, '_, '_> {
     }
 
     fn is_scalar_sort(&self) -> bool {
-        self.comparator.is_none() && self.element.has_scalar_equality()
+        matches!(self.order, Order::Natural(element) if element.has_scalar_equality())
     }
 
     fn merge_pass(&mut self, dest: LocalId, width: LocalId, limit: LocalId) {
@@ -162,22 +170,24 @@ impl Sort<'_, '_, '_> {
     }
 
     fn before(&mut self, a: LocalId, b: LocalId) -> LocalId {
-        let mut item = |i| {
-            Operand::move_local(self.f.b.array_item(
-                self.source,
-                i,
-                self.item_ty.clone(),
-                self.span,
-            ))
-        };
-        let (a, b) = (item(a), item(b));
-        if let Some(predicate) = self.comparator {
-            let test = self.f.b.new_temp(MirType::Bool, None, self.span);
-            self.f
-                .call_closure_into(predicate, vec![a, b], Some(test), self.span);
-            test
-        } else {
-            self.f.ordered_before(self.element, a, b, self.span)
+        let span = self.span;
+        let [a, b] = [a, b].map(|i| {
+            let source = self.source;
+            self.f.b.array_item(source, i, self.item_ty.clone(), span)
+        });
+        let whole = Operand::move_local;
+        match self.order {
+            Order::Before(predicate) => {
+                let test = self.f.b.new_temp(MirType::Bool, None, span);
+                let args = vec![whole(a), whole(b)];
+                self.f.call_closure_into(predicate, args, Some(test), span);
+                test
+            }
+            Order::Natural(element) => self.f.ordered_before(element, whole(a), whole(b), span),
+            Order::First(key) => {
+                let (a, b) = (Operand::field(a, 0), Operand::field(b, 0));
+                self.f.ordered_before(key, a, b, span)
+            }
         }
     }
 

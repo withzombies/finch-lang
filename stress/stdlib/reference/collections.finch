@@ -35,3 +35,40 @@ func firstAppearanceDecidesTheOrder() {
     #expect(collections.deduped(first) == first)
     #expect(collections.frequencies(input)["w"] == .some(3))
 }
+
+// https://github.com/swiftlang/swift/blob/6228f6664b2322eb531f7f50b416650618600585/validation-test/stdlib/Dictionary.swift#L625
+@Test
+func aRuleKeepsOrReplacesValuesInAMerge() {
+    var birds = [10: 1010, 20: 1020, 30: 1030]
+    let first = birds
+    birds = birds.merging([40: 2040, 50: 2050]) { _, new in new }
+    birds = birds.merging([10: 2010, 60: 2060]) { _, new in new }
+    birds = birds.merging([30: 2030, 70: 2070]) { old, _ in old }
+    #expect(birds == [10: 2010, 20: 1020, 30: 1030, 40: 2040, 50: 2050, 60: 2060, 70: 2070])
+    #expect(first == [10: 1010, 20: 1020, 30: 1030])
+    let later = birds.merging([40: 3040, 80: 3080]) { _, new in new }
+    #expect(later.count == 8 && later[40] == .some(3040) && birds[40] == .some(2040))
+}
+
+// https://github.com/swiftlang/swift/blob/6228f6664b2322eb531f7f50b416650618600585/validation-test/stdlib/Set.swift#L4159
+@Test
+func aFilterLeavesTheSetItReads() {
+    let numbers = Set.from([1010, 1020, 1030])
+    #expect(numbers.filter { n in n > 1010 } == Set.from([1020, 1030]))
+    #expect(numbers.count == 3)
+    #expect(Set<Int>().filter { n in n > 1000 }.isEmpty)
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_sort.py#L207
+@Test
+func aStableKeySortEqualsASortOfThePairs() {
+    let pairs = (0..<200).stream().map { i in ((i * 7_919 + 13) % 41, i) }.toArray()
+    #expect(pairs.sorted(byKey: { pair in pair.0 }) == pairs.sorted())
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_sort.py#L403
+@Test
+func missingPartsOfTuplesAreEqual() {
+    let pairs: [(Int?, Int)] = [(nil, 2), (.some(0), 0), (nil, 1)]
+    #expect(pairs.sorted() == [(nil, 1), (nil, 2), (.some(0), 0)])
+}

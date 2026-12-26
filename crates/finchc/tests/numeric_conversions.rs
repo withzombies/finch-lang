@@ -305,9 +305,9 @@ func main() {
     for (body, code, at) in [
         (r#"("a"..."c").contains(2)"#, "E0371", "2"),
         (
-            "(false...true).contains(true)",
+            "(Set.from([1])...Set.from([2])).contains(Set.from([1]))",
             "E0369",
-            "(false...true).contains(true)",
+            "(Set.from([1])...Set.from([2])).contains(Set.from([1]))",
         ),
     ] {
         let source = format!("func test() {{ let _ = {body} }}");

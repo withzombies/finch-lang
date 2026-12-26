@@ -90,6 +90,8 @@ standard_modules! {
         "core/option_result_tests",
         "core/collections",
         "core/collections_tests",
+        "core/combining_tests",
+        "core/order_tests",
         "core/queues",
         "core/queues_tests",
         "core/traits",

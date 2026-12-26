@@ -26,6 +26,8 @@ mod scopes;
 mod sort;
 mod streams;
 
+pub(super) use sort::Order;
+
 impl FnLowerer<'_, '_> {
     /// Lowers a `WellKnown` call with an already-evaluated optional receiver.
     pub(super) fn lower_well_known_call(
@@ -162,9 +164,8 @@ impl FnLowerer<'_, '_> {
                 Some(Operand::move_local(cursor))
             }
             DictGetDefaultMethod => self.lower_dict_get_default(value, args, ret_ty, span),
-            DictMapValuesMethod | DictFilterMethod => {
-                self.lower_dict_transform(wk, (value, &ty), args, ret_ty, span)
-            }
+            DictMapValuesMethod => self.lower_dict_map_values((value, &ty), args, ret_ty, span),
+            DictFilterMethod | SetFilterMethod => self.lower_table_filter((value, &ty), args, span),
             SetIsSupersetOfMethod => {
                 let mut operands = self.eval_all(vec![value], args)?;
                 operands.reverse();

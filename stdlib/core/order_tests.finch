@@ -1,0 +1,154 @@
+// The order of tuples, `Bool`, optionals and arrays, and what sorts by it.
+
+struct Rank: Equatable {
+    let level: Int
+}
+
+// The highest level comes first.
+impl Comparable for Rank {
+    func compare(to other: Rank) -> Ordering { other.level.compare(to: self.level) }
+}
+
+func inGeneric<T: Comparable>(_ a: T, _ b: T) -> (Ordering, Bool, Bool, Bool, Bool) {
+    (a.compare(to: b), a < b, a <= b, a > b, a >= b)
+}
+
+// `values` are in strictly ascending order.
+func expectOrder<T: Comparable>(_ values: [T]) {
+    for (i, a) in values.enumerated() {
+        for (j, b) in values.enumerated() {
+            #expect(inGeneric(a, b) == (i.compare(to: j), i < j, i <= j, i > j, i >= j))
+            #expect(inGeneric([a], [b]).0 == i.compare(to: j))
+            #expect(inGeneric((0, a), (0, b)).0 == i.compare(to: j))
+        }
+    }
+    #expect(values.reversed().sorted() == values)
+    #expect(values.min() == values.first && values.reversed().max() == values.last)
+}
+
+@Test
+func everyBuiltInTypeHasATotalOrder() {
+    expectOrder([false, true])
+    expectOrder([Int8.min, -1, 0, Int8.max])
+    expectOrder([UInt64.min, 1, UInt64.max])
+    expectOrder(["", "a", "aa", "b", "é"])
+    let numbers: [Int?] = [nil, .some(Int.min), .some(0), .some(1)]
+    expectOrder(numbers)
+    let nested: [Int??] = [nil, .some(nil), .some(.some(0))]
+    expectOrder(nested)
+    let lists: [[Int]] = [[], [1], [1, 1], [1, 2], [2], [2, 0]]
+    expectOrder(lists)
+    let deep: [[[Int]]] = [[[], []], [[], [1]], [[1]]]
+    expectOrder(deep)
+    expectOrder([(1, "a", false), (1, "a", true), (1, "b", false), (2, "", false)])
+    expectOrder([(Rank(level: 9), [1]), (Rank(level: 9), [2]), (Rank(level: 1), [])])
+    let marks: [Rank?] = [nil, .some(Rank(level: 2)), .some(Rank(level: 1))]
+    expectOrder(marks)
+}
+
+@Test
+func operatorsUseTheSameOrderWithoutAGeneric() {
+    let on = true
+    #expect(false < on && !(on < false) && on >= true && on > false)
+    let (seat, next) = ((4, "A"), (4, "B"))
+    #expect(seat < next && seat <= seat && next > seat && !(seat >= next))
+    #expect([1, 2] < [1, 2, 0] && [2] > [1, 9])
+    let missing: Int? = nil
+    #expect(missing < .some(Int.min) && missing <= nil)
+    #expect((seat...next).contains((4, "AZ")) && !(seat..<next).contains(next))
+}
+
+@Test
+func nanComesLastInsideOtherValuesToo() {
+    let nan = 0.0 / 0.0
+    let numbers = [nan, 2.0, nan, -1.0]
+    let largest = numbers.max() ?? 0.0
+    #expect(numbers.min() == .some(-1.0) && largest != largest)
+    #expect([nan, nan].min() != nil)
+    #expect((nan, 1).compare(to: (nan, 2)) == .less)
+    #expect([nan].compare(to: [1.0]) == .greater)
+    #expect((1.0, 5) < (nan, 0))
+    let sorted = [(nan, 1), (3.0, 2), (nan, 0), (-3.0, 3)].sorted()
+    #expect(sorted.map { pair in pair.1 } == [3, 2, 0, 1])
+    let byNumber = [(nan, 1), (3.0, 2), (nan, 0)].sorted(byKey: { pair in pair.0 })
+    #expect(byNumber.map { pair in pair.1 } == [2, 1, 0])
+}
+
+struct Weighed: Equatable {
+    let weight: Int
+    let name: String
+}
+
+impl Comparable for Weighed {
+    func compare(to other: Weighed) -> Ordering { self.weight.compare(to: other.weight) }
+}
+
+class Card {
+    let suit: String
+    let rank: Int
+}
+
+@Test
+func aKeyIsReadOncePerItemAndTiesKeepTheirPlaces() {
+    let cards = [
+        Card(suit: "oak", rank: 3), Card(suit: "ash", rank: 3), Card(suit: "oak", rank: 1),
+        Card(suit: "ash", rank: 2), Card(suit: "elm", rank: 3),
+    ]
+    var asked: [Int] = []
+    let byRank = cards.sorted(byKey: { card in
+        asked = asked.appending(card.rank)
+        return card.rank
+    })
+    #expect(asked == [3, 3, 1, 2, 3])
+    #expect(byRank.map { card in f"{card.suit}{card.rank}" } == ["oak1", "ash2", "oak3", "ash3", "elm3"])
+    let bySuit = cards.sorted(byKey: { card in (card.suit, card.rank) })
+    #expect(bySuit.map { card in f"{card.suit}{card.rank}" } == ["ash2", "ash3", "elm3", "oak1", "oak3"])
+    #expect(cards[0].suit == "oak")
+    let none: [Card] = []
+    #expect(none.sorted(byKey: { card in card.rank }).isEmpty)
+}
+
+@Test
+func aKeySortAgreesWithAPredicateOnManyItems() {
+    var state = 7
+    var items: [(Int, Int)] = []
+    for i in 0..<500 {
+        state = (state * 1_103 + 12_345) % 65_536
+        items = items.appending((state % 40, i))
+    }
+    let expected = items.sorted(by: { a, b in a.0 < b.0 })
+    #expect(items.sorted(byKey: { item in item.0 }) == expected)
+    #expect(items.sorted(byKey: { item in item }) == expected)
+    #expect(items.sorted() == expected)
+    #expect(items.min() == expected.first && items.max() == expected.last)
+    // The highest first, as `Rank` says.
+    let down = items.sorted(byKey: { item in Rank(level: item.0) })
+    #expect(down == items.sorted(by: { a, b in a.0 > b.0 }))
+}
+
+@Test
+func theFirstOfEqualItemsIsTheSmallestAndTheLargest() {
+    let items = [
+        Weighed(weight: 2, name: "a"), Weighed(weight: 1, name: "b"),
+        Weighed(weight: 1, name: "c"), Weighed(weight: 2, name: "d"),
+    ]
+    #expect(items.min()?.name == .some("b") && items.max()?.name == .some("a"))
+    let empty: [Int] = []
+    #expect(empty.min() == nil && empty.max() == nil && [4].min() == [4].max())
+    let gaps: [Int?] = [.some(1), nil]
+    #expect(gaps.min() == .some(nil) && gaps.max() == .some(.some(1)))
+}
+
+@Test
+func tuplesAreKeys() {
+    var seats: [(Int, String): String] = [(4, "A"): "Ada"]
+    seats[(4, "B")] = "Lin"
+    seats[(4, "A")] = "Zoe"
+    #expect(seats.count == 2 && seats[(4, "A")] == .some("Zoe") && seats[(5, "A")] == nil)
+    let nested = Set.from([((1, true), [2]), ((1, true), [2]), ((1, false), [2])])
+    #expect(nested.count == 2 && nested.contains(((1, false), [2])))
+    let swapped = [Hasher(), Hasher()]
+    swapped[0].combine((1, 2))
+    swapped[1].combine((2, 1))
+    #expect(swapped[0].finish() != swapped[1].finish())
+}

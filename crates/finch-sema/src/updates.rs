@@ -31,6 +31,8 @@ pub enum UpdateKind {
     DictInsert,
     DictRemove,
     DictMerge,
+    /// A merge with a closure for the keys on both sides.
+    DictCombine,
     SetInsert,
     SetRemove,
     SetUnion,
@@ -53,6 +55,7 @@ impl UpdateKind {
             WellKnown::DictInsertingForKeyMethod => Self::DictInsert,
             WellKnown::DictRemovingMethod => Self::DictRemove,
             WellKnown::DictMergingMethod => Self::DictMerge,
+            WellKnown::DictMergingCombineMethod => Self::DictCombine,
             WellKnown::SetInsertingMethod => Self::SetInsert,
             WellKnown::SetRemovingMethod => Self::SetRemove,
             WellKnown::SetUnionMethod => Self::SetUnion,
@@ -77,6 +80,7 @@ impl UpdateKind {
             Self::DictInsert
             | Self::DictRemove
             | Self::DictMerge
+            | Self::DictCombine
             | Self::SetInsert
             | Self::SetRemove
             | Self::SetUnion

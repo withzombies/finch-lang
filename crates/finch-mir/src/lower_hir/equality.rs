@@ -1,6 +1,6 @@
-//! Equality and ordering of standard value types. Inspect an enum payload
-//! only after both tags agree. Snapshot only the left side of unordered
-//! collections and look up its keys in the right side.
+//! Equality of standard value types. Inspect an enum payload only after both
+//! tags agree. Snapshot only the left side of unordered collections and look
+//! up its keys in the right side.
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
@@ -8,7 +8,7 @@ use finch_sema::{Ty, WellKnown};
 
 use super::LowerCtx;
 use super::fn_lower::FnLowerer;
-use super::types::{OPT_SOME_TAG, ORDER_EQUAL_TAG, ORDER_GREATER_TAG, ORDER_LESS_TAG};
+use super::types::OPT_SOME_TAG;
 use crate::builder::MirBuilder;
 use crate::ir::{BinaryOp, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
 
@@ -39,156 +39,6 @@ impl FnLowerer<'_, '_> {
         self.release_snapshot(left, &mty, span);
         self.release_snapshot(right, &mty, span);
         eq
-    }
-
-    /// Collection order is total, including NaNs. Relational operators on
-    /// floating-point values retain their ordinary IEEE behavior.
-    pub(super) fn ordered_before(
-        &mut self,
-        ty: &Ty,
-        lhs: Operand,
-        rhs: Operand,
-        span: Span,
-    ) -> LocalId {
-        if *ty == Ty::Float64
-            && let Some(order) = self.builtin_ordering(ty, &lhs, &rhs, span)
-        {
-            return self.ordering_test(order, BinaryOp::Lt, span);
-        }
-        self.relation(BinaryOp::Lt, ty, lhs, rhs, span)
-    }
-
-    pub(super) fn relation(
-        &mut self,
-        op: BinaryOp,
-        ty: &Ty,
-        lhs: Operand,
-        rhs: Operand,
-        span: Span,
-    ) -> LocalId {
-        let (left, right) = match ty {
-            Ty::Int(_) | Ty::Float64 => (lhs, rhs),
-            Ty::String => self.string_order(lhs, rhs, span),
-            _ => {
-                let Some(method) = self.ctx.resolve_trait_method_func(
-                    WellKnown::Comparable.def_id(),
-                    WellKnown::ComparableCompareMethod.def_id(),
-                    ty,
-                    &[],
-                ) else {
-                    self.emit_internal_error(
-                        format!(
-                            "missing Comparable implementation for {}",
-                            self.ctx.package.display_ty(ty)
-                        ),
-                        span,
-                    );
-                    return self.b.new_temp(MirType::Bool, None, span);
-                };
-                let id = self.ctx.ensure_enum(WellKnown::Ordering.def_id(), &[]);
-                let result = self.b.new_temp(MirType::Enum(id), None, span);
-                self.call_direct(method, vec![lhs, rhs], Some(result), span);
-                return self.ordering_test(result, op, span);
-            }
-        };
-        self.b.test(op, left, right, span)
-    }
-
-    fn string_order(&mut self, lhs: Operand, rhs: Operand, span: Span) -> (Operand, Operand) {
-        let cmp =
-            self.b
-                .runtime_value(symbols::RT_STRING_CMP, vec![lhs, rhs], MirType::i32(), span);
-        (
-            Operand::copy_local(cmp),
-            self.ctx.default_const_operand(&MirType::i32()),
-        )
-    }
-
-    /// One comparison call suffices for all four tests. In particular,
-    /// `a <= b` means the order returned was anything except greater.
-    fn ordering_test(&mut self, result: LocalId, op: BinaryOp, span: Span) -> LocalId {
-        let tag = self.b.tag(result, span);
-        let test = if matches!(op, BinaryOp::Lt | BinaryOp::Gt) {
-            BinaryOp::Eq
-        } else {
-            BinaryOp::Ne
-        };
-        let case = if matches!(op, BinaryOp::Lt | BinaryOp::Ge) {
-            ORDER_LESS_TAG
-        } else {
-            ORDER_GREATER_TAG
-        };
-        self.b.test(
-            test,
-            Operand::move_local(tag),
-            Operand::const_i64(case.into()),
-            span,
-        )
-    }
-
-    /// Compare each operand once. Strings use the signed result of the
-    /// runtime's byte comparison. Numeric comparisons keep their own type.
-    pub(super) fn builtin_ordering(
-        &mut self,
-        ty: &Ty,
-        lhs: &Operand,
-        rhs: &Operand,
-        span: Span,
-    ) -> Option<LocalId> {
-        let (left, right) = match ty {
-            Ty::String => self.string_order(lhs.clone(), rhs.clone(), span),
-            Ty::Int(_) | Ty::Float64 => {
-                let mty = self.ctx.lower_ty(ty);
-                let mut snapshot = |value: &Operand| {
-                    let id = self.b.save(value.clone(), mty.clone(), span);
-                    Operand::copy_local(id)
-                };
-                (snapshot(lhs), snapshot(rhs))
-            }
-            _ => return None,
-        };
-
-        let less = self.b.new_block();
-        let equal = self.b.new_block();
-        let greater = self.b.new_block();
-        let check_greater = self.b.new_block();
-        let done = self.b.new_block();
-        if *ty == Ty::Float64 {
-            // A single NaN sorts last. Two NaNs fall through to the same
-            // tie as signed zeros, without changing IEEE operator equality.
-            let mut differ = |left: &Operand, right: &Operand| {
-                let test = self.b.test(BinaryOp::Ne, left.clone(), right.clone(), span);
-                Operand::copy_local(test)
-            };
-            let left_nan = differ(&left, &left);
-            let right_nan = differ(&right, &right);
-            let one_nan = differ(&left_nan, &right_nan);
-            let unordered = self.b.new_block();
-            let ordered = self.b.new_block();
-            self.b.branch(one_nan, unordered, ordered, span);
-            self.b.switch_to_block(unordered);
-            self.b.branch(left_nan, greater, less, span);
-            self.b.switch_to_block(ordered);
-        }
-        let lt = Operand::copy_local(self.b.test(BinaryOp::Lt, left.clone(), right.clone(), span));
-        self.b.branch(lt, less, check_greater, span);
-        self.b.switch_to_block(check_greater);
-        let gt = Operand::copy_local(self.b.test(BinaryOp::Gt, left.clone(), right.clone(), span));
-        self.b.branch(gt, greater, equal, span);
-
-        let enum_id = self.ctx.ensure_enum(WellKnown::Ordering.def_id(), &[]);
-        let result = self.b.new_temp(MirType::Enum(enum_id), None, span);
-        for (block, tag) in [
-            (less, ORDER_LESS_TAG),
-            (equal, ORDER_EQUAL_TAG),
-            (greater, ORDER_GREATER_TAG),
-        ] {
-            self.b.switch_to_block(block);
-            self.b.set_variant(result, enum_id, tag, vec![], span);
-            self.b.goto(done, span);
-        }
-        self.b.switch_to_block(done);
-        Some(result)
     }
 }
 

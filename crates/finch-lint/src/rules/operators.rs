@@ -126,6 +126,7 @@ fn joins(expr: &HirExpr, this: LocalId, other: LocalId) -> bool {
         update.kind,
         UpdateKind::ArrayAppendAll
             | UpdateKind::DictMerge
+            | UpdateKind::DictCombine
             | UpdateKind::SetUnion
             | UpdateKind::StringJoin
     ) {

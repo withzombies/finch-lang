@@ -1090,9 +1090,21 @@ pub fn satisfies_builtin_trait(
             Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
                 satisfies(inner, WellKnown::Hashable.def_id())
             }
+            Ty::Tuple(fields) => fields
+                .iter()
+                .all(|f| satisfies(&f.ty, WellKnown::Hashable.def_id())),
             _ => false,
         },
-        WellKnown::Comparable => matches!(ty, Ty::Int(_) | Ty::Float64 | Ty::String),
+        WellKnown::Comparable => match ty {
+            Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
+            Ty::Optional(inner) | Ty::Array(inner) => {
+                satisfies(inner, WellKnown::Comparable.def_id())
+            }
+            Ty::Tuple(fields) => fields
+                .iter()
+                .all(|f| satisfies(&f.ty, WellKnown::Comparable.def_id())),
+            _ => false,
+        },
         WellKnown::Additive
         | WellKnown::Signed
         | WellKnown::Multiplicative

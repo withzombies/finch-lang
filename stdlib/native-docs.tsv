@@ -24,6 +24,8 @@ Array.last	Returns the last element satisfying the predicate, or `nil` if none q
 Array.lastIndex	Returns the original index of the last match. A miss or invalid search range gives `nil`.
 Array.latest	Streams snapshots to a consumer, replacing any unread snapshot with the newest one. Elements must be `Send`.
 Array.map	Transforms each element on the current task and collects the results in index order.
+Array.max	Returns the first of the largest elements, or `nil` for an empty array. NaN counts as the largest.
+Array.min	Returns the first of the smallest elements, or `nil` for an empty array. NaN counts as the largest.
 Array.parEach	Runs the body concurrently for each element and waits for all workers to finish. Elements must be `Send`.
 Array.parMap	Runs transforms concurrently and collects results in completion order. Elements must be `Send`.
 Array.parMapOrdered	Runs transforms concurrently and places each result at its original input index. Elements must be `Send`.
@@ -36,7 +38,7 @@ Array.removingLast	Omits the final element. An empty array stays empty.
 Array.replacing	Returns an array with the element at the given index replaced.
 Array.reversed	Returns the elements in reverse index order.
 Array.slice	Copies the elements in a half-open range, excluding its upper bound.
-Array.sorted	Sorts by natural order or a supplied comparison, keeping equivalent elements in their original order.
+Array.sorted	Sorts by natural order, a supplied comparison or a key that is read once per element, keeping equivalent elements in their original order.
 Array.splitLast	Returns the arrays before and after the last separator, or `nil` if absent.
 Array.splitOnce	Returns the arrays before and after the first separator, or `nil` if absent.
 Array.stream	Visits this array lazily in index order without starting a producer task.
@@ -86,7 +88,7 @@ Dict.get	Returns the stored value, using the fallback only when the key is absen
 Dict.inserting	Returns a dictionary with this key added or its previous value replaced.
 Dict.keys	Collects the keys in an array with no guaranteed order.
 Dict.mapValues	Transforms each value while preserving the original keys.
-Dict.merging	Combines both dictionaries. Values from the argument win when a key appears in both.
+Dict.merging	Combines both dictionaries. For a key in both, the closure combines the old and the new value. Without one the argument wins.
 Dict.removing	Returns a dictionary without this key. An absent key leaves the contents unchanged.
 Dict.values	Collects the values in an array with no guaranteed order. Repeated values are preserved.
 Display	Supplies the human-readable text used by `print` and f-string fields.
@@ -253,6 +255,7 @@ ServiceError.case.closed	The service shut down before dispatching this request.
 ServiceError.case.outcomeUnknown	The request started but the caller did not receive a reply. Retrying could repeat a change.
 ServiceError.case.unavailable	The service has no running owner to handle this request.
 Set.contains	Tests membership using the element's hash and equality.
+Set.filter	Keeps the members that satisfy the predicate.
 Set.from	Collects unique elements from an array.
 Set.inserting	Returns a set containing the element, keeping a single copy if already present.
 Set.intersection	Keeps only members found in both sets.

@@ -191,7 +191,8 @@ nothing else holds it. This covers
 
 - `appending`, `replacing(at:with:)`, `inserting`, `removing`,
   `removingFirst()` and `removingLast()` on an array,
-- `inserting`, `removing` and `merging` on a dictionary,
+- `inserting`, `removing` and `merging` on a dictionary, also with a closure
+  for keys in both,
 - `inserting`, `removing`, `union`, `subtracting` and `symmetricDifference`
   on a set,
 - `+`, `+=` and an f-string that starts with the old string, as in
@@ -199,7 +200,7 @@ nothing else holds it. This covers
 
 Inserting or removing in the middle of an array still moves the elements
 after that position, so prefer the end of a large array. `intersection`
-builds a new set.
+and `filter` build a new collection.
 
 The value can be a variable, a class or actor field, or part of another
 value: a struct, a tuple, an optional, an array element or a dictionary entry.
@@ -435,7 +436,7 @@ assert(nums.contains(where: { n in n > 4 }))
 assert(nums.allSatisfy { n in n > 0 })
 ```
 
-Both `sorted()` and `sorted(by:)` are stable. Equal elements keep their
+All three forms of `sorted` are stable. Equal elements keep their
 input order. The default order uses `Comparable`. For a custom order, the
 predicate must be true only when its first argument comes strictly before
 its second. For example, sorting on priority alone keeps the earlier job
@@ -459,13 +460,64 @@ func main() {
 }
 ```
 
+To sort by one or more properties, give their value as a key. `sorted(byKey:)`
+calls the closure once per element. A tuple compares its parts from left to
+right:
+
+```finch
+struct File {
+    let name: String
+    let folder: Bool
+    let size: Int
+}
+
+func main() {
+    let files = [
+        File(name: "b.txt", folder: false, size: 10),
+        File(name: "src", folder: true, size: 0),
+        File(name: "a.txt", folder: false, size: 90),
+    ]
+    let shown = files.sorted(byKey: { file in (!file.folder, file.name) })
+    assert(shown.map { file in file.name } == ["src", "a.txt", "b.txt"])
+    assert(files.map { file in file.size }.max() == .some(90))
+}
+```
+
+For the largest first, use `sorted(by:)` as with the jobs above. Do not
+reverse the result of `sorted(byKey:)`: that also reverses equal elements.
+
+`Bool`, tuples, optionals and arrays have a default order if their parts do.
+
+| Type | Order |
+| --- | --- |
+| `Bool` | `false`, then `true` |
+| Tuple | The first part that differs decides |
+| `T?` | `nil`, then the values |
+| `[T]` | The first element that differs decides. If there is none, the shorter array comes first |
+
+The operators `<`, `<=`, `>` and `>=` follow it too, as in `(2, "b") < (2, "c")`.
+
+`min()` and `max()` return the first of the smallest or largest elements, or
+`nil` for an empty array. To compare by a key, use `collections.minByKey` or
+`collections.maxByKey`.
+
 Sorting takes at most `O(n log n)` comparisons and a single linear scan
 when the input is already ordered. The default `Float64` order places
-NaNs last. A predicate using floating-point `<` needs its own rule for
+NaNs last, so `max()` is NaN if the array contains one. A predicate using floating-point `<` needs its own rule for
 NaNs if the input can contain them.
 
-**Reject** `[true, false].sorted()`. `Bool` has no default ordering.
-A predicate such as `{ a, b in a && !b }` puts `true` first.
+**Reject** `sorted()`, `min()` or `max()` when the elements have no order.
+`E0371` is at the call and names the type. Give a key or implement
+`Comparable`.
+
+```finch,compile_fail
+struct Job { let priority: Int }
+
+func main() {
+    let jobs = [Job(priority: 2), Job(priority: 1)]
+    _ = jobs.min() // Error: requires elements conforming to `Comparable`
+}
+```
 
 Other value-returning array methods include `appending(contentsOf:)`, `inserting(_:at:)`, `removing(at:)`, `replacing(at:with:)`, `reversed()`, `flatMap`, `first(where:)`, and `join(_:)` (on `[String]`; prefer `.map { ... }.join(...)` or `fmt.joinMapped` over manual index loops). For bounded parallel mapping across green threads, see [collection parallelism](green-threads.md#collection-parallelism-parmap-parmapordered-and-parreduce).
 

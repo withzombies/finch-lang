@@ -28,7 +28,7 @@ Ordered, dynamically sized, copy-on-write sequence.
 
 - **Construction**: `[1, 2, 3]`, empty typed literal `let xs: [Int] = []`, or `Array<Int>()`.
 - **`Send`**: `Send` when `T: Send`.
-- **Traits**: `Sequence` and `Iterable` (yields `T`), `Default` (`[]`), and conditionally `Equatable`, `Hashable`, `Debug`, `Encode`, `Decode` when `T` conforms.
+- **Traits**: `Sequence` and `Iterable` (yields `T`), `Default` (`[]`), and conditionally `Equatable`, `Hashable`, `Comparable`, `Debug`, `Encode`, `Decode` when `T` conforms.
 
 ### Properties & Indexing
 
@@ -56,7 +56,7 @@ Ordered, dynamically sized, copy-on-write sequence.
 
 ### Searching, Transforming & Sorting
 
-All synchronous higher-order callbacks (`map`, `filter`, `compactMap`, `flatMap`, `reduce`, `forEach`, `contains(where:)`, `first(where:)`, `last(where:)`, `firstIndex(where:)`, `lastIndex(where:)`, `allSatisfy`, `sorted(by:)`) are **non-escaping** and run on the current task, so they can freely read and mutate local `var` bindings.
+All synchronous higher-order callbacks (`map`, `filter`, `compactMap`, `flatMap`, `reduce`, `forEach`, `contains(where:)`, `first(where:)`, `last(where:)`, `firstIndex(where:)`, `lastIndex(where:)`, `allSatisfy`, `sorted(by:)`, `sorted(byKey:)`) are **non-escaping** and run on the current task, so they can freely read and mutate local `var` bindings.
 
 | Method | Signature | Description |
 | :--- | :--- | :--- |
@@ -81,6 +81,8 @@ All synchronous higher-order callbacks (`map`, `filter`, `compactMap`, `flatMap`
 | `reversed` | `func reversed() -> [T]` | Returns a new array in reverse order. |
 | `sorted` | `func sorted() -> [T]` | Returns a sorted array (requires `T: Comparable`). |
 | `sorted` | `func sorted(by areInIncreasingOrder: (T, T) -> Bool) -> [T]` | Sorts using a custom strict weak ordering predicate. |
+| `sorted` | `func sorted<K: Comparable>(byKey key: (T) -> K) -> [T]` | Sorts by the key of each element. Calls `key` once per element, in index order. |
+| `min`, `max` | `func min() -> T?` | Smallest or largest element, or `nil` if empty (requires `T: Comparable`). |
 | `join` | `func join(_ separator: String) -> String` | Joins `[String]` elements separated by `separator`. |
 
 Positions are zero-based. The `in:` argument is half-open. An empty,
@@ -91,7 +93,8 @@ type is optional, finding `nil` yields `.some(nil)`. A miss yields `nil`.
 
 Counted operations clamp the request into `0...count`. A split returns
 `nil` if the element is absent and may produce an empty side. Sorting is
-stable, so equivalent keys stay in their original order. `join` inserts
+stable, so equivalent keys stay in their original order. `min` and `max`
+return the first of several equal elements. `join` inserts
 the separator only between items and returns `""` for an empty array.
 
 ```finch
@@ -182,6 +185,7 @@ Reading `dict[key]` returns `V?`:
 | `inserting` | `func inserting(_ value: V, forKey key: K) -> [K: V]` | Returns a map with `key` mapped to `value`. |
 | `removing` | `func removing(_ key: K) -> [K: V]` | Returns a map without `key`. |
 | `merging` | `func merging(_ other: [K: V]) -> [K: V]` | Returns a map combining entries, with `other` overwriting duplicate keys. |
+| `merging` | `func merging(_ other: [K: V], _ combine: (V, V) -> V) -> [K: V]` | The same, but `combine(old, new)` gives the value of a key in both. |
 | `mapValues` | `func mapValues<U>(_ transform: (V) -> U) -> [K: U]` | Transforms every value while keeping keys intact. |
 | `filter` | `func filter(_ predicate: (K, V) -> Bool) -> [K: V]` | Retains entries satisfying `predicate`. |
 | `keys` | `func keys() -> [K]` | Returns all keys in an array (unordered). |
@@ -193,7 +197,18 @@ counts = counts.inserting(3, forKey: "c")
 assert(counts.get("missing", default: 0) == 0)
 let doubled = counts.mapValues { n in n * 2 }
 assert(doubled["b"] == .some(4))
+
+let more = counts.merging(["a": 10, "d": 1]) { old, new in old + new }
+assert(more == ["a": 11, "b": 2, "c": 3, "d": 1])
 ```
+
+`merging` calls the closure once for each key in both dictionaries, in no
+fixed order, on the calling task. The value of the receiver comes first. All
+calls finish before the dictionary changes, so a task stopped in one of them
+leaves the old dictionary in place. The dictionary still holds the old value
+during the call. A closure that extends a long list therefore copies it. For
+such values assign each entry in a loop, as in
+`lists[key] = (lists[key] ?? []) + new`.
 
 ---
 
@@ -214,6 +229,7 @@ Unordered copy-on-write hash set of unique `Hashable` elements.
 | `contains` | `func contains(_ value: T) -> Bool` | O(1) average membership test. |
 | `inserting` | `func inserting(_ value: T) -> Set<T>` | Returns a set containing `value`. |
 | `removing` | `func removing(_ value: T) -> Set<T>` | Returns a set without `value`. |
+| `filter` | `func filter(_ predicate: (T) -> Bool) -> Set<T>` | Elements that satisfy `predicate`. |
 | `union` | `func union(_ other: Set<T>) -> Set<T>` | Elements in `self` or `other`. |
 | `intersection` | `func intersection(_ other: Set<T>) -> Set<T>` | Elements in both `self` and `other`. |
 | `subtracting` | `func subtracting(_ other: Set<T>) -> Set<T>` | Elements in `self` not in `other`. |

@@ -285,8 +285,15 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             let source = self.prepare(old, plan, last && operands.is_empty())?;
             (source, Vec::new(), self.save_operands(operands, span)?)
         };
+        let (mut kind, mut args) = (*kind, args);
+        if kind == UpdateKind::DictCombine {
+            source.keep_private();
+            let old = self.finish_rebuild(source, &[], &mut plan.retired);
+            (kind, args) = self.run_callbacks(kind, old, args, span);
+            source = Pending::Ready(old);
+        }
         // A bad index has to trap before anything else is evaluated.
-        if *kind == UpdateKind::ArrayReplace
+        if kind == UpdateKind::ArrayReplace
             && !last
             && let Some(&at) = args.first()
         {
@@ -296,7 +303,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             source = Pending::Ready(old);
         }
         Some(Pending::Update {
-            kind: *kind,
+            kind,
             source: Box::new(source),
             held,
             args,

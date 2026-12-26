@@ -26,6 +26,7 @@ mod iteration;
 mod keys;
 pub(crate) mod monomorphize;
 mod numeric;
+mod ordering;
 mod owners;
 pub(crate) mod pattern;
 mod prelude_text;

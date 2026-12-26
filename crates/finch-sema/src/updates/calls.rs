@@ -119,7 +119,8 @@ fn is_portable(expr: &HirExpr) -> bool {
         | HirExprKind::Constant(_)
         | HirExprKind::Local(_)
         | HirExprKind::ModuleLet(_)
-        | HirExprKind::EnumUnit { .. } => true,
+        | HirExprKind::EnumUnit { .. }
+        | HirExprKind::FuncRef { receiver: None, .. } => true,
         HirExprKind::InterpolatedString(parts) => parts
             .iter()
             .flat_map(HirStringPart::expressions)

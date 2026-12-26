@@ -17,7 +17,7 @@ impl SemaContext {
     }
 
     fn seed_array_methods(&mut self) {
-        use WellKnown::Send;
+        use WellKnown::{Comparable, Send};
         let array = Owner::Primitive("Array");
         let item = placeholder(0, "Element");
         let items = || Ty::array(item.ty());
@@ -85,6 +85,7 @@ impl SemaContext {
         let compact = self.type_parameter("U", &[]);
         let flat = self.type_parameter("U", &[]);
         let total = self.type_parameter("Acc", &[]);
+        let key = self.type_parameter("K", &[Comparable]);
         declare! { self, array;
             ArrayFilterMethod "filter"(arg("predicate", func([item.ty()], Ty::Bool))) -> items();
             ArrayGetMethod "get"(arg("index", Ty::int())) -> Ty::optional(item.ty());
@@ -107,6 +108,11 @@ impl SemaContext {
             ArraySortedByMethod "sorted"(
                 labeled("by", "areInIncreasingOrder", func([item.ty(), item.ty()], Ty::Bool)),
             ) -> items();
+            ArraySortedByKeyMethod "sorted"(
+                labeled("byKey", "key", func([item.ty()], key.ty())),
+            ) -> items(), generic([key]);
+            ArrayMinMethod "min"() -> Ty::optional(item.ty());
+            ArrayMaxMethod "max"() -> Ty::optional(item.ty());
             ArrayCompactMapMethod "compactMap"(
                 arg("transform", func([item.ty()], Ty::optional(compact.ty()))),
             ) -> Ty::array(compact.ty()), generic([compact]);
@@ -233,6 +239,10 @@ impl SemaContext {
                 labeled("forKey", "key", key.ty()),
             ) -> same();
             DictMergingMethod "merging"(arg("other", same())) -> same();
+            DictMergingCombineMethod "merging"(
+                arg("other", same()),
+                arg("combine", func([value.ty(), value.ty()], value.ty())),
+            ) -> same();
             DictMapValuesMethod "mapValues"(arg("transform", func([value.ty()], mapped.ty())))
                 -> Ty::dict(key.ty(), mapped.ty()), generic([mapped]);
             DictFilterMethod "filter"(arg("predicate", func([key.ty(), value.ty()], Ty::Bool)))
@@ -261,6 +271,7 @@ impl SemaContext {
             SetIsSubsetOfMethod "isSubset"(labeled("of", "other", same())) -> Ty::Bool;
             SetIsSupersetOfMethod "isSuperset"(labeled("of", "other", same())) -> Ty::Bool;
             SetIsDisjointWithMethod "isDisjoint"(labeled("with", "other", same())) -> Ty::Bool;
+            SetFilterMethod "filter"(arg("predicate", func([item.ty()], Ty::Bool))) -> same();
             SetToArrayMethod "toArray"() -> Ty::array(item.ty());
             SetStreamMethod "stream"() -> stream(item.ty()), exit_safe();
         }

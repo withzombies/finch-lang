@@ -185,6 +185,24 @@ func main() {
 "#,
         "50\n40\n795\n",
     );
+    stays_in_place(
+        r#"
+class Row { let n: Int; let tags: [Int?] }
+func key(_ row: Row) -> (Bool, [Int?], Float64) { (row.n > 9, row.tags, 0.0 - Float64(row.n)) }
+func main() {
+    var rows: [Row] = []
+    for i in 0..<40 { rows += [Row(n: i, tags: [if i % 3 == 0 { nil } else { .some(i % 3) }])] }
+    let sorted = rows.sorted(byKey: key)
+    print(sorted[0].n * 100 + sorted[39].n)
+    let keys = rows.map { row in key(row) }
+    print(keys.min() == .some(key(sorted[0])) && keys.max() == .some(key(sorted[39])))
+    print(keys.get(9) == keys.min())
+    print(key(sorted[3]) < key(sorted[4]) && !(keys[1] < keys[1]))
+    print(Set.from([1, 2, 3, 4]).filter { n in n > 1 }.count)
+}
+"#,
+        "911\ntrue\ntrue\ntrue\n3\n",
+    );
 }
 
 #[test]
