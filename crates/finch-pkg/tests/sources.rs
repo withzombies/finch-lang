@@ -1482,9 +1482,19 @@ fn publish_checks_the_commit_and_makes_the_tag() {
     world.fails_in(
         "feathers",
         &["publish"],
-        &["does not copy for the users of a library: symbolic links (1)"],
+        &["does not copy for the users of a library: src/link.finch (a symbolic link)"],
     );
-    fs::remove_file(world.path("feathers/src/link.finch")).unwrap();
+    // A link that no package is made of is only said.
+    fs::rename(
+        world.path("feathers/src/link.finch"),
+        world.path("feathers/AGENTS.md"),
+    )
+    .unwrap();
+    world.commit("feathers");
+    let told = world.ok_in("feathers", &["publish", "--check"]);
+    let said = "note: users of this release do not get AGENTS.md (a symbolic link)";
+    assert!(told.contains(said), "{told}");
+    fs::remove_file(world.path("feathers/AGENTS.md")).unwrap();
     // It builds here, with a file that git ignores.
     world.write("feathers/src/more.finch", "pub func more() -> Int { 1 }\n");
     world.write(

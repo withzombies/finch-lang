@@ -356,9 +356,10 @@ git push origin v0.2.0   # or: finch publish --push
 - `finch.lock` has an entry for everything that `finch.toml` names.
 - The files of the commit are written into an empty folder, as `finch fetch`
   does it for a user: without what git ignores, without `finch.local.toml`,
-  and without symbolic links, submodules and files of Git LFS, each of which
-  is an error here. `finch build`, `finch test` and `finch lint` run there
-  with `--offline`.
+  and without symbolic links, submodules and files of Git LFS. One of these
+  among the sources, tests, `[files]` folders or Rust part of a package is an
+  error. Elsewhere, such as a linked `AGENTS.md`, it is only said.
+  `finch build`, `finch test` and `finch lint` run there with `--offline`.
 
 ```text
 error: `finch build` fails for the files of the commit, as a user gets them

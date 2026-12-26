@@ -247,9 +247,16 @@ pub(crate) struct LeftOut {
 }
 
 impl LeftOut {
-    /// What is missing in the whole repository, such as `symbolic links (2)`.
-    pub(crate) fn parts(&self) -> Option<String> {
-        self.parts_in(Path::new(""))
+    /// Every path that is missing, with what it is.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        let kinds = [
+            (&self.links, "a symbolic link"),
+            (&self.submodules, "a submodule"),
+            (&self.large, "a file of Git LFS"),
+        ];
+        kinds
+            .into_iter()
+            .flat_map(|(paths, what)| paths.iter().map(move |path| (path.as_str(), what)))
     }
 
     /// One sentence about what is missing in one folder of the repository.

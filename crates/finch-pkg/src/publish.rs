@@ -38,6 +38,47 @@ fn ask(root: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&answer).trim_end().to_owned())
 }
 
+/// The folders that the packages of a repository are made of, from its root:
+/// sources, tests, the folders of `[files]` and the Rust parts.
+fn package_folders(export: &Path, root: &RawManifest) -> Result<Vec<PathBuf>, AppError> {
+    let mut folders = Vec::new();
+    let members = root.workspace.iter().flat_map(|w| w.members.iter());
+    let packages = members.map(PathBuf::from).chain([PathBuf::new()]);
+    for package in packages {
+        let path = export.join(&package).join(MANIFEST_FILE_NAME);
+        // The build that follows explains a manifest that is missing or wrong.
+        let Ok(manifest) = RawManifest::from_path(&path) else {
+            continue;
+        };
+        if manifest.package.is_none() {
+            continue;
+        }
+        let rust = manifest.rust.values();
+        let rust = rust.flat_map(|part| [part.path.clone(), part.adapter.clone()]);
+        let named = manifest.files.values().cloned().map(Some).chain(rust);
+        let own = ["src", "tests", MANIFEST_FILE_NAME].map(|name| Some(PathBuf::from(name)));
+        for folder in own.into_iter().chain(named).flatten() {
+            folders.push(normal(&package.join(folder)));
+        }
+    }
+    Ok(folders)
+}
+
+/// A path without `.` and `..`, as git writes the paths of its files.
+fn normal(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Checks the commit in the work tree and makes the tag of its version.
 /// Nothing is written before the last step.
 pub(crate) fn publish(cwd: &Path, args: &PublishArgs) -> Result<(), AppError> {
@@ -148,10 +189,33 @@ pub(crate) fn publish(cwd: &Path, args: &PublishArgs) -> Result<(), AppError> {
     let export = work.path().join("release");
     let objects = ask(&root, &["rev-parse", "--absolute-git-dir"]).map_err(failed)?;
     let (_, left_out) = write_files(Path::new(&objects), &head, &export).map_err(failed)?;
-    if let Some(parts) = left_out.parts() {
+    // Only what a package is made of matters. A linked README does not.
+    let needed = package_folders(&export, &manifest)?;
+    let is_needed = |path: &str| {
+        needed
+            .iter()
+            .any(|folder| Path::new(path).starts_with(folder))
+    };
+    let list = |needed: bool| -> Vec<String> {
+        let paths = left_out
+            .paths()
+            .filter(|(path, _)| is_needed(path) == needed);
+        paths
+            .map(|(path, what)| format!("{path} ({what})"))
+            .collect()
+    };
+    let (missing, other) = (list(true), list(false));
+    if !missing.is_empty() {
         return Err(failed(format!(
-            "the commit has parts that Finch does not copy for the users of a library: {parts}\n  = help: put the files themselves into the repository"
+            "a package has parts that Finch does not copy for the users of a library: {}\n  = help: put the files themselves into the repository",
+            missing.join(", ")
         )));
+    }
+    if !other.is_empty() {
+        eprintln!(
+            "note: users of this release do not get {}. No package has them among its sources",
+            other.join(", ")
+        );
     }
     eprintln!("    Checking {version} as its users get it");
     let finch = std::env::current_exe().map_err(|e| failed(format!("cannot find `finch`: {e}")))?;
