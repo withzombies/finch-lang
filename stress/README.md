@@ -147,6 +147,20 @@ its types, logins, TLS and errors, and compares values with `psql`, `mysql` or
 `redis-cli` in the container. After fixing a driver, also add a fast test with
 the captured bytes to the module's own `*_tests.finch`.
 
+### Speed of the database drivers
+
+`stress/drivers/run.py` does the same database work with Finch, Rust and Node and
+prints a table. It needs Linux, Docker, Cargo and Node, and a machine without other work.
+
+```sh
+python3 -I stress/drivers/run.py build --work /var/tmp/speed --finch target/release/finch
+python3 -I stress/drivers/run.py measure --work /var/tmp/speed --server postgres --rounds 5 --steady
+python3 -I stress/drivers/run.py table --work /var/tmp/speed --server postgres
+```
+
+`--steady` keeps the clocks of the cores up. Without it a machine that saves power
+can charge a short call several times the CPU time and hide the differences.
+
 ### Forms with files
 
 The [form check](../scripts/test-forms.py) writes random `multipart/form-data`
