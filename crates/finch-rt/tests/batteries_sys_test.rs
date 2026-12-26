@@ -221,8 +221,9 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
         let sql = OwnedHandle::from_str("SELECT ?1 AS val");
         let params_vec = encode_sql_params_wire(&[SqlValue::Int(77)]).unwrap();
         let params = OwnedHandle::from_bytes(&params_vec);
-        let q =
-            OwnedHandle::take(unsafe { rt_sqlite_query(db_id, sql.as_const(), params.as_const()) });
+        let q = OwnedHandle::take(unsafe {
+            rt_sqlite_query(db_id, sql.as_const(), params.as_const(), 1)
+        });
         let qb = q.to_bytes();
         assert_eq!(qb[0], WIRE_OK);
         let mut r = WireReader::new(&qb[1..]);
@@ -245,7 +246,8 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
         let sql = OwnedHandle::from_str("SELECT ?1 AS val");
         let params_vec = encode_sql_params_wire(&[SqlValue::Int(77)]).unwrap();
         let params = OwnedHandle::from_bytes(&params_vec);
-        let q = OwnedHandle::take(unsafe { rt_sqlite_query(1, sql.as_const(), params.as_const()) });
+        let q =
+            OwnedHandle::take(unsafe { rt_sqlite_query(1, sql.as_const(), params.as_const(), 1) });
         assert_eq!(q.to_bytes()[0..2], [WIRE_ERR, SQL_BRIDGE_FAILURE]);
         let s_close = OwnedHandle::take(unsafe { rt_sqlite_close(1) });
         assert_eq!(s_close.to_bytes()[0..2], [WIRE_ERR, SQL_BRIDGE_FAILURE]);
@@ -857,7 +859,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
          INSERT INTO items (n, f, t, b, opt) VALUES (10, 1.5, 'seed', X'DEADBEEF', NULL);",
     );
     let batch_res = OwnedHandle::take(unsafe {
-        rt_sqlite_query(db_id, batch_sql.as_const(), EMPTY_OBJ_HANDLE)
+        rt_sqlite_query(db_id, batch_sql.as_const(), EMPTY_OBJ_HANDLE, 1)
     })
     .to_bytes();
     assert_eq!(batch_res[0], WIRE_OK);
@@ -879,7 +881,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     .unwrap();
     let h_params = OwnedHandle::from_bytes(&params_bytes);
     let ins_res = OwnedHandle::take(unsafe {
-        rt_sqlite_query(db_id, ins_sql.as_const(), h_params.as_const())
+        rt_sqlite_query(db_id, ins_sql.as_const(), h_params.as_const(), 1)
     })
     .to_bytes();
     assert_eq!(ins_res[0], WIRE_OK);
@@ -899,7 +901,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     .unwrap();
     let h_empty_params = OwnedHandle::from_bytes(&empty_params_bytes);
     let ins2 = OwnedHandle::take(unsafe {
-        rt_sqlite_query(db_id, ins_sql.as_const(), h_empty_params.as_const())
+        rt_sqlite_query(db_id, ins_sql.as_const(), h_empty_params.as_const(), 1)
     })
     .to_bytes();
     assert_eq!(ins2[0], WIRE_OK);
@@ -907,9 +909,10 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     // SELECT back row 2 and verify every column name and TLV cell!
     let sel_sql = OwnedHandle::from_str("SELECT id, n, f, t, b, opt FROM items WHERE id = ?1");
     let sel_p = OwnedHandle::from_bytes(&encode_sql_params_wire(&[SqlValue::Int(2)]).unwrap());
-    let sel_res =
-        OwnedHandle::take(unsafe { rt_sqlite_query(db_id, sel_sql.as_const(), sel_p.as_const()) })
-            .to_bytes();
+    let sel_res = OwnedHandle::take(unsafe {
+        rt_sqlite_query(db_id, sel_sql.as_const(), sel_p.as_const(), 1)
+    })
+    .to_bytes();
     assert_eq!(sel_res[0], WIRE_OK);
     let mut sr = WireReader::new(&sel_res[1..]);
     let _changes = sr.read_i64_be().unwrap();
@@ -938,9 +941,10 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
 
     // Verify empty text & empty blob on row 3 stayed Text & Blob (not Null)
     let sel_p3 = OwnedHandle::from_bytes(&encode_sql_params_wire(&[SqlValue::Int(3)]).unwrap());
-    let sel_res3 =
-        OwnedHandle::take(unsafe { rt_sqlite_query(db_id, sel_sql.as_const(), sel_p3.as_const()) })
-            .to_bytes();
+    let sel_res3 = OwnedHandle::take(unsafe {
+        rt_sqlite_query(db_id, sel_sql.as_const(), sel_p3.as_const(), 1)
+    })
+    .to_bytes();
     let mut sr3 = WireReader::new(&sel_res3[1..]);
     let _ = sr3.read_i64_be().unwrap();
     let _ = sr3.read_u8().unwrap();
@@ -963,9 +967,10 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
 
     // Syntax error returns WIRE_ERR + non-zero SQLite code + message
     let bad_sql = OwnedHandle::from_str("SELEC FROMM ???");
-    let err_res =
-        OwnedHandle::take(unsafe { rt_sqlite_query(db_id, bad_sql.as_const(), EMPTY_OBJ_HANDLE) })
-            .to_bytes();
+    let err_res = OwnedHandle::take(unsafe {
+        rt_sqlite_query(db_id, bad_sql.as_const(), EMPTY_OBJ_HANDLE, 1)
+    })
+    .to_bytes();
     assert_eq!(err_res[0], WIRE_ERR);
     assert_ne!(err_res[1], 0);
     assert!(!err_res[2..].is_empty());
@@ -997,8 +1002,10 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     let init_sql =
         OwnedHandle::from_str("CREATE TABLE kv(k TEXT, v INT); INSERT INTO kv VALUES('a', 1);");
     assert_eq!(
-        OwnedHandle::take(unsafe { rt_sqlite_query(rw_id, init_sql.as_const(), EMPTY_OBJ_HANDLE) })
-            .to_bytes()[0],
+        OwnedHandle::take(unsafe {
+            rt_sqlite_query(rw_id, init_sql.as_const(), EMPTY_OBJ_HANDLE, 1)
+        })
+        .to_bytes()[0],
         WIRE_OK
     );
     assert_eq!(
@@ -1011,8 +1018,10 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     let ro_id = i64::from_be_bytes(ro_open[1..9].try_into().unwrap());
     let ro_write = OwnedHandle::from_str("INSERT INTO kv VALUES('b', 2);");
     assert_eq!(
-        OwnedHandle::take(unsafe { rt_sqlite_query(ro_id, ro_write.as_const(), EMPTY_OBJ_HANDLE) })
-            .to_bytes()[0],
+        OwnedHandle::take(unsafe {
+            rt_sqlite_query(ro_id, ro_write.as_const(), EMPTY_OBJ_HANDLE, 1)
+        })
+        .to_bytes()[0],
         WIRE_ERR
     );
     assert_eq!(

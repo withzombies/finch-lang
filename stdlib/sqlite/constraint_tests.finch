@@ -42,7 +42,7 @@ func sqliteTheTextOfATriggerIsNotTakenForAConstraint() -> Result<Void, sql.SqlEr
     // FAIL keeps the rows before it, and the row itself. None of them comes back.
     #expect(slViolation(db, "INSERT INTO t VALUES (10), (2), (11) RETURNING n").text == "enough (SQLite error 19)")
     #expect(cellsOf(db, "SELECT n FROM t") == .ok([[.int(10)], [.int(2)]]))
-    let skipped = db.query("INSERT INTO t VALUES (3) RETURNING n", params: [])?
+    let skipped = db.executeReturning("INSERT INTO t VALUES (3) RETURNING n", params: [])?
     #expect(skipped.rows.isEmpty && skipped.rowsAffected == 0 && skipped.lastInsertId.isNone)
     return .ok(())
 }
@@ -59,7 +59,7 @@ func sqliteTableWithoutRowIdNamesItsKey() -> Result<Void, sql.SqlError> {
     // Only such a table refuses NULL in its key.
     let null = slViolation(db, "INSERT INTO t VALUES (NULL, 1)")
     #expect(null.sort == .notNull && null.columns == ["a"])
-    let replaced = db.query("INSERT OR REPLACE INTO t VALUES ('x', 1) RETURNING a, b", params: [])?
+    let replaced = db.executeReturning("INSERT OR REPLACE INTO t VALUES ('x', 1) RETURNING a, b", params: [])?
     #expect(replaced.rowsAffected == 1 && replaced.lastInsertId.isNone && replaced.rows[0].values == [.text("x"), .int(1)])
     #expect(cellsOf(db, "SELECT rowid FROM t") == .err(.syntax("no such column: rowid (SQLite error 1)")))
     return .ok(())
@@ -73,7 +73,7 @@ func sqliteGeneratedColumnsAreCheckedAndCannotBeWritten() -> Result<Void, sql.Sq
             CONSTRAINT small CHECK (twice < 100));
         """)?
     let stored: [[sql.SqlValue]] = [[.int(4), .int(8), .text("n4")]]
-    #expect(cellsOf(db, "INSERT INTO t VALUES (?) RETURNING *", [.int(4)]) == .ok(stored))
+    #expect(returnedBy(db, "INSERT INTO t VALUES (?) RETURNING *", [.int(4)]) == .ok(stored))
     let same = slViolation(db, "INSERT INTO t (a) VALUES (4)")
     #expect(same.sort == .unique && same.columns == ["label"])
     let large = slViolation(db, "UPDATE t SET a = 50")

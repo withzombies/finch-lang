@@ -18,16 +18,23 @@
 /// `sql.withTransaction` in place of a connection. `sql.SqlPool` has its options.
 pub typealias PostgresPool = sql.SqlPool<PostgresServer>
 
+/// Lends PostgreSQL connections that only read. Pass it to a function that takes a
+/// `sql.SqlReader`. The server refuses every change.
+pub typealias PostgresReadPool = sql.SqlPool<sql.ReadOnlyServer<PostgresServer>>
+
 /// Opens and checks PostgreSQL connections. With it, `connections.Pool.of` makes a pool that
 /// lends the connections themselves.
 pub struct PostgresServer: Debug {
     /// The settings of every connection.
     pub let config: PostgresConfig
+    let isReadOnly: Bool = false
 }
 
 impl sql.SqlDriver for PostgresServer {
     /// Connects with these settings.
-    static func create(_ config: PostgresConfig) -> PostgresServer { PostgresServer(config: config) }
+    static func create(_ config: PostgresConfig, readOnly: Bool) -> PostgresServer {
+        PostgresServer(config: config, isReadOnly: readOnly)
+    }
 
     func dialect() -> sql.SqlDialect { .postgres }
 
@@ -38,7 +45,10 @@ impl sql.SqlDriver for PostgresServer {
 }
 
 impl connections.Driver for PostgresServer {
-    func open() -> Result<PostgresConn, sql.SqlError> { PostgresConn.connect(self.config) }
+    func open() -> Result<PostgresConn, sql.SqlError> {
+        let connection = PostgresConn.connect(self.config)?
+        return if self.isReadOnly { connection.onlyReading() } else { .ok(connection) }
+    }
 
     func close(_ connection: PostgresConn) { connection.close() }
 

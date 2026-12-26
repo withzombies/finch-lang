@@ -47,12 +47,8 @@ pub struct UndoneTransaction<DB: SqlExecutor> {
     let base: Int
 }
 
-impl<DB: SqlExecutor> SqlExecutor for UndoneTransaction<DB> {
+impl<DB: SqlExecutor> SqlReader for UndoneTransaction<DB> {
     func dialect() -> SqlDialect { self.db.dialect() }
-
-    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> { self.db.execute(sqlText, params: params) }
-
-    func executeEach(_ sqlText: String, batch: [[SqlValue]]) -> Result<Int, SqlError> { self.db.executeEach(sqlText, batch: batch) }
 
     func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> { self.db.query(sqlText, params: params) }
 
@@ -60,6 +56,16 @@ impl<DB: SqlExecutor> SqlExecutor for UndoneTransaction<DB> {
         _ sqlText: String, params: [SqlValue], mapError: ((SqlError) -> E) & Send,
         _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
     ) -> Result<T, E> { self.db.withRows(sqlText, params: params, mapError: mapError, body) }
+}
+
+impl<DB: SqlExecutor> SqlExecutor for UndoneTransaction<DB> {
+    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> { self.db.execute(sqlText, params: params) }
+
+    func executeReturning(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {
+        self.db.executeReturning(sqlText, params: params)
+    }
+
+    func executeEach(_ sqlText: String, batch: [[SqlValue]]) -> Result<Int, SqlError> { self.db.executeEach(sqlText, batch: batch) }
 
     func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (UndoneTransaction<DB>) -> Result<T, E>) -> Result<T, E> {
         self.db.pinned(mapError: mapError) { held in body(self.copy(db: held)) }

@@ -182,8 +182,7 @@ func persistenceAndReadOnlyMode(_ path: String) {
         case let .ok(ro) => {
             let v = sql.queryOne(ro, "SELECT v FROM cfg WHERE k = $1", params: [.text("env")], decodeRow: { r in r.text("v") })
             #expect(v == .ok("prod"))
-            let writeAttempt = ro.execute("INSERT INTO cfg VALUES ('x', 'y')", params: [])
-            #expect(writeAttempt.isErr)
+            #expect(ro.query("INSERT INTO cfg VALUES ('x', 'y')", params: []) == .err(sql.onlyReads()))
             ro.close()
         }
         case .err(_) => #expect(false)

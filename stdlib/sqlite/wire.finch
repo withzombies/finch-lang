@@ -6,7 +6,7 @@
 // func main() -> Result<Void, sql.SqlError> {
 //     let db = sqlite.inMemory()?
 //     let bytes: [UInt8] = [0x00, 0xFF, 0x41]
-//     let table = db.runQuery("SELECT ? AS payload", params: [.blob(bytes)])?
+//     let table = db.query("SELECT ? AS payload", params: [.blob(bytes)])?
 //     precondition(table.rows[0].blob("payload") == .ok(bytes))
 //     return .ok(())
 // }
@@ -49,7 +49,7 @@ func classifySqliteError(_ code: Int, _ text: String) -> sql.SqlError {
     return match code {
         case 199 => .tryAgain(f"{text} (SQLite error 517)")
         case 5 | 6 => .lockTimeout(msg)
-        case 250 => sql.writesNeedTransaction()
+        case 250 => sql.onlyReads()
         case 252 => .decode(text)
         case 253 => .protocolError(text)
         case 254 => .connection(text)

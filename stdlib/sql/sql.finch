@@ -1,5 +1,6 @@
 // Call `exec` for statements and `queryOne`, `queryOptional` or `queryAll` for rows.
-// Work against `SqlExecutor` to share code across drivers and mocks.
+// Work against `SqlReader`, or `SqlExecutor` if you change something, to share code across
+// drivers and mocks.
 // ```finch
 // import sql
 // let db = sql.MockSqlDb.create()
@@ -13,12 +14,53 @@
 import connections
 import time
 
-/// Anything that can run SQL: a single connection, a pool, or a mock.
-pub trait SqlExecutor {
+/// A database that can be asked: a connection, a pool, a transaction or a mock. A function that
+/// takes `<DB: SqlReader>` says that it changes nothing, and also works with a database that was
+/// opened for reading only.
+///
+/// `query` and `withRows` are for statements that only read. How well a write is refused there
+/// depends on the database:
+///
+/// | | `query` | `withRows` |
+/// | --- | --- | --- |
+/// | SQLite | Refused before it runs | Refused before it runs |
+/// | A server, opened for reading only | Refused by the server | Refused by the server |
+/// | A pool for a server | **Not refused** | Refused by the server |
+/// | A connection or a transaction on a server | **Not refused** | **Not refused** |
+///
+/// Where it is refused, the error is `onlyReads()`. To refuse more would cost a round trip for
+/// each statement. So send a write with `SqlExecutor.execute` or `executeReturning`.
+pub trait SqlReader: Send {
     /// Dialect used for placeholder and identifier conventions.
     func dialect() -> SqlDialect
+    /// Runs a statement that reads, and collects every row.
+    func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError>
+    /// Runs a statement that reads, and lends its rows to `body`. They arrive as `body` asks for
+    /// them, so memory does not grow with their number. Each one is a `Result`, because a
+    /// statement can fail after it has returned rows. `mapError` makes an error of `body`'s type.
+    ///
+    /// The connection belongs to `body` until it ends. Another statement on it returns
+    /// `.busy` there.
+    func withRows<T, E>(
+        _ sqlText: String, params: [SqlValue], mapError: ((SqlError) -> E) & Send,
+        _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E>
+    /// Runs a statement that reads, and lends its rows to `body`, which fails with `SqlError`.
+    func withRows<T>(
+        _ sqlText: String, params: [SqlValue], _ body: (SqlRows<SqlRow, SqlError>) -> Result<T, SqlError>
+    ) -> Result<T, SqlError> {
+        self.withRows(sqlText, params: params, mapError: { e in e }, body)
+    }
+}
+
+/// A database that can also be changed, with transactions: a connection, a pool or a mock.
+pub trait SqlExecutor: SqlReader {
     /// Runs a statement that does not return rows.
     func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError>
+    /// Runs a statement that changes something and returns rows, such as `INSERT ... RETURNING`,
+    /// and collects every row. A statement that only reads works too, but it can wait here for
+    /// writers that `query` would pass.
+    func executeReturning(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError>
     /// Runs a statement once for each list of values, in order, and returns the sum of the
     /// affected rows. It stops at the first error. What ran before it stays, unless a
     /// transaction takes it back.
@@ -29,38 +71,11 @@ pub trait SqlExecutor {
         for params in batch { total += (self.execute(sqlText, params: params)?).rowsAffected }
         return .ok(total)
     }
-    /// Runs a statement and collects every returned row.
-    func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError>
-    /// Runs one statement and lends its rows to `body`. They arrive as `body` asks for them,
-    /// so memory does not grow with their number. Each one is a `Result`, because a statement
-    /// can fail after it has returned rows. `mapError` makes an error of `body`'s type.
-    ///
-    /// The connection belongs to `body` until it ends. Another statement on it returns
-    /// `.busy` there. A statement that writes needs `withTransaction` if this is a pool.
-    ///
-    /// Every executor has to implement this one. Without that it returns `.server`.
-    func withRows<T, E>(
-        _ sqlText: String, params: [SqlValue], mapError: ((SqlError) -> E) & Send,
-        _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
-    ) -> Result<T, E> {
-        .err(mapError(.server("this executor cannot lend rows, because it does not implement withRows(_:params:mapError:_:)")))
-    }
-    /// Runs one statement and lends its rows to `body`, which fails with `SqlError`.
-    func withRows<T>(
-        _ sqlText: String, params: [SqlValue], _ body: (SqlRows<SqlRow, SqlError>) -> Result<T, SqlError>
-    ) -> Result<T, SqlError> {
-        self.withRows(sqlText, params: params, mapError: { e in e }, body)
-    }
     /// Runs `body` against an executor that uses one physical connection, so that a
     /// transaction never changes to another. The argument stops working when `body` ends, and
     /// the original executor returns `.transaction` inside it. `mapError` makes an error of
     /// `body`'s type.
-    ///
-    /// Every executor has to implement this one. Without that it returns `.transaction` and
-    /// does not run `body`, because the statements could use different connections.
-    func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (Self) -> Result<T, E>) -> Result<T, E> {
-        .err(mapError(.transaction("this executor has no transactions, because it does not implement pinned(mapError:_:)")))
-    }
+    func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (Self) -> Result<T, E>) -> Result<T, E>
     /// Runs `body`, which fails with `SqlError`, on one physical connection.
     func pinned<T>(_ body: (Self) -> Result<T, SqlError>) -> Result<T, SqlError> {
         self.pinned(mapError: { e in e }, body)
@@ -126,69 +141,51 @@ pub func execBatchTransactional<DB: SqlExecutor>(
 }
 
 /// Runs a parameterless query and decodes every row.
-pub func queryAll<DB: SqlExecutor, T>(_ db: DB, _ sqlText: String, decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<[T], SqlError> {
+pub func queryAll<DB: SqlReader, T>(_ db: DB, _ sqlText: String, decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<[T], SqlError> {
     let empty: [SqlValue] = []
     return queryAll(db, sqlText, params: empty, decodeRow: decodeRow)
 }
 
 /// Runs a parameterized query and decodes every row.
-pub func queryAll<DB: SqlExecutor, T>(
+pub func queryAll<DB: SqlReader, T>(
     _ db: DB,
     _ sqlText: String,
     params: [SqlValue],
     decodeRow: (SqlRow) -> Result<T, SqlError>
 ) -> Result<[T], SqlError> {
-    let result = db.query(sqlText, params: params)?
-    var out: [T] = []
-    for row in result.rows {
-        let item = decodeRow(row)?
-        out = out.appending(item)
-    }
-    return .ok(out)
+    db.query(sqlText, params: params).andThen { result in result.all(decodeRow) }
 }
 
 /// Runs a parameterless query that must return exactly one row.
-pub func queryOne<DB: SqlExecutor, T>(_ db: DB, _ sqlText: String, decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<T, SqlError> {
+pub func queryOne<DB: SqlReader, T>(_ db: DB, _ sqlText: String, decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<T, SqlError> {
     let empty: [SqlValue] = []
     return queryOne(db, sqlText, params: empty, decodeRow: decodeRow)
 }
 
 /// Runs a parameterized query that must return exactly one row.
-pub func queryOne<DB: SqlExecutor, T>(
+pub func queryOne<DB: SqlReader, T>(
     _ db: DB,
     _ sqlText: String,
     params: [SqlValue],
     decodeRow: (SqlRow) -> Result<T, SqlError>
 ) -> Result<T, SqlError> {
-    let result = db.query(sqlText, params: params)?
-    if result.rows.count != 1 {
-        return .err(.unexpectedRowCount(result.rows.count))
-    }
-    return decodeRow(result.rows[0])
+    db.query(sqlText, params: params).andThen { result in result.one(decodeRow) }
 }
 
 /// Runs a parameterless query returning zero or one row.
-pub func queryOptional<DB: SqlExecutor, T>(_ db: DB, _ sqlText: String, decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<T?, SqlError> {
+pub func queryOptional<DB: SqlReader, T>(_ db: DB, _ sqlText: String, decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<T?, SqlError> {
     let empty: [SqlValue] = []
     return queryOptional(db, sqlText, params: empty, decodeRow: decodeRow)
 }
 
 /// Runs a parameterized query returning zero or one row.
-pub func queryOptional<DB: SqlExecutor, T>(
+pub func queryOptional<DB: SqlReader, T>(
     _ db: DB,
     _ sqlText: String,
     params: [SqlValue],
     decodeRow: (SqlRow) -> Result<T, SqlError>
 ) -> Result<T?, SqlError> {
-    let result = db.query(sqlText, params: params)?
-    if result.rows.count > 1 {
-        return .err(.unexpectedRowCount(result.rows.count))
-    }
-    guard let row = result.rows.first else {
-        return .ok(nil)
-    }
-    let item = decodeRow(row)?
-    return .ok(.some(item))
+    db.query(sqlText, params: params).andThen { result in result.optional(decodeRow) }
 }
 
 /// Runs `body` inside `BEGIN` ... `COMMIT`, rolling back automatically when `body`

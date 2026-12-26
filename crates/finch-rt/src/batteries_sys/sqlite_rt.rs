@@ -1159,13 +1159,14 @@ mod os_impl {
         db_id: i64,
         sql: &str,
         bindings: Option<&SqlBindings>,
+        may_write: bool,
     ) -> Result<Vec<u8>, (u8, String)> {
         let shared = CONNECTIONS.get(db_id).ok_or_else(|| unknown(db_id))?;
         let mut guard = lock(&shared)?;
         let SqliteConn { conn, busy_ms } = &mut *guard;
         conn.clear();
         match bindings {
-            Some(bindings) => query_one(conn, busy_ms, sql, bindings),
+            Some(bindings) => query_one(conn, busy_ms, sql, bindings, may_write),
             None => query_batch(conn.db(), busy_ms, sql),
         }
     }
@@ -1178,6 +1179,7 @@ mod os_impl {
         busy_ms: &Cell<Option<c_int>>,
         sql: &str,
         bindings: &SqlBindings,
+        may_write: bool,
     ) -> Result<Vec<u8>, (u8, String)> {
         let db = conn.db();
         let text = sql.as_bytes();
@@ -1223,7 +1225,15 @@ mod os_impl {
         let place = bindings.place.filter(|_| pragma_tokens(text).is_none());
         // SAFETY: `stmt` is live.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
-        if place::is_trial() && (!can_repeat(text) || unsafe { sqlite3_stmt_readonly(stmt) } == 0) {
+        let writes = unsafe { sqlite3_stmt_readonly(stmt) } == 0;
+        if writes && !may_write {
+            // The same text can come again from a call that may write.
+            if let Some(place) = place {
+                conn.retain(place, kept);
+            }
+            return Err((SQL_BRIDGE_WRITES, String::new()));
+        }
+        if place::is_trial() && (writes || !can_repeat(text)) {
             // Without a place the answer would be lost, and it costs more than it saves.
             let is_short = place.is_some()
                 && bindings.lists.len() == 1
@@ -1414,7 +1424,6 @@ mod os_impl {
         db_id: i64,
         sql: &str,
         params: &[SqlValue],
-        may_write: bool,
     ) -> Result<Vec<u8>, (u8, String)> {
         let shared = CONNECTIONS.get(db_id).ok_or_else(|| unknown(db_id))?;
         let mut guard = lock(&shared)?;
@@ -1446,14 +1455,13 @@ mod os_impl {
         unsafe { bind_params(db, stmt, params) }?;
         // SAFETY: `stmt` is live.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
-        let writes = unsafe { sqlite3_stmt_readonly(stmt) } == 0;
-        if writes && !may_write {
+        if unsafe { sqlite3_stmt_readonly(stmt) } == 0 {
             return Err((SQL_BRIDGE_WRITES, String::new()));
         }
-        if (writes || !can_repeat(text)) && place::is_trial() {
+        if !can_repeat(text) && place::is_trial() {
             return Err(begin_again());
         }
-        budget.protect(text, writes);
+        budget.protect(text, false);
         let mut columns = None;
         // SAFETY: `stmt` is live, and `guard` holds the mutex of its connection.
         // KANI: proof_sqlite_block_copies
@@ -1480,7 +1488,6 @@ mod os_impl {
             conn.keep(OpenRows {
                 stmt: owner,
                 columns: columns.clone(),
-                writes,
             })
         } else {
             0
@@ -1509,7 +1516,6 @@ mod os_impl {
         };
         let db = conn.db();
         if stop {
-            // This commits the changes of a statement outside a transaction.
             let rc = rows.stmt.finish();
             if rc != SQLITE_OK {
                 // SAFETY: `db` is live, and `guard` holds its mutex.
@@ -1519,16 +1525,9 @@ mod os_impl {
             return encoded(Ok(vec![1]), &[], &End::Done);
         }
         let stmt = rows.stmt.get().ok_or_else(gone)?;
-        // To interrupt a statement that has written undoes a whole
-        // transaction. A parallel stage cancels its tasks also when the block
-        // simply stops early. Such a statement only copies its rows here.
-        let mut budget = if rows.writes {
-            None
-        } else {
-            // SAFETY: `db` is live, and `guard` holds its mutex until the end.
-            // KANI: proof_sqlite_wait_budget
-            Some(unsafe { StatementBudget::install(db, busy_ms, b"", false) }?)
-        };
+        // SAFETY: `db` is live, and `guard` holds its mutex until the end.
+        // KANI: proof_sqlite_wait_budget
+        let mut budget = unsafe { StatementBudget::install(db, busy_ms, b"", false) }?;
         let mut columns = Some(rows.columns);
         // SAFETY: `stmt` is live, and `guard` holds the mutex of its connection.
         // KANI: proof_sqlite_block_copies
@@ -1537,23 +1536,14 @@ mod os_impl {
                 stmt,
                 &mut columns,
                 || column_names(stmt),
-                || budget.as_mut().map_or(Ok(()), |budget| budget.refresh()),
+                || budget.refresh(),
             )
         };
-        let end = match (block.end, &budget) {
-            (End::Stopped(rc), None) => {
-                // SAFETY: `db` is live, and `guard` holds its mutex.
-                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                End::Failed(unsafe { last_error(db, rc) })
-            }
-            (end, Some(budget)) => budget.explain(end),
-            (end, None) => end,
-        };
+        let end = budget.explain(block.end);
         if end == End::Full {
             conn.put_back(OpenRows {
                 stmt: rows.stmt,
                 columns: columns.unwrap_or_default(),
-                writes: rows.writes,
             });
         }
         encoded(Ok(vec![1]), &block.rows, &end)
@@ -1598,7 +1588,7 @@ mod os_impl {
                 lists: vec![vec![SqlValue::Null; given]],
             };
             let answer = place::with_test_trial(std::time::Duration::from_secs(60), || {
-                query_db(db, sql, Some(&bindings))
+                query_db(db, sql, Some(&bindings), true)
             });
             match answer {
                 Err((SQL_BRIDGE_MOVE, _)) => Ok(false),
@@ -1611,7 +1601,7 @@ mod os_impl {
         fn only_a_write_that_is_certain_to_be_short_stays_on_the_worker() -> Result<(), (u8, String)>
         {
             let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
-            let run = |sql: &str| query_db(db, sql, None);
+            let run = |sql: &str| query_db(db, sql, None, true);
             run("CREATE TABLE birds (id INTEGER PRIMARY KEY, name TEXT UNIQUE, n INT);
                 CREATE INDEX by_n ON birds (n);
                 CREATE TABLE keys (k TEXT PRIMARY KEY, v) WITHOUT ROWID;
@@ -1684,7 +1674,7 @@ mod os_impl {
         #[test]
         fn a_commit_that_has_ended_does_not_begin_again() -> Result<(), (u8, String)> {
             let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
-            query_db(db, "CREATE TABLE birds (n INT)", None)?;
+            query_db(db, "CREATE TABLE birds (n INT)", None, true)?;
             let kept = SqlBindings {
                 place: Some(0),
                 lists: vec![vec![]],
@@ -1698,16 +1688,16 @@ mod os_impl {
                 for steps in 1..12 {
                     STEPS.set(Some(steps));
                     for round in 0..12 {
-                        query_db(db, begin, None)?;
-                        query_db(db, "INSERT INTO birds VALUES (1)", None)?;
+                        query_db(db, begin, None, true)?;
+                        query_db(db, "INSERT INTO birds VALUES (1)", None, true)?;
                         // Its time on the worker is over from the start.
                         let answer = place::with_test_trial(std::time::Duration::ZERO, || {
-                            query_db(db, end, Some(&kept))
+                            query_db(db, end, Some(&kept), true)
                         });
                         if matches!(answer, Err((SQL_BRIDGE_MOVE, _))) {
                             let is_open = in_transaction(db);
                             assert_eq!(is_open, Some(true), "{end}, {steps} steps, round {round}");
-                            query_db(db, end, Some(&kept))?;
+                            query_db(db, end, Some(&kept), true)?;
                         } else {
                             answer?;
                         }
@@ -1722,11 +1712,11 @@ mod os_impl {
         #[test]
         fn a_statement_with_a_place_is_prepared_once() -> Result<(), (u8, String)> {
             let id = open_db(":memory:", map_sqlite_open_flags(2).unwrap_or(0))?;
-            query_db(id, "CREATE TABLE birds (n INT)", None)?;
+            query_db(id, "CREATE TABLE birds (n INT)", None, true)?;
             let run = |text: &str, place, lists: &[i64]| {
                 let before = PREPARED.get();
                 let lists = lists.iter().map(|&n| vec![SqlValue::Int(n)]).collect();
-                query_db(id, text, Some(&SqlBindings { place, lists }))
+                query_db(id, text, Some(&SqlBindings { place, lists }), true)
                     .map(|_| PREPARED.get() - before)
             };
             let insert = "INSERT INTO birds VALUES (?1)";
@@ -1740,6 +1730,34 @@ mod os_impl {
             // An error ends the statement.
             assert!(run("INSERT INTO birds VALUES (abs(?1))", Some(1), &[i64::MIN]).is_err());
             assert_eq!(run("INSERT INTO birds VALUES (abs(?1))", Some(1), &[8])?, 1);
+            close_db(id)
+        }
+
+        #[test]
+        fn a_refused_write_changes_nothing_and_stays_prepared() -> Result<(), (u8, String)> {
+            let id = open_db(":memory:", map_sqlite_open_flags(2).unwrap_or(0))?;
+            query_db(id, "CREATE TABLE birds (n INT)", None, true)?;
+            let one = SqlBindings {
+                place: Some(0),
+                lists: vec![vec![SqlValue::Int(1)]],
+            };
+            let insert = "INSERT INTO birds VALUES (?1) RETURNING n";
+            let before = PREPARED.get();
+            for _ in 0..2 {
+                let refused = query_db(id, insert, Some(&one), false).err();
+                assert_eq!(refused, Some((SQL_BRIDGE_WRITES, String::new())));
+            }
+            let refused = rows_open(id, insert, &[SqlValue::Int(1)]).err();
+            assert_eq!(refused, Some((SQL_BRIDGE_WRITES, String::new())));
+            // One for `rows_open`, and one for all the others.
+            query_db(id, insert, Some(&one), true)?;
+            assert_eq!(PREPARED.get() - before, 2);
+            let none = SqlBindings {
+                place: Some(1),
+                lists: vec![vec![]],
+            };
+            let count = query_db(id, "SELECT count(*) AS n FROM birds", Some(&none), false)?;
+            assert_eq!(count.last(), Some(&1), "only the allowed one was stored");
             close_db(id)
         }
 
@@ -1827,7 +1845,7 @@ mod os_impl {
                             place: None,
                             lists: vec![Vec::new()],
                         };
-                        query_db(id, "SELECT 1", Some(&bindings))
+                        query_db(id, "SELECT 1", Some(&bindings), false)
                     });
                     let _ = query_done_tx.send(res.is_ok());
                 })
@@ -1878,9 +1896,8 @@ mod os_impl {
         db_id: i64,
         _sql: &str,
         _params: &[SqlValue],
-        _may_write: bool,
     ) -> Result<Vec<u8>, (u8, String)> {
-        query_db(db_id, "", None)
+        query_db(db_id, "", None, false)
     }
 
     pub(super) fn rows_next(
@@ -1888,7 +1905,7 @@ mod os_impl {
         _number: i64,
         _stop: bool,
     ) -> Result<Vec<u8>, (u8, String)> {
-        query_db(db_id, "", None)
+        query_db(db_id, "", None, false)
     }
 
     pub(super) fn rows_end(_db_id: i64, _number: i64) {}
@@ -1897,6 +1914,7 @@ mod os_impl {
         db_id: i64,
         _sql: &str,
         _bindings: Option<&SqlBindings>,
+        _may_write: bool,
     ) -> Result<Vec<u8>, (u8, String)> {
         if db_id <= 0 {
             return Err((SQL_BRIDGE_INPUT, "invalid sqlite db_id".to_owned()));
@@ -1971,20 +1989,27 @@ fn dispose_db(db_id: i64) -> i64 {
 buffer_export! {
     /// An empty wire selects `execBatch`. Otherwise it is one statement. Its
     /// wire has a place for the prepared statement and one or more lists of
-    /// values, as in `parse_sql_bindings`.
+    /// values, as in `parse_sql_bindings`. If the statement writes and that is
+    /// not allowed, it does not run.
     fn rt_sqlite_query(
         db_id: i64,
         sql: input,
         params_wire: input,
+        may_write: u8,
     ) -> *mut ObjHeader => sqlite_query;
 }
 
-fn sqlite_query(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjHeader {
+fn sqlite_query(
+    db_id: i64,
+    sql: Input<'_>,
+    params_wire: Input<'_>,
+    may_write: u8,
+) -> *mut ObjHeader {
     wire_of(|| {
         let (sql, bindings) = statement(sql, params_wire)?;
         // A batch can write, so it never begins twice.
         sqlite_place::run(bindings.is_some(), move || {
-            os_impl::query_db(db_id, &sql, bindings.as_ref())
+            os_impl::query_db(db_id, &sql, bindings.as_ref(), may_write != 0)
         })
     })
 }
@@ -2014,29 +2039,21 @@ fn wire_of(answer: impl FnOnce() -> Result<Vec<u8>, (u8, String)>) -> *mut ObjHe
 }
 
 buffer_export! {
-    /// Starts one statement and returns its columns and first rows. If more
-    /// rows follow, it stays open. Its number is then not zero.
+    /// Starts one statement that only reads and returns its columns and first
+    /// rows. If more rows follow, it stays open. Its number is then not zero.
     fn rt_sqlite_rows_open(
         db_id: i64,
         sql: input,
         params_wire: input,
-        may_write: u8,
     ) -> *mut ObjHeader => sqlite_rows_open;
 }
 
-fn sqlite_rows_open(
-    db_id: i64,
-    sql: Input<'_>,
-    params_wire: Input<'_>,
-    may_write: u8,
-) -> *mut ObjHeader {
+fn sqlite_rows_open(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjHeader {
     wire_of(|| {
         let (sql, bindings) = statement(sql, params_wire)?;
         let params = bindings.and_then(|b| b.lists.into_iter().next());
         let params = params.unwrap_or_default();
-        sqlite_place::run(true, move || {
-            os_impl::rows_open(db_id, &sql, &params, may_write != 0)
-        })
+        sqlite_place::run(true, move || os_impl::rows_open(db_id, &sql, &params))
     })
 }
 

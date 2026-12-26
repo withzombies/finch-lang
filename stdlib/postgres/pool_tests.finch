@@ -191,3 +191,40 @@ func pgPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
         pool.close()
     }
 }
+
+// Every connection asks the server to refuse changes, before the pool lends it.
+@Test
+func pgReadPoolAsksTheServerToRefuseChanges() {
+    for accepts in [true, false] {
+        let net = connections.MemoryNetwork.create()
+        let listener: connections.WireListener = .memory(net.listen("pg-read:5432"))
+        let state = makePgMockState()
+        let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
+        let cfg = PostgresConfig.connect(host: "pg-read", port: 5432, user: "u", password: "", database: "db")
+            .withDialer(connections.WireDialer.memory(net))
+        let pool = PostgresReadPool.create(cfg, maxConnections: 1).waitingAtMost(time.Duration.seconds(1))
+        withScope { scope in
+            scope.spawn {
+                guard case let .ok(raw) = listener.accept(), case let .ok(s) = servePgStartupRes(raw, opts, state) else { return }
+                guard case let .ok((_, first)) = readBackendMessage(s) else { return }
+                #expect(String.fromUtf8Lossy(first).contains("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"))
+                if accepts {
+                    pgSendCmdComplete(s, "SET")
+                } else {
+                    pgSendError(s, code: "42501", msg: "permission denied")
+                }
+                pgSendReady(s, status: pgIdle)
+                if !accepts { return }
+                _ = pgRequest(s)
+                pgSendError(s, code: "25006", msg: "cannot execute INSERT in a read-only transaction")
+                pgSendReady(s, status: pgIdle)
+                _ = readBackendMessage(s)
+            }
+            let refused = pool.query("INSERT INTO t VALUES (1) RETURNING n", params: [])
+            #expect((refused == .err(sql.onlyReads())) == accepts && refused.isErr)
+            #expect(pool.idleCount() == (if accepts { 1 } else { 0 }))
+            pool.close()
+            listener.close()
+        }
+    }
+}

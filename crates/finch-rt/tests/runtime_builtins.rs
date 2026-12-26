@@ -235,8 +235,8 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, Borrow, Borrow) -> i64; rt_crypto_ed25519_verify);
     verify!((Borrow, Borrow, i64, i64, i64) -> Owned; rt_crypto_argon2id_hash);
     verify!((Borrow, Borrow) -> i64; rt_crypto_argon2id_verify, rt_mem_ct_eq, rt_bignum_cmp);
-    verify!((i64, Borrow, Borrow) -> Owned; rt_hash_hmac, rt_sqlite_query);
-    verify!((i64, Borrow, Borrow, u8) -> Owned; rt_sqlite_rows_open);
+    verify!((i64, Borrow, Borrow) -> Owned; rt_hash_hmac, rt_sqlite_rows_open);
+    verify!((i64, Borrow, Borrow, u8) -> Owned; rt_sqlite_query);
     verify!((i64, i64, u8) -> Owned; rt_sqlite_rows_next);
     verify!((i64, i64) -> i64; rt_sqlite_rows_end);
     verify!((i64, i64, Borrow) -> Owned; rt_compress, rt_decompress);

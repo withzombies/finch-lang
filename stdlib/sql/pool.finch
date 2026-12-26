@@ -19,39 +19,39 @@ pub trait SqlDriver: connections.Driver {
     /// The settings of every connection.
     associatedtype Config: Send
 
-    /// Connects with these settings.
-    static func create(_ config: Self.Config) -> Self
+    /// Connects with these settings. With `readOnly` the database itself refuses every change on
+    /// these connections, for `ReadOnlyServer`.
+    static func create(_ config: Self.Config, readOnly: Bool) -> Self
 
     /// The SQL that the server understands.
     func dialect() -> SqlDialect
 
-    /// `SqlExecutor.withRows` for a connection that the pool lent for this statement only. It
-    /// refuses a statement that writes, with `writesNeedTransaction`. So it may close the
-    /// connection if the block stops early and much is left. See `RowSession.once`.
-    ///
-    /// Every driver has to implement this. Without that it returns `.server`.
+    /// `SqlReader.withRows` for a connection that the pool lent for this statement only. It
+    /// refuses a statement that writes, with `onlyReads`. So it may close the connection if the
+    /// block stops early and much is left. See `RowSession.once`.
     func withRows<T, E>(
         on connection: Self.Connection, _ sqlText: String, params: [SqlValue],
         mapError: ((SqlError) -> E) & Send, _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
-    ) -> Result<T, E> {
-        .err(mapError(.server("this driver cannot lend rows, because it does not implement withRows(on:_:params:mapError:_:)")))
-    }
+    ) -> Result<T, E>
 }
 
 /// Lends connections to statements and transactions. Tasks can share it. Pass it to
 /// `sql.exec`, `sql.queryAll` or `sql.withTransaction` in place of a connection.
-pub struct SqlPool<D: SqlDriver & Send> where D.Connection: SqlExecutor, D.Failure == SqlError {
+///
+/// It is a `SqlExecutor` if its connections are. A pool of a `ReadOnlyServer` is only a
+/// `SqlReader`.
+pub struct SqlPool<D: SqlDriver & Send> where D.Connection: SqlReader, D.Failure == SqlError {
     /// The settings of every connection.
     pub let config: D.Config
     let pool: connections.Pool<D>
     let depth: Int = 0
 }
 
-impl<D: SqlDriver & Send> SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
+impl<D: SqlDriver & Send> SqlPool<D> where D.Connection: SqlReader, D.Failure == SqlError {
     /// Creates an empty pool of at most `maxConnections` connections. It opens them when
     /// they are needed.
     pub static func create(_ config: D.Config, maxConnections: Int) -> SqlPool<D> {
-        SqlPool(config: config, pool: connections.Pool.of(D.create(config), limit: maxConnections))
+        SqlPool(config: config, pool: connections.Pool.of(D.create(config, readOnly: false), limit: maxConnections))
     }
 
     /// The same pool with another limit for the wait until a connection is free. Without
@@ -89,7 +89,7 @@ impl<D: SqlDriver & Send> SqlPool<D> where D.Connection: SqlExecutor, D.Failure 
     pub func close() { self.pool.close() }
 }
 
-impl<D: SqlDriver & connections.PingingDriver & Send> SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
+impl<D: SqlDriver & connections.PingingDriver & Send> SqlPool<D> where D.Connection: SqlReader, D.Failure == SqlError {
     /// The same pool, but its calls first ask the server for a sign of life if nobody used
     /// the connection for this long. This finds a server that vanished without a word.
     pub func pingingAfterIdle(_ idle: time.Duration) -> SqlPool<D> {
@@ -97,43 +97,16 @@ impl<D: SqlDriver & connections.PingingDriver & Send> SqlPool<D> where D.Connect
     }
 }
 
-impl<D: SqlDriver & connections.ResettingDriver & Send> SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
+impl<D: SqlDriver & connections.ResettingDriver & Send> SqlPool<D> where D.Connection: SqlReader, D.Failure == SqlError {
     /// The same pool, but its calls first remove the settings of the last borrower.
     pub func resettingBetweenLoans() -> SqlPool<D> { self.copy(pool: self.pool.resettingBetweenLoans()) }
 }
 
-impl<D: SqlDriver & Send> SqlExecutor for SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
+impl<D: SqlDriver & Send> SqlReader for SqlPool<D> where D.Connection: SqlReader, D.Failure == SqlError {
     func dialect() -> SqlDialect { self.pool.driver().dialect() }
-
-    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
-        self.pool.withConnection(for: sqlText) { conn in conn.execute(sqlText, params: params) }
-    }
-
-    // Other tasks can have the connection between two groups.
-    func executeEach(_ sqlText: String, batch: [[SqlValue]]) -> Result<Int, SqlError> {
-        var total = 0
-        var at = 0
-        while at < batch.count {
-            let end = if batch.count - at > 256 { at + 256 } else { batch.count }
-            let group = batch.slice(at..<end)
-            total += self.pool.withConnection(for: sqlText) { conn in conn.executeEach(sqlText, batch: group) }?
-            at = end
-        }
-        return .ok(total)
-    }
 
     func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {
         self.pool.withConnection(for: sqlText) { conn in conn.query(sqlText, params: params) }
-    }
-
-    func transactionDepth() -> Int { self.depth }
-
-    func beginTransaction() -> Result<Void, SqlError> {
-        self.pool.withConnection(for: "BEGIN") { conn in conn.beginTransaction() }
-    }
-
-    func commitTransaction() -> Result<Void, SqlError> {
-        self.pool.withConnection(for: "COMMIT") { conn in conn.commitTransaction() }
     }
 
     func withRows<T, E>(
@@ -156,6 +129,39 @@ impl<D: SqlDriver & Send> SqlExecutor for SqlPool<D> where D.Connection: SqlExec
             }
         }
         return blockResult(result, error: own, mapError)
+    }
+}
+
+impl<D: SqlDriver & Send> SqlExecutor for SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
+    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
+        self.pool.withConnection(for: sqlText) { conn in conn.execute(sqlText, params: params) }
+    }
+
+    func executeReturning(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {
+        self.pool.withConnection(for: sqlText) { conn in conn.executeReturning(sqlText, params: params) }
+    }
+
+    // Other tasks can have the connection between two groups.
+    func executeEach(_ sqlText: String, batch: [[SqlValue]]) -> Result<Int, SqlError> {
+        var total = 0
+        var at = 0
+        while at < batch.count {
+            let end = if batch.count - at > 256 { at + 256 } else { batch.count }
+            let group = batch.slice(at..<end)
+            total += self.pool.withConnection(for: sqlText) { conn in conn.executeEach(sqlText, batch: group) }?
+            at = end
+        }
+        return .ok(total)
+    }
+
+    func transactionDepth() -> Int { self.depth }
+
+    func beginTransaction() -> Result<Void, SqlError> {
+        self.pool.withConnection(for: "BEGIN") { conn in conn.beginTransaction() }
+    }
+
+    func commitTransaction() -> Result<Void, SqlError> {
+        self.pool.withConnection(for: "COMMIT") { conn in conn.commitTransaction() }
     }
 
     func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (SqlPool<D>) -> Result<T, E>) -> Result<T, E> {

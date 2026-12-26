@@ -4,8 +4,13 @@
 import sql
 
 // The values of every row.
-func cellsOf(_ db: SqliteDb, _ text: String, _ params: [sql.SqlValue] = []) -> Result<[[sql.SqlValue]], sql.SqlError> {
+func cellsOf<DB: sql.SqlReader>(_ db: DB, _ text: String, _ params: [sql.SqlValue] = []) -> Result<[[sql.SqlValue]], sql.SqlError> {
     db.query(text, params: params).map { result in result.rows.map { row in row.values } }
+}
+
+// The rows of a statement that writes.
+func returnedBy(_ db: SqliteDb, _ text: String, _ params: [sql.SqlValue] = []) -> Result<[[sql.SqlValue]], sql.SqlError> {
+    db.executeReturning(text, params: params).map { result in result.rows.map { row in row.values } }
 }
 
 // https://github.com/rusqlite/rusqlite/blob/6b558a67e04c579d36cc614e17e8eb959810096b/src/types/mod.rs#L352
@@ -52,7 +57,7 @@ func sqliteColumnReadAsAnotherTypeIsAnErrorWithItsName() -> Result<Void, sql.Sql
     let db = inMemory()?
     _ = db.execBatch("CREATE TABLE t (b BLOB, t TEXT, i INTEGER, f FLOAT, n)")?
     let row = "INSERT INTO t VALUES (X'0102', 'text', 1, 1.5, NULL) RETURNING *"
-    #expect(sql.queryOne(db, row) { row in
+    #expect((db.executeReturning(row, params: [])?).one { row in
         #expect(row.blob("b") == .ok([1, 2]) && row.text("t") == .ok("text") && row.int("i") == .ok(1) && row.float("f") == .ok(1.5))
         for name in ["b", "t", "f", "n"] { #expect(row.int(name) == .err(.typeMismatch(name, "Int"))) }
         for name in ["b", "i", "f", "n"] { #expect(row.text(name) == .err(.typeMismatch(name, "String"))) }
@@ -70,7 +75,7 @@ func sqliteColumnReadAsAnotherTypeIsAnErrorWithItsName() -> Result<Void, sql.Sql
         return .ok(1)
     } == .ok(1))
     // The declared type of a column does not keep a text out.
-    #expect(cellsOf(db, "CREATE TABLE flags (f BOOLEAN)").isOk)
+    #expect(sql.exec(db, "CREATE TABLE flags (f BOOLEAN)").isOk)
     for value in [sql.SqlValue.bool(true), .bool(false), .text("nonsense")] {
         #expect(db.execute("INSERT INTO flags VALUES ($1)", params: [value]).isOk)
     }
@@ -127,7 +132,7 @@ func sqliteDatabaseInUtf16GivesTheSameTexts() -> Result<Void, sql.SqlError> {
         _ = db.execBatch(f"PRAGMA encoding = '{encoding}'; CREATE TABLE t (\"テスト\" TEXT)")?
         #expect(cellsOf(db, "PRAGMA encoding") == .ok([[.text(encoding)]]))
         for value in ["テスト", "🐦\0é", ""] {
-            #expect(cellsOf(db, "INSERT INTO t VALUES (?) RETURNING *", [.text(value)]) == .ok([[.text(value)]]))
+            #expect(returnedBy(db, "INSERT INTO t VALUES (?) RETURNING *", [.text(value)]) == .ok([[.text(value)]]))
             let found = db.query("SELECT * FROM t WHERE \"テスト\" = ?", params: [.text(value)])?
             #expect(found.columns.map { column in column.name } == ["テスト"] && found.rows.count == 1)
             #expect(found.rows[0].text("テスト") == .ok(value))
@@ -202,7 +207,7 @@ func sqliteAValueOverTheLimitIsRefusedAndTheConnectionGoesOn() -> Result<Void, s
     // A blob that needs many pages keeps every byte.
     let data = (0..<300_000).stream().map { i in UInt8(i % 251) }.toArray()
     _ = db.execBatch("CREATE TABLE t (v BLOB)")?
-    #expect(cellsOf(db, "INSERT INTO t VALUES (?) RETURNING v", [.blob(data)]) == .ok([[.blob(data)]]))
+    #expect(returnedBy(db, "INSERT INTO t VALUES (?) RETURNING v", [.blob(data)]) == .ok([[.blob(data)]]))
     #expect(cellsOf(db, "SELECT substr(v, 299991) FROM t") == .ok([[.blob(data.slice(299_990..<300_000))]]))
     return .ok(())
 }

@@ -66,7 +66,7 @@ func sqliteFileThatIsNoDatabaseStaysAsItIs() -> Result<Void, sql.SqlError> {
         let path = f"{folder}/text.db"
         #expect(fs.writeString(path, "hello").isOk)
         for text in ["SELECT * FROM sqlite_master", "CREATE TABLE t (n INT)", "PRAGMA journal_mode"] {
-            let result = open(path).andThen { db in db.query(text, params: []) }
+            let result = open(path).andThen { db in db.executeReturning(text, params: []) }
             #expect(result.err() == .some(.connection("file is not a database (SQLite error 26)")))
         }
         #expect(isConnectionError(openPool(path, maxConnections: 1), "file is not a database"))
@@ -87,18 +87,13 @@ func sqliteReadOnlyConnectionChangesNoFile() -> Result<Void, sql.SqlError> {
         let writer = open(path)?
         _ = writer.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1)")?
         let db = SqliteDb.openReadOnly(path)?
-        let refused: sql.SqlError? = .some(.server("attempt to write a readonly database (SQLite error 8)"))
         for text in [
             "INSERT INTO t VALUES (2)", "UPDATE t SET n = 2 WHERE n = 99", "DELETE FROM t RETURNING n", "CREATE TABLE u (n INT)", "DROP TABLE t",
-            "PRAGMA user_version = 7", "PRAGMA journal_mode = WAL", "VACUUM",
+            "PRAGMA user_version = 7", "PRAGMA journal_mode = WAL", "VACUUM", "CREATE TEMP TABLE own (n INT)",
         ] {
-            #expect(db.query(text, params: []).err() == refused && db.execBatch(text).err() == refused)
-            #expect(readUpTo(db, text, stop: 1).err() == refused)
+            #expect(db.query(text, params: []) == .err(sql.onlyReads()) && readUpTo(db, text, stop: 1) == .err(sql.onlyReads()))
         }
-        #expect(isConnectionError(db.execute("ATTACH ? AS other", params: [.text(f"{folder}/new.db")]), "unable to open database"))
-        // Its own temporary tables are no part of the file.
-        _ = db.execBatch("CREATE TEMP TABLE own (n INT); INSERT INTO own SELECT n FROM t")?
-        #expect(cellsOf(db, "SELECT count(*) FROM own") == .ok([[.int(1)]]))
+        #expect(isConnectionError(db.query("ATTACH ? AS other", params: [.text(f"{folder}/new.db")]), "unable to open database"))
         // It sees what others write.
         #expect(writer.execute("INSERT INTO t VALUES (3)", params: []).isOk)
         #expect(cellsOf(db, "SELECT n FROM t") == .ok([[.int(1)], [.int(3)]]) && cellsOf(db, "PRAGMA user_version") == .ok([[.int(0)]]))
@@ -233,13 +228,13 @@ func sqliteWalIsEmptiedByACheckpointAndByTheLastClose() -> Result<Void, sql.SqlE
         let path = f"{folder}/a.db"
         let db = open(path)?
         // Nothing to do without WAL.
-        #expect(cellsOf(db, "PRAGMA wal_checkpoint") == .ok([[.int(0), .int(-1), .int(-1)]]))
-        #expect(cellsOf(db, "PRAGMA journal_mode = WAL") == .ok([[.text("wal")]]))
+        #expect(returnedBy(db, "PRAGMA wal_checkpoint") == .ok([[.int(0), .int(-1), .int(-1)]]))
+        #expect(returnedBy(db, "PRAGMA journal_mode = WAL") == .ok([[.text("wal")]]))
         let other = open(path)?
         _ = db.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1)")?
         #expect(cellsOf(other, "SELECT n FROM t") == .ok([[.int(1)]]))
         #expect(sizeOf(f"{path}-wal") > 0)
-        #expect(cellsOf(db, "PRAGMA wal_checkpoint(TRUNCATE)") == .ok([[.int(0), .int(0), .int(0)]]))
+        #expect(returnedBy(db, "PRAGMA wal_checkpoint(TRUNCATE)") == .ok([[.int(0), .int(0), .int(0)]]))
         #expect(sizeOf(f"{path}-wal") == 0)
         #expect(db.execute("INSERT INTO t VALUES (2)", params: []).isOk)
         db.close()

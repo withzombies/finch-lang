@@ -1,0 +1,67 @@
+// Open a database file for reading only. To write through it is a compile error.
+// ```finch
+// import fs
+// import sql
+// import sqlite
+// func main() -> Result<Void, sql.SqlError> {
+//     fs.withTemporaryDirectory(prefix: "birds-", mapError: { e in sql.SqlError.connection(f"{e}") }) { folder in
+//         let path = f"{folder}/birds.db"
+//         _ = (sqlite.open(path)?).execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('Pip')")?
+//         let reader = sqlite.SqlitePool.openReadOnly(path: path, maxConnections: 4)?
+//         let name = sql.queryOne(reader, "SELECT name FROM birds") { row in row.text("name") }
+//         precondition(name == .ok("Pip"))
+//         return .ok(())
+//     }
+// }
+// ```
+
+/// A SQLite connection that only reads. `SqliteDb.openReadOnly` opens it. Tasks can share it and
+/// take turns.
+pub struct SqliteReader {
+    let db: SqliteDb
+}
+
+/// Many connections to one SQLite file that only read. `SqlitePool.openReadOnly` opens it, and
+/// `sql.SqlPool` has its options.
+pub typealias SqliteReadPool = sql.SqlPool<sql.ReadOnlyServer<SqliteFile>>
+
+impl SqliteReader {
+    /// Returns `true` after `close()` has been called.
+    pub func isClosed() -> Bool { self.db.isClosed() }
+
+    /// Closes the connection. A second call does nothing.
+    pub func close() { self.db.close() }
+
+    /// Uses this connection until the block ends, and closes it also after an error or a
+    /// cancellation.
+    pub func use<T>(_ body: (SqliteReader) -> T) -> T { self.db.use { db in body(SqliteReader(db: db)) } }
+}
+
+impl sql.SqlReader for SqliteReader {
+    func dialect() -> sql.SqlDialect { .sqlite }
+
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.db.query(sqlText, params: params)
+    }
+
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { self.db.withRows(sqlText, params: params, mapError: mapError, body) }
+}
+
+impl sql.SqlDriver for SqliteFile {
+    /// Connects to the file at this path.
+    static func create(_ path: String, readOnly: Bool) -> SqliteFile {
+        let flags = if readOnly { SQLITE_OPEN_READONLY_MODE } else if path == ":memory:" { SQLITE_OPEN_MEMORY_MODE } else { SQLITE_OPEN_RW_CREATE }
+        return SqliteFile(path: path, openFlags: flags)
+    }
+
+    func dialect() -> sql.SqlDialect { .sqlite }
+
+    // SQLite refuses a write on every connection, so a loan for one statement is nothing special.
+    func withRows<T, E>(
+        on connection: SqliteDb, _ sqlText: String, params: [sql.SqlValue],
+        mapError: ((sql.SqlError) -> E) & Send, _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { connection.withRows(sqlText, params: params, mapError: mapError, body) }
+}

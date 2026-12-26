@@ -407,9 +407,9 @@ registry! {
     rt_sqlite_close ["sqlite"] (Int) -> Bytes, Release;
     rt_sqlite_dispose ["sqlite"] (Int) -> Int, Cleanup;
     rt_sqlite_in_transaction ["sqlite"] (Int) -> Int, Blocking;
-    rt_sqlite_query ["sqlite"] (Int, Text, Bytes) -> Bytes, Blocking;
+    rt_sqlite_query ["sqlite"] (Int, Text, Bytes, Bool) -> Bytes, Blocking;
     rt_bytes_find ["http"] (Bytes, Bytes, Int) -> Int, Allocate;
-    rt_sqlite_rows_open ["sqlite"] (Int, Text, Bytes, Bool) -> Bytes, Blocking;
+    rt_sqlite_rows_open ["sqlite"] (Int, Text, Bytes) -> Bytes, Blocking;
     rt_sqlite_rows_next ["sqlite"] (Int, Int, Bool) -> Bytes, Blocking;
     rt_sqlite_rows_end ["sqlite"] (Int, Int) -> Int, Cleanup;
     rt_http_exchange ["http"] (Text, Text, Bytes) -> Bytes, Wait;

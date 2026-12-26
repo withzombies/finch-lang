@@ -1,0 +1,83 @@
+// Code that only reads, statements that write and answer with rows, and the shared mock.
+
+// Reads through any database, also one that cannot be changed.
+func total<DB: SqlReader>(_ db: DB) -> Result<Int, SqlError> { queryOne(db, "SELECT sum(n) FROM t") { row in row.intAt(0) } }
+
+@Test
+func aReaderIsEnoughForEveryQueryHelper() {
+    let db = MockSqlDb.create()
+    db.stub("sum(n)", reply: .rows(QueryResult.fromRows(columns: ["n"], rows: [[.int(7)]])))
+    #expect(total(ReadOnlyConnection(inner: db)) == .ok(7))
+    #expect(withTransaction(db) { tx in total(tx) } == .ok(7))
+    #expect(withRollback(db) { tx in total(tx) } == .ok(7))
+}
+
+@Test
+func aReturningStatementKeepsItsRows() {
+    let db = MockSqlDb.create()
+    db.stub("RETURNING", reply: .rows(QueryResult.fromRows(columns: ["id"], rows: [[.int(4)], [.int(5)]])))
+    let insert = "INSERT INTO t VALUES (1), (2) RETURNING id"
+    let ids = { (result: QueryResult) -> Result<[Int], SqlError> in result.all { row in row.int("id") } }
+    #expect(db.executeReturning(insert, params: []).andThen(ids) == .ok([4, 5]))
+    #expect(withRollback(db) { tx in tx.executeReturning(insert, params: []).andThen(ids) } == .ok([4, 5]))
+    guard case let .ok(two) = db.executeReturning(insert, params: []) else { return }
+    #expect(two.one { row in row.int("id") } == .err(.unexpectedRowCount(2)) && two.optional { row in row.int("id") } == .err(.unexpectedRowCount(2)))
+    #expect(QueryResult.empty().optional { row in row.int("id") } == .ok(nil))
+}
+
+// The block of a required generic method can still use the scope around it.
+@Test
+func aBlockCanStartTasksOfTheScopeAroundIt() {
+    let db = MockSqlDb.create()
+    db.stub("t", reply: .exec(ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+    let sum = Atomic(0)
+    let done = withScope { scope in
+        withTransaction(db) { tx in
+            scope.spawn { _ = sum.add(1) }
+            return tx.withRows("SELECT n FROM t", params: []) { _ in
+                scope.spawn { _ = sum.add(10) }
+                return .ok(1)
+            }
+        }
+    }
+    #expect(done == .ok(1) && sum.read() == 11)
+}
+
+@Test
+func tasksCanShareAMockAndABlockHasItAlone() {
+    let db = MockSqlDb.create()
+    db.stub("INSERT", reply: .exec(ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+    db.stub("SELECT", reply: .rows(QueryResult.fromRows(columns: ["n"], rows: upTo(9).map { n in [.int(n)] })))
+    let failed = Atomic(0)
+    withScope { scope in
+        for n in 0..<40 {
+            scope.spawn {
+                let isRight = if n % 2 == 0 {
+                    db.withRows("SELECT n FROM t", params: [], numbers) == .ok(upTo(9))
+                } else {
+                    withTransaction(db) { tx in
+                        _ = exec(tx, "INSERT INTO t VALUES ($1)", params: [.int(n)])?
+                        return exec(tx, "INSERT INTO t VALUES ($1)", params: [.int(-n)])
+                    }.isOk
+                }
+                if !isRight { _ = failed.add(1) }
+            }
+        }
+    }
+    #expect(failed.read() == 0 && db.calls().count == 20 + 20 * 4)
+    // No statement of another task came between those of a block.
+    let calls = db.calls()
+    for (at, call) in calls.enumerated() {
+        if call.sql != "BEGIN" { continue }
+        #expect(calls[at + 1].params != calls[at + 2].params && calls[at + 3].sql == "COMMIT")
+    }
+    // As on a connection, only the argument of the block works in it, and only until its end.
+    let kept = withTransaction(db) { tx in
+        guard case .err(.transaction(_)) = exec(db, "INSERT INTO t VALUES (1)") else { return .err(.closed) }
+        return .ok(tx)
+    }
+    guard case let .ok(late) = kept, case .err(.transaction(_)) = exec(late, "INSERT INTO t VALUES (1)") else {
+        #expect(false)
+        return
+    }
+}

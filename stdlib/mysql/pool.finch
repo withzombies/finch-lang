@@ -16,18 +16,25 @@
 /// `sql.withTransaction` in place of a connection. `sql.SqlPool` has its options.
 pub typealias MySqlPool = sql.SqlPool<MySqlServer>
 
+/// Lends MySQL connections that only read. Pass it to a function that takes a `sql.SqlReader`.
+/// The server refuses every change.
+pub typealias MySqlReadPool = sql.SqlPool<sql.ReadOnlyServer<MySqlServer>>
+
 /// Opens and checks MySQL connections. With it, `connections.Pool.of` makes a pool that
 /// lends the connections themselves.
 pub struct MySqlServer {
     /// The settings of every connection.
     pub let config: MySqlConfig
+    let isReadOnly: Bool
     let neighbours: MyNeighbours
 }
 
 impl MySqlServer {
-    /// A driver for connections with these settings.
-    pub init(config: MySqlConfig) {
+    /// A driver for connections with these settings. With `readOnly` the server refuses every
+    /// change on them.
+    pub init(config: MySqlConfig, readOnly: Bool = false) {
         self.config = config
+        self.isReadOnly = readOnly
         self.neighbours = MyNeighbours()
     }
 }
@@ -38,7 +45,7 @@ impl Debug for MySqlServer {
 
 impl sql.SqlDriver for MySqlServer {
     /// Connects with these settings.
-    static func create(_ config: MySqlConfig) -> MySqlServer { MySqlServer(config: config) }
+    static func create(_ config: MySqlConfig, readOnly: Bool) -> MySqlServer { MySqlServer(config: config, readOnly: readOnly) }
 
     func dialect() -> sql.SqlDialect { .mysql }
 
@@ -49,7 +56,10 @@ impl sql.SqlDriver for MySqlServer {
 }
 
 impl connections.Driver for MySqlServer {
-    func open() -> Result<MySqlConn, sql.SqlError> { MySqlConn.connect(self.config) }
+    func open() -> Result<MySqlConn, sql.SqlError> {
+        let connection = MySqlConn.connect(self.config)?
+        return if self.isReadOnly { connection.onlyReading() } else { .ok(connection) }
+    }
 
     func close(_ connection: MySqlConn) {
         self.neighbours.leave(connection)

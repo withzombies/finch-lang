@@ -40,10 +40,8 @@ func checkEnded<DB: sql.SqlExecutor>(_ db: DB, _ cause: String, _ end: (DB) -> V
         end(tx)
         #expect(isOver(insertBird(tx, "second"), cause))
         #expect(isOver(birdsOf(tx), cause))
-        #expect(isOver(tx.withRows("INSERT INTO birds VALUES ('rows') RETURNING name", params: []) { rows in
-            for row in rows { _ = row? }
-            return .ok(1)
-        }, cause))
+        #expect(isOver(tx.executeReturning("INSERT INTO birds VALUES ('rows') RETURNING name", params: []), cause))
+        #expect(isOver(tx.withRows("SELECT name FROM birds", params: []) { _ in .ok(1) }, cause))
         #expect(isOver(tx.pinned { inner in insertBird(inner, "inner") }, cause))
         #expect(isOver(sql.exec(tx, "BEGIN"), cause))
         return .ok(1)

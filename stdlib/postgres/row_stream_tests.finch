@@ -127,7 +127,7 @@ func pgRowsExplainARefusedWriteAndRollBack() {
         return body
     }()
     let refused = db.readRows("INSERT INTO t VALUES (1)", params: [], for: .once, mapError: { e in e }, pgNumbers)
-    #expect(refused == .err(sql.writesNeedTransaction()))
+    #expect(refused == .err(sql.onlyReads()))
     #expect(String.fromUtf8Lossy(texts).contains("ROLLBACK"))
     #expect(!db.isClosed() && db.transactionStatus() == "I")
 }

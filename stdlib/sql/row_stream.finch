@@ -1,4 +1,4 @@
-// Read the rows of a statement as they arrive. `SqlExecutor.withRows` lends them to a block.
+// Read the rows of a statement as they arrive. `SqlReader.withRows` lends them to a block.
 // ```finch
 // import sql
 // let db = sql.MockSqlDb.create()
@@ -184,14 +184,14 @@ pub trait RowReply {
 
 /// How long the connection of a statement lives.
 pub enum RowSession: Equatable, Debug {
-    /// A pool lent it for this statement only. The statement must not write, and a driver may
-    /// close the connection if much is left.
+    /// A pool lent it for this statement only. The driver refuses a write, and may close the
+    /// connection if much is left.
     case once
     /// It goes on afterwards, for example with a transaction. The driver reads to the end.
     case kept
 }
 
-/// `SqlExecutor.withRows` for a driver with a `connections.Link`. The statement gets one turn.
+/// `SqlReader.withRows` for a driver with a `connections.Link`. The statement gets one turn.
 ///
 /// `ask` sends it and reads the start of the reply, up to the names of the columns. It returns
 /// `.refused` if the server said no and that reply was read to its end. After `.err` the
@@ -265,15 +265,15 @@ pub func stillReadingPool() -> connections.Problem {
     .busy("this task is still reading rows from a connection of this pool. Read a group and end the block first, or use a second pool")
 }
 
-/// `error`, or `writesNeedTransaction` if a server refused a write because the transaction only
-/// reads. PostgreSQL, MySQL and MariaDB have the same SQLSTATE for this.
+/// `error`, or `onlyReads` if a server refused a write because the transaction only reads.
+/// PostgreSQL, MySQL and MariaDB have the same SQLSTATE for this.
 pub func explainRefusedWrite(_ error: SqlError) -> SqlError {
-    if case let .transaction(text) = error, text.contains("SQLSTATE 25006") { writesNeedTransaction() } else { error }
+    if case let .transaction(text) = error, text.contains("SQLSTATE 25006") { onlyReads() } else { error }
 }
 
-/// The error of `withRows` on a pool for a statement that writes.
-pub func writesNeedTransaction() -> SqlError {
-    .transaction("withRows on a pool only reads. Use withTransaction for a statement that writes")
+/// The error of a write that `SqlReader.query` or `SqlReader.withRows` refused.
+pub func onlyReads() -> SqlError {
+    .transaction("query and withRows only read. Use execute or executeReturning for a statement that writes")
 }
 
 // Private helpers

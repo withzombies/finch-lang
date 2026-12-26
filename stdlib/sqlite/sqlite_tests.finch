@@ -5,7 +5,7 @@ import tempfile
 
 func liveDatabase(_ id: Int) -> Bool {
     let empty: [UInt8] = []
-    return rt_sqlite_query(id, "SELECT 1", empty)[0] == 1
+    return rt_sqlite_query(id, "SELECT 1", empty, false)[0] == 1
 }
 
 func onlyDatabaseId() -> Result<Int, sql.SqlError> {
@@ -137,14 +137,14 @@ func sqliteSingleStatementRejectsExtraWorkBeforeWriting() {
     }
     #expect(db.execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('wren');").isOk)
     let insert = "INSERT INTO birds VALUES (?); SELECT name FROM birds"
-    let result = db.runQuery(insert, params: [.text("finch")])
+    let result = db.executeReturning(insert, params: [.text("finch")])
     let invalid = match result {
         case .err(.syntax(_)) => true
         case _ => false
     }
     #expect(invalid)
     #expect(db.execute("DELETE FROM birds; /* second */ SELECT 1", params: []).isErr)
-    #expect(db.query("DELETE FROM birds; -- trailing comment\n BAD SQL", params: []).isErr)
+    #expect(db.executeReturning("DELETE FROM birds; -- trailing comment\n BAD SQL", params: []).isErr)
     let birds = sql.queryAll(db, "SELECT name FROM birds", decodeRow: { row in row.text("name") })
     #expect(birds == .ok(["wren"]))
     db.close()
@@ -176,7 +176,7 @@ func sqliteSingleStatementProtectsPrepareTimeSettings() {
     #expect(db.execute("PRAGMA busy_timeout = 17", params: []).isOk)
     #expect(db.query("PRAGMA table_info('a;''b'); /* ; */", params: []).isOk)
     let invalid = "/* leading ; */ PRAGMA busy_timeout = 99; SELECT 1"
-    #expect(db.runQuery(invalid, params: []).isErr)
+    #expect(db.executeReturning(invalid, params: []).isErr)
     let timeout = sql.queryOne(db, "PRAGMA busy_timeout", decodeRow: { row in row.int("timeout") })
     #expect(timeout == .ok(17))
     db.close()

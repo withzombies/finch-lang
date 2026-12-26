@@ -2,7 +2,7 @@
 
 import tempfile
 
-func settings<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Int], sql.SqlError> {
+func settings<DB: sql.SqlReader>(_ db: DB) -> Result<[Int], sql.SqlError> {
     .ok([
         sql.queryOne(db, "PRAGMA foreign_keys") { row in row.intAt(0) }?,
         sql.queryOne(db, "PRAGMA busy_timeout") { row in row.intAt(0) }?,
@@ -19,7 +19,7 @@ func sqliteEveryConnectionChecksForeignKeysAndWaitsForALock() -> Result<Void, sq
             let db = open(path)?
             #expect(settings(db) == .ok([1, 5000]))
             // A pool changes the file to WAL, one connection leaves it as it is.
-            #expect(sql.queryOne(db, "PRAGMA journal_mode") { row in row.textAt(0) } == .ok("delete"))
+            #expect(returnedBy(db, "PRAGMA journal_mode") == .ok([[.text("delete")]]))
             _ = db.execBatch("CREATE TABLE p (id INTEGER PRIMARY KEY); CREATE TABLE c (p INT REFERENCES p)")?
             guard case .err(.constraint(_)) = sql.exec(db, "INSERT INTO c VALUES (1)") else {
                 #expect(false)

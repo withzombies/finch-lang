@@ -107,9 +107,29 @@ func myRowsExplainARefusedWriteAndRollBack() {
     let error = myPacket(1, myBuildErrPacket(code: 1792, state: "25006", msg: "Cannot execute statement in a READ ONLY transaction."))
     par let commands = myPeer(server, [myOk(myOpen), myPrepared(), error, [], myOk(myIdle)])
     let refused = db.readRows("INSERT INTO t VALUES (1)", params: [], for: .once, mapError: { e in e }, myNumbers)
-    #expect(refused == .err(sql.writesNeedTransaction()))
+    #expect(refused == .err(sql.onlyReads()))
     #expect(commands.last == .some(myCommand(COM_QUERY, "ROLLBACK")))
     #expect(!db.isClosed())
+}
+
+// A read pool does this with every connection before it lends it.
+@Test
+func myOnlyReadingAsksTheServerToRefuseChanges() {
+    for accepts in [true, false] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let error = myPacket(1, myBuildErrPacket(code: 1792, state: "25006", msg: "Cannot execute statement in a READ ONLY transaction."))
+        let replies = if accepts { [myOk(myIdle), error] } else { [error] }
+        par let commands = myPeer(server, replies)
+        match sharedMyConn(client).onlyReading() {
+            case let .ok(db) => {
+                let refused = db.query("INSERT INTO t VALUES (1)", params: []).mapError(sql.explainRefusedWrite)
+                #expect(accepts && refused == .err(sql.onlyReads()))
+                #expect(!db.isClosed())
+            }
+            case .err(_) => #expect(!accepts && client.isClosed())
+        }
+        #expect(commands.first == .some(myCommand(COM_QUERY, "SET SESSION TRANSACTION READ ONLY")))
+    }
 }
 
 /// A short rest is read, and a long one closes a connection that was lent for this statement.

@@ -132,6 +132,13 @@ impl PostgresConn {
         ).map { _ in () }
     }
 
+    // Makes every transaction of this session one that only reads, unless a statement says otherwise.
+    func onlyReading() -> Result<PostgresConn, sql.SqlError> {
+        let set = self.simpleQuery("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+        if set.isErr { self.close() }
+        return set.map { _ in self }
+    }
+
     static func over(_ stream: connections.WireStream, _ state: PostgresState) -> PostgresConn {
         let wire = PostgresWire(stream: stream, state: state)
         return PostgresConn(wire: wire, link: connections.Link<sql.SqlError>.over(stream, serverSendsNotices: true, undo: { stream in wire.copy(stream: stream).undo() }))
@@ -416,13 +423,25 @@ impl PostgresWire {
     }
 }
 
-impl sql.SqlExecutor for PostgresConn {
-    func executeEach(_ sqlText: String, batch: [[sql.SqlValue]]) -> Result<Int, sql.SqlError> { self.runEach(sqlText, batch) }
+// The server refuses a write here only in a transaction or a session that reads. See
+// `sql.SqlReader`.
+impl sql.SqlReader for PostgresConn {
+    func dialect() -> sql.SqlDialect {
+        .postgres
+    }
+
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.runExtended(sqlText, params: params)
+    }
 
     func withRows<T, E>(
         _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
         _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
     ) -> Result<T, E> { self.readRows(sqlText, params: params, for: .kept, mapError: mapError, body) }
+}
+
+impl sql.SqlExecutor for PostgresConn {
+    func executeEach(_ sqlText: String, batch: [[sql.SqlValue]]) -> Result<Int, sql.SqlError> { self.runEach(sqlText, batch) }
 
     func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (PostgresConn) -> Result<T, E>) -> Result<T, E> {
         var own: E? = nil
@@ -437,10 +456,6 @@ impl sql.SqlExecutor for PostgresConn {
         return sql.blockResult(result, error: own, mapError)
     }
 
-    func dialect() -> sql.SqlDialect {
-        .postgres
-    }
-
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
         let res = if params.isEmpty {
             self.simpleQuery(sqlText)?
@@ -450,7 +465,7 @@ impl sql.SqlExecutor for PostgresConn {
         return .ok(res.outcome())
     }
 
-    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+    func executeReturning(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         self.runExtended(sqlText, params: params)
     }
 

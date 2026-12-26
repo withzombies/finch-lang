@@ -124,7 +124,7 @@ func sqliteAFullDatabaseEndsTheTransactionAndTheNextOneWorks() -> Result<Void, s
         return .ok(1)
     }
     #expect(ignored.isErr && sumOf(db) == .ok(0))
-    #expect(readUpTo(db, "INSERT INTO foo VALUES (zeroblob(2048)) RETURNING 1", stop: 1).err() == full)
+    #expect(returnedBy(db, "INSERT INTO foo VALUES (zeroblob(2048)) RETURNING 1").err() == full)
     #expect(sql.withTransaction(db) { tx in add(tx, 5) }.isOk && sumOf(db) == .ok(5))
     return .ok(())
 }

@@ -1,0 +1,88 @@
+// A pool of connections that cannot change the database. The drivers name theirs, for example
+// `postgres.PostgresReadPool`. To write to one is a compile error.
+// ```finch
+// import postgres
+// import sql
+// let config = postgres.PostgresConfig.connect(
+//     host: "localhost", port: 5432, user: "reader", password: "", database: "birds"
+// )
+// let pool = postgres.PostgresReadPool.create(config, maxConnections: 8)
+// pool.close()
+// let count = sql.queryOne(pool, "SELECT count(*) AS n FROM birds") { row in row.int("n") }
+// precondition(count == .err(.closed))
+// ```
+
+import connections
+
+/// Opens connections that only read, for a `SqlPool`. The database refuses every change on them.
+/// A program can still take that setting back with a statement of its own, such as `SET`. So for
+/// statements that you do not trust, use an account without the right to write.
+pub struct ReadOnlyServer<D: SqlDriver & Send> where D.Connection: SqlReader, D.Failure == SqlError {
+    let server: D
+}
+
+/// A connection of a `ReadOnlyServer`.
+pub struct ReadOnlyConnection<DB: SqlReader> {
+    let inner: DB
+}
+
+impl<D: SqlDriver & Send> SqlDriver for ReadOnlyServer<D> where D.Connection: SqlReader, D.Failure == SqlError {
+    /// Connects with these settings. The connections only read, whatever `readOnly` says.
+    static func create(_ config: D.Config, readOnly: Bool) -> ReadOnlyServer<D> {
+        ReadOnlyServer(server: D.create(config, readOnly: true))
+    }
+
+    func dialect() -> SqlDialect { self.server.dialect() }
+
+    func withRows<T, E>(
+        on connection: Self.Connection, _ sqlText: String, params: [SqlValue],
+        mapError: ((SqlError) -> E) & Send, _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { self.server.withRows(on: connection.inner, sqlText, params: params, mapError: mapError, body) }
+}
+
+impl<D: SqlDriver & Send> connections.Driver for ReadOnlyServer<D> where D.Connection: SqlReader, D.Failure == SqlError {
+    func open() -> Result<ReadOnlyConnection<D.Connection>, SqlError> {
+        self.server.open().map { connection in ReadOnlyConnection(inner: connection) }
+    }
+
+    func close(_ connection: ReadOnlyConnection<D.Connection>) { self.server.close(connection.inner) }
+
+    func readiness(_ connection: ReadOnlyConnection<D.Connection>) -> connections.Readiness {
+        self.server.readiness(connection.inner)
+    }
+
+    func lend<T>(
+        _ connection: ReadOnlyConnection<D.Connection>, _ body: (ReadOnlyConnection<D.Connection>) -> Result<T, SqlError>
+    ) -> Result<T, SqlError> {
+        self.server.lend(connection.inner) { lent in body(ReadOnlyConnection(inner: lent)) }
+    }
+
+    func skip(_ connection: ReadOnlyConnection<D.Connection>, from stream: connections.WireStream) -> Result<Void, SqlError> {
+        self.server.skip(connection.inner, from: stream)
+    }
+}
+
+impl<D: SqlDriver & connections.PingingDriver & Send> connections.PingingDriver for ReadOnlyServer<D>
+    where D.Connection: SqlReader, D.Failure == SqlError {
+    func ping(_ connection: Self.Connection) -> Result<Void, Self.Failure> { self.server.ping(connection.inner) }
+}
+
+impl<D: SqlDriver & connections.ResettingDriver & Send> connections.ResettingDriver for ReadOnlyServer<D>
+    where D.Connection: SqlReader, D.Failure == SqlError {
+    func reset(_ connection: Self.Connection) -> Result<Void, Self.Failure> { self.server.reset(connection.inner) }
+}
+
+impl<DB: SqlReader> SqlReader for ReadOnlyConnection<DB> {
+    func dialect() -> SqlDialect { self.inner.dialect() }
+
+    func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {
+        self.inner.query(sqlText, params: params).mapError(explainRefusedWrite)
+    }
+
+    func withRows<T, E>(
+        _ sqlText: String, params: [SqlValue], mapError: ((SqlError) -> E) & Send,
+        _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        self.inner.withRows(sqlText, params: params, mapError: { error in mapError(explainRefusedWrite(error)) }, body)
+    }
+}

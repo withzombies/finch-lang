@@ -114,7 +114,6 @@ fn open<'a>(stmt: &'a Stmt<'a>) -> OpenRows<Model<'a>> {
         // SAFETY: Only this value ends the statement of the model.
         stmt: unsafe { OwnedStmt::new(stmt) },
         columns: Vec::new(),
-        writes: false,
     }
 }
 

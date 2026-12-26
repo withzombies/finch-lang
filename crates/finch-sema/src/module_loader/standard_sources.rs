@@ -271,6 +271,7 @@ standard_modules! {
     "sqlite" => STD_SQLITE [
         "sqlite/sqlite",
         "sqlite/pool",
+        "sqlite/read_only",
         "sqlite/wire",
         "sqlite/violation",
         "sqlite/violation_tests",
@@ -418,6 +419,7 @@ standard_modules! {
         "sql/sql",
         "sql/violation",
         "sql/pool",
+        "sql/read_only",
         "sql/transactions",
         "sql/attempts",
         "sql/rollback",
@@ -430,6 +432,7 @@ standard_modules! {
         "sql/mock",
         "sql/conversions",
         "sql/query_tests",
+        "sql/reader_tests",
         "sql/attempts_tests",
         "sql/row_stream_tests",
     ],

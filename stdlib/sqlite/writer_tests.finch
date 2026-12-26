@@ -60,7 +60,7 @@ func sqliteSingleWritesWaitForATransactionOfThePool() {
                                 return .ok(())
                             }
                             case 1 => sql.exec(pool, "UPDATE t SET n = n + 1").map { _ in () }
-                            case _ => sql.queryOne(pool, "UPDATE t SET n = n + 1 RETURNING n") { row in row.int("n") }.map { _ in () }
+                            case _ => pool.executeReturning("UPDATE t SET n = n + 1 RETURNING n", params: []).map { _ in () }
                         }
                         if done.isOk { _ = good.add(1) }
                     }
@@ -256,13 +256,13 @@ func sqliteLockedFileStillReportsAfterTheBusyTimeout() {
 }
 
 @Test
-func sqliteReadOnlyPoolStillRunsTransactions() {
+func sqliteReadOnlyPoolReadsWhileAnotherConnectionWrites() {
     let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         withCounter(folder.path()) { (path, _) in
             return (SqliteDb.open(path)?).pinned { owner in
                 _ = owner.execBatch("BEGIN IMMEDIATE")?
                 let reader = SqlitePool.openReadOnly(path: path, maxConnections: 2)?
-                #expect(sql.withTransaction(reader) { tx in counter(tx) } == .ok(0))
+                #expect(sql.queryOne(reader, "SELECT n FROM t") { row in row.int("n") } == .ok(0))
                 reader.close()
                 _ = owner.execBatch("COMMIT")?
                 owner.close()

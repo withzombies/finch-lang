@@ -127,7 +127,6 @@ impl<A: Api> Drop for OwnedStmt<A> {
 pub(crate) struct OpenRows<A: Api> {
     pub(crate) stmt: OwnedStmt<A>,
     pub(crate) columns: Vec<String>,
-    pub(crate) writes: bool,
 }
 
 /// The most prepared statements of one connection.

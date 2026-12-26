@@ -64,7 +64,7 @@ impl SqliteHandle {
     func undo() -> String? {
         self.watch.isOver()
         if !self.inTransaction() { return nil }
-        _ = rt_sqlite_query(self.dbId, "ROLLBACK", [])
+        _ = rt_sqlite_query(self.dbId, "ROLLBACK", [], true)
         return .some("a transaction")
     }
 }
@@ -100,10 +100,10 @@ impl SqliteDb {
         SqliteDb.opening(path, flags: SQLITE_OPEN_RW_CREATE)
     }
 
-    /// Opens an existing SQLite3 database file at `path` in read-only mode. The connection
-    /// waits up to five seconds for a lock.
-    pub static func openReadOnly(_ path: String) -> Result<SqliteDb, sql.SqlError> {
-        SqliteDb.opening(path, flags: SQLITE_OPEN_READONLY_MODE)
+    /// Opens an existing SQLite3 database file at `path` for reading only. The connection waits up
+    /// to five seconds for a lock.
+    pub static func openReadOnly(_ path: String) -> Result<SqliteReader, sql.SqlError> {
+        SqliteDb.opening(path, flags: SQLITE_OPEN_READONLY_MODE).map { db in SqliteReader(db: db) }
     }
 
     /// Returns `true` after `close()` has been called.
@@ -179,31 +179,19 @@ impl SqliteDb {
         }
     }
 
-    /// Executes a semicolon-separated batch of parameterless DDL/DML statements.
+    /// Executes a semicolon-separated batch of parameterless DDL/DML statements. The other calls
+    /// take one statement, and return `.syntax` before any change if there are more.
     pub func execBatch(_ ddl: String) -> Result<sql.ExecOutcome, sql.SqlError> {
         // No count prefix selects batch mode. A zero count selects one statement.
-        let res = self.send(ddl, params: [])?
+        let res = self.send(ddl, params: [], mayWrite: true)?
         return .ok(res.outcome())
     }
 
-    /// Executes one SQLite statement with portable `$1, $2` or `?` placeholders.
-    /// Additional statements return `.syntax` before any change. Use `execBatch`
-    /// to run a sequence of parameterless statements.
-    pub func runQuery(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+    // Runs one statement. More of them return `.syntax` before any change. SQLite itself says
+    // whether the statement writes, once it is prepared.
+    func run(_ sqlText: String, params: [sql.SqlValue], mayWrite: Bool) -> Result<sql.QueryResult, sql.SqlError> {
         let bound = self.bind(sqlText, params)?
-        return self.send(bound.0, params: bound.1)
-    }
-
-    // Like `runQuery`, but returns nil instead of waiting for a locked file.
-    func runUnlessLocked(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult?, sql.SqlError> {
-        let bound = self.bind(sqlText, params)?
-        return self.turns.run {
-            // Another task can close the connection while this one waits.
-            if self.isClosed() { return .err(.closed) }
-            let wire = rt_sqlite_query(self.handle.dbId, bound.0, bound.1)
-            if lockLimit(wire).isSome { return .ok(nil) }
-            return decodeQueryResultWire(wire).map { result in .some(result) }
-        }
+        return self.send(bound.0, params: bound.1, mayWrite: mayWrite)
     }
 
     func bind(_ sqlText: String, _ params: [sql.SqlValue]) -> Result<(String, [UInt8]), sql.SqlError> {
@@ -216,9 +204,9 @@ impl SqliteDb {
 
     // The task sleeps while another connection has the lock. A wait inside SQLite
     // would block a thread, which the owner of the lock may need to finish.
-    func send(_ sqlText: String, params: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
+    func send(_ sqlText: String, params: [UInt8], mayWrite: Bool) -> Result<sql.QueryResult, sql.SqlError> {
         self.statement(sqlText) {
-            self.noting(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, sqlText, params) }.andThen(decodeQueryResultWire))
+            self.noting(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, sqlText, params, mayWrite) }.andThen(decodeQueryResultWire))
         }
     }
 
@@ -256,9 +244,25 @@ impl SqliteDb {
         return self.turns.run {
             if self.isClosed() { return .err(.closed) }
             if !self.handle.inTransaction() { return .err(self.handle.watch.refusal()) }
-            return decodeQueryResultWire(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, bound.0, bound.1) }?).map { _ in () }
+            return decodeQueryResultWire(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, bound.0, bound.1, true) }?).map { _ in () }
         }
     }
+}
+
+// SQLite refuses each write here before it runs, also in a transaction.
+impl sql.SqlReader for SqliteDb {
+    func dialect() -> sql.SqlDialect {
+        .sqlite
+    }
+
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.run(sqlText, params: params, mayWrite: false)
+    }
+
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { self.readRows(sqlText, params: params, mapError: mapError, body) }
 }
 
 impl sql.SqlExecutor for SqliteDb {
@@ -288,18 +292,13 @@ impl sql.SqlExecutor for SqliteDb {
                 if refusal.isSome { break }
                 size += 1
             }
-            if size > 0 { total += (self.send(native.text, params: wire.toBytes())?).rowsAffected }
+            if size > 0 { total += (self.send(native.text, params: wire.toBytes(), mayWrite: true)?).rowsAffected }
             // The lists before it have run, as if each had come alone.
             if let error = refusal { return .err(error) }
             at += size
         }
         return .ok(total)
     }
-
-    func withRows<T, E>(
-        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
-        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
-    ) -> Result<T, E> { self.readRows(sqlText, params: params, for: .kept, mapError: mapError, body) }
 
     func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (SqliteDb) -> Result<T, E>) -> Result<T, E> {
         var own: E? = nil
@@ -312,16 +311,11 @@ impl sql.SqlExecutor for SqliteDb {
         return sql.blockResult(result, error: own, mapError)
     }
 
-    func dialect() -> sql.SqlDialect {
-        .sqlite
-    }
-
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        let res = self.runQuery(sqlText, params: params)?
-        return .ok(res.outcome())
+        self.run(sqlText, params: params, mayWrite: true).map { result in result.outcome() }
     }
 
-    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.runQuery(sqlText, params: params)
+    func executeReturning(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.run(sqlText, params: params, mayWrite: true)
     }
 }

@@ -20,7 +20,7 @@ pub func decodeRow<T: Decode>(_ row: SqlRow) -> Result<T, SqlError> {
 }
 
 /// Executes a parameterless `query` expecting exactly one row and decodes it via `Decode`.
-pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(
+pub func queryOneDecoded<T: Decode, DB: SqlReader>(
     _ db: DB,
     _ query: String
 ) -> Result<T, SqlError> {
@@ -29,7 +29,7 @@ pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(
 }
 
 /// Executes `query` expecting exactly one row and decodes it via `Decode`.
-pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(
+pub func queryOneDecoded<T: Decode, DB: SqlReader>(
     _ db: DB,
     _ query: String,
     params: [SqlValue]
@@ -38,7 +38,7 @@ pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(
 }
 
 /// Executes a parameterless `query` and decodes every returned row via `Decode`.
-pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(
+pub func queryAllDecoded<T: Decode, DB: SqlReader>(
     _ db: DB,
     _ query: String
 ) -> Result<[T], SqlError> {
@@ -47,7 +47,7 @@ pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(
 }
 
 /// Executes `query` and decodes every returned row via `Decode`.
-pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(
+pub func queryAllDecoded<T: Decode, DB: SqlReader>(
     _ db: DB,
     _ query: String,
     params: [SqlValue]

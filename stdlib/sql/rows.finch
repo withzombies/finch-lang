@@ -322,6 +322,26 @@ impl QueryResult {
         self.rows.first
     }
 
+    /// Decodes every row and stops at the first error.
+    pub func all<T>(_ decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<[T], SqlError> {
+        var out: [T] = []
+        for row in self.rows { out = out.appending(decodeRow(row)?) }
+        return .ok(out)
+    }
+
+    /// Decodes the row of a result that must have exactly one, or else returns
+    /// `.unexpectedRowCount`.
+    pub func one<T>(_ decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<T, SqlError> {
+        if self.rows.count != 1 { return .err(.unexpectedRowCount(self.rows.count)) }
+        return decodeRow(self.rows[0])
+    }
+
+    /// Decodes the row of a result that has one or none. More are `.unexpectedRowCount`.
+    pub func optional<T>(_ decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<T?, SqlError> {
+        if self.rows.isEmpty { return .ok(nil) }
+        return self.one(decodeRow).map { value in .some(value) }
+    }
+
     /// Column names in result order.
     pub func columnNames() -> [String] {
         var out: [String] = []

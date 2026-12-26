@@ -5,7 +5,7 @@ import tempfile
 
 let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n"
 
-func firstRow(_ db: SqliteDb, _ text: String) -> Result<Int, sql.SqlError> {
+func firstRow<DB: sql.SqlReader>(_ db: DB, _ text: String) -> Result<Int, sql.SqlError> {
     db.withRows(text, params: []) { rows in
         for row in rows { return (row?).intAt(0) }
         return .ok(-1)
@@ -56,8 +56,8 @@ func sqliteALateEndDoesNotTouchTheNextStatement() {
     let done = inMemory().andThen { db -> Result<Void, sql.SqlError> in
         let id = db.handle.dbId
         let noValues: [UInt8] = [255, 255, 255, 255, 0, 0, 0, 0]
-        let old = SqliteRows.over(id, rt_sqlite_rows_open(id, endless, noValues, true))?
-        let new = SqliteRows.over(id, rt_sqlite_rows_open(id, endless, noValues, true))?
+        let old = SqliteRows.over(id, rt_sqlite_rows_open(id, endless, noValues))?
+        let new = SqliteRows.over(id, rt_sqlite_rows_open(id, endless, noValues))?
         #expect(old.number != new.number)
         _ = rt_sqlite_rows_end(id, old.number)
         #expect(rt_sqlite_rows_next(id, new.number, false)[0] == 1)
@@ -69,40 +69,80 @@ func sqliteALateEndDoesNotTouchTheNextStatement() {
     #expect(done == .ok(()))
 }
 
-/// To interrupt a statement that writes would undo the whole transaction.
+/// SQLite says itself whether a statement writes, so it does not matter where it runs.
 @Test
-func sqliteACancelledReaderOfAWriteKeepsTheTransaction() {
-    let count = inMemory().andThen { db -> Result<Int, sql.SqlError> in
-        _ = db.execBatch("CREATE TABLE t (n INTEGER)")?
-        let text = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) INSERT INTO t SELECT i FROM n RETURNING n"
-        return sql.withTransaction(db) { tx in
-            _ = sql.exec(tx, "INSERT INTO t VALUES (0)")?
-            for _ in 0..<20 {
-                let one = tx.withRows(text, params: []) { rows in
-                    // The loop stops, which cancels the tasks that still read.
-                    for n in rows.tryParMap(limit: 4, { row in row.int("n") }) { return n }
-                    return .ok(-1)
-                }
-                #expect(one.isOk)
-            }
-            return sql.queryOne(tx, "SELECT count(*) AS n FROM t") { row in row.int("n") }
-        }
-    }
-    #expect(count == .ok(100_001))
-}
-
-@Test
-func sqliteAPoolRefusesWritesInWithRows() {
-    let done = openPool(":memory:", maxConnections: 1).andThen { pool -> Result<Void, sql.SqlError> in
-        _ = pool.execBatch("CREATE TABLE t (n INTEGER)")?
-        for text in ["INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (1) RETURNING n", "DROP TABLE t"] {
-            let refused = pool.withRows(text, params: []) { _ in .ok(1) }
-            #expect(refused == .err(sql.writesNeedTransaction()))
-        }
-        #expect(sql.queryOne(pool, "SELECT count(*) AS n FROM t") { row in row.int("n") } == .ok(0))
+func sqliteRefusesEveryWriteOfAReader() {
+    let done = inFolder { folder in
+        let db = inMemory()?
+        let pool = openPool(f"{folder}/a.db", maxConnections: 2)?
+        for text in ["CREATE TABLE t (n INTEGER)", "INSERT INTO t VALUES (7)"] { _ = (sql.exec(db, text)?, sql.exec(pool, text)?) }
+        refusesWrites(db)
+        refusesWrites(pool)
+        for made in [sql.withTransaction(db) { tx in
+            refusesWrites(tx)
+            return .ok(())
+        }, sql.withTransaction(pool) { tx in
+            refusesWrites(tx)
+            return .ok(())
+        }] { #expect(made == .ok(())) }
+        refusesWrites(SqliteDb.openReadOnly(f"{folder}/a.db")?)
+        refusesWrites(SqlitePool.openReadOnly(path: f"{folder}/a.db", maxConnections: 2)?)
+        // The same text works where it belongs.
+        #expect((pool.executeReturning(insertMany, params: [])?).count() == 5000)
         return .ok(())
     }
     #expect(done == .ok(()))
+}
+
+let insertMany = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) INSERT INTO t SELECT i FROM n RETURNING n"
+
+func refusesWrites<DB: sql.SqlReader>(_ db: DB) {
+    for text in [
+        "INSERT INTO t VALUES (1)", insertMany, "UPDATE t SET n = 2 WHERE n = 99", "DELETE FROM t RETURNING n", "DROP TABLE t",
+        "CREATE TABLE u (n INT)", "PRAGMA user_version = 7", "BEGIN IMMEDIATE",
+    ] {
+        // A second time SQLite has prepared it already.
+        for _ in 0..<2 { #expect(db.query(text, params: []) == .err(sql.onlyReads())) }
+        #expect(db.withRows(text, params: []) { _ in .ok(1) } == .err(sql.onlyReads()))
+    }
+    #expect(cellsOf(db, "SELECT n FROM t") == .ok([[.int(7)]]) && cellsOf(db, "PRAGMA user_version") == .ok([[.int(0)]]))
+}
+
+/// Another writer has the only turn, and a reader does not ask for it.
+@Test
+func sqliteOnlyAStatementThatMayWriteQueuesWithTheWriters() {
+    let done = inFolder { folder in
+        let pool = (openPool(f"{folder}/a.db", maxConnections: 4)?).waitingAtMost(time.Duration.milliseconds(50))
+        _ = pool.execBatch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (7)")?
+        let isWriting = Semaphore(1)
+        let isDone = Semaphore(1)
+        isWriting.acquire()
+        isDone.acquire()
+        par let written = holdTheTurn(pool, isWriting, isDone)
+        isWriting.acquire()
+        #expect(cellsOf(pool, "WITH a AS (SELECT n FROM t) SELECT n FROM a") == .ok([[.int(7)]]))
+        #expect(firstRow(pool, "SELECT n FROM t") == .ok(7))
+        #expect(pool.query("DELETE FROM t RETURNING n", params: []) == .err(sql.onlyReads()))
+        guard case .err(.busy(_)) = pool.executeReturning("DELETE FROM t RETURNING n", params: []) else {
+            isDone.release()
+            #expect(false)
+            return .ok(())
+        }
+        isDone.release()
+        #expect(written == .ok(()))
+        #expect((pool.executeReturning("DELETE FROM t RETURNING n", params: [])?).one { row in row.int("n") } == .ok(8))
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+func holdTheTurn(_ pool: SqlitePool, _ isWriting: Semaphore, _ isDone: Semaphore) -> Result<Void, sql.SqlError> {
+    sql.withTransaction(pool) { tx in
+        _ = sql.exec(tx, "UPDATE t SET n = 8")?
+        isWriting.release()
+        isDone.acquire()
+        return .ok(())
+    }
 }
 
 @Test

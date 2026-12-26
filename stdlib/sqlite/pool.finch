@@ -27,7 +27,6 @@ let lockWait = time.Duration.seconds(5)
 pub struct SqlitePool {
     /// File opened by each connection. With `":memory:"`, each connection has its own database.
     pub let path: String
-    let openFlags: Int
     let pool: connections.Pool<SqliteFile>
     // SQLite lets one connection write at a time. The writers of a pool queue here, in
     // order, before they borrow a connection. Readers do not come here.
@@ -35,8 +34,8 @@ pub struct SqlitePool {
     let depth: Int = 0
 }
 
-// Opens the connections of a pool.
-struct SqliteFile {
+/// Opens the connections of a pool to one file.
+pub struct SqliteFile {
     let path: String
     let openFlags: Int
 }
@@ -55,20 +54,16 @@ impl SqlitePool {
     /// for a lock, checks foreign keys and uses WAL mode. A connection that
     /// cannot be set up this way is closed and its error returned.
     pub static func open(path: String, maxConnections: Int) -> Result<SqlitePool, sql.SqlError> {
-        let flags = if path == ":memory:" { SQLITE_OPEN_MEMORY_MODE } else { SQLITE_OPEN_RW_CREATE }
-        let p = SqlitePool(path: path, openFlags: flags, pool: connections.Pool.of(SqliteFile(path: path, openFlags: flags), limit: maxConnections), writers: WriteTurn())
+        let file = SqliteFile.create(path, readOnly: false)
         // Eagerly validate that the database can be opened and enable WAL on files.
-        let probe = p.pool.driver().open()?
-        probe.close()
-        return .ok(p)
+        file.probe()?
+        return .ok(SqlitePool(path: path, pool: connections.Pool.of(file, limit: maxConnections), writers: WriteTurn()))
     }
 
-    /// Opens a read-only SQLite3 connection pool targeting `path`.
-    pub static func openReadOnly(path: String, maxConnections: Int) -> Result<SqlitePool, sql.SqlError> {
-        let p = SqlitePool(path: path, openFlags: SQLITE_OPEN_READONLY_MODE, pool: connections.Pool.of(SqliteFile(path: path, openFlags: SQLITE_OPEN_READONLY_MODE), limit: maxConnections), writers: WriteTurn())
-        let probe = p.pool.driver().open()?
-        probe.close()
-        return .ok(p)
+    /// Opens a pool of connections to the existing file at `path` that only read.
+    pub static func openReadOnly(path: String, maxConnections: Int) -> Result<SqliteReadPool, sql.SqlError> {
+        SqliteFile.create(path, readOnly: true).probe()?
+        return .ok(SqliteReadPool.create(path, maxConnections: maxConnections))
     }
 
     /// The same pool with another limit for the wait for a connection, and for a writer's
@@ -118,11 +113,11 @@ impl SqlitePool {
         self.pool.close()
     }
 
-    // Connections of a memory pool share no file, and a read-only one never writes.
+    // Connections of a memory pool share no file.
     // `body` receives what is left of the time limit for a connection.
     func writing<T>(_ purpose: String, _ body: (time.Duration) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         let limit = self.pool.waitLimit
-        if self.pool.isLending() || self.openFlags != SQLITE_OPEN_RW_CREATE { return body(limit) }
+        if self.pool.isLending() || self.pool.driver().openFlags != SQLITE_OPEN_RW_CREATE { return body(limit) }
         // A writer inside another one would wait for itself.
         if let error = self.pool.refusal() { return .err(error) }
         let start = rt_monotonic_micros()
@@ -180,6 +175,8 @@ impl connections.Driver for SqliteFile {
 }
 
 impl SqliteFile {
+    func probe() -> Result<Void, sql.SqlError> { self.open().map { db in db.close() } }
+
     /// SQLite ignores the busy timeout if several connections change a new
     /// file to WAL together. Only that refusal is worth another try.
     func useWal(_ db: SqliteDb) -> Result<Void, sql.SqlError> {
@@ -193,13 +190,39 @@ impl SqliteFile {
     }
 }
 
-impl sql.SqlExecutor for SqlitePool {
+// A reader never writes, so it does not queue with the writers. Its task waits only if another
+// process has locked the whole file.
+impl sql.SqlReader for SqlitePool {
     func dialect() -> sql.SqlDialect {
         .sqlite
     }
 
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.lend(for: sqlText, self.pool.waitLimit) { conn in conn.query(sqlText, params: params) }
+    }
+
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        var own: E? = nil
+        let result = self.pool.withConnection(for: sqlText, refusing: .some(sql.stillReadingPool())) { conn in
+            conn.withRows(sqlText, params: params, mapError: mapError, body).mapError { error -> sql.SqlError in
+                own = .some(error)
+                return .closed
+            }
+        }
+        return sql.blockResult(result, error: own, mapError)
+    }
+}
+
+impl sql.SqlExecutor for SqlitePool {
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
         self.writing(sqlText) { limit in self.lend(for: sqlText, limit) { conn in conn.execute(sqlText, params: params) } }
+    }
+
+    func executeReturning(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.writing(sqlText) { limit in self.lend(for: sqlText, limit) { conn in conn.executeReturning(sqlText, params: params) } }
     }
 
     // Outside a transaction each list is stored on its own, and other writers can come between.
@@ -212,16 +235,6 @@ impl sql.SqlExecutor for SqlitePool {
         return .ok(total)
     }
 
-    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        if !self.pool.isLending() {
-            // A read never waits for a writer. `INSERT ... RETURNING` can find the file
-            // locked. It then gives the connection back and queues with the writers.
-            let first = self.lend(for: sqlText, self.pool.waitLimit) { conn in conn.runUnlessLocked(sqlText, params: params) }?
-            if let answer = first { return .ok(answer) }
-        }
-        return self.writing(sqlText) { limit in self.lend(for: sqlText, limit) { conn in conn.query(sqlText, params: params) } }
-    }
-
     func transactionDepth() -> Int { self.depth }
 
     // A plain BEGIN takes the lock with the first change. SQLite refuses that at once
@@ -232,23 +245,6 @@ impl sql.SqlExecutor for SqlitePool {
 
     func commitTransaction() -> Result<Void, sql.SqlError> {
         self.lend(for: "COMMIT", self.pool.waitLimit) { conn in conn.commitTransaction() }
-    }
-
-    // A reader does not queue with the writers. On a loan for this statement only it cannot
-    // write, and the task waits if another process has locked the file.
-    func withRows<T, E>(
-        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
-        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
-    ) -> Result<T, E> {
-        let session: sql.RowSession = if self.pool.isLending() { .kept } else { .once }
-        var own: E? = nil
-        let result = self.pool.withConnection(for: sqlText, refusing: .some(sql.stillReadingPool())) { conn in
-            conn.readRows(sqlText, params: params, for: session, mapError: mapError, body).mapError { error -> sql.SqlError in
-                own = .some(error)
-                return .closed
-            }
-        }
-        return sql.blockResult(result, error: own, mapError)
     }
 
     func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (SqlitePool) -> Result<T, E>) -> Result<T, E> {

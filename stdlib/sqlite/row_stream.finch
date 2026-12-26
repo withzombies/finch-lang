@@ -50,17 +50,16 @@ struct SqliteBlock {
 
 impl SqliteDb {
     func readRows<T, E>(
-        _ sqlText: String, params: [sql.SqlValue], for session: sql.RowSession,
-        mapError: ((sql.SqlError) -> E) & Send, _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
     ) -> Result<T, E> {
         let bound = self.bind(sqlText, params).mapError(mapError)?
         var own: E? = nil
         let result = self.statement(sqlText, refusing: .some(sql.stillReading())) {
-            // A write has made all its changes when this returns.
-            let opened = self.untilUnlocked { lockedAtTheEnd(rt_sqlite_rows_open(self.handle.dbId, bound.0, bound.1, session == .kept)) }
+            let opened = self.untilUnlocked { rt_sqlite_rows_open(self.handle.dbId, bound.0, bound.1) }
             let rows = self.noting(opened.andThen { wire in SqliteRows.over(self.handle.dbId, wire) })?
             return scoped {
-                sql.lendRows(rows, for: session, mapError: mapError, body).mapError { error -> sql.SqlError in
+                sql.lendRows(rows, for: .once, mapError: mapError, body).mapError { error -> sql.SqlError in
                     own = .some(error)
                     return .closed
                 }
@@ -109,10 +108,8 @@ impl sql.RowReply for SqliteRows {
         return self.block(SqliteBlock(wire: wire, start: 2, isLast: isLast))
     }
 
-    // SQLite has made every change with its first row, so nothing has to be read. But the block
-    // may have stopped before the error that undid them.
+    // The statement only reads, so an error in a row that nobody asked for changes nothing.
     func finish() -> Result<Void, sql.SqlError> {
-        if let failure = self.takeFailure(), failure.undoesTheStatement() { return .err(failure.error()) }
         if self.isOpen.read() == 0 { return .ok(()) }
         self.close()
         let wire = rt_sqlite_rows_next(self.dbId, self.number, true)
@@ -144,13 +141,6 @@ impl SqliteRows {
 
 impl SqliteFailure {
     func error() -> sql.SqlError { classifySqliteError(self.code, self.text) }
-
-    // Only a write can fail like this after its first row, when SQLite stores its changes: the
-    // file is locked, broken or full, or a deferred key has no match. Another error is about a
-    // row that nobody asked for.
-    func undoesTheStatement() -> Bool {
-        (self.code > 200 && self.code < 249) || [5, 10, 13, 19, 199].contains(self.code)
-    }
 }
 
 impl SqliteBlock {
@@ -177,15 +167,4 @@ impl SqliteBlock {
         let text = mapPack(r.readExact(r.remaining()), "truncated sqlite error")?
         return .ok(.some(SqliteFailure(code: code, text: String.fromUtf8Lossy(text))))
     }
-}
-
-// A write with RETURNING can find the file locked only when it stores its changes, after its
-// rows. SQLite has undone it and nobody has seen a row, so this gives the answer of a statement
-// that was refused at the start, and the caller tries again.
-func lockedAtTheEnd(_ wire: [UInt8]) -> [UInt8] {
-    if wire.isEmpty || wire[0] == 0 || wire[wire.count - 1] == 0 { return wire }
-    guard case let .ok(rows) = SqliteRows.over(0, wire), let block = rows.first.withLock({ first in (nil, first) }) else { return wire }
-    guard case let .ok(.some(failure)) = block.read(rows.columns.count, { _ in () }), failure.code == Int(SQL_LOCKED) else { return wire }
-    let start: [UInt8] = [0, SQL_LOCKED]
-    return start.appending(contentsOf: failure.text.utf8.toArray())
 }
