@@ -1,6 +1,6 @@
 # RFC 0043: Join arrays with `+` and grow them with `+=`
 
-**Status:** Proposed, not implemented. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the proposed syntax and do not compile. Ryan asked for this on 26 December 2026.
+**Status:** Proposed, not implemented. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the proposed syntax and do not compile. Ryan asked for this on 26 December 2026, and decided on the same day that sets and dictionaries get no operators and that a set is not written as a literal.
 
 ## Summary
 
@@ -13,6 +13,8 @@ items += [item]                         // today: items = items.appending(item)
 ```
 
 **I recommend it, for two arrays of the same type and nothing else.** `a + b` is a new array. `a += b` is `a = a + b`, always. The proposal has one condition: `items += [item]` must cost the same as `appending(item)`. If the array for one element were really made, it would cost about 20 times as much, and the short form would be a trap.
+
+The same problem exists for an entry of a dictionary that may be missing, so two small additions come with it: `rooms[name, default: []] += [guest]`, and a rule for `merging` when both sides have a key.
 
 Joining without building an array stays `streams.chain(a, b)`, which exists. `+` never means that.
 
@@ -65,6 +67,18 @@ How often it is written, counted with a text search:
 | All uses of `appending(contentsOf:)` | 258 | 183 | 16 |
 | Two or more of them on one line | 14 | 6 | 2 |
 
+An entry of a dictionary is worse, because the place is longer and `+=` is refused there:
+
+```finch
+func main() {
+    var rooms: [String: [Int]] = [:]
+    rooms["a"] = (rooms["a"] ?? []).appending(1)
+    print(f"{rooms!r}")                          // ["a": [1]]
+}
+```
+
+That form stands in 17 places in `finch-wisps` and 2 in the standard library.
+
 So the gain is mostly in `+=`, in about a thousand places. No program is wrong today because of this. The case rests on reading and writing alone.
 
 ## Guide-level explanation
@@ -111,6 +125,30 @@ error[E0356]: `+` joins two arrays, and this is an `Int`
 
 This text is a draft.
 
+**An entry that may be missing** needs a default, and the default is written where the entry is named:
+
+```finch,ignore
+var rooms: [String: [Int]] = [:]
+rooms["a", default: []] += [7]                   // ["a": [7]]
+var counts: [String: Int] = [:]
+counts["owl", default: 0] += 1                   // ["owl": 1]
+print(counts["wren", default: 0])                // 0, and nothing is stored
+```
+
+**Two dictionaries** are combined by name. Without a rule the argument wins, as today. With one, the rule decides for each key that both have:
+
+```finch,ignore
+let all = monday.merging(tuesday) { old, new in old + new }
+```
+
+**Reject** a default where it could never be used, and operators between dictionaries or sets:
+
+```finch,ignore
+counts["owl", default: 0] = 3    // no: this always stores 3. Write counts["owl"] = 3
+monday + tuesday                 // no: use merging
+seen + more                      // no: these are sets. Use union
+```
+
 To go through two arrays without building a third, use a stream. It copies nothing first and takes any two sources:
 
 ```finch
@@ -131,9 +169,13 @@ func main() {
 2. **An empty literal takes its type from the other side or from the context.** `[] + [1]` and `let a: [Int] = [] + []` are valid. `let a = [] + []` stays the error `E0353`, "cannot infer element type".
 3. **Value.** The result has the elements of `a` and then those of `b`, in order. Each element is copied as `appending(contentsOf:)` copies it. So `T` must be a type that an array can copy today.
 4. **Order.** `a` is evaluated before `b`, once each. `a + b + c` is `(a + b) + c`, with the precedence that `+` has now.
-5. **`a += b` is `a = a + b`,** for a variable, a field and an element of an array. The place is evaluated once. This is rule 4 of [RFC 0041 on operators](0041-operators-for-library-types.md). A dictionary entry is optional, so `rooms["a"] += [2]` stays the error `E0331`, as it is for numbers.
+5. **`a += b` is `a = a + b`,** for a variable, a field and an element of an array. The place is evaluated once. This is rule 4 of [RFC 0041 on operators](0041-operators-for-library-types.md). A dictionary entry is optional, so `rooms["a"] += [2]` stays the error `E0331`, as it is for numbers. Its help should show the form with `default:`.
 6. **Too large** stops the program, as `appending` does.
 7. **An array is not `Additive`.** It has no `-`. So generic code for numbers does not accept one, and `String` is treated the same.
+
+8. **`d[key, default: value]`** reads the entry, or gives `value` if the key is absent. It has the type of the values and is not optional. `value` is evaluated only if it is needed, as with `??`. Reading stores nothing.
+9. **`d[key, default: value] += more`** evaluates `key` once, reads as in rule 8 and stores the result. It works for every compound assignment. The entry is changed in place if nothing else holds its value. Plain `=` with a default is refused.
+10. **`a.merging(b) { old, new in … }`** calls the closure once for each key in both, on the task of the caller, with the value of `a` first. The order of the keys is not fixed. If the closure stops early with an error, there is no result and `a` and `b` are unchanged.
 
 ### What the compiler does
 
@@ -193,6 +235,12 @@ Both forms work on values that the task holds. They share nothing, wait for noth
 
 **A library function,** `arrays.join(a, b, c)`. It can build the result at once. It needs an import and is not shorter than the method.
 
+**Operators for sets and dictionaries,** `a | b` or `a + b`. Turned down by Ryan on 26 December 2026, who prefers the explicit names. For a dictionary the sign does not say which side wins, and a value is lost without a word. Both would be rare: the standard library and `finch-wisps` call `union` twice, `intersection` once and `merging` five times.
+
+**A set written as a literal,** `let s: Set<Int> = [1, 2]`. Turned down with them. `Set.from([1, 2])` says what it makes.
+
+**Leaving `get(key, default:)` as the way to read** and adding only the assignment. Then the same words stand in two places for one idea.
+
 ## Prior art
 
 | System | What it does | What it teaches |
@@ -206,6 +254,16 @@ Both forms work on values that the task holds. They share nothing, wait for noth
 | **Kotlin** | `+=` on a changeable list in a `var` is [an error](https://discuss.kotlinlang.org/t/compiler-error-assignment-operators-ambiguity-all-these-functions-match/5069): it could change the list or replace it | One meaning for `+=`. |
 | **C#** | [Spread elements](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/collection-expressions#spread-element): `[.. vowels, .. consonants, "y"]` | A good form for mixed parts. See the alternatives. |
 | **Erlang** | [`++`](https://www.erlang.org/doc/system/listhandling.html) copies the left list. The manual marks a loop that does this with "DO NOT" | The cost belongs in the guide, beside the sign. |
+
+Sets and dictionaries:
+
+| System | What it does | What it teaches |
+| --- | --- | --- |
+| **Swift** | [`cart[item, default: 0] += 1`](https://www.swift.org/blog/dictionary-and-set-improvements/). [`merging`](https://developer.apple.com/documentation/swift/dictionary/merging(_:uniquingkeyswith:)-6cztu) requires a rule for keys in both. Sets have named methods *(from memory)* | The form proposed here. Our `merging` keeps its default, which is used. |
+| **Python** | `a \| b` for dictionaries, the right side wins. It [began as `+`](https://peps.python.org/pep-0584/), and "many people" had "serious objections". Adding the values was "too specialised" to be the default | Even there `+` was the wrong sign. |
+| **Kotlin** | [`+` on maps](https://kotlinlang.org/docs/map-operations.html), the right side wins. `-` removes a key | A reader must know the rule. |
+| **Rust** | `map.entry(key).or_insert(0)` for updates, `\|` and `&` for sets *(from memory)* | An update names the key once. |
+| **Go** | [`maps.Copy`](https://pkg.go.dev/maps#Copy) overwrites, and there is no type for sets *(from memory)* | A name is enough. |
 
 The same task, to join three parts:
 
@@ -237,6 +295,8 @@ Swift and Python build a new array for `+`, and Go has a function that does. D a
 - **References:** each element is held as often as after `appending`. The leak and memory checks run with classes as elements.
 - **Growing in place:** a loop of 40,000 `+=` on a variable, a field and an element of an array takes time in proportion to its length. The lint `L0030` still finds the slow form through a variable.
 - **The promise:** the compiler's output for `items += [x]` has no array for the right side, checked on the intermediate code and not by time. Instructions for a loop within 5 % of `appending(x)`. **If this cannot be kept, the RFC should not land.**
+- **Entries:** the key and the default are evaluated as often as the rules say, with counters. 40,000 additions to one array in a dictionary take time in proportion to their number. Reading with a default leaves the dictionary as it was.
+- **Merging:** the closure runs once for each shared key, in debug and release, and an early `?` leaves both sides alone.
 - **Refused:** each case of *Guide-level explanation*, with its text and place, and no second error after the first.
 - **Compile time:** 200 arrays joined in one expression compile in time that grows with their number.
 
@@ -244,16 +304,20 @@ Swift and Python build a new array for `+`, and Go has a function that does. D a
 
 1. **`+` and `+=` for two arrays,** with rows 1 to 3 of the table and the new messages. The guide, its **Reject** example, the editor and the skill for agents change with it. Go on if the promise above holds.
 2. **Build a chain at once.** Separate, because it only saves time. Skip it if it makes the compiler harder to read than the numbers are worth.
-3. **One spelling.** Change the standard library, examples and guide. Then remove `appending(contentsOf:)`, if question 124 is answered with yes, with an error that shows the new form.
+3. **`[key, default:]` and the rule for `merging`,** if questions 127 and 128 are answered with yes. Separate from the arrays.
+4. **One spelling.** Change the standard library, examples and guide. Then remove `appending(contentsOf:)`, if question 124 is answered with yes, with an error that shows the new form.
 
-Stages 1 and 2 change the compiler and not the runtime. No unsafe code is planned.
+Stages 1 and 2 change the compiler and not the runtime. Whether stage 3 needs the runtime was not looked at.
 
 ## Unresolved questions
 
 - **123. Should arrays have `+` and `+=`, for two arrays of the same type only?** I recommend yes.
-- **124. Should `appending(contentsOf:)` go when they are there?** I recommend yes, in stage 3. Finch wants one spelling for each operation, there are no users yet, and the change can be made by a script. `appending(item)` stays for use inside an expression, such as `send(items.appending(last))`.
+- **124. Should `appending(contentsOf:)` go when they are there?** I recommend yes, in stage 4. Finch wants one spelling for each operation, there are no users yet, and the change can be made by a script. `appending(item)` stays for use inside an expression, such as `send(items.appending(last))`.
 - **125. Should the guide teach `items += [item]` to grow a variable by one element?** I recommend yes, and `items = items.appending(item)` stays valid. Changing the thousand existing places can wait for other work on those files.
-- **126. Should sets, dictionaries, ranges or streams get `+` too?** I recommend no. For a dictionary somebody must say which side wins, for a set the operation is a union and has that name, and the last two would hide when work is done.
+- **127. Should `d[key, default: value]` read and update an entry, and replace `get(key, default:)`?** I recommend yes.
+- **128. Should `merging` take a closure that decides for keys in both?** I recommend yes, beside the form without one.
+
+Answered: **126,** operators for sets, dictionaries, ranges or streams: no (Ryan, 26 December 2026).
 
 ## Future possibilities
 
