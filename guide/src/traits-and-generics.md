@@ -118,6 +118,43 @@ box has a name.
 supertraits declare a method with one name and the same labels, write a block
 for each of them.
 
+### Two traits with one method name
+
+If two traits of a value have a method with the same name and labels, a call
+does not say which one it means. No import decides, because a new import must
+not change a result. A method of the type itself comes first.
+
+**Reject** the call to `mark()`. The error `E0278` names both traits and
+points at both methods:
+
+```finch,compile_fail
+trait Drawn { func mark() -> String }
+trait Graded { func mark() -> String }
+
+struct Sketch {}
+impl Drawn for Sketch { func mark() -> String { "cross" } }
+impl Graded for Sketch { func mark() -> String { "A" } }
+
+func main() { print(Sketch().mark()) }
+```
+
+Choose with a type that names only one of them, a bound or `any`:
+
+```finch
+# trait Drawn { func mark() -> String }
+# trait Graded { func mark() -> String }
+# struct Sketch {}
+# impl Drawn for Sketch { func mark() -> String { "cross" } }
+# impl Graded for Sketch { func mark() -> String { "A" } }
+func grade<T: Graded>(_ work: T) -> String { work.mark() }
+
+func main() {
+    let drawing: any Drawn = Sketch()
+    assert(drawing.mark() == "cross")
+    assert(grade(Sketch()) == "A")
+}
+```
+
 ### Static trait methods
 
 Traits can also declare `static func` methods that return `Self` — used by `Decode` (`static func decode<D: Decoder>(from decoder: D) -> Result<Self, DecodeError>`):

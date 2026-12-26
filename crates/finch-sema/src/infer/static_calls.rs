@@ -460,7 +460,8 @@ impl FnChecker<'_> {
     }
 
     /// Apply the same visibility, ambiguity and conformance rules to calls
-    /// on a value, a named type, and a type parameter.
+    /// on a value, a named type, and a type parameter. An import never
+    /// decides between two traits, or a new one could change a result.
     pub(super) fn select_trait_method(
         &mut self,
         receiver: &Ty,
@@ -478,22 +479,20 @@ impl FnChecker<'_> {
             &self.where_env,
             is_static,
         );
-        if candidates.len() > 1 {
-            let visible = |candidate: &TraitMethod| {
-                self.ctx
-                    .def_module(candidate.trait_def)
-                    .is_some_and(|module| {
-                        module == self.module_id
-                            || self
-                                .ctx
-                                .modules
-                                .get(&self.module_id)
-                                .is_some_and(|m| m.imports.contains(&module))
-                    })
-            };
-            if candidates.iter().any(visible) {
-                candidates.retain(visible);
-            }
+        // `<T: A>` and `any A` name the traits whose methods they offer. An
+        // implementation for every `T` does not compete with those.
+        if candidates.iter().any(|c| c.conformance.is_none()) {
+            candidates.retain(|c| c.conformance.is_none());
+        }
+        // Nobody outside its module knows a private trait.
+        let hidden = |candidate: &TraitMethod| {
+            let known = self.ctx.defs.get(&candidate.trait_def);
+            known.is_some_and(|t| {
+                !t.vis.is_pub() && !self.ctx.shares_private(self.module_id, t.module_id)
+            })
+        };
+        if candidates.iter().any(|c| !hidden(c)) {
+            candidates.retain(|c| !hidden(c));
         }
         // The import can supply the only matching trait on a prelude
         // receiver. Removing it would make the previously valid call fail.
@@ -504,20 +503,33 @@ impl FnChecker<'_> {
         if candidates.len() <= 1 {
             return Ok(candidates.pop());
         }
-        let names: Vec<_> = candidates
-            .iter()
-            .map(|c| self.ctx.def_name(c.trait_def))
-            .collect();
-        self.bag.emit(
-            Diagnostic::error(format!(
-                "ambiguous call to trait method `{}` on `{}` (provided by traits: {})",
-                CallableKey::new(name, labels.to_vec()),
-                self.ctx.display_ty(receiver),
-                names.join(", ")
-            ))
-            .with_code("E0278")
-            .with_primary_label(span, "ambiguous trait method call"),
-        );
+        let by_name = |c: &TraitMethod| self.ctx.def_name(c.trait_def);
+        candidates.sort_by_cached_key(by_name);
+        let names: Vec<_> = candidates.iter().map(by_name).collect();
+        let mut error = Diagnostic::error(format!(
+            "ambiguous call to trait method `{}` on `{}` (provided by traits: {})",
+            CallableKey::new(name, labels.to_vec()),
+            self.ctx.display_ty(receiver),
+            names.join(", ")
+        ))
+        .with_code("E0278")
+        .with_primary_label(span, "ambiguous trait method call");
+        for (candidate, name) in candidates.iter().zip(&names) {
+            if let Some(sig) = self.ctx.funcs.get(&candidate.method)
+                && !sig.span.is_dummy()
+            {
+                error =
+                    error.with_secondary_label(sig.span, format!("the method of `{name}` is here"));
+            }
+        }
+        let first = &names[0];
+        self.bag.emit(error.with_help(if is_static {
+            format!("choose one in a function with a bound, as in `<T: {first}>`")
+        } else {
+            format!(
+                "choose one with `let value: any {first} = ...`, or in a function with `<T: {first}>`"
+            )
+        }));
         Err(())
     }
 
