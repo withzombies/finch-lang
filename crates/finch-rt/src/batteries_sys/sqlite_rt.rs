@@ -261,6 +261,7 @@ mod os_impl {
         fn sqlite3_column_blob(stmt: *mut Sqlite3Stmt, col: c_int) -> *const c_void;
         fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
         fn sqlite3_stmt_readonly(stmt: *mut Sqlite3Stmt) -> c_int;
+        fn sqlite3_stmt_isexplain(stmt: *mut Sqlite3Stmt) -> c_int;
         fn sqlite3_stmt_status(stmt: *mut Sqlite3Stmt, what: c_int, reset: c_int) -> c_int;
         fn sqlite3_txn_state(db: *mut Sqlite3Db, schema: *const c_char) -> c_int;
         fn sqlite3_get_autocommit(db: *mut Sqlite3Db) -> c_int;
@@ -1171,6 +1172,19 @@ mod os_impl {
         }
     }
 
+    /// Whether `stmt` can change the database. SQLite answers for `EXPLAIN` of a
+    /// write as for the write itself, but that only describes it.
+    ///
+    /// # Safety
+    ///
+    /// `stmt` is a live prepared statement.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe fn can_write(stmt: *mut Sqlite3Stmt) -> bool {
+        // SAFETY: the caller guarantees that `stmt` is live.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        unsafe { sqlite3_stmt_readonly(stmt) == 0 && sqlite3_stmt_isexplain(stmt) == 0 }
+    }
+
     /// Runs one statement for each list of values. A lock that another
     /// connection holds is reported only for a single list, because the caller
     /// then tries again from the start.
@@ -1225,7 +1239,7 @@ mod os_impl {
         let place = bindings.place.filter(|_| pragma_tokens(text).is_none());
         // SAFETY: `stmt` is live.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
-        let writes = unsafe { sqlite3_stmt_readonly(stmt) } == 0;
+        let writes = unsafe { can_write(stmt) };
         if writes && !may_write {
             // The same text can come again from a call that may write.
             if let Some(place) = place {
@@ -1455,7 +1469,7 @@ mod os_impl {
         unsafe { bind_params(db, stmt, params) }?;
         // SAFETY: `stmt` is live.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
-        if unsafe { sqlite3_stmt_readonly(stmt) } == 0 {
+        if unsafe { can_write(stmt) } {
             return Err((SQL_BRIDGE_WRITES, String::new()));
         }
         if !can_repeat(text) && place::is_trial() {

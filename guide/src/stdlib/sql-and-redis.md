@@ -129,8 +129,8 @@ statement such as `SET` can take that back. To run SQL that you do not trust, us
 that has no right to write.
 
 SQLite counts some statements as writes that you may not expect: `PRAGMA journal_mode`, even without
-a value, `PRAGMA wal_checkpoint`, `PRAGMA user_version = 5`, `CREATE TEMP TABLE` and `EXPLAIN` of a
-write. Send those with `executeReturning`. A function of your own that you call in a
+a value, `PRAGMA wal_checkpoint`, `PRAGMA user_version = 5` and `CREATE TEMP TABLE`. Send those
+with `executeReturning`. A function of your own that you call in a
 `SELECT` on a server can also write. PostgreSQL refuses that where the table says *refused*.
 
 A read pool has no transactions. If several queries must see the same state, use
