@@ -210,6 +210,25 @@ func main() {
 }
 ```
 
+### A trait does not repeat a supertrait
+
+**Reject** a trait that declares a method or property of one of its
+supertraits again, at any depth. A type would have both, and nobody could call
+the lower one. The error `E0281` points at both places:
+
+```finch,compile_fail
+trait Drawn { func mark() -> String }
+trait Sketched: Drawn { func mark() -> String { "line" } }
+```
+
+Another name or other labels make it a method of its own. If the lower trait
+wanted to give a default, write that body in the upper trait. A type that
+wants another result replaces it in its `impl`.
+
+Two traits that do not know each other may have the same method, and a third
+one may require both. A type then writes a block for each, and a caller
+chooses as above, with `<T: Drawn>` or `any Drawn`.
+
 ### Static trait methods
 
 Traits can also declare `static func` methods that return `Self` — used by `Decode` (`static func decode<D: Decoder>(from decoder: D) -> Result<Self, DecodeError>`):

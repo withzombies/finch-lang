@@ -1283,6 +1283,7 @@ pub fn collect_package<'src>(
     }
 
     check_supertrait_cycles(ctx, bag);
+    check_repeated_methods(ctx, bag);
 
     // Pass 4: Collect free functions, module lets, and the members of impl blocks.
     for &mid in &order {

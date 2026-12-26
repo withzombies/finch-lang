@@ -69,6 +69,57 @@ pub(super) fn check_supertrait_cycles(ctx: &SemaContext, bag: &mut DiagnosticBag
     }
 }
 
+/// A trait repeats a method that one of its supertraits declares. A type would have both,
+/// and nobody could call the lower one: with its trait as a bound, the call can mean either.
+pub(super) fn check_repeated_methods(ctx: &SemaContext, bag: &mut DiagnosticBag) {
+    let mut traits: Vec<_> = ctx.traits.values().collect();
+    traits.sort_unstable_by_key(|info| info.def_id);
+    // The package of an imported trait has checked it. Its source is not here to point at.
+    for info in traits.into_iter().filter(|info| !info.span.is_dummy()) {
+        let bounds = crate::traits::erased_bounds(ctx, &[info.def_id]);
+        let supertraits: Vec<_> = bounds
+            .iter()
+            .filter(|bound| **bound != info.def_id)
+            .filter_map(|bound| ctx.traits.get(bound))
+            .collect();
+        for method in info.methods.iter().filter_map(|id| ctx.funcs.get(id)) {
+            let key = &method.callable_key;
+            let mut first = None;
+            let mut places = Vec::new();
+            for upper in &supertraits {
+                let same = upper.methods.iter().filter_map(|id| ctx.funcs.get(id));
+                for repeated in same.filter(|other| other.callable_key == *key) {
+                    first.get_or_insert(&upper.name);
+                    if !repeated.span.is_dummy() {
+                        places.push((repeated.span, format!("`{}` declares it here", upper.name)));
+                    }
+                }
+            }
+            let Some(upper) = first else { continue };
+            let name = &info.name;
+            let kind = if key.is_property {
+                "property"
+            } else {
+                "method"
+            };
+            let error = Diagnostic::error(format!(
+                "`{key}` of `{name}` is already a {kind} of its supertrait `{upper}`"
+            ))
+            .with_code("E0281")
+            .with_primary_label(
+                method.span,
+                format!("a `{name}` has this {kind} from `{upper}`"),
+            )
+            .with_help(format!(
+                "remove it here, or give it another name. A default body belongs in `{upper}`"
+            ));
+            bag.emit(places.into_iter().fold(error, |error, (span, text)| {
+                error.with_secondary_label(span, text)
+            }));
+        }
+    }
+}
+
 /// `impl<T: B> A for T` and `impl<T: A> B for T` need each other, so no type
 /// can have either. A search for an implementation would not end.
 pub(super) fn check_blanket_cycles(ctx: &SemaContext, bag: &mut DiagnosticBag) {

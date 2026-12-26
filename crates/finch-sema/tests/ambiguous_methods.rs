@@ -99,12 +99,12 @@ fn a_private_trait_of_another_module_does_not_take_part() {
     );
 }
 
-/// `Lower` has both methods too, so it is no advice.
+/// `Lower` has both methods too, and the call fits both, so it is no advice.
 #[test]
 fn the_help_names_a_trait_that_works() {
     let found = errors(
         "trait Upper { func who() -> String }
-         trait Lower: Upper { func who() -> String }
+         trait Lower: Upper { func who(loudly: Bool = false) -> String }
          func show<T: Lower>(_ t: T) -> String { t.who() }",
     );
     assert!(found.len() == 1 && found[0].0 == "E0278", "{found:#?}");
