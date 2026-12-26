@@ -35,7 +35,7 @@ pub struct SqlitePool {
 }
 
 /// Opens the connections of a pool to one file.
-pub struct SqliteFile {
+pub struct SqliteFile: Debug {
     let path: String
     let openFlags: Int
 }
