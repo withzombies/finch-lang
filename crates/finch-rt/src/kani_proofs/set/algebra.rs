@@ -118,7 +118,7 @@ fn check_operands(operation: Operation, oracle: Oracle, shared: bool, subset: bo
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+    kani::stub(crate::collections::table::Table::allocate_with, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
 #[cfg_attr(
@@ -152,7 +152,7 @@ pub(in crate::kani_proofs) fn proof_set_union() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+    kani::stub(crate::collections::table::Table::allocate_with, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
 pub(in crate::kani_proofs) fn proof_set_union_shared() {
@@ -181,7 +181,7 @@ pub(in crate::kani_proofs) fn proof_set_union_shared() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+    kani::stub(crate::collections::table::Table::allocate_with, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
 #[cfg_attr(
@@ -216,7 +216,7 @@ pub(in crate::kani_proofs) fn proof_set_subtracting() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+    kani::stub(crate::collections::table::Table::allocate_with, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
 #[cfg_attr(
@@ -263,7 +263,7 @@ pub(in crate::kani_proofs) fn proof_set_subtract_last() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+    kani::stub(crate::collections::table::Table::allocate_with, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
 #[cfg_attr(
@@ -297,7 +297,7 @@ pub(in crate::kani_proofs) fn proof_set_symmetric_difference() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+    kani::stub(crate::collections::table::Table::allocate_with, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
 pub(in crate::kani_proofs) fn proof_set_intersection() {
@@ -347,7 +347,7 @@ pub(in crate::kani_proofs) fn proof_set_intersection() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+    kani::stub(crate::collections::table::Table::allocate_with, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
 pub(in crate::kani_proofs) fn proof_set_subtract_larger() {
@@ -464,7 +464,7 @@ pub(in crate::kani_proofs) fn proof_set_subtract_disjoint() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+    kani::stub(crate::collections::table::Table::allocate_with, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
 pub(in crate::kani_proofs) fn proof_set_algebra_aliases() {
