@@ -2,7 +2,7 @@
 
 use finch_diagnostics::Span;
 
-use crate::lexer::token::IntBase;
+use crate::lexer::token::{IntBase, PunctKind, TokenKind};
 
 use super::{Block, Ident, NodeId, Pattern, TypeExpr};
 
@@ -57,15 +57,34 @@ pub enum BinaryOp {
     RangeClosed,   // ...
 }
 
+impl BinaryOp {
+    /// Whether the right side is evaluated only if the left one leaves the
+    /// result open.
+    pub const fn is_lazy(self) -> bool {
+        matches!(self, Self::And | Self::Or | Self::Coalesce)
+    }
+}
+
 /// Assignment and compound assignment operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AssignOp {
-    Assign,    // =
-    AddAssign, // +=
-    SubAssign, // -=
-    MulAssign, // *=
-    DivAssign, // /=
-    RemAssign, // %=
+    Assign,         // =
+    AddAssign,      // +=
+    SubAssign,      // -=
+    MulAssign,      // *=
+    DivAssign,      // /=
+    RemAssign,      // %=
+    WrapAddAssign,  // &+=
+    WrapSubAssign,  // &-=
+    WrapMulAssign,  // &*=
+    BitAndAssign,   // &=
+    BitOrAssign,    // |=
+    BitXorAssign,   // ^=
+    ShlAssign,      // <<=
+    ShrAssign,      // >>=
+    CoalesceAssign, // ??=
+    AndAssign,      // &&=
+    OrAssign,       // ||=
 }
 
 impl AssignOp {
@@ -78,7 +97,56 @@ impl AssignOp {
             Self::MulAssign => Some(BinaryOp::Mul),
             Self::DivAssign => Some(BinaryOp::Div),
             Self::RemAssign => Some(BinaryOp::Rem),
+            Self::WrapAddAssign => Some(BinaryOp::WrapAdd),
+            Self::WrapSubAssign => Some(BinaryOp::WrapSub),
+            Self::WrapMulAssign => Some(BinaryOp::WrapMul),
+            Self::BitAndAssign => Some(BinaryOp::BitAnd),
+            Self::BitOrAssign => Some(BinaryOp::BitOr),
+            Self::BitXorAssign => Some(BinaryOp::BitXor),
+            Self::ShlAssign => Some(BinaryOp::Shl),
+            Self::ShrAssign => Some(BinaryOp::Shr),
+            Self::CoalesceAssign => Some(BinaryOp::Coalesce),
+            Self::AndAssign => Some(BinaryOp::And),
+            Self::OrAssign => Some(BinaryOp::Or),
         }
+    }
+
+    /// Whether the store and the value depend on the old value.
+    pub fn is_lazy(self) -> bool {
+        self.binary().is_some_and(BinaryOp::is_lazy)
+    }
+
+    /// Its spelling, such as `+=`.
+    pub fn text(self) -> &'static str {
+        PunctKind::ALL
+            .iter()
+            .find(|&&kind| Self::from_token(&kind.into()) == Some(self))
+            .map_or("", |kind| kind.text())
+    }
+
+    /// The assignment that a token stands for. The parser, the rules for line
+    /// ends and the formatter all ask here.
+    pub const fn from_token(kind: &TokenKind) -> Option<Self> {
+        Some(match kind {
+            TokenKind::Eq => Self::Assign,
+            TokenKind::PlusEq => Self::AddAssign,
+            TokenKind::MinusEq => Self::SubAssign,
+            TokenKind::StarEq => Self::MulAssign,
+            TokenKind::SlashEq => Self::DivAssign,
+            TokenKind::PercentEq => Self::RemAssign,
+            TokenKind::AmpPlusEq => Self::WrapAddAssign,
+            TokenKind::AmpMinusEq => Self::WrapSubAssign,
+            TokenKind::AmpStarEq => Self::WrapMulAssign,
+            TokenKind::AmpEq => Self::BitAndAssign,
+            TokenKind::PipeEq => Self::BitOrAssign,
+            TokenKind::CaretEq => Self::BitXorAssign,
+            TokenKind::LtLtEq => Self::ShlAssign,
+            TokenKind::GtGtEq => Self::ShrAssign,
+            TokenKind::QuestionQuestionEq => Self::CoalesceAssign,
+            TokenKind::AmpAmpEq => Self::AndAssign,
+            TokenKind::PipePipeEq => Self::OrAssign,
+            _ => return None,
+        })
     }
 }
 

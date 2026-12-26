@@ -1,0 +1,18 @@
+struct Seat { var guest: String?
+    var bits: UInt8 }
+func order(_ seat: Seat, _ names: [Int: [Int]]) -> Bool {
+    var seat = seat
+    var names = names
+    let box: Array<Array<Int>>= [[1]]
+    let last: Int??= nil
+    seat.guest ??= "Ada"
+    seat.bits &+= 3
+    seat.bits |= 1 << 2
+    seat.bits >>= 1
+    names[box[0][0]] ??= [2]
+    var ready = seat.bits <= 3
+    ready &&= last == nil
+    ready ||= names.isEmpty
+    return ready
+}
+func main() { print(order(Seat(guest: nil, bits: 1), [:])) }

@@ -9,7 +9,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::collect::SemaContext;
 use crate::graph::Dependencies;
-use crate::hir::{BinaryOp, CallTarget, FuncKind, HirClass, HirCondition, HirExpr, HirExprKind};
+use crate::hir::{CallTarget, FuncKind, HirClass, HirCondition, HirExpr, HirExprKind};
 use crate::ids::DefId;
 use crate::visit::{Visitor, visit_expr, walk_expr};
 
@@ -85,12 +85,11 @@ impl Visitor<'_> for Defaults<'_> {
                 }
                 true
             }
-            HirExprKind::Binary {
-                op: BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce,
-                lhs: first,
-                ..
+            HirExprKind::Match { subject: first, .. } => {
+                self.sometimes(expr, Some(first));
+                false
             }
-            | HirExprKind::Match { subject: first, .. } => {
+            HirExprKind::Binary { op, lhs: first, .. } if op.is_lazy() => {
                 self.sometimes(expr, Some(first));
                 false
             }

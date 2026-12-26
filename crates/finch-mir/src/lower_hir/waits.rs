@@ -40,6 +40,8 @@ impl Next {
 pub(super) fn parent_only_waits(block: &HirBlock, index: usize, child: SemaLocalId) -> bool {
     let next = match block.stmts.get(index + 1) {
         Some(stmt) => match &stmt.kind {
+            // It might not need its value.
+            HirStmtKind::Assign { op, .. } if op.is_lazy() => Next::Works,
             HirStmtKind::Let {
                 init: Some(value), ..
             }

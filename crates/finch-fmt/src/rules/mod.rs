@@ -10,6 +10,7 @@ mod spacing;
 
 use std::collections::VecDeque;
 
+use finch_syntax::ast::AssignOp;
 use finch_syntax::lexer::token::Keyword;
 
 use crate::FormatConfig;
@@ -370,6 +371,7 @@ pub(super) fn is_leading_continuation(
 
 fn is_trailing_continuation(ci: ClassifiedItem<'_>) -> bool {
     match ci.item.kind {
+        ItemKind::Punct(kind) if AssignOp::from_token(&kind.into()).is_some() => true,
         ItemKind::Punct(
             PunctKind::Plus
             | PunctKind::Minus
@@ -389,12 +391,6 @@ fn is_trailing_continuation(ci: ClassifiedItem<'_>) -> bool {
             | PunctKind::Pipe
             | PunctKind::Caret
             | PunctKind::LtLt
-            | PunctKind::Eq
-            | PunctKind::PlusEq
-            | PunctKind::MinusEq
-            | PunctKind::StarEq
-            | PunctKind::SlashEq
-            | PunctKind::PercentEq
             | PunctKind::Arrow
             | PunctKind::FatArrow
             | PunctKind::Dot

@@ -7,6 +7,8 @@
 
 use finch_syntax::ast::visit::{Visitor, walk_expr};
 use finch_syntax::ast::*;
+use finch_syntax::lexer::newlines::is_trailing_continuation;
+use finch_syntax::lexer::token::{PunctKind, TokenKind};
 use finch_syntax::{DiagnosticBag, FileId, parse_source};
 
 fn parse_ok(src: &str) -> SourceFile {
@@ -1746,4 +1748,124 @@ pub func double(_ x: Int) -> Int { x * 2 }
         ast.decls[1].doc.as_deref(),
         Some("Doubles an integer.\nPreserves multiline docs.")
     );
+}
+
+/// Every operator whose result can be stored in its left side has an
+/// assignment. A new operator fails here until it has one, or until this test
+/// says why it has none.
+#[test]
+fn every_operator_has_its_assignment() {
+    let statement = |source: &str| {
+        let mut bag = DiagnosticBag::new();
+        let file = parse_source(FileId::new(0), source, &mut bag);
+        let DeclKind::Func(func) = file.decls.into_iter().next()?.kind else {
+            return None;
+        };
+        let statement = func.body?.stmts.into_iter().next()?.kind;
+        (!bag.has_errors()).then_some(statement)
+    };
+    let mut assignments = Vec::new();
+    for punct in PunctKind::ALL {
+        let text = punct.text();
+        let binary = match statement(&format!("func f() {{ a {text} b }}")) {
+            Some(StmtKind::Expr { expr, .. }) => match expr.kind {
+                ExprKind::Binary { op, .. } => op,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let other_result = matches!(
+            binary,
+            BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                | BinaryOp::RangeHalfOpen
+                | BinaryOp::RangeClosed
+        );
+        let assignment = match statement(&format!("func f() {{ a {text}= b }}")) {
+            Some(StmtKind::Assign { op, .. }) => op.binary(),
+            _ => None,
+        };
+        assert_eq!(assignment, (!other_result).then_some(binary), "`{text}=`");
+        if other_result {
+            continue;
+        }
+        let kinds: Vec<_> = PunctKind::ALL
+            .iter()
+            .filter(|kind| kind.text() == format!("{text}="))
+            .map(|&kind| TokenKind::from(kind))
+            .collect();
+        let [kind] = kinds.as_slice() else {
+            panic!("`{text}=` is one token")
+        };
+        assert_eq!(kind.describe(), format!("`{text}=`"));
+        assert!(is_trailing_continuation(kind), "`{text}=`");
+        assignments.push(AssignOp::from_token(kind));
+    }
+    assert_eq!(assignments.len(), 16);
+    assert!(assignments.iter().all(Option::is_some));
+}
+
+/// The longest match joins the end of a type with the `=` after it.
+#[test]
+fn a_type_can_touch_the_equals_sign_of_its_default() {
+    let types = [
+        "Box<Int>",
+        "Box<Box<Int>>",
+        "Box<Box<Box<Int>>>",
+        "Box<Box<Box<Box<Int>>>>",
+        "Int?",
+        "Int??",
+        "Int???",
+        "Int????",
+        "Box<Box<Int?>>??",
+        "[Box<Box<Int>>]",
+    ];
+    for ty in types {
+        for (before, after) in [
+            ("func f() { let x: ", " y }"),
+            ("func f() { var x: ", "nil }"),
+            ("func f(x: ", " nil) {}"),
+            ("struct S { let x: ", " nil }"),
+            ("let x: ", " 1"),
+        ] {
+            let (joined, spaced) = (
+                format!("{before}{ty}={after}"),
+                format!("{before}{ty} ={after}"),
+            );
+            // The same tree, apart from the numbers in its spans.
+            let tree = |source: &str| {
+                let kind = &parse_ok(source).decls[0].kind;
+                format!("{kind:?}").replace(|c: char| c.is_ascii_digit(), "")
+            };
+            assert_eq!(tree(&joined), tree(&spaced), "{joined}");
+        }
+    }
+    parse_ok("typealias Pair<T>= (T, T)");
+    // Outside a type the same characters are one operator.
+    for (statement, op) in [
+        ("x >>= y", BinaryOp::Shr),
+        ("x>>=y", BinaryOp::Shr),
+        ("x[i<j]>>=y", BinaryOp::Shr),
+        ("x??=y", BinaryOp::Coalesce),
+        ("x&=y", BinaryOp::BitAnd),
+        ("x&=-y", BinaryOp::BitAnd),
+        ("x&-=y", BinaryOp::WrapSub),
+        ("x ||= { y }()", BinaryOp::Or),
+    ] {
+        let ast = parse_ok(&format!("func f() {{ {statement} }}"));
+        let DeclKind::Func(func) = &ast.decls[0].kind else {
+            panic!("function")
+        };
+        let found = &func.body.as_ref().unwrap().stmts[0].kind;
+        assert!(
+            matches!(found, StmtKind::Assign { op: found, .. } if found.binary() == Some(op)),
+            "{statement}: {found:?}"
+        );
+    }
+    parse_ok("func f() -> Bool { a <= b && b >= a }");
+    parse_err("func f() { a <== b }");
 }

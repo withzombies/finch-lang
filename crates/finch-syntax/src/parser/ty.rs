@@ -82,7 +82,7 @@ impl<'src> Parser<'src> {
                 self.wrap_node(q_span, bag);
                 let span = ty.span.merge_or_self(q_span);
                 ty = self.type_expr(TypeKind::Optional(Box::new(ty)), span);
-            } else if let Some(qq_span) = self.eat(&TokenKind::QuestionQuestion) {
+            } else if let Some(qq_span) = self.eat_double_question() {
                 self.wrap_node(qq_span, bag);
                 self.wrap_node(qq_span, bag);
                 // Longest-match lexes `??` as QuestionQuestion; in type position
@@ -259,7 +259,7 @@ impl<'src> Parser<'src> {
         self.type_expr(TypeKind::Path { segments }, start.merge_or_self(end_span))
     }
 
-    /// Parses `<T, U>` generic type arguments, handling nested `>>` splits.
+    /// Parses `<T, U>` generic type arguments, also if `>>` or `>>=` closes them.
     pub(crate) fn parse_type_arg_list(
         &mut self,
         bag: &mut DiagnosticBag,

@@ -9,7 +9,7 @@ pub mod scanner;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use finch_diagnostics::{DiagnosticBag, SourceMap, render_bag_plain};
+use finch_diagnostics::{BytePos, DiagnosticBag, SourceMap, render_bag_plain};
 use finch_syntax::cond_compile::{has_directives, preprocess};
 use finch_syntax::lexer::token::{Token, TokenKind};
 use finch_syntax::{Parser, TargetEnv};
@@ -125,7 +125,8 @@ pub fn format_source(
     } else {
         raw_tokens.as_slice()
     };
-    Parser::new(file_id, source, parse_tokens).parse_source_file(&mut diagnostics);
+    let mut parser = Parser::new(file_id, source, parse_tokens);
+    parser.parse_source_file(&mut diagnostics);
 
     if diagnostics.has_errors() {
         return Err(FormatError::Syntax {
@@ -134,24 +135,49 @@ pub fn format_source(
         });
     }
 
+    // `Box<Box<Int>>= y` has the token `>>=`, which only the parser can split.
+    // With a space before the `=` every later step sees two tokens.
+    let equals = parser.split_equals();
+    if !equals.is_empty() {
+        let mut outcome = format_source(file_name, &with_spaces(source, equals), config)?;
+        outcome.compare_with(file_name, source);
+        return Ok(outcome);
+    }
+
     let items = scanner::scan(source);
     let formatted = rules::format_items(&items, config);
 
     verify_token_equivalence(file_name, &raw_tokens, &formatted)?;
     verify_idempotency(file_name, &formatted, config)?;
 
-    let changed = formatted != source;
-    let unified_diff = if changed {
-        diff::unified_diff(file_name, source, &formatted)
-    } else {
-        None
-    };
-
-    Ok(FormatOutcome {
+    let mut outcome = FormatOutcome {
         formatted,
-        changed,
-        unified_diff,
-    })
+        changed: false,
+        unified_diff: None,
+    };
+    outcome.compare_with(file_name, source);
+    Ok(outcome)
+}
+
+impl FormatOutcome {
+    fn compare_with(&mut self, file_name: &str, source: &str) {
+        self.changed = self.formatted != source;
+        self.unified_diff = diff::unified_diff(file_name, source, &self.formatted);
+    }
+}
+
+/// `source` with a space at each of these ascending positions.
+fn with_spaces(source: &str, positions: &[BytePos]) -> String {
+    let mut spaced = String::with_capacity(source.len() + positions.len());
+    let mut copied = 0;
+    for position in positions {
+        let end = position.0 as usize;
+        spaced.push_str(source.get(copied..end).unwrap_or_default());
+        spaced.push(' ');
+        copied = end;
+    }
+    spaced.push_str(source.get(copied..).unwrap_or_default());
+    spaced
 }
 
 /// Reads and formats a `.finch` file on disk.

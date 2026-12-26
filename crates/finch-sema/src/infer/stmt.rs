@@ -115,38 +115,7 @@ impl FnChecker<'_> {
                 }
             }
             StmtKind::Assign { target, op, value } => {
-                let before = self.bag.diagnostics().len();
-                let (hir_target, target_ty) = self.check_assign_target(target);
-                let expected_val = if matches!(target_ty, Ty::Error | Ty::Infer(_)) {
-                    None
-                } else {
-                    Some(&target_ty)
-                };
-                let hir_val = self.check_value(value, expected_val);
-                if !target_ty.is_error()
-                    && !hir_val.ty.is_error()
-                    && !self.invalid_array_operands(&target_ty, before)
-                {
-                    if let Some(binary) = op.binary()
-                        && let Some(error) = self.compound_assignment_error(
-                            binary,
-                            &hir_target,
-                            &target_ty,
-                            &hir_val.ty,
-                            value.span,
-                            stmt.span,
-                        )
-                    {
-                        self.bag.emit(error);
-                    } else {
-                        self.check_fits(&target_ty, &hir_val, value.span, "assignment");
-                    }
-                }
-                HirStmtKind::Assign {
-                    target: hir_target,
-                    op: *op,
-                    value: hir_val,
-                }
+                self.check_assignment(target, *op, value, stmt.span)
             }
             StmtKind::Return(opt_expr) => {
                 let expected = if self.ret_ty == Ty::Void {
@@ -602,13 +571,14 @@ impl FnChecker<'_> {
 
     pub(super) fn compound_assignment_error(
         &self,
-        op: BinaryOp,
+        assignment: AssignOp,
         target: &HirAssignTarget,
         lhs: &Ty,
         rhs: &Ty,
         value_span: Span,
         span: Span,
     ) -> Option<Diagnostic> {
+        let op = assignment.binary()?;
         let error = if matches!(target, HirAssignTarget::Index { is_dict: true, .. }) {
             Diagnostic::error("a dictionary subscript reads an optional value").with_primary_label(
                 span,
@@ -616,9 +586,10 @@ impl FnChecker<'_> {
             )
         } else if let Some(error) = array_operand_error(self.ctx, op, lhs, rhs, value_span) {
             error
-        } else if !supports_arithmetic(op, lhs) && !self.has_operator(op, lhs) {
+        } else if !supports_operator(op, lhs) && !self.has_operator(op, lhs) {
             Diagnostic::error(format!(
-                "compound assignment is not defined for `{}`",
+                "compound assignment `{}` is not defined for `{}`",
+                assignment.text(),
                 self.ctx.display_ty(lhs)
             ))
             .with_primary_label(span, "unsupported operation on this target")

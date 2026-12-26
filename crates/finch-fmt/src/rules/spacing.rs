@@ -1,5 +1,7 @@
 //! Line rendering, token-spacing predicates, and adjacent token-merge guards.
 
+use finch_syntax::FileId;
+use finch_syntax::lexer::cursor::Cursor;
 use finch_syntax::lexer::token::Keyword;
 
 use crate::scanner::{Item, ItemKind, PunctKind};
@@ -206,90 +208,28 @@ fn is_word_like(kind: ItemKind) -> bool {
     matches!(kind, ItemKind::Ident | ItemKind::Kw(_) | ItemKind::Number)
 }
 
+/// Whether the lexer reads something else once `second` touches `first`.
+fn punctuation_merges(first: PunctKind, second: PunctKind) -> bool {
+    match (first, second) {
+        // `//` and `/*` start a comment, `##` can start a raw string and `..`
+        // merges with a third dot.
+        (PunctKind::Slash, _) => second.text().starts_with(['/', '*', '=']),
+        (PunctKind::Hash, PunctKind::Hash) | (PunctKind::Dot, PunctKind::Dot) => true,
+        _ => {
+            let joined = format!("{}{}", first.text(), second.text());
+            PunctKind::eat(&mut Cursor::new(FileId::new(0), &joined)) != Some(first)
+        }
+    }
+}
+
 fn would_merge_if_adjacent(prev: Item<'_>, next: Item<'_>, after: Option<ItemKind>) -> bool {
     if is_word_like(prev.kind) && is_word_like(next.kind) {
         return true;
     }
 
     match (prev.kind, next.kind) {
-        (
-            ItemKind::Punct(PunctKind::Hash),
-            ItemKind::StringLit | ItemKind::Punct(PunctKind::Hash),
-        ) => true,
-        (
-            ItemKind::Punct(PunctKind::Slash),
-            ItemKind::Punct(
-                PunctKind::Slash
-                | PunctKind::Star
-                | PunctKind::Eq
-                | PunctKind::SlashEq
-                | PunctKind::StarEq,
-            ),
-        ) => true,
-        (
-            ItemKind::Punct(PunctKind::Gt),
-            ItemKind::Punct(PunctKind::Gt | PunctKind::GtGt | PunctKind::Eq | PunctKind::GtEq),
-        ) => true,
-        (
-            ItemKind::Punct(PunctKind::Lt),
-            ItemKind::Punct(PunctKind::Lt | PunctKind::LtLt | PunctKind::Eq | PunctKind::LtEq),
-        ) => true,
-        (
-            ItemKind::Punct(PunctKind::Question),
-            ItemKind::Punct(
-                PunctKind::Question
-                | PunctKind::QuestionQuestion
-                | PunctKind::QuestionDot
-                | PunctKind::Dot
-                | PunctKind::DotDotLt
-                | PunctKind::DotDotDot,
-            ),
-        ) => true,
-        (
-            ItemKind::Punct(PunctKind::Dot),
-            ItemKind::Punct(PunctKind::Dot | PunctKind::DotDotLt | PunctKind::DotDotDot),
-        ) => true,
-        (
-            ItemKind::Punct(PunctKind::Minus),
-            ItemKind::Punct(PunctKind::Gt | PunctKind::GtGt | PunctKind::GtEq | PunctKind::Eq),
-        ) => true,
-        (
-            ItemKind::Punct(PunctKind::Eq),
-            ItemKind::Punct(
-                PunctKind::Eq
-                | PunctKind::EqEq
-                | PunctKind::Gt
-                | PunctKind::GtGt
-                | PunctKind::GtEq
-                | PunctKind::FatArrow,
-            ),
-        ) => true,
-        (
-            ItemKind::Punct(
-                PunctKind::Bang | PunctKind::Plus | PunctKind::Star | PunctKind::Percent,
-            ),
-            ItemKind::Punct(PunctKind::Eq | PunctKind::EqEq | PunctKind::FatArrow),
-        ) => true,
-        (
-            ItemKind::Punct(PunctKind::Amp),
-            ItemKind::Punct(
-                PunctKind::Plus
-                | PunctKind::PlusEq
-                | PunctKind::Minus
-                | PunctKind::MinusEq
-                | PunctKind::Star
-                | PunctKind::StarEq
-                | PunctKind::Amp
-                | PunctKind::AmpAmp
-                | PunctKind::AmpPlus
-                | PunctKind::AmpMinus
-                | PunctKind::AmpStar,
-            ),
-        ) => true,
-        (
-            ItemKind::Punct(PunctKind::Pipe),
-            ItemKind::Punct(PunctKind::Pipe | PunctKind::PipePipe),
-        ) => true,
+        (ItemKind::Punct(PunctKind::Hash), ItemKind::StringLit) => true,
+        (ItemKind::Punct(first), ItemKind::Punct(second)) => punctuation_merges(first, second),
         (ItemKind::Number, ItemKind::Punct(PunctKind::Dot)) => {
             // `pair.0 .1` has two integer tokens. Joining them would create
             // a float token. Already contiguous `0.1` scans as one item.

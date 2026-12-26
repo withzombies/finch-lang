@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, TextEdit};
 use finch_syntax::ast::{
-    self, AssignTarget, BinaryOp, Block, CallArg, Expr, ExprKind, IfCondition, OptionalMember,
-    PatLiteral, Pattern, SelectorLabel, Stmt, StmtKind, StringPart, TypeExpr, UnaryOp,
+    self, AssignOp, AssignTarget, BinaryOp, Block, CallArg, Expr, ExprKind, IfCondition,
+    OptionalMember, PatLiteral, Pattern, SelectorLabel, Stmt, StmtKind, StringPart, TypeExpr,
+    UnaryOp,
 };
 
 use crate::assoc::WhereEnv;
@@ -817,6 +818,7 @@ impl<'a> FnChecker<'a> {
     }
 }
 
+mod assignment;
 mod calls;
 mod closures;
 mod constructors;
@@ -825,7 +827,7 @@ mod methods;
 mod stmt;
 
 use calls::is_absent_literal;
-use methods::{array_operand_error, presence_test, supports_arithmetic};
+use methods::{array_operand_error, presence_test, supports_operator};
 
 /// Expressions such as `.ok(1)` and `nil` have no type of their own. Even if
 /// their value is ignored, a neighboring branch must supply the type.

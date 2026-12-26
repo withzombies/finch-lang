@@ -46,9 +46,10 @@ pub struct Parser<'src> {
     source: &'src str,
     tokens: Cow<'src, [Token]>,
     pos: usize,
-    /// When a `>>` token is split to close nested generic lists (`A<B<C>>`),
-    /// holds the span of the remaining second `>` token.
-    pending_gt: Option<Span>,
+    /// The rest of a token whose start ended a type, as in `A<B<C>>`.
+    pending: Option<Token>,
+    /// Each `=` that such a split separated from the type before it.
+    split_equals: Vec<BytePos>,
     /// Depth of enclosing `(...)`, `[...]` and f-string field groupings (reset inside `{ ... }`).
     grouping_depth: usize,
     /// Whether `{` may attach as a trailing closure to a call expression.
@@ -71,7 +72,8 @@ pub struct Parser<'src> {
 #[derive(Debug, Clone)]
 struct ParserCheckpoint {
     pos: usize,
-    pending_gt: Option<Span>,
+    pending: Option<Token>,
+    split_equals_len: usize,
     grouping_depth: usize,
     allow_trailing_closure: bool,
     ids: NodeIdGen,
@@ -100,7 +102,8 @@ impl<'src> Parser<'src> {
             source,
             tokens: tokens.into(),
             pos: 0,
-            pending_gt: None,
+            pending: None,
+            split_equals: Vec::new(),
             grouping_depth: 0,
             allow_trailing_closure: true,
             ids: NodeIdGen::new(),
@@ -150,6 +153,12 @@ impl<'src> Parser<'src> {
             span: start_span.merge_or_self(end_span),
             tree_height: self.nesting.height,
         }
+    }
+
+    /// Where a type ends inside a token such as `>>=`. A space there gives
+    /// the same program.
+    pub fn split_equals(&self) -> &[BytePos] {
+        &self.split_equals
     }
 
     pub(crate) fn next_id(&mut self) -> NodeId {
@@ -255,7 +264,8 @@ impl<'src> Parser<'src> {
     fn checkpoint(&self, bag: &DiagnosticBag) -> ParserCheckpoint {
         ParserCheckpoint {
             pos: self.pos,
-            pending_gt: self.pending_gt,
+            pending: self.pending.clone(),
+            split_equals_len: self.split_equals.len(),
             grouping_depth: self.grouping_depth,
             allow_trailing_closure: self.allow_trailing_closure,
             ids: self.ids.clone(),
@@ -271,7 +281,8 @@ impl<'src> Parser<'src> {
         }
         self.nesting = cp.nesting;
         self.pos = cp.pos;
-        self.pending_gt = cp.pending_gt;
+        self.pending = cp.pending;
+        self.split_equals.truncate(cp.split_equals_len);
         self.grouping_depth = cp.grouping_depth;
         self.allow_trailing_closure = cp.allow_trailing_closure;
         self.ids = cp.ids;
@@ -336,7 +347,7 @@ impl<'src> Parser<'src> {
             self.overflow = Some(bag.len());
         }
         self.pos = self.tokens.len();
-        self.pending_gt = None;
+        self.pending = None;
     }
 
     pub(crate) fn cur(&self) -> &Token {
@@ -350,31 +361,19 @@ impl<'src> Parser<'src> {
     }
 
     pub(crate) fn cur_kind(&self) -> &TokenKind {
-        if self.pending_gt.is_some() {
-            &TokenKind::Gt
-        } else {
-            &self.cur().kind
-        }
+        &self.pending.as_ref().unwrap_or_else(|| self.cur()).kind
     }
 
     pub(crate) fn cur_span(&self) -> Span {
-        self.pending_gt.unwrap_or_else(|| self.cur().span)
+        self.pending.as_ref().unwrap_or_else(|| self.cur()).span
     }
 
     pub(crate) fn cur_has_leading_newline(&self) -> bool {
-        if self.pending_gt.is_some() {
-            false
-        } else {
-            self.cur().has_leading_newline
-        }
+        self.pending.is_none() && self.cur().has_leading_newline
     }
 
     pub(crate) fn cur_has_leading_whitespace(&self) -> bool {
-        if self.pending_gt.is_some() {
-            false
-        } else {
-            self.cur().has_leading_whitespace
-        }
+        self.pending.is_none() && self.cur().has_leading_whitespace
     }
 
     pub(crate) fn at(&self, kind: &TokenKind) -> bool {
@@ -386,12 +385,12 @@ impl<'src> Parser<'src> {
     }
 
     pub(crate) fn at_eof(&self) -> bool {
-        self.pending_gt.is_none() && matches!(self.cur().kind, TokenKind::Eof)
+        self.pending.is_none() && matches!(self.cur().kind, TokenKind::Eof)
     }
 
     pub(crate) fn bump(&mut self) -> Token {
-        if let Some(span) = self.pending_gt.take() {
-            return Token::new(TokenKind::Gt, span, false, false);
+        if let Some(rest) = self.pending.take() {
+            return rest;
         }
         if self.checkpoint_depth == 0
             && let Cow::Owned(tokens) = &mut self.tokens
@@ -416,29 +415,46 @@ impl<'src> Parser<'src> {
         tok
     }
 
-    /// Consumes a `>` token, splitting `>>` (`GtGt`) into two `>` tokens when inside
-    /// generic argument or parameter lists.
+    /// Consumes a `>` that closes a generic list, also at the start of `>>`,
+    /// `>=` or `>>=`.
     pub(crate) fn eat_gt(&mut self) -> Option<Span> {
-        if let Some(span) = self.pending_gt.take() {
-            return Some(span);
-        }
-        match self.cur().kind {
-            TokenKind::Gt => Some(self.bump().span),
-            TokenKind::GtGt => {
-                let full = self.bump().span;
-                let mid = BytePos(full.start.0.saturating_add(1).min(full.end.0));
-                let first = Span::new(full.file, full.start, mid);
-                let second = Span::new(full.file, mid, full.end);
-                self.pending_gt = Some(second);
-                Some(first)
-            }
-            _ => None,
-        }
+        let rest = match self.cur_kind() {
+            TokenKind::Gt => return Some(self.bump().span),
+            TokenKind::GtGt => TokenKind::Gt,
+            TokenKind::GtEq => TokenKind::Eq,
+            TokenKind::GtGtEq => TokenKind::GtEq,
+            _ => return None,
+        };
+        Some(self.split_token(1, rest))
     }
 
-    /// Returns `true` if the current token is `>` or `>>` (closing a generic list).
+    /// Whether the current token closes a generic list.
     pub(crate) fn at_gt(&self) -> bool {
-        self.pending_gt.is_some() || matches!(self.cur().kind, TokenKind::Gt | TokenKind::GtGt)
+        matches!(
+            self.cur_kind(),
+            TokenKind::Gt | TokenKind::GtGt | TokenKind::GtEq | TokenKind::GtGtEq
+        )
+    }
+
+    /// Consumes a `??` that ends a type, also at the start of `??=`.
+    pub(crate) fn eat_double_question(&mut self) -> Option<Span> {
+        if self.at(&TokenKind::QuestionQuestionEq) {
+            return Some(self.split_token(2, TokenKind::Eq));
+        }
+        self.eat(&TokenKind::QuestionQuestion)
+    }
+
+    /// Consumes `len` bytes of an operator and leaves `rest` as the current
+    /// token. The lexer cannot know that `Box<Box<Int>>= y` ends a type.
+    fn split_token(&mut self, len: u32, rest: TokenKind) -> Span {
+        let full = self.bump().span;
+        let mid = BytePos(full.start.0.saturating_add(len).min(full.end.0));
+        if rest == TokenKind::Eq {
+            self.split_equals.push(mid);
+        }
+        let rest_span = Span::new(full.file, mid, full.end);
+        self.pending = Some(Token::new(rest, rest_span, false, false));
+        Span::new(full.file, full.start, mid)
     }
 
     pub(crate) fn eat(&mut self, kind: &TokenKind) -> Option<Span> {

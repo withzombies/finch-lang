@@ -1019,8 +1019,7 @@ impl FnChecker<'_> {
             || self.invalid_array_operands(&hl.ty, before)
         {
             Ty::Error
-        } else if hl.ty == hr.ty
-            && (supports_arithmetic(op, &hl.ty) || self.has_operator(op, &hl.ty))
+        } else if hl.ty == hr.ty && (supports_operator(op, &hl.ty) || self.has_operator(op, &hl.ty))
         {
             hl.ty.clone()
         } else if let Some(error) = array_operand_error(self.ctx, op, &hl.ty, &hr.ty, rhs.span) {
@@ -1064,7 +1063,7 @@ impl FnChecker<'_> {
                 span,
                 "operand types must match exactly (no implicit numeric conversions)",
             );
-            if self.has_operator(op, &hl.ty) && !supports_arithmetic(op, &hl.ty) {
+            if self.has_operator(op, &hl.ty) && !supports_operator(op, &hl.ty) {
                 error = error.with_help(format!(
                     "both sides of this operator are `{}`. Use a method for another type",
                     self.ctx.display_ty(&hl.ty)

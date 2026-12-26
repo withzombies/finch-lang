@@ -31,7 +31,7 @@ use summary::{infer_summaries, trait_witnesses};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
-use finch_syntax::ast::{AssignOp, BinaryOp};
+use finch_syntax::ast::AssignOp;
 use references::References;
 use retire::Retirements;
 use scope_loans::ScopeLoan;

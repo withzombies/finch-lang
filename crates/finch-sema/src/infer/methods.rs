@@ -858,8 +858,11 @@ pub(super) fn array_operand_error(
     )
 }
 
-pub(super) fn supports_arithmetic(op: BinaryOp, ty: &Ty) -> bool {
+/// Whether the language defines `op` for two values of `ty`.
+pub(super) fn supports_operator(op: BinaryOp, ty: &Ty) -> bool {
     match ty {
+        Ty::Bool => matches!(op, BinaryOp::And | BinaryOp::Or),
+        _ if op.is_lazy() => false,
         Ty::Float64 => matches!(
             op,
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div

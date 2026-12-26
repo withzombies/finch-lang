@@ -11,6 +11,7 @@ use super::branches::Use;
 use super::fn_lower::{FnLowerer, LocalBinding};
 use super::owners::{Owner, extend};
 use super::rebuild::{Pending, Retired};
+use super::types::OPT_SOME_TAG;
 use crate::ir::{LocalId, MirType, Operand, Place, Projection, Rvalue, StatementKind};
 
 #[derive(Clone)]
@@ -53,29 +54,66 @@ impl FnLowerer<'_, '_> {
         let Some(place) = self.prepare_target(target, span, &mut receivers) else {
             return;
         };
-        if let Some(binary) = op.binary() {
+        let store = Store {
+            target,
+            place: &place,
+            span,
+        };
+        if let Some(binary) = op.binary().filter(|binary| binary.is_lazy()) {
+            self.replace_if_needed(binary, store, value);
+        } else if let Some(binary) = op.binary() {
             let mut retired = Retired::default();
             let Some(new) = self.lower_compound(binary, &place, value, &mut retired, span) else {
                 return;
             };
-            self.store_target(place, new, span);
+            self.store_target(place.clone(), new, span);
             self.release_retired(retired, span);
         } else {
-            let store = Store {
-                target,
-                place: &place,
-                span,
-            };
             self.replace(store, value);
-            if !self.is_live() {
-                return;
-            }
+        }
+        if !self.is_live() {
+            return;
         }
         // Keep every destination alive through tuple stores and
         // writeback, even if the RHS replaced the original reference.
         for receiver in receivers.into_iter().rev() {
             self.b.storage_dead(receiver, span);
         }
+    }
+
+    /// `??=`, `&&=` and `||=`. The old value decides whether `value` is
+    /// evaluated and stored at all. It ends before that, so an update in
+    /// `value` finds a single owner.
+    fn replace_if_needed(&mut self, op: BinaryOp, store: Store<'_>, value: &HirExpr) {
+        let span = store.span;
+        let Some(old) = self.read_target(store.place, span) else {
+            return;
+        };
+        let (needed, done) = if op == BinaryOp::Coalesce {
+            let tag = self.b.tag(old, span);
+            self.release_assignment_snapshot(old, span);
+            let needed = self.b.new_block();
+            let done = self.b.new_block();
+            let some = vec![(i128::from(OPT_SOME_TAG), done)];
+            self.b
+                .switch_int(Operand::move_local(tag), some, needed, span);
+            (needed, done)
+        } else {
+            let (yes, no) = self.b.fork(old, span);
+            if op == BinaryOp::And {
+                (yes, no)
+            } else {
+                (no, yes)
+            }
+        };
+        let built = self.self_is_built();
+        self.b.switch_to_block(needed);
+        self.replace(store, value);
+        if self.is_live() {
+            self.b.goto(done, span);
+        }
+        self.b.switch_to_block(done);
+        self.set_self_built(built);
     }
 
     /// Evaluate a new value and store it.
@@ -294,6 +332,7 @@ impl FnLowerer<'_, '_> {
     /// for a dictionary is an optional.
     pub(super) fn read_target(&mut self, target: &Target, span: Span) -> Option<LocalId> {
         let (Target::Store(path)
+        | Target::Weak(path)
         | Target::Dictionary {
             container: path, ..
         }) = target
@@ -309,7 +348,11 @@ impl FnLowerer<'_, '_> {
                 self.emit_internal_error("missing type of assignment target", span);
                 return None;
             };
-            self.read_projected_place(place, ty, None, span)
+            if matches!(target, Target::Weak(_)) {
+                self.b.compute(ty, Rvalue::WeakLoad(place), span)
+            } else {
+                self.read_projected_place(place, ty, None, span)
+            }
         };
         // A store revisits the current rows. These snapshots must not pin
         // the old elements until then.

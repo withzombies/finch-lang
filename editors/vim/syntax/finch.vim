@@ -102,6 +102,7 @@ syn match finchFloat  /\<\d[0-9_]*[eE][+-]\?_*[0-9][0-9_]*\>/
 syn match finchOperator /\.\.\.\|\.\.</
 syn match finchOperator /->\|=>\|?\.\|??\|&+\|&-\|&\*/
 syn match finchOperator /+=\|-=\|\*=\|\/=\|%=\|==\|!=\|<=\|>=\|&&\|||\|<<\|>>/
+syn match finchOperator /\%(&[+*-]\|<<\|>>\|??\|&&\|||\|[&|^]\)=/
 syn match finchOperator /[?!+\-*%<>&|^~=]/
 syn match finchOperator /\/\%([/*]\)\@!/
 

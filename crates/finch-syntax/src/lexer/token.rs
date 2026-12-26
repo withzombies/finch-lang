@@ -181,28 +181,39 @@ pub enum TokenKind {
     DocComment(String),
 
     // Multi-character operators & punctuation (longest-match)
-    QuestionDot,      // ?.
-    QuestionQuestion, // ??
-    AmpPlus,          // &+
-    AmpMinus,         // &-
-    AmpStar,          // &*
-    DotDotLt,         // ..<
-    DotDotDot,        // ...
-    Arrow,            // ->
-    FatArrow,         // =>
-    PlusEq,           // +=
-    MinusEq,          // -=
-    StarEq,           // *=
-    SlashEq,          // /=
-    PercentEq,        // %=
-    EqEq,             // ==
-    BangEq,           // !=
-    LtEq,             // <=
-    GtEq,             // >=
-    AmpAmp,           // &&
-    PipePipe,         // ||
-    LtLt,             // <<
-    GtGt,             // >>
+    QuestionDot,        // ?.
+    QuestionQuestion,   // ??
+    AmpPlus,            // &+
+    AmpMinus,           // &-
+    AmpStar,            // &*
+    DotDotLt,           // ..<
+    DotDotDot,          // ...
+    Arrow,              // ->
+    FatArrow,           // =>
+    PlusEq,             // +=
+    MinusEq,            // -=
+    StarEq,             // *=
+    SlashEq,            // /=
+    PercentEq,          // %=
+    AmpPlusEq,          // &+=
+    AmpMinusEq,         // &-=
+    AmpStarEq,          // &*=
+    AmpEq,              // &=
+    PipeEq,             // |=
+    CaretEq,            // ^=
+    LtLtEq,             // <<=
+    GtGtEq,             // >>=
+    QuestionQuestionEq, // ??=
+    AmpAmpEq,           // &&=
+    PipePipeEq,         // ||=
+    EqEq,               // ==
+    BangEq,             // !=
+    LtEq,               // <=
+    GtEq,               // >=
+    AmpAmp,             // &&
+    PipePipe,           // ||
+    LtLt,               // <<
+    GtGt,               // >>
 
     // Single-character operators & punctuation
     Question, // ?
@@ -272,6 +283,20 @@ macro_rules! punctuation {
         }
 
         impl PunctKind {
+            pub const ALL: &[Self] = &[$(Self::$name,)+];
+
+            pub const fn text(self) -> &'static str {
+                const fn ascii(bytes: &'static [u8]) -> &'static str {
+                    match std::str::from_utf8(bytes) {
+                        Ok(text) => text,
+                        Err(_) => "",
+                    }
+                }
+                match self {
+                    $(Self::$name => const { ascii(&[$($byte),+]) },)+
+                }
+            }
+
             /// Consume the operator or punctuation at the cursor.
             pub fn eat(cursor: &mut Cursor<'_>) -> Option<Self> {
                 let (kind, len) = match cursor.rest().as_bytes() {
@@ -298,6 +323,14 @@ macro_rules! punctuation {
 punctuation! {
     DotDotLt = b'.' b'.' b'<',
     DotDotDot = b'.' b'.' b'.',
+    AmpPlusEq = b'&' b'+' b'=',
+    AmpMinusEq = b'&' b'-' b'=',
+    AmpStarEq = b'&' b'*' b'=',
+    LtLtEq = b'<' b'<' b'=',
+    GtGtEq = b'>' b'>' b'=',
+    QuestionQuestionEq = b'?' b'?' b'=',
+    AmpAmpEq = b'&' b'&' b'=',
+    PipePipeEq = b'|' b'|' b'=',
     QuestionDot = b'?' b'.',
     QuestionQuestion = b'?' b'?',
     AmpPlus = b'&' b'+',
@@ -310,6 +343,9 @@ punctuation! {
     StarEq = b'*' b'=',
     SlashEq = b'/' b'=',
     PercentEq = b'%' b'=',
+    AmpEq = b'&' b'=',
+    PipeEq = b'|' b'=',
+    CaretEq = b'^' b'=',
     EqEq = b'=' b'=',
     BangEq = b'!' b'=',
     LtEq = b'<' b'=',
@@ -378,6 +414,17 @@ impl TokenKind {
             Self::StarEq => "`*=`",
             Self::SlashEq => "`/=`",
             Self::PercentEq => "`%=`",
+            Self::AmpPlusEq => "`&+=`",
+            Self::AmpMinusEq => "`&-=`",
+            Self::AmpStarEq => "`&*=`",
+            Self::AmpEq => "`&=`",
+            Self::PipeEq => "`|=`",
+            Self::CaretEq => "`^=`",
+            Self::LtLtEq => "`<<=`",
+            Self::GtGtEq => "`>>=`",
+            Self::QuestionQuestionEq => "`??=`",
+            Self::AmpAmpEq => "`&&=`",
+            Self::PipePipeEq => "`||=`",
             Self::EqEq => "`==`",
             Self::BangEq => "`!=`",
             Self::LtEq => "`<=`",

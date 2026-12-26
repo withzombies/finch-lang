@@ -293,32 +293,9 @@ fn smoke_scan_strings_raw_multiline_interpolated_lossless() {
 
 /// 5. Scanner longest-match operators maintain 1:1 parity with `finch-syntax`.
 fn smoke_scan_operators_longest_match_parity() {
-    const OPS: [(&str, PunctKind); 22] = [
-        ("..<", PunctKind::DotDotLt),
-        ("...", PunctKind::DotDotDot),
-        ("?.", PunctKind::QuestionDot),
-        ("??", PunctKind::QuestionQuestion),
-        ("&+", PunctKind::AmpPlus),
-        ("&-", PunctKind::AmpMinus),
-        ("&*", PunctKind::AmpStar),
-        ("->", PunctKind::Arrow),
-        ("=>", PunctKind::FatArrow),
-        ("+=", PunctKind::PlusEq),
-        ("-=", PunctKind::MinusEq),
-        ("*=", PunctKind::StarEq),
-        ("/=", PunctKind::SlashEq),
-        ("%=", PunctKind::PercentEq),
-        ("==", PunctKind::EqEq),
-        ("!=", PunctKind::BangEq),
-        ("<=", PunctKind::LtEq),
-        (">=", PunctKind::GtEq),
-        ("&&", PunctKind::AmpAmp),
-        ("||", PunctKind::PipePipe),
-        ("<<", PunctKind::LtLt),
-        (">>", PunctKind::GtGt),
-    ];
-    let idx = any_usize_below(OPS.len());
-    if let Some(&(src, expected)) = OPS.get(idx) {
+    let idx = any_usize_below(PunctKind::ALL.len());
+    if let Some(&expected) = PunctKind::ALL.get(idx) {
+        let src = expected.text();
         let items = scan(src);
         let ok = items.len() == 1
             && items

@@ -223,6 +223,8 @@ func sumTail(_ xs: [Int]) -> Int {
 }
 "#;
     assert_eq!(warning_codes(bad_one_add), vec!["L0002"]);
+    let wrapping = bad_one_add.replace("i = i + 1", "i &+= 1");
+    assert_eq!(warning_codes(&wrapping), vec!["L0002"]);
 
     let clean_for = r#"
 func sum(_ xs: [Int]) -> Int {

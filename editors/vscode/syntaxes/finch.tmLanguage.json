@@ -528,16 +528,16 @@
           "match": "->|=>"
         },
         {
+          "name": "keyword.operator.assignment.compound.finch",
+          "match": "(?:&[+\\-*]|<<|>>|\\?\\?|&&|\\|\\||[+\\-*/%&|^])="
+        },
+        {
           "name": "keyword.operator.arithmetic.wrapping.finch",
           "match": "&[+\\-*]"
         },
         {
           "name": "keyword.operator.optional.finch",
           "match": "\\?\\.|\\?\\?"
-        },
-        {
-          "name": "keyword.operator.assignment.compound.finch",
-          "match": "[+\\-*/%]="
         },
         {
           "name": "keyword.operator.comparison.finch",

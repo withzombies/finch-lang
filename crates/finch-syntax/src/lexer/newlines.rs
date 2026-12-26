@@ -10,9 +10,13 @@
 use finch_diagnostics::Span;
 
 use super::token::{Keyword, Token, TokenKind};
+use crate::ast::AssignOp;
 
 /// Returns `true` if a newline immediately AFTER `kind` does NOT terminate a statement.
 pub fn is_trailing_continuation(kind: &TokenKind) -> bool {
+    if AssignOp::from_token(kind).is_some() {
+        return true;
+    }
     matches!(
         kind,
         // Arithmetic, wrapping, bitwise, comparison, logical, nil-coalesce, range
@@ -41,13 +45,6 @@ pub fn is_trailing_continuation(kind: &TokenKind) -> bool {
             | TokenKind::QuestionQuestion
             | TokenKind::DotDotLt
             | TokenKind::DotDotDot
-            // Assignments
-            | TokenKind::Eq
-            | TokenKind::PlusEq
-            | TokenKind::MinusEq
-            | TokenKind::StarEq
-            | TokenKind::SlashEq
-            | TokenKind::PercentEq
             // Delimiters & structural continuations
             | TokenKind::Comma
             | TokenKind::Colon

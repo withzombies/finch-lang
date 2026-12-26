@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use finch_diagnostics::Span;
 use finch_sema::hir::{HirAssignTarget, HirCondition, HirStmt, HirStmtKind};
 use finch_sema::{CallTarget, DefId, HirBlock, HirExpr, HirExprKind, HirFunction, Ty, WellKnown};
-use finch_syntax::ast::BinaryOp;
 
 use crate::rules::LintContext;
 use crate::{CheckedModules, LintCode};
@@ -201,9 +200,10 @@ impl<'a> Paths<'a> {
                 self.maybe_expr(init.as_ref())
             }
             HirStmtKind::ParLet { init, .. } => self.expr(init),
-            HirStmtKind::Assign { target, value, .. } => {
-                self.target(target).then(|| self.expr(value))
-            }
+            HirStmtKind::Assign { target, op, value } => self.target(target).then(|| {
+                let end = self.expr(value);
+                if op.is_lazy() { end.maybe() } else { end }
+            }),
             HirStmtKind::Return(value) => self.maybe_expr(value.as_ref()).then(|| End::LEAVES),
             HirStmtKind::Break | HirStmtKind::Continue => End::LEAVES,
             HirStmtKind::Guard {
@@ -304,11 +304,9 @@ impl<'a> Paths<'a> {
                     .reduce(End::or)
                     .unwrap_or(End::NEXT)
             }),
-            HirExprKind::Binary {
-                op: BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce,
-                lhs,
-                rhs,
-            } => self.expr(lhs).then(|| self.expr(rhs).maybe()),
+            HirExprKind::Binary { op, lhs, rhs } if op.is_lazy() => {
+                self.expr(lhs).then(|| self.expr(rhs).maybe())
+            }
             HirExprKind::Binary { lhs, rhs, .. } => self.all([&**lhs, &**rhs]),
             HirExprKind::Unary { operand, .. }
             | HirExprKind::ForceUnwrap(operand)

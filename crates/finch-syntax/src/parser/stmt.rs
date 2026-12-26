@@ -310,7 +310,7 @@ impl<'src> Parser<'src> {
     }
 
     pub(super) fn at_assignment(&self) -> bool {
-        !self.newline_breaks_expr() && assign_op(self.cur_kind()).is_some()
+        !self.newline_breaks_expr() && AssignOp::from_token(self.cur_kind()).is_some()
     }
 
     /// Read the operator and value after the target was read as an expression.
@@ -320,7 +320,7 @@ impl<'src> Parser<'src> {
         target: Expr,
         bag: &mut DiagnosticBag,
     ) -> Stmt {
-        let op = assign_op(self.cur_kind()).unwrap_or(AssignOp::Assign);
+        let op = AssignOp::from_token(self.cur_kind()).unwrap_or(AssignOp::Assign);
         self.bump();
         let target = expr_to_assign_target(target, op, bag);
         let value = self.parse_expr(bag);
@@ -357,18 +357,6 @@ impl<'src> Parser<'src> {
             span,
         }
     }
-}
-
-fn assign_op(kind: &TokenKind) -> Option<AssignOp> {
-    Some(match kind {
-        TokenKind::Eq => AssignOp::Assign,
-        TokenKind::PlusEq => AssignOp::AddAssign,
-        TokenKind::MinusEq => AssignOp::SubAssign,
-        TokenKind::StarEq => AssignOp::MulAssign,
-        TokenKind::SlashEq => AssignOp::DivAssign,
-        TokenKind::PercentEq => AssignOp::RemAssign,
-        _ => return None,
-    })
 }
 
 fn expr_to_assign_target(expr: Expr, op: AssignOp, bag: &mut DiagnosticBag) -> AssignTarget {

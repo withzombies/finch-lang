@@ -865,3 +865,28 @@ typealias Work = (() -> Void) & Send
 ";
     assert_eq!(fmt_default(src), expected);
 }
+
+#[test]
+fn every_assignment_is_spaced_like_the_plain_one() {
+    let operators = [
+        "=", "+=", "-=", "*=", "/=", "%=", "&+=", "&-=", "&*=", "&=", "|=", "^=", "<<=", ">>=",
+        "??=", "&&=", "||=",
+    ];
+    for op in operators {
+        assert_eq!(
+            fmt_default(&format!("func f() {{\nx.y[0]{op}-z\nx  {op}\nz\n}}\n")),
+            format!("func f() {{\n    x.y[0] {op} -z\n    x {op}\n        z\n}}\n")
+        );
+    }
+}
+
+#[test]
+fn a_type_that_touches_an_equals_sign_gets_a_space() {
+    let source = "func f(a: Int??= nil, b: Box<Int>= c) {\nlet x: Box<Box<Int>>= y\nlet z: Box<Box<Box<Int>>>=y\nx>>=2\nw??=3\n}\n";
+    assert_eq!(
+        fmt_default(source),
+        "func f(a: Int?? = nil, b: Box<Int> = c) {\n    let x: Box<Box<Int>> = y\n    let z: Box<Box<Box<Int>>> = y\n    x >>= 2\n    w ??= 3\n}\n"
+    );
+    let outcome = format_source("a.finch", source, &FormatConfig::default()).unwrap();
+    assert!(outcome.changed && outcome.unified_diff.unwrap().contains("-x>>=2"));
+}

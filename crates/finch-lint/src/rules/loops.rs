@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use finch_diagnostics::Span;
 use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{
-    self, AssignOp, AssignTarget, BinaryOp, Block, Expr, ExprKind, IfCondition, Pattern,
-    PatternKind, Stmt, StmtKind,
+    self, AssignTarget, BinaryOp, Block, Expr, ExprKind, IfCondition, Pattern, PatternKind, Stmt,
+    StmtKind,
 };
 
 use crate::LintCode;
@@ -165,9 +165,9 @@ fn is_unit_increment(stmt: &Stmt, var_name: &str) -> bool {
     if target_id.name != var_name {
         return false;
     }
-    match op {
-        AssignOp::AddAssign => is_int_one(value),
-        AssignOp::Assign => {
+    match op.binary() {
+        Some(BinaryOp::Add | BinaryOp::WrapAdd) => is_int_one(value),
+        None => {
             if let ExprKind::Binary {
                 op: BinaryOp::Add | BinaryOp::WrapAdd,
                 lhs,
