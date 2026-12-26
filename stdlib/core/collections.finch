@@ -85,8 +85,8 @@ pub func zipArrays<A, B>(_ lhs: [A], _ rhs: [B]) -> [(A, B)] {
     return out
 }
 
-/// Searches an ascending `sorted` integer array for `target`, returning its index or `nil`.
-pub func binarySearch(_ sorted: [Int], target: Int) -> Int? {
+/// Searches an ascending `sorted` array for `target`, returning its index or `nil`.
+pub func binarySearch<T: Comparable>(_ sorted: [T], target: T) -> Int? {
     binarySearch(sorted, target: target, by: { a, b in a.compare(to: b) })
 }
 

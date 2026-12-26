@@ -54,14 +54,10 @@ impl Pool {
     }
 }
 
-func sum(_ samples: [Int]) -> Int {
-    samples.reduce(0) { total, sample in total + sample }
-}
-
 func report(for id: Int, samples: [Int], pool: Pool)
     -> Result<Report, DbError> {
     par let history = pool.previousScore(for: id)?
-    par let score = sum(samples)
+    par let score = samples.sum()
 
     guard let history else {
         return .ok(.missing)

@@ -200,15 +200,6 @@ pub func midpoint(_ lhs: Int, _ rhs: Int) -> Int {
     return halves + (lhs % 2 + rhs % 2) / 2
 }
 
-/// Returns the sum of all integers in `values`, or `0` for an empty array.
-pub func sumInts(_ values: [Int]) -> Int {
-    var total = 0
-    for value in values {
-        total += value
-    }
-    return total
-}
-
 /// Returns the product of all integers in `values`, or `1` for an empty array.
 pub func productInts(_ values: [Int]) -> Int {
     var total = 1

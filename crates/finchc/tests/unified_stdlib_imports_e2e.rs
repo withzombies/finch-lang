@@ -63,8 +63,8 @@ func main() {{
     let l = lcm(6, 15)
     let p = math.checkedPow(2, exp: 10).unwrapOr(0)
     let c = clamp(25, min: 0, max: 10)
-    let s = math.sumInts([1, 2, 3, 4])
-    assert(g == 6 && l == 30 && p == 1024 && c == 10 && s == 10)
+    let s = math.productInts([1, 2, 3, 4])
+    assert(g == 6 && l == 30 && p == 1024 && c == 10 && s == 24)
     match math.divEuclid(10, by: 0) {{
         case .err(.divisionByZero) => {{}}
         case _ => {{ assert(false) }}
@@ -200,7 +200,7 @@ func main() {{
     let stdout = String::from_utf8_lossy(&run_out.stdout);
     let expected = "\
 time=2500
-math=6,30,1024,10,10
+math=6,30,1024,10,24
 strings=255,ff,007,hcnif
 collections=10,42,3
 io=8080,/a/c/d,hello unified stdlib
