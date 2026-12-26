@@ -116,7 +116,7 @@ func isNotDirectory<T>(_ result: Result<T, FsError>) -> Bool {
     }
 }
 
-func runSuiteMetadataDirsRenameCopy<F: FileSystem>(_ fsImpl: F, _ root: String) {
+func runSuiteMetadataDirsRenameCopy<F: FileSystem & RootOpener>(_ fsImpl: F, _ root: String) {
     let absentMeta = fsImpl.metadata(path.join(root, "nope"))
     match absentMeta {
         case let .ok(m) => {

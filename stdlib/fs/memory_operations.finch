@@ -10,16 +10,7 @@
 // precondition(!files.exists("/src"))
 // ```
 
-impl FileSystem for MemFs {
-    func openRoot(_ directory: String) -> Result<Root, FsError> {
-        let name = memNormalizePath(directory)?
-        let node = memLookup(self.state.read(), name)?
-        return match node {
-            case let .dir(_, born) => .ok(Root(storage: .memory(self, born)))
-            case .file(_) => .err(.notDirectory(name))
-        }
-    }
-
+impl ReadableFiles for MemFs {
     func readBytes(_ path: String) -> Result<[UInt8], FsError> {
         let name = memNormalizePath(path)?
         let node = memLookup(self.state.read(), name)?
@@ -29,6 +20,28 @@ impl FileSystem for MemFs {
         }
     }
 
+    func readDir(_ directory: String) -> Result<[DirEntry], FsError> {
+        let norm = memNormalizePath(directory)?
+        return memList(self.state.read(), directory: norm, prefix: norm)
+    }
+
+    func metadata(_ path: String) -> Result<Metadata, FsError> {
+        memMetadata(self.state.read(), memNormalizePath(path)?)
+    }
+}
+
+impl RootOpener for MemFs {
+    func openRoot(_ directory: String) -> Result<Root, FsError> {
+        let name = memNormalizePath(directory)?
+        let node = memLookup(self.state.read(), name)?
+        return match node {
+            case let .dir(_, born) => .ok(Root(storage: .memory(self, born)))
+            case .file(_) => .err(.notDirectory(name))
+        }
+    }
+}
+
+impl FileSystem for MemFs {
     func writeBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
         self.writeFile(path, data, using: .truncate)
     }
@@ -43,41 +56,6 @@ impl FileSystem for MemFs {
 
     func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
         self.writeFile(path, data, using: .exclusive)
-    }
-
-    func metadata(_ path: String) -> Result<Metadata, FsError> {
-        let name = memNormalizePath(path)?
-        return match memLookup(self.state.read(), name) {
-            case .err(.notFound(_)) => .ok(Metadata(
-                exists: false,
-                kind: .other,
-                size: 0,
-                permissions: 0,
-                modifiedEpochSeconds: 0,
-                modifiedNanos: 0
-            ))
-            case let .err(error) => .err(error)
-            case let .ok(.file(file)) => .ok(Metadata(
-                exists: true,
-                kind: .file,
-                size: file.data.count,
-                permissions: file.mode,
-                modifiedEpochSeconds: file.modified,
-                modifiedNanos: 0
-            ))
-            case let .ok(.dir(perms, born)) => .ok(Metadata(
-                exists: true,
-                kind: .directory,
-                size: 0,
-                permissions: perms,
-                modifiedEpochSeconds: born,
-                modifiedNanos: 0
-            ))
-        }
-    }
-
-    func symlinkMetadata(_ path: String) -> Result<Metadata, FsError> {
-        self.metadata(path)
     }
 
     func createDir(_ path: String) -> Result<Void, FsError> {
@@ -223,9 +201,36 @@ impl FileSystem for MemFs {
         }?
         return .ok(size)
     }
+}
 
-    func readDir(_ directory: String) -> Result<[DirEntry], FsError> {
-        let norm = memNormalizePath(directory)?
-        return memList(self.state.read(), directory: norm, prefix: norm)
+// Private helpers
+
+func memMetadata(_ st: MemFsState, _ name: String) -> Result<Metadata, FsError> {
+    match memLookup(st, name) {
+        case .err(.notFound(_)) => .ok(Metadata(
+            exists: false,
+            kind: .other,
+            size: 0,
+            permissions: 0,
+            modifiedEpochSeconds: 0,
+            modifiedNanos: 0
+        ))
+        case let .err(error) => .err(error)
+        case let .ok(.file(file)) => .ok(Metadata(
+            exists: true,
+            kind: .file,
+            size: file.data.count,
+            permissions: file.mode,
+            modifiedEpochSeconds: file.modified,
+            modifiedNanos: 0
+        ))
+        case let .ok(.dir(perms, born)) => .ok(Metadata(
+            exists: true,
+            kind: .directory,
+            size: 0,
+            permissions: perms,
+            modifiedEpochSeconds: born,
+            modifiedNanos: 0
+        ))
     }
 }

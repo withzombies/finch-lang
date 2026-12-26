@@ -223,9 +223,9 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((i64) -> Owned; rt_fs_directory_finish, rt_fs_directory_discard);
     verify!((i64) -> Owned; rt_fs_output_finish, rt_fs_output_discard);
     verify!((i64, Borrow) -> Owned; rt_fs_output_write);
-    verify!((i64, Borrow) -> Owned; rt_fs_root_read_bytes, rt_fs_root_read_dir, rt_fs_root_create_dirs);
+    verify!((i64, Borrow) -> Owned; rt_fs_root_read_bytes, rt_fs_root_read_dir, rt_fs_root_metadata, rt_fs_root_create_dirs);
     verify!((Files, Borrow, i64, i64) -> Owned; rt_fs_packed_bytes);
-    verify!((Files, Borrow) -> Owned; rt_fs_packed_list);
+    verify!((Files, Borrow) -> Owned; rt_fs_packed_list, rt_fs_packed_metadata);
     verify!((i64, Borrow, Borrow, u8) -> Owned; rt_fs_root_create_new, rt_fs_root_write_atomic);
     verify!((Borrow, Borrow, Borrow, i64) -> Owned; rt_crypto_hkdf_sha256);
     verify!((i64, Borrow, Borrow, Borrow, Borrow) -> Owned;

@@ -1011,6 +1011,14 @@ fn packed_list(table: packed::Table, name: Input<'_>) -> Handle {
     run(|| packed::list(table, temp_dir(name)?))
 }
 
+buffer_export! {
+    /// What a packed table has under a name. An empty name is the whole table.
+    fn rt_fs_packed_metadata(table: packed, name: input) -> Handle => packed_metadata;
+}
+fn packed_metadata(table: packed::Table, name: Input<'_>) -> Handle {
+    run(|| packed::metadata(table, temp_dir(name)?).map(Vec::from))
+}
+
 /// The file behind an input of `rt_fs_root_open_input`, for `fs.SharedFile`.
 pub(crate) fn take_input(id: i64) -> Option<std::fs::File> {
     roots::take_input(id)
@@ -1043,6 +1051,13 @@ buffer_export! {
 }
 fn root_list(id: i64, name: Input<'_>) -> Handle {
     run(|| native_payload(roots::list(id, path(name)?)))
+}
+
+buffer_export! {
+    fn rt_fs_root_metadata(id: i64, name: input) -> Handle => root_metadata;
+}
+fn root_metadata(id: i64, name: Input<'_>) -> Handle {
+    run(|| native_payload(roots::metadata(id, path(name)?).map(Vec::from)))
 }
 
 buffer_export! {

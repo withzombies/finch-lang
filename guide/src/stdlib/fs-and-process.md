@@ -18,7 +18,7 @@ func main() -> Result<Void, fs.FsError> {
 }
 ```
 
-Finch models host OS interaction through **injectable `Send` traits** (`FileSystem`, `FileWatcher`, `ProcessRunner`) paired with real OS backends (`OsFs`, `KqueueWatcher`, `OsProcessRunner`) and deterministic in-memory test doubles (`MemFs`, `MockWatcher`, `MockProcessRunner`).
+Finch models host OS interaction through **injectable `Send` traits** (`ReadableFiles`, `FileSystem`, `FileWatcher`, `ProcessRunner`) paired with real OS backends (`OsFs`, `KqueueWatcher`, `OsProcessRunner`) and deterministic in-memory test doubles (`MemFs`, `MockWatcher`, `MockProcessRunner`).
 
 ---
 
@@ -26,7 +26,8 @@ Finch models host OS interaction through **injectable `Send` traits** (`FileSyst
 
 | Type / Function | Description |
 | :--- | :--- |
-| `FileSystem: Send` | Methods for reads, writes, atomic writes, directories, metadata, symlinks, rename, copy, and removal. |
+| `ReadableFiles: Send` | [Everything that only reads](#reading-from-any-store): files, folders and metadata. |
+| `FileSystem: ReadableFiles` | The same with writes, atomic writes, new folders, rename, copy and removal. |
 | `OsFs` & `MemFs` | Real POSIX filesystem backend (`OsFs`) and thread-safe `Mutex`-backed in-memory filesystem (`MemFs.empty()` / `MemFs.withFiles(...)`). |
 | Top-level `fs.*` helpers | Delegate directly to `OsFs.default()`: `readString`, `readBytes`, `writeString`, `writeBytes`, `atomicWriteString`, `atomicWriteBytes`, `createDirAll`, `exists`, `removeAll`, `listDir`, `tempDir`, `walk`, `glob`. |
 | `globMatch(pattern:path:)`, `globIn`, `walkIn` | O(P×S) DP glob matcher supporting `*`, `?`, `**`, and `[a-z]`/`[!abc]` classes, plus recursive directory traversal. |
@@ -56,6 +57,48 @@ invalid one. Both `OsFs` and `MemFs` return `exists == false` for a
 missing directory. In the example, `config` exists as a file, so looking
 up a child of it returns `.notDirectory`. The convenience method
 `exists` returns `false` in both cases.
+
+### Reading from any store
+
+A function that changes nothing takes `fs.ReadableFiles`. It then works with the disk, a
+`MemFs`, an open [`fs.Root`](#writing-below-a-directory) and the files that a
+[program carries](../modules-and-workspaces.md#files-in-the-program). `walkIn`, `walkEntriesIn` and
+`globIn` take it too:
+
+```finch
+import fs
+
+func pages<F: fs.ReadableFiles>(_ files: F) -> Result<[String], fs.FsError> {
+    fs.globIn(files, root: ".", pattern: "**/*.html")
+}
+
+func main() -> Result<Void, fs.FsError> {
+    let memory = fs.MemFs.empty()
+    memory.createDirAll("/site/birds")?
+    memory.writeString("/site/birds/wren.html", "<p>Wren")?
+    let site = memory.openRoot("/site")?
+    precondition(pages(site)? == ["birds/wren.html"])
+    precondition(site.isDir("birds") && (site.metadata("birds/wren.html")?).size == 7)
+    return .ok(())
+}
+```
+
+**Reject** a function that writes with it:
+
+```finch,compile_fail
+import fs
+
+func note<F: fs.ReadableFiles>(_ files: F) -> Result<Void, fs.FsError> {
+    files.writeString("note", "hello")
+}
+```
+
+A store of your own needs `readBytes`, `readDir` and `metadata`. The trait has the rest,
+such as `readString`, `exists` and `isFile`. If your store has links and `metadata` follows
+them, implement `symlinkMetadata` too, so that a walk never goes through a link.
+
+`openRoot` is in the small trait `fs.RootOpener`, which `OsFs` and `MemFs` have. Ask for
+`F: fs.FileSystem & fs.RootOpener` if you use both. `diskUsage(_:)` is a method of `OsFs` alone.
 
 ### Copying a directory and moving it
 
@@ -189,7 +232,7 @@ The files that a [program carries with it](../modules-and-workspaces.md#files-in
 `fs.Root` as well, which can only be read.
 
 For a disk directory, use `fs.openRoot(path)`. `readDir(".")` lists
-the root. `readBytes`, `readString`, `createDirAll`, `createNewBytes`,
+the root. `readBytes`, `readString`, `metadata`, `createDirAll`, `createNewBytes`,
 `atomicWriteBytes` and `atomicWriteString` accept names below it. File
 writes create parents only when `createParents: true` is present.
 `createNewBytes` fails on a collision. Each atomic write replaces one

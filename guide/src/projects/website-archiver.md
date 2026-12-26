@@ -225,7 +225,7 @@ Three trait bounds describe the I/O operations it needs.
 | Bound | CLI | Offline tests |
 | --- | --- | --- |
 | `T: http.StreamingTransport & Send` | `GreenHttp1Transport` reads a response in chunks. | `MockHttpTransport` returns scripted responses. |
-| `FS: fs.FileSystem & Send` | `OsFs` opens a real output directory. | `MemFs` keeps the archive in memory. |
+| `FS: fs.FileSystem & fs.RootOpener` | `OsFs` opens a real output directory. | `MemFs` keeps the archive in memory. |
 | `DB: sql.SqlExecutor` | `SqliteDb` writes to `manifest.sqlite`. | `sqlite.inMemory()` runs SQLite in memory. `MockSqlDb` checks individual queries. |
 
 Why is there no `Send` bound on `DB`? Only the loop in

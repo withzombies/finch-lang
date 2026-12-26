@@ -180,7 +180,7 @@ func recordManifest<DB: sql.SqlExecutor>(
 /// Runs a 3-stage streaming archive pipeline (`worklist` -> `tryParMap` -> `tryParMap` -> `batched`),
 /// rewrites HTML/CSS links for offline browsing in parallel, saves optional `.gz` sidecars,
 /// and persists every entry to SQLite and `manifest.json`.
-pub func runArchiver<T: http.StreamingTransport & Send, FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSink, E: trace.SpanExporter>(
+pub func runArchiver<T: http.StreamingTransport & Send, FS: fs.FileSystem & fs.RootOpener, DB: sql.SqlExecutor, S: log.LogSink, E: trace.SpanExporter>(
     client: http.Client<T>,
     filesystem: FS,
     store: ManifestStore<DB>,

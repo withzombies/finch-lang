@@ -9,6 +9,7 @@ use super::{Handle, invalid};
 use crate::batteries::wire::alloc_ok_wire;
 use crate::batteries_sys::wire_sys::{
     FS_ERR_IS_DIRECTORY, FS_ERR_NOT_DIRECTORY, FS_ERR_NOT_FOUND, FS_ERR_OTHER, encode_fs_list_dir,
+    encode_fs_metadata_absent, encode_fs_metadata_present,
 };
 
 type Failure = (u8, String);
@@ -118,6 +119,24 @@ impl Table {
         Ok(&rest[..rest.len().min(limit)])
     }
 
+    /// Whether a name is a file or a folder, and the length of a file. "" is the whole
+    /// table. `None` means that there is nothing with this name.
+    fn find(self, name: &str) -> Result<Option<(u8, usize)>, Failure> {
+        if name.is_empty() {
+            return self.count().map(|_| Some((DIRECTORY, 0)));
+        }
+        if let Some(content) = self.file(name)? {
+            return Ok(Some((FILE, content.len())));
+        }
+        if self.below(&format!("{name}/"))?.is_some() {
+            return Ok(Some((DIRECTORY, 0)));
+        }
+        match self.missing(name) {
+            (FS_ERR_NOT_FOUND, _) => Ok(None),
+            failure => Err(failure),
+        }
+    }
+
     /// The files and folders directly in a folder, by name. "" is the whole table.
     fn list(self, name: &str) -> Result<Vec<(u8, String)>, Failure> {
         let prefix = match name {
@@ -170,6 +189,16 @@ pub(super) fn bytes(table: Table, name: &str, from: i64, limit: i64) -> Result<H
 
 pub(super) fn list(table: Table, name: &str) -> Result<Vec<u8>, Failure> {
     encode_fs_list_dir(&table.list(name)?).map_err(invalid)
+}
+
+/// In the wire form of `fs.metadata`. Nobody can write to a packed file, and no time is
+/// known when it changed.
+pub(super) fn metadata(table: Table, name: &str) -> Result<[u8; 27], Failure> {
+    Ok(match table.find(name)? {
+        None => encode_fs_metadata_absent(),
+        Some((FILE, size)) => encode_fs_metadata_present(FILE, size as u64, 0o444, 0, 0),
+        Some((kind, _)) => encode_fs_metadata_present(kind, 0, 0o555, 0, 0),
+    })
 }
 
 #[cfg(test)]
@@ -265,6 +294,26 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_a_file_a_folder_or_nothing() {
+        let find = |name: &str| birds().find(name);
+        assert_eq!(find("robin"), Ok(Some((FILE, 5))));
+        assert_eq!(find("a.txt"), Ok(Some((FILE, 0))));
+        assert_eq!(find("a/deep/x"), Ok(Some((FILE, 3))));
+        for folder in ["", "a", "a/deep"] {
+            assert_eq!(find(folder), Ok(Some((DIRECTORY, 0))), "{folder}");
+        }
+        for name in ["a-", "robins", "a/dee", "b/c"] {
+            assert_eq!(find(name), Ok(None), "{name}");
+        }
+        assert_eq!(code(find("robin/x")), FS_ERR_NOT_DIRECTORY);
+        assert_eq!(table(&[]).find(""), Ok(Some((DIRECTORY, 0))));
+        assert_eq!(code(Table(&[]).find("")), FS_ERR_OTHER);
+        let wire = metadata(birds(), "robin").expect("a file");
+        assert_eq!(wire, encode_fs_metadata_present(FILE, 5, 0o444, 0, 0));
+        assert_eq!(metadata(birds(), "b"), Ok(encode_fs_metadata_absent()));
+    }
+
+    #[test]
     fn a_damaged_table_is_an_error_and_never_a_read_outside() {
         let whole = birds();
         for length in 0..whole.0.len() {
@@ -275,12 +324,18 @@ mod tests {
                 }
             }
             let _ = cut.list("");
+            for name in ["", "robin", "a", "zebra"] {
+                if let Ok(found) = cut.find(name) {
+                    assert_eq!(Ok(found), whole.find(name));
+                }
+            }
         }
         for at in 0..whole.0.len() {
             let mut bytes = whole.0.to_vec();
             bytes[at] ^= 0xff;
             let table = Table(keep(bytes));
             let _ = (table.bytes("robin", 0, i64::MAX), table.list(""));
+            let _ = (table.find("robin"), table.find("a"));
         }
         let mut other = whole.0.to_vec();
         other[0] = b'F';

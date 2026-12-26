@@ -237,6 +237,7 @@ standard_modules! {
         "fs/shared_file",
         "fs/walk",
         "fs/filesystem_tests",
+        "fs/readable_files_tests",
         "fs/metadata_tests",
         "fs/root_tests",
     ],

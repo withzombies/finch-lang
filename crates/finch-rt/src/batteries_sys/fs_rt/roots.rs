@@ -18,6 +18,7 @@ use super::{format_hex_128, validate_relative};
 use crate::batteries::registry::Registry;
 use crate::batteries_sys::wire_sys::{
     FS_KIND_DIR, FS_KIND_FILE, FS_KIND_OTHER, FS_KIND_SYMLINK, encode_fs_list_dir,
+    encode_fs_metadata_absent, encode_fs_metadata_present,
 };
 
 const DIR: OFlags = OFlags::RDONLY
@@ -94,6 +95,15 @@ pub(super) fn temp_name() -> String {
     format!(".finch-{}.tmp", format_hex_128(super::random_128_bytes()))
 }
 
+fn kind_tag(kind: FileType) -> u8 {
+    match kind {
+        FileType::Directory => FS_KIND_DIR,
+        FileType::RegularFile => FS_KIND_FILE,
+        FileType::Symlink => FS_KIND_SYMLINK,
+        _ => FS_KIND_OTHER,
+    }
+}
+
 pub(super) fn directory_entries(dir: &File) -> io::Result<Vec<(u8, String)>> {
     let mut entries = Vec::new();
     for entry in Dir::read_from(dir)? {
@@ -109,13 +119,7 @@ pub(super) fn directory_entries(dir: &File) -> io::Result<Vec<(u8, String)>> {
         let Some((_, kind)) = lookup(dir, name)? else {
             continue;
         };
-        let tag = match kind {
-            FileType::Directory => FS_KIND_DIR,
-            FileType::RegularFile => FS_KIND_FILE,
-            FileType::Symlink => FS_KIND_SYMLINK,
-            _ => FS_KIND_OTHER,
-        };
-        entries.push((tag, name.to_owned()));
+        entries.push((kind_tag(kind), name.to_owned()));
     }
     entries.sort_unstable_by(|a, b| a.1.cmp(&b.1));
     Ok(entries)
@@ -234,6 +238,35 @@ pub(super) fn list(id: i64, path: &str) -> io::Result<Vec<u8>> {
     encoded_directory(&dir)
 }
 
+/// What has this name, in the wire form of `fs.metadata`. No component is followed,
+/// so a link at the end describes itself. A name that leads nowhere is absent.
+pub(super) fn metadata(id: i64, path: &str) -> io::Result<[u8; 27]> {
+    let path = validate_relative(path, true).map_err(invalid)?;
+    let found = if path == "." {
+        fs::fstat(&root(id)?).map_err(io::Error::from)
+    } else {
+        parent(id, path, false)
+            .and_then(|(dir, leaf)| Ok(statat(&dir, leaf, AtFlags::SYMLINK_NOFOLLOW)?))
+    };
+    match found {
+        Ok(status) => Ok(encoded_status(&status)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(encode_fs_metadata_absent()),
+        Err(error) => Err(error),
+    }
+}
+
+// Darwin has other widths for these fields than Linux.
+#[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+fn encoded_status(status: &fs::Stat) -> [u8; 27] {
+    encode_fs_metadata_present(
+        kind_tag(FileType::from_raw_mode(status.st_mode)),
+        u64::try_from(status.st_size).unwrap_or(0),
+        u32::from(status.st_mode),
+        status.st_mtime as i64,
+        u32::try_from(status.st_mtime_nsec).unwrap_or(0),
+    )
+}
+
 pub(super) fn create_dirs(id: i64, path: &str) -> io::Result<()> {
     let path = validate_relative(path, true).map_err(invalid)?;
     directories(id, path, true)?;
@@ -296,4 +329,53 @@ pub(super) fn disk_usage(name: &str) -> io::Result<Vec<u8>> {
         wire.extend_from_slice(&count.to_be_bytes());
     }
     Ok(wire)
+}
+
+#[cfg(all(test, not(any(miri, kani))))]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn metadata_describes_what_a_name_is_and_never_follows_it() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let base = temp.path();
+        std::fs::create_dir_all(base.join("in/birds")).expect("folders");
+        std::fs::write(base.join("in/birds/robin"), "tweet").expect("a file");
+        std::fs::write(base.join("secret"), "key").expect("a file outside");
+        symlink("birds", base.join("in/link")).expect("a link");
+        symlink("../secret", base.join("in/out")).expect("a link outside");
+        symlink("nowhere", base.join("in/broken")).expect("a broken link");
+        let root = register(base.join("in").to_str().expect("text")).expect("a root");
+        let look = |name: &str| metadata(root, name).map(|wire| (wire[1], wire[2], wire[10]));
+
+        assert_eq!(look("birds/robin").expect("a file"), (1, FS_KIND_FILE, 5));
+        for name in [".", "birds", "birds/"] {
+            let (exists, kind, _) = look(name).expect("a folder");
+            assert_eq!((exists, kind), (1, FS_KIND_DIR), "{name}");
+        }
+        for name in ["link", "out", "broken"] {
+            let (exists, kind, _) = look(name).expect("the link itself");
+            assert_eq!((exists, kind), (1, FS_KIND_SYMLINK), "{name}");
+        }
+        for name in ["wren", "birds/wren", "no/folder/here"] {
+            assert_eq!(look(name).expect("absent"), (0, 0, 0), "{name}");
+        }
+        for name in [
+            "",
+            "..",
+            "../secret",
+            "/",
+            "birds//robin",
+            "link/robin",
+            "out/x",
+        ] {
+            assert!(look(name).is_err(), "{name}");
+        }
+        let below_a_file = look("birds/robin/x").expect_err("a file has nothing below it");
+        assert_eq!(below_a_file.kind(), io::ErrorKind::NotADirectory);
+        release(root);
+        assert!(look(".").is_err());
+    }
 }

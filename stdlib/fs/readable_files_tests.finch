@@ -1,0 +1,104 @@
+// Everything that only reads works with a disk, with memory, below a root and with a
+// store that knows nothing but its files.
+
+struct Shelf { let files: [String: String] }
+
+impl ReadableFiles for Shelf {
+    func readBytes(_ path: String) -> Result<[UInt8], FsError> {
+        guard let text = self.files[path] else { return .err(.notFound(path)) }
+        return .ok(text.utf8.toArray())
+    }
+
+    func readDir(_ path: String) -> Result<[DirEntry], FsError> {
+        if path != "shelf" { return .err(.notFound(path)) }
+        let names = self.files.keys().sorted()
+        return .ok(names.map { name in DirEntry(name: name.dropFirst(6), path: name, kind: .file) })
+    }
+
+    func metadata(_ path: String) -> Result<Metadata, FsError> {
+        let size = self.files[path].map { text in text.utf8.count }
+        let isFolder = path == "shelf"
+        return .ok(Metadata(
+            exists: size.isSome || isFolder, kind: if isFolder { .directory } else { .file }, size: size ?? 0,
+            permissions: 0, modifiedEpochSeconds: 0, modifiedNanos: 0
+        ))
+    }
+}
+
+// The text of every file with this ending, in the order of the walk.
+func texts<F: ReadableFiles>(_ files: F, _ start: String, _ ending: String) -> Result<String, FsError> {
+    var all = ""
+    for entry in walkEntriesIn(files, start) {
+        let path = (entry?).path
+        if files.isFile(path) && path.hasSuffix(ending) { all = all + files.readString(path)? + " " }
+    }
+    return .ok(all)
+}
+
+@Test
+func threeMethodsAreEnoughForAReadOnlyStore() {
+    let shelf = Shelf(files: ["shelf/wren.txt": "trill", "shelf/robin.txt": "tweet", "shelf/map.png": "x"])
+    #expect(texts(shelf, "shelf", ".txt") == .ok("tweet trill "))
+    #expect(globIn(shelf, root: "shelf", pattern: "*.png") == .ok(["shelf/map.png"]))
+    #expect(shelf.exists("shelf/map.png") && !shelf.exists("shelf/none") && shelf.isDir("shelf") && !shelf.isFile("shelf"))
+    #expect(texts(shelf, "none", "") == .err(.notFound("none")))
+}
+
+func kindOf<T>(_ result: Result<T, FsError>) -> String {
+    match result {
+        case .ok(_) => "ok"
+        case .err(.notDirectory(_)) => "notDirectory"
+        case .err(.invalidInput(_)) => "invalidInput"
+        case let .err(e) => f"{e!r}"
+    }
+}
+
+func checkRootReads<F: FileSystem & RootOpener>(_ files: F, _ base: String) -> Result<Void, FsError> {
+    let folder = path.join(base, "site")
+    files.createDirAll(path.join(folder, "a/deep"))?
+    for (name, text) in [("a/deep/x", "1"), ("a/y", "22"), ("robin", "333")] { files.writeString(path.join(folder, name), text)? }
+    let root = files.openRoot(folder)?
+    let names = walkIn(root, ".").map { entries in entries.map { entry in entry.path } }
+    #expect(names == .ok(["a", "a/deep", "a/deep/x", "a/y", "robin"]))
+    #expect(texts(root, ".", "") == .ok("1 22 333 ") && texts(root, "a", "y") == .ok("22 "))
+    #expect(globIn(root, root: ".", pattern: "a/**") == .ok(["a/deep", "a/deep/x", "a/y"]))
+
+    let robin = root.metadata("robin")?
+    #expect(robin.isFile() && robin.size == 3 && robin == files.metadata(path.join(folder, "robin"))?)
+    for name in [".", "a", "a/", "a/deep"] { #expect((root.metadata(name)?).isDir()) }
+    for name in ["none", "none/below", "a/none"] { #expect(!(root.metadata(name)?).exists && !root.exists(name)) }
+    #expect(kindOf(root.metadata("robin/x")) == "notDirectory" && kindOf(root.metadata("robin/")) == "notDirectory")
+    for name in ["", "/", "..", "a/../robin", "/robin", "a//y"] { #expect(kindOf(root.metadata(name)) == "invalidInput") }
+    // The root stays the same folder under another name.
+    files.rename(from: folder, to: path.join(base, "moved"))?
+    #expect(root.isFile("robin") && root.isDir("."))
+    return .ok(())
+}
+
+@Test
+func rootsOnDiskAndInMemoryCanBeWalked() {
+    #expect(checkRootReads(MemFs.empty(), "/") == .ok(()))
+    withOsTestDir("finch-readable-") { files, base in #expect(checkRootReads(files, base) == .ok(())) }
+}
+
+func checkLinks(_ base: String) -> Result<Void, FsError> {
+    createDirAll(path.join(base, "in/real"))?
+    writeString(path.join(base, "in/real/x"), "1")?
+    writeString(path.join(base, "secret"), "key")?
+    symlink(target: "real", link: path.join(base, "in/folder"))?
+    symlink(target: "../secret", link: path.join(base, "in/out"))?
+    let root = openRoot(path.join(base, "in"))?
+    #expect(walkIn(root, ".").map { all in all.map { entry in entry.path } } == .ok(["folder", "out", "real", "real/x"]))
+    for name in ["folder", "out"] {
+        #expect((root.metadata(name)?).isSymlink() && root.metadata(name) == root.symlinkMetadata(name))
+        #expect(root.exists(name) && !root.isFile(name) && !root.isDir(name))
+        #expect(walkIn(root, name).isErr)
+    }
+    #expect(root.metadata("folder/x").isErr && root.readBytes("out").isErr)
+    return .ok(())
+}
+
+@Test
+func aRootNeverFollowsALink() {
+    withOsTestDir("finch-links-") { _, base in #expect(checkLinks(base) == .ok(())) }
+}

@@ -269,8 +269,13 @@ func compareStorages() -> Result<Int, fs.FsError> {
         same(roots, f"readString {name}") { root in root.readString(name) }
         same(roots, f"readChunks {name}") { root in chunks(root, name) }
         same(roots, f"readDir {name}") { root in names(root, name) }
+        same(roots, f"metadata {name}") { root in root.metadata(name).map { info in f"{info.exists} {info.kind!r} {if info.isFile() { info.size } else { 0 }}" } }
+        same(roots, f"walk {name}") { root in fs.walkIn(root, name).map { all in all.map { entry in entry.path } } }
         same(roots, f"fileToken {name}") { root in root.fileToken(name).map { token in !token.isEmpty } }
     }
+    let packed = pages.root().metadata("large")?
+    precondition(packed.isReadonly() && packed.size == 100000)
+    precondition(fs.globIn(pages.root(), root: ".", pattern: "*.css") == .ok(["style.css"]))
     for name in files { precondition(pages.root().readBytes(name).isOk) }
     return .ok((pages.root().readBytes("large")?).count)
 }

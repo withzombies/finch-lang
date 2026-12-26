@@ -27,28 +27,6 @@ pub struct Root {
 }
 
 impl Root {
-    /// Read a file relative to this open root. The path may not escape through a
-    /// parent component or a symbolic link.
-    pub func readBytes(_ name: String) -> Result<[UInt8], FsError> {
-        let relative = relativeName(name, directory: false)?
-        match self.storage {
-            case let .native(dir) => { return unwrapWirePayload(rt_fs_root_read_bytes(dir.id, relative)) }
-            case let .packed(table) => {
-                return unwrapWirePayload(rt_fs_packed_bytes(table, relative, 0, Int.max))
-            }
-            case let .memory(files, identity) => {
-                let st = files.state.read()
-                let key = memRootName(st, identity, relative)?
-                memCheckAncestorsAreDirs(st.nodes, key)?
-                return match st.nodes[key] {
-                    case .none => .err(.notFound(name))
-                    case .some(.dir(_, _)) => .err(.isDirectory(name))
-                    case let .some(.file(file)) => .ok(file.data)
-                }
-            }
-        }
-    }
-
     /// Visit a regular file in nonempty chunks of at most 16 KiB. When
     /// supplied, the token must match the opened file before the first call.
     /// Replacing its path during a read cannot redirect later chunks.
@@ -110,29 +88,6 @@ impl Root {
         }
     }
 
-    /// Read the file and decode it as UTF-8. Invalid byte sequences return an error.
-    pub func readString(_ name: String) -> Result<String, FsError> {
-        decodeUtf8(self.readBytes(name)?)
-    }
-
-    /// List the immediate children of a directory below this root.
-    pub func readDir(_ name: String) -> Result<[DirEntry], FsError> {
-        let relative = relativeName(name, directory: true)?
-        match self.storage {
-            case let .native(dir) => {
-                return decodeListDirWire(rt_fs_root_read_dir(dir.id, name), baseDir: relative)
-            }
-            case let .packed(table) => {
-                return decodeListDirWire(rt_fs_packed_list(table, relative), baseDir: relative)
-            }
-            case let .memory(files, identity) => {
-                let st = files.state.read()
-                let key = memRootName(st, identity, relative)?
-                return memList(st, directory: key, prefix: relative)
-            }
-        }
-    }
-
     /// Create any missing directories along a relative path. Existing directories are
     /// left in place.
     pub func createDirAll(_ name: String) -> Result<Void, FsError> {
@@ -182,6 +137,67 @@ impl Root {
             }
         }
     }
+}
+
+// No part of a name can be a link, so nothing here follows one.
+impl ReadableFiles for Root {
+    /// Read a file relative to this open root. The path may not escape through a
+    /// parent component or a symbolic link.
+    func readBytes(_ name: String) -> Result<[UInt8], FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => { return unwrapWirePayload(rt_fs_root_read_bytes(dir.id, relative)) }
+            case let .packed(table) => {
+                return unwrapWirePayload(rt_fs_packed_bytes(table, relative, 0, Int.max))
+            }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                memCheckAncestorsAreDirs(st.nodes, key)?
+                return match st.nodes[key] {
+                    case .none => .err(.notFound(name))
+                    case .some(.dir(_, _)) => .err(.isDirectory(name))
+                    case let .some(.file(file)) => .ok(file.data)
+                }
+            }
+        }
+    }
+
+    /// List the immediate children of a directory below this root.
+    func readDir(_ name: String) -> Result<[DirEntry], FsError> {
+        let relative = relativeName(name, directory: true)?
+        match self.storage {
+            case let .native(dir) => {
+                return decodeListDirWire(rt_fs_root_read_dir(dir.id, name), baseDir: relative)
+            }
+            case let .packed(table) => {
+                return decodeListDirWire(rt_fs_packed_list(table, relative), baseDir: relative)
+            }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                return memList(st, directory: key, prefix: relative)
+            }
+        }
+    }
+
+    /// What a name is, or `exists == false`. A link describes itself. "." is the root.
+    func metadata(_ name: String) -> Result<Metadata, FsError> {
+        let relative = relativeName(name, directory: true)?
+        let info = match self.storage {
+            case let .native(dir) => decodeMetadataWire(rt_fs_root_metadata(dir.id, if relative.isEmpty { "." } else { relative }))?
+            case let .packed(table) => decodeMetadataWire(rt_fs_packed_metadata(table, relative))?
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                memMetadata(st, memRootName(st, identity, relative)?)?
+            }
+        }
+        // As on a disk, only a folder can have a name that ends with a slash.
+        if name.hasSuffix("/") && info.exists && !info.isDir() { return .err(.notDirectory(relative)) }
+        return .ok(info)
+    }
+
+    func readDirForWalk(_ directory: String) -> Result<[DirEntry], FsError> { self.readDir(directory) }
 }
 
 // Private helpers

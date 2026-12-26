@@ -515,9 +515,10 @@ pub func files() -> Result<fs.Root, fs.FsError> {
 }
 ```
 
-`readBytes`, `readString`, `readChunks` and `readDir` work as they do for a folder on disk, from any
-number of tasks. Whatever would change a file answers `.unsupported`, and so does `openFile`, because
-there is no file to open. The system reads a file from the disk only when the program does, so a large one
+`readBytes`, `readString`, `readChunks`, `readDir`, `metadata`, `fs.walkIn` and `fs.globIn` work as
+they do for a folder on disk, from any number of tasks. The time of every file is 0.
+Whatever would change a file answers `.unsupported`, and so does `openFile`, because
+there is no file to open. Use [`io.MemoryFile`](stdlib/io.md#iorandomaccess) with the bytes of one instead. The system reads a file from the disk only when the program does, so a large one
 that nobody asks for takes no memory.
 
 The function above takes the files from the disk if `APP_FILES` names a folder. Start the program with

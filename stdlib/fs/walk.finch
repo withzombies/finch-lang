@@ -11,7 +11,7 @@
 // ```
 
 /// Read siblings in sorted order and skip matching names before descent.
-pub func walkEntriesIn<F: FileSystem>(_ files: F, _ root: String, ignoring: [String] = []) -> Walk<F> {
+pub func walkEntriesIn<F: ReadableFiles>(_ files: F, _ root: String, ignoring: [String] = []) -> Walk<F> {
     Walk(files: files, start: root, ignoring: ignoring)
 }
 
@@ -23,7 +23,7 @@ pub func walkEntries(_ root: String, ignoring: [String] = []) -> Walk<OsFs> {
 
 /// Collect a complete walk of the supplied file system. Return the first read error
 /// instead of a partial list.
-pub func walkIn<F: FileSystem>(_ fsImpl: F, _ root: String) -> Result<[DirEntry], FsError> {
+pub func walkIn<F: ReadableFiles>(_ fsImpl: F, _ root: String) -> Result<[DirEntry], FsError> {
     var entries: [DirEntry] = []
     for result in walkEntriesIn(fsImpl, root) {
         entries = entries.appending(result?)
@@ -45,7 +45,7 @@ pub func globMatch(pattern: String, path: String) -> Bool {
 
 /// Keep the path spelling supplied by the backend. The cursor tracks
 /// the relative name independently even when the backend anchors paths.
-pub func globIn<F: FileSystem>(_ fsImpl: F, root: String, pattern: String) -> Result<[String], FsError> {
+pub func globIn<F: ReadableFiles>(_ fsImpl: F, root: String, pattern: String) -> Result<[String], FsError> {
     let cursor = walkEntriesIn(fsImpl, root).iter()
     let absolute = path.isAbsolute(pattern)
     var matched: [String] = []
@@ -67,7 +67,7 @@ pub func glob(root: String, pattern: String) -> Result<[String], FsError> {
 }
 
 /// An unopened traversal. Each call to iter() reads the tree anew.
-pub struct Walk<F: FileSystem> {
+pub struct Walk<F: ReadableFiles> {
     let files: F
     let start: String
     let ignoring: [String]
@@ -77,7 +77,7 @@ pub struct Walk<F: FileSystem> {
 /// ancestors are kept. An unreadable directory is one final error item.
 /// Task-local, because every step moves its one position. The paths it yields
 /// can go to other tasks.
-pub class WalkCursor<F: FileSystem> {
+pub class WalkCursor<F: ReadableFiles> {
     let files: F
     let ignoring: [String]
     var pending: String?
@@ -85,13 +85,13 @@ pub class WalkCursor<F: FileSystem> {
     var relative: String = ""
 }
 
-impl<F: FileSystem> Sequence for Walk<F> {
+impl<F: ReadableFiles> Sequence for Walk<F> {
     func iter() -> WalkCursor<F> {
         WalkCursor(files: self.files, ignoring: self.ignoring, pending: .some(self.start))
     }
 }
 
-impl<F: FileSystem> Cursor for WalkCursor<F> {
+impl<F: ReadableFiles> Cursor for WalkCursor<F> {
     func next() -> Result<DirEntry, FsError>? {
         // Delay descent until the next pull. A caller can stop at a
         // directory without having opened any of its children.

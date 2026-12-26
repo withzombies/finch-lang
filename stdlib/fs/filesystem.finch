@@ -1,8 +1,8 @@
-// Implement `FileSystem` to supply storage to generic code. `OsFs` and `MemFs` offer
-// the same core operations.
+// Ask for `ReadableFiles` in a function that only reads, and for `FileSystem` in one that
+// changes files. `OsFs` and `MemFs` offer both.
 // ```finch
 // import fs
-// func greeting<F: fs.FileSystem>(_ files: F) -> Result<String, fs.FsError> {
+// func greeting<F: fs.ReadableFiles>(_ files: F) -> Result<String, fs.FsError> {
 //     let name = files.readString("name.txt")?
 //     return .ok(f"Hello, {name}!")
 // }
@@ -30,29 +30,47 @@ pub enum AcrossVolumes: Equatable, Debug {
     case copyThenRemove
 }
 
-/// Thread-safe (`Send`), swappable filesystem abstraction implemented by both
-/// `OsFs` (native OS calls) and `MemFs` (in-memory virtual filesystem for tests).
-pub trait FileSystem: Send {
-    /// A backend has to supply directory identity before it can open a root.
-    func openRoot(_ directory: String) -> Result<Root, FsError> {
-        .err(.unsupported("directory handles"))
-    }
-
-    /// Report capacity and free space on the volume containing `name`. The default
-    /// implementation returns `.unsupported`.
-    func diskUsage(_ name: String) -> Result<DiskUsage, FsError> {
-        .err(.unsupported("volume statistics"))
-    }
-
+/// Files that can be read. They may never change, as the files in a program.
+/// `OsFs`, `MemFs` and every `fs.Root` have it. Take this if your function writes nothing.
+pub trait ReadableFiles: Send {
     /// Reads the entire file at `path` as raw bytes.
     func readBytes(_ path: String) -> Result<[UInt8], FsError>
 
-    /// Reads the entire file at `path` and decodes it as strict UTF-8 text.
-    func readString(_ path: String) -> Result<String, FsError> {
-        let raw = self.readBytes(path)?
-        return decodeUtf8(raw)
-    }
+    /// Lists direct children of directory `path`, sorted lexicographically by `name`.
+    func readDir(_ path: String) -> Result<[DirEntry], FsError>
 
+    /// Follow symbolic links and report metadata. A missing path gives
+    /// `exists == false`. A regular file used as a directory gives `.notDirectory`.
+    /// An `fs.Root` follows no link and describes the link itself.
+    func metadata(_ path: String) -> Result<Metadata, FsError>
+
+    /// Returns metadata for `path` without following a final symbolic link. This is
+    /// `metadata`, so a store that has links and follows them implements it.
+    func symlinkMetadata(_ path: String) -> Result<Metadata, FsError> { self.metadata(path) }
+
+    /// Reads the entire file at `path` and decodes it as strict UTF-8 text.
+    func readString(_ path: String) -> Result<String, FsError> { decodeUtf8(self.readBytes(path)?) }
+
+    /// Returns `true` when `path` exists (following symlinks).
+    func exists(_ path: String) -> Bool { self.metadata(path).map { info in info.exists }.unwrapOr(false) }
+
+    /// Returns `true` when `path` exists and is a regular file.
+    func isFile(_ path: String) -> Bool { self.metadata(path).map { info in info.isFile() }.unwrapOr(false) }
+
+    /// Returns `true` when `path` exists and is a directory.
+    func isDir(_ path: String) -> Bool { self.metadata(path).map { info in info.isDir() }.unwrapOr(false) }
+
+    /// A walk must never descend through a link.
+    func readDirForWalk(_ directory: String) -> Result<[DirEntry], FsError> {
+        let info = self.symlinkMetadata(directory)?
+        if info.kind == .symlink { return .err(.invalidInput("walk cannot follow a symbolic link")) }
+        return self.readDir(directory)
+    }
+}
+
+/// Files that can also be changed. `OsFs` is the disk, and `MemFs` keeps all files in
+/// memory for tests.
+pub trait FileSystem: ReadableFiles {
     /// Writes `data` to `path`, creating or truncating the file.
     func writeBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError>
 
@@ -80,37 +98,6 @@ pub trait FileSystem: Send {
     /// Creates a brand-new file at `path` with `data`, failing with `.alreadyExists` if present.
     func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError>
 
-    /// Follow symbolic links and report metadata. A missing path gives
-    /// `exists == false`. A regular file used as a directory gives `.notDirectory`.
-    func metadata(_ path: String) -> Result<Metadata, FsError>
-
-    /// Returns metadata for `path` without following a final symbolic link.
-    func symlinkMetadata(_ path: String) -> Result<Metadata, FsError>
-
-    /// Returns `true` when `path` exists (following symlinks).
-    func exists(_ path: String) -> Bool {
-        match self.metadata(path) {
-            case let .ok(m) => m.exists
-            case .err(_) => false
-        }
-    }
-
-    /// Returns `true` when `path` exists and is a regular file.
-    func isFile(_ path: String) -> Bool {
-        match self.metadata(path) {
-            case let .ok(m) => m.isFile()
-            case .err(_) => false
-        }
-    }
-
-    /// Returns `true` when `path` exists and is a directory.
-    func isDir(_ path: String) -> Bool {
-        match self.metadata(path) {
-            case let .ok(m) => m.isDir()
-            case .err(_) => false
-        }
-    }
-
     /// Creates a single new directory at `path` (parent must already exist).
     func createDir(_ path: String) -> Result<Void, FsError>
 
@@ -132,25 +119,18 @@ pub trait FileSystem: Send {
     /// Copies the file at `from` to `to`, returning the number of bytes copied.
     func copyFile(from: String, to: String) -> Result<Int, FsError>
 
-    /// Copy a tree without merging. Custom backends must guarantee exclusive publication.
-    func copyTree(from: String, to: String, ignoring: [String] = []) -> Result<CopyStats, FsError> {
-        .err(.unsupported("tree copying is unavailable on this filesystem"))
-    }
+    /// Copy a tree without merging. The destination has to be new and appears whole.
+    func copyTree(from: String, to: String, ignoring: [String] = []) -> Result<CopyStats, FsError>
 
     /// Move to a fresh name. Callers can explicitly allow copying across volumes.
-    func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
-        .err(.unsupported("exclusive move is unavailable on this filesystem"))
-    }
+    func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError>
+}
 
-    /// Lists direct children of directory `path`, sorted lexicographically by `name`.
-    func readDir(_ path: String) -> Result<[DirEntry], FsError>
-
-    /// A walk must never descend through a link.
-    func readDirForWalk(_ directory: String) -> Result<[DirEntry], FsError> {
-        let info = self.symlinkMetadata(directory)?
-        if info.kind == .symlink { return .err(.invalidInput("walk cannot follow a symbolic link")) }
-        return self.readDir(directory)
-    }
+/// Files whose directories can be opened once, for names that somebody else chooses.
+/// `OsFs` and `MemFs` have it.
+pub trait RootOpener: Send {
+    /// Open a directory that you trust. It stays the same one if it is renamed.
+    func openRoot(_ directory: String) -> Result<Root, FsError>
 }
 
 // Private helpers

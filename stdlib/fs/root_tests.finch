@@ -3,7 +3,7 @@ import time
 
 // Exercise rooted access, staged output and publication of copied directory trees.
 
-func checkRoot<F: FileSystem>(_ files: F, _ base: String) {
+func checkRoot<F: FileSystem & RootOpener>(_ files: F, _ base: String) {
     let dir = path.join(base, "current")
     let moved = path.join(base, "moved")
     precondition(files.createDirAll(dir).isOk)
@@ -89,7 +89,6 @@ func checkRoot<F: FileSystem>(_ files: F, _ base: String) {
 func fsRootsRetainTheirDirectory() {
     let memory = MemFs.empty()
     checkRoot(memory, "/")
-    precondition(memory.diskUsage("/").isErr)
     withOsTestDir("root-dir") { files, base in
         checkRoot(files, base)
         guard let usage = diskUsage(base).ok() else {
@@ -125,7 +124,7 @@ func fsRootsNeverTraverseLinks() {
     }
 }
 
-func checkTreeCopies<F: FileSystem>(_ files: F, _ base: String) {
+func checkTreeCopies<F: FileSystem & RootOpener>(_ files: F, _ base: String) {
     let src = path.join(base, "source")
     let dst = path.join(base, "copied")
     let moved = path.join(base, "moved")
@@ -196,7 +195,7 @@ func fsCopyTreeRefusesLinksAndCleansStaging() {
     }
 }
 
-func checkPendingDirectory<F: FileSystem>(_ files: F, _ parent: String) {
+func checkPendingDirectory<F: FileSystem & RootOpener>(_ files: F, _ parent: String) {
     guard let root = files.openRoot(parent).ok() else {
         precondition(false)
         return
@@ -323,7 +322,7 @@ func cancelledPublicationClosesEscapedStagesAndLeavesNoFiles() {
 
 // Run the same log rotation on both backends. A token identifies the
 // file even while another operation changes its contents.
-func checkLogIdentity<F: FileSystem>(_ files: F, _ folder: String) {
+func checkLogIdentity<F: FileSystem & RootOpener>(_ files: F, _ folder: String) {
     guard let root = files.openRoot(folder).ok() else {
         #expect(false)
         return

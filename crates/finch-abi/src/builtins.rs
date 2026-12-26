@@ -293,12 +293,14 @@ registry! {
     rt_fs_dispose_input ["fs"] (Int) -> Int, Cleanup;
     rt_fs_root_read_bytes ["fs"] (Int, Text) -> Bytes, Blocking;
     rt_fs_root_read_dir ["fs"] (Int, Text) -> Bytes, Blocking;
+    rt_fs_root_metadata ["fs"] (Int, Text) -> Bytes, Blocking;
     rt_fs_root_create_dirs ["fs"] (Int, Text) -> Bytes, Blocking;
     rt_fs_root_create_new ["fs"] (Int, Text, Bytes, Bool) -> Bytes, Blocking;
     rt_fs_root_write_atomic ["fs"] (Int, Text, Bytes, Bool) -> Bytes, Blocking;
     rt_fs_packed_table ["fs"] (Text) -> Int, Pure, PackedFiles;
     rt_fs_packed_bytes ["fs"] (Int, Text, Int, Int) -> Bytes, Blocking;
     rt_fs_packed_list ["fs"] (Int, Text) -> Bytes, Blocking;
+    rt_fs_packed_metadata ["fs"] (Int, Text) -> Bytes, Blocking;
     rt_fs_walk_dir ["fs"] (Text) -> Bytes, Blocking;
     rt_fs_disk_usage ["fs"] (Text) -> Bytes, Blocking;
     rt_fs_read_bytes ["fs"] (Text) -> Bytes, Blocking;

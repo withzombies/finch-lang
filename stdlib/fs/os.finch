@@ -41,6 +41,17 @@ impl OsFs {
         return unwrapWireVoid(rt_fs_set_permissions(path, mode))
     }
 
+    /// Report capacity and free space on the volume containing `name`.
+    pub func diskUsage(_ name: String) -> Result<DiskUsage, FsError> {
+        let payload = unwrapWirePayload(rt_fs_disk_usage(name))?
+        let reader = bytes.ByteReader.fromBytes(payload)
+        let failure = mapPackErr("truncated disk usage response")
+        let total = Int(reader.readU64BE().mapError(failure)?)
+        let free = Int(reader.readU64BE().mapError(failure)?)
+        let available = Int(reader.readU64BE().mapError(failure)?)
+        return .ok(DiskUsage(totalBytes: total, freeBytes: free, availableBytes: available))
+    }
+
     /// Returns the operating system's default temporary directory path.
     pub func tempDir() -> Result<String, FsError> {
         return unwrapWireString(rt_fs_system_temp_dir())
@@ -84,30 +95,36 @@ pub func decodeWireError(_ wire: [UInt8]) -> FsError {
     return .io(msg)
 }
 
-impl FileSystem for OsFs {
-    func readDirForWalk(_ directory: String) -> Result<[DirEntry], FsError> {
-        decodeListDirWire(rt_fs_walk_dir(directory), baseDir: directory)
-    }
-
-    func openRoot(_ directory: String) -> Result<Root, FsError> {
-        let id = decodeCopyCountWire(rt_fs_open_root(directory))?
-        return .ok(Root(storage: .native(NativeDirectory(id: id))))
-    }
-
-    func diskUsage(_ name: String) -> Result<DiskUsage, FsError> {
-        let payload = unwrapWirePayload(rt_fs_disk_usage(name))?
-        let reader = bytes.ByteReader.fromBytes(payload)
-        let failure = mapPackErr("truncated disk usage response")
-        let total = Int(reader.readU64BE().mapError(failure)?)
-        let free = Int(reader.readU64BE().mapError(failure)?)
-        let available = Int(reader.readU64BE().mapError(failure)?)
-        return .ok(DiskUsage(totalBytes: total, freeBytes: free, availableBytes: available))
-    }
-
+impl ReadableFiles for OsFs {
     func readBytes(_ path: String) -> Result<[UInt8], FsError> {
         return unwrapWirePayload(rt_fs_read_bytes(path))
     }
 
+    func readDir(_ path: String) -> Result<[DirEntry], FsError> {
+        return decodeListDirWire(rt_fs_list_dir(path), baseDir: path)
+    }
+
+    func metadata(_ path: String) -> Result<Metadata, FsError> {
+        return decodeMetadataWire(rt_fs_metadata(path))
+    }
+
+    func symlinkMetadata(_ path: String) -> Result<Metadata, FsError> {
+        return decodeMetadataWire(rt_fs_symlink_metadata(path))
+    }
+
+    func readDirForWalk(_ directory: String) -> Result<[DirEntry], FsError> {
+        decodeListDirWire(rt_fs_walk_dir(directory), baseDir: directory)
+    }
+}
+
+impl RootOpener for OsFs {
+    func openRoot(_ directory: String) -> Result<Root, FsError> {
+        let id = decodeCopyCountWire(rt_fs_open_root(directory))?
+        return .ok(Root(storage: .native(NativeDirectory(id: id))))
+    }
+}
+
+impl FileSystem for OsFs {
     func writeBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
         unwrapWireVoid(rt_fs_write_bytes(path, data))
     }
@@ -122,14 +139,6 @@ impl FileSystem for OsFs {
 
     func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
         unwrapWireVoid(rt_fs_create_file(path, data))
-    }
-
-    func metadata(_ path: String) -> Result<Metadata, FsError> {
-        return decodeMetadataWire(rt_fs_metadata(path))
-    }
-
-    func symlinkMetadata(_ path: String) -> Result<Metadata, FsError> {
-        return decodeMetadataWire(rt_fs_symlink_metadata(path))
     }
 
     func createDir(_ path: String) -> Result<Void, FsError> {
@@ -177,10 +186,6 @@ impl FileSystem for OsFs {
 
     func copyFile(from: String, to: String) -> Result<Int, FsError> {
         return decodeCopyCountWire(rt_fs_copy_file(from, to))
-    }
-
-    func readDir(_ path: String) -> Result<[DirEntry], FsError> {
-        return decodeListDirWire(rt_fs_list_dir(path), baseDir: path)
     }
 }
 
