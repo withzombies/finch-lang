@@ -1,6 +1,6 @@
 # RFC 0045: Smaller traits that compose
 
-**Status:** Proposed. Nothing is built. *Today* describes the compiler at `e79c15fb` (26 December 2026). [RFC 0044 on collections](0044-collections.md) already decided `Lookup`, `Keyed`, `Indexed`, the literal traits, `Addable`, `Container`, and that one `impl` block may hold the methods of supertraits. This RFC covers every other trait, and corrects two points there.
+**Status:** Accepted by Ryan on 26 December 2026, except the change to `Clock` (question 147). Nothing is built. *Today* describes the compiler at `e79c15fb` (26 December 2026). [RFC 0044 on collections](0044-collections.md) already decided `Lookup`, `Keyed`, `Indexed`, the literal traits, `Addable`, `Container`, and that one `impl` block may hold the methods of supertraits. This RFC covers every other trait, and corrects two points there.
 
 ## Summary
 
@@ -94,6 +94,27 @@ pub trait Clock: Send { func nowInstant() -> Instant }
 pub func nowZoned<C: Clock>(using clock: C, in zone: TimeZone) -> Zoned
 ```
 
+**Who uses the zone.** Only `nowZoned`, in `datetime` itself. In `finch-wisps` 37 places take a clock and none asks for its zone. The one part there that needs a zone, the timetable, takes it as an argument: `Timetable.new(queue, in: zone)`.
+
+**Who else keeps a zone in the clock, and why.** Of the libraries we read, two do:
+
+| | The clock gives | Zone |
+| --- | --- | --- |
+| [Noda Time](https://nodatime.org/3.2.x/api/NodaTime.IClock.html) | An instant | A class [`ZonedClock`](https://nodatime.org/3.2.x/api/NodaTime.ZonedClock.html) holds a clock and a zone, "effectively a convenience" |
+| [Kotlin](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.time/-clock/) | An instant | An argument *(from memory)* |
+| [Swift](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0329-clock-instant-duration.md) | An instant, and a sleep | Left to `Calendar` and `TimeZone` |
+| [Java, 2014](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/Clock.html) | An instant and a zone | In the clock |
+| [Java 17](https://bugs.openjdk.org/browse/JDK-8266846) | `InstantSource`, an instant | Added because `Clock` "has two distinct aspects" and users wanted "an interface focussed only on the task of obtaining the current instant" |
+| [.NET 8](https://learn.microsoft.com/en-us/dotnet/api/system.timeprovider) | UTC time, a time stamp and timers | In the provider, with a default: the zone of the machine |
+
+**For the zone in the clock:** one value carries all that a test wants to fix, and nobody forgets the zone. .NET chose it to replace `DateTime.Now`, which is local time. **Against it:** the zone belongs to a user or a setting, and a server has one clock and many zones. With the zone in the clock, a program that forgets to choose gets the zone of the machine, and [`TimeZone.system()`](../../guide/src/stdlib/time.md) answers UTC without a word if it cannot tell. As an argument the choice is written down.
+
+**What it costs.** `nowZoned(using: clock)` gets a second argument, and every clock for tests loses a line. `SystemClock` and `FixedClock` keep their own `nowZoned()`. No `ZonedClock` for now: two arguments do the same, and it can be added without breaking anybody.
+
+**A clock that a test can move.** `finch-wisps` has written the same class three times: an atomic number of milliseconds and `advance`. `FixedClock` cannot do this, because it is a value and the program under test holds a copy. So `datetime` gets `ManualClock`, a shared class with `advance(_: Duration)`.
+
+**Not part of this:** waiting. .NET and Swift let the clock also decide when a sleep ends, so a test need not wait. That is a second ability and would be a trait of its own.
+
 ### Streams
 
 ```finch,ignore
@@ -156,7 +177,7 @@ The only missing trait that we found. 15 types of the library have this method i
 | `io.OpenFile`, `zip.SeekableByteReader` | Merged into `RandomAccess` |
 | `bignum.NumericRing`, `hash.FastHasher64`, `mem.Zeroize`, `mem.BufferPool`, `regex.TextPattern` | Unused: only a few helper functions beside each take one, and only tests and examples call those |
 | `dns.HostResolver` | Unused: no function takes one |
-| `Default` | Question 151 |
+| `Default` | Its one generic function is used only by tests. `Zero` covers numbers |
 
 The functions `encodeWith(x, using: y)`, `digestWith`, `sealWith` and `signWith` go too. Each is a second spelling of a method.
 
@@ -242,7 +263,7 @@ They go into `AGENTS.md`:
 
 1. **The compiler:** rows 1 to 5 above. Row 6 before `Container` is built.
 2. **Numbers and order.** They touch only the prelude, `bignum`, `iter` and the operators.
-3. **`Clock`,** the removals, `Send` where every implementer has it, and the required methods of `SqlExecutor`.
+3. **`Clock`** with `ManualClock` if question 147 is answered with yes, the removals, `Send` where every implementer has it, and the required methods of `SqlExecutor`.
 4. **Streams,** in one commit, because two traits with `close()` would be ambiguous.
 5. **Files,** then `RandomAccess`.
 6. **`SqlReader`** with `executeReturning`.
@@ -252,15 +273,19 @@ Each step can land alone. The authors of `finch-wisps` get a list with each.
 
 ## Unresolved questions
 
-- **144. Should generic code use the total order, so that `nan == nan` and `1.0 < nan` are true there, and no `PartialOrd` exists?** I recommend yes.
-- **145. Should the number traits be the seven above, with `*`, `/` and `%` independent, and `sum()` for every `Zero`?** I recommend yes.
-- **146. Should tuples, `Bool`, optionals and arrays have an order, with `false` and `nil` first, and `sorted(byKey:)`?** I recommend yes.
-- **147. Should `Clock` lose its time zone?** I recommend yes.
-- **148. Should streams and files be split as shown, without `flush`?** I recommend yes.
-- **149. Should `SqlReader` be split off, with `executeReturning`?** I recommend yes.
-- **150. May a trait ask for a property, so that `count` is written the same everywhere?** I recommend yes, before `Container` is built.
-- **151. Should `Default` go too?** Its only generic function is used by nothing but tests. I recommend yes. `Zero` covers numbers.
-- **152. Should the six unused traits and the `...With` functions go, the five others merge, and `FromText` come?** I recommend yes.
+- **147. Should `Clock` give only the instant, with the zone as an argument of `nowZoned`, and the library get a clock that a test can move?** I recommend yes, after the research [above](#clock).
+
+Ryan answered on 26 December 2026:
+
+- **144,** the total order in generic code and no `PartialOrd`: yes.
+- **145,** seven number traits and `sum()`: yes.
+- **146,** an order for tuples, `Bool`, optionals and arrays, and `sorted(byKey:)`: yes.
+- **147,** `Clock` without a zone: "do more research". It is above, and the question is open again.
+- **148,** streams and files split, without `flush`: yes.
+- **149,** `SqlReader` with `executeReturning`: yes.
+- **150,** a trait may ask for a property: yes.
+- **151,** `Default` goes: yes.
+- **152,** five traits merge, six and the `...With` functions go, `FromText` comes: yes.
 
 ## Future possibilities
 
