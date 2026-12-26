@@ -5077,5 +5077,13 @@
     "related": [
       "only a second copy ends"
     ]
+  },
+  {
+    "id": "same-bytes-of-half-the-array",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "array_bytes(&a, width) == array_bytes(&b, width)",
+    "after": "array_bytes(&a, 1) == array_bytes(&b, 1)",
+    "harness": "kani_proofs::text::proof_unicode_units_adapter",
+    "expect": "equal numbers"
   }
 ]
