@@ -6,7 +6,9 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-No question is waiting now.
+## RFC 0044: Collections with a purpose, beside small native ones
+
+- **136. Should all containers share one trait, `Container`, with `count()` to implement and the common methods as defaults, and no traits for changing or looking up?** I recommend yes. [The section](0044-collections.md#one-trait-for-all-of-them) has a program that runs today.
 
 ## Answered lately
 
@@ -16,4 +18,4 @@ Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questi
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
-The next free number is 136.
+The next free number is 137.

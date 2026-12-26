@@ -1,6 +1,6 @@
 # RFC 0044: Collections with a purpose, beside small native ones
 
-**Status:** Accepted by Ryan on 26 December 2026. Nothing is built. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
+**Status:** Accepted by Ryan on 26 December 2026, except the trait `Container` (question 136), which he asked to look into. Nothing is built. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
 
 ## Summary
 
@@ -229,6 +229,45 @@ They are internal. A program sees only the five types.
 - **Memory.** A ring grows by doubling and does not shrink by itself, like an array. A deque does not limit itself. The example above shows the limit.
 - **The short call is the good one.** That is the reason for the native operations.
 
+### One trait for all of them
+
+Five new types would each need `isEmpty`, `toArray`, `map` and the rest. A trait with default methods writes them once. This program compiles today:
+
+```finch
+trait Container: Sequence {
+    func count() -> Int
+    func isEmpty() -> Bool { self.count() == 0 }
+    func toArray() -> [Self.Item] {
+        var out: [Self.Item] = []
+        for item in self { out = out.appending(item) }
+        return out
+    }
+}
+impl<T> Container for [T] { func count() -> Int { self.count } }
+impl<T: Hashable> Container for Set<T> { func count() -> Int { self.count } }
+
+func describe<C: Container>(_ items: C) -> String where C.Item == Int {
+    if items.isEmpty() { "nothing" } else { f"{items.count()} items, {items.toArray().sorted()!r}" }
+}
+
+func main() {
+    print(describe([3, 1]))                      // 2 items, [1, 3]
+    print(describe(Set.from([5])))               // 1 items, [5]
+}
+```
+
+The rules:
+
+1. **A container implements two things:** `iter()` from `Sequence`, and `count()`. A prototype of the deque with only these had all the others.
+2. **It gets** `isEmpty`, `toArray`, `contains`, `first(where:)`, `allSatisfy`, `forEach`, `map`, `filter`, `compactMap` and `reduce`. The three that give items return an array, as those of arrays do. A type can replace one by a faster version, as `OrderedSet` does with `contains`.
+3. **The new types, `[T]`, `Set<T>` and `[K: V]` implement it.** The native types keep their own methods and pay nothing. Items of a dictionary are pairs.
+4. **`Sequence` already gives** `for`, `streams.chain`, the functions of `ranges` and everything else that takes an `Iterable`. A parameter that is only read once should ask for `Iterable`, and for `Container` only if it needs the number of items or reads them twice.
+5. **The other promises are the usual traits,** each if the items allow it: `Equatable`, `Hashable`, `Debug`, `Default`, `Send`, and `Encode` as listed above.
+
+**There is no trait for changing.** `appending`, `inserting` and `adding` mean different things for a deque, a set and a priority queue, and a function that takes any of them could not say what it does. There is none for looking up a key either: a dictionary gives an optional and a `DefaultDict` a value. No function in `finch-wisps` is generic over a sequence today, so more traits would be guesses. A program can define its own for these types, because [whoever owns the trait may implement it](../../guide/src/traits-and-generics.md).
+
+A trial with `appending` in a trait for arrays was refused with `E0272`: the compiler did not see that the item of `[T]` is `T`. That is a gap to repair, whether or not we want such a trait.
+
 ### Small additions to the native types
 
 - **`a.merging(b) { old, new in old + new }`** decides for each key in both. The closure runs once for each such key, on the task of the caller, with the value of `a` first. Without it `b` wins, as today. Accepted by Ryan on 26 December 2026 ("yeah probably").
@@ -273,6 +312,10 @@ They are internal. A program sees only the five types.
 | **Python** | [`defaultdict`](https://docs.python.org/3/library/collections.html#collections.defaultdict) calls a function for a missing key, and the value "is inserted in the dictionary". `get` ignores it. `Counter` gives 0 and [`deque`](https://docs.python.org/3/library/collections.html#collections.deque) can limit its length. Taking from the front of a list costs "`O(n)` memory movement" | The names people know. Reading must not insert, and all ways to read must agree. |
 | **Python**, dictionaries | They [keep the order of insertion](https://docs.python.org/3/library/stdtypes.html#dict), and `OrderedDict` has ["become less important"](https://docs.python.org/3/library/collections.html#collections.OrderedDict) | The opposite choice. It is pleasant, and every dictionary carries it. |
 | **Swift** | Array, set and dictionary in the language. [`Deque`, `Heap` and ordered types](https://github.com/apple/swift-collections) in a package, the deque as a ring buffer with value semantics | The same three needs, and the same structure for a deque. |
+| **Python**, traits | [`collections.abc`](https://docs.python.org/3/library/collections.abc.html) lists what each kind of collection must have and what it then gets. A `Sequence` with two methods gets five more | The model for `Container`. Python also has traits for changing, which we leave out. |
+| **Swift**, traits | `Sequence`, `Collection` and several below it. One of its authors [regrets `Sequence`](https://belkadan.com/blog/2021/08/Swift-Regret-Sequence/), which is the base and also what `for` uses: "It's not good at either of those things" | Our split is already there: a `Cursor` moves, a `Sequence` opens one. `Container` adds that it can be read again and has a size. |
+| **Rust**, traits | [Removed its collection traits](https://rust-lang.github.io/rfcs/0235-collections-conventions.html) before version 1: they were "anemic" beside the methods of the types, and "a trait is 'forever'" | The strongest reason for one small trait and not five. The methods here are defaults and not a second, smaller list. |
+| **Scala**, traits | Version 2.13 rebuilt its collections and [removed `CanBuildFrom`](https://www.scala-lang.org/blog/2018/06/13/scala-213-collections.html), which let `map` give back the same kind of collection | `map` gives an array. Whoever wants a deque says so. |
 | **Go**, order | Since version 1 the order is ["defined to be unpredictable, even if the same loop is run multiple times"](https://go.dev/doc/go1#iteration), because tests passed "on one machine but break on another" | The reason for the changing order here, in their words. |
 | **Swift**, order | A ["per-execution random seed"](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0206-hashable-enhancements.md), and [`SWIFT_DETERMINISTIC_HASHING`](https://forums.swift.org/t/psa-the-stdlib-now-uses-randomly-seeded-hash-values/10789) turns it off | Random by default, with a way to repeat a run. |
 | **Rust and Python**, seeds | Rust's is ["randomly seeded"](https://doc.rust-lang.org/std/collections/struct.HashMap.html) against attacks with chosen keys. Python's [text hashes](https://docs.python.org/3/using/cmdline.html#cmdoption-R) too, for "protection against a denial-of-service" | A fixed seed is the exception today, and we have it. |
@@ -287,6 +330,7 @@ They are internal. A program sees only the five types.
 - **Results** against a simple model, with random operations: an array for the deque, a sorted array for the queue, a plain dictionary for the default. In debug and release, with numbers, texts, class instances and optionals.
 - **Copies:** after `b = a`, a change to `a` leaves `b` alone, for each operation.
 - **Growth:** every operation in a loop on a local variable, a field and an entry, at two sizes, for numbers **and class instances**. Twice the work may cost at most 2.5 times the instructions. **A type that fails this does not land.**
+- **`Container`:** one test runs the same checks on every type that implements it, against the array of its items.
 - **Order:** the program above gives different orders in debug, in release and after an edit, and the same order twice in one debug build. The same source gives the same debug binary twice. The tests of the standard library, the examples and `finch-wisps` pass with 20 different seeds. This will find tests that rely on the order today.
 - **Unsafe code:** proofs for the ring at the wrap and while it grows, with a mutation for each, and Miri with both borrow models.
 - **Lost items:** objects with a `drop` method are each released once.
@@ -295,7 +339,7 @@ They are internal. A program sees only the five types.
 
 1. **Small additions:** `merging` with a rule, `Set.filter`, `min` and `max`. Remove `Stack`, `Counter`, `MultiMap` and the doubled functions.
 2. **The changing order.** Early, because every later test then runs with it. Repair the tests that it breaks.
-3. **`DefaultDict`,** over the existing update of an entry. Then look at the single lookup.
+3. **`Container`,** if question 136 is answered with yes, and **`DefaultDict`** over the existing update of an entry. Then look at the single lookup.
 4. **`Deque`** with its native ring. Remove `Queue` and `mem.RingBuffer`, and tell the authors of `finch-wisps` which places can use it.
 5. **`OrderedDict` and `OrderedSet`.** The TOML module uses the first.
 6. **`PriorityQueue`.** Last, because no program here needs one yet.
@@ -304,7 +348,9 @@ Each step can land alone and updates the guide, the reference and the skill for 
 
 ## Unresolved questions
 
-None. Ryan answered on 26 December 2026:
+- **136. Should all containers share one trait, `Container`, with `count()` to implement and the common methods as defaults, and no traits for changing or looking up?** I recommend yes.
+
+Ryan answered on 26 December 2026:
 
 - **129,** the three types with named operations: yes.
 - **130,** removing `Queue`, `Stack`, `Counter`, `MultiMap` and `mem.RingBuffer`: yes.
