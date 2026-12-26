@@ -20,6 +20,10 @@ The background is in [the RFC](0047-test-support.md).
 - **167. Should an unexpected call of the library's doubles end the test, and no longer return an error?** I recommend yes.
 - **168. Should `testing.forAll` come with a fixed seed, as the last step?** I recommend yes. Leaving it out costs the least of all.
 
+## Without an RFC
+
+- **169. Should `Duration.milliseconds(-5)` stop the program, and no longer give zero?** I recommend yes, for all factories and for a negative factor. A `Duration` stays nonnegative. Zero hides a mistake: a test of `finch-wisps` moved its clock back by 1,000 seconds, and nothing happened. A program that works out a difference and wants at least zero writes `max(0, n)`. `clock.set(to:)` moves a clock back.
+
 ## Answered lately
 
 Questions 144 to 153 of [RFC 0045](0045-smaller-traits.md#unresolved-questions) were answered on 26 December 2026.
