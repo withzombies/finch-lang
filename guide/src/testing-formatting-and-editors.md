@@ -783,6 +783,7 @@ Run `finch test` after editing.
 | `L0030` | `collection-copied-through-variable` | A collection is changed in a variable while its old place still holds it. |
 | `L0031` | `operator-not-arithmetic` | The method behind `+`, `-`, `*`, `/` or `%` joins what both sides hold in a type with more signs than `+`, never reads its other side or always stops the program. See [arithmetic operators](traits-and-generics.md#arithmetic-operators). |
 | `L0032` | `guard-that-fails-a-test` | A `guard` whose `else` only has `#expect(false)` and leaves. [`#require`](#a-step-that-has-to-work) says what was missing. |
+| `L0033` | `collection-read-after-change` | A collection is changed while its old value is needed later, which [copies it](strings-and-collections.md#updating-a-collection-in-place). Checked in loops and in methods that return their own type. |
 
 ### Adding a missing `.some`
 

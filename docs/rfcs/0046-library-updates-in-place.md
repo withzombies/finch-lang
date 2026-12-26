@@ -1,6 +1,6 @@
 # RFC 0046: A method of a library type changes its value in place
 
-**Status:** Accepted by Ryan on 26 December 2026. Being built on the branch `wip/hand-over`: steps 1 and 2 of the [plan](#plan) are done. A prototype is on the branch `wip/updates-in-place` and must not land as it is. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
+**Status:** Accepted by Ryan on 26 December 2026. Being built on the branch `wip/hand-over`: steps 1 to 4 of the [plan](#plan) are done. A prototype is on the branch `wip/updates-in-place` and must not land as it is. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
 
 ## Summary
 
@@ -101,7 +101,7 @@ log(f"{self.cards.count} before")        // needs the old array, so the line abo
 ```
 
 ```text
-warning[L0032]: `self.cards` is copied here
+warning[L0033]: `self.cards` is copied here
   --> deck.finch:5:21
    |
  5 |         let cards = self.cards.removingLast()
@@ -219,15 +219,17 @@ Today `page` keeps the token until the assignment, so the log says `still in the
 
 > `x = x.method(...)` copies no collection inside `x` if `x` is a local variable, nobody else holds the collection, no function on the way reads its old value after changing it, and `x` holds at most 16 collections directly.
 
+One exception was known from the prototype. A named variable in the method, such as `let room = self.withRoom()`, keeps a value with a visible end until its block ends, and the next change of it copies. The guide says so next to the promise.
+
 This is a promise of the language and not an optimization that may come and go. The tests hold each form of the table to it, in debug and in release. For fields of objects the promise adds "and the method is quiet".
 
 ### How a copy is shown
 
-1. **A lint, `L0032`,** in the method: a collection is changed while its old value is read later, or was read into a variable before a branch that does not need it. The compiler knows the later read and names it. It works for every type, and `L0029` and `L0030` can use the same facts.
+1. **A lint, `L0033`,** in the method: a collection is changed while its old value is read later, or was read into a variable before a branch that does not need it. The compiler knows the later read and names it. It works for every type, and `L0029` and `L0030` can use the same facts.
 2. **The same at a call:** the field is not handed over because the method reads it, waits or calls a closure. The message names that line.
 3. **`testing.expectInPlace { ... }`** counts the items that the task copied because a buffer had a second owner. Growing an array does not count. This catches what no analysis can: a second owner that exists only at run time.
 
-The lint warns only in loops, or if the method belongs to a type that implements `Keyed`, `Indexed` or `Container`. One copy of a small list is no fault.
+The lint warns only in loops, and in methods that return their own type, as every update of a container does. One copy of a small list is no fault. It looks at a part of a value and at `self`. A loop such as `for item in more { all += [prefix.appending(item)] }` makes several new values from one variable and needs its copies. We ran it on the standard library, the examples and an application of 466 files, and every report about a whole variable was of this kind. The second point comes with step 5.
 
 ### For the whole machine
 
@@ -368,7 +370,7 @@ Each step can land alone. The smallest useful one comes first.
 1. *Done.* **Ask precisely whether an object's end can be seen.** A named variable is treated as if every class had a `drop` method. The precise answer [exists since RFC 0027](../../crates/finch-mir/src/ir/release.rs) and is not used here. One line, and it repairs cause B for all classes without `drop` or `weak`. Go on if all drop tests stay as they are, and if `actor_withdraw`, `stream_drain` and `lent_recursion` turn out not to be slower because of it. (They only lose counts, seen in their intermediate code. Two of them run until a deadline, so their instructions say nothing.)
 2. *Done.* **The statement for an emptied field, its check in the verifier, and step A.** This repairs every form on a local variable, for items without `drop`, and `collections.Queue`.
 3. *Done.* **Step B for local variables,** with their elements and entries. It adds items with `drop`, and makes `updating` in plain Finch possible. Needs question 154. Step 3 also covers a value under a lock.
-4. **The lint and `testing.expectInPlace`.** After this the promise goes into the guide, and the list of exceptions under *Strings and collections* gets shorter.
+4. *Done.* **The lint and `testing.expectInPlace`.** After this the promise goes into the guide, and the list of exceptions under *Strings and collections* gets shorter.
 5. **Step B for fields of objects,** with quiet functions. Needs questions 155 and 158. The guide has a workaround until then: read the value, store an empty one, change it, store it.
 6. **Step C,** together with `Keyed` and `Indexed` of RFC 0044. Then `Deque`, `PriorityQueue`, `DefaultDict` and the ordered types can be plain Finch. Each has to pass the growth test. If one does not, it gets a native operation as RFC 0044 planned.
 

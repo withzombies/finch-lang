@@ -6,6 +6,7 @@ pub(crate) mod collection_copies;
 pub(crate) mod control_flow;
 pub(crate) mod file_length;
 pub(crate) mod imports;
+pub(crate) mod later_reads;
 pub(crate) mod loops;
 pub(crate) mod matches;
 pub(crate) mod mutability;
@@ -223,12 +224,15 @@ pub(crate) fn run_hir_body_passes(
     let check_l27 = ctx.config.is_enabled(LintCode::L0027);
     let check_l30 = ctx.config.is_enabled(LintCode::L0030);
     let perf = perf_and_concurrency::PerfTables::new(modules, exit_summaries, ctx.config);
-    let copies = ctx
-        .config
-        .is_enabled(LintCode::L0029)
-        .then(|| collection_copies::Program::new(modules, conformances));
+    let check_l29 = ctx.config.is_enabled(LintCode::L0029);
+    let check_l33 = ctx.config.is_enabled(LintCode::L0033);
+    let copies =
+        (check_l29 || check_l33).then(|| collection_copies::Program::new(modules, conformances));
 
     ctx.for_each_body(modules, |func, body, ctx| {
+        if check_l33 && let Some(program) = &copies {
+            later_reads::check_body(program, func, body, ctx);
+        }
         let mut mutability = check_l1.then(|| mutability::MutabilityCollector::new(&func.locals));
         let mut tuples = check_l16.then(|| tuples::TupleUses::new(&func.locals));
         let mut swaps = statements::StatementSwaps::default();
@@ -249,7 +253,7 @@ pub(crate) fn run_hir_body_passes(
                 check_variable_copies: check_l30,
                 status: status.as_mut(),
                 perf: perf.as_ref(),
-                copies: copies.as_ref(),
+                copies: copies.as_ref().filter(|_| check_l29),
                 par_inits: &mut par_inits,
                 loop_depth: 0,
                 closure_depth: 0,

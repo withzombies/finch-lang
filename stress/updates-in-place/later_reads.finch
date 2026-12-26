@@ -1,0 +1,124 @@
+// Methods for `L0033`. A line that ends with `copies` makes a copy, because a
+// later line needs the old value. No other line does. `lint.py` runs each
+// method and checks that this is so.
+struct Part { let list: [Int]; let name: String = "" }
+impl Part {
+    func adding(_ n: Int) -> Part {
+        let list = self.list.appending(n)
+        return self.copy(list: list)
+    }
+}
+struct Bag { let items: [Int]; let names: [String: Int]; let seen: Set<Int>; let part: Part; let tag: Int = 0 }
+func size(_ bag: Bag) -> Int { bag.items.count + bag.part.list.count }
+
+impl Bag {
+    // The old value is read after the change.
+    func countsLater(_ n: Int) -> Bag {
+        let items = self.items.appending(n) // copies
+        return self.copy(items: items, tag: self.items.count)
+    }
+    func countsBefore(_ n: Int) -> Bag {
+        let tag = self.items.count
+        let items = self.items.appending(n)
+        return self.copy(items: items, tag: tag)
+    }
+    func countsInArgument(_ n: Int) -> Bag {
+        let items = self.items.appending(self.items.count + n)
+        return self.copy(items: items)
+    }
+    func readsAllLater(_ n: Int) -> Bag {
+        let items = self.items.appending(n) // copies
+        return Bag(items: items, names: self.names, seen: self.seen, part: self.part, tag: size(self))
+    }
+    func readsAnotherPart(_ n: Int) -> Bag {
+        let items = self.items.appending(n)
+        return self.copy(items: items, tag: self.names.count + self.seen.count)
+    }
+    func dictionary(_ n: Int) -> Bag {
+        let names = self.names.inserting(n, forKey: "b") // copies
+        return self.copy(names: names, tag: self.names["a"] ?? 0)
+    }
+    func set(_ n: Int) -> Bag {
+        let seen = self.seen.inserting(n) // copies
+        return self.copy(seen: seen, tag: if self.seen.contains(n) { 1 } else { 2 })
+    }
+    func inside(_ n: Int) -> Bag {
+        let part = self.part.adding(n) // copies
+        return self.copy(part: part, tag: self.part.list.count)
+    }
+    func throughAMethod(_ n: Int) -> Bag {
+        let next = self.countsBefore(n) // copies
+        return next.copy(tag: self.part.list.count)
+    }
+    func insideOnce(_ n: Int) -> Bag {
+        let part = self.part.adding(self.part.list.count + n)
+        return self.copy(part: part)
+    }
+
+    // Another way out needs the value as it was.
+    func leavesLate(_ n: Int) -> Bag {
+        var items = self.items
+        if self.tag == 0 && n > 100 { return self }
+        items = items.appending(n) // copies
+        return self.copy(items: items)
+    }
+    func leavesEarly(_ n: Int) -> Bag {
+        if self.tag == 0 && n > 100 { return self }
+        var items = self.items
+        items = items.appending(n)
+        return self.copy(items: items)
+    }
+    func branches(_ n: Int) -> Bag {
+        let items = self.items.appending(n) // copies
+        if n > 100 { return self }
+        return self.copy(items: items)
+    }
+    func eachBranch(_ n: Int) -> Bag {
+        if n > 100 { return self.copy(items: self.items.removingLast()) }
+        return self.copy(items: self.items.appending(n), tag: self.tag + 1)
+    }
+
+    // Variables, elements and loops.
+    func variable(_ n: Int) -> Bag {
+        var items = self.items
+        items[0] = n // copies
+        items = items.appending(n)
+        return self.copy(items: items, tag: self.items[0])
+    }
+    func loops(_ n: Int) -> Bag {
+        var items = self.items
+        for i in 0..<3 { items = items.appending(i + n) }
+        return self.copy(items: items)
+    }
+    func loopsOver(_ n: Int) -> Bag {
+        var items = self.items
+        for i in self.items { items = items.appending(i + n) } // copies
+        return self.copy(items: items)
+    }
+    func stores(_ n: Int) -> Bag {
+        var items = self.items
+        items = items.appending(n)
+        var other = items
+        items = []
+        other = other.appending(n)
+        return self.copy(items: other, tag: items.count)
+    }
+}
+
+// A free function counts in a loop. The copies are made once in each round.
+func rounds(_ bag: Bag) -> Int {
+    var total = 0
+    for n in 0..<3 {
+        let longer = bag.items.appending(n) // copies
+        total += longer.count + bag.items.count
+    }
+    return total
+}
+func building(_ bag: Bag) -> Int {
+    var items = bag.items
+    for n in 0..<3 {
+        let last = items.count
+        items = items.appending(n + last)
+    }
+    return items.count
+}

@@ -1,5 +1,6 @@
 # Random methods that replace their receiver, in random places. The output of
-# the unmodified compiler is the expected one.
+# the unmodified compiler is the expected one. Half of the programs count the
+# ends of their items. Where an item ends may differ, but each ends once.
 import random,subprocess,sys,os,tempfile
 from concurrent.futures import ThreadPoolExecutor
 B,T,first,count=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4])
@@ -90,6 +91,13 @@ def gen(seed):
     fn=fn.replace("    var pair = (Box(), 1)\n","")
     src+="class Log { var all: [Box] = [] }\nimpl Log { func add(_ b: Box) { self.all = self.all.appending(b) } }\n"+fn
     src+='func main() {\n    let shop = Shop(box: Box())\n    let kept = Log()\n    print(f"{run(shop, kept)!r}")\n    print(show(shop.box))\n    for b in kept.all { print(show(b)) }\n}\n'
+    # A mutex, whose methods take a `Seen` of their own.
+    if ok:
+        lock="".join(f"        guarded.withLock {{ v in (v.{r.choice(ok)}(i, Seen(shop: Shop(box: Box()))), {r.choice(['()','i','v.a.count'])}) }}\n" for _ in range(2)).replace("        guarded","        _ = guarded")
+        src=src.replace("    for i in 0..<9 {\n",f"    let guarded = Mutex(Box())\n    for i in 0..<9 {{\n{lock}        print(show(guarded.read()))\n",1)
+    if seed%2:
+        src=src.replace("class Item { let n: Int }","let ended = Atomic(0)\nclass Item { let n: Int }\nimpl Drop for Item { func drop() { _ = ended.add(self.n * self.n + 1) } }",1)
+        src=src.replace("func main() {","func all() {",1)+"func main() {\n    all()\n    print(ended.read())\n}\n"
     return src
 def one(seed):
     d=tempfile.mkdtemp(prefix="uipfuzz"); f=d+"/p.finch"; open(f,"w").write(gen(seed)); res=[]

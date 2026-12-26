@@ -8,8 +8,8 @@
 //! - Handwritten hashing or equality of a key can read the variable.
 //! - Merging a dictionary can release any number of class instances, and a
 //!   `drop` can read the variable.
-//! - A call that its caller cannot evaluate itself runs while the variable
-//!   still holds the collection.
+//! - A call that its caller cannot evaluate itself runs while a field of an
+//!   object still holds the collection. A local variable gives it up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,10 +68,25 @@ enum Copies<'a> {
     Function(&'a HirFunction),
 }
 
-/// The last use of a plain local moves its value. Any other place still
-/// holds the value while the next one is evaluated.
-fn holds_value(place: &Source) -> bool {
-    !place.path.is_empty()
+/// What keeps the old value while the next one is evaluated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// The last use of a plain local moves its value.
+    Nobody,
+    /// A part of a local, which gives it up to a call that returns the next one.
+    Variable,
+    /// A field that others can reach.
+    Object,
+}
+
+impl Holder {
+    fn of(place: &Source) -> Self {
+        match (place.in_class, place.path.is_empty()) {
+            (true, _) => Self::Object,
+            (false, false) => Self::Variable,
+            (false, true) => Self::Nobody,
+        }
+    }
 }
 
 impl<'a> Program<'a> {
@@ -143,17 +158,17 @@ impl<'a> Program<'a> {
     }
 
     /// Why evaluating `value` copies the collection it takes from `target`.
-    /// `held` tells whether that place still holds it at the same time, and
+    /// `holder` tells what still holds it at the same time, and
     /// `depth` counts the calls whose bodies the caller evaluates.
     fn copies(
         &self,
         target: &Source,
-        held: bool,
+        holder: Holder,
         value: &HirExpr,
         depth: usize,
     ) -> Option<Copies<'a>> {
         if let Some(update) = update(value) {
-            if !held || place(update.receiver).as_ref() != Some(target) {
+            if holder == Holder::Nobody || place(update.receiver).as_ref() != Some(target) {
                 return None;
             }
             return self.keeps_old(update.kind, &update.receiver.ty);
@@ -164,7 +179,11 @@ impl<'a> Program<'a> {
                 return None;
             }
             return whole.parts.iter().find_map(|(index, part)| {
-                self.copies(&target.clone().part(*index, false), true, part, depth)
+                let holder = match holder {
+                    Holder::Object => Holder::Object,
+                    _ => Holder::Variable,
+                };
+                self.copies(&target.clone().part(*index, false), holder, part, depth)
             });
         }
         let function = self.called(value)?;
@@ -176,9 +195,9 @@ impl<'a> Program<'a> {
             !wanted.is_noncopyable() && (wanted.mentions_param() || *wanted == arg.ty)
         };
         if let Some(inner) = expansion(value, function, depth, self, passes_unchanged) {
-            return self.copies(&Source::local(param), held, inner.body, depth + 1);
+            return self.copies(&Source::local(param), holder, inner.body, depth + 1);
         }
-        (held && self.updates_part(function, param, &mut BTreeSet::new()))
+        (holder == Holder::Object && self.updates_part(function, param, &mut BTreeSet::new()))
             .then_some(Copies::Function(function))
     }
 
@@ -206,6 +225,21 @@ impl<'a> Program<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The input of a call whose collections the function changes, if it gives
+    /// back a value of the same type.
+    pub(crate) fn updated_input<'e>(&self, call: &'e HirExpr) -> Option<&'e HirExpr> {
+        let function = self.called(call)?;
+        let mut inputs = input_names(function).zip(call_inputs(call));
+        let found = inputs.find(|(param, input)| {
+            input.ty == call.ty && self.updates_part(function, *param, &mut BTreeSet::new())
+        });
+        found.map(|(_, input)| input)
+    }
+
+    pub(crate) fn field_count(&self, ty: &Ty) -> Option<usize> {
+        Some(self.structs.get(&ty.nominal_def()?)?.fields.len())
     }
 
     /// Whether the body updates a collection that `param` is or contains, or
@@ -280,10 +314,10 @@ pub(crate) fn check_loop_statement(
     let Some(stored) = stored else { return };
     let copies = match target {
         // `self.map[key] = value` is an insertion.
-        HirAssignTarget::Index { receiver, .. } => holds_value(&stored)
+        HirAssignTarget::Index { receiver, .. } => (Holder::of(&stored) != Holder::Nobody)
             .then(|| program.keeps_old(UpdateKind::DictInsert, &receiver.ty))
             .flatten(),
-        _ => program.copies(&stored, holds_value(&stored), value, 0),
+        _ => program.copies(&stored, Holder::of(&stored), value, 0),
     };
     let (message, help) = match copies {
         None => return,

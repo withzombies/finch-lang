@@ -357,6 +357,7 @@ fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
         "func f(_ shop: Shop) { for i in 0..<9 { shop.byId = shop.byId.inserting(Item(id: i), forKey: i) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.text += \"x\"  shop.text = f\"{shop.text}{i}\" } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.order = Order(items: shop.order.items.appending(i), own: shop.order.own, keys: shop.order.keys) } }",
+        "func f(_ start: Order) -> Int { var pair = (1, start)  for i in 0..<9 { pair = (i, pair.1.logged(i)) }  return pair.0 }",
         "func f() -> Int { var own: Set<Own> = Set()  for i in 0..<9 { own = owned(own, i) }  return own.count }",
         "func f(_ start: Order) -> Order { var order = start  for i in 0..<9 { order = order.logged(i) }  return order }",
         "func f() -> Int { var own: Set<Own> = Set()  for i in 0..<9 { own = own.inserting(Own(n: i)) }  return own.count }",

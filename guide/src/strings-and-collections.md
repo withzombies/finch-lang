@@ -185,6 +185,8 @@ assert(snapshot.count == 2)
 assert(tags.count == 3)
 ```
 
+### Updating a collection in place
+
 Assigning the result back to where the value came from, as in
 `self.tags = self.tags.appending(tag)`, updates the storage in place if
 nothing else holds it. This covers
@@ -235,11 +237,72 @@ assert(latest.1 == [0, 1, 2] && draft == .some([0, 1, 2]))
 ```
 
 Assign the update itself, or put it in a tuple, an initializer, `copy` or an
-enum case, as above. A function works as well, like `adding`, if its whole
-body is one expression that returns the updated value and has no `if`, `match`
-or closure. It can be a free function, a static function or a method of a
-struct, an enum or a class, and it can call another such function. Finch
-follows up to four calls inside each other.
+enum case, as above.
+
+#### Methods of your own types
+
+`x = x.method(...)` hands the value to the method, which can then change the
+collections inside in place. Write the method as you like, with variables,
+branches, loops, early returns and `?`:
+
+```finch
+struct Deck { let cards: [Int]; let dealt: Int = 0 }
+impl Deck {
+    func dealing() -> Deck {
+        if self.cards.isEmpty { return self }
+        let cards = self.cards.removingLast()
+        return self.copy(cards: cards, dealt: self.dealt + 1)
+    }
+}
+var deck = Deck(cards: [3, 1, 2])
+for _ in 0..<5 { deck = deck.dealing() }
+assert(deck.cards == [] && deck.dealt == 3)
+```
+
+This is a promise. No collection in `x` is copied if
+
+- `x` is a local variable, or an element or entry in one,
+- nothing else holds the collection,
+- no function on the way needs its old value after changing it, and
+- `x` holds at most 16 collections directly.
+
+Values with a `drop` method and others whose end a program can see have one
+more condition: the method gives them no name of their own. See [what still
+copies](#what-still-copies).
+
+The third condition is the one to watch. This method copies on every call,
+and `finch lint` reports it as `L0033`:
+
+```finch
+struct Hand { let cards: [Int]; let left: Int = 0 }
+impl Hand {
+    func dealing() -> Hand {
+        // finch-lint: allow(L0033)
+        let cards = self.cards.removingLast()
+        // The line above has to keep the old array for this one.
+        return self.copy(cards: cards, left: self.cards.count - 1)
+    }
+}
+assert(Hand(cards: [1, 2]).dealing().left == 1)
+```
+
+Read `self.cards.count` into a variable before the change. A variable made
+before a branch that returns `self` has the same effect, so make it inside the
+branch that changes it. The lint looks at methods that return their own type,
+and at loops. A second owner exists only at run time, so check for it with
+[`testing.expectInPlace`](testing-formatting-and-editors.md#updates-in-place).
+
+A class instance that the method removes from the value ends in the method,
+not after the assignment. Its `drop` method runs there.
+
+A field of a class or an actor keeps its value until the method returns,
+because others can read it. It is updated in place only if the whole body of
+the function is one expression that returns the updated value and has no `if`,
+`match` or closure, like `adding` above. The function can be free, static or a
+method, and can call another such function. Finch follows up to four calls
+inside each other. A variable that a closure changes counts as such a field.
+
+#### Values under a lock
 
 A value in a `Mutex` is updated in place too, if the closure given to
 `withLock` or `sync.withLocks` returns the update.
@@ -256,53 +319,56 @@ assert(isNew && visits.read().count == 1)
 The tuple can also be the value of a branch of an `if` or `match` that ends the
 closure. The reply can read the old value, as in
 `{ v in (v.appending(1), v.count) }`, but a reply that is the old collection
-needs a copy. These also cost a copy:
+needs a copy.
+
+The update can be a call of your own method too, as in
+`{ deck in (deck.dealing(), true) }`, if the method surely comes back. It must
+not wait or call a closure or a trait object. A cancelled task finishes this
+call before it stops. These also cost a copy:
 
 - The closure stores the new collection in a local variable before it returns.
+- The reply reads the old value after a call of your own method.
+- The closure returns a chain of your own methods, as in `deck.dealing().dealing()`.
 - The call passes a stored function or closure instead of a closure written there.
 - The closure starts a `par let` child in the block that returns the tuple.
+
+#### What still copies
 
 Finch copies the collection if its old value could still be read during the
 update. That happens in these cases:
 
-- Another variable or a closure still holds the old value. A `match` holds the
-  value it inspects until the arm ends, so use `if let` to update an optional.
-- The collection contains instances whose end the program can see, and `if let`
-  or a `case` gave it a name. That is an instance with a `drop` method, one that
+- Another variable or a closure still holds the old value. This includes the
+  name that `if let` or `match` gives to it. A built-in update or a function of
+  one expression still works there. For other methods use `??`, as in
+  `draft = .some((draft ?? start).dealing())`.
+- The collection contains instances whose end the program can see, and it is
+  part of a named variable. That is an instance with a `drop` method, one that
   a `weak` reference watches, a closure, a trait object or a handle. A name
-  keeps these until the end of its scope. Use `??` instead, as in
-  `draft = .some((draft ?? []).appending(item))`. For the same reason
-  `page = page.adding(item)` copies if `page` is a local variable with such
-  instances and the method has a longer body. A field or a `Mutex` with a
-  method of one expression does not copy.
-- An `if` or `match` expression chooses the new value of a field, element or
-  entry, and the value contains an instance with a `drop` method, a closure,
-  a trait object or a handle such as `Socket`. Use an `if`
-  or `match` statement with an assignment in each branch that changes the value.
+  keeps these until the end of its scope, unless `x = x.method(...)` replaces
+  the whole value. So `if let` and `let next = self.adding(item)` copy at the
+  next change. Use `??` with a built-in update, or return the update directly.
+- An `if` or `match` expression chooses the new value, and the value contains
+  such an instance. Use an `if` or `match` statement with an assignment in each
+  branch that changes the value.
 - Something uses the result of `Mutex.update`, which is the previous value.
   `m.update { v in v.appending(1) }` as a statement updates in place, unless the
-  value contains an instance with a `drop` method, a closure, a trait object or a
-  handle. Use `withLock`, which updates these in place too.
-- One assignment updates several places, as in
+  value contains such an instance. Use `withLock`, which updates these in place
+  too.
+- One assignment updates several fields, as in
   `(shop.items, shop.names) = (…)`. Write one assignment for each.
 - The update is an argument of another update, as in
-  `shop.map = shop.map.inserting(shop.map.get("a", default: []).appending(1), forKey: "a")`.
-  Assign the entry with a subscript, `shop.map["a"] = …`.
-- One of your functions gets the result of another one, as in
-  `shop.order = shop.order.adding(1).adding(2)`. Write one assignment for each.
-  A chain of built-in updates, as in `items.appending(1).appending(2)`, is fine.
-- The new value of a field, element or entry comes from a trait method, an
-  actor method or a function with a longer body. Read the old value into a
-  variable, store an empty collection in its place, change the variable and
-  store it.
-- The keys of a dictionary or set have a handwritten `Hashable` or
-  `Equatable`, and the collection is neither a local variable nor the result of
-  a closure for `withLock` or `update`. Keys that
-  request both in their header, as in `struct Key: Equatable, Hashable`, avoid
-  the copy.
-- `merging` into a field, element or entry copies a dictionary whose values are,
-  or contain, class instances, whatever its keys are. Assign the entries with a
-  subscript instead.
+  `map = map.inserting(map.get("a", default: []).appending(1), forKey: "a")`.
+  Assign the entry with a subscript, `map["a"] = …`.
+- The keys of a dictionary or set in a field, element or entry have a
+  handwritten `Hashable` or `Equatable`. Keys that request both in their
+  header, as in `struct Key: Equatable, Hashable`, avoid the copy.
+- `merging` into a field, element, entry or `Mutex` copies a dictionary whose
+  values are, or contain, class instances, whatever its keys are. Assign the
+  entries with a subscript instead.
+- A field of a class or actor gets its new value from a trait method, an actor
+  method, a function with a longer body or a chain such as
+  `shop.order.adding(1).adding(2)`. Read the old value into a variable, store
+  an empty one in its place, change the variable and store it.
 
 `finch lint` reports the last three cases in a loop as `L0029` when the old
 value is in a field. It does not report array elements or dictionary entries.
