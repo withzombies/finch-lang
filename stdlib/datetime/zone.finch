@@ -133,17 +133,16 @@ impl TimeZone {
         return TimeZone.parseTzif(payload, name: name, custom: false)
     }
 
-    /// Detects and loads the host system's local IANA time zone, falling back to `TimeZone.utc()`.
-    pub static func system() -> TimeZone {
+    /// Loads the time zone that the machine is set to, from `TZ` or `/etc/localtime`.
+    /// A setting that names no known zone is an error with that setting. Without any
+    /// setting the zone is UTC, as Unix defines it.
+    pub static func system() -> Result<TimeZone, DateTimeError> {
         let wire = rt_datetime_system_tz()
-        if wire.count <= 1 || Int(wire[0]) != 1 {
-            return TimeZone.utc()
+        if wire.isEmpty || Int(wire[0]) != 1 {
+            return .err(.unknownTimeZone(String.fromUtf8Lossy(wire.dropFirst(2))))
         }
-        let tzName = asciiBytesToString(wire.slice(1..<wire.count))
-        if tzName == "UTC" || tzName.isEmpty {
-            return TimeZone.utc()
-        }
-        return TimeZone.iana(tzName).ok() ?? TimeZone.utc()
+        let name = asciiBytesToString(wire.dropFirst())
+        return if name == "UTC" { .ok(TimeZone.utc()) } else { TimeZone.iana(name) }
     }
 
     /// Returns the canonical identifier for this time zone (IANA name, `"UTC"`, or ISO offset).

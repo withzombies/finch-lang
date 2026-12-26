@@ -32,14 +32,10 @@ pub struct Zoned: Equatable, Debug {
 }
 
 impl Zoned {
-    /// Returns the current wall-clock time in the host system's local time zone.
-    pub static func now() -> Zoned {
-        Instant.now().inZone(TimeZone.system())
-    }
-
-    /// Returns the current wall-clock time in `tz`.
-    pub static func nowIn(_ tz: TimeZone) -> Zoned {
-        Instant.now().inZone(tz)
+    /// Returns the current wall-clock time in `zone`. For the zone of the machine
+    /// ask `TimeZone.system()` once, at the start of the program.
+    pub static func now(in zone: TimeZone) -> Zoned {
+        Instant.now().inZone(zone)
     }
 
     /// Resolves a zoneless `CivilDateTime` in `tz` using `.compatible` disambiguation.

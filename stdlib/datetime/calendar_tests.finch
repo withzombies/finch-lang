@@ -8,8 +8,8 @@ struct EventEnvelope: Equatable, Debug, Encode, Decode {
     let scheduledLocal: CivilDateTime
 }
 
-func formatAuditStamp<C: Clock>(using clock: C) -> String {
-    nowZoned(using: clock).toRfc9557()
+func formatAuditStamp<C: Clock>(using clock: C, in zone: TimeZone) -> String {
+    nowZoned(using: clock, in: zone).toRfc9557()
 }
 
 func buildSyntheticTzifV1(offsetSeconds: Int, abbr: String) -> [UInt8] {

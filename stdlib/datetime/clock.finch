@@ -1,47 +1,64 @@
-// Accept a `Clock` parameter when calculating a value relative to now. A fixed clock
-// makes boundary cases repeatable in tests.
+// Accept a `Clock` parameter when calculating a value relative to now. A clock that the
+// test moves makes boundary cases repeatable.
 //
 // ```finch
 // import datetime
+// import time
 //
 // func day<C: datetime.Clock>(using clock: C) -> String {
-//     datetime.nowZoned(using: clock).civil.date.formatIso()
+//     datetime.nowZoned(using: clock, in: datetime.TimeZone.utc()).civil.date.formatIso()
 // }
 //
 // func main() {
-//     let clock = datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(86_399))
-//     let next = clock.advancing(seconds: 1)
+//     let clock = datetime.ManualClock.at(datetime.Instant.fromEpochSeconds(86_399))
 //     precondition(day(using: clock) == "1970-01-01")
-//     precondition(next.map { later in day(using: later) } == .ok("1970-01-02"))
+//     clock.advance(time.Duration.seconds(1))
+//     precondition(day(using: clock) == "1970-01-02")
 // }
 // ```
 
-/// Injectable `Send`-safe clock abstraction decoupling time-dependent logic from the OS clock.
+/// A source of the current time. A program takes one, so that a test can decide what
+/// time it is. A clock has no time zone, which belongs to a user or a setting.
 pub trait Clock: Send {
     /// Returns the current physical UTC `Instant`.
     func nowInstant() -> Instant
-    /// Returns the clock's configured `TimeZone`.
-    func timeZone() -> TimeZone
 }
 
-/// Returns the current local timestamp. The clock must supply a representable
-/// date. Otherwise use `clock.nowInstant().checkedInZone(clock.timeZone())`.
-pub func nowZoned<C: Clock>(using clock: C) -> Zoned {
-    clock.nowInstant().inZone(clock.timeZone())
+/// Returns the current local time in `zone`. The clock must supply a representable
+/// date. Otherwise use `clock.nowInstant().checkedInZone(zone)`.
+pub func nowZoned<C: Clock>(using clock: C, in zone: TimeZone) -> Zoned {
+    clock.nowInstant().inZone(zone)
 }
 
-/// Live OS-backed `Clock` reading wall-clock UTC time and the system IANA time zone.
+/// The clock of the operating system.
 pub struct SystemClock: Equatable, Debug {}
 
 impl SystemClock {
-    /// Returns a `SystemClock` backed by the host OS clock and system time zone.
+    /// Returns a `SystemClock` backed by the host OS clock.
     pub static func system() -> SystemClock {
         SystemClock()
     }
+}
 
-    /// Returns the current `Zoned` timestamp using the system clock and time zone.
-    pub func nowZoned() -> Zoned {
-        self.nowInstant().inZone(self.timeZone())
+/// A clock that stands still until a test moves it. All who hold it see that, so give
+/// the same one to every part of the program.
+pub class ManualClock {
+    let current: Mutex<Instant>
+}
+
+impl ManualClock {
+    /// Creates a clock that shows `start`.
+    pub static func at(_ start: Instant) -> ManualClock {
+        ManualClock(current: Mutex(start))
+    }
+
+    /// Moves the clock by `duration`. The new time must fit in an `Instant`.
+    pub func advance(_ duration: Duration) {
+        self.current.update { now in
+            let next = now.checkedAddDuration(duration)
+            precondition(next.isOk)
+            return next.ok() ?? now
+        }
     }
 }
 
@@ -49,7 +66,7 @@ impl SystemClock {
 pub struct FixedClock: Equatable, Debug {
     /// Fixed physical UTC instant returned by `nowInstant()`.
     pub let instant: Instant
-    /// Fixed time zone returned by `timeZone()`.
+    /// Time zone of `nowZoned()`.
     pub let zone: TimeZone
 }
 
@@ -87,18 +104,16 @@ impl Clock for SystemClock {
     func nowInstant() -> Instant {
         Instant.now()
     }
-
-    func timeZone() -> TimeZone {
-        TimeZone.system()
-    }
 }
 
 impl Clock for FixedClock {
     func nowInstant() -> Instant {
         self.instant
     }
+}
 
-    func timeZone() -> TimeZone {
-        self.zone
+impl Clock for ManualClock {
+    func nowInstant() -> Instant {
+        self.current.read()
     }
 }

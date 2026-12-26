@@ -1,6 +1,6 @@
 # RFC 0045: Smaller traits that compose
 
-**Status:** Accepted by Ryan on 26 December 2026, except the change to the zone of the machine (question 153). Nothing is built. *Today* describes the compiler at `e79c15fb` (26 December 2026). [RFC 0044 on collections](0044-collections.md) already decided `Lookup`, `Keyed`, `Indexed`, the literal traits, `Addable`, `Container`, and that one `impl` block may hold the methods of supertraits. This RFC covers every other trait, and corrects two points there.
+**Status:** Accepted by Ryan on 26 December 2026. Being built: the clock is done. *Today* describes the compiler at `e79c15fb` (26 December 2026). [RFC 0044 on collections](0044-collections.md) already decided `Lookup`, `Keyed`, `Indexed`, the literal traits, `Addable`, `Container`, and that one `impl` block may hold the methods of supertraits. This RFC covers every other trait, and corrects two points there.
 
 ## Summary
 
@@ -113,7 +113,7 @@ pub func nowZoned<C: Clock>(using clock: C, in zone: TimeZone) -> Zoned
 
 **A clock that a test can move.** `finch-wisps` has written the same class three times: an atomic number of milliseconds and `advance`. `FixedClock` cannot do this, because it is a value and the program under test holds a copy. So `datetime` gets `ManualClock`, a shared class with `advance(_: Duration)`.
 
-**The zone of the machine, question 153.** `TimeZone.system()` hides a failure. With the misspelled `TZ=America/New_Yrok` a program prints times in UTC and nothing says so. It would return `Result<TimeZone, DateTimeError>`. `Zoned.now()` and `SystemClock.nowZoned()` use the zone of the machine without naming it, and would go. A program writes `Zoned.now(in: zone)`, today `Zoned.nowIn(zone)`. A command line tool that wants local time asks for the zone once, at the start. No program in `finch-wisps` uses any of the three.
+**The zone of the machine.** `TimeZone.system()` hid a failure. With the misspelled `TZ=America/New_Yrok` a program printed times in UTC and nothing said so. Now it returns `Result<TimeZone, DateTimeError>`. An empty `TZ` and a machine without `/etc/localtime` still mean UTC, as Unix defines them. `Zoned.now()` and `SystemClock.nowZoned()` used the zone of the machine without naming it, and are gone. A program writes `Zoned.now(in: zone)`, before `Zoned.nowIn(zone)`. A command line tool that wants local time asks for the zone once, at the start. No program in `finch-wisps` uses any of the three.
 
 **Not part of this:** waiting. .NET and Swift let the clock also decide when a sleep ends, so a test need not wait. That is a second ability and would be a trait of its own.
 
@@ -265,7 +265,7 @@ They go into `AGENTS.md`:
 
 1. **The compiler:** rows 1 to 5 above. Row 6 before `Container` is built.
 2. **Numbers and order.** They touch only the prelude, `bignum`, `iter` and the operators.
-3. **`Clock`** with `ManualClock`, the removals, `Send` where every implementer has it, and the required methods of `SqlExecutor`.
+3. **`Clock`** with `ManualClock`. *Done.* The removals, `Send` where every implementer has it, and the required methods of `SqlExecutor`.
 4. **Streams,** in one commit, because two traits with `close()` would be ambiguous.
 5. **Files,** then `RandomAccess`.
 6. **`SqlReader`** with `executeReturning`.
@@ -275,7 +275,7 @@ Each step can land alone. The authors of `finch-wisps` get a list with each.
 
 ## Unresolved questions
 
-- **153. Should `TimeZone.system()` return an error instead of UTC, and `Zoned.now()` and `SystemClock.nowZoned()` go, so that every local time names its zone?** I recommend yes.
+None.
 
 Ryan answered on 26 December 2026:
 
@@ -283,6 +283,7 @@ Ryan answered on 26 December 2026:
 - **145,** seven number traits and `sum()`: yes.
 - **146,** an order for tuples, `Bool`, optionals and arrays, and `sorted(byKey:)`: yes.
 - **147,** `Clock` gives only the instant, the zone is an argument, and `datetime` gets `ManualClock`: yes, after more research. "We've been pretty explicit on trying to avoid common date/time problems."
+- **153,** `TimeZone.system()` returns an error, and nothing uses the zone of the machine without naming it: yes. "Make the system time zone return an error."
 - **148,** streams and files split, without `flush`: yes.
 - **149,** `SqlReader` with `executeReturning`: yes.
 - **150,** a trait may ask for a property: yes.

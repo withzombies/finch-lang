@@ -185,13 +185,13 @@ func fixedClockDeterministicDependencyInjection() {
             match Instant.parseRfc3339("2026-12-17T15:16:47Z") {
                 case let .ok(inst) => {
                     let clock = FixedClock.at(inst, in: ny)
-                    #expect(formatAuditStamp(using: clock) == "2026-12-17T10:16:47-05:00[America/New_York]")
+                    #expect(formatAuditStamp(using: clock, in: ny) == "2026-12-17T10:16:47-05:00[America/New_York]")
                     #expect(clock.nowZoned().toRfc9557() == "2026-12-17T10:16:47-05:00[America/New_York]")
 
                     match clock.advancing(Duration.minutes(15)) {
                         case let .ok(nextClock) => {
                             #expect(
-                                formatAuditStamp(using: nextClock) == "2026-12-17T10:31:47-05:00[America/New_York]"
+                                formatAuditStamp(using: nextClock, in: ny) == "2026-12-17T10:31:47-05:00[America/New_York]"
                             )
                         }
                         case .err(_) => #expect(false)
@@ -207,11 +207,23 @@ func fixedClockDeterministicDependencyInjection() {
 @Test
 func systemClockAndZonedNowWorkEndToEnd() {
     let sys = SystemClock.system()
-    let z = nowZoned(using: sys)
+    let z = nowZoned(using: sys, in: TimeZone.utc())
     #expect(z.instant.epochSeconds > 1_577_836_800)
-    #expect(!z.zone.name().isEmpty)
-    #expect(!Zoned.now().toRfc9557().isEmpty)
-    #expect(Zoned.nowIn(TimeZone.utc()).zone == TimeZone.utc())
+    #expect(Zoned.now(in: TimeZone.utc()).zone == TimeZone.utc())
+}
+
+@Test
+func aManualClockShowsTheSameTimeToAllWhoHoldIt() {
+    let clock = ManualClock.at(Instant.fromEpochSeconds(86_399))
+    let held: any Clock & Send = clock
+    #expect(nowZoned(using: held, in: TimeZone.utc()).civil.date.formatIso() == "1970-01-01")
+    clock.advance(Duration.milliseconds(1_500))
+    #expect(nowZoned(using: held, in: TimeZone.utc()).civil.date.formatIso() == "1970-01-02")
+    #expect(held.nowInstant().toEpochMillis() == .ok(86_400_500))
+    withScope { scope in
+        for _ in 0..<100 { scope.spawn { clock.advance(Duration.seconds(1)) } }
+    }
+    #expect(held.nowInstant().toEpochMillis() == .ok(86_500_500))
 }
 
 @Test

@@ -26,7 +26,7 @@ right where an old RFC differs.
 | [0041 Arithmetic operators for number types of the library](0041-operators-for-library-types.md) | Implemented, except the mixed forms and the new assignments | On `main` since 25 December 2026. Four standard traits give `+`, `-`, `*`, `/` and `%` to structs, as `Comparable` gives `<`. Mixed forms such as `wait * 3` wait for another look. Not checked on Linux x64. |
 | [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Stage 1 implemented | On `main` since 26 December 2026. `+` and `+=` work for two arrays of one type. Building a chain at once is open. `appending(contentsOf:)` stays. |
 | [0044 Collections with a purpose, beside small native ones](0044-collections.md) | Accepted | Accepted by Ryan on 26 December 2026. Nothing is built. It follows the array operators above. The variants are library types over public traits. Updates in place for library types come first. |
-| [0045 Smaller traits that compose](0045-smaller-traits.md) | Accepted, one question open | Accepted by Ryan on 26 December 2026. Nothing is built. Every trait was looked at. A few should be split, five merged and six removed. [Question 153](questions.md) on the zone of the machine waits. |
+| [0045 Smaller traits that compose](0045-smaller-traits.md) | Being built | Accepted by Ryan on 26 December 2026. A few traits are split, five merged and six removed. The clock is done. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

@@ -6,13 +6,11 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-## RFC 0045: Smaller traits that compose
-
-- **153. Should `TimeZone.system()` return an error instead of UTC, and `Zoned.now()` and `SystemClock.nowZoned()` go, so that every local time names its zone?** I recommend yes. With the misspelled `TZ=America/New_Yrok` a program silently runs in UTC today.
+No question is open.
 
 ## Answered lately
 
-Questions 144 to 152 of [RFC 0045](0045-smaller-traits.md#unresolved-questions) were answered on 26 December 2026.
+Questions 144 to 153 of [RFC 0045](0045-smaller-traits.md#unresolved-questions) were answered on 26 December 2026.
 Questions 136 to 143 of [RFC 0044](0044-collections.md#unresolved-questions) were answered on 26 December 2026.
 Question 139 of [RFC 0041](0041-operators-for-library-types.md#assignments-for-every-operator) was answered on 26 December 2026: every operator gets its assignment.
 Questions 129 to 135 of [RFC 0044](0044-collections.md#unresolved-questions) and 123 to 128 of [RFC 0043](0043-array-operators.md#unresolved-questions) were answered on 26 December 2026.

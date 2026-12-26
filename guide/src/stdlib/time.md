@@ -178,14 +178,61 @@ cannot fit in `Int`.
 
 | Type / Trait | Role | Key APIs |
 | :--- | :--- | :--- |
-| `Clock: Send` | Injectable time source | `SystemClock` (OS UTC + local IANA zone), `FixedClock` (deterministic testing), `nowZoned(using:)` |
+| `Clock: Send` | Injectable time source | `SystemClock` (the operating system), `ManualClock` (a test moves it), `FixedClock` (one time and zone), `nowZoned(using:in:)` |
 | `Instant` | Physical UTC timeline | `Instant.now()`, `fromEpochSeconds`, `fromEpochMillis`, `parseRfc3339`, `checkedRfc3339()`, `checkedInZone(_:)`, [mail and HTTP dates](#dates-in-mail-and-http-headers) |
 | `CivilDate` | Zoneless Gregorian date (`year`, `month`, `day`) | `CivilDate.of(year:month:day:)`, `parseIso`, `weekday()`, `monthOfYear()`, `isoWeek()`, `addingMonths(_:overflow:)` (`.constrain` / `.reject`), `atTime(_:)` |
 | `Weekday` & `Month` | Named days and months, in English | `f"{month}"` prints `December`, `shortName()` returns `Dec` |
 | `CivilTime` / `CivilDateTime` | Zoneless wall-clock time / date+time | `CivilTime.of(hour:minute:second:nanosecond:)`, `CivilDateTime.parseIso`, `.inZone(_:disambiguation:)` |
 | `Span` | Calendar + clock duration (`years`, `months`, `days`, `hours`, `minutes`, `seconds`, `nanoseconds`) | Fluent builders (`Span.days(2)`, `.withHours(3)`, `.negated()`) |
 | `UtcOffset` & `TimeZone` | Fixed offsets and full IANA zones via pure-Finch RFC 8536 `TZif` + POSIX footer parser | `TimeZone.utc()`, `TimeZone.fixed(_:)`, `TimeZone.system()`, `TimeZone.iana("America/New_York")`, `Disambiguation` (`.compatible`, `.earlier`, `.later`, `.reject`) |
-| `Zoned` | Time-zone-aware timestamp (`instant`, `zone`, `civil`, `offset`) | `Zoned.now()`, `Zoned.nowIn(_:)`, `withZoneSameInstant(_:)`, `addingSpan(_:)`, `toRfc3339()`, `toRfc9557()`, `Zoned.parseRfc9557(_:)` |
+| `Zoned` | Time-zone-aware timestamp (`instant`, `zone`, `civil`, `offset`) | `Zoned.now(in:)`, `withZoneSameInstant(_:)`, `addingSpan(_:)`, `toRfc3339()`, `toRfc9557()`, `Zoned.parseRfc9557(_:)` |
+
+### Every local time names its zone
+
+A clock gives an `Instant`, and the zone is an argument. The zone belongs
+to a user or a setting, and one server can have many. So nothing takes the
+zone of the machine without saying so.
+
+```finch
+import datetime
+import time
+
+func today<C: datetime.Clock>(using clock: C, in zone: datetime.TimeZone) -> String {
+    datetime.nowZoned(using: clock, in: zone).civil.date.formatIso()
+}
+
+func main() -> Result<Void, datetime.DateTimeError> {
+    let clock = datetime.ManualClock.at(datetime.Instant.fromEpochSeconds(86_399))
+    let tokyo = datetime.TimeZone.iana("Asia/Tokyo")?
+    assert(today(using: clock, in: datetime.TimeZone.utc()) == "1970-01-01")
+    assert(today(using: clock, in: tokyo) == "1970-01-02")
+
+    clock.advance(time.Duration.seconds(1))       // midnight in UTC
+    assert(today(using: clock, in: datetime.TimeZone.utc()) == "1970-01-02")
+    return .ok(())
+}
+```
+
+`ManualClock` stands still until the test moves it, and all who hold it see
+that. In the program itself pass a `SystemClock`.
+
+A command line tool that shows local time asks for the zone of the machine
+once, at the start:
+
+```finch
+import datetime
+
+func main() -> Result<Void, datetime.DateTimeError> {
+    let zone = datetime.TimeZone.system()?
+    print(datetime.Zoned.now(in: zone).toRfc3339())
+    return .ok(())
+}
+```
+
+`TimeZone.system()` reads `TZ`, then `/etc/localtime`. A setting that names no
+known zone, such as `TZ=America/New_Yrok`, is the error
+`.unknownTimeZone("America/New_Yrok")`. An empty `TZ` and a machine without
+`/etc/localtime`, as in many containers, mean UTC.
 
 ### Checking a timestamp from a file
 
@@ -197,7 +244,7 @@ store a much wider range of seconds. Check the date in the zone you need.
 | `instant.toRfc3339()` requires a representable UTC year. | `instant.checkedRfc3339()` returns `Result<String, DateTimeError>`. |
 | `instant.inZone(zone)` requires a representable local year. | `instant.checkedInZone(zone)` returns `Result<Zoned, DateTimeError>`. |
 | `meeting.withZoneSameInstant(zone)` has the same local year requirement. | Use `meeting.instant.checkedInZone(zone)`. |
-| `nowZoned(using: clock)` requires a representable local date. | Use `clock.nowInstant().checkedInZone(clock.timeZone())` for a supplied clock. |
+| `nowZoned(using: clock, in: zone)` requires a representable local date. | Use `clock.nowInstant().checkedInZone(zone)` for a supplied clock. |
 
 The convenience methods trap when their preconditions fail. Their
 checked counterparts return `.err(.outOfRange(...))`. For example, the

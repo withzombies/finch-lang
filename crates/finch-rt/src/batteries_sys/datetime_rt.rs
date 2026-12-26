@@ -74,30 +74,44 @@ mod os_impl {
         }
     }
 
-    pub(super) fn detect_system_tz() -> String {
-        if let Ok(tz_env) = std::env::var("TZ")
-            && let Some(valid) = normalize_tz_env_value(&tz_env)
-        {
-            return valid.to_owned();
+    /// The zone that the machine is set to, or the setting that names none.
+    /// An empty `TZ` and a missing `/etc/localtime` mean UTC, see `tzset(3)`
+    /// and `localtime(5)`.
+    pub(super) fn detect_system_tz() -> Result<String, String> {
+        match std::env::var("TZ") {
+            Ok(value) if value.trim().is_empty() => return Ok("UTC".to_owned()),
+            Ok(value) => {
+                return normalize_tz_env_value(&value)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("TZ={value}"));
+            }
+            Err(std::env::VarError::NotPresent) => {}
+            Err(std::env::VarError::NotUnicode(_)) => return Err("TZ is not text".to_owned()),
         }
-        if let Ok(target) = fs::read_link("/etc/localtime")
-            && let Some(target_s) = target.to_str()
-            && let Some(extracted) = extract_zoneinfo_tz(target_s)
-        {
-            return extracted.to_owned();
+        // The first link names the zone. Its target can be another name of it.
+        for path in [
+            fs::read_link("/etc/localtime"),
+            fs::canonicalize("/etc/localtime"),
+        ] {
+            match path {
+                Ok(path) => {
+                    if let Some(zone) = path.to_str().and_then(extract_zoneinfo_tz) {
+                        return Ok(zone.to_owned());
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok("UTC".to_owned());
+                }
+                Err(_) => {}
+            }
         }
-        if let Ok(canon) = fs::canonicalize("/etc/localtime")
-            && let Some(canon_s) = canon.to_str()
-            && let Some(extracted) = extract_zoneinfo_tz(canon_s)
+        // `/etc/localtime` can be a copy, which does not say its name.
+        if let Ok(text) = fs::read_to_string("/etc/timezone")
+            && let Some(zone) = normalize_tz_env_value(&text)
         {
-            return extracted.to_owned();
+            return Ok(zone.to_owned());
         }
-        if let Ok(tz_file) = fs::read_to_string("/etc/timezone")
-            && let Some(valid) = normalize_tz_env_value(&tz_file)
-        {
-            return valid.to_owned();
-        }
-        "UTC".to_owned()
+        Err("/etc/localtime names no zone".to_owned())
     }
 
     pub(super) fn read_tzif_file(validated_tz_name: &str) -> Result<Vec<u8>, (u8, String)> {
@@ -116,8 +130,8 @@ mod os_impl {
         (0, 0)
     }
 
-    pub(super) fn detect_system_tz() -> String {
-        "UTC".to_owned()
+    pub(super) fn detect_system_tz() -> Result<String, String> {
+        Ok("UTC".to_owned())
     }
 
     pub(super) fn read_tzif_file(_validated_tz_name: &str) -> Result<Vec<u8>, (u8, String)> {
@@ -148,7 +162,10 @@ buffer_export! {
 
 fn system_tz() -> *mut ObjHeader {
     let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
-    alloc_ok_wire(os_impl::detect_system_tz().as_bytes())
+    match os_impl::detect_system_tz() {
+        Ok(zone) => alloc_ok_wire(zone.as_bytes()),
+        Err(setting) => alloc_err_wire(FS_ERR_INVALID_INPUT, &setting),
+    }
 }
 
 buffer_export! {
