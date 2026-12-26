@@ -10,7 +10,7 @@ Finch `String` values are **immutable, copy-on-write, valid UTF-8 byte buffers**
 
 ## `String` Semantics
 
-- **Storage**: Copy-on-write UTF-8 buffer (`Send`, `Equatable`, `Hashable`, `Comparable`, `Display`, `Debug`, `Default`, `Encode`, `Decode`, `Iterable`).
+- **Storage**: Copy-on-write UTF-8 buffer (`Send`, `Equatable`, `Hashable`, `Comparable`, `Display`, `Debug`, `Encode`, `Decode`, `Iterable`).
 - **Equality & Hashing (`==`, `Hashable`)**: Compares and hashes **exact UTF-8 bytes**. Composed `"caf\u{00E9}"` and decomposed `"cafe\u{0301}"` are **not** equal until explicitly normalized with `.normalized(.nfc)`.
 - **Ordering (`<`, `Comparable`)**: Lexicographic UTF-8 byte order.
 - **Iteration (`for ch in text`)**: Iterates by **extended grapheme cluster**, yielding one `String` per cluster (for example, `"👩🏽‍💻"` is one cluster).
@@ -311,7 +311,6 @@ func main() {
 | `trimSuffix` | `pub func trimSuffix(_ text: String, suffix: String) -> String` | Removes a single trailing `suffix` if present; otherwise returns `text`. |
 | `splitOnce` | `pub func splitOnce(_ text: String, separator: String) -> (String, String)?` | Splits `text` on the first occurrence of `separator`, returning `(before, after)` or `nil`. |
 | `splitLast` | `pub func splitLast(_ text: String, separator: String) -> (String, String)?` | Split on the last exact match. Both split helpers return `nil` for an empty or missing separator. Either side may be empty. |
-| `lines` | `pub func lines(_ text: String) -> [String]` | Splits on LF or CRLF. A lone carriage return stays in the text. |
 | `words` | `pub func words(_ text: String) -> [String]` | Splits `text` on whitespace, omitting empty segments. |
 | `repeatString` | `pub func repeatString(_ text: String, count: Int) -> String` | Repeats `text` `count` times. |
 | `commonPrefix` | `pub func commonPrefix(_ lhs: String, _ rhs: String) -> String` | Returns the longest shared extended grapheme cluster prefix of `lhs` and `rhs`. |

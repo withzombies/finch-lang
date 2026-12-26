@@ -104,17 +104,6 @@ impl SecretBytes {
     }
 }
 
-/// Trait for sensitive values whose backing memory can be scrubbed to zeros.
-pub trait Zeroize {
-    /// Overwrites all sensitive contents with zeros.
-    func zeroize()
-}
-
-/// Invokes `zeroize()` on any `Zeroize`-conforming resource.
-pub func zeroizeValue<Z: Zeroize>(_ target: Z) {
-    target.zeroize()
-}
-
 /// Compares two byte slices in constant time with respect to byte contents.
 ///
 /// Backed by `rt_mem_ct_eq` (branchless XOR with `core::hint::black_box`)
@@ -147,12 +136,6 @@ pub func constantTimeSelectBytes(_ condition: Bool, _ whenTrue: [UInt8], _ whenF
         out = out.appending(constantTimeSelect(condition, whenTrue[idx], whenFalse[idx]))
     }
     return out
-}
-
-impl Zeroize for SecretBytes {
-    func zeroize() {
-        self.wipe()
-    }
 }
 
 impl Display for SecretBytes {

@@ -166,7 +166,7 @@ pub func http1ExchangeOverCallbacks(
         case .ok(_) => {}
         case let .err(e) => {
             closeFn()
-            return .err(.transport(io.errorMessage(e)))
+            return .err(.transport(e.description()))
         }
     }
     let reader = HttpBufReader.create(readFn)
@@ -218,7 +218,7 @@ impl HttpTransport for GreenHttp1Transport {
             let copied = io.pumpBytes(from: reader, to: out)
             if case let .err(error) = copied {
                 if error == .limitExceeded { return .err(.protocolError("response body limit exceeded")) }
-                return .err(.transport(io.errorMessage(error)))
+                return .err(.transport(error.description()))
             }
             return .ok(Response(status: head.status, version: head.version, headers: head.headers, body: out.toBytes()))
         }
@@ -330,7 +330,7 @@ func sameOrigin(_ source: Url, _ target: Url) -> Bool {
     source.scheme == target.scheme && source.authority() == target.authority()
 }
 
-func httpLinkError(_ error: IOError) -> HttpError { .transport(io.errorMessage(error)) }
+func httpLinkError(_ error: IOError) -> HttpError { .transport(error.description()) }
 
 func httpConnectSocket(_ address: String) -> Result<Socket, HttpError> {
     io.Socket.connect(address).mapError(httpLinkError)

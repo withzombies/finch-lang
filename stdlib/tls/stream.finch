@@ -373,7 +373,7 @@ func tlsTellPeer(_ session: TlsSession, _ writeFn: ([UInt8]) -> Result<Void, IOE
     let _: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(tlsAlertLimit) { writeFn(alert) }
 }
 
-func tlsLinkError(_ error: IOError) -> TlsError { .io(io.errorMessage(error)) }
+func tlsLinkError(_ error: IOError) -> TlsError { .io(error.description()) }
 
 func tlsWriteTransport(_ writeFn: ([UInt8]) -> Result<Void, IOError>, _ bytes: [UInt8]) -> Result<Void, TlsError> {
     if bytes.isEmpty { return .ok(()) }

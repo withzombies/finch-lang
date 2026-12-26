@@ -114,7 +114,7 @@ func transportSocks5ConnectorRejectsBadCredentials() {
         let dialed = tpDial(connector, "db.local:5432")
         let msg = match dialed {
             case .ok(_) => "unexpected success"
-            case let .err(e) => errorMessage(e)
+            case let .err(e) => e.description()
         }
         return (served.isErr, msg)
     }
@@ -166,7 +166,7 @@ func transportSocks5ConnectorReportsRefusedReply() {
         par let served = tpRefusingSocksProxy(proxySide)
         return match tpDial(connector, "10.9.9.9:22") {
             case .ok(_) => "unexpected success"
-            case let .err(e) => errorMessage(e)
+            case let .err(e) => e.description()
         }
     }
     #expect(msg == "socks5: connection refused")
@@ -202,7 +202,7 @@ func transportHttpConnectConnectorRejectsNon2xx() {
         par let served = tpRejectingConnectProxy(proxySide)
         return match tpDial(connector, "api.internal:8443") {
             case .ok(_) => "unexpected success"
-            case let .err(e) => errorMessage(e)
+            case let .err(e) => e.description()
         }
     }
     #expect(msg == "http connect: proxy responded 407")
@@ -278,7 +278,7 @@ func transportLiveSocks5ProxyTunnelsToUpstreamEcho() {
             #expect(pair.1.hasPrefix("127.0.0.1:"))
         }
         case let .err(e) => {
-            print(errorMessage(e))
+            print(e.description())
             #expect(false)
         }
     }
@@ -338,7 +338,7 @@ func transportLiveHttpConnectProxyTunnelsToUpstreamEcho() {
             #expect(pair.1 == .some("Basic c3ZjOnRva2Vu"))
         }
         case let .err(e) => {
-            print(errorMessage(e))
+            print(e.description())
             #expect(false)
         }
     }

@@ -155,11 +155,6 @@ pub func scan<T, Acc>(_ items: [T], initial: Acc, _ step: (Acc, T) -> Acc) -> [A
     return out
 }
 
-/// Maps each element of `items` to an array and concatenates the results in order.
-pub func flatMap<T, U>(_ items: [T], _ transform: (T) -> [U]) -> [U] {
-    items.flatMap(transform)
-}
-
 /// Flattens one level of nesting from `nested` into a single array.
 pub func flatten<T>(_ nested: [[T]]) -> [T] {
     nested.flatMap { group in group }

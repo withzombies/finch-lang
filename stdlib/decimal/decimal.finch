@@ -198,12 +198,6 @@ impl Debug for Decimal {
     }
 }
 
-impl Default for Decimal {
-    static func defaultValue() -> Decimal {
-        Decimal(0)
-    }
-}
-
 impl Equatable for Decimal {
     func equals(_ other: Decimal) -> Bool {
         self.compare(to: other) == .equal

@@ -88,7 +88,6 @@ count grapheme clusters.
 
 ```finch
 import fmt
-import strings
 import time
 
 func main() {
@@ -118,7 +117,7 @@ func main() {
         rows: [["a.txt", "12 B"], ["long.bin", "2.0 MB"]],
         alignments: [.left, .right]
     )
-    let lines = strings.lines(table)
+    let lines = table.lines()
     assert(lines.count == 4)
     assert(lines[0] == "Name        Size")
     assert(lines[2] == "a.txt       12 B")

@@ -1246,7 +1246,7 @@ impl FnChecker<'_> {
                 span,
             };
         }
-        // Check if receiver is a module qualifier (`scores.value`, `math.abs`) or enum qualifier (`Lookup.absent`)!
+        // Check if receiver is a module qualifier (`scores.value`, `math.gcd`) or enum qualifier (`Lookup.absent`)!
         if let ExprKind::Ident(ident) = &receiver.kind
             && self.lookup_local(&ident.name).is_none()
             && let Some(tmid) = self.imported_module(ident)
@@ -1275,7 +1275,7 @@ impl FnChecker<'_> {
                     span,
                 };
             }
-            // Module-qualified bare function value reference (`math.abs`, `strings.isAscii`)
+            // Module-qualified bare function value reference (`math.gcd`, `strings.isAscii`)
             if let Some(defs) = self
                 .ctx
                 .modules

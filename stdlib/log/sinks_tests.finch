@@ -235,13 +235,12 @@ func logConsoleSinkConstructionWithTextAndJsonFormatters() {
 }
 
 @Test
-func logFreeFunctionBuildersChainingWithoutTypeAnnotations() {
+func logBuildersChainWithoutTypeAnnotations() {
     let sink = MemorySink.create()
     let base = makeLogger(sink: sink, target: "root", minLevel: .info)
-    let child = loggerWithMinLevel(
-        loggerWithAttrs(loggerWithTarget(base, "root.sub"), [Attr.str("env", "test")]),
-        .debug
-    )
+    let child = base.withTarget("root.sub")
+        .withAttrs([Attr.str("env", "test")])
+        .withMinLevel(.debug)
     child.debug("hello", attrs: [Attr.int("n", 1)])
     base.debug("filtered")
 

@@ -335,37 +335,11 @@ A string's debug description adds double quotes and escapes quotes,
 backslashes, tabs, newlines and other control characters. The same
 rule applies inside collections and synthesized values, in
 [formatted fields](../strings-and-collections.md#formatting-with-f-strings)
-with `!r` or `{value=}`, and in `collections.formatDebug`. Use
-`Display` to keep the original text.
+with `!r` or `{value=}`. Use `Display` to keep the original text.
 
 - **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `Float64`, `String`, `Range<Int>`, `ClosedRange<Int>`, plus the prelude enums, `Optional<T>`, `[T]`, `Set<T>`, `[K: V]`, and `Result<T, E>` when component types conform to `Debug`.
 - **Synthesis**: Supported on `struct` and `enum` (`: Debug`).
 - **Existentials**: Object-safe (`any Debug`).
-
-### `Default`
-
-```finch
-pub trait Default {
-    static func defaultValue() -> Self
-}
-```
-
-Provides a canonical empty or zero value via a static trait method.
-
-- **Standard conformances**:
-
-| Type | `defaultValue()` |
-| :--- | :--- |
-| All integer types | `0` |
-| `Float64` | `0.0` |
-| `Bool` | `false` |
-| `String` | `""` |
-| `Array<T>` (`[T]`) | `[]` |
-| `Dictionary<K, V>` (`[K: V]`) | `[:]` |
-| `Set<T>` | `Set<T>()` |
-| `Optional<T>` (`T?`) | `nil` |
-
-- **Generic invocation**: Call `T.defaultValue()` through a named generic parameter `<T: Default>`. (Static trait methods cannot be invoked through `any Default`.)
 
 ### `Iterable` and `Cursor`
 
@@ -465,17 +439,11 @@ func main() {
 }
 ```
 
-In addition to the prelude traits, the `collections` module provides generic trait-based helpers for defaults, formatting, equality, ordering, hashing, and iteration:
+In addition to the prelude traits, the `collections` module provides generic trait-based helpers for ordering and hashing:
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `defaultOrValue` | `pub func defaultOrValue<T: Default>(_ optionalValue: T?) -> T` | Returns the wrapped value if present, or `T.defaultValue()` when `nil`. |
-| `formatDisplay` | `pub func formatDisplay<T: Display>(_ value: T) -> String` | Formats any `Display` value via `value.description()`. |
-| `formatDebug` | `pub func formatDebug<T: Debug>(_ value: T) -> String` | Formats any `Debug` value via `value.debugDescription()`. |
-| `areValuesEqual` | `pub func areValuesEqual<T: Equatable>(_ lhs: T, _ rhs: T) -> Bool` | Checks equality via `lhs.equals(rhs)`. |
-| `compareValues` | `pub func compareValues<T: Comparable>(_ lhs: T, _ rhs: T) -> Ordering` | Compares two `Comparable` values using `lhs.compare(to: rhs)`. |
 | `minByKey` | `pub func minByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T?` | Returns the first element minimizing `key(item)`, or `nil` if `items` is empty. |
 | `maxByKey` | `pub func maxByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T?` | Returns the first element maximizing `key(item)`, or `nil` if `items` is empty. |
 | `isSorted` | `pub func isSorted<T: Comparable>(_ items: [T]) -> Bool` | Returns `true` if `items` is in non-decreasing order. |
 | `hashCombine` | `pub func hashCombine(_ seed: Int, _ value: Int) -> Int` | Combines a running integer hash `seed` with `value` using wrapping arithmetic. |
-| `sumIntIterable` | `pub func sumIntIterable<C: Iterable>(_ source: C) -> Int where C.Iter.Item == Int` | Sums all `Int` items yielded by any `Iterable` source. |

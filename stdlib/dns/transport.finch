@@ -83,7 +83,7 @@ func socketQuestion(_ name: String, _ kind: RecordType) -> Result<Question, Reso
 
 func transportError(_ error: IOError) -> ResolveError {
     if error == .closed || error == .limitExceeded { return .protocolError }
-    return .transport(io.errorMessage(error))
+    return .transport(error.description())
 }
 
 // A packet can get lost. Ask three times in a short limit, after 1/7 and 3/7 of

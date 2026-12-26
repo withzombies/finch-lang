@@ -90,8 +90,8 @@ func stringsSplitOnce() {
 
 @Test
 func stringsLinesAndWords() {
-    #expect(lines("").isEmpty)
-    let ls = lines("alpha\r\nbeta\ngamma")
+    #expect("".lines().isEmpty)
+    let ls = "alpha\r\nbeta\ngamma".lines()
     #expect(ls.count == 3)
     #expect(ls[0] == "alpha" && ls[1] == "beta" && ls[2] == "gamma")
 
@@ -489,8 +489,8 @@ func scalarConversionsDistinguishCodePointsFromGraphemes() {
 func errorsAndLineEndingsPreserveOriginalText() {
     #expect(parseInt("1é") == .err(.invalidDigit("é")))
     #expect(parseInt("-🐦") == .err(.invalidDigit("🐦")))
-    #expect(lines("one\r\ntwo\r") == ["one", "two\r"])
-    #expect(lines("a\r\r\n") == ["a\r"])
+    #expect("one\r\ntwo\r".lines() == ["one", "two\r"])
+    #expect("a\r\r\n".lines() == ["a\r"])
 }
 
 @Test

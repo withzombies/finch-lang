@@ -98,8 +98,7 @@ func secretBytesExposeConstantTimeEqualsAndWipe() {
     #expect(!s1.constantTimeEquals(s3))
     #expect(constantTimeEq(s1.expose(), "token-123".utf8.toArray()))
 
-    // Zeroize via polymorphic trait helper
-    zeroizeValue(s1)
+    s1.wipe()
     #expect(s1.isWiped())
     #expect(s1.len() == 9)
     let after = s1.expose()
@@ -280,16 +279,16 @@ func bytePoolBestFitSelectionAndBoundsEnforcement() {
 }
 
 @Test
-func bytePoolPolymorphicWithPooledBufferHelper() {
+func withBufferReturnsTheBuffer() {
     let pool = BytePool.create()
-    let written = withPooledBuffer(pool, minCapacity: 8, body: { buf in
+    let written = pool.withBuffer(minCapacity: 8, body: { buf in
         let updated = buf.replacing(at: 0, with: UInt8(0x42))
         return (updated, Int(updated[0]))
     })
     #expect(written == 0x42)
     #expect(pool.availableCount() == 1)
 
-    let reused = withPooledBuffer(pool, minCapacity: 8, body: { buf in
+    let reused = pool.withBuffer(minCapacity: 8, body: { buf in
         return (buf, Int(buf[0]))
     })
     // Buffer was scrubbed to 0 between calls and reused

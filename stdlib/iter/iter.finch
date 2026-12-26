@@ -16,17 +16,7 @@
 // }
 // ```
 
-/// A source accepted by `takeSteps` and `collectSteps`. Implement `Cursor` for
-/// new types that should also work with `for`, and use `pullCursor` to adapt them.
-pub trait StepSource {
-    /// The type of elements produced by this source.
-    associatedtype Item
-    /// Pulls and returns the next element, or `nil` when the source is exhausted.
-    func nextStep() -> Item?
-}
-
-/// A cursor backed by a closure. `next()`, `nextStep()` and `for` all
-/// advance the same cursor. Once the closure returns `nil` it never runs again.
+/// A cursor backed by a closure. `next()` and `for` advance the same cursor. Once the closure returns `nil` it never runs again.
 /// Task-local, because every step moves its one position. Collect the items and
 /// use `parMap` to work on them in parallel.
 pub class PullSource<T> {
@@ -88,31 +78,14 @@ pub func pullSequence<S: Sequence>(_ source: S) -> PullSource<S.Item> {
     return pull(next)
 }
 
-/// Drains any `StepSource` into an array.
-pub func collectSteps<S: StepSource>(_ source: S) -> [S.Item] {
-    var out: [S.Item] = []
-    while let item = source.nextStep() {
-        out = out.appending(item)
-    }
-    return out
-}
-
-/// Pulls at most `count` items from any `StepSource` without advancing further.
-pub func takeSteps<S: StepSource>(_ source: S, count: Int) -> [S.Item] {
-    var out: [S.Item] = []
+/// Pulls at most `count` items from `cursor` and leaves the rest in it.
+pub func takeNext<C: Cursor>(_ cursor: C, count: Int) -> [C.Item] {
+    var out: [C.Item] = []
     while out.count < count {
-        guard let item = source.nextStep() else {
-            break
-        }
+        guard let item = cursor.next() else { break }
         out = out.appending(item)
     }
     return out
-}
-
-impl<T> StepSource for PullSource<T> {
-    func nextStep() -> T? {
-        self.next()
-    }
 }
 
 impl<T> Cursor for PullSource<T> {

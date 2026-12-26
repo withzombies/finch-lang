@@ -131,7 +131,7 @@ func httpUpgradeRefusalsStayOrdinaryResponses() {
 func httpConcurrentHelperAlsoSwitchesProtocols() {
     let served = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<[String], HttpError> in
         let router = upgradeRouter()?
-        let listener = io.Listener.bind("127.0.0.1:0").mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        let listener = io.Listener.bind("127.0.0.1:0").mapError { e in HttpError.transport(e.description()) }?
         return listener.use { active in
             let port = active.localPort()
             par let serving = serveConcurrent(active, maxRequests: 2, handler: router)

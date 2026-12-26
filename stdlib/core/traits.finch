@@ -1,5 +1,5 @@
 // Choose an operation by the traits its inputs implement. These functions work across
-// types with the same comparison, display, hashing or iteration behavior.
+// types with the same comparison or hashing behavior.
 //
 // ```finch
 // import collections
@@ -8,37 +8,8 @@
 //     let shortest = collections.minByKey(stops, key: { name in name.count })
 //     precondition(shortest == .some("East"))
 //     precondition(collections.isSorted(stops))
-//     precondition(collections.sumIntIterable(1...4) == 10)
 // }
 // ```
-
-/// Returns `optionalValue` if present, otherwise `T.defaultValue()`.
-pub func defaultOrValue<T: Default>(_ optionalValue: T?) -> T {
-    guard let value = optionalValue else {
-        return T.defaultValue()
-    }
-    return value
-}
-
-/// Formats `value` using its `Display` conformance.
-pub func formatDisplay<T: Display>(_ value: T) -> String {
-    value.description()
-}
-
-/// Formats `value` using its `Debug` conformance.
-pub func formatDebug<T: Debug>(_ value: T) -> String {
-    value.debugDescription()
-}
-
-/// Compares two `Equatable` values for equality via trait dispatch.
-pub func areValuesEqual<T: Equatable>(_ lhs: T, _ rhs: T) -> Bool {
-    lhs.equals(rhs)
-}
-
-/// Compares two `Comparable` values, returning `.less`, `.equal`, or `.greater`.
-pub func compareValues<T: Comparable>(_ lhs: T, _ rhs: T) -> Ordering {
-    lhs.compare(to: rhs)
-}
 
 /// Returns the first element in `items` with the smallest key according to `Comparable`, or `nil` if empty.
 pub func minByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T? {
@@ -62,15 +33,6 @@ pub func isSorted<T: Comparable>(_ items: [T]) -> Bool {
 pub func hashCombine(_ seed: Int, _ value: Int) -> Int {
     let mixed = seed &* 1_099_511_628_211
     return mixed &+ value &+ 0x9e3779b9
-}
-
-/// Sums all integers yielded by any `Iterable` whose cursor item type is `Int`.
-pub func sumIntIterable<C: Iterable>(_ source: C) -> Int where C.Iter.Item == Int {
-    var total = 0
-    for value in source {
-        total += value
-    }
-    return total
 }
 
 // Evaluate each key once. Retain the first element when two keys compare equal.

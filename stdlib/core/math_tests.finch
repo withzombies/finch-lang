@@ -3,9 +3,9 @@
 
 @Test
 func mathAbsAndSignum() {
-    #expect(abs(0) == 0)
-    #expect(abs(42) == 42)
-    #expect(abs(-42) == 42)
+    #expect((0).abs() == 0)
+    #expect((42).abs() == 42)
+    #expect((-42).abs() == 42)
     #expect(signum(-99) == -1)
     #expect(signum(0) == 0)
     #expect(signum(99) == 1)
@@ -13,10 +13,10 @@ func mathAbsAndSignum() {
 
 @Test
 func mathMinMaxAndClamp() {
-    #expect(min(3, 9) == 3)
-    #expect(min(-5, -2) == -5)
-    #expect(max(3, 9) == 9)
-    #expect(max(-5, -2) == -2)
+    #expect((3).min(9) == 3)
+    #expect((-5).min(-2) == -5)
+    #expect((3).max(9) == 9)
+    #expect((-5).max(-2) == -2)
 
     #expect(clamp(50, min: 0, max: 100) == 50)
     #expect(clamp(-10, min: 0, max: 100) == 0)
@@ -306,7 +306,7 @@ func mathEverySignedAndUnsignedBytePair() {
         let x = Int8(a)
         let u = UInt8(i)
         #expect(Int(x.saturatingNegate()) == clamp(-a, min: -128, max: 127))
-        #expect(Int(x.saturatingAbs()) == min(abs(a), 127))
+        #expect(Int(x.saturatingAbs()) == a.abs().min(127))
         for j in 0..<256 {
             let b = j - 128
             let y = Int8(b)
@@ -315,9 +315,9 @@ func mathEverySignedAndUnsignedBytePair() {
             #expect(Int(x.saturatingSubtract(y)) == clamp(a - b, min: -128, max: 127))
             #expect(Int(x.saturatingMultiply(y)) == clamp(a * b, min: -128, max: 127))
             if b != 0 { #expect(Int(x.saturatingDivide(y)) == clamp(a / b, min: -128, max: 127)) }
-            #expect(Int(u.saturatingAdd(v)) == min(i + j, 255))
-            #expect(Int(u.saturatingSubtract(v)) == max(i - j, 0))
-            #expect(Int(u.saturatingMultiply(v)) == min(i * j, 255))
+            #expect(Int(u.saturatingAdd(v)) == (i + j).min(255))
+            #expect(Int(u.saturatingSubtract(v)) == (i - j).max(0))
+            #expect(Int(u.saturatingMultiply(v)) == (i * j).min(255))
             if j != 0 { #expect(Int(u.saturatingDivide(v)) == i / j) }
         }
         var signedPower = 1
@@ -326,7 +326,7 @@ func mathEverySignedAndUnsignedBytePair() {
             #expect(Int(x.saturatingPow(exponent: UInt(n))) == signedPower)
             #expect(Int(u.saturatingPow(exponent: UInt(n))) == unsignedPower)
             signedPower = clamp(signedPower * a, min: -128, max: 127)
-            unsignedPower = min(unsignedPower * i, 255)
+            unsignedPower = (unsignedPower * i).min(255)
         }
     }
 }

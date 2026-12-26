@@ -120,7 +120,7 @@ func aBrokenRecordIsReportedToThePeerToo() {
         // Somebody on the path adds a record of their own.
         let head: [UInt8] = [23, 3, 3, 0, 20]
         near.writeBytes(head.appending(contentsOf: "x".repeating(20).utf8.toArray()))?
-        let told = link.read(maxBytes: 10).err().map { e in io.errorMessage(e) } ?? ""
+        let told = link.read(maxBytes: 10).err().map { e in e.description() } ?? ""
         #expect(told.contains("BadRecordMac"))
         return .ok(server)
     }

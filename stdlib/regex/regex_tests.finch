@@ -298,11 +298,11 @@ func linearTimeExecutionOnPathologicalRedosInput() {
 }
 
 @Test
-func polymorphicTextPatternTraitHelpers() {
+func isMatchAndFindFirstSearchTheWholeText() {
     let re = mustCompile("finch-[0-9]+")
-    #expect(matchesPattern("build finch-2026 ok", using: re))
-    #expect(!matchesPattern("build rust-2026 ok", using: re))
-    match findFirstWith("v1 finch-77 v2 finch-88", using: re) {
+    #expect(re.isMatch("build finch-2026 ok"))
+    #expect(!re.isMatch("build rust-2026 ok"))
+    match re.findFirst("v1 finch-77 v2 finch-88") {
         case let .some(m) => #expect(m.text == "finch-77")
         case .none => #expect(false)
     }

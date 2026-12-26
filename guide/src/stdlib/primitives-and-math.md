@@ -211,10 +211,7 @@ pub enum MathError: Equatable, Debug {
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `abs` | `pub func abs(_ value: Int) -> Int` | Absolute value. Traps for `Int.min`. |
 | `signum` | `pub func signum(_ value: Int) -> Int` | Returns `-1`, `0`, or `1`. |
-| `min` | `pub func min(_ lhs: Int, _ rhs: Int) -> Int` | Smaller of `lhs` and `rhs`. |
-| `max` | `pub func max(_ lhs: Int, _ rhs: Int) -> Int` | Larger of `lhs` and `rhs`. |
 | `clamp` | `pub func clamp(_ value: Int, min low: Int, max high: Int) -> Int` | Clamps `value` to `[low, high]` (requires `low <= high`). |
 | `checkedClamp` | `pub func checkedClamp(_ value: Int, min low: Int, max high: Int) -> Result<Int, MathError>` | Clamps `value` to `[low, high]`, returning `.err(.invalidRange)` if `low > high`. |
 | `gcd` | `pub func gcd(_ lhs: Int, _ rhs: Int) -> Int` | Non-negative greatest common divisor of `lhs` and `rhs`. |

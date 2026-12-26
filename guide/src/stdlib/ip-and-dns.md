@@ -77,35 +77,29 @@ For a name, Finch asks the operating system for both address families.
 It preserves the order and removes exact duplicates. This can use a
 hosts file or local cache, so the result carries no DNS time to live.
 
+Take the lookup as a closure where a test needs its own addresses.
+
 ```finch
 import ip
 import dns
 import time
 
-struct LocalBirds {
-    let address: IpAddress
-}
-
-impl HostResolver for LocalBirds {
-    func lookup(_ host: String, timeout: time.Duration) -> Result<[IpAddress], ResolveError> {
-        if timeout.isZero() { return .err(.timedOut) }
-        if host == "birds.test" { return .ok([self.address]) }
-        return .err(.notFound(host))
-    }
-}
-
-func firstAddress<R: HostResolver>(_ host: String, using resolver: R)
+func firstAddress(_ host: String, lookup: (String) -> Result<[IpAddress], ResolveError>)
     -> Result<IpAddress, ResolveError> {
-    let all = resolver.lookup(host, timeout: time.Duration.milliseconds(1500))?
-    guard let first = all.first else { return .err(.noAddresses(host)) }
+    guard let first = (lookup(host)?).first else { return .err(.noAddresses(host)) }
     return .ok(first)
 }
 
 func main() -> Result<Void, AddressError> {
     let address = IpAddress.parse("192.0.2.7")?
-    let local = LocalBirds(address: address)
-    precondition(firstAddress("birds.test", using: local) == .ok(address))
-    precondition(firstAddress("192.0.2.7", using: Resolver.system()) == .ok(address))
+    let local = firstAddress("birds.test") { host in
+        if host == "birds.test" { .ok([address]) } else { .err(.notFound(host)) }
+    }
+    precondition(local == .ok(address))
+    let system = firstAddress("192.0.2.7") { host in
+        dns.lookup(host, timeout: time.Duration.milliseconds(1500))
+    }
+    precondition(system == .ok(address))
     return .ok(())
 }
 ```

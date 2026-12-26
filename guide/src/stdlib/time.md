@@ -31,8 +31,8 @@ func main() {
 }
 ```
 
-`Duration` implements `Equatable`, `Hashable`, `Comparable`, `Default`,
-`Display`, `Debug`, `Encode` and `Decode`. Its default is zero.
+`Duration` implements `Equatable`, `Hashable`, `Comparable`,
+`Display`, `Debug`, `Encode` and `Decode`.
 
 **Reject** direct construction. The initializer is private (`E0364`)
 to keep negative values out of the stored representation.

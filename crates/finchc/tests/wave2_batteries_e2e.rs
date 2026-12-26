@@ -433,7 +433,7 @@ func runTlsShowcase() -> String {
                             client.close()
                             match reply {
                                 case let .ok(echoed) => {
-                                    let text = redis.utf8String(echoed) ?? "bad"
+                                    let text = String.fromUtf8(echoed) ?? "bad"
                                     return .ok(f"{ver}/{alpn}/{text}")
                                 }
                                 case let .err(e) => {
@@ -664,7 +664,7 @@ func main() {
                 case let .ok(ct) => {
                     match cipher.open(key: k, sealed: ct) {
                         case let .ok(pt) => {
-                            cryptoOk = redis.utf8String(pt) == .some("secret-msg")
+                            cryptoOk = String.fromUtf8(pt) == .some("secret-msg")
                         }
                         case .err(_) => {}
                     }
@@ -698,7 +698,7 @@ func main() {
         case let .ok(gz) => {
             match compress.gunzip(gz) {
                 case let .ok(raw) => {
-                    gzOk = redis.utf8String(raw) == .some(sample)
+                    gzOk = String.fromUtf8(raw) == .some(sample)
                 }
                 case .err(_) => {}
             }

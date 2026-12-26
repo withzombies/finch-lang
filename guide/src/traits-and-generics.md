@@ -58,15 +58,15 @@ trait Seekable: Readable {}
 
 ### Static trait methods
 
-Traits can also declare `static func` methods that return `Self` — used by `Default` (`static func defaultValue() -> Self`) and `Decode` (`static func decode<D: Decoder>(from decoder: D) -> Result<Self, DecodeError>`):
+Traits can also declare `static func` methods that return `Self` — used by `Decode` (`static func decode<D: Decoder>(from decoder: D) -> Result<Self, DecodeError>`):
 
 ```finch
 pub trait Parseable {
     static func parse(_ text: String) -> Self?
 }
 
-func parseOrDefault<T: Parseable & Default>(_ text: String) -> T {
-    T.parse(text) ?? T.defaultValue()
+func parseAll<T: Parseable>(_ words: [String]) -> [T] {
+    words.compactMap { word in T.parse(word) }
 }
 ```
 

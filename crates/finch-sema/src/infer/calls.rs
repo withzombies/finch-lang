@@ -155,7 +155,7 @@ impl FnChecker<'_> {
                 return self.check_generic_static_trait_call(tp_id, &tp_ident.name, call);
             }
 
-            // C4a. Built-in static calls on primitive/container types (`Set.from(...)`, `Int.defaultValue()`, `String.decode(from:)`, etc.)
+            // C4a. Built-in static calls on primitive/container types (`Set.from(...)`, `String.decode(from:)`, etc.)
             if let ExprKind::Ident(ty_ident) = &base.kind
                 && self.lookup_local(&ty_ident.name).is_none()
             {

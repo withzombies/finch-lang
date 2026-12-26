@@ -17,8 +17,8 @@ func iterStreamTakeAndDrop() {
 @Test
 func iterStreamMapFilterPipeline() {
     let base = streams.chain([1, 2, 3, 4], [5, 6])
-    let evens = streamFilter(base) { n in n % 2 == 0 }
-    let squared = streamMap(evens) { n in n * n }
+    let evens = base.filter { n in n % 2 == 0 }
+    let squared = evens.map { n in n * n }
     #expect(squared.toArray() == [4, 16, 36])
 }
 
@@ -56,7 +56,7 @@ func iterStreamUnfoldFibonacciAndCountdown() {
 }
 
 @Test
-func iterLazyStepSourceEarlyTerminationPullsExactCount() {
+func iterLazyPullSourceEarlyTerminationPullsExactCount() {
     let counter = EvalCounter(pulls: 0)
     // Stop the test immediately if a stage pulls past the fourth item.
     let nextStep: (Int) -> (Int, Int)? = { n in
@@ -66,7 +66,7 @@ func iterLazyStepSourceEarlyTerminationPullsExactCount() {
     }
     let infinite = pullUnfold(initial: 1, next: nextStep)
     let taken = pullTake(infinite, count: 4)
-    let results = collectSteps(taken)
+    let results = takeNext(taken, count: Int.max)
     #expect(results == [10, 20, 30, 40])
     #expect(counter.pulls == 4)
 }
@@ -84,7 +84,7 @@ func iterLazyPullPipelineComposeDropFilterMapEnumerateChunked() {
     let scaled = pullMap(evens) { n in n * 10 }
     let indexed = pullEnumerate(scaled, start: 1)
     let pipeline = pullTake(pullChunked(indexed, size: 2), count: 2)
-    let batches = collectSteps(pipeline)
+    let batches = takeNext(pipeline, count: Int.max)
     #expect(batches.count == 2)
     #expect(batches[0].count == 2 && batches[0][0].0 == 1 && batches[0][0].1 == 40)
     #expect(batches[0][1].0 == 2 && batches[0][1].1 == 60)
@@ -115,15 +115,15 @@ func iterLazyIterableForLoopBreakStopsPullingImmediately() {
 }
 
 @Test
-func iterTakeStepsAndPullFromArray() {
+func iterTakeNextAndPullFromArray() {
     let src = pullFromArray(["a", "b", "c", "d", "e"])
-    let firstTwo = takeSteps(src, count: 2)
-    let nextTwo = takeSteps(src, count: 2)
-    let rest = collectSteps(src)
+    let firstTwo = takeNext(src, count: 2)
+    let nextTwo = takeNext(src, count: 2)
+    let rest = takeNext(src, count: Int.max)
     #expect(firstTwo == ["a", "b"])
     #expect(nextTwo == ["c", "d"])
     #expect(rest == ["e"])
-    #expect(takeSteps(src, count: 5).isEmpty)
+    #expect(takeNext(src, count: 5).isEmpty)
 }
 
 @Test
@@ -169,7 +169,7 @@ func nestedOptionalAndTerminalNilAreDistinct() {
     let source = pull(next)
     let saved = source.iter()
     #expect(saved.next() == .some(nil))
-    #expect(source.nextStep() == .some(.some(2)))
+    #expect(source.next() == .some(.some(2)))
     #expect(saved.next() == nil)
     #expect(source.next() == nil)
     #expect(counter.pulls == 3)
@@ -185,15 +185,15 @@ func allPullEntryPointsAdvanceOneCursorAndStopAtTheFirstNil() {
         return .some((n, n + 1))
     }
     let source = pullUnfold(initial: 0, next: advance)
-    #expect(takeSteps(source, count: -1).isEmpty && counter.pulls == 0)
-    #expect(source.nextStep() == .some(0))
+    #expect(takeNext(source, count: -1).isEmpty && counter.pulls == 0)
+    #expect(source.next() == .some(0))
     for item in source {
         #expect(item == 1)
         break
     }
     #expect(source.next() == .some(2))
-    #expect(collectSteps(source) == [3])
-    #expect(source.nextStep().isNone && source.next().isNone)
+    #expect(takeNext(source, count: Int.max) == [3])
+    #expect(source.next().isNone && source.next().isNone)
     #expect(counter.pulls == 5)
 }
 
@@ -202,9 +202,9 @@ func adaptingAnOpenCursorPreservesItsPositionAndAliases() {
     let original = [10, 20, 30, 40].iter()
     #expect(original.next() == .some(10))
     let adapter = pullCursor(original)
-    #expect(adapter.nextStep() == .some(20))
+    #expect(adapter.next() == .some(20))
     #expect(original.next() == .some(30))
-    #expect(collectSteps(adapter) == [40])
+    #expect(takeNext(adapter, count: Int.max) == [40])
     #expect(original.next().isNone)
 }
 

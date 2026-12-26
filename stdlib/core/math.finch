@@ -13,11 +13,6 @@
 // }
 // ```
 
-/// Returns the absolute value of `value`. The magnitude of `Int.min` overflows.
-pub func abs(_ value: Int) -> Int {
-    value.abs()
-}
-
 /// Returns `-1` for negative values, `0` for zero, and `1` for positive values.
 pub func signum(_ value: Int) -> Int {
     if value < 0 {
@@ -27,16 +22,6 @@ pub func signum(_ value: Int) -> Int {
         return 1
     }
     return 0
-}
-
-/// Returns the lesser of `lhs` and `rhs`.
-pub func min(_ lhs: Int, _ rhs: Int) -> Int {
-    lhs.min(rhs)
-}
-
-/// Returns the greater of `lhs` and `rhs`.
-pub func max(_ lhs: Int, _ rhs: Int) -> Int {
-    lhs.max(rhs)
 }
 
 /// Clamps `value` to the inclusive range `low...high`.
@@ -75,7 +60,7 @@ pub func lcm(_ lhs: Int, _ rhs: Int) -> Int {
         return 0
     }
     let divisor = gcd(lhs, rhs)
-    return abs(lhs / divisor) * abs(rhs)
+    return (lhs / divisor).abs() * rhs.abs()
 }
 
 /// Raises `base` to the non-negative integer power `exp` with overflow checking.

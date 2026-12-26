@@ -301,7 +301,7 @@ func decoding<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Res
     _ = run(db, f"DROP TABLE IF EXISTS {table}")?
     _ = run(db, f"CREATE TABLE {table} (id {w.key}, common_name {w.text}, weight {w.float}, is_migrant BOOLEAN, note {w.text})")?
     for bird in [wren, robin] {
-        let row: [sql.SqlValue] = [.int(bird.id), .text(bird.commonName), .float(bird.weight), .bool(bird.isMigrant), sql.sqlValue(bird.note)]
+        let row: [sql.SqlValue] = [.int(bird.id), .text(bird.commonName), .float(bird.weight), .bool(bird.isMigrant), bird.note.toSqlValue()]
         _ = done(sql.exec(db, f"INSERT INTO {table} VALUES ($1, $2, $3, $4, $5)", params: row), "insert")?
     }
     let all: Result<[Bird], sql.SqlError> = sql.queryAllDecoded(db, f"SELECT * FROM {table} ORDER BY id")

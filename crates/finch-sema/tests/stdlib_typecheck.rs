@@ -268,8 +268,6 @@ fn well_known_abi_discriminants_preserved_and_new_ids_above_200() {
     // Verify new Wave 2B variants are strictly >= 200 and < FIRST_USER_DEF.
     let added: &[WellKnown] = &[
         WellKnown::MapAlias,
-        WellKnown::DefaultTrait,
-        WellKnown::DefaultValueMethod,
         WellKnown::Listener,
         WellKnown::Stream,
         WellKnown::SetCtor,
@@ -398,14 +396,15 @@ func main() {
 "#,
     );
 
-    // Reject non-Default custom struct passed to `<T: Default>`
+    // Reject a struct without the bound of a generic function that has no arguments
     assert_reject(
         r#"
-struct NoDefault { let x: Int }
-func makeDefault<T: Default>() -> T { T.defaultValue() }
-func bad() -> NoDefault { makeDefault() }
+trait Blank { static func blank() -> Self }
+struct NotBlank { let x: Int }
+func makeBlank<T: Blank>() -> T { T.blank() }
+func bad() -> NotBlank { makeBlank() }
 "#,
-        "does not satisfy required bound `Default`",
+        "does not satisfy required bound `Blank`",
     );
 
     // Listener is Send across tasks, close() is exit-safe, accept() is rejected in onExit

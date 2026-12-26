@@ -35,7 +35,7 @@ impl<T: StreamingTransport> Client<T> {
             }
             return saved.mapError { error in
                 if error == .limitExceeded { return HttpError.protocolError("response body limit exceeded") }
-                return HttpError.transport(io.errorMessage(error))
+                return HttpError.transport(error.description())
             }
         }
         return match copied {

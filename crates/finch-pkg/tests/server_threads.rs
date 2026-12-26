@@ -43,7 +43,7 @@ impl http.HttpHandler for Here {
 
 const COUNTED: &str = r#"
 func main() -> Result<Void, http.HttpError> {
-    let listener = io.Listener.bind("127.0.0.1:0").mapError { e in http.HttpError.transport(io.errorMessage(e)) }?
+    let listener = io.Listener.bind("127.0.0.1:0").mapError { e in http.HttpError.transport(e.description()) }?
     print(listener.localPort())
     print(http.serveConcurrent(listener, maxRequests: 50, handler: Here())?)
     return .ok(())

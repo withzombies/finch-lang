@@ -6,12 +6,6 @@ struct TraitPriority: Equatable, Hashable, Debug {
     let label: String
 }
 
-impl Default for TraitPriority {
-    static func defaultValue() -> TraitPriority {
-        TraitPriority(level: 0, label: "")
-    }
-}
-
 impl Display for TraitPriority {
     func description() -> String {
         f"{self.label}#{self.level}"
@@ -127,33 +121,15 @@ class TraitWeakObserver {
 }
 
 @Test
-func traitsDefaultConformances() {
-    #expect(Int.defaultValue() == 0)
-    #expect(!Bool.defaultValue())
-    #expect(String.defaultValue().isEmpty)
-    #expect(Array<Int>.defaultValue().isEmpty)
-    #expect(Dictionary<String, Int>.defaultValue().isEmpty)
-    #expect(Map<String, Int>.defaultValue().isEmpty)
-    #expect(Set<Int>.defaultValue().isEmpty)
-    #expect(Optional<Int>.defaultValue().isNone)
-
-    let defPriority: TraitPriority = defaultOrValue(nil)
-    #expect(defPriority.level == 0 && defPriority.label.isEmpty)
-
-    let present: TraitPriority? = .some(TraitPriority(level: 5, label: "ops"))
-    #expect(defaultOrValue(present).level == 5)
-}
-
-@Test
 func traitsDisplayDebugAndEquatableDispatch() {
     let a = TraitPriority(level: 2, label: "alpha")
     let b = TraitPriority(level: 2, label: "alpha")
     let c = TraitPriority(level: 3, label: "beta")
 
-    #expect(formatDisplay(a) == "alpha#2")
-    #expect(!formatDebug(c).isEmpty)
-    #expect(areValuesEqual(a, b))
-    #expect(!areValuesEqual(a, c))
+    #expect(a.description() == "alpha#2")
+    #expect(!c.debugDescription().isEmpty)
+    #expect(a.equals(b))
+    #expect(!a.equals(c))
 }
 
 @Test
@@ -163,17 +139,17 @@ func traitsCompareValuesAndOrdering() {
     let tieHigh = TraitPriority(level: 1, label: "b")
     let high = TraitPriority(level: 2, label: "a")
 
-    let r1 = match compareValues(low, high) {
+    let r1 = match low.compare(to: high) {
         case .less => true
         case .equal => false
         case .greater => false
     }
-    let r2 = match compareValues(low, same) {
+    let r2 = match low.compare(to: same) {
         case .less => false
         case .equal => true
         case .greater => false
     }
-    let r3 = match compareValues(tieHigh, low) {
+    let r3 = match tieHigh.compare(to: low) {
         case .less => false
         case .equal => false
         case .greater => true
@@ -266,7 +242,7 @@ func traitsBoundedGenericSynthesis() {
 
     #expect(b1 == b2)
     #expect(b1 != b3)
-    #expect(areValuesEqual(b1, b2))
+    #expect(b1.equals(b2))
 }
 
 @Test
@@ -297,11 +273,17 @@ func traitsDynamicExistentialArrayDispatch() {
     #expect(scaledSum == 50)
 }
 
+func total<C: Iterable>(_ source: C) -> Int where C.Iter.Item == Int {
+    var sum = 0
+    for value in source { sum += value }
+    return sum
+}
+
 @Test
 func traitsIterableAndCursorProtocol() {
-    #expect(sumIntIterable(TraitCountdown(start: 5)) == 15)
-    #expect(sumIntIterable(TraitCountdown(start: 0)) == 0)
-    #expect(sumIntIterable([2, 4, 6, 8]) == 20)
+    #expect(total(TraitCountdown(start: 5)) == 15)
+    #expect(total(TraitCountdown(start: 0)) == 0)
+    #expect(total([2, 4, 6, 8]) == 20)
 }
 
 @Test

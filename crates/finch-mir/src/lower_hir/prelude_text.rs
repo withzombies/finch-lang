@@ -1,6 +1,6 @@
 //! Text for values whose types the compiler registers. An error can reach a
 //! program that never imports a module, so its wording lives here and not in
-//! a library file. Functions such as `io.errorMessage` return the same text.
+//! a library file.
 
 use finch_diagnostics::Span;
 use finch_sema::{Ty, WellKnown};

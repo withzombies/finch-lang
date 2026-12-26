@@ -49,13 +49,6 @@ pub class FileWriter {
     let file: fs.PendingFile
 }
 
-/// A short explanation for logs and command-line diagnostics, the same text
-/// as `f"{error}"`. Keep the original error value when the caller needs to
-/// choose a recovery path.
-pub func errorMessage(_ error: IOError) -> String {
-    error.description()
-}
-
 /// Open a file for the duration of `body` and finish it on success. Use
 /// `.atomicReplace` to keep a partial write from replacing the destination on
 /// failure.
@@ -144,12 +137,6 @@ pub trait StreamConnector: Send {
     associatedtype Transport: ByteTransport
     /// Opens a connection to `endpoint`.
     func connect(_ endpoint: String) -> Result<Self.Transport, IOError>
-}
-
-/// Decodes strict RFC 3629 UTF-8 `bytes` into a `String`, returning `nil` for malformed input
-/// (overlong forms, surrogates, scalars above `U+10FFFF`, truncated sequences).
-pub func decodeUtf8(_ bytes: [UInt8]) -> String? {
-    String.fromUtf8(bytes)
 }
 
 /// Copies bytes from `source` to `sink` until `source` ends, returning the byte count.
@@ -243,7 +230,7 @@ func useOutput<T>(
         let result = body(FileWriter(file: file))
         // Include both failures when an explicit rollback also fails.
         if let cause = result.err(), let cleanup = file.discard().err() {
-            return .err(.other(f"{errorMessage(cause)} (cleanup failed: {cleanup})"))
+            return .err(.other(f"{cause} (cleanup failed: {cleanup})"))
         }
         return result
     }

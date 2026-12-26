@@ -95,7 +95,7 @@ func writeValues(_ w: bytes.ByteWriter, _ params: [sql.SqlValue]) {
             }
             case let .float(f) => {
                 w.writeU8(SQL_TAG_FLOAT)
-                w.writeU64BE(bytes.float64ToBits(f))
+                w.writeU64BE(f.toBits())
             }
             case let .text(s) => {
                 w.writeU8(SQL_TAG_TEXT)
@@ -127,7 +127,7 @@ func readWireValue(_ r: bytes.ByteReader) -> Result<sql.SqlValue, sql.SqlError> 
     }
     if tag == SQL_TAG_FLOAT {
         let bits = mapPack(r.readU64BE(), "truncated sqlite float value")?
-        return .ok(.float(bytes.float64FromBits(bits)))
+        return .ok(.float(Float64.fromBits(bits)))
     }
     if tag == SQL_TAG_TEXT {
         let len = Int(mapPack(r.readU32BE(), "truncated sqlite text length")?)

@@ -36,7 +36,7 @@ the import. Commit your work first. Running it again changes nothing. It prints 
 `src/fetch.finch:12: 0 meant no limit` for each place that needs you. Read those first:
 
 - A value that can be 0 where 0 meant *no limit*. Pass `nil` or leave the call out instead.
-- A type of your own that implements `HostResolver` or `FileWatcher`. Its declaration changes,
+- A type of your own that implements `FileWatcher`. Its declaration changes,
   and its body needs your change.
 - A function of your own with the name and label of a library function. The script leaves it.
 
@@ -67,7 +67,7 @@ Your own functions can keep their numbers. The script wraps the value at the lib
 | `withRetries(maxAttempts:, delayMs:)`, `resilientClient`, `RetryingTransport` | `delay:` | |
 | `websocket.Options(timeoutMs:)` | `timeout:` | |
 | `websocket.AcceptOptions(pingIntervalMs:)` | `pingInterval:`, optional | No pings. Use `nil`. Zero is an error. |
-| `dns.lookup(_, timeoutMs:)`, `HostResolver.lookup`, `DnsClient.query` | `timeout:` | |
+| `dns.lookup(_, timeoutMs:)`, `DnsClient.query` | `timeout:` | |
 | `watch.watchOnce(_, timeoutMs:)`, `poll(timeoutMs:)` | `timeout:` | |
 | `watch.batches`, `eventStream`, `watchPull` with `pollIntervalMs:` | `pollInterval:` | |
 | `redis` `setEx(_, value:, seconds:)`, `advanceClock(seconds:)` | `expiringAfter:`, `advanceClock(by:)` | |

@@ -20,7 +20,7 @@ pub enum Optional<T> {
 - **Shorthand**: `T?` is identical to `Optional<T>`, and `nil` constructs `.none`.
 - **Nested optionals**: `T??` distinguishes `.none` (key missing) from `.some(nil)` (key present with a `nil` value)—essential for `[K: V?]` lookups and patch decoding.
 - **`Send`**: `Optional<T>` is `Send` when `T: Send`.
-- **Traits**: Conforms to `Equatable`, `Hashable`, `Debug`, `Encode`, `Decode` when `T` does; always conforms to `Default` (`nil`).
+- **Traits**: Conforms to `Equatable`, `Hashable`, `Debug`, `Encode`, `Decode` when `T` does.
 
 ### Properties and Methods
 

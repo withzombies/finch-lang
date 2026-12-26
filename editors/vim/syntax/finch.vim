@@ -57,7 +57,7 @@ syn keyword finchCoreType
 syn keyword finchCoreTrait
       \ Send Drop Cursor Iterable
       \ Encode Encoder Decode Decoder RecordDecoder
-      \ Debug Display Equatable Hashable Comparable Default
+      \ Debug Display Equatable Hashable Comparable
 
 " Nominal UpperCamelCase types
 syn match finchType /\<[A-Z][A-Za-z0-9_]*\>/

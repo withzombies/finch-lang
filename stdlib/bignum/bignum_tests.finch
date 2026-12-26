@@ -23,7 +23,6 @@ func bignumUIntZeroOneConstructorsAndConversions() {
     #expect(o.isOdd() && !o.isEven())
     #expect(z.toString() == "0" && o.toString() == "1")
     #expect(z.toHex() == "0" && z.toBinary() == "0")
-    #expect(BigUInt.defaultValue() == z)
 
     #expect(BigUInt.fromInt(-1) == .err(.negativeUnsigned))
     #expect(BigUInt.fromInt(0) == .ok(z))

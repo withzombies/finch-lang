@@ -255,14 +255,6 @@ impl FnLowerer<'_, '_> {
             Assert | Precondition => self.lower_assert(args, wk == Assert, span),
             WithScope => self.lower_with_scope(args.first()?, ret_ty, span),
             Scoped | ScopedAcquire => self.lower_scoped_call(args, ret_ty, span),
-            DefaultValueMethod => {
-                let ty = self.resolve_ty(ret_ty);
-                let value = self.builtin_default(&ty, span);
-                if value.is_none() {
-                    self.emit_internal_error("invalid Default receiver", span);
-                }
-                value
-            }
             SyncWithLocks2 | SyncWithLocks3 | SyncWithLocks4 | SyncWithLocks5 | SyncWithLocks6
             | SyncWithLocks7 | SyncWithLocks8 | SyncWithLocks9 | SyncWithLocks10 => {
                 self.lower_with_locks(args, ret_ty, span)
@@ -374,25 +366,6 @@ impl FnLowerer<'_, '_> {
             .emit_hash_value(&mut self.b, hasher, value, ty, cancel, span);
     }
 
-    /// Direct and generic calls use the same built-in `Default` witnesses.
-    /// User-defined types must dispatch to their own implementation.
-    fn builtin_default(&mut self, ty: &Ty, span: Span) -> Option<Operand> {
-        match ty {
-            Ty::Optional(_) => Some(self.lower_nil(ty, span)),
-            Ty::Int(_)
-            | Ty::Float64
-            | Ty::Bool
-            | Ty::String
-            | Ty::Array(_)
-            | Ty::Dict(_, _)
-            | Ty::Set(_) => {
-                let mty = self.ctx.lower_ty(ty);
-                Some(self.ctx.default_const_operand(&mty))
-            }
-            _ => None,
-        }
-    }
-
     /// Primitive operations and iteration can lower directly without a witness.
     pub fn try_lower_builtin_trait_call(
         &mut self,
@@ -405,9 +378,6 @@ impl FnLowerer<'_, '_> {
     ) -> Option<Operand> {
         let wk_trait = WellKnown::from_def_id(trait_def)?;
         match wk_trait {
-            WellKnown::DefaultTrait if method_def == WellKnown::DefaultValueMethod.def_id() => {
-                self.builtin_default(concrete_self, span)
-            }
             WellKnown::Display => {
                 if matches!(
                     concrete_self,

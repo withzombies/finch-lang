@@ -157,22 +157,22 @@ func signedMinimaWithCallerSelectedByteOrder() {
 @Test
 func ieee754Float64KnownExactBitVectors() {
     // Canonical IEEE-754 binary64 bit patterns
-    #expect(float64ToBits(0.0) == UInt64(0x0000000000000000))
-    #expect(float64ToBits(-0.0) == u64FromHalves(0x8000_0000, 0x00000000))
-    #expect(float64ToBits(1.0) == UInt64(0x3FF0000000000000))
-    #expect(float64ToBits(-1.0) == u64FromHalves(0xBFF00000, 0x00000000))
-    #expect(float64ToBits(-2.0) == u64FromHalves(0xC0000000, 0x00000000))
-    #expect(float64ToBits(42.5) == UInt64(0x4045400000000000))
-    #expect(float64ToBits(3.141592653589793) == UInt64(0x400921FB54442D18))
-    #expect(float64ToBits(1.0 / 0.0) == UInt64(0x7FF0000000000000))
-    #expect(float64ToBits(-1.0 / 0.0) == u64FromHalves(0xFFF00000, 0x00000000))
+    #expect((0.0).toBits() == UInt64(0x0000000000000000))
+    #expect((-0.0).toBits() == u64FromHalves(0x8000_0000, 0x00000000))
+    #expect((1.0).toBits() == UInt64(0x3FF0000000000000))
+    #expect((-1.0).toBits() == u64FromHalves(0xBFF00000, 0x00000000))
+    #expect((-2.0).toBits() == u64FromHalves(0xC0000000, 0x00000000))
+    #expect((42.5).toBits() == UInt64(0x4045400000000000))
+    #expect((3.141592653589793).toBits() == UInt64(0x400921FB54442D18))
+    #expect((1.0 / 0.0).toBits() == UInt64(0x7FF0000000000000))
+    #expect((-1.0 / 0.0).toBits() == u64FromHalves(0xFFF00000, 0x00000000))
     // Arithmetic produces a quiet NaN. Its sign differs on ARM64 and
     // x86-64. Explicit bit conversions must preserve both sign and payload.
     let quietNaN = UInt64(0x7FF8000000000000)
-    #expect((float64ToBits(0.0 / 0.0) & quietNaN) == quietNaN)
+    #expect(((0.0 / 0.0).toBits() & quietNaN) == quietNaN)
     let negativePayload = u64FromHalves(0xFFF80001, 0x10203040)
-    #expect(float64ToBits(float64FromBits(quietNaN)) == quietNaN)
-    #expect(float64ToBits(float64FromBits(negativePayload)) == negativePayload)
+    #expect(Float64.fromBits(quietNaN).toBits() == quietNaN)
+    #expect(Float64.fromBits(negativePayload).toBits() == negativePayload)
 
     // First-class Float64 methods & IEEE-754 classification properties
     let nanVal = 0.0 / 0.0
@@ -204,21 +204,21 @@ func ieee754Float64RoundtripNormalsSubnormalsAndSpecials() {
         2.2250738585072014e-308,
     ]
     for v in values {
-        let bits = float64ToBits(v)
-        let back = float64FromBits(bits)
-        #expect(float64ToBits(back) == bits)
+        let bits = v.toBits()
+        let back = Float64.fromBits(bits)
+        #expect(back.toBits() == bits)
     }
 
     // Smallest positive subnormal (bit pattern 0x0000_0000_0000_0001)
     let minSubBits = UInt64(1)
-    let minSub = float64FromBits(minSubBits)
+    let minSub = Float64.fromBits(minSubBits)
     #expect(minSub > 0.0)
-    #expect(float64ToBits(minSub) == minSubBits)
+    #expect(minSub.toBits() == minSubBits)
 
     // Largest subnormal (0x000F_FFFF_FFFF_FFFF)
     let maxSubBits = UInt64(0x000FFFFFFFFFFFFF)
-    let maxSub = float64FromBits(maxSubBits)
-    #expect(float64ToBits(maxSub) == maxSubBits)
+    let maxSub = Float64.fromBits(maxSubBits)
+    #expect(maxSub.toBits() == maxSubBits)
 
     // +Inf, -Inf, NaN via ByteWriter/ByteReader BE & LE
     let w = ByteWriter.empty()
@@ -231,7 +231,7 @@ func ieee754Float64RoundtripNormalsSubnormalsAndSpecials() {
     #expect(r.readF64BE().unwrapOr(0.0) == 3.141592653589793)
     #expect(r.readF64LE().unwrapOr(0.0) == -42.25)
     let infBack = r.readF64BE().unwrapOr(0.0)
-    #expect(float64ToBits(infBack) == UInt64(0x7FF0000000000000))
+    #expect(infBack.toBits() == UInt64(0x7FF0000000000000))
     let nanBack = r.readF64LE().unwrapOr(0.0)
     #expect(nanBack != nanBack)
 }

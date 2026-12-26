@@ -1686,8 +1686,8 @@ func main() {
     print(debugBox(p))
     print(debugBox("x"))
     print(inspect("a\n\t\\\""))
-    print(collections.formatDebug("Finch"))
-    print(collections.formatDebug([1, 2]))
+    print("Finch".debugDescription())
+    print([1, 2].debugDescription())
     let nested = [["a"]]
     let map = ["a": 2]
     let set = Set.from(["a"])
@@ -3643,11 +3643,12 @@ impl Parseable for Port {
         return nil
     }
 }
-impl Default for Port {
-    static func defaultValue() -> Port { Port(number: 443) }
+trait Fallback { static func fallback() -> Self }
+impl Fallback for Port {
+    static func fallback() -> Port { Port(number: 443) }
 }
-func parseOrDefault<T: Parseable & Default>(_ text: String) -> T {
-    T.parse(text) ?? T.defaultValue()
+func parseOrDefault<T: Parseable & Fallback>(_ text: String) -> T {
+    T.parse(text) ?? T.fallback()
 }
 func main() {
     let http: Port = parseOrDefault("http")
@@ -3660,41 +3661,6 @@ func main() {
         let out = run_finch_profile("static_trait_uses_receiver_for_optional_self", src, release);
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout), "80\n443\n");
-    }
-}
-
-#[test]
-fn static_trait_call_builtin_default_uses_typed_zeros_and_empty_values() {
-    let src = r#"
-func canonical<T: Default>() -> T { T.defaultValue() }
-func main() {
-    let i: UInt8 = canonical()
-    let f: Float64 = canonical()
-    let flag: Bool = canonical()
-    let name: String = canonical()
-    let numbers: [Int] = canonical()
-    let ports: [String: Int] = canonical()
-    let tags: Set<String> = canonical()
-    let missing: Int? = canonical()
-    print(Int.defaultValue())
-    print(Int(i))
-    print(f == 0.0)
-    print(flag)
-    print(name.count)
-    print(numbers.count)
-    print(ports.count)
-    print(tags.count)
-    print(missing ?? 19)
-    print(Optional<Int>.defaultValue() ?? 21)
-}
-"#;
-    for release in [false, true] {
-        let out = run_finch_profile("builtin_defaults", src, release);
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "0\n0\ntrue\nfalse\n0\n0\n0\n0\n19\n21\n"
-        );
     }
 }
 

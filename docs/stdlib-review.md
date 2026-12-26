@@ -18,7 +18,7 @@ related libraries. This report compares `ace0d76` with `1ccc352`.
   the source and report a missing destination. Now `relocate there` uses
   `.` for the source and `there` for the destination. The [CLI tests](../stdlib/cli/cli_tests.finch)
   mix flags, defaults and required arguments.
-- **An open cursor keeps its position.** Read `0` with `nextStep()`, break
+- **An open cursor keeps its position.** Read `0` with `next()`, break
   out of a loop after `1`, then call `next()`. The answer is `2`. After the
   first end-of-input signal, another read leaves the producer alone. The
   [iterator tests](../stdlib/iter/pull_tests.finch) count the calls.

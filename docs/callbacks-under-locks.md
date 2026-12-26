@@ -109,7 +109,7 @@ All of these come from reading, except the first, which was run.
 | `watch.Subscription.poll` | permit | no callback | other pollers, documented | no | no | no | — | Intended. Read |
 | `log` sinks, `trace` exporters and samplers | nothing | allowed | no | no | a cancelled operation has no finish record | — | — | Good. Read |
 | `log.MemorySink`, `trace.InMemoryExporter`, `JsonLinesExporter` | mutex for the append | no callback | no | — | no | — | — | Good. Read |
-| `mem.withPooledBuffer`, `mem` slabs | one task | — | no | — | documented | — | — | Good. Read |
+| `mem.BytePool.withBuffer`, `mem` slabs | one task | — | no | — | documented | — | — | Good. Read |
 
 A `Drop` hook can also run while one of these is held. That is safe, because the compiler
 does not let a hook wait, start work or call unknown code.

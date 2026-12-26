@@ -330,7 +330,7 @@ func fmtJoinMappedAndRenderTable() {
         rows: [["a.txt", "12 B"], ["long.bin", "2.0 MB"]],
         alignments: [.left, .right]
     )
-    let lines = strings.lines(table)
+    let lines = table.lines()
     #expect(lines.count == 4)
     #expect(lines[0] == "Name        Size")
     #expect(lines[1] == "────────  ──────")

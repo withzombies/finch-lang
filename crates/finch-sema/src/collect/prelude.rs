@@ -64,7 +64,6 @@ impl SemaContext {
         self.seed_trait(Equatable, "Equatable", &[], &[]);
         self.seed_trait(Hashable, "Hashable", &[], &[Equatable]);
         self.seed_trait(Comparable, "Comparable", &[], &[Equatable]);
-        self.seed_trait(DefaultTrait, "Default", &[], &[]);
         self.seed_trait(Additive, "Additive", &[], &[]);
         self.seed_trait(Signed, "Signed", &[], &[Additive]);
         self.seed_trait(Multiplicative, "Multiplicative", &[], &[Additive]);
@@ -192,9 +191,6 @@ impl SemaContext {
             DivisibleDividedMethod "divided"(labeled("by", "other", Ty::SelfTy)) -> Ty::SelfTy;
             DivisibleRemainderMethod "remainder"(labeled("dividingBy", "other", Ty::SelfTy))
                 -> Ty::SelfTy;
-        }
-        declare! { self, Owner::StaticRequirement(DefaultTrait);
-            DefaultValueMethod "defaultValue"() -> Ty::SelfTy;
         }
     }
 

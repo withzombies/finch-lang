@@ -90,7 +90,7 @@ func myBuildBinaryRow(_ cols: [UInt8], _ vals: [sql.SqlValue]) -> [UInt8] {
                 }
             }
             case let .float(f) => {
-                w.writeU64LE(bytes.float64ToBits(f))
+                w.writeU64LE(f.toBits())
             }
             case let .text(s) => {
                 writeLenEncBytes(w, s.utf8.toArray())
@@ -139,7 +139,7 @@ func myParseExecuteParams(_ body: [UInt8], paramCount: Int) -> Result<[sql.SqlVa
             out = out.appending(.int(Int(v)))
         } else if types[i] == MYSQL_TYPE_DOUBLE {
             let bits = r.readU64LE().mapError { _ in sql.SqlError.protocolError("pf64") }?
-            out = out.appending(.float(bytes.float64FromBits(bits)))
+            out = out.appending(.float(Float64.fromBits(bits)))
         } else if types[i] == MYSQL_TYPE_BLOB {
             let raw = readLenEncBytes(r)?
             out = out.appending(.blob(raw))

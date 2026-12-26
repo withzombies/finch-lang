@@ -130,12 +130,6 @@ impl Decode for Duration {
     }
 }
 
-impl Default for Duration {
-    static func defaultValue() -> Duration {
-        Duration(millis: 0)
-    }
-}
-
 impl Display for Duration {
     func description() -> String {
         f"{self.millis}ms"
@@ -153,13 +147,11 @@ impl Comparable for Duration {
 // Tests
 
 @Test
-func durationZeroAndDefault() {
+func durationZero() {
     let z = Duration.zero
-    let d = Duration.defaultValue()
     #expect(z.isZero())
     #expect(z.asMilliseconds() == 0)
     #expect(z.asSeconds() == 0)
-    #expect(z == d)
 }
 
 @Test

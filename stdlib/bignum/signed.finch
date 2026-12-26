@@ -303,12 +303,6 @@ impl Debug for BigInt {
     }
 }
 
-impl Default for BigInt {
-    static func defaultValue() -> BigInt {
-        BigInt.zero()
-    }
-}
-
 impl Additive for BigInt {
     func adding(_ other: BigInt) -> BigInt {
         self.adding(other)

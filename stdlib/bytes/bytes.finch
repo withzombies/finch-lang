@@ -87,19 +87,6 @@ pub func unpackBinaryWith<T>(
     return decoder(reader, endian)
 }
 
-/// Converts an IEEE-754 `Float64` into its exact 64-bit binary64 representation.
-///
-/// Preserves sign bit (including `-0.0`), normal and subnormal significands,
-/// positive/negative infinity, and NaN bit patterns.
-pub func float64ToBits(_ value: Float64) -> UInt64 {
-    value.toBits()
-}
-
-/// Reconstructs an IEEE-754 `Float64` from its exact 64-bit binary64 bit pattern.
-pub func float64FromBits(_ bits: UInt64) -> Float64 {
-    Float64.fromBits(bits)
-}
-
 /// XORs each byte of `left` with the corresponding byte of `key`, repeating `key`
 /// cyclically. Returns `left` unchanged when `key` is empty.
 pub func xor(_ left: [UInt8], repeating key: [UInt8]) -> [UInt8] {

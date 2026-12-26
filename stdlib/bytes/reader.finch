@@ -234,7 +234,7 @@ impl ByteReader {
     /// Reads an IEEE-754 binary64 float in the specified `endian` byte order.
     pub func readF64(endian: Endian) -> Result<Float64, PackError> {
         let bits = self.readU64(endian: endian)?
-        return .ok(float64FromBits(bits))
+        return .ok(Float64.fromBits(bits))
     }
 
     /// Reads a big-endian 32-bit length prefix followed by that many payload bytes.

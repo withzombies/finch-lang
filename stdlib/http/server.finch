@@ -187,7 +187,7 @@ impl Server {
             case let .ok(socket) => { return .some(socket) }
             case let .err(error) => {
                 if stop.isCancelled() || run.stopping.isCancelled() { return nil }
-                recordServerError(run.error, .transport(io.errorMessage(error)))
+                recordServerError(run.error, .transport(error.description()))
                 run.failed.cancel()
                 return nil
             }

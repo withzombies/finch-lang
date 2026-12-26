@@ -204,17 +204,17 @@ impl ByteWriter {
 
     /// Appends an IEEE-754 binary64 float in big-endian byte order.
     pub func writeF64BE(_ value: Float64) {
-        self.writeU64BE(float64ToBits(value))
+        self.writeU64BE(value.toBits())
     }
 
     /// Appends an IEEE-754 binary64 float in little-endian byte order.
     pub func writeF64LE(_ value: Float64) {
-        self.writeU64LE(float64ToBits(value))
+        self.writeU64LE(value.toBits())
     }
 
     /// Appends an IEEE-754 binary64 float in the specified `endian` byte order.
     pub func writeF64(_ value: Float64, endian: Endian) {
-        self.writeU64(float64ToBits(value), endian: endian)
+        self.writeU64(value.toBits(), endian: endian)
     }
 
     /// Appends all bytes from `bytes`.

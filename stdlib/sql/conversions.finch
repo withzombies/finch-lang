@@ -29,16 +29,6 @@ pub func hexDecode(_ text: String) -> [UInt8]? {
     encoding.decodeHex(text).ok()
 }
 
-/// Strictly decodes RFC 3629 UTF-8 bytes into a `String`, or `nil` when malformed.
-pub func decodeUtf8(_ bytes: [UInt8]) -> String? {
-    String.fromUtf8(bytes)
-}
-
-/// Decodes UTF-8 bytes, replacing each malformed sequence with `U+FFFD`.
-pub func decodeUtf8Lossy(_ bytes: [UInt8]) -> String {
-    String.fromUtf8Lossy(bytes)
-}
-
 /// Formats a SQL float with a decimal point and enough digits to round trip.
 /// Examples include `3.0`, `1.25e-7` and `NaN`.
 pub func formatFloat64(_ value: Float64) -> String {

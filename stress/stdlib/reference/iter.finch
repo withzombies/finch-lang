@@ -1,4 +1,5 @@
 @Test import iter
+@Test import ranges
 
 // Equal elements in different positions yield separate combinations.
 // https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_itertools.py#L225
@@ -33,9 +34,9 @@ func openSecondSequenceOnlyOnceAtTheSeam() {
         calls += 1
         return iter.pullFromArray([1, 0])
     }
-    #expect(iter.takeSteps(both, count: 2) == [3, 2])
+    #expect(iter.takeNext(both, count: 2) == [3, 2])
     #expect(calls == 0)
     #expect(both.next() == .some(1))
-    #expect(iter.collectSteps(both) == [0])
+    #expect(ranges.toArray(both) == [0])
     #expect(both.next().isNone && calls == 1)
 }

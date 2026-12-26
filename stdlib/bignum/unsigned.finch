@@ -349,12 +349,6 @@ impl Debug for BigUInt {
     }
 }
 
-impl Default for BigUInt {
-    static func defaultValue() -> BigUInt {
-        BigUInt.zero()
-    }
-}
-
 impl Additive for BigUInt {
     func adding(_ other: BigUInt) -> BigUInt {
         self.adding(other)

@@ -1115,17 +1115,6 @@ pub fn satisfies_builtin_trait(
             Ty::Dict(k, v) => *k.as_ref() == Ty::String && satisfies(v, wk.def_id()),
             _ => false,
         },
-        WellKnown::DefaultTrait => matches!(
-            ty,
-            Ty::Int(_)
-                | Ty::Float64
-                | Ty::Bool
-                | Ty::String
-                | Ty::Array(_)
-                | Ty::Dict(_, _)
-                | Ty::Set(_)
-                | Ty::Optional(_)
-        ),
         WellKnown::Cursor => is_iter_projection(ty),
         WellKnown::Sequence => {
             (builtin_iterable_item(ty).is_some()

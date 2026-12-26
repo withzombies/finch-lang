@@ -57,11 +57,6 @@ pub func chr(_ code: Int) -> String? {
     return .some(String.fromScalars([scalar]))
 }
 
-/// Split at LF and CRLF, keeping a lone carriage return as data.
-pub func lines(_ text: String) -> [String] {
-    text.lines()
-}
-
 /// Splits `text` on ASCII whitespace (` `, `\t`, `\n`, `\r`), omitting empty segments.
 pub func words(_ text: String) -> [String] {
     var out: [String] = []

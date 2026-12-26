@@ -341,12 +341,6 @@ impl Debug for BigDecimal {
     }
 }
 
-impl Default for BigDecimal {
-    static func defaultValue() -> BigDecimal {
-        BigDecimal.zero()
-    }
-}
-
 impl Additive for BigDecimal {
     func adding(_ other: BigDecimal) -> BigDecimal {
         self.adding(other)

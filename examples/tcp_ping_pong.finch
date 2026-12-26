@@ -95,6 +95,6 @@ func runFilePositionalDemo() -> Result<Void, IOError> {
 
 // Keep the operation and its cause in the error shown by the shell.
 func main() -> Result<Void, String> {
-    runTcpPingPong().mapError { e in f"TCP exchange failed: {io.errorMessage(e)}" }?
-    return runFilePositionalDemo().mapError { e in f"File read failed: {io.errorMessage(e)}" }
+    runTcpPingPong().mapError { e in f"TCP exchange failed: {e}" }?
+    return runFilePositionalDemo().mapError { e in f"File read failed: {e}" }
 }

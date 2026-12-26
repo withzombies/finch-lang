@@ -384,8 +384,7 @@ well_known! {
 
     // ---- Extended stdlib types, traits & methods (strictly >= 200 for ABI stability) ----
     MapAlias = 200,
-    DefaultTrait = 201,
-    DefaultValueMethod = 202,
+    // Slots 201..=202 reserved (retired `Default` trait).
     Listener = 203,
     Stream = 204,
     SetCtor = 205,

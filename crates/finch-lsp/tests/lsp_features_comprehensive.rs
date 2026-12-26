@@ -1084,7 +1084,7 @@ import io
 import json
 
 func main() {
-    let a = math.abs(-5)
+    let a = math.signum(-5)
     let b = strings.repeatString("hi", count: 2)
     let d = time.Duration.milliseconds(10)
     let c = collections.deduped([1, 1, 2])
@@ -1125,8 +1125,8 @@ func main() {
     }
 
     // Spot-check hover on calls into unified stdlib modules
-    let h_abs = h.hover(&uri, find_pos(src, "abs(-5)")).unwrap();
-    assert!(h_abs.contents.value.contains("func abs("));
+    let h_signum = h.hover(&uri, find_pos(src, "signum(-5)")).unwrap();
+    assert!(h_signum.contents.value.contains("func signum("));
 
     let h_rep = h.hover(&uri, find_pos(src, "repeatString(")).unwrap();
     assert!(h_rep.contents.value.contains("func repeatString("));
@@ -2553,7 +2553,7 @@ func probe() {
     let _ = h.open(&uri, src);
 
     let cases = [
-        ("math.", "abs("),
+        ("math.", "signum("),
         ("strings.", "parseInt("),
         ("time.", "Duration"),
         ("sync.", "withLocks"),

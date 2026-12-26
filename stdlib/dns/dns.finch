@@ -20,23 +20,6 @@ pub func lookup(_ host: String, timeout: time.Duration) -> Result<[IpAddress], R
     systemLookup(host, timeout)
 }
 
-/// A source of host addresses that can be supplied by the caller, including a test
-/// resolver.
-pub trait HostResolver {
-    /// Look up a host within the supplied time. Preserve the
-    /// resolver’s address preference.
-    func lookup(_ host: String, timeout: time.Duration) -> Result<[IpAddress], ResolveError>
-}
-
-/// A resolver backed by the operating system’s name service.
-pub struct Resolver {}
-
-impl Resolver {
-    /// Use the same lookup implementation as `dns.lookup` through the `HostResolver`
-    /// interface.
-    pub static func system() -> Resolver { Resolver() }
-}
-
 /// A resolver for explicit DNS questions. Choose UDP with TCP fallback,
 /// direct TCP, authenticated TLS or HTTPS. Answers are never cached.
 pub struct DnsClient {
@@ -190,12 +173,6 @@ impl Display for ResolveError {
     }
 }
 
-impl HostResolver for Resolver {
-    func lookup(_ host: String, timeout: time.Duration) -> Result<[IpAddress], ResolveError> {
-        systemLookup(host, timeout)
-    }
-}
-
 // Private helpers
 
 impl RecordType {
@@ -253,7 +230,6 @@ func dnsLiteralAndHostErrors() {
             return
         }
         #expect(lookup(raw, timeout: time.Duration.milliseconds(500)) == .ok([ip]))
-        #expect(Resolver.system().lookup(raw, timeout: time.Duration.milliseconds(500)) == .ok([ip]))
     }
     for name in ["", "01.2.3.4", "1.2", "0xff.1.2.3", "300.1.1.1", "[bad::ip]", "a..b", "foo-.test", "bad name", "fe80::1%en0"] {
         #expect(lookup(name, timeout: time.Duration.milliseconds(500)) == .err(.invalidHost(name)))

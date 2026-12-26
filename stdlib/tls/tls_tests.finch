@@ -221,7 +221,7 @@ func tlsTestLoopbackConnect() -> Result<(String, String?, TlsVersion), TlsError>
     })
     return match ioRes {
         case let .ok(v) => .ok(v)
-        case let .err(e) => .err(.io(io.errorMessage(e)))
+        case let .err(e) => .err(.io(e.description()))
     }
 }
 
@@ -292,7 +292,7 @@ func tlsTestLoopbackStartTls() -> Result<(String, String), TlsError> {
     })
     return match ioRes {
         case let .ok(v) => .ok(v)
-        case let .err(e) => .err(.io(io.errorMessage(e)))
+        case let .err(e) => .err(.io(e.description()))
     }
 }
 
@@ -351,7 +351,7 @@ func tlsTestLoopbackLargePayload() -> Result<Bool, TlsError> {
     })
     return match ioRes {
         case let .ok(back) => .ok(back == expected)
-        case let .err(e) => .err(.io(io.errorMessage(e)))
+        case let .err(e) => .err(.io(e.description()))
     }
 }
 

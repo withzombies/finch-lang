@@ -138,6 +138,20 @@ impl Regex {
         return .some(Captures(fullMatch: fullMatch, groups: groups))
     }
 
+    /// Returns `true` if this pattern matches anywhere inside `text`.
+    pub func isMatch(_ text: String) -> Bool {
+        rt_regex_is_match(self.pat, self.flagBits, text) == 1
+    }
+
+    /// Returns the first `Match` in `text`, or `nil` if there is none.
+    pub func findFirst(_ text: String) -> Match? {
+        let found = self.findAll(text, maxMatches: 1)
+        if found.isEmpty {
+            return nil
+        }
+        return .some(found[0])
+    }
+
     /// Replaces the first match in `text` with `replacement` (supporting `$1`, `${name}`, `$$`).
     pub func replaceFirst(_ text: String, with replacement: String) -> String {
         let wire = rt_regex_replace(self.pat, self.flagBits, text, replacement, 1)
@@ -233,38 +247,6 @@ impl RegexOptions {
             bits = bits | 4
         }
         return bits
-    }
-}
-
-/// Composable pattern-matching contract over UTF-8 strings.
-pub trait TextPattern: Send {
-    /// Returns `true` if this pattern matches anywhere inside `text`.
-    func isMatch(_ text: String) -> Bool
-    /// Returns the first non-overlapping `Match` in `text`, or `nil` if none exists.
-    func findFirst(_ text: String) -> Match?
-}
-
-/// Tests whether `pattern` matches `text` for any `TextPattern` implementation.
-pub func matchesPattern<P: TextPattern>(_ text: String, using pattern: P) -> Bool {
-    pattern.isMatch(text)
-}
-
-/// Finds the first match of `pattern` in `text` for any `TextPattern` implementation.
-pub func findFirstWith<P: TextPattern>(_ text: String, using pattern: P) -> Match? {
-    pattern.findFirst(text)
-}
-
-impl TextPattern for Regex {
-    func isMatch(_ text: String) -> Bool {
-        rt_regex_is_match(self.pat, self.flagBits, text) == 1
-    }
-
-    func findFirst(_ text: String) -> Match? {
-        let found = self.findAll(text, maxMatches: 1)
-        if found.isEmpty {
-            return nil
-        }
-        return .some(found[0])
     }
 }
 

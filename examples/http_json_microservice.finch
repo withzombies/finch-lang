@@ -8,7 +8,6 @@
 
 import fmt
 import http
-import io
 import json
 import sql
 import sqlite
@@ -403,9 +402,9 @@ func verifyRichCodecsAndSql(_ store: TelemetryStore) {
     var batch: [[sql.SqlValue]] = []
     for ev in store.events.values() {
         batch = batch.appending([
-            sql.sqlValue(ev.id),
-            sql.sqlValue(ev.service),
-            sql.sqlValue(ev.latencyMs),
+            ev.id.toSqlValue(),
+            ev.service.toSqlValue(),
+            ev.latencyMs.toSqlValue(),
         ])
     }
     let inserted = sql.execBatch(
@@ -418,7 +417,7 @@ func verifyRichCodecsAndSql(_ store: TelemetryStore) {
     let allRows: Result<[EventRow], sql.SqlError> = sql.queryAllDecoded(
         db,
         "SELECT id, service, latency_ms FROM events WHERE service = ? ORDER BY id ASC",
-        params: [sql.sqlValue("auth")]
+        params: [.text("auth")]
     )
     guard let authRows = allRows.ok() else {
         assert(false)
@@ -429,7 +428,7 @@ func verifyRichCodecsAndSql(_ store: TelemetryStore) {
     let singleRow: Result<EventRow, sql.SqlError> = sql.queryOneDecoded(
         db,
         "SELECT id, service, latency_ms FROM events WHERE id = ?",
-        params: [sql.sqlValue(105)]
+        params: [.int(105)]
     )
     assert(singleRow.ok() == .some(EventRow(id: 105, service: "search", latencyMs: 35)))
 }
@@ -474,5 +473,5 @@ func runMicroserviceShowcase() -> Result<Void, IOError> {
 }
 
 func main() -> Result<Void, String> {
-    runMicroserviceShowcase().mapError { error in f"http_error={io.errorMessage(error)}" }
+    runMicroserviceShowcase().mapError { error in f"http_error={error}" }
 }

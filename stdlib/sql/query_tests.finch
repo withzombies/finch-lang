@@ -37,12 +37,12 @@ impl<DB: SqlExecutor> TestAccountRepo<DB> {
 
 @Test
 func sqlValueConversionsAndDisplay() {
-    #expect(sqlValue(42) == .int(42))
-    #expect(sqlValue(2.5) == .float(2.5))
-    #expect(sqlValue(true) == .bool(true))
-    #expect(sqlValue("hi") == .text("hi"))
+    #expect((42).toSqlValue() == .int(42))
+    #expect((2.5).toSqlValue() == .float(2.5))
+    #expect(true.toSqlValue() == .bool(true))
+    #expect("hi".toSqlValue() == .text("hi"))
     let blob: [UInt8] = [0xDE, 0xAD]
-    #expect(sqlValue(blob) == .blob([0xDE, 0xAD]))
+    #expect(blob.toSqlValue() == .blob([0xDE, 0xAD]))
     let noInt: Int? = nil
     let someText: String? = .some("x")
     #expect(noInt.toSqlValue() == .nullValue)
@@ -275,12 +275,12 @@ func sqlWithTransactionCommitsAndRollsBack() {
 
 @Test
 func sqlUtf8DecodeAndFloatFormatting() {
-    #expect(decodeUtf8("plain ascii".utf8.toArray()) == .some("plain ascii"))
-    #expect(decodeUtf8("caf\u{E9} \u{1F680} \u{4E2D}".utf8.toArray()) == .some("caf\u{E9} \u{1F680} \u{4E2D}"))
-    #expect(decodeUtf8([0xC0, 0x80]).isNone)
-    #expect(decodeUtf8([0xE2, 0x82]).isNone)
-    #expect(decodeUtf8([0xED, 0xA0, 0x80]).isNone)
-    #expect(decodeUtf8Lossy([104, 0xFF, 105]) == "h\u{FFFD}i")
+    #expect(String.fromUtf8("plain ascii".utf8.toArray()) == .some("plain ascii"))
+    #expect(String.fromUtf8("caf\u{E9} \u{1F680} \u{4E2D}".utf8.toArray()) == .some("caf\u{E9} \u{1F680} \u{4E2D}"))
+    #expect(String.fromUtf8([0xC0, 0x80]).isNone)
+    #expect(String.fromUtf8([0xE2, 0x82]).isNone)
+    #expect(String.fromUtf8([0xED, 0xA0, 0x80]).isNone)
+    #expect(String.fromUtf8Lossy([104, 0xFF, 105]) == "h\u{FFFD}i")
     #expect(formatFloat64(1.5) == "1.5")
     #expect(formatFloat64(3.0) == "3.0")
     #expect(formatFloat64(-0.25) == "-0.25")
@@ -485,7 +485,7 @@ func sqlEveryValueCanBeOptional() {
     let weight: Float64? = .some(9.5)
     let ringed: Bool? = nil
     let photo: [UInt8]? = .some([1, 2])
-    #expect([sqlValue(weight), sqlValue(ringed), sqlValue(photo)] == [.float(9.5), .nullValue, .blob([1, 2])])
+    #expect([weight.toSqlValue(), ringed.toSqlValue(), photo.toSqlValue()] == [.float(9.5), .nullValue, .blob([1, 2])])
 }
 
 struct Task: Decode {

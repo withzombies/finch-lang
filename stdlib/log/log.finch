@@ -75,21 +75,6 @@ pub typealias JsonLogger = Logger<ConsoleSink<JsonLogFormatter>>
 /// In-memory logger backed by a `MemorySink`.
 pub typealias MemoryLogger = Logger<MemorySink>
 
-/// Returns a derived `Logger<S>` with a new `target` (free-function form with full type inference).
-pub func loggerWithTarget<S: LogSink>(_ logger: Logger<S>, _ target: String) -> Logger<S> {
-    logger.copy(target: target)
-}
-
-/// Returns a derived `Logger<S>` with `attrs` appended (free-function form with full type inference).
-pub func loggerWithAttrs<S: LogSink>(_ logger: Logger<S>, _ attrs: [Attr]) -> Logger<S> {
-    logger.copy(baseAttrs: mergeAttrs(logger.baseAttrs, attrs))
-}
-
-/// Returns a derived `Logger<S>` with an updated `minLevel` (free-function form with full type inference).
-pub func loggerWithMinLevel<S: LogSink>(_ logger: Logger<S>, _ level: Level) -> Logger<S> {
-    logger.copy(minLevel: level)
-}
-
 impl<S: LogSink> Logger<S> {
     /// Read the current task's inherited attributes when emitting each record.
     pub func withContext(_ key: tasks.Scoped<[Attr]>) -> Self {

@@ -485,7 +485,7 @@
         },
         {
           "name": "support.type.trait.finch",
-          "match": "\\b(?:Send|Drop|Cursor|Iterable|Encode|Encoder|Decode|Decoder|RecordDecoder|Debug|Display|Equatable|Hashable|Comparable|Default)\\b"
+          "match": "\\b(?:Send|Drop|Cursor|Iterable|Encode|Encoder|Decode|Decoder|RecordDecoder|Debug|Display|Equatable|Hashable|Comparable)\\b"
         },
         {
           "name": "entity.name.type.finch",

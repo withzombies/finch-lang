@@ -44,7 +44,7 @@ func receiveDownload(
         return .ok(Download(response: empty, saved: .some(saved)))
     }
     let text = bytes.ByteWriter.empty()
-    _ = io.pumpBytes(from: input, to: text).mapError { e in f"cannot read '{job.localPath}': {io.errorMessage(e)}" }?
+    _ = io.pumpBytes(from: input, to: text).mapError { e in f"cannot read '{job.localPath}': {e}" }?
     return .ok(Download(response: empty.copy(body: text.toBytes()), saved: nil))
 }
 

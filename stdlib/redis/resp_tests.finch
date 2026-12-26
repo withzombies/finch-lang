@@ -68,7 +68,7 @@ func testRespValueDisplayAndAccessors() {
 func testRespEncodeCommandAndResp2Resp3Serialization() {
     let cmd = encodeCommand(["SET", "k", "café"])
     // "café" is 5 UTF-8 bytes
-    #expect(utf8String(cmd) == .some("*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$5\r\ncafé\r\n"))
+    #expect(String.fromUtf8(cmd) == .some("*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$5\r\ncafé\r\n"))
 
     let sample: RespValue = .map([
         RespEntry(key: .bulkString("ok"), value: .boolean(true)),
@@ -77,7 +77,7 @@ func testRespEncodeCommandAndResp2Resp3Serialization() {
     ])
     match encodeResp(sample) {
         case let .ok(wire3) => {
-            #expect(utf8String(wire3) == .some("%3\r\n$2\r\nok\r\n#t\r\n$2\r\npi\r\n,3.25\r\n$5\r\nempty\r\n_\r\n"))
+            #expect(String.fromUtf8(wire3) == .some("%3\r\n$2\r\nok\r\n#t\r\n$2\r\npi\r\n,3.25\r\n$5\r\nempty\r\n_\r\n"))
             let parsed = parseResp(wire3, from: 0)
             #expect(parsed == .complete(sample, wire3.count))
         }
@@ -86,7 +86,7 @@ func testRespEncodeCommandAndResp2Resp3Serialization() {
 
     match encodeResp(sample, protocolVersion: 2) {
         case let .ok(wire2) => {
-            #expect(utf8String(wire2) == .some("*6\r\n$2\r\nok\r\n:1\r\n$2\r\npi\r\n$4\r\n3.25\r\n$5\r\nempty\r\n$-1\r\n"))
+            #expect(String.fromUtf8(wire2) == .some("*6\r\n$2\r\nok\r\n:1\r\n$2\r\npi\r\n$4\r\n3.25\r\n$5\r\nempty\r\n$-1\r\n"))
         }
         case .err(_) => #expect(false)
     }

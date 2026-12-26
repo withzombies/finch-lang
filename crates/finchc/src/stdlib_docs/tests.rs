@@ -90,6 +90,7 @@ fn public_resource_owners_have_a_managed_path_in_the_guide() {
             let managed_by = match item.name.as_str() {
                 "Server" => "serve",
                 "Semaphore" => "withPermit",
+                "BytePool" => "withBuffer",
                 "Pool" | "RedisPool" => "withConnection",
                 "SqlitePool" | "SqlPool" | "Feeder" | "Hasher" | "TextDecoder" | "CsvParser"
                 | "Sha256Writer" => continue,

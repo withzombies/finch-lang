@@ -71,7 +71,7 @@ func onlyExplicitCapturesAffectGroupNumbers() {
     #expect(tag.captures("V1.0")?.namedText("kind") == nil)
     #expect(!tag.isMatch("V1.0-"))
     #expect(tag.replaceFirst("v12.3-rc", with: "$2/$major") == "3/12")
-    #expect(matchesPattern("v12.3-rc", using: tag))
+    #expect(tag.isMatch("v12.3-rc"))
     #expect(mustCompile(tag.pattern()).findAll("V1.0") == tag.findAll("V1.0"))
 }
 

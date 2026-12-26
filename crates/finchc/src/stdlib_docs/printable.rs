@@ -46,7 +46,6 @@ const NOT_DATA: &[(&str, &[&str])] = &[
             "connections.WireDialer",
             "connections.XorWireUpgrader",
             "dns.DnsClient",
-            "dns.Resolver",
             "http.BearerAuthTransport",
             "http.Client",
             "http.DefaultHeadersTransport",

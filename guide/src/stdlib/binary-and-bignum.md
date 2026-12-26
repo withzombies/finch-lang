@@ -95,7 +95,6 @@ func main() {
 | `ByteReader.fromBytes(_:)` | Checked binary decoder returning `Result<_, PackError>` without mutating cursor on EOF. |
 | `ByteQueue()` | Bytes that arrive in pieces. `appending(_:)` adds at the end, `take(_:)` removes from the front and `index(of:)` finds a delimiter, without copying the bytes that stay. |
 | `bytes.pack(_ format: String, _ values: [PackValue])` / `unpack` / `calcSize` | Format-string binary struct packing (`>`, `<`, `B`, `H`, `I`, `Q`, `q`, `d`, `s`). |
-| `bytes.float64ToBits(_:)` / `bytes.float64FromBits(_:)` | Exact IEEE-754 binary64 bit conversion (forwarding to `Float64.toBits()` / `Float64.fromBits(_:)`). |
 | `bytes.hexdump(_:)` | Canonical 16-byte-per-line hex + ASCII dump. |
 
 Each successful read advances by the field's wire width. For example,
@@ -391,22 +390,23 @@ func main() {
 ### Keeping a cursor between reads
 
 `iter.pullFromArray` creates a `PullSource`, a cursor that remembers its
-position. `for`, `next()` and `nextStep()` all advance that same cursor.
-`iter.takeSteps` reads up to the requested count and `iter.collectSteps`
+position. `for` and `next()` advance that same cursor. `iter.takeNext`
+reads up to the requested count from any cursor, and `ranges.toArray`
 drains the rest. Once the cursor returns `nil`, later reads return `nil`.
 
 ```finch
 import iter
+import ranges
 
 func main() {
     let events = iter.pullFromArray(["start", "load", "save", "stop"])
-    precondition(iter.takeSteps(events, count: 1) == ["start"])
+    precondition(iter.takeNext(events, count: 1) == ["start"])
     for event in events {
         precondition(event == "load")
         break
     }
     precondition(events.next() == .some("save"))
-    precondition(iter.collectSteps(events) == ["stop"])
+    precondition(ranges.toArray(events) == ["stop"])
     precondition(events.next().isNone)
 }
 ```
@@ -414,8 +414,7 @@ func main() {
 Use `iter.pull(step)` to wrap a closure that returns an optional item.
 For your own cursor type, implement [`Cursor`](../traits-and-generics.md#associated-types-and-where-clauses)
 and pass it to `iter.pullCursor`. The adapter shares the original cursor's
-position. It implements both `Cursor` for loops and `StepSource` for the
-step helpers. To start over each time, use a [factory that opens a fresh
+position and is a `Cursor` itself. To start over each time, use a [factory that opens a fresh
 cursor](streams.md#closure-backed-cursors).
 
 ### Limiting work

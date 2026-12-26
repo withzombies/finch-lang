@@ -47,7 +47,7 @@ func ioErrorTextMatchesItsMessage() {
     ]
     for (error, text, debug) in samples {
         #expect(f"{error}" == text)
-        #expect(errorMessage(error) == text)
+        #expect(error.description() == text)
         #expect(displayed(error) == text)
         #expect(f"{error!r}" == debug)
     }
@@ -144,7 +144,7 @@ func fileUseReturnsPlainValuesAndCustomErrorsButClosesAllAliases() {
         return
     }
     let failed: Result<Int, String> = other.use { handle in
-        let _ = handle.readLine().mapError { e in errorMessage(e) }?
+        let _ = handle.readLine().mapError { e in e.description() }?
         return .err("bad heading")
     }
     #expect(failed == .err("bad heading"))

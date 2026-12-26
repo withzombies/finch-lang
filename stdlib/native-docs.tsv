@@ -80,8 +80,6 @@ Decoder.integer	Reads an integer representable as a Finch `Int`.
 Decoder.optional	Decodes an explicit null as `nil` and a non-null value as the requested type.
 Decoder.record	Opens a named record for field-by-field decoding.
 Decoder.string	Reads a text value from the input.
-Default	Supplies a type's conventional initial value for generic code.
-Default.defaultValue	Constructs the type's default, such as zero for an integer or an empty array.
 Dict.containsKey	Checks whether the key exists, even when its stored value is `nil`.
 Dict.filter	Keeps entries whose key and value satisfy the predicate.
 Dict.get	Returns the stored value, using the fallback only when the key is absent.

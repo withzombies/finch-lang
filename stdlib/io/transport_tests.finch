@@ -84,11 +84,11 @@ func tpBytes(_ text: String) -> [UInt8] {
 
 @Test
 func ioErrorMessagesPreserveUnderlyingCauses() {
-    #expect(errorMessage(.closed) == "stream closed")
-    #expect(errorMessage(.unsupported) == "unsupported I/O operation")
-    #expect(errorMessage(.limitExceeded) == "byte limit exceeded")
-    #expect(errorMessage(.notFound) == "not found")
-    #expect(errorMessage(.other("disk full")) == "disk full")
+    #expect(IOError.closed.description() == "stream closed")
+    #expect(IOError.unsupported.description() == "unsupported I/O operation")
+    #expect(IOError.limitExceeded.description() == "byte limit exceeded")
+    #expect(IOError.notFound.description() == "not found")
+    #expect(IOError.other("disk full").description() == "disk full")
 }
 
 func tpLoopbackPair(_ listener: Listener) -> Result<(SocketTransport, SocketTransport), IOError> {
@@ -283,13 +283,13 @@ func transportRecordingCapturesBothDirections() {
 
 @Test
 func transportDecodeUtf8AsciiMultibyteAndInvalid() {
-    #expect(decodeUtf8(tpBytes("plain ascii")) == .some("plain ascii"))
-    #expect(decodeUtf8(tpBytes("caf\u{E9} \u{1F680} \"q\" \\ tab\t")) == .some("caf\u{E9} \u{1F680} \"q\" \\ tab\t"))
-    #expect(decodeUtf8([UInt8(0xC3)]) == nil)
-    #expect(decodeUtf8([UInt8(0xED), UInt8(0xA0), UInt8(0x80)]) == nil)
-    #expect(decodeUtf8([UInt8(0xC0), UInt8(0x80)]) == nil)
+    #expect(String.fromUtf8(tpBytes("plain ascii")) == .some("plain ascii"))
+    #expect(String.fromUtf8(tpBytes("caf\u{E9} \u{1F680} \"q\" \\ tab\t")) == .some("caf\u{E9} \u{1F680} \"q\" \\ tab\t"))
+    #expect(String.fromUtf8([UInt8(0xC3)]) == nil)
+    #expect(String.fromUtf8([UInt8(0xED), UInt8(0xA0), UInt8(0x80)]) == nil)
+    #expect(String.fromUtf8([UInt8(0xC0), UInt8(0x80)]) == nil)
     let empty: [UInt8] = []
-    #expect(decodeUtf8(empty) == .some(""))
+    #expect(String.fromUtf8(empty) == .some(""))
 }
 
 @Test

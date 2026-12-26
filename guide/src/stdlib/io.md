@@ -51,8 +51,6 @@ func main() {
 }
 ```
 
-`io.errorMessage(_:)` returns the same text as a function.
-
 ---
 
 ## Files & Positional Readers (`File` & `Reader`)

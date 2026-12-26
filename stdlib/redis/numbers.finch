@@ -34,12 +34,6 @@ pub func parseDouble(_ text: String) -> Float64? {
     return nil
 }
 
-/// Decodes strict UTF-8 bytes into a `String` (rejects overlong forms, surrogates,
-/// truncated sequences and scalars above U+10FFFF).
-pub func utf8String(_ bytes: [UInt8]) -> String? {
-    String.fromUtf8(bytes)
-}
-
 /// Strict decimal integer parser (optional sign, ASCII digits, no overflow).
 pub func parseDecimal(_ text: String) -> Int? {
     strings.parseInt(text).ok()

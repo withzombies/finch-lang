@@ -114,33 +114,12 @@ impl FnChecker<'_> {
             .then(|| HirExpr::error(call.span))
     }
 
-    /// `T.defaultValue()` or `T.decode(...)` for a type whose conformance
-    /// the compiler supplies.
+    /// `T.decode(...)` for a type whose conformance the compiler supplies.
     fn check_builtin_static_trait_call(
         &mut self,
         target_ty: Ty,
         call: MemberCall<'_>,
     ) -> Option<HirExpr> {
-        if call.member.name == "defaultValue"
-            && call.labels.is_empty()
-            && satisfies_trait(
-                self.ctx,
-                &target_ty,
-                WellKnown::DefaultTrait.def_id(),
-                &self.where_env,
-            )
-        {
-            return Some(HirExpr::call(
-                CallTarget::direct(
-                    WellKnown::DefaultValueMethod.def_id(),
-                    vec![target_ty.clone()],
-                ),
-                vec![],
-                target_ty,
-                call.span,
-            ));
-        }
-
         let codec = match call.member.name.as_str() {
             "decode" => Some(WellKnown::DecodeMethod),
             "visitFields" => Some(WellKnown::DecodeVisitFieldsMethod),
@@ -453,7 +432,7 @@ impl FnChecker<'_> {
             return expr;
         }
 
-        // 4b. Built-in static trait methods on concrete nominal types (e.g. `Optional<Int>.defaultValue()`, `Optional<Int>.decode(from:)`)
+        // 4b. Built-in static trait methods on concrete nominal types (e.g. `Optional<Int>.decode(from:)`)
         if !target_ty.is_error()
             && let Some(expr) = self.check_builtin_static_trait_call(target_ty.clone(), call)
         {

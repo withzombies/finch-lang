@@ -7,7 +7,7 @@
 //     func toSqlValue() -> sql.SqlValue { .int(self.number) }
 // }
 // let id = BirdId(number: 42)
-// precondition(sql.sqlValue(id) == .int(42))
+// precondition(id.toSqlValue() == .int(42))
 // ```
 
 /// A dynamically typed SQL parameter or result cell.
@@ -52,11 +52,6 @@ impl SqlValue {
 pub trait ToSqlValue {
     /// Convert this value to a typed parameter for a bound SQL statement.
     func toSqlValue() -> SqlValue
-}
-
-/// Converts any `ToSqlValue` into a `SqlValue` (handy for building parameter arrays).
-pub func sqlValue<V: ToSqlValue>(_ value: V) -> SqlValue {
-    value.toSqlValue()
 }
 
 impl Display for SqlValue {

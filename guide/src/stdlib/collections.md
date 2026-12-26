@@ -28,7 +28,7 @@ Ordered, dynamically sized, copy-on-write sequence.
 
 - **Construction**: `[1, 2, 3]`, empty typed literal `let xs: [Int] = []`, or `Array<Int>()`.
 - **`Send`**: `Send` when `T: Send`.
-- **Traits**: `Sequence` and `Iterable` (yields `T`), `Default` (`[]`), and conditionally `Equatable`, `Hashable`, `Comparable`, `Debug`, `Encode`, `Decode` when `T` conforms.
+- **Traits**: `Sequence` and `Iterable` (yields `T`), and conditionally `Equatable`, `Hashable`, `Comparable`, `Debug`, `Encode`, `Decode` when `T` conforms.
 
 ### Properties & Indexing
 
@@ -161,7 +161,7 @@ Copy-on-write hash map with `Hashable` keys. `Map<K, V>` is a prelude `typealias
 
 - **Construction**: `["ada": 1, "grace": 2]`, empty literal `[:]`, or `Map<String, Int>()` / `Dictionary<String, Int>()`.
 - **`Send`**: `Send` when `K: Send` and `V: Send`.
-- **Traits**: `Sequence` and `Iterable` (yields `(K, V)` unordered), `Default` (`[:]`), conditionally `Equatable` and `Debug` when `K` and `V` conform, and conditionally `Encode`/`Decode` when `K == String` and `V` conforms.
+- **Traits**: `Sequence` and `Iterable` (yields `(K, V)` unordered), conditionally `Equatable` and `Debug` when `K` and `V` conform, and conditionally `Encode`/`Decode` when `K == String` and `V` conforms.
 
 ### Subscript Lookup & `[K: V?]` Distinction
 
@@ -218,7 +218,7 @@ Unordered copy-on-write hash set of unique `Hashable` elements.
 
 - **Construction**: `Set<Int>()` (empty) or `Set.from([1, 2, 2, 3])`. Passing arguments directly to `Set(...)` is a compile-time error; always use `Set.from(_:)`.
 - **`Send`**: `Send` when `T: Send`.
-- **Traits**: `Sequence` and `Iterable` (yields `T` unordered), `Default` (`Set<T>()`), conditionally `Equatable`, `Hashable`, `Debug` when `T` conforms.
+- **Traits**: `Sequence` and `Iterable` (yields `T` unordered), conditionally `Equatable`, `Hashable`, `Debug` when `T` conforms.
 
 ### Properties & Methods
 

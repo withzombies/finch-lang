@@ -386,5 +386,5 @@ func runKvServerShowcase() -> Result<Void, IOError> {
 }
 
 func main() -> Result<Void, String> {
-    runKvServerShowcase().mapError { error in f"kv_error={io.errorMessage(error)}" }
+    runKvServerShowcase().mapError { error in f"kv_error={error}" }
 }
