@@ -277,6 +277,71 @@ pub enum ParseIntError: Equatable, Debug {
 
 - **`Send`**: Derived `Send`.
 
+### Reading any type from text
+
+A type with one text form implements `FromText`. Its `parse` reads the whole
+text and returns the value or a reason that a person can read.
+
+```finch,ignore
+pub trait FromText {
+    associatedtype Failure: Display
+    static func parse(_ text: String) -> Result<Self, Failure>
+}
+```
+
+All integer types, `Float64`, `decimal.Decimal`, `bignum.BigInt`, `BigUInt`
+and `BigDecimal`, `uuid.Uuid`, `ip.IpAddress`, `IpPrefix` and `SocketAddress`,
+`http.Url`, `uri.Uri`, `io.HostPort` and `asn1.ObjectIdentifier` implement it.
+One function can then read a setting of any of these types, or of your own.
+
+```finch
+import strings
+import decimal
+
+struct Percent: Equatable, Debug { let value: UInt8 }
+
+impl FromText for Percent {
+    static func parse(_ text: String) -> Result<Percent, String> {
+        let value = UInt8.parse(text).mapError { error in error.description() }?
+        return if value <= 100 { .ok(Percent(value: value)) } else { .err("more than 100") }
+    }
+}
+
+func setting<T: FromText>(_ name: String, in values: [String: String]) -> Result<T, String> {
+    guard let text = values[name] else { return .err(f"{name} is missing") }
+    return T.parse(text).mapError { error in f"{name}: {error}" }
+}
+
+func main() {
+    let values = ["share": "120", "price": "19.90", "copies": "300"]
+    let price: Result<decimal.Decimal, String> = setting("price", in: values)
+    precondition(price.isOk)
+    let share: Result<Percent, String> = setting("share", in: values)
+    precondition(share == .err("share: more than 100"))
+    let copies: Result<UInt8, String> = setting("copies", in: values)
+    precondition(copies == .err("copies: integer is out of range"))
+}
+```
+
+`Failure` follows from the signature of `parse`. The trait does not promise
+that `T.parse(f"{value}")` gives `value` back. A date has several text forms,
+so `datetime` names each one, and its types do not implement `FromText`.
+[Command-line options](cli.md#options-of-any-type) use the same trait.
+
+**Reject** a type without the trait. The error names the missing bound.
+
+```finch,compile_fail
+import strings
+
+struct Badge { let number: Int }
+
+func read<T: FromText>(_ text: String) -> T? { T.parse(text).ok() }
+
+func main() {
+    let badge: Badge? = read("7")
+}
+```
+
 ### Code points and text
 
 Use `ord` for exactly one Unicode scalar and `chr` for the reverse direction.

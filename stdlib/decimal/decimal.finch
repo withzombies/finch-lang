@@ -15,6 +15,8 @@
 // }
 // ```
 
+import strings
+
 /// Why a text is not a `Decimal`.
 pub enum DecimalError: Equatable, Debug {
     /// The text is not digits with at most one `-` in front and one `.` inside.
@@ -35,6 +37,9 @@ impl Display for DecimalError {
 /// An exact decimal number: up to 28 digits, of which up to 28 after the
 /// point. A value of 16 bytes that is copied, compared and hashed by its
 /// value, so `1.20 == 1.2`. It remembers its scale for printing.
+///
+/// `parse` reads `19.99`, `-0.5` or `7`: digits, with at most one `-` in front and one
+/// `.` between digits. No exponent, no spaces and no `+`. It keeps the zeros at the end.
 pub struct Decimal {
     let lo: UInt32
     let mid: UInt32
@@ -92,41 +97,6 @@ impl Decimal {
         return Decimal(limbs: whole.limbs(), scale: scale, negative: units < 0)
     }
 
-    /// Reads `19.99`, `-0.5` or `7`: digits, with at most one `-` in front
-    /// and one `.` between digits. No exponent, no spaces and no `+`. The
-    /// zeros at the end are kept, so `1.20` prints as `1.20`.
-    pub static func parse(_ text: String) -> Result<Decimal, DecimalError> {
-        let bytes = text.utf8.toArray()
-        var at = 0
-        let negative = !bytes.isEmpty && bytes[0] == 45
-        if negative { at = 1 }
-        var digits = NO_DIGITS
-        var scale = 0
-        var seen = 0
-        var afterPoint = false
-        while at < bytes.count {
-            let byte = bytes[at]
-            at += 1
-            if byte == 46 {
-                // A point stands between two digits, once.
-                if afterPoint || seen == 0 || at == bytes.count { return .err(.invalidSyntax(text)) }
-                afterPoint = true
-                continue
-            }
-            if byte < 48 || byte > 57 { return .err(.invalidSyntax(text)) }
-            seen += 1
-            if afterPoint { scale += 1 }
-            guard let shifted = mulSmall(digits, 10),
-            let next = addLimbs(shifted, Limbs(lo: UInt64(byte - 48), mid: 0, hi: 0)),
-            fitsDigits(next), scale <= Decimal.maxDigits else {
-                return .err(.tooManyDigits(text))
-            }
-            digits = next
-        }
-        if seen == 0 { return .err(.invalidSyntax(text)) }
-        return .ok(Decimal(limbs: digits, scale: scale, negative: negative))
-    }
-
     /// The number of digits after the point, 0 to 28. `1.20` has two.
     pub func scaleValue() -> Int {
         Int((self.flags >> 16) & 255)
@@ -167,6 +137,40 @@ impl Decimal {
 
     func limbs() -> Limbs {
         Limbs(lo: UInt64(self.lo), mid: UInt64(self.mid), hi: UInt64(self.hi))
+    }
+}
+
+impl strings.FromText for Decimal {
+    static func parse(_ text: String) -> Result<Decimal, DecimalError> {
+        let bytes = text.utf8.toArray()
+        var at = 0
+        let negative = !bytes.isEmpty && bytes[0] == 45
+        if negative { at = 1 }
+        var digits = NO_DIGITS
+        var scale = 0
+        var seen = 0
+        var afterPoint = false
+        while at < bytes.count {
+            let byte = bytes[at]
+            at += 1
+            if byte == 46 {
+                // A point stands between two digits, once.
+                if afterPoint || seen == 0 || at == bytes.count { return .err(.invalidSyntax(text)) }
+                afterPoint = true
+                continue
+            }
+            if byte < 48 || byte > 57 { return .err(.invalidSyntax(text)) }
+            seen += 1
+            if afterPoint { scale += 1 }
+            guard let shifted = mulSmall(digits, 10),
+            let next = addLimbs(shifted, Limbs(lo: UInt64(byte - 48), mid: 0, hi: 0)),
+            fitsDigits(next), scale <= Decimal.maxDigits else {
+                return .err(.tooManyDigits(text))
+            }
+            digits = next
+        }
+        if seen == 0 { return .err(.invalidSyntax(text)) }
+        return .ok(Decimal(limbs: digits, scale: scale, negative: negative))
     }
 }
 

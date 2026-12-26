@@ -1,0 +1,112 @@
+// Read a value of any type that has one text form. Implement `FromText` for a type of
+// your own, and it works wherever a value comes from text, such as in `cli.Matches.value`.
+//
+// ```finch
+// import strings
+// struct Percent: Equatable, Debug { let value: UInt8 }
+// impl FromText for Percent {
+//     static func parse(_ text: String) -> Result<Percent, String> {
+//         let value = UInt8.parse(text).mapError { error in error.description() }?
+//         return if value <= 100 { .ok(Percent(value: value)) } else { .err("more than 100") }
+//     }
+// }
+// func readAll<T: FromText>(_ line: String) -> Result<[T], T.Failure> {
+//     var values: [T] = []
+//     for word in strings.words(line) { values = values.appending(T.parse(word)?) }
+//     return .ok(values)
+// }
+// func main() {
+//     let shares: Result<[Percent], String> = readAll("20 80")
+//     precondition(shares == .ok([Percent(value: 20), Percent(value: 80)]))
+//     let wrong: Result<[Percent], String> = readAll("20 101")
+//     precondition(wrong == .err("more than 100"))
+// }
+// ```
+
+/// A type with one way to read it from text. Do not implement it for a type with several
+/// text forms, such as a date. Give each form a method with its own name there.
+///
+/// It promises nothing about `Display`: `parse(f"{x}")` may fail or give another value.
+pub trait FromText {
+    /// Says what is wrong with the text, in words for the person who wrote it.
+    associatedtype Failure: Display
+    /// Reads all of `text`. Spaces around the value are an error, unless the type says otherwise.
+    static func parse(_ text: String) -> Result<Self, Failure>
+}
+
+/// The text is not a finite decimal number that `Float64` can hold. Carries the text.
+pub struct ParseFloatError: Equatable, Debug {
+    /// The text that was refused.
+    pub let text: String
+}
+
+impl Display for ParseFloatError {
+    func description() -> String { f"invalid number {self.text!r}" }
+}
+
+impl FromText for Int {
+    static func parse(_ text: String) -> Result<Int, ParseIntError> { parseInt(text) }
+}
+
+impl FromText for Int8 {
+    static func parse(_ text: String) -> Result<Int8, ParseIntError> { inRange(Int8(exactly: parseInt(text)?)) }
+}
+
+impl FromText for Int16 {
+    static func parse(_ text: String) -> Result<Int16, ParseIntError> { inRange(Int16(exactly: parseInt(text)?)) }
+}
+
+impl FromText for Int32 {
+    static func parse(_ text: String) -> Result<Int32, ParseIntError> { inRange(Int32(exactly: parseInt(text)?)) }
+}
+
+impl FromText for Int64 {
+    static func parse(_ text: String) -> Result<Int64, ParseIntError> { inRange(Int64(exactly: parseInt(text)?)) }
+}
+
+impl FromText for UInt8 {
+    static func parse(_ text: String) -> Result<UInt8, ParseIntError> { inRange(UInt8(exactly: parseInt(text)?)) }
+}
+
+impl FromText for UInt16 {
+    static func parse(_ text: String) -> Result<UInt16, ParseIntError> { inRange(UInt16(exactly: parseInt(text)?)) }
+}
+
+impl FromText for UInt32 {
+    static func parse(_ text: String) -> Result<UInt32, ParseIntError> { inRange(UInt32(exactly: parseInt(text)?)) }
+}
+
+impl FromText for UInt64 {
+    static func parse(_ text: String) -> Result<UInt64, ParseIntError> { parseUnsigned(text) }
+}
+
+impl FromText for UInt {
+    static func parse(_ text: String) -> Result<UInt, ParseIntError> { .ok(UInt(parseUnsigned(text)?)) }
+}
+
+impl FromText for Float64 {
+    static func parse(_ text: String) -> Result<Float64, ParseFloatError> {
+        guard let value = parseFloat64(text) else { return .err(ParseFloatError(text: text)) }
+        return .ok(value)
+    }
+}
+
+// Private helpers
+
+func inRange<T>(_ value: T?) -> Result<T, ParseIntError> {
+    guard let value = value else { return .err(.overflow) }
+    return .ok(value)
+}
+
+// The upper half of `UInt64` does not fit in an `Int`, but all digits except the last do.
+func parseUnsigned(_ text: String) -> Result<UInt64, ParseIntError> {
+    let whole = parseInt(text)
+    if whole != .err(.overflow) { return inRange(UInt64(exactly: whole?)) }
+    let last = text.utf8.count - 1
+    let head: UInt64 = inRange(UInt64(exactly: parseInt(text.slice(utf8: 0..<last) ?? "")?))?
+    // `parseInt` stops at the digit that is too much. It accepted all before, so this is the last one.
+    guard let shifted = head.checkedMultiply(10), let value = shifted.checkedAdd(UInt64(text.utf8[last] - 48)) else {
+        return .err(.overflow)
+    }
+    return .ok(value)
+}

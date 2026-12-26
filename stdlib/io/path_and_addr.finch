@@ -11,9 +11,11 @@
 // ```
 
 import path
+import strings
 @Test import json
 
 /// A validated network endpoint consisting of a non-empty host and TCP/UDP port in `1...65535`.
+/// `parse` reads `host:port`, with brackets around an IPv6 literal.
 pub struct HostPort: Equatable, Hashable, Debug, Encode {
     /// Hostname, IPv4 literal, or unbracketed IPv6 literal.
     pub let host: String
@@ -30,8 +32,22 @@ impl HostPort {
         return .ok(HostPort(host: host, port: port))
     }
 
-    /// Parses a `host:port` (or bracketed IPv6 `[host]:port`) endpoint string.
-    pub static func parse(_ text: String) -> Result<HostPort, AddrParseError> {
+    /// Formats this endpoint as `"host:port"`, bracketing IPv6 addresses that contain `":"`.
+    pub func format() -> String {
+        if self.host.contains(":") {
+            return f"[{self.host}]:{self.port}"
+        }
+        return f"{self.host}:{self.port}"
+    }
+
+    init(host: String, port: Int) {
+        self.host = host
+        self.port = port
+    }
+}
+
+impl strings.FromText for HostPort {
+    static func parse(_ text: String) -> Result<HostPort, AddrParseError> {
         let bytes = text.utf8
         if bytes.isEmpty {
             return .err(.missingSeparator)
@@ -65,19 +81,6 @@ impl HostPort {
         let port = parsePortDigits(portPart)?
         if hostPart.contains(":") { return .err(.invalidHost(hostPart)) }
         return HostPort.of(hostPart, port: port)
-    }
-
-    /// Formats this endpoint as `"host:port"`, bracketing IPv6 addresses that contain `":"`.
-    pub func format() -> String {
-        if self.host.contains(":") {
-            return f"[{self.host}]:{self.port}"
-        }
-        return f"{self.host}:{self.port}"
-    }
-
-    init(host: String, port: Int) {
-        self.host = host
-        self.port = port
     }
 }
 

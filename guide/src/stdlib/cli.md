@@ -33,7 +33,7 @@ All three factory namespaces return immutable spec structs (`FlagSpec`, `OptSpec
 | :--- | :--- | :--- |
 | `Flag.bool` | `pub static func bool(_ long: String, short: String = "", help: String = "") -> FlagSpec` | Boolean flag (`--long`, optional `-short`). |
 | `Opt.string` | `pub static func string(_ long: String, short: String = "", default defaultValue: String = "", valueName: String = "VALUE", help: String = "") -> OptSpec` | String-valued option. |
-| `Opt.int` | `pub static func int(_ long: String, short: String = "", default defaultValue: Int = 0, nonNegative: Bool = false, valueName: String = "N", help: String = "") -> OptSpec` | Integer-valued option; when `nonNegative: true`, negative integers return `.err(.invalidInt(...))`. |
+| `Opt.int` | `pub static func int(_ long: String, short: String = "", default defaultValue: Int = 0, nonNegative: Bool = false, valueName: String = "N", help: String = "") -> OptSpec` | Integer-valued option; when `nonNegative: true`, negative integers return `.err(.invalidValue(...))`. |
 | `Arg.required` | `pub static func required(_ name: String, help: String = "") -> ArgSpec` | Required positional argument (skipped when `-h`/`--help` is passed). |
 | `Arg.optional` | `pub static func optional(_ name: String, default defaultValue: String = "", help: String = "") -> ArgSpec` | Optional positional argument with fallback `default:`. |
 
@@ -127,7 +127,55 @@ func main() -> Result<Void, cli.CliError> {
 | `int` | `pub func int(_ name: String) -> Int` | Supplied integer value, or its declared `default:`. |
 | `optInt` | `pub func optInt(_ name: String) -> Int?` | The last supplied value, or `nil`. |
 | `ints` | `pub func ints(_ name: String) -> [Int]` | Every supplied value in order. |
+| `value` | `pub func value<T: FromText>(_ name: String) -> Result<T?, CliError>` | The last supplied value or the declared `default:`, read as a `T`. `nil` without either. |
+| `values` | `pub func values<T: FromText>(_ name: String) -> Result<[T], CliError>` | Every supplied value in order, read as a `T`. |
 | `arg` | `pub func arg(_ name: String) -> String` | Supplied positional argument value, or its declared `default:`. |
+
+---
+
+### Options of any type
+
+Declare the option with `Opt.string` and name its type where you read it.
+Every type with [`FromText`](strings.md#reading-any-type-from-text) works: the
+numbers, `Decimal`, `Uuid`, addresses, URLs and your own types.
+
+```finch
+import cli
+import ip
+import strings
+
+enum Color: Equatable, Debug {
+    case red
+    case green
+}
+
+impl FromText for Color {
+    static func parse(_ text: String) -> Result<Color, String> {
+        match text {
+            case "red" => .ok(.red)
+            case "green" => .ok(.green)
+            case _ => .err("choose red or green")
+        }
+    }
+}
+
+func main() -> Result<Void, cli.CliError> {
+    let serve = cli.Command.new("serve")
+        .option(cli.Opt.string("color", default: "green"))
+        .option(cli.Opt.string("listen", valueName: "ADDRESS"))
+    let given = serve.parseArgs(["--listen", "127.0.0.1:8080"])?
+    let listen: SocketAddress? = given.value("listen")?
+    precondition(listen?.port() == .some(8080))
+    precondition(given.value<Color>("color")? == .some(.green))
+
+    let wrong = (serve.parseArgs(["--color", "blue"])?).value<Color>("color")
+    precondition(wrong == .err(.invalidValue("--color", "blue", "choose red or green")))
+    return .ok(())
+}
+```
+
+`parseArgs` checks an `Opt.int` at once. It keeps every other option as text,
+so a wrong one is reported when you call `value` or `values`.
 
 ---
 
@@ -139,7 +187,7 @@ func main() -> Result<Void, cli.CliError> {
 | :--- | :--- |
 | `.unknownOption(String)` | Unrecognized `--flag`, `--option`, or `-s`. |
 | `.missingValue(String)` | Valued option reached end of arguments without a value. |
-| `.invalidInt(String, String)` | Integer option failed parsing or violated `nonNegative: true`. |
+| `.invalidValue(String, String, String)` | The option, its text, and why the type of the option refuses it. Also a negative number with `nonNegative: true`. |
 | `.missingPositional(String)` | Required positional argument was omitted (and `--help` was not requested). |
 | `.unexpectedPositional(String)` | Extra positional argument passed without `.allowRest()`. |
 | `.validation(String)` | Invalid command specification or a custom command-level validation error. |
@@ -187,7 +235,7 @@ func main() {
         case .err(_) => assert(false)
     }
     assert(cmd.parseArgs([]) == .err(.missingPositional("url")))
-    assert(cmd.parseArgs(["-r", "-1", "https://example.com"]) == .err(.invalidInt("-r", "-1")))
+    assert(cmd.parseArgs(["-r", "-1", "https://example.com"]) == .err(.invalidValue("-r", "-1", "the number is negative")))
     assert(cmd.helpText().contains("USAGE:"))
 }
 ```

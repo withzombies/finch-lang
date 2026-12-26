@@ -12,8 +12,12 @@
 // }
 // ```
 
+import strings
+
 /// Arbitrary-precision signed integer using canonical sign-magnitude representation.
 /// Zero always has `sign == 0` and empty magnitude, so `-0 == 0` and hashes match.
+///
+/// `parse` reads an optional sign, an optional `0x`, `0b` or `0o`, and digits with optional `_` between them.
 pub struct BigInt {
     let hashTag: Int
     let sign: Int
@@ -47,13 +51,6 @@ impl BigInt {
     /// Converts a `BigUInt` into a non-negative `BigInt`.
     pub static func fromBigUInt(_ value: BigUInt) -> BigInt {
         canonicalBigInt(1, value)
-    }
-
-    /// Parses a signed integer with optional `+`/`-` sign, optional `0x`/`0b`/`0o` prefix, and `_` separators.
-    pub static func parse(_ s: String) -> Result<BigInt, BigNumError> {
-        guard let (sign, body) = splitSign(s) else { return .err(.invalidSyntax(s)) }
-        let mag = BigUInt.parse(body)?
-        return .ok(canonicalBigInt(sign, mag))
     }
 
     /// Parses a signed integer in the given `radix` (`2...36`).
@@ -252,6 +249,14 @@ impl BigInt {
             return "-" + self.mag.toString()
         }
         return self.mag.toString()
+    }
+}
+
+impl strings.FromText for BigInt {
+    static func parse(_ s: String) -> Result<BigInt, BigNumError> {
+        guard let (sign, body) = splitSign(s) else { return .err(.invalidSyntax(s)) }
+        let mag = BigUInt.parse(body)?
+        return .ok(canonicalBigInt(sign, mag))
     }
 }
 

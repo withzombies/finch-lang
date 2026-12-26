@@ -751,7 +751,7 @@ Key synthesis rules:
   - `Additive`, `Signed`, `Multiplicative` and `Divisible` (power `+`, `-`, `*`, `/` and `%`, see [arithmetic operators](#arithmetic-operators))
   - `Display` (`description() -> String`)
   - `Debug` (`debugDescription() -> String`)
-  - `Default` (`static func defaultValue() -> Self`)
+  - [`strings.FromText`](stdlib/strings.md#reading-any-type-from-text) (`static func parse(_:) -> Result<Self, Failure>`)
 
 See [Prelude & Core Traits](stdlib/prelude.md) for the complete signatures of every standard library trait and trait utility.
 

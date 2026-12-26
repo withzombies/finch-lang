@@ -1,0 +1,36 @@
+// Values read from text, at the limits of each number type.
+
+func readsOnly<T: FromText & Equatable>(_ low: String, _ high: String, as limits: (T, T), beyond: [String]) -> Bool
+    where T.Failure == ParseIntError {
+    T.parse(low) == .ok(limits.0) && T.parse(high) == .ok(limits.1) &&
+        beyond.allSatisfy { text in T.parse(text) == .err(.overflow) }
+}
+
+@Test
+func integersReadTheirWholeRangeAndNothingBeyond() {
+    #expect(readsOnly("-128", "127", as: (Int8.min, Int8.max), beyond: ["-129", "128"]))
+    #expect(readsOnly("-32768", "+32767", as: (Int16.min, Int16.max), beyond: ["-32769", "32768"]))
+    #expect(readsOnly("-2147483648", "2147483647", as: (Int32.min, Int32.max), beyond: ["2147483648"]))
+    #expect(readsOnly("-9223372036854775808", "9223372036854775807", as: (Int64.min, Int64.max), beyond: ["9223372036854775808"]))
+    #expect(readsOnly("-9223372036854775808", "9223372036854775807", as: (Int.min, Int.max), beyond: ["-9223372036854775809"]))
+    #expect(readsOnly("0", "255", as: (UInt8(0), UInt8.max), beyond: ["-1", "256"]))
+    #expect(readsOnly("-0", "65535", as: (UInt16(0), UInt16.max), beyond: ["65536"]))
+    #expect(readsOnly("0", "4294967295", as: (UInt32(0), UInt32.max), beyond: ["4294967296"]))
+    let tooLarge = ["-1", "18446744073709551616", "18446744073709551620", "99999999999999999999999", "-9223372036854775809"]
+    #expect(readsOnly("0", "18446744073709551615", as: (UInt64(0), UInt64.max), beyond: tooLarge))
+    #expect(readsOnly("0", "+0018446744073709551615", as: (UInt(0), UInt.max), beyond: tooLarge))
+    #expect(UInt64.parse("9223372036854775808") == .ok(UInt64(Int.max) + 1))
+    #expect(UInt64.parse("9223372036854775807") == .ok(UInt64(Int.max)))
+}
+
+@Test
+func textThatIsNoNumberSaysWhatIsWrong() {
+    #expect(UInt8.parse("") == .err(.empty))
+    #expect(Int.parse(" 1") == .err(.invalidDigit(" ")))
+    #expect(UInt64.parse("18446744073709551x") == .err(.invalidDigit("x")))
+    #expect(Float64.parse("-2.5e3") == .ok(-2500.0))
+    for text in ["", "1,5", "nan", "1e999", " 1"] {
+        #expect(Float64.parse(text) == .err(ParseFloatError(text: text)))
+    }
+    #expect(f"{ParseFloatError(text: "1,5")}" == "invalid number \"1,5\"")
+}

@@ -1,5 +1,23 @@
 // Examples of parsing command lines and displaying help.
 
+import decimal
+import ip
+
+enum Color: Equatable, Debug {
+    case red
+    case green
+}
+
+impl FromText for Color {
+    static func parse(_ text: String) -> Result<Color, String> {
+        match text {
+            case "red" => .ok(.red)
+            case "green" => .ok(.green)
+            case _ => .err("choose red or green")
+        }
+    }
+}
+
 @Test
 func cliParseFlagsOptionsPositionalsAndRest() {
     let cmd = Command.new("fetch")
@@ -60,8 +78,8 @@ func cliHelpAndErrorCases() {
     #expect(cmd.parseArgs(["--nope"]) == .err(.unknownOption("--nope")))
     #expect(cmd.parseArgs(["-x"]) == .err(.unknownOption("-x")))
     #expect(cmd.parseArgs(["--count"]) == .err(.missingValue("--count")))
-    #expect(cmd.parseArgs(["--count", "abc", "in"]) == .err(.invalidInt("--count", "abc")))
-    #expect(cmd.parseArgs(["-c", "-1", "in"]) == .err(.invalidInt("-c", "-1")))
+    #expect(cmd.parseArgs(["--count", "abc", "in"]) == .err(.invalidValue("--count", "abc", "invalid digit \"a\"")))
+    #expect(cmd.parseArgs(["-c", "-1", "in"]) == .err(.invalidValue("-c", "-1", "the number is negative")))
 
     let help = cmd.helpText()
     #expect(help.contains("USAGE:"))
@@ -185,4 +203,53 @@ func keepEveryValueOfARepeatedOption() {
         return
     }
     #expect(none.strings("peer").isEmpty && none.ints("port").isEmpty && none.optString("peer") == nil)
+}
+
+@Test
+func anyTypeThatReadsTextIsAnOption() {
+    let cmd = Command.new("paint")
+        .option(Opt.string("color", short: "c", default: "green"))
+        .option(Opt.string("price"))
+        .option(Opt.string("listen"))
+        .option(Opt.int("coats", default: 2))
+    guard case let .ok(given) = cmd.parseArgs(["-c", "red", "--listen=[::1]:80", "--price", "1.50", "--color", "green", "--coats", "+3"]) else {
+        #expect(false)
+        return
+    }
+    #expect(given.value<Color>("color") == .ok(.some(.green)))
+    #expect(given.values<Color>("color") == .ok([.red, .green]))
+    guard case let .ok(.some(price)) = given.value<decimal.Decimal>("price"),
+        case let .ok(.some(listen)) = given.value<ip.SocketAddress>("listen") else {
+        #expect(false)
+        return
+    }
+    #expect(f"{price}" == "1.50" && listen.port() == 80)
+    #expect(given.value<UInt8>("coats") == .ok(.some(3)) && given.int("coats") == 3 && given.ints("coats") == [3])
+
+    guard case let .ok(empty) = cmd.parseArgs([]) else {
+        #expect(false)
+        return
+    }
+    #expect(empty.value<Color>("color") == .ok(.some(.green)))
+    #expect(empty.value<Int>("price") == .ok(nil))
+    #expect(empty.values<Color>("color") == .ok([]))
+    #expect(empty.value<Int>("coats") == .ok(.some(2)) && empty.int("coats") == 2 && empty.optInt("coats") == nil)
+}
+
+@Test
+func anOptionSaysWhichTextItsTypeRefuses() {
+    let cmd = Command.new("paint").option(Opt.string("color", short: "c")).option(Opt.string("coats"))
+    guard case let .ok(given) = cmd.parseArgs(["-c", "red", "-c", "blue", "--coats", "300"]) else {
+        #expect(false)
+        return
+    }
+    let refused = CliError.invalidValue("--color", "blue", "choose red or green")
+    #expect(given.value<Color>("color") == .err(refused) && given.values<Color>("color") == .err(refused))
+    #expect(f"{refused}" == "option '--color' cannot be 'blue': choose red or green")
+    #expect(given.value<UInt8>("coats") == .err(.invalidValue("--coats", "300", "integer is out of range")))
+    guard case let .ok(blank) = cmd.parseArgs(["--coats="]) else {
+        #expect(false)
+        return
+    }
+    #expect(blank.value<UInt8>("coats") == .err(.invalidValue("--coats", "", "expected at least one digit")))
 }

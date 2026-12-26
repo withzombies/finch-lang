@@ -83,7 +83,9 @@ standard_modules! {
         "core/strings",
         "core/text_encoding",
         "core/integers",
+        "core/from_text",
         "core/strings_tests",
+        "core/from_text_tests",
     ],
     "collections" => STD_COLLECTIONS [
         "core/option_result",

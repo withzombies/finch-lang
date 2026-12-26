@@ -266,7 +266,11 @@ func main() -> Result<Void, cli.CliError> {
 ```
 
 Call `parseProcess()` in a real program. When `helpRequested` is true, print
-`command().helpText()`. The [cli chapter](https://github.com/withzombies/finch-lang/blob/main/guide/src/stdlib/cli.md)
+`command().helpText()`. For an option of any other type, declare
+`cli.Opt.string` and read it with `matches.value<UInt16>("port")?`, which
+returns an optional. A type of your own works after `impl FromText for T`
+(from `strings`) with `static func parse(_ text: String) -> Result<T, E>`.
+The [cli chapter](https://github.com/withzombies/finch-lang/blob/main/guide/src/stdlib/cli.md)
 covers subcommands.
 
 ## Overlap work

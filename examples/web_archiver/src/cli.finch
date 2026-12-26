@@ -60,7 +60,7 @@ func mapCliError(_ err: cli.CliError) -> CliError {
     match err {
         case let .unknownOption(opt) => .unknownFlag(opt)
         case let .missingValue(opt) => .missingValue(opt)
-        case let .invalidInt(opt, raw) => .invalidNumber(opt, raw)
+        case let .invalidValue(opt, raw, _) => .invalidNumber(opt, raw)
         case let .missingPositional(name) => .missingValue(name)
         case let .unexpectedPositional(arg) => .unexpectedArg(arg)
         case let .validation(msg) => .invalidUrl(msg)

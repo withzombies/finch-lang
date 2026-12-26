@@ -11,6 +11,8 @@
 // }
 // ```
 
+import strings
+
 /// ASN.1 identifier octet tag class (bits 7..6).
 pub enum TagClass: Equatable, Hashable, Debug {
     /// Class `00` (Universal, X.680 built-in types).
@@ -124,6 +126,7 @@ impl Asn1Tag {
 }
 
 /// ASN.1 `OBJECT IDENTIFIER` represented as validated non-negative integer arcs.
+/// `parse` reads the dotted form, such as `"1.2.840.113549.1.1.11"`.
 pub struct ObjectIdentifier: Equatable, Hashable, Debug {
     /// Numeric components in dotted order, including the first two arcs encoded
     /// together on the wire.
@@ -131,51 +134,6 @@ pub struct ObjectIdentifier: Equatable, Hashable, Debug {
 }
 
 impl ObjectIdentifier {
-    /// Parses a dotted-decimal OID string such as `"1.2.840.113549.1.1.11"`.
-    pub static func parse(_ dotted: String) -> Result<ObjectIdentifier, Asn1Error> {
-        if dotted.isEmpty {
-            return .err(.invalidOid("empty OID"))
-        }
-        let segments = dotted.split(separator: ".")
-        if segments.count < 2 {
-            return .err(.invalidOid("OID requires at least 2 arcs: " + dotted))
-        }
-        var arcs: [Int] = []
-        for seg in segments {
-            let bytes = seg.utf8.toArray()
-            if bytes.isEmpty {
-                return .err(.invalidOid("empty arc in OID: " + dotted))
-            }
-            if bytes.count > 1 && Int(bytes[0]) == 48 {
-                return .err(.invalidOid("leading zero in OID arc: " + seg))
-            }
-            var acc = 0
-            for b in bytes {
-                let c = Int(b)
-                if c < 48 || c > 57 {
-                    return .err(.invalidOid("non-digit in OID arc: " + seg))
-                }
-                guard let shifted = acc.checkedMultiply(10) else {
-                    return .err(.invalidOid("OID arc overflow: " + seg))
-                }
-                guard let next = shifted.checkedAdd(c - 48) else {
-                    return .err(.invalidOid("OID arc overflow: " + seg))
-                }
-                acc = next
-            }
-            arcs = arcs.appending(acc)
-        }
-        let first = arcs[0]
-        let second = arcs[1]
-        if first < 0 || first > 2 {
-            return .err(.invalidOid("first OID arc must be 0, 1, or 2"))
-        }
-        if first < 2 && second >= 40 {
-            return .err(.invalidOid("second OID arc must be < 40 when first arc is 0 or 1"))
-        }
-        return .ok(ObjectIdentifier(arcs: arcs))
-    }
-
     /// Formats the OID in canonical dotted-decimal notation (e.g. `"1.3.101.112"`).
     pub func toString() -> String {
         self.arcs.map { arc in f"{arc}" }.join(".")
@@ -279,6 +237,52 @@ impl ObjectIdentifier {
     /// Well-known OID: X.520 Common Name (`2.5.4.3`).
     pub static func commonName() -> ObjectIdentifier {
         ObjectIdentifier(arcs: [2, 5, 4, 3])
+    }
+}
+
+impl strings.FromText for ObjectIdentifier {
+    static func parse(_ dotted: String) -> Result<ObjectIdentifier, Asn1Error> {
+        if dotted.isEmpty {
+            return .err(.invalidOid("empty OID"))
+        }
+        let segments = dotted.split(separator: ".")
+        if segments.count < 2 {
+            return .err(.invalidOid("OID requires at least 2 arcs: " + dotted))
+        }
+        var arcs: [Int] = []
+        for seg in segments {
+            let bytes = seg.utf8.toArray()
+            if bytes.isEmpty {
+                return .err(.invalidOid("empty arc in OID: " + dotted))
+            }
+            if bytes.count > 1 && Int(bytes[0]) == 48 {
+                return .err(.invalidOid("leading zero in OID arc: " + seg))
+            }
+            var acc = 0
+            for b in bytes {
+                let c = Int(b)
+                if c < 48 || c > 57 {
+                    return .err(.invalidOid("non-digit in OID arc: " + seg))
+                }
+                guard let shifted = acc.checkedMultiply(10) else {
+                    return .err(.invalidOid("OID arc overflow: " + seg))
+                }
+                guard let next = shifted.checkedAdd(c - 48) else {
+                    return .err(.invalidOid("OID arc overflow: " + seg))
+                }
+                acc = next
+            }
+            arcs = arcs.appending(acc)
+        }
+        let first = arcs[0]
+        let second = arcs[1]
+        if first < 0 || first > 2 {
+            return .err(.invalidOid("first OID arc must be 0, 1, or 2"))
+        }
+        if first < 2 && second >= 40 {
+            return .err(.invalidOid("second OID arc must be < 40 when first arc is 0 or 1"))
+        }
+        return .ok(ObjectIdentifier(arcs: arcs))
     }
 }
 

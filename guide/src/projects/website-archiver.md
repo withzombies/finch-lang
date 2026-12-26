@@ -204,7 +204,7 @@ func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, cli.CliError> {
 #         case .err(_) => assert(false)
 #     }
 #     assert(parseCliArgs(["--unknown"]) == .err(.unknownOption("--unknown")))
-#     assert(parseCliArgs(["--max-pages", "-1"]) == .err(.invalidInt("--max-pages", "-1")))
+#     assert(parseCliArgs(["--max-pages", "-1"]) == .err(.invalidValue("--max-pages", "-1", "the number is negative")))
 #     assert(parseCliArgs(["not-a-url"]).isErr)
 #     match parseCliArgs(["--help"]) {
 #         case let .ok(cfg) => assert(cfg.showHelp)

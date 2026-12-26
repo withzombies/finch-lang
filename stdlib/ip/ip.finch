@@ -12,8 +12,10 @@
 // ```
 
 import endian
+import strings
 
 /// An IPv4 or IPv6 address without a zone. IPv4 occupies the low 32 bits.
+/// `parse` reads a numeric literal without a port, and never looks up a name.
 pub struct IpAddress: Equatable, Hashable, Debug {
     let v4: Bool
     let high: UInt
@@ -21,12 +23,6 @@ pub struct IpAddress: Equatable, Hashable, Debug {
 }
 
 impl IpAddress {
-    /// Parse a numeric IPv4 or IPv6 literal without a port, zone or name lookup.
-    pub static func parse(_ text: String) -> Result<IpAddress, AddressError> {
-        guard let (v4, high, low) = rt_ip_parse(text) else { return .err(.invalidAddress(text)) }
-        return .ok(IpAddress(v4: v4, high: high, low: low))
-    }
-
     /// Read four IPv4 bytes or sixteen IPv6 bytes in network order. Other lengths
     /// return an error.
     pub static func fromBytes(_ data: [UInt8]) -> Result<IpAddress, AddressError> {
@@ -92,8 +88,15 @@ impl IpAddress {
     }
 }
 
-/// A canonical network. Parsing rejects host bits. Use `containing` to
-/// deliberately round an arbitrary address down to its network.
+impl strings.FromText for IpAddress {
+    static func parse(_ text: String) -> Result<IpAddress, AddressError> {
+        guard let (v4, high, low) = rt_ip_parse(text) else { return .err(.invalidAddress(text)) }
+        return .ok(IpAddress(v4: v4, high: high, low: low))
+    }
+}
+
+/// A canonical network. `parse` reads CIDR notation such as `192.0.2.0/24` and rejects
+/// host bits. Use `containing` to deliberately round an address down to its network.
 pub struct IpPrefix: Equatable, Hashable, Debug {
     let base: IpAddress
     let width: Int
@@ -106,23 +109,6 @@ impl IpPrefix {
         let maxBits = if address.v4 { 32 } else { 128 }
         if length < 0 || length > maxBits { return .err(.invalidPrefixLength(length)) }
         return .ok(IpPrefix(base: address.masked(length), width: length))
-    }
-
-    /// Parse a network in CIDR notation. Host bits must already be zero. To round an
-    /// address down, use `containing`.
-    pub static func parse(_ text: String) -> Result<IpPrefix, AddressError> {
-        guard let slash = text.byteOffset(of: "/") else { return .err(.invalidPrefix(text)) }
-        let addr = IpAddress.parse(text.slice(utf8: 0..<slash) ?? "")?
-        let raw = (text.slice(utf8: (slash + 1)..<text.utf8.count) ?? "").utf8.toArray()
-        if raw.isEmpty || raw.count > 3 { return .err(.invalidPrefix(text)) }
-        var width = 0
-        for c in raw {
-            if c < UInt8(48) || c > UInt8(57) { return .err(.invalidPrefix(text)) }
-            width = width * 10 + (Int(c) - 48)
-        }
-        let network = IpPrefix.containing(addr, length: width)?
-        if network.base != addr { return .err(.hostBitsSet(text)) }
-        return .ok(network)
     }
 
     /// Return the first address of this network with all host bits cleared.
@@ -143,7 +129,25 @@ impl IpPrefix {
     }
 }
 
-/// A numeric endpoint. A zone is a scope identifier on IPv6 only.
+impl strings.FromText for IpPrefix {
+    static func parse(_ text: String) -> Result<IpPrefix, AddressError> {
+        guard let slash = text.byteOffset(of: "/") else { return .err(.invalidPrefix(text)) }
+        let addr = IpAddress.parse(text.slice(utf8: 0..<slash) ?? "")?
+        let raw = (text.slice(utf8: (slash + 1)..<text.utf8.count) ?? "").utf8.toArray()
+        if raw.isEmpty || raw.count > 3 { return .err(.invalidPrefix(text)) }
+        var width = 0
+        for c in raw {
+            if c < UInt8(48) || c > UInt8(57) { return .err(.invalidPrefix(text)) }
+            width = width * 10 + (Int(c) - 48)
+        }
+        let network = IpPrefix.containing(addr, length: width)?
+        if network.base != addr { return .err(.hostBitsSet(text)) }
+        return .ok(network)
+    }
+}
+
+/// A numeric endpoint. `parse` reads `127.0.0.1:8080` or `[::1]:8080`.
+/// A zone is a scope identifier on IPv6 only.
 /// A zero port requests an ephemeral bind and is invalid for connecting.
 pub struct SocketAddress: Equatable, Hashable, Debug {
     let ip: IpAddress
@@ -152,15 +156,6 @@ pub struct SocketAddress: Equatable, Hashable, Debug {
 }
 
 impl SocketAddress {
-    /// Parse an address and port, for example `127.0.0.1:8080` or `[::1]:8080`. IPv6
-    /// addresses require brackets.
-    pub static func parse(_ text: String) -> Result<SocketAddress, AddressError> {
-        guard let (v4, high, low, port, name) = rt_ip_parse_endpoint(text) else { return .err(.invalidEndpoint(text)) }
-        let addr = IpAddress(v4: v4, high: high, low: low)
-        let zone: String? = if name.isEmpty { nil } else { .some(name) }
-        return .ok(SocketAddress(ip: addr, number: port, scope: zone))
-    }
-
     /// Build an endpoint without a zone. Ports must be in `0...65535`.
     pub static func of(_ address: IpAddress, port: Int) -> Result<SocketAddress, AddressError> {
         if port < 0 || port > Int(UInt16.max) { return .err(.invalidPort(port)) }
@@ -185,6 +180,15 @@ impl SocketAddress {
 
     /// Return the IPv6 scope identifier when one was supplied.
     pub func zone() -> String? { self.scope }
+}
+
+impl strings.FromText for SocketAddress {
+    static func parse(_ text: String) -> Result<SocketAddress, AddressError> {
+        guard let (v4, high, low, port, name) = rt_ip_parse_endpoint(text) else { return .err(.invalidEndpoint(text)) }
+        let addr = IpAddress(v4: v4, high: high, low: low)
+        let zone: String? = if name.isEmpty { nil } else { .some(name) }
+        return .ok(SocketAddress(ip: addr, number: port, scope: zone))
+    }
 }
 
 /// Numeric network addresses. Parsing, formatting and prefix checks never

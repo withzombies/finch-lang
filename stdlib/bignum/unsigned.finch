@@ -12,8 +12,12 @@
 // }
 // ```
 
+import strings
+
 /// Arbitrary-precision non-negative integer backed by Rust `num-bigint`
 /// (stored as canonical little-endian magnitude bytes).
+///
+/// `parse` reads an optional `0x`, `0b` or `0o`, and digits with optional `_` between them.
 pub struct BigUInt {
     let hashTag: Int
     let bytes: [UInt8]
@@ -50,32 +54,6 @@ impl BigUInt {
             rem = rem >> UInt64(8)
         }
         return makeBigUInt(out)
-    }
-
-    /// Parses an unsigned integer in base 10, or with `0x`, `0b`, or `0o` prefix and optional `_` separators.
-    pub static func parse(_ s: String) -> Result<BigUInt, BigNumError> {
-        if s.isEmpty {
-            return .err(.invalidSyntax(s))
-        }
-        if s.hasPrefix("0x") || s.hasPrefix("0X") {
-            guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
-                return .err(.invalidSyntax(s))
-            }
-            return BigUInt.parseRadix(tail, radix: 16)
-        }
-        if s.hasPrefix("0b") || s.hasPrefix("0B") {
-            guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
-                return .err(.invalidSyntax(s))
-            }
-            return BigUInt.parseRadix(tail, radix: 2)
-        }
-        if s.hasPrefix("0o") || s.hasPrefix("0O") {
-            guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
-                return .err(.invalidSyntax(s))
-            }
-            return BigUInt.parseRadix(tail, radix: 8)
-        }
-        return BigUInt.parseRadix(s, radix: 10)
     }
 
     /// Parses an unsigned integer in the given `radix` (`2...36`), allowing `_` digit separators.
@@ -300,6 +278,33 @@ impl BigUInt {
     /// Formats this value in binary without a `0b` prefix.
     pub func toBinary() -> String {
         formatMagnitude(self.bytes, radix: 2)
+    }
+}
+
+impl strings.FromText for BigUInt {
+    static func parse(_ s: String) -> Result<BigUInt, BigNumError> {
+        if s.isEmpty {
+            return .err(.invalidSyntax(s))
+        }
+        if s.hasPrefix("0x") || s.hasPrefix("0X") {
+            guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            return BigUInt.parseRadix(tail, radix: 16)
+        }
+        if s.hasPrefix("0b") || s.hasPrefix("0B") {
+            guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            return BigUInt.parseRadix(tail, radix: 2)
+        }
+        if s.hasPrefix("0o") || s.hasPrefix("0O") {
+            guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            return BigUInt.parseRadix(tail, radix: 8)
+        }
+        return BigUInt.parseRadix(s, radix: 10)
     }
 }
 

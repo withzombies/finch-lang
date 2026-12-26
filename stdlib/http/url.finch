@@ -13,9 +13,10 @@
 // ```
 
 import io
+import strings
 import uri
 
-/// Parsed HTTP or HTTPS URL.
+/// Parsed HTTP or HTTPS URL. `parse` refuses other schemes, user information and control bytes.
 pub struct Url: Equatable, Debug {
     /// Lowercased scheme (`"http"` or `"https"`).
     pub let scheme: String
@@ -30,42 +31,6 @@ pub struct Url: Equatable, Debug {
 }
 
 impl Url {
-    /// Parses an `http://` or `https://` URL string.
-    pub static func parse(_ raw: String) -> Result<Url, HttpError> {
-        if raw.isEmpty {
-            return .err(.invalidUrl("URL must not be empty"))
-        }
-        if hasForbiddenUrlByte(raw) {
-            return .err(.invalidUrl("URL contains forbidden whitespace, backslash or control byte"))
-        }
-        guard let sep = raw.byteOffset(of: "://") else {
-            return .err(.invalidUrl("URL missing '://' scheme separator"))
-        }
-        let parsed = uri.parse(raw).mapError { e in HttpError.invalidUrl(e.message()) }?
-        if parsed.scheme != "http" && parsed.scheme != "https" {
-            return .err(.invalidUrl(f"unsupported URL scheme '{parsed.scheme}'"))
-        }
-        if parsed.userinfo.isSome {
-            return .err(.invalidUrl("URL must not contain userinfo"))
-        }
-        let afterScheme = raw.slice(utf8: (sep + 3)..<raw.utf8.count) ?? ""
-        if afterScheme.isEmpty {
-            return .err(.invalidUrl("URL missing authority/host"))
-        }
-        let withoutFrag = match afterScheme.byteOffset(of: "#") {
-            case let .some(hashIdx) => afterScheme.slice(utf8: 0..<hashIdx) ?? ""
-            case nil => afterScheme
-        }
-        let authEnd = withoutFrag.utf8.firstIndex { c in c == 47 || c == 63 } ?? withoutFrag.utf8.count
-        let authority = withoutFrag.slice(utf8: 0..<authEnd) ?? ""
-        if authority.isEmpty {
-            return .err(.invalidUrl("URL host must not be empty"))
-        }
-        let (host, port) = httpSplitUrlAuthority(authority)?
-        let path = if parsed.path.isEmpty { "/" } else { parsed.path }
-        return .ok(Url(scheme: parsed.scheme, host: host, port: port, path: path, query: parsed.query))
-    }
-
     /// Returns the explicit port if set, or the scheme default (`443` for `https`, `80` for `http`).
     pub func effectivePort() -> Int {
         self.port ?? if self.scheme == "https" { 443 } else { 80 }
@@ -152,6 +117,43 @@ impl Url {
             return f"[{self.serverIdentity()}%25{uri.percentEncode(zone)}]"
         }
         return f"[{self.host}]"
+    }
+}
+
+impl strings.FromText for Url {
+    static func parse(_ raw: String) -> Result<Url, HttpError> {
+        if raw.isEmpty {
+            return .err(.invalidUrl("URL must not be empty"))
+        }
+        if hasForbiddenUrlByte(raw) {
+            return .err(.invalidUrl("URL contains forbidden whitespace, backslash or control byte"))
+        }
+        guard let sep = raw.byteOffset(of: "://") else {
+            return .err(.invalidUrl("URL missing '://' scheme separator"))
+        }
+        let parsed = uri.parse(raw).mapError { e in HttpError.invalidUrl(e.message()) }?
+        if parsed.scheme != "http" && parsed.scheme != "https" {
+            return .err(.invalidUrl(f"unsupported URL scheme '{parsed.scheme}'"))
+        }
+        if parsed.userinfo.isSome {
+            return .err(.invalidUrl("URL must not contain userinfo"))
+        }
+        let afterScheme = raw.slice(utf8: (sep + 3)..<raw.utf8.count) ?? ""
+        if afterScheme.isEmpty {
+            return .err(.invalidUrl("URL missing authority/host"))
+        }
+        let withoutFrag = match afterScheme.byteOffset(of: "#") {
+            case let .some(hashIdx) => afterScheme.slice(utf8: 0..<hashIdx) ?? ""
+            case nil => afterScheme
+        }
+        let authEnd = withoutFrag.utf8.firstIndex { c in c == 47 || c == 63 } ?? withoutFrag.utf8.count
+        let authority = withoutFrag.slice(utf8: 0..<authEnd) ?? ""
+        if authority.isEmpty {
+            return .err(.invalidUrl("URL host must not be empty"))
+        }
+        let (host, port) = httpSplitUrlAuthority(authority)?
+        let path = if parsed.path.isEmpty { "/" } else { parsed.path }
+        return .ok(Url(scheme: parsed.scheme, host: host, port: port, path: path, query: parsed.query))
     }
 }
 

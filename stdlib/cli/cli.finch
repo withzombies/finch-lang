@@ -87,8 +87,7 @@ impl Command {
         let state = ParseState(
             helpRequested: false,
             flags: [:],
-            stringValues: [:],
-            intValues: [:],
+            optionValues: [:],
             positionals: [],
             rest: []
         )
@@ -254,12 +253,11 @@ impl Command {
     }
 
     func buildMatches(_ state: ParseState) -> Result<Matches, CliError> {
-        var strDefaults: [String: String] = [:]
-        var intDefaults: [String: Int] = [:]
+        var defaults: [String: String] = [:]
         for o in self.options {
-            match o.kind {
-                case .stringKind => { strDefaults[o.long] = o.defaultString }
-                case .intKind => { intDefaults[o.long] = o.defaultInt }
+            defaults[o.long] = match o.kind {
+                case .stringKind => o.defaultString
+                case .intKind => f"{o.defaultInt}"
             }
         }
         var posMap: [String: String] = [:]
@@ -288,10 +286,8 @@ impl Command {
             helpRequested: state.helpRequested,
             rest: state.rest,
             flags: state.flags,
-            stringValues: state.stringValues,
-            stringDefaults: strDefaults,
-            intValues: state.intValues,
-            intDefaults: intDefaults,
+            optionValues: state.optionValues,
+            optionDefaults: defaults,
             positionalValues: posMap
         ))
     }
@@ -304,10 +300,9 @@ pub struct Matches: Equatable, Debug {
     /// Extra positional values in input order, empty unless the command allows extras.
     pub let rest: [String]
     let flags: [String: Bool]
-    let stringValues: [String: [String]]
-    let stringDefaults: [String: String]
-    let intValues: [String: [Int]]
-    let intDefaults: [String: Int]
+    // The text of every option, also of the integer options.
+    let optionValues: [String: [String]]
+    let optionDefaults: [String: String]
     let positionalValues: [String: String]
 }
 
@@ -319,7 +314,7 @@ impl Matches {
 
     /// Returns the last supplied string value for `name`, or its declared default.
     pub func string(_ name: String) -> String {
-        self.optString(name) ?? (self.stringDefaults[name] ?? "")
+        self.optString(name) ?? (self.optionDefaults[name] ?? "")
     }
 
     /// Returns the last value of string option `name`, or `nil` if it was not passed.
@@ -329,12 +324,12 @@ impl Matches {
 
     /// Returns every value passed for string option `name`, in order. Empty if there was none.
     pub func strings(_ name: String) -> [String] {
-        self.stringValues.get(name, default: [])
+        self.optionValues.get(name, default: [])
     }
 
     /// Returns the last supplied integer value for `name`, or its declared default.
     pub func int(_ name: String) -> Int {
-        self.optInt(name) ?? (self.intDefaults[name] ?? 0)
+        Int.parse(self.string(name)).unwrapOr(0)
     }
 
     /// Returns the last value of integer option `name`, or `nil` if it was not passed.
@@ -344,7 +339,29 @@ impl Matches {
 
     /// Returns every value passed for integer option `name`, in order. Empty if there was none.
     pub func ints(_ name: String) -> [Int] {
-        self.intValues.get(name, default: [])
+        self.strings(name).compactMap { text in Int.parse(text).ok() }
+    }
+
+    /// Returns the last value of option `name` as a `T`, or its declared default. An option
+    /// without either gives `nil`. Text that `T` refuses gives `.invalidValue`.
+    /// ```finch
+    /// import cli
+    /// let serve = cli.Command.new("serve").option(cli.Opt.string("port", default: "8080"))
+    /// let port = serve.parseArgs(["--port", "443"]).andThen { given in given.value<UInt16>("port") }
+    /// precondition(port == .ok(.some(443)))
+    /// ```
+    pub func value<T: FromText>(_ name: String) -> Result<T?, CliError> {
+        let text = self.string(name)
+        if text.isEmpty && self.optString(name) == nil { return .ok(nil) }
+        return .ok(.some(parseOption(text, option: f"--{name}")?))
+    }
+
+    /// Returns every value passed for option `name` as a `T`, in order, or `.invalidValue`
+    /// for the first text that `T` refuses. Empty if there was none.
+    pub func values<T: FromText>(_ name: String) -> Result<[T], CliError> {
+        var out: [T] = []
+        for text in self.strings(name) { out = out.appending(parseOption(text, option: f"--{name}")?) }
+        return .ok(out)
     }
 
     /// Returns the value (or declared default) of positional argument `name`.
@@ -359,8 +376,8 @@ pub enum CliError: Equatable, Debug {
     case unknownOption(String)
     /// An option that requires a value reached the end of arguments.
     case missingValue(String)
-    /// An integer option failed parsing or violated `nonNegative`.
-    case invalidInt(String, String)
+    /// An option got a text that its type refuses. Carries the option, the text and the reason.
+    case invalidValue(String, String, String)
     /// A required positional argument was not supplied.
     case missingPositional(String)
     /// An extra positional argument was supplied without `.allowRest()`.
@@ -375,7 +392,7 @@ impl CliError {
         match self {
             case let .unknownOption(opt) => f"unknown option '{opt}'"
             case let .missingValue(opt) => f"option '{opt}' requires a value"
-            case let .invalidInt(opt, raw) => f"option '{opt}' expects a valid integer, got '{raw}'"
+            case let .invalidValue(opt, raw, reason) => f"option '{opt}' cannot be '{raw}': {reason}"
             case let .missingPositional(name) => f"missing required argument '<{name}>'"
             case let .unexpectedPositional(val) => f"unexpected argument '{val}'"
             case let .validation(msg) => msg
@@ -408,20 +425,18 @@ func dropFirstArg(_ items: [String]) -> [String] {
     return out
 }
 
+func parseOption<T: FromText>(_ text: String, option: String) -> Result<T, CliError> {
+    T.parse(text).mapError { error in .invalidValue(option, text, error.description()) }
+}
+
 func applyOptionValue(_ opt: OptSpec, raw: String, displayFlag: String, state: ParseState) -> Result<Void, CliError> {
-    if opt.kind == .stringKind {
-        state.stringValues[opt.long] = state.stringValues.get(opt.long, default: []).appending(raw)
-        return .ok(())
+    if opt.kind == .intKind {
+        let number: Int = parseOption(raw, option: displayFlag)?
+        if opt.nonNegative && number < 0 {
+            return .err(.invalidValue(displayFlag, raw, "the number is negative"))
+        }
     }
-    let parsedRes = strings.parseInt(raw)
-    if parsedRes.isErr {
-        return .err(.invalidInt(displayFlag, raw))
-    }
-    let parsed = parsedRes.unwrapOr(0)
-    if opt.nonNegative && parsed < 0 {
-        return .err(.invalidInt(displayFlag, raw))
-    }
-    state.intValues[opt.long] = state.intValues.get(opt.long, default: []).appending(parsed)
+    state.optionValues[opt.long] = state.optionValues.get(opt.long, default: []).appending(raw)
     return .ok(())
 }
 
@@ -444,8 +459,7 @@ func flagLabel(_ flag: FlagSpec) -> String {
 class ParseState {
     var helpRequested: Bool
     var flags: [String: Bool]
-    var stringValues: [String: [String]]
-    var intValues: [String: [Int]]
+    var optionValues: [String: [String]]
     var positionals: [String]
     var rest: [String]
 }

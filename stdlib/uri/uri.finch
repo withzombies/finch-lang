@@ -48,7 +48,7 @@ pub func parseReference(_ raw: String) -> Result<Uri, UriError> {
     ))
 }
 
-/// Parsed RFC 3986 URI with normalized scheme and host casing.
+/// Parsed RFC 3986 URI with normalized scheme and host casing. `parse` requires a scheme.
 pub struct Uri: Equatable, Hashable, Debug, Encode, Decode {
     /// Lowercase scheme without the colon. Relative references use an empty string.
     pub let scheme: String
@@ -67,11 +67,6 @@ pub struct Uri: Equatable, Hashable, Debug, Encode, Decode {
 }
 
 impl Uri {
-    /// Parses an absolute RFC 3986 URI (requiring a valid scheme).
-    pub static func parse(_ raw: String) -> Result<Uri, UriError> {
-        parse(raw)
-    }
-
     /// Returns the explicit port, or the standard default port for known schemes.
     pub func effectivePort() -> Int? {
         if self.port != nil {
@@ -276,6 +271,12 @@ impl Uri {
         if !self.host.isEmpty || self.userinfo.isSome || self.port.isSome { return true }
         if !self.path.isEmpty && !self.path.hasPrefix("/") { return false }
         return self.isHttp() || self.scheme == "ws" || self.scheme == "wss" || self.scheme == "file"
+    }
+}
+
+impl strings.FromText for Uri {
+    static func parse(_ raw: String) -> Result<Uri, UriError> {
+        parse(raw)
     }
 }
 
