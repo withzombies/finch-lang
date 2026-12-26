@@ -23,6 +23,7 @@ use crate::module_loader::{ExternalModuleSummary, ExternalUnselectedHint, Loaded
 use crate::ty::{IntKind, TupleFieldTy, Ty};
 
 mod aliases;
+mod blocks;
 mod builtin;
 mod handles;
 mod prelude;

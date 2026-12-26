@@ -107,8 +107,14 @@ pub(super) fn check_methods(
         {
             bag.emit(
                 Diagnostic::error(format!(
-                    "method `{}` is not a member of trait `{}`",
-                    sig.callable_key, info.name
+                    "method `{}` is not a member of trait `{}`{}",
+                    sig.callable_key,
+                    info.name,
+                    if info.supertraits.is_empty() {
+                        ""
+                    } else {
+                        " or of its supertraits"
+                    }
                 ))
                 .with_code("E0275")
                 .with_primary_label(sig.span, "not declared in trait"),

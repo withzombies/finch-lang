@@ -13,6 +13,7 @@ use crate::ids::{ConformanceId, DefId, PackageId, TypeParamId, WellKnown};
 use crate::isolation::StoredFields;
 use crate::ty::{TupleFieldTy, Ty};
 
+mod explain;
 mod methods;
 
 /// Checks all trait conformances (handwritten + compiler-synthesized):
@@ -216,6 +217,11 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
 
     // 8. Validate associated-type projections, bounds (e.g. `associatedtype Iter: Cursor`) and supertraits!
     ctx.separate_test_implementations();
+    let known: HashSet<_> = accepted.iter().map(|(_, imp)| imp.def_id).collect();
+    let refused: Vec<_> = impls
+        .iter()
+        .filter(|i| !known.contains(&i.def_id))
+        .collect();
     let conf_count = ctx.conformances.len();
     for idx in external_conf_count..conf_count {
         let Some((target_ty, trait_def, generics, where_predicates, assoc_names, span)) =
@@ -263,22 +269,12 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             .iter()
             .map(|a| (a.name.clone(), a.bounds.clone()))
             .collect();
-        // Check supertraits
-        for sup in supertraits {
-            if !satisfies_trait(ctx, &target_ty, sup, &where_env) {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "type `{}` must also implement supertrait `{}` to implement `{trait_name}`",
-                        ctx.display_ty(&target_ty),
-                        ctx.def_name(sup),
-                    ))
-                    .with_code("E0266")
-                    .with_primary_label(
-                        span,
-                        format!("missing supertrait `{}`", ctx.def_name(sup)),
-                    ),
-                );
-            }
+        let missing =
+            explain::missing_supertraits(ctx, &target_ty, &supertraits, &refused, &where_env);
+        if !missing.is_empty()
+            && let Some(conf) = ctx.conformances.get(idx)
+        {
+            bag.emit(explain::supertraits_error(ctx, conf, &missing, &where_env));
         }
         // Check associated-type bounds
         for (assoc_name, bounds) in assoc_specs {

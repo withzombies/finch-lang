@@ -13,6 +13,11 @@ fn output(source: &str) -> String {
     output_with(source, &[&["run"], &["run", "--release"], &["interpret"]])
 }
 
+/// The same output from both profiles. The interpreter has no tasks and actors.
+fn compiled(source: &str) -> String {
+    output_with(source, &[&["run"], &["run", "--release"]])
+}
+
 fn output_with(source: &str, modes: &[&[&str]]) -> String {
     let dir = tempfile::tempdir().expect("scratch directory");
     let input = dir.path().join("traits.finch");
@@ -155,4 +160,104 @@ func main() {
         .as_str(),
     );
     assert_eq!(shown, "xx false true 4\n5\n6\n");
+}
+
+/// One block holds the methods of a trait and of its supertraits, at any depth.
+#[test]
+fn one_block_implements_a_trait_and_its_supertraits() {
+    let shown = output(
+        r#"
+trait Lookup { associatedtype Key
+    associatedtype Value
+    func get(_ key: Self.Key) -> Self.Value?
+    func has(_ key: Self.Key) -> Bool { self.get(key) != nil } }
+trait Sized { func size() -> Int }
+trait Emptied: Sized { func isBlank() -> Bool { self.size() == 0 } }
+trait Keyed: Lookup & Emptied { func inserting(_ value: Self.Value, forKey key: Self.Key) -> Self
+    static func blank() -> Self }
+
+struct Table<K: Hashable, V: Debug> { let cells: [K: V] }
+impl<K: Hashable, V: Debug> Keyed for Table<K, V> {
+    func isBlank() -> Bool { self.cells.isEmpty }
+    func inserting(_ value: V, forKey key: K) -> Table<K, V> {
+        Table(cells: self.cells.inserting(value, forKey: key))
+    }
+    func size() -> Int { self.cells.count }
+    static func blank() -> Table<K, V> { Table(cells: [:]) }
+    func get(_ key: K) -> V? { self.cells[key] }
+}
+impl Keyed for [String] {
+    func inserting(_ value: Int, forKey key: String) -> [String] { self.appending(key) }
+    func size() -> Int { self.count }
+    static func blank() -> [String] { [] }
+    func isBlank() -> Bool { false }
+    func get(_ key: String) -> Int? { self.firstIndex(of: key) }
+}
+
+// Standard traits, one written out and one made by the compiler.
+struct Version: Debug { let major: Int
+    let note: String }
+impl Comparable for Version {
+    func equals(_ other: Version) -> Bool { self.major == other.major }
+    func compare(to other: Version) -> Ordering { self.major.compare(to: other.major) }
+}
+impl Hashable for Version { func hash(into hasher: Hasher) { self.major.hash(into: hasher) } }
+struct Point: Equatable { let x: Int }
+impl Comparable for Point { func compare(to other: Point) -> Ordering { self.x.compare(to: other.x) } }
+
+// A cursor with one more ability.
+trait Peeking: Cursor { func peek() -> Self.Item? }
+class Digits { var next: Int }
+impl Peeking for Digits {
+    func peek() -> Int? { if self.next < 3 { .some(self.next) } else { nil } }
+    func next() -> Int? { let now = self.peek()
+        self.next += 1
+        return now }
+}
+
+func fill<T: Keyed>(_ kind: T, _ key: T.Key, _ value: T.Value) -> (Bool, Int, Bool) {
+    let filled = T.blank().inserting(value, forKey: key)
+    return (T.blank().isBlank(), filled.size(), filled.has(key))
+}
+func sizes(_ all: [any Emptied]) -> String { all.map { one in f"{one.size()}{one.isBlank()}" }.join(" ") }
+
+func main() {
+    let table = fill(Table(cells: ["b": 7]), "a", 1)
+    let list = fill([""], "a", 1)
+    print(f"{table.0} {table.1} {table.2} {list.0} {list.1} {list.2}")
+    print(Table(cells: ["a": 1]).inserting(2, forKey: "b").get("b") ?? 0)
+    print(sizes([Table(cells: [1: 2]), ["x", "y"], Table<Int, Int>.blank()]))
+    let versions = [Version(major: 3, note: "c"), Version(major: 1, note: "a"), Version(major: 3, note: "d")]
+    print(f"{versions.sorted().map { v in v.note }.join("")} {Set.from(versions).count} {versions[0] == versions[2]}")
+    print(f"{Point(x: 1) < Point(x: 2)} {Point(x: 1) == Point(x: 1)}")
+    let digits = Digits(next: 0)
+    print(digits.peek() ?? 9)
+    for digit in digits { print(digit) }
+}
+"#,
+    );
+    assert_eq!(
+        shown,
+        "true 1 true false 1 true\n2\n1false 2false 0true\nacd 2 true\ntrue true\n0\n0\n1\n2\n"
+    );
+}
+
+#[test]
+fn one_block_for_an_actor() {
+    let shown = compiled(
+        r#"
+trait Reading { func total() -> Int }
+trait Counting: Reading { func add(_ n: Int) }
+actor Tally { var n: Int }
+impl Counting for Tally { func add(_ n: Int) { self.n += n }
+    func total() -> Int { self.n } }
+func main() {
+    let tally = Tally(n: 1)
+    let seen: any Counting = tally
+    seen.add(4)
+    print(tally.total() + seen.total())
+}
+"#,
+    );
+    assert_eq!(shown, "10\n");
 }

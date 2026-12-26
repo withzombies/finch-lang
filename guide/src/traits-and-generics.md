@@ -56,6 +56,68 @@ trait Readable: Seekable {}
 trait Seekable: Readable {}
 ```
 
+### One block for a trait and its supertraits
+
+An `impl` block can hold the methods of the trait that it names and of every
+trait that this one requires, at any depth:
+
+```finch
+trait Named { func name() -> String }
+trait Priced: Named {
+    func price() -> Int
+    func line() -> String { f"{self.name()} {self.price()}" }
+}
+trait Sold: Priced { func seller() -> String }
+
+struct Seed { let kind: String }
+impl Sold for Seed {
+    func name() -> String { self.kind }
+    func price() -> Int { 3 }
+    func seller() -> String { "wren" }
+}
+
+func label<T: Named>(_ item: T) -> String { item.name() }
+
+func main() {
+    let seed = Seed(kind: "millet")
+    assert(seed.line() == "millet 3")
+    assert(label(seed) == "millet")
+}
+```
+
+This is short for three blocks. A type implements each trait once, so either
+write the methods of `Named` here or in an `impl Named for Seed`, not in both.
+The error `E0265` shows both places. The same rule holds for a trait that the
+compiler implements, such as `Equatable` in the header of the type.
+
+A large trait can therefore be divided into smaller ones, and the types that
+implement it stay as they are.
+
+**A supertrait with no method in the block is not implemented,** even if it
+has only defaults. **Reject** the block below. `E0266` names `Rare`, and the
+line to add is `impl Rare for Seed {}`:
+
+```finch,compile_fail
+trait Named { func name() -> String }
+trait Rare { func isRare() -> Bool { false } }
+trait Priced: Named & Rare { func price() -> Int }
+
+struct Seed {}
+impl Priced for Seed {
+    func name() -> String { "millet" }
+    func price() -> Int { 3 }
+}
+```
+
+**The conditions of the block count for each trait in it.** With
+`impl<T: Debug> Priced for Box<T>` a method `name()` inside gives `Named` to a
+`Box<T>` only if `T: Debug`. Write `impl<T> Named for Box<T>` apart if every
+box has a name.
+
+**Reject** a method that none of the traits declares (`E0275`). If two of the
+supertraits declare a method with one name and the same labels, write a block
+for each of them.
+
 ### Static trait methods
 
 Traits can also declare `static func` methods that return `Self` — used by `Decode` (`static func decode<D: Decoder>(from decoder: D) -> Result<Self, DecodeError>`):

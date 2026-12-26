@@ -961,12 +961,6 @@ pub(super) fn collect_impl<'src>(
         );
     }
 
-    if trait_def == Some(WellKnown::Drop.def_id())
-        && let Some(nominal) = target_nominal
-    {
-        ctx.check_test_impl(nominal, imp.span, "a `Drop` implementation", bag);
-    }
-
     let mut methods = Vec::new();
     let mut inits = Vec::new();
 
@@ -1085,6 +1079,7 @@ pub(super) fn collect_impl<'src>(
         info.methods = methods;
         info.inits = inits;
     }
+    blocks::divide(ctx, impl_def, bag);
 }
 
 #[allow(clippy::too_many_arguments)]
