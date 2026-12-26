@@ -68,6 +68,11 @@ the cost of parallel work visible. Prefer one spelling per operation.
   trait. A module may own the trait or the implementing type. Use a
   one-field struct for distinct identity and `typealias` for a synonym,
   including one with some generic arguments fixed.
+- Give a new trait one ability. Add a second method only if every type that
+  has the first can supply it. A default must be right for every type, so
+  require a method whose default could only return an error. Declare `: Send`
+  if every implementer is. Add no trait without a generic function that takes
+  it. Let one trait own each associated type and others inherit it.
 - Use [exhaustive matches](guide/src/enums-and-matching.md) and named enum
   cases for decisions. Prefer destructuring to positional tuple reads.
   Unwrap with `guard let`, `if let` or `case let`. Use
