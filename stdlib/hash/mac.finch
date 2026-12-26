@@ -1,5 +1,5 @@
-// The keyed hash functions have matching verification calls. `MacAlgorithm` lets a
-// caller supply an implementation to a generic helper.
+// The keyed hash functions have matching verification calls. A `MacKey` holds the key
+// together with its algorithm, for code that uses one key often or accepts any of them.
 
 // ```finch
 // import hash
@@ -13,14 +13,12 @@
 // }
 // ```
 
-import strings
+import encoding
+import mem
 
 /// Computes the 32-byte RFC 2104 HMAC-SHA256 tag over `data` using `key` (any key length).
 pub func hmacSha256(key: [UInt8], data: [UInt8]) -> [UInt8] {
-    match HmacSha256().computeMac(key: key, data: data) {
-        case let .ok(tag) => tag
-        case .err(_) => []
-    }
+    HmacSha256Key.fromBytes(key).tag(data)
 }
 
 /// Computes the 64-character lowercase hex HMAC-SHA256 tag over `data` using `key`.
@@ -30,15 +28,12 @@ pub func hmacSha256Hex(key: [UInt8], data: [UInt8]) -> String {
 
 /// Verifies an HMAC-SHA256 `expectedTag` in constant time.
 pub func verifyHmacSha256(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
-    HmacSha256().verifyMac(key: key, data: data, expectedTag: expectedTag)
+    HmacSha256Key.fromBytes(key).verify(message: data, tag: expectedTag)
 }
 
 /// Computes the 64-byte RFC 2104 HMAC-SHA512 tag over `data` using `key` (any key length).
 pub func hmacSha512(key: [UInt8], data: [UInt8]) -> [UInt8] {
-    match HmacSha512().computeMac(key: key, data: data) {
-        case let .ok(tag) => tag
-        case .err(_) => []
-    }
+    HmacSha512Key.fromBytes(key).tag(data)
 }
 
 /// Computes the 128-character lowercase hex HMAC-SHA512 tag over `data` using `key`.
@@ -48,12 +43,12 @@ pub func hmacSha512Hex(key: [UInt8], data: [UInt8]) -> String {
 
 /// Verifies an HMAC-SHA512 `expectedTag` in constant time.
 pub func verifyHmacSha512(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
-    HmacSha512().verifyMac(key: key, data: data, expectedTag: expectedTag)
+    HmacSha512Key.fromBytes(key).verify(message: data, tag: expectedTag)
 }
 
 /// Computes the 32-byte keyed BLAKE3 MAC over `data` using a 32-byte `key`.
 pub func blake3Keyed(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
-    Blake3KeyedMac().computeMac(key: key, data: data)
+    Blake3Key.fromBytes(key).map { blake3 in blake3.tag(data) }
 }
 
 /// Computes the 64-character lowercase hex keyed BLAKE3 MAC over `data` using a 32-byte `key`.
@@ -62,81 +57,101 @@ pub func blake3KeyedHex(key: [UInt8], data: [UInt8]) -> Result<String, String> {
     return .ok(encoding.encodeHex(tag))
 }
 
-/// Verifies a keyed BLAKE3 `expectedTag` in constant time.
+/// Verifies a keyed BLAKE3 `expectedTag` in constant time. A key without 32 bytes gives `false`.
 pub func verifyBlake3Keyed(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
-    Blake3KeyedMac().verifyMac(key: key, data: data, expectedTag: expectedTag)
+    guard case let .ok(blake3) = Blake3Key.fromBytes(key) else { return false }
+    return blake3.verify(message: data, tag: expectedTag)
 }
 
-/// RFC 2104 / RFC 4231 HMAC-SHA256 (32-byte authentication tag).
-pub struct HmacSha256: Equatable, Debug {
-    let tag: Int = 0
-}
-
-impl HmacSha256 {
-    /// Creates an `HmacSha256` MAC algorithm instance.
-    pub static func new() -> HmacSha256 {
-        HmacSha256(tag: 0)
+/// A secret key that makes and checks authentication tags. Whoever can check a tag can
+/// also make one. Use a `crypto.DigitalSigner` if the two must be apart.
+pub trait MacKey: Send {
+    /// Computes the tag of `message`.
+    func tag(_ message: [UInt8]) -> [UInt8]
+    /// Compares `tag` with the tag of `message` in constant time.
+    func verify(message: [UInt8], tag: [UInt8]) -> Bool {
+        mem.constantTimeEq(self.tag(message), tag)
     }
 }
 
-/// RFC 2104 / RFC 4231 HMAC-SHA512 (64-byte authentication tag).
-pub struct HmacSha512: Equatable, Debug {
-    let tag: Int = 0
+/// A key for HMAC-SHA256 (RFC 2104), which makes tags of 32 bytes.
+pub struct HmacSha256Key {
+    let raw: [UInt8]
 }
 
-impl HmacSha512 {
-    /// Creates an `HmacSha512` MAC algorithm instance.
-    pub static func new() -> HmacSha512 {
-        HmacSha512(tag: 0)
+impl HmacSha256Key {
+    /// Takes a key of any length. Use at least 32 random bytes.
+    pub static func fromBytes(_ bytes: [UInt8]) -> HmacSha256Key {
+        HmacSha256Key(raw: bytes)
     }
 }
 
-/// Keyed BLAKE3 MAC requiring an exact 32-byte key (32-byte authentication tag).
-pub struct Blake3KeyedMac: Equatable, Debug {
-    let tag: Int = 0
+/// A key for HMAC-SHA512 (RFC 2104), which makes tags of 64 bytes.
+pub struct HmacSha512Key {
+    let raw: [UInt8]
 }
 
-impl Blake3KeyedMac {
-    /// Creates a `Blake3KeyedMac` MAC algorithm instance.
-    pub static func new() -> Blake3KeyedMac {
-        Blake3KeyedMac(tag: 0)
+impl HmacSha512Key {
+    /// Takes a key of any length. Use at least 64 random bytes.
+    pub static func fromBytes(_ bytes: [UInt8]) -> HmacSha512Key {
+        HmacSha512Key(raw: bytes)
     }
 }
 
-impl MacAlgorithm for HmacSha256 {
-    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
-        decodeHmacWire(rt_hash_hmac(0, key, data))
+/// A key for keyed BLAKE3, which makes tags of 32 bytes.
+pub struct Blake3Key {
+    let raw: [UInt8]
+}
+
+impl Blake3Key {
+    /// Takes exactly 32 bytes and returns a message for any other length.
+    pub static func fromBytes(_ bytes: [UInt8]) -> Result<Blake3Key, String> {
+        if bytes.count != 32 { return .err(f"a BLAKE3 key has 32 bytes, not {bytes.count}") }
+        return .ok(Blake3Key(raw: bytes))
     }
 }
 
-impl MacAlgorithm for HmacSha512 {
-    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
-        decodeHmacWire(rt_hash_hmac(1, key, data))
-    }
+impl MacKey for HmacSha256Key {
+    func tag(_ message: [UInt8]) -> [UInt8] { computeTag(0, key: self.raw, message: message) }
 }
 
-impl MacAlgorithm for Blake3KeyedMac {
-    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
-        decodeHmacWire(rt_hash_hmac(2, key, data))
-    }
+impl MacKey for HmacSha512Key {
+    func tag(_ message: [UInt8]) -> [UInt8] { computeTag(1, key: self.raw, message: message) }
+}
+
+impl MacKey for Blake3Key {
+    func tag(_ message: [UInt8]) -> [UInt8] { computeTag(2, key: self.raw, message: message) }
+}
+
+impl Display for HmacSha256Key {
+    func description() -> String { "HmacSha256Key([REDACTED])" }
+}
+
+impl Debug for HmacSha256Key {
+    func debugDescription() -> String { "HmacSha256Key([REDACTED])" }
+}
+
+impl Display for HmacSha512Key {
+    func description() -> String { "HmacSha512Key([REDACTED])" }
+}
+
+impl Debug for HmacSha512Key {
+    func debugDescription() -> String { "HmacSha512Key([REDACTED])" }
+}
+
+impl Display for Blake3Key {
+    func description() -> String { "Blake3Key([REDACTED])" }
+}
+
+impl Debug for Blake3Key {
+    func debugDescription() -> String { "Blake3Key([REDACTED])" }
 }
 
 // Private helpers
 
-func decodeHmacWire(_ wire: [UInt8]) -> Result<[UInt8], String> {
-    if wire.isEmpty {
-        return .err("empty runtime response")
-    }
-    if wire[0] == UInt8(1) {
-        return .ok(wire.slice(1..<wire.count))
-    }
-    if wire.count < 2 {
-        return .err("malformed runtime error response")
-    }
-    let msgBytes = wire.slice(2..<wire.count)
-    let msg = strings.decodeAsciiLossy(msgBytes)
-    if msg.isEmpty {
-        return .err(f"mac computation failed (code {Int(wire[1])})")
-    }
-    return .err(msg)
+// Each key type accepts only keys that its algorithm accepts, so the runtime cannot refuse one.
+func computeTag(_ algorithm: Int, key: [UInt8], message: [UInt8]) -> [UInt8] {
+    let wire = rt_hash_hmac(algorithm, key, message)
+    precondition(!wire.isEmpty && wire[0] == 1)
+    return wire.slice(1..<wire.count)
 }

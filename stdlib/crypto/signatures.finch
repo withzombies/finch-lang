@@ -6,9 +6,9 @@
 // func main() -> Result<Void, crypto.CryptoError> {
 //     let signer = crypto.Ed25519SigningKey.generate()?
 //     let manifest = "version=1".utf8.toArray()
-//     let signature = crypto.signWith(manifest, using: signer)?
+//     let signature = signer.sign(manifest)?
 //     let verifier = signer.publicKey()
-//     precondition(crypto.verifyWith(message: manifest, signature: signature, using: verifier))
+//     precondition(verifier.verify(message: manifest, signature: signature))
 //     return .ok(())
 // }
 // ```
@@ -23,20 +23,6 @@ pub trait DigitalSigner: Send {
 pub trait SignatureVerifier: Send {
     /// Returns `true` if `signature` is valid for `message` under this public key.
     func verify(message: [UInt8], signature: [UInt8]) -> Bool
-}
-
-/// Signs `message` using any `DigitalSigner` implementation.
-pub func signWith<S: DigitalSigner>(_ message: [UInt8], using signer: S) -> Result<[UInt8], CryptoError> {
-    signer.sign(message)
-}
-
-/// Verifies `signature` over `message` using any `SignatureVerifier` implementation.
-pub func verifyWith<V: SignatureVerifier>(
-    message: [UInt8],
-    signature: [UInt8],
-    using verifier: V
-) -> Bool {
-    verifier.verify(message: message, signature: signature)
 }
 
 /// 32-byte Ed25519 public verifying key.

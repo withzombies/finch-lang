@@ -8,47 +8,23 @@
 //     let cipher = crypto.Aes256Gcm.new()
 //     let header = "note-v1".utf8.toArray()
 //     let note = "morning".utf8.toArray()
-//     let sealed = crypto.sealWith(key: key, plaintext: note, aad: header, using: cipher)?
-//     let opened = crypto.openWith(key: key, sealed: sealed, aad: header, using: cipher)?
+//     let sealed = cipher.seal(key: key, plaintext: note, aad: header)?
+//     let opened = cipher.open(key: key, sealed: sealed, aad: header)?
 //     precondition(opened == note)
 //     return .ok(())
 // }
 // ```
 
-/// Polymorphic AEAD seal using any `AeadCipher` implementation.
-pub func sealWith<C: AeadCipher>(
-    key: SymmetricKey,
-    plaintext: [UInt8],
-    aad: [UInt8],
-    using cipher: C
-) -> Result<[UInt8], CryptoError> {
-    cipher.seal(key: key, plaintext: plaintext, aad: aad)
-}
-
-/// Polymorphic AEAD open using any `AeadCipher` implementation.
-pub func openWith<C: AeadCipher>(
-    key: SymmetricKey,
-    sealed: [UInt8],
-    aad: [UInt8],
-    using cipher: C
-) -> Result<[UInt8], CryptoError> {
-    cipher.open(key: key, sealed: sealed, aad: aad)
-}
-
-/// Composable Authenticated Encryption with Associated Data (AEAD) cipher contract.
+/// Encryption that also detects changes (AEAD). `aad` is checked and not encrypted.
 ///
-/// The high-level `seal` / `open` methods automatically generate a fresh 12-byte
-/// CSPRNG nonce per message and prepend it (`[nonce12 || ciphertext || tag16]`)
-/// so callers cannot accidentally reuse nonces. `sealDetached` / `openDetached`
-/// accept an explicit 12-byte nonce for interoperable protocols and test vectors.
+/// An implementation supplies the detached forms. `seal` and `open` come from them:
+/// `seal` chooses a new random nonce for each message, so callers cannot reuse one,
+/// and puts it in front: `[nonce12 || ciphertext || tag16]`. Pass a nonce yourself
+/// only for a protocol or a test vector that prescribes it.
 pub trait AeadCipher: Send {
     /// Returns the canonical lowercase algorithm identifier.
     func algorithmName() -> String
-    /// Encrypts `plaintext` with `aad` using a fresh CSPRNG 12-byte nonce prefixed to the output.
-    func seal(key: SymmetricKey, plaintext: [UInt8], aad: [UInt8]) -> Result<[UInt8], CryptoError>
-    /// Verifies and decrypts a `[nonce12 || ciphertext || tag16]` blob sealed by `seal`.
-    func open(key: SymmetricKey, sealed: [UInt8], aad: [UInt8]) -> Result<[UInt8], CryptoError>
-    /// Encrypts `plaintext` with an explicit 12-byte `nonce` and `aad`, returning `[ciphertext || tag16]`.
+    /// Encrypts `plaintext` under a 12-byte `nonce` and returns `[ciphertext || tag16]`.
     func sealDetached(
         key: SymmetricKey,
         nonce: [UInt8],
@@ -62,6 +38,19 @@ pub trait AeadCipher: Send {
         ciphertext: [UInt8],
         aad: [UInt8]
     ) -> Result<[UInt8], CryptoError>
+    /// Encrypts `plaintext` under a new random nonce, which stands before the ciphertext.
+    func seal(key: SymmetricKey, plaintext: [UInt8], aad: [UInt8] = []) -> Result<[UInt8], CryptoError> {
+        let nonce = randomBytes(AEAD_NONCE_BYTES)?
+        let ciphertext = self.sealDetached(key: key, nonce: nonce, plaintext: plaintext, aad: aad)?
+        return .ok(nonce.appending(contentsOf: ciphertext))
+    }
+    /// Verifies and decrypts what `seal` returned for the same `key` and `aad`.
+    func open(key: SymmetricKey, sealed: [UInt8], aad: [UInt8] = []) -> Result<[UInt8], CryptoError> {
+        if sealed.count < AEAD_NONCE_BYTES + AEAD_TAG_BYTES { return .err(.authenticationFailed) }
+        let nonce = sealed.slice(0..<AEAD_NONCE_BYTES)
+        let ciphertext = sealed.slice(AEAD_NONCE_BYTES..<sealed.count)
+        return self.openDetached(key: key, nonce: nonce, ciphertext: ciphertext, aad: aad)
+    }
 }
 
 /// RFC 8439 ChaCha20-Poly1305 AEAD cipher (sensible default).
@@ -73,16 +62,6 @@ impl ChaCha20Poly1305 {
     /// Creates a `ChaCha20Poly1305` cipher instance.
     pub static func new() -> ChaCha20Poly1305 {
         ChaCha20Poly1305(tag: 0)
-    }
-
-    /// Seals `plaintext` with empty AAD and an auto-generated 12-byte CSPRNG nonce.
-    pub func seal(key: SymmetricKey, plaintext: [UInt8]) -> Result<[UInt8], CryptoError> {
-        aeadSealAuto(alg: 0, key: key, plaintext: plaintext, aad: [])
-    }
-
-    /// Opens a sealed `[nonce12 || ciphertext || tag16]` payload with empty AAD.
-    pub func open(key: SymmetricKey, sealed: [UInt8]) -> Result<[UInt8], CryptoError> {
-        aeadOpenAuto(alg: 0, key: key, sealed: sealed, aad: [])
     }
 }
 
@@ -96,29 +75,11 @@ impl Aes256Gcm {
     pub static func new() -> Aes256Gcm {
         Aes256Gcm(tag: 0)
     }
-
-    /// Seals `plaintext` with empty AAD and an auto-generated 12-byte CSPRNG nonce.
-    pub func seal(key: SymmetricKey, plaintext: [UInt8]) -> Result<[UInt8], CryptoError> {
-        aeadSealAuto(alg: 1, key: key, plaintext: plaintext, aad: [])
-    }
-
-    /// Opens a sealed `[nonce12 || ciphertext || tag16]` payload with empty AAD.
-    pub func open(key: SymmetricKey, sealed: [UInt8]) -> Result<[UInt8], CryptoError> {
-        aeadOpenAuto(alg: 1, key: key, sealed: sealed, aad: [])
-    }
 }
 
 impl AeadCipher for ChaCha20Poly1305 {
     func algorithmName() -> String {
         "chacha20-poly1305"
-    }
-
-    func seal(key: SymmetricKey, plaintext: [UInt8], aad: [UInt8]) -> Result<[UInt8], CryptoError> {
-        aeadSealAuto(alg: 0, key: key, plaintext: plaintext, aad: aad)
-    }
-
-    func open(key: SymmetricKey, sealed: [UInt8], aad: [UInt8]) -> Result<[UInt8], CryptoError> {
-        aeadOpenAuto(alg: 0, key: key, sealed: sealed, aad: aad)
     }
 
     func sealDetached(
@@ -145,14 +106,6 @@ impl AeadCipher for Aes256Gcm {
         "aes-256-gcm"
     }
 
-    func seal(key: SymmetricKey, plaintext: [UInt8], aad: [UInt8]) -> Result<[UInt8], CryptoError> {
-        aeadSealAuto(alg: 1, key: key, plaintext: plaintext, aad: aad)
-    }
-
-    func open(key: SymmetricKey, sealed: [UInt8], aad: [UInt8]) -> Result<[UInt8], CryptoError> {
-        aeadOpenAuto(alg: 1, key: key, sealed: sealed, aad: aad)
-    }
-
     func sealDetached(
         key: SymmetricKey,
         nonce: [UInt8],
@@ -174,31 +127,8 @@ impl AeadCipher for Aes256Gcm {
 
 // Private helpers
 
-func aeadSealAuto(
-    alg: Int,
-    key: SymmetricKey,
-    plaintext: [UInt8],
-    aad: [UInt8]
-) -> Result<[UInt8], CryptoError> {
-    let nonce = randomBytes(12)?
-    let ct = aeadSealDetached(alg: alg, key: key, nonce: nonce, plaintext: plaintext, aad: aad)?
-    return .ok(nonce.appending(contentsOf: ct))
-}
-
-func aeadOpenAuto(
-    alg: Int,
-    key: SymmetricKey,
-    sealed: [UInt8],
-    aad: [UInt8]
-) -> Result<[UInt8], CryptoError> {
-    // Minimum valid sealed buffer is 12-byte nonce + 16-byte authentication tag
-    if sealed.count < 28 {
-        return .err(.authenticationFailed)
-    }
-    let nonce = sealed.slice(0..<12)
-    let ciphertext = sealed.slice(12..<sealed.count)
-    return aeadOpenDetached(alg: alg, key: key, nonce: nonce, ciphertext: ciphertext, aad: aad)
-}
+let AEAD_NONCE_BYTES: Int = 12
+let AEAD_TAG_BYTES: Int = 16
 
 func aeadSealDetached(
     alg: Int,
@@ -207,8 +137,8 @@ func aeadSealDetached(
     plaintext: [UInt8],
     aad: [UInt8]
 ) -> Result<[UInt8], CryptoError> {
-    if nonce.count != 12 {
-        return .err(.invalidNonceLength(12, nonce.count))
+    if nonce.count != AEAD_NONCE_BYTES {
+        return .err(.invalidNonceLength(AEAD_NONCE_BYTES, nonce.count))
     }
     return decodeCryptoWire(rt_crypto_aead_seal(alg, key.raw, nonce, aad, plaintext))
 }
@@ -220,10 +150,10 @@ func aeadOpenDetached(
     ciphertext: [UInt8],
     aad: [UInt8]
 ) -> Result<[UInt8], CryptoError> {
-    if nonce.count != 12 {
-        return .err(.invalidNonceLength(12, nonce.count))
+    if nonce.count != AEAD_NONCE_BYTES {
+        return .err(.invalidNonceLength(AEAD_NONCE_BYTES, nonce.count))
     }
-    if ciphertext.count < 16 {
+    if ciphertext.count < AEAD_TAG_BYTES {
         return .err(.authenticationFailed)
     }
     return decodeCryptoWire(rt_crypto_aead_open(alg, key.raw, nonce, aad, ciphertext))

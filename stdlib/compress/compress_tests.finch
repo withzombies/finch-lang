@@ -256,7 +256,7 @@ func gunzipValidatesTheWholeFileWithOneOutputBudget() {
     let file = prefix.appending(contentsOf: last)
     #expect(gunzipString(file) == .ok("redwing"))
     #expect(gunzipString(file, maxOutputBytes: 7) == .ok("redwing"))
-    #expect(gunzipWithLimit(file, maxOutputBytes: 6) == .err(.outputLimitExceeded(6)))
+    #expect(gunzip(file, maxOutputBytes: 6) == .err(.outputLimitExceeded(6)))
     #expect(gunzip(prefix, maxOutputBytes: 3) == .ok("red".utf8.toArray()))
     #expect(gunzip(middle.appending(contentsOf: middle), maxOutputBytes: 0) == .ok([]))
     #expect(gunzip(file.appending(UInt8(97))).isErr)
@@ -359,7 +359,7 @@ func largestOutputLimitAcceptsSmallPayloads() {
     let zlib = zlibCompress(data).unwrapOr([])
     let raw = deflate(data).unwrapOr([])
     #expect(gunzip(gz, maxOutputBytes: Int.max) == .ok(data))
-    #expect(gunzipWithLimit(gz, maxOutputBytes: Int.max) == .ok(data))
+    #expect(gunzip(gz, maxOutputBytes: Int.max) == .ok(data))
     #expect(zlibDecompress(zlib, maxOutputBytes: Int.max) == .ok(data))
     #expect(inflate(raw, maxOutputBytes: Int.max) == .ok(data))
 }

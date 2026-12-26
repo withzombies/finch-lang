@@ -10,9 +10,9 @@ func aReimportedPublicKeyVerifiesBinaryMessages() {
     }
     let inputs: [[UInt8]] = [[], [0], [0, 128, 255], "🪶".utf8.toArray()]
     for data in inputs {
-        let signature = crypto.signWith(data, using: signer).unwrapOr([])
+        let signature = signer.sign(data).unwrapOr([])
         #expect(signature.count == 64)
-        #expect(crypto.verifyWith(message: data, signature: signature, using: key))
+        #expect(key.verify(message: data, signature: signature))
     }
 }
 
@@ -42,9 +42,9 @@ func authenticatedMessagesKeepTheirBinaryMetadata() {
     let header: [UInt8] = [3, 0, 0, 0, 255]
     for size in [0, 1, 15, 16, 17, 257] {
         let body = "b".repeating(size).utf8.toArray()
-        let packet = crypto.sealWith(key: key, plaintext: body, aad: header, using: cipher)
+        let packet = cipher.seal(key: key, plaintext: body, aad: header)
         let opened = packet.andThen { box in
-            crypto.openWith(key: key, sealed: box, aad: header, using: cipher)
+            cipher.open(key: key, sealed: box, aad: header)
         }
         #expect(opened == .ok(body))
     }

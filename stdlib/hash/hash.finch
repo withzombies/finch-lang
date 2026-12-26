@@ -14,7 +14,6 @@
 
 import io
 import encoding
-import mem
 
 /// Computes the 20-byte SHA-1 digest of `data`. SHA-1 collisions are practical
 /// to construct. Use it only where an existing format requires it, such as a
@@ -105,59 +104,6 @@ pub trait ByteHasher: Send {
     func digest(_ data: [UInt8]) -> [UInt8]
     /// Returns the canonical lowercase algorithm identifier (for example `"sha256"`).
     func algorithmName() -> String
-}
-
-/// Composable non-cryptographic 64-bit hash contract.
-pub trait FastHasher64: Send {
-    /// Computes a 64-bit hash value for `data`.
-    func hash64(_ data: [UInt8]) -> UInt64
-}
-
-/// Composable keyed message authentication code (MAC) contract with constant-time verification.
-pub trait MacAlgorithm: Send {
-    /// Computes a MAC tag over `data` under `key`.
-    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String>
-    /// Verifies `expectedTag` against the MAC of `data` under `key` in constant time.
-    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
-        match self.computeMac(key: key, data: data) {
-            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
-            case .err(_) => false
-        }
-    }
-}
-
-/// Computes the raw digest of `data` using any `ByteHasher` implementation.
-pub func digestWith<H: ByteHasher>(_ data: [UInt8], using hasher: H) -> [UInt8] {
-    hasher.digest(data)
-}
-
-/// Computes the lowercase hexadecimal digest of `data` using any `ByteHasher` implementation.
-pub func digestHexWith<H: ByteHasher>(_ data: [UInt8], using hasher: H) -> String {
-    encoding.encodeHex(hasher.digest(data))
-}
-
-/// Computes a 64-bit hash of `data` using any `FastHasher64` implementation.
-pub func hash64With<H: FastHasher64>(_ data: [UInt8], using hasher: H) -> UInt64 {
-    hasher.hash64(data)
-}
-
-/// Computes a keyed MAC over `data` using any `MacAlgorithm` implementation.
-pub func computeMacWith<M: MacAlgorithm>(
-    key: [UInt8],
-    data: [UInt8],
-    using mac: M
-) -> Result<[UInt8], String> {
-    mac.computeMac(key: key, data: data)
-}
-
-/// Verifies `expectedTag` for `data` under `key` using any `MacAlgorithm` implementation.
-pub func verifyMacWith<M: MacAlgorithm>(
-    key: [UInt8],
-    data: [UInt8],
-    expectedTag: [UInt8],
-    using mac: M
-) -> Bool {
-    mac.verifyMac(key: key, data: data, expectedTag: expectedTag)
 }
 
 /// FIPS 180-4 SHA-1 digest (20-byte output), for formats that require it.

@@ -218,33 +218,31 @@ func aes256GcmRoundtripTamperAndNistVector() {
     }
 }
 
+func reopensOnlyItsOwn<C: AeadCipher>(_ cipher: C, key: SymmetricKey) -> Result<Bool, CryptoError> {
+    let message = "sealed by the defaults of the trait".utf8.toArray()
+    let aad = "v2".utf8.toArray()
+    let sealed = cipher.seal(key: key, plaintext: message, aad: aad)?
+    let nonce = sealed.slice(0..<12)
+    let detached = cipher.sealDetached(key: key, nonce: nonce, plaintext: message, aad: aad)?
+    let plain = cipher.seal(key: key, plaintext: message)?
+    return .ok(
+        cipher.open(key: key, sealed: sealed, aad: aad)? == message
+            && cipher.open(key: key, sealed: plain)? == message
+            && sealed == nonce.appending(contentsOf: detached)
+            && sealed != cipher.seal(key: key, plaintext: message, aad: aad)?
+            && cipher.open(key: key, sealed: sealed) == .err(.authenticationFailed)
+            && cipher.open(key: key, sealed: sealed.slice(0..<27), aad: aad) == .err(.authenticationFailed)
+    )
+}
+
 @Test
-func polymorphicAeadCipherSwap() {
-    match SymmetricKey.generate() {
-        case let .ok(key) => {
-            let msg = "polymorphic cipher test".utf8.toArray()
-            let aad = "v2".utf8.toArray()
-            match sealWith(key: key, plaintext: msg, aad: aad, using: ChaCha20Poly1305.new()) {
-                case let .ok(s) => {
-                    match openWith(key: key, sealed: s, aad: aad, using: ChaCha20Poly1305.new()) {
-                        case let .ok(p) => #expect(sameBytes(p, msg))
-                        case .err(_) => #expect(false)
-                    }
-                }
-                case .err(_) => #expect(false)
-            }
-            match sealWith(key: key, plaintext: msg, aad: aad, using: Aes256Gcm.new()) {
-                case let .ok(s) => {
-                    match openWith(key: key, sealed: s, aad: aad, using: Aes256Gcm.new()) {
-                        case let .ok(p) => #expect(sameBytes(p, msg))
-                        case .err(_) => #expect(false)
-                    }
-                }
-                case .err(_) => #expect(false)
-            }
-            #expect(ChaCha20Poly1305.new().algorithmName() == "chacha20-poly1305")
-            #expect(Aes256Gcm.new().algorithmName() == "aes-256-gcm")
-        }
-        case .err(_) => #expect(false)
+func sealAndOpenComeFromTheDetachedForms() {
+    guard case let .ok(key) = SymmetricKey.generate() else {
+        #expect(false)
+        return
     }
+    #expect(reopensOnlyItsOwn(ChaCha20Poly1305.new(), key: key) == .ok(true))
+    #expect(reopensOnlyItsOwn(Aes256Gcm.new(), key: key) == .ok(true))
+    #expect(ChaCha20Poly1305.new().algorithmName() == "chacha20-poly1305")
+    #expect(Aes256Gcm.new().algorithmName() == "aes-256-gcm")
 }

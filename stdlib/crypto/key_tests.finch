@@ -32,9 +32,9 @@ func ed25519GenerateSignVerifyTamperAndRedaction() {
             #expect(sk.debugDescription() == "Ed25519SigningKey([REDACTED 256-bit])")
             let pk = sk.publicKey()
             let msg = "signed release artifact".utf8.toArray()
-            match signWith(msg, using: sk) {
+            match sk.sign(msg) {
                 case let .ok(sig) => {
-                    #expect(verifyWith(message: msg, signature: sig, using: pk))
+                    #expect(pk.verify(message: msg, signature: sig))
                     // Flip bit in signature
                     let badSig = sig.replacing(at: 0, with: sig[0] ^ UInt8(1))
                     #expect(!pk.verify(message: msg, signature: badSig))

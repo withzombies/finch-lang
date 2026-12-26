@@ -29,26 +29,11 @@ pub enum EncodingError: Equatable, Debug {
 }
 
 /// Composable byte-to-text encoding and decoding contract.
-pub trait ByteEncoding {
+pub trait ByteEncoding: Send {
     /// Encodes `bytes` into an ASCII text representation.
     func encode(_ bytes: [UInt8]) -> String
     /// Decodes `text` back into raw bytes, validating alphabet, length, and padding.
     func decode(_ text: String) -> Result<[UInt8], EncodingError>
-}
-
-/// Encodes `bytes` using any `ByteEncoding` implementation.
-pub func encodeWith<E: ByteEncoding>(_ bytes: [UInt8], using codec: E) -> String {
-    codec.encode(bytes)
-}
-
-/// Decodes `text` using any `ByteEncoding` implementation.
-pub func decodeWith<E: ByteEncoding>(_ text: String, using codec: E) -> Result<[UInt8], EncodingError> {
-    codec.decode(text)
-}
-
-/// Encodes the UTF-8 bytes of `text` using any `ByteEncoding` implementation.
-pub func encodeStringWith<E: ByteEncoding>(_ text: String, using codec: E) -> String {
-    codec.encode(text.utf8.toArray())
 }
 
 /// Decodes `text` using `source` and re-encodes the resulting bytes using `target`.

@@ -13,7 +13,7 @@
 /// String-based key/value operations shared by `InMemoryKvStore`, `RedisConn` and
 /// `RedisPool`. Implementors supply `command`; every other method has a default
 /// body that encodes the Redis command and decodes its reply.
-pub trait KvStore {
+pub trait KvStore: Send {
     /// Runs one command; error replies become `.err(.server(..))` / `.err(.auth(..))`.
     func command(_ args: [String]) -> Result<RespValue, RedisError>
 

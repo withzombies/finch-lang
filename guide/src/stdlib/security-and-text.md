@@ -25,8 +25,29 @@ These modules pair misuse-resistant Finch trait APIs with battle-tested Rust cry
 | Algorithm / Trait | Key APIs |
 | :--- | :--- |
 | Cryptographic digests (`ByteHasher`) | `sha256`, `sha256Hex`, `sha384`, `sha512`, `sha3_256`, `sha3_384`, `sha3_512`, `blake3`, `blake3Hex`. `sha1` and `sha1Hex` for existing formats only |
-| Fast non-cryptographic (`FastHasher64`) | `Crc32` (IEEE `0xCBF43926`), `Fnv1a64`, `XxHash64` |
-| Message authentication (`MacAlgorithm`) | `hmacSha256(key:data:)`, `hmacSha512(key:data:)`, `blake3Keyed(key:data:)`, constant-time `verifyHmacSha256` / `verifyMacWith` |
+| Fast non-cryptographic (`hash64(_:)`, and `ByteHasher`) | `Crc32` (IEEE `0xCBF43926`), `Fnv1a64`, `XxHash64` |
+| Message authentication (`MacKey`) | `hmacSha256(key:data:)`, `hmacSha512(key:data:)`, `blake3Keyed(key:data:)`, constant-time `verifyHmacSha256`. `HmacSha256Key`, `HmacSha512Key` and `Blake3Key` hold a key |
+
+A `MacKey` holds the key together with its algorithm, like a signing key.
+Use one where a key serves many messages, or to accept any algorithm. HMAC
+takes a key of any length, so making one and using it cannot fail. BLAKE3
+needs exactly 32 bytes, and `Blake3Key.fromBytes` checks that once.
+
+```finch
+import hash
+
+func accepts<K: hash.MacKey>(_ body: [UInt8], tag: [UInt8], from keys: [K]) -> Bool {
+    keys.contains(where: { key in key.verify(message: body, tag: tag) })
+}
+
+func main() {
+    let current = hash.HmacSha256Key.fromBytes("a key from a secret store".utf8.toArray())
+    let previous = hash.HmacSha256Key.fromBytes("the key of last month".utf8.toArray())
+    let body = "order received".utf8.toArray()
+    precondition(accepts(body, tag: previous.tag(body), from: [current, previous]))
+    precondition(!accepts(body, tag: [], from: [current, previous]))
+}
+```
 
 Use SHA-256, SHA3-256 or BLAKE3 for anything you design. SHA-2 and SHA-3 are
 separate standards, so their digests of the same bytes differ. SHA-1 is there for formats
@@ -69,7 +90,7 @@ func digestSummary(_ payload: [UInt8]) -> (String, String) {
 | Primitive | Key APIs |
 | :--- | :--- |
 | OS CSPRNG | `randomBytes(_:)`, `randomU64()`, `randomInt(in:)`, `randomHex(_:)` |
-| AEAD (`AeadCipher`) | `SymmetricKey.generate()`, `ChaCha20Poly1305` (default), `Aes256Gcm` — `.seal(key:plaintext:)` automatically generates and prefixes a 12-byte nonce. |
+| AEAD (`AeadCipher`) | `SymmetricKey.generate()`, `ChaCha20Poly1305` (default), `Aes256Gcm` — `.seal(key:plaintext:)` automatically generates and prefixes a 12-byte nonce. A cipher of your own supplies `sealDetached` and `openDetached` and gets `seal` and `open`. |
 | Signatures (`DigitalSigner` / `SignatureVerifier`) | `Ed25519SigningKey.generate()`, `.sign(_:)`, `.publicKey().verify(message:signature:)` |
 | Key Exchange & KDF | `X25519SecretKey.generate()` (rejects low-order points), `hkdfSha256`, `deriveSharedSessionKey` |
 | Password Hashing | `Argon2Params`, `hashPassword`, `verifyPassword` (PHC string format) |
@@ -94,7 +115,7 @@ func sealAndOpen(_ plaintext: [UInt8]) -> Result<[UInt8], crypto.CryptoError> {
 | Function | Signature |
 | :--- | :--- |
 | `gzip` / `gunzip` | `gzip(_ input: [UInt8]) -> Result<[UInt8], CompressError>` / `gunzip(_ input: [UInt8]) -> Result<[UInt8], CompressError>` |
-| `gzipWithLevel` / `gunzipWithLimit` | Explicit compression level (`0...9`) and bounded decompression limit. |
+| `gzipWithLevel` / `gunzip(_:maxOutputBytes:)` | Explicit compression level (`0...9`) and bounded decompression limit. |
 | `gzipString` / `gunzipString` | Strict UTF-8 string convenience helpers. |
 | `zlibCompress` / `zlibDecompress`, `deflate` / `inflate` | Zlib and raw RFC 1951 deflate codecs. |
 
@@ -267,5 +288,5 @@ func main() -> Result<Void, regex.RegexError> {
 
 `Regex.pattern()` returns the generated pattern when you want to inspect
 it. For string patterns, `regex.escape` quotes literal text. See the
-[full regex API](../api/regex.md) for capture offsets, replacement
-syntax and the `TextPattern` trait.
+[full regex API](../api/regex.md) for capture offsets, and
+replacement syntax.

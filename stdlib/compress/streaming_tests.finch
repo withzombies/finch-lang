@@ -2,6 +2,13 @@
 
 import bytes
 
+func restores<C: CompressionCodec>(_ codec: C, _ payload: [UInt8]) -> Bool {
+    let packed = codec.compress(payload)
+    let tooSmall = packed.andThen { bytes in codec.decompress(bytes, maxOutputBytes: payload.count - 1) }
+    return packed.andThen { bytes in codec.decompress(bytes) } == .ok(payload) &&
+        tooSmall == .err(.outputLimitExceeded(payload.count - 1))
+}
+
 @Test
 func polymorphicCompressionCodecSwap() {
     let payload = "Composable CompressionCodec trait swap! ".repeating(32).utf8.toArray()
@@ -13,48 +20,7 @@ func polymorphicCompressionCodecSwap() {
     #expect(z.encodingName() == "zlib")
     #expect(d.encodingName() == "deflate")
 
-    match compressWith(payload, using: g) {
-        case let .ok(c) => {
-            match decompressWith(c, using: g) {
-                case let .ok(out) => #expect(out == payload)
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
-    match compressWith(payload, using: z) {
-        case let .ok(c) => {
-            match decompressWith(c, using: z) {
-                case let .ok(out) => #expect(out == payload)
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
-    match compressWith(payload, using: d) {
-        case let .ok(c) => {
-            match decompressWith(c, using: d) {
-                case let .ok(out) => #expect(out == payload)
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func codecDefaultDecompressHelperWorks() {
-    let payload = "codec-convenience-method".utf8.toArray()
-    let g = GzipCodec.defaultCodec()
-    match g.compress(payload) {
-        case let .ok(c) => {
-            match g.decompress(c) {
-                case let .ok(out) => #expect(out == payload)
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    #expect(restores(g, payload) && restores(z, payload) && restores(d, payload))
 }
 
 @Test

@@ -1,5 +1,7 @@
 // Examples of expected outputs, chunked updates and verification results.
 
+import strings
+
 func repeatByte(_ byte: UInt8, count: Int) -> [UInt8] {
     var out: [UInt8] = []
     var i = 0
@@ -25,7 +27,7 @@ func sha1NistVectors() {
     // One million bytes spans many blocks and a full-size length field.
     let million = "a".repeating(1_000_000).utf8.toArray()
     #expect(sha1Hex(million) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f")
-    #expect(digestWith(twoBlocks, using: Sha1.new()) == sha1(twoBlocks))
+    #expect(Sha1.new().digest(twoBlocks) == sha1(twoBlocks))
     #expect(Sha1.new().algorithmName() == "sha1")
 }
 
@@ -69,9 +71,9 @@ func sha3KnownAnswersAndBlockBoundaries() {
     #expect(sha3_256Hex(repeatByte(UInt8(118), count: 136)) == "e230ecd89300b4e5f3faa6ed7da0a5d2120a5263d7745a2a50505b6bbd77b978")
     #expect(sha3_256Hex(repeatByte(UInt8(118), count: 137)) == "e2660b20fb22e9747db902dbe62e088e44b602da9a0e8591dfd497c048672f74")
     let data = "finch".utf8.toArray()
-    #expect(digestWith(data, using: Sha3_256.new()) == sha3_256(data))
-    #expect(digestWith(data, using: Sha3_384.new()) == sha3_384(data))
-    #expect(digestWith(data, using: Sha3_512.new()) == sha3_512(data))
+    #expect(Sha3_256.new().digest(data) == sha3_256(data))
+    #expect(Sha3_384.new().digest(data) == sha3_384(data))
+    #expect(Sha3_512.new().digest(data) == sha3_512(data))
     #expect(Sha3_256.new().algorithmName() == "sha3-256")
 }
 
@@ -183,8 +185,8 @@ func fnv1a64OfficialTestVectors() {
 
 @Test
 func fnv1a64SensitivityAndTraitConformance() {
-    let h1 = hash64With("finch".utf8.toArray(), using: Fnv1a64.standard())
-    let h2 = hash64With("fincH".utf8.toArray(), using: Fnv1a64.standard())
+    let h1 = Fnv1a64.standard().hash64("finch".utf8.toArray())
+    let h2 = Fnv1a64.standard().hash64("fincH".utf8.toArray())
     #expect(h1 != h2)
     #expect(Fnv1a64.standard().algorithmName() == "fnv1a64")
     #expect(Fnv1a64.standard().digest("a".utf8.toArray()).count == 8)
@@ -217,12 +219,12 @@ func xxhash64FourByteChunkAndSeedVariation() {
 @Test
 func polymorphicByteHasherSwapAcrossAlgorithms() {
     let msg = "abc".utf8.toArray()
-    let s256 = digestHexWith(msg, using: Sha256.new())
-    let s384 = digestHexWith(msg, using: Sha384.new())
-    let s512 = digestHexWith(msg, using: Sha512.new())
-    let b3 = digestHexWith(msg, using: Blake3.new())
-    let c32 = digestHexWith("123456789".utf8.toArray(), using: Crc32.ieee())
-    let xxh = digestWith(msg, using: XxHash64.defaultSeed())
+    let s256 = encoding.encodeHex(Sha256.new().digest(msg))
+    let s384 = encoding.encodeHex(Sha384.new().digest(msg))
+    let s512 = encoding.encodeHex(Sha512.new().digest(msg))
+    let b3 = encoding.encodeHex(Blake3.new().digest(msg))
+    let c32 = encoding.encodeHex(Crc32.ieee().digest("123456789".utf8.toArray()))
+    let xxh = XxHash64.defaultSeed().digest(msg)
 
     #expect(s256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     #expect(s384.utf8.count == 96)
@@ -237,32 +239,45 @@ func polymorphicByteHasherSwapAcrossAlgorithms() {
 }
 
 @Test
-func polymorphicFastHasher64Swap() {
+func fastHashersMatchTheirFunctions() {
     let data = "fast-hash-polymorphism".utf8.toArray()
-    let f = hash64With(data, using: Fnv1a64.standard())
-    let x = hash64With(data, using: XxHash64.defaultSeed())
+    let f = Fnv1a64.standard().hash64(data)
+    let x = XxHash64.defaultSeed().hash64(data)
     #expect(f != x)
     #expect(f == fnv1a64(data))
     #expect(x == xxhash64(data))
 }
 
-@Test
-func polymorphicMacAlgorithmSwap() {
-    let key32 = repeatByte(UInt8(0x11), count: 32)
-    let data = "authenticated-frame".utf8.toArray()
+// Whether `key` accepts its own tag and refuses it for another message, shortened and altered.
+func keepsTagsApart<K: MacKey>(_ key: K) -> Bool {
+    let message = "authenticated-frame".utf8.toArray()
+    let tag = key.tag(message)
+    return key.verify(message: message, tag: tag) &&
+        !key.verify(message: "authenticated-framE".utf8.toArray(), tag: tag) &&
+        !key.verify(message: message, tag: tag.slice(0..<16)) &&
+        !key.verify(message: message, tag: tag.replacing(at: 0, with: tag[0] ^ UInt8(1)))
+}
 
-    match computeMacWith(key: key32, data: data, using: HmacSha256.new()) {
-        case let .ok(tag) => #expect(verifyMacWith(key: key32, data: data, expectedTag: tag, using: HmacSha256.new()))
-        case .err(_) => #expect(false)
+@Test
+func eachMacKeyHoldsItsAlgorithm() {
+    let raw = repeatByte(UInt8(0x11), count: 32)
+    let data = "authenticated-frame".utf8.toArray()
+    let short = HmacSha256Key.fromBytes(raw)
+    let long = HmacSha512Key.fromBytes(raw)
+    #expect(keepsTagsApart(short) && keepsTagsApart(long))
+    #expect(short.tag(data) == hmacSha256(key: raw, data: data))
+    #expect(long.tag(data) == hmacSha512(key: raw, data: data))
+    guard case let .ok(blake) = Blake3Key.fromBytes(raw) else {
+        #expect(false)
+        return
     }
-    match computeMacWith(key: key32, data: data, using: HmacSha512.new()) {
-        case let .ok(tag) => #expect(verifyMacWith(key: key32, data: data, expectedTag: tag, using: HmacSha512.new()))
-        case .err(_) => #expect(false)
-    }
-    match computeMacWith(key: key32, data: data, using: Blake3KeyedMac.new()) {
-        case let .ok(tag) => #expect(verifyMacWith(key: key32, data: data, expectedTag: tag, using: Blake3KeyedMac.new()))
-        case .err(_) => #expect(false)
-    }
+    #expect(keepsTagsApart(blake))
+    #expect(blake3Keyed(key: raw, data: data) == .ok(blake.tag(data)))
+    // HMAC takes any key, BLAKE3 only 32 bytes.
+    #expect(HmacSha256Key.fromBytes([]).tag(data).count == 32)
+    #expect(Blake3Key.fromBytes([]).mapError { _ in 0 }.isErr)
+    #expect(Blake3Key.fromBytes(repeatByte(UInt8(1), count: 33)).isErr)
+    #expect(f"{short} {short!r}" == "HmacSha256Key([REDACTED]) HmacSha256Key([REDACTED])")
 }
 
 @Test

@@ -158,6 +158,11 @@ impl Fnv1a64 {
     pub static func standard() -> Fnv1a64 {
         Fnv1a64(tag: 0)
     }
+
+    /// Computes the 64-bit hash of `data`.
+    pub func hash64(_ data: [UInt8]) -> UInt64 {
+        fnv1a64(data)
+    }
 }
 
 /// Official xxHash64 fast non-cryptographic 64-bit hasher with configurable seed.
@@ -176,6 +181,11 @@ impl XxHash64 {
     pub static func withSeed(_ seed: UInt64) -> XxHash64 {
         XxHash64(seed: seed)
     }
+
+    /// Computes the 64-bit hash of `data`.
+    pub func hash64(_ data: [UInt8]) -> UInt64 {
+        xxhash64(data, seed: self.seed)
+    }
 }
 
 impl ByteHasher for Crc32 {
@@ -188,12 +198,6 @@ impl ByteHasher for Crc32 {
     }
 }
 
-impl FastHasher64 for Fnv1a64 {
-    func hash64(_ data: [UInt8]) -> UInt64 {
-        fnv1a64(data)
-    }
-}
-
 impl ByteHasher for Fnv1a64 {
     func digest(_ data: [UInt8]) -> [UInt8] {
         endian.encodeU64(fnv1a64(data), order: .big)
@@ -201,12 +205,6 @@ impl ByteHasher for Fnv1a64 {
 
     func algorithmName() -> String {
         "fnv1a64"
-    }
-}
-
-impl FastHasher64 for XxHash64 {
-    func hash64(_ data: [UInt8]) -> UInt64 {
-        xxhash64(data, seed: self.seed)
     }
 }
 
