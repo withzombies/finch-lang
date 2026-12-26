@@ -424,7 +424,7 @@ let big = nums.compactMap { n in
     if n > 2 { return .some(n * 10) }
     return nil
 }
-let sum = nums.reduce(0) { acc, n in acc + n }
+let product = nums.reduce(1) { acc, n in acc * n }
 let sorted = nums.sorted()
 let descending = nums.sorted(by: { a, b in a > b })
 
@@ -503,8 +503,21 @@ The operators `<`, `<=`, `>` and `>=` follow it too, as in `(2, "b") < (2, "c")`
 
 Sorting takes at most `O(n log n)` comparisons and a single linear scan
 when the input is already ordered. The default `Float64` order places
-NaNs last, so `max()` is NaN if the array contains one. A predicate using floating-point `<` needs its own rule for
-NaNs if the input can contain them.
+NaNs last, so `max()` is NaN if the array contains one and `min()` is not.
+A predicate using floating-point `<` needs its own rule for NaNs if the
+input can contain them. See [NaN](stdlib/prelude.md#nan).
+
+`sum()` adds the elements of an array of numbers, or of any type that is
+[`Zero`](traits-and-generics.md#arithmetic-operators). It is `zero()` for an
+empty array. For another start or another operation, use `reduce`:
+
+```finch
+func main() {
+    let words = ["ab", "cde"]
+    print(words.map { word in word.count }.sum())                  // 5
+    print([2, 3, 4].reduce(1) { product, n in product * n })       // 24
+}
+```
 
 **Reject** `sorted()`, `min()` or `max()` when the elements have no order.
 `E0371` is at the call and names the type. Give a key or implement
@@ -523,9 +536,11 @@ Other value-returning array methods include `appending(contentsOf:)`, `inserting
 
 ## Dictionaries (`Dictionary<K, V>` / `Map<K, V>` / `[K: V]`)
 
-**Reject** `Set.from([1.5])` or a field of type `[[Float64: String]]`.
-`Float64` has no `Hashable` conformance. The requirement on keys and set
-members applies inside another collection or a generic type too.
+**Reject** a key that is not `Hashable`, such as a struct `Seat` that does
+not derive it, in `Set.from([Seat(row: 1)])` or a field of type
+`[[Seat: String]]`. The requirement on keys and set members applies inside
+another collection or a generic type too. A `Float64` can be a key: all
+[NaNs](stdlib/prelude.md#nan) are one key, and so are the two zeros.
 
 A dictionary maps `Hashable` keys to values. `Map<K, V>` is a standard library `typealias` for `Dictionary<K, V>`, and `[K: V]` is the shorthand type syntax (`[:]` for an empty dictionary):
 

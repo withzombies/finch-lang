@@ -23,7 +23,7 @@ All these types support `Equatable`, `Debug` and `Send`. The remaining
 traits depend on the operation.
 
 - **Ordering.** `Bool`, integers and `Float64` implement `Comparable`. `false` comes before `true`.
-- **Dictionary keys and sets.** Every type above except `Float64` is `Hashable`.
+- **Dictionary keys and sets.** Every type above is `Hashable`.
 - **Text and codecs.** Every type above except `Void` implements `Display`, `Encode` and `Decode`.
 
 ### Numeric Ranges
@@ -227,7 +227,6 @@ pub enum MathError: Equatable, Debug {
 | `isPowerOfTwo` | `pub func isPowerOfTwo(_ value: Int) -> Bool` | Returns `true` when `value > 0` and `value` is an exact power of 2. |
 | `nextPowerOfTwo` | `pub func nextPowerOfTwo(_ value: Int) -> Int` | Smallest power of two `>= value` (returns `1` for `value <= 1`). |
 | `midpoint` | `pub func midpoint(_ lhs: Int, _ rhs: Int) -> Int` | Midpoint rounded toward zero, even when the sum would overflow. |
-| `sumInts` | `pub func sumInts(_ values: [Int]) -> Int` | Sum of all elements in `values` (`0` for empty array). |
 | `productInts` | `pub func productInts(_ values: [Int]) -> Int` | Product of all elements in `values` (`1` for empty array). |
 
 ### Working near the integer limits
@@ -351,7 +350,8 @@ func main() {
 }
 ```
 
-Use `isNaN` to detect a NaN. It compares unequal even to itself.
+Use `isNaN` to detect a NaN. It compares unequal even to itself. In a
+sort, a key and generic code it [has a place](prelude.md#nan).
 Use `==` to compare infinities. Subtracting two equal infinities produces
 NaN, so `approxEqual` returns `false` for that pair.
 

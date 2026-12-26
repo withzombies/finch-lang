@@ -199,7 +199,7 @@ func durationScaledByFactor() {
     let base = Duration.milliseconds(250)
     #expect(base.scaled(by: 4).asMilliseconds() == 1000)
     #expect(base.scaled(by: 0).isZero())
-    #expect(Duration.zero.scaled(by: 3).isZero())
+    #expect(Duration.zero().scaled(by: 3).isZero())
 }
 
 @Test

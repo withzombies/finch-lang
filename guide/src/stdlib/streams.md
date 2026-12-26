@@ -399,7 +399,7 @@ func main() {
 
     // Unique nodes visited: 1, 2, 3, 4, 5
     assert(nodes.count == 5)
-    assert(nodes.reduce(0) { acc, x in acc + x } == 15)
+    assert(nodes.sum() == 15)
 }
 ```
 

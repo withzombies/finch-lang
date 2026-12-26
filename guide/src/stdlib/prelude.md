@@ -180,7 +180,7 @@ pub trait Hashable: Equatable {
 Feeds a value's salient components into a `Hasher` so the value can serve as a `Dictionary` key or `Set` element.
 
 - **Supertrait**: `Equatable`. Equal values must feed the same sequence of values into `hasher`.
-- **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `String` (exact UTF-8 bytes), plus `Optional<T>`, `[T]`, `Set<T>` and tuples when their parts conform to `Hashable`. (`Float64` does **not** conform to `Hashable`.)
+- **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `String` (exact UTF-8 bytes), `Float64` (all NaNs are one key, and so are `0.0` and `-0.0`), plus `Optional<T>`, `[T]`, `Set<T>` and tuples when their parts conform to `Hashable`.
 - **Synthesis**: Supported on `struct` and `enum` (`: Hashable`; requires `Equatable`).
 
 Arrays hash their elements in index order. Sets with the same members
@@ -244,10 +244,36 @@ generic code a total order.
 - **Standard conformances**: `Bool` (`false` first), all integer types, `Float64`, and `String` (lexicographic UTF-8 byte order), plus tuples, `Optional<T>` (`nil` first) and `[T]` when their parts conform to `Comparable`. Tuples and arrays compare part by part. An array that is the start of another one comes first.
 - **Existentials**: Not object-safe (`Self` in signature); use `<T: Comparable>`.
 
-For `Float64`, `compare(to:)` places NaNs after all numbers. Two NaNs
-compare as `.equal`, as do `-0.0` and `0.0`. The operators still follow
-IEEE floating-point rules. A NaN is neither less than, greater than, nor
-equal to any value, including itself. The two signed zeros satisfy `==`.
+#### NaN
+
+By IEEE 754 a NaN is not less than, greater than or equal to anything, not
+even itself. That is not an order, so a sort could not use it. The traits
+have a total order: **NaN is equal to itself and comes after every other
+number.** `-0.0` and `0.0` are equal.
+
+| Where | `nan == nan` | `1.0 < nan` | `nan < nan` |
+| --- | --- | --- | --- |
+| Operators on two `Float64` | `false` | `false` | `false` |
+| Operators in a generic function, `<T: Comparable>` | `true` | `true` | `false` |
+| `equals`, `compare(to:)`, and keys of a dictionary or a set | `true` | `.less` | `.equal` |
+| Inside a tuple, an optional, an array or a derived struct | `true` | `true` | `false` |
+
+So `sorted()` puts NaN last, `max()` returns it if there is one, and `min()`
+returns it only if there is nothing else. `[nan].contains(nan)` is `true`.
+A closure such as `{ a, b in a < b }` over `[Float64]` compares two
+`Float64`, by IEEE 754, and is no order when there is a NaN. Filter with
+`isNaN` if NaN means a missing value:
+
+```finch
+func main() {
+    let nan = 0.0 / 0.0
+    let readings = [2.0, nan, 1.0]
+    let largest = readings.max() ?? 0.0
+    assert(nan != nan && largest.isNaN)
+    assert(readings.sorted() == [1.0, 2.0, nan] && readings.min() == .some(1.0))
+    assert(readings.filter { reading in !reading.isNaN }.max() == .some(2.0))
+}
+```
 
 ```finch
 struct Version: Equatable {
@@ -278,40 +304,31 @@ On a user-defined `Comparable` type, `<`, `<=`, `>`, `>=` and `sorted()`
 all use `compare(to:)`. With the `Version` implementation above,
 `Version(major: 2, minor: 0) > Version(major: 1, minor: 9)` is true.
 
-### `Additive`, `Signed`, `Multiplicative` and `Divisible`
+### `Addable`, `Additive`, `Signed`, `Multiplicative`, `Divisible`, `Remainder` and `Zero`
 
-```finch
-pub trait Additive {
-    func adding(_ other: Self) -> Self
-    func subtracting(_ other: Self) -> Self
-}
-
-pub trait Signed: Additive {
-    func negated() -> Self
-}
-
-pub trait Multiplicative: Additive {
-    func multiplied(by other: Self) -> Self
-}
-
-pub trait Divisible: Multiplicative {
-    func divided(by other: Self) -> Self
-    func remainder(dividingBy other: Self) -> Self
-}
+```finch,ignore
+pub trait Addable { func adding(_ other: Self) -> Self }
+pub trait Additive: Addable { func subtracting(_ other: Self) -> Self }
+pub trait Signed: Additive { func negated() -> Self }
+pub trait Multiplicative { func multiplied(by other: Self) -> Self }
+pub trait Divisible { func divided(by other: Self) -> Self }
+pub trait Remainder { func remainder(dividingBy other: Self) -> Self }
+pub trait Zero: Addable { static func zero() -> Self }
 ```
 
-These give a struct the arithmetic operators: `a + b` calls `adding`,
-`a - b` `subtracting`, `-a` `negated`, `a * b` `multiplied(by:)`, `a / b`
-`divided(by:)` and `a % b` `remainder(dividingBy:)`. See [arithmetic
-operators](../traits-and-generics.md#arithmetic-operators) for the rules.
+These give a struct the arithmetic operators, one trait for each sign. See
+[arithmetic operators](../traits-and-generics.md#arithmetic-operators) for
+the table and the rules.
 
-- **Standard conformances**: All integer types implement `Additive`,
-  `Multiplicative` and `Divisible`, and the signed ones `Signed`. `Float64`
-  implements `Additive`, `Signed` and `Multiplicative`. The methods trap
-  where the operators do.
+- **Standard conformances**: All integer types implement every trait but
+  `Signed`, which only the signed ones have. `Float64` implements every
+  trait but `Remainder`. `String` and `[T]` implement `Addable`. The methods
+  trap where the operators do.
 - **Only a struct** can implement them, and the methods cannot wait.
-- **Expect** `a + b == b + a`, `(a + b) - b == a` unless it stops, and
-  `(a / b) * b + a % b == a`. The compiler does not check these.
+- **Expect** `(a + b) + c == a + (b + c)`, `a + T.zero() == a`,
+  `(a + b) - b == a` unless it stops, and `(a / b) * b + a % b == a` for a
+  type with both. The compiler does not check these, and rounding in a
+  `Float64` breaks them.
 - **Existentials**: Not object-safe (`Self` in signature); use `<T: Additive>`.
 
 ### `Display`

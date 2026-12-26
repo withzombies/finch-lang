@@ -74,7 +74,7 @@ func aResultAndAnErrorNeedNotBeSend() {
 @Test
 func aLimitOfZeroSkipsTheBlock() {
     var calls = 0
-    let result = tasks.withTimeout(time.Duration.zero) { () -> Result<Int, Never> in
+    let result = tasks.withTimeout(time.Duration.zero()) { () -> Result<Int, Never> in
         calls += 1
         return .ok(1)
     }

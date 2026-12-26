@@ -98,7 +98,7 @@ func answer(within limit: time.Duration = time.Duration.milliseconds(500)) -> In
 func main() {
     precondition(answer() == .some(42))
     precondition(answer(within: longest) == .some(42))
-    precondition(answer(within: time.Duration.zero) == nil)
+    precondition(answer(within: time.Duration.zero()) == nil)
 }
 ```
 
@@ -121,7 +121,7 @@ lists what each older call became.
 
 | Member | Signature | Description |
 | :--- | :--- | :--- |
-| `zero` | `pub static func zero() -> Duration` | Zero-length duration (`0 ms`). |
+| `zero` | `static func zero() -> Duration` | Zero-length duration (`0 ms`). |
 | `milliseconds` | `pub static func milliseconds(_ ms: Int) -> Duration` | Creates a duration from milliseconds. A negative number stops the program, here and in the other units. |
 | `seconds` | `pub static func seconds(_ secs: Int) -> Duration` | Creates a duration from whole seconds (`secs * 1_000 ms`). |
 | `minutes` | `pub static func minutes(_ mins: Int) -> Duration` | Creates a duration from whole minutes (`mins * 60_000 ms`). |
@@ -134,16 +134,17 @@ lists what each older call became.
 | `isZero` | `pub func isZero() -> Bool` | `true` when the duration is zero. |
 | `asMilliseconds` | `pub func asMilliseconds() -> Int` | Total duration in whole milliseconds for a protocol or a file format that counts them. |
 | `asSeconds` | `pub func asSeconds() -> Int` | Whole seconds component (truncated toward zero). |
-| `adding` | `pub func adding(_ other: Duration) -> Duration` | Sum of two durations. `a + b` calls it. |
-| `subtracting` | `pub func subtracting(_ other: Duration) -> Duration` | Difference of two durations. `a - b` calls it. Stops the program if `other` is longer, as the subtraction of a `UInt` does. |
-| `subtractingClamped` | `pub func subtractingClamped(_ other: Duration) -> Duration` | Difference clamped at `Duration.zero` (never negative). |
+| `adding` | `func adding(_ other: Duration) -> Duration` | Sum of two durations. `a + b` calls it. |
+| `subtracting` | `func subtracting(_ other: Duration) -> Duration` | Difference of two durations. `a - b` calls it. Stops the program if `other` is longer, as the subtraction of a `UInt` does. |
+| `subtractingClamped` | `pub func subtractingClamped(_ other: Duration) -> Duration` | Difference clamped at `Duration.zero()` (never negative). |
 | `scaled` | `pub func scaled(by factor: Int) -> Duration` | Multiplies the duration by `factor`. A negative factor stops the program. |
 | `compare` | `func compare(to other: Duration) -> Ordering` | `Comparable` conformance ordering shorter durations before longer ones. |
 
 `Duration` implements [`Additive`](../traits-and-generics.md#arithmetic-operators),
 so `+`, `-`, `+=` and `-=` work on two durations. A duration is never
 negative: `a - b` stops the program when `b` is longer, and
-`subtractingClamped` gives `Duration.zero` instead. There is no unary `-`
+`subtractingClamped` gives `Duration.zero()` instead. It implements `Zero`
+too, so `waits.sum()` adds an array of them. There is no unary `-`
 and no `*`. Durations times durations are not a duration, so three times a
 duration is `scaled(by: 3)`.
 
@@ -216,7 +217,7 @@ cannot fit in `Int`.
 | `CivilDate` | Zoneless Gregorian date (`year`, `month`, `day`) | `CivilDate.of(year:month:day:)`, `parseIso`, `weekday()`, `monthOfYear()`, `isoWeek()`, `addingMonths(_:overflow:)` (`.constrain` / `.reject`), `atTime(_:)` |
 | `Weekday` & `Month` | Named days and months, in English | `f"{month}"` prints `December`, `shortName()` returns `Dec` |
 | `CivilTime` / `CivilDateTime` | Zoneless wall-clock time / date+time | `CivilTime.of(hour:minute:second:nanosecond:)`, `CivilDateTime.parseIso`, `.inZone(_:disambiguation:)` |
-| `Span` | Calendar + clock duration (`years`, `months`, `days`, `hours`, `minutes`, `seconds`, `nanoseconds`) | Fluent builders (`Span.days(2)`, `.withHours(3)`, `.negated()`) |
+| `Span` | Calendar + clock duration (`years`, `months`, `days`, `hours`, `minutes`, `seconds`, `nanoseconds`) | Fluent builders (`Span.days(2)`, `.withHours(3)`), `+`, `-` and unary `-` by component |
 | `UtcOffset` & `TimeZone` | Fixed offsets and full IANA zones via pure-Finch RFC 8536 `TZif` + POSIX footer parser | `TimeZone.utc()`, `TimeZone.fixed(_:)`, `TimeZone.system()`, `TimeZone.iana("America/New_York")`, `Disambiguation` (`.compatible`, `.earlier`, `.later`, `.reject`) |
 | `Zoned` | Time-zone-aware timestamp (`instant`, `zone`, `civil`, `offset`) | `Zoned.now(in:)`, `withZoneSameInstant(_:)`, `addingSpan(_:)`, `toRfc3339()`, `toRfc9557()`, `Zoned.parseRfc9557(_:)` |
 

@@ -983,50 +983,77 @@ See [functions that share an argument](functions-and-closures.md#functions-that-
 ## Arithmetic operators
 
 `+`, `-`, `*`, `/` and `%` work on the numbers of the language and, through
-four standard traits, on a struct that is a number. `a + b` calls
+standard traits, on a struct that is a number. `a + b` calls
 `a.adding(b)`, as `a < b` calls `a.compare(to: b)`. You implement a trait.
 There is no way to write a function called `+`.
 
-| Trait | Methods | Gives |
-| --- | --- | --- |
-| `Additive` | `adding(_:)`, `subtracting(_:)` | `a + b`, `a - b`, `+=`, `-=` |
-| `Signed: Additive` | `negated()` | `-a` |
-| `Multiplicative: Additive` | `multiplied(by:)` | `a * b`, `*=` |
-| `Divisible: Multiplicative` | `divided(by:)`, `remainder(dividingBy:)` | `a / b`, `a % b`, `/=`, `%=` |
+Each sign has one trait, because a type can have one without the other. A
+tally adds and never subtracts. A price divides and has no remainder.
+
+| Sign | Trait | Method | Also gives |
+| --- | --- | --- | --- |
+| `a + b` | `Addable` | `adding(_:)` | `+=` |
+| `a - b` | `Additive: Addable` | `subtracting(_:)` | `-=` |
+| `-a` | `Signed: Additive` | `negated()` | |
+| `a * b` | `Multiplicative` | `multiplied(by:)` | `*=` |
+| `a / b` | `Divisible` | `divided(by:)` | `/=` |
+| `a % b` | `Remainder` | `remainder(dividingBy:)` | `%=` |
+| | `Zero: Addable` | `static func zero()` | `sum()` of an array |
+
+One `impl` block may hold the methods of a trait and of those it is built
+on. Below, `Signed` brings `+`, `-` and the sign:
 
 ```finch
 struct Meters: Equatable, Debug {
     let value: Int
 }
 
-impl Additive for Meters {
+impl Signed for Meters {
     func adding(_ other: Meters) -> Meters { Meters(value: self.value + other.value) }
     func subtracting(_ other: Meters) -> Meters { Meters(value: self.value - other.value) }
-}
-
-impl Signed for Meters {
     func negated() -> Meters { Meters(value: -self.value) }
 }
 
-func total<T: Additive>(_ items: [T], from start: T) -> T {
-    var sum = start
-    for item in items { sum += item }
-    return sum
+impl Zero for Meters {
+    static func zero() -> Meters { Meters(value: 0) }
 }
+
+func middle<T: Addable & Divisible>(_ a: T, _ b: T, two: T) -> T { (a + b) / two }
 
 func main() {
     let walk = Meters(value: 300)
     let climb = Meters(value: 40)
     print(f"{walk + climb!r} {walk - climb!r} {-climb!r}")           // Meters(value: 340) Meters(value: 260) Meters(value: -40)
-    print(f"{total([walk, climb], from: Meters(value: 0))!r}")        // Meters(value: 340)
-    print(f"{total([1, 2, 3], from: 0)} {total([0.5, 0.25], from: 0.0)}")   // 6 0.75
+    print(f"{[walk, climb].sum()!r} {[1, 2, 3].sum()} {[0.5, 0.25].sum()}")   // Meters(value: 340) 6 0.75
+    print(f"{middle(1.0, 2.0, two: 2.0)} {middle(7, 8, two: 2)}")   // 1.5 7
 }
 ```
 
-`Meters` is `Additive` and not `Multiplicative`: metres times metres are not
-metres. `Int`, its sized relatives and `Float64` implement the traits, so
-generic code can add either. An unsigned integer is not `Signed`, and
-`Float64` is not `Divisible`, because it has no `%`.
+`Meters` is not `Multiplicative`: metres times metres are not metres. A
+generic function asks for the signs it uses and no more. `middle` takes a
+`Float64` and an `Int`. With `Remainder` in its bounds it would refuse
+the `Float64`.
+
+`Int`, its sized relatives and `Float64` implement the traits of the signs
+they have. An unsigned integer is not `Signed`, and `Float64` has no `%`. A
+`String` and an array are `Addable`, so generic code can join them. They
+are not `Zero`. Use `join` for the texts of an array.
+
+`sum()` starts from `zero()`. An amount of money has no zero without a
+currency, so `money.Money` has `+` and no `sum()`: use `reduce`. If several
+functions want the same signs, name them once with a trait:
+
+```finch
+trait Field: Zero & Signed & Multiplicative & Divisible {}
+impl Field for Float64 {}
+
+func scaled<T: Field>(_ values: [T], to size: T) -> [T] {
+    let total = values.sum()
+    return values.map { value in value * size / total }
+}
+
+func main() { print(f"{scaled([1.0, 3.0], to: 100.0)!r}") }   // [25, 75]
+```
 
 The rules are few and the compiler checks each one:
 
@@ -1043,6 +1070,19 @@ The rules are few and the compiler checks each one:
   rule](#coherence-one-field-wrappers-and-typealias) for every standard trait.
 - No other operator can be given to a type: not `<<`, `&`, `|`, a subscript
   or a call.
+
+**Reject** a sign that the bounds do not name. The error `E0356` is at the
+operator and says what to add:
+
+```finch,compile_fail
+func area<T: Multiplicative>(_ side: T) -> T { side * side + side } // add `Addable` to the bounds of `T`
+```
+
+**Reject** a sum without a zero. The error `E0371` is at the call:
+
+```finch,compile_fail
+func main() { print(["a", "b"].sum()) } // sum() requires elements conforming to `Zero`
+```
 
 **Reject** two types. The error `E0356` is at the operator:
 
@@ -1084,11 +1124,12 @@ impl Additive for Report {
 }
 ```
 
-The compiler cannot know that `adding` adds. A type can borrow `+` to join
-two lists, and it compiles. `finch lint` reports the plainest cases as
+The compiler cannot know that `adding` adds. `finch lint` reports the
+plainest cases as
 [`operator-not-arithmetic`](testing-formatting-and-editors.md#lint-catalog): a
-method that joins a collection or a text of both sides, never reads its
-other side, or always stops the program. Give such an operation a name.
+method that never reads its other side, that always stops the program, or
+that joins a collection or a text of both sides in a type with more signs
+than `+`. Give such an operation a name.
 
 ## Compiler-synthesized conformances
 
@@ -1111,7 +1152,7 @@ Key synthesis rules:
   - `Equatable` (`equals(_:) -> Bool`, powers `==` and `!=`)
   - `Hashable: Equatable` (`hash(into: Hasher)`)
   - `Comparable: Equatable` (`compare(to:) -> Ordering`, powers `<`, `<=`, `>`, `>=`, `sorted()`, `min()` and `max()`)
-  - `Additive`, `Signed`, `Multiplicative` and `Divisible` (power `+`, `-`, `*`, `/` and `%`, see [arithmetic operators](#arithmetic-operators))
+  - `Addable`, `Additive`, `Signed`, `Multiplicative`, `Divisible`, `Remainder` and `Zero` (power `+`, `-`, `*`, `/`, `%` and `sum()`, see [arithmetic operators](#arithmetic-operators))
   - `Display` (`description() -> String`)
   - `Debug` (`debugDescription() -> String`)
   - [`strings.FromText`](stdlib/strings.md#reading-any-type-from-text) (`static func parse(_:) -> Result<Self, Failure>`)

@@ -33,7 +33,7 @@ The half-open interval `a..<b` is empty when `a >= b`. The closed
 interval `a...b` is empty when `a > b`. `contains(_:)` takes a value of
 type `T` and works for every `Comparable` type. It compares the value with
 both bounds, so a NaN is in no range, and a range with a NaN bound contains
-nothing. `exactCount()` needs integers and takes constant time. An empty
+nothing, unlike in [a sort](prelude.md#nan). `exactCount()` needs integers and takes constant time. An empty
 range has count `.some(0)`. A count too large for `Int` gives `nil`.
 
 ```finch

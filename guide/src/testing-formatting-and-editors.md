@@ -565,7 +565,7 @@ Run `finch test` after editing.
 | `L0028` | `endless-recursion` | Every path through a function calls or starts it again, directly or through other functions. |
 | `L0029` | `collection-copied-in-loop` | An update in a loop copies the whole collection on every iteration. |
 | `L0030` | `collection-copied-through-variable` | A collection is changed in a variable while its old place still holds it. |
-| `L0031` | `operator-not-arithmetic` | The method behind `+`, `-`, `*`, `/` or `%` joins what both sides hold, never reads its other side or always stops the program. See [arithmetic operators](traits-and-generics.md#arithmetic-operators). |
+| `L0031` | `operator-not-arithmetic` | The method behind `+`, `-`, `*`, `/` or `%` joins what both sides hold in a type with more signs than `+`, never reads its other side or always stops the program. See [arithmetic operators](traits-and-generics.md#arithmetic-operators). |
 
 ### Adding a missing `.some`
 

@@ -1,6 +1,6 @@
 # RFC 0041: Arithmetic operators for number types of the library
 
-**Status:** Implemented, except the mixed forms. Stages 1 and 2 are on `main` since 25 December 2026, checked on macOS arm64 and Linux arm64 and not on Linux x64, see [What was built](#what-was-built). Accepted by Ryan on 25 December 2026. Mixed forms such as `wait * 3` are left out for now, to be looked at again later. The rules are in the guide under [Arithmetic operators](../../guide/src/traits-and-generics.md#arithmetic-operators). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](0040-decimal-and-money.md).
+**Status:** Implemented, except the mixed forms. Stages 1 and 2 are on `main` since 25 December 2026, checked on macOS arm64 and Linux arm64 and not on Linux x64, see [What was built](#what-was-built). The four traits became seven on 26 December 2026, see [RFC 0045](0045-smaller-traits.md#numbers). Accepted by Ryan on 25 December 2026. Mixed forms such as `wait * 3` are left out for now, to be looked at again later. The rules are in the guide under [Arithmetic operators](../../guide/src/traits-and-generics.md#arithmetic-operators). *Today* in the text below describes Finch before this work (`main` at `2b3af194`), and code marked `ignore` shows the proposal as it was written. Ryan asked for this on 25 December 2026, while deciding on [a decimal type](0040-decimal-and-money.md).
 
 ## Summary
 

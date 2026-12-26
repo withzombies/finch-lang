@@ -83,6 +83,7 @@ All synchronous higher-order callbacks (`map`, `filter`, `compactMap`, `flatMap`
 | `sorted` | `func sorted(by areInIncreasingOrder: (T, T) -> Bool) -> [T]` | Sorts using a custom strict weak ordering predicate. |
 | `sorted` | `func sorted<K: Comparable>(byKey key: (T) -> K) -> [T]` | Sorts by the key of each element. Calls `key` once per element, in index order. |
 | `min`, `max` | `func min() -> T?` | Smallest or largest element, or `nil` if empty (requires `T: Comparable`). |
+| `sum` | `func sum() -> T` | Adds all elements, starting from `T.zero()` (requires `T: Zero`). |
 | `join` | `func join(_ separator: String) -> String` | Joins `[String]` elements separated by `separator`. |
 
 Positions are zero-based. The `in:` argument is half-open. An empty,
@@ -268,7 +269,7 @@ func main() {
 | `partitioned` | `pub func partitioned<T>(_ items: [T], by predicate: (T) -> Bool) -> ([T], [T])` | Splits `items` into `(matching, nonMatching)` preserving relative order. |
 | `deduped` | `pub func deduped<T: Equatable>(_ items: [T]) -> [T]` | Removes duplicate elements while preserving first-seen order. |
 | `zipArrays` | `pub func zipArrays<A, B>(_ lhs: [A], _ rhs: [B]) -> [(A, B)]` | Pairs elements from `lhs` and `rhs` up to the shorter length. |
-| `binarySearch` | `pub func binarySearch(_ sorted: [Int], target: Int) -> Int?` | Binary searches a sorted `[Int]`, returning the matching index or `nil`. |
+| `binarySearch` | `pub func binarySearch<T: Comparable>(_ sorted: [T], target: T) -> Int?` | Binary searches an ascending array, returning the matching index or `nil`. |
 | `binarySearch` | `pub func binarySearch<T>(_ sorted: [T], target: T, by compare: (T, T) -> Ordering) -> Int?` | Generic binary search using a caller-supplied comparator returning `Ordering`. |
 | `groupBy` | `pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> Map<K, [T]>` | Groups elements into buckets keyed by `key(item)`. |
 | `invertMap` | `pub func invertMap<K: Hashable, V: Hashable>(_ map: Map<K, V>) -> Map<V, [K]>` | Inverts a map, collecting all keys that share each value into `[K]`, in no particular order. |

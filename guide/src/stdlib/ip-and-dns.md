@@ -174,8 +174,8 @@ func main() -> Result<Void, AddressError> {
     let automatic = DnsClient.at(server)
     let direct = DnsClient.tcp(server)
     // A zero timeout expires before either client sends a packet.
-    precondition(automatic.query("birds.test", type: .a, timeout: time.Duration.zero) == .err(.timedOut))
-    precondition(direct.query("birds.test", type: .a, timeout: time.Duration.zero) == .err(.timedOut))
+    precondition(automatic.query("birds.test", type: .a, timeout: time.Duration.zero()) == .err(.timedOut))
+    precondition(direct.query("birds.test", type: .a, timeout: time.Duration.zero()) == .err(.timedOut))
     return .ok(())
 }
 ```

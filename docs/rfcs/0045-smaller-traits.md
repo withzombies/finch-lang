@@ -1,6 +1,6 @@
 # RFC 0045: Smaller traits that compose
 
-**Status:** Accepted by Ryan on 26 December 2026. Being built: the clock is done. *Today* describes the compiler at `e79c15fb` (26 December 2026). [RFC 0044 on collections](0044-collections.md) already decided `Lookup`, `Keyed`, `Indexed`, the literal traits, `Addable`, `Container`, and that one `impl` block may hold the methods of supertraits. This RFC covers every other trait, and corrects two points there.
+**Status:** Accepted by Ryan on 26 December 2026. Being built: numbers, order and the clock are done. *Today* describes the compiler at `e79c15fb` (26 December 2026). [RFC 0044 on collections](0044-collections.md) already decided `Lookup`, `Keyed`, `Indexed`, the literal traits, `Addable`, `Container`, and that one `impl` block may hold the methods of supertraits. This RFC covers every other trait, and corrects two points there.
 
 ## Summary
 
@@ -264,7 +264,12 @@ They go into `AGENTS.md`:
 ## Plan
 
 1. **The compiler:** rows 1 to 6 above. *Done.* A trait asks for a property with `var count: Int`, without `{ get }`.
-2. **Numbers and order.** They touch only the prelude, `bignum`, `iter` and the operators.
+2. **Numbers and order.** They touch only the prelude, `bignum`, `iter` and the operators. *Done.* Differences from the text above:
+   - `String` and `[T]` are `Addable` too, as [RFC 0044](0044-collections.md) asks. They are not `Zero`.
+   - `Duration.zero`, a constant, is `Duration.zero()` now, because `Zero` asks for a function. It still works where a constant is needed.
+   - `mem.ByteSize` got `-` and a zero, `datetime.Span` got `+`, `-`, its sign and a zero. `saturatingSub` is `subtractingClamped`, as for `Duration`.
+   - `BigDecimal.pow` replaces `ringPow`. `math.sumInts` went, because `sum()` does the same.
+   - `contains` of a range of floats still follows IEEE 754. So a NaN is in no range.
 3. **`Clock`** with `ManualClock`, the removals, `Send` where every implementer has it, and the required methods of `SqlExecutor`. *Done.*
 4. **Streams,** in one commit, because two traits with `close()` would be ambiguous. *Done.*
 5. **Files,** then `RandomAccess`. *Done.*

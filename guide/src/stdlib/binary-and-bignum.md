@@ -211,8 +211,7 @@ func main() {
 | :--- | :--- |
 | `BigUInt` | `+`, `-`, `*`, `/`, `%`, `parse`, `parseRadix`, `fromInt`, `checkedSubtract`, `subtractingClamped`, `divRem`, `pow`, `modPow`, `gcd`, `lcm`, `bitLength`, `toRadixString`. |
 | `BigInt` | Signed arbitrary-precision integer with `+`, `-`, `*`, `/`, `%`, unary `-`, `truncatingDivRem`, `euclideanDivRem`, `extendedGcd`, `modInverse`, `Encode`/`Decode`. |
-| `BigDecimal` | Exact base-10 decimal arithmetic with `+`, `-`, `*` and unary `-` (`RoundingMode` incl. `.halfEven` banker's rounding) for financial calculations. |
-| `NumericRing` | A `Multiplicative` number with `zero()` and `one()`, implemented by `BigUInt`, `BigInt`, and `BigDecimal`. |
+| `BigDecimal` | Exact base-10 decimal arithmetic with `+`, `-`, `*`, unary `-` and `pow` (`RoundingMode` incl. `.halfEven` banker's rounding) for financial calculations. |
 
 `BigUInt.parseRadix(_:radix:)` accepts bases 2 through 36 and allows
 `_` digit separators. `toRadixString(_:)` uses lowercase digits without
@@ -255,7 +254,8 @@ The three types implement the [standard arithmetic
 traits](../traits-and-generics.md#arithmetic-operators), so a formula reads
 as it does for an `Int`. Each operator has a method of the same meaning:
 `adding`, `subtracting`, `multiplied(by:)`, `divided(by:)`,
-`remainder(dividingBy:)` and `negated()`.
+`remainder(dividingBy:)` and `negated()`. All three have a `zero()`, so
+`[a, b].sum()` works.
 
 ```finch
 import bignum

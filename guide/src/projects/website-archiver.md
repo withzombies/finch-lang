@@ -273,7 +273,7 @@ func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -
 #     let mock = http.MockHttpTransport.create()
 #     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.text(503, "busy")))
 #     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.ok("recovered")))
-#     let client = withArchiverMiddleware(mock, delay: time.Duration.zero)
+#     let client = withArchiverMiddleware(mock, delay: time.Duration.zero())
 #     assert(fetchStatus(client, url: "https://example.test/") == .ok(200))
 #     assert(mock.requestCount() == 2)
 #     assert(mock.recordedRequests()[0].headers.get("User-Agent") == .some("finch-web-archiver/0.1"))
@@ -924,7 +924,7 @@ func verifyOfflineStack() -> Result<Int, String> {
 
     let client = http.clientWithTransport(mock)
         .withUserAgent("finch-web-archiver/0.1")
-        .withRetries(maxAttempts: 3, delay: time.Duration.zero)
+        .withRetries(maxAttempts: 3, delay: time.Duration.zero())
     let resp = client.get("https://example.test/").mapError { e in f"{e}" }?
     precondition(resp.status == 200 && mock.requestCount() == 2)
 

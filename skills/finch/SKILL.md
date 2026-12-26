@@ -202,6 +202,12 @@ Details that commonly cost a compile:
   missing method or wrong labels.
 - Arithmetic traps on overflow. Use `&+`, `&-` and `&*` to wrap. Convert
   number types explicitly with `Int(x)`.
+- A struct gets `+`, `-`, `*`, `/`, `%` from `Addable`, `Additive`,
+  `Multiplicative`, `Divisible`, `Remainder`, and unary `-` from `Signed`. With
+  `Zero`, `items.sum()` works. One `impl Signed` may hold `adding`,
+  `subtracting` and `negated`. A generic function asks only for what it uses.
+- NaN is last and equal to itself in `sorted`, `max`, keys and generic code.
+  `<` and `==` on two `Float64` follow IEEE 754.
 - `f"{price:.2f}"` formats and `f"{name:<{width}}"` pads. `f"{items!r}"`
   prints collections and `Debug` types. `"\(value)"` is an
   error (E0014). A plain field needs `Display`, so write `{name ?? "none"}`

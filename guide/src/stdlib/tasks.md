@@ -476,9 +476,9 @@ func main() {
     assert(tasks.remainingTime() == nil)
     let result = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<time.Duration, String> in
         par let child = tasks.remainingTime()
-        return .ok(child ?? time.Duration.zero)
+        return .ok(child ?? time.Duration.zero())
     }
-    let remaining = result.unwrapOr(time.Duration.zero)
+    let remaining = result.unwrapOr(time.Duration.zero())
     assert(!remaining.isZero() && remaining.asSeconds() <= 10)
     assert(tasks.remainingTime() == nil)
 }
@@ -688,7 +688,7 @@ func main() {
             }
         }
     }
-    let count = pages.values().map { part in part.count }.reduce(0) { a, b in a + b }
+    let count = pages.values().map { part in part.count }.sum()
     assert(count == 4)
 }
 ```
@@ -791,7 +791,7 @@ func main() {
     let stop = tasks.Cancellation()
     let calls = Atomic(0)
     let result = tasks.withCancellation(stop) { () -> Result<Int, Int> in
-        tasks.retry(attempts: 3, delay: time.Duration.zero) { () -> Result<Int, Int> in
+        tasks.retry(attempts: 3, delay: time.Duration.zero()) { () -> Result<Int, Int> in
             let attempt = calls.add(1)
             stop.cancel()
             return .err(attempt)
