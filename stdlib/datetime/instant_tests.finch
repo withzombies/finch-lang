@@ -224,6 +224,8 @@ func aManualClockShowsTheSameTimeToAllWhoHoldIt() {
         for _ in 0..<100 { scope.spawn { clock.advance(Duration.seconds(1)) } }
     }
     #expect(held.nowInstant().toEpochMillis() == .ok(86_500_500))
+    clock.set(to: Instant.fromEpochSeconds(-1))
+    #expect(nowZoned(using: held, in: TimeZone.utc()).civil.date.formatIso() == "1969-12-31")
 }
 
 @Test

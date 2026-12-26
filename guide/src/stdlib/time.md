@@ -214,7 +214,8 @@ func main() -> Result<Void, datetime.DateTimeError> {
 ```
 
 `ManualClock` stands still until the test moves it, and all who hold it see
-that. In the program itself pass a `SystemClock`.
+that. `clock.set(to: instant)` also goes back, as the clock of a machine does
+when it is corrected. In the program itself pass a `SystemClock`.
 
 A command line tool that shows local time asks for the zone of the machine
 once, at the start:

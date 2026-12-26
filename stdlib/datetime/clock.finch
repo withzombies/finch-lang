@@ -52,7 +52,13 @@ impl ManualClock {
         ManualClock(current: Mutex(start))
     }
 
-    /// Moves the clock by `duration`. The new time must fit in an `Instant`.
+    /// Shows `time` from now on. It can be earlier, because a real clock is set back now
+    /// and then, and a program that measures with one should be tested for that.
+    pub func set(to time: Instant) {
+        self.current.update { _ in time }
+    }
+
+    /// Moves the clock on by `duration`. The new time must fit in an `Instant`.
     pub func advance(_ duration: Duration) {
         self.current.update { now in
             let next = now.checkedAddDuration(duration)
