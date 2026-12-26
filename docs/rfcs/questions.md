@@ -8,7 +8,13 @@ Those of a paused RFC stay in the RFC.
 
 ## RFC 0044: Collections with a purpose, beside small native ones
 
+- **138. Should each variant (`OrderedDict`, `OrderedSet`, `Deque`, `DefaultDict`) be a second form of its native type, so that it replaces it without other changes?** I recommend yes. [The section](0044-collections.md#a-variant-replaces-its-native-type-without-other-changes) says what follows and what does not.
+- **140. Should `DefaultDict` get `[]` after all, as an optional like every dictionary, with `value(for:)` for the default?** I recommend yes. It would change answer 131.
 - **136. Should all containers share one trait, `Container`, with `count()` to implement and the common methods as defaults, and no traits for changing or looking up?** I recommend yes. [The section](0044-collections.md#one-trait-for-all-of-them) has a program that runs today.
+
+## RFC 0041: Arithmetic operators for number types of the library
+
+- **139. Should integers get `&=`, `|=`, `^=`, `<<=`, `>>=`, `&+=`, `&-=` and `&*=`?** I recommend yes. The standard library writes the long form in 60 places. Only integers get them, no other type.
 
 ## Answered lately
 
@@ -18,4 +24,4 @@ Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questi
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
-The next free number is 137.
+The next free number is 141.

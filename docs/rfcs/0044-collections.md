@@ -169,15 +169,9 @@ All are structs. Copies are cheap and independent, as for `[T]`.
 | `adding(_:)`, `first()`, `removingFirst()` | `log n` steps for a change, one for a look |
 | `count()`, `isEmpty()`, `toSortedArray()` | |
 
-| `OrderedDict<K: Hashable, V>` | |
-| --- | --- |
-| `OrderedDict()` | |
-| `value(for: K) -> V?`, `containsKey(_: K)` | As fast as a dictionary, with one more step |
-| `inserting(_: V, forKey: K)` | A new key goes to the end. A known one keeps its place |
-| `removing(_: K)` | Keeps the order of the rest, in time that grows with their number |
-| `first()`, `last()`, `keys()`, `values()`, `count()`, `isEmpty()`, `iter()` | In order |
+`OrderedDict<K, V>` has everything that `[K: V]` has, and `OrderedSet<T>` everything that `Set<T>` has, see [below](#a-variant-replaces-its-native-type-without-other-changes). They add `first` and `last`. A new key goes to the end and a known one keeps its place. Removing keeps the order of the rest, in time that grows with their number.
 
-`OrderedSet<T: Hashable>` has `inserting`, `removing`, `contains`, `union`, `intersection`, `subtracting`, `first`, `last`, `toArray`, `count`, `isEmpty` and `iter`. A union has the items of the first set and then the new ones of the second.
+A union has the items of the first set and then the new ones of the second.
 
 Rules:
 
@@ -268,6 +262,43 @@ The rules:
 
 A trial with `appending` in a trait for arrays was refused with `E0272`: the compiler did not see that the item of `[T]` is `T`. That is a gap to repair, whether or not we want such a trait.
 
+### A variant replaces its native type without other changes
+
+Ryan's aim: "ideally we'd like to change Dict into OrderedDict as a drop in and have to change no other code", and the same for sets and arrays. So this has to work with only the type changed:
+
+```finch,ignore
+var rooms: OrderedDict<String, [Int]> = ["hall": [1]]    // was [String: [Int]]
+rooms["hall"] = (rooms["hall"] ?? []) + [2]
+for (name, visits) in rooms { print(f"{name}: {visits.count} of {rooms.count}") }
+
+var waiting: Deque<Int> = [1, 2]                         // was [Int]
+waiting += [3]
+waiting[0] = 9
+```
+
+| Native | Variant | Added | Different on purpose |
+| --- | --- | --- | --- |
+| `[K: V]` | `OrderedDict<K, V>` | `first`, `last` | Order. Two are equal only in the same order. A removal takes longer |
+| `Set<T>` | `OrderedSet<T>` | `first`, `last` | The same |
+| `[T]` | `Deque<T>` | `prepending`, and a fast `removingFirst` | One more step to read an item by its index |
+| `[K: V]` | `DefaultDict<K, V>` | `value(for:)`, `updating` | It has a default, so it starts with `DefaultDict(fallback:)` and not with a literal |
+
+`PriorityQueue` replaces no native type and keeps its own few methods.
+
+A library type cannot do this today. A trial was refused at the literal (`E0371`) and at `count` without parentheses. `[]` is refused too (`E0342`). `finch-wisps` has 224 literals with text keys, 245 times `[:]` and 168 loops over pairs, so these are not rare.
+
+**Proposal: each variant is a second form of its native type.** The compiler uses one list of methods for both, so a method added to one is there for the other. Literals, `count`, `[]`, `+=`, updates in place, `==`, `Debug`, `Encode` and `Send` go through the same code. Only the storage in the runtime differs, and the native types pay nothing for it.
+
+Three rules follow:
+
+1. **A result keeps the kind** where the native method gives back its own type with the same items: `filter`, `sorted`, `slice` or `merging` of a variant give the variant. So `waiting = waiting.filter { ... }` still compiles. `map`, `keys()` and `values()` give an array.
+2. **`[]` means the same everywhere.** `counts["owl"]` of a `DefaultDict` is an optional too, and `counts.value(for: "owl")` uses the default. The reason to leave `[]` out was a second meaning, and there is none now. This would change answer 131, see question 140.
+3. **They stay different types.** A function that takes `[K: V]` does not accept an `OrderedDict`, and one that takes `[UInt8]` no `Deque<UInt8>`: the items of a deque do not stand in one piece, and a hidden copy would surprise. Change its type too, ask for a `Container`, or convert with `toDictionary()`, `toSet()` or `toArray()`. A literal without a type stays native.
+
+**The cost:** `Deque` needs every method of an array on a ring. Those that change the middle can first copy into one piece, which takes no more steps than they do now.
+
+**The alternative** is library types and more traits: for literals, for `[]`, and a way to call a method without parentheses. Each would be open to every program, and each new native method would have to be repeated.
+
 ### Small additions to the native types
 
 - **`a.merging(b) { old, new in old + new }`** decides for each key in both. The closure runs once for each such key, on the task of the caller, with the value of `a` first. Without it `b` wins, as today. Accepted by Ryan on 26 December 2026 ("yeah probably").
@@ -348,6 +379,8 @@ Each step can land alone and updates the guide, the reference and the skill for 
 
 ## Unresolved questions
 
+- **138. Should each variant be a second form of its native type, so that it replaces it without other changes?** I recommend yes.
+- **140. Should `DefaultDict` get `[]` after all, as an optional like every dictionary, with `value(for:)` for the default?** I recommend yes. It would change answer 131.
 - **136. Should all containers share one trait, `Container`, with `count()` to implement and the common methods as defaults, and no traits for changing or looking up?** I recommend yes.
 
 Ryan answered on 26 December 2026:
@@ -359,6 +392,7 @@ Ryan answered on 26 December 2026:
 - **133,** doubled functions of `iter` and `collections` stay only in `collections`: yes.
 - **134,** `filter` for sets, `min()` and `max()` for arrays: yes.
 - **135,** a random seed at each start of a release program, one seed for each build in debug and tests: yes.
+- **137,** `[]` for `Deque` and `OrderedDict`, to read and to replace, with the meaning it has for arrays and dictionaries: yes. Sets and `PriorityQueue` get none. `DefaultDict` is question 140.
 
 ## Future possibilities
 
