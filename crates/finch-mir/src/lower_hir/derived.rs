@@ -7,6 +7,7 @@ use finch_sema::hir::{HirEnumCase, HirField};
 use finch_sema::{Ty, WellKnown};
 
 use super::LowerCtx;
+use super::hashing::hasher_state;
 use crate::builder::MirBuilder;
 use crate::ir::{BlockId, LocalId, MirCallee, MirType, Operand, Place, TerminatorKind};
 
@@ -108,8 +109,20 @@ impl<'pkg> LowerCtx<'pkg> {
     }
 
     pub(super) fn emit_synth_hashable(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
-        let value = Place::local(LocalId::new(1));
-        let hasher = LocalId::new(2);
+        let (value, hasher) = (LocalId::new(1), LocalId::new(2));
+        self.emit_hash_fields(b, &hasher_state(hasher), value.into(), ty, span);
+        b.return_value(Operand::const_void(), span);
+    }
+
+    /// Hash a struct or an enum, field by field, into `state`.
+    pub(super) fn emit_hash_fields(
+        &mut self,
+        b: &mut MirBuilder,
+        state: &Place,
+        value: Place,
+        ty: &Ty,
+        span: Span,
+    ) {
         match ty {
             // A boxed built-in must hash identically to a direct call.
             Ty::Void
@@ -120,13 +133,13 @@ impl<'pkg> LowerCtx<'pkg> {
             | Ty::Array(_)
             | Ty::Set(_)
             | Ty::Optional(_) => {
-                self.emit_hash_value(b, hasher, Operand::Copy(value), ty, None, span);
+                self.emit_hash_value(b, state, Operand::Copy(value), ty, None, span);
             }
             Ty::Struct { .. } => {
                 for (index, (_, field)) in self.record_fields(ty, span).into_iter().enumerate() {
                     self.emit_hash_value(
                         b,
-                        hasher,
+                        state,
                         Operand::Copy(value.clone().field(index)),
                         &field,
                         None,
@@ -140,10 +153,10 @@ impl<'pkg> LowerCtx<'pkg> {
                 for arm in self.case_arms(b, ty, tag, span) {
                     b.switch_to_block(arm.block);
                     let tag = Operand::const_u64(u64::from(arm.case.tag));
-                    self.hash_word(b, hasher, tag, span);
+                    self.hash_word(b, state, tag, span);
                     for (index, field) in arm.payload.iter().enumerate() {
                         let payload = value.clone().variant_payload(arm.case.tag, index);
-                        self.emit_hash_value(b, hasher, Operand::Copy(payload), field, None, span);
+                        self.emit_hash_value(b, state, Operand::Copy(payload), field, None, span);
                     }
                     b.goto(done, span);
                 }
@@ -151,7 +164,6 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             _ => self.emit_internal_error("unsupported type for Hashable synthesis", span),
         }
-        b.return_value(Operand::const_void(), span);
     }
 
     pub(super) fn emit_synth_debug(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {

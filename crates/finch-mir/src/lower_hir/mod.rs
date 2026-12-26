@@ -137,6 +137,9 @@ pub(crate) struct LowerCtx<'pkg> {
     pub mono_funcs: HashMap<MonoKey, FuncId>,
     pub worklist: VecDeque<PendingMono>,
     pending_keys: VecDeque<(MirType, Ty)>,
+    /// See [`Self::hash_step`].
+    hash_steps: HashMap<Ty, FuncId>,
+    pending_hash_steps: VecDeque<(FuncId, Ty)>,
     /// Keys whose hashing and equality never run handwritten code.
     derived_keys: HashSet<MirType>,
     pub witness_cache: HashMap<(Vec<DefId>, Ty), WitnessTableId>,
@@ -248,6 +251,8 @@ impl<'pkg> LowerCtx<'pkg> {
             mono_funcs: HashMap::new(),
             worklist: VecDeque::new(),
             pending_keys: VecDeque::new(),
+            hash_steps: HashMap::new(),
+            pending_hash_steps: VecDeque::new(),
             derived_keys: HashSet::new(),
             witness_cache: HashMap::new(),
             next_synthetic_id: 0,
@@ -384,8 +389,14 @@ pub fn lower_typed_package(
     // 1. Enqueue roots (main or @Test harness) and all reachable functions/methods/witnesses.
     ctx.lower_roots();
     ctx.drain_worklist();
-    while let Some((mir_ty, ty)) = ctx.pending_keys.pop_front() {
-        ctx.lower_key_callbacks(mir_ty, &ty);
+    loop {
+        if let Some((mir_ty, ty)) = ctx.pending_keys.pop_front() {
+            ctx.lower_key_callbacks(mir_ty, &ty);
+        } else if let Some((step, ty)) = ctx.pending_hash_steps.pop_front() {
+            ctx.lower_hash_step(step, &ty);
+        } else {
+            break;
+        }
         ctx.drain_worklist();
     }
 

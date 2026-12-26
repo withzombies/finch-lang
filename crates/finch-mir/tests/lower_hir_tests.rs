@@ -2960,6 +2960,55 @@ func main() {
     assert!(!body.contains("RcInc("), "{dump}");
 }
 
+/// Every search, insertion and growth of a table hashes keys. If no code of the
+/// program takes part, that needs no `Hasher`, no count and no call.
+#[test]
+fn generated_keys_are_hashed_and_compared_without_an_object() {
+    let src = r#"
+struct Place: Equatable, Hashable { let table: String  let row: Int }
+enum Mark: Equatable, Hashable { case none  case at(Int, String) }
+func main() {
+    print(Set<Place>().inserting(Place(table: "birds", row: 1)).count)
+    print(Set<Mark>().inserting(.at(1, "wren")).inserting(.none).count)
+}
+"#;
+    let (m, dump) = lower_ok(src);
+    let callbacks: Vec<_> = m
+        .functions
+        .iter()
+        .filter(|f| f.symbol.starts_with("__finch_key_"))
+        .collect();
+    assert_eq!(callbacks.len(), 4, "{dump}");
+    for callback in callbacks {
+        let name = &callback.symbol;
+        for stmt in callback.blocks.iter().flat_map(|block| &block.statements) {
+            let allowed = matches!(
+                stmt.kind,
+                StatementKind::Assign { .. }
+                    | StatementKind::StorageLive(_)
+                    | StatementKind::StorageDead(_)
+            );
+            assert!(allowed, "{name}: {:?}", stmt.kind);
+            if let StatementKind::Assign { value, .. } = &stmt.kind {
+                assert!(
+                    !matches!(value, finch_mir::Rvalue::AllocClass { .. }),
+                    "{name}"
+                );
+            }
+        }
+        let direct = callback.blocks.iter().any(|block| {
+            matches!(
+                block.terminator.as_ref().map(|end| &end.kind),
+                Some(TerminatorKind::Call {
+                    callee: MirCallee::Direct(_),
+                    ..
+                })
+            )
+        });
+        assert!(!direct, "{name}: {dump}");
+    }
+}
+
 /// A callback has no source of its own. If the runtime has to stop the program
 /// in one, the message names the `==` or `hash` that the callback called.
 #[test]

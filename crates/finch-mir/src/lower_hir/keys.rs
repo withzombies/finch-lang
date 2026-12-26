@@ -12,8 +12,7 @@ use finch_sema::{DefId, Ty, WellKnown};
 
 use super::LowerCtx;
 use crate::ir::{
-    FuncId, LocalId, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue,
-    TerminatorKind,
+    FuncId, LocalId, MirCallee, MirFunction, MirModule, MirType, Operand, Place, TerminatorKind,
 };
 
 fn empty(module: &MirModule, ty: &MirType) -> bool {
@@ -124,19 +123,29 @@ impl LowerCtx<'_> {
         let span = Span::DUMMY;
         let mut b = self.take_builder(id);
         b.func_mut().is_cancellable = false;
-        // The runtime lends each slot for the call. Establish the ordinary
-        // owned-parameter convention before generated ARC handles releases.
         let left = LocalId::new(1);
         let right = LocalId::new(2);
+        let slots = if hash { &[left][..] } else { &[left, right] };
+        // Without code of the program, nothing here can wait, be cancelled or
+        // give up an owner.
+        let quiet = foreign_key(ty, self).is_none();
+        // The runtime lends each slot for the call. Code of the program follows
+        // the ordinary convention, in which a function owns its parameters.
         if b.func().locals[left.index()].ty.needs_arc(&self.module) {
-            b.rc_inc(left, span);
-            if !hash {
-                b.rc_inc(right, span);
+            for &slot in slots {
+                if quiet {
+                    b.func_mut().locals[slot.index()].is_borrowed = true;
+                } else {
+                    b.rc_inc(slot, span);
+                }
             }
         }
         // The operation that calls this cannot stop halfway. Let what comes
         // from outside wait, but not a scope or a time limit in the user's code.
-        b.set_key_callback(true, span);
+        if !quiet {
+            b.set_key_callback(true, span);
+        }
+        let key = Place::local(left).field(0);
         let value = if zero {
             if hash {
                 Operand::copy_local(right)
@@ -144,30 +153,31 @@ impl LowerCtx<'_> {
                 Operand::const_bool(true)
             }
         } else if hash {
-            let cid = self.ensure_hasher_class();
-            let hasher = b.compute(
-                MirType::Class(cid),
-                Rvalue::AllocClass {
-                    class_id: cid,
-                    fields: vec![Operand::copy_local(right)],
-                },
-                span,
-            );
-            self.emit_hash_value(&mut b, hasher, Operand::field(left, 0), ty, None, span);
-            self.hash_word(&mut b, hasher, Operand::copy_local(LocalId::new(3)), span);
-            Operand::Copy(Place::local(hasher).class_field(0))
+            let state = b.save(Operand::copy_local(right), MirType::u64(), span);
+            let state = Place::local(state);
+            if quiet && self.has_generated(ty, WellKnown::Hashable) {
+                self.emit_hash_fields(&mut b, &state, key, ty, span);
+            } else {
+                self.emit_hash_value(&mut b, &state, Operand::Copy(key), ty, None, span);
+            }
+            let seed = Operand::copy_local(LocalId::new(3));
+            self.hash_word(&mut b, &state, seed, span);
+            Operand::Copy(state)
         } else {
-            Operand::move_local(self.emit_value_equals(
-                &mut b,
-                Place::local(left).field(0),
-                Place::local(right).field(0),
-                ty,
-                None,
-                span,
-            ))
+            let other = Place::local(right).field(0);
+            let equal = if quiet && self.has_generated(ty, WellKnown::Equatable) {
+                let equal = b.new_temp(MirType::Bool, Some("eq".into()), span);
+                self.compare_values(&mut b, key, other, ty, None, equal, span);
+                equal
+            } else {
+                self.emit_value_equals(&mut b, key, other, ty, None, span)
+            };
+            Operand::move_local(equal)
         };
         b.set(LocalId::RETURN_PLACE, value, span);
-        b.set_key_callback(false, span);
+        if !quiet {
+            b.set_key_callback(false, span);
+        }
         b.ret(span);
         let mut callback = b.finish();
         self.locate_key_calls(&mut callback);

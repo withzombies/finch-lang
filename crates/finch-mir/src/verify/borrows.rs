@@ -27,8 +27,9 @@ type State = BTreeMap<LocalId, BTreeSet<LocalId>>;
 /// closure lends the receiver or the environment, and hands over the rest.
 pub(super) fn check_entries(module: &MirModule, report: &mut Reporter<'_>) {
     let hooks = module.classes.iter().filter_map(|c| c.drop_fn.as_ref());
-    let keys = module.key_callbacks.values().flat_map(|(a, b)| [a, b]);
-    let mut pointers: BTreeSet<_> = hooks.chain(keys).copied().collect();
+    // The runtime lends the keys that it hashes and compares. A callback that
+    // owns its parameters takes a claim of its own first.
+    let mut pointers: BTreeSet<_> = hooks.copied().collect();
     pointers.extend(module.entry_fn);
     let mut point = |op: &Operand| {
         if let Operand::Const(MirConst::FnPtr(id)) = op {

@@ -11,6 +11,7 @@ use finch_sema::updates::{Operands, UpdateKind};
 use finch_sema::{DefId, HirExpr, Ty, WellKnown};
 
 use super::fn_lower::FnLowerer;
+use super::hashing::hasher_state;
 use super::search::Search;
 use crate::ir::{
     BinaryOp, BlockId, ClassId, LocalId, LocalKind, MirConst, MirType, Operand, Place, Rvalue,
@@ -219,7 +220,7 @@ impl FnLowerer<'_, '_> {
                 let class = self.ctx.ensure_hasher_class();
                 let hasher = self.b.save(value, MirType::Class(class), span);
                 // Without the keyed hash, a program could work out the seed.
-                let state = vec![Operand::Copy(Place::local(hasher).class_field(0))];
+                let state = vec![Operand::Copy(hasher_state(hasher))];
                 let word = self
                     .b
                     .runtime_value(RT_HASH_WORD, state, MirType::u64(), span);
@@ -369,9 +370,10 @@ impl FnLowerer<'_, '_> {
     fn hash_into(&mut self, hasher: Operand, value: Operand, ty: &Ty, span: Span) {
         let class = self.ctx.ensure_hasher_class();
         let hasher = self.b.save(hasher, MirType::Class(class), span);
+        let state = hasher_state(hasher);
         let cancel = self.cleanup_edge(span);
         self.ctx
-            .emit_hash_value(&mut self.b, hasher, value, ty, cancel, span);
+            .emit_hash_value(&mut self.b, &state, value, ty, cancel, span);
     }
 
     /// `T.zero()` of a type that has one.
