@@ -121,7 +121,8 @@ pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> Map<K, [T]> {
     return groups
 }
 
-/// Inverts `map` by collecting all keys that mapped to each value into `[K]`.
+/// Inverts `map` by collecting all keys that mapped to each value into `[K]`,
+/// in no particular order.
 pub func invertMap<K: Hashable, V: Hashable>(_ map: Map<K, V>) -> Map<V, [K]> {
     var inverted: Map<V, [K]> = [:]
     for k in map.keys() {

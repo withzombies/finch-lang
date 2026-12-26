@@ -192,9 +192,14 @@ Task-local opaque hash accumulator (not `Send`). Construct a fresh accumulator d
 
 | Member | Signature | Description |
 | :--- | :--- | :--- |
-| `Hasher()` | `Hasher() -> Hasher` | Constructs a fresh task-local `Hasher` accumulator. |
+| `Hasher()` | `Hasher() -> Hasher` | Constructs a fresh task-local `Hasher` accumulator with the seed of this program. |
 | `combine` | `func combine<T: Hashable>(_ value: T) -> Void` | Mixes `value` into the running hash state. |
-| `finish` | `func finish() -> Int` | Finalizes and returns the 64-bit hash digest. |
+| `finish` | `func finish() -> Int` | Returns the 64-bit hash. It is the same for equal values within one run. |
+
+Do not store or send the result, and do not compare it with one from another
+run. It depends on the [hash seed](../strings-and-collections.md#make-ordering-explicit),
+which is random at each start of a release build. For a value that stays the
+same, use [`hash.XxHash64` or `hash.sha256`](security-and-text.md).
 
 ```finch
 struct UserId: Equatable {

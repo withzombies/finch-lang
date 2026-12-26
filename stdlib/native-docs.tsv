@@ -140,9 +140,9 @@ Float64.isSignNegative	Tests the sign bit, including on negative zero and NaNs.
 Float64.toBits	Returns the raw IEEE 754 binary64 bits, preserving signed zero and NaN payloads.
 Hashable	Defines how a value contributes to a hash. Equal values must hash alike.
 Hashable.hash	Feeds this value's equality-relevant parts into the supplied hasher.
-Hasher	A task-local accumulator for combining hashable values. The result depends on their order.
+Hasher	A task-local accumulator for combining hashable values. The result depends on their order and on the hash seed of the run.
 Hasher.combine	Mixes one hashable value into the running hash.
-Hasher.finish	Returns the accumulated hash as an `Int`.
+Hasher.finish	Returns the accumulated hash as an `Int`. Another run gives another result, so do not store it.
 IOError	Reports a closed handle, missing file, unsupported operation, exceeded limit or other I/O failure.
 IOError.case.closed	The resource is closed or the requested read reached the end of the connection.
 IOError.case.limitExceeded	The operation exceeded its allowed size.

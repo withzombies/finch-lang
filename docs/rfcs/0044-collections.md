@@ -1,6 +1,6 @@
 # RFC 0044: Collections with a purpose, beside small native ones
 
-**Status:** Accepted by Ryan on 26 December 2026. Nothing is built. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
+**Status:** Accepted by Ryan on 26 December 2026. Being built: step 2 is done on `wip/hash-order`. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
 
 ## Summary
 
@@ -427,7 +427,7 @@ A trait is split only if a real type has one half without the other. `Equatable`
 
 0. **Updates in place for library types,** and then the traits for `[]`, literals and `+`. Steps 3 to 6 wait for them, and what they say about native code is then looked at again.
 1. **Small additions:** `merging` with a rule, `Set.filter`, `min` and `max`. Remove `Stack`, `Counter`, `MultiMap` and the doubled functions. *Done.*
-2. **The changing order.** Early, because every later test then runs with it. Repair the tests that it breaks.
+2. **The changing order.** Early, because every later test then runs with it. Repair the tests that it breaks. *Done.* The rules are in the [guide](../../guide/src/strings-and-collections.md#make-ordering-explicit). `Hasher()` starts with the seed too, and a hash of several words mixes each of them well enough that chosen keys do not collide.
 3. **`Container`** and **`DefaultDict`** over the existing update of an entry. Then look at the single lookup.
 4. **`Deque`** with its native ring. Remove `Queue` and `mem.RingBuffer`, and tell the authors of `finch-wisps` which places can use it.
 5. **`OrderedDict` and `OrderedSet`.** The TOML module uses the first.

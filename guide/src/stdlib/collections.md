@@ -15,8 +15,8 @@ Finch makes collection ordering explicit:
 | Collection | Iteration Order | Notes |
 | :--- | :--- | :--- |
 | `Array<T>` (`[T]`) | Index order (`0..<count`) | Preserves exact insertion/index order. |
-| `Dictionary<K, V>` (`[K: V]`) | **Unordered** | Hash-table order; never rely on iteration order. |
-| `Set<T>` | **Unordered** | Hash-table order; sort with `.toArray().sorted()` when determinism is needed. |
+| `Dictionary<K, V>` (`[K: V]`) | **Unordered** | The order [changes from build to build](../strings-and-collections.md#make-ordering-explicit). |
+| `Set<T>` | **Unordered** | The same. Sort with `.toArray().sorted()` when the order counts. |
 | `Array.parMap` | **Completion order** | Workers deliver results as they finish; pass `limit:` to bound concurrency. |
 | `Array.parMapOrdered` | Index order (`0..<count`) | Workers run concurrently while preserving exact input index order. |
 
@@ -271,7 +271,7 @@ func main() {
 | `binarySearch` | `pub func binarySearch(_ sorted: [Int], target: Int) -> Int?` | Binary searches a sorted `[Int]`, returning the matching index or `nil`. |
 | `binarySearch` | `pub func binarySearch<T>(_ sorted: [T], target: T, by compare: (T, T) -> Ordering) -> Int?` | Generic binary search using a caller-supplied comparator returning `Ordering`. |
 | `groupBy` | `pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> Map<K, [T]>` | Groups elements into buckets keyed by `key(item)`. |
-| `invertMap` | `pub func invertMap<K: Hashable, V: Hashable>(_ map: Map<K, V>) -> Map<V, [K]>` | Inverts a map, collecting all keys that share each value into `[K]`. |
+| `invertMap` | `pub func invertMap<K: Hashable, V: Hashable>(_ map: Map<K, V>) -> Map<V, [K]>` | Inverts a map, collecting all keys that share each value into `[K]`, in no particular order. |
 | `frequencies` | `pub func frequencies<T: Hashable>(_ items: [T]) -> Map<T, Int>` | Counts occurrences of each unique element in `items`. |
 
 Count statuses across an array or a stream with the same predicate.

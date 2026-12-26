@@ -208,6 +208,10 @@ Details that commonly cost a compile:
 - The generated initializer of a public type is private to its module if a
   field without a default is private, and for every class and actor. Offer
   a `pub static func` or a function that builds it.
+- Dictionaries and sets have no order. It changes with every edit, and in a
+  release build with every start. Sort before you print, compare text or sign:
+  `set.toArray().sorted()`, `dict.keys().sorted()`. If a test fails only
+  sometimes, repeat it with the `FINCH_HASH_SEED=...` from its report.
 - Reading a dictionary gives an optional. An array index out of range traps.
   Use `first`, `last` or `slice` when unsure.
 - `range.lowerBound` and `range.upperBound` read the ends of `a...b` and `a..<b`.

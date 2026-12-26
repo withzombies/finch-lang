@@ -291,6 +291,42 @@ finchc test ports.finch
 
 In a multi-package workspace, each package's `@Test` functions run strictly inside their owning package (upstream library tests are never duplicated when testing downstream binaries).
 
+### Repeating a failure that depends on an order
+
+[Dictionaries and sets have no order](strings-and-collections.md#make-ordering-explicit).
+Each build of the tests has its own, made from the source, the profile and the
+target. Two runs of one build agree. After an edit, a test that relied on the
+order can start to fail:
+
+```finch
+func initials(_ people: [String: Int]) -> String {
+    people.keys().sorted().map { name in name.prefix(1) }.join("")
+}
+
+@Test
+func everyInitialAppears() {
+    // Without `sorted()` this passes only with some orders.
+    #expect(initials(["Ada": 1, "Lin": 2, "Ray": 3]) == "ALR")
+}
+```
+
+A failed run ends with the seed that repeats its order, also after you add a
+`print` or change the test:
+
+```text
+note: FINCH_HASH_SEED=9130664571188273127 repeats the order that dictionaries and sets had in this run
+```
+
+```sh
+FINCH_HASH_SEED=9130664571188273127 finch test everyInitialAppears
+```
+
+To look for such tests, run them with a few seeds:
+
+```sh
+for seed in 1 2 3 4 5; do FINCH_HASH_SEED=$seed finch test || break; done
+```
+
 ### Testing the standard library
 
 To test the library that ships with your compiler, use its public API.

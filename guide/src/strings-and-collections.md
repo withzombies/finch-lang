@@ -615,7 +615,35 @@ assert(left.contains(2))
 Finch follows a clear ordering contract across collections:
 
 - **`Array` preserves index order.** Iteration visits elements from `0` to `count - 1`.
-- **`Dictionary` / `Map` and `Set` iteration is unordered.** Never rely on hash iteration order for deterministic output, tests, or wire formats. Whenever you need a deterministic order, convert and sort explicitly — for example, `set.toArray().sorted()` or `dict.keys().sorted()`.
+- **`Dictionary` / `Map` and `Set` have no order.** Loops, `keys()`, `values()`, `toArray()`, `Debug` and JSON show the entries in an order that changes from build to build. Sort when the order counts, as in `set.toArray().sorted()` or `dict.keys().sorted()`.
+
+```finch
+func main() {
+    let birds = ["wren": 1, "owl": 2, "finch": 3]
+    // Another order after an edit, and in a release build at every start.
+    print(f"{birds.keys()!r}")
+    // Always the same.
+    for name in birds.keys().sorted() {
+        print(f"{name}: {birds.get(name, default: 0)}")
+    }
+}
+```
+
+The order comes from a hash seed. All dictionaries and sets of a program share
+it, but two equal ones can still differ, for example if one of them had more
+entries before.
+
+| Program | Seed |
+| --- | --- |
+| Release build | Random at each start. Nobody can choose keys, in JSON or a form, that all fall into one place and make a server slow |
+| Debug build, and tests in both profiles | Made from the source, the profile and the target. An edit gives another order, and the same build repeats itself |
+| Any program with `FINCH_HASH_SEED=17` in its environment | 17. A value that is not a whole number stops the program before `main` |
+
+A test that passes only with some orders can fail after an unrelated edit. The
+report then names the seed. See [repeating a failure](testing-formatting-and-editors.md#repeating-a-failure-that-depends-on-an-order).
+Compare sorted arrays, or compare the dictionaries themselves, since `==`
+ignores the order. Do not set the variable for a server, because its seed is
+then no longer a secret.
 
 For complete method tables, integer parsing and text utilities (`import strings`), and additional algorithms and a queue (`import collections`), see [UTF-8 Strings & Text](stdlib/strings.md) and [Collections & Containers](stdlib/collections.md).
 
