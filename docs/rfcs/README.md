@@ -27,7 +27,7 @@ right where an old RFC differs.
 | [0042 Libraries are published with a git tag and chosen by version](0042-published-libraries.md) | Being built, all 6 stages are on `main` | Ryan answered 113 to 122 on 26 December 2026 and said "go". Done: checked versions, `version`, `tag` and `branch` in `[sources]`, the check for a moved tag, choosing the highest release that libraries need, `finch publish`, withdrawn releases, the comparison of public declarations, which warns and does not refuse yet, `replaces`, `finch vendor` and archives over https. Open: the checks that its Verification section marks. |
 | [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Accepted | Accepted by Ryan on 26 December 2026. Nothing is built. `appending(contentsOf:)` stays. |
 | [0044 Collections with a purpose, beside small native ones](0044-collections.md) | Accepted | Accepted by Ryan on 26 December 2026. Nothing is built. It follows the array operators above. The variants are library types over public traits. Updates in place for library types come first. |
-| [0045 Smaller traits that compose](0045-smaller-traits.md) | Accepted, one question open | Accepted by Ryan on 26 December 2026. Nothing is built. Every trait was looked at. A few should be split, five merged and six removed. [Question 147](questions.md) on the clock waits. |
+| [0045 Smaller traits that compose](0045-smaller-traits.md) | Accepted, one question open | Accepted by Ryan on 26 December 2026. Nothing is built. Every trait was looked at. A few should be split, five merged and six removed. [Question 153](questions.md) on the zone of the machine waits. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
