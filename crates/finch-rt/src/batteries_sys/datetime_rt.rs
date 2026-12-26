@@ -29,6 +29,13 @@ pub extern "C" fn rt_monotonic_micros() -> i64 {
     i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX)
 }
 
+/// Stop a program that makes a negative `time.Duration`.
+/// Finch declares a result, but this never returns.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_time_below_zero(number: i64) -> i64 {
+    crate::trap::below_zero(number)
+}
+
 /// Pure helper normalizing a POSIX `TZ` environment value (e.g. `":America/New_York"`,
 /// `"/usr/share/zoneinfo/Europe/London"`, or `"UTC"`) into a validated IANA name.
 pub(crate) fn normalize_tz_env_value(raw: &str) -> Option<&str> {

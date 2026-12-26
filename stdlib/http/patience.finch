@@ -104,6 +104,9 @@ func httpDeadline(_ limit: time.Duration, from begun: Int) -> Int {
     return if ms < 1_000_000_000_000 { begun + ms } else { Int.max }
 }
 
+// Zero once the end has passed, as when a read finished just after it.
+func httpTimeLeft(until end: Int) -> time.Duration { time.Duration.milliseconds((end - httpNowMs()).max(0)) }
+
 func http1GoAhead() -> [UInt8] { "HTTP/1.1 100 Continue\r\n\r\n".utf8.toArray() }
 
 // The sending side of a connection. The client has `limit` to take each piece.
@@ -226,7 +229,7 @@ impl RefusedClient {
     func drop(within total: time.Duration, idle: time.Duration) {
         let end = httpDeadline(total, from: httpNowMs())
         while true {
-            let left = time.Duration.milliseconds(end - httpNowMs())
+            let left = httpTimeLeft(until: end)
             if left.isZero() { return }
             let data: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(
                 if left.compare(to: idle) == .less { left } else { idle }

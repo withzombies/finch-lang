@@ -12,8 +12,41 @@ time zone. A calendar day can take 23 or 25 hours across a clock change.
 ## `Duration`
 
 `Duration` is an immutable, shareable value. Its read-only `millis` field
-counts whole milliseconds from zero through `Int.max`. The unit factories
-clamp negative input to zero. Multiplication and addition trap on overflow.
+counts whole milliseconds from zero through `Int.max`. A negative number of
+units is a mistake, and the program stops and names the line that made it:
+
+```text
+finch runtime trap: a time.Duration cannot be negative, but received -5. Write n.max(0) for at least zero at main.finch:4:5
+```
+
+The time left until a deadline is negative once the deadline has passed. A
+server must not stop then, so ask for at least zero:
+
+```finch
+import time
+
+func left(until deadline: Int, now: Int) -> Duration {
+    Duration.milliseconds((deadline - now).max(0))
+}
+
+func main() {
+    precondition(left(until: 500, now: 200) == Duration.milliseconds(300))
+    precondition(left(until: 500, now: 700).isZero())
+}
+```
+
+**Reject** a constant that is negative. The error `E0405` is at the number.
+
+```finch,compile_fail
+import tasks
+import time
+
+let pause = time.Duration.seconds(-1)
+
+func main() { tasks.sleep(pause) }
+```
+
+Multiplication and addition trap on overflow.
 For a delay read from a file, check the product before constructing it.
 
 ```finch
@@ -89,7 +122,7 @@ lists what each older call became.
 | Member | Signature | Description |
 | :--- | :--- | :--- |
 | `zero` | `pub static func zero() -> Duration` | Zero-length duration (`0 ms`). |
-| `milliseconds` | `pub static func milliseconds(_ ms: Int) -> Duration` | Creates a duration from milliseconds (clamped at `0` for negative values). |
+| `milliseconds` | `pub static func milliseconds(_ ms: Int) -> Duration` | Creates a duration from milliseconds. A negative number stops the program, here and in the other units. |
 | `seconds` | `pub static func seconds(_ secs: Int) -> Duration` | Creates a duration from whole seconds (`secs * 1_000 ms`). |
 | `minutes` | `pub static func minutes(_ mins: Int) -> Duration` | Creates a duration from whole minutes (`mins * 60_000 ms`). |
 | `hours` | `pub static func hours(_ hrs: Int) -> Duration` | Creates a duration from whole hours (`hrs * 3_600_000 ms`). |
@@ -104,7 +137,7 @@ lists what each older call became.
 | `adding` | `pub func adding(_ other: Duration) -> Duration` | Sum of two durations. `a + b` calls it. |
 | `subtracting` | `pub func subtracting(_ other: Duration) -> Duration` | Difference of two durations. `a - b` calls it. Stops the program if `other` is longer, as the subtraction of a `UInt` does. |
 | `subtractingClamped` | `pub func subtractingClamped(_ other: Duration) -> Duration` | Difference clamped at `Duration.zero` (never negative). |
-| `scaled` | `pub func scaled(by factor: Int) -> Duration` | Multiplies the duration by a non-negative integer factor (`Duration.zero` if `factor <= 0`). |
+| `scaled` | `pub func scaled(by factor: Int) -> Duration` | Multiplies the duration by `factor`. A negative factor stops the program. |
 | `compare` | `func compare(to other: Duration) -> Ordering` | `Comparable` conformance ordering shorter durations before longer ones. |
 
 `Duration` implements [`Additive`](../traits-and-generics.md#arithmetic-operators),

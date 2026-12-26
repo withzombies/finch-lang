@@ -320,7 +320,10 @@ impl Evaluator<'_> {
         let ConstValue::Int { value, kind } = self.value(count, level)? else {
             return refuse(count.span, "expected an integer constant");
         };
-        let millis = value.max(0).checked_mul(unit);
+        if value < 0 {
+            return refuse(count.span, "a duration cannot be negative");
+        }
+        let millis = value.checked_mul(unit);
         let Some(value) = millis.filter(|millis| kind.fits_i128(*millis)) else {
             return refuse(span, "the duration does not fit in milliseconds");
         };

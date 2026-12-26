@@ -127,19 +127,18 @@ func aRequestWithoutTimeLeftIsNotSentAndNilHasNoLimit() {
     mock.onAny("*", outcome: .respond(Response.ok("ready")))
     let client = clientWithTransport(mock)
     let request = Request.get("https://test/late")
-    for late in [request.withTimeout(time.Duration.zero), request.withTimeout(time.Duration.milliseconds(-30))] {
-        #expect(client.send(late) == .err(.timeout))
-        let streamed: Result<Int, BodyError<IOError>> = client.withResponseBody(late) { head, _ in
-            .ok(head.status)
-        }
-        let expired = match streamed {
-            case .err(.request(.timeout)) => true
-            case _ => false
-        }
-        #expect(expired)
-        #expect(NativeHttpTransport().send(late) == .err(.timeout))
-        #expect(GreenHttp1Transport.direct().send(late) == .err(.timeout))
+    let late = request.withTimeout(time.Duration.zero)
+    #expect(client.send(late) == .err(.timeout))
+    let streamed: Result<Int, BodyError<IOError>> = client.withResponseBody(late) { head, _ in
+        .ok(head.status)
     }
+    let expired = match streamed {
+        case .err(.request(.timeout)) => true
+        case _ => false
+    }
+    #expect(expired)
+    #expect(NativeHttpTransport().send(late) == .err(.timeout))
+    #expect(GreenHttp1Transport.direct().send(late) == .err(.timeout))
     #expect(mock.requestCount() == 0)
     #expect(client.send(request.withoutTimeout()).isOk)
 }

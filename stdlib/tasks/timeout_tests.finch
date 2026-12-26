@@ -72,16 +72,13 @@ func aResultAndAnErrorNeedNotBeSend() {
 }
 
 @Test
-func aNegativeLimitSkipsTheBlock() {
+func aLimitOfZeroSkipsTheBlock() {
     var calls = 0
-    for limit in [0, -1, -30, Int.min] {
-        let result = tasks.withTimeout(time.Duration.milliseconds(limit)) { () -> Result<Int, Never> in
-            calls += 1
-            return .ok(1)
-        }
-        #expect(result == .err(.expired))
+    let result = tasks.withTimeout(time.Duration.zero) { () -> Result<Int, Never> in
+        calls += 1
+        return .ok(1)
     }
-    #expect(calls == 0)
+    #expect(result == .err(.expired) && calls == 0)
 }
 
 class Drops { let count: Atomic<Int> = Atomic(0) }

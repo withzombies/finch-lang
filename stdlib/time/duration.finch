@@ -1,5 +1,6 @@
-// Represent a nonnegative interval in milliseconds. Use a `Duration` factory to check
-// a value before converting it to the stored unit.
+// Represent a nonnegative interval in milliseconds. A negative number of units stops the
+// program. Write `(end - now).max(0)` for a difference that can be negative, such as the
+// time left until a deadline.
 //
 // ```finch
 // import time
@@ -26,37 +27,17 @@ impl Duration {
     /// No time at all (`0ms`).
     pub static let zero = Duration.milliseconds(0)
 
-    /// Constructs a duration from `ms` milliseconds (clamping negative inputs to `0`).
-    pub static func milliseconds(_ ms: Int) -> Duration {
-        if ms <= 0 {
-            return Duration(millis: 0)
-        }
-        return Duration(millis: ms)
-    }
+    /// Constructs a duration from `ms` milliseconds. A negative number stops the program.
+    pub static func milliseconds(_ ms: Int) -> Duration { Duration(millis: notNegative(ms)) }
 
-    /// Constructs a duration from `secs` whole seconds (clamping negative inputs to `0`).
-    pub static func seconds(_ secs: Int) -> Duration {
-        if secs <= 0 {
-            return Duration(millis: 0)
-        }
-        return Duration(millis: secs * 1000)
-    }
+    /// Constructs a duration from `secs` whole seconds. A negative number stops the program.
+    pub static func seconds(_ secs: Int) -> Duration { Duration(millis: notNegative(secs) * 1000) }
 
-    /// Constructs a duration from `mins` whole minutes (clamping negative inputs to `0`).
-    pub static func minutes(_ mins: Int) -> Duration {
-        if mins <= 0 {
-            return Duration(millis: 0)
-        }
-        return Duration(millis: mins * 60_000)
-    }
+    /// Constructs a duration from `mins` whole minutes. A negative number stops the program.
+    pub static func minutes(_ mins: Int) -> Duration { Duration(millis: notNegative(mins) * 60_000) }
 
-    /// Constructs a duration from `hrs` whole hours (clamping negative inputs to `0`).
-    pub static func hours(_ hrs: Int) -> Duration {
-        if hrs <= 0 {
-            return Duration(millis: 0)
-        }
-        return Duration(millis: hrs * 3_600_000)
-    }
+    /// Constructs a duration from `hrs` whole hours. A negative number stops the program.
+    pub static func hours(_ hrs: Int) -> Duration { Duration(millis: notNegative(hrs) * 3_600_000) }
 
     /// Returns `true` when this duration represents `0ms`.
     pub func isZero() -> Bool {
@@ -94,13 +75,8 @@ impl Duration {
         return Duration(millis: self.millis - other.millis)
     }
 
-    /// Multiplies this duration by a non-negative integer `factor` (clamping negative factors to `0`).
-    pub func scaled(by factor: Int) -> Duration {
-        if factor <= 0 {
-            return Duration.zero
-        }
-        return Duration(millis: self.millis * factor)
-    }
+    /// Multiplies this duration by `factor`. A negative factor stops the program.
+    pub func scaled(by factor: Int) -> Duration { Duration(millis: self.millis * notNegative(factor)) }
 
     // Only this module can construct the stored representation. Callers use
     // unit factories, and decoders must validate the wire value first.
@@ -120,6 +96,9 @@ impl Additive for Duration {
         self.subtracting(other)
     }
 }
+
+// The runtime prints the number and the line of the program, and stops it.
+func notNegative(_ number: Int) -> Int { if number < 0 { rt_time_below_zero(number) } else { number } }
 
 impl Decode for Duration {
     static func decode<D: Decoder>(from decoder: D) -> Result<Duration, DecodeError> {
@@ -165,12 +144,12 @@ func durationUnitConstructors() {
     #expect(Duration.hours(1).asSeconds() == 3600)
 }
 
+// `trap_messages.rs` has the negative numbers, since each of them stops the program.
 @Test
-func durationNegativeInputsClampToZero() {
-    #expect(Duration.milliseconds(-10).isZero())
-    #expect(Duration.seconds(-2).isZero())
-    #expect(Duration.minutes(-1).isZero())
-    #expect(Duration.hours(-5).isZero())
+func durationOfZeroUnitsIsZero() {
+    #expect(Duration.milliseconds(0).isZero() && Duration.seconds(0).isZero())
+    #expect(Duration.minutes(0).isZero() && Duration.hours(0).isZero())
+    #expect(Duration.milliseconds((3 - 5).max(0)).isZero())
 }
 
 @Test
@@ -221,7 +200,7 @@ func durationScaledByFactor() {
     let base = Duration.milliseconds(250)
     #expect(base.scaled(by: 4).asMilliseconds() == 1000)
     #expect(base.scaled(by: 0).isZero())
-    #expect(base.scaled(by: -3).isZero())
+    #expect(Duration.zero.scaled(by: 3).isZero())
 }
 
 @Test

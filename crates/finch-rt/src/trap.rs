@@ -91,7 +91,10 @@ pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
 }
 
 /// The mistake shows inside the library, so name the line of the program.
-fn in_program(message: &str, caller: Option<crate::sched::traps::Caller<'static>>) -> ! {
+fn in_program(
+    message: impl std::fmt::Display,
+    caller: Option<crate::sched::traps::Caller<'static>>,
+) -> ! {
     use std::io::Write;
     let mut error = std::io::stderr().lock();
     let _ = write!(error, "finch runtime trap: {message}");
@@ -109,6 +112,18 @@ fn in_program(message: &str, caller: Option<crate::sched::traps::Caller<'static>
 pub(crate) fn nested_update() -> ! {
     in_program(
         "a tasks.Combinable was used inside its own update. Use the value that the update receives",
+        crate::sched::traps::caller(),
+    )
+}
+
+/// A negative number of units, or a negative factor.
+#[cold]
+#[inline(never)]
+pub(crate) fn below_zero(number: i64) -> ! {
+    in_program(
+        format_args!(
+            "a time.Duration cannot be negative, but received {number}. Write n.max(0) for at least zero"
+        ),
         crate::sched::traps::caller(),
     )
 }

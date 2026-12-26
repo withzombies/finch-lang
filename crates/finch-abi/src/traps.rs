@@ -62,8 +62,12 @@ pub const LIBRARY_CALL: u32 = 12;
 /// Where the standard library lives in the names of its source files.
 pub const LIBRARY_DIR: &str = "stdlib/";
 /// Library files whose callers list their return addresses: the turns of a
-/// key, and `Combinable`.
-pub const NAMES_PROGRAM: [&str; 2] = ["stdlib/sync/", "stdlib/tasks/tasks.finch"];
+/// key, `Combinable` and the factories of `Duration`.
+pub const NAMES_PROGRAM: [&str; 3] = [
+    "stdlib/sync/",
+    "stdlib/tasks/tasks.finch",
+    "stdlib/time/duration.finch",
+];
 /// Tasks wait here for a key, of a `Cache` and of a `ConcurrentMap`. A mutex in
 /// these files is locked twice only by a closure that needs the key it is
 /// working on.
@@ -71,7 +75,7 @@ pub const KEY_FILES: [&str; 2] = ["stdlib/sync/cache.finch", "stdlib/sync/concur
 
 /// Runtime functions that name their caller's line in a message. The last
 /// three can warn about endlessly nested tasks. The others stop the program.
-pub const CALLS: [&str; 13] = [
+pub const CALLS: [&str; 14] = [
     crate::symbols::RT_ARRAY_GET,
     crate::symbols::RT_ARRAY_SET,
     crate::symbols::RT_SEMAPHORE_NEW,
@@ -82,6 +86,7 @@ pub const CALLS: [&str; 13] = [
     crate::symbols::RT_HELD_CANCEL,
     "rt_string_byte_at",
     "rt_task_nested_update",
+    "rt_time_below_zero",
     "rt_scope_spawn_closure_void",
     "rt_scope_claim_next",
     "rt_par_spawn_owned",

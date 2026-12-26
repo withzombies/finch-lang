@@ -480,3 +480,10 @@ func aSecondRequestOnTheConnectionIsNotAnswered() {
     }
     #expect(passed)
 }
+
+// A server drops the rest of a body until a deadline. It has to go on when that has passed.
+@Test
+func noTimeIsLeftAfterADeadline() {
+    #expect(httpTimeLeft(until: httpNowMs() - 5_000).isZero())
+    #expect(httpTimeLeft(until: httpNowMs() + 60_000) > ms(50_000))
+}

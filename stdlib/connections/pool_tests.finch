@@ -462,3 +462,10 @@ func poolOfABlockDoesNotCloseThePool() {
     pool.close()
     #expect(idOf(pool) == .err(.problem(.closed)))
 }
+
+// A full pool reads the clock and then what each borrower does. One of them can begin after that.
+@Test
+func aBorrowerThatBeganAfterTheReadingHasWaitedForNoTime() {
+    #expect(between(9_000_000, 2_000_000).isZero())
+    #expect(between(2_000_000, 9_000_000) == time.Duration.seconds(7))
+}

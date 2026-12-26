@@ -326,8 +326,9 @@ func answers<E: Send>(_ ask: () -> Result<Void, E>) -> Bool {
     tasks.withTimeout(checkLimit, ask).isOk
 }
 
-// The time between two readings of the monotonic clock, in whole milliseconds.
-func between(_ start: Int, _ end: Int) -> time.Duration { time.Duration.milliseconds((end - start) / 1000) }
+// The time between two readings of the monotonic clock, in whole milliseconds. Zero if
+// another task has read `start` after `end`.
+func between(_ start: Int, _ end: Int) -> time.Duration { time.Duration.milliseconds(((end - start) / 1000).max(0)) }
 
 /// The problem of a task that waited in vain. `behind` has what each holder does and for
 /// how long. The pool uses this, and a driver with a queue of its own can too.

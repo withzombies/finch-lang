@@ -279,3 +279,57 @@ fn a_nested_update_of_a_combinable_always_says_what_is_wrong() {
         }
     }
 }
+
+const BELOW_ZERO: &str = r#"import process
+import time
+
+func left(until deadline: Int, now: Int) -> time.Duration {
+    time.Duration.milliseconds(deadline - now)
+}
+
+func main() {
+    let n = 2 - process.args().count * 7
+    match process.args().last ?? "" {
+        case "milliseconds" => print(time.Duration.milliseconds(n))
+        case "seconds" => print(time.Duration.seconds(n))
+        case "minutes" => print(time.Duration.minutes(n))
+        case "hours" => print(time.Duration.hours(n))
+        case "scaled" => print(time.Duration.seconds(1).scaled(by: n))
+        case "deadline" => print(left(until: 1, now: 6))
+        case _ => print(time.Duration.milliseconds(n.max(0)))
+    }
+}
+"#;
+
+#[test]
+fn a_negative_duration_names_the_line_of_the_program() {
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("below_zero", BELOW_ZERO, release);
+        let run = |flag: &str| {
+            let mut command = Command::new(&bin);
+            command.arg(flag).current_dir(dir.path());
+            common::run_bounded(&mut command, Duration::from_secs(10))
+        };
+        for (flag, place) in [
+            ("milliseconds", "11:38"),
+            ("seconds", "12:33"),
+            ("minutes", "13:33"),
+            ("hours", "14:31"),
+            ("scaled", "15:32"),
+            ("deadline", "5:5"),
+        ] {
+            let out = run(flag);
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                error.starts_with(
+                    "finch runtime trap: a time.Duration cannot be negative, but received -"
+                ) && error.contains(&format!(".finch:{place}"))
+                    && !error.contains("stdlib/"),
+                "{flag} release={release}: {error}"
+            );
+            assert!(!out.status.success() && out.stdout.is_empty(), "{flag}");
+        }
+        let out = run("at least zero");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "0ms\n");
+    }
+}

@@ -50,6 +50,21 @@ fn a_duration_that_is_no_constant_is_refused_where_one_is_needed() {
             "the duration does not fit in milliseconds",
         ],
     );
+    for call in [
+        "milliseconds(-1)",
+        "seconds(-1)",
+        "minutes(1 - 2)",
+        "hours(-1)",
+    ] {
+        rejects(
+            &format!("let back = time.Duration.{call}\n"),
+            &[
+                "E0405",
+                "durations.finch:3:",
+                "a duration cannot be negative",
+            ],
+        );
+    }
     rejects(
         "func now() -> Int { 1 }\nlet later = time.Duration.seconds(now())\n",
         &["E0405", "durations.finch:4:35"],

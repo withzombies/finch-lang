@@ -402,6 +402,7 @@ registry! {
     rt_task_nested_update ["tasks"] () -> Int, Cleanup;
     rt_signal_unregister ["process"] (Int) -> Bool, Cleanup;
     rt_monotonic_micros ["connections", "http", "log", "sqlite", "time", "trace"] () -> Int, Cleanup;
+    rt_time_below_zero ["time"] (Int) -> Int, Cleanup;
     rt_datetime_now_utc ["datetime"] () -> Bytes, Allocate;
     rt_sqlite_open ["sqlite"] (Text, Int) -> Bytes, Blocking;
     rt_sqlite_close ["sqlite"] (Int) -> Bytes, Release;
