@@ -2,82 +2,61 @@
 
 use super::*;
 
+/// Whether the program declares `def_id` and other modules can name it. The
+/// standard library and other packages are checked where they are built.
+fn is_exported_user_def(ctx: &SemaContext, def_id: DefId, module_id: ModuleId, vis: Vis) -> bool {
+    def_id.raw() >= WellKnown::FIRST_USER_DEF
+        && !ctx.external_module_ids.contains(&module_id)
+        && vis.is_pub()
+}
+
 /// Checks that public signatures do not expose module-private nominal types (`guide/src/modules-and-workspaces.md#directory-as-module-and-pub-visibility`).
 pub(super) fn check_visibility_leaks(ctx: &SemaContext, bag: &mut DiagnosticBag) {
     // Public functions & methods
     for f in ctx.funcs.values() {
-        if f.def_id.raw() < WellKnown::FIRST_USER_DEF
-            || ctx.external_module_ids.contains(&f.module_id)
-            || !f.vis.is_pub()
-            || f.kind == FuncKind::SynthesizedInit
-            || f.kind == FuncKind::SynthesizedCopy
-        {
-            continue;
-        }
         // Only check user-declared public methods/functions
-        if matches!(
-            f.kind,
-            FuncKind::Free | FuncKind::InherentMethod | FuncKind::StaticMethod | FuncKind::Init
-        ) {
-            // If method on a private type, skip (the type itself isn't exported)
-            if let Some(odef) = f.owner_def
-                && ctx.defs.get(&odef).is_some_and(|d| !d.vis.is_pub())
-            {
-                continue;
-            }
-            for p in &f.params {
-                check_ty_not_private(ctx, &p.ty, f.module_id, p.span, &f.name, bag);
-            }
-            check_ty_not_private(ctx, &f.ret_ty, f.module_id, f.span, &f.name, bag);
-        }
-    }
-
-    // Public struct fields & computed properties
-    for s in ctx.structs.values() {
-        if s.def_id.raw() < WellKnown::FIRST_USER_DEF
-            || ctx.external_module_ids.contains(&s.module_id)
-            || !s.vis.is_pub()
+        if !is_exported_user_def(ctx, f.def_id, f.module_id, f.vis)
+            || !matches!(
+                f.kind,
+                FuncKind::Free | FuncKind::InherentMethod | FuncKind::StaticMethod | FuncKind::Init
+            )
         {
             continue;
         }
-        for field in &s.fields {
-            if field.vis.is_pub() {
-                check_ty_not_private(ctx, &field.ty, s.module_id, field.span, &field.name, bag);
-            }
-        }
-        for cp in &s.computed_props {
-            if cp.vis.is_pub() {
-                check_ty_not_private(ctx, &cp.ty, s.module_id, cp.span, &cp.name, bag);
-            }
-        }
-    }
-
-    // Public class/actor fields & computed properties
-    for c in ctx.classes.values() {
-        if c.def_id.raw() < WellKnown::FIRST_USER_DEF
-            || ctx.external_module_ids.contains(&c.module_id)
-            || !c.vis.is_pub()
+        // If method on a private type, skip (the type itself isn't exported)
+        if let Some(odef) = f.owner_def
+            && ctx.defs.get(&odef).is_some_and(|d| !d.vis.is_pub())
         {
             continue;
         }
-        for field in &c.fields {
+        for p in &f.params {
+            check_ty_not_private(ctx, &p.ty, f.module_id, p.span, &f.name, bag);
+        }
+        check_ty_not_private(ctx, &f.ret_ty, f.module_id, f.span, &f.name, bag);
+    }
+
+    // Public fields & computed properties of a public struct, class or actor
+    let structs = ctx.structs.values().map(|s| (s.def_id, s.module_id, s.vis));
+    let classes = ctx.classes.values().map(|c| (c.def_id, c.module_id, c.vis));
+    for (def_id, module_id, vis) in structs.chain(classes) {
+        if !is_exported_user_def(ctx, def_id, module_id, vis) {
+            continue;
+        }
+        for field in ctx.stored_fields(def_id) {
             if field.vis.is_pub() {
-                check_ty_not_private(ctx, &field.ty, c.module_id, field.span, &field.name, bag);
+                check_ty_not_private(ctx, &field.ty, module_id, field.span, &field.name, bag);
             }
         }
-        for cp in &c.computed_props {
+        for cp in ctx.computed_properties(def_id) {
             if cp.vis.is_pub() {
-                check_ty_not_private(ctx, &cp.ty, c.module_id, cp.span, &cp.name, bag);
+                check_ty_not_private(ctx, &cp.ty, module_id, cp.span, &cp.name, bag);
             }
         }
     }
 
     // Public enum payloads
     for e in ctx.enums.values() {
-        if e.def_id.raw() < WellKnown::FIRST_USER_DEF
-            || ctx.external_module_ids.contains(&e.module_id)
-            || !e.vis.is_pub()
-        {
+        if !is_exported_user_def(ctx, e.def_id, e.module_id, e.vis) {
             continue;
         }
         for c in &e.cases {
@@ -89,21 +68,14 @@ pub(super) fn check_visibility_leaks(ctx: &SemaContext, bag: &mut DiagnosticBag)
 
     // Public type aliases
     for ta in ctx.type_aliases.values() {
-        if ta.def_id.raw() < WellKnown::FIRST_USER_DEF
-            || ctx.external_module_ids.contains(&ta.module_id)
-            || !ta.vis.is_pub()
-        {
-            continue;
+        if is_exported_user_def(ctx, ta.def_id, ta.module_id, ta.vis) {
+            check_ty_not_private(ctx, &ta.target, ta.module_id, ta.span, &ta.name, bag);
         }
-        check_ty_not_private(ctx, &ta.target, ta.module_id, ta.span, &ta.name, bag);
     }
 
     // Public trait method signatures
     for tr in ctx.traits.values() {
-        if tr.def_id.raw() < WellKnown::FIRST_USER_DEF
-            || ctx.external_module_ids.contains(&tr.module_id)
-            || !tr.vis.is_pub()
-        {
+        if !is_exported_user_def(ctx, tr.def_id, tr.module_id, tr.vis) {
             continue;
         }
         for &mid in &tr.methods {
@@ -121,10 +93,7 @@ pub(super) fn check_visibility_leaks(ctx: &SemaContext, bag: &mut DiagnosticBag)
     // (unannotated `pub let` / `pub static let` bindings are checked once their
     // initializer type is inferred).
     for ml in ctx.module_lets.values() {
-        if ml.def_id.raw() < WellKnown::FIRST_USER_DEF
-            || ctx.external_module_ids.contains(&ml.module_id)
-            || !ml.vis.is_pub()
-        {
+        if !is_exported_user_def(ctx, ml.def_id, ml.module_id, ml.vis) {
             continue;
         }
         if let Some(owner) = ml.owner
@@ -141,6 +110,8 @@ pub(super) fn check_visibility_leaks(ctx: &SemaContext, bag: &mut DiagnosticBag)
     }
 }
 
+/// Report each private type or trait of `decl_mod` that `ty` names anywhere,
+/// for the public declaration `decl_name` at `span`.
 pub(crate) fn check_ty_not_private(
     ctx: &SemaContext,
     ty: &Ty,
@@ -149,89 +120,26 @@ pub(crate) fn check_ty_not_private(
     decl_name: &str,
     bag: &mut DiagnosticBag,
 ) {
-    match ty {
-        Ty::Struct { def, args } | Ty::Class { def, args } | Ty::Enum { def, args } => {
-            if let Some(info) = ctx.defs.get(def)
-                && info.module_id == decl_mod
-                && !info.vis.is_pub()
-            {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "public declaration `{decl_name}` exposes private type `{}`",
-                        info.name
-                    ))
-                    .with_code("E0229")
-                    .with_primary_label(span, format!("exposes private type `{}`", info.name))
-                    .with_secondary_label(info.span, "declared private here"),
-                );
-            }
-            for a in args {
-                check_ty_not_private(ctx, a, decl_mod, span, decl_name, bag);
-            }
+    let mut check = |kind: &str, def: &DefId| {
+        if let Some(info) = ctx.defs.get(def)
+            && info.module_id == decl_mod
+            && !info.vis.is_pub()
+        {
+            let name = &info.name;
+            bag.emit(
+                Diagnostic::error(format!(
+                    "public declaration `{decl_name}` exposes private {kind} `{name}`"
+                ))
+                .with_code("E0229")
+                .with_primary_label(span, format!("exposes private {kind} `{name}`"))
+                .with_secondary_label(info.span, "declared private here"),
+            );
         }
-        Ty::Opaque { args, .. } => {
-            for a in args {
-                check_ty_not_private(ctx, a, decl_mod, span, decl_name, bag);
-            }
-        }
-        Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => {
-            check_ty_not_private(ctx, inner, decl_mod, span, decl_name, bag);
-        }
-        Ty::Dict(k, v) => {
-            check_ty_not_private(ctx, k, decl_mod, span, decl_name, bag);
-            check_ty_not_private(ctx, v, decl_mod, span, decl_name, bag);
-        }
-        Ty::Result { ok, err } => {
-            check_ty_not_private(ctx, ok, decl_mod, span, decl_name, bag);
-            check_ty_not_private(ctx, err, decl_mod, span, decl_name, bag);
-        }
-        Ty::Tuple(fields) => {
-            for f in fields {
-                check_ty_not_private(ctx, &f.ty, decl_mod, span, decl_name, bag);
-            }
-        }
-        Ty::Fn { params, ret, .. } => {
-            for p in params {
-                check_ty_not_private(ctx, p, decl_mod, span, decl_name, bag);
-            }
-            check_ty_not_private(ctx, ret, decl_mod, span, decl_name, bag);
-        }
-        Ty::AssocProj {
-            base, trait_def, ..
-        } => {
-            if let Some(info) = ctx.defs.get(trait_def)
-                && info.module_id == decl_mod
-                && !info.vis.is_pub()
-            {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "public declaration `{decl_name}` exposes private trait `{}`",
-                        info.name
-                    ))
-                    .with_code("E0229")
-                    .with_primary_label(span, format!("exposes private trait `{}`", info.name))
-                    .with_secondary_label(info.span, "declared private here"),
-                );
-            }
-            check_ty_not_private(ctx, base, decl_mod, span, decl_name, bag);
-        }
-        Ty::Existential { traits, .. } => {
-            for t in traits {
-                if let Some(info) = ctx.defs.get(t)
-                    && info.module_id == decl_mod
-                    && !info.vis.is_pub()
-                {
-                    bag.emit(
-                        Diagnostic::error(format!(
-                            "public declaration `{decl_name}` exposes private trait `{}`",
-                            info.name
-                        ))
-                        .with_code("E0229")
-                        .with_primary_label(span, format!("exposes private trait `{}`", info.name)),
-                    );
-                }
-            }
-        }
+    };
+    ty.visit_components(|part| match part {
+        Ty::Struct { def, .. } | Ty::Class { def, .. } | Ty::Enum { def, .. } => check("type", def),
+        Ty::AssocProj { trait_def, .. } => check("trait", trait_def),
+        Ty::Existential { traits, .. } => traits.iter().for_each(|def| check("trait", def)),
         _ => {}
-    }
+    });
 }

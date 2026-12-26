@@ -103,56 +103,140 @@ pub fn resolve_type_path_def(
     path: &Path,
     bag: &mut DiagnosticBag,
 ) -> Option<DefId> {
-    if path.segments.len() == 1 {
-        let name = &path.segments[0].name;
-        if let Some(&id) = ctx.modules.get(&mid).and_then(|m| m.types.get(name)) {
-            return Some(id);
+    let (last, prefix) = path.segments.split_last()?;
+    let module = ast::dotted(prefix);
+    let found = if prefix.is_empty() {
+        lookup_bare_type(ctx, mid, &last.name, path.span, path.span, bag)
+    } else {
+        lookup_qualified_type(ctx, mid, &module, &last.name, last.span, path.span, bag)
+    };
+    match found {
+        Ok(Some(def)) => Some(def),
+        Ok(None) => {
+            report_missing_type(ctx, mid, &module, last, path.span, bag);
+            None
         }
-        if let Some(&id) = ctx
-            .modules
-            .get(&ModuleId::PRELUDE)
-            .and_then(|m| m.types.get(name))
-        {
-            if !ctx.defs[&id].vis.is_pub() && !ctx.is_trusted_stdlib_module(mid) {
-                emit_private_prelude_type(name, id, path.span, bag);
-            } else if let Some(m) = ctx.modules.get_mut(&mid) {
-                m.consulted_prelude.insert(name.clone());
-            }
-            return Some(id);
+        Err(Reported) => None,
+    }
+}
+
+/// The lookup has said why the name gives no type.
+struct Reported;
+
+/// The type that a bare `name` means in `mid`: one of the module, of the
+/// prelude or of an imported standard module. Errors point `at` the name.
+/// The whole `used` path credits the import.
+fn lookup_bare_type(
+    ctx: &mut SemaContext,
+    mid: ModuleId,
+    name: &str,
+    at: Span,
+    used: Span,
+    bag: &mut DiagnosticBag,
+) -> Result<Option<DefId>, Reported> {
+    if let Some(&id) = ctx.modules.get(&mid).and_then(|m| m.types.get(name)) {
+        return Ok(Some(id));
+    }
+    if let Some(&id) = ctx
+        .modules
+        .get(&ModuleId::PRELUDE)
+        .and_then(|m| m.types.get(name))
+    {
+        if !ctx.defs[&id].vis.is_pub() && !ctx.is_trusted_stdlib_module(mid) {
+            emit_private_prelude_type(name, id, at, bag);
+        } else if let Some(m) = ctx.modules.get_mut(&mid) {
+            m.consulted_prelude.insert(name.to_owned());
         }
-        match ctx.lookup_imported_std_type(mid, name) {
-            Ok(Some(id)) => {
-                ctx.note_imported_type(mid, id, path.span);
-                return Some(id);
+        return Ok(Some(id));
+    }
+    match ctx.lookup_imported_std_type(mid, name) {
+        Ok(found) => {
+            if let Some(id) = found {
+                ctx.note_imported_type(mid, id, used);
             }
-            Err(matches) => {
-                let quals: Vec<String> = matches
-                    .iter()
-                    .map(|(m, _)| format!("`{m}.{name}`"))
-                    .collect();
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "ambiguous type `{name}`: imported from multiple standard modules ({})",
-                        quals.join(", ")
-                    ))
-                    .with_code("E0213")
-                    .with_primary_label(path.span, "ambiguous type name")
-                    .with_help(format!("qualify the type as {}", quals.join(" or "))),
-                );
-                return None;
-            }
-            Ok(None) => {}
+            Ok(found)
         }
+        Err(matches) => {
+            let quals: Vec<String> = matches
+                .iter()
+                .map(|(m, _)| format!("`{m}.{name}`"))
+                .collect();
+            bag.emit(
+                Diagnostic::error(format!(
+                    "ambiguous type `{name}`: imported from multiple standard modules ({})",
+                    quals.join(", ")
+                ))
+                .with_code("E0213")
+                .with_primary_label(at, "ambiguous type name")
+                .with_help(format!("qualify the type as {}", quals.join(" or "))),
+            );
+            Err(Reported)
+        }
+    }
+}
+
+/// The module that `prefix` names in `mid`: an import, by the name after its
+/// last dot or by its full name.
+fn imported_module(ctx: &SemaContext, mid: ModuleId, prefix: &str) -> Option<ModuleId> {
+    let scope = ctx.modules.get(&mid)?;
+    scope.imported_names.get(prefix).copied().or_else(|| {
+        let named = ctx.module_by_name.get(prefix).copied();
+        named.filter(|target| scope.imports.contains(target))
+    })
+}
+
+/// The type `name` of the imported module `prefix`, which another module can
+/// name only if it is `pub`. `None` if there is no such module or type.
+fn lookup_qualified_type(
+    ctx: &mut SemaContext,
+    mid: ModuleId,
+    prefix: &str,
+    name: &str,
+    at: Span,
+    used: Span,
+    bag: &mut DiagnosticBag,
+) -> Result<Option<DefId>, Reported> {
+    let Some(target) = imported_module(ctx, mid, prefix) else {
+        return Ok(None);
+    };
+    let Some(&id) = ctx.modules.get(&target).and_then(|m| m.types.get(name)) else {
+        return Ok(None);
+    };
+    ctx.note_import(mid, target, used);
+    if target != mid && !ctx.defs[&id].vis.is_pub() {
+        bag.emit(
+            Diagnostic::error(format!("type `{name}` is private to module `{prefix}`"))
+                .with_code("E0216")
+                .with_primary_label(at, "private type cannot be accessed here")
+                .with_secondary_label(ctx.defs[&id].span, "declared private here"),
+        );
+        return Err(Reported);
+    }
+    Ok(Some(id))
+}
+
+/// Say why `name`, or `prefix.name` if `prefix` is not empty, gives no type
+/// after both lookups found none.
+fn report_missing_type(
+    ctx: &mut SemaContext,
+    mid: ModuleId,
+    prefix: &str,
+    name: &ast::Ident,
+    span: Span,
+    bag: &mut DiagnosticBag,
+) {
+    if prefix.is_empty() {
+        let name = &name.name;
         if let Some(diag) = ctx
-            .test_file_item_error(mid, name, path.span)
-            .or_else(|| ctx.test_std_item_error(mid, name, path.span, true))
+            .test_file_item_error(mid, name, span)
+            .or_else(|| ctx.test_std_item_error(mid, name, span, true))
         {
             bag.emit(diag);
-            return None;
+            return;
         }
         let mut diag = Diagnostic::error(format!("cannot find type `{name}` in this scope"))
             .with_code("E0213")
-            .with_primary_label(path.span, "not found in scope");
+            .with_primary_label(span, "not found in scope");
         if let Some(hint) = hints::type_name(name) {
             diag = diag.with_help(hint);
         } else if let Some(mod_name) = crate::resolve::stdlib_import_suggestion(ctx, name, true) {
@@ -161,81 +245,36 @@ pub fn resolve_type_path_def(
             ));
         }
         bag.emit(diag);
-        return None;
+        return;
     }
 
-    // Qualified path: `module.Type` or `a.b.Type`
-    let type_seg = path.segments.last()?;
-    let mod_prefix = ast::dotted(&path.segments[..path.segments.len() - 1]);
-
-    let target_mid = ctx
-        .modules
-        .get(&mid)
-        .and_then(|m| m.imported_names.get(&mod_prefix).copied())
-        .or_else(|| {
-            // Also check full module name if imported
-            ctx.module_by_name.get(&mod_prefix).copied().filter(|tid| {
-                ctx.modules
-                    .get(&mid)
-                    .is_some_and(|m| m.imports.contains(tid))
-            })
-        });
-
-    let Some(target_mid) = target_mid else {
-        if let Some(diag) = ctx.test_import_error(mid, &mod_prefix, path.span) {
+    let Some(target) = imported_module(ctx, mid, prefix) else {
+        if let Some(diag) = ctx.test_import_error(mid, prefix, span) {
             bag.emit(diag);
-        } else if crate::module_loader::stdlib_module_id(&mod_prefix).is_some() {
+        } else if crate::module_loader::stdlib_module_id(prefix).is_some() {
             bag.emit(
-                Diagnostic::error(format!("module `{mod_prefix}` is not imported"))
+                Diagnostic::error(format!("module `{prefix}` is not imported"))
                     .with_code("E0214")
-                    .with_primary_label(
-                        path.span,
-                        format!("use of unimported module `{mod_prefix}`"),
-                    )
-                    .with_help(format!("add `import {mod_prefix}` at the top of this file")),
+                    .with_primary_label(span, format!("use of unimported module `{prefix}`"))
+                    .with_help(format!("add `import {prefix}` at the top of this file")),
             );
         } else {
             bag.emit(
-                Diagnostic::error(format!("cannot find module `{mod_prefix}`"))
+                Diagnostic::error(format!("cannot find module `{prefix}`"))
                     .with_code("E0214")
-                    .with_primary_label(path.span, "unknown module qualifier"),
+                    .with_primary_label(span, "unknown module qualifier"),
             );
         }
-        return None;
+        return;
     };
 
-    ctx.note_import(mid, target_mid, path.span);
-    let Some(&def_id) = ctx
-        .modules
-        .get(&target_mid)
-        .and_then(|m| m.types.get(&type_seg.name))
-    else {
-        let error = ctx.test_file_item_error(target_mid, &type_seg.name, type_seg.span);
-        bag.emit(error.unwrap_or_else(|| {
-            Diagnostic::error(format!(
-                "module `{mod_prefix}` has no type `{}`",
-                type_seg.name
-            ))
+    ctx.note_import(mid, target, span);
+    let error = ctx.test_file_item_error(target, &name.name, name.span);
+    bag.emit(error.unwrap_or_else(|| {
+        Diagnostic::error(format!("module `{prefix}` has no type `{}`", name.name))
             .with_code("E0215")
-            .with_primary_label(type_seg.span, "not found in module")
-        }));
-        return None;
-    };
-
-    if target_mid != mid && !ctx.defs[&def_id].vis.is_pub() {
-        bag.emit(
-            Diagnostic::error(format!(
-                "type `{}` is private to module `{mod_prefix}`",
-                type_seg.name
-            ))
-            .with_code("E0216")
-            .with_primary_label(type_seg.span, "private type cannot be accessed here")
-            .with_secondary_label(ctx.defs[&def_id].span, "declared private here"),
-        );
-        return None;
-    }
-
-    Some(def_id)
+            .with_primary_label(name.span, "not found in module")
+    }));
 }
 
 /// Resolves an AST [`TypeExpr`] to a semantic [`Ty`].
@@ -476,93 +515,35 @@ pub(super) fn resolve_type_path(
     // 4. Otherwise resolve as a nominal type path (possibly module-qualified like `geometry.Interval` or `Uuid.Id`)
     // and optional trailing associated projections (`Scores.Iter.Item`).
     // Try longest module-qualified prefix first.
+    let dotted = |prefix: &[ast::TypePathSegment]| {
+        let names: Vec<_> = prefix.iter().map(|s| s.name.name.as_str()).collect();
+        names.join(".")
+    };
     let mut resolved_def: Option<(DefId, usize)> = None;
-
-    // Check if segments[0..k] is `module.Type` or `Type`.
     for split in (1..=segments.len()).rev() {
-        let candidate_path = Path {
-            segments: segments[..split].iter().map(|s| s.name.clone()).collect(),
-            span,
+        let Some((last, prefix)) = segments[..split].split_last() else {
+            continue;
         };
-        if split == 1 {
-            let n = &segments[0].name.name;
-            if let Some(&id) = ctx.modules.get(&mid).and_then(|m| m.types.get(n)) {
-                resolved_def = Some((id, 1));
-                break;
-            }
-            if let Some(&id) = ctx
-                .modules
-                .get(&ModuleId::PRELUDE)
-                .and_then(|m| m.types.get(n))
-            {
-                if !ctx.defs[&id].vis.is_pub() && !ctx.is_trusted_stdlib_module(mid) {
-                    emit_private_prelude_type(n, id, segments[0].span, bag);
-                } else if let Some(m) = ctx.modules.get_mut(&mid) {
-                    m.consulted_prelude.insert(n.clone());
-                }
-                resolved_def = Some((id, 1));
-                break;
-            }
-            match ctx.lookup_imported_std_type(mid, n) {
-                Ok(Some(id)) => {
-                    ctx.note_imported_type(mid, id, span);
-                    resolved_def = Some((id, 1));
-                    break;
-                }
-                Err(matches) => {
-                    let quals: Vec<String> =
-                        matches.iter().map(|(m, _)| format!("`{m}.{n}`")).collect();
-                    bag.emit(
-                        Diagnostic::error(format!(
-                            "ambiguous type `{n}`: imported from multiple standard modules ({})",
-                            quals.join(", ")
-                        ))
-                        .with_code("E0213")
-                        .with_primary_label(segments[0].span, "ambiguous type name")
-                        .with_help(format!("qualify the type as {}", quals.join(" or "))),
-                    );
-                    return Ty::Error;
-                }
-                Ok(None) => {}
-            }
+        let name = &last.name.name;
+        let found = if prefix.is_empty() {
+            lookup_bare_type(ctx, mid, name, last.span, span, bag)
         } else {
-            let mod_prefix = ast::dotted(&candidate_path.segments[..split - 1]);
-            let target_mid = ctx
-                .modules
-                .get(&mid)
-                .and_then(|m| m.imported_names.get(&mod_prefix).copied());
-            if let Some(tmid) = target_mid
-                && let Some(&id) = ctx
-                    .modules
-                    .get(&tmid)
-                    .and_then(|m| m.types.get(&segments[split - 1].name.name))
-            {
-                if tmid != mid && !ctx.defs[&id].vis.is_pub() {
-                    bag.emit(
-                        Diagnostic::error(format!(
-                            "type `{}` is private to module `{mod_prefix}`",
-                            segments[split - 1].name.name
-                        ))
-                        .with_code("E0216")
-                        .with_primary_label(segments[split - 1].span, "private type")
-                        .with_secondary_label(ctx.defs[&id].span, "declared private here"),
-                    );
-                    return Ty::Error;
-                }
-                ctx.note_import(mid, tmid, span);
+            lookup_qualified_type(ctx, mid, &dotted(prefix), name, last.span, span, bag)
+        };
+        match found {
+            Ok(Some(id)) => {
                 resolved_def = Some((id, split));
                 break;
             }
+            Ok(None) => {}
+            Err(Reported) => return Ty::Error,
         }
     }
 
     let Some((def_id, consumed)) = resolved_def else {
-        // Re-run resolve_type_path_def to emit an accurate diagnostic.
-        let full_path = Path {
-            segments: segments.iter().map(|s| s.name.clone()).collect(),
-            span,
-        };
-        let _ = resolve_type_path_def(ctx, mid, &full_path, bag);
+        if let Some((last, prefix)) = segments.split_last() {
+            report_missing_type(ctx, mid, &dotted(prefix), &last.name, span, bag);
+        }
         return Ty::Error;
     };
 

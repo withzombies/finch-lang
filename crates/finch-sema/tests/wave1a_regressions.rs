@@ -531,6 +531,51 @@ pub let exportedService = Service<Secret>()
     );
 }
 
+#[test]
+fn a_leaked_private_trait_is_shown_where_it_is_declared() {
+    // Behind `any` and as the owner of an associated type, and inside
+    // another type as well as at the top.
+    for exposed in [
+        "pub func make() -> any Hidden { Plain() }",
+        "pub func all() -> [(any Hidden)?] { [] }",
+        "pub func first<T: Hidden>(_ value: T) -> T.Part { value.part() }",
+    ] {
+        let src = format!(
+            r#"
+trait Hidden {{
+    type Part
+    func part() -> Part
+}}
+struct Plain: Hidden {{
+    func part() -> Int {{ 1 }}
+}}
+{exposed}
+"#
+        );
+        let out = check_source("test.finch", &src);
+        let covers = |span: Span, text: &str| {
+            let (start, end) = (span.start.raw() as usize, span.end.raw() as usize);
+            src.get(start..end).is_some_and(|part| part.contains(text))
+        };
+        let diagnostics = out.diagnostics.diagnostics();
+        let leak = diagnostics.iter().find(|d| {
+            d.code.map(|c| c.as_str()) == Some("E0229")
+                && d.message.contains("exposes private trait `Hidden`")
+        });
+        let leak = leak.unwrap_or_else(|| panic!("no E0229 for `{exposed}`: {diagnostics:#?}"));
+        let has = |message: &str, text: &str| {
+            leak.labels
+                .iter()
+                .any(|l| l.message.as_deref() == Some(message) && covers(l.span, text))
+        };
+        assert!(
+            has("exposes private trait `Hidden`", "pub func"),
+            "{leak:#?}"
+        );
+        assert!(has("declared private here", "trait Hidden"), "{leak:#?}");
+    }
+}
+
 // ============================================================================
 // 4. `TypeFacts::can_transfer` Cache & Scoped Callback `BodyReader` Non-Escape
 // ============================================================================
