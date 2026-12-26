@@ -43,34 +43,13 @@ impl HexCodec {
 }
 
 impl ByteEncoding for HexCodec {
-    func encode(_ bytes: [UInt8]) -> String {
-        let digits = if self.uppercase { "0123456789ABCDEF" } else { "0123456789abcdef" }
-        var out: [UInt8] = []
-        for b in bytes {
-            let v = Int(b)
-            out = out.appending(digits.utf8[v >> 4])
-            out = out.appending(digits.utf8[v & 0x0F])
-        }
-        return String.fromUtf8(out) ?? ""
-    }
+    func encode(_ bytes: [UInt8]) -> String { rt_hex_encode(bytes, self.uppercase) }
 
     func decode(_ text: String) -> Result<[UInt8], EncodingError> {
-        let raw = text.utf8.toArray()
-        if raw.count % 2 != 0 {
-            return .err(.invalidLength(raw.count))
-        }
-        var out: [UInt8] = []
-        var idx = 0
-        while idx < raw.count {
-            guard let hi = hexNibble(raw[idx]) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx), idx))
-            }
-            guard let lo = hexNibble(raw[idx + 1]) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1), idx + 1))
-            }
-            out = out.appending(UInt8((hi << 4) | lo))
-            idx += 2
-        }
-        return .ok(out)
+        let count = text.utf8.count
+        if count % 2 != 0 { return .err(.invalidLength(count)) }
+        let (bytes, wrong) = rt_hex_decode(text)
+        if wrong >= 0 { return .err(.invalidCharacter(byteDisplayChar(text, at: wrong), wrong)) }
+        return .ok(bytes)
     }
 }

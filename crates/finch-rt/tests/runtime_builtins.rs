@@ -103,6 +103,8 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, i64) -> Owned; rt_text_previous_cluster);
     verify!((Borrow) -> u8; rt_text_valid_utf8);
     verify!((Borrow, FloatOut) -> u8; rt_text_parse_float64);
+    verify!((Borrow, u8) -> Owned; rt_hex_encode);
+    verify!((Borrow, BufferOut, IntOut) -> Void; rt_hex_decode);
     verify!(() -> i64; rt_keep_begin, rt_keep_end);
     verify!(() -> i64; rt_task_cores, rt_task_key, rt_task_nested_update, rt_task_remaining_ms);
     verify!((i64) -> u8; rt_signal_unregister, rt_task_pop, rt_text_valid_scalar);

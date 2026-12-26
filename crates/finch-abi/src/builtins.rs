@@ -249,6 +249,8 @@ registry! {
     rt_text_count_occurrences ["strings"] (Text, Text) -> Int, Allocate;
     rt_text_previous_cluster ["strings"] (Text, Int) -> Text, Allocate;
     rt_text_valid_utf8 ["encoding"] (Bytes) -> Bool, Allocate;
+    rt_hex_encode ["encoding"] (Bytes, Bool) -> Text, Allocate;
+    rt_hex_decode ["encoding"] (Text) -> Tuple(&[Bytes, Int]), Allocate;
     rt_text_decode ["strings"] (Bytes, Int, Bool, Bool) -> DECODED, Allocate;
     rt_text_decode_utf16 ["strings"] (Utf16Units) -> DECODED, Allocate;
     rt_text_decode_utf32 ["strings"] (Utf32Units) -> DECODED, Allocate;

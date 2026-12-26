@@ -11,6 +11,8 @@ pub use bytes_rt::rt_bytes_find;
 pub mod endian_rt;
 pub use endian_rt::*;
 pub mod format_rt;
+pub mod hex_rt;
+pub use hex_rt::*;
 pub mod term_rt;
 pub use term_rt::*;
 pub mod text_rt;
