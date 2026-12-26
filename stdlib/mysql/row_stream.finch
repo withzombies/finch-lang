@@ -192,7 +192,7 @@ func mysqlNextNumber(_ data: [UInt8], _ start: Int, _ end: Int, _ number: UInt8)
     var next = number
     while at < end {
         if data[at + 3] != next { return nil }
-        next = next &+ 1
+        next &+= 1
         at += 4 + MYSQL_PACKET_LIMIT
     }
     return .some(next)

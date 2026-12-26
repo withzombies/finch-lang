@@ -75,10 +75,10 @@ impl TlsClientConfig {
     pub func encodeWire() -> [UInt8] {
         var flags = 0
         if self.useWebpkiRoots {
-            flags = flags | 1
+            flags |= 1
         }
         if self.dangerAcceptInvalidCerts {
-            flags = flags | 2
+            flags |= 2
         }
         var out: [UInt8] = [UInt8(flags)]
         out = out.appending(contentsOf: tlsEncodeAlpnWire(self.alpnProtocols))

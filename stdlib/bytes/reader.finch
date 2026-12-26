@@ -288,7 +288,7 @@ impl ByteReader {
             if shift == UInt64(63) && byte > UInt8(1) {
                 return .err(.invalidVarint)
             }
-            result = result | (UInt64(byte & UInt8(0x7f)) << shift)
+            result |= UInt64(byte & UInt8(0x7f)) << shift
             if byte < UInt8(0x80) {
                 self.cursor = next
                 return .ok(result)

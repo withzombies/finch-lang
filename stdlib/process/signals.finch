@@ -51,7 +51,7 @@ pub func withSignalCancel<T, E>(
         if code < 1 || code >= 32 {
             return .err(.registration(.io(f"cannot install a listener for {signal}")))
         }
-        mask = mask | (1 << code)
+        mask |= 1 << code
     }
     let stop = tasks.Cancellation()
     return scoped(acquire: { registerSignalCancel(mask, stop) }) { registration in

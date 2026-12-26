@@ -43,7 +43,7 @@ pub func crc32Update(_ prior: UInt32, with data: [UInt8]) -> UInt32 {
     if data.isEmpty { return prior }
     var crc = prior ^ UInt32.max
     for b in data {
-        crc = crc ^ UInt32(b)
+        crc ^= UInt32(b)
         crc = (crc >> UInt32(4)) ^ crc32Nibble(Int(crc & UInt32(0x0F)))
         crc = (crc >> UInt32(4)) ^ crc32Nibble(Int(crc & UInt32(0x0F)))
     }
@@ -60,8 +60,8 @@ pub func fnv1a64(_ data: [UInt8]) -> UInt64 {
     var hash = makeU64(hi: 0xCBF29CE4, lo: 0x84222325)
     let prime = makeU64(hi: 0x00000100, lo: 0x000001B3)
     for b in data {
-        hash = hash ^ UInt64(b)
-        hash = hash &* prime
+        hash ^= UInt64(b)
+        hash &*= prime
     }
     return hash
 }
@@ -101,33 +101,33 @@ pub func xxhash64(_ data: [UInt8], seed: UInt64 = 0) -> UInt64 {
         h = seed &+ prime5
     }
 
-    h = h &+ UInt64(len)
+    h &+= UInt64(len)
 
     while pos + 8 <= len {
         let k1 = xxh64Round(UInt64(0), xxhLane(data, at: pos))
-        h = h ^ k1
+        h ^= k1
         h = (rotl64(h, by: 27) &* prime1) &+ prime4
         pos += 8
     }
 
     if pos + 4 <= len {
-        h = h ^ (xxhTail(data, at: pos) &* prime1)
+        h ^= xxhTail(data, at: pos) &* prime1
         h = (rotl64(h, by: 23) &* prime2) &+ prime3
         pos += 4
     }
 
     while pos < len {
-        h = h ^ (UInt64(data[pos]) &* prime5)
+        h ^= UInt64(data[pos]) &* prime5
         h = rotl64(h, by: 11) &* prime1
         pos += 1
     }
 
     // Final avalanche
-    h = h ^ (h >> UInt64(33))
-    h = h &* prime2
-    h = h ^ (h >> UInt64(29))
-    h = h &* prime3
-    h = h ^ (h >> UInt64(32))
+    h ^= h >> UInt64(33)
+    h &*= prime2
+    h ^= h >> UInt64(29)
+    h &*= prime3
+    h ^= h >> UInt64(32)
     return h
 }
 

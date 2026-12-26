@@ -95,7 +95,7 @@ func sealPassword(_ password: String, nonce: [UInt8], pem: [UInt8]) -> Result<[U
     let seed = crypto.randomBytes(20).mapError { _ in sql.SqlError.auth("no random bytes for the login") }?
     var message = password.utf8.toArray().appending(0)
     for i in 0..<message.count {
-        message[i] = message[i] ^ nonce[i % nonce.count]
+        message[i] ^= nonce[i % nonce.count]
     }
     return key.encrypt(message, seed: seed)
 }

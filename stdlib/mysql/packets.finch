@@ -125,7 +125,7 @@ func writePacket(_ stream: connections.WireStream, seq: UInt8, payload: [UInt8])
         stream.writeAll(w.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }?
         if count < MYSQL_PACKET_LIMIT { return .ok(()) }
         start += count
-        next = next &+ 1
+        next &+= 1
     }
     return .ok(())
 }
@@ -324,7 +324,7 @@ func buildStmtExecutePayload(_ stmtId: Int, _ params: [sql.SqlValue]) -> [UInt8]
         var flags: UInt8 = 0
         for i in 0..<params.count {
             if params[i].isNull() {
-                flags = flags | UInt8(1 << (i % 8))
+                flags |= UInt8(1 << (i % 8))
             }
             if i % 8 == 7 || i + 1 == params.count {
                 w.writeU8(flags)

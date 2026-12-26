@@ -6,7 +6,7 @@ func everyContiguousRunWithinTheWord() {
     for start in 0..<64 {
         var word = UInt(0)
         for end in start..<64 {
-            word = word | (UInt(1) << UInt(end))
+            word |= UInt(1) << UInt(end)
             #expect(bits.countOnes(word) == end - start + 1)
         }
     }

@@ -51,7 +51,7 @@ impl BigUInt {
         var rem = n
         while rem > UInt64(0) {
             out = out.appending(UInt8(rem & UInt64(0xFF)))
-            rem = rem >> UInt64(8)
+            rem >>= UInt64(8)
         }
         return makeBigUInt(out)
     }

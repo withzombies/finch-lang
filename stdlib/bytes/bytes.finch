@@ -97,7 +97,7 @@ pub func xor(_ left: [UInt8], repeating key: [UInt8]) -> [UInt8] {
     var i = 0
     var j = 0
     while i < out.count {
-        out[i] = out[i] ^ key[j]
+        out[i] ^= key[j]
         i += 1
         j += 1
         if j == key.count {

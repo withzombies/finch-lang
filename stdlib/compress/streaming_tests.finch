@@ -156,7 +156,7 @@ func incrementalGzipBackpressureChecksTrailersAndAllMembers() {
     }
     var corrupt = member
     let pos = member.count - 8
-    corrupt[pos] = corrupt[pos] ^ UInt8(1)
+    corrupt[pos] ^= UInt8(1)
     let damaged = gzipReader(bytes.ByteReader.fromBytes(corrupt))
     #expect(io.pumpBytes(from: damaged, to: bytes.ByteWriter.empty()).isErr)
     let badTail = gzipReader(bytes.ByteReader.fromBytes(member.appending(UInt8(0xff))))

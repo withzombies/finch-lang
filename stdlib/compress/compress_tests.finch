@@ -267,7 +267,7 @@ func gunzipValidatesTheWholeFileWithOneOutputBudget() {
     }
     var corrupt = file
     let trailer = corrupt.count - 8
-    corrupt[trailer] = corrupt[trailer] ^ UInt8(1)
+    corrupt[trailer] ^= UInt8(1)
     #expect(gunzip(corrupt, maxOutputBytes: 7).isErr)
 }
 

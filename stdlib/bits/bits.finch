@@ -15,7 +15,7 @@ pub func countOnes(_ value: UInt) -> Int {
     var bits = value
     var count = 0
     while bits != UInt(0) {
-        bits = bits & (bits - UInt(1))
+        bits &= bits - UInt(1)
         count += 1
     }
     return count

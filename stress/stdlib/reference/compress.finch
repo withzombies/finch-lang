@@ -32,7 +32,7 @@ func theTrailerChecksBothTheChecksumAndTheDecodedSize() {
     #expect(compress.gunzipString(member) == .ok("Pióro\n"))
     for i in (member.count - 8)..<member.count {
         var changed = member
-        changed[i] = changed[i] ^ UInt8(1)
+        changed[i] ^= UInt8(1)
         #expect(compress.gunzipString(changed).isErr)
         let input = compress.gzipReader(bytes.ByteReader.fromBytes(changed))
         #expect(io.pumpBytes(from: input, to: bytes.ByteWriter.empty()).isErr)

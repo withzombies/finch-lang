@@ -184,7 +184,7 @@ pub trait RandomSource {
             var i = 0
             while i < take {
                 out = out.appending(UInt8(word & 255))
-                word = word >> 8
+                word >>= 8
                 i += 1
             }
         }
@@ -240,7 +240,7 @@ impl RandomSource for SplitMix64 {
         let increment: UInt64 = 0x9e3779b97f4a7c15
         let first: UInt64 = 0xbf58476d1ce4e5b9
         let second: UInt64 = 0x94d049bb133111eb
-        self.state = self.state &+ increment
+        self.state &+= increment
         var z = self.state
         z = (z ^ (z >> 30)) &* first
         z = (z ^ (z >> 27)) &* second
@@ -254,9 +254,9 @@ impl RandomSource for Xoshiro256PlusPlus {
         let result = ((sum << 23) | (sum >> 41)) &+ self.a
         let cross = self.c ^ self.a
         let tail = self.d ^ self.b
-        self.a = self.a ^ tail
+        self.a ^= tail
         self.c = cross ^ (self.b << 17)
-        self.b = self.b ^ cross
+        self.b ^= cross
         self.d = (tail << 45) | (tail >> 19)
         return result
     }

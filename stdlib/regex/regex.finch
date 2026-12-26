@@ -238,13 +238,13 @@ impl RegexOptions {
     func toFlagBits() -> Int {
         var bits = 0
         if self.caseInsensitive {
-            bits = bits | 1
+            bits |= 1
         }
         if self.multiLine {
-            bits = bits | 2
+            bits |= 2
         }
         if self.dotMatchesNewline {
-            bits = bits | 4
+            bits |= 4
         }
         return bits
     }

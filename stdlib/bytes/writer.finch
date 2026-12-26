@@ -247,9 +247,9 @@ impl ByteWriter {
         var remaining = value
         while true {
             var byte = remaining & UInt64(0x7F)
-            remaining = remaining >> UInt64(7)
+            remaining >>= UInt64(7)
             if remaining != UInt64(0) {
-                byte = byte | UInt64(0x80)
+                byte |= UInt64(0x80)
                 self.writeU8(UInt8(byte))
             } else {
                 self.writeU8(UInt8(byte))

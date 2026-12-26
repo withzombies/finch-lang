@@ -59,7 +59,7 @@ func serveMyStartupRes(_ rawStream: connections.WireStream, _ opts: MyServerOpti
     let nonce: [UInt8] = [11, 22, 33, 44, 55, 66, 77, 88, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110]
     var caps = CLIENT_LONG_PASSWORD | CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_CONNECT_WITH_DB | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_DEPRECATE_EOF
     if opts.allowSsl {
-        caps = caps | CLIENT_SSL
+        caps |= CLIENT_SSL
     }
     let hsW = bytes.ByteWriter.empty()
     hsW.writeU8(10)

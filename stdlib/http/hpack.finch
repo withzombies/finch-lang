@@ -228,7 +228,7 @@ pub func hpackEncodeInt(_ value: Int, prefixBits: Int, flags: Int) -> [UInt8] {
     var rem = value - maxPrefix
     while rem >= 128 {
         out = out.appending(UInt8((rem & 127) | 128))
-        rem = rem >> 7
+        rem >>= 7
     }
     out = out.appending(UInt8(rem))
     return out

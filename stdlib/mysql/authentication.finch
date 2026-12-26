@@ -52,9 +52,9 @@ impl MySqlLogin {
         // MariaDB does not offer the first of these and still wants it.
         let needed = CLIENT_LONG_PASSWORD | CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION
         var wanted = CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_TRANSACTIONS | CLIENT_PLUGIN_AUTH
-        if !server.hidesParameters() { wanted = wanted | CLIENT_DEPRECATE_EOF }
+        if !server.hidesParameters() { wanted |= CLIENT_DEPRECATE_EOF }
         if !config.database.isEmpty {
-            wanted = wanted | CLIENT_CONNECT_WITH_DB
+            wanted |= CLIENT_CONNECT_WITH_DB
             if (server.capabilities & CLIENT_CONNECT_WITH_DB) == 0 {
                 return .err(.connection("this mysql server cannot select a database during the login"))
             }
