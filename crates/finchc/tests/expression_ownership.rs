@@ -1902,7 +1902,7 @@ func some(_ log: Log) -> Bool {
     return found
 }
 func dict(_ log: Log) -> Int {
-    let all = [1: Token(id: 4, log: log), 2: Token(id: 5, log: log)]
+    let all = [1: Token(id: 4, log: log)]
     let one = all[1]
     log.seen = log.seen.appending(1002)
     return one!.id
@@ -1951,7 +1951,7 @@ func main() {
 30 true 6 5 5 false 195
 true true true true 1
 1 120 false
-[1000, 2, 1, 1001, 3, 1002, 5, 4, 2000, 20, 21, 21000]
+[1000, 2, 1, 1001, 3, 1002, 4, 2000, 20, 21, 21000]
 ";
     check_both("stored_reads", source, expected);
 }

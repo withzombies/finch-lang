@@ -629,6 +629,9 @@ func main() {
 }
 ```
 
+The values of a dictionary are also released in that order. If the `drop()` of
+one must run before that of another, remove them in turn or keep them in an array.
+
 The order comes from a hash seed. All dictionaries and sets of a program share
 it, but two equal ones can still differ, for example if one of them had more
 entries before.
