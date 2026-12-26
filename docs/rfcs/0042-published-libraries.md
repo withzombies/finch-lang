@@ -1,6 +1,6 @@
 # RFC 0042: Libraries are published with a git tag and chosen by version
 
-**Status:** Proposed, not implemented. Ryan answered all ten questions on 26 December 2026, and [three answers](#unresolved-questions) changed the first design. He confirmed the reading of answer 120 and the design for archives on the same day. He has not said to start building. *Today* describes the compiler at `b83b42d7` (26 December 2026), with the tools installed from `2917c3e1`; no commit between the two changes a tool. Programs were run on macOS arm64.
+**Status:** Being built since 26 December 2026, when Ryan answered all ten questions, accepted the design for archives and said "go". Stage 1 of the [plan](#plan) is on `main`, and the [guide](../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository) describes it. The rest is not built. *Today* in the motivation describes the compiler at `b83b42d7`, before any of this. Programs were run on macOS arm64.
 
 This builds on [RFC 0036](0036-packages-and-shipping.md), which gave Finch packages from a git repository by exact commit. It changes one answer that Ryan gave there on 24 December 2026: question 1, "exact commits only, no branches or tags in the manifest". Ryan asked for this on 26 December 2026: "it needs to be local and via git/https (with tags and branch names and hashes)", and no website like crates.io. He confirmed the change on the same day. Everything else in RFC 0036 stays.
 
@@ -293,7 +293,7 @@ Signing in stays with `git`. `fetch` should set `GIT_TERMINAL_PROMPT=0`, so that
 
 ## Plan
 
-1. **Versions that mean something.** Check `version`. `[workspace] version`. `version`, `tag` and `branch` in `[sources]`, the new line in the lock, and the check for a moved tag. `add` and `update` write releases. No selection yet: a library's `version` is checked against the project's and reported.
+1. *Done.* **Versions that mean something.** Check `version`. `[workspace] version`. `version`, `tag` and `branch` in `[sources]`, the new line in the lock, and the check for a moved tag. `add` and `update` write releases. No selection yet: a library's `version` is checked against the project's and reported. Two things were decided while building it. A release whose root `finch.toml` names another version than its tag is refused when it is first fetched. And `finch update` keeps the kind of an entry: a release moves to a release, a branch moves in the lock alone, a commit follows the main branch, and a tag that is not a release stays.
 2. **Selection.** The highest minimum, `update` for all sources, `--check` and `--breaking`, and the locks of libraries as witnesses.
 3. **`finch publish`**, steps 1 to 5 and 7, and `withdrawn`.
 4. **The API check**, step 6. It reports for one release of Finch, and is an error after that for libraries from 1.0 on.

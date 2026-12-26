@@ -1,18 +1,20 @@
-//! `finch add` and `finch update`: write exact commits into `finch.toml`, so
-//! that nobody has to copy a hash. Then do what `finch fetch` does.
+//! `finch add` and `finch update`: write releases, branches and commits into
+//! `finch.toml`, so that nobody has to look one up. Then do what `finch fetch` does.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use finch_bindgen::sources::{SourceSpec, SourceTable, short_rev, validate_sources};
+use finch_bindgen::sources::{
+    Asked, LOCK_FILE_NAME, Lock, SourceSpec, SourceTable, short_rev, validate_sources,
+};
 use finchc::scaffold::package_name_for;
 use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
 
 use crate::AppError;
-use crate::fetch::{Pick, choose_commit};
+use crate::fetch::{Chosen, Pick, choose};
 use crate::manifest::{MANIFEST_FILE_NAME, RawManifest, locate_manifest};
-use crate::sources::{SourceError, UnnamedUse};
+use crate::sources::{SourceError, UnnamedUse, write_lock_file};
 use crate::workspace::{WorkspaceError, owning_workspace};
 
 /// `finch add <package>... --git <address> [--tag | --branch | --rev] [--name] [--dev]`
@@ -89,27 +91,49 @@ impl Edited {
         &mut self,
         name: &str,
         git: &str,
-        rev: &str,
+        asked: &Asked,
         about: &str,
     ) -> Result<(), AppError> {
         let mut entry = Table::new();
         entry.insert("git", value(git));
-        entry.insert("rev", value(rev));
         self.table("sources")?.insert(name, Item::Table(entry));
-        self.set_rev(name, rev, about)
+        self.set_asked(name, asked, about)
     }
 
-    /// Changes only the commit and the comment behind it.
-    fn set_rev(&mut self, name: &str, rev: &str, about: &str) -> Result<(), AppError> {
+    /// Changes only what is asked of a repository, and the comment behind it.
+    fn set_asked(&mut self, name: &str, asked: &Asked, about: &str) -> Result<(), AppError> {
         let sources = self.table("sources")?;
         let entry = sources.get_mut(name).and_then(Item::as_table_like_mut);
         let entry = entry.ok_or_else(|| failed(format!("there is no `[sources.{name}]`")))?;
-        let mut rev = toml_edit::Value::from(rev);
+        let mut text = toml_edit::Value::from(asked.value());
         if !about.is_empty() {
-            rev.decor_mut().set_prefix(" ");
-            rev.decor_mut().set_suffix(format!(" # {about}"));
+            text.decor_mut().set_prefix(" ");
+            text.decor_mut().set_suffix(format!(" # {about}"));
         }
-        entry.insert("rev", Item::Value(rev));
+        // The new line takes the place of the old one, which may have another key.
+        let old = ["version", "tag", "branch", "rev"];
+        let old = old.into_iter().find(|key| entry.contains_key(key));
+        match old {
+            Some(old) if old != asked.key() => {
+                let rest: Vec<(String, Item)> = entry
+                    .iter()
+                    .map(|(key, item)| (key.to_owned(), item.clone()))
+                    .collect();
+                for (key, _) in &rest {
+                    entry.remove(key);
+                }
+                for (key, item) in rest {
+                    if key == old {
+                        entry.insert(asked.key(), Item::Value(text.clone()));
+                    } else {
+                        entry.insert(&key, item);
+                    }
+                }
+            }
+            _ => {
+                entry.insert(asked.key(), Item::Value(text));
+            }
+        }
         Ok(())
     }
 }
@@ -174,8 +198,8 @@ pub(crate) fn add(
     // Both can be one file, so open the second after writing the first, and
     // undo them in the other order. `[sources]` then comes last in the file.
     let mut root_edit = Edited::open(root.clone())?;
-    if let Some((git, commit)) = &new {
-        root_edit.set_source(&name, git, &commit.rev, &commit.about)?;
+    if let Some((git, chosen)) = &new {
+        root_edit.set_source(&name, git, &chosen.asked, "")?;
         root_edit.write()?;
     }
     match fetch_with_others(&root, &fetch) {
@@ -196,25 +220,25 @@ pub(crate) fn add(
     }
 }
 
-type NewSource = Option<(String, crate::fetch::Commit)>;
+type NewSource = Option<(String, Chosen)>;
 
-/// The name for a repository, and its commit if the project does not name it yet.
+/// The name for a repository, and what to ask of it if the project does not name it yet.
 fn pick_source(
     git: &str,
     args: &AddArgs,
     named: &SourceTable,
 ) -> Result<(String, NewSource), AppError> {
-    let mut spec = SourceSpec {
+    let spec = SourceSpec {
         git: git.to_owned(),
         // Any commit will do for checking the address.
-        rev: "0".repeat(40),
+        asked: Asked::Rev("0".repeat(40)),
         rust: Vec::new(),
     };
     let known = named.iter().find(|(_, s)| s.address() == spec.address());
     if let Some((name, _)) = known {
         if args.pick != Pick::Newest {
             return Err(failed(format!(
-                "this project names {} already, as `{name}`, and has one commit of it\n  = help: use `finch update {name}` to change the commit",
+                "this project names {} already, as `{name}`, and has one commit of it\n  = help: use `finch update {name}` to change what it uses",
                 spec.address()
             )));
         }
@@ -232,9 +256,8 @@ fn pick_source(
             other.address()
         )));
     }
-    let commit = choose_commit(&spec, &args.pick).map_err(failed)?;
-    spec.rev.clone_from(&commit.rev);
-    Ok((name, Some((git.to_owned(), commit))))
+    let chosen = choose(&spec, &args.pick, None).map_err(failed)?;
+    Ok((name, Some((git.to_owned(), chosen))))
 }
 
 /// Without `--git`: the only source, or the one that `--name` names.
@@ -242,7 +265,7 @@ fn known_source(args: &AddArgs, named: &SourceTable) -> Result<String, AppError>
     let names: Vec<&str> = named.keys().map(String::as_str).collect();
     match (&args.name, names.as_slice()) {
         _ if args.pick != Pick::Newest => Err(failed(
-            "`--tag`, `--branch` and `--rev` choose a commit of the repository in `--git`",
+            "`--tag`, `--branch` and `--rev` choose from the repository in `--git`",
         )),
         (Some(name), _) if named.contains_key(name) => Ok(name.clone()),
         (Some(name), _) => Err(failed(format!(
@@ -257,15 +280,18 @@ fn known_source(args: &AddArgs, named: &SourceTable) -> Result<String, AppError>
     }
 }
 
-/// Changes the commit of repositories that the project names already.
+/// Changes what the project asks of repositories that it names already.
 pub(crate) fn update(
     cwd: &Path,
     args: &UpdateArgs,
     fetch: impl Fn() -> Result<(), AppError>,
 ) -> Result<(), AppError> {
     let (_, root) = project(cwd, args.manifest_path.as_deref())?;
+    let folder = root.parent().unwrap_or(cwd);
     let named = sources_of(&root)?;
     let mut edit = Edited::open(root.clone())?;
+    let old_lock = Lock::read(folder).map_err(failed)?;
+    let mut lock = old_lock.clone();
     let mut changes = Vec::new();
     for name in &args.sources {
         let Some(spec) = named.get(name) else {
@@ -275,19 +301,38 @@ pub(crate) fn update(
                 names.join(", ")
             )));
         };
-        let commit = choose_commit(spec, &args.pick).map_err(failed)?;
-        if commit.rev == spec.rev {
-            changes.push(format!("   Unchanged {name} at {}", short_rev(&spec.rev)));
-        } else {
-            let (old, new) = (short_rev(&spec.rev), short_rev(&commit.rev));
+        let chosen = choose(spec, &args.pick, Some(&spec.asked)).map_err(failed)?;
+        let locked = old_lock.entry(spec).map(|entry| entry.rev.clone());
+        if chosen.asked != spec.asked {
+            let (old, new) = (&spec.asked, &chosen.asked);
             changes.push(format!("     Updated {name} from {old} to {new}"));
-            edit.set_rev(name, &commit.rev, &commit.about)?;
+            edit.set_asked(name, new, "")?;
+        } else if let Some(locked) = locked.filter(|locked| *locked != chosen.rev)
+            && matches!(chosen.asked, Asked::Branch(_))
+        {
+            // The line in finch.toml stays. Without its entry in the lock,
+            // the fetch below asks the branch again.
+            let (old, new) = (short_rev(&locked), short_rev(&chosen.rev));
+            changes.push(format!("     Updated {name} from {old} to {new}"));
+            lock = lock.without(spec.address());
+        } else {
+            changes.push(format!("   Unchanged {name} at {}", spec.asked));
         }
     }
+    let lock_path = folder.join(LOCK_FILE_NAME);
+    let write_lock = |lock: &Lock| {
+        let text = (!lock.is_empty()).then(|| lock.to_text());
+        write_lock_file(&lock_path, text.as_deref())
+            .map_err(|e| failed(format!("cannot write `{}`: {e}", lock_path.display())))
+    };
     edit.write()?;
+    if lock != old_lock {
+        write_lock(&lock)?;
+    }
     match fetch_with_others(&root, &fetch) {
         Err(error) if !needs_permission(&error) => {
             edit.undo()?;
+            write_lock(&old_lock)?;
             Err(error)
         }
         result => {
@@ -307,7 +352,7 @@ fn needs_permission(error: &AppError) -> bool {
 }
 
 /// Fetches, and names the repositories that the new packages need themselves,
-/// at the commits that they were written with.
+/// with what they were written with.
 fn fetch_with_others(
     root: &Path,
     fetch: &impl Fn() -> Result<(), AppError>,
@@ -329,8 +374,8 @@ fn fetch_with_others(
         {
             let same = added.values().find(|s| s.address() == spec.address());
             match same {
-                Some(same) if same.rev == spec.rev => continue,
-                // Which commit is right is not for a tool to guess.
+                Some(same) if same.asked == spec.asked => continue,
+                // Which one is right is not for a tool to guess.
                 Some(_) => {
                     return Err(WorkspaceError::from(SourceError::Unnamed(uses.clone())).into());
                 }
@@ -343,7 +388,7 @@ fn fetch_with_others(
             edit.set_source(
                 &free,
                 spec.address(),
-                &spec.rev,
+                &spec.asked,
                 &format!("used by {package}"),
             )?;
             eprintln!(

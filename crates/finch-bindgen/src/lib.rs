@@ -17,6 +17,7 @@ pub mod sema_bridge;
 pub mod shim_gen;
 pub mod sources;
 pub mod summary;
+pub mod version;
 
 use std::collections::BTreeMap;
 use std::path::Path;

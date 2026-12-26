@@ -759,6 +759,39 @@ pub(crate) fn owning_workspace(
 }
 
 impl GraphLoader {
+    /// The version of a package: its own, or that of its workspace. A
+    /// workspace has one version, so a member that names one names the same.
+    fn version_of(
+        &self,
+        package: &Path,
+        manifest_path: &Path,
+        own: &str,
+    ) -> Result<String, WorkspaceError> {
+        let workspace = owning_workspace(package)?;
+        let shared = workspace.as_ref().and_then(|(root, manifest)| {
+            let version = manifest.workspace.as_ref()?.version.clone()?;
+            Some((root.join(MANIFEST_FILE_NAME), version))
+        });
+        let wrong = |reason: String| {
+            WorkspaceError::Manifest(ManifestError::InvalidVersion {
+                path: manifest_path.to_path_buf(),
+                reason,
+            })
+        };
+        match (own.is_empty(), shared) {
+            (false, None) => Ok(own.to_owned()),
+            (true, Some((_, version))) => Ok(version),
+            (false, Some((_, version))) if version == own => Ok(version),
+            (false, Some((root, version))) => Err(wrong(format!(
+                "`version = {own:?}` differs from `version = {version:?}` of the workspace in `{}`\n  = help: a workspace has one version. Remove this line",
+                root.display()
+            ))),
+            (true, None) => Err(wrong(
+                "`[package]` needs a `version`, such as `version = \"0.1.0\"`".to_owned(),
+            )),
+        }
+    }
+
     fn load_package_recursive(
         &mut self,
         dir: &Path,
@@ -857,9 +890,10 @@ impl GraphLoader {
         self.visiting_stack.pop();
 
         let targets = discover_package_targets(&canonical, &pkg_sec.name)?;
+        let version = self.version_of(&canonical, &manifest_path, &pkg_sec.version)?;
         let info = PackageInfo {
             name: pkg_sec.name.clone(),
-            version: pkg_sec.version,
+            version,
             manifest_dir: canonical.clone(),
             manifest_path,
             manifest_source,

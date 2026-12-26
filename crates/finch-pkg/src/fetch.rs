@@ -11,13 +11,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 
-use finch_bindgen::sources::{SourceSpec, short_rev, store};
+use finch_bindgen::sources::{Asked, SourceSpec, short_rev, store};
+use finch_bindgen::version::Version;
 use sha2::{Digest, Sha256};
 
-/// Which commit `finch add` and `finch update` write down.
+/// What `finch add` and `finch update` were told to take.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Pick {
-    /// The newest one of the main branch.
+    /// The newest release that fits, or what the entry follows already.
     #[default]
     Newest,
     Tag(String),
@@ -25,25 +26,95 @@ pub enum Pick {
     Rev(String),
 }
 
-/// A commit, and a comment that says where it came from.
+/// What to write into `finch.toml`, and the commit that it is today.
 #[derive(Debug, Clone)]
-pub(crate) struct Commit {
+pub(crate) struct Chosen {
+    pub(crate) asked: Asked,
     pub(crate) rev: String,
-    pub(crate) about: String,
 }
 
-/// Asks the repository for a commit. It always belongs to a branch or a tag:
-/// some hosts also hand out commits of anybody's fork under this address.
-pub(crate) fn choose_commit(spec: &SourceSpec, pick: &Pick) -> Result<Commit, String> {
-    let nowhere = tempfile::tempdir().map_err(|e| format!("cannot make a folder: {e}"))?;
-    let repository = nowhere.path().join("git");
-    let context = |error: String| format!("cannot ask {}\n{error}", spec.git);
+/// The branches and tags of a repository, as `git ls-remote` lists them.
+pub(crate) struct Refs {
+    git: String,
+    lines: Vec<(String, String)>,
+}
+
+impl Refs {
+    /// One request, and nothing is downloaded.
+    pub(crate) fn ask(spec: &SourceSpec) -> Result<Self, String> {
+        let nowhere = tempfile::tempdir().map_err(|e| format!("cannot make a folder: {e}"))?;
+        let mut list = git(&nowhere.path().join("git"));
+        list.args(["ls-remote", "--quiet", "--", &spec.git]);
+        let answer = run(list).map_err(|error| format!("cannot ask {}\n{error}", spec.git))?;
+        let answer = String::from_utf8_lossy(&answer);
+        let line = |line: &str| {
+            let (rev, name) = line.split_once('\t')?;
+            Some((rev.to_owned(), name.to_owned()))
+        };
+        Ok(Self {
+            git: spec.git.clone(),
+            lines: answer.lines().filter_map(line).collect(),
+        })
+    }
+
+    fn find(&self, name: &str) -> Option<String> {
+        let mut lines = self.lines.iter();
+        lines
+            .find(|(_, its)| its == name)
+            .map(|(rev, _)| rev.clone())
+    }
+
+    /// The commit of a tag. A tag can be an object of its own, and `^{}` is
+    /// the commit behind it.
+    fn tag(&self, tag: &str) -> Option<String> {
+        self.find(&format!("refs/tags/{tag}^{{}}"))
+            .or_else(|| self.find(&format!("refs/tags/{tag}")))
+    }
+
+    /// The releases, without those for testing.
+    fn releases(&self) -> impl Iterator<Item = Version> {
+        let tags = self.lines.iter();
+        let tags = tags.filter_map(|(_, name)| name.strip_prefix("refs/tags/"));
+        tags.filter_map(Version::of_tag)
+            .filter(|version| !version.is_pre())
+    }
+
+    /// The commit that `asked` is today.
+    pub(crate) fn commit(&self, asked: &Asked) -> Result<String, String> {
+        let (found, what) = match asked {
+            Asked::Version(version) => (
+                self.tag(&format!("v{version}")),
+                format!("release {version}, which would be the tag v{version}"),
+            ),
+            Asked::Tag(tag) => (self.tag(tag), format!("tag {tag}")),
+            Asked::Branch(branch) => (
+                self.find(&format!("refs/heads/{branch}")),
+                format!("branch {branch}"),
+            ),
+            Asked::Rev(rev) => return Ok(rev.clone()),
+        };
+        found.ok_or_else(|| format!("{} has no {what}", self.git))
+    }
+}
+
+/// Finds what `add` or `update` should write. `current` is what the entry
+/// asks for now. A commit that is named itself always belongs to a branch or
+/// a tag: some hosts also hand out commits of anybody's fork under this address.
+pub(crate) fn choose(
+    spec: &SourceSpec,
+    pick: &Pick,
+    current: Option<&Asked>,
+) -> Result<Chosen, String> {
     if let Pick::Rev(rev) = pick {
+        let asked = Asked::Rev(rev.clone());
         let chosen = SourceSpec {
-            rev: rev.clone(),
+            asked: asked.clone(),
             ..spec.clone()
         };
         chosen.validate()?;
+        let nowhere = tempfile::tempdir().map_err(|e| format!("cannot make a folder: {e}"))?;
+        let repository = nowhere.path().join("git");
+        let context = |error: String| format!("cannot ask {}\n{error}", spec.git);
         prepare(&repository).map_err(context)?;
         // The commits without their files.
         fetch_history(&repository, spec, &["--filter=tree:0"]).map_err(context)?;
@@ -62,38 +133,48 @@ pub(crate) fn choose_commit(spec: &SourceSpec, pick: &Pick) -> Result<Commit, St
                 spec.git
             ));
         }
-        return Ok(Commit {
+        return Ok(Chosen {
+            asked,
             rev: rev.clone(),
-            about: String::new(),
         });
     }
-    let mut list = git(&repository);
-    list.args(["ls-remote", "--quiet", "--", &spec.git]);
-    let answer = run(list).map_err(context)?;
-    let answer = String::from_utf8_lossy(&answer);
-    let find = |name: &str| {
-        let mut lines = answer.lines().filter_map(|line| line.split_once('\t'));
-        lines
-            .find(|(_, its)| *its == name)
-            .map(|(rev, _)| rev.to_owned())
+    let refs = Refs::ask(spec)?;
+    let newest = |fits: &dyn Fn(&Version) -> bool| refs.releases().filter(|v| fits(v)).max();
+    let asked = match (pick, current) {
+        (Pick::Tag(tag), _) => match Version::of_tag(tag) {
+            Some(version) => Asked::Version(version.to_string()),
+            None => Asked::Tag(tag.clone()),
+        },
+        (Pick::Branch(branch), _) => Asked::Branch(branch.clone()),
+        // A new entry takes the newest release.
+        (Pick::Newest, None) => match newest(&|_| true) {
+            Some(version) => Asked::Version(version.to_string()),
+            None => head(&refs)?,
+        },
+        // A release moves to the newest one that fits it.
+        (Pick::Newest, Some(Asked::Version(text))) => {
+            let now = Version::parse(text)?;
+            let newer = newest(&|version| version.satisfies(&now));
+            Asked::Version(newer.map_or_else(|| text.clone(), |version| version.to_string()))
+        }
+        (Pick::Newest, Some(Asked::Rev(_))) => head(&refs)?,
+        (Pick::Newest, Some(same @ (Asked::Tag(_) | Asked::Branch(_)))) => same.clone(),
+        (Pick::Rev(rev), _) => Asked::Rev(rev.clone()),
     };
-    let (rev, about) = match pick {
-        // A tag can be an object of its own. `^{}` is the commit behind it.
-        Pick::Tag(tag) => (
-            find(&format!("refs/tags/{tag}^{{}}")).or_else(|| find(&format!("refs/tags/{tag}"))),
-            format!("tag {tag}"),
-        ),
-        Pick::Branch(branch) => (
-            find(&format!("refs/heads/{branch}")),
-            format!("branch {branch}"),
-        ),
-        Pick::Newest | Pick::Rev(_) => (find("HEAD"), String::new()),
+    let checked = SourceSpec {
+        asked: asked.clone(),
+        ..spec.clone()
     };
-    match rev {
-        Some(rev) => Ok(Commit { rev, about }),
-        None if about.is_empty() => Err(format!("{} has no main branch", spec.git)),
-        None => Err(format!("{} has no {about}", spec.git)),
-    }
+    checked.validate()?;
+    let rev = refs.commit(&asked)?;
+    Ok(Chosen { asked, rev })
+}
+
+/// The newest commit of the main branch.
+fn head(refs: &Refs) -> Result<Asked, String> {
+    let rev = refs.find("HEAD");
+    rev.map(Asked::Rev)
+        .ok_or_else(|| format!("{} has no main branch", refs.git))
 }
 
 /// What a repository has and its stored copy leaves out, with its paths.
@@ -140,7 +221,11 @@ pub(crate) struct Fetched {
 
 /// Downloads a commit. If `expected` is given and the files have another hash,
 /// nothing is stored.
-pub(crate) fn fetch(spec: &SourceSpec, expected: Option<&str>) -> Result<Fetched, String> {
+pub(crate) fn fetch(
+    spec: &SourceSpec,
+    rev: &str,
+    expected: Option<&str>,
+) -> Result<Fetched, String> {
     let store = store().ok_or("cannot find the home folder, because `HOME` is not set")?;
     let problem = |what: &str| {
         let place = store.display().to_string();
@@ -155,16 +240,16 @@ pub(crate) fn fetch(spec: &SourceSpec, expected: Option<&str>) -> Result<Fetched
         .tempdir_in(&store)
         .map_err(problem("make a folder"))?;
     let repository = work.path().join("git");
-    download(&repository, spec)?;
+    download(&repository, spec, rev)?;
     let files = work.path().join("files");
-    let (sha256, left_out) = write_files(&repository, &spec.rev, &files)?;
+    let (sha256, left_out) = write_files(&repository, rev, &files)?;
     if let Some(expected) = expected
         && expected != sha256
     {
         return Err(format!(
             "the files of {} at {} are not those that finch.lock was written for\n  = note: finch.lock has the hash {expected}\n  = note: the downloaded files have {sha256}\n  = help: the repository or the lock was changed by somebody. Find out why before you trust either",
             spec.address(),
-            short_rev(&spec.rev)
+            short_rev(rev)
         ));
     }
     let folder = store.join(&sha256);
@@ -257,17 +342,17 @@ fn fetch_history(repository: &Path, spec: &SourceSpec, options: &[&str]) -> Resu
 
 /// Fetches the commit alone. Some servers give out only the ends of branches.
 /// Then the history of all branches and tags has to come too.
-fn download(repository: &Path, spec: &SourceSpec) -> Result<(), String> {
+fn download(repository: &Path, spec: &SourceSpec, rev: &str) -> Result<(), String> {
     let context = |error: String| format!("cannot download {}\n{error}", spec.git);
     prepare(repository).map_err(context)?;
-    if fetch_from(repository, spec, &["--depth=1"], &[&spec.rev]).is_err() {
+    if fetch_from(repository, spec, &["--depth=1"], &[rev]).is_err() {
         fetch_history(repository, spec, &[]).map_err(context)?;
     }
     let mut kind = git(repository);
-    kind.args(["cat-file", "-t", &spec.rev]);
+    kind.args(["cat-file", "-t", rev]);
     match run(kind).as_deref() {
         Ok(b"commit\n") => Ok(()),
-        _ => Err(format!("{} has no commit {}", spec.git, spec.rev)),
+        _ => Err(format!("{} has no commit {rev}", spec.git)),
     }
 }
 

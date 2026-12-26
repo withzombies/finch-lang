@@ -336,7 +336,7 @@ fn packages_that_disagree_are_all_listed() {
     world.package("app", rest, "func main() {}\n");
     let one = format!("`one` was written with {first}");
     let two = format!("`two` was written with {second}");
-    world.fails(&["fetch"], &[&one, &two, "choose one of these commits"]);
+    world.fails(&["fetch"], &[&one, &two, "choose one of these"]);
 }
 
 #[test]
@@ -735,7 +735,7 @@ impl World {
 }
 
 #[test]
-fn add_and_update_write_exact_commits() {
+fn add_and_update_write_what_was_asked() {
     let world = World::new();
     let first = world.birds();
     world.git("birds", &["tag", "-a", "v1", "-m", "x"]);
@@ -778,7 +778,7 @@ fn add_and_update_write_exact_commits() {
     let after = world.manifest();
     for part in [
         "# Why we need them:\n[dependencies] # keep\ngreet = { from = \"birds\" }\n",
-        &format!("[sources.birds]\ngit = \"{git}\"\nrev = \"{first}\" # tag v1\n"),
+        &format!("[sources.birds]\ngit = \"{git}\"\ntag = \"v1\"\n"),
     ] {
         assert!(after.contains(part), "no {part:?} in\n{after}");
     }
@@ -794,22 +794,67 @@ fn add_and_update_write_exact_commits() {
     let args = ["add", "words", "--git", &git, "--tag", "v1"];
     world.fails(&args, &["use `finch update birds`"]);
 
+    assert!(
+        world
+            .lock()
+            .contains(&format!("tag = \"v1\"\nrev = \"{first}\"\n"))
+    );
     world.write("birds/more", "x");
     let second = world.commit("birds");
+    // A tag stays what it is.
+    assert!(
+        world
+            .ok(&["update", "birds"])
+            .contains("Unchanged birds at tag v1")
+    );
+    assert!(world.lock().contains(&first));
+
+    // A branch moves when it is asked to, and only in the lock.
+    let moved = world.ok(&["update", "birds", "--branch", "main"]);
+    assert!(
+        moved.contains("Updated birds from tag v1 to branch main"),
+        "{moved}"
+    );
+    let after = world.manifest();
+    assert!(
+        after.contains(&format!("git = \"{git}\"\nbranch = \"main\"\n")),
+        "{after}"
+    );
+    assert!(
+        world
+            .lock()
+            .contains(&format!("branch = \"main\"\nrev = \"{second}\"\n"))
+    );
+    world.write("birds/still_more", "x");
+    let third = world.commit("birds");
+    world.ok(&["fetch"]);
+    world.ok(&["check"]);
+    assert!(
+        world.lock().contains(&second),
+        "a fetch or a build moved the branch"
+    );
+    let moved = world.ok(&["update", "birds"]);
+    let line = format!("Updated birds from {} to {}", &second[..12], &third[..12]);
+    assert!(moved.contains(&line), "{moved}");
+    assert_eq!(world.manifest(), after);
+    assert!(world.lock().contains(&third) && !world.lock().contains(&second));
+    assert!(
+        world
+            .ok(&["update", "birds"])
+            .contains("Unchanged birds at branch main")
+    );
+
+    // A commit follows the main branch.
+    world.ok(&["update", "birds", "--rev", &first]);
+    let after = world.manifest();
+    assert!(after.contains(&format!("rev = \"{first}\"\n")) && !after.contains("branch"));
     assert!(
         world
             .ok(&["update", "birds"])
             .contains("Updated birds from")
     );
-    let after = world.manifest();
-    assert!(
-        after.contains(&format!("rev = \"{second}\"\n")) && !after.contains("tag v1"),
-        "{after}"
-    );
-    assert!(world.lock().contains(&second));
-    assert!(world.ok(&["update", "birds"]).contains("Unchanged birds"));
-    world.ok(&["update", "birds", "--rev", &first]);
-    assert!(world.manifest().contains(&first));
+    assert!(world.manifest().contains(&third));
+    assert!(world.lock().contains(&format!("\nrev = \"{third}\"\n")));
     world.fails(
         &["update", "bees"],
         &["there is no `[sources.bees]`", "birds"],
@@ -971,4 +1016,249 @@ fn a_dependency_is_a_table_and_a_repository_has_a_manifest() {
     world.app("");
     let args = ["add", "words", "--git", &world.address("empty")];
     world.fails(&args, &["the repository has no finch.toml in its root"]);
+}
+
+impl World {
+    /// A repository with one package. Each release is a commit with its
+    /// version in `finch.toml` and a tag.
+    fn release(&self, name: &str, version: &str, code: &str) -> String {
+        self.package(name, "", code);
+        let manifest = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n");
+        self.write(&format!("{name}/finch.toml"), &manifest);
+        let rev = self.commit(name);
+        self.git(name, &["tag", &format!("v{version}")]);
+        rev
+    }
+}
+
+const PLUME: &str = "pub func plume() -> String { \"plume\" }\n";
+
+#[test]
+fn a_release_is_a_tag_and_update_takes_the_newest_that_fits() {
+    let world = World::new();
+    let first = world.release("feathers", "0.1.0", PLUME);
+    let second = world.release("feathers", "0.2.0", &format!("{PLUME}// more\n"));
+    world.release("feathers", "0.3.0-rc.1", &format!("{PLUME}// a test\n"));
+    let third = world.release("feathers", "1.0.0", &format!("{PLUME}// stable\n"));
+    let git = world.address("feathers");
+    world.package(
+        "app",
+        "",
+        "import feathers\nfunc main() { print(feathers.plume()) }\n",
+    );
+
+    world.ok(&["add", "feathers", "--git", &git, "--tag", "v0.1.0"]);
+    let after = world.manifest();
+    let entry = format!("[sources.feathers]\ngit = \"{git}\"\nversion = \"0.1.0\"\n");
+    assert!(after.contains(&entry), "{after}");
+    let locked = format!("version = \"0.1.0\"\nrev = \"{first}\"\n");
+    assert!(world.lock().contains(&locked), "{}", world.lock());
+    assert_eq!(
+        world.ok(&["run", "--offline"]).lines().next(),
+        Some("plume")
+    );
+
+    // Not the one for testing, and not one that may break the program.
+    let moved = world.ok(&["update", "feathers"]);
+    assert!(
+        moved.contains("Updated feathers from 0.1.0 to 0.2.0"),
+        "{moved}"
+    );
+    assert!(world.manifest().contains("version = \"0.2.0\"\n"));
+    assert!(world.lock().contains(&second));
+    assert!(
+        world
+            .ok(&["update", "feathers"])
+            .contains("Unchanged feathers at 0.2.0")
+    );
+    world.ok(&["update", "feathers", "--tag", "v1.0.0"]);
+    assert!(
+        world
+            .lock()
+            .contains(&format!("version = \"1.0.0\"\nrev = \"{third}\"\n"))
+    );
+
+    // Whoever changes the line by hand has to fetch.
+    let by_hand = world.manifest().replace("1.0.0", "0.2.0");
+    world.write("app/finch.toml", &by_hand);
+    world.fails(
+        &["check"],
+        &[
+            "finch.lock has no entry for `feathers` at 0.2.0",
+            "run `finch fetch`",
+        ],
+    );
+    world.ok(&["fetch"]);
+    world.ok(&["check", "--offline"]);
+
+    // Without a choice, a new entry is the newest release.
+    world.package("other", "", "func main() {}\n");
+    let output = world.run(
+        env!("CARGO_BIN_EXE_finch"),
+        "other",
+        &["add", "feathers", "--git", &git],
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    let other = fs::read_to_string(world.path("other/finch.toml")).unwrap();
+    assert!(other.contains("version = \"1.0.0\"\n"), "{other}");
+}
+
+#[test]
+fn a_moved_tag_stops_the_fetch() {
+    let world = World::new();
+    let first = world.release("feathers", "0.1.0", PLUME);
+    let git = world.address("feathers");
+    world.package(
+        "app",
+        "",
+        "import feathers\nfunc main() { print(feathers.plume()) }\n",
+    );
+    world.ok(&["add", "feathers", "--git", &git]);
+    world.ok(&["fetch"]);
+
+    world.write(
+        "feathers/src/lib.finch",
+        "pub func plume() -> String { \"lead\" }\n",
+    );
+    let second = world.commit("feathers");
+    world.git("feathers", &["tag", "-f", "v0.1.0"]);
+    let was = format!(
+        "the tag v0.1.0 of `feathers` was {} and is now {}",
+        &first[..12],
+        &second[..12]
+    );
+    world.fails(&["fetch"], &[&was, "do not delete finch.lock"]);
+    world.fails(&["update", "feathers"], &[&was]);
+    // The lock still names the files that were reviewed.
+    assert!(world.lock().contains(&first) && !world.lock().contains(&second));
+    assert_eq!(world.ok(&["run"]).lines().next(), Some("plume"));
+}
+
+#[test]
+fn a_release_has_the_version_of_its_tag() {
+    let world = World::new();
+    world.release("feathers", "0.1.0", PLUME);
+    // The tag says more than the manifest.
+    world.git("feathers", &["tag", "v0.2.0"]);
+    let git = world.address("feathers");
+    world.package("app", "", "func main() {}\n");
+    let before = world.manifest();
+    world.fails(
+        &["add", "feathers", "--git", &git],
+        &[
+            "the tag v0.2.0 of `feathers` is on a commit whose finch.toml says `version = \"0.1.0\"`",
+            "name the commit with `rev`",
+        ],
+    );
+    assert_eq!(world.manifest(), before);
+    assert!(!world.path("app/finch.lock").exists());
+    world.ok(&["add", "feathers", "--git", &git, "--tag", "v0.1.0"]);
+
+    for (line, part) in [
+        (
+            "tag = \"v0.1.0\"",
+            "is a release. Write `version = \"0.1.0\"`",
+        ),
+        ("version = \"0.1\"", "is not a version"),
+        (
+            "version = \"0.1.0\"\nbranch = \"main\"",
+            "cannot both be given",
+        ),
+        ("branch = \"-x\"", "is not the name of a branch"),
+        (
+            "version = \"0.9.0\"",
+            "has no release 0.9.0, which would be the tag v0.9.0",
+        ),
+    ] {
+        let entry = format!(
+            "[dependencies]\nfeathers = {{ from = \"feathers\" }}\n[sources.feathers]\ngit = \"{git}\"\n{line}\n"
+        );
+        world.package("app", &entry, "func main() {}\n");
+        world.fails(&["fetch"], &[part]);
+    }
+}
+
+#[test]
+fn a_library_that_needs_a_newer_release_is_reported() {
+    let world = World::new();
+    world.release("feathers", "0.1.0", PLUME);
+    world.release(
+        "feathers",
+        "0.2.0",
+        &format!("{PLUME}pub func down() -> Int {{ 2 }}\n"),
+    );
+    world.release("feathers", "1.0.0", &format!("{PLUME}// stable\n"));
+    let git = world.address("feathers");
+    let needs = |version: &str, more: &str| {
+        format!(
+            "[dependencies]\nfeathers = {{ from = \"feathers\" }}\n{more}[sources.feathers]\ngit = \"{git}\"\nversion = \"{version}\"\n"
+        )
+    };
+    world.package(
+        "wren",
+        &needs("0.2.0", ""),
+        "import feathers\npub func sing() -> Int { feathers.down() }\n",
+    );
+    let app = |version: &str| {
+        world.package(
+            "app",
+            &needs(version, "wren = { path = \"../wren\" }\n"),
+            "import wren\nfunc main() { print(wren.sing()) }\n",
+        );
+    };
+    app("0.1.0");
+    let told = world.ok(&["fetch"]);
+    assert!(
+        told.contains("note: `wren` needs feathers 0.2.0 or later, and this project uses 0.1.0"),
+        "{told}"
+    );
+    // A newer release that fits is what the library asked for.
+    app("0.2.0");
+    assert!(!world.ok(&["fetch"]).contains("note:"));
+    assert_eq!(world.ok(&["run"]).lines().next(), Some("2"));
+    app("1.0.0");
+    let told = world.ok(&["fetch"]);
+    assert!(told.contains("`wren` was written with feathers 0.2.0, and this project uses 1.0.0, which may break it"), "{told}");
+}
+
+#[test]
+fn a_version_is_checked_and_a_workspace_has_one() {
+    let world = World::new();
+    world.package("app", "", "func main() {}\n");
+    let manifest = world.manifest();
+    world.write("app/finch.toml", &manifest.replace("0.1.0", "banana"));
+    world.fails(&["check"], &["`banana` is not a version", "as in `0.3.1`"]);
+    world.write(
+        "app/finch.toml",
+        &manifest.replace("version = \"0.1.0\"\n", ""),
+    );
+    world.fails(&["check"], &["`[package]` needs a `version`"]);
+
+    let members = "[workspace]\nmembers = [\"one\", \"two\"]\nversion = \"0.4.0\"\n";
+    world.write("app/finch.toml", members);
+    world.write("app/one/finch.toml", "[package]\nname = \"one\"\n");
+    world.write("app/one/src/lib.finch", "pub func f() -> Int { 1 }\n");
+    world.write(
+        "app/two/finch.toml",
+        "[package]\nname = \"two\"\nversion = \"0.4.0\"\n",
+    );
+    world.write("app/two/src/lib.finch", "pub func f() -> Int { 2 }\n");
+    let tree = world.ok(&["tree"]);
+    assert!(
+        tree.contains("one v0.4.0") && tree.contains("two v0.4.0"),
+        "{tree}"
+    );
+    world.write(
+        "app/two/finch.toml",
+        "[package]\nname = \"two\"\nversion = \"0.5.0\"\n",
+    );
+    world.fails(
+        &["check"],
+        &[
+            "differs from `version = \"0.4.0\"` of the workspace",
+            "Remove this line",
+        ],
+    );
+    world.write("app/finch.toml", &members.replace("0.4.0", "four"));
+    world.fails(&["check"], &["`four` is not a version"]);
 }

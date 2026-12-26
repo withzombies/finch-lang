@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 
 use finch_bindgen::rust_lock::RUST_LOCK_FILE_NAME;
 use finch_bindgen::sources::{
-    LOCAL_FILE_NAME, LOCK_FILE_NAME, Lock, LockedSource, SourceSpec, SourceTable, find_package,
-    read_local, short_rev, stored,
+    Asked, LOCAL_FILE_NAME, LOCK_FILE_NAME, Lock, LockedSource, SourceSpec, SourceTable,
+    find_package, read_local, repository_version, short_rev, stored,
 };
 
-use crate::fetch::{LeftOut, fetch};
+use crate::fetch::{LeftOut, Refs, fetch};
 
 /// What a command may do to get the files of a repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,10 +58,17 @@ pub enum SourceError {
     },
     /// A member of a workspace has its own `[sources]`.
     InMember { package: String, root: PathBuf },
-    /// `finch.lock` has no entry for the commit in `finch.toml`.
-    NotLocked { name: String, rev: String },
+    /// `finch.lock` has no entry for what `finch.toml` asks.
+    NotLocked { name: String, asked: Asked },
     /// The files are not on this machine and the command may not download them.
-    NotStored { name: String, rev: String },
+    NotStored { name: String, asked: Asked },
+    /// A tag names another commit than the one in `finch.lock`.
+    MovedTag {
+        name: String,
+        tag: String,
+        was: String,
+        now: String,
+    },
     /// Packages use repositories that the project does not name.
     Unnamed(Vec<UnnamedUse>),
     /// The repository has no package with this name.
@@ -102,15 +109,24 @@ impl fmt::Display for SourceError {
                 "`{package}` is a member of the workspace in `{}`, so its `[sources]` would have no effect\n  = help: move them to the `finch.toml` of the workspace",
                 root.display()
             ),
-            Self::NotLocked { name, rev } => write!(
+            Self::NotLocked { name, asked } => write!(
                 f,
-                "{LOCK_FILE_NAME} has no entry for `{name}` at {}\n  = help: run `finch fetch`, then commit {LOCK_FILE_NAME}",
-                short_rev(rev)
+                "{LOCK_FILE_NAME} has no entry for `{name}` at {asked}\n  = help: run `finch fetch`, then commit {LOCK_FILE_NAME}"
             ),
-            Self::NotStored { name, rev } => write!(
+            Self::NotStored { name, asked } => write!(
                 f,
-                "`{name}` at {} is not on this machine, and this command does not download\n  = help: run `finch fetch` while there is a network",
-                short_rev(rev)
+                "`{name}` at {asked} is not on this machine, and this command does not download\n  = help: run `finch fetch` while there is a network"
+            ),
+            Self::MovedTag {
+                name,
+                tag,
+                was,
+                now,
+            } => write!(
+                f,
+                "the tag {tag} of `{name}` was {} and is now {}\n  = help: somebody moved it. Ask the authors which one is right, and do not delete {LOCK_FILE_NAME} to get past this",
+                short_rev(was),
+                short_rev(now)
             ),
             Self::Unnamed(uses) => fmt_unnamed(uses, f),
             Self::NoPackage { name, dependency } => write!(
@@ -155,23 +171,25 @@ fn fmt_unnamed(uses: &[UnnamedUse], f: &mut fmt::Formatter<'_>) -> fmt::Result {
             first.manifest_dir.display(),
             first.name
         )?;
-        let revs: BTreeSet<&str> = uses.iter().map(|each| each.spec.rev.as_str()).collect();
-        if revs.len() > 1 {
+        let asked: BTreeSet<&str> = uses.iter().map(|each| each.spec.asked.value()).collect();
+        if asked.len() > 1 {
             for each in uses {
                 write!(
                     f,
                     "\n  = note: `{}` was written with {}",
-                    each.package, each.spec.rev
+                    each.package,
+                    each.spec.asked.value()
                 )?;
             }
-            f.write_str("\n  = help: choose one of these commits and add it to finch.toml:")?;
+            f.write_str("\n  = help: choose one of these and add it to finch.toml:")?;
         } else {
-            f.write_str("\n  = help: add the commit that it was written with to finch.toml:")?;
+            f.write_str("\n  = help: add what it was written with to finch.toml:")?;
         }
         write!(
             f,
-            "\n          [sources.{}]\n          git = \"{address}\"\n          rev = \"{}\"",
-            first.name, first.spec.rev
+            "\n          [sources.{}]\n          git = \"{address}\"\n          {}",
+            first.name,
+            first.spec.asked.line()
         )?;
     }
     Ok(())
@@ -262,12 +280,8 @@ impl ProjectSources {
             });
             return Ok(None);
         };
-        if own.rev != spec.rev {
-            self.other_commits.insert(format!(
-                "`{package}` was written with {name} at {}, and this project uses {}",
-                short_rev(&spec.rev),
-                short_rev(&own.rev)
-            ));
+        if let Some(sentence) = difference(package, name, &spec.asked, &own.asked) {
+            self.other_commits.insert(sentence);
         }
         let repository = self.repository(&own_name, &own)?;
         match find_package(&repository, dependency).map_err(SourceError::Failed)? {
@@ -310,38 +324,61 @@ impl ProjectSources {
             none => none.insert(Lock::read(&self.root).map_err(SourceError::Failed)?),
         };
         let locked = lock.entry(spec).cloned();
-        if locked.is_none() && self.access != SourceAccess::Update {
+        let update = self.access == SourceAccess::Update;
+        let rev = match (&spec.asked, &locked) {
+            (Asked::Rev(rev), _) => rev.clone(),
+            (asked, Some(locked)) => {
+                // A release never changes. If its tag names another commit
+                // now, somebody has to find out why.
+                if update && let Some(tag) = asked.tag() {
+                    let now = ask(spec)?;
+                    if now != locked.rev {
+                        return Err(SourceError::MovedTag {
+                            name: name.to_owned(),
+                            tag,
+                            was: locked.rev.clone(),
+                            now,
+                        });
+                    }
+                }
+                locked.rev.clone()
+            }
+            (_, None) if update => ask(spec)?,
+            (asked, None) => {
+                return Err(SourceError::NotLocked {
+                    name: name.to_owned(),
+                    asked: asked.clone(),
+                });
+            }
+        };
+        if locked.is_none() && !update {
             return Err(SourceError::NotLocked {
                 name: name.to_owned(),
-                rev: spec.rev.clone(),
+                asked: spec.asked.clone(),
             });
         }
         let present = locked.as_ref().and_then(|locked| stored(&locked.sha256));
-        let (folder, sha256) = match (present, locked) {
-            (Some(folder), Some(locked)) => (folder, locked.sha256),
+        let (folder, sha256) = match (present, &locked) {
+            (Some(folder), Some(locked)) => (folder, locked.sha256.clone()),
             _ if self.access == SourceAccess::Offline => {
                 return Err(SourceError::NotStored {
                     name: name.to_owned(),
-                    rev: spec.rev.clone(),
+                    asked: spec.asked.clone(),
                 });
             }
             (_, locked) => {
-                eprintln!(
-                    "    Fetching {name} ({address}) at {}",
-                    short_rev(&spec.rev)
-                );
+                eprintln!("    Fetching {name} ({address}) at {}", short_rev(&rev));
                 let expected = locked.as_ref().map(|locked| locked.sha256.as_str());
-                let fetched = fetch(spec, expected).map_err(SourceError::Failed)?;
+                let fetched = fetch(spec, &rev, expected).map_err(SourceError::Failed)?;
                 self.left_out
                     .insert(fetched.folder.clone(), fetched.left_out);
                 (fetched.folder, fetched.sha256)
             }
         };
-        let entry = LockedSource {
-            git: address.to_owned(),
-            rev: spec.rev.clone(),
-            sha256,
-        };
+        if locked.is_none() {
+            same_version(name, &spec.asked, &folder)?;
+        }
+        let entry = LockedSource::new(spec, &rev, sha256);
         self.used
             .insert(address.to_owned(), (folder.clone(), Some(entry)));
         Ok(folder)
@@ -422,6 +459,51 @@ impl ProjectSources {
             .collect();
         let text = (!entries.is_empty()).then(|| Lock::new(entries).to_text());
         write_lock_file(&self.root.join(LOCK_FILE_NAME), text.as_deref())
+    }
+}
+
+/// The commit that a release, a tag or a branch is today.
+fn ask(spec: &SourceSpec) -> Result<String, SourceError> {
+    let refs = Refs::ask(spec).map_err(SourceError::Failed)?;
+    refs.commit(&spec.asked).map_err(SourceError::Failed)
+}
+
+/// A release has the version that its tag says. Only a new entry of the lock
+/// is checked, because what is locked was checked then.
+fn same_version(name: &str, asked: &Asked, folder: &Path) -> Result<(), SourceError> {
+    let Asked::Version(version) = asked else {
+        return Ok(());
+    };
+    let found = repository_version(folder).map_err(SourceError::Failed)?;
+    if found.as_deref() == Some(version) {
+        return Ok(());
+    }
+    let says = found.map_or_else(
+        || "names no version in its root".to_owned(),
+        |found| format!("says `version = \"{found}\"`"),
+    );
+    Err(SourceError::Failed(format!(
+        "the tag v{version} of `{name}` is on a commit whose finch.toml {says}\n  = note: a release has one version, for the tag and for every package in it\n  = help: ask the authors for a release that agrees with itself, or name the commit with `rev`"
+    )))
+}
+
+/// A sentence if a package was written with something else than the project
+/// uses, and that may matter. A newer release that fits is what is wanted.
+fn difference(package: &str, name: &str, wants: &Asked, has: &Asked) -> Option<String> {
+    if wants == has {
+        return None;
+    }
+    match (wants.version(), has.version()) {
+        (Some(wants), Some(has)) if has.satisfies(&wants) => None,
+        (Some(wants), Some(has)) if has.series() == wants.series() => Some(format!(
+            "`{package}` needs {name} {wants} or later, and this project uses {has}"
+        )),
+        (Some(wants), Some(has)) => Some(format!(
+            "`{package}` was written with {name} {wants}, and this project uses {has}, which may break it"
+        )),
+        _ => Some(format!(
+            "`{package}` was written with {name} at {wants}, and this project uses {has}"
+        )),
     }
 }
 

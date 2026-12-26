@@ -51,6 +51,9 @@ pub struct WorkspaceSection {
     /// Shared workspace dependencies inherited via `{ workspace = true }`.
     #[serde(default)]
     pub dependencies: BTreeMap<String, DependencySpec>,
+    /// The version of every package in the workspace.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// `[package]` section of `finch.toml`.
@@ -59,7 +62,9 @@ pub struct WorkspaceSection {
 pub struct PackageSection {
     /// Finch package name.
     pub name: String,
-    /// SemVer version string.
+    /// The version, such as `0.3.1`. A member of a workspace may leave it
+    /// out. It then has the version of the workspace, and this is empty.
+    #[serde(default)]
     pub version: String,
     /// Optional explicit target triple override (validated against [`SupportedTarget`]).
     #[serde(default)]
@@ -275,11 +280,17 @@ impl FinchManifest {
                 ),
             });
         }
-        if self.package.version.trim().is_empty() {
-            return Err(BindgenError::ManifestValidation {
-                package: None,
-                message: "`[package].version` must not be empty".to_string(),
-            });
+        let versions = [
+            Some(&self.package.version),
+            self.workspace.as_ref().and_then(|w| w.version.as_ref()),
+        ];
+        for version in versions.into_iter().flatten().filter(|v| !v.is_empty()) {
+            crate::version::Version::parse(version).map_err(|message| {
+                BindgenError::ManifestValidation {
+                    package: None,
+                    message,
+                }
+            })?;
         }
         if let Some(target) = &self.package.target {
             let _ = SupportedTarget::parse_triple(target)?;

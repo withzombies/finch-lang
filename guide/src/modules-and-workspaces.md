@@ -106,6 +106,9 @@ Or initialize a package inside an existing directory:
 finch init --bin
 ```
 
+The `version` in `[package]` has three numbers, as in `0.3.1`, and may end in a
+part such as `-rc.1`. Anything else is an error.
+
 A package can contain **both** `src/lib.finch` and `src/main.finch` (plus any number of `src/bin/*.finch` tools). Put reusable logic in `src/lib.finch` and keep `src/main.finch` thin.
 
 ## Local dependencies and dev-dependencies
@@ -145,12 +148,12 @@ A dependency is a folder (`path`), an entry of the workspace
 `finch add` writes a dependency into `finch.toml` and downloads it:
 
 ```sh
-finch add sparrow wren --git https://example.org/birds            # the newest commit
-finch add sparrow wren --git https://example.org/birds --tag v0.3 # or that of a tag
+finch add sparrow wren --git https://example.org/birds                # the newest release
+finch add sparrow wren --git https://example.org/birds --tag v0.3.1   # or this one
+finch add sparrow wren --git https://example.org/birds --branch main  # or a branch
 ```
 
-The result names the repository once, by exact commit. Any number of packages
-come `from` it:
+The result names the repository once. Any number of packages come `from` it:
 
 ```toml
 [dependencies]
@@ -159,27 +162,55 @@ wren = { from = "birds" }
 
 [sources.birds]
 git = "https://example.org/birds"
-rev = "4a972b9bc5f3e2f77ebcda63b46ab100fb196f77" # tag v0.3
+version = "0.3.1"
 ```
 
-The tag is only a comment. If somebody moves it, your project does not
-change. Commit `finch.toml` and the new file `finch.lock`. These commands do the rest:
+A **release** of a repository is a tag `v` plus a version, such as `v0.3.1`.
+There are four ways to name what you want, and an entry has exactly one:
+
+| In `[sources.birds]` | Means | Changes when |
+| --- | --- | --- |
+| `version = "0.3.1"` | The release with the tag `v0.3.1` | You run `finch update birds` |
+| `tag = "nightly-12-01"` | That tag. For tags that are not releases | Never |
+| `branch = "main"` | The commit that `finch.lock` holds for that branch | You run `finch update birds` |
+| `rev = "4a97…6f77"` | That commit, with all 40 digits of its hash | Never |
+
+`finch add` and `finch fetch` write the new file `finch.lock`. It holds the
+commit that the line meant on that day, and a hash of the files. Commit
+`finch.toml` and `finch.lock`. These commands do the rest:
 
 ```sh
 finch build            # downloads only what finch.lock names, and never writes it
 finch build --offline  # downloads nothing
-finch update birds     # a newer commit, or the one of --tag, --branch or --rev
+finch update birds     # the newest release with the same first number, or the newest commit of the branch
+finch update birds --tag v1.0.0   # or exactly this: --tag, --branch or --rev
 finch fetch            # after editing finch.toml by hand: downloads and writes finch.lock
 ```
 
-A colleague or a CI job runs `finch build`. The lock holds a hash of the
-files, so a build uses the same files everywhere or stops with an error.
+A colleague or a CI job runs `finch build`. A build uses the same files
+everywhere or stops with an error. Nothing changes because somebody published
+a release or pushed to a branch. Only `finch update` moves an entry.
 
-- `rev` is the full hash of a commit. A branch, a tag or a short hash could mean
-  something else tomorrow. `add` and `update` find it for you, and
-  take a commit only if it belongs to a branch or tag of that repository.
+- A version has three numbers, as in `0.3.1`, and may end in a part such as
+  `-rc.1`. `finch update` never chooses a release with such a part, and never
+  one with another first number. Name those with `--tag`.
+- **A release never changes.** If the tag of a release or a `tag` names another
+  commit than `finch.lock` says, `finch fetch` and `finch update` stop:
+
+  ```text
+  error: the tag v0.3.1 of `birds` was 4a972b9bc5f3 and is now 90d5b11e02aa
+    = help: somebody moved it. Ask the authors which one is right, and do not delete finch.lock to get past this
+  ```
+
+- A release has the version of its tag. If the `finch.toml` in the root of
+  the repository says another one, Finch refuses the release. Name the commit
+  with `rev` to use it all the same.
+- `finch add` without a choice takes the newest release. A repository without
+  one gives `rev`, with the newest commit of its main branch. A commit that you
+  name with `--rev` must belong to a branch or tag of that repository.
 - `git` is an `https`, `ssh` or `file` address without a password. Finch runs
-  the `git` on your machine, which signs in as it always does.
+  the `git` on your machine, which signs in as it always does. A repository
+  on a shared disk works too, as `file:///srv/git/birds`.
 - The key of a dependency is the `name` in the `[package]` section of the
   library. Finch finds it in the root of the repository or among the `members`
   of the workspace there.
@@ -191,18 +222,27 @@ files, so a build uses the same files everywhere or stops with an error.
 **Your project names every repository**, also those that only its libraries
 use. A program therefore has one commit of each, and nothing comes from an
 address that your `finch.toml` does not show. `finch add` writes these
-entries too. If you edit the file by hand and one is missing, the error has the lines to add:
+entries too, with what the library was written with. If you edit the file by
+hand and one is missing, the error has the lines to add:
 
 ```text
 error: `sparrow` (…/crates/sparrow) uses `html` from https://example.org/html, which this project does not name
-  = help: add the commit that it was written with to finch.toml:
+  = help: add what it was written with to finch.toml:
           [sources.html]
           git = "https://example.org/html"
           rev = "7c1f0e4b9a52d8836e0d4f7715c2ab90e36d1f48"
 ```
 
-If a library was written with another commit than the one you name, yours is
-used. `finch fetch` and `finch build -v` say so.
+What your project names is what is built. A `version` in a library says the
+least that it needs. A newer release with the same first number fits, and
+nothing is said. Otherwise `finch fetch` and `finch build -v` tell you:
+
+```text
+note: `wren` needs feathers 0.2.0 or later, and this project uses 0.1.0
+```
+
+Before `1.0.0` a release promises nothing about the ones before it, so every
+`0.x` release counts as fitting an older one. The compiler finds a real break.
 
 Downloading and checking a package runs none of its code. A path in it cannot
 lead out of its repository. Finch does not copy symbolic links, submodules
@@ -218,7 +258,7 @@ builds it, because a crate can have a build script. So a package from a reposito
 ```toml
 [sources.birds]
 git = "https://example.org/birds"
-rev = "4a972b9bc5f3e2f77ebcda63b46ab100fb196f77"
+version = "0.3.1"
 rust = ["wren"]
 ```
 
@@ -339,6 +379,19 @@ finch_wire = { workspace = true }
 `workspace = true` always refers to the workspace that lists the package as a
 member. A package from another workspace, used through `path`, therefore keeps
 its own shared dependencies.
+
+A workspace can have one version for all its packages. A member then leaves
+its own `version` out:
+
+```toml
+[workspace]
+members = ["crates/finch_metrics", "crates/finch_wire"]
+version = "0.4.0"
+```
+
+A member that names a version must name the same one. A repository that
+others use as a [release](#packages-from-a-git-repository) has one version,
+because a project uses one commit of it.
 
 Here `pulse_hub` depends on both `finch_metrics` and `finch_wire`, and `finch_wire` also depends on `finch_metrics`. Finch resolves the diamond dependency graph cleanly, compiles each shared library once into `target/debug/deps/`, and links the final executable.
 

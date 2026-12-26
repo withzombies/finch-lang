@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use finch_abi::SupportedTarget;
 use finch_bindgen::files::{FileTable, validate_files};
 use finch_bindgen::sources::{SourceTable, repository_of, validate_sources};
+use finch_bindgen::version::Version;
 use finch_bindgen::{
     BindgenError, PackageSection, RustPackageConfig, refuse_unused_dependency_keys, validate_target,
 };
@@ -57,6 +58,10 @@ pub struct WorkspaceSection {
     /// Shared workspace dependencies referenced via `{ workspace = true }`.
     #[serde(default)]
     pub dependencies: BTreeMap<String, WorkspaceDependencySpec>,
+    /// The version of every package in the workspace. A repository has one
+    /// version, because a project uses one commit of it.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Serde also fills a struct from a list, field by field. `x = ["../x"]` would
@@ -148,6 +153,8 @@ pub enum ManifestError {
     Target(BindgenError),
     /// An entry of `[sources]` is wrong.
     InvalidSource { path: PathBuf, reason: String },
+    /// A `version` is not one, is missing, or differs from that of the workspace.
+    InvalidVersion { path: PathBuf, reason: String },
     /// An entry of `[files]` is wrong.
     InvalidFiles { path: PathBuf, reason: String },
     /// Dependency uses a version-only third-party registry specification.
@@ -204,7 +211,9 @@ impl fmt::Display for ManifestError {
                 path.display()
             ),
             Self::Target(err) => write!(f, "{err}"),
-            Self::InvalidSource { path, reason } | Self::InvalidFiles { path, reason } => {
+            Self::InvalidSource { path, reason }
+            | Self::InvalidVersion { path, reason }
+            | Self::InvalidFiles { path, reason } => {
                 write!(f, "{reason} (`{}`)", path.display())
             }
             Self::UnsupportedRegistryDependency {
@@ -278,6 +287,18 @@ impl RawManifest {
             }
             if let Some(target_triple) = &pkg.target {
                 let _ = validate_target(Some(target_triple))?;
+            }
+        }
+
+        let own = self.package.as_ref().map(|package| &package.version);
+        let shared = self.workspace.as_ref().and_then(|w| w.version.as_ref());
+        for version in [own, shared].into_iter().flatten() {
+            // A member may leave its version to the workspace.
+            if !version.is_empty() {
+                Version::parse(version).map_err(|reason| ManifestError::InvalidVersion {
+                    path: path.to_path_buf(),
+                    reason: format!("`version = {version:?}`: {reason}"),
+                })?;
             }
         }
 

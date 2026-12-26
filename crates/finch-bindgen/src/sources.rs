@@ -4,6 +4,7 @@
 //! The build tool and the editor share this module. Nothing here uses the
 //! network or runs a program. Downloading is in `finch-pkg`.
 
+use core::fmt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -12,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::is_valid_package_name;
+use crate::version::Version;
 
 /// The file beside the project's `finch.toml` that holds the hashes.
 pub const LOCK_FILE_NAME: &str = "finch.lock";
@@ -19,34 +21,201 @@ pub const LOCK_FILE_NAME: &str = "finch.lock";
 /// The file beside it that puts a folder in place of a repository, on one machine.
 pub const LOCAL_FILE_NAME: &str = "finch.local.toml";
 
-/// One repository, by exact commit: `[sources.<name>]`.
+/// What a project asks of a repository. `finch.lock` holds the commit that
+/// it became, and the hash of the files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// A release: the tag `v` plus this version.
+    Version(String),
+    /// A tag that is not a release.
+    Tag(String),
+    /// The commit that the lock holds for this branch.
+    Branch(String),
+    /// The full hash of a commit.
+    Rev(String),
+}
+
+impl Asked {
+    /// The key in `finch.toml` and `finch.lock`.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Version(_) => "version",
+            Self::Tag(_) => "tag",
+            Self::Branch(_) => "branch",
+            Self::Rev(_) => "rev",
+        }
+    }
+
+    /// The text behind the key.
+    pub fn value(&self) -> &str {
+        match self {
+            Self::Version(text) | Self::Tag(text) | Self::Branch(text) | Self::Rev(text) => text,
+        }
+    }
+
+    /// The line to write into `finch.toml`, such as `version = "0.3.1"`.
+    pub fn line(&self) -> String {
+        format!("{} = \"{}\"", self.key(), self.value())
+    }
+
+    /// The release, if this names one.
+    pub fn version(&self) -> Option<Version> {
+        match self {
+            Self::Version(text) => Version::parse(text).ok(),
+            _ => None,
+        }
+    }
+
+    /// The tag to look for in the repository, if this names one.
+    pub fn tag(&self) -> Option<String> {
+        match self {
+            Self::Version(text) => Some(format!("v{text}")),
+            Self::Tag(tag) => Some(tag.clone()),
+            Self::Branch(_) | Self::Rev(_) => None,
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Version(text) => Version::parse(text)
+                .map(drop)
+                .map_err(|reason| format!("`version`: {reason}")),
+            Self::Tag(tag) => {
+                validate_ref("tag", tag)?;
+                match Version::of_tag(tag) {
+                    Some(version) => Err(format!(
+                        "`tag = {tag:?}` is a release. Write `version = \"{version}\"`"
+                    )),
+                    None => Ok(()),
+                }
+            }
+            Self::Branch(branch) => validate_ref("branch", branch),
+            Self::Rev(rev) => validate_rev(rev),
+        }
+    }
+}
+
+/// For messages: `0.3.1`, `tag nightly`, `branch main` or the first digits of a commit.
+impl fmt::Display for Asked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Version(text) => f.write_str(text),
+            Self::Tag(tag) => write!(f, "tag {tag}"),
+            Self::Branch(branch) => write!(f, "branch {branch}"),
+            Self::Rev(rev) => f.write_str(short_rev(rev)),
+        }
+    }
+}
+
+/// One repository: `[sources.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawSource", into = "RawSource")]
 pub struct SourceSpec {
     /// An `https`, `ssh` or `file` address.
     pub git: String,
-    /// The full hash of a commit.
-    pub rev: String,
+    /// The release, tag, branch or commit.
+    pub asked: Asked,
     /// Packages in it that may build Rust code. Only the entry of the project
     /// being built counts.
-    #[serde(default)]
     pub rust: Vec<String>,
+}
+
+/// The entry as it is written.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSource {
+    git: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rev: Option<String>,
+    #[serde(default)]
+    rust: Vec<String>,
+}
+
+/// Exactly one of the four, or `None`.
+fn one_asked(
+    version: Option<String>,
+    tag: Option<String>,
+    branch: Option<String>,
+    rev: Option<String>,
+) -> Result<Option<Asked>, String> {
+    let all = [
+        version.map(Asked::Version),
+        tag.map(Asked::Tag),
+        branch.map(Asked::Branch),
+        rev.map(Asked::Rev),
+    ];
+    let mut given = all.into_iter().flatten();
+    match (given.next(), given.next()) {
+        (first, None) => Ok(first),
+        (Some(first), Some(second)) => Err(format!(
+            "`{}` and `{}` cannot both be given. A repository is named by one of `version`, `tag`, `branch` and `rev`",
+            first.key(),
+            second.key()
+        )),
+        (None, Some(_)) => Ok(None),
+    }
+}
+
+impl TryFrom<RawSource> for SourceSpec {
+    type Error = String;
+
+    fn try_from(raw: RawSource) -> Result<Self, String> {
+        let asked = one_asked(raw.version, raw.tag, raw.branch, raw.rev)?.ok_or(
+            "a repository needs one of `version = \"0.3.1\"` for a release, `tag`, `branch` and `rev`",
+        )?;
+        Ok(Self {
+            git: raw.git,
+            asked,
+            rust: raw.rust,
+        })
+    }
+}
+
+impl From<SourceSpec> for RawSource {
+    fn from(spec: SourceSpec) -> Self {
+        let mut raw = Self {
+            git: spec.git,
+            version: None,
+            tag: None,
+            branch: None,
+            rev: None,
+            rust: spec.rust,
+        };
+        match spec.asked {
+            Asked::Version(text) => raw.version = Some(text),
+            Asked::Tag(text) => raw.tag = Some(text),
+            Asked::Branch(text) => raw.branch = Some(text),
+            Asked::Rev(text) => raw.rev = Some(text),
+        }
+        raw
+    }
 }
 
 /// The `[sources]` table of one manifest, by the name that `from` uses.
 pub type SourceTable = BTreeMap<String, SourceSpec>;
 
+/// The address without a final `/` or `.git`. It identifies a repository.
+pub fn address_of(git: &str) -> &str {
+    let git = git.trim_end_matches('/');
+    git.strip_suffix(".git").unwrap_or(git)
+}
+
 impl SourceSpec {
     /// The address without a final `/` or `.git`. It identifies a repository.
     pub fn address(&self) -> &str {
-        let git = self.git.trim_end_matches('/');
-        git.strip_suffix(".git").unwrap_or(git)
+        address_of(&self.git)
     }
 
-    /// Checks the address and the commit.
+    /// Checks the address and what is asked of it.
     pub fn validate(&self) -> Result<(), String> {
         validate_address(&self.git)?;
-        validate_rev(&self.rev)
+        self.asked.validate()
     }
 }
 
@@ -99,8 +268,24 @@ fn validate_rev(rev: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "`rev = {rev:?}` must be the full hash of a commit, 40 digits from `0` to `f`. A branch, a tag or a short hash can mean something else tomorrow. `git rev-parse <name>` prints the hash"
+        "`rev = {rev:?}` must be the full hash of a commit, 40 digits from `0` to `f`. `git rev-parse <name>` prints the hash. For a release write `version`, for another tag `tag`, and for a branch `branch`"
     ))
+}
+
+/// A name that git takes for a tag or a branch, and nothing that it could
+/// take for an option or a range.
+fn validate_ref(key: &str, name: &str) -> Result<(), String> {
+    let letters = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._-/+".contains(&b));
+    let ends = name.starts_with(['-', '/', '.']) || name.ends_with(['/', '.']);
+    let inside = name.contains("..") || name.contains("//") || name.ends_with(".lock");
+    if name.is_empty() || name.len() > 200 || !letters || ends || inside {
+        return Err(format!(
+            "`{key} = {name:?}` is not the name of a {key}. It has ASCII letters, digits, `.`, `_`, `-`, `/` and `+`"
+        ));
+    }
+    Ok(())
 }
 
 /// The first digits of a commit, for messages.
@@ -121,8 +306,45 @@ pub struct Lock {
 #[serde(deny_unknown_fields)]
 pub struct LockedSource {
     pub git: String,
+    /// What `finch.toml` asked for when the commit was found. A commit that
+    /// was named itself has none of the three.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub rev: String,
     pub sha256: String,
+}
+
+impl LockedSource {
+    /// The entry for what `spec` asks, at this commit.
+    pub fn new(spec: &SourceSpec, rev: &str, sha256: String) -> Self {
+        let text = |asked: &Asked| Some(asked.value().to_owned());
+        let asked = &spec.asked;
+        Self {
+            git: spec.address().to_owned(),
+            version: matches!(asked, Asked::Version(_))
+                .then(|| text(asked))
+                .flatten(),
+            tag: matches!(asked, Asked::Tag(_))
+                .then(|| text(asked))
+                .flatten(),
+            branch: matches!(asked, Asked::Branch(_))
+                .then(|| text(asked))
+                .flatten(),
+            rev: rev.to_owned(),
+            sha256,
+        }
+    }
+
+    /// What `finch.toml` asked for.
+    pub fn asked(&self) -> Result<Asked, String> {
+        let (version, tag, branch) = (self.version.clone(), self.tag.clone(), self.branch.clone());
+        let asked = one_asked(version, tag, branch, None)?;
+        Ok(asked.unwrap_or_else(|| Asked::Rev(self.rev.clone())))
+    }
 }
 
 impl Lock {
@@ -148,6 +370,7 @@ impl Lock {
         let lock: Self = toml::from_str(text).map_err(|error| error.to_string())?;
         for entry in &lock.source {
             validate_address(&entry.git)?;
+            entry.asked()?.validate()?;
             validate_rev(&entry.rev)?;
             // The hash becomes the name of a folder.
             if !is_lower_hex(&entry.sha256, 64) {
@@ -160,19 +383,45 @@ impl Lock {
     /// The text of the file.
     pub fn to_text(&self) -> String {
         let mut text = "# Written by `finch fetch`. Commit this file.\n".to_owned();
-        for LockedSource { git, rev, sha256 } in &self.source {
+        for entry in &self.source {
+            let LockedSource {
+                git, rev, sha256, ..
+            } = entry;
             // `{:?}` would write escapes that TOML does not have. An address
             // that passed `validate_address` can still contain a quote.
             let git = toml::Value::from(git.as_str());
-            text += &format!("\n[[source]]\ngit = {git}\nrev = \"{rev}\"\nsha256 = \"{sha256}\"\n");
+            // A name that passed `validate_ref` needs no escape.
+            let asked = match entry.asked() {
+                Ok(Asked::Rev(_)) | Err(_) => String::new(),
+                Ok(asked) => format!("{}\n", asked.line()),
+            };
+            text += &format!(
+                "\n[[source]]\ngit = {git}\n{asked}rev = \"{rev}\"\nsha256 = \"{sha256}\"\n"
+            );
         }
         text
     }
 
-    /// The entry of a repository, if it is for this commit.
+    /// The entry of a repository, if it was written for what `spec` asks.
     pub fn entry(&self, spec: &SourceSpec) -> Option<&LockedSource> {
-        let mut entries = self.source.iter();
-        entries.find(|entry| entry.git == spec.address() && entry.rev == spec.rev)
+        let entry = self.of_address(spec.address())?;
+        (entry.asked().ok()? == spec.asked).then_some(entry)
+    }
+
+    /// The entry of a repository, whatever it was written for.
+    pub fn of_address(&self, address: &str) -> Option<&LockedSource> {
+        self.source.iter().find(|entry| entry.git == address)
+    }
+
+    /// The lock without a repository, so that the next fetch asks again.
+    pub fn without(mut self, address: &str) -> Self {
+        self.source.retain(|entry| entry.git != address);
+        self
+    }
+
+    /// Whether nothing is locked.
+    pub fn is_empty(&self) -> bool {
+        self.source.is_empty()
     }
 }
 
@@ -193,6 +442,26 @@ pub fn repository_of(path: &Path) -> Option<PathBuf> {
     let store = fs::canonicalize(store()?).ok()?;
     let copy = path.strip_prefix(&store).ok()?.components().next()?;
     Some(store.join(copy))
+}
+
+/// The version of a repository: that of the workspace in its root, or of the
+/// package there. `None` if the root names none.
+pub fn repository_version(repository: &Path) -> Result<Option<String>, String> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        package: Option<Versioned>,
+        workspace: Option<Versioned>,
+    }
+    #[derive(Deserialize)]
+    struct Versioned {
+        version: Option<String>,
+    }
+    let path = repository.join("finch.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+    let manifest: Manifest =
+        toml::from_str(&text).map_err(|e| format!("`{}`: {e}", path.display()))?;
+    let version = |part: Option<Versioned>| part.and_then(|part| part.version);
+    Ok(version(manifest.workspace).or_else(|| version(manifest.package)))
 }
 
 /// Finds a package in a repository by its name: the package at the root, or a
@@ -361,7 +630,7 @@ mod tests {
     fn spec(git: &str, rev: &str) -> SourceSpec {
         SourceSpec {
             git: git.to_owned(),
-            rev: rev.to_owned(),
+            asked: Asked::Rev(rev.to_owned()),
             rust: Vec::new(),
         }
     }
@@ -436,11 +705,7 @@ mod tests {
 
     #[test]
     fn a_lock_reads_back_and_is_sorted() {
-        let entry = |git: &str| LockedSource {
-            git: git.to_owned(),
-            rev: REV.to_owned(),
-            sha256: "ab".repeat(32),
-        };
+        let entry = |git: &str| LockedSource::new(&spec(git, REV), REV, "ab".repeat(32));
         let lock = Lock::new(vec![entry("https://b.org/\"x"), entry("https://a.org/x")]);
         assert_eq!(lock.source[0].git, "https://a.org/x");
         assert_eq!(Lock::parse(&lock.to_text()).unwrap(), lock);
@@ -481,5 +746,90 @@ mod tests {
         }
         let own = from.to_str().unwrap();
         assert!(inside(&repo, &from, Path::new(own)).is_err(), "absolute");
+    }
+
+    fn asking(text: &str) -> Result<SourceSpec, String> {
+        let source = format!("git = \"https://a.org/x\"\n{text}");
+        let spec: SourceSpec = toml::from_str(&source).map_err(|e| e.to_string())?;
+        spec.validate().map(|()| spec)
+    }
+
+    #[test]
+    fn a_repository_is_named_in_one_of_four_ways() {
+        let asked = |text: &str| asking(text).unwrap().asked;
+        assert_eq!(asked("version = \"0.3.1\""), Asked::Version("0.3.1".into()));
+        assert_eq!(
+            asked("tag = \"nightly-12-01\""),
+            Asked::Tag("nightly-12-01".into())
+        );
+        assert_eq!(
+            asked("branch = \"fix/names\""),
+            Asked::Branch("fix/names".into())
+        );
+        assert_eq!(asked(&format!("rev = \"{REV}\"")), Asked::Rev(REV.into()));
+        for (text, part) in [
+            ("", "needs one of"),
+            (
+                "version = \"0.3.1\"\nbranch = \"main\"",
+                "cannot both be given",
+            ),
+            ("version = \"0.3\"", "is not a version"),
+            ("version = \"v0.3.1\"", "is not a version"),
+            ("tag = \"v0.3.1\"", "Write `version = \"0.3.1\"`"),
+            ("tag = \"--upload-pack=x\"", "is not the name of a tag"),
+            ("branch = \"a..b\"", "is not the name of a branch"),
+            ("branch = \"\"", "is not the name of a branch"),
+            ("branch = \"a b\"", "is not the name of a branch"),
+        ] {
+            let error = asking(text).unwrap_err();
+            assert!(error.contains(part), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_lock_says_what_was_asked() {
+        let release = asking("version = \"0.3.1\"").unwrap();
+        let lock = Lock::new(vec![LockedSource::new(&release, REV, "ab".repeat(32))]);
+        let text = lock.to_text();
+        assert!(
+            text.contains("git = \"https://a.org/x\"\nversion = \"0.3.1\"\nrev = "),
+            "{text}"
+        );
+        assert_eq!(Lock::parse(&text).unwrap(), lock);
+        assert_eq!(lock.entry(&release).unwrap().rev, REV);
+        // Asking for something else needs a new fetch, also at the same commit.
+        for other in [
+            "version = \"0.3.2\"",
+            "branch = \"main\"",
+            &format!("rev = \"{REV}\""),
+        ] {
+            assert!(lock.entry(&asking(other).unwrap()).is_none(), "{other}");
+        }
+        assert!(lock.of_address("https://a.org/x").is_some());
+        assert!(lock.without("https://a.org/x").is_empty());
+        let two = text.replace("version = ", "branch = \"main\"\nversion = ");
+        assert!(
+            Lock::parse(&two)
+                .unwrap_err()
+                .contains("cannot both be given")
+        );
+    }
+
+    #[test]
+    fn a_repository_has_the_version_of_its_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |text: &str| fs::write(dir.path().join("finch.toml"), text).unwrap();
+        write("[package]\nname = \"a\"\nversion = \"0.2.0\"\n");
+        assert_eq!(
+            repository_version(dir.path()).unwrap().as_deref(),
+            Some("0.2.0")
+        );
+        write("[workspace]\nmembers = []\nversion = \"0.4.0\"\n[package]\nname = \"a\"\n");
+        assert_eq!(
+            repository_version(dir.path()).unwrap().as_deref(),
+            Some("0.4.0")
+        );
+        write("[workspace]\nmembers = []\n");
+        assert_eq!(repository_version(dir.path()).unwrap(), None);
     }
 }

@@ -39,6 +39,7 @@ unimplemented = "deny"
 unreachable = "deny"
 
 [workspace.dependencies]
+semver = "1.0.28"
 # Internal workspace crates
 finch-abi = { path = "crates/finch-abi" }
 finch-text = { path = "crates/finch-text" }
