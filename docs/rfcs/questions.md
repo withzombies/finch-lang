@@ -8,6 +8,6 @@ Those of a paused RFC stay in the RFC.
 
 No question is waiting now.
 
-Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions).
+Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
 The next free number is 113.

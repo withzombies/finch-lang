@@ -1,6 +1,6 @@
 # RFC 0039: Numbers, dates and money in the format of the reader
 
-**Status:** Paused since 25 December 2026, and revised on that day after a review. Ryan accepted a first design, all three stages, and then put it aside: "We'll revisit locale formats after, i think it needs to bake a bit more". Four reviews then looked for faults and found them: formatting could stop the program, money was rounded twice, and two entry points turned to English without a word. This text is the design after the review. What it changes waits for Ryan as [questions 105 to 112](#unresolved-questions). Nothing of `intl` is built, nothing is saved elsewhere and nobody works on it. *Today* describes the installed Finch on 25 December 2026 (`main` at `a480bbb0`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables come from ICU4X 2.4.0 called from Rust and from Node, not from Finch. See [What was checked](#what-was-checked) for who ran what.
+**Status:** Paused since 25 December 2026, and revised on that day after a review. Ryan accepted a first design, all three stages, and then put it aside: "We'll revisit locale formats after, i think it needs to bake a bit more". Four reviews then looked for faults and found them: formatting could stop the program, money was rounded twice, and two entry points turned to English without a word. This text is the design after the review. Ryan answered what it changes, [questions 105 to 112](#unresolved-questions), on 26 December 2026: seven as recommended, and for question 108 he chose that `ofUser` and `best` fall back and do not give `nil`. He has not said to start, so the RFC stays paused. Nothing of `intl` is built, nothing is saved elsewhere and nobody works on it. *Today* describes the installed Finch on 25 December 2026 (`main` at `a480bbb0`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables come from ICU4X 2.4.0 called from Rust and from Node, not from Finch. See [What was checked](#what-was-checked) for who ran what.
 
 This is the first, small part of [RFC 0035, dates, numbers and texts in the language of the reader](0035-localization.md). That RFC is paused too. Ryan asked on 25 December 2026 for a pass with numbers, dates and money only, and without translated texts. What he decided there on 24 December holds here: nothing that Finch has today changes with a locale, and the default is `en-US`. Where the two texts differ, this one is newer: dates follow the calendar of the locale, and money has data for every locale.
 
@@ -64,8 +64,7 @@ import process
 
 func main() -> Result<Void, intl.LocaleError> {
     let english = intl.Locale.standard()                                 // en-US, on every machine
-    let found = intl.Locale.ofUser { name in process.envVar(name) }?     // only because the program asks
-    let user = found ?? english                                          // the program says what "nothing set" means
+    let user = intl.Locale.ofUser { name in process.envVar(name) }?      // only because the program asks
     print(english.number(1234567.5))                                     // 1,234,567.5
     print(user.number(1234567.5))                                        // 1.234.567,5 with LANG=de_DE.UTF-8
     return .ok(())
@@ -74,7 +73,7 @@ func main() -> Result<Void, intl.LocaleError> {
 
 Nothing reads the settings of the machine unless the program calls `ofUser`. A program that never does prints the same everywhere.
 
-**No call turns to English by itself.** `ofUser` gives `nil` when nothing is set, and for `C` and `POSIX`. The `?? english` is in the program, where a reader of the code sees it. `Locale.of("de_DE")` is `.malformed("de_DE")`, and a language without data, such as `tlh`, is `.noData("tlh")`.
+**Two calls fall back, and no other.** `ofUser` gives `standard()` when nothing is set, and for `C` and `POSIX`. `best` gives the first locale that the program offers when no wish fits. Ryan chose this on 26 December 2026 ([question 108](#unresolved-questions)): a call that always has an answer is shorter to use than an optional. A mistake is still an error and never English: `Locale.of("de_DE")` is `.malformed("de_DE")`, and a language without data, such as `tlh`, is `.noData("tlh")`.
 
 A locale cannot be a constant of a module, because making one is a call (`E0405` today). Make it where the program starts, or for each request.
 
@@ -162,7 +161,7 @@ A server has no current user. It chooses once for each request, from the languag
 
 ```finch,ignore
 let offered = [english, german, japanese]                                  // made once, when the server starts
-let reader = intl.Locale.best(for: header, among: offered) ?? english     // header: "de-AT,de;q=0.8"
+let reader = intl.Locale.best(for: header, among: offered)                 // header: "de-AT,de;q=0.8"
 let body = invoice(for: order, reader)
 ```
 
@@ -189,9 +188,9 @@ pub struct Locale: Equatable, Hashable, Debug, Display { /* the canonical tag, h
 impl Locale {
     pub static func of(_ tag: String) -> Result<Locale, LocaleError>              // BCP 47
     pub static func ofPosix(_ name: String) -> Result<Locale?, LocaleError>       // "de_DE.UTF-8@euro"
-    pub static func ofUser(_ variable: (String) -> String?) -> Result<Locale?, LocaleError>
+    pub static func ofUser(_ variable: (String) -> String?) -> Result<Locale, LocaleError>
     pub static func standard() -> Locale                                          // en-US
-    pub static func best(for header: String, among offered: [Locale]) -> Locale?  // RFC 9110
+    pub static func best(for header: String, among offered: [Locale]) -> Locale   // RFC 9110
 
     pub func with(calendar: Calendar) -> Locale     // .gregorian, .ofLocale
     pub func with(digits: DigitSet) -> Locale       // .latin, .ofLocale
@@ -256,11 +255,11 @@ Three things are refused and not guessed:
 
 1. `LC_ALL`, if it is set and not empty. It decides alone.
 2. Otherwise the language of `LC_MESSAGES` or else `LANG`, with the region of the first of `LC_TIME`, `LC_NUMERIC` and `LC_MONETARY` that is set. Somebody with `LANG=en_US.UTF-8` and `LC_TIME=de_DE.UTF-8` chose English with German formats in the settings of the desktop, and gets `en-DE`: `24 Dec 2026` and `15:04`.
-3. If nothing is set, or only `C` or `POSIX`: `nil`.
+3. If nothing is set, or only `C` or `POSIX`: `standard()`.
 
-One `Locale` cannot hold three different regions. If `LC_TIME` and `LC_NUMERIC` differ, the first in the order wins, and the guide says so. A program piped into another, `LC_ALL=C tool | awk`, gets `nil` and can print for programs. A language without data is `.err(.noData)`, so a tool decides for itself what a speaker of Swiss German sees: `gsw` has no data in ICU4X, though Node has it. macOS keeps the 24 hour switch and its own separators outside the environment. They are not read.
+One `Locale` cannot hold three different regions. If `LC_TIME` and `LC_NUMERIC` differ, the first in the order wins, and the guide says so. A program piped into another, `LC_ALL=C tool | awk`, gets `en-US` and so `1,234.5`. `ofUser` does not tell it that nothing was set. What a tool prints for other programs it prints without `intl`, or it asks `ofPosix`, which keeps the `nil`. A language without data is `.err(.noData)`, so a tool decides for itself what a speaker of Swiss German sees: `gsw` has no data in ICU4X, though Node has it. macOS keeps the 24 hour switch and its own separators outside the environment. They are not read.
 
-**`best(for:among:)`** follows RFC 9110. Wishes are tried from the highest `q` down, `q=0` means "not this one", and `*` stands for the first offered locale. A wish and an offered locale match when language and script agree after canonicalizing and after adding the likely script and region (`zh-TW` is `zh-Hant-TW`, and `sr` is not `sr-Latn`). The result is the offered locale with the region of the wish. Extensions in the header are dropped: a visitor does not choose the calendar and the digits of an invoice, and the number of different locales that a server can be made to build stays small. A malformed wish is skipped. At most 32 wishes are read.
+**`best(for:among:)`** follows RFC 9110. Wishes are tried from the highest `q` down, `q=0` means "not this one", and `*` stands for the first offered locale. A wish and an offered locale match when language and script agree after canonicalizing and after adding the likely script and region (`zh-TW` is `zh-Hant-TW`, and `sr` is not `sr-Latn`). The result is the offered locale with the region of the wish. Extensions in the header are dropped: a visitor does not choose the calendar and the digits of an invoice, and the number of different locales that a server can be made to build stays small. A malformed wish is skipped. At most 32 wishes are read. If no wish fits, or the header is empty, the result is the first offered locale: the order of the list says which language the server speaks by default. With an empty list it is `standard()`. The first offered locale is how this text reads Ryan's answer, "fall back to a standard locale", for a server: `en-US` would be a language that the server does not offer.
 
 ### Numbers
 
@@ -387,6 +386,7 @@ f-strings, `{:,}`, `{:.1%}`, `fmt.intWithCommas`, `fmt.percent`, `formatIso`, `s
 - **A locale that reaches into an f-string,** `de.text(f"{n:,} on {day}")`, as C# does with `string.Create(culture, $"…")`. It needs a new kind of f-string and a compiler that passes the locale to each `{}`. And the same `{n:,}` would then print differently by what stands around it.
 - **A current locale for a task.** Shorter calls. Every system that has one lost it somewhere: Django and Spring leak it between requests, Elixir loses it in a spawned process, and .NET changed how it flows between versions.
 - **The digits of Unicode for money,** so that forint have none. That is what a reader in Hungary sees in a shop. But the amount of a `Money` and its `minorUnits()` would then disagree with the page. `.exactly(0)` writes it when a program wants it.
+- **`nil` when there is nothing to choose,** for `ofUser` and `best`, so that the program writes its own `?? standard()`. The review asked for it, and this text had it for a day: the fallback is then in the code of the program. Ryan decided against it on 26 December 2026. Every caller would write the same `??`.
 - **A list of all wishes with data,** which the first design had as `wishes`. The caller then matches by hand, and `wishes(header).first ?? standard()` turned to English for an empty header and for one that nobody could serve, with no difference.
 
 ## Prior art
@@ -430,8 +430,8 @@ Each check names the result that stops the stage.
 | --- | --- |
 | Every identifier in the list of locales writes a number, a date and a time, also with each calendar | One fails, or a date has `M12` in it without `with(calendar:)` |
 | The seven old codes, `und`, and unknown values of `-u-` keys | One is accepted as it stands |
-| `ofUser` and `ofPosix` for a table of settings: `LC_ALL`, mixed categories, `C`, nothing, `sr_RS@latin`, `de_DE@euro` | One differs from the table |
-| `best` for a table of headers: `q=0`, `*`, `zh-TW`, `iw`, `en_US`, an extension, an empty text, 1,000 wishes | One differs, or the call takes longer with more wishes than 32 |
+| `ofUser` and `ofPosix` for a table of settings: `LC_ALL`, mixed categories, `C`, nothing, `sr_RS@latin`, `de_DE@euro`. `ofUser` gives `en-US` for `C` and for nothing, and `ofPosix` gives `nil` | One differs from the table |
+| `best` for a table of headers: `q=0`, `*`, `zh-TW`, `iw`, `en_US`, an extension, an empty text, 1,000 wishes, no wish that fits, an empty list of offers | One differs, or the call takes longer with more wishes than 32 |
 | Numbers, percent, dates and times for 24 locales against `Intl` in Node, with spaces made equal | A cell differs that is not in a list in the test, with its reason. The list starts with `en-IN` time and the percent of Arabic digits |
 | `number` with `.exactly(n)` has the digits of `f"{x:.nf}"`, for random `Float64` | One differs |
 | Every `Decimal` of 28 digits and every `Money`, with every style | The program stops |
@@ -463,16 +463,16 @@ Answered for the first design:
 - **90.** **Does `money` refuse a `Float64`?** **Answered** on 25 December 2026, through [questions 92 to 97](0040-decimal-and-money.md#unresolved-questions): yes. `money` takes a `money.Money`, whose amount is a `Decimal`.
 - **91.** **Do dates follow the calendar of the locale, so that `th` writes 2569?** **Answered** on 25 December 2026: yes. `with(calendar: .gregorian)` turns it off.
 
-New after the review. The RFC is paused, so they are not in `questions.md`:
+New after the review. **All eight answered** by Ryan on 26 December 2026:
 
-- **105.** **Does Finch decide the digits and the rounding of money, with `.ofCurrency` as ISO 4217 has them, so that forint show two decimals unless the style says otherwise?** *Recommendation:* yes. The page then agrees with `minorUnits()`, and `.exactly(0)` writes `1 235 Ft`.
-- **106.** **Does money stay rounded half to even when it is shown, with `MoneyStyle(rounding:)` for the laws that round a half up?** *Recommendation:* yes, the same rule as `Money.rounded()`.
-- **107.** **Does the default keep showing a `Float64` as it is, `0,30000000000000004`, and not three digits as JavaScript does?** *Recommendation:* yes. Dropping digits that nobody asked to drop is a guess, and a `Decimal` would lose its zero by the same default. The guide says to name the digits of a number that was calculated.
-- **108.** **Do `ofUser` and `best` give `nil` when there is nothing to choose, so that the program writes its own `?? standard()`?** *Recommendation:* yes. `wishes` goes.
-- **109.** **Does `ofUser` take the language from `LANG` and the region from the first of `LC_TIME`, `LC_NUMERIC` and `LC_MONETARY`?** *Recommendation:* yes. It is what a desktop with German formats and English texts sets.
-- **110.** **A method `zoned` that writes the offset, `15:04 GMT+1`, in stage 2?** *Recommendation:* yes.
-- **111.** **One call that builds its formatter each time, 0.1 to 3 µs, and no kept formatter in this pass?** *Recommendation:* yes for now, with ICU4X's feature `sync` turned on so that a kept one can follow. Decide again with the numbers of stage 0, measured in Finch.
-- **112.** **All of `intl` in the standard library, and not in a package, when it brings 54 new crates and about 30 MB to the archive of the runtime?** *Recommendation:* decide after stage 0. In the library if a program without `intl` does not grow on all three platforms. Otherwise a package.
+- **105.** **Does Finch decide the digits and the rounding of money, with `.ofCurrency` as ISO 4217 has them, so that forint show two decimals unless the style says otherwise?** **Answered:** yes. The page agrees with `minorUnits()`, and `.exactly(0)` writes `1 235 Ft`.
+- **106.** **Does money stay rounded half to even when it is shown, with `MoneyStyle(rounding:)` for the laws that round a half up?** **Answered:** yes, the same rule as `Money.rounded()`.
+- **107.** **Does the default keep showing a `Float64` as it is, `0,30000000000000004`, and not three digits as JavaScript does?** **Answered:** yes. The guide says to name the digits of a number that was calculated.
+- **108.** **Do `ofUser` and `best` give `nil` when there is nothing to choose, so that the program writes its own `?? standard()`?** **Answered:** no, against the recommendation. They fall back: `ofUser` to `standard()`, and `best` to the first offered locale, which is this text's reading of the answer for a server. `wishes` stays out.
+- **109.** **Does `ofUser` take the language from `LANG` and the region from the first of `LC_TIME`, `LC_NUMERIC` and `LC_MONETARY`?** **Answered:** yes.
+- **110.** **A method `zoned` that writes the offset, `15:04 GMT+1`, in stage 2?** **Answered:** yes.
+- **111.** **One call that builds its formatter each time, 0.1 to 3 µs, and no kept formatter in this pass?** **Answered:** yes for now, with ICU4X's feature `sync` turned on so that a kept one can follow. Decide again with the numbers of stage 0, measured in Finch.
+- **112.** **All of `intl` in the standard library, and not in a package, when it brings 54 new crates and about 30 MB to the archive of the runtime?** **Answered:** decide after stage 0. In the library if a program without `intl` does not grow on all three platforms. Otherwise a package.
 
 ## Future possibilities
 
