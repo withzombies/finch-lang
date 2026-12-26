@@ -1,6 +1,6 @@
 # RFC 0044: Collections with a purpose, beside small native ones
 
-**Status:** Proposed, not implemented. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the proposed syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
+**Status:** Accepted by Ryan on 26 December 2026, except how the hash seed is chosen in release programs (question 135). Nothing is built. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
 
 ## Summary
 
@@ -17,7 +17,9 @@ waiting = waiting.appending(job)
 waiting = waiting.removingFirst()
 ```
 
-**I recommend three types:** `DefaultDict`, `Deque` and `PriorityQueue`. They replace `Queue`, `Stack`, `Counter` and `MultiMap`, which no program we know uses. A few new operations in the compiler or runtime do the work, because the same types written in plain Finch copy everything on each change. That was measured, and today's `Queue` has the fault.
+**There are five:** `DefaultDict`, `Deque`, `PriorityQueue`, `OrderedDict` and `OrderedSet`. They replace `Queue`, `Stack`, `Counter` and `MultiMap`, which no program we know uses. A few new operations in the compiler or runtime do the work, because the same types written in plain Finch copy everything on each change. That was measured, and today's `Queue` has the fault.
+
+**The native dictionary and set stay unordered, and show it.** Their order changes from build to build, so that no program can come to rely on it. Who needs an order says so with an ordered type.
 
 ## Motivation
 
@@ -59,6 +61,19 @@ A text search over the standard library, the examples and `finch-wisps` finds th
 
 The guide describes the cause under [Strings and collections](../../guide/src/strings-and-collections.md): a method with a longer body copies if the variable is local and holds class instances. A library cannot ask its callers to know that.
 
+**The order of a dictionary looks fixed.** The guide says never to rely on it, and nothing enforces that:
+
+```finch
+func main() {
+    let birds = ["wren": 1, "owl": 2, "finch": 3, "kite": 4, "rook": 5]
+    print(f"{birds.keys()!r}")
+}
+```
+
+This printed `["finch", "kite", "rook", "wren", "owl"]` in every run, in debug and in release, and after a change to the source. `json.encode` writes the same order. The reason is that every table starts from one seed, a constant in the runtime. A test that depends on the order passes for years, until the table changes.
+
+The constant has a second effect. Someone who sends keys to a server, in JSON or a form, can work out in advance which ones fall into the same place. Many such keys make each search slow. This follows from the source, and we did not try it.
+
 ## Guide-level explanation
 
 | You need | Use |
@@ -69,6 +84,7 @@ The guide describes the cause under [Strings and collections](../../guide/src/st
 | A value for a key, with a start value for new keys | `DefaultDict<K, V>` |
 | To add and take at both ends | `Deque<T>` |
 | Always the smallest item next | `PriorityQueue<T>` |
+| Keys or items in the order they were added | `OrderedDict<K, V>`, `OrderedSet<T>` |
 | One of these for several tasks | An actor or a `Mutex` that owns it |
 
 ### A dictionary with a default
@@ -114,6 +130,17 @@ if let next = due.first() { due = due.removingFirst() }
 
 Items that compare as equal come out in no fixed order. Add a number to the type if they need one.
 
+### An order that counts
+
+```finch,ignore
+var fields = collections.OrderedDict<String, Int>()
+fields = fields.inserting(3, forKey: "wren").inserting(1, forKey: "owl")
+fields = fields.inserting(5, forKey: "wren")     // keeps its place
+print(fields.keys())                             // wren, owl, in every build
+```
+
+A plain `[String: Int]` gives these keys in one order in this build and perhaps in another in the next. If a test fails for that reason, sort the keys or use the ordered type.
+
 ## Reference-level explanation
 
 ### The types
@@ -142,12 +169,22 @@ All are structs. Copies are cheap and independent, as for `[T]`.
 | `adding(_:)`, `first()`, `removingFirst()` | `log n` steps for a change, one for a look |
 | `count()`, `isEmpty()`, `toSortedArray()` | |
 
+| `OrderedDict<K: Hashable, V>` | |
+| --- | --- |
+| `OrderedDict()` | |
+| `value(for: K) -> V?`, `containsKey(_: K)` | As fast as a dictionary, with one more step |
+| `inserting(_: V, forKey: K)` | A new key goes to the end. A known one keeps its place |
+| `removing(_: K)` | Keeps the order of the rest, in time that grows with their number |
+| `first()`, `last()`, `keys()`, `values()`, `count()`, `isEmpty()`, `iter()` | In order |
+
+`OrderedSet<T: Hashable>` has `inserting`, `removing`, `contains`, `union`, `intersection`, `subtracting`, `first`, `last`, `toArray`, `count`, `isEmpty` and `iter`. A union has the items of the first set and then the new ones of the second.
+
 Rules:
 
 1. **The default is a value and not a function.** A class instance as the default would be one object for every missing key. The documentation says so, and advises `inserting(Room(), forKey: name)`. A function would make the type impossible to compare and hard to share.
 2. **If the closure of `updating` stops the task,** nothing is stored.
-3. **Two are equal** if they hold the same items. How a deque or queue arranges them does not count. For `DefaultDict` the default counts too.
-4. **They are `Send`** if their items are. `Debug` prints the items. There is no `Encode`: `entries()` and `toArray()` say what goes on the wire.
+3. **Two are equal** if they hold the same items. How a deque or queue arranges them does not count. For `DefaultDict` the default counts too, and for the ordered types the order.
+4. **They are `Send`** if their items are. `Debug` prints the items. `OrderedDict` with text keys and `OrderedSet` have `Encode` and `Decode` and keep their order. The others have not: `entries()` and `toArray()` say what goes on the wire.
 
 ### Why separate types keep the native ones fast
 
@@ -172,8 +209,18 @@ But the one expression copies a *list* that is stored under the key, as `MultiMa
 1. **Change an entry,** `[K: V]` with a key, a default and a closure. It takes the value out, calls the closure and puts the result back. The compiler does this today for `d[k] = f(d[k] ?? x)`, and the first step is to use that. A runtime operation that looks the key up once instead of twice can follow, if it measures well.
 2. **A ring,** a new native buffer for `Deque`: a start, a length and elements that wrap around. It shares the code for elements, ownership and growth with arrays.
 3. **Move an element up or down a heap,** in an array that nobody else holds.
+4. **A dense table** for the ordered types: the entries stand in one array in order, and the hash table holds their positions. Python's dictionary has this form *(from memory)*.
 
-They are internal. A program sees the three types.
+They are internal. A program sees only the five types.
+
+### The order of the native types
+
+1. **The seed changes the order.** Each table already stores its own seed. Only the place that supplies it changes, from a constant to a value of the program.
+2. **In a debug build and in tests** the seed is made from the program, its profile and its target. An edit or another profile gives another order. The same build gives the same order in each run, so a failure can be repeated, and the same source still gives the same binary.
+3. **In a release build** I recommend a random seed at each start, because only that also protects a server. This is question 135.
+4. **`FINCH_HASH_SEED=17`** fixes the seed for a run, to repeat a failure.
+5. **It holds for everything that shows the order:** loops, `keys()`, `values()`, `toArray()`, `Debug` and JSON. JSON is not sorted in secret. Who signs or compares the text uses `OrderedDict`.
+6. **All tables of one run share the seed.** The order can still differ between two equal dictionaries that were built in different ways, as today.
 
 ### For the whole machine
 
@@ -211,7 +258,9 @@ They are internal. A program sees the three types.
 
 **`d[key, default: 0] += 1` on every dictionary,** as in Swift. Turned down by Ryan on 26 December 2026 in favor of a type. The default would stand at each place, and two places could differ.
 
-**A type for a remembered order,** `OrderedDict`. The TOML module keeps such a table itself, and HTTP headers have their own because names repeat. No program asked for it. It can be added later without touching the others.
+**An order for every dictionary,** as in Python. Each one would carry it, see the table above. Ryan decided for separate types. The TOML module keeps such a table itself and can use the new one.
+
+**A new order for each loop,** as in Go. The strongest sign, but a failure is hard to repeat, and a loop needs a random number.
 
 **Sorted dictionaries, linked lists, sets of bits.** No use found. A linked list is slower than a deque in nearly every use *(from memory)*. `sync.Cache` already covers a cache that forgets.
 
@@ -224,6 +273,9 @@ They are internal. A program sees the three types.
 | **Python** | [`defaultdict`](https://docs.python.org/3/library/collections.html#collections.defaultdict) calls a function for a missing key, and the value "is inserted in the dictionary". `get` ignores it. `Counter` gives 0 and [`deque`](https://docs.python.org/3/library/collections.html#collections.deque) can limit its length. Taking from the front of a list costs "`O(n)` memory movement" | The names people know. Reading must not insert, and all ways to read must agree. |
 | **Python**, dictionaries | They [keep the order of insertion](https://docs.python.org/3/library/stdtypes.html#dict), and `OrderedDict` has ["become less important"](https://docs.python.org/3/library/collections.html#collections.OrderedDict) | The opposite choice. It is pleasant, and every dictionary carries it. |
 | **Swift** | Array, set and dictionary in the language. [`Deque`, `Heap` and ordered types](https://github.com/apple/swift-collections) in a package, the deque as a ring buffer with value semantics | The same three needs, and the same structure for a deque. |
+| **Go**, order | Since version 1 the order is ["defined to be unpredictable, even if the same loop is run multiple times"](https://go.dev/doc/go1#iteration), because tests passed "on one machine but break on another" | The reason for the changing order here, in their words. |
+| **Swift**, order | A ["per-execution random seed"](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0206-hashable-enhancements.md), and [`SWIFT_DETERMINISTIC_HASHING`](https://forums.swift.org/t/psa-the-stdlib-now-uses-randomly-seeded-hash-values/10789) turns it off | Random by default, with a way to repeat a run. |
+| **Rust and Python**, seeds | Rust's is ["randomly seeded"](https://doc.rust-lang.org/std/collections/struct.HashMap.html) against attacks with chosen keys. Python's [text hashes](https://docs.python.org/3/using/cmdline.html#cmdoption-R) too, for "protection against a denial-of-service" | A fixed seed is the exception today, and we have it. |
 | **Rust** | [Eight collections](https://doc.rust-lang.org/std/collections/index.html), and the advice "you should probably just use `Vec` or `HashMap`". `entry(key).or_insert(0)` names an entry once | A short table that sends most readers to the native types. |
 | **Kotlin** | [`withDefault`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/with-default.html) works only through `getValue`. With `[]` the same map [prints `null`](https://discuss.kotlinlang.org/t/map-withdefault-not-defaulting/7691) | A default that some reads ignore is worse than none. Hence a type without `[]`. |
 | **Go** | A slice serves as a queue *(from memory)*. `container/heap` needs five methods from the user, and a [proposal for a real type](https://github.com/golang/go/issues/47632) is open | Do not ship half of a heap. |
@@ -235,30 +287,37 @@ They are internal. A program sees the three types.
 - **Results** against a simple model, with random operations: an array for the deque, a sorted array for the queue, a plain dictionary for the default. In debug and release, with numbers, texts, class instances and optionals.
 - **Copies:** after `b = a`, a change to `a` leaves `b` alone, for each operation.
 - **Growth:** every operation in a loop on a local variable, a field and an entry, at two sizes, for numbers **and class instances**. Twice the work may cost at most 2.5 times the instructions. **A type that fails this does not land.**
+- **Order:** the program above gives different orders in debug, in release and after an edit, and the same order twice in one debug build. The same source gives the same debug binary twice. The tests of the standard library, the examples and `finch-wisps` pass with 20 different seeds. This will find tests that rely on the order today.
 - **Unsafe code:** proofs for the ring at the wrap and while it grows, with a mutation for each, and Miri with both borrow models.
 - **Lost items:** objects with a `drop` method are each released once.
 
 ## Plan
 
 1. **Small additions:** `merging` with a rule, `Set.filter`, `min` and `max`. Remove `Stack`, `Counter`, `MultiMap` and the doubled functions.
-2. **`DefaultDict`,** over the existing update of an entry. Then look at the single lookup.
-3. **`Deque`** with its native ring. Remove `Queue` and `mem.RingBuffer`, and change the places in `finch-wisps` that take from the front.
-4. **`PriorityQueue`.** Last, because it has the weakest case: no program here needs one yet. Skip it if step 3 shows that the element moves need much more code.
+2. **The changing order.** Early, because every later test then runs with it. Repair the tests that it breaks.
+3. **`DefaultDict`,** over the existing update of an entry. Then look at the single lookup.
+4. **`Deque`** with its native ring. Remove `Queue` and `mem.RingBuffer`, and tell the authors of `finch-wisps` which places can use it.
+5. **`OrderedDict` and `OrderedSet`.** The TOML module uses the first.
+6. **`PriorityQueue`.** Last, because no program here needs one yet.
 
 Each step can land alone and updates the guide, the reference and the skill for agents.
 
 ## Unresolved questions
 
-- **129. Should `collections` get `DefaultDict`, `Deque` and `PriorityQueue`, with named operations?** I recommend yes, in that order.
-- **130. Should `Queue`, `Stack`, `Counter`, `MultiMap` and `mem.RingBuffer` go?** I recommend yes.
-- **131. Should `DefaultDict` stay without `[]`?** I recommend yes.
-- **132. Should an `OrderedDict` wait until a program needs it?** I recommend yes.
-- **133. Should the array functions that `iter` and `collections` both have stay only in `collections`?** I recommend yes.
-- **134. Should sets get `filter`, and arrays `min()` and `max()`?** I recommend yes.
+- **135. Should release programs draw a random seed at each start, while debug builds and tests keep one seed for each build?** I recommend yes. A seed for each build alone changes the order too, but anyone who has the program can read it.
+
+Ryan answered on 26 December 2026:
+
+- **129,** the three types with named operations: yes.
+- **130,** removing `Queue`, `Stack`, `Counter`, `MultiMap` and `mem.RingBuffer`: yes.
+- **131,** `DefaultDict` without `[]`: yes.
+- **132,** ordered types: add `OrderedDict` and `OrderedSet` now. The native ones stay unordered, "and ideally the order would change slightly each build or between release and debug so no one can rely on it".
+- **133,** doubled functions of `iter` and `collections` stay only in `collections`: yes.
+- **134,** `filter` for sets, `min()` and `max()` for arrays: yes.
 
 ## Future possibilities
 
-- `OrderedDict`, and a sorted dictionary for ranges of keys.
+- A sorted dictionary for ranges of keys.
 - The compiler change under *Alternatives*, as an RFC of its own.
 
 ## What was checked
@@ -267,9 +326,11 @@ Each step can land alone and updates the guide, the reference and the skill for 
 
 **Counted** with a text search that sees one line at a time, so the numbers are close and not exact.
 
+The fixed order was seen in two runs each of a debug and a release build and in a build after adding a comment, and in the output of `json.encode`.
+
 **Read:** `stdlib/core/queues_and_bags.finch`, the layout in `crates/finch-rt/src/collections/table.rs` and `BufferHeader`, and the linked pages.
 
-**Guessed:** that a method of one expression over the new operations never copies class instances. A prototype that only adds at one end and removes there supports it. How `updating` is best expressed for the compiler was not tried. The gain of a single lookup, Linux and wall-clock times were not measured.
+**Guessed:** that a method of one expression over the new operations never copies class instances. A prototype that only adds at one end and removes there supports it. How `updating` is best expressed for the compiler was not tried. The dense table and the seed were not tried. The gain of a single lookup, Linux and wall-clock times were not measured.
 
 ## References
 

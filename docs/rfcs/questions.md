@@ -8,21 +8,16 @@ Those of a paused RFC stay in the RFC.
 
 ## RFC 0044: Collections with a purpose, beside small native ones
 
-The [proposal](0044-collections.md) adds types with named operations and removes four that nobody uses.
+The [RFC](0044-collections.md) is accepted. Dictionaries and sets get an order that changes, so that nobody relies on it.
 
-- **129. Should `collections` get `DefaultDict`, `Deque` and `PriorityQueue`, with named operations?** I recommend yes, in that order.
-- **130. Should `Queue`, `Stack`, `Counter`, `MultiMap` and `mem.RingBuffer` go?** I recommend yes.
-- **131. Should `DefaultDict` stay without `[]`?** I recommend yes. `value(for:)` reads and `updating` changes.
-- **132. Should an `OrderedDict` wait until a program needs it?** I recommend yes.
-- **133. Should the array functions that `iter` and `collections` both have stay only in `collections`?** I recommend yes.
-- **134. Should sets get `filter`, and arrays `min()` and `max()`?** I recommend yes.
+- **135. Should release programs draw a random seed at each start, while debug builds and tests keep one seed for each build?** I recommend yes. The seed is a public constant today, so chosen keys can slow down a server.
 
 ## Answered lately
 
-Questions 123 to 128 of [RFC 0043](0043-array-operators.md#unresolved-questions) were answered on 26 December 2026.
+Questions 129 to 134 of [RFC 0044](0044-collections.md#unresolved-questions) and 123 to 128 of [RFC 0043](0043-array-operators.md#unresolved-questions) were answered on 26 December 2026.
 
 Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questions) were all answered on 26 December 2026. Ryan confirmed the reading of answer 120 and the design for archives.
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
-The next free number is 135.
+The next free number is 136.
