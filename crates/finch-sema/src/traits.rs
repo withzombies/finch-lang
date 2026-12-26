@@ -8,7 +8,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::assoc::{WhereEnv, infer_assoc_bindings};
 use crate::collect::{FuncSig, ImplInfo, SemaContext};
-use crate::hir::HirConformance;
+use crate::hir::{HirConformance, HirGenericParam, HirWherePredicate};
 use crate::ids::{CallableKey, ConformanceId, DefId, PackageId, TypeParamId, WellKnown};
 use crate::isolation::StoredFields;
 use crate::ty::{TupleFieldTy, Ty};
@@ -308,7 +308,106 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             }
         }
     }
+    for idx in external_conf_count..conf_count {
+        let Some(span) = ctx.conformances.get(idx).map(|conf| conf.span) else {
+            continue;
+        };
+        ctx.look_from(span, false);
+        if let Some(conf) = ctx.conformances.get(idx) {
+            check_method_conditions(ctx, conf, bag);
+        }
+    }
     ctx.show_tests();
+}
+
+/// A caller that knows only the trait checks the conditions that the trait
+/// states. A method that needs more would run without them, for example with
+/// a value that is not `Send`. So the conditions of each method must follow
+/// from those of the trait and of the implementation.
+fn check_method_conditions(ctx: &SemaContext, conf: &HirConformance, bag: &mut DiagnosticBag) {
+    let Some(info) = ctx.traits.get(&conf.trait_def) else {
+        return;
+    };
+    for requirement in &info.methods {
+        let req = &ctx.funcs[requirement];
+        let Some(method) = conf.method_impls.get(&req.callable_key) else {
+            continue;
+        };
+        let method = &ctx.funcs[method];
+        if method.def_id == req.def_id
+            || method.generics.len() != req.generics.len()
+            || (method.where_predicates.is_empty()
+                && method.generics.iter().all(|p| p.bounds.is_empty()))
+        {
+            continue;
+        }
+        // Contradictions are reported where the conditions are written.
+        let mut reported = DiagnosticBag::new();
+        let outer = WhereEnv::build(
+            ctx,
+            &conf.generics,
+            &conf.where_predicates,
+            conf.span,
+            &mut reported,
+        );
+        // What the caller has checked, in the names of the implementation.
+        let names = req.generics.iter().zip(&method.generics);
+        let subst = names.clone().map(|(r, m)| (r.id, m.ty())).collect();
+        // The associated types that the implementation binds are concrete here.
+        let own = |ty: &Ty| outer.normalize(ctx, &ty.substitute(&subst, Some(&conf.target_ty)));
+        let mut generics = conf.generics.clone();
+        generics.extend(names.map(|(r, m)| HirGenericParam {
+            bounds: r.bounds.clone(),
+            ..m.clone()
+        }));
+        let mut known = conf.where_predicates.clone();
+        known.extend(req.where_predicates.iter().map(|p| match p {
+            HirWherePredicate::Equal { lhs, rhs } => HirWherePredicate::Equal {
+                lhs: own(lhs),
+                rhs: own(rhs),
+            },
+            HirWherePredicate::Bound { ty, trait_def } => HirWherePredicate::Bound {
+                ty: own(ty),
+                trait_def: *trait_def,
+            },
+        }));
+        let env = WhereEnv::build(ctx, &generics, &known, method.span, &mut reported);
+
+        let bounds = method.generics.iter().flat_map(|p| {
+            let bound = |&trait_def| HirWherePredicate::Bound {
+                ty: p.ty(),
+                trait_def,
+            };
+            p.bounds.iter().map(bound)
+        });
+        for condition in bounds.chain(method.where_predicates.iter().cloned()) {
+            let (follows, shown) = match &condition {
+                HirWherePredicate::Bound { ty, trait_def } => (
+                    satisfies_trait(ctx, ty, *trait_def, &env),
+                    format!("{}: {}", ctx.display_ty(ty), ctx.def_name(*trait_def)),
+                ),
+                HirWherePredicate::Equal { lhs, rhs } => (
+                    env.are_equal(ctx, lhs, rhs),
+                    format!("{} == {}", ctx.display_ty(lhs), ctx.display_ty(rhs)),
+                ),
+            };
+            if !follows {
+                bag.emit(
+                    Diagnostic::error(format!(
+                        "method `{}` needs `{shown}`, which trait `{}` does not promise",
+                        method.callable_key, info.name
+                    ))
+                    .with_code("E0271")
+                    .with_primary_label(
+                        method.span,
+                        "a caller that knows only the trait cannot check this",
+                    )
+                    .with_secondary_label(req.span, "the trait declares the method here")
+                    .with_help("add the condition to the method in the trait, or remove it here"),
+                );
+            }
+        }
+    }
 }
 
 /// Checks whether two `impl` target types can match a common concrete instantiation
@@ -363,10 +462,10 @@ fn check_iteration_conflicts(ctx: &SemaContext, bag: &mut DiagnosticBag) {
 fn conformances_overlap(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Param { .. }, _) | (_, Ty::Param { .. }) => true,
-        (Ty::Tuple(_) | Ty::Fn { .. }, _) => a == b,
-        _ => a
+        _ if a.same_labels_and_transfers(b) => a
             .all_parts(b, &mut conformances_overlap)
             .unwrap_or_else(|| a == b),
+        _ => false,
     }
 }
 
@@ -466,7 +565,7 @@ fn validate_conformance_methods(
                 );
             }
 
-            // 2. Check generic parameter count & bounds (implementation cannot demand stronger bounds).
+            // 2. Check generic parameter count. `check_method_conditions` compares the bounds.
             if req.generics.len() != impl_sig.generics.len() {
                 bag.emit(
                     Diagnostic::error(format!(
@@ -483,21 +582,6 @@ fn validate_conformance_methods(
                 let mut subst = HashMap::new();
                 for (rp, ip) in req.generics.iter().zip(impl_sig.generics.iter()) {
                     subst.insert(rp.id, ip.ty());
-                    for &ib in &ip.bounds {
-                        if !rp.bounds.contains(&ib) {
-                            bag.emit(
-                                Diagnostic::error(format!(
-                                    "method `{}` demands stronger bound `{}` on `{}` than trait `{}`",
-                                    impl_sig.callable_key,
-                                    ctx.def_name(ib),
-                                    ip.name,
-                                    tinfo.name
-                                ))
-                                .with_code("E0271")
-                                .with_primary_label(impl_sig.span, "cannot strengthen trait method bounds"),
-                            );
-                        }
-                    }
                 }
 
                 // 3. Compare parameter types & return type after substituting `Self` and assoc bindings.

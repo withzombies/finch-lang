@@ -262,6 +262,49 @@ func sumIterable<C: Iterable>(_ items: C) -> Int where C.Item == Int {
 }
 ```
 
+### Conditions on an implementing method
+
+A caller that knows only the trait checks the conditions that the trait
+states. An implementing method may ask for the same or for less, and never
+for more. Here `ByValue` needs only `Equatable`, although the trait
+promises `Hashable`:
+
+```finch
+trait Source { associatedtype Item
+    func next() -> Self.Item }
+trait Checker { func same<S: Source>(_ a: S, _ b: S) -> Bool where S.Item: Hashable }
+
+struct ByValue {}
+impl Checker for ByValue {
+    func same<S: Source>(_ a: S, _ b: S) -> Bool where S.Item: Equatable { a.next() == b.next() }
+}
+
+struct Ring: Debug { let number: Int }
+impl Source for Ring { func next() -> Int { self.number } }
+
+func main() {
+    assert(ByValue().same(Ring(number: 7), Ring(number: 7)))
+}
+```
+
+**Reject** `where S.Item: Send` below. Finch marks the method with `E0271`.
+Otherwise a caller could pass a value that must stay on one task, and the
+method would share it.
+
+```finch,compile_fail
+trait Source { associatedtype Item
+    func next() -> Self.Item }
+trait Worker { func run<S: Source>(_ source: S) }
+
+struct Parallel {}
+impl Worker for Parallel {
+    func run<S: Source>(_ source: S) where S.Item: Send {}
+}
+```
+
+Add the condition to the method in the trait, or remove it from the
+implementation.
+
 ### Conditional implementations
 
 A trait that requires another one can use its associated types, as in

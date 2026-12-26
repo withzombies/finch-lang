@@ -891,7 +891,7 @@ impl Worker for MyWorker {
     func run<T: Extra>(_ x: T) {}
 }
 "#,
-        "demands stronger bound",
+        "needs `T: Extra`, which trait `Worker` does not promise",
     );
 }
 
