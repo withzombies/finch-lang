@@ -721,9 +721,42 @@ func main() {
 ```
 
 **Reject** `func winner() -> any Named & Scored { "Gold" }`. A string
-doesn't implement both traits. To share the value across tasks, include
-`& Send` in the result type. Finch checks that guarantee before hiding
-the concrete type.
+doesn't implement both traits.
+
+A value that several tasks use has to be `Send`. Say it once, where you
+declare the trait. Then each `any Clock` is `Send`, also in a field or a
+closure, and also if a supertrait asks for it:
+
+```finch
+trait Clock: Send { func now() -> Int }
+
+struct Fixed { let at: Int }
+impl Clock for Fixed { func now() -> Int { self.at } }
+
+struct Schedule { let clock: any Clock }
+
+func main() {
+    let schedule = Schedule(clock: Fixed(at: 3))
+    par let first = schedule.clock.now()
+    par let second = schedule.clock.now()
+    assert(first + second == 6)
+}
+```
+
+If the trait does not need `Send`, write `any Scored & Send` where the value
+crosses tasks. Finch checks the guarantee before it hides the concrete type.
+**Reject** the conversion below. `E0370` names the field that stays on one
+task:
+
+```finch,compile_fail
+trait Scored { func points() -> Int }
+
+class Tally { var total: Int }
+impl Scored for Tally { func points() -> Int { self.total } }
+
+func share(_ tally: Tally) -> any Scored & Send { tally }
+func main() {}
+```
 
 ## Closures passed to a trait method
 

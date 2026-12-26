@@ -436,7 +436,21 @@ impl TypedPackage {
 
     /// Formats a [`Ty`] using canonical definition names from this package.
     pub fn display_ty(&self, ty: &Ty) -> String {
-        ty.display_with(&|d| self.def_name(d))
+        ty.display_with(self)
+    }
+}
+
+impl crate::ty::TypeNames for TypedPackage {
+    fn name_of(&self, def: DefId) -> String {
+        self.def_name(def)
+    }
+
+    fn implies_send(&self, traits: &[DefId]) -> bool {
+        crate::traits::needs_send(traits, |id| {
+            let mut declared = self.modules.values().flat_map(|module| &module.traits);
+            let found = declared.find(|t| t.def_id == id);
+            found.map_or(&[], |t| t.supertraits.as_slice())
+        })
     }
 }
 

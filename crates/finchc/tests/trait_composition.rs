@@ -261,3 +261,54 @@ func main() {
     );
     assert_eq!(shown, "10\n");
 }
+
+/// `any Clock` needs no `& Send` when the trait asks for it. The value crosses
+/// tasks from a field, a closure, an actor and a module of its own.
+#[test]
+fn an_erased_value_of_a_sendable_trait_crosses_tasks() {
+    let shown = compiled(
+        r#"
+trait Clock: Send { func now() -> Int }
+trait Named { func name() -> String }
+trait Zone: Named & Clock { func offset() -> Int }
+
+struct Fixed { let at: Int
+    let label: String }
+impl Zone for Fixed {
+    func now() -> Int { self.at }
+    func name() -> String { self.label + "!" }
+    func offset() -> Int { 2 }
+}
+struct Step { let by: any Zone }
+impl Clock for Step { func now() -> Int { self.by.now() + self.by.offset() } }
+
+struct Rota { let clocks: [any Clock]
+    let zone: any Zone }
+actor Keeper { var clock: any Clock }
+impl Keeper {
+    func swap(_ next: any Clock) -> Int { let old = self.clock.now()
+        self.clock = next
+        return old }
+}
+func ask(_ run: (() -> String) & Send) -> String { par let a = run()
+    par let b = run()
+    return a + b }
+
+func main() {
+    let zone: any Zone = Fixed(at: 40, label: "x" + "y")
+    let rota = Rota(clocks: [zone, Step(by: zone)], zone: zone)
+    par let first = rota.clocks.map { clock in clock.now() }
+    par let second = f"{rota.zone.name()} {rota.zone.now()}"
+    print(f"{first!r} {second}")
+    print(ask({ zone.name() }))
+    let keeper = Keeper(clock: zone)
+    par let one = keeper.swap(Step(by: zone))
+    print(f"{one} {keeper.swap(zone) > 39}")
+    let shared: any Named & Send = zone
+    par let last = shared.name()
+    print(last)
+}
+"#,
+    );
+    assert_eq!(shown, "[40, 42] xy! 40\nxy!xy!\n40 true\nxy!\n");
+}

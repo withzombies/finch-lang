@@ -672,11 +672,8 @@ impl Ty {
         }
     }
 
-    /// Formats this type using a lookup function from [`DefId`] to human-readable name.
-    pub fn display_with<F>(&self, name_of: &F) -> String
-    where
-        F: Fn(DefId) -> String,
-    {
+    /// Formats this type for a reader, with the names that `names` knows.
+    pub fn display_with(&self, names: &impl TypeNames) -> String {
         match self {
             Self::Void => "Void".to_string(),
             Self::Never => "Never".to_string(),
@@ -684,56 +681,56 @@ impl Ty {
             Self::Int(k) => k.as_str().to_string(),
             Self::Float64 => "Float64".to_string(),
             Self::String => "String".to_string(),
-            Self::Array(inner) => format!("[{}]", inner.display_with(name_of)),
+            Self::Array(inner) => format!("[{}]", inner.display_with(names)),
             Self::Dict(k, v) => {
-                format!("[{}: {}]", k.display_with(name_of), v.display_with(name_of))
+                format!("[{}: {}]", k.display_with(names), v.display_with(names))
             }
-            Self::Set(inner) => format!("Set<{}>", inner.display_with(name_of)),
+            Self::Set(inner) => format!("Set<{}>", inner.display_with(names)),
             Self::Tuple(fields) => {
                 let parts: Vec<String> = fields
                     .iter()
                     .map(|f| match &f.label {
-                        Some(l) => format!("{l}: {}", f.ty.display_with(name_of)),
-                        None => f.ty.display_with(name_of),
+                        Some(l) => format!("{l}: {}", f.ty.display_with(names)),
+                        None => f.ty.display_with(names),
                     })
                     .collect();
                 format!("({})", parts.join(", "))
             }
             Self::Optional(inner) => match inner.as_ref() {
-                Self::Fn { .. } => format!("({})?", inner.display_with(name_of)),
-                _ => format!("{}?", inner.display_with(name_of)),
+                Self::Fn { .. } => format!("({})?", inner.display_with(names)),
+                _ => format!("{}?", inner.display_with(names)),
             },
             Self::Result { ok, err } => {
                 format!(
                     "Result<{}, {}>",
-                    ok.display_with(name_of),
-                    err.display_with(name_of)
+                    ok.display_with(names),
+                    err.display_with(names)
                 )
             }
             Self::Struct { def, args }
             | Self::Class { def, args }
             | Self::Enum { def, args }
             | Self::Opaque { def, args } => {
-                let base = name_of(*def);
+                let base = names.name_of(*def);
                 if args.is_empty() {
                     base
                 } else {
                     let rendered: Vec<String> =
-                        args.iter().map(|a| a.display_with(name_of)).collect();
+                        args.iter().map(|a| a.display_with(names)).collect();
                     format!("{base}<{}>", rendered.join(", "))
                 }
             }
             Self::Param { name, .. } => name.clone(),
             Self::AssocProj {
                 base, assoc_name, ..
-            } => format!("{}.{assoc_name}", base.display_with(name_of)),
+            } => format!("{}.{assoc_name}", base.display_with(names)),
             Self::Fn {
                 params,
                 ret,
                 is_send,
             } => {
-                let ps: Vec<String> = params.iter().map(|p| p.display_with(name_of)).collect();
-                let r = ret.display_with(name_of);
+                let ps: Vec<String> = params.iter().map(|p| p.display_with(names)).collect();
+                let r = ret.display_with(names);
                 let plain = format!("({}) -> {r}", ps.join(", "));
                 if *is_send {
                     format!("({plain}) & Send")
@@ -742,8 +739,8 @@ impl Ty {
                 }
             }
             Self::Existential { traits, is_send } => {
-                let mut parts: Vec<String> = traits.iter().map(|t| name_of(*t)).collect();
-                if *is_send {
+                let mut parts: Vec<String> = traits.iter().map(|t| names.name_of(*t)).collect();
+                if *is_send && !names.implies_send(traits) {
                     parts.push("Send".to_string());
                 }
                 format!("any {}", parts.join(" & "))
@@ -755,8 +752,27 @@ impl Ty {
     }
 }
 
+/// What a type needs to know about its declarations to be shown.
+pub trait TypeNames {
+    fn name_of(&self, def: DefId) -> String;
+    /// Whether one of these traits needs `Send`, so `any Clock` says enough.
+    fn implies_send(&self, traits: &[DefId]) -> bool;
+}
+
+struct Numbers;
+
+impl TypeNames for Numbers {
+    fn name_of(&self, def: DefId) -> String {
+        def.to_string()
+    }
+
+    fn implies_send(&self, _: &[DefId]) -> bool {
+        false
+    }
+}
+
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.display_with(&|d| format!("{d}")))
+        f.write_str(&self.display_with(&Numbers))
     }
 }

@@ -839,6 +839,22 @@ pub fn inherited_traits<'a>(
     ordered
 }
 
+/// Whether a value that conforms to all of `traits` is always `Send`.
+pub fn needs_send<'a>(traits: &[DefId], supertraits: impl Fn(DefId) -> &'a [DefId]) -> bool {
+    let send = WellKnown::Send.def_id();
+    let mut pending = traits.to_vec();
+    let mut seen = HashSet::new();
+    while let Some(bound) = pending.pop() {
+        if bound == send {
+            return true;
+        }
+        if seen.insert(bound) {
+            pending.extend(supertraits(bound));
+        }
+    }
+    false
+}
+
 pub(crate) fn erased_bounds(ctx: &SemaContext, traits: &[DefId]) -> Vec<DefId> {
     inherited_traits(traits, |id| {
         ctx.traits.get(&id).map_or(&[], |t| &t.supertraits)

@@ -942,7 +942,7 @@ impl SemaContext {
 
     /// Formats a [`Ty`] with readable nominal names.
     pub fn display_ty(&self, ty: &Ty) -> String {
-        ty.display_with(&|d| self.def_name(d))
+        ty.display_with(self)
     }
 
     /// The stored fields of a struct or class. Other types have none.
@@ -1139,6 +1139,18 @@ pub fn to_vis(v: ast::Visibility) -> Vis {
     if v.is_pub() { Vis::Pub } else { Vis::Private }
 }
 
+impl crate::ty::TypeNames for SemaContext {
+    fn name_of(&self, def: DefId) -> String {
+        self.def_name(def)
+    }
+
+    fn implies_send(&self, traits: &[DefId]) -> bool {
+        crate::traits::needs_send(traits, |id| {
+            self.traits.get(&id).map_or(&[], |t| &t.supertraits)
+        })
+    }
+}
+
 /// Collects all top-level declarations across all modules, resolves type signatures,
 /// validates visibility leaks and inherent `impl` ownership, and computes synthesized
 /// struct memberwise `init` and `copy` operations.
@@ -1185,21 +1197,9 @@ pub fn collect_package<'src>(
 
     ctx.separate_test_names();
 
-    // Pass 2: Expand aliases in dependency order, including forward references.
-    for &mid in &order {
-        if let Some(lm) = loaded.modules.get(&mid) {
-            aliases::collect(
-                ctx,
-                mid,
-                lm.package_id,
-                lm.files.iter().flat_map(|f| &f.decls),
-                bag,
-            );
-        }
-    }
-
-    // A signature can name an associated type of a trait that is declared later, for
+    // Pass 2: Know the head of each trait. A signature can name an associated type of a trait that is declared later, for
     // example of a supertrait. So know the associated types of every trait first.
+    // An alias of `any Clock` has to know whether `Clock` needs `Send`.
     for &mid in &order {
         let Some(lm) = loaded.modules.get(&mid) else {
             continue;
@@ -1209,6 +1209,19 @@ pub fn collect_package<'src>(
                 ctx.look_from(decl.span, false);
                 collect_trait_head(ctx, mid, lm.package_id, t, bag);
             }
+        }
+    }
+
+    // Pass 2.1: Expand aliases in dependency order, including forward references.
+    for &mid in &order {
+        if let Some(lm) = loaded.modules.get(&mid) {
+            aliases::collect(
+                ctx,
+                mid,
+                lm.package_id,
+                lm.files.iter().flat_map(|f| &f.decls),
+                bag,
+            );
         }
     }
 

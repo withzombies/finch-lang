@@ -1,6 +1,7 @@
 //! Type expression, path, generic parameter, and `where`-clause resolution.
 
 use super::*;
+use crate::ty::TypeNames;
 
 /// Generic parameters that a declaration can name, with their inline bounds.
 #[derive(Debug, Default, Clone)]
@@ -281,17 +282,15 @@ pub(crate) fn resolve_type_expr(
             }
         }
         TypeKind::Existential(bounds) => {
-            let mut traits = Vec::new();
-            let mut is_send = false;
-            for b in bounds {
-                if let Some(tdef) = resolve_trait_path(ctx, scope.module, &b.path, bag) {
-                    if tdef == WellKnown::Send.def_id() {
-                        is_send = true;
-                    } else {
-                        traits.push(tdef);
-                    }
-                }
-            }
+            let mut traits: Vec<_> = bounds
+                .iter()
+                .filter_map(|b| resolve_trait_path(ctx, scope.module, &b.path, bag))
+                .collect();
+            // Every value of `any Clock` conforms to `Clock`. If that needs
+            // `Send`, the conversion to `any Clock` has checked it. So
+            // `any Clock` and `any Clock & Send` are one type.
+            let is_send = ctx.implies_send(&traits);
+            traits.retain(|&bound| bound != WellKnown::Send.def_id());
             Ty::Existential { traits, is_send }
         }
         TypeKind::Path { segments } => resolve_type_path(ctx, scope, segments, te.span, bag),
