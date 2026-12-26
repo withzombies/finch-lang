@@ -2,8 +2,8 @@
 //! `where`-clause equivalence groups, and bounded cached projection normalization.
 
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
@@ -33,28 +33,36 @@ pub struct WhereEnv {
     /// Memoized concrete projection resolutions.
     proj_cache: HashMap<(Ty, DefId, String), Ty>,
     /// How many implementations wait for the answer to one of their conditions.
-    searches: Cell<usize>,
+    searches: Searches,
 }
 
 /// The conditions of nested types end long before this.
 const MAX_SEARCHES: usize = 128;
 
-pub(crate) struct Search<'a>(&'a Cell<usize>);
+/// Atomic only because the language server shares its snapshots between
+/// threads. A copy starts without open searches.
+#[derive(Debug, Default)]
+struct Searches(AtomicUsize);
+
+impl Clone for Searches {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+pub(crate) struct Search<'a>(&'a AtomicUsize);
 
 impl Drop for Search<'_> {
     fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
 impl WhereEnv {
     /// `None` if too many searches for an implementation are open.
     pub(crate) fn enter_search(&self) -> Option<Search<'_>> {
-        let open = self.searches.get();
-        (open < MAX_SEARCHES).then(|| {
-            self.searches.set(open + 1);
-            Search(&self.searches)
-        })
+        let search = Search(&self.searches.0);
+        (search.0.fetch_add(1, Ordering::Relaxed) < MAX_SEARCHES).then_some(search)
     }
 
     /// Inference, ownership, and capture checks must all see the same
