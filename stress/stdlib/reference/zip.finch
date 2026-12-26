@@ -1,6 +1,7 @@
 @Test import archive
 @Test import bytes
 @Test import encoding
+@Test import io
 @Test import zip
 
 // Python zipfile wrote an empty "jar/" entry using DEFLATE.
@@ -12,7 +13,7 @@ func aCompressedDirectoryHasNoReadableBody() {
         "0400000000000000000010000000000000006a61722f504b0506000000000100" +
         "010032000000240000000000"
     let wire = encoding.decodeHex(hex).unwrapOr([])
-    guard case let .ok(input) = zip.reader(bytes.ByteReader.fromBytes(wire)) else {
+    guard case let .ok(input) = zip.reader(io.MemoryFile(bytes: wire)) else {
         #expect(false)
         return
     }
@@ -34,7 +35,7 @@ func utf8NamesStayDistinctInTheDirectoryAndTheStream() {
         "0000002100000000ff0300000001000000030000000000000000000000800121" +
         "00000065cc81504b0506000000000200020061000000450000000000"
     let wire = encoding.decodeHex(hex).unwrapOr([])
-    guard case let .ok(input) = zip.reader(bytes.ByteReader.fromBytes(wire)) else {
+    guard case let .ok(input) = zip.reader(io.MemoryFile(bytes: wire)) else {
         #expect(false)
         return
     }
@@ -63,7 +64,7 @@ func compressionIsAPerFileChoice() {
     #expect(wire.slice(8..<10) == [0, 0])
     #expect(wire.slice(second..<(second + 4)) == [80, 75, 3, 4])
     #expect(wire.slice((second + 8)..<(second + 10)) == [8, 0])
-    guard case let .ok(input) = zip.reader(bytes.ByteReader.fromBytes(wire)) else {
+    guard case let .ok(input) = zip.reader(io.MemoryFile(bytes: wire)) else {
         #expect(false)
         return
     }

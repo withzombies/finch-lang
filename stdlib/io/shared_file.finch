@@ -1,4 +1,5 @@
 // Open a file once and let many tasks read it. Each reader has a position of its own.
+// `RandomAccess` is the same for bytes in memory.
 // ```finch
 // import io
 // import tempfile
@@ -12,17 +13,21 @@
 // precondition(read.unwrapOr("") == "robin finch")
 // ```
 
+import bytes
 import fs
 
-/// An open file whose parts can be read from any byte. `File` and `SharedFile`
-/// are the two kinds. Take one of these if your function works with both.
-pub trait OpenFile {
+/// Bytes that can be read from any place, such as an open file or a `MemoryFile`. No
+/// position is shared, so readers do not disturb one another. If the type is `Send`,
+/// any number of tasks can each make a reader at once. `File` stays on one task.
+pub trait RandomAccess {
+    /// What `reader(at:)` returns. It stays on one task.
+    associatedtype Part: ByteReader
     /// Create a reader that starts at the byte `at` and has a position of its own.
-    /// It keeps the file open. Past the end it reads nothing, and a negative
+    /// It keeps the source open. Past the end it reads nothing, and a negative
     /// `at` is an error.
-    func reader(at start: Int) -> Result<Reader, IOError>
+    func reader(at start: Int) -> Result<Self.Part, IOError>
     /// Return the size in bytes at this moment, asked for on each call. If the
-    /// file is not a regular file, the error is `.unsupported`.
+    /// source is not a regular file, the error is `.unsupported`.
     func size() -> Result<Int, IOError>
 }
 
@@ -30,7 +35,7 @@ pub trait OpenFile {
 /// or with `openFile` of an `fs.Root` if the name comes from somebody else.
 pub typealias SharedFile = fs.SharedFile
 
-impl OpenFile for SharedFile {
+impl RandomAccess for SharedFile {
     func reader(at start: Int) -> Result<Reader, IOError> {
         rt_finch_file_reader_at(self, start)
     }
@@ -40,7 +45,7 @@ impl OpenFile for SharedFile {
     }
 }
 
-impl OpenFile for File {
+impl RandomAccess for File {
     func reader(at start: Int) -> Result<Reader, IOError> {
         self.reader(at: start)
     }
@@ -48,4 +53,23 @@ impl OpenFile for File {
     func size() -> Result<Int, IOError> {
         self.size()
     }
+}
+
+/// A file whose bytes are in memory. Any number of tasks can read it, and no copy of the
+/// bytes is made.
+pub struct MemoryFile: Debug {
+    /// The contents.
+    pub let bytes: [UInt8]
+}
+
+impl RandomAccess for MemoryFile {
+    func reader(at start: Int) -> Result<bytes.ByteReader, IOError> {
+        guard start >= 0 else { return .err(.other("a place in a file is never negative")) }
+        let reader = bytes.ByteReader.fromBytes(self.bytes)
+        let end = self.bytes.count
+        reader.seek(if start < end { start } else { end }).mapError { e in IOError.other(e.description()) }?
+        return .ok(reader)
+    }
+
+    func size() -> Result<Int, IOError> { .ok(self.bytes.count) }
 }

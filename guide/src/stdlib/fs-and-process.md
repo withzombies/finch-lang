@@ -275,7 +275,10 @@ func main() -> Result<Void, fs.FsError> {
 `file.metadata()` gives the size and the time of the last change of this open
 file, even if another file has its name by now. A program that reads it needs
 `import io`, because the readers belong there. A `MemFs` has no open files, so
-`openFile` returns `.unsupported` there. Use `readBytes` or `readChunks` in such tests.
+`openFile` returns `.unsupported` there. Use `io.MemoryFile(bytes: root.readBytes(name)?)` for
+an [`io.RandomAccess`](io.md#iorandomaccess) in such tests.
+
+A root follows no link, so `metadata` describes the link itself, and `isFile` is `false` for it.
 
 Use `root.readChunks(name) { chunk in … }` to process a large regular
 file in nonempty chunks of at most 16 KiB. An empty file makes no calls.

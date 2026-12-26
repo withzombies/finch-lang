@@ -1014,7 +1014,11 @@ func oneFilm(_ film: io.SharedFile) -> Result<http.Router, http.HttpError> {
 }
 ```
 
-The server then keeps sending the file that it opened, also when a new version gets
+For bytes that the program has already, such as a file that
+[it carries](../modules-and-workspaces.md#files-in-the-program), use `io.MemoryFile(bytes: data)`. It answers
+the same requests, ranges included.
+
+With a `SharedFile` the server keeps sending the file that it opened, also when a new version gets
 the same name. That fits a version in `etag:` that does not change.
 
 **You open the file, so you decide which paths exist.** If the name comes from

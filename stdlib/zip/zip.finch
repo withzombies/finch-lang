@@ -1,4 +1,4 @@
-// Open a seekable source with `zip.reader` and advance through the entries. Use
+// Open a file or bytes in memory with `zip.reader` and advance through the entries. Use
 // `zip.writer` for sequential output, using `use` to write the central
 // directory. Writer methods live in writer.finch.
 
@@ -6,13 +6,14 @@
 // import zip
 // import archive
 // import bytes
+// import io
 // func main() -> Result<Void, archive.ArchiveError> {
 //     let buffer = bytes.ByteWriter.empty()
 //     zip.writer(buffer).use { writer in
 //         writer.addFile("sample", data: [7, 8])?
 //         return .ok(())
 //     }?
-//     let reader = zip.reader(bytes.ByteReader.fromBytes(buffer.toBytes()))?
+//     let reader = zip.reader(io.MemoryFile(bytes: buffer.toBytes()))?
 //     let entry = reader.next()?
 //     precondition(entry?.size == .some(2))
 //     precondition(reader.read(8) == .ok([7, 8]))
@@ -26,9 +27,10 @@ import bytes
 import hash
 import io
 
-/// Open a ZIP reader. Validate metadata before exposing any entries, so invalid
+/// Open a ZIP reader over an `io.SharedFile`, an `io.File` or an `io.MemoryFile`. It reads
+/// a file in pieces and never loads it whole. Validate metadata before exposing any entries, so invalid
 /// directory metadata fails the open operation. Payloads are verified as read.
-pub func reader<R: SeekableByteReader>(
+pub func reader<R: io.RandomAccess>(
     _ source: R, limits: Limits = Limits()
 ) -> Result<ZipReader<R>, ArchiveError> {
     let info = directory(source, limits)?
@@ -52,13 +54,17 @@ pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits = Limits()) -> Zip
     ZipWriter(output: output, limits: limits, index: archive.Index.new(limits))
 }
 
-/// A sequential view of the entries in a seekable ZIP archive. Call `next()` to
+/// A sequential view of the entries in a ZIP archive. Call `next()` to
 /// select an entry and `read(_:)` to consume its bytes.
 /// Task-local, because every read moves its one position. Tasks that extract in
-/// parallel each open a reader on the same file or bytes.
-pub class ZipReader<R: SeekableByteReader> {
+/// parallel each open a reader on the same `io.SharedFile` or `io.MemoryFile`.
+/// It never closes the file. The file stays open as long as somebody keeps it, this
+/// reader included.
+pub class ZipReader<R: io.RandomAccess> {
     let source: R
     let records: [Record]
+    // Reads the current entry, and goes away with it.
+    var part: R.Part? = nil
     var slot: Int = 0
     var current: Record? = nil
     var inflater: ZipCodec? = nil
@@ -69,19 +75,25 @@ pub class ZipReader<R: SeekableByteReader> {
     var error: ArchiveError? = nil
 }
 
-/// The directory at the end of a ZIP file locates each local file header.
-pub trait SeekableByteReader: io.ByteReader {
-    /// Report the total byte length so the reader can locate the trailing directory.
-    func length() -> Result<Int, IOError>
-    /// Set the next read position to an absolute byte offset from the start of the
-    /// archive.
-    func seek(to offset: Int) -> Result<Void, IOError>
-}
-
-impl<R: SeekableByteReader> ZipReader<R> {
+impl<R: io.RandomAccess> ZipReader<R> {
     /// Inspect entries in local header order without inflating any data.
     pub func entries() -> [Entry] {
         self.records.map { record in record.entry }
+    }
+
+    // The next stored bytes of the current entry.
+    func storedChunk(_ count: Int, _ name: String) -> Result<[UInt8], ArchiveError> {
+        guard let part = self.part else { return .err(ArchiveError(entry: name, issue: .truncated)) }
+        let data = archive.readChunk(part, count: count, entry: name)?
+        self.stored -= data.count
+        return .ok(data)
+    }
+
+    // Keep neither a decoder nor a place in the file once the entry is over.
+    func leave() {
+        self.current = nil
+        self.inflater = nil
+        self.part = nil
     }
 
     func inflate(_ handle: ZipCodec, _ name: String, _ request: Int) -> Result<[UInt8], ArchiveError> {
@@ -103,8 +115,7 @@ impl<R: SeekableByteReader> ZipReader<R> {
             }
             var input: [UInt8] = []
             if self.stored > 0 {
-                input = archive.readChunk(self.source, count: self.stored, entry: name)?
-                self.stored -= input.count
+                input = self.storedChunk(self.stored, name)?
             }
             guard rt_zip_inflate_feed(handle.id, input) == 1 else {
                 return .err(ArchiveError(entry: name, issue: .malformed("deflate input")))
@@ -121,8 +132,7 @@ impl<R: SeekableByteReader> ZipReader<R> {
         if let handle = self.inflater {
             data = self.inflate(handle, name, if size == 0 { 1 } else { size })?
         } else if size > 0 {
-            data = archive.readChunk(self.source, count: size, entry: name)?
-            self.stored -= data.count
+            data = self.storedChunk(size, name)?
         }
         if data.count > size {
             return .err(ArchiveError(entry: name, issue: .malformed("expanded size")))
@@ -143,8 +153,7 @@ impl<R: SeekableByteReader> ZipReader<R> {
             guard self.crc == record.crc else {
                 return .err(ArchiveError(entry: name, issue: .checksum))
             }
-            self.current = nil
-            self.inflater = nil
+            self.leave()
         }
         return .ok(data)
     }
@@ -154,7 +163,7 @@ impl<R: SeekableByteReader> ZipReader<R> {
         guard self.slot < self.records.count else { return .ok(nil) }
         let record = self.records[self.slot]
         self.slot += 1
-        position(self.source, record.bodyStart, record.entry.name)?
+        self.part = .some(partAt(self.source, record.bodyStart, record.entry.name)?)
         self.current = .some(record)
         self.crc = 0
         self.stored = record.stored
@@ -166,15 +175,7 @@ impl<R: SeekableByteReader> ZipReader<R> {
     }
 }
 
-impl SeekableByteReader for bytes.ByteReader {
-    func length() -> Result<Int, IOError> { .ok(self.count()) }
-
-    func seek(to offset: Int) -> Result<Void, IOError> {
-        self.seek(offset).mapError { error in IOError.other(error.description()) }
-    }
-}
-
-impl<R: SeekableByteReader> ArchiveReader for ZipReader<R> {
+impl<R: io.RandomAccess> ArchiveReader for ZipReader<R> {
     func next() -> Result<Entry?, ArchiveError> {
         if let error = self.error { return .err(error) }
         if self.busy { return .err(ArchiveError(entry: "zip", issue: .malformed("reentrant read"))) }
@@ -182,7 +183,7 @@ impl<R: SeekableByteReader> ArchiveReader for ZipReader<R> {
         let result = self.advance()
         self.error = result.err()
         self.busy = false
-        if self.error != nil { self.inflater = nil }
+        if self.error != nil { self.leave() }
         return result
     }
 
@@ -194,7 +195,7 @@ impl<R: SeekableByteReader> ArchiveReader for ZipReader<R> {
         let result = self.chunk(maxBytes)
         self.error = result.err()
         self.busy = false
-        if self.error != nil { self.inflater = nil }
+        if self.error != nil { self.leave() }
         return result
     }
 }

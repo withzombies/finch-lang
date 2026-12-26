@@ -5,13 +5,14 @@
 // import zip
 // import archive
 // import bytes
+// import io
 // func main() -> Result<Void, archive.ArchiveError> {
 //     let buffer = bytes.ByteWriter.empty()
 //     zip.writer(buffer).use { writer in
 //         writer.addFile("photo", data: [1, 2, 3])?
 //         return .ok(())
 //     }?
-//     let data = bytes.ByteReader.fromBytes(buffer.toBytes())
+//     let data = io.MemoryFile(bytes: buffer.toBytes())
 //     let limits = archive.Limits(maxEntryBytes: 2)
 //     precondition(zip.reader(data, limits: limits).isErr)
 //     return .ok(())
@@ -46,18 +47,17 @@ func word(_ bytes: [UInt8], _ offset: Int) -> Int {
     Int(endian.readU32(bytes, at: offset, order: .little) ?? 0)
 }
 
-func position<R: SeekableByteReader>(_ source: R, _ offset: Int, _ name: String) -> Result<Void, ArchiveError> {
-    source.seek(to: offset).mapError { _ in ArchiveError(entry: name, issue: .io) }
+func partAt<R: io.RandomAccess>(_ source: R, _ offset: Int, _ name: String) -> Result<R.Part, ArchiveError> {
+    source.reader(at: offset).mapError { _ in ArchiveError(entry: name, issue: .io) }
 }
 
-func directory<R: SeekableByteReader>(_ source: R, _ limits: Limits) -> Result<Directory, ArchiveError> {
+func directory<R: io.RandomAccess>(_ source: R, _ limits: Limits) -> Result<Directory, ArchiveError> {
     let label = "zip directory"
-    let length = source.length().mapError { _ in ArchiveError(entry: label, issue: .io) }?
+    let length = source.size().mapError { _ in ArchiveError(entry: label, issue: .io) }?
     guard length >= 22 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
     // The maximum 16-bit comment follows the 22-byte end record.
     let start = if length > 65557 { length - 65557 } else { 0 }
-    position(source, start, label)?
-    let tail = archive.readExact(source, count: length - start, entry: label)?
+    let tail = archive.readExact(partAt(source, start, label)?, count: length - start, entry: label)?
     var i = tail.count - 22
     while i >= 0 {
         if word(tail, i) == 0x06054b50 && short(tail, i + 20) == tail.count - i - 22 {
@@ -116,15 +116,15 @@ func memberKind(_ raw: String, _ attributes: Int) -> Result<Kind, ArchiveError> 
     return .ok(if directory { .directory } else { .file })
 }
 
-func central<R: SeekableByteReader>(_ source: R, _ info: Directory, _ limits: Limits) -> Result<[Record], ArchiveError> {
-    position(source, info.offset, "zip directory")?
+func central<R: io.RandomAccess>(_ source: R, _ info: Directory, _ limits: Limits) -> Result<[Record], ArchiveError> {
+    var part = partAt(source, info.offset, "zip directory")?
     var records: [Record] = []
     let index = archive.Index.new(limits)
     var remaining = info.length
     for ordinal in 1..<(info.count + 1) {
         let label = f"zip header {ordinal}"
         guard remaining >= 46 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
-        let head = archive.readExact(source, count: 46, entry: label)?
+        let head = archive.readExact(part, count: 46, entry: label)?
         guard word(head, 0) == 0x02014b50 else {
             return .err(ArchiveError(entry: label, issue: .malformed("central header signature")))
         }
@@ -134,7 +134,7 @@ func central<R: SeekableByteReader>(_ source: R, _ info: Directory, _ limits: Li
         remaining -= 46 + n + x + comment
         guard remaining >= 0 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
         guard n <= limits.maxNameBytes else { return .err(ArchiveError(entry: label, issue: .limit("name bytes"))) }
-        let raw = archive.readExact(source, count: n, entry: label)?
+        let raw = archive.readExact(part, count: n, entry: label)?
         guard let name = String.fromUtf8(raw) else {
             return .err(ArchiveError(entry: label, issue: .malformed("non-UTF-8 name")))
         }
@@ -161,9 +161,9 @@ func central<R: SeekableByteReader>(_ source: R, _ info: Directory, _ limits: Li
         }
         let kind = memberKind(name, word(head, 38))?
         let entry = index.accept(name, kind: kind, size: size)?
-        let extras = archive.readExact(source, count: x, entry: name)?
+        let extras = archive.readExact(part, count: x, entry: name)?
         checkExtras(extras, name)?
-        if comment > 0 { position(source, info.offset + info.length - remaining, name)? }
+        if comment > 0 { part = partAt(source, info.offset + info.length - remaining, name)? }
         let crc = UInt32(word(head, 16))
         records = records.appending(Record(entry: entry, rawName: name, flags: flags, method: method, crc: crc, stored: stored, offset: offset))
     }
@@ -184,13 +184,13 @@ func correctValues(_ bytes: [UInt8], _ at: Int, _ record: Record, placeholders: 
 
 // Read every local header before exposing the directory. Reject gaps and
 // overlaps instead of silently skipping a second, unindexed interpretation.
-func local<R: SeekableByteReader>(_ source: R, _ record: Record, _ end: Int) -> Result<Record, ArchiveError> {
+func local<R: io.RandomAccess>(_ source: R, _ record: Record, _ end: Int) -> Result<Record, ArchiveError> {
     let name = record.rawName
     guard record.offset + 30 <= end else {
         return .err(ArchiveError(entry: name, issue: .malformed("local header bounds")))
     }
-    position(source, record.offset, name)?
-    let head = archive.readExact(source, count: 30, entry: name)?
+    let part = partAt(source, record.offset, name)?
+    let head = archive.readExact(part, count: 30, entry: name)?
     let descriptor = (record.flags & 8) != 0
     guard word(head, 0) == 0x04034b50 && short(head, 4) <= 20 && short(head, 6) == record.flags && short(head, 8) == record.method else {
         return .err(ArchiveError(entry: name, issue: .malformed("local header mismatch")))
@@ -205,19 +205,18 @@ func local<R: SeekableByteReader>(_ source: R, _ record: Record, _ end: Int) -> 
     guard n == name.utf8.count && tail <= end else {
         return .err(ArchiveError(entry: name, issue: .malformed("entry bounds")))
     }
-    let localName = archive.readExact(source, count: n, entry: name)?
+    let localName = archive.readExact(part, count: n, entry: name)?
     guard localName == name.utf8.toArray() else {
         return .err(ArchiveError(entry: name, issue: .malformed("local name mismatch")))
     }
-    let extras = archive.readExact(source, count: x, entry: name)?
+    let extras = archive.readExact(part, count: x, entry: name)?
     checkExtras(extras, name)?
     if descriptor {
         let size = end - tail
         guard size == 12 || size == 16 else {
             return .err(ArchiveError(entry: name, issue: .malformed("descriptor length")))
         }
-        position(source, tail, name)?
-        let data = archive.readExact(source, count: size, entry: name)?
+        let data = archive.readExact(partAt(source, tail, name)?, count: size, entry: name)?
         if (size == 16 && word(data, 0) != 0x08074b50) || !correctValues(data, size - 12, record, placeholders: false) {
             return .err(ArchiveError(entry: name, issue: .malformed("descriptor mismatch")))
         }

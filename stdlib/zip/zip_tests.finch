@@ -40,7 +40,7 @@ func writerUseClosesOnBodyErrorWithoutWritingAnArchiveTerminator() {
 @Test
 func inspectAndReadStoredAndCompressedEntries() {
     let data = sample().unwrapOr([])
-    match reader(bytes.ByteReader.fromBytes(data)) {
+    match reader(io.MemoryFile(bytes: data)) {
         case let .err(error) => {
             print(error.description())
             #expect(false)
@@ -78,7 +78,7 @@ func fixture(_ name: String, _ packed: [UInt8], _ size: Int, _ crc: UInt32) -> [
 }
 
 func verify(_ data: [UInt8]) -> Result<Void, ArchiveError> {
-    let input = reader(bytes.ByteReader.fromBytes(data))?
+    let input = reader(io.MemoryFile(bytes: data))?
     while true {
         guard let entry = input.next()? else { break }
         let _ = entry
@@ -101,8 +101,8 @@ func rejectTruncatedTrailingOrMisdeclaredDeflate() {
     #expect(verify(fixture("../file", raw, 3, crc)).err() == .some(ArchiveError(entry: "../file", issue: .invalidName)))
     #expect(verify(valid.dropLast(1)).err() != nil)
     #expect(verify(valid.prefix(21)).err() != nil)
-    #expect(reader(bytes.ByteReader.fromBytes(valid), limits: Limits(maxStoredBytes: 4)).err() == .some(ArchiveError(entry: name, issue: .limit("stored entry bytes"))))
-    #expect(reader(bytes.ByteReader.fromBytes(valid), limits: Limits(maxEntryBytes: 2)).err() == .some(ArchiveError(entry: name, issue: .limit("expanded entry bytes"))))
+    #expect(reader(io.MemoryFile(bytes: valid), limits: Limits(maxStoredBytes: 4)).err() == .some(ArchiveError(entry: name, issue: .limit("stored entry bytes"))))
+    #expect(reader(io.MemoryFile(bytes: valid), limits: Limits(maxEntryBytes: 2)).err() == .some(ArchiveError(entry: name, issue: .limit("expanded entry bytes"))))
 }
 
 @Test
@@ -139,9 +139,9 @@ func checksumFailureAfterAValidEntryRollsBackTheDirectory() {
     match MemFs.empty().openRoot("/") {
         case .err(_) => #expect(false)
         case let .ok(root) => {
-            #expect(reader(bytes.ByteReader.fromBytes(damaged)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == .some(ArchiveError(entry: "docs/raw", issue: .checksum)))
+            #expect(reader(io.MemoryFile(bytes: damaged)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == .some(ArchiveError(entry: "docs/raw", issue: .checksum)))
             #expect(root.readDir("out").err() != nil)
-            #expect(reader(bytes.ByteReader.fromBytes(data)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == nil)
+            #expect(reader(io.MemoryFile(bytes: data)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == nil)
             #expect(root.readString("out/docs/π").unwrapOr("") == "0123456789")
             #expect(root.readBytes("out/docs/raw").unwrapOr([]) == [1, 2, 3])
         }

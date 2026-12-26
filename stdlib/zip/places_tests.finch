@@ -1,0 +1,153 @@
+// Read archives from a file on disk, and from a source that counts its open places.
+
+import fs
+import tasks
+import tempfile
+import time
+
+func bundle(_ count: Int) -> [UInt8] {
+    let buffer = bytes.ByteWriter.empty()
+    let made = writer(buffer).use { out in
+        for n in 0..<count {
+            let method: Compression = if n % 2 == 0 { .stored } else { .deflate }
+            out.addFile(f"bird-{n}", data: song(n), compression: method)?
+        }
+        return .ok(())
+    }
+    #expect(made.isOk)
+    return buffer.toBytes()
+}
+
+func song(_ n: Int) -> [UInt8] { f"{n} chirps ".repeating(5000 + n).utf8.toArray() }
+
+// Reads every entry, and returns how many have the right bytes.
+func singAll<F: io.RandomAccess>(_ file: F) -> Result<Int, ArchiveError> {
+    let input = reader(file)?
+    var right = 0
+    while let entry = input.next()? {
+        var all: [UInt8] = []
+        while true {
+            let part = input.read(10_000)?
+            if part.isEmpty { break }
+            all = all.appending(contentsOf: part)
+        }
+        if entry.name == f"bird-{right}" && all == song(right) { right += 1 }
+    }
+    return .ok(right)
+}
+
+@Test
+func manyTasksReadOneArchiveOnDisk() {
+    let passed = tempfile.withTempDir { dir in
+        let path = dir.childPath("songs.zip")
+        fs.writeBytes(path, bundle(10))?
+        guard let file = io.SharedFile.open(path).ok() else { return .ok(false) }
+        let right = Atomic(0)
+        withScope { scope in
+            for _ in 0..<16 {
+                scope.spawn { if singAll(file) == .ok(10) { _ = right.add(1) } }
+            }
+        }
+        #expect(right.read() == 16)
+        #expect(io.withFile(path) { own in .ok(singAll(own)) } == .ok(.ok(10)))
+        return .ok(true)
+    }
+    #expect(passed == .ok(true))
+}
+
+@Test
+func aFileThatClosesOrShrinksEndsTheArchive() {
+    let passed = tempfile.withTempDir { dir in
+        let path = dir.childPath("songs.zip")
+        let data = bundle(2)
+        fs.writeBytes(path, data)?
+        guard let file = io.File.openReadOnly(path).ok(), let input = reader(file).ok() else { return .ok(false) }
+        #expect(input.next().isOk)
+        file.close()
+        #expect(input.read(1).err() == .some(ArchiveError(entry: "bird-0", issue: .io)))
+        #expect(reader(file).err() == .some(ArchiveError(entry: "zip directory", issue: .io)))
+
+        guard let shared = io.SharedFile.open(path).ok(), let later = reader(shared).ok() else { return .ok(false) }
+        #expect(later.next().isOk)
+        fs.writeBytes(path, data.prefix(20))?
+        #expect(later.read(1).err() == .some(ArchiveError(entry: "bird-0", issue: .truncated)))
+        #expect(later.next().isErr)
+        return .ok(true)
+    }
+    #expect(passed == .ok(true))
+}
+
+// Bytes in memory that count how many readers exist, and can stop to answer.
+class Watched {
+    let data: io.MemoryFile
+    let open: Atomic<Int> = Atomic(0)
+    let isSilent: Atomic<Int> = Atomic(0)
+}
+
+class WatchedPart { let part: bytes.ByteReader; let source: Watched }
+
+impl Drop for WatchedPart {
+    func drop() { _ = self.source.open.add(-1) }
+}
+
+impl io.ByteReader for WatchedPart {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        while self.source.isSilent.read() > 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+        return self.part.read(maxBytes)
+    }
+}
+
+impl io.RandomAccess for Watched {
+    func reader(at start: Int) -> Result<WatchedPart, IOError> {
+        let part = self.data.reader(at: start)?
+        _ = self.open.add(1)
+        return .ok(WatchedPart(part: part, source: self))
+    }
+
+    func size() -> Result<Int, IOError> { self.data.size() }
+}
+
+@Test
+func anEntryKeepsOnePlaceAndOnlyWhileItIsRead() {
+    let source = Watched(data: io.MemoryFile(bytes: bundle(3)))
+    guard let input = reader(source).ok() else { return #expect(false) }
+    #expect(source.open.read() == 0)
+    for n in 0..<3 {
+        #expect(input.next().isOk && source.open.read() == 1)
+        var left = song(n).count
+        while left > 0 { left -= input.read(65536).unwrapOr([]).count }
+        #expect(source.open.read() == 0)
+        #expect(input.read(1) == .ok([]))
+    }
+    #expect(input.next() == .ok(nil) && source.open.read() == 0)
+}
+
+@Test
+func anErrorGivesThePlaceBack() {
+    let data = bundle(1)
+    // Change one byte of the entry, so that its checksum is wrong.
+    let source = Watched(data: io.MemoryFile(bytes: data.prefix(60).appending(0).appending(contentsOf: data.dropFirst(61))))
+    guard let input = reader(source).ok() else { return #expect(false) }
+    #expect(input.next().isOk && source.open.read() == 1)
+    #expect(input.next().err() == .some(ArchiveError(entry: "bird-0", issue: .checksum)))
+    #expect(source.open.read() == 0)
+}
+
+func readUntilCancelled(_ source: Watched) {
+    let stopped: Result<Int, TimeoutError<ArchiveError>> = tasks.withTimeout(time.Duration.milliseconds(20)) {
+        let input = reader(source)?
+        _ = input.next()?
+        _ = source.isSilent.add(1)
+        return .ok((input.read(10)?).count)
+    }
+    #expect(stopped == .err(.expired))
+}
+
+@Test
+func aCancelledReadGivesThePlaceBack() {
+    let source = Watched(data: io.MemoryFile(bytes: bundle(1)))
+    readUntilCancelled(source)
+    #expect(source.open.read() == 0)
+    _ = source.isSilent.add(-1)
+    #expect(singAll(source) == .ok(1))
+}

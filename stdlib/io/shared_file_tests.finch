@@ -21,7 +21,7 @@ func restOf(_ reader: Reader) -> Result<[UInt8], IOError> {
     }
 }
 
-func lineAt<F: OpenFile>(_ file: F, _ start: Int) -> Result<String, IOError> {
+func lineAt<F: RandomAccess>(_ file: F, _ start: Int) -> Result<String, IOError> where F.Part == Reader {
     (file.reader(at: start)?).readLine()
 }
 
@@ -243,4 +243,56 @@ func memoryHasNoOpenFiles() {
         root.atomicWriteString("bird", "robin").andThen { _ in root.openFile("bird") }
     }
     guard case .err(.unsupported(_)) = made else { return #expect(false) }
+}
+
+// Reads the last three bytes, whatever holds them.
+func ending<F: RandomAccess>(_ file: F) -> Result<[UInt8], IOError> {
+    let part = file.reader(at: file.size()? - 3)?
+    let got = part.read(100)?
+    return if (part.read(1)?).isEmpty { .ok(got) } else { .err(.limitExceeded) }
+}
+
+@Test
+func diskAndMemoryAnswerTheSame() {
+    let text = "robin\nfinch".utf8.toArray()
+    let passed = tempfile.withTempDir { dir in
+        let path = dir.childPath("birds")
+        fs.writeBytes(path, text)?
+        guard let file = File.openReadOnly(path).ok(), let shared = SharedFile.open(path).ok() else { return .ok(false) }
+        let memory = MemoryFile(bytes: text)
+        for got in [ending(file), ending(shared), ending(memory)] { #expect(got == .ok("nch".utf8.toArray())) }
+        for start in [11, 12, 1_000_000_000] {
+            #expect(shared.reader(at: start).andThen { part in part.read(1) } == .ok([]))
+            #expect(memory.reader(at: start).andThen { part in part.read(1) } == .ok([]))
+        }
+        #expect(shared.reader(at: -1).isErr && memory.reader(at: -1).isErr)
+        #expect(MemoryFile(bytes: []).size() == .ok(0))
+        #expect(f"{MemoryFile(bytes: [1])!r}" == "MemoryFile(bytes: [1])")
+        file.close()
+        #expect(ending(file) == .err(.closed) && ending(shared).isOk)
+        return .ok(true)
+    }
+    #expect(passed == .ok(true))
+}
+
+@Test
+func manyTasksReadOneFileInMemoryAtTheirOwnPlaces() {
+    let bytes = (0..<100_000).stream().map { n in UInt8(n * 31 % 251) }.toArray()
+    let file = MemoryFile(bytes: bytes)
+    let right = Atomic(0)
+    withScope { scope in
+        for n in 0..<64 {
+            scope.spawn {
+                let start = n * 1009
+                guard let part = file.reader(at: start).ok() else { return }
+                var at = start
+                while case let .ok(piece) = part.read(777), !piece.isEmpty {
+                    if piece != bytes.slice(at..<(at + piece.count)) { return }
+                    at += piece.count
+                }
+                if at == bytes.count { _ = right.add(1) }
+            }
+        }
+    }
+    #expect(right.read() == 64)
 }

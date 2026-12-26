@@ -49,7 +49,7 @@ checksums cover the header. The reader rejects missing body bytes,
 nonzero padding and incomplete terminators. Reading stops after the
 two required zero blocks. Additional record padding may remain.
 
-## ZIP with a seekable source
+## ZIP from a file or from memory
 
 `zip.reader(_:)` locates the directory at the end of the file. It
 checks the local headers, data descriptors and entry boundaries
@@ -62,6 +62,7 @@ also verifies it.
 import archive
 import bytes
 import fs
+import io
 import zip
 
 func main() -> Result<Void, ArchiveError> {
@@ -75,7 +76,7 @@ func main() -> Result<Void, ArchiveError> {
     }?
 
     let limits = Limits(maxEntries: 2, maxEntryBytes: 5, maxTotalBytes: 5)
-    let input = zip.reader(bytes.ByteReader.fromBytes(output.toBytes()), limits: limits)?
+    let input = zip.reader(io.MemoryFile(bytes: output.toBytes()), limits: limits)?
     precondition(input.entries().count == 2)
     let memory = MemFs.empty()
     let root = memory.openRoot("/").mapError { e in ArchiveError(entry: "/", issue: .file(e)) }?
@@ -92,13 +93,36 @@ files default to `.stored`. Choose `compression: .deflate` for streaming
 raw DEFLATE. Output can go to a nonseekable sink. The writer appends
 the directory when it finishes.
 
-`bytes.ByteReader` implements `zip.SeekableByteReader`. A custom
-implementation provides `read(_:)`, `length() -> Result<Int, IOError>`
-and `seek(to: Int) -> Result<Void, IOError>`. Keep the source stable
-and under the archive reader's control until reading is complete.
+`zip.reader` takes any [`io.RandomAccess`](io.md#iorandomaccess). For an archive on disk open an
+`io.SharedFile`. Finch reads it in pieces and never loads it whole. Each task makes a
+`zip.reader` of its own on the same file:
+
+```finch
+import archive
+import io
+import zip
+
+func sizes(_ file: io.SharedFile) -> Result<Int, ArchiveError> {
+    var total = 0
+    for entry in (zip.reader(file)?).entries() { total += entry.size }
+    return .ok(total)
+}
+
+func compare(_ path: String) -> Result<Bool, ArchiveError> {
+    let failed = { (_: IOError) in ArchiveError(entry: path, issue: .io) }
+    let file = io.SharedFile.open(path).mapError(failed)?
+    par let first = sizes(file)
+    par let second = sizes(file)
+    return .ok(first? == second?)
+}
+```
+
+The archive reader never closes the file. It has one reader on it while an entry is open,
+and none after the end of the entry, an error or a cancellation. Do not change the file
+until reading is complete.
 
 **Reject** a sequential reader passed to `zip.reader`. The directory
-requires a length and absolute seeks.
+is at the end, so the reader must know the size and start at any place.
 
 ```finch,compile_fail
 import bytes

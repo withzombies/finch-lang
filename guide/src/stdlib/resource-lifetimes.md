@@ -111,7 +111,7 @@ file. Direct creation, truncation and append can leave partial output.
 | `watch.Subscription` | Iterate the watch stream, call `watch.withSubscription` or use `subscription.use` | The traversal or block closes the registration. A directly owned subscription also has final cleanup. |
 | [`process.Child`](process.md) | `process.run`, `process.pipeline`, `process.withChild` or `child.use` | The block finishes reaping on return. Cancellation requests termination and hands reaping to the process owner. Closing stdin tells the child there is no more input. |
 | [`compress.GzipWriter`, `tar.TarWriter` and `zip.ZipWriter`](archives.md) | `writer.use` | Success writes the trailer or directory and reports any error. Failure abandons the writer. The caller still owns the destination. |
-| Archive readers and extraction | Read through the end for validation. Use `archive.extract` for a directory. | Extraction manages its stage. Stopping a read early can skip trailer validation. |
+| Archive readers and extraction | Read through the end for validation. Use `archive.extract` for a directory. | Extraction manages its stage. Stopping a read early can skip trailer validation. A `zip.ZipReader` borrows its file and never closes it. |
 
 ### Network connections and databases
 

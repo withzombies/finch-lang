@@ -3431,7 +3431,7 @@ func main() {
     let _ = zip.reader(sequential)
 }"#,
     );
-    assert!(diagnostic.contains("SeekableByteReader"), "{diagnostic}");
+    assert!(diagnostic.contains("RandomAccess"), "{diagnostic}");
     let diagnostic = check_finch_fails(
         "archive_root",
         r#"import archive
@@ -3450,6 +3450,7 @@ fn archive_root_publication_is_exclusive_and_cancellation_discards_partial_files
     let program = r#"import archive
 import bytes
 import fs
+import io
 import tar
 import tasks
 import time
@@ -3493,7 +3494,7 @@ func verify() -> Result<Void, ArchiveError> {
     archiveOut.addFile("Mixed/file", data: [1], compression: .deflate)?
     archiveOut.addFile("mixed/other", data: [2])?
     archiveOut.finish()?
-    let input = zip.reader(bytes.ByteReader.fromBytes(buffer.toBytes()))?
+    let input = zip.reader(io.MemoryFile(bytes: buffer.toBytes()))?
     let distinct = archive.extract(input, to: root, directory: "case-test")
     precondition(distinct.isOk == DISTINCT)
     return .ok(())

@@ -5,6 +5,7 @@
 // import zip
 // import archive
 // import bytes
+// import io
 // func main() -> Result<Void, archive.ArchiveError> {
 //     let buffer = bytes.ByteWriter.empty()
 //     zip.writer(buffer).use { writer in
@@ -12,7 +13,7 @@
 //         writer.addFile("notes/song.txt", data: "chirp".utf8.toArray(), compression: .deflate)?
 //         return .ok(())
 //     }?
-//     let reader = zip.reader(bytes.ByteReader.fromBytes(buffer.toBytes()))?
+//     let reader = zip.reader(io.MemoryFile(bytes: buffer.toBytes()))?
 //     precondition(reader.entries().map { entry in entry.name } == ["notes", "notes/song.txt"])
 //     return .ok(())
 // }

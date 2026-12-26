@@ -3,6 +3,7 @@
 import archive
 import bytes
 import fs
+import io
 import process
 import tar
 import zip
@@ -28,11 +29,12 @@ func copyEntries<R: ArchiveReader>(
 func main() -> Result<Void, ArchiveError> {
     let args = process.args()
     precondition(args.count == 4)
-    let data = fs.readBytes(args[2]).mapError { e in ArchiveError(entry: args[2], issue: .file(e)) }?
-    let source = bytes.ByteReader.fromBytes(data)
+    // Neither format loads the file whole.
+    let failed = { (_: IOError) in ArchiveError(entry: args[2], issue: .io) }
+    let source = io.SharedFile.open(args[2]).mapError(failed)?
     let sink = bytes.ByteWriter.empty()
     if args[1] == "tar" {
-        let input = tar.reader(source)
+        let input = tar.reader(source.reader(at: 0).mapError(failed)?)
         zip.writer(sink).use { output in
             copyEntries(input) { entry, body in
                 if entry.kind == .directory { return output.addDirectory(entry.name) }

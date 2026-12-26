@@ -169,7 +169,7 @@ standard_modules! {
     "random" => STD_RANDOM ["random/random"],
     "archive" => STD_ARCHIVE ["archive/archive"],
     "tar" => STD_TAR ["tar/tar"],
-    "zip" => STD_ZIP ["zip/zip", "zip/writer", "zip/directory", "zip/zip_tests"],
+    "zip" => STD_ZIP ["zip/zip", "zip/writer", "zip/directory", "zip/zip_tests", "zip/places_tests"],
     "uuid" => STD_UUID ["uuid/uuid"],
     "bignum" => STD_BIGNUM [
         "bignum/bignum",

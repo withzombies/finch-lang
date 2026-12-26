@@ -109,8 +109,37 @@ If the name comes from somebody else, open the file with
 [`openFile`](fs-and-process.md#writing-below-a-directory) of an `fs.Root`. The type
 belongs to `fs`, and `io.SharedFile` is another name for it.
 
-`File` and `SharedFile` both implement `io.OpenFile`, which has the last two methods.
-Write `func send<F: io.OpenFile>(_ file: F)` for a function that takes either.
+### `io.RandomAccess`
+
+`reader(at:)` and `size()` are the trait `io.RandomAccess`. `File`, `SharedFile` and
+`io.MemoryFile` have it. A `MemoryFile` holds bytes that are in memory already, and
+makes no copy of them. Take the trait in a function that jumps to a place, and it works with
+all three:
+
+```finch
+import fs
+import io
+import tempfile
+
+func ending<F: io.RandomAccess>(_ file: F, _ count: Int) -> Result<[UInt8], IOError> {
+    (file.reader(at: file.size()? - count)?).read(count)
+}
+
+func main() -> Result<Void, fs.FsError> {
+    let memory = io.MemoryFile(bytes: "robin".utf8.toArray())
+    precondition(ending(memory, 2) == .ok("in".utf8.toArray()))
+    return tempfile.withTempFile { sample in
+        sample.writeString("finch")?
+        precondition(io.withFile(sample.path()) { file in ending(file, 2) } == .ok("ch".utf8.toArray()))
+        return .ok(())
+    }
+}
+```
+
+Every reader has a position of its own and stays on one task. Each task that has the file
+can make one, so many tasks read a `SharedFile` or a `MemoryFile` at once. The reader keeps
+the file open. If you write such a type, name its reader with the associated type `Part`,
+which is any `ByteReader`.
 
 ### `io.Reader`
 
@@ -207,35 +236,6 @@ func main() {
 }
 ```
 
-### Opening and publishing files
-
-`io.withReader(path) { input in … }` opens the file read-only at offset
-zero. `io.withWriter(path, mode: mode) { output in … }` closes the
-destination after the callback. Each returns the callback's result or
-an I/O error. Retained handles report `.closed` after the scope ends.
-
-| Mode | When the name becomes visible | On failure |
-| --- | --- | --- |
-| `.createNew` (default) | Immediately, if the name is free | An existing file is preserved. A new file may have a partial write. |
-| `.truncate` | Immediately, replacing the old contents | The file may hold a prefix. |
-| `.append` | Each write goes to the end | Earlier writes remain. |
-| `.atomicReplace` | After the callback and close both succeed | The old file remains intact. |
-
-A failed write prevents publication even if the body catches the error.
-Discarding a staged file reports any failure to close or remove it. If
-both the body and cleanup fail, `io.withWriter` keeps both explanations
-in the returned `.other` message.
-
-Atomic publication gives readers a consistent file. It makes no promise
-about surviving power loss. For untrusted relative names, open an
-[`fs.Root`](fs-and-process.md#writing-below-a-directory) and call
-`io.withWriter(root, name: name, createParents: true) { … }`. This
-overload stages the output and requires a fresh destination unless
-you pass `replace: true`.
-
-**Reject** two `par let` calls that capture the same `io.FileWriter`.
-The writer has task-local state. Share the directory handle and let
-each child open its own file.
 ### Links and lines
 
 Two more traits build on these. A link joins two sides, and a reader of lines keeps
@@ -282,6 +282,35 @@ end one direction, `finish` returns `.err(.unsupported)`. `connections.WireStrea
 adds the lines, and a TLS client can start on any link. No link has a buffer
 for its output, so there is no `flush`.
 
+### Opening and publishing files
+
+`io.withReader(path) { input in … }` opens the file read-only at offset
+zero. `io.withWriter(path, mode: mode) { output in … }` closes the
+destination after the callback. Each returns the callback's result or
+an I/O error. Retained handles report `.closed` after the scope ends.
+
+| Mode | When the name becomes visible | On failure |
+| --- | --- | --- |
+| `.createNew` (default) | Immediately, if the name is free | An existing file is preserved. A new file may have a partial write. |
+| `.truncate` | Immediately, replacing the old contents | The file may hold a prefix. |
+| `.append` | Each write goes to the end | Earlier writes remain. |
+| `.atomicReplace` | After the callback and close both succeed | The old file remains intact. |
+
+A failed write prevents publication even if the body catches the error.
+Discarding a staged file reports any failure to close or remove it. If
+both the body and cleanup fail, `io.withWriter` keeps both explanations
+in the returned `.other` message.
+
+Atomic publication gives readers a consistent file. It makes no promise
+about surviving power loss. For untrusted relative names, open an
+[`fs.Root`](fs-and-process.md#writing-below-a-directory) and call
+`io.withWriter(root, name: name, createParents: true) { … }`. This
+overload stages the output and requires a fresh destination unless
+you pass `replace: true`.
+
+**Reject** two `par let` calls that capture the same `io.FileWriter`.
+The writer has task-local state. Share the directory handle and let
+each child open its own file.
 
 ---
 

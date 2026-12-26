@@ -77,6 +77,9 @@ func fileRouter(_ folder: Folder, _ ends: Ends) -> Result<Router, HttpError> {
         .answer(.get, "/shared") { route in
             Answer.file(folder.shared, for: route.request, contentType: "video/mp4", etag: "v7")
         }
+        .answer(.get, "/memory") { route in
+            Answer.file(io.MemoryFile(bytes: numbered(100_000).utf8.toArray()), for: route.request, contentType: "video/mp4", etag: "v7")
+        }
         .answer(.get, "/plain") { route in
             open(folder.film, { file in Answer.file(file, for: route.request, contentType: "text/plain") })
         }
@@ -268,6 +271,22 @@ func oneOpenFileServesSeveralReplies() {
         let first = film.slice(utf8: 0..<httpPieceBytes) ?? ""
         #expect(got == first + film + (film.slice(utf8: httpPieceBytes..<100_000) ?? ""))
         return .ok(true)
+    }) }
+    #expect(passed == .ok(true))
+}
+
+@Test
+func bytesInMemoryAnswerLikeAFile() {
+    let film = numbered(100_000)
+    let passed: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in .ok(withFolder(dir.path(), Limits(), film) { site, _, _ in
+        for (header, code, body) in [
+            ("X: y", "200", film), ("Range: bytes=50000-50009", "206", film.slice(utf8: 50_000..<50_010) ?? ""),
+            ("Range: bytes=-3", "206", film.slice(utf8: 99_997..<100_000) ?? ""), ("If-None-Match: \"v7\"", "304", "")
+        ] {
+            let (disk, memory) = (site.fetch(asking("/shared", header))?, site.fetch(asking("/memory", header))?)
+            #expect(status(memory.text) == code && bodyOf(memory.text) == body && bodyOf(disk.text) == body)
+        }
+        return .ok(status((site.fetch(asking("/memory", "Range: bytes=100000-"))?).text) == "416")
     }) }
     #expect(passed == .ok(true))
 }
