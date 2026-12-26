@@ -3,7 +3,7 @@
 An RFC proposes a change and explains the choices. Each has a number, in the
 order in which they were written, and its file `NNNN-short-name.md` never moves.
 This page holds the state. **Open** RFCs wait for a decision or are being built.
-**Closed** RFCs are decided. The next free number is **0046**.
+**Closed** RFCs are decided. The next free number is **0048**.
 
 The first 18 arrived together on 19 December 2026, so 0001 to 0018 follow the
 alphabet. The numbers of [the questions](questions.md) are a separate series. The
@@ -27,8 +27,8 @@ right where an old RFC differs.
 | [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Stage 1 implemented | On `main` since 26 December 2026. `+` and `+=` work for two arrays of one type. Building a chain at once is open. `appending(contentsOf:)` stays. |
 | [0044 Collections with a purpose, beside small native ones](0044-collections.md) | Being built | Accepted by Ryan on 26 December 2026. The small additions to the native types are done. It follows the array operators above. The variants are library types over public traits. Updates in place for library types come first. |
 | [0045 Smaller traits that compose](0045-smaller-traits.md) | Being built | Accepted by Ryan on 26 December 2026. A few traits are split, five merged and six removed. The clock, the removals, `FromText` and what the compiler needs are done. |
-| [0046 A method of a library type changes its value in place](0046-library-updates-in-place.md) | Proposed | Questions 154 to 159 wait. The deque, the ordered types and the priority queue of RFC 0044 need its first three steps. A prototype works, see `wip/updates-in-place`. |
-| [0047 Shorter tests that say what went wrong](0047-test-support.md) | Proposed | Ryan asked for it on 26 December 2026. Questions 160 to 168 wait. A failed check should show its values and still clean up. Doubles get answers from the library and are not generated. |
+| [0046 A method of a library type changes its value in place](0046-library-updates-in-place.md) | Accepted | Accepted by Ryan on 26 December 2026. The deque, the ordered types and the priority queue of RFC 0044 need its first three steps. A prototype works, see `wip/updates-in-place`. |
+| [0047 Shorter tests that say what went wrong](0047-test-support.md) | Accepted | Accepted by Ryan on 26 December 2026. Nothing is built. A failed check should show its values and still clean up. Doubles get answers from the library and are not generated. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

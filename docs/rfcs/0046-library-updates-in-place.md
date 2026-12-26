@@ -1,6 +1,6 @@
 # RFC 0046: A method of a library type changes its value in place
 
-**Status:** Proposed, not implemented. A prototype is on the branch `wip/updates-in-place` and must not land as it is. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
+**Status:** Accepted by Ryan on 26 December 2026, not implemented. A prototype is on the branch `wip/updates-in-place` and must not land as it is. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
 
 ## Summary
 
@@ -376,12 +376,12 @@ RFC 0044 can begin with its containers after step 3.
 
 ## Unresolved questions
 
-- **154.** May an object that a method removes from its receiver end in the method, and no longer after the assignment? I recommend **yes**. The method owns the value then, and a container of files or tokens would copy at each step otherwise.
-- **155.** May cancellation wait until a method on a field of an actor or class has returned, if that method does not wait itself? I recommend **yes**. A change under a lock works like this already. The alternative is a copy at each call.
-- **156.** Should `Keyed` ask for `updating(_:_:)` and give `inserting`, and `Indexed` ask for `updating(at:_:)` and give `replacing`? I recommend **yes**. It is the only form that can be in place, and an author who writes `inserting` would not learn that his type copies.
-- **157.** Should the compiler promise this, in the words [above](#what-is-promised), with tests for each form? I recommend **yes**. Without a promise nobody can build a container on it.
-- **158.** Should fields of objects be handed over at all (step 5), although an edit in a helper can end it? I recommend **yes**, after the lint. Most state of a server is in actors.
-- **159.** `testing.expectInPlace` as the name and place of the check? I recommend **yes**, only in tests, and no setting for whole programs.
+- **154.** May an object that a method removes from its receiver end in the method, and no longer after the assignment? **Answered** on 26 December 2026: yes. The method owns the value then, and a container of files or tokens would copy at each step otherwise.
+- **155.** May cancellation wait until a method on a field of an actor or class has returned, if that method does not wait itself? **Answered** on 26 December 2026: yes. A change under a lock works like this already. The alternative is a copy at each call.
+- **156.** Should `Keyed` ask for `updating(_:_:)` and give `inserting`, and `Indexed` ask for `updating(at:_:)` and give `replacing`? **Answered** on 26 December 2026: yes. It is the only form that can be in place, and an author who writes `inserting` would not learn that his type copies.
+- **157.** Should the compiler promise this, in the words [above](#what-is-promised), with tests for each form? **Answered** on 26 December 2026: yes. Without a promise nobody can build a container on it.
+- **158.** Should fields of objects be handed over at all (step 5), although an edit in a helper can end it? **Answered** on 26 December 2026: yes, after the lint. Most state of a server is in actors.
+- **159.** `testing.expectInPlace` as the name and place of the check? **Answered** on 26 December 2026: yes, only in tests, and no setting for whole programs.
 
 ## Future possibilities
 

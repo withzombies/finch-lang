@@ -1,6 +1,6 @@
 # RFC 0047: Shorter tests that say what went wrong
 
-**Status:** Proposed, not implemented. *Today* describes the compiler at `c31e12ac` (26 December 2026). Examples marked `ignore` show the proposed syntax and do not compile. It builds on [RFC 0045 on smaller traits](0045-smaller-traits.md), which brings `datetime.ManualClock`.
+**Status:** Accepted by Ryan on 26 December 2026, not implemented. *Today* describes the compiler at `c31e12ac` (26 December 2026). Examples marked `ignore` show the proposed syntax and do not compile. It builds on [RFC 0045 on smaller traits](0045-smaller-traits.md), which brings `datetime.ManualClock`.
 
 ## Summary
 
@@ -475,15 +475,15 @@ Steps 1 to 4 are most of the gain. Step 9 has the fewest users, and `forAll` can
 
 ## Unresolved questions
 
-- **160. Should a failed `#expect` go on, and `#require` stop the test with all its cleanup and give back the value?** I recommend yes.
-- **161. Should each test run in a process of its own by default, as many at a time as there are cores, and `--serial` go?** I recommend yes. `--jobs 1` stays, and `@Test(alone: true)` marks a test that measures real time.
-- **162. Should there be no generated double, and `testing.Answers` for the ones that are written by hand?** I recommend yes. Generating would replace about 35 lines of 21,494.
-- **163. Should fixtures stay ordinary functions and values, without `@Fixture` or `setUp`, with `testing.afterwards` for cleanup that has to wait?** I recommend yes.
-- **164. Should `testing.skip` report a skipped test with its reason, and `--deny-skips` refuse any?** I recommend yes.
-- **165. Should files in `tests/` share helpers through the folder `tests/support/`?** I recommend yes.
-- **166. Should a test have a limit of 60 seconds unless it names another one?** I recommend yes.
-- **167. Should an unexpected call of the library's doubles end the test, and no longer return an error?** I recommend yes.
-- **168. Should `testing.forAll` come with a fixed seed, as the last step?** I recommend yes. Leaving it out costs the least of all.
+- **160. Should a failed `#expect` go on, and `#require` stop the test with all its cleanup and give back the value?** **Answered** on 26 December 2026: yes.
+- **161. Should each test run in a process of its own by default, as many at a time as there are cores, and `--serial` go?** **Answered** on 26 December 2026: yes. `--jobs 1` stays, and `@Test(alone: true)` marks a test that measures real time.
+- **162. Should there be no generated double, and `testing.Answers` for the ones that are written by hand?** **Answered** on 26 December 2026: yes. Generating would replace about 35 lines of 21,494.
+- **163. Should fixtures stay ordinary functions and values, without `@Fixture` or `setUp`, with `testing.afterwards` for cleanup that has to wait?** **Answered** on 26 December 2026: yes.
+- **164. Should `testing.skip` report a skipped test with its reason, and `--deny-skips` refuse any?** **Answered** on 26 December 2026: yes.
+- **165. Should files in `tests/` share helpers through the folder `tests/support/`?** **Answered** on 26 December 2026: yes.
+- **166. Should a test have a limit of 60 seconds unless it names another one?** **Answered** on 26 December 2026: yes.
+- **167. Should an unexpected call of the library's doubles end the test, and no longer return an error?** **Answered** on 26 December 2026: yes.
+- **168. Should `testing.forAll` come with a fixed seed, as the last step?** **Answered** on 26 December 2026: yes. Leaving it out costs the least of all.
 
 ## Future possibilities
 
