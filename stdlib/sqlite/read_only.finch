@@ -1,17 +1,16 @@
 // Open a database file for reading only. To write through it is a compile error.
 // ```finch
-// import fs
 // import sql
 // import sqlite
-// func main() -> Result<Void, sql.SqlError> {
-//     fs.withTemporaryDirectory(prefix: "birds-", mapError: { e in sql.SqlError.connection(f"{e}") }) { folder in
-//         let path = f"{folder}/birds.db"
-//         _ = (sqlite.open(path)?).execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('Pip')")?
-//         let reader = sqlite.SqlitePool.openReadOnly(path: path, maxConnections: 4)?
-//         let name = sql.queryOne(reader, "SELECT name FROM birds") { row in row.text("name") }
-//         precondition(name == .ok("Pip"))
-//         return .ok(())
-//     }
+// import tempfile
+// func firstName(_ path: String) -> Result<String, sql.SqlError> {
+//     _ = (sqlite.open(path)?).execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('Pip')")?
+//     let reader = sqlite.SqlitePool.openReadOnly(path: path, maxConnections: 4)?
+//     return sql.queryOne(reader, "SELECT name FROM birds") { row in row.text("name") }
+// }
+// func main() {
+//     let name = tempfile.withTempDir { folder in .ok(firstName(folder.path() + "/birds.db")) }
+//     precondition(name == .ok(.ok("Pip")))
 // }
 // ```
 

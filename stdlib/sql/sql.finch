@@ -153,7 +153,7 @@ pub func queryAll<DB: SqlReader, T>(
     params: [SqlValue],
     decodeRow: (SqlRow) -> Result<T, SqlError>
 ) -> Result<[T], SqlError> {
-    db.query(sqlText, params: params).andThen { result in result.all(decodeRow) }
+    (db.query(sqlText, params: params)?).all(decodeRow)
 }
 
 /// Runs a parameterless query that must return exactly one row.
@@ -169,7 +169,7 @@ pub func queryOne<DB: SqlReader, T>(
     params: [SqlValue],
     decodeRow: (SqlRow) -> Result<T, SqlError>
 ) -> Result<T, SqlError> {
-    db.query(sqlText, params: params).andThen { result in result.one(decodeRow) }
+    (db.query(sqlText, params: params)?).one(decodeRow)
 }
 
 /// Runs a parameterless query returning zero or one row.
@@ -185,7 +185,7 @@ pub func queryOptional<DB: SqlReader, T>(
     params: [SqlValue],
     decodeRow: (SqlRow) -> Result<T, SqlError>
 ) -> Result<T?, SqlError> {
-    db.query(sqlText, params: params).andThen { result in result.optional(decodeRow) }
+    (db.query(sqlText, params: params)?).optional(decodeRow)
 }
 
 /// Runs `body` inside `BEGIN` ... `COMMIT`, rolling back automatically when `body`
