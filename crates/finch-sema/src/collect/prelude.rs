@@ -642,6 +642,7 @@ impl SemaContext {
                 name: name.to_string(),
                 vis: Vis::Pub,
                 generics: generics.into(),
+                where_predicates: vec![],
                 cases,
                 synthesized_trait_paths: vec![],
                 span: Span::DUMMY,

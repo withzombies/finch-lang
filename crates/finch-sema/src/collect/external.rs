@@ -867,6 +867,14 @@ impl SemaContext {
                 &mut param_remap,
                 &mut name_remap,
             );
+            let where_predicates = self.remap_meta_where(
+                mid,
+                pkg_id,
+                &t.where_predicates,
+                &mut def_remap,
+                &param_remap,
+                &name_remap,
+            );
             let args = generic_args(&generics);
             let fields: Vec<FieldInfo> = t
                 .fields
@@ -912,6 +920,7 @@ impl SemaContext {
                             name: t.name.clone(),
                             vis: Vis::Pub,
                             generics: generics.clone(),
+                            where_predicates,
                             fields,
                             computed_props: Vec::new(),
                             synthesized_trait_paths: Vec::new(),
@@ -933,6 +942,7 @@ impl SemaContext {
                             name: t.name.clone(),
                             vis: Vis::Pub,
                             generics: generics.clone(),
+                            where_predicates,
                             fields,
                             computed_props: Vec::new(),
                             synthesized_trait_paths: Vec::new(),
@@ -995,6 +1005,7 @@ impl SemaContext {
                             name: t.name.clone(),
                             vis: Vis::Pub,
                             generics: generics.clone(),
+                            where_predicates,
                             cases,
                             synthesized_trait_paths: Vec::new(),
                             span: Span::DUMMY,

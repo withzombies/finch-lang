@@ -14,7 +14,7 @@ use crate::collect::{
     DefKind, EnumInfo, FieldInfo, FuncSig, ImplInfo, ParamSig, SemaContext, StructInfo,
     generic_args, resolve_trait_path,
 };
-use crate::hir::{FuncKind, HirGenericParam, Vis};
+use crate::hir::{FuncKind, HirGenericParam, HirWherePredicate, Vis};
 use crate::ids::{DefId, ModuleId, PackageId, WellKnown};
 use crate::traits::satisfies_trait;
 use crate::ty::Ty;
@@ -64,7 +64,7 @@ pub fn expand_synthesized_traits(
                 s.package_id,
                 sid,
                 target_ty.clone(),
-                s.generics.clone(),
+                (s.generics.clone(), s.where_predicates.clone()),
                 wk,
                 path.span,
             );
@@ -101,7 +101,7 @@ pub fn expand_synthesized_traits(
                 e.package_id,
                 eid,
                 target_ty.clone(),
-                e.generics.clone(),
+                (e.generics.clone(), e.where_predicates.clone()),
                 wk,
                 path.span,
             );
@@ -286,6 +286,7 @@ fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, s
                     name,
                     vis: Vis::Private,
                     generics: e.generics.clone(),
+                    where_predicates: e.where_predicates.clone(),
                     fields,
                     computed_props: vec![],
                     synthesized_trait_paths: vec![],
@@ -306,7 +307,7 @@ fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, s
             e.package_id,
             def,
             target,
-            e.generics.clone(),
+            (e.generics.clone(), e.where_predicates.clone()),
             wk,
             span,
         );
@@ -320,7 +321,7 @@ fn insert_synthesized_impl(
     pkg_id: PackageId,
     owner_def: DefId,
     target_ty: Ty,
-    generics: Vec<HirGenericParam>,
+    (generics, where_predicates): (Vec<HirGenericParam>, Vec<HirWherePredicate>),
     wk: WellKnown,
     span: Span,
 ) {
@@ -387,7 +388,7 @@ fn insert_synthesized_impl(
             trait_def: Some(trait_def),
             target_ty,
             target_nominal: Some(owner_def),
-            where_predicates: vec![],
+            where_predicates,
             methods,
             inits: vec![],
             is_synthesized: true,
@@ -417,25 +418,42 @@ pub fn verify_synthesized_field_bounds(
         let ctx = &*ctx;
         let trait_name = ctx.def_name(check.trait_def);
         // Every stored value: its type, where it is declared and how to name it.
-        let (owner, generics, span, parts): (_, _, _, Vec<(&Ty, Span, [String; 2])>) =
-            if let Some(e) = ctx.enums.get(&check.owner_def) {
-                let parts = e.cases.iter().flat_map(|c| {
-                    c.payload.iter().map(|ty| {
-                        let place = format!(" in case `{}`", c.name);
-                        (ty, c.span, ["payload type".to_string(), place])
-                    })
-                });
-                (&e.name, &e.generics, e.span, parts.collect())
-            } else if let Some(s) = ctx.structs.get(&check.owner_def) {
-                let parts = s.fields.iter().map(|f| {
-                    let name = format!("stored field `{}` of type", f.name);
-                    (&f.ty, f.span, [name, String::new()])
-                });
-                (&s.name, &s.generics, s.span, parts.collect())
-            } else {
-                continue;
-            };
-        let where_env = WhereEnv::build(ctx, generics, &[], span, &mut DiagnosticBag::new());
+        let (owner, generics, conditions, span, parts): (
+            _,
+            _,
+            _,
+            _,
+            Vec<(&Ty, Span, [String; 2])>,
+        ) = if let Some(e) = ctx.enums.get(&check.owner_def) {
+            let parts = e.cases.iter().flat_map(|c| {
+                c.payload.iter().map(|ty| {
+                    let place = format!(" in case `{}`", c.name);
+                    (ty, c.span, ["payload type".to_string(), place])
+                })
+            });
+            (
+                &e.name,
+                &e.generics,
+                &e.where_predicates,
+                e.span,
+                parts.collect(),
+            )
+        } else if let Some(s) = ctx.structs.get(&check.owner_def) {
+            let parts = s.fields.iter().map(|f| {
+                let name = format!("stored field `{}` of type", f.name);
+                (&f.ty, f.span, [name, String::new()])
+            });
+            (
+                &s.name,
+                &s.generics,
+                &s.where_predicates,
+                s.span,
+                parts.collect(),
+            )
+        } else {
+            continue;
+        };
+        let where_env = WhereEnv::build(ctx, generics, conditions, span, &mut DiagnosticBag::new());
         for (ty, span, [what, place]) in parts {
             if ty.is_error() || satisfies_trait(ctx, ty, check.trait_def, &where_env) {
                 continue;

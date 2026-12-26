@@ -194,7 +194,7 @@ impl FuncSig {
     }
 
     /// A method inherits the type parameters of its impl or trait. Getters
-    /// already carry their nominal type parameters in their own signature.
+    /// already carry the type parameters and conditions of their type in their own signature.
     pub(crate) fn outer_generics<'a>(&self, ctx: &'a SemaContext) -> &'a [HirGenericParam] {
         if let Some(owner) = self.impl_id.and_then(|id| ctx.impls.get(&id)) {
             &owner.generics
@@ -239,7 +239,7 @@ impl ComputedPropInfo {
         module_id: ModuleId,
         package_id: PackageId,
         owner_ty: &Ty,
-        generics: &[HirGenericParam],
+        (generics, conditions): (&[HirGenericParam], &[HirWherePredicate]),
     ) -> FuncSig {
         let scope = (module_id, package_id);
         let kind = FuncKind::InherentMethod;
@@ -248,6 +248,7 @@ impl ComputedPropInfo {
             owner_def: Some(self.owner_def),
             owner_ty: Some(owner_ty.clone()),
             generics: generics.to_vec(),
+            where_predicates: conditions.to_vec(),
             has_body: true,
             ..FuncSig::new(
                 self.def_id,
@@ -271,6 +272,7 @@ pub struct StructInfo {
     pub name: String,
     pub vis: Vis,
     pub generics: Vec<HirGenericParam>,
+    pub where_predicates: Vec<HirWherePredicate>,
     pub fields: Vec<FieldInfo>,
     pub computed_props: Vec<ComputedPropInfo>,
     pub synthesized_trait_paths: Vec<Path>,
@@ -289,6 +291,7 @@ pub struct ClassInfo {
     pub name: String,
     pub vis: Vis,
     pub generics: Vec<HirGenericParam>,
+    pub where_predicates: Vec<HirWherePredicate>,
     pub fields: Vec<FieldInfo>,
     pub computed_props: Vec<ComputedPropInfo>,
     pub synthesized_trait_paths: Vec<Path>,
@@ -308,6 +311,7 @@ pub struct EnumInfo {
     pub name: String,
     pub vis: Vis,
     pub generics: Vec<HirGenericParam>,
+    pub where_predicates: Vec<HirWherePredicate>,
     pub cases: Vec<EnumCaseInfo>,
     pub synthesized_trait_paths: Vec<Path>,
     pub span: Span,
@@ -321,6 +325,7 @@ impl From<&EnumInfo> for HirEnum {
             name: info.name.clone(),
             vis: info.vis,
             generics: info.generics.clone(),
+            where_predicates: info.where_predicates.clone(),
             cases: info.cases.clone(),
             span: info.span,
         }

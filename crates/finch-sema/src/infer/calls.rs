@@ -965,70 +965,49 @@ impl FnChecker<'_> {
             .into_iter()
             .flat_map(|owner| &owner.where_predicates);
         for pred in owner_predicates.chain(&sig.where_predicates) {
-            match pred {
-                crate::hir::HirWherePredicate::Equal { lhs, rhs } => {
-                    let nl = self
-                        .where_env
-                        .normalize(self.ctx, &lhs.substitute(subst, self_ty));
-                    let nr = self
-                        .where_env
-                        .normalize(self.ctx, &rhs.substitute(subst, self_ty));
-                    if !nl.is_error()
-                        && !nr.is_error()
-                        && !nl.contains_infer()
-                        && !nr.contains_infer()
-                        && !self.where_env.are_equal(self.ctx, &nl, &nr)
-                    {
-                        let walked = WellKnown::Iterable.def_id();
-                        if crate::ranges::report_walk(self.ctx, &nl, walked, span, self.bag) {
-                            continue;
-                        }
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "`where` equality constraint not satisfied in call to `{}`: `{}` = `{}` does not equal `{}` = `{}`",
-                                sig.callable_key,
-                                self.ctx.display_ty(lhs),
-                                self.ctx.display_ty(&nl),
-                                self.ctx.display_ty(rhs),
-                                self.ctx.display_ty(&nr),
-                            ))
-                            .with_code("E0369")
-                            .with_primary_label(
-                                span,
-                                format!(
-                                    "expected `{}` == `{}`",
-                                    self.ctx.display_ty(&nl),
-                                    self.ctx.display_ty(&nr)
-                                ),
-                            ),
-                        );
-                    }
-                }
-                crate::hir::HirWherePredicate::Bound { ty, trait_def } => {
-                    let nt = self
-                        .where_env
-                        .normalize(self.ctx, &ty.substitute(subst, self_ty));
-                    if !nt.is_error()
-                        && !nt.contains_infer()
-                        && !satisfies_trait(self.ctx, &nt, *trait_def, &self.where_env)
-                    {
-                        if crate::ranges::report_walk(self.ctx, &nt, *trait_def, span, self.bag) {
-                            continue;
-                        }
-                        let error = Diagnostic::error(format!(
-                            "`where` bound not satisfied in call to `{}`: `{}` (`{}`) does not conform to `{}`",
-                            sig.callable_key,
-                            self.ctx.display_ty(ty),
-                            self.ctx.display_ty(&nt),
-                            self.ctx.def_name(*trait_def),
-                        ))
-                        .with_code("E0369");
-                        let env = &self.where_env;
-                        self.bag
-                            .emit(self.ctx.explain_missing(error, span, &nt, *trait_def, env));
-                    }
-                }
+            let env = &self.where_env;
+            let Some(unmet) = self.ctx.unmet_condition(pred, subst, self_ty, env) else {
+                continue;
+            };
+            let (part, wanted) = match &unmet {
+                Unmet::Equal { found, .. } => (&found.0, WellKnown::Iterable.def_id()),
+                Unmet::Bound {
+                    found, trait_def, ..
+                } => (found, *trait_def),
+            };
+            if crate::ranges::report_walk(self.ctx, part, wanted, span, self.bag) {
+                continue;
             }
+            let error = match &unmet {
+                Unmet::Equal { written, found } => {
+                    let [left, right] = [&found.0, &found.1].map(|ty| self.ctx.display_ty(ty));
+                    Diagnostic::error(format!(
+                        "`where` equality constraint not satisfied in call to `{}`: `{}` = `{left}` does not equal `{}` = `{right}`",
+                        sig.callable_key,
+                        self.ctx.display_ty(written.0),
+                        self.ctx.display_ty(written.1),
+                    ))
+                    .with_code("E0369")
+                    .with_primary_label(span, format!("expected `{left}` == `{right}`"))
+                }
+                Unmet::Bound {
+                    written,
+                    found,
+                    trait_def,
+                } => {
+                    let error = Diagnostic::error(format!(
+                        "`where` bound not satisfied in call to `{}`: `{}` (`{}`) does not conform to `{}`",
+                        sig.callable_key,
+                        self.ctx.display_ty(written),
+                        self.ctx.display_ty(found),
+                        self.ctx.def_name(*trait_def),
+                    ))
+                    .with_code("E0369");
+                    self.ctx
+                        .explain_missing(error, span, found, *trait_def, env)
+                }
+            };
+            self.bag.emit(error);
         }
 
         resolved

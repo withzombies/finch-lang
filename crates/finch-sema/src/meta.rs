@@ -37,7 +37,7 @@ use crate::ty::Ty;
 /// Version 6 numbers user declarations from 1024 instead of 512. An older
 /// summary could name a built-in declaration by mistake.
 /// Version 7 records labels and defaults of enum cases, and public constants.
-pub const META_FORMAT_VERSION: u32 = 8;
+pub const META_FORMAT_VERSION: u32 = 9;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 
@@ -106,6 +106,7 @@ pub struct MetaTypeEntry {
     pub name: String,
     pub kind: MetaTypeKind,
     pub generics: Vec<HirGenericParam>,
+    pub where_predicates: Vec<HirWherePredicate>,
     pub fields: Vec<MetaFieldEntry>,
     pub cases: Vec<MetaEnumCaseEntry>,
     pub alias_target: Option<Ty>,
@@ -122,6 +123,7 @@ impl MetaTypeEntry {
             name: name.to_string(),
             kind,
             generics: generics.to_vec(),
+            where_predicates: Vec::new(),
             fields: Vec::new(),
             cases: Vec::new(),
             alias_target: None,
@@ -266,6 +268,7 @@ impl ModuleSummary {
                 fields: s.fields.iter().map(field_entry).collect(),
                 synthesized_init_pub: syn_pub,
                 synthesized_copy_pub: syn_pub,
+                where_predicates: s.where_predicates.clone(),
                 facts: facts(s.def_id),
                 ..MetaTypeEntry::new(s.def_id, &s.name, MetaTypeKind::Struct, &s.generics)
             });
@@ -278,6 +281,7 @@ impl ModuleSummary {
             };
             types.push(MetaTypeEntry {
                 fields: c.fields.iter().map(field_entry).collect(),
+                where_predicates: c.where_predicates.clone(),
                 facts: facts(c.def_id),
                 ..MetaTypeEntry::new(c.def_id, &c.name, kind, &c.generics)
             });
@@ -296,6 +300,7 @@ impl ModuleSummary {
             });
             types.push(MetaTypeEntry {
                 cases: cases.collect(),
+                where_predicates: e.where_predicates.clone(),
                 facts: facts(e.def_id),
                 ..MetaTypeEntry::new(e.def_id, &e.name, MetaTypeKind::Enum, &e.generics)
             });

@@ -154,7 +154,8 @@ impl Printer<'_> {
             MetaTypeKind::Enum => "enum",
             MetaTypeKind::TypeAlias => "typealias",
         };
-        let mut text = format!("{head} {}{generics}", entry.name);
+        let conditions = self.wheres(&entry.where_predicates);
+        let mut text = format!("{head} {}{generics}{conditions}", entry.name);
         if let Some(target) = &entry.alias_target {
             text.push_str(&format!(" = {}", self.ty(target)));
         }

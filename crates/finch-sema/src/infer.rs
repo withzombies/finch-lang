@@ -21,10 +21,10 @@ use crate::exhaustiveness::check_match_exhaustiveness;
 use crate::hints::{self, WithHint};
 use crate::hir::{
     CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClass, HirClosureCapture,
-    HirCondition, HirEnum, HirEnumCase, HirExpr, HirExprKind, HirField, HirFunction, HirImpl,
-    HirLocal, HirMatchArm, HirModule, HirParam, HirPatLiteral, HirPattern, HirPatternKind, HirStmt,
-    HirStmtKind, HirStringPart, HirStruct, HirTrait, HirTypeAlias, NumericConversion,
-    bind_generics,
+    HirCondition, HirEnum, HirEnumCase, HirExpr, HirExprKind, HirField, HirFunction,
+    HirGenericParam, HirImpl, HirLocal, HirMatchArm, HirModule, HirParam, HirPatLiteral,
+    HirPattern, HirPatternKind, HirStmt, HirStmtKind, HirStringPart, HirStruct, HirTrait,
+    HirTypeAlias, HirWherePredicate, NumericConversion, bind_generics,
 };
 use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,
@@ -38,6 +38,7 @@ use crate::traits::{
     lookup_trait_method_on_ty, satisfies_trait,
 };
 use crate::ty::{IntKind, TupleFieldTy, Ty};
+use crate::type_bounds::Unmet;
 
 mod conditions;
 mod constants;
@@ -132,7 +133,12 @@ pub fn check_all_bodies(
             let fields = fields.map(|(f, default)| hir_field(f, default)).collect();
             let mut computed_props = Vec::new();
             for cp in s.computed_props {
-                let sig = cp.getter_signature(mid, scope.package_id, &self_ty, &s.generics);
+                let sig = cp.getter_signature(
+                    mid,
+                    scope.package_id,
+                    &self_ty,
+                    (&s.generics, &s.where_predicates),
+                );
                 computed_props.push(check_callable(ctx, bodies, sig, None, bag));
             }
             structs.push(HirStruct {
@@ -141,6 +147,7 @@ pub fn check_all_bodies(
                 name: s.name,
                 vis: s.vis,
                 generics: s.generics,
+                where_predicates: s.where_predicates,
                 fields,
                 computed_props,
                 synthesized_ops: s.synthesized_ops,
@@ -159,10 +166,16 @@ pub fn check_all_bodies(
                 def: c.def_id,
                 args: generic_args(&c.generics),
             };
-            let fields = check_class_fields(ctx, mid, &c.generics, c.fields, bag);
+            let fields =
+                check_class_fields(ctx, mid, (&c.generics, &c.where_predicates), c.fields, bag);
             let mut computed_props = Vec::new();
             for cp in c.computed_props {
-                let sig = cp.getter_signature(mid, scope.package_id, &self_ty, &c.generics);
+                let sig = cp.getter_signature(
+                    mid,
+                    scope.package_id,
+                    &self_ty,
+                    (&c.generics, &c.where_predicates),
+                );
                 computed_props.push(check_callable(ctx, bodies, sig, None, bag));
             }
             classes.push(HirClass {
@@ -172,6 +185,7 @@ pub fn check_all_bodies(
                 name: c.name,
                 vis: c.vis,
                 generics: c.generics,
+                where_predicates: c.where_predicates,
                 fields,
                 computed_props,
                 synthesized_init: c.synthesized_init,
@@ -481,7 +495,7 @@ fn check_binding(
 fn check_class_fields(
     ctx: &mut SemaContext,
     mid: ModuleId,
-    generics: &[crate::hir::HirGenericParam],
+    (generics, conditions): (&[HirGenericParam], &[HirWherePredicate]),
     fields: Vec<FieldInfo>,
     bag: &mut DiagnosticBag,
 ) -> Vec<HirField> {
@@ -490,7 +504,7 @@ fn check_class_fields(
         .map(|f| {
             let default_expr = f.default_expr.as_ref().map(|e| {
                 ctx.look_from(e.span, false);
-                let bounds = WhereEnv::build(ctx, generics, &[], f.span, bag);
+                let bounds = WhereEnv::build(ctx, generics, conditions, f.span, bag);
                 let mut checker = FnChecker::new(ctx, mid, bag);
                 checker.where_env = bounds;
                 checker.type_params = generics.iter().collect();

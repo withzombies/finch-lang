@@ -171,11 +171,12 @@ pub(super) fn collect_properties<'src>(
     bodies: &mut FunctionBodies<'src>,
     bag: &mut DiagnosticBag,
 ) {
-    let (kind, name, params, stored, computed) = match owner {
+    let (kind, name, params, conditions, stored, computed) = match owner {
         PropertyOwner::Struct(s) => (
             "struct",
             &s.name.name,
             &s.generics,
+            &s.where_clause,
             &s.fields,
             &s.computed_props,
         ),
@@ -183,6 +184,7 @@ pub(super) fn collect_properties<'src>(
             if c.is_actor { "actor" } else { "class" },
             &c.name.name,
             &c.generics,
+            &c.where_clause,
             &c.fields,
             &c.computed_props,
         ),
@@ -204,6 +206,7 @@ pub(super) fn collect_properties<'src>(
         self_ty: Some(&self_ty),
         in_trait: None,
     };
+    let where_predicates = resolve_where_clause(ctx, scope, conditions.as_ref(), bag);
     let mut fields = Vec::with_capacity(stored.len());
     let mut seen_names = HashSet::new();
     for (idx, f) in stored.iter().enumerate() {
@@ -305,6 +308,7 @@ pub(super) fn collect_properties<'src>(
                     name: s.name.name.clone(),
                     vis: to_vis(s.vis),
                     generics,
+                    where_predicates,
                     fields,
                     computed_props,
                     synthesized_trait_paths: s.synthesized_traits.clone(),
@@ -325,6 +329,7 @@ pub(super) fn collect_properties<'src>(
                     name: c.name.name.clone(),
                     vis: to_vis(c.vis),
                     generics,
+                    where_predicates,
                     fields,
                     computed_props,
                     synthesized_trait_paths: c.synthesized_traits.clone(),
@@ -364,6 +369,7 @@ pub(super) fn collect_enum(
         self_ty: Some(&self_ty),
         in_trait: None,
     };
+    let where_predicates = resolve_where_clause(ctx, scope, e.where_clause.as_ref(), bag);
     let mut cases = Vec::with_capacity(e.cases.len());
     let mut seen = HashSet::new();
     for (idx, c) in e.cases.iter().enumerate() {
@@ -438,6 +444,7 @@ pub(super) fn collect_enum(
             name: e.name.name.clone(),
             vis: to_vis(e.vis),
             generics,
+            where_predicates,
             cases,
             synthesized_trait_paths: e.synthesized_traits.clone(),
             span: e.span,

@@ -123,7 +123,13 @@ pub fn check_region_isolation(
     // Actor state crosses tasks with the actor, even if constructed from
     // defaults. No task-bound resource can be hidden inside that state.
     for actor in ctx.classes.values().filter(|c| c.is_actor) {
-        let env = WhereEnv::build(ctx, &actor.generics, &[], actor.span, bag);
+        let env = WhereEnv::build(
+            ctx,
+            &actor.generics,
+            &actor.where_predicates,
+            actor.span,
+            bag,
+        );
         for field in &actor.fields {
             if !can_transfer(ctx, &env, &field.ty) {
                 bag.emit(

@@ -532,6 +532,58 @@ impl Worker for Parallel {
 Add the condition to the method in the trait, or remove it from the
 implementation.
 
+### Conditions on a type
+
+A struct, class, actor or enum can have a `where` clause too. It holds for
+every use of the type, like an inline bound. So each `Shelf` below has a
+source of items with a name, and its methods can rely on that:
+
+```finch
+trait Named { func name() -> String }
+trait Source { associatedtype Item
+    func first() -> Self.Item }
+
+struct Bird: Debug { let kind: String }
+impl Named for Bird { func name() -> String { self.kind } }
+struct Aviary {}
+impl Source for Aviary { func first() -> Bird { Bird(kind: "wren") } }
+
+struct Shelf<S: Source> where S.Item: Named { let source: S }
+impl<S: Source> Shelf<S> where S.Item: Named {
+    func label() -> String { self.source.first().name() }
+}
+
+func label<S: Source>(_ shelf: Shelf<S>) -> String where S.Item: Named { shelf.label() }
+
+func main() {
+    assert(label(Shelf(source: Aviary())) == "wren")
+}
+```
+
+An `impl`, a function or another type that passes its own parameter on
+repeats the condition, as `label` does here. An alias cannot have one. Each
+use of the alias is checked instead.
+
+**Reject** a type argument that does not meet the condition. The error `E0368`
+is the one of an inline bound:
+
+```finch,compile_fail
+trait Named { func name() -> String }
+trait Source { associatedtype Item
+    func first() -> Self.Item }
+
+struct Numbers {}
+impl Source for Numbers { func first() -> Int { 1 } }
+struct Shelf<S: Source> where S.Item: Named { let source: S }
+
+func main() {
+    let shelf = Shelf(source: Numbers())
+}
+```
+
+A bound on the parameter itself stands inline here too. **Reject**
+`struct Tag<T> where T: Named`, with `E0242`, and write `struct Tag<T: Named>`.
+
 ### Conditional implementations
 
 An `impl` can require a particular associated type. Here only sources

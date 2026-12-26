@@ -425,3 +425,47 @@ func main() {
     );
     assert_eq!(shown, "12 12 <1>\nany 1 2 any 1 2 <1>\n<1> <7>\n12 1\n");
 }
+
+/// The `where` clause of a struct, class and enum is there for their fields, methods,
+/// derived implementations and for other types that hold them.
+#[test]
+fn a_type_with_a_condition_uses_what_it_promises() {
+    let shown = output(
+        r#"
+trait Named { func name() -> String }
+trait Source { associatedtype Item
+    func first() -> Self.Item }
+struct Bird: Equatable, Debug { let kind: String }
+impl Named for Bird { func name() -> String { self.kind } }
+struct Aviary: Equatable { let kind: String }
+impl Source for Aviary { func first() -> Bird { Bird(kind: self.kind) } }
+
+struct Shelf<S: Source> where S.Item: Named {
+    let source: S
+    var label: String { self.source.first().name() }
+}
+class Room<S: Source> where S.Item: Named { let shelf: Shelf<S>
+    var next: Room<S>? = nil }
+impl<S: Source> Room<S> where S.Item: Named {
+    func labels() -> [String] { [self.shelf.label] + (self.next?.labels() ?? []) }
+}
+enum Found<S: Source>: Equatable, Debug where S.Item: Equatable & Debug {
+    case item(S.Item)
+    case nothing
+}
+func find<S: Source>(_ source: S) -> Found<S> where S.Item: Equatable & Debug { .item(source.first()) }
+
+func main() {
+    let room = Room(shelf: Shelf(source: Aviary(kind: "wren")))
+    room.next = .some(Room(shelf: Shelf(source: Aviary(kind: "owl"))))
+    print(room.labels().join(" "))
+    let found = find(Aviary(kind: "owl"))
+    print(f"{found!r} {found == .item(Bird(kind: "owl"))} {found == .nothing}")
+}
+"#,
+    );
+    assert_eq!(
+        shown,
+        "wren owl\nFound.item(Bird(kind: \"owl\")) true false\n"
+    );
+}

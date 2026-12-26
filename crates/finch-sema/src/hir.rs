@@ -593,6 +593,7 @@ pub struct HirStruct {
     pub name: String,
     pub vis: Vis,
     pub generics: Vec<HirGenericParam>,
+    pub where_predicates: Vec<HirWherePredicate>,
     pub fields: Vec<HirField>,
     /// Read-only getters, kept separate from method lookup.
     pub computed_props: Vec<HirFunction>,
@@ -611,6 +612,7 @@ pub struct HirClass {
     pub name: String,
     pub vis: Vis,
     pub generics: Vec<HirGenericParam>,
+    pub where_predicates: Vec<HirWherePredicate>,
     pub fields: Vec<HirField>,
     /// Read-only getters, kept separate from method lookup.
     pub computed_props: Vec<HirFunction>,
@@ -655,6 +657,7 @@ pub struct HirEnum {
     pub name: String,
     pub vis: Vis,
     pub generics: Vec<HirGenericParam>,
+    pub where_predicates: Vec<HirWherePredicate>,
     pub cases: Vec<HirEnumCase>,
     pub span: Span,
 }
