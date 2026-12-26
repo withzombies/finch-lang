@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use finch_diagnostics::Span;
 use finch_sema::hir::{
-    AssignOp, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirPatternKind,
-    HirStmt, HirStmtKind,
+    AssignOp, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirPattern,
+    HirPatternKind, HirStmt, HirStmtKind,
 };
 use finch_sema::updates::{Source, UpdateKind, call_inputs, place, rebuild, source, update};
 use finch_sema::visit::{self, Visitor};
@@ -121,6 +121,13 @@ impl Later {
         }
     }
 
+    /// The variables of a pattern begin here. In a loop each round has new
+    /// ones, so a read in the next round is not one of these.
+    fn bound(mut self, pattern: &HirPattern) -> Self {
+        pattern.for_each_binding(&mut |local| self.stored(&Source::local(local)));
+        self
+    }
+
     /// The first read of `part`, or of something in or around it, in source
     /// order after `at`. A loop can also come back to an earlier one.
     fn next_read(&self, part: &Source, at: Span) -> Option<Span> {
@@ -165,15 +172,14 @@ impl Walk<'_> {
         later
     }
 
-    fn statement(&mut self, statement: &HirStmt, mut later: Later) -> Later {
+    fn statement(&mut self, statement: &HirStmt, later: Later) -> Later {
         match &statement.kind {
             HirStmtKind::Let { pattern, init } | HirStmtKind::Var { pattern, init } => {
                 let Some(init) = init else { return later };
                 if let HirPatternKind::Binding(variable) = pattern.kind {
                     self.follow_variable(variable, init, &later);
-                    later.stored(&Source::local(variable));
                 }
-                self.expr(init, later)
+                self.expr(init, later.bound(pattern))
             }
             HirStmtKind::ParLet { init, .. } | HirStmtKind::Expr(init) => self.expr(init, later),
             HirStmtKind::Assign { target, op, value } => {
@@ -197,9 +203,14 @@ impl Walk<'_> {
                 let inside = walk.block(body, next);
                 walk.conditions(conditions, inside, later.clone())
             }),
-            HirStmtKind::For { iterable, body, .. } => {
+            HirStmtKind::For {
+                pattern,
+                iterable,
+                body,
+                ..
+            } => {
                 let inside = self.repeat(&later, |walk, next| {
-                    walk.block(body, next).or(later.clone())
+                    walk.block(body, next).bound(pattern).or(later.clone())
                 });
                 self.expr(iterable, inside)
             }
@@ -289,10 +300,18 @@ impl Walk<'_> {
 
     /// `other` follows if one of the conditions is false.
     fn conditions(&mut self, conditions: &[HirCondition], then: Later, other: Later) -> Later {
-        conditions.iter().rev().fold(then, |next, condition| {
-            let (HirCondition::Expr(value)
-            | HirCondition::Let { value, .. }
-            | HirCondition::Case { value, .. }) = condition;
+        conditions.iter().rev().fold(then, |mut next, condition| {
+            let value = match condition {
+                HirCondition::Expr(value) => value,
+                HirCondition::Let { local, value } => {
+                    next.stored(&Source::local(*local));
+                    value
+                }
+                HirCondition::Case { pattern, value } => {
+                    next = next.bound(pattern);
+                    value
+                }
+            };
             self.expr(value, next.or(other.clone()))
         })
     }
@@ -344,9 +363,11 @@ impl Walk<'_> {
                 for arm in arms.iter().rev() {
                     let body = self.expr(&arm.body, later.clone());
                     start = match &arm.guard {
-                        Some(guard) => self.expr(guard, body.or(start)),
-                        None => body.or(start),
-                    };
+                        Some(guard) => self.expr(guard, body.or(start.clone())),
+                        None => body,
+                    }
+                    .bound(&arm.pattern)
+                    .or(start);
                 }
                 self.expr(subject, start)
             }

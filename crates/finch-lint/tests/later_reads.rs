@@ -95,3 +95,31 @@ impl Deck {
 ";
     assert!(reported(source).0.is_empty());
 }
+
+/// Each round has new variables, so the next round does not read the old value.
+#[test]
+fn a_variable_of_a_pattern_begins_again_in_each_round() {
+    let source = "struct Bag { let items: [Int] }
+func grouped(_ bags: [Bag?], _ all: [Bag]) -> Int {
+    var total = 0
+    for bag in bags {
+        if let bag = bag {
+            total += bag.items.count
+            total += bag.items.appending(total).count
+        }
+        if case let .some(bag) = bag { total += bag.items.count + bag.items.appending(1).count }
+        total += match bag {
+            case let .some(bag) => bag.items.count + bag.items.appending(2).count
+            case nil => 0
+        }
+    }
+    for bag in all {
+        total += bag.items.count
+        total += bag.items.appending(3).count
+    }
+    return total
+}
+";
+    let (lines, shown) = reported(source);
+    assert!(lines.is_empty(), "{shown}");
+}
