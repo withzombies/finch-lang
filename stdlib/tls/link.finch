@@ -124,7 +124,7 @@ impl ByteWriter for SocketLink {
     func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.writeBytes(chunk) }
 }
 
-impl ByteTransport for SocketLink {
+impl BufferedByteReader for SocketLink {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         self.pending.readExact(count, chunk: 16384, from: { n in self.receive(n) })
     }
@@ -132,9 +132,9 @@ impl ByteTransport for SocketLink {
     func readLine() -> Result<String, IOError> {
         self.pending.readLine(chunk: 16384, from: { n in self.receive(n) })
     }
+}
 
-    func flush() -> Result<Void, IOError> { .ok(()) }
-
+impl ByteStream for SocketLink {
     func finish() -> Result<Void, IOError> { self.finish() }
 
     func close() { self.close() }

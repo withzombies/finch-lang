@@ -1,0 +1,122 @@
+import fs
+import tempfile
+
+// A link of its own that has no lines. `recording` does the buffering.
+struct Halves { let input: MemoryPipe; let output: MemoryPipe }
+
+impl ByteReader for Halves {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> { self.input.read(maxBytes) }
+}
+
+impl ByteWriter for Halves {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.output.writeAll(chunk) }
+}
+
+impl ByteStream for Halves {
+    func finish() -> Result<Void, IOError> {
+        self.output.close()
+        return .ok(())
+    }
+
+    func close() {
+        self.input.close()
+        self.output.close()
+    }
+}
+
+// One direction, with lines.
+struct Script { let pipe: MemoryPipe; let held: ReadAhead }
+
+impl ByteReader for Script {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> { self.held.read(maxBytes, from: { n in self.pipe.read(n) }) }
+}
+
+impl BufferedByteReader for Script {
+    func readExact(_ count: Int) -> Result<[UInt8], IOError> { self.held.readExact(count, from: { n in self.pipe.read(n) }) }
+    func readLine() -> Result<String, IOError> { self.held.readLine(from: { n in self.pipe.read(n) }) }
+}
+
+func greet<T: BufferedByteReader & ByteWriter>(_ peer: T) -> Result<String, IOError> {
+    peer.writeAll("hello\n".utf8.toArray())?
+    return peer.readLine()
+}
+
+func greetAndEnd<T: ByteTransport>(_ peer: T) -> Result<String, IOError> {
+    let answer = greet(peer)?
+    peer.finish()?
+    return .ok(answer)
+}
+
+@Test
+func aLinkWithoutLinesIsEnoughForARecorder() {
+    let (toServer, toClient) = (MemoryPipe.create(), MemoryPipe.create())
+    #expect(toClient.writeAll("welcome\nrest".utf8.toArray()).isOk)
+    let client = recording(Halves(input: toClient, output: toServer))
+    #expect(greetAndEnd(client) == .ok("welcome"))
+    #expect(toServer.read(100) == .ok("hello\n".utf8.toArray()) && toServer.read(100) == .ok([]))
+    #expect(client.readExact(4) == .ok("rest".utf8.toArray()))
+    let erased: any ByteTransport = client
+    erased.close()
+    #expect(toClient.isClosed() && erased.read(1) == .ok([]))
+}
+
+@Test
+func aProxyRequestCanComeFromAReaderThatCannotAnswer() {
+    let request = Script(pipe: MemoryPipe.create(), held: ReadAhead())
+    #expect(request.pipe.writeAll("CONNECT bird.example:443 HTTP/1.1\r\n\r\nnext".utf8.toArray()).isOk)
+    #expect(httpConnectAccept(request) == .ok(("bird.example:443", nil)))
+    #expect(request.readExact(4) == .ok("next".utf8.toArray()))
+    let reply = bytes.ByteWriter.empty()
+    #expect(httpConnectReply(reply, status: 200, reason: "OK").isOk && socks5Reply(reply, code: 0).isOk)
+    #expect(reply.count() == 19 + 10)
+}
+
+func filled(_ text: String) -> MemoryPipe {
+    let pipe = MemoryPipe.create()
+    #expect(pipe.writeAll(text.utf8.toArray()).isOk)
+    pipe.close()
+    return pipe
+}
+
+@Test
+func bytesFlowBetweenPipesFilesAndSockets() -> Result<Void, fs.FsError> {
+    tempfile.withTempDir { dir in
+        let path = dir.childPath("song")
+        fs.writeString(path, "")?
+        #expect(withFile(path) { file in pumpBytes(from: filled("tweet"), to: file) } == .ok(5))
+        #expect(fs.readString(path)? == "tweet")
+        #expect(withFile(path) { file in
+            file.close()
+            return file.writeAll("more")
+        } == .err(.closed))
+
+        // The writer does not publish or close the staged file. Its owner does that.
+        let staged = fs.openOutput(path, mode: .atomicReplace)?
+        staged.use { output in
+            #expect(pumpBytes(from: filled("chirp"), to: output) == .ok(5))
+            #expect(!output.isClosed() && fs.readString(path)? == "tweet")
+            return .ok(())
+        }?
+        #expect(fs.readString(path)? == "chirp")
+        #expect(pumpBytes(from: filled("late"), to: staged) == .err(.closed))
+        return .ok(())
+    }
+}
+
+@Test
+func aSocketIsAStreamByItself() {
+    let done = withListener("127.0.0.1:0") { listener in
+        let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let server = listener.accept()?
+        #expect(pumpBytes(from: filled("ask\n"), to: client) == .ok(4))
+        let recorder = recording(client)
+        #expect(recorder.finish().isOk && recorder.writeAll([1]).isErr)
+        #expect(pumpBytes(from: server, to: server) == .ok(4))
+        #expect(recorder.readLine() == .ok("ask"))
+        recorder.close()
+        server.close()
+        #expect(client.writeBytes([1]).isErr)
+        return .ok(())
+    }
+    #expect(done.isOk)
+}

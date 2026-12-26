@@ -84,7 +84,7 @@ impl ByteWriter for SocketTransport {
     }
 }
 
-impl ByteTransport for SocketTransport {
+impl BufferedByteReader for SocketTransport {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         self.pending.readExact(count, from: { n in self.socket.read(maxBytes: n) })
     }
@@ -92,16 +92,31 @@ impl ByteTransport for SocketTransport {
     func readLine() -> Result<String, IOError> {
         self.pending.readLine(chunk: self.chunkSize, from: { n in self.socket.read(maxBytes: n) })
     }
+}
 
-    func flush() -> Result<Void, IOError> {
-        .ok(())
-    }
-
+impl ByteStream for SocketTransport {
     func finish() -> Result<Void, IOError> { self.socket.finish() }
 
-    func close() {
-        self.socket.close()
+    func close() { self.socket.close() }
+}
+
+// A plain socket is a link without lines. `readLine` of a socket stands alone, because
+// a socket has no `readExact`.
+impl ByteReader for Socket {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        return self.read(maxBytes: maxBytes)
     }
+}
+
+impl ByteWriter for Socket {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.writeBytes(chunk) }
+}
+
+impl ByteStream for Socket {
+    func finish() -> Result<Void, IOError> { self.finish() }
+
+    func close() { self.close() }
 }
 
 impl StreamConnector for TcpConnector {

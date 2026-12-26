@@ -53,8 +53,19 @@ impl MemoryNetwork {
         return MemoryListener(endpoint: endpoint, network: self, queue: queue)
     }
 
+    func activeQueue(_ endpoint: String) -> MemoryAcceptQueue? {
+        for queue in self.endpoints.read() {
+            if queue.endpoint == endpoint && !queue.pending.isClosed() {
+                return .some(queue)
+            }
+        }
+        return nil
+    }
+}
+
+impl io.StreamConnector for MemoryNetwork {
     /// Connects to a listening `endpoint`, returning the client end.
-    pub func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
         guard let queue = self.activeQueue(endpoint) else {
             return .err(.other(f"connection refused: {endpoint}"))
         }
@@ -64,15 +75,6 @@ impl MemoryNetwork {
             return .err(.other(f"connection refused: {endpoint}"))
         }
         return .ok(pair.0)
-    }
-
-    func activeQueue(_ endpoint: String) -> MemoryAcceptQueue? {
-        for queue in self.endpoints.read() {
-            if queue.endpoint == endpoint && !queue.pending.isClosed() {
-                return .some(queue)
-            }
-        }
-        return nil
     }
 }
 

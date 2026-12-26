@@ -103,30 +103,37 @@ pub func teeWriter<A: ByteWriter, B: ByteWriter>(_ a: A, _ b: B) -> TeeWriter<A,
     TeeWriter(first: a, second: b)
 }
 
-/// A duplex, ordered byte stream (TCP socket, TLS session, in-memory pipe, proxy tunnel).
-///
-/// `read(_:)` returns at most `maxBytes` bytes and returns an empty array at clean end of
-/// stream. `readExact(_:)` and `readLine()` fail with `.closed` when the stream ends early
-/// (`readLine()` returns a final unterminated line if one is pending). Bytes prefetched by
-/// `readLine()` stay buffered for later reads.
-pub trait ByteTransport: ByteReader & ByteWriter {
-    /// Reads exactly `count` bytes. The standard transports keep a short
-    /// prefix available when the stream ends before the requested count.
+/// Both directions of a connection, such as a TCP socket, a TLS session or a tunnel
+/// through a proxy. A wrapper that does its own buffering needs only this.
+pub trait ByteStream: ByteReader & ByteWriter {
+    /// Tells the peer that no more data follows, and leaves the other direction open.
+    /// The peer reads the end and can still answer. Later writes fail. A stream
+    /// that cannot end one direction alone returns `.unsupported`.
+    func finish() -> Result<Void, IOError>
+    /// Closes both directions. A protocol such as TLS may first write a final alert.
+    /// Closing again changes nothing.
+    func close()
+}
+
+/// A reader that keeps the bytes that arrived beyond the ones you asked for. Later
+/// reads return them first. The bytes of a cancelled call stay too.
+pub trait BufferedByteReader: ByteReader {
+    /// Reads exactly `count` bytes, or fails with `.closed` if the input ends first.
+    /// The standard readers then keep the shorter rest for the next read.
     func readExact(_ count: Int) -> Result<[UInt8], IOError>
     /// Reads a UTF-8 line, stripping LF or CRLF. A final unterminated line
-    /// keeps a lone CR. Standard transports allow up to 1 MiB of text per line.
+    /// keeps a lone CR. After the last line the error is `.closed`. The standard readers
+    /// allow up to 1 MiB of text per line.
     /// A longer line returns `.limitExceeded`. Its bytes stay for the next read, and so do
     /// those of a line that a time limit interrupts.
     func readLine() -> Result<String, IOError>
-    /// Flushes buffered output (a no-op for unbuffered transports).
-    func flush() -> Result<Void, IOError>
-    /// Tells the peer that no more data follows, and leaves the other direction open.
-    /// The peer reads the end and can still answer. Later writes fail. A transport
-    /// that cannot end one direction alone returns `.unsupported`.
-    func finish() -> Result<Void, IOError> { .err(.unsupported) }
-    /// Closes the transport. A protocol such as TLS may first write a final alert.
-    func close()
 }
+
+/// A connection that also reads lines and exact lengths. Every type with both halves
+/// has this trait, so there is nothing to implement. Ask for a half if that is enough.
+pub trait ByteTransport: ByteStream & BufferedByteReader {}
+
+impl<T: ByteStream & BufferedByteReader> ByteTransport for T {}
 
 /// Dials an endpoint (`"host:port"`) and returns a connected `ByteTransport`.
 ///
@@ -178,11 +185,19 @@ impl ByteWriter for bytes.ByteWriter {
     }
 }
 
-impl ByteWriter for FileWriter {
+impl ByteWriter for File {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.writeBytes(chunk) }
+}
+
+impl ByteWriter for fs.PendingFile {
     func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
-        guard !self.file.isClosed() else { return .err(.closed) }
-        return self.file.write(chunk).mapError(outputError)
+        guard !self.isClosed() else { return .err(.closed) }
+        return self.write(chunk).mapError(outputError)
     }
+}
+
+impl ByteWriter for FileWriter {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.file.writeAll(chunk) }
 }
 
 impl<R: ByteReader> ByteReader for LimitedReader<R> {

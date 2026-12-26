@@ -135,8 +135,7 @@ file. Direct creation, truncation and append can leave partial output.
 | `connections.WireStream`, `connections.WireListener` and `connections.MemoryListener` | `.use` | The block closes the owned endpoint. `wire.exchange` keeps a successful connection for reuse and discards it on cancellation. |
 | `io.MemoryPipe`, also available as `connections.MemoryPipe`, and `io.MemoryQueue` | `pipe.use` or `queue.use` | A memory stream or listener handles this internally. When the producer stops, the reader can drain the last bytes before it sees end of stream. |
 
-**Custom transports.** `io.ByteTransport` and `connections.WireTransport`
-can wrap user code. A cancellation hook cannot
+**Custom transports.** An `io.ByteStream` can wrap user code. A cancellation hook cannot
 safely run an arbitrary `close` callback. If the adapter wraps a socket
 that must close immediately, create the adapter inside `socket.use`.
 The socket owner then handles cancellation even if the callback cannot run.

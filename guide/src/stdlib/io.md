@@ -189,10 +189,9 @@ the second publishes a complete replacement.
   first read, before reading the source. A zero limit accepts only
   an empty stream.
 
-A `ByteTransport` implements both traits. One-way sources and sinks
-include `io.Reader`, `io.FileWriter`, `bytes.ByteReader` and
-`bytes.ByteWriter`. This lets an in-memory test use the same pump as a
-socket or file.
+One-way sources and sinks include `io.Reader`, `io.FileWriter`, `io.MemoryPipe`,
+`bytes.ByteReader` and `bytes.ByteWriter`. An `io.Socket` or a `File` is both. This
+lets an in-memory test use the same pump as a socket or file.
 
 ```finch
 import bytes
@@ -237,6 +236,52 @@ you pass `replace: true`.
 **Reject** two `par let` calls that capture the same `io.FileWriter`.
 The writer has task-local state. Share the directory handle and let
 each child open its own file.
+### Links and lines
+
+Two more traits build on these. A link joins two sides, and a reader of lines keeps
+what it has read too far.
+
+| Trait | What it adds | Who has it |
+| --- | --- | --- |
+| `io.ByteStream` | `finish()` and `close()` to a reader and writer | `Socket`, `SocketTransport`, `MemoryDuplexTransport`, `connections.WireStream`, `tls.TlsStream`, `tls.TlsConnection` |
+| `io.BufferedByteReader` | `readExact(_:)` and `readLine()` to a reader | The same, without `Socket` and `TlsConnection` |
+| `io.ByteTransport` | Nothing. It is both of them together. | Every type that has both. You never implement it. |
+
+**Ask for what you use.** A function that reads one line and answers needs a reader of
+lines and a writer, and no link:
+
+```finch
+import io
+
+func greet<T: io.BufferedByteReader & io.ByteWriter>(_ peer: T) -> Result<Void, IOError> {
+    let name = peer.readLine()?
+    return peer.writeAll(f"Hello, {name}\n".utf8.toArray())
+}
+
+func main() -> Result<Void, IOError> {
+    let (client, server) = io.MemoryDuplexTransport.pair()
+    client.writeAll("Robin\n".utf8.toArray())?
+    greet(server)?
+    precondition(client.readLine() == .ok("Hello, Robin"))
+    return .ok(())
+}
+```
+
+**Reject** a function that asks for less than it uses:
+
+```finch,compile_fail
+import io
+
+func greet<T: io.ByteReader & io.ByteWriter>(_ peer: T) -> Result<String, IOError> {
+    peer.readLine()
+}
+```
+
+For a link of your own, implement `ByteReader`, `ByteWriter` and `ByteStream`. If it cannot
+end one direction, `finish` returns `.err(.unsupported)`. `connections.WireStream.wrap(link)`
+adds the lines, and a TLS client can start on any link. No link has a buffer
+for its output, so there is no `flush`.
+
 
 ---
 
@@ -397,10 +442,8 @@ func main() -> Result<Void, IOError> {
 }
 ```
 
-Every `io.ByteTransport` has `finish`, and so has `connections.WireStream`.
-Over TLS it sends the closing alert. A TLS 1.2 peer may stop its answer
-when it reads that. A transport of your own returns `.unsupported` until
-it implements the method.
+Every [`io.ByteStream`](#links-and-lines) has `finish`. Over TLS it sends the closing
+alert. A TLS 1.2 peer may stop its answer when it reads that.
 
 `connections.relayWire(a, b)` passes the end of each direction on. If one
 side has ended and the other sends nothing for 10 minutes, the relay closes

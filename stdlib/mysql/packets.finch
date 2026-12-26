@@ -5,7 +5,7 @@
 // import mysql
 // import io
 // struct Greeting { let stream: connections.WireStream }
-// impl connections.WireConnector for Greeting {
+// impl io.StreamConnector for Greeting {
 //     func connect(_ endpoint: String) -> Result<connections.WireStream, io.IOError> { .ok(self.stream) }
 // }
 // let (client, server) = connections.WireStream.memoryPair()

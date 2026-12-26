@@ -66,15 +66,15 @@ impl Interruption {
     }
 }
 
-impl WireConnector for InterruptedConnector {
+impl io.StreamConnector for InterruptedConnector {
     func connect(_ endpoint: String) -> Result<WireStream, IOError> {
         let stream = self.inner.dial(endpoint)?
         return .ok(WireStream.wrap(InterruptedTransport(inner: stream, interruption: self.interruption)))
     }
 }
 
-impl WireTransport for InterruptedTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+impl io.ByteReader for InterruptedTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         // Only a cancellation or another fault ends a silence.
         while case let .silence(left) = self.interruption.fault.read(), left <= 0 { tasks.sleep(time.Duration.milliseconds(1)) }
         let most = match self.interruption.fault.read() {
@@ -90,10 +90,13 @@ impl WireTransport for InterruptedTransport {
         self.interruption.received(bytes.count)
         return .ok(bytes)
     }
+}
 
+impl io.ByteWriter for InterruptedTransport {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { self.inner.writeAll(bytes) }
+}
 
+impl io.ByteStream for InterruptedTransport {
     func finish() -> Result<Void, IOError> { self.inner.finish() }
-
     func close() { self.inner.close() }
 }

@@ -151,16 +151,22 @@ class Pieces {
     let reads: Atomic<Int> = Atomic(0)
 }
 
-impl connections.WireTransport for Pieces {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+impl io.ByteReader for Pieces {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         let at = self.next.read()
         let size = self.sizes[self.reads.fetchAdd(1) % self.sizes.count]
         let end = at + [size, maxBytes, self.bytes.count - at].reduce(maxBytes) { least, n in if n < least { n } else { least } }
         _ = self.next.add(end - at)
         return .ok(self.bytes.slice(at..<end))
     }
+}
 
+impl io.ByteWriter for Pieces {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .ok(()) }
+}
+
+impl io.ByteStream for Pieces {
+    func finish() -> Result<Void, IOError> { .err(.unsupported) }
     func close() {}
 }
 

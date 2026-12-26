@@ -182,7 +182,7 @@ impl TlsStream {
     }
 
     /// Sends a TLS `close_notify` alert to the peer without closing the underlying transport.
-    /// Does nothing on a closed stream. `finish` does the same as a part of `io.ByteTransport`.
+    /// Does nothing on a closed stream. `finish` does the same as a part of `io.ByteStream`.
     pub func shutdown() -> Result<Void, TlsError> {
         if self.closed { return .ok(()) }
         return self.finish().mapError(tlsLinkError)
@@ -229,7 +229,7 @@ impl ByteWriter for TlsStream {
     }
 }
 
-impl ByteTransport for TlsStream {
+impl BufferedByteReader for TlsStream {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         if self.closed { return .err(.closed) }
         return self.input.held.readExact(count, from: { _ in self.decryptMore() })
@@ -239,14 +239,9 @@ impl ByteTransport for TlsStream {
         if self.closed { return .err(.closed) }
         return self.input.held.readLine(name: "TLS line", from: { _ in self.decryptMore() })
     }
+}
 
-    func flush() -> Result<Void, IOError> {
-        if self.closed {
-            return .err(.closed)
-        }
-        return .ok(())
-    }
-
+impl ByteStream for TlsStream {
     func finish() -> Result<Void, IOError> {
         if self.closed { return .err(.closed) }
         if let output = self.output { return output.finish() }

@@ -33,16 +33,6 @@ impl TlsWriter {
         TlsWriter(session: session, link: io.SocketTransport.wrap(socket), socket: .some(socket))
     }
 
-    /// Encrypts and writes all of `bytes`. A slow peer makes this wait. An
-    /// interrupted write ends the connection, since a record may be incomplete.
-    pub func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if bytes.isEmpty { return if self.isClosed() { .err(.closed) } else { .ok(()) } }
-        return self.inTurn {
-            if self.finished.read() > 0 { return .err(.closed) }
-            return self.send(self.session.writePlaintext(bytes))
-        }
-    }
-
     /// True once the connection has ended for every task that uses it.
     pub func isClosed() -> Bool { self.ended.read() > 0 }
 
@@ -113,6 +103,20 @@ impl TlsWriter {
         }
     }
 }
+
+impl ByteWriter for TlsWriter {
+    /// Encrypts and writes all of `bytes`. A slow peer makes this wait. An
+    /// interrupted write ends the connection, since a record may be incomplete.
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if bytes.isEmpty { return if self.isClosed() { .err(.closed) } else { .ok(()) } }
+        return self.inTurn {
+            if self.finished.read() > 0 { return .err(.closed) }
+            return self.send(self.session.writePlaintext(bytes))
+        }
+    }
+}
+
+// Private helpers
 
 func tlsTransportError(_ error: TlsError) -> IOError {
     match error {

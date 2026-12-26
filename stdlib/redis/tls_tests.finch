@@ -2,19 +2,6 @@
 
 import tls
 
-// The server's end of a TLS connection. Only tests can import `tls` here.
-struct SecureServer {
-    let read: ((Int) -> Result<[UInt8], IOError>) & Send
-    let write: (([UInt8]) -> Result<Void, IOError>) & Send
-    let end: (() -> Void) & Send
-}
-
-impl connections.WireTransport for SecureServer {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> { (self.read)(maxBytes) }
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { (self.write)(bytes) }
-    func close() { (self.end)() }
-}
-
 @Test
 func redisPoolRequiresAVerifiedServer() {
     guard let id = tls.SelfSignedIdentity.generate(["cache.example"]).ok() else {
@@ -36,10 +23,7 @@ func redisPoolRequiresAVerifiedServer() {
                 while case let .ok(raw) = redis.accept() {
                     clients.spawn {
                         if let secure = tls.TlsConnection.server(over: raw, config: config).ok() {
-                            let server = SecureServer(
-                                read: { n in secure.read(n) }, write: { bytes in secure.writeAll(bytes) }, end: { secure.close() }
-                            )
-                            serveRedisSession(connections.WireStream.wrap(server), engine: engine, password: .some("s3cret"))
+                            serveRedisSession(connections.WireStream.wrap(secure), engine: engine, password: .some("s3cret"))
                         }
                         raw.close()
                     }

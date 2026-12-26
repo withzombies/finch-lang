@@ -148,7 +148,7 @@ impl Question {
     }
 
     // TCP and TLS use identical framing. The two-byte count excludes itself.
-    func framed<T: ByteTransport>(_ stream: T) -> Result<DnsAnswer, ResolveError> {
+    func framed<T: BufferedByteReader & ByteWriter>(_ stream: T) -> Result<DnsAnswer, ResolveError> {
         let prefix = endian.encodeU16(UInt16(self.bytes.count), order: .big)
         stream.writeAll(prefix.appending(contentsOf: self.bytes)).mapError(transportError)?
         let header = stream.readExact(2).mapError(transportError)?

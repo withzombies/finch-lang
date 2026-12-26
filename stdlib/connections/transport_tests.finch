@@ -268,7 +268,7 @@ struct OpenedStream {
     let stream: WireStream
 }
 
-impl WireConnector for OpenedStream {
+impl io.StreamConnector for OpenedStream {
     func connect(_ endpoint: String) -> Result<WireStream, IOError> { .ok(self.stream) }
 }
 

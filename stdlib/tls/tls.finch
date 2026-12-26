@@ -43,9 +43,9 @@ pub func connectHttps(_ host: String) -> Result<TlsStream, TlsError> {
     )
 }
 
-/// Upgrades any `io.ByteTransport` (for example a `SocketTransport`, a SOCKS5/HTTP-CONNECT
+/// Upgrades any `io.ByteStream` (for example a `SocketTransport`, a SOCKS5/HTTP-CONNECT
 /// tunneled transport, or a `MemoryDuplexTransport`) to a client-side `TlsStream`.
-pub func upgradeTransportClient<T: ByteTransport>(
+pub func upgradeTransportClient<T: ByteStream>(
     _ transport: T,
     serverName: String,
     config: TlsClientConfig
@@ -59,8 +59,8 @@ pub func upgradeTransportClient<T: ByteTransport>(
     )
 }
 
-/// Upgrades any `io.ByteTransport` to a server-side `TlsStream`.
-pub func acceptTransportServer<T: ByteTransport>(
+/// Upgrades any `io.ByteStream` to a server-side `TlsStream`.
+pub func acceptTransportServer<T: ByteStream>(
     _ transport: T,
     config: TlsServerConfig
 ) -> Result<TlsStream, TlsError> {

@@ -6,7 +6,7 @@
 // import sql
 // import io
 // struct Startup { let stream: connections.WireStream }
-// impl connections.WireConnector for Startup {
+// impl io.StreamConnector for Startup {
 //     func connect(_ endpoint: String) -> Result<connections.WireStream, io.IOError> { .ok(self.stream) }
 // }
 // func main() -> Result<Void, sql.SqlError> {

@@ -460,7 +460,7 @@ func aWaitingReaderWakesForBytesAndForTheEnd() {
     withScope { scope in
         scope.spawn {
             tasks.sleep(time.Duration.milliseconds(5))
-            #expect(pipe.write([1, 2]).isOk)
+            #expect(pipe.writeAll([1, 2]).isOk)
             tasks.sleep(time.Duration.milliseconds(5))
             pipe.close()
         }
@@ -497,7 +497,7 @@ func aCancelledReadLeavesThePipeUsable() {
         #expect(tasks.withTimeout(time.Duration.milliseconds(1)) { pipe.read(1) }.isErr)
         #expect(tasks.withTimeout(time.Duration.milliseconds(1)) { () -> Result<Int?, IOError> in .ok(queue.next()) }.isErr)
     }
-    #expect(pipe.write([3]).isOk && queue.push(4))
+    #expect(pipe.writeAll([3]).isOk && queue.push(4))
     #expect(pipe.read(1) == .ok([3]) && queue.next() == .some(4))
     pipe.close()
     queue.close()
@@ -561,10 +561,8 @@ impl ByteWriter for UnevenLink {
     }
 }
 
-impl ByteTransport for UnevenLink {
-    func readExact(_ count: Int) -> Result<[UInt8], IOError> { .err(.closed) }
-    func readLine() -> Result<String, IOError> { .err(.closed) }
-    func flush() -> Result<Void, IOError> { .ok(()) }
+impl ByteStream for UnevenLink {
+    func finish() -> Result<Void, IOError> { .err(.unsupported) }
     func close() {}
 }
 
@@ -608,5 +606,5 @@ func everyTransportCanEndOneDirectionAndStillRead() {
         return .ok(())
     }
     #expect(done.isOk)
-    #expect(UnevenLink().finish() == .err(.unsupported))
+    #expect(recording(UnevenLink()).finish() == .err(.unsupported))
 }

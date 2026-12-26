@@ -15,77 +15,30 @@
 // }
 // ```
 
+import io
 import tls
 
-/// Opens a `WireStream` to an endpoint. Implementations must be `Send` structs.
-pub trait WireConnector {
-    /// Open a byte stream to `endpoint` or return the connection error to the driver.
-    func connect(_ endpoint: String) -> Result<WireStream, IOError>
-}
-
-/// Pluggable, `Send` connection factory: TCP, in-memory, SOCKS5, HTTP `CONNECT`,
-/// upgrade-on-connect, or any custom `WireConnector`.
+/// Opens connections for a driver: TCP, in memory, through SOCKS5 or HTTP `CONNECT`
+/// proxies, with TLS, or with a connector of your own. Tasks can share it.
 pub struct WireDialer {
-    let connector: any WireConnector & Send
+    let open: ((String) -> Result<WireStream, IOError>) & Send
     // Set only for a plain TCP connection without any proxy.
     let isDirect: Bool = false
-}
-
-/// Direct TCP connector.
-pub struct TcpWireConnector {
-    /// Descriptive tag, usually `"tcp"`. The endpoint passed to `connect` selects the destination.
-    pub let label: String
-}
-
-/// In-memory network connector.
-pub struct MemoryWireConnector {
-    let network: MemoryNetwork
-}
-
-/// RFC 1928 SOCKS5 `CONNECT` tunnel (with optional RFC 1929 username/password).
-pub struct Socks5WireConnector {
-    /// Address passed to the inner dialer to reach the SOCKS5 proxy.
-    pub let proxyAddr: String
-    /// An empty name offers only unauthenticated access. A name may occupy up to 255 UTF-8 bytes.
-    pub let username: String
-    /// Up to 255 UTF-8 bytes, sent if the proxy selects username and password authentication.
-    pub let password: String
-    let inner: WireDialer
-}
-
-/// HTTP/1.1 `CONNECT host:port` tunnel with optional `Proxy-Authorization`.
-pub struct HttpConnectWireConnector {
-    /// Address passed to the inner dialer to reach the HTTP proxy.
-    pub let proxyAddr: String
-    /// Complete `Proxy-Authorization` header value. An empty string omits the header.
-    pub let proxyAuthorization: String
-    let inner: WireDialer
-}
-
-/// Dials through `inner`, then immediately upgrades the stream (implicit TLS).
-pub struct UpgradingWireConnector {
-    let upgrader: any WireUpgrader & Send
-    /// Name passed to the upgrader immediately after connecting.
-    pub let serverName: String
-    let inner: WireDialer
 }
 
 impl WireDialer {
     /// Direct TCP.
     pub static func tcp() -> WireDialer {
-        let c: any WireConnector & Send = TcpWireConnector(label: "tcp")
-        return WireDialer(connector: c, isDirect: true)
+        WireDialer(open: { endpoint in io.Socket.connect(endpoint).map { socket in WireStream.tcp(socket) } }, isDirect: true)
     }
 
     /// Dials endpoints on an in-memory `network`.
-    pub static func memory(_ network: MemoryNetwork) -> WireDialer {
-        let c: any WireConnector & Send = MemoryWireConnector(network: network)
-        return WireDialer(connector: c)
-    }
+    pub static func memory(_ network: MemoryNetwork) -> WireDialer { WireDialer.custom(network) }
 
-    /// Any custom `Send` connector.
-    pub static func custom(_ connector: any WireConnector & Send) -> WireDialer {
-        WireDialer(connector: connector)
+    /// Any connector that opens a `WireStream`. `WireStream.wrap` makes one from a link
+    /// of your own.
+    pub static func custom<C: io.StreamConnector>(_ connector: C) -> WireDialer where C.Transport == WireStream {
+        WireDialer(open: { endpoint in connector.connect(endpoint) })
     }
 
     /// SOCKS5 proxy at `proxyAddr`, reached over direct TCP.
@@ -98,10 +51,14 @@ impl WireDialer {
         WireDialer.socks5(proxyAddr: proxyAddr, username: "", password: "", inner: inner)
     }
 
-    /// SOCKS5 proxy with RFC 1929 username/password authentication.
+    /// SOCKS5 proxy with RFC 1929 username/password authentication. Both have up to 255
+    /// bytes. An empty name offers only access without a login.
     pub static func socks5(proxyAddr: String, username: String, password: String, inner: WireDialer) -> WireDialer {
-        let c: any WireConnector & Send = Socks5WireConnector(proxyAddr: proxyAddr, username: username, password: password, inner: inner)
-        return WireDialer(connector: c)
+        let hasLogin = !username.isEmpty
+        return WireDialer.custom(io.Socks5Connector(
+            inner: inner, proxyAddress: proxyAddr,
+            username: if hasLogin { .some(username) } else { nil }, password: if hasLogin { .some(password) } else { nil }
+        ))
     }
 
     /// HTTP `CONNECT` proxy at `proxyAddr`, reached over direct TCP.
@@ -114,16 +71,22 @@ impl WireDialer {
         WireDialer.httpConnect(proxyAddr: proxyAddr, proxyAuthorization: "", inner: inner)
     }
 
-    /// HTTP `CONNECT` proxy sending a `Proxy-Authorization` header value.
+    /// HTTP `CONNECT` proxy sending a `Proxy-Authorization` header value, unless it is empty.
     pub static func httpConnect(proxyAddr: String, proxyAuthorization: String, inner: WireDialer) -> WireDialer {
-        let c: any WireConnector & Send = HttpConnectWireConnector(proxyAddr: proxyAddr, proxyAuthorization: proxyAuthorization, inner: inner)
-        return WireDialer(connector: c)
+        WireDialer.custom(io.HttpConnectConnector(
+            inner: inner, proxyAddress: proxyAddr,
+            proxyAuthorization: if proxyAuthorization.isEmpty { nil } else { .some(proxyAuthorization) }
+        ))
     }
 
     /// Dials through `inner` and upgrades every new stream with `upgrader`.
     pub static func withTlsUpgrade(_ upgrader: any WireUpgrader & Send, serverName: String, inner: WireDialer) -> WireDialer {
-        let c: any WireConnector & Send = UpgradingWireConnector(upgrader: upgrader, serverName: serverName, inner: inner)
-        return WireDialer(connector: c)
+        WireDialer(open: { endpoint in
+            let stream = inner.dial(endpoint)?
+            let upgraded = stream.upgradeWith(upgrader, serverName: serverName)
+            if upgraded.isErr { stream.close() }
+            return upgraded
+        })
     }
 
     /// Starts TLS as soon as this dialer has connected, for a server that expects it from the
@@ -138,7 +101,7 @@ impl WireDialer {
 
     /// Opens a stream to `endpoint`.
     pub func dial(_ endpoint: String) -> Result<WireStream, IOError> {
-        self.connector.connect(endpoint)
+        (self.open)(endpoint)
     }
 
     /// Whether `stream`, opened by this dialer, goes straight to this machine.
@@ -150,7 +113,7 @@ impl WireDialer {
 }
 
 /// Mid-connection stream transformer (TLS, compression, test obfuscation).
-pub trait WireUpgrader {
+pub trait WireUpgrader: Send {
     /// Wraps `stream`, returning the upgraded stream.
     func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError>
 }
@@ -230,51 +193,9 @@ impl WireTlsPolicy {
     }
 }
 
-impl WireConnector for TcpWireConnector {
-    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
-        let s = io.Socket.connect(endpoint)?
-        return .ok(WireStream.tcp(s))
-    }
-}
-
-impl WireConnector for MemoryWireConnector {
-    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
-        self.network.connect(endpoint)
-    }
-}
-
 // The handshakes with a proxy are those of `io`. They close the stream if they fail.
 impl io.StreamConnector for WireDialer {
     func connect(_ endpoint: String) -> Result<WireStream, IOError> { self.dial(endpoint) }
-}
-
-impl WireConnector for Socks5WireConnector {
-    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
-        let hasLogin = !self.username.isEmpty
-        return io.Socks5Connector(
-            inner: self.inner, proxyAddress: self.proxyAddr,
-            username: if hasLogin { .some(self.username) } else { nil },
-            password: if hasLogin { .some(self.password) } else { nil }
-        ).connect(endpoint)
-    }
-}
-
-impl WireConnector for HttpConnectWireConnector {
-    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
-        io.HttpConnectConnector(
-            inner: self.inner, proxyAddress: self.proxyAddr,
-            proxyAuthorization: if self.proxyAuthorization.isEmpty { nil } else { .some(self.proxyAuthorization) }
-        ).connect(endpoint)
-    }
-}
-
-impl WireConnector for UpgradingWireConnector {
-    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
-        let stream = self.inner.dial(endpoint)?
-        let upgraded = stream.upgradeWith(self.upgrader, serverName: self.serverName)
-        if upgraded.isErr { stream.close() }
-        return upgraded
-    }
 }
 
 impl WireUpgrader for TlsWireUpgrader {

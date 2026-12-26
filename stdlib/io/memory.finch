@@ -92,36 +92,6 @@ impl MemoryPipe {
 
     /// Whether the pipe is open and has nothing to read.
     pub func isQuiet() -> Bool { !self.isClosed() && self.held.read().count() == 0 }
-
-    /// Waits for up to `maxBytes`. An empty result means the pipe closed and
-    /// every queued byte was read.
-    pub func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-        while true {
-            // Observe close before draining. Sampling it after an empty read can
-            // lose the last write if the peer appends and closes in between.
-            let closed = self.isClosed()
-            let got = self.held.withLock { held in
-                if held.count() == 0 { self.arrivals.expect() }
-                return held.take(maxBytes)
-            }
-            if !got.isEmpty || closed { return .ok(got) }
-            self.arrivals.wait()
-        }
-        return .ok([])
-    }
-
-    /// Queues every byte, or returns `.closed` without queueing any.
-    pub func write(_ chunk: [UInt8]) -> Result<Void, IOError> {
-        // Check under the lock that publishes the bytes. A reader that
-        // observes close must wait for any already admitted write to finish.
-        let accepted = self.held.withLock { held in
-            if self.isClosed() { return (held, false) }
-            self.arrivals.announce()
-            return (held.appending(chunk), true)
-        }
-        return if accepted { .ok(()) } else { .err(.closed) }
-    }
 }
 
 /// Connections or messages waiting for one in-memory listener. It closes like a
@@ -173,10 +143,10 @@ impl<T: Send> MemoryQueue<T> {
     pub func isClosed() -> Bool { self.arrivals.isClosed() }
 }
 
-/// Wraps any `ByteTransport` and records every byte slice read and written, in order,
+/// Wraps any `ByteStream` and records every byte slice read and written, in order,
 /// for protocol debugging and tests. Tasks that read at once take turns, and so do
 /// tasks that write, because the transcripts have the order of the link.
-pub class RecordingTransport<Inner: ByteTransport> {
+pub class RecordingTransport<Inner: ByteStream> {
     let inner: Inner
     let pending: ReadAhead = ReadAhead()
     let reading: Semaphore = Semaphore(1)
@@ -186,13 +156,13 @@ pub class RecordingTransport<Inner: ByteTransport> {
 }
 
 /// Wraps `inner` in a `RecordingTransport` with empty transcripts.
-pub func recording<Inner: ByteTransport>(_ inner: Inner) -> RecordingTransport<Inner> {
+pub func recording<Inner: ByteStream>(_ inner: Inner) -> RecordingTransport<Inner> {
     let r: [[UInt8]] = []
     let w: [[UInt8]] = []
     return RecordingTransport(inner: inner, readLog: Mutex(r), writeLog: Mutex(w))
 }
 
-impl<Inner: ByteTransport> RecordingTransport<Inner> {
+impl<Inner: ByteStream> RecordingTransport<Inner> {
     /// Returns the wrapped transport. Keep reading through the recorder
     /// so later reads see any bytes fetched past the end of a line.
     pub func innerTransport() -> Inner {
@@ -238,6 +208,40 @@ impl<Inner: ByteTransport> RecordingTransport<Inner> {
     }
 }
 
+impl ByteReader for MemoryPipe {
+    /// Waits for up to `maxBytes`. An empty result means the pipe closed and
+    /// every queued byte was read.
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        while true {
+            // Observe close before draining. Sampling it after an empty read can
+            // lose the last write if the peer appends and closes in between.
+            let closed = self.isClosed()
+            let got = self.held.withLock { held in
+                if held.count() == 0 { self.arrivals.expect() }
+                return held.take(maxBytes)
+            }
+            if !got.isEmpty || closed { return .ok(got) }
+            self.arrivals.wait()
+        }
+        return .ok([])
+    }
+}
+
+impl ByteWriter for MemoryPipe {
+    /// Queues every byte, or returns `.closed` without queueing any.
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        // Check under the lock that publishes the bytes. A reader that
+        // observes close must wait for any already admitted write to finish.
+        let accepted = self.held.withLock { held in
+            if self.isClosed() { return (held, false) }
+            self.arrivals.announce()
+            return (held.appending(chunk), true)
+        }
+        return if accepted { .ok(()) } else { .err(.closed) }
+    }
+}
+
 impl ByteReader for MemoryDuplexTransport {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         self.reading.withPermit { self.pending.read(maxBytes, from: { n in self.rawRead(n) }) }
@@ -246,13 +250,13 @@ impl ByteReader for MemoryDuplexTransport {
 
 impl ByteWriter for MemoryDuplexTransport {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        self.outbox.write(bytes)?
+        self.outbox.writeAll(bytes)?
         let _ = self.bytesSent.add(bytes.count)
         return .ok(())
     }
 }
 
-impl ByteTransport for MemoryDuplexTransport {
+impl BufferedByteReader for MemoryDuplexTransport {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         self.reading.withPermit { self.pending.readExact(count, from: { n in self.rawRead(n) }) }
     }
@@ -260,11 +264,9 @@ impl ByteTransport for MemoryDuplexTransport {
     func readLine() -> Result<String, IOError> {
         self.reading.withPermit { self.pending.readLine(from: { n in self.rawRead(n) }) }
     }
+}
 
-    func flush() -> Result<Void, IOError> {
-        .ok(())
-    }
-
+impl ByteStream for MemoryDuplexTransport {
     func finish() -> Result<Void, IOError> {
         if self.closed.read() > 0 { return .err(.closed) }
         self.outbox.close()
@@ -277,13 +279,13 @@ impl ByteTransport for MemoryDuplexTransport {
     }
 }
 
-impl<Inner: ByteTransport> ByteReader for RecordingTransport<Inner> {
+impl<Inner: ByteStream> ByteReader for RecordingTransport<Inner> {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         self.recorded { self.pending.read(maxBytes, from: { n in self.inner.read(n) }) }
     }
 }
 
-impl<Inner: ByteTransport> ByteWriter for RecordingTransport<Inner> {
+impl<Inner: ByteStream> ByteWriter for RecordingTransport<Inner> {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         self.writing.withPermit {
             self.writeLog.withLock { log in (log.appending(bytes), ()) }
@@ -292,7 +294,7 @@ impl<Inner: ByteTransport> ByteWriter for RecordingTransport<Inner> {
     }
 }
 
-impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
+impl<Inner: ByteStream> BufferedByteReader for RecordingTransport<Inner> {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         self.recorded { self.pending.readExact(count, from: { n in self.inner.read(n) }) }
     }
@@ -301,11 +303,9 @@ impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
         let raw = self.recorded { self.pending.lineBytes(chunk: 4096, from: { n in self.inner.read(n) }) }
         return lineText(raw?, name: "line")
     }
+}
 
-    func flush() -> Result<Void, IOError> {
-        self.inner.flush()
-    }
-
+impl<Inner: ByteStream> ByteStream for RecordingTransport<Inner> {
     func finish() -> Result<Void, IOError> { self.writing.withPermit { self.inner.finish() } }
 
     func close() {

@@ -161,13 +161,20 @@ func aPipelineThatBreaksOffGivesNoRepliesAndIsNotSentAgain() {
 // Takes a part of a command and then nothing more.
 class StuckTransport { let taken: Atomic<Int> }
 
-impl connections.WireTransport for StuckTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> { .ok("+OK\r\n".utf8.toArray()) }
+impl io.ByteReader for StuckTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> { .ok("+OK\r\n".utf8.toArray()) }
+}
+
+impl io.ByteWriter for StuckTransport {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         _ = self.taken.add(1)
         tasks.sleep(time.Duration.minutes(5))
         return .ok(())
     }
+}
+
+impl io.ByteStream for StuckTransport {
+    func finish() -> Result<Void, IOError> { .err(.unsupported) }
     func close() {}
 }
 

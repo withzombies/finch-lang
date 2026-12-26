@@ -91,12 +91,19 @@ struct LateTransport {
     let data: [UInt8]
 }
 
-impl WireTransport for LateTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+impl io.ByteReader for LateTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         self.stop.cancel()
         return .ok(self.data)
     }
+}
+
+impl io.ByteWriter for LateTransport {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .ok(()) }
+}
+
+impl io.ByteStream for LateTransport {
+    func finish() -> Result<Void, IOError> { .err(.unsupported) }
     func close() {}
 }
 
@@ -168,7 +175,7 @@ func wireWithLastWriterReleased() -> WireStream {
 func pipeUseEndsInputEvenWhenTheProducerFails() {
     let pipe = MemoryPipe.create()
     let failure: Result<Void, IOError> = pipe.use { output in
-        output.write([7])?
+        output.writeAll([7])?
         return .err(.limitExceeded)
     }
     #expect(failure == .err(.limitExceeded))
@@ -239,16 +246,22 @@ struct ChunkedWireTransport {
     let chunkSize: Int
 }
 
-impl WireTransport for ChunkedWireTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+impl io.ByteReader for ChunkedWireTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         let cap = if maxBytes < self.chunkSize { maxBytes } else { self.chunkSize }
         return self.inner.readBytes(maxBytes: cap)
     }
+}
 
+impl io.ByteWriter for ChunkedWireTransport {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         self.inner.writeAll(bytes)
     }
+}
 
+// It cannot end one direction.
+impl io.ByteStream for ChunkedWireTransport {
+    func finish() -> Result<Void, IOError> { .err(.unsupported) }
     func close() { self.inner.close() }
 }
 
@@ -312,12 +325,19 @@ func wireBoundedLineSplitCrlfAndPartialExact() {
 struct SilentTransport { let closes: SilentCloses }
 class SilentCloses { let count: Atomic<Int> = Atomic(0) }
 
-impl WireTransport for SilentTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+impl io.ByteReader for SilentTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         tasks.sleep(time.Duration.seconds(10))
         return .ok([])
     }
+}
+
+impl io.ByteWriter for SilentTransport {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .ok(()) }
+}
+
+impl io.ByteStream for SilentTransport {
+    func finish() -> Result<Void, IOError> { .err(.unsupported) }
     func close() { _ = self.closes.count.add(1) }
 }
 

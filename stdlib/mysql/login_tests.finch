@@ -5,7 +5,7 @@ import time
 
 struct MyOneStream { let stream: connections.WireStream }
 
-impl connections.WireConnector for MyOneStream {
+impl io.StreamConnector for MyOneStream {
     func connect(_ endpoint: String) -> Result<connections.WireStream, io.IOError> { .ok(self.stream) }
 }
 

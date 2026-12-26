@@ -32,7 +32,7 @@ pub struct HttpConnectConnector<Inner: StreamConnector> {
 /// Performs the proxy side of an HTTP `CONNECT` on `client`: reads the request line and
 /// headers and returns `(authority, proxyAuthorization)`. The caller then answers with
 /// `httpConnectReply(_:status:reason:)`.
-pub func httpConnectAccept<T: ByteTransport>(_ client: T) -> Result<(String, String?), IOError> {
+pub func httpConnectAccept<T: BufferedByteReader>(_ client: T) -> Result<(String, String?), IOError> {
     let requestLine = client.readLine()?
     let parts = requestLine.split(separator: " ")
     if parts.count != 3 || parts[0] != "CONNECT" {
@@ -55,7 +55,7 @@ pub func httpConnectAccept<T: ByteTransport>(_ client: T) -> Result<(String, Str
 }
 
 /// Writes an HTTP `CONNECT` response status line and blank line on `client`.
-pub func httpConnectReply<T: ByteTransport>(_ client: T, status: Int, reason: String) -> Result<Void, IOError> {
+pub func httpConnectReply<T: ByteWriter>(_ client: T, status: Int, reason: String) -> Result<Void, IOError> {
     client.writeAll(f"HTTP/1.1 {status} {reason}\r\n\r\n".utf8.toArray())
 }
 
@@ -97,7 +97,7 @@ func tpStatusCode(_ statusLine: String) -> Int? {
     return .some(acc)
 }
 
-func tpHttpConnectHandshake<T: ByteTransport>(
+func tpHttpConnectHandshake<T: BufferedByteReader & ByteWriter>(
     _ t: T,
     authority: String,
     proxyAuthorization: String?
@@ -108,7 +108,6 @@ func tpHttpConnectHandshake<T: ByteTransport>(
     }
     req = req + "\r\n"
     t.writeAll(req.utf8.toArray())?
-    t.flush()?
     let statusLine = t.readLine()?
     guard let status = tpStatusCode(statusLine) else {
         return .err(.other(f"http connect: malformed status line '{statusLine}'"))

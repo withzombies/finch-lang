@@ -50,7 +50,7 @@ pub enum UpgradeReply {
 /// Send a bodyless HTTP/1.1 GET on an already connected transport. The
 /// caller owns the stream, deadline and protocol-specific negotiation.
 /// Use `websocket.connect` for WebSockets.
-pub func upgrade<T: io.ByteTransport>(
+pub func upgrade<T: io.ByteReader & io.ByteWriter>(
     _ transport: T, request: Request
 ) -> Result<UpgradeResponse, HttpError> {
     let url = Url.parse(request.url)?
@@ -61,7 +61,6 @@ pub func upgrade<T: io.ByteTransport>(
         return .err(.protocolError("expected an HTTP/1.1 Upgrade request"))
     }
     transport.writeAll(http1SerializeRequest(request, url)).mapError(httpLinkError)?
-    transport.flush().mapError(httpLinkError)?
     let reader = HttpBufReader.create({ n in transport.read(n) })
     let head = http1ReadHead(reader, allowUpgrade: true)?
     if head.status != 101 { return .err(.statusError(head.status, "upgrade declined")) }

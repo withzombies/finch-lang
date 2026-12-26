@@ -69,7 +69,7 @@ pub struct Socks5Connector<Inner: StreamConnector> {
 /// Ask the SOCKS5 proxy on the other end of `t` to connect to `host` and `port`.
 /// Offers "no authentication", and RFC 1929 authentication too when `username` is
 /// set. Afterwards the target answers on `t`. The caller closes `t` if this fails.
-pub func socks5Connect<T: ByteTransport>(
+pub func socks5Connect<T: BufferedByteReader & ByteWriter>(
     _ t: T,
     host: String,
     port: Int,
@@ -84,7 +84,6 @@ pub func socks5Connect<T: ByteTransport>(
         [UInt8(5), UInt8(1), UInt8(0)]
     }
     t.writeAll(greeting)?
-    t.flush()?
     let choice = t.readExact(2)?
     if choice[0] != UInt8(5) {
         return .err(.other(f"socks5: proxy replied with version {Int(choice[0])}"))
@@ -104,7 +103,6 @@ pub func socks5Connect<T: ByteTransport>(
             .appending(UInt8(pass.count))
             .appending(contentsOf: pass)
         t.writeAll(auth)?
-        t.flush()?
         let status = t.readExact(2)?
         if status[1] != UInt8(0) {
             return .err(.other("socks5: authentication failed"))
@@ -114,7 +112,6 @@ pub func socks5Connect<T: ByteTransport>(
     }
     let req = socks5ConnectRequest(host: host, port: port)?
     t.writeAll(req)?
-    t.flush()?
     let head = t.readExact(4)?
     if head[0] != UInt8(5) {
         return .err(.other("socks5: malformed reply"))
@@ -140,7 +137,7 @@ pub func socks5Connect<T: ByteTransport>(
 /// Performs the proxy side of a SOCKS5 handshake on `client` and returns the requested
 /// `"host:port"` target. When `username` is set, requires RFC 1929 authentication. The
 /// caller dials the target and then calls `socks5Reply(_:code:)`.
-pub func socks5Accept<T: ByteTransport>(
+pub func socks5Accept<T: BufferedByteReader & ByteWriter>(
     _ client: T,
     username: String?,
     password: String?
@@ -211,7 +208,7 @@ pub func socks5Accept<T: ByteTransport>(
 
 /// Sends a SOCKS5 reply with `code` (`0` = succeeded, `5` = connection refused, ...) and an
 /// all-zero IPv4 bound address.
-pub func socks5Reply<T: ByteTransport>(_ client: T, code: Int) -> Result<Void, IOError> {
+pub func socks5Reply<T: ByteWriter>(_ client: T, code: Int) -> Result<Void, IOError> {
     client.writeAll([UInt8(5), UInt8(code & 255), UInt8(0), UInt8(1), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0)])
 }
 

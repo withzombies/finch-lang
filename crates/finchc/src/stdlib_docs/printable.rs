@@ -18,7 +18,6 @@ const NOT_DATA: &[(&str, &[&str])] = &[
         &[
             "connections.Link",
             "connections.MemoryPendingConnection",
-            "connections.MemoryWireTransport",
             "connections.Pool",
             "connections.Turns",
             "connections.WireListener",
@@ -36,13 +35,8 @@ const NOT_DATA: &[(&str, &[&str])] = &[
     (
         "performs requests or opens connections, sometimes with credentials",
         &[
-            "connections.HttpConnectWireConnector",
             "connections.IdentityWireUpgrader",
-            "connections.MemoryWireConnector",
-            "connections.Socks5WireConnector",
-            "connections.TcpWireConnector",
             "connections.TlsWireUpgrader",
-            "connections.UpgradingWireConnector",
             "connections.WireDialer",
             "connections.XorWireUpgrader",
             "dns.DnsClient",

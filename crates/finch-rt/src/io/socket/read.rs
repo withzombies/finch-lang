@@ -11,7 +11,7 @@ use super::{IoError, PollDirection, Socket, acquire_direction_turn, native};
 pub(crate) const READ_SCRATCH: usize = 4096;
 const MAX_READ_CHUNK: usize = 64 * 1024;
 /// The longest line of a socket or a file, without its ending. The same as in
-/// `ByteTransport.readLine`.
+/// `BufferedByteReader.readLine`.
 pub(crate) const MAX_LINE: usize = 1 << 20;
 
 /// A read returns up to the requested amount. A caller's limit is not

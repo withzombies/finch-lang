@@ -6,15 +6,20 @@ class CountingTransport {
     let bytesWritten: Atomic<Int>
 }
 
-impl connections.WireTransport for CountingTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> { self.inner.readBytes(maxBytes: maxBytes) }
+impl io.ByteReader for CountingTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> { self.inner.readBytes(maxBytes: maxBytes) }
+}
 
+impl io.ByteWriter for CountingTransport {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         _ = self.writes.add(1)
         _ = self.bytesWritten.add(bytes.count)
         return self.inner.writeAll(bytes)
     }
+}
 
+impl io.ByteStream for CountingTransport {
+    func finish() -> Result<Void, IOError> { self.inner.finish() }
     func close() { self.inner.close() }
 }
 
@@ -23,13 +28,18 @@ struct ChunkedTransport {
     let chunkSize: Int
 }
 
-impl connections.WireTransport for ChunkedTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+impl io.ByteReader for ChunkedTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         self.inner.readBytes(maxBytes: if maxBytes < self.chunkSize { maxBytes } else { self.chunkSize })
     }
+}
 
+impl io.ByteWriter for ChunkedTransport {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { self.inner.writeAll(bytes) }
+}
 
+impl io.ByteStream for ChunkedTransport {
+    func finish() -> Result<Void, IOError> { self.inner.finish() }
     func close() { self.inner.close() }
 }
 

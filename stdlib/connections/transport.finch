@@ -12,28 +12,8 @@ import bytes
 import io
 import tls
 
-/// A duplex byte transport. Implementations must be `Send` structs so pooled
-/// connections can move between green threads.
-pub trait WireTransport {
-    /// Requires a positive limit. Reads up to `maxBytes` bytes, returning `[]` at end of stream.
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError>
-    /// Writes every byte of `bytes`.
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError>
-    /// Tells the peer that no more data follows, and leaves the other direction open.
-    /// A transport that cannot do this returns `.unsupported`.
-    func finish() -> Result<Void, IOError> { .err(.unsupported) }
-    /// Closes the transport (idempotent, non-suspending).
-    func close()
-}
-
 /// One direction of an in-memory duplex connection.
 pub typealias MemoryPipe = io.MemoryPipe
-
-/// In-memory duplex transport (one end of `WireStream.memoryPair()`).
-pub struct MemoryWireTransport {
-    let inbox: MemoryPipe
-    let outbox: MemoryPipe
-}
 
 /// Buffered, `Send` duplex byte stream used by every wire-protocol driver.
 pub struct WireStream {
@@ -51,8 +31,9 @@ struct TurnView {
 }
 
 impl WireStream {
-    /// Wraps any custom `Send` transport with an empty read buffer.
-    pub static func wrap(_ transport: any WireTransport & Send) -> WireStream {
+    /// Wraps any link of your own with an empty read buffer. The link needs no buffer
+    /// and no lines. Tasks can share the result, so the link has to be `Send`.
+    pub static func wrap(_ transport: any io.ByteStream & Send) -> WireStream {
         WireStream(backend: .custom(transport), pending: WireReadBuffer())
     }
 
@@ -65,8 +46,8 @@ impl WireStream {
     pub static func memoryPair() -> (WireStream, WireStream) {
         let a = MemoryPipe.create()
         let b = MemoryPipe.create()
-        let left = WireStream(backend: .memory(a, b), pending: WireReadBuffer(endpoint: .some(MemoryWireTransport(inbox: a, outbox: b))))
-        let right = WireStream(backend: .memory(b, a), pending: WireReadBuffer(endpoint: .some(MemoryWireTransport(inbox: b, outbox: a))))
+        let left = WireStream(backend: .memory(a, b), pending: WireReadBuffer(ends: .some((a, b))))
+        let right = WireStream(backend: .memory(b, a), pending: WireReadBuffer(ends: .some((b, a))))
         return (left, right)
     }
 
@@ -110,12 +91,6 @@ impl WireStream {
         return self.pending.bytes.read(maxBytes, from: { n in self.rawReadSome(n) })
     }
 
-    /// Reads exactly `count` bytes or fails with `.closed` at end of stream.
-    pub func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        if let error = self.refusal() { return .err(error) }
-        return self.pending.bytes.readExact(count, chunk: 16384, from: { n in self.rawReadSome(n) })
-    }
-
     /// Passes the bytes that have already arrived to `parse`, as one array and
     /// the offset of the first. Removes as many as `parse` reports and returns
     /// its other result. A driver can take many small messages this way without
@@ -146,48 +121,9 @@ impl WireStream {
         return .ok(one[0])
     }
 
-    /// Reads a line as lossy UTF-8 and strips CRLF or LF. At most 64 KiB may precede LF.
-    /// After `.limitExceeded` every byte is still there to read.
-    pub func readLine() -> Result<String, IOError> {
-        if let error = self.refusal() { return .err(error) }
-        let limit = 65536
-        let held = self.pending.bytes
-        let found = held.readThrough(UInt8(10), limit: limit + 1, chunk: 16384, from: { n in self.rawReadSome(n) })?
-        guard let line = found else {
-            if held.count() > limit { return .err(.limitExceeded) }
-            let _ = held.take(limit)
-            return .err(.closed)
-        }
-        let newline = line.count - 1
-        let end = if newline > 0 && line[newline - 1] == UInt8(13) { newline - 1 } else { newline }
-        return .ok(String.fromUtf8Lossy(line.prefix(end)))
-    }
-
-    /// Writes every byte.
-    pub func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        self.rawWriteAll(bytes)
-    }
-
     /// Writes the UTF-8 bytes of `text`.
     pub func writeText(_ text: String) -> Result<Void, IOError> {
-        self.rawWriteAll(text.utf8.toArray())
-    }
-
-    /// Tells the peer that no more data follows. It reads the end of the stream and can
-    /// still answer, so go on reading. Later writes fail. Returns `.unsupported` for a
-    /// custom transport without `finish`.
-    pub func finish() -> Result<Void, IOError> {
-        if let error = self.refusalToSend() { return .err(error) }
-        return match self.backend {
-            case let .tcp(sock) => sock.finish()
-            case let .memory(_, outbox) => {
-                outbox.close()
-                return .ok(())
-            }
-            case let .secure(layer) => layer.tls.finish()
-            case let .xor(t) => t.inner.finish()
-            case let .custom(t) => t.finish()
-        }
+        self.writeAll(text.utf8.toArray())
     }
 
     /// Use the stream and close it on return, error or cancellation.
@@ -272,25 +208,6 @@ impl WireStream {
     /// Whether the local end of this stream was closed or cancelled.
     pub func isClosed() -> Bool { self.pending.closed.read() > 0 }
 
-    /// Closes the underlying transport.
-    pub func close() {
-        _ = self.pending.closed.add(1)
-        if self.pending.released.fetchAdd(1) != 0 { return }
-        match self.backend {
-            case let .tcp(sock) => sock.close()
-            case let .memory(inbox, outbox) => {
-                outbox.close()
-                inbox.close()
-            }
-            case let .secure(layer) => {
-                layer.tls.close()
-                layer.raw.close()
-            }
-            case let .xor(t) => t.close()
-            case let .custom(t) => t.close()
-        }
-    }
-
     /// Replaces this stream in the middle of a connection, for servers that switch to TLS
     /// after a request, such as PostgreSQL and MySQL. Use only the returned stream.
     pub func upgradeWith(_ upgrader: any WireUpgrader & Send, serverName: String) -> Result<WireStream, IOError> {
@@ -312,59 +229,9 @@ impl WireStream {
             case let .tcp(sock) => sock.read(maxBytes: maxBytes)
             case let .memory(inbox, _) => inbox.read(maxBytes)
             case let .secure(layer) => layer.tls.read(maxBytes)
-            case let .xor(t) => t.readSome(maxBytes)
-            case let .custom(t) => t.readSome(maxBytes)
+            case let .xor(t) => t.read(maxBytes)
+            case let .custom(t) => t.read(maxBytes)
         }
-    }
-
-    func rawWriteAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if let error = self.refusalToSend() { return .err(error) }
-        if bytes.isEmpty {
-            return .ok(())
-        }
-        return match self.backend {
-            case let .tcp(sock) => sock.writeBytes(bytes)
-            case let .memory(_, outbox) => outbox.write(bytes)
-            case let .secure(layer) => layer.tls.writeAll(bytes)
-            case let .xor(t) => t.writeAll(bytes)
-            case let .custom(t) => t.writeAll(bytes)
-        }
-    }
-}
-
-impl WireTransport for MemoryWireTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        self.inbox.read(maxBytes)
-    }
-
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        self.outbox.write(bytes)
-    }
-
-    func finish() -> Result<Void, IOError> {
-        self.outbox.close()
-        return .ok(())
-    }
-
-    func close() {
-        self.outbox.close()
-        self.inbox.close()
-    }
-}
-
-impl WireTransport for WireStream {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        self.readBytes(maxBytes: maxBytes)
-    }
-
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        self.rawWriteAll(bytes)
-    }
-
-    func finish() -> Result<Void, IOError> { self.finish() }
-
-    func close() {
-        self.close()
     }
 }
 
@@ -373,16 +240,84 @@ impl io.ByteReader for WireStream {
 }
 
 impl io.ByteWriter for WireStream {
-    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.rawWriteAll(chunk) }
+    /// Writes every byte.
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if let error = self.refusalToSend() { return .err(error) }
+        if bytes.isEmpty {
+            return .ok(())
+        }
+        return match self.backend {
+            case let .tcp(sock) => sock.writeBytes(bytes)
+            case let .memory(_, outbox) => outbox.writeAll(bytes)
+            case let .secure(layer) => layer.tls.writeAll(bytes)
+            case let .xor(t) => t.writeAll(bytes)
+            case let .custom(t) => t.writeAll(bytes)
+        }
+    }
 }
 
 // `readLine` is stricter than the trait asks. A line without its end is `.closed`.
-impl io.ByteTransport for WireStream {
-    func readExact(_ count: Int) -> Result<[UInt8], IOError> { self.readExact(count) }
-    func readLine() -> Result<String, IOError> { self.readLine() }
-    func flush() -> Result<Void, IOError> { .ok(()) }
-    func finish() -> Result<Void, IOError> { self.finish() }
-    func close() { self.close() }
+impl io.BufferedByteReader for WireStream {
+    /// Reads exactly `count` bytes or fails with `.closed` at end of stream.
+    func readExact(_ count: Int) -> Result<[UInt8], IOError> {
+        if let error = self.refusal() { return .err(error) }
+        return self.pending.bytes.readExact(count, chunk: 16384, from: { n in self.rawReadSome(n) })
+    }
+
+    /// Reads a line as lossy UTF-8 and strips CRLF or LF. At most 64 KiB may precede LF.
+    /// After `.limitExceeded` every byte is still there to read.
+    func readLine() -> Result<String, IOError> {
+        if let error = self.refusal() { return .err(error) }
+        let limit = 65536
+        let held = self.pending.bytes
+        let found = held.readThrough(UInt8(10), limit: limit + 1, chunk: 16384, from: { n in self.rawReadSome(n) })?
+        guard let line = found else {
+            if held.count() > limit { return .err(.limitExceeded) }
+            let _ = held.take(limit)
+            return .err(.closed)
+        }
+        let newline = line.count - 1
+        let end = if newline > 0 && line[newline - 1] == UInt8(13) { newline - 1 } else { newline }
+        return .ok(String.fromUtf8Lossy(line.prefix(end)))
+    }
+}
+
+impl io.ByteStream for WireStream {
+    /// Tells the peer that no more data follows. It reads the end of the stream and can
+    /// still answer, so go on reading. Later writes fail. A custom link answers for
+    /// itself.
+    func finish() -> Result<Void, IOError> {
+        if let error = self.refusalToSend() { return .err(error) }
+        return match self.backend {
+            case let .tcp(sock) => sock.finish()
+            case let .memory(_, outbox) => {
+                outbox.close()
+                return .ok(())
+            }
+            case let .secure(layer) => layer.tls.finish()
+            case let .xor(t) => t.inner.finish()
+            case let .custom(t) => t.finish()
+        }
+    }
+
+    /// Closes the underlying transport.
+    func close() {
+        _ = self.pending.closed.add(1)
+        if self.pending.released.fetchAdd(1) != 0 { return }
+        match self.backend {
+            case let .tcp(sock) => sock.close()
+            case let .memory(inbox, outbox) => {
+                outbox.close()
+                inbox.close()
+            }
+            case let .secure(layer) => {
+                layer.tls.close()
+                layer.raw.close()
+            }
+            case let .xor(t) => t.close()
+            case let .custom(t) => t.close()
+        }
+    }
 }
 
 // Private helpers
@@ -393,8 +328,9 @@ class XorTransport {
     let innermost: WireBackend
 }
 
-impl WireTransport for XorTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+// `WireStream` ends one direction below this layer, so it needs no `finish`.
+impl XorTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         let raw = self.inner.readBytes(maxBytes: maxBytes)?
         return .ok(bytes.xor(raw, repeating: [self.key]))
     }
@@ -409,13 +345,13 @@ impl WireTransport for XorTransport {
 }
 
 /// Internal concrete transport backing `WireStream`, avoiding heap existential boxes
-/// for the built-in TCP and in-memory paths while still supporting custom `WireTransport`s.
+/// for the built-in TCP and in-memory paths while still supporting custom links.
 enum WireBackend {
     case tcp(Socket)
     case memory(MemoryPipe, MemoryPipe)
     case secure(SecureWire)
     case xor(XorTransport)
-    case custom(any WireTransport & Send)
+    case custom(any io.ByteStream & Send)
 }
 
 class SecureWire {
@@ -431,16 +367,16 @@ class WireReadBuffer {
     let closed: Atomic<Int> = Atomic(0)
     // A cancelled exchange can close the stream and leave this to `close`.
     let released: Atomic<Int> = Atomic(0)
-    let endpoint: MemoryWireTransport? = nil
+    let ends: (MemoryPipe, MemoryPipe)? = nil
 }
 
 // The memory endpoint may have several views. Signal EOF when the last
 // view goes away. TCP sockets already have their own release hook.
 impl Drop for WireReadBuffer {
     func drop() {
-        if let endpoint = self.endpoint {
-            endpoint.inbox.close()
-            endpoint.outbox.close()
+        if let (inbox, outbox) = self.ends {
+            inbox.close()
+            outbox.close()
         }
     }
 }

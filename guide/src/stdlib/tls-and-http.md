@@ -34,7 +34,7 @@ func main() -> Result<Void, SetupError> {
 }
 ```
 
-Finch separates **byte-stream transports** (`io.ByteTransport`, `io.StreamConnector`), **sans-IO TLS 1.3/1.2 encryption** (`tls`), and **composable HTTP/1.1, HTTP/2, and HTTP/3 clients and servers** (`http`), allowing transparent proxy chaining (SOCKS5, HTTP `CONNECT`) and mid-stream STARTTLS upgrades across any green-thread socket or in-memory test pipe.
+Finch separates **byte streams** (`io.ByteStream`, `io.StreamConnector`), **sans-IO TLS 1.3/1.2 encryption** (`tls`), and **composable HTTP/1.1, HTTP/2, and HTTP/3 clients and servers** (`http`), allowing transparent proxy chaining (SOCKS5, HTTP `CONNECT`) and mid-stream STARTTLS upgrades across any green-thread socket or in-memory test pipe.
 
 ---
 
@@ -44,7 +44,9 @@ Alongside [`io.Listener` and `io.Socket`](io.md) (which support binary `socket.w
 
 | Type / Trait | Description |
 | :--- | :--- |
-| `ByteTransport` | Uniform `read`, `readExact`, `readLine`, `writeAll`, `flush`, `finish`, `close` interface. `finish` [ends one direction](io.md#ending-one-direction). |
+| `ByteStream` | A link with `read`, `writeAll`, `finish` and `close`. `finish` [ends one direction](io.md#ending-one-direction). |
+| `BufferedByteReader` | A reader with `readExact` and `readLine`. |
+| `ByteTransport` | [Both together](io.md#links-and-lines). |
 | `StreamConnector: Send` | Composable dialer trait (`associatedtype Transport: ByteTransport`, `connect(_ address: String)`). |
 | `SocketTransport` / `MemoryDuplexTransport` / `RecordingTransport<Inner>` | Buffered `io.Socket` transport, `Send` in-memory duplex pipe (`pair()`), and traffic recorder. |
 | `TcpConnector` / `Socks5Connector<Inner>` / `HttpConnectConnector<Inner>` | Direct TCP, RFC 1928/1929 SOCKS5 (IPv4, IPv6 or a domain, no-auth and username/password), and HTTP `CONNECT` tunnel connectors (freely nestable!). |

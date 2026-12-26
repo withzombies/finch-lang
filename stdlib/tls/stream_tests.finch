@@ -160,7 +160,7 @@ func everyLinkCanEndOneDirectionAndStillRead() {
     }
     let trust = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
     let config = TlsServerConfig.fromIdentity(id)
-    for kind in ["plain", "link", "stream", "callbacks"] {
+    for kind in ["plain", "link", "stream", "socket", "callbacks"] {
         let passed = io.withListener("127.0.0.1:0") { listener -> Result<Bool, IOError> in
             par let answered = { () -> Result<Bool, IOError> in
                 let socket = listener.accept()?
@@ -173,6 +173,7 @@ func everyLinkCanEndOneDirectionAndStillRead() {
                 case "plain" => askThenEnd(SocketLink.plain(socket))
                 case "link" => askThenEnd(SocketLink.client(socket, serverName: "127.0.0.1", config: trust).mapError(tlsTransportError)?)
                 case "stream" => askThenEnd(TlsStream.upgradeClient(socket, serverName: "127.0.0.1", config: trust).mapError(tlsTransportError)?)
+                case "socket" => askThenEnd(upgradeTransportClient(socket, serverName: "127.0.0.1", config: trust).mapError(tlsTransportError)?)
                 case _ => askThenEnd(TlsStream.upgradeClientWith(
                     serverName: "127.0.0.1", config: trust, readFn: { n in socket.read(maxBytes: n) },
                     writeFn: { data in socket.writeBytes(data) }, closeFn: { socket.close() }

@@ -75,6 +75,7 @@ standard_modules! {
         "io/http_connect",
         "io/transport_tests",
         "io/proxy_tests",
+        "io/stream_bounds_tests",
         "io/network",
     ],
     "time" => STD_TIME ["time/duration", "time/elapsed"],
