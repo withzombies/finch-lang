@@ -1,7 +1,6 @@
 //! The assignment of every operator (`guide/src/basics.md`). `a op= b` stands
 //! for `a = a op b`, so what matters here is what the short form adds: the
-//! place is evaluated once, and `??=`, `&&=` and `||=` evaluate and store
-//! their value only if it is needed.
+//! place is evaluated once. `??`, `&&` and `||` have no assignment.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[allow(dead_code)]
@@ -60,19 +59,15 @@ fn refused(body: &str, code: &str, marked: &str, message: &str) {
 }
 
 const EVERY_PLACE: &str = r#"
-struct Inner { var name: String?
-    var bits: UInt8
-    var on: Bool }
+struct Inner { var bits: UInt8 }
 struct Outer { var inner: Inner
     let n: Int }
 class Shelf { var outer: Outer
     var grid: [[UInt8]] = [[1, 2], [3, 4]]
-    var maybe: [[Int?]] = [[nil, .some(1)]]
-    var rooms: [String: [Int]] = [:]
     var log: [String] = [] }
 func note<T>(_ shelf: Shelf, _ text: String, _ value: T) -> T { shelf.log += [text]; return value }
 func taken(_ shelf: Shelf) -> [String] { let log = shelf.log; shelf.log = []; return log }
-func shelf() -> Shelf { Shelf(outer: Outer(inner: Inner(name: nil, bits: 1, on: false), n: 1)) }
+func shelf() -> Shelf { Shelf(outer: Outer(inner: Inner(bits: 1), n: 1)) }
 func numbers() {
     var small: UInt8 = 250
     small &+= 10
@@ -104,53 +99,20 @@ func places() {
     shelf.grid[note(shelf, "row", 1)][note(shelf, "column", 0)] ^= note(shelf, "mask", 7)
     assert(shelf.grid == [[1, 2], [4, 4]])
     assert(taken(shelf) == ["value", "row", "column", "mask"])
-    shelf.outer.inner.name ??= note(shelf, "first", "a")
-    shelf.outer.inner.name ??= note(shelf, "second", "b")
-    assert(shelf.outer.inner.name == .some("a"))
-    shelf.maybe[note(shelf, "at", 0)][0] ??= note(shelf, "nine", 9)
-    shelf.maybe[note(shelf, "at", 0)][1] ??= note(shelf, "ten", 10)
-    assert(shelf.maybe == [[.some(9), .some(1)]])
-    assert(taken(shelf) == ["first", "at", "nine", "at"])
-    shelf.outer.inner.on &&= note(shelf, "no", true)
-    shelf.outer.inner.on ||= note(shelf, "or", true)
-    shelf.outer.inner.on ||= note(shelf, "no", false)
-    shelf.outer.inner.on &&= note(shelf, "and", false)
-    assert(!shelf.outer.inner.on)
-    assert(taken(shelf) == ["or", "and"])
-    shelf.rooms[note(shelf, "key", "den")] ??= note(shelf, "empty", [])
-    shelf.rooms[note(shelf, "key", "den")] ??= note(shelf, "no", [1])
-    assert(shelf.rooms == ["den": []])
-    assert(taken(shelf) == ["key", "empty", "key"])
 }
 func captured() {
-    var held: [Int]? = nil
     var bits = 1
-    let add = { (n: Int) in
-        held ??= [n]
-        bits <<= n
-    }
+    let add = { (n: Int) in bits <<= n }
     add(2)
     add(3)
-    assert(held == .some([2]) && bits == 32)
-}
-func nested() {
-    var twice: Int?? = nil
-    twice ??= nil
-    assert(twice != nil)
-    twice ??= .some(4)
-    assert(twice! == nil)
-    var entries: [String: Int?] = [:]
-    entries["a"] ??= nil
-    entries["a"] ??= .some(3)
-    assert(entries.count == 1 && entries["a"]! == nil)
+    assert(bits == 32)
 }
 "#;
 
 #[test]
 fn every_operator_updates_every_place_once() {
-    let source = format!(
-        "{EVERY_PLACE}func main() {{ numbers()  places()  captured()  nested()  print(\"ok\") }}\n"
-    );
+    let source =
+        format!("{EVERY_PLACE}func main() {{ numbers()  places()  captured()  print(\"ok\") }}\n");
     passes("assignment_places", &source);
     // The same program without generated code.
     let dir = tempfile::tempdir().expect("scratch directory");
@@ -164,144 +126,6 @@ fn every_operator_updates_every_place_once() {
     )
     .unwrap();
     assert_eq!(output.stdout, b"ok\n", "{output:?}");
-}
-
-#[test]
-fn a_default_can_leave_wait_and_meet_objects() {
-    passes(
-        "assignment_defaults",
-        r#"
-import tasks
-import time
-
-class Log { var dropped: [Int] = [] }
-class Bird { let id: Int
-    let log: Log }
-impl Drop for Bird { func drop() { self.log.dropped += [self.id] } }
-class Nest { weak var guest: Bird?
-    var owner: Bird?
-    var birds: [Int: Bird] = [:] }
-struct Name { let text: String
-    let log: Log }
-impl Equatable for Name { func equals(_ other: Name) -> Bool { self.text == other.text } }
-impl Hashable for Name { func hash(into hasher: Hasher) { self.log.dropped += [0]; hasher.combine(self.text) } }
-actor Cache { var values: [String: Int] = [:]
-    var open: Bool = false }
-impl Cache {
-    func value(_ key: String) -> Int { self.values[key] ??= key.count; self.open ||= true; return self.values[key]! }
-    func isOpen() -> Bool { self.open }
-}
-class Built { let id: Int
-    var note: String?
-    var ready: Bool }
-impl Built {
-    init(id: Int) {
-        self.note = nil
-        self.ready = false
-        self.note ??= "new"
-        self.id = id
-        self.ready ||= self.id > 1
-    }
-}
-func fetch(_ ok: Bool) -> Result<Int, String> { if ok { .ok(4) } else { .err("no") } }
-func load(_ first: Bool, _ second: Bool) -> Result<Int, String> {
-    var found: Int? = nil
-    found ??= fetch(first)?
-    found ??= fetch(second)?
-    return .ok(found!)
-}
-func stop() -> Never { precondition(false); return stop() }
-func certain(_ given: Int?) -> Int { var value = given; value ??= stop(); return value! }
-func early(_ given: Int?) -> Int {
-    var value = given
-    value ??= if given == nil { return -1 } else { 5 }
-    return value!
-}
-func generic<T>(_ given: T?, _ other: T) -> T { var value = given; value ??= other; return value! }
-func slow(_ n: Int) -> Int { tasks.sleep(time.Duration.milliseconds(1)); return n }
-func objects(_ log: Log) {
-    let nest = Nest(guest: nil, owner: nil)
-    let bird = Bird(id: 1, log: log)
-    nest.guest ??= bird
-    nest.guest ??= Bird(id: 2, log: log)
-    assert(nest.guest!.id == 1)
-    nest.owner ??= Bird(id: 3, log: log)
-    nest.owner ??= Bird(id: 4, log: log)
-    nest.birds[5] ??= Bird(id: 5, log: log)
-    nest.birds[5] ??= Bird(id: 6, log: log)
-    // Nothing was replaced and no other bird was made.
-    assert(log.dropped.isEmpty)
-}
-func main() {
-    assert(load(true, false) == .ok(4) && load(false, true) == .err("no"))
-    assert(certain(.some(2)) == 2 && early(nil) == -1 && early(.some(3)) == 3)
-    let text: String? = nil
-    let known: [Int]? = .some([1])
-    assert(generic(text, "a") == "a" && generic(known, [2]) == [1])
-    let log = Log()
-    objects(log)
-    assert(log.dropped.sorted() == [1, 3, 5])
-    let cache = Cache()
-    assert(!cache.isOpen() && cache.value("abc") == 3 && cache.value("abc") == 3 && cache.isOpen())
-    let built = Built(id: 2)
-    assert(built.note == .some("new") && built.ready)
-    var waited: Int? = nil
-    waited ??= slow(7)
-    par let child = slow(1)
-    waited ??= child
-    assert(waited == .some(7) && child == 1)
-    let hashed = Log()
-    var names: [Name: Int] = [Name(text: "a", log: hashed): 1]
-    hashed.dropped = []
-    names[Name(text: "a", log: hashed)] ??= 2
-    // An entry that exists is looked up and not stored.
-    assert(hashed.dropped.count == 1)
-    assert(names[Name(text: "a", log: hashed)] == .some(1))
-    print("ok")
-}
-"#,
-    );
-}
-
-/// A default must not leave a second owner behind, because the update after
-/// it would then copy the whole collection.
-#[test]
-fn an_update_after_a_default_does_not_copy() {
-    let places = [
-        ("var a: [String: V] = [\"k\": big]", "a[\"k\"]", true),
-        ("let a = Field(map: [\"k\": big])", "a.map[\"k\"]", true),
-        ("var a: V? = .some(big)", "a", false),
-        ("let a = Field(map: [:])", "a.whole", false),
-        ("var a: [V?] = [nil, .some(big)]", "a[1]", false),
-        ("let a = Field(map: [:])", "a.rows[0]", false),
-        ("var a = Part(id: 1, v: nil)", "a.v", false),
-    ];
-    for (ty, value, size) in [("Int", "i", 2_000_000), ("Item", "Item(n: i)", 400_000)] {
-        let mut functions = String::new();
-        let mut calls = String::new();
-        for (index, (setup, place, is_entry)) in places.iter().enumerate() {
-            let updated = format!("{place}!.appending({value})");
-            let updated = if *is_entry {
-                updated
-            } else {
-                format!(".some({updated})")
-            };
-            functions += &format!(
-                "func t{index}(_ big: V) -> Int {{\n    {setup}\n    for i in 0..<5_000 {{\n        \
-                 {place} ??= big\n        {place} = {updated}\n    }}\n    return {place}!.count\n}}\n"
-            );
-            calls += &format!("    assert(t{index}(big) == {size} + 5_000)\n");
-        }
-        passes(
-            "assignment_growth",
-            &format!(
-                "class Item {{ let n: Int }}\ntypealias V = [{ty}]\n\
-                 class Field {{ var map: [String: V]\n    var whole: V? = nil\n    var rows: [V?] = [nil] }}\n\
-                 struct Part {{ let id: Int\n    var v: V? }}\n{functions}func main() {{\n    var big: V = []\n    \
-                 for i in 0..<{size} {{ big += [{value}] }}\n{calls}    print(\"ok\")\n}}\n"
-            ),
-        );
-    }
 }
 
 #[test]
@@ -344,21 +168,6 @@ fn operands_and_places_must_fit_the_operator() {
             "`^=` is not defined for `Point`",
         ),
         (
-            "flags &&= true",
-            "E0331",
-            "flags",
-            "`&&=` is not defined for `Int`",
-        ),
-        ("on ||= 1", "E0371", "1", "expected `Bool`, found `Int`"),
-        (
-            "flags ??= 1",
-            "E0331",
-            "flags",
-            "`??=` needs a place that can be `nil`",
-        ),
-        ("name ??= nil", "E0348", "nil", "expected `String`"),
-        ("name ??= 3", "E0371", "3", "expected `String`, found `Int`"),
-        (
             "counts[\"a\"] |= 1",
             "E0331",
             "counts",
@@ -370,33 +179,15 @@ fn operands_and_places_must_fit_the_operator() {
             "counts",
             "reads an optional value",
         ),
-        ("rooms[\"a\"] ??= [true]", "E0371", "true", "expected `Int`"),
-        (
-            "fixed ??= 1",
-            "E0324",
-            "fixed",
-            "cannot assign to immutable `let`",
-        ),
         ("given |= 1", "E0324", "given", "immutable parameter"),
-        ("_ ??= 1", "E0107", "_", "compound assignment"),
+        ("_ |= 1", "E0107", "_", "compound assignment"),
         (
-            "(flags, on) &&= true",
+            "(flags, on) ^= true",
             "E0107",
             "(flags",
             "compound assignment",
         ),
-        (
-            "var late: Int?\n    late ??= 1",
-            "E0327",
-            "late ??=",
-            "late",
-        ),
-        (
-            "let late: Int\n    on &&= if flags > 0 { late = 1; true } else { late = 2; false }\n    print(late)",
-            "E0327",
-            "late)",
-            "late",
-        ),
+        ("var late: Int\n    late |= 1", "E0327", "late |=", "late"),
         (
             "let late: Int\n    let also = on && (if flags > 0 { late = 1; true } else { late = 2; false })\n    print(f\"{also} {late}\")",
             "E0327",
@@ -405,5 +196,28 @@ fn operands_and_places_must_fit_the_operator() {
         ),
     ] {
         refused(body, code, marked, message);
+    }
+}
+
+/// These operators can skip their right side, and an assignment always stores.
+#[test]
+fn a_lazy_operator_has_no_assignment() {
+    for (body, marked, help) in [
+        (
+            "name ??= \"a\"",
+            "??=",
+            "write `if name == nil { name = ... }`",
+        ),
+        (
+            "rooms[\"a\"] ??= []",
+            "??=",
+            "write `if rooms[\"a\"] == nil { rooms[\"a\"] = ... }`",
+        ),
+        ("on &&= flags > 1", "&&=", "write `on = on && ...`"),
+        ("on ||= flags > 1", "||=", "write `on = on || ...`"),
+        ("on = on ||= true", "||=", "write `on = on || ...`"),
+    ] {
+        refused(body, "E0107", marked, help);
+        refused(body, "E0107", marked, "might not evaluate or store");
     }
 }

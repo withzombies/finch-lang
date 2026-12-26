@@ -269,7 +269,6 @@ fn endless_recursion_needs_every_path_to_call_again() {
         "func f(_ n: Int) -> Int { if n == 0 { return 0 }  return f(n - 1) + 1 }",
         "func f(_ n: Int) -> Int { if n == 0 { 0 } else { f(n - 1) } }",
         "func f(_ n: Int) -> Bool { n == 0 || f(n - 1) }",
-        "func f(_ n: Int) -> Bool { var done = n == 0  done ||= f(n - 1)  return done }",
         "func f(_ n: Int) { guard n > 0 else { return }  f(n - 1) }",
         "func f(_ n: Int) { for i in 0..<n { f(i) } }",
         "func f(_ n: Int) { while n > 3 { f(n - 1) } }",

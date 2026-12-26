@@ -82,7 +82,7 @@ impl<'src> Parser<'src> {
                 self.wrap_node(q_span, bag);
                 let span = ty.span.merge_or_self(q_span);
                 ty = self.type_expr(TypeKind::Optional(Box::new(ty)), span);
-            } else if let Some(qq_span) = self.eat_double_question() {
+            } else if let Some(qq_span) = self.eat(&TokenKind::QuestionQuestion) {
                 self.wrap_node(qq_span, bag);
                 self.wrap_node(qq_span, bag);
                 // Longest-match lexes `??` as QuestionQuestion; in type position

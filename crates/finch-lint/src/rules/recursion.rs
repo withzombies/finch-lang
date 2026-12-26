@@ -200,10 +200,9 @@ impl<'a> Paths<'a> {
                 self.maybe_expr(init.as_ref())
             }
             HirStmtKind::ParLet { init, .. } => self.expr(init),
-            HirStmtKind::Assign { target, op, value } => self.target(target).then(|| {
-                let end = self.expr(value);
-                if op.is_lazy() { end.maybe() } else { end }
-            }),
+            HirStmtKind::Assign { target, value, .. } => {
+                self.target(target).then(|| self.expr(value))
+            }
             HirStmtKind::Return(value) => self.maybe_expr(value.as_ref()).then(|| End::LEAVES),
             HirStmtKind::Break | HirStmtKind::Continue => End::LEAVES,
             HirStmtKind::Guard {

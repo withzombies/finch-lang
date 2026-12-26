@@ -165,7 +165,7 @@ func pgEndCopy(_ s: connections.WireStream, extended: Bool) -> Bool {
     guard case let .ok((tag, _)) = readBackendMessage(s) else { return false }
     var isRight = tag == 102
     // The server has skipped the Sync that came before the data.
-    if extended, case let .ok((next, _)) = readBackendMessage(s) { isRight &&= next == 83 }
+    if extended, case let .ok((next, _)) = readBackendMessage(s) { isRight = isRight && next == 83 }
     pgSendError(s, code: "57014", msg: "COPY from stdin failed")
     pgSendReady(s, status: pgIdle)
     return isRight

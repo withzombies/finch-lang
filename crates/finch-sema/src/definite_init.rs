@@ -211,8 +211,7 @@ pub(crate) fn statement_diverges(stmt: &HirStmt) -> bool {
         HirStmtKind::Let { init, .. } | HirStmtKind::Var { init, .. } => {
             init.as_ref().is_some_and(|expr| expr.ty.is_never())
         }
-        HirStmtKind::Assign { op, value, .. } => value.ty.is_never() && !op.is_lazy(),
-        HirStmtKind::Expr(value) => value.ty.is_never(),
+        HirStmtKind::Assign { value, .. } | HirStmtKind::Expr(value) => value.ty.is_never(),
         HirStmtKind::While { conditions, body } => {
             matches!(
                 conditions.as_slice(),
@@ -318,7 +317,6 @@ impl<'a> InitChecker<'a> {
                 if is_compound {
                     self.check_assign_target_read(target, stmt.span, state);
                 }
-                let skipped = op.is_lazy().then(|| state.clone());
                 self.check_expr(value, state);
                 if !diverges {
                     self.check_assign_target_write(target, stmt.span, state);
@@ -328,9 +326,6 @@ impl<'a> InitChecker<'a> {
                     {
                         state.completed.insert(stmt.span);
                     }
-                }
-                if let Some(skipped) = skipped {
-                    self.join_skipped(value, state, &skipped);
                 }
             }
             HirStmtKind::Return(opt_expr) => {
@@ -467,7 +462,7 @@ impl<'a> InitChecker<'a> {
         FlowState::join(a, b, &mut self.self_builds)
     }
 
-    /// `&&`, `||`, `??` and their assignments can skip `value`.
+    /// `&&`, `||` and `??` can skip `value`.
     fn join_skipped(&mut self, value: &HirExpr, state: &mut FlowState, skipped: &FlowState) {
         state.reachable &= !value.ty.is_never();
         *state = self.join(state, skipped);

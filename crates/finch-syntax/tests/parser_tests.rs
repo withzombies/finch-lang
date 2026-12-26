@@ -1807,23 +1807,25 @@ fn every_operator_has_its_assignment() {
             },
             _ => continue,
         };
-        let other_result = matches!(
-            binary,
-            BinaryOp::Eq
-                | BinaryOp::Ne
-                | BinaryOp::Lt
-                | BinaryOp::Le
-                | BinaryOp::Gt
-                | BinaryOp::Ge
-                | BinaryOp::RangeHalfOpen
-                | BinaryOp::RangeClosed
-        );
+        // A comparison has another type and a lazy operator can skip `b`.
+        let has_none = binary.is_lazy()
+            || matches!(
+                binary,
+                BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::RangeHalfOpen
+                    | BinaryOp::RangeClosed
+            );
         let assignment = match statement(&format!("func f() {{ a {text}= b }}")) {
             Some(StmtKind::Assign { op, .. }) => op.binary(),
             _ => None,
         };
-        assert_eq!(assignment, (!other_result).then_some(binary), "`{text}=`");
-        if other_result {
+        assert_eq!(assignment, (!has_none).then_some(binary), "`{text}=`");
+        if has_none {
             continue;
         }
         let kinds: Vec<_> = PunctKind::ALL
@@ -1838,7 +1840,7 @@ fn every_operator_has_its_assignment() {
         assert!(is_trailing_continuation(kind), "`{text}=`");
         assignments.push(AssignOp::from_token(kind));
     }
-    assert_eq!(assignments.len(), 16);
+    assert_eq!(assignments.len(), 13);
     assert!(assignments.iter().all(Option::is_some));
 }
 
@@ -1883,11 +1885,9 @@ fn a_type_can_touch_the_equals_sign_of_its_default() {
         ("x >>= y", BinaryOp::Shr),
         ("x>>=y", BinaryOp::Shr),
         ("x[i<j]>>=y", BinaryOp::Shr),
-        ("x??=y", BinaryOp::Coalesce),
         ("x&=y", BinaryOp::BitAnd),
         ("x&=-y", BinaryOp::BitAnd),
         ("x&-=y", BinaryOp::WrapSub),
-        ("x ||= { y }()", BinaryOp::Or),
     ] {
         let ast = parse_ok(&format!("func f() {{ {statement} }}"));
         let DeclKind::Func(func) = &ast.decls[0].kind else {

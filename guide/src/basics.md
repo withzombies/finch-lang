@@ -205,7 +205,7 @@ Integer types also support bitwise operators: `&` (AND), `|` (OR), `^` (XOR), `~
 
 ### Assignments with an operator
 
-If the result of `a op b` can be stored in `a`, then `a op= b` does so. It
+The arithmetic, wrapping and bitwise operators have an assignment. `a op= b`
 means `a = a op b` and evaluates the place on the left once.
 
 | Group | Assignments |
@@ -213,8 +213,6 @@ means `a = a op b` and evaluates the place on the left once.
 | Arithmetic | `+=` `-=` `*=` `/=` `%=` |
 | Wrapping | `&+=` `&-=` `&*=` |
 | Bits | `&=` `\|=` `^=` `<<=` `>>=` |
-| Logic | `&&=` `\|\|=` |
-| Default | [`??=`](enums-and-matching.md#storing-a-default-with-) |
 
 ```finch
 var flags: UInt8 = 0b0001
@@ -229,8 +227,11 @@ hash &*= 0x0100_0000_01b3
 assert(hash == 0xaf63_dc4c_8601_ec8c)
 ```
 
-`&&=` and `||=` evaluate the right side only if it can change the result, as
-`&&` and `||` do.
+Comparisons and ranges have no assignment, because their result has another
+type than their operands. `<=` and `>=` compare.
+
+`&&`, `||` and `??` have none either. They can skip their right side, while
+an assignment always evaluates and stores it. Write what happens:
 
 ```finch
 func asks(_ name: String) -> Bool {
@@ -240,14 +241,15 @@ func asks(_ name: String) -> Bool {
 
 func main() {
     var open = false
-    open ||= asks("the door")
-    open ||= asks("the window")   // not called
+    open = open || asks("the door")
+    open = open || asks("the window")   // not called
     assert(open)
+
+    var title: String? = nil
+    if title == nil { title = .some("Finches") }
+    assert(title == .some("Finches"))
 }
 ```
-
-Comparisons and ranges have no assignment, because their result has another
-type than their operands. `<=` and `>=` compare.
 
 **Reject** an operand of another type. The error `E0371` is at `true`:
 
@@ -265,8 +267,19 @@ the assignment:
 ```finch,compile_fail
 func main() {
     var ready = true
-    ready &= false   // write `&&=`
+    ready &= false   // write `ready = ready && false`
     print(ready)
+}
+```
+
+**Reject** an assignment that could skip its right side. The error `E0107` is
+at the operator:
+
+```finch,compile_fail
+func main() {
+    var title: String? = nil
+    title ??= .some("Finches")
+    print(title ?? "")
 }
 ```
 

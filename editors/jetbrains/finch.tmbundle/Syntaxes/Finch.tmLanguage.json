@@ -529,7 +529,7 @@
         },
         {
           "name": "keyword.operator.assignment.compound.finch",
-          "match": "(?:&[+\\-*]|<<|>>|\\?\\?|&&|\\|\\||[+\\-*/%&|^])="
+          "match": "(?:&[+\\-*]|<<|>>|[+\\-*/%&|^])="
         },
         {
           "name": "keyword.operator.arithmetic.wrapping.finch",

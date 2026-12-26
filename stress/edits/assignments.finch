@@ -5,14 +5,11 @@ func order(_ seat: Seat, _ names: [Int: [Int]]) -> Bool {
     var names = names
     let box: Array<Array<Int>>= [[1]]
     let last: Int??= nil
-    seat.guest ??= "Ada"
+    if seat.guest == nil { seat.guest = .some("Ada") }
     seat.bits &+= 3
     seat.bits |= 1 << 2
     seat.bits >>= 1
-    names[box[0][0]] ??= [2]
-    var ready = seat.bits <= 3
-    ready &&= last == nil
-    ready ||= names.isEmpty
-    return ready
+    names[box[0][0]] = names[box[0][0]] ?? [2]
+    return seat.bits <= 3 && last == nil || names.isEmpty
 }
 func main() { print(order(Seat(guest: nil, bits: 1), [:])) }

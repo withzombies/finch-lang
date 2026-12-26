@@ -1214,11 +1214,10 @@ fn smoke_lex_multiline_string_indentation_stripping() {
 
 /// 36. Wrapping ops `&+`, `&-`, `&*` disambiguate cleanly from `&` and `&&`.
 fn smoke_lex_wrapping_and_amp_operators() {
-    const OPS: [(&str, TokenKind); 10] = [
+    const OPS: [(&str, TokenKind); 9] = [
         ("&+=", TokenKind::AmpPlusEq),
         ("&-=", TokenKind::AmpMinusEq),
         ("&*=", TokenKind::AmpStarEq),
-        ("&&=", TokenKind::AmpAmpEq),
         ("&=", TokenKind::AmpEq),
         ("&+", TokenKind::AmpPlus),
         ("&-", TokenKind::AmpMinus),
@@ -1367,9 +1366,7 @@ fn smoke_lex_arrows_comparisons_and_shifts() {
 
 /// 40. Compound assignments and bitwise/logical punctuation (`+=`, `-=`, `*=`, `/=`, `%=`, `||`, `|`, `^`, `~`, `!`).
 fn smoke_lex_compound_assignments_and_pipes() {
-    const OPS: [(&str, TokenKind); 14] = [
-        ("??=", TokenKind::QuestionQuestionEq),
-        ("||=", TokenKind::PipePipeEq),
+    const OPS: [(&str, TokenKind); 12] = [
         ("|=", TokenKind::PipeEq),
         ("^=", TokenKind::CaretEq),
         ("+=", TokenKind::PlusEq),

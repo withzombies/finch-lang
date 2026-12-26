@@ -81,7 +81,6 @@ impl<'a> Checker<'a> {
                 state.bind(*local, roots);
             }
             HirStmtKind::Assign { target, op, value } => {
-                let skipped = op.is_lazy().then(|| state.clone());
                 let owning_field = self.func.kind == FuncKind::Init
                     && matches!(target,
                     HirAssignTarget::Field { receiver, is_class_field: true, .. }
@@ -106,9 +105,6 @@ impl<'a> Checker<'a> {
                 self.assign(target, *op, &roots, stmt.span, state);
                 if same_actor && let HirAssignTarget::Local(id) = target {
                     state.turn_names.insert(*id);
-                }
-                if let Some(skipped) = skipped {
-                    *state = std::mem::take(state).join(skipped);
                 }
             }
             HirStmtKind::Return(value) => {

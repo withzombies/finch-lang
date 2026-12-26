@@ -57,6 +57,10 @@ impl<'src> Parser<'src> {
             }
 
             let operator = self.bump().span;
+            if op.is_lazy() && self.at(&TokenKind::Eq) && !self.cur_has_leading_whitespace() {
+                lhs = self.refuse_lazy_assignment(op, lhs, operator, bag);
+                break;
+            }
             let rhs = self.parse_expr_bp(r_bp, bag);
             self.wrap_node(operator, bag);
             let span = lhs.span.merge_or_self(rhs.span);
@@ -71,6 +75,33 @@ impl<'src> Parser<'src> {
         }
 
         lhs
+    }
+
+    /// `x ??= y` from other languages. Its store would depend on `x`, which
+    /// an assignment must not hide.
+    fn refuse_lazy_assignment(
+        &mut self,
+        op: BinaryOp,
+        place: Expr,
+        operator: Span,
+        bag: &mut DiagnosticBag,
+    ) -> Expr {
+        let operator = operator.merge_or_self(self.bump().span);
+        let name = self.source_slice(place.span);
+        let (text, help) = match op {
+            BinaryOp::Coalesce => ("??", format!("write `if {name} == nil {{ {name} = ... }}`")),
+            BinaryOp::And => ("&&", format!("write `{name} = {name} && ...`")),
+            _ => ("||", format!("write `{name} = {name} || ...`")),
+        };
+        bag.emit(
+            Diagnostic::error(format!("`{text}` has no assignment `{text}=`"))
+                .with_code("E0107")
+                .with_primary_label(operator, "this might not evaluate or store the right side")
+                .with_help(help),
+        );
+        let value = self.parse_expr(bag);
+        let span = place.span.merge_or_self(value.span);
+        self.expr(ExprKind::Error, span)
     }
 
     fn parse_prefix(&mut self, bag: &mut DiagnosticBag) -> Expr {

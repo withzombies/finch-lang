@@ -322,30 +322,22 @@ Not done: the comparison of the machine code for `Int` and `Float64` before and 
 
 ## Assignments for every operator
 
-Accepted by Ryan on 26 December 2026. *Done.*
+Accepted by Ryan on 26 December 2026, and narrowed on the same day to the operators that always evaluate both sides. *Done.*
 
-**The rule:** if `a op b` can be stored in `a`, then `a op= b` exists and means `a = a op b`. The place on the left is evaluated once.
+**The rule:** if `a op b` always evaluates both sides and its result can be stored in `a`, then `a op= b` exists and means `a = a op b`. The place on the left is evaluated once.
 
-| Group | Today | New |
+| Group | Before | New |
 | --- | --- | --- |
 | Arithmetic | `+=` `-=` `*=` `/=` `%=` | |
 | Wrapping | | `&+=` `&-=` `&*=` |
 | Bits | | `&=` `\|=` `^=` `<<=` `>>=` |
-| Default | | `??=` |
-| Logic | | `&&=` `\|\|=` |
 
-- **`??=`, `&&=` and `\|\|=` evaluate the right side only if it is needed,** as `??`, `&&` and `\|\|` do. `rooms[name] ??= []` is `rooms[name] = rooms[name] ?? []`: the entry exists afterwards.
+- **`??`, `&&` and `||` have none.** They can skip their right side. `x ??= y` would then not evaluate `y` and store nothing, although it looks like an assignment. Ryan: "im not a huge fan of assignments when an operation could short circuit". They were built and taken out before they reached `main`. The compiler recognizes them and says what to write (`E0107`): `if x == nil { x = ... }`, `ready = ready && ...`.
 - **Comparisons and ranges have none.** `a < b` gives a `Bool` and `a..<b` a range, so the result has another type than `a`. `<=` and `>=` stay comparisons.
-- **The compiler has one table** from the assignment to its operator, and the rest follows from the operator. A new operator gets its assignment with one line. A test goes through all operators, so none is forgotten.
-- **To watch:** `>>=` after a type with two closing brackets, as in `let x: Box<Box<Int>>= y`, and `??=` after an optional of an optional. The parser already splits `>>` there and has to do the same for these.
-
-What was built differs from this text, or adds to it, in these points:
-
-- **`x ??= y` on an optional stores `.some(y)`.** Read strictly, the rule excludes it: `x ?? y` is a `T`, and Finch does not store a `T` in a `T?`. Only a dictionary entry would be left, because reading one gives an optional and storing one does not. The value after `??=` has the type that it has after `??`.
-- **A store that changes nothing does not happen.** If the entry exists, `rooms[name] ??= []` hashes the key once and leaves the dictionary alone.
-- **A dictionary entry has no other assignment,** as before. It reads as an optional.
-- **`Box<Int>= y` is accepted as well,** and `finch fmt` writes a space there.
-- **The right side of `&&`, `||` and `??` can be skipped, and the check for variables without a value did not know that.** It accepted `on && (if a { late = 1; true } else { late = 2; false })` as a certain assignment of `late`. It now refuses to read `late` afterwards, for these operators and for their assignments.
+- **The compiler has one table** from the assignment to its operator, and the rest follows from the operator.
+- **A dictionary entry has no such assignment,** as before. It reads as an optional.
+- **`>>=` after a type with two closing brackets** ends the type, as in `let x: Box<Box<Int>>= y`. `Box<Int>= y` is accepted as well, and `finch fmt` writes a space there.
+- **The right side of `&&`, `||` and `??` can be skipped, and the check for variables without a value did not know that.** It accepted `on && (if a { late = 1; true } else { late = 2; false })` as a certain assignment of `late`. It now refuses to read `late` afterwards.
 
 ## Unresolved questions
 
@@ -355,7 +347,7 @@ What was built differs from this text, or adds to it, in these points:
 - **101.** **No mixed forms at first, so `wait.scaled(by: 3)` and not `wait * 3`, and no `end - start` that gives a duration?** **Answered:** "yes for now, revisit later". If they are missed, two closed traits can follow: one for a type times its one kind of factor, one for a point and its distance. Every other language with operators allows these.
 - **102.** **Only structs, only in the module of the type, and no waiting in the methods?** **Answered:** yes, "struct only". The reasons are under rule 5.
 - **103.** **Do `Int` and `Float64` implement the traits, and does `bignum.NumericRing` go, with `add` renamed to `adding`?** **Answered:** yes, "there are no existing programs".
-- **139.** **Should the bit and wrapping operators get their assignments?** **Answered** on 26 December 2026: every operator should. "All operations that are some symbol followed by an equals should exist as the updated replacement shorthand version." See [assignments for every operator](#assignments-for-every-operator). Built.
+- **139.** **Should the bit and wrapping operators get their assignments?** **Answered** on 26 December 2026: every operator should. "All operations that are some symbol followed by an equals should exist as the updated replacement shorthand version." See [assignments for every operator](#assignments-for-every-operator). Built. Narrowed on the same day: not for `??`, `&&` and `||`, which can skip their right side.
 
 ## Future possibilities
 

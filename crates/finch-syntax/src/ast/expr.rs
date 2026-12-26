@@ -65,26 +65,24 @@ impl BinaryOp {
     }
 }
 
-/// Assignment and compound assignment operators.
+/// Assignment and compound assignment operators. The lazy operators have none:
+/// an assignment always stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AssignOp {
-    Assign,         // =
-    AddAssign,      // +=
-    SubAssign,      // -=
-    MulAssign,      // *=
-    DivAssign,      // /=
-    RemAssign,      // %=
-    WrapAddAssign,  // &+=
-    WrapSubAssign,  // &-=
-    WrapMulAssign,  // &*=
-    BitAndAssign,   // &=
-    BitOrAssign,    // |=
-    BitXorAssign,   // ^=
-    ShlAssign,      // <<=
-    ShrAssign,      // >>=
-    CoalesceAssign, // ??=
-    AndAssign,      // &&=
-    OrAssign,       // ||=
+    Assign,        // =
+    AddAssign,     // +=
+    SubAssign,     // -=
+    MulAssign,     // *=
+    DivAssign,     // /=
+    RemAssign,     // %=
+    WrapAddAssign, // &+=
+    WrapSubAssign, // &-=
+    WrapMulAssign, // &*=
+    BitAndAssign,  // &=
+    BitOrAssign,   // |=
+    BitXorAssign,  // ^=
+    ShlAssign,     // <<=
+    ShrAssign,     // >>=
 }
 
 impl AssignOp {
@@ -105,15 +103,7 @@ impl AssignOp {
             Self::BitXorAssign => Some(BinaryOp::BitXor),
             Self::ShlAssign => Some(BinaryOp::Shl),
             Self::ShrAssign => Some(BinaryOp::Shr),
-            Self::CoalesceAssign => Some(BinaryOp::Coalesce),
-            Self::AndAssign => Some(BinaryOp::And),
-            Self::OrAssign => Some(BinaryOp::Or),
         }
-    }
-
-    /// Whether the store and the value depend on the old value.
-    pub fn is_lazy(self) -> bool {
-        self.binary().is_some_and(BinaryOp::is_lazy)
     }
 
     /// Its spelling, such as `+=`.
@@ -142,9 +132,6 @@ impl AssignOp {
             TokenKind::CaretEq => Self::BitXorAssign,
             TokenKind::LtLtEq => Self::ShlAssign,
             TokenKind::GtGtEq => Self::ShrAssign,
-            TokenKind::QuestionQuestionEq => Self::CoalesceAssign,
-            TokenKind::AmpAmpEq => Self::AndAssign,
-            TokenKind::PipePipeEq => Self::OrAssign,
             _ => return None,
         })
     }

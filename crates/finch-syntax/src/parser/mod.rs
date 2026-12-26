@@ -425,7 +425,7 @@ impl<'src> Parser<'src> {
             TokenKind::GtGtEq => TokenKind::GtEq,
             _ => return None,
         };
-        Some(self.split_token(1, rest))
+        Some(self.split_token(rest))
     }
 
     /// Whether the current token closes a generic list.
@@ -436,19 +436,11 @@ impl<'src> Parser<'src> {
         )
     }
 
-    /// Consumes a `??` that ends a type, also at the start of `??=`.
-    pub(crate) fn eat_double_question(&mut self) -> Option<Span> {
-        if self.at(&TokenKind::QuestionQuestionEq) {
-            return Some(self.split_token(2, TokenKind::Eq));
-        }
-        self.eat(&TokenKind::QuestionQuestion)
-    }
-
-    /// Consumes `len` bytes of an operator and leaves `rest` as the current
+    /// Consumes the first byte of an operator and leaves `rest` as the current
     /// token. The lexer cannot know that `Box<Box<Int>>= y` ends a type.
-    fn split_token(&mut self, len: u32, rest: TokenKind) -> Span {
+    fn split_token(&mut self, rest: TokenKind) -> Span {
         let full = self.bump().span;
-        let mid = BytePos(full.start.0.saturating_add(len).min(full.end.0));
+        let mid = BytePos(full.start.0.saturating_add(1).min(full.end.0));
         if rest == TokenKind::Eq {
             self.split_equals.push(mid);
         }

@@ -181,39 +181,36 @@ pub enum TokenKind {
     DocComment(String),
 
     // Multi-character operators & punctuation (longest-match)
-    QuestionDot,        // ?.
-    QuestionQuestion,   // ??
-    AmpPlus,            // &+
-    AmpMinus,           // &-
-    AmpStar,            // &*
-    DotDotLt,           // ..<
-    DotDotDot,          // ...
-    Arrow,              // ->
-    FatArrow,           // =>
-    PlusEq,             // +=
-    MinusEq,            // -=
-    StarEq,             // *=
-    SlashEq,            // /=
-    PercentEq,          // %=
-    AmpPlusEq,          // &+=
-    AmpMinusEq,         // &-=
-    AmpStarEq,          // &*=
-    AmpEq,              // &=
-    PipeEq,             // |=
-    CaretEq,            // ^=
-    LtLtEq,             // <<=
-    GtGtEq,             // >>=
-    QuestionQuestionEq, // ??=
-    AmpAmpEq,           // &&=
-    PipePipeEq,         // ||=
-    EqEq,               // ==
-    BangEq,             // !=
-    LtEq,               // <=
-    GtEq,               // >=
-    AmpAmp,             // &&
-    PipePipe,           // ||
-    LtLt,               // <<
-    GtGt,               // >>
+    QuestionDot,      // ?.
+    QuestionQuestion, // ??
+    AmpPlus,          // &+
+    AmpMinus,         // &-
+    AmpStar,          // &*
+    DotDotLt,         // ..<
+    DotDotDot,        // ...
+    Arrow,            // ->
+    FatArrow,         // =>
+    PlusEq,           // +=
+    MinusEq,          // -=
+    StarEq,           // *=
+    SlashEq,          // /=
+    PercentEq,        // %=
+    AmpPlusEq,        // &+=
+    AmpMinusEq,       // &-=
+    AmpStarEq,        // &*=
+    AmpEq,            // &=
+    PipeEq,           // |=
+    CaretEq,          // ^=
+    LtLtEq,           // <<=
+    GtGtEq,           // >>=
+    EqEq,             // ==
+    BangEq,           // !=
+    LtEq,             // <=
+    GtEq,             // >=
+    AmpAmp,           // &&
+    PipePipe,         // ||
+    LtLt,             // <<
+    GtGt,             // >>
 
     // Single-character operators & punctuation
     Question, // ?
@@ -328,9 +325,6 @@ punctuation! {
     AmpStarEq = b'&' b'*' b'=',
     LtLtEq = b'<' b'<' b'=',
     GtGtEq = b'>' b'>' b'=',
-    QuestionQuestionEq = b'?' b'?' b'=',
-    AmpAmpEq = b'&' b'&' b'=',
-    PipePipeEq = b'|' b'|' b'=',
     QuestionDot = b'?' b'.',
     QuestionQuestion = b'?' b'?',
     AmpPlus = b'&' b'+',
@@ -422,9 +416,6 @@ impl TokenKind {
             Self::CaretEq => "`^=`",
             Self::LtLtEq => "`<<=`",
             Self::GtGtEq => "`>>=`",
-            Self::QuestionQuestionEq => "`??=`",
-            Self::AmpAmpEq => "`&&=`",
-            Self::PipePipeEq => "`||=`",
             Self::EqEq => "`==`",
             Self::BangEq => "`!=`",
             Self::LtEq => "`<=`",
