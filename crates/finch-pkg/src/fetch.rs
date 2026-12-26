@@ -252,6 +252,8 @@ pub(crate) struct LeftOut {
     pub(crate) large: Vec<String>,
     /// What the hash covers and no file has.
     pub(crate) recorded: Vec<Recorded>,
+    /// Files of an archive that hold attributes of macOS for other files.
+    pub(crate) attributes: Vec<String>,
 }
 
 impl LeftOut {

@@ -302,7 +302,9 @@ What was run on 26 December 2026, on macOS arm64:
 | An archive over https | Run by hand against a public host: a download through a redirect, and an address that does not exist |
 | Hostile archives | Run as tests of the reader: `..`, a path from the root, names that differ in capital letters, a file under a file, a link, a hard link, a damaged header, the size limit with a small number, two top folders. **Open:** a real file of 10 GB behind a small download |
 | A machine without `curl`, a redirect to `http`, a server that wants a credential | **Open** |
-| Linux arm64 and x64 | **Open** |
+| An archive made by the `tar` of macOS | Run by hand and as a test of the reader. It has a file `._name` beside each file with attributes. Finch knows them by their first four bytes, leaves them out and says so. Found by the `wisps` session |
+| Linux arm64 | Run on 26 December 2026 at `e79c15fb`: the 20 unit tests and 38 source tests of `finch-pkg` pass |
+| Linux x64 | **Open** |
 - A library with a `branch` source: a project builds with it, and `finch publish` refuses it with the line to write.
 - The guide's chapter on packages, and `finch new`, which should write nothing that the publish check refuses.
 

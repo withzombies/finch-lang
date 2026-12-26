@@ -317,11 +317,9 @@ impl ProjectSources {
             let taken = named.get(other).map(|(first, _)| first);
             let twice = stands_for.get(other).and_then(|own| named.get(own));
             if let Some(first) = taken.or(twice.map(|(first, _)| first)) {
-                return Err(SourceError::SameAddress {
-                    first: first.clone(),
-                    second: name.clone(),
-                    address: other.to_owned(),
-                });
+                return Err(SourceError::Failed(format!(
+                    "`[sources.{name}]` replaces {other}, and `[sources.{first}]` is that repository too. A program has one copy of each repository\n  = help: keep one entry. To use a fork, change `git` in `[sources.{first}]` to the fork and put `replaces = \"{other}\"` there"
+                )));
             }
             stands_for.insert(other.to_owned(), spec.address().to_owned());
         }

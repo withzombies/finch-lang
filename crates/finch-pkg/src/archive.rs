@@ -23,6 +23,10 @@ const LIMIT: u64 = 500 * 1024 * 1024;
 
 const BLOCK: usize = 512;
 
+/// The first bytes of an AppleDouble file, which holds the attributes that
+/// macOS keeps for another file.
+const APPLE_DOUBLE: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
+
 /// Downloads and unpacks the archive at `url` into the store, unless the
 /// files are not those that `expected` names.
 pub(crate) fn fetch(url: &str, expected: Option<&str>) -> Result<Fetched, String> {
@@ -42,7 +46,29 @@ pub(crate) fn fetch(url: &str, expected: Option<&str>) -> Result<Fetched, String
     let unzipped = flate2::read::GzDecoder::new(BufReader::new(archive));
     let mut left_out =
         unpack(unzipped, &files, LIMIT).map_err(|why| format!("cannot use {url}\n{why}"))?;
+    if !left_out.attributes.is_empty() {
+        eprintln!(
+            "note: {} files of {url} hold attributes of macOS, such as `{}`. They are left out, as if the archive did not have them",
+            left_out.attributes.len(),
+            left_out.attributes.first().map_or("", String::as_str)
+        );
+    }
     let root = without_top_folder(&files, &mut left_out);
+    if !root.join("finch.toml").is_file() {
+        let mut top: Vec<String> = fs::read_dir(&root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        top.sort();
+        let more = if top.len() > 8 { ", ..." } else { "" };
+        top.truncate(8);
+        return Err(format!(
+            "the archive {url} has no finch.toml at its top, so it has no Finch packages\n  = note: at its top it has: {}{more}\n  = help: an archive has the files of a repository, in one folder or in none",
+            top.join(", ")
+        ));
+    }
     if !left_out.recorded.is_empty() {
         let text = record_text(&left_out.recorded);
         fs::write(record_path(&root), text).map_err(problem("write a file"))?;
@@ -334,6 +360,19 @@ fn unpack(mut archive: impl Read, folder: &Path, limit: u64) -> Result<LeftOut, 
                 ));
             }
         }
+        // The `tar` of macOS stores the attributes of `x` in a file `._x`
+        // beside it. Such a file is known by its first bytes, not its name.
+        let base = path.rsplit('/').next().unwrap_or(&path);
+        let mut start = Vec::new();
+        if base.starts_with("._") {
+            let read = (&mut archive).take(size.min(4)).read_to_end(&mut start);
+            read.map_err(cannot)?;
+            if start == APPLE_DOUBLE {
+                skip_rest(&mut archive, size, 4)?;
+                left_out.attributes.push(path);
+                continue;
+            }
+        }
         same_name(&mut seen, &path)?;
         total = total.saturating_add(size);
         if total > limit {
@@ -355,8 +394,10 @@ fn unpack(mut archive: impl Read, folder: &Path, limit: u64) -> Result<LeftOut, 
             .open(&target)
             .map_err(failed)?;
         let mut file = Written::new(file);
-        let copied = io::copy(&mut (&mut archive).take(size), &mut file).map_err(failed)?;
-        if copied != size {
+        file.write_all(&start).map_err(failed)?;
+        let rest = size - start.len() as u64;
+        let copied = io::copy(&mut (&mut archive).take(rest), &mut file).map_err(failed)?;
+        if copied != rest {
             return Err("the archive ends in the middle of a file".to_owned());
         }
         file.flush().map_err(failed)?;
@@ -366,6 +407,13 @@ fn unpack(mut archive: impl Read, folder: &Path, limit: u64) -> Result<LeftOut, 
         skip_padding(&mut archive, size)?;
     }
     Ok(left_out)
+}
+
+/// Skips an entry of which `read` bytes were taken already.
+fn skip_rest(archive: &mut impl Read, size: u64, read: u64) -> Result<(), String> {
+    let skipped = io::copy(&mut archive.by_ref().take(size - read), &mut io::sink());
+    skipped.map_err(|error| format!("cannot read the archive: {error}"))?;
+    skip_padding(archive, size)
 }
 
 fn skip(archive: &mut impl Read, size: u64) -> Result<(), String> {
@@ -593,6 +641,26 @@ mod tests {
                 folder.path()
             );
         }
+    }
+
+    #[test]
+    fn attribute_files_of_macos_are_left_out() {
+        let attributes = [&APPLE_DOUBLE[..], b"\0\0Mac OS X"].concat();
+        let apple = |name: &str| entry(name, b'0', "0000644", &attributes, "");
+        let (folder, mut left_out) = unpacked(&[
+            apple("._top"),
+            file("top/finch.toml", ""),
+            apple("top/._finch.toml"),
+            // A file of the source that only has such a name stays.
+            file("top/._notes", "ours"),
+            file("top/._x", ""),
+        ])
+        .unwrap();
+        assert_eq!(left_out.attributes, ["._top", "top/._finch.toml"]);
+        let root = without_top_folder(folder.path(), &mut left_out);
+        assert_eq!(root, folder.path().join("top"));
+        assert_eq!(fs::read_to_string(root.join("._notes")).unwrap(), "ours");
+        assert!(root.join("._x").is_file() && !root.join("._finch.toml").exists());
     }
 
     #[test]

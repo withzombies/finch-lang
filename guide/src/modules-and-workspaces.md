@@ -343,6 +343,9 @@ fork. `finch fetch` notes which packages were written for another release.
 Only the project that is built can say this: `replaces` in a library has no
 effect, and `finch publish` refuses it.
 
+A project has one entry for a repository. If `[sources.feathers]` names the
+original already, change its `git` to the fork and add `replaces` there.
+
 ### An archive in place of a repository
 
 A source can also be a `.tar.gz` archive at an `https` or `file` address,
@@ -370,6 +373,8 @@ follows a redirect only to `https`. Finch unpacks the archive itself and
 checks every name first: a path that leads out, a path from the root of the
 disk and two names that differ only in capital letters are refused. Links
 are not made. An archive that unpacks to more than 500 MiB is refused.
+The `tar` of macOS adds a file `._name` beside a file that has attributes.
+Finch knows these by their first bytes and leaves them out, with a note.
 
 Libraries usually name the git repository. A project that wants the archive
 says which repository it stands for, and Finch checks the version in the

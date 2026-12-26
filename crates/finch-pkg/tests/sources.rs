@@ -1797,7 +1797,10 @@ fn a_fork_stands_for_the_repository_that_libraries_name() {
     world.package("app", &both, main);
     world.fails(
         &["check"],
-        &["`[sources.feathers]` and `[sources.mended]` are both"],
+        &[
+            "`[sources.mended]` replaces",
+            "change `git` in `[sources.feathers]` to the fork and put `replaces",
+        ],
     );
     let itself = stands.replace(&git, &fork);
     world.package("app", &format!("{sparrow}{itself}"), main);
@@ -2064,4 +2067,28 @@ fn an_archive_stands_for_a_repository_and_its_mistakes_are_explained() {
     )
     .unwrap();
     world.fails(&["fetch"], &["cannot use file://", "not.tar.gz"]);
+    // An archive without a package names what it has.
+    world.write("loose/README", "x");
+    world.write("loose/src/a.txt", "x");
+    let tar = world.path("loose.tar.gz");
+    let packed = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("czf")
+        .arg(&tar)
+        .args(["-C", world.path("").to_str().unwrap(), "loose"])
+        .status()
+        .unwrap();
+    assert!(packed.success());
+    let loose = format!(
+        "url = \"file://{}\"\n[dependencies]\nfeathers = {{ from = \"feathers\" }}\n",
+        tar.display()
+    );
+    world.package("app", &entry(&loose), "import feathers\nfunc main() {}\n");
+    world.fails(
+        &["fetch"],
+        &[
+            "has no finch.toml at its top",
+            "at its top it has: README, src",
+        ],
+    );
 }
