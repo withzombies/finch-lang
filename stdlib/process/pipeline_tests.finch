@@ -82,7 +82,7 @@ func processPipelineCapturesEveryStatusAndDiagnostic() {
     }
     #expect(out.stdoutTrimmed() == .ok("0"))
     #expect(!out.success() && out.lastStatus.success())
-    #expect(out.stages.count == 2)
+    #require(out.stages.count == 2)
     #expect(!out.stages[0].stderr.isEmpty && out.stages[1].stderr.isEmpty)
     match out.checkOk() {
         case let .err(.stageFailed(i, status, detail)) => {

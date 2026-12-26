@@ -175,7 +175,7 @@ func runSuiteMetadataDirsRenameCopy<F: FileSystem & RootOpener>(_ fsImpl: F, _ r
     // readDir returns sorted entries
     match fsImpl.readDir(nested) {
         case let .ok(entries) => {
-            #expect(entries.count == 2)
+            #require(entries.count == 2)
             #expect(entries[0].name == "data.txt" && entries[0].isFile())
             #expect(entries[1].name == "moved.txt" && entries[1].isFile())
         }
@@ -213,7 +213,7 @@ func runSuiteWalkAndGlob<F: FileSystem>(_ fsImpl: F, _ root: String) {
     match walkIn(fsImpl, root) {
         case let .ok(entries) => {
             // README.md, docs, docs/guide.md, main.finch, src, src/lib.finch, src/net, src/net/http.finch == 8
-            #expect(entries.count == 8)
+            #require(entries.count == 8)
             #expect(entries[0].name == "README.md")
             #expect(entries[1].name == "docs" && entries[1].isDir())
             #expect(entries[2].name == "guide.md" && entries[2].isFile())
@@ -223,7 +223,7 @@ func runSuiteWalkAndGlob<F: FileSystem>(_ fsImpl: F, _ root: String) {
 
     match globIn(fsImpl, root: root, pattern: "**/*.finch") {
         case let .ok(matches) => {
-            #expect(matches.count == 3)
+            #require(matches.count == 3)
             #expect(matches[0].hasSuffix("main.finch"))
             #expect(matches[1].hasSuffix("src/lib.finch"))
             #expect(matches[2].hasSuffix("src/net/http.finch"))
@@ -233,7 +233,7 @@ func runSuiteWalkAndGlob<F: FileSystem>(_ fsImpl: F, _ root: String) {
 
     match globIn(fsImpl, root: root, pattern: "*.finch") {
         case let .ok(matches) => {
-            #expect(matches.count == 1)
+            #require(matches.count == 1)
             #expect(matches[0].hasSuffix("main.finch"))
         }
         case .err(_) => #expect(false)

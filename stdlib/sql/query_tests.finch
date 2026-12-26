@@ -228,7 +228,7 @@ func sqlMockDbScriptsRepliesAndRecordsHistory() {
     #expect(db.execute("DELETE FROM accounts") == .err(.constraint(Violation(sort: .foreignKey, text: "fk"))))
     #expect(db.execute("DROP TABLE x").isErr)
     #expect(db.pendingExpectations() == 0)
-    #expect(db.calls().count == 4)
+    #require(db.calls().count == 4)
     #expect(db.calls()[1].params == [.text("bob")])
     #expect(db.executedSql()[2] == "DELETE FROM accounts")
 }
@@ -241,7 +241,7 @@ func sqlQueryHelpersRowCounts() {
     let all = queryAll(db, "SELECT * FROM many", decodeRow: decodeTestAccount)
     match all {
         case let .ok(items) => {
-            #expect(items.count == 2)
+            #require(items.count == 2)
             #expect(items[1].owner == "b")
         }
         case .err(_) => #expect(false)
@@ -403,7 +403,7 @@ func sqlDecodeRowAndQueryDecoded() {
     let all: Result<[TestCrawlRecord], SqlError> = queryAllDecoded(db, "SELECT * FROM crawl")
     match all {
         case let .ok(items) => {
-            #expect(items.count == 2)
+            #require(items.count == 2)
             #expect(items[0].id == 1)
             #expect(items[1].note == .some("two"))
         }

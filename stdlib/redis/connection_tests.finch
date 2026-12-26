@@ -106,7 +106,7 @@ func testPipeline10CommandsSingleRoundTrip() {
                 // Exactly ONE transport write for all 10 commands!
                 #expect(transport.writes.read() == 1)
                 #expect(transport.bytesWritten.read() > 0)
-                #expect(replies.count == 10)
+                #require(replies.count == 10)
                 #expect(replies[0] == .simpleString("PONG"))
                 #expect(replies[1] == .simpleString("OK"))
                 #expect(replies[2] == .simpleString("OK"))
@@ -154,7 +154,7 @@ func testPipeline10CommandsSingleRoundTrip() {
             ]
             match pool.pipeline(batch) {
                 case let .ok(replies) => {
-                    #expect(replies.count == 10)
+                    #require(replies.count == 10)
                     #expect(replies[5] == .bulkString("0"))
                     #expect(replies[9] == .bulkString("4"))
                 }

@@ -20,7 +20,7 @@ func readReviewAndApplyAnExactEdit() {
     )
     #expect(project.invoke(request, on: allow).isOk)
     #expect(root.readString("hello.finch").ok() == .some("print(\"Finch\")\n"))
-    #expect(allow.prompts.count == 2)
+    #require(allow.prompts.count == 2)
     #expect(allow.prompts[1].contains("🪶"))
     #expect(allow.prompts[1].contains("Finch"))
     #expect(project.invoke(request, on: allow).isErr)

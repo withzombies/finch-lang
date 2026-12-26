@@ -57,7 +57,7 @@ func queueIterableForLoopAndScopedCursor() {
     for item in q {
         seen = seen.appending(item)
     }
-    #expect(seen.count == 4)
+    #require(seen.count == 4)
     #expect(seen[0] == 1 && seen[1] == 2 && seen[2] == 3 && seen[3] == 4)
 
     let strQ = queueEnqueue(queueFrom(["a", "b"]), "c")

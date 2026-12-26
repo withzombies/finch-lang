@@ -165,7 +165,7 @@ func asn1X509Ed25519SubjectPublicKeyInfoRoundTrip() {
     match encodeDer(spki) {
         case let .ok(der) => {
             // Total Ed25519 SPKI DER length is always 44 bytes (0x30 0x2A ...).
-            #expect(der.count == 44)
+            #require(der.count == 44)
             #expect(der[0] == UInt8(48))
             #expect(der[1] == UInt8(42))
             #expect(parseDer(der) == .ok(spki))
@@ -238,7 +238,7 @@ func asn1DerSetCanonicalLexicographicalSorting() {
         case let .ok(der) => {
             match parseDer(der) {
                 case let .ok(.set(items)) => {
-                    #expect(items.count == 3)
+                    #require(items.count == 3)
                     #expect(items[0] == .boolean(true))
                     #expect(items[1] == Asn1Value.fromInt(5))
                     #expect(items[2] == .utf8String("z"))
@@ -306,7 +306,7 @@ func asn1LongDefiniteLengthRoundTrip() {
     let val: Asn1Value = .octetString(payload)
     match encodeDer(val) {
         case let .ok(der) => {
-            #expect(der.count == 203)
+            #require(der.count == 203)
             #expect(der[0] == UInt8(4))
             #expect(der[1] == UInt8(129))
             #expect(der[2] == UInt8(200))
@@ -362,7 +362,7 @@ func asn1SynthesizedCertMetaEncodeDecodeDerRoundTrip() {
     match encodeRecordDer(cert) {
         case let .ok(der) => {
             // Must be valid canonical DER starting with SEQUENCE tag 0x30.
-            #expect(!der.isEmpty)
+            #require(!der.isEmpty)
             #expect(der[0] == UInt8(48))
             #expect(parseDer(der).isOk)
             let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)

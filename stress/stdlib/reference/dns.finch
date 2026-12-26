@@ -25,7 +25,7 @@ func mxResponse() -> [UInt8] {
 @Test
 func separateOwnerAndMailExchangeCompressionPointers() {
     let records = query(mxResponse()).map { answer in answer.records }.unwrapOr([])
-    #expect(records.count == 1)
+    #require(records.count == 1)
     #expect(records[0].data == .mx(10, "mail.Test."))
     #expect(records[0].ttl == 300)
 }

@@ -221,7 +221,7 @@ func logMemorySinkRecordsCountClearAndContains() {
     #expect(!sink.containsMessage("missing"))
 
     let lines = sink.formatAll(using: TextFormatter.compact())
-    #expect(lines.count == 2)
+    #require(lines.count == 2)
     #expect(lines[0] == "INFO [app] boot complete")
     #expect(lines[1] == "WARN [app] slow query ms=420")
 
@@ -241,7 +241,7 @@ func logLoggerMinLevelFilteringAllLevels() {
     logger.error("e")
 
     let recs = sink.records()
-    #expect(recs.count == 2)
+    #require(recs.count == 2)
     #expect(recs[0].level == .warn && recs[0].message == "w")
     #expect(recs[1].level == .error && recs[1].message == "e")
 }
@@ -258,7 +258,7 @@ func logLoggerAllConvenienceMethodsWithAttrs() {
     logger.error("m4", attrs: [Attr.int("i", 4)])
 
     let recs = sink.records()
-    #expect(recs.count == 5)
+    #require(recs.count == 5)
     #expect(recs[0].level == .trace && recs[0].attrs[0] == Attr.int("i", 0))
     #expect(recs[4].level == .error && recs[4].attrs[0] == Attr.int("i", 4))
 }
@@ -278,7 +278,7 @@ func logLoggerImmutableValueBuildersAndContextualInheritance() {
     reqLogger.debug("child debug", attrs: [Attr.int("cents", 999)])
 
     let recs = sink.records()
-    #expect(recs.count == 2)
+    #require(recs.count == 2)
 
     #expect(recs[0].target == "api")
     #expect(recs[0].attrs == [Attr.str("service", "billing")])

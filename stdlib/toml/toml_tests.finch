@@ -60,7 +60,7 @@ func tomlParseArraysMultilineAndTrailingComma() {
             #expect(doc.getArray("empty") == .some([]))
             match doc.getArray("nested") {
                 case let .some(arr) => {
-                    #expect(arr.count == 2)
+                    #require(arr.count == 2)
                     #expect(arr[0] == .array([.integer(1), .integer(2)]))
                     #expect(arr[1] == .array([.string("a"), .string("b")]))
                 }
@@ -124,7 +124,7 @@ func tomlParseCargoLikePackageDependenciesAndBinArrayOfTables() {
                 #expect(false)
                 return
             }
-            #expect(bins.count == 2)
+            #require(bins.count == 2)
             #expect(bins[0].getString("name") == .some("server"))
             #expect(bins[1].getString("name") == .some("cli"))
         }
@@ -155,7 +155,7 @@ func tomlParseNestedTablesAndSubtablesUnderArrayOfTables() {
                 #expect(false)
                 return
             }
-            #expect(products.count == 2)
+            #require(products.count == 2)
             #expect(products[0].getString("name") == .some("Hammer"))
             guard let meta = products[0].get("meta") else {
                 #expect(false)
@@ -230,7 +230,7 @@ func tomlStringifyCanonicalOrderAndRoundTrip() {
                         #expect(false)
                         return
                     }
-                    #expect(items.count == 2)
+                    #require(items.count == 2)
                     #expect(items[0].getInt("id") == .some(1))
                     #expect(items[1].getInt("id") == .some(2))
                 }

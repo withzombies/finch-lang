@@ -416,10 +416,10 @@ func processMockProcessRunnerGenericSwap() {
     #expect(piped == .ok("HELLO FINCH"))
 
     let recorded = mock.recordedCommands()
-    #expect(recorded.count == 1)
+    #require(recorded.count == 1)
     #expect(recorded[0].programName() == "git")
     #expect(recorded[0].arguments().count == 1 && recorded[0].arguments()[0] == "--version")
-    #expect(mock.recordedPipelines().count == 1)
+    #require(mock.recordedPipelines().count == 1)
     #expect(mock.recordedPipelines()[0].count == 2)
 
     // Same generic function works seamlessly with real OsProcessRunner!

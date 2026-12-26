@@ -1785,8 +1785,8 @@ func testStrings() {
         "harness must call testStrings:\n{dump}"
     );
     assert!(
-        dump.contains("rt_assert_fail"),
-        "#expect must call rt_assert_fail:\n{dump}"
+        dump.contains("rt_test_note"),
+        "#expect must call rt_test_note:\n{dump}"
     );
     assert!(
         dump.contains("#expect(x == 4)"),

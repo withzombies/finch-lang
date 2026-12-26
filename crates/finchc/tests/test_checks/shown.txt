@@ -1,0 +1,143 @@
+  a_tests.finch:13: #expect(wren.name == "Wren")
+    wren.name was "Robin"
+    expected "Wren"
+  a_tests.finch:14: #expect(wren.isWild && wren.weight < 12)
+    wren.isWild was true
+    wren.weight was 14
+    expected < 12
+  a_tests.finch:15: #expect(!wren.isWild)
+    wren was Bird(name: "Robin", weight: 14, isWild: true)
+  a_tests.finch:17: #expect(reply.isOk)
+    reply was err(LoadError.notFound("3"))
+  a_tests.finch:18: #expect(load(wren.weight).isOk)
+    load(wren.weight) was err(LoadError.notFound("14"))
+    wren was Bird(name: "Robin", weight: 14, isWild: true)
+  a_tests.finch:20: #expect(birds.count == 3)
+    birds.count was 2
+    expected 3
+    birds was ["Robin", "Owl"]
+  a_tests.finch:21: #expect(birds.contains("Wren"))
+    birds was ["Robin", "Owl"]
+  a_tests.finch:22: #expect(!birds.contains("Owl"))
+    birds was ["Robin", "Owl"]
+  a_tests.finch:23: #expect(isClose(1.5, 0.1 + 0.2, within: 0.1))
+    0.1 + 0.2 was 0.30000000000000004
+  a_tests.finch:24: #expect(!(birds.isEmpty || wren.isWild))
+    birds.isEmpty was false
+    wren.isWild was true
+    wren was Bird(name: "Robin", weight: 14, isWild: true)
+  a_tests.finch:25: #expect(say("1", true) && say("2", false) && say("3", true))
+    say("1", true) was true
+    say("2", false) was false
+  a_tests.finch:26: #expect(say("4", false) || say("5", false))
+    say("4", false) was false
+    say("5", false) was false
+  a_tests.finch:29: #expect(n == bump() && n == 7)
+    n was 1
+    expected 2
+  a_tests.finch:31: #expect(false)
+  a_tests.finch:33: #expect(p.v == 2)
+    p.v was 1
+    expected 2
+  a_tests.finch:35: #expect(page == "<ul>\n<li>Wren</li>\n</ul>")
+    page differs from line 2 on, - expected, + found
+      <ul>
+    - <li>Wren</li>
+    + <li>Robin</li>
+      </ul>
+  a_tests.finch:36: #expect((if birds.isEmpty { 1 } else { wren.weight }) == 3)
+    if birds.isEmpty { 1 } else { wren.weight } was 14
+    expected 3
+    birds was ["Robin", "Owl"]
+    wren was Bird(name: "Robin", weight: 14, isWild: true)
+  a_tests.finch:37: #expect(birds.first { b in b == "x" } == .some("Owl"))
+    birds.first { b in b == "x" } was nil
+    expected some("Owl")
+    birds was ["Robin", "Owl"]
+test values ... FAILED (exit status: 1)
+  a_tests.finch:54: #expect(!finish(move c))
+  a_tests.finch:44: #expect(a == b)
+    a was [1]
+    expected [2]
+  a_tests.finch:44: #expect(a == b)
+    a was "a"
+    expected "b"
+  a_tests.finch:44: #expect(a == b)
+    a was 1.5
+    expected 2.5
+  a_tests.finch:46: #expect(self.v == 3 && self.v > 1)
+    self.v was 4
+    expected 3
+  a_tests.finch:60: #expect(b.m.withLock { n in (n, n) } == 2)
+    b.m.withLock { n in (n, n) } was 1
+    expected 2
+  a_tests.finch:62: #expect(d.read() == 1)
+    d.read() was 0
+    expected 1
+  a_tests.finch:64: #expect(k == nil)
+    k was some(Kind.some(3))
+  a_tests.finch:65: #expect(k.isNone)
+    k was some(Kind.some(3))
+  a_tests.finch:67: #expect(dict["a"] == .some([1]))
+    dict["a"] was some([1, 2])
+    expected some([1])
+    dict was ["a": [1, 2]]
+  a_tests.finch:68: #expect(dict["b"].isSome)
+    dict["b"] was nil
+    dict was ["a": [1, 2]]
+  a_tests.finch:69: #expect((dict["a"] ?? [])[0] == 9)
+    (dict["a"] ?? [])[0] was 1
+    expected 9
+    dict was ["a": [1, 2]]
+  a_tests.finch:70: #expect(s == "x" || i == 0)
+    s was "y"
+    expected "x"
+    i was 1
+    expected 0
+  a_tests.finch:72: #expect(t.0 == 4)
+    t.0 was 3
+    expected 4
+  a_tests.finch:73: #expect(t.1.isEmpty)
+    t.1 was "q"
+  a_tests.finch:75: #expect((json.decode<[String: Int]>(text).mapError { e in e.description() }?)["a"] == .some(2))
+    (json.decode<[String: Int]>(text).mapError { e in e.description() }?)["a"] was some(1)
+    expected some(2)
+    text was "{\"a\":1}"
+  a_tests.finch:52: test odd returned an error
+    error was "invalid JSON: unexpected character 'x' at offset 0"
+test odd ... FAILED (exit status: 1)
+  a_tests.finch:89: #expect(text.contains(greeting))
+    text was "hello"
+    greeting was "good day"
+  a_tests.finch:90: #expect(text.hasSuffix("wor" + long("ld")))
+    text was "hello"
+    "wor" + long("ld") was "world!"
+  a_tests.finch:91: #expect(words.contains(long("a")))
+    words was ["a", "b"]
+    long("a") was "a!"
+  a_tests.finch:92: #expect(words.firstIndex(of: long("b")).isSome)
+    words.firstIndex(of: long("b")) was nil
+    words was ["a", "b"]
+  a_tests.finch:93: #expect(words.contains(long("a").replacing("!", with: long("c"))) || text.hasPrefix(long("x")))
+    words.contains(long("a").replacing("!", with: long("c"))) was false
+    words was ["a", "b"]
+    long("a").replacing("!", with: long("c")) was "ac!"
+    text.hasPrefix(long("x")) was false
+    text was "hello"
+    long("x") was "x!"
+  a_tests.finch:94: #expect(none.unwrapOr(long("n")).isEmpty)
+    none.unwrapOr(long("n")) was "n!"
+    none was nil
+  a_tests.finch:95: #expect(none.unwrapOr(long("n")) == long(greeting))
+    none.unwrapOr(long("n")) was "n!"
+    expected "good day!"
+    none was nil
+  a_tests.finch:96: #expect(words.map { word in long(word) }.contains(long("z")))
+    words.map { word in long(word) } was ["a!", "b!"]
+    long("z") was "z!"
+    words was ["a", "b"]
+  a_tests.finch:97: #expect(words.join(long("-")).split(separator: long("-")).count == 3)
+    words.join(long("-")).split(separator: long("-")).count was 2
+    expected 3
+    words was ["a", "b"]
+test builtInCalls ... FAILED (exit status: 1)

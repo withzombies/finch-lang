@@ -121,7 +121,7 @@ func httpUpgradeRefusalsStayOrdinaryResponses() {
             upgradeExchange(port, upgradeRequest("/shout", version: "1.0")).unwrapOr("")
         ]
     }
-    #expect(replies.count == 3)
+    #require(replies.count == 3)
     #expect((replies.first ?? "").hasPrefix("HTTP/1.1 403 ") && (replies.first ?? "").hasSuffix("members only"))
     #expect(replies[1].hasPrefix("HTTP/1.1 500 "))
     #expect(!(replies.last ?? "").contains("101"))

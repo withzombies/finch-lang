@@ -90,7 +90,7 @@ func turnsBlockKeepsOtherTasksOut() {
     }
     let lines = log.read()
     #expect(lines.prefix(4) == ["begin first", "a", "b", "end first"])
-    #expect(lines.count == 4 + 3 + 9)
+    #require(lines.count == 4 + 3 + 9)
     // The blocks of the other tasks are not interrupted either.
     for index in 0..<lines.count {
         let line = lines[index]
@@ -315,7 +315,7 @@ func turnsSmallerBlockHasTheOuterOneToItself() {
     #expect(outcome.isOk)
     let lines = log.read()
     #expect(lines.prefix(8) == ["begin outer", "begin first", "a", "begin deep", "d", "end deep", "c", "end first"])
-    #expect(lines.count == 14 && lines[12] == "after" && !lines.contains("around"))
+    #require(lines.count == 14 && lines[12] == "after" && !lines.contains("around"))
     let begin = lines.firstIndex { line in line == "begin second" } ?? 0
     #expect(lines[begin + 1] == "b" && lines[begin + 2] == "end second")
 }

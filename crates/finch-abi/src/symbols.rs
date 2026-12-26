@@ -98,6 +98,8 @@ runtime_symbols! {
     RT_TEST_CASE_BEGIN(I64) = "rt_test_case_begin";
     /// End its children and answer with a [`crate::test_case::Verdict`].
     RT_TEST_CASE_END(I8) -> I64 = "rt_test_case_end", parks;
+    /// Fail the case and go on. Without a case the program stops.
+    RT_TEST_NOTE(Ptr, Ptr, I64, I32) = "rt_test_note";
     /// Fail the case and cancel it. Always answers that the task is cancelled.
     RT_TEST_REQUIRE(Ptr, Ptr, I64, I32) -> I8 = "rt_test_require";
 

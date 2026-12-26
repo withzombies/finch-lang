@@ -256,7 +256,7 @@ func tablePreservesStylesAndAlignsCellsBeforeRendering() {
     let bird = term.Line.from([term.Span.text("鳥", style: term.Style.new().fg(.green))])
     let n = term.Line.from([term.Span.text("1")])
     let rows = terminalTable(headers: ["ID", "count"], rows: [[bird, n]], alignments: [.left, .right])
-    #expect(rows.count == 3)
+    #require(rows.count == 3)
     #expect(rows[2].plain() == "鳥      1")
     #expect(rows[2].columns() == rows[0].columns())
     #expect(rows[2].render(mode: .always) == "\u{1B}[32m鳥\u{1B}[0m      1")
@@ -331,7 +331,7 @@ func fmtJoinMappedAndRenderTable() {
         alignments: [.left, .right]
     )
     let lines = table.lines()
-    #expect(lines.count == 4)
+    #require(lines.count == 4)
     #expect(lines[0] == "Name        Size")
     #expect(lines[1] == "────────  ──────")
     #expect(lines[2] == "a.txt       12 B")

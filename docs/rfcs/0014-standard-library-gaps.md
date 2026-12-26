@@ -361,7 +361,7 @@ explain what the measurement includes.
 
 ## Understand a failing test
 
-**Implemented** — See [explaining failures](../../guide/src/testing-formatting-and-editors.md#explaining-a-failed-comparison)
+**Implemented** — See [explaining failures](../../guide/src/testing-formatting-and-editors.md#what-a-failed-check-shows)
 and [running tests with different arguments](../../guide/src/testing-formatting-and-editors.md#running-tests-with-different-arguments).
 
 Previously, with `let n = 41` and `#expect(n == 42)`, `finchc test`

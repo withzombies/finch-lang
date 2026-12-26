@@ -133,7 +133,7 @@ func sqliteExplainsAStatementWithoutRunningIt() -> Result<Void, sql.SqlError> {
     let program = db.query("EXPLAIN INSERT INTO t VALUES (?)", params: [.int(1)])?
     #expect(namesOf(program).prefix(3) == ["addr", "opcode", "p1"] && program.rows.count > 3 && program.rowsAffected == 0)
     let plan = db.query("EXPLAIN QUERY PLAN SELECT * FROM t WHERE n = ?", params: [.int(1)])?
-    #expect(namesOf(plan) == ["id", "parent", "notused", "detail"] && plan.rows.count == 1)
+    #require(namesOf(plan) == ["id", "parent", "notused", "detail"] && plan.rows.count == 1)
     #expect((plan.rows[0].text("detail")?).contains("INTEGER PRIMARY KEY"))
     #expect(cellsOf(db, "SELECT count(*) FROM t") == .ok([[.int(0)]]))
     return .ok(())

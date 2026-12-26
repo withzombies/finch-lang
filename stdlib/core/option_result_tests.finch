@@ -235,7 +235,7 @@ func optResCollectResultsSuccessAndShortCircuit() {
     let allOk: [Result<Int, OptResTestError>] = [.ok(1), .ok(2), .ok(3)]
     match collectResults(allOk) {
         case let .ok(items) => {
-            #expect(items.count == 3)
+            #require(items.count == 3)
             #expect(items[0] == 1 && items[2] == 3)
         }
         case .err(_) => #expect(false)

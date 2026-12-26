@@ -4,8 +4,11 @@
 
 #![forbid(unsafe_code)]
 
+mod comparison;
 #[cfg(any(kani, test))]
 mod contracts;
+
+pub use comparison::comparison;
 
 use core::fmt::Write as _;
 use finch_abi::formatting::FormatFlags;

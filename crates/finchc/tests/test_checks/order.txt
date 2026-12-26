@@ -1,0 +1,15 @@
+test order ...
+a 1
+b 11
+c 11
+d 111
+e
+both 111
+f 1111
+g
+h
+i
+late
+z 1111
+tests passed:
+1

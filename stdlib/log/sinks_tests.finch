@@ -12,7 +12,7 @@ func logLevelFilterSinkDropsBelowThreshold() {
     logger.error("connection refused")
 
     let recs = mem.records()
-    #expect(recs.count == 1)
+    #require(recs.count == 1)
     #expect(recs[0].level == .error)
     #expect(recs[0].message == "connection refused")
 }
@@ -53,7 +53,7 @@ func logRedactingSinkMatchesListedKeysCaseInsensitively() {
     )
 
     let recs = mem.records()
-    #expect(recs.count == 1)
+    #require(recs.count == 1)
     let attrs = recs[0].attrs
     #expect(attrs[0] == Attr.str("user", "ada"))
     #expect(attrs[1] == Attr(key: "password", value: .redacted))
@@ -245,7 +245,7 @@ func logBuildersChainWithoutTypeAnnotations() {
     base.debug("filtered")
 
     let recs = sink.records()
-    #expect(recs.count == 1)
+    #require(recs.count == 1)
     #expect(recs[0].target == "root.sub")
     #expect(recs[0].attrs == [Attr.str("env", "test"), Attr.int("n", 1)])
 }
@@ -304,7 +304,7 @@ func logTaskAttributesFollowTheWorkerAndRestoreAfterExit() {
     }
     logger.info("outside")
     let records = sink.records()
-    #expect(records.count == 2)
+    #require(records.count == 2)
     #expect(records[0].attrs == [traceID])
     #expect(records[1].attrs.isEmpty)
 }

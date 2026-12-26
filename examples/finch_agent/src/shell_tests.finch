@@ -16,7 +16,7 @@ func shellRequiresFreshReviewOfTheExactScriptAndDirectory() {
     let script = " printf '%s' 'a b' && printf done "
     let denied = TestView(approved: false)
     #expect(approveShell(script, in: "/", on: denied) == .err(declined))
-    #expect(denied.prompts.count == 1)
+    #require(denied.prompts.count == 1)
     let review = denied.prompts[0]
     #expect(review.contains("Working directory\n/"))
     #expect(review.contains("outside the project"))

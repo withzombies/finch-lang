@@ -6,26 +6,13 @@
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::hir::{BinaryOp as AstBinOp, CheckKind, CheckSource};
-use finch_sema::{HirExpr, HirExprKind, IntKind, Ty, WellKnown};
+use finch_sema::hir::{CheckKind, CheckSource};
+use finch_sema::{HirExpr, IntKind, Ty, WellKnown};
 
 use super::fn_lower::FnLowerer;
 use super::inspect::Inspected;
 use super::types::{OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG, int_const};
 use crate::ir::{LocalId, MirCallee, MirType, Operand, Place, TrapReason};
-
-/// Both sides of a comparison that did not hold.
-struct Compared<'h> {
-    label: &'h str,
-    op: AstBinOp,
-    left: (LocalId, Ty),
-    right: (LocalId, Ty),
-}
-
-fn is_comparison(op: AstBinOp) -> bool {
-    use AstBinOp::*;
-    matches!(op, Eq | Ne | Lt | Le | Gt | Ge)
-}
 
 impl FnLowerer<'_, '_> {
     pub(super) fn lower_check(
@@ -59,7 +46,10 @@ impl FnLowerer<'_, '_> {
         ty: &Ty,
         span: Span,
     ) -> Operand {
-        let Some(value) = self.inspect(operand, "required") else {
+        let evidence = self.watch_condition(operand, source, span);
+        let value = self.inspect(operand, "required");
+        let Some(value) = value else {
+            self.stop_watching(&evidence);
             return Operand::const_void();
         };
         let good = if error.is_some() {
@@ -76,9 +66,13 @@ impl FnLowerer<'_, '_> {
                 .ctx
                 .append_str_const(&mut self.b, text, "\n  found nil".into(), span),
         }
+        self.append_evidence(text, &evidence, span);
         self.forget(&value, span);
+        self.forget_parts(&evidence, span);
         self.stop_test(text, span);
         self.b.switch_to_block(pass);
+        self.forget_parts(&evidence, span);
+        self.stop_watching(&evidence);
         let ty = self.lower_ty(ty);
         self.take_inspected(&value, good, ty, span)
     }
@@ -90,64 +84,36 @@ impl FnLowerer<'_, '_> {
         source: &CheckSource,
         span: Span,
     ) -> Operand {
-        // Only a top-level eager comparison gets snapshots. In particular,
-        // evaluating the operands of && or || here would break short-circuiting.
-        let mut compared = None;
-        let result = if let HirExprKind::Binary { op, lhs, rhs } = &condition.kind
-            && is_comparison(*op)
-        {
-            let Some(left) = self.save_expr(lhs) else {
-                return Operand::const_void();
-            };
-            let Some(right) = self.save_expr(rhs) else {
-                return Operand::const_void();
-            };
-            let sides = [&lhs.ty, &rhs.ty].map(|ty| self.resolve_ty(ty));
-            let shown = |ty| self.ctx.concrete_bound(ty, WellKnown::Debug.def_id());
-            if sides.iter().all(shown)
-                && let Some(label) = source.part(lhs.span)
-            {
-                let [left_ty, right_ty] = sides;
-                compared = Some(Compared {
-                    label,
-                    op: *op,
-                    left: (left, left_ty),
-                    right: (right, right_ty),
-                });
-            }
-            self.lower_eager_binary(
-                *op,
-                (Operand::copy_local(left), lhs.span),
-                (Operand::copy_local(right), rhs.span),
-                &lhs.ty,
-                &condition.ty,
-                condition.span,
-            )
-        } else {
-            self.lower_expr(condition)
-        };
+        let evidence = self.watch_condition(condition, source, span);
+        let result = self.lower_expr(condition);
         if !self.is_live() {
+            self.stop_watching(&evidence);
             return Operand::const_void();
         }
         let pass = self.b.new_block();
         let fail = self.b.new_block();
         self.b.branch(result, pass, fail, span);
         self.b.switch_to_block(fail);
-        let text = &source.text;
-        let first = match kind {
-            CheckKind::Require => format!("#require({text})"),
-            _ => format!("#expect({text}) failed"),
+        let name = if kind == CheckKind::Require {
+            "require"
+        } else {
+            "expect"
         };
-        let text = self.start_text(first, span);
-        if let Some(compared) = compared {
-            self.append_comparison(text, compared, span);
-        }
+        let text = self.start_text(format!("#{name}({})", source.text), span);
+        self.append_evidence(text, &evidence, span);
+        self.forget_parts(&evidence, span);
+        let next = self.b.new_block();
         if kind == CheckKind::Require {
             self.stop_test(text, span);
         } else {
-            self.stop_program(text, span);
+            self.note_failure(text, span);
+            self.b.goto(next, span);
         }
         self.b.switch_to_block(pass);
+        self.forget_parts(&evidence, span);
+        self.b.goto(next, span);
+        self.b.switch_to_block(next);
+        self.stop_watching(&evidence);
         Operand::const_void()
     }
 
@@ -168,7 +134,8 @@ impl FnLowerer<'_, '_> {
         let text = self.start_text(format!("test {name} returned an error"), span);
         let result = Inspected::stored(Place::local(result));
         self.append_error(text, &result, error_ty, span);
-        self.stop_program(text, span);
+        self.note_failure(text, span);
+        self.b.goto(pass, span);
         self.b.switch_to_block(pass);
         Operand::const_void()
     }
@@ -191,23 +158,7 @@ impl FnLowerer<'_, '_> {
         }
     }
 
-    fn append_comparison(&mut self, text: LocalId, compared: Compared<'_>, span: Span) {
-        let (left, right) = (compared.left, compared.right);
-        let actual = self.diagnostic_value(Operand::copy_local(left.0), &left.1, span);
-        let expected = self.diagnostic_value(Operand::copy_local(right.0), &right.1, span);
-        let relation = match compared.op {
-            AstBinOp::Ne => "!= ",
-            AstBinOp::Lt => "< ",
-            AstBinOp::Le => "<= ",
-            AstBinOp::Gt => "> ",
-            AstBinOp::Ge => ">= ",
-            _ => "",
-        };
-        self.append_part(text, format!("\n  {} was ", compared.label), actual, span);
-        self.append_part(text, format!("\n  expected {relation}"), expected, span);
-    }
-
-    fn append_part(&mut self, text: LocalId, label: String, value: LocalId, span: Span) {
+    pub(super) fn append_part(&mut self, text: LocalId, label: String, value: LocalId, span: Span) {
         self.ctx.append_str_const(&mut self.b, text, label, span);
         self.ctx.append_str_local(&mut self.b, text, value, span);
     }
@@ -222,9 +173,11 @@ impl FnLowerer<'_, '_> {
         ]
     }
 
-    fn stop_program(&mut self, text: LocalId, span: Span) {
-        self.emit_assert_fail_value(symbols::RT_ASSERT_FAIL, text, span);
-        self.b.trap(TrapReason::AssertionFailed, span);
+    /// Note the failure and go on. A program that is not a test stops here.
+    fn note_failure(&mut self, text: LocalId, span: Span) {
+        let args = Self::failure_arguments(text, span);
+        self.b
+            .call_next(MirCallee::runtime(symbols::RT_TEST_NOTE), args, None, span);
     }
 
     /// Note the failure and leave with every cleanup of this function. The

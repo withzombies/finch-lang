@@ -405,7 +405,7 @@ func testDohRaceOfflineAndConcurrentCache() {
         return
     }
 
-    #expect(report.results.count == 3)
+    #require(report.results.count == 3)
     #expect(!report.results[0].fromCache)
     #expect(report.results[0].ips.contains("93.184.216.34"))
     #expect(!report.results[1].fromCache)

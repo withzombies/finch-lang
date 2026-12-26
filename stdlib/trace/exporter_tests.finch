@@ -150,7 +150,7 @@ func traceJsonLinesExporterIncludesParentSpanIdWhenPresent() {
     }
 
     let lines = jsonExp.lines()
-    #expect(lines.count == 2)
+    #require(lines.count == 2)
     // Child finishes before parent
     #expect(lines[0].contains("\"name\":\"child\""))
     #expect(lines[0].contains("\"kind\":\"CONSUMER\""))

@@ -61,14 +61,14 @@ func isMatchAndFindFirstBasicOperations() {
 func findAllUnlimitedAndMaxMatchesLimit() {
     let re = mustCompile("[a-z]+")
     let all = re.findAll("one 2 two 3 three 4 four")
-    #expect(all.count == 4)
+    #require(all.count == 4)
     #expect(all[0].text == "one")
     #expect(all[1].text == "two")
     #expect(all[2].text == "three")
     #expect(all[3].text == "four")
 
     let firstTwo = re.findAll("one 2 two 3 three 4 four", maxMatches: 2)
-    #expect(firstTwo.count == 2)
+    #require(firstTwo.count == 2)
     #expect(firstTwo[0].text == "one")
     #expect(firstTwo[1].text == "two")
 }
@@ -203,7 +203,7 @@ func multiLineFlagOptionForLineAnchors() {
     match Regex.compileWith("^[a-z]+$", options: opts) {
         case let .ok(re) => {
             let matches = re.findAll("alpha\n123\nbeta\ngamma")
-            #expect(matches.count == 3)
+            #require(matches.count == 3)
             #expect(matches[0].text == "alpha")
             #expect(matches[1].text == "beta")
             #expect(matches[2].text == "gamma")
@@ -242,14 +242,14 @@ func combinedFlagsCaseInsensitiveMultiLineAndDotMatchesNewline() {
 func splitUnlimitedAndWithLimit() {
     let re = mustCompile("[,;\\s]+")
     let all = re.split("a, b;  c,d")
-    #expect(all.count == 4)
+    #require(all.count == 4)
     #expect(all[0] == "a")
     #expect(all[1] == "b")
     #expect(all[2] == "c")
     #expect(all[3] == "d")
 
     let limited = re.split("a, b;  c,d", limit: 2)
-    #expect(limited.count == 2)
+    #require(limited.count == 2)
     #expect(limited[0] == "a")
     #expect(limited[1] == "b;  c,d")
 }
@@ -258,7 +258,7 @@ func splitUnlimitedAndWithLimit() {
 func splitPreservesUnicodeAndEmptyParts() {
     let re = mustCompile(":")
     let parts = re.split("café::🚀:")
-    #expect(parts.count == 4)
+    #require(parts.count == 4)
     #expect(parts[0] == "café")
     #expect(parts[1] == "")
     #expect(parts[2] == "🚀")
@@ -314,7 +314,7 @@ func emptyPatternAndZeroLengthMatches() {
     #expect(re.isMatch(""))
     #expect(re.isMatch("abc"))
     let matches = re.findAll("ab")
-    #expect(matches.count == 3)
+    #require(matches.count == 3)
     #expect(matches[0].byteLength == 0)
 }
 

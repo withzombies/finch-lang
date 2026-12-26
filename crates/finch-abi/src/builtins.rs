@@ -400,6 +400,7 @@ registry! {
     rt_task_pop ["tasks"] (Int) -> Bool, Cleanup;
     rt_task_finish_set ["tasks"] (Bool) -> Int, Cleanup;
     rt_task_nested_update ["tasks"] () -> Int, Cleanup;
+    rt_test_comparison ["testing"] (Text, Text, Text, Text, Bool) -> Text, Allocate;
     rt_test_fail ["testing"] (Text) -> Int, Suspend;
     rt_signal_unregister ["process"] (Int) -> Bool, Cleanup;
     rt_monotonic_micros ["connections", "http", "log", "sqlite", "time", "trace"] () -> Int, Cleanup;

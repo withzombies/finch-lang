@@ -70,7 +70,7 @@ func myRowsRunInATransactionThatOnlyReads() {
     let read = db.readRows("SELECT n FROM t", params: [], for: .once, mapError: { e in e }, myNumbers)
     #expect(read == .ok([1, 2, 300]))
     let sent = commands
-    #expect(sent.count == 5)
+    #require(sent.count == 5)
     #expect(sent[0] == myCommand(COM_QUERY, "START TRANSACTION READ ONLY"))
     #expect(sent[1] == myCommand(COM_STMT_PREPARE, "SELECT n FROM t"))
     #expect(sent[2].slice(0..<5) == [COM_STMT_EXECUTE, 9, 0, 0, 0])

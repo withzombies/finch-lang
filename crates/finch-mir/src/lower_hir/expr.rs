@@ -43,6 +43,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
     /// Lowers a typed [`HirExpr`] left-to-right and returns its flat MIR [`Operand`].
     pub fn lower_expr(&mut self, expr: &HirExpr) -> Operand {
+        let value = self.lower_expr_kind(expr);
+        self.keep_part(expr, value)
+    }
+
+    fn lower_expr_kind(&mut self, expr: &HirExpr) -> Operand {
         let span = expr.span;
         if let Some(rebuilt) = self.lower_rebuild(expr) {
             return rebuilt;
@@ -249,7 +254,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     None
                 };
                 let rec = match stored {
-                    Some(place) => Some((Operand::Copy(place), ty)),
+                    Some(place) => {
+                        let value = self.keep_part(receiver, Operand::Copy(place));
+                        Some((value, ty))
+                    }
                     None => self.eval_receiver(receiver),
                 };
                 let Some(rec) = rec else {

@@ -68,7 +68,7 @@ impl FnLowerer<'_, '_> {
                 local.kind == LocalKind::Temp && local.ty.needs_arc(&self.ctx.module)
             })
             .map(|index| LocalId::new(index as u32))
-            .filter(|&local| Some(local) != kept)
+            .filter(|&local| Some(local) != kept && !self.is_kept_part(local))
             .collect();
         for local in ended {
             self.b.storage_dead(local, span);

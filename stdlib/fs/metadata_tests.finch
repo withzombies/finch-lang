@@ -244,7 +244,7 @@ func fsTopLevelConvenienceAliasesAtomicWriteStringListDirAndRemoveAll() {
 
     match listDir(f"{root}/sub") {
         case let .ok(entries) => {
-            #expect(entries.count == 1)
+            #require(entries.count == 1)
             #expect(entries[0].name == "hello.txt")
         }
         case .err(_) => #expect(false)

@@ -81,13 +81,13 @@ func pythonStructPackUnpackBigEndianComposite() {
     ]
     match pack(fmt, vals) {
         case let .ok(encoded) => {
-            #expect(encoded.count == 16)
+            #require(encoded.count == 16)
             #expect(encoded[0] == UInt8(0x01) && encoded[1] == UInt8(0x02))
             #expect(encoded[2] == UInt8(0x12) && encoded[3] == UInt8(0x34))
             #expect(encoded[4] == UInt8(70) && encoded[7] == UInt8(72))
             match unpack(fmt, encoded) {
                 case let .ok(back) => {
-                    #expect(back.count == 5)
+                    #require(back.count == 5)
                     #expect(back[0].equals(vals[0]))
                     #expect(back[1].equals(vals[1]))
                     #expect(back[2].equals(vals[2]))
@@ -122,7 +122,7 @@ func pythonStructPackUnpackAllFormatSpecifiersLittleEndian() {
             #expect(encoded.count == calcSize(fmt).unwrapOr(-1))
             match unpack(fmt, encoded) {
                 case let .ok(out) => {
-                    #expect(out.count == 11)
+                    #require(out.count == 11)
                     #expect(out[0].equals(.i8(Int8(-42))))
                     #expect(out[1].equals(.u8(UInt8(200))))
                     #expect(out[2].equals(.bool(true)))
@@ -213,7 +213,7 @@ func hexdumpCanonicalOutputSingleAndMultiLine() {
     buf = buf.appending(contentsOf: [0x46, 0x69, 0x6E, 0x0A])
     let dump = hexdump(buf)
     let dumpLines = dump.split(separator: "\n")
-    #expect(dumpLines.count == 2)
+    #require(dumpLines.count == 2)
     #expect(dumpLines[0] == "00000000  00 01 20 41 42 43 7e 7f  80 ff 30 31 32 33 34 35  |.. ABC~...012345|")
     #expect(dumpLines[1] == "00000010  46 69 6e 0a                                       |Fin.|")
 }

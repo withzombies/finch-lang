@@ -285,7 +285,7 @@ func httpMiddlewareBearerAuthAndDefaultHeaders() {
     let r1 = client.send(Request.get("/me").withHeader("X-Region", "eu-west"))
     #expect(r1.isOk)
     let recorded = mock.recordedRequests()
-    #expect(recorded.count == 1)
+    #require(recorded.count == 1)
     #expect(recorded[0].headers.get("authorization") == .some("Bearer jwt-xyz"))
     #expect(recorded[0].headers.get("x-app") == .some("finch"))
     #expect(recorded[0].headers.get("x-region") == .some("eu-west"))
@@ -308,7 +308,7 @@ func defaultHeadersAgreeForBufferedAndStreamingRequests() {
     }
     #expect(streamed.ok() == .some(200))
     let sent = mock.recordedRequests()
-    #expect(sent.count == 2 && sent[0] == sent[1])
+    #require(sent.count == 2 && sent[0] == sent[1])
     #expect(sent[0].url == "https://api.mock.local/items")
     #expect(sent[0].headers.getAll("Authorization") == ["Bearer caller"])
     #expect(sent[0].headers.getAll("X-Region") == ["east"])
@@ -452,7 +452,7 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
         case .err(_) => #expect(false)
     }
     let authRecorded = authMock.transport.recordedRequests()
-    #expect(authRecorded.count == 1)
+    #require(authRecorded.count == 1)
     #expect(authRecorded[0].url == "https://api.example.com/headers")
     #expect(authRecorded[0].headers.get("User-Agent") == .some("fluent/1.0"))
     #expect(authRecorded[0].headers.get("X-Trace") == .some("abc"))

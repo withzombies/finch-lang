@@ -80,7 +80,7 @@ func watchKqueueBuilderImmutabilityAndEmptyPoll() {
     let w1 = KqueueWatcher.single("/tmp/a")
     let w2 = w1.withPath("/tmp/b")
     #expect(w1.paths().count == 1)
-    #expect(w2.paths().count == 2)
+    #require(w2.paths().count == 2)
     #expect(w2.paths()[0] == "/tmp/a" && w2.paths()[1] == "/tmp/b")
 }
 
@@ -268,7 +268,7 @@ func watchMockWatcherEventStreamMaxPollsAndFilter() {
     let nonEmpty = eventStream(mock, pollInterval: time.Duration.milliseconds(5), maxPolls: 3)
         .filter { batch in !batch.isEmpty }
         .toArray()
-    #expect(nonEmpty.count == 2)
+    #require(nonEmpty.count == 2)
     #expect(nonEmpty[0].count == 1 && nonEmpty[0][0] == evA)
     #expect(nonEmpty[1].count == 2 && nonEmpty[1][0] == evB && nonEmpty[1][1] == evC)
     #expect(mock.polls() == 3)
@@ -296,7 +296,7 @@ func watchMockWatcherEventStreamLazyEarlyBreakAndGenericReloader() {
     // `eventStream` with `maxPolls: 0` drains all non-empty batches into `Stream<[WatchEvent]>`
     let mockStream = MockWatcher.fromBatches([[ev1], [ev2], [ev3]])
     let firstTwo = streams.takeStream(eventStream(mockStream), count: 2)
-    #expect(firstTwo.count == 2)
+    #require(firstTwo.count == 2)
     #expect(firstTwo[0][0] == ev1 && firstTwo[1][0] == ev2)
 
     // Generic `<W: FileWatcher>` consumer works directly on MockWatcher
@@ -353,7 +353,7 @@ func watchKqueueEventStreamKeepsChangesBeforeFirstRead() {
             second: dir.childPath("live2_b.txt")
         )
         let batches = eventStream(watcher, pollInterval: time.Duration.milliseconds(25), maxPolls: 2).toArray()
-        #expect(batches.count == 2)
+        #require(batches.count == 2)
         let events = batches[0].appending(contentsOf: batches[1])
         #expect(hasEventMatching(events, kind: .created, pathSuffix: "live2_a.txt"))
         #expect(hasEventMatching(events, kind: .created, pathSuffix: "live2_b.txt"))
@@ -377,7 +377,7 @@ func watchWireDecoderHandlesValidAndMalformedResponses() {
 
     match decodeWatchEventsWire(w.toBytes()) {
         case let .ok(events) => {
-            #expect(events.count == 2)
+            #require(events.count == 2)
             #expect(events[0] == WatchEvent(kind: .created, path: "/x/a.txt", rawFlags: 2))
             #expect(events[1] == WatchEvent(kind: .renamed, path: "/x/b.txt", rawFlags: 32))
         }

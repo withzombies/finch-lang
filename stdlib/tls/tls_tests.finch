@@ -57,7 +57,7 @@ func tlsClientConfigWireEncodingDefaultWebpki() {
     let cfg = TlsClientConfig.defaultWebpki()
     let wire = cfg.encodeWire()
     // flags=1, alpn_count=0 (2B), ca_len=0 (4B), cert_len=0 (4B), key_len=0 (4B) => 15 bytes
-    #expect(wire.count == 15)
+    #require(wire.count == 15)
     #expect(wire[0] == UInt8(1))
     #expect(wire[1] == UInt8(0) && wire[2] == UInt8(0))
 }

@@ -194,7 +194,7 @@ func myServerCanSwitchToSha2AndToAnEmptyPassword() {
         let (error, seen) = myLogsIn(myGreeting(myAbilities()), [
             mySwitch(2, method, nonce.appending(0)), myPacket(4, myBuildOkPacket(affected: 0, lastId: 0)),
         ], password: "")
-        #expect(error.isNone && seen.count == 3)
+        #require(error.isNone && seen.count == 3)
         #expect(seen[1].isEmpty && seen[2] == [COM_QUIT])
     }
 }
@@ -206,7 +206,7 @@ func myUnsupportedMethodsGetNoBytes() {
         for greeting in [myNative, method] {
             let (error, seen) = myLogsIn(myGreeting(myAbilities(), plugin: greeting), [mySwitch(2, method, myNonce.utf8.toArray())])
             #expect(error == .some(.auth(f"unsupported mysql authentication method {method}")))
-            #expect(seen.count == 1)
+            #require(seen.count == 1)
             // An unknown default is no reason to give up before the server knows the user.
             let proof = mysqlNativeScramble(password: "secret", nonce: myNonce.utf8.toArray())
             #expect(seen[0].suffix(43) == [UInt8(20)].appending(contentsOf: proof).appending(contentsOf: (myNative + "\u{0}").utf8.toArray()))

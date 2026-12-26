@@ -81,13 +81,13 @@ func toolReplyKeepsTheCallIdAndCredentialsStayInTheHeader() {
     #expect(!request.bodyText().unwrapOr("").contains("only-a-fixture"))
     guard let body = sentBody(request) else { precondition(false); return }
     #expect(body.model == "test-model")
-    #expect(body.tools.count == 8)
+    #require(body.tools.count == 8)
     let edit = body.tools[2]
     #expect(edit.type == "function")
     #expect(edit.function.name == "edit_file")
     #expect(!edit.function.parameters.additionalProperties)
     #expect(edit.function.parameters.required == ["new_text", "old_text", "path"])
-    #expect(body.messages.count == 4)
+    #require(body.messages.count == 4)
     #expect(body.messages[0].role == "system")
     #expect(body.messages[1].content == .some(question))
     #expect(body.messages[2].role == "assistant")

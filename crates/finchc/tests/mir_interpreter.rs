@@ -423,7 +423,7 @@ func fail() {
     assert!(!out.status.success());
     let message = String::from_utf8_lossy(&out.stderr);
     for part in [
-        "#expect(n == 42) failed",
+        "#expect(n == 42)",
         "n was 41",
         "expected 42",
         "sample.finch:",

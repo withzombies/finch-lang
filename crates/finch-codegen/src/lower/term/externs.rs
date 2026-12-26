@@ -56,7 +56,10 @@ pub(super) fn lower(
     if runtime
         && matches!(
             name,
-            symbols::RT_ASSERT_FAIL | symbols::RT_PRECONDITION_FAIL | symbols::RT_TEST_REQUIRE
+            symbols::RT_ASSERT_FAIL
+                | symbols::RT_PRECONDITION_FAIL
+                | symbols::RT_TEST_NOTE
+                | symbols::RT_TEST_REQUIRE
         )
         && let Some((file, loc)) = fl.cg.source_map.and_then(|map| map.lookup_span_start(span))
         && let [.., file_ptr, file_len, line] = args.as_mut_slice()

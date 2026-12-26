@@ -980,12 +980,12 @@ func right() -> Int { print("right")
     assert_eq!(stdout.matches("debug\n").count(), 2);
     assert!(
         stderr.contains(
-            "detail.finch:15: #expect(left() == right()) failed\n  left() was 41\n  expected 42"
+            "detail.finch:15: #expect(left() == right())\n    left() was 41\n    expected 42"
         ),
         "{stderr}"
     );
-    assert!(stderr.contains("#expect(n == change()) failed\n  n was 41\n  expected 42"));
-    assert!(stderr.contains("a was name=\"a\\nbb\"\n  expected name=\"b\""));
+    assert!(stderr.contains("#expect(n == change())\n    n was 41\n    expected 42"));
+    assert!(stderr.contains("a was name=\"a\\nbb\"\n    expected name=\"b\""));
     assert!(stderr.contains("test secret ... FAILED"));
     assert!(!stderr.contains("private value") && !stderr.contains("hidden"));
     assert!(
@@ -1042,7 +1042,8 @@ func mixed(_ n: Int) {
             "{out}"
         );
         assert_eq!(
-            err.matches("mixed.finch:7: #expect(n == 1) failed").count(),
+            err.matches("mixed.finch:7: #expect(n == 1)\n    n was ")
+                .count(),
             2,
             "{err}"
         );
@@ -1116,10 +1117,10 @@ func rows(_ text: String) -> Outcome {
             "{out}\n{err}"
         );
         for part in [
-            "returns.finch:9: test stops returned an error\n  error was \"no number in x\"\n",
-            "returns.finch:10: test shown returned an error\n  error was shown text\n",
+            "returns.finch:9: test stops returned an error\n    error was \"no number in x\"\n",
+            "returns.finch:10: test shown returned an error\n    error was shown text\n",
             "returns.finch:11: test silent returned an error\n",
-            "returns.finch:14: test rows[1] \"y\" returned an error\n  error was \"no number in y\"\n",
+            "returns.finch:14: test rows[1] \"y\" returned an error\n    error was \"no number in y\"\n",
             "test stops ... FAILED",
             "test rows[1] \"y\" ... FAILED",
         ] {
@@ -1167,7 +1168,10 @@ func tty(_ n: Int) {
         .unwrap();
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(errors.contains("#expect(n == 2) failed"), "{errors}");
+    assert!(
+        errors.contains("#expect(n == 2)\n    n was 1\n    expected 2"),
+        "{errors}"
+    );
     assert!(!errors.contains("detect(to:"), "{errors}");
     nix::fcntl::fcntl(
         &terminal.master,

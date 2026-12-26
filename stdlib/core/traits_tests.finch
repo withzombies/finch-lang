@@ -299,7 +299,7 @@ func traitsDropReleaseOrderingAndWeakVarNilZeroing() {
     // Replacing `active` drops `"first"` immediately and zeroes `observer.target`
     active = TraitTrackedToken(name: "second", recorder: recorder)
     #expect(observer.target == nil)
-    #expect(recorder.log.count == 1)
+    #require(recorder.log.count == 1)
     #expect(recorder.log[0] == "drop:first")
 
     // Releasing `"second"` via optional overwrite triggers the second drop in order
@@ -307,6 +307,6 @@ func traitsDropReleaseOrderingAndWeakVarNilZeroing() {
     #expect(observer.target != nil)
     active = TraitTrackedToken(name: "third", recorder: recorder)
     #expect(observer.target == nil)
-    #expect(recorder.log.count == 2)
+    #require(recorder.log.count == 2)
     #expect(recorder.log[1] == "drop:second")
 }

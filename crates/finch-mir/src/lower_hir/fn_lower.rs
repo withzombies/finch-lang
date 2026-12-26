@@ -18,6 +18,7 @@ use crate::ir::{
 };
 
 use super::LowerCtx;
+use super::check_parts::Watched;
 use super::owners::{Held, Owner};
 use super::tail::TailCall;
 use super::types::RES_ERR_TAG;
@@ -124,6 +125,8 @@ pub(crate) struct FnLowerer<'a, 'pkg> {
     pub(super) block_use: BlockUse,
     /// Mutexes held around the next closure, which replaces their values.
     pub(super) held: Option<Held>,
+    /// Parts of the running conditions of checks, innermost last.
+    pub(super) watched: Vec<Watched>,
 }
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
@@ -156,6 +159,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             held_values: Vec::new(),
             block_use: BlockUse::Value,
             held: None,
+            watched: Vec::new(),
         }
     }
 

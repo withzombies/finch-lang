@@ -8,6 +8,7 @@ mod actors;
 mod assignment;
 mod branches;
 pub(crate) mod builtins;
+mod check_parts;
 mod checks;
 pub(crate) mod closures;
 mod codec_errors;

@@ -1113,7 +1113,7 @@ func hasText(_ label: String) { #expect(label.count > 0) }
     assert!(stdout.contains("6 passed; 1 failed"), "{stdout}\n{stderr}");
     assert!(stdout.contains("successStatus[1] (200, false) ... FAILED"));
     assert!(stderr.contains("lib.finch:4:"), "{stderr}");
-    assert!(stderr.contains("was true\n  expected false"), "{stderr}");
+    assert!(stderr.contains("was true\n    expected false"), "{stderr}");
 
     fs::write(&file, src.replace("(299, true)", "(299, 42)")).unwrap();
     let bad = run_finch(root, &["test"]);
@@ -1161,7 +1161,8 @@ func mixed(_ n: Int) {
         assert!(out.contains("test mixed[2] 2 ... FAILED"), "{out}");
         assert!(out.contains("1 passed; 2 failed"), "{out}");
         assert_eq!(
-            err.matches("lib.finch:4: #expect(n == 1) failed").count(),
+            err.matches("lib.finch:4: #expect(n == 1)\n    n was ")
+                .count(),
             2
         );
         assert!(err.contains("n was 0") && err.contains("n was 2"), "{err}");
@@ -1201,7 +1202,7 @@ fn a_package_test_that_returns_an_error_fails() {
         assert!(!output.status.success(), "{out}\n{err}");
         assert!(out.contains("2 passed; 1 failed"), "{out}\n{err}");
         assert!(out.contains("test stops ... FAILED"), "{out}");
-        let message = "lib.finch:2: test stops returned an error\n  error was \"no file\"";
+        let message = "lib.finch:2: test stops returned an error\n    error was \"no file\"";
         assert!(err.contains(message), "{err}");
     }
     assert_ok(&run_finch(root, &["test", "works"]), "one test");

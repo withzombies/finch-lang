@@ -54,7 +54,7 @@ func tasksCombinable64GreenThreadsParallelSumAndHistogram() {
     let merged: [Int] = hist.combine { (lhs: [Int], rhs: [Int]) in
         [lhs[0] + rhs[0], lhs[1] + rhs[1], lhs[2] + rhs[2], lhs[3] + rhs[3]]
     }
-    #expect(merged.count == 4)
+    #require(merged.count == 4)
     #expect(merged[0] == 16 && merged[1] == 16 && merged[2] == 16 && merged[3] == 16)
 }
 

@@ -193,3 +193,72 @@ fn require_is_refused_where_it_has_no_meaning() {
     );
     assert_eq!(run.code, Some(0), "{}", run.err);
 }
+
+/// Compared as a whole, so that a value too many is as wrong as a missing one.
+#[test]
+fn a_failed_expect_goes_on_and_shows_the_parts_that_ran() {
+    for mode in MODES {
+        let run = run(include_str!("test_checks/shown.finch"), mode);
+        assert_eq!(run.code, Some(1));
+        assert_eq!(run.err, include_str!("test_checks/shown.txt"));
+        // `say` prints when it runs. The third side of the `&&` does not.
+        assert!(run.out.contains("1\n2\n4\n5\n"), "{}", run.out);
+        assert!(run.out.ends_with("tests passed:\n0\ntests failed:\n3\n"));
+    }
+}
+
+/// The expected output comes from the compiler before `#expect` kept any
+/// part, with the points at which each `Drop` runs.
+#[test]
+fn a_check_that_holds_runs_the_same_things_in_the_same_order() {
+    for mode in MODES {
+        let run = run(include_str!("test_checks/order.finch"), mode);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        assert_eq!(run.out, include_str!("test_checks/order.txt"));
+        assert_eq!(run.err, "");
+    }
+}
+
+#[test]
+fn a_test_ends_after_twenty_failed_checks() {
+    let source = r#"@Test func aLoop() { for i in 0..<1_000_000 { #expect(i < 5) }; print("not reached") }
+@Test func children() { withScope { s in for i in 0..<200 { s.spawn { #expect(i < 0) } } }; print("not reached") }
+@Test func nineteen() { for i in 0..<19 { #expect(i < 0) }; print("reached") }
+@Test func requireStaysTheEnd() { for i in 0..<9 { #expect(i < 0) }; #require(1 == 2); print("not reached") }
+@Test func passes() { for i in 0..<1000 { #expect(i >= 0) } }
+"#;
+    for mode in MODES {
+        let run = run(source, mode);
+        assert_eq!(run.code, Some(1));
+        assert!(run.out.ends_with("tests passed:\n1\ntests failed:\n4\n"));
+        assert!(!run.out.contains("not reached") && run.out.contains("reached\n"));
+        assert_eq!(run.err.matches("a_tests.finch:1:").count(), 20);
+        assert_eq!(run.err.matches("a_tests.finch:2:").count(), 20);
+        assert_eq!(run.err.matches("a_tests.finch:3:").count(), 19);
+        assert_eq!(run.err.matches("a_tests.finch:4:").count(), 10);
+        let end = "  20 checks failed, so the test ends here\n";
+        assert_eq!(run.err.matches(end).count(), 2, "{}", run.err);
+    }
+}
+
+#[test]
+fn a_failed_expect_in_a_service_leaves_the_service_running() {
+    let source = r#"class Counter { var n: Int }
+let shared = Service<Counter>()
+@Test func outside() {
+    withScope { scope in
+        #require(scope.serve(shared, { () -> Result<Counter, Never> in .ok(Counter(n: 0)) }))
+        _ = shared.call { counter in #expect(counter.n == CHECK) }
+    }
+    print("went on")
+}
+@Test func after() {}
+"#;
+    for mode in MODES {
+        let run = run(&source.replace("CHECK", "1"), mode);
+        assert_eq!(run.code, Some(1));
+        assert!(run.out.contains("went on"), "{}\n{}", run.out, run.err);
+        assert!(run.err.contains("    counter.n was 0\n    expected 1\n"));
+        assert!(run.out.ends_with("tests passed:\n1\ntests failed:\n1\n"));
+    }
+}

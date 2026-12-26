@@ -134,7 +134,7 @@ func sqliteDatabaseInUtf16GivesTheSameTexts() -> Result<Void, sql.SqlError> {
         for value in ["テスト", "🐦\0é", ""] {
             #expect(returnedBy(db, "INSERT INTO t VALUES (?) RETURNING *", [.text(value)]) == .ok([[.text(value)]]))
             let found = db.query("SELECT * FROM t WHERE \"テスト\" = ?", params: [.text(value)])?
-            #expect(found.columns.map { column in column.name } == ["テスト"] && found.rows.count == 1)
+            #require(found.columns.map { column in column.name } == ["テスト"] && found.rows.count == 1)
             #expect(found.rows[0].text("テスト") == .ok(value))
         }
     }

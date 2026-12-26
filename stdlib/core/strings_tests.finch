@@ -92,7 +92,7 @@ func stringsSplitOnce() {
 func stringsLinesAndWords() {
     #expect("".lines().isEmpty)
     let ls = "alpha\r\nbeta\ngamma".lines()
-    #expect(ls.count == 3)
+    #require(ls.count == 3)
     #expect(ls[0] == "alpha" && ls[1] == "beta" && ls[2] == "gamma")
 
     let ws = words("  one\ttwo\n\rthree   four ")

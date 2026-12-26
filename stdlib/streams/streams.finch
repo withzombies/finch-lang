@@ -111,7 +111,7 @@ enum StreamUnifiedEvent: Equatable, Debug {
 @Test
 func streamsChainNormalAndEmptySides() {
     let chained = streams.chain([1, 2, 3], [4, 5]).toArray()
-    #expect(chained.count == 5)
+    #require(chained.count == 5)
     #expect(chained[0] == 1 && chained[4] == 5)
 
     let emptyInts: [Int] = []
@@ -128,7 +128,7 @@ func streamsZipEqualUnequalAndEmpty() {
     for (name, score) in streams.zip(names, scores) {
         pairs = pairs.appending((name, score))
     }
-    #expect(pairs.count == 2)
+    #require(pairs.count == 2)
     #expect(pairs[0].0 == "Ada" && pairs[0].1 == 10)
     #expect(pairs[1].0 == "Lin" && pairs[1].1 == 20)
 
@@ -219,12 +219,12 @@ func streamsParMapAndParEachPipeline() {
 @Test
 func streamsTakeStreamAndDropStream() {
     let taken = takeStream(streams.chain([10, 20, 30], [40, 50]), count: 3)
-    #expect(taken.count == 3)
+    #require(taken.count == 3)
     #expect(taken[0] == 10 && taken[1] == 20 && taken[2] == 30)
     #expect(takeStream(streams.chain([1], [2]), count: 0).isEmpty)
 
     let dropped = dropStream(streams.chain([10, 20], [30, 40, 50]), count: 2)
-    #expect(dropped.count == 3)
+    #require(dropped.count == 3)
     #expect(dropped[0] == 30 && dropped[2] == 50)
     #expect(dropStream(streams.chain([1], [2]), count: 10).isEmpty)
 }

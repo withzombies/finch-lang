@@ -137,6 +137,19 @@ impl<'a> Runtime<'a> {
                 let code = u32::try_from(value.signed_word()?).ok();
                 Ok(Value::Bool(code.and_then(char::from_u32).is_some()))
             }
+            (
+                BuiltinId::rt_test_comparison,
+                [label, relation, actual, expected, Value::Bool(are_texts)],
+            ) => {
+                let lines = finch_text::comparison(
+                    heap.string(label)?,
+                    heap.string(relation)?,
+                    heap.string(actual)?,
+                    heap.string(expected)?,
+                    *are_texts,
+                );
+                heap.text(lines)
+            }
             (BuiltinId::rt_text_from_scalars, [scalars]) => {
                 heap.expect(&MirType::array(MirType::u32()), scalars)?;
                 let mut text = String::new();
@@ -166,7 +179,7 @@ impl<'a> Runtime<'a> {
             (RT_TEST_CASE_PROGRESS, [Int(_)]) => Ok(Bool(true)),
             (RT_TEST_CASE_BEGIN, [Int(_)]) => Ok(Void),
             (RT_TEST_CASE_END, [Bool(true)]) => Ok(Value::int(Verdict::Passed as i64)),
-            (RT_TEST_REQUIRE, [text, ..]) => {
+            (RT_TEST_NOTE | RT_TEST_REQUIRE, [text, ..]) => {
                 Err(trap(format!("assertion failed: {}", heap.string(text)?)))
             }
             (RT_PRINT_BOOL, [Bool(v)]) => self.line(&v.to_string(), false),

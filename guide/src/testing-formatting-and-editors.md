@@ -126,8 +126,7 @@ func readsAPort() -> Result<Void, strings.ParseIntError> {
 }
 ```
 
-A test that returns `.err` fails like a failed `#expect`, and the other
-tests still run. The message has the name of the test, the line of its
+A test that returns `.err` fails, and the other tests still run. The message has the name of the test, the line of its
 declaration and the error. With `Int.parse("http")?` it includes
 
 ```text
@@ -148,23 +147,61 @@ The error is at the return type.
 func portIsOpen() -> Bool { true }
 ```
 
-### Explaining a failed comparison
+### What a failed check shows
 
-A failed `#expect` prints the source location and expression. If both
-operands implement [`Debug`](stdlib/prelude.md#debug), Finch also
-shows their values. For `let n = 41` the failure includes
+A failed `#expect` is noted and the test goes on, so one run shows everything
+that is wrong. After 20 failed checks the test ends, because a check in a loop
+would never stop reporting. Use [`#require`](#a-step-that-has-to-work) where
+nothing after a failure makes sense.
 
-```text
-#expect(n == 42) failed
-  n was 41
-  expected 42
+```finch,ignore
+@Test
+func describesTheWren() {
+    let wren = Bird(name: "Robin", weight: 14, isWild: true)
+    let reply = load(3)
+    #expect(wren.name == "Wren")
+    #expect(wren.isWild && wren.weight < 12)
+    #expect(reply.isOk)
+}
 ```
 
-Each operand is saved as it is evaluated, left to right. Finch
-compares those values once and calls `debugDescription()` only on
-failure. Each displayed value is limited to 256 UTF-8 bytes. If
-either type lacks `Debug`, only the location and expression appear.
-Short-circuit operators `&&` and `||` keep their usual evaluation rules.
+```text
+  birds_tests.finch:12: #expect(wren.name == "Wren")
+    wren.name was "Robin"
+    expected "Wren"
+  birds_tests.finch:13: #expect(wren.isWild && wren.weight < 12)
+    wren.isWild was true
+    wren.weight was 14
+    expected < 12
+  birds_tests.finch:14: #expect(reply.isOk)
+    reply was err(LoadError.notFound("3"))
+```
+
+You see the parts of the condition that ran and have
+[`Debug`](stdlib/prelude.md#debug):
+
+* both sides of a comparison
+* the receiver and the arguments of a call
+* the sides of `&&` and `||` that ran, and which of them were true
+* the local variables in the condition
+
+So write `#expect(birds.contains("Wren"))` as it is. The message has `birds`.
+Nothing runs twice or in another order for this, and a check that holds never
+calls `debugDescription()`. A noncopyable value such as a `Mutex` is left out,
+and so is the variable of a `move`.
+
+A value takes up at most 256 UTF-8 bytes. If two longer ones should be equal,
+both are cut around their first difference. Two texts of several lines show
+the lines that differ:
+
+```text
+  page_tests.finch:9: #expect(page == wanted)
+    page differs from line 2 on, - expected, + found
+      <ul>
+    - <li>Wren</li>
+    + <li>Robin</li>
+      </ul>
+```
 
 ### Running tests with different arguments
 
@@ -186,7 +223,7 @@ third case with `finch test 'successStatus[2]'`. In a standalone file,
 use `finchc test status.finch --filter 'successStatus[2]'`.
 
 By default, tests in a suite run serially in one process. Use
-`--serial` to make this explicit. A failed `#expect` or runtime trap ends
+`--serial` to make this explicit. A failed case or a runtime trap ends
 that process. The runner reports the failing case and starts the remaining
 cases together in a fresh process. Earlier cases never run twice, and the
 new process starts with fresh module state. Test output never determines

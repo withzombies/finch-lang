@@ -1,0 +1,98 @@
+import json
+
+struct Bird: Equatable, Debug { let name: String; let weight: Int; let isWild: Bool }
+struct Private { let v: Int }
+enum LoadError: Debug { case notFound(String) }
+func load(_ n: Int) -> Result<Int, LoadError> { .err(.notFound(f"{n}")) }
+func isClose(_ a: Float64, _ b: Float64, within: Float64) -> Bool { false }
+func say(_ s: String, _ v: Bool) -> Bool { print(s); return v }
+
+@Test
+func values() {
+    let wren = Bird(name: "Robin", weight: 14, isWild: true)
+    #expect(wren.name == "Wren")
+    #expect(wren.isWild && wren.weight < 12)
+    #expect(!wren.isWild)
+    let reply = load(3)
+    #expect(reply.isOk)
+    #expect(load(wren.weight).isOk)
+    let birds = [wren.name, "Owl"]
+    #expect(birds.count == 3)
+    #expect(birds.contains("Wren"))
+    #expect(!birds.contains("Owl"))
+    #expect(isClose(1.5, 0.1 + 0.2, within: 0.1))
+    #expect(!(birds.isEmpty || wren.isWild))
+    #expect(say("1", true) && say("2", false) && say("3", true))
+    #expect(say("4", false) || say("5", false))
+    var n = 1
+    let bump = { () -> Int in n = n + 1; return n }
+    #expect(n == bump() && n == 7)
+    #expect(n + 1 == bump())
+    #expect(false)
+    let p = Private(v: 1)
+    #expect(p.v == 2)
+    let page = "<ul>\n<li>Robin</li>\n</ul>"
+    #expect(page == "<ul>\n<li>Wren</li>\n</ul>")
+    #expect((if birds.isEmpty { 1 } else { wren.weight }) == 3)
+    #expect(birds.first { b in b == "x" } == .some("Owl"))
+}
+
+class Counter { var n: Int }
+impl Debug for Counter { func debugDescription() -> String { f"counter {self.n}" } }
+func bump(_ c: Counter) { c.n += 1 }
+func finish(_ c: Counter) -> Bool { withScope { s in s.spawn { bump(move c) } }; return true }
+func same<T: Equatable & Debug>(_ a: T, _ b: T) { #expect(a == b) }
+struct Odd<T> { let v: T }
+impl Odd<Int> { func check() -> Bool { #expect(self.v == 3 && self.v > 1); return self.v == 3 } }
+class Box { let m: Mutex<Int> }
+actor Desk { var n: Int = 0 }
+impl Desk { func read() -> Int { self.n } }
+enum Kind: Debug { case none; case some(Int) }
+@Test
+func odd() -> Result<Void, String> {
+    let c = Counter(n: 2)
+    #expect(!finish(move c))
+    same([1], [2])
+    same("a", "b")
+    same((1.5), 2.5)
+    #expect(!Odd(v: 4).check())
+    let b = Box(m: Mutex(1))
+    #expect(b.m.withLock { n in (n, n) } == 2)
+    let d = Desk()
+    #expect(d.read() == 1)
+    let k: Kind? = .some(.some(3))
+    #expect(k == nil)
+    #expect(k.isNone)
+    let dict = ["a": [1, 2]]
+    #expect(dict["a"] == .some([1]))
+    #expect(dict["b"].isSome)
+    #expect((dict["a"] ?? [])[0] == 9)
+    for (i, s) in ["x", "y"].enumerated() { #expect(s == "x" || i == 0) }
+    let t = (3, "q")
+    #expect(t.0 == 4)
+    #expect(t.1.isEmpty)
+    let text = "{\"a\":1}"
+    #expect((json.decode<[String: Int]>(text).mapError { e in e.description() }?)["a"] == .some(2))
+    #expect((json.decode<[String: Int]>("x").mapError { e in e.description() }?)["a"] == .some(2) && t.0 == 3)
+    return .ok(())
+}
+
+let greeting = "good day"
+func long(_ word: String) -> String { word + "!" }
+
+/// A built-in call ends its own values before the check reads them.
+@Test
+func builtInCalls() {
+    let text = "hello"
+    let words = ["a", "b"]
+    let none: String? = nil
+    #expect(text.contains(greeting))
+    #expect(text.hasSuffix("wor" + long("ld")))
+    #expect(words.contains(long("a")))
+    #expect(words.firstIndex(of: long("b")).isSome)
+    #expect(words.contains(long("a").replacing("!", with: long("c"))) || text.hasPrefix(long("x")))
+    #expect(none.unwrapOr(long("n")).isEmpty)
+    #expect(none.unwrapOr(long("n")) == long(greeting))
+    #expect(words.map { word in long(word) }.contains(long("z")))
+    #expect(words.join(long("-")).split(separator: long("-")).count == 3)
+}

@@ -177,7 +177,7 @@ func traceBasicRootSpanAttributesEventsAndStatus() {
     #expect(s.context.spanId.isValid())
     #expect(s.durationMicros >= 0)
     #expect(s.attrs.count == 4)
-    #expect(s.events.count == 2)
+    #require(s.events.count == 2)
     #expect(s.events[0].name == "db.query.start")
     #expect(s.events[1].name == "db.query.end" && s.events[1].attrs == [TraceAttr.int("rows", 3)])
 }

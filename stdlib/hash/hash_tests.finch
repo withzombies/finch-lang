@@ -122,7 +122,7 @@ func hmacSha256VerifyAcceptsValidAndRejectsTamperedTag() {
     let key = "signing-secret".utf8.toArray()
     let data = "important payload".utf8.toArray()
     let tag = hmacSha256(key: key, data: data)
-    #expect(tag.count == 32)
+    #require(tag.count == 32)
     #expect(verifyHmacSha256(key: key, data: data, expectedTag: tag))
     // Tamper with a single bit in the tag
     let badTag = tag.replacing(at: 0, with: tag[0] ^ UInt8(1))
@@ -150,7 +150,7 @@ func blake3KeyedMacValidAndInvalidKeyLengths() {
     let data = "blake3-keyed-test".utf8.toArray()
     match blake3Keyed(key: key32, data: data) {
         case let .ok(tag) => {
-            #expect(tag.count == 32)
+            #require(tag.count == 32)
             #expect(verifyBlake3Keyed(key: key32, data: data, expectedTag: tag))
             let flipped = tag.replacing(at: 31, with: tag[31] ^ UInt8(0x80))
             #expect(!verifyBlake3Keyed(key: key32, data: data, expectedTag: flipped))

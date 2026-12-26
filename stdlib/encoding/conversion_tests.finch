@@ -90,7 +90,7 @@ func formQueryEncodeAndDecodeRoundtrip() {
 
     match decodeFormQuery(encoded) {
         case let .ok(decoded) => {
-            #expect(decoded.count == 3)
+            #require(decoded.count == 3)
             #expect(decoded[0].0 == "name" && decoded[0].1 == "Ada Lovelace")
             #expect(decoded[1].0 == "lang" && decoded[1].1 == "Finch+1")
             #expect(decoded[2].0 == "note" && decoded[2].1 == "100% pure")
@@ -112,7 +112,7 @@ func formQueryEmojiAndLosslessByteDecode() {
 
     match decodeFormQueryBytes(encoded) {
         case let .ok(pairs) => {
-            #expect(pairs.count == 2)
+            #require(pairs.count == 2)
             #expect(pairs[0].0 == "icon".utf8.toArray())
             #expect(pairs[0].1 == "🚀".utf8.toArray())
             #expect(pairs[1].0 == "city".utf8.toArray())

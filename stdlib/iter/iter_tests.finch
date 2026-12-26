@@ -19,12 +19,12 @@ func iterEnumerateAndEnumerateFrom() {
     #expect(single.count == 1 && single[0].0 == 0 && single[0].1 == "only")
 
     let pairs = enumerate(["a", "b", "c"])
-    #expect(pairs.count == 3)
+    #require(pairs.count == 3)
     #expect(pairs[0].0 == 0 && pairs[0].1 == "a")
     #expect(pairs[2].0 == 2 && pairs[2].1 == "c")
 
     let shifted = enumerateFrom(["x", "y"], start: 10)
-    #expect(shifted.count == 2)
+    #require(shifted.count == 2)
     #expect(shifted[0].0 == 10 && shifted[0].1 == "x")
     #expect(shifted[1].0 == 11 && shifted[1].1 == "y")
 }
@@ -32,7 +32,7 @@ func iterEnumerateAndEnumerateFrom() {
 @Test
 func iterEnumerateUsesOnlyIndicesItEmits() {
     let single = enumerateFrom(["last"], start: Int.max)
-    #expect(single.count == 1)
+    #require(single.count == 1)
     #expect(single[0].0 == Int.max && single[0].1 == "last")
     let pair = enumerateFrom(["first", "last"], start: Int.max - 1)
     #expect(pair[0].0 == Int.max - 1 && pair[1].0 == Int.max)
@@ -81,14 +81,14 @@ func iterTakeWhileAndDropWhile() {
 @Test
 func iterChunkByConsecutiveRuns() {
     let runs = chunkBy([1, 1, 2, 3, 3, 3, 1, 1], sameGroup: { a, b in a == b })
-    #expect(runs.count == 4)
+    #require(runs.count == 4)
     #expect(runs[0] == [1, 1])
     #expect(runs[1] == [2])
     #expect(runs[2] == [3, 3, 3])
     #expect(runs[3] == [1, 1])
 
     let ascending = chunkBy([1, 2, 5, 3, 4, 2], sameGroup: { prev, curr in curr >= prev })
-    #expect(ascending.count == 3)
+    #require(ascending.count == 3)
     #expect(ascending[0] == [1, 2, 5])
     #expect(ascending[1] == [3, 4])
     #expect(ascending[2] == [2])
@@ -120,7 +120,7 @@ func iterUniquePreservingOrderAndUniqueBy() {
         IterTask(id: 4, priority: 3, team: "ui"),
     ]
     let onePerTeam = uniqueBy(tasks, key: { t in t.team })
-    #expect(onePerTeam.count == 3)
+    #require(onePerTeam.count == 3)
     #expect(onePerTeam[0].id == 1)
     #expect(onePerTeam[1].id == 2)
     #expect(onePerTeam[2].id == 4)
@@ -160,7 +160,7 @@ func iterFlatMapAndFlatten() {
 @Test
 func iterZipLongestEqualLeftLongerRightLongerAndEmpty() {
     let leftLonger = zipLongest([1, 2, 3], ["a"])
-    #expect(leftLonger.count == 3)
+    #require(leftLonger.count == 3)
     let firstOk = match leftLonger[0] {
         case let .both(n, s) => n == 1 && s == "a"
         case _ => false
@@ -176,7 +176,7 @@ func iterZipLongestEqualLeftLongerRightLongerAndEmpty() {
     #expect(firstOk && secondOk && thirdOk)
 
     let rightLonger = zipLongest([10], ["x", "y"])
-    #expect(rightLonger.count == 2)
+    #require(rightLonger.count == 2)
     let tailOk = match rightLonger[1] {
         case let .rightOnly(s) => s == "y"
         case _ => false
@@ -191,7 +191,7 @@ func iterZipLongestEqualLeftLongerRightLongerAndEmpty() {
 @Test
 func iterCartesianProduct() {
     let prod = cartesianProduct([1, 2], ["a", "b", "c"])
-    #expect(prod.count == 6)
+    #require(prod.count == 6)
     #expect(prod[0].0 == 1 && prod[0].1 == "a")
     #expect(prod[2].0 == 1 && prod[2].1 == "c")
     #expect(prod[3].0 == 2 && prod[3].1 == "a")
@@ -205,7 +205,7 @@ func iterCartesianProduct() {
 @Test
 func iterCombinationsStandardAndEdgeCases() {
     let c2 = combinations([1, 2, 3, 4], k: 2)
-    #expect(c2.count == 6)
+    #require(c2.count == 6)
     #expect(c2[0] == [1, 2])
     #expect(c2[1] == [1, 3])
     #expect(c2[2] == [1, 4])
@@ -223,7 +223,7 @@ func iterCombinationsStandardAndEdgeCases() {
 @Test
 func iterPermutationsStandardAndEdgeCases() {
     let p2 = permutations([1, 2, 3], k: 2)
-    #expect(p2.count == 6)
+    #require(p2.count == 6)
     #expect(p2[0] == [1, 2])
     #expect(p2[1] == [1, 3])
     #expect(p2[2] == [2, 1])

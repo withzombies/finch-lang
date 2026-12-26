@@ -1,0 +1,32 @@
+let seen = Atomic(0)
+class Held { let n: Int }
+impl Drop for Held { func drop() { _ = seen.add(self.n) } }
+impl Debug for Held { func debugDescription() -> String { f"held {self.n}" } }
+impl Held { func ok() -> Bool { true } }
+func make(_ n: Int) -> Held { Held(n: n) }
+func get(_ n: Int) -> Result<Held, String> { .ok(Held(n: n)) }
+func say(_ s: String) -> Int { print(s); return s.count }
+func both(_ h: Held, _ n: Int) -> Bool { print(f"both {seen.read()}"); return true }
+func eat(_ a: [Int]) -> Int { a.count }
+@Test
+func order() {
+    #expect(make(1).ok() && say(f"a {seen.read()}") == 3)
+    #expect(get(10).isOk && say(f"b {seen.read()}") == 4)
+    print(f"c {seen.read()}")
+    #expect(get(100).isOk)
+    print(f"d {seen.read()}")
+    #expect(both(make(1000), say("e")))
+    print(f"f {seen.read()}")
+    #expect(!(say("g") == 2) && say("h") + say("i") == 2 || say("no") == 1)
+    let xs = [1, 2]
+    #expect(eat(move xs) == 2)
+    par let late = say("late")
+    #expect(late == 4)
+    var count = 0
+    let next = { () -> Int in count += 1; return count }
+    #expect(count == 0 && next() == 1 && count == next() - 1 && count == 2)
+    var list = [1, 2, 3]
+    list = list.appending(4)
+    #expect(list.count == 4 && list[3] == 4)
+    print(f"z {seen.read()}")
+}

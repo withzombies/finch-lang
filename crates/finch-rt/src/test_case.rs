@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use finch_abi::test_case::Verdict;
 use finch_abi::{BufferHeader, CallStatus, ObjHeader};
 
-use crate::collections::string::string_as_str;
+use crate::batteries::input::{Input, buffer_export};
+use crate::collections::string::{string_as_str, string_from_str};
 use crate::core_io::{decode_diag_str, format_trap_message};
 use crate::sched::current_task;
 use crate::scope::scope::Scope;
@@ -22,6 +23,35 @@ struct Case {
     number: u64,
     boundary: Arc<Scope>,
     failures: usize,
+    /// It has been cancelled.
+    ending: bool,
+}
+
+/// A failed check in a loop must not fill the disk.
+const MOST_FAILURES: usize = 20;
+
+impl Case {
+    fn note(&mut self, text: &str) {
+        self.failures += 1;
+        if self.failures <= MOST_FAILURES {
+            print_failure(text);
+        }
+        if self.failures == MOST_FAILURES {
+            print_failure(&format!(
+                "{MOST_FAILURES} checks failed, so the test ends here"
+            ));
+        }
+    }
+
+    fn end(&mut self) -> Arc<Scope> {
+        self.ending = true;
+        Arc::clone(&self.boundary)
+    }
+}
+
+fn cancel(boundary: &Scope) {
+    boundary.cancel();
+    boundary.notify_owner_targeted();
 }
 
 struct Cases {
@@ -53,7 +83,7 @@ fn enter(case: u64) {
 pub(crate) fn is_ending() -> bool {
     let cases = cases();
     let current = cases.current.as_ref();
-    current.is_some_and(|case| case.failures > 0)
+    current.is_some_and(|case| case.ending)
 }
 
 /// Start a case. The harness has recorded that it did.
@@ -67,6 +97,7 @@ pub extern "C" fn rt_test_case_begin(_index: i64) {
         number,
         boundary,
         failures: 0,
+        ending: false,
     });
     drop(cases);
     enter(number);
@@ -122,16 +153,28 @@ fn end_case(text: &str) -> Result<(), Elsewhere> {
     let boundary = {
         let mut cases = cases();
         let case = cases.current.as_mut().ok_or(Elsewhere::Program)?;
-        case.failures += 1;
         // Under the lock, so that two failures do not mix.
-        print_failure(text);
+        case.note(text);
         if case.number != of_current_task() {
             return Err(Elsewhere::ForeignTask);
         }
-        Arc::clone(&case.boundary)
+        case.end()
     };
-    boundary.cancel();
-    boundary.notify_owner_targeted();
+    cancel(&boundary);
+    Ok(())
+}
+
+/// Note one failure and go on, unless there were too many.
+fn note(text: &str) -> Result<(), Elsewhere> {
+    let boundary = {
+        let mut cases = cases();
+        let case = cases.current.as_mut().ok_or(Elsewhere::Program)?;
+        case.note(text);
+        (case.failures == MOST_FAILURES).then(|| case.end())
+    };
+    if let Some(boundary) = boundary {
+        cancel(&boundary);
+    }
     Ok(())
 }
 
@@ -146,6 +189,45 @@ fn or_stop(ended: Result<(), Elsewhere>, message: impl FnOnce() -> String) {
     };
     let _ = writeln!(std::io::stderr(), "{message}");
     std::process::abort();
+}
+
+/// A failed `#expect`, or a test that returned an error.
+///
+/// # Safety
+/// As for [`rt_test_require`].
+// KANI: proof_core_io_decode_diag_str_null_and_bounds
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_test_note(
+    text: *const BufferHeader,
+    file: *const u8,
+    file_len: usize,
+    line: u32,
+) {
+    // SAFETY: The compiler passes a live string and a static path.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds, proof_string_utf8_validation_and_slice_bounds
+    let (text, file) = unsafe { (string_as_str(text), decode_diag_str(file, file_len)) };
+    or_stop(note(&format!("{file}:{line}: {text}")), || {
+        format_trap_message("assertion", text, file, line)
+    });
+}
+
+buffer_export! {
+    /// Both sides of a comparison that did not hold, one below the other.
+    fn rt_test_comparison(label: input, relation: input, actual: input, expected: input, are_texts: u8)
+        -> *mut ObjHeader => comparison;
+}
+
+fn comparison(
+    label: Input<'_>,
+    relation: Input<'_>,
+    actual: Input<'_>,
+    expected: Input<'_>,
+    are_texts: u8,
+) -> *mut ObjHeader {
+    let [label, relation, actual, expected] =
+        [label, relation, actual, expected].map(|input| input.text().unwrap_or_default());
+    let lines = finch_text::comparison(label, relation, actual, expected, are_texts != 0);
+    string_from_str(&lines).cast()
 }
 
 /// A failed `#require`. The caller leaves like a cancelled task.
@@ -191,4 +273,36 @@ pub unsafe extern "C" fn rt_test_fail(text: *const ObjHeader) -> i64 {
     or_stop(end_case(&named), || format!("finch runtime trap: {named}"));
     // A suspended call answers like this after a cancellation.
     -1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The only test that touches the running case of this process.
+    #[test]
+    fn a_failure_counts_wherever_it_happens_but_only_the_case_can_end_itself() {
+        assert_eq!(end_case("no case"), Err(Elsewhere::Program));
+        assert_eq!(note("no case"), Err(Elsewhere::Program));
+
+        // This thread runs no Finch task, so nothing here belongs to a case.
+        rt_test_case_begin(0);
+        assert_eq!(end_case("from outside"), Err(Elsewhere::ForeignTask));
+        assert!(!is_ending());
+        assert_eq!(note("one more"), Ok(()));
+        for _ in 2..MOST_FAILURES {
+            assert!(!is_ending());
+            assert_eq!(note("in a loop"), Ok(()));
+        }
+        assert!(is_ending());
+        // A test that returned all the same has still failed.
+        assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
+
+        rt_test_case_begin(1);
+        assert!(!is_ending());
+        assert_eq!(rt_test_case_end(1), Verdict::Passed as i64);
+        rt_test_case_begin(2);
+        assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
+        assert_eq!(note("after the last case"), Err(Elsewhere::Program));
+    }
 }

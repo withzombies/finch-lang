@@ -17,7 +17,7 @@ func collectionsCountMatchesOnce() {
 @Test
 func collectionsChunkedNormalPartialAndEdgeSizes() {
     let chunks = chunked([1, 2, 3, 4, 5], size: 2)
-    #expect(chunks.count == 3)
+    #require(chunks.count == 3)
     #expect(chunks[0].count == 2 && chunks[0][0] == 1 && chunks[0][1] == 2)
     #expect(chunks[1].count == 2 && chunks[1][0] == 3 && chunks[1][1] == 4)
     #expect(chunks[2].count == 1 && chunks[2][0] == 5)
@@ -32,7 +32,7 @@ func collectionsChunkedNormalPartialAndEdgeSizes() {
 @Test
 func collectionsWindowedNormalAndBounds() {
     let wins = windowed([10, 20, 30, 40], size: 2)
-    #expect(wins.count == 3)
+    #require(wins.count == 3)
     #expect(wins[0][0] == 10 && wins[0][1] == 20)
     #expect(wins[1][0] == 20 && wins[1][1] == 30)
     #expect(wins[2][0] == 30 && wins[2][1] == 40)
@@ -54,7 +54,7 @@ func collectionsPartitionedPreservesOrder() {
 @Test
 func collectionsDedupedPreservesFirstOccurrenceOrder() {
     let unique = deduped([3, 1, 2, 3, 2, 4, 1])
-    #expect(unique.count == 4)
+    #require(unique.count == 4)
     #expect(unique[0] == 3 && unique[1] == 1 && unique[2] == 2 && unique[3] == 4)
 
     let words = deduped(["a", "b", "a", "c", "b"])
@@ -64,7 +64,7 @@ func collectionsDedupedPreservesFirstOccurrenceOrder() {
 @Test
 func collectionsZipArraysEqualAndUnequalLengths() {
     let zipped = zipArrays(["a", "b"], [1, 2, 3])
-    #expect(zipped.count == 2)
+    #require(zipped.count == 2)
     #expect(zipped[0].0 == "a" && zipped[0].1 == 1)
     #expect(zipped[1].0 == "b" && zipped[1].1 == 2)
 
@@ -169,7 +169,7 @@ func collectionsArrayCoreMutationsAndSlicing() {
         .removing(at: 2)
         .removingFirst()
         .removingLast()
-    #expect(edited.count == 1)
+    #require(edited.count == 1)
     #expect(edited[0] == 2)
 }
 
@@ -231,7 +231,7 @@ func collectionsArrayCowAliasPreservationAcross72Pushes() {
         current = current.appending(i)
         i += 1
     }
-    #expect(current.count == 72)
+    #require(current.count == 72)
     #expect(current[0] == 0 && current[71] == 71)
     #expect(snapshots[0].isEmpty)
     #expect(snapshots[10].count == 10)

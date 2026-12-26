@@ -252,7 +252,7 @@ func bytePoolCheckoutCheckinReuseAndZeroScrubbing() {
 
     // Next checkout hits the pool and MUST receive scrubbed zero bytes!
     let b2 = pool.checkout(minCapacity: 12)
-    #expect(b2.count == 16)
+    #require(b2.count == 16)
     #expect(pool.poolHits() == 1 && pool.availableCount() == 0)
     #expect(b2[0] == UInt8(0) && b2[15] == UInt8(0))
 }
@@ -358,7 +358,7 @@ func slabOutOfBoundsKeysAndKeysSnapshot() {
     let _ = slabRemove(slab, k1)
 
     let liveKeys = slab.keys()
-    #expect(liveKeys.count == 2)
+    #require(liveKeys.count == 2)
     #expect(liveKeys[0].equals(k0) && liveKeys[1].equals(k2))
 }
 
