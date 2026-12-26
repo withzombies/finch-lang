@@ -10,6 +10,10 @@ client gets the cores of --client-cpus and the server those of --server-cpus. Th
 in a container that this script starts and removes. It listens only on 127.0.0.1, without the
 address translation of Docker. Its data and the SQLite file are in memory, so that the disk does
 not decide. A round starts only below a load of 1.
+
+A core that is often idle runs at a low clock, so the same work costs it several times as much
+CPU time. This makes the calls of few callers look alike. --steady keeps the clocks up with a
+spinner at idle priority for each group of cores that share a clock.
 """
 
 import argparse
@@ -216,9 +220,21 @@ def measure_one(options, server, driver, work, callers):
     return result
 
 
-def wait_until_quiet():
+def cpu_list(text):
+    parts = [[int(end) for end in part.split("-")] for part in text.replace(" ", ",").split(",") if part.strip()]
+    return {cpu for part in parts for cpu in range(part[0], part[-1] + 1)}
+
+
+def spinners(cpus):
+    """Keeps up the clock of every group of cores that share one. Real work goes first."""
+    groups = [cpu_list(file.read_text()) & cpus for file in Path("/sys/devices/system/cpu/cpufreq").glob("policy*/related_cpus")]
+    return [subprocess.Popen(["chrt", "-i", "0", "taskset", "-c", str(max(group)), sys.executable, "-c", "while True: pass"])
+            for group in groups if group]
+
+
+def wait_until_quiet(limit):
     begin = time.monotonic()
-    while os.getloadavg()[0] >= 1:
+    while os.getloadavg()[0] >= limit:
         if time.monotonic() - begin > 1800:
             raise SystemExit("the machine stays busy")
         time.sleep(5)
@@ -233,10 +249,11 @@ def measure(options):
              and (not options.callers or str(callers) in options.callers.split(","))]
     server = Server(options.server, options.server_cpus)
     say(server.version)
+    spinning = spinners(cpu_list(options.client_cpus) | cpu_list(options.server_cpus)) if options.steady else []
     try:
         with open(options.output or options.work / f"{options.server}.jsonl", "a") as out:
             for number in range(options.rounds):
-                before = wait_until_quiet() if not options.now else os.getloadavg()[0]
+                before = wait_until_quiet(1 + len(spinning)) if not options.now else os.getloadavg()[0]
                 begin, failed = time.monotonic(), 0
                 for at, (work, callers) in enumerate(cells):
                     turn = (number + at) % len(drivers)
@@ -253,6 +270,8 @@ def measure(options):
                 say(f"round {number + 1}: {time.monotonic() - begin:.0f} s, load {before:.2f} before and "
                     f"{os.getloadavg()[0]:.2f} after, {failed} failed")
     finally:
+        for spinner in spinning:
+            spinner.kill()
         server.remove()
 
 
@@ -319,6 +338,7 @@ def main():
     parser.add_argument("--client-cpus", default="6-9")
     parser.add_argument("--server-cpus", default="2-5")
     parser.add_argument("--output", type=Path, help="a file for the results")
+    parser.add_argument("--steady", action="store_true", help="keep the clocks of the cores up")
     parser.add_argument("--now", action="store_true", help="start also when the machine is busy, for a first look")
     parser.add_argument("--before", default="", help="a command around each program, such as 'strace -c -f'")
     options = parser.parse_args()
