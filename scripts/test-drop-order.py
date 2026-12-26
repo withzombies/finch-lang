@@ -76,10 +76,11 @@ func adder(_ ticket: Ticket) -> (Node) -> Int { { (node: Node) in ticket.id + no
 # Native programs only. The interpreter has no clock.
 TASKS = """
 import tasks
+import time
 let waiting = Atomic(0)
 func slow(_ ticket: Ticket) -> Int {
     _ = waiting.add(1)
-    tasks.sleep(milliseconds: 60_000)
+    tasks.sleep(time.Duration.minutes(1))
     return ticket.id
 }
 func slowly(_ ticket: Ticket, _ text: Text) -> Int { slow(ticket) + text.ticket.id }
@@ -268,7 +269,7 @@ class Program:
                     f"let {got}: Result<Int, tasks.CancellationError<Never>> = tasks.withCancellation({stop}) {{ .ok({call}) }}",
                     f"precondition({got}.isErr)",
                     "}",
-                    "while waiting.read() == 0 { tasks.sleep(milliseconds: 1) }",
+                    "while waiting.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }",
                     f"{stop}.cancel()",
                     "}",
                     "_ = waiting.add(-1)",
