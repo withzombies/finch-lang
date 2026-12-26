@@ -281,6 +281,24 @@ pub fn link_objects(
         SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX64 => "-Wl,--gc-sections",
     });
     cmd.arg("-o").arg(&staged.path);
+    if options.target == SupportedTarget::MacOsArm64 {
+        // Two builds of one program should be the same file, as on Linux. Darwin
+        // stores the name of the output, and the path and age of each object.
+        if let Some(name) = options.output_path.file_name() {
+            for argument in ["-final_output".as_ref(), name] {
+                cmd.arg("-Xlinker").arg(argument);
+            }
+        }
+        // LLDB finds an object that we keep by its path and age.
+        if kept_object_path.is_none() {
+            let mut folder = work_dir.path().as_os_str().to_owned();
+            folder.push("/");
+            for argument in ["-oso_prefix".as_ref(), folder.as_os_str()] {
+                cmd.arg("-Xlinker").arg(argument);
+            }
+            cmd.env("ZERO_AR_DATE", "1");
+        }
+    }
 
     let output = cmd.output().map_err(|source| LinkError::SpawnDriver {
         driver: driver.clone(),
