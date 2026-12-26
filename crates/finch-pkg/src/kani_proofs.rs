@@ -12,13 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::cli::{CliError, Command, parse_args, render_help};
-use crate::manifest::{
-    ManifestError, PkgDependencySpec, PkgDetailedDep, RawManifest, is_valid_package_name,
-};
+use crate::manifest::{ManifestError, is_valid_package_name, parse_manifest};
 use crate::workspace::{
     PackageInfo, PackageTargets, ResolvedDepEdge, WorkspaceError, compute_topo_order,
     source_defines_top_level_main,
 };
+use finch_bindgen::{DependencySpec, DetailedDependency};
 
 #[cfg(not(kani))]
 use core::cell::{Cell, RefCell};
@@ -411,7 +410,7 @@ version = "0.1.0"
 [dependencies]
 core = { workspace = true, path = "../core" }
 "#;
-    let res = RawManifest::parse_str(Path::new("finch.toml"), src);
+    let res = parse_manifest(Path::new("finch.toml"), src);
     let ok = matches!(res, Err(ManifestError::InvalidDependencySpec { .. }));
     check!(ok, "workspace=true + path MUST be rejected");
 }
@@ -426,7 +425,7 @@ version = "0.1.0"
 [dependencies]
 core = { workspace = false }
 "#;
-    let res = RawManifest::parse_str(Path::new("finch.toml"), src);
+    let res = parse_manifest(Path::new("finch.toml"), src);
     let ok = matches!(res, Err(ManifestError::InvalidDependencySpec { .. }));
     check!(ok, "workspace=false without path MUST be rejected");
 }
@@ -439,7 +438,7 @@ pub fn smoke_manifest_rejects_registry_version_dep() {
     } else {
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nhttp = \"0.2\"\n"
     };
-    let res = RawManifest::parse_str(Path::new("finch.toml"), src);
+    let res = parse_manifest(Path::new("finch.toml"), src);
     let ok = matches!(
         res,
         Err(ManifestError::UnsupportedRegistryDependency { .. })
@@ -461,7 +460,7 @@ pub fn smoke_manifest_accepts_workspace_true_inheritance() {
     let src = format!(
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[{section}]\nshared = {{ workspace = true }}\n"
     );
-    let res = RawManifest::parse_str(Path::new("finch.toml"), &src);
+    let res = parse_manifest(Path::new("finch.toml"), &src);
     check!(res.is_ok(), "workspace=true inheritance must parse cleanly");
     if let Ok(m) = res {
         let map = if is_dev {
@@ -471,7 +470,7 @@ pub fn smoke_manifest_accepts_workspace_true_inheritance() {
         };
         let is_ws_true = matches!(
             map.get("shared"),
-            Some(PkgDependencySpec::Detailed(PkgDetailedDep {
+            Some(DependencySpec::Detailed(DetailedDependency {
                 from: None,
                 workspace: Some(true),
                 path: None,
@@ -484,7 +483,7 @@ pub fn smoke_manifest_accepts_workspace_true_inheritance() {
 
 /// 17. Tests that an empty manifest (neither `[package]` nor `[workspace]`) is ALWAYS rejected.
 pub fn smoke_manifest_rejects_missing_package_and_workspace() {
-    let res = RawManifest::parse_str(Path::new("finch.toml"), "");
+    let res = parse_manifest(Path::new("finch.toml"), "");
     let ok = matches!(res, Err(ManifestError::MissingPackageOrWorkspace { .. }));
     check!(ok, "empty manifest MUST return MissingPackageOrWorkspace");
 }
@@ -492,7 +491,7 @@ pub fn smoke_manifest_rejects_missing_package_and_workspace() {
 /// 18. Tests that unknown top-level TOML keys are rejected (`deny_unknown_fields`).
 pub fn smoke_manifest_rejects_unknown_fields() {
     let src = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nunknown_key = 42\n";
-    let res = RawManifest::parse_str(Path::new("finch.toml"), src);
+    let res = parse_manifest(Path::new("finch.toml"), src);
     let ok = matches!(res, Err(ManifestError::Parse { .. }));
     check!(ok, "unknown manifest field MUST fail parsing");
 }

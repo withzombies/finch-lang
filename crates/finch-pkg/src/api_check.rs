@@ -11,7 +11,7 @@ use std::process::Command;
 use finch_bindgen::version::Version;
 use finch_sema::api::Listing;
 
-use crate::manifest::{MANIFEST_FILE_NAME, RawManifest};
+use crate::manifest::{MANIFEST_FILE_NAME, read_manifest};
 
 /// Whether a version that does not fit the changes stops `finch publish`.
 /// RFC 0042, answer 121: it only warns for one release of Finch.
@@ -116,13 +116,12 @@ fn listings(files: &Path, metas: &str) -> Result<Listing, String> {
         #[serde(default)]
         api: Listing,
     }
-    let root =
-        RawManifest::from_path(&files.join(MANIFEST_FILE_NAME)).map_err(|e| e.to_string())?;
+    let root = read_manifest(&files.join(MANIFEST_FILE_NAME)).map_err(|e| e.to_string())?;
     let members = root.workspace.iter().flat_map(|w| w.members.iter());
     let folders = members.map(|m| files.join(m)).chain([files.to_path_buf()]);
     let mut all = Listing::new();
     for folder in folders {
-        let Ok(manifest) = RawManifest::from_path(&folder.join(MANIFEST_FILE_NAME)) else {
+        let Ok(manifest) = read_manifest(&folder.join(MANIFEST_FILE_NAME)) else {
             continue;
         };
         let Some(package) = manifest.package else {
@@ -157,7 +156,7 @@ pub(crate) fn check(
     let mut check = Command::new(finch);
     check.arg("check").current_dir(was);
     if was.join(MANIFEST_FILE_NAME).is_file()
-        && let Ok(manifest) = RawManifest::from_path(&was.join(MANIFEST_FILE_NAME))
+        && let Ok(manifest) = read_manifest(&was.join(MANIFEST_FILE_NAME))
         && manifest.workspace.is_some()
     {
         check.arg("--workspace");

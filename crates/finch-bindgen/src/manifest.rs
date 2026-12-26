@@ -9,21 +9,27 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::BindgenError;
 use crate::files::{FileTable, validate_files};
 use crate::sources::{SourceTable, validate_sources};
 
-/// Top-level representation of a `finch.toml` package manifest.
+/// The manifest of a package. `[package]` is required.
+pub type FinchManifest = Manifest<PackageSection>;
+
+/// The one schema of `finch.toml`. `P` says whether `[package]` is required:
+/// [`PackageSection`] for a package, `Option<PackageSection>` where the file
+/// may be the root of a workspace without a package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FinchManifest {
+pub struct Manifest<P> {
     /// Optional Cargo-style `[workspace]` section (for hybrid root package + workspace manifests).
     #[serde(default)]
     pub workspace: Option<WorkspaceSection>,
-    /// Required `[package]` metadata section.
-    pub package: PackageSection,
+    /// `[package]` metadata section.
+    pub package: P,
     /// Optional Finch package dependencies (`[dependencies]`).
     #[serde(default)]
     pub dependencies: BTreeMap<String, DependencySpec>,
@@ -72,7 +78,7 @@ pub struct WorkspaceSection {
     #[serde(default)]
     pub members: Vec<String>,
     /// Shared workspace dependencies inherited via `{ workspace = true }`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "shared_dependencies")]
     pub dependencies: BTreeMap<String, DependencySpec>,
     /// The version of every package in the workspace.
     #[serde(default)]
@@ -94,14 +100,167 @@ pub struct PackageSection {
     pub target: Option<String>,
 }
 
-/// Finch dependency entry under `[dependencies]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Finch dependency entry under `[dependencies]`, `[dev-dependencies]` or
+/// `[workspace.dependencies]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum DependencySpec {
     /// Shorthand version requirement (e.g. `json = "0.1"`).
     Version(String),
-    /// Detailed dependency table (`version`, `path`, `features`).
+    /// Detailed dependency table (`path`, `from`, `workspace`).
     Detailed(DetailedDependency),
+}
+
+const EXPECTED_DEPENDENCY: &str =
+    "expected a table such as `{ path = \"../name\" }` or `{ from = \"source\" }`";
+
+impl<'de> Deserialize<'de> for DependencySpec {
+    fn deserialize<D: Deserializer<'de>>(source: D) -> Result<Self, D::Error> {
+        // Serde also fills a struct from a list, field by field. `x = ["../x"]`
+        // would then mean a version, so only a table may become one.
+        let detailed = match toml::Value::deserialize(source)? {
+            toml::Value::String(version) => return Ok(Self::Version(version)),
+            toml::Value::Table(table) => DetailedDependency::deserialize(table).ok(),
+            _ => None,
+        };
+        detailed
+            .map(Self::Detailed)
+            .ok_or_else(|| D::Error::custom(EXPECTED_DEPENDENCY))
+    }
+}
+
+/// Reads `[workspace.dependencies]`. An entry there is what `workspace = true`
+/// stands for, so it has no `workspace` key of its own.
+fn shared_dependencies<'de, D: Deserializer<'de>>(
+    source: D,
+) -> Result<BTreeMap<String, DependencySpec>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(try_from = "DependencySpec")]
+    struct Shared(DependencySpec);
+
+    impl TryFrom<DependencySpec> for Shared {
+        type Error = &'static str;
+
+        fn try_from(spec: DependencySpec) -> Result<Self, Self::Error> {
+            match &spec {
+                DependencySpec::Detailed(dep) if dep.workspace.is_some() => {
+                    Err(EXPECTED_DEPENDENCY)
+                }
+                _ => Ok(Self(spec)),
+            }
+        }
+    }
+
+    let entries = BTreeMap::<String, Shared>::deserialize(source)?;
+    let specs = entries.into_iter().map(|(name, Shared(spec))| (name, spec));
+    Ok(specs.collect())
+}
+
+/// What is wrong with one dependency entry.
+enum DependencyFault {
+    /// It names no folder, so only a registry could supply it. Holds the version.
+    Registry(String),
+    /// Its keys contradict each other or do nothing.
+    Invalid(String),
+}
+
+impl DependencySpec {
+    /// Checks this entry by itself, the same way in every dependency table.
+    fn fault(&self) -> Option<DependencyFault> {
+        let dep = match self {
+            Self::Version(version) => return Some(DependencyFault::Registry(version.clone())),
+            Self::Detailed(dep) => dep,
+        };
+        let inherits = dep.workspace == Some(true);
+        let has_place = dep.path.is_some() || dep.from.is_some();
+        let reason = if inherits && has_place {
+            let place = if dep.path.is_some() { "path" } else { "from" };
+            format!("cannot specify both `workspace = true` and `{place}`")
+        } else if dep.workspace == Some(false) && !has_place {
+            "`workspace = false` requires a local `path = \"...\"` or `from = \"...\"`".to_owned()
+        } else if !has_place && !inherits {
+            let version = dep.version.clone().unwrap_or_else(|| "*".to_owned());
+            return Some(DependencyFault::Registry(version));
+        } else if dep.path.is_some() && dep.from.is_some() {
+            "cannot specify both `path` and `from`".to_owned()
+        } else if let Some(version) = &dep.version {
+            // Packages come as they are and have no features, so these keys would do nothing.
+            format!(
+                "`version = \"{version}\"` has no effect, because Finch uses the package as it is. Remove the key"
+            )
+        } else if !dep.features.is_empty() {
+            "Finch packages have no features. Remove the key `features`".to_owned()
+        } else {
+            return None;
+        };
+        Some(DependencyFault::Invalid(reason))
+    }
+}
+
+/// The first rule of the schema that a manifest breaks. Each tool adds the
+/// file and its own wording.
+#[derive(Debug)]
+pub enum ManifestFault {
+    /// The file has neither `[package]` nor `[workspace]`.
+    NoPackageOrWorkspace,
+    /// `[package].name` is not a package name. Holds the name.
+    PackageName(String),
+    /// `[package].target` is not a supported target.
+    Target(BindgenError),
+    /// A `version` or an entry of `[release]` is not a version.
+    Version(String),
+    /// An entry of `[sources]` is wrong.
+    Source(String),
+    /// An entry of `[files]` is wrong, or the table has no package.
+    Files(String),
+    /// A dependency names no folder, so only a registry could supply it.
+    Registry {
+        /// Whether the entry is in `[workspace.dependencies]`.
+        shared: bool,
+        dependency: String,
+        version: String,
+    },
+    /// The keys of a dependency contradict each other or do nothing.
+    Dependency {
+        /// Whether the entry is in `[workspace.dependencies]`.
+        shared: bool,
+        dependency: String,
+        reason: String,
+    },
+}
+
+impl From<ManifestFault> for BindgenError {
+    fn from(fault: ManifestFault) -> Self {
+        let message = match fault {
+            ManifestFault::Target(error) => return error,
+            ManifestFault::NoPackageOrWorkspace => {
+                "must declare `[package]`, `[workspace]`, or both".to_owned()
+            }
+            ManifestFault::PackageName(name) if name.trim().is_empty() => {
+                "`[package].name` must not be empty".to_owned()
+            }
+            ManifestFault::PackageName(name) => format!(
+                "`[package].name` (`{name}`) must be a valid identifier (ASCII letters, digits, `_`, or `-`)"
+            ),
+            ManifestFault::Version(reason)
+            | ManifestFault::Source(reason)
+            | ManifestFault::Files(reason) => reason,
+            ManifestFault::Registry {
+                dependency,
+                version,
+                ..
+            } => format!(
+                "invalid dependency `{dependency}`: `{version}` would come from a registry. Name a `path` or `from`"
+            ),
+            ManifestFault::Dependency {
+                dependency, reason, ..
+            } => format!("invalid dependency `{dependency}`: {reason}"),
+        };
+        Self::ManifestValidation {
+            package: None,
+            message,
+        }
+    }
 }
 
 /// Detailed table form of a Finch dependency in `[dependencies]` or `[dev-dependencies]`.
@@ -240,6 +399,83 @@ pub fn validate_target(target_triple: Option<&str>) -> Result<SupportedTarget, B
     }
 }
 
+// `Option<&PackageSection>` comes from `&PackageSection` and from
+// `&Option<PackageSection>`, so one bound covers both forms of `P`.
+impl<P> Manifest<P>
+where
+    for<'a> Option<&'a PackageSection>: From<&'a P>,
+{
+    /// `[package]`, if the manifest has one.
+    pub fn package(&self) -> Option<&PackageSection> {
+        Option::from(&self.package)
+    }
+
+    /// Checks the rules of the schema that are the same in every tool.
+    ///
+    /// `finchc` reports a dependency that only a registry could supply when it
+    /// resolves the dependency, so it passes `refuse_registry: false`.
+    pub fn check(&self, refuse_registry: bool) -> Result<(), ManifestFault> {
+        let package = self.package();
+        if package.is_none() && self.workspace.is_none() {
+            return Err(ManifestFault::NoPackageOrWorkspace);
+        }
+        if let Some(package) = package {
+            if !is_valid_package_name(&package.name) {
+                return Err(ManifestFault::PackageName(package.name.clone()));
+            }
+            if let Some(target) = &package.target {
+                let _ = validate_target(Some(target)).map_err(ManifestFault::Target)?;
+            }
+        }
+
+        // A member may leave its version to the workspace.
+        let own = package.map(|package| &package.version);
+        let shared = self.workspace.as_ref().and_then(|w| w.version.as_ref());
+        for version in [own, shared].into_iter().flatten() {
+            if !version.is_empty() {
+                crate::version::Version::parse(version).map_err(|reason| {
+                    ManifestFault::Version(format!("`version = {version:?}`: {reason}"))
+                })?;
+            }
+        }
+        if let Some(release) = &self.release {
+            release.validate().map_err(ManifestFault::Version)?;
+        }
+
+        validate_sources(&self.sources).map_err(ManifestFault::Source)?;
+        validate_files(&self.files).map_err(ManifestFault::Files)?;
+        if package.is_none() && !self.files.is_empty() {
+            let reason = "`[files]` belongs into the manifest of a package";
+            return Err(ManifestFault::Files(reason.to_owned()));
+        }
+
+        let shared = self.workspace.iter().flat_map(|ws| &ws.dependencies);
+        let own = self.dependencies.iter().chain(&self.dev_dependencies);
+        let entries = shared.map(|entry| (true, entry));
+        for (shared, (name, spec)) in entries.chain(own.map(|entry| (false, entry))) {
+            let dependency = name.clone();
+            match spec.fault() {
+                Some(DependencyFault::Registry(version)) if refuse_registry => {
+                    return Err(ManifestFault::Registry {
+                        shared,
+                        dependency,
+                        version,
+                    });
+                }
+                Some(DependencyFault::Invalid(reason)) => {
+                    return Err(ManifestFault::Dependency {
+                        shared,
+                        dependency,
+                        reason,
+                    });
+                }
+                Some(DependencyFault::Registry(_)) | None => {}
+            }
+        }
+        Ok(())
+    }
+}
+
 impl FinchManifest {
     /// Parses and validates a `finch.toml` string against an explicit target
     /// triple (or the host target when `explicit_target` is `None`).
@@ -286,89 +522,14 @@ impl FinchManifest {
         Self::parse_str(&content, explicit_target)
     }
 
-    /// Validates semantic invariants across `[package]` and `[rust.*]` sections.
+    /// Validates the shared rules of the schema and the `[rust.*]` sections.
     pub fn validate(&self) -> Result<(), BindgenError> {
-        if self.package.name.trim().is_empty() {
-            return Err(BindgenError::ManifestValidation {
-                package: None,
-                message: "`[package].name` must not be empty".to_string(),
-            });
-        }
-        if !is_valid_package_name(&self.package.name) {
-            return Err(BindgenError::ManifestValidation {
-                package: None,
-                message: format!(
-                    "`[package].name` (`{}`) must be a valid identifier (ASCII letters, digits, `_`, or `-`)",
-                    self.package.name
-                ),
-            });
-        }
-        let versions = [
-            Some(&self.package.version),
-            self.workspace.as_ref().and_then(|w| w.version.as_ref()),
-        ];
-        for version in versions.into_iter().flatten().filter(|v| !v.is_empty()) {
-            crate::version::Version::parse(version).map_err(|message| {
-                BindgenError::ManifestValidation {
-                    package: None,
-                    message,
-                }
-            })?;
-        }
-        if let Some(target) = &self.package.target {
-            let _ = SupportedTarget::parse_triple(target)?;
-        }
-
+        self.check(false)?;
         for (pkg_name, cfg) in &self.rust {
             validate_rust_package_config(pkg_name, cfg)?;
         }
-
-        validate_sources(&self.sources)
-            .and_then(|()| validate_files(&self.files))
-            .map_err(|message| BindgenError::ManifestValidation {
-                package: None,
-                message,
-            })?;
-
-        let shared = self.workspace.iter().flat_map(|ws| &ws.dependencies);
-        for (name, spec) in self
-            .dependencies
-            .iter()
-            .chain(&self.dev_dependencies)
-            .chain(shared)
-        {
-            // An entry without a folder gets its own message later.
-            if let DependencySpec::Detailed(dep) = spec
-                && (dep.path.is_some() || dep.from.is_some() || dep.workspace == Some(true))
-            {
-                refuse_unused_dependency_keys(dep.version.as_deref(), &dep.features).map_err(
-                    |reason| BindgenError::ManifestValidation {
-                        package: None,
-                        message: format!("invalid dependency `{name}`: {reason}"),
-                    },
-                )?;
-            }
-        }
-
         Ok(())
     }
-}
-
-/// Refuses `version` and `features` in a dependency on a Finch package. Packages
-/// come as they are and have no features, so these keys would do nothing.
-pub fn refuse_unused_dependency_keys(
-    version: Option<&str>,
-    features: &[String],
-) -> Result<(), String> {
-    if let Some(version) = version {
-        return Err(format!(
-            "`version = \"{version}\"` has no effect, because Finch uses the package as it is. Remove the key"
-        ));
-    }
-    if !features.is_empty() {
-        return Err("Finch packages have no features. Remove the key `features`".to_owned());
-    }
-    Ok(())
 }
 
 /// Returns `true` if `path` is a valid TOML `finch.toml` containing `[workspace]`

@@ -764,4 +764,39 @@ func main() {
             Err(ProjectError::CyclicPathDependency { .. })
         ));
     }
+
+    /// `finch` refuses these manifests. A list used to become a `version` here.
+    #[test]
+    fn refuses_the_dependency_entries_that_finch_refuses() {
+        let expected =
+            "expected a table such as `{ path = \"../name\" }` or `{ from = \"source\" }`";
+        let cases = [
+            ("[dependencies]\nx = [\"../x\"]\n", expected),
+            (
+                "[dependencies]\nx = { path = \"../x\", from = \"s\" }\n",
+                "invalid dependency `x`: cannot specify both `path` and `from`",
+            ),
+            (
+                "[dependencies]\nx = { workspace = false }\n",
+                "invalid dependency `x`: `workspace = false` requires a local `path = \"...\"` or `from = \"...\"`",
+            ),
+            (
+                "[workspace.dependencies]\nx = { path = \"x\", workspace = true }\n",
+                expected,
+            ),
+        ];
+        for (tables, reason) in cases {
+            let tmp = TempDir::new().expect("tempdir");
+            fs::create_dir_all(tmp.path().join("src")).unwrap();
+            fs::write(tmp.path().join("src/main.finch"), "func main() {}\n").unwrap();
+            let manifest = format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n{tables}");
+            fs::write(tmp.path().join("finch.toml"), manifest).unwrap();
+
+            let refused = load_project(Some(tmp.path()), Some("aarch64-apple-darwin"));
+            let Err(ProjectError::Bindgen(error)) = refused else {
+                panic!("`{tables}` must be refused as a manifest error");
+            };
+            assert!(error.to_string().contains(reason), "{tables}: {error}");
+        }
+    }
 }

@@ -13,7 +13,7 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
 
 use crate::AppError;
 use crate::fetch::{Chosen, Pick, choose};
-use crate::manifest::{MANIFEST_FILE_NAME, RawManifest, locate_manifest};
+use crate::manifest::{MANIFEST_FILE_NAME, locate_manifest, read_manifest};
 use crate::sources::{Need, SourceError, UnnamedUse, raised, write_lock_file};
 use crate::workspace::{WorkspaceError, owning_workspace};
 
@@ -163,7 +163,7 @@ pub(crate) fn project(cwd: &Path, explicit: Option<&Path>) -> Result<(PathBuf, P
 }
 
 pub(crate) fn sources_of(manifest: &Path) -> Result<SourceTable, AppError> {
-    let manifest = RawManifest::from_path(manifest).map_err(WorkspaceError::from)?;
+    let manifest = read_manifest(manifest).map_err(WorkspaceError::from)?;
     Ok(manifest.sources)
 }
 
@@ -175,7 +175,7 @@ pub(crate) fn add(
     fetch: impl Fn() -> Result<(), AppError>,
 ) -> Result<(), AppError> {
     let (package, root) = project(cwd, args.manifest_path.as_deref())?;
-    if RawManifest::from_path(&package)
+    if read_manifest(&package)
         .map_err(WorkspaceError::from)?
         .package
         .is_none()

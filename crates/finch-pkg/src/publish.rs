@@ -12,7 +12,7 @@ use crate::AppError;
 use crate::api_check;
 use crate::edit::failed;
 use crate::fetch::{Refs, plain_git, run, write_files};
-use crate::manifest::{MANIFEST_FILE_NAME, RawManifest, locate_manifest};
+use crate::manifest::{MANIFEST_FILE_NAME, RawManifest, locate_manifest, read_manifest};
 use crate::workspace::WorkspaceError;
 
 /// `finch publish [--check] [--push]`
@@ -49,7 +49,7 @@ fn package_folders(export: &Path, root: &RawManifest) -> Result<Vec<PathBuf>, Ap
     for package in packages {
         let path = export.join(&package).join(MANIFEST_FILE_NAME);
         // The build that follows explains a manifest that is missing or wrong.
-        let Ok(manifest) = RawManifest::from_path(&path) else {
+        let Ok(manifest) = read_manifest(&path) else {
             continue;
         };
         if manifest.package.is_none() {
@@ -167,7 +167,7 @@ pub(crate) fn publish(cwd: &Path, args: &PublishArgs) -> Result<(), AppError> {
     }
 
     // 3 and 4. What the library asks of others means the same for every user.
-    let manifest = RawManifest::from_path(&root_manifest).map_err(WorkspaceError::from)?;
+    let manifest = read_manifest(&root_manifest).map_err(WorkspaceError::from)?;
     let lock = Lock::read(&root).map_err(failed)?;
     for (name, spec) in &manifest.sources {
         if let Some(other) = &spec.replaces {

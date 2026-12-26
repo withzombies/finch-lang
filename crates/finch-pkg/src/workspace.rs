@@ -11,15 +11,18 @@ use std::sync::Arc;
 use finch_abi::SupportedTarget;
 use finch_bindgen::files::{FileTable, packed_modules};
 use finch_bindgen::sources::{SourceTable, inside, repository_of};
-use finch_bindgen::{BindgenError, CargoPolicy, RustPackageConfig, validate_target};
+use finch_bindgen::{
+    BindgenError, CargoPolicy, DependencySpec, RustPackageConfig, validate_target,
+};
 use finch_diagnostics::{DiagnosticBag, FileId};
 use finch_sema::{ModuleInput, PackedModule};
 use finch_syntax::lexer::lex;
 use finch_syntax::lexer::token::{Keyword, TokenKind};
 
 use crate::manifest::{
-    MANIFEST_FILE_NAME, ManifestError, PkgDependencySpec, RawManifest, WorkspaceDependencySpec,
-    canonicalize_best_effort, find_enclosing_workspace, locate_manifest,
+    MANIFEST_FILE_NAME, ManifestError, RawManifest, canonicalize_best_effort,
+    find_enclosing_workspace, locate_manifest, parse_manifest, read_manifest_with_source,
+    resolve_target,
 };
 
 use crate::sources::{ProjectSources, SourceAccess, SourceError};
@@ -383,7 +386,7 @@ impl Workspace {
             .parent()
             .map(canonicalize_best_effort)
             .unwrap_or_else(|| canonicalize_best_effort(cwd));
-        let (manifest, manifest_source) = RawManifest::read_with_source(&manifest_path)?;
+        let (manifest, manifest_source) = read_manifest_with_source(&manifest_path)?;
 
         // Check if this manifest IS a workspace root, or is enclosed by an ancestor workspace.
         let (ws_root_opt, ws_manifest_opt) = if manifest.workspace.is_some() {
@@ -393,7 +396,7 @@ impl Workspace {
         };
 
         let root_dir = ws_root_opt.clone().unwrap_or_else(|| manifest_dir.clone());
-        let target = manifest.resolve_target(explicit_target)?;
+        let target = resolve_target(&manifest, explicit_target)?;
 
         let shared = match (&ws_root_opt, &ws_manifest_opt) {
             (Some(root), Some(manifest)) => Some(Arc::new(Shared::of(root, manifest))),
@@ -514,7 +517,7 @@ impl Workspace {
                     available: self.members.clone(),
                 })?;
             let directory = pkg.manifest_dir.clone();
-            let manifest = RawManifest::parse_str(&pkg.manifest_path, &pkg.manifest_source)?;
+            let manifest = parse_manifest(&pkg.manifest_path, &pkg.manifest_source)?;
             let mut resolved = BTreeMap::new();
             for (alias, spec) in manifest.dev_dependencies {
                 let user = (name.as_str(), directory.as_path(), &manifest.sources);
@@ -712,7 +715,7 @@ fn select_package_bin<'a>(
 #[derive(Debug, Clone)]
 struct Shared {
     root: PathBuf,
-    dependencies: BTreeMap<String, WorkspaceDependencySpec>,
+    dependencies: BTreeMap<String, DependencySpec>,
     sources: SourceTable,
 }
 
@@ -811,7 +814,7 @@ impl GraphLoader {
             .take_if(|(path, _, _)| *path == manifest_path)
         {
             Some((_, manifest, source)) => (manifest, source),
-            None => RawManifest::read_with_source(&manifest_path)?,
+            None => read_manifest_with_source(&manifest_path)?,
         };
         let pkg_sec = raw
             .package
@@ -934,7 +937,7 @@ impl GraphLoader {
         &mut self,
         (pkg_name, pkg_dir, own_sources): User<'_>,
         dep_alias: &str,
-        spec: &PkgDependencySpec,
+        spec: &DependencySpec,
     ) -> Result<Option<PathBuf>, WorkspaceError> {
         let unsupported = |version: Option<&String>| {
             WorkspaceError::Manifest(ManifestError::UnsupportedRegistryDependency {
@@ -945,8 +948,8 @@ impl GraphLoader {
             })
         };
         let detail = match spec {
-            PkgDependencySpec::Version(version) => return Err(unsupported(Some(version))),
-            PkgDependencySpec::Detailed(detail) => detail,
+            DependencySpec::Version(version) => return Err(unsupported(Some(version))),
+            DependencySpec::Detailed(detail) => detail,
         };
         let owner = self.owner(pkg_dir)?;
 
@@ -959,7 +962,7 @@ impl GraphLoader {
                 });
             };
             match shared.dependencies.get(dep_alias) {
-                Some(WorkspaceDependencySpec::Detailed(d)) => {
+                Some(DependencySpec::Detailed(d)) => {
                     (shared.root.as_path(), &d.path, &d.from, &d.version)
                 }
                 _ => {

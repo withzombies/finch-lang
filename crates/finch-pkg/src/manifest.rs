@@ -2,143 +2,20 @@
 //! `[workspace]` roots and individual `[package]` manifests.
 
 use core::fmt;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
-use finch_bindgen::files::{FileTable, validate_files};
-use finch_bindgen::sources::{SourceTable, repository_of, validate_sources};
-use finch_bindgen::version::Version;
-use finch_bindgen::{
-    BindgenError, PackageSection, RustPackageConfig, refuse_unused_dependency_keys, validate_target,
-};
+use finch_bindgen::sources::repository_of;
+use finch_bindgen::{BindgenError, ManifestFault, PackageSection, validate_target};
 pub use finchc::scaffold::is_valid_package_name;
-use serde::de::{DeserializeOwned, Error as _};
-use serde::{Deserialize, Deserializer, Serialize};
 
 /// Canonical manifest filename recognized by `finch`.
 pub const MANIFEST_FILE_NAME: &str = "finch.toml";
 
-/// Raw parsed representation of a `finch.toml` manifest, which may define
-/// `[workspace]`, `[package]`, or both.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RawManifest {
-    /// Optional Cargo-style workspace configuration.
-    #[serde(default)]
-    pub workspace: Option<WorkspaceSection>,
-    /// Optional package metadata section.
-    #[serde(default)]
-    pub package: Option<PackageSection>,
-    /// Normal Finch package dependencies (`[dependencies]`).
-    #[serde(default)]
-    pub dependencies: BTreeMap<String, PkgDependencySpec>,
-    /// Test-only Finch package dependencies (`[dev-dependencies]`).
-    #[serde(rename = "dev-dependencies", default)]
-    pub dev_dependencies: BTreeMap<String, PkgDependencySpec>,
-    /// Git repositories that `from` refers to (`[sources.<name>]`).
-    #[serde(default)]
-    pub sources: SourceTable,
-    /// Folders that a program of this package carries (`[files]`).
-    #[serde(default)]
-    pub files: FileTable,
-    /// Rust crate bindings (`[rust.<pkg>]`).
-    #[serde(default)]
-    pub rust: BTreeMap<String, RustPackageConfig>,
-    /// Releases that the authors took back (`[release]`). Only the manifest
-    /// at the root of a repository counts.
-    #[serde(default)]
-    pub release: Option<finch_bindgen::manifest::ReleaseSection>,
-}
-
-/// `[workspace]` section in a workspace root `finch.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspaceSection {
-    /// Relative paths to member package directories.
-    #[serde(default)]
-    pub members: Vec<String>,
-    /// Shared workspace dependencies referenced via `{ workspace = true }`.
-    #[serde(default)]
-    pub dependencies: BTreeMap<String, WorkspaceDependencySpec>,
-    /// The version of every package in the workspace. A repository has one
-    /// version, because a project uses one commit of it.
-    #[serde(default)]
-    pub version: Option<String>,
-}
-
-/// Serde also fills a struct from a list, field by field. `x = ["../x"]` would
-/// then mean a path.
-fn table_only<'de, D: Deserializer<'de>, T: DeserializeOwned>(source: D) -> Result<T, D::Error> {
-    let table = toml::Table::deserialize(source)?;
-    T::deserialize(table).map_err(D::Error::custom)
-}
-
-/// Dependency entry inside `[workspace.dependencies]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    untagged,
-    expecting = "expected a table such as `{ path = \"../name\" }` or `{ from = \"source\" }`"
-)]
-pub enum WorkspaceDependencySpec {
-    /// Shorthand version string (deferred until a third-party registry exists).
-    Version(String),
-    /// Detailed table (`{ path = "..." }`).
-    Detailed(#[serde(deserialize_with = "table_only")] WorkspaceDetailedDep),
-}
-
-/// Detailed table entry in `[workspace.dependencies]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspaceDetailedDep {
-    /// Local path relative to the workspace root.
-    #[serde(default)]
-    pub path: Option<PathBuf>,
-    /// Name of an entry in `[sources]` whose repository has the package.
-    #[serde(default)]
-    pub from: Option<String>,
-    /// Optional version requirement.
-    #[serde(default)]
-    pub version: Option<String>,
-    /// Optional feature flags.
-    #[serde(default)]
-    pub features: Vec<String>,
-}
-
-/// Dependency entry inside `[dependencies]` or `[dev-dependencies]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    untagged,
-    expecting = "expected a table such as `{ path = \"../name\" }` or `{ from = \"source\" }`"
-)]
-pub enum PkgDependencySpec {
-    /// Shorthand version requirement (e.g. `http = "0.2"`), currently deferred.
-    Version(String),
-    /// Detailed table (`{ path = "..." }` or `{ workspace = true }`).
-    Detailed(#[serde(deserialize_with = "table_only")] PkgDetailedDep),
-}
-
-/// Detailed dependency table in `[dependencies]` or `[dev-dependencies]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PkgDetailedDep {
-    /// Local path relative to the declaring package directory.
-    #[serde(default)]
-    pub path: Option<PathBuf>,
-    /// Name of an entry in `[sources]` whose repository has the package.
-    #[serde(default)]
-    pub from: Option<String>,
-    /// Inherit dependency path from enclosing `[workspace.dependencies]`.
-    #[serde(default)]
-    pub workspace: Option<bool>,
-    /// Optional version requirement.
-    #[serde(default)]
-    pub version: Option<String>,
-    /// Optional feature flags.
-    #[serde(default)]
-    pub features: Vec<String>,
-}
+/// A parsed `finch.toml`, which may define `[workspace]`, `[package]`, or both.
+/// The schema and its rules are those of `finch-bindgen`.
+pub type RawManifest = finch_bindgen::Manifest<Option<PackageSection>>;
 
 /// Errors produced when discovering, parsing, or validating `finch.toml`.
 #[derive(Debug)]
@@ -249,213 +126,82 @@ impl fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-impl RawManifest {
-    /// Reads and validates a `finch.toml` manifest from disk.
-    pub fn from_path(path: &Path) -> Result<Self, ManifestError> {
-        Self::read_with_source(path).map(|(manifest, _)| manifest)
+/// Reads and validates a `finch.toml` manifest from disk.
+pub fn read_manifest(path: &Path) -> Result<RawManifest, ManifestError> {
+    read_manifest_with_source(path).map(|(manifest, _)| manifest)
+}
+
+/// Keep the exact bytes used for dependency resolution available to the build cache.
+pub(crate) fn read_manifest_with_source(
+    path: &Path,
+) -> Result<(RawManifest, String), ManifestError> {
+    let src = fs::read_to_string(path).map_err(|source| ManifestError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok((parse_manifest(path, &src)?, src))
+}
+
+/// Parses and validates a `finch.toml` manifest from string contents.
+pub fn parse_manifest(path: &Path, src: &str) -> Result<RawManifest, ManifestError> {
+    let manifest: RawManifest = toml::from_str(src).map_err(|err| ManifestError::Parse {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    let package = manifest.package.as_ref().map(|p| p.name.as_str());
+    match manifest.check(true) {
+        Ok(()) => Ok(manifest),
+        Err(fault) => Err(ManifestError::of(path, package, fault)),
     }
+}
 
-    /// Keep the exact bytes used for dependency resolution available to the build cache.
-    pub(crate) fn read_with_source(path: &Path) -> Result<(Self, String), ManifestError> {
-        let src = fs::read_to_string(path).map_err(|source| ManifestError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        Ok((Self::parse_str(path, &src)?, src))
-    }
+/// Validates and resolves the target platform of a manifest given an optional CLI override.
+pub fn resolve_target(
+    manifest: &RawManifest,
+    explicit_target: Option<&str>,
+) -> Result<SupportedTarget, ManifestError> {
+    let pkg_target = manifest.package.as_ref().and_then(|p| p.target.as_deref());
+    validate_target(explicit_target.or(pkg_target)).map_err(ManifestError::from)
+}
 
-    /// Parses and validates a `finch.toml` manifest from string contents.
-    pub fn parse_str(path: &Path, src: &str) -> Result<Self, ManifestError> {
-        let manifest: Self = toml::from_str(src).map_err(|err| ManifestError::Parse {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        })?;
-        manifest.validate(path)?;
-        Ok(manifest)
-    }
-
-    /// Validates structural invariants of this manifest.
-    pub fn validate(&self, path: &Path) -> Result<(), ManifestError> {
-        if self.package.is_none() && self.workspace.is_none() {
-            return Err(ManifestError::MissingPackageOrWorkspace {
-                path: path.to_path_buf(),
-            });
-        }
-
-        if let Some(pkg) = &self.package {
-            if !is_valid_package_name(&pkg.name) {
-                return Err(ManifestError::InvalidPackageName {
-                    path: path.to_path_buf(),
-                    name: pkg.name.clone(),
-                });
-            }
-            if let Some(target_triple) = &pkg.target {
-                let _ = validate_target(Some(target_triple))?;
-            }
-        }
-
-        let own = self.package.as_ref().map(|package| &package.version);
-        let shared = self.workspace.as_ref().and_then(|w| w.version.as_ref());
-        for version in [own, shared].into_iter().flatten() {
-            // A member may leave its version to the workspace.
-            if !version.is_empty() {
-                Version::parse(version).map_err(|reason| ManifestError::InvalidVersion {
-                    path: path.to_path_buf(),
-                    reason: format!("`version = {version:?}`: {reason}"),
-                })?;
-            }
-        }
-
-        if let Some(release) = &self.release {
-            release
-                .validate()
-                .map_err(|reason| ManifestError::InvalidVersion {
-                    path: path.to_path_buf(),
-                    reason,
-                })?;
-        }
-
-        validate_sources(&self.sources).map_err(|reason| ManifestError::InvalidSource {
-            path: path.to_path_buf(),
-            reason,
-        })?;
-
-        validate_files(&self.files)
-            .and_then(|()| match &self.package {
-                None if !self.files.is_empty() => {
-                    Err("`[files]` belongs into the manifest of a package".to_owned())
-                }
-                _ => Ok(()),
-            })
-            .map_err(|reason| ManifestError::InvalidFiles {
-                path: path.to_path_buf(),
+impl ManifestError {
+    /// Says where a broken rule of the schema is: the file and, for a
+    /// dependency, the package or table that declares it.
+    fn of(path: &Path, package: Option<&str>, fault: ManifestFault) -> Self {
+        let path = path.to_path_buf();
+        let table = |shared: bool| match shared {
+            true => "[workspace.dependencies]".to_owned(),
+            false => package.unwrap_or("<workspace>").to_owned(),
+        };
+        match fault {
+            ManifestFault::NoPackageOrWorkspace => Self::MissingPackageOrWorkspace { path },
+            ManifestFault::PackageName(name) => Self::InvalidPackageName { path, name },
+            ManifestFault::Target(error) => Self::Target(error),
+            ManifestFault::Version(reason) => Self::InvalidVersion { path, reason },
+            ManifestFault::Source(reason) => Self::InvalidSource { path, reason },
+            ManifestFault::Files(reason) => Self::InvalidFiles { path, reason },
+            ManifestFault::Registry {
+                shared,
+                dependency,
+                version,
+            } => Self::UnsupportedRegistryDependency {
+                manifest_path: path,
+                package: table(shared),
+                dependency,
+                version,
+            },
+            ManifestFault::Dependency {
+                shared,
+                dependency,
                 reason,
-            })?;
-
-        if let Some(ws) = &self.workspace {
-            for (dep_name, spec) in &ws.dependencies {
-                match spec {
-                    WorkspaceDependencySpec::Version(ver) => {
-                        return Err(ManifestError::UnsupportedRegistryDependency {
-                            manifest_path: path.to_path_buf(),
-                            package: "[workspace.dependencies]".to_string(),
-                            dependency: dep_name.clone(),
-                            version: ver.clone(),
-                        });
-                    }
-                    WorkspaceDependencySpec::Detailed(d)
-                        if d.path.is_none() && d.from.is_none() =>
-                    {
-                        return Err(ManifestError::UnsupportedRegistryDependency {
-                            manifest_path: path.to_path_buf(),
-                            package: "[workspace.dependencies]".to_string(),
-                            dependency: dep_name.clone(),
-                            version: d.version.clone().unwrap_or_else(|| "*".to_string()),
-                        });
-                    }
-                    WorkspaceDependencySpec::Detailed(d) => {
-                        let both = d.path.is_some() && d.from.is_some();
-                        refuse_two_places(both)
-                            .and_then(|()| {
-                                refuse_unused_dependency_keys(d.version.as_deref(), &d.features)
-                            })
-                            .map_err(|reason| ManifestError::InvalidDependencySpec {
-                                manifest_path: path.to_path_buf(),
-                                package: "[workspace.dependencies]".to_string(),
-                                dependency: dep_name.clone(),
-                                reason,
-                            })?;
-                    }
-                }
-            }
-        }
-
-        let pkg_label = self
-            .package
-            .as_ref()
-            .map(|p| p.name.as_str())
-            .unwrap_or("<workspace>");
-        validate_dep_table(path, pkg_label, &self.dependencies)?;
-        validate_dep_table(path, pkg_label, &self.dev_dependencies)?;
-
-        Ok(())
-    }
-
-    /// Validates and resolves the target platform for this manifest given an optional CLI override.
-    pub fn resolve_target(
-        &self,
-        explicit_target: Option<&str>,
-    ) -> Result<SupportedTarget, ManifestError> {
-        let pkg_target = self.package.as_ref().and_then(|p| p.target.as_deref());
-        validate_target(explicit_target.or(pkg_target)).map_err(ManifestError::from)
-    }
-}
-
-fn refuse_two_places(both: bool) -> Result<(), String> {
-    if both {
-        return Err("cannot specify both `path` and `from`".to_owned());
-    }
-    Ok(())
-}
-
-fn validate_dep_table(
-    manifest_path: &Path,
-    pkg_name: &str,
-    deps: &BTreeMap<String, PkgDependencySpec>,
-) -> Result<(), ManifestError> {
-    for (dep_name, spec) in deps {
-        match spec {
-            PkgDependencySpec::Version(ver) => {
-                return Err(ManifestError::UnsupportedRegistryDependency {
-                    manifest_path: manifest_path.to_path_buf(),
-                    package: pkg_name.to_string(),
-                    dependency: dep_name.clone(),
-                    version: ver.clone(),
-                });
-            }
-            PkgDependencySpec::Detailed(d) => {
-                let uses_ws = d.workspace == Some(true);
-                let has_place = d.path.is_some() || d.from.is_some();
-                if uses_ws && has_place {
-                    return Err(ManifestError::InvalidDependencySpec {
-                        manifest_path: manifest_path.to_path_buf(),
-                        package: pkg_name.to_string(),
-                        dependency: dep_name.clone(),
-                        reason: format!(
-                            "cannot specify both `workspace = true` and `{}`",
-                            if d.path.is_some() { "path" } else { "from" }
-                        ),
-                    });
-                }
-                if d.workspace == Some(false) && !has_place {
-                    return Err(ManifestError::InvalidDependencySpec {
-                        manifest_path: manifest_path.to_path_buf(),
-                        package: pkg_name.to_string(),
-                        dependency: dep_name.clone(),
-                        reason: "`workspace = false` requires a local `path = \"...\"` or `from = \"...\"`".to_string(),
-                    });
-                }
-                if !uses_ws && !has_place {
-                    return Err(ManifestError::UnsupportedRegistryDependency {
-                        manifest_path: manifest_path.to_path_buf(),
-                        package: pkg_name.to_string(),
-                        dependency: dep_name.clone(),
-                        version: d.version.clone().unwrap_or_else(|| "*".to_string()),
-                    });
-                }
-                let both = d.path.is_some() && d.from.is_some();
-                refuse_two_places(both)
-                    .and_then(|()| refuse_unused_dependency_keys(d.version.as_deref(), &d.features))
-                    .map_err(|reason| ManifestError::InvalidDependencySpec {
-                        manifest_path: manifest_path.to_path_buf(),
-                        package: pkg_name.to_string(),
-                        dependency: dep_name.clone(),
-                        reason,
-                    })?;
-            }
+            } => Self::InvalidDependencySpec {
+                manifest_path: path,
+                package: table(shared),
+                dependency,
+                reason,
+            },
         }
     }
-    Ok(())
 }
 
 /// Resolves an explicit `--manifest-path` or walks upward from `cwd` to find
@@ -514,7 +260,7 @@ pub fn find_enclosing_workspace(
     loop {
         let candidate = cur.join(MANIFEST_FILE_NAME);
         if candidate.is_file() {
-            let parsed = RawManifest::from_path(&candidate)?;
+            let parsed = read_manifest(&candidate)?;
             if parsed.workspace.is_some() {
                 return Ok(Some((cur, parsed)));
             }

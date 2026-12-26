@@ -43,9 +43,8 @@ pub use linker::{
 };
 pub use lint_cmd::{LintCmdError, LintOptions, LintOutcome, print_lint_outcome, run_lint};
 pub use manifest::{
-    MANIFEST_FILE_NAME, ManifestError, PkgDependencySpec, PkgDetailedDep, RawManifest,
-    WorkspaceDependencySpec, WorkspaceDetailedDep, WorkspaceSection, find_enclosing_workspace,
-    find_nearest_manifest, is_valid_package_name, locate_manifest,
+    MANIFEST_FILE_NAME, ManifestError, RawManifest, find_enclosing_workspace,
+    find_nearest_manifest, is_valid_package_name, locate_manifest, parse_manifest, read_manifest,
 };
 pub use scaffold::{
     ScaffoldError, ScaffoldOutcome, TemplateKind, create_new_package, init_existing_package,
