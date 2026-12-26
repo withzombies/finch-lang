@@ -1,5 +1,5 @@
-// Run one statement for many lists of values. The server prepares it once for each group and
-// then needs one round trip for each list.
+// Run one statement for many lists of values. The server prepares it once and then
+// needs one round trip for each list.
 // ```finch
 // import mysql
 // import sql
@@ -34,33 +34,17 @@ impl MySqlWire {
     func runGroup(
         _ sqlText: String, _ lists: [[sql.SqlValue]], refuse: () -> Result<sql.SqlError?, sql.SqlError>
     ) -> Result<connections.Reply<Int, sql.SqlError>, sql.SqlError> {
-        let (native, first) = match self.bind(sqlText, lists[0]) {
-            case let .ok(bound) => bound
-            case let .err(refused) => { return .ok(.refused(refused)) }
-        }
-        var statement = match self.prepare(native, first)? {
-            case let .answer(statement) => statement
-            case let .refused(error) => { return .ok(.refused(error)) }
-        }
         var total = 0
         var refusal: sql.SqlError? = nil
-        var floats = first.map { _ in false }
+        // The place of a long text is the same for all lists.
+        var last: MyBound? = nil
         for list in lists {
             refusal = refuse()?
             if refusal.isSome { break }
             match self.bind(sqlText, list) {
-                case let .ok((_, values)) => {
-                    if changesFloats(floats, values) {
-                        self.closeStatement(statement)?
-                        statement = match self.prepare(native, values)? {
-                            case let .answer(again) => again
-                            case let .refused(error) => { return .ok(.refused(error)) }
-                        }
-                        floats = values.map { _ in false }
-                    }
-                    for (index, value) in values.enumerated() { if case .float(_) = value { floats[index] = true } }
-                    self.send(buildStmtExecutePayload(statement, values))?
-                    match self.readQueryResult(.binary)? {
+                case let .ok(bound) => {
+                    last = .some(bound)
+                    match self.readQueryResult(self.begin(bound)?, .binary)? {
                         case let .answer(result) => { total += result.rowsAffected }
                         case let .refused(error) => { refusal = .some(error) }
                     }
@@ -69,21 +53,7 @@ impl MySqlWire {
             }
             if refusal.isSome { break }
         }
-        self.closeStatement(statement)?
+        if let bound = last { self.release(bound)? }
         return .ok(if let error = refusal { .refused(error) } else { .answer(total) })
     }
-}
-
-// After a float, MySQL reads every later value of that parameter as a DOUBLE. The text
-// 9007199254740993 would arrive as 9007199254740992, also in a column for text. Another prepare
-// lets the server choose again.
-func changesFloats(_ floats: [Bool], _ values: [sql.SqlValue]) -> Bool {
-    for (index, value) in values.enumerated() {
-        if !floats[index] { continue }
-        match value {
-            case .float(_) | .nullValue => {}
-            case _ => { return true }
-        }
-    }
-    return false
 }

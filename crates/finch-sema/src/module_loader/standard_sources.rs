@@ -432,6 +432,7 @@ standard_modules! {
         "mysql/config",
         "mysql/pool",
         "mysql/batch",
+        "mysql/statements",
         "mysql/authentication",
         "mysql/key_exchange",
         "mysql/packets",

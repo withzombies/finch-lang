@@ -92,28 +92,40 @@ impl MySqlColDef {
     }
 
     func decodeBinary(_ r: bytes.ByteReader) -> Result<sql.SqlValue, sql.SqlError> {
-        let truncated = sql.SqlError.protocolError(f"truncated value in mysql column '{strings.escapeControls(self.name)}'")
         match mysqlKind(self.colType) {
-            case let .int(width) => {
-                let raw = r.readExact(width).mapError { _ in truncated }?
-                var n: UInt64 = 0
-                for index in 0..<width { n = n | (UInt64(raw[index]) << UInt64(index * 8)) }
-                if self.isUnsigned() { return .ok(if n > UInt64(Int.max) { .text(f"{n}") } else { .int(Int(n)) }) }
-                if raw[width - 1] < 128 { return .ok(.int(Int(n))) }
-                // Fill the upper bytes with ones, as two's complement does.
-                for index in width..<8 { n = n | (UInt64(255) << UInt64(index * 8)) }
-                return .ok(.int(-1 - Int(n ^ UInt64.max)))
-            }
-            case .float => { return .ok(.float(shortened(r.readF32LE().mapError { _ in truncated }?))) }
-            case .double => { return .ok(.float(r.readF64LE().mapError { _ in truncated }?)) }
+            case let .int(width) => { return self.decodeInt(r, width).mapError { _ in self.truncated() } }
+            case .float => { return .ok(.float(shortened(r.readF32LE().mapError { _ in self.truncated() }?))) }
+            case .double => { return .ok(.float(r.readF64LE().mapError { _ in self.truncated() }?)) }
             case .date | .dateTime => {
-                return self.decodeDate(self.parts(r, sizes: [0, 4, 7, 11])?).mapError { _ in truncated }
+                return self.decodeDate(self.parts(r, sizes: [0, 4, 7, 11])?).mapError { _ in self.truncated() }
             }
             case .time => {
-                return self.decodeTime(self.parts(r, sizes: [0, 8, 12])?).mapError { _ in truncated }
+                return self.decodeTime(self.parts(r, sizes: [0, 8, 12])?).mapError { _ in self.truncated() }
             }
             case _ => { return self.decodeCounted(readLenEncBytes(r)?) }
         }
+    }
+
+    func truncated() -> sql.SqlError {
+        .protocolError(f"truncated value in mysql column '{strings.escapeControls(self.name)}'")
+    }
+
+    func decodeInt(_ r: bytes.ByteReader, _ width: Int) -> Result<sql.SqlValue, bytes.PackError> {
+        if self.isUnsigned() {
+            let number = match width {
+                case 1 => UInt64(r.readU8()?)
+                case 2 => UInt64(r.readU16LE()?)
+                case 4 => UInt64(r.readU32LE()?)
+                case _ => r.readU64LE()?
+            }
+            return .ok(if number > UInt64(Int.max) { .text(f"{number}") } else { .int(Int(number)) })
+        }
+        return .ok(.int(match width {
+            case 1 => Int(r.readI8()?)
+            case 2 => Int(r.readI16LE()?)
+            case 4 => Int(r.readI32LE()?)
+            case _ => Int(r.readI64LE()?)
+        }))
     }
 
     // A date or a time, which has one of these sizes.

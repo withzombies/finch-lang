@@ -48,7 +48,11 @@ class MySqlState {
     // The number of the next packet from the server.
     let next: Atomic<Int> = Atomic(0)
     let watch: sql.TransactionWatch = sql.TransactionWatch.create()
+    // The texts of the last statements, and what the server has prepared for the same places.
     let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
+    let prepared: Mutex<[Int: [MyPrepared]]> = Mutex([:])
+    // The number of the last error packet.
+    let lastError: Atomic<Int> = Atomic(0)
 }
 
 // Only the task whose turn it is writes these.
@@ -115,14 +119,14 @@ impl MySqlConn {
         self.statement(sqlText) { wire in wire.exchangeText(sqlText) }
     }
 
-    /// Runs a parameterized statement via `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` /
-    /// `COM_STMT_CLOSE`, rewriting portable `$1, $2` placeholders to MySQL `?`.
+    /// Runs a statement in the binary protocol, rewriting portable `$1, $2` placeholders to MySQL
+    /// `?`. The server prepares it the first time, and the connection keeps its last 32.
     pub func executePrepared(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         // One turn covers all three steps, and the text is read by the rules
         // that the session has in this turn.
         self.statement(sqlText) { wire in
             return match wire.bind(sqlText, params) {
-                case let .ok((nativeSql, boundParams)) => wire.prepareAndRun(nativeSql, boundParams)
+                case let .ok(bound) => wire.prepareAndRun(bound)
                 case let .err(refused) => .ok(.refused(refused))
             }
         }
@@ -145,6 +149,7 @@ impl MySqlConn {
         self.link.withTurn { stream in
             let wire = self.wire.copy(stream: stream)
             if let refusal = self.starts(sqlText, on: wire)? { return .ok(.refused(refusal)) }
+            wire.forgetAfterChange(sqlText)?
             let reply = work(wire)?
             if case .answer(_) = reply { wire.state.watch.ends(nil) }
             return .ok(reply)
@@ -161,22 +166,16 @@ impl MySqlConn {
 }
 
 impl MySqlWire {
-    func bind(_ sqlText: String, _ params: [sql.SqlValue]) -> Result<(String, [sql.SqlValue]), sql.SqlError> {
+    func bind(_ sqlText: String, _ params: [sql.SqlValue]) -> Result<MyBound, sql.SqlError> {
         let escapes = (self.state.status.read() & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0
-        let (native, _) = self.state.statements.find(sqlText, for: .mysql, backslashEscapes: .some(escapes))?
-        return .ok((native.text, native.bind(params)?))
+        let (native, place) = self.state.statements.find(sqlText, for: .mysql, backslashEscapes: .some(escapes))?
+        return .ok(MyBound(text: native.text, values: native.bind(params)?, place: place))
     }
 
-    func prepareAndRun(
-        _ nativeSql: String, _ boundParams: [sql.SqlValue]
-    ) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
-        let statement = match self.prepare(nativeSql, boundParams)? {
-            case let .answer(statement) => statement
-            case let .refused(error) => { return .ok(.refused(error)) }
-        }
-        self.send(buildStmtExecutePayload(statement, boundParams))?
-        let result = self.readQueryResult(.binary)?
-        self.closeStatement(statement)?
+    func prepareAndRun(_ bound: MyBound) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+        let head = self.begin(bound)?
+        let result = self.readQueryResult(head, .binary)?
+        self.release(bound)?
         return .ok(result)
     }
 
@@ -249,9 +248,9 @@ impl MySqlWire {
     }
 
     func readQueryResult(
-        _ format: MySqlRowFormat
+        _ head: connections.Reply<MySqlHead, sql.SqlError>, _ format: MySqlRowFormat
     ) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
-        let definitions = match self.readResultHead()? {
+        let definitions = match head {
             case let .answer(.columns(definitions)) => definitions
             case let .answer(.outcome(outcome)) => {
                 return .ok(.answer(sql.QueryResult(
@@ -315,7 +314,7 @@ impl MySqlWire {
 
     func exchangeText(_ sqlText: String) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         self.send([COM_QUERY].appending(contentsOf: sqlText.utf8.toArray()))?
-        return self.readQueryResult(.text)
+        return self.readQueryResult(self.readResultHead()?, .text)
     }
 
     // Fails if another result follows. The driver never asks for one, and the next statement
@@ -379,6 +378,8 @@ impl MySqlWire {
         if body.isEmpty { return .err(.protocolError("empty mysql packet")) }
         if body[0] != 0xff { return .ok(.ok(body)) }
         let error = parseErrPacket(body)
+        let code = if body.count < 3 { 0 } else { Int(body[1]) + Int(body[2]) * 256 }
+        _ = self.state.lastError.add(code - self.state.lastError.read())
         match error {
             case .connection(_) | .protocolError(_) => { return .err(error) }
             case _ => {}

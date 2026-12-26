@@ -301,6 +301,17 @@ func parseInitialHandshake(_ body: [UInt8]) -> Result<MySqlHandshake, sql.SqlErr
     return .ok(MySqlHandshake(serverVersion: version, connectionId: connId, capabilities: caps, nonce: nonce, authPlugin: plugin))
 }
 
+func mysqlTypeOf(_ value: sql.SqlValue) -> UInt8 {
+    match value {
+        case .nullValue => MYSQL_TYPE_NULL
+        case .bool(_) => MYSQL_TYPE_TINY
+        case .int(_) => MYSQL_TYPE_LONGLONG
+        case .float(_) => MYSQL_TYPE_DOUBLE
+        case .text(_) => MYSQL_TYPE_VAR_STRING
+        case .blob(_) => MYSQL_TYPE_BLOB
+    }
+}
+
 func buildStmtExecutePayload(_ stmtId: Int, _ params: [sql.SqlValue]) -> [UInt8] {
     let w = bytes.ByteWriter.empty()
     w.writeU8(COM_STMT_EXECUTE)
@@ -322,15 +333,7 @@ func buildStmtExecutePayload(_ stmtId: Int, _ params: [sql.SqlValue]) -> [UInt8]
         }
         w.writeU8(1) // new_params_bound_flag = 1
         for p in params {
-            let columnType = match p {
-                case .nullValue => MYSQL_TYPE_NULL
-                case .bool(_) => MYSQL_TYPE_TINY
-                case .int(_) => MYSQL_TYPE_LONGLONG
-                case .float(_) => MYSQL_TYPE_DOUBLE
-                case .text(_) => MYSQL_TYPE_VAR_STRING
-                case .blob(_) => MYSQL_TYPE_BLOB
-            }
-            w.writeU8(columnType)
+            w.writeU8(mysqlTypeOf(p))
             w.writeU8(0) // signed
         }
         for p in params {

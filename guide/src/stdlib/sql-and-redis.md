@@ -148,13 +148,17 @@ With `execBatchTransactional` nothing stays, and it is faster too:
 | --- | --- | --- |
 | SQLite | prepares once, one call for each list | one call for up to 256 lists |
 | PostgreSQL | prepares once for 256 lists, one round trip for each | one round trip for up to 256 lists |
-| MySQL | prepares once for 256 lists, one round trip for each | the same |
+| MySQL | prepares once, one round trip for each list | the same |
 
-MySQL also prepares again when a parameter was `.float` in one list and has another type in a
-later one. The server would otherwise turn the later value into a `DOUBLE` and lose digits.
+Each connection remembers its last 32 statements of up to 16 KiB. SQLite and MySQL also keep
+them prepared, so the next call costs one step less. Write a statement once with placeholders,
+and do not put values into its text.
 
-Each connection also remembers its last 32 statements of up to 16 KiB. SQLite keeps them
-prepared. So write a statement once with placeholders, and do not put values into its text.
+MySQL keeps up to four forms of a statement, one for each combination of value types. With one
+form for all it would convert the values, and a large number in a `.text` could lose digits.
+`.nullValue` counts as a type. MySQL also prepares again after `USE`, `SET`, `CALL` and other
+statements that can change the session. The kept statements count towards
+`max_prepared_stmt_count` of the server, which is 16,382 by default.
 
 ### Read rows one at a time
 

@@ -1,0 +1,143 @@
+// Keep the prepared statements of one connection, so that a statement that runs again needs
+// one round trip and not two.
+// ```finch
+// import mysql
+// import sql
+//
+// // The server prepares this text once for each connection of the pool.
+// func rename(_ db: mysql.MySqlPool, _ id: Int, to name: String) -> Result<Void, sql.SqlError> {
+//     _ = db.execute("UPDATE birds SET name = ? WHERE id = ?", params: [.text(name), .int(id)])?
+//     return .ok(())
+// }
+// ```
+
+// A statement as the server gets it.
+struct MyBound {
+    let text: String
+    let values: [sql.SqlValue]
+    // Its place in the cache of texts. A text without one is prepared for this use only.
+    let place: Int
+}
+
+// A statement that the server has prepared.
+struct MyPrepared {
+    let text: String
+    let id: Int
+    // The types of the values, where NULL is a type too.
+    let types: [UInt8]
+}
+
+// Statements that change neither the database nor the settings of a session.
+let myPlainStatements: [String] = [
+    "select", "insert", "update", "delete", "replace", "with", "values", "table", "start", "begin", "commit", "rollback",
+    "savepoint", "release", "show", "explain",
+]
+
+// How many combinations of types a text can have in the server.
+let MY_KINDS_PER_TEXT: Int = 4
+
+impl MySqlWire {
+    // MySQL reads a name without a database by the one that was current at the prepare, and
+    // keeps the SQL mode of that time. So after `USE`, `SET`, `CALL` and others prepare again.
+    func forgetAfterChange(_ sqlText: String) -> Result<Void, sql.SqlError> {
+        if self.state.prepared.read().isEmpty || myPlainStatements.contains(myFirstWord(sqlText)) { return .ok(()) }
+        return self.forgetAll()
+    }
+
+    func forgetAll() -> Result<Void, sql.SqlError> {
+        for place in self.state.prepared.read().keys() { self.keep([], at: place)? }
+        return .ok(())
+    }
+
+    // Keeps these statements at a place, and closes the others that were there.
+    func keep(_ new: [MyPrepared], at place: Int) -> Result<Void, sql.SqlError> {
+        let old: [MyPrepared] = self.state.prepared.withLock { kept in
+            var next = kept
+            if new.isEmpty { next = next.removing(place) } else { next[place] = new }
+            return (next, kept[place] ?? [])
+        }
+        let ids = new.map { statement in statement.id }
+        for statement in old {
+            if !ids.contains(statement.id) { self.closeStatement(statement.id)? }
+        }
+        return .ok(())
+    }
+
+    // Closes the statement again if its text has no place. Call this when a use has ended.
+    func release(_ bound: MyBound) -> Result<Void, sql.SqlError> {
+        if bound.place < 0 { self.keep([], at: bound.place) } else { .ok(()) }
+    }
+
+    // Sends the statement, which the server prepares only if it does not have it yet, and reads
+    // the start of the reply.
+    func begin(_ bound: MyBound) -> Result<connections.Reply<MySqlHead, sql.SqlError>, sql.SqlError> {
+        if let known = self.find(bound) {
+            let head = self.run(known, bound)?
+            // The server has lost the statement, perhaps because a proxy went on with another one.
+            // It has not run, so prepare it and ask again.
+            guard case .refused(_) = head, myLostStatement.contains(self.state.lastError.read()) else { return .ok(head) }
+            self.keep([], at: bound.place)?
+        }
+        match self.prepareInPlace(bound)? {
+            case let .answer(id) => { return self.run(id, bound) }
+            case let .refused(error) => { return .ok(.refused(error)) }
+        }
+    }
+
+    func run(_ id: Int, _ bound: MyBound) -> Result<connections.Reply<MySqlHead, sql.SqlError>, sql.SqlError> {
+        self.send(buildStmtExecutePayload(id, bound.values))?
+        return self.readResultHead()
+    }
+
+    // MySQL chooses the type of a parameter by its first value, and converts later ones to it. After
+    // a float the text 9007199254740993 would arrive as 9007199254740992, also in a column for
+    // text, and `COALESCE(?, 0)` would give 0.0 for NULL. So each combination has its own statement.
+    func find(_ bound: MyBound) -> Int? {
+        for known in self.state.prepared.read()[bound.place] ?? [] {
+            if known.text == bound.text && myHasTypes(bound.values, known.types) { return .some(known.id) }
+        }
+        return nil
+    }
+
+    func prepareInPlace(_ bound: MyBound) -> Result<connections.Reply<Int, sql.SqlError>, sql.SqlError> {
+        // Another text had this place before, and the oldest kind makes room.
+        var others = (self.state.prepared.read()[bound.place] ?? []).filter { known in known.text == bound.text }
+        if others.count >= MY_KINDS_PER_TEXT { others = others.slice(1..<others.count) }
+        self.keep(others, at: bound.place)?
+        var reply = self.prepare(bound.text, bound.values)?
+        // The server allows only so many in all. Give back those of this connection.
+        if case .refused(_) = reply, self.state.lastError.read() == MYSQL_TOO_MANY_STATEMENTS && !self.state.prepared.read().isEmpty {
+            self.forgetAll()?
+            others = []
+            reply = self.prepare(bound.text, bound.values)?
+        }
+        if case let .answer(id) = reply {
+            let new = MyPrepared(text: bound.text, id: id, types: bound.values.map(mysqlTypeOf))
+            self.keep(others.appending(new), at: bound.place)?
+        }
+        return .ok(reply)
+    }
+}
+
+func myHasTypes(_ values: [sql.SqlValue], _ types: [UInt8]) -> Bool {
+    if values.count != types.count { return false }
+    for (index, value) in values.enumerated() {
+        if mysqlTypeOf(value) != types[index] { return false }
+    }
+    return true
+}
+
+// In lowercase, or empty if the text starts with a comment or anything else.
+func myFirstWord(_ sqlText: String) -> String {
+    let raw = sqlText.utf8
+    var start = 0
+    while start < raw.count && (raw[start] == 32 || (raw[start] >= 9 && raw[start] <= 13) || raw[start] == 40) { start += 1 }
+    var end = start
+    while end < raw.count && end - start < 10 && (raw[end] | 32) >= 97 && (raw[end] | 32) <= 122 { end += 1 }
+    return (sqlText.slice(utf8: start..<end) ?? "").lowercased()
+}
+
+// ER_UNKNOWN_STMT_HANDLER and ER_NEED_REPREPARE.
+let myLostStatement: [Int] = [1243, 1615]
+
+let MYSQL_TOO_MANY_STATEMENTS: Int = 1461
