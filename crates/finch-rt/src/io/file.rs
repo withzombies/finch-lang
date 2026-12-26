@@ -574,6 +574,8 @@ impl File {
         self.status(|status| {
             let size = regular_size(status.st_mode, status.st_size)?;
             let nanos = u32::try_from(status.st_mtime_nsec).unwrap_or(0);
+            // The mode has 16 bits on macOS and 32 on Linux.
+            #[allow(clippy::useless_conversion)]
             let mode = u32::from(status.st_mode);
             Ok(encode_fs_metadata_present(
                 FS_KIND_FILE,
