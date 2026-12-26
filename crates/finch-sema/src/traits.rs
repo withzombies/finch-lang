@@ -2,6 +2,7 @@
 //! default & static trait method validation, conditional conformance overlap checking,
 //! and existential (`any Trait`) object-safety (`guide/src/traits-and-generics.md`, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
@@ -506,6 +507,34 @@ fn match_head_inner(head: &Ty, target: &Ty, subst: &mut HashMap<TypeParamId, Ty>
     }
 }
 
+/// The conditions of nested types end long before this.
+const MAX_SEARCHES: usize = 128;
+
+thread_local! {
+    /// How many implementations wait for the answer to one of their conditions.
+    /// One search stays on one thread, as the native stack that it fills.
+    static SEARCHES: Cell<usize> = const { Cell::new(0) };
+}
+
+struct Search;
+
+impl Search {
+    /// `None` if too many searches for an implementation are open.
+    fn enter() -> Option<Self> {
+        let open = SEARCHES.get();
+        (open < MAX_SEARCHES).then(|| {
+            SEARCHES.set(open + 1);
+            Self
+        })
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        SEARCHES.set(SEARCHES.get() - 1);
+    }
+}
+
 /// Matching the nominal type alone is insufficient: a conditional impl
 /// provides methods only when the receiver satisfies its bounds.
 fn applicable_substitution(
@@ -516,7 +545,7 @@ fn applicable_substitution(
 ) -> Option<HashMap<TypeParamId, Ty>> {
     // A condition can ask for the same trait of another type. If that has no
     // end, the implementation does not apply.
-    let _search = env.enter_search()?;
+    let _search = Search::enter()?;
     match_applicable_conformance(
         conf,
         receiver,
