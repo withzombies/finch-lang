@@ -1,6 +1,6 @@
 # RFC 0043: Join arrays with `+` and grow them with `+=`
 
-**Status:** Accepted by Ryan on 26 December 2026, stages 1 and 2. Not built yet. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. `appending(contentsOf:)` stays. Sets and dictionaries get no operators. Entries that may be missing are the subject of [RFC 0044 on collections](0044-collections.md).
+**Status:** Stage 1 is built (26 December 2026): `+` and `+=` work and `items += [item]` costs the same as `appending(item)`. Stage 2, building a chain at once, is accepted and open. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` did not compile then. `appending(contentsOf:)` stays. Sets and dictionaries get no operators. Entries that may be missing are the subject of [RFC 0044 on collections](0044-collections.md).
 
 ## Summary
 
@@ -246,7 +246,7 @@ Swift and Python build a new array for `+`, and Go has a function that does. D a
 
 ## Plan
 
-1. **`+` and `+=` for two arrays,** with rows 1 to 3 of the table and the new messages. The guide, its **Reject** example, the editor and the skill for agents change with it. Go on if the promise above holds.
+1. *Done.* **`+` and `+=` for two arrays,** with rows 1 to 3 of the table and the new messages. The guide, its **Reject** example, the editor and the skill for agents change with it. Go on if the promise above holds.
 2. **Build a chain at once.** Separate, because it only saves time. Skip it if it makes the compiler harder to read than the numbers are worth.
 Stages 1 and 2 change the compiler and not the runtime. No unsafe code is planned.
 
