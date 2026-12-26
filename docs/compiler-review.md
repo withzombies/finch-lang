@@ -321,7 +321,7 @@ near the observed variation may be noise.
 | Editor, open plus six changes | 1,355.74 (2.32) | 894.96 (2.59) | 1.51× | 337.3 → 299.8 |
 
 The build saved about 580 ms and 47 MiB of peak memory. For another
-round of editor work, start with [package reanalysis](../crates/finch-lsp/src/workspace.rs).
+round of editor work, start with [package reanalysis](../crates/finch-lsp/src/workspace/mod.rs).
 The server caches snapshots for queries, but an edit still requests
 analysis of the package. Measure how much time goes to unchanged files
 before choosing what to reuse. Keep the error and recovery in the replay
