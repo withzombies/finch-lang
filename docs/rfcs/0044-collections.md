@@ -285,19 +285,63 @@ waiting[0] = 9
 
 `PriorityQueue` replaces no native type and keeps its own few methods.
 
-A library type cannot do this today. A trial was refused at the literal (`E0371`) and at `count` without parentheses. `[]` is refused too (`E0342`). `finch-wisps` has 224 literals with text keys, 245 times `[:]` and 168 loops over pairs, so these are not rare.
+**Anyone can write such a type.** Ryan: "if someone wanted to do MyPersonalOrderedDefaultingDict they should be able to drop it in". So the variants of the standard library are ordinary Finch, over the same traits that every program has. The compiler knows none of them by name.
 
-**Proposal: each variant is a second form of its native type.** The compiler uses one list of methods for both, so a method added to one is there for the other. Literals, `count`, `[]`, `+=`, updates in place, `==`, `Debug`, `Encode` and `Send` go through the same code. Only the storage in the runtime differs, and the native types pay nothing for it.
+```finch,ignore
+struct MyPersonalOrderedDefaultingDict<K: Hashable, V> {
+    let fallback: V? = nil
+    let order: [K] = []
+    let map: [K: V] = [:]
+    var count: Int { self.map.count }
+}
 
-Three rules follow:
+impl<K: Hashable, V> Keyed for MyPersonalOrderedDefaultingDict<K, V> {
+    func get(_ key: K) -> V? { self.map[key] ?? self.fallback }
+    func inserting(_ value: V, forKey key: K) -> Self { ... }
+    func removing(_ key: K) -> Self { ... }
+}
+impl<K: Hashable, V> KeyedLiteral for MyPersonalOrderedDefaultingDict<K, V> {
+    static func from(entries: [(K, V)]) -> Self { ... }
+}
+// and Sequence, for loops
+```
 
-1. **A result keeps the kind** where the native method gives back its own type with the same items: `filter`, `sorted`, `slice` or `merging` of a variant give the variant. So `waiting = waiting.filter { ... }` still compiles. `map`, `keys()` and `values()` give an array.
-2. **`[]` means the same everywhere.** `counts["owl"]` of a `DefaultDict` is an optional too, and `counts.value(for: "owl")` uses the default. The reason to leave `[]` out was a second meaning, and there is none now. This would change answer 131, see question 140.
-3. **They stay different types.** A function that takes `[K: V]` does not accept an `OrderedDict`, and one that takes `[UInt8]` no `Deque<UInt8>`: the items of a deque do not stand in one piece, and a hidden copy would surprise. Change its type too, ask for a `Container`, or convert with `toDictionary()`, `toSet()` or `toArray()`. A literal without a type stays native.
+What such a type can and cannot do today, tried on 26 December 2026:
 
-**The cost:** `Deque` needs every method of an array on a ring. Those that change the middle can first copy into one piece, which takes no more steps than they do now.
+| Form | Today | Needed |
+| --- | --- | --- |
+| `for (k, v) in rooms` | Works, with `Sequence` | |
+| `rooms.count`, `rooms.isEmpty` | Works, as a computed property | A trait cannot ask for a property yet (`E0100`), so generic code cannot read it |
+| `==`, `Debug`, `Encode` | Works, with their traits | |
+| `rooms["hall"]`, `rooms["hall"] = x` | Refused, `E0342` | The trait `Keyed` |
+| `waiting[0]`, `waiting[0] = x` | Refused, `E0342` | The trait `Indexed` |
+| `= ["hall": [1]]`, `= [:]`, `= [1, 2]` | Refused, `E0371` | The traits `KeyedLiteral` and `ListLiteral` |
+| `waiting += [3]` | Refused, `E0331` | The trait `Joinable` |
+| Growing a list under a key in place | Copies the list each time | See below |
 
-**The alternative** is library types and more traits: for literals, for `[]`, and a way to call a method without parentheses. Each would be open to every program, and each new native method would have to be repeated.
+The traits:
+
+| Trait | A type writes | The compiler then accepts | The type also gets |
+| --- | --- | --- | --- |
+| `Keyed` | `get(_:) -> Value?`, `inserting(_:forKey:)`, `removing(_:)` | `x[key]`, `x[key] = v` | `containsKey`, `get(_:default:)`, `keys`, `values`, `merging` |
+| `Indexed` | `item(at:) -> Item`, `replacing(at:with:)` | `x[i]`, `x[i] = v`, `x[i] += v` | `get(_:)`, `first`, `last` |
+| `KeyedLiteral` | `static from(entries:)` | `["a": 1]` and `[:]` where this type is expected | |
+| `ListLiteral` | `static from(items:)` | `[1, 2]` and `[]` where this type is expected | |
+| `Joinable` | `appending(contentsOf: Self)` | `a + b`, `a += b` | |
+
+Rules:
+
+1. **`[]` keeps its two meanings.** By key it gives an optional, by index the item. A type cannot choose another result, so a reader need not look it up. A type with a default may return that from `get`, and `(rooms["x"] ?? []) + [1]` still compiles.
+2. **Each form stands for the method,** as `+` does for [number types](0041-operators-for-library-types.md). `x[key] = v` is `x = x.inserting(v, forKey: key)`.
+3. **A literal takes another type only where one is written:** a declared type, a parameter, a field or a result. Without one it stays native. Nothing is converted, so a function that takes `[K: V]` still refuses the type of a library.
+4. **A result keeps the kind** where the native method gives back its own type with the same items, such as `filter` or `merging`. `map`, `keys()` and `values()` give an array.
+5. **The native types implement the traits too,** so one function can take both. A program with that has been run: `Keyed` for `[K: V]` and for a type of its own.
+
+These traits replace the sentence above that there is none for changing or looking up. Each is there because a form of the language stands for it.
+
+**The speed is the hard part.** Setting `rooms["hall"] = (rooms["hall"] ?? []) + [2]` reads the list, changes it and stores it. For a native dictionary the compiler does this in place. For the type above it copies the list: 41, 48 and 66 million instructions for 2,000, 4,000 and 8,000 additions, against 38, 41 and 47. So the compiler has to hand the storage to the method, which is the third alternative [below](#rationale-and-alternatives). It then helps every type that a program defines, and `Deque` and the ordered types may need no native code at all. Without it a program is correct and slower. This needs its own RFC first.
+
+**The alternative** was a second form of each native type inside the compiler. It would be fast at once, but only for our own types.
 
 ### Small additions to the native types
 
@@ -368,6 +412,7 @@ Three rules follow:
 
 ## Plan
 
+0. **Updates in place for library types,** if question 142 is answered with yes, and then the traits for `[]`, literals and `+`. Steps 3 to 6 wait for them, and what they say about native code is then looked at again.
 1. **Small additions:** `merging` with a rule, `Set.filter`, `min` and `max`. Remove `Stack`, `Counter`, `MultiMap` and the doubled functions.
 2. **The changing order.** Early, because every later test then runs with it. Repair the tests that it breaks.
 3. **`Container`,** if question 136 is answered with yes, and **`DefaultDict`** over the existing update of an entry. Then look at the single lookup.
@@ -379,7 +424,8 @@ Each step can land alone and updates the guide, the reference and the skill for 
 
 ## Unresolved questions
 
-- **138. Should each variant be a second form of its native type, so that it replaces it without other changes?** I recommend yes.
+- **141. Should the traits `Keyed`, `Indexed`, `KeyedLiteral`, `ListLiteral` and `Joinable` open `[]`, literals and `+` to every type, with the fixed meanings above?** I recommend yes.
+- **142. Should updates in place for methods of library types come first, with an RFC of their own?** I recommend yes. The variants could otherwise be slow or need native code.
 - **140. Should `DefaultDict` get `[]` after all, as an optional like every dictionary, with `value(for:)` for the default?** I recommend yes. It would change answer 131.
 - **136. Should all containers share one trait, `Container`, with `count()` to implement and the common methods as defaults, and no traits for changing or looking up?** I recommend yes.
 
@@ -392,6 +438,7 @@ Ryan answered on 26 December 2026:
 - **133,** doubled functions of `iter` and `collections` stay only in `collections`: yes.
 - **134,** `filter` for sets, `min()` and `max()` for arrays: yes.
 - **135,** a random seed at each start of a release program, one seed for each build in debug and tests: yes.
+- **138,** variants as a second form of the native types in the compiler: no. They must be possible as a library, and every program can write its own.
 - **137,** `[]` for `Deque` and `OrderedDict`, to read and to replace, with the meaning it has for arrays and dictionaries: yes. Sets and `PriorityQueue` get none. `DefaultDict` is question 140.
 
 ## Future possibilities
