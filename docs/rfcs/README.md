@@ -3,7 +3,7 @@
 An RFC proposes a change and explains the choices. Each has a number, in the
 order in which they were written, and its file `NNNN-short-name.md` never moves.
 This page holds the state. **Open** RFCs wait for a decision or are being built.
-**Closed** RFCs are decided. The next free number is **0042**.
+**Closed** RFCs are decided. The next free number is **0043**.
 
 The first 18 arrived together on 19 December 2026, so 0001 to 0018 follow the
 alphabet. The numbers of [the questions](questions.md) are a separate series. The
@@ -24,6 +24,7 @@ right where an old RFC differs.
 | [0039 Numbers, dates and money in the format of the reader](0039-locale-formats.md) | Paused | Put aside by Ryan on 25 December 2026, after he had accepted a first design. Revised on the same day after four reviews. He answered its questions 105 to 112 on 26 December and has not said to start. Stage 0, an adapter to measure, comes first. Money cannot be built on ICU4X 2.4.0 as it is. Nothing is built. |
 | [0040 Exact decimals of a fixed size, and money that knows its currency](0040-decimal-and-money.md) | Implemented, except format codes, the money of a reader and database columns | `Decimal` (with `import decimal`) and the module `money` are on `main` since 25 December 2026. Literals were left out on the same day. The format codes `{x:.2f}` and `{x:,}` are not started. The money of a reader waits for the paused RFC above. Not checked on Linux x64. |
 | [0041 Arithmetic operators for number types of the library](0041-operators-for-library-types.md) | Implemented, except the mixed forms | On `main` since 25 December 2026. Four standard traits give `+`, `-`, `*`, `/` and `%` to structs, as `Comparable` gives `<`. Mixed forms such as `wait * 3` wait for another look. Not checked on Linux x64. |
+| [0042 Libraries are published with a git tag and chosen by version](0042-published-libraries.md) | Proposed | Ten answers, [113 to 122](questions.md). Question 113 reverses "exact commits only" of RFC 0036, which Ryan asked for on 26 December 2026. Nothing is built. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
@@ -58,6 +59,7 @@ All of these are implemented, except the ones under *Turned down*.
 ### Packages and programs
 
 - [0036 Packages from elsewhere, and programs that ship as one file](0036-packages-and-shipping.md)
+- [0042 Libraries are published with a git tag and chosen by version](0042-published-libraries.md)
 
 ### Standard library
 
