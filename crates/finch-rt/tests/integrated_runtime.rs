@@ -357,6 +357,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
         // Collections (17)
         (symbols::RT_ARRAY_NEW, rt_array_new as *const () as usize),
         (symbols::RT_ARRAY_LEN, rt_array_len as *const () as usize),
+        (
+            symbols::RT_ARRAY_SAME_BYTES,
+            finch_rt::collections::rt_array_same_bytes as *const () as usize,
+        ),
         (symbols::RT_ARRAY_GET, rt_array_get as *const () as usize),
         (symbols::RT_ARRAY_SET, rt_array_set as *const () as usize),
         (symbols::RT_ARRAY_PUSH, rt_array_push as *const () as usize),

@@ -249,6 +249,11 @@ impl<'a> Runtime<'a> {
                 heap.retain(&value)?;
                 Ok(value)
             }
+            (RT_ARRAY_SAME_BYTES, [a, b]) => {
+                let numbers = |array| heap.items(array)?.iter().map(Value::integer).collect();
+                let (a, b): (Result<Vec<_>, _>, Result<Vec<_>, _>) = (numbers(a), numbers(b));
+                Ok(Bool(a? == b?))
+            }
             (RT_ARRAY_SLICE, [array, lo, hi]) => {
                 let Some(MirType::Array(ty)) = dest else {
                     return Err(invalid("missing array slice result type"));

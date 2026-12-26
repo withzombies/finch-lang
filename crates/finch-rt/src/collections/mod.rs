@@ -19,7 +19,7 @@ pub(crate) mod visit;
 pub use array::{
     ElemOps, ElemReleaseFn, ElemRetainFn, ElemVisitFn, ElementOwnership, array_elem_ops_copy,
     array_elem_ops_rc, rt_array_get, rt_array_len, rt_array_new, rt_array_pop, rt_array_push,
-    rt_array_set, rt_array_slice,
+    rt_array_same_bytes, rt_array_set, rt_array_slice,
 };
 pub use array_edit::{rt_array_append_all, rt_array_insert, rt_array_remove};
 pub use dict::{

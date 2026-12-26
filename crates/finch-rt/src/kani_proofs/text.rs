@@ -6,7 +6,9 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use crate::batteries::bytes_rt::find_bytes;
 use crate::batteries::text_rt::valid_scalar;
-use crate::collections::array::{array_bytes, array_free_storage_only, array_from_slice};
+use crate::collections::array::{
+    array_bytes, array_free_storage_only, array_from_slice, rt_array_same_bytes,
+};
 use crate::collections::string::STRING_TYPE_DESC;
 
 #[cfg_attr(kani, kani::proof)]
@@ -108,6 +110,13 @@ pub(super) fn proof_unicode_units_adapter() {
         assert_eq!(u16::from_ne_bytes([bytes[2], bytes[3]]), words[1]);
         let slot = long.cast::<finch_abi::ObjHeader>().cast_const();
         assert_eq!(array_bytes(&slot, 4), &value.to_ne_bytes());
+        let other = array_from_slice(&[words[1], words[0]]);
+        let same = rt_array_same_bytes(short, other);
+        assert!(same == (words[0] == words[1]), "equal numbers");
+        assert!(rt_array_same_bytes(short, short));
+        let null = core::ptr::null();
+        assert!(rt_array_same_bytes(null, null) && !rt_array_same_bytes(short, null));
+        array_free_storage_only(other.cast());
         // Only the descriptor tells a string from an array. Give one to this
         // buffer for a moment, so that everything else still fits.
         let kind = &(*long).header.tagged_desc;

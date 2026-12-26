@@ -239,6 +239,15 @@ impl LowerCtx<'_> {
                     span,
                 );
             }
+            // Integers are equal if their bytes are.
+            Ty::Array(element) if matches!(**element, Ty::Int(_)) => {
+                b.call_next(
+                    MirCallee::runtime(symbols::RT_ARRAY_SAME_BYTES),
+                    vec![Operand::Copy(lhs), Operand::Copy(rhs)],
+                    Some(Place::local(out)),
+                    span,
+                );
+            }
             _ => {
                 let method = (WellKnown::Equatable, WellKnown::EquatableEqualsMethod);
                 if let Some(equals) = self.witness(method, ty, &[]) {

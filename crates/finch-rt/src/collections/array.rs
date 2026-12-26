@@ -796,6 +796,34 @@ pub unsafe extern "C" fn rt_array_len(buf: *const BufferHeader) -> usize {
     unsafe { buffer_len(buf) }
 }
 
+/// Whether two arrays of integers hold the same numbers. Integers are equal if their
+/// bytes are, so this needs no loop over the elements.
+///
+/// # Safety
+/// Both must be null or live arrays with the same element type, which is an integer.
+/// Nobody may change them during the call.
+#[unsafe(no_mangle)]
+// KANI: proof_unicode_units_adapter
+pub unsafe extern "C" fn rt_array_same_bytes(
+    lhs: *const BufferHeader,
+    rhs: *const BufferHeader,
+) -> bool {
+    // SAFETY: The caller keeps both arrays live and unchanged.
+    // KANI: proof_unicode_units_adapter
+    unsafe {
+        let count = buffer_len(lhs);
+        if count != buffer_len(rhs) {
+            return false;
+        }
+        if count == 0 || core::ptr::eq(lhs, rhs) {
+            return true;
+        }
+        let width = read_array_meta(lhs.cast_mut()).ops.elem_size;
+        let (a, b) = (lhs.cast::<ObjHeader>(), rhs.cast::<ObjHeader>());
+        array_bytes(&a, width) == array_bytes(&b, width)
+    }
+}
+
 /// Copies the element at `index` for the caller. Proofs with known [`ElemOps`]
 /// call it directly, so the solver need not guess the callbacks.
 ///

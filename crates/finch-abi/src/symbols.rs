@@ -197,6 +197,7 @@ runtime_symbols! {
     // Collections (Array, Dictionary, Set, Key Callbacks)
     RT_ARRAY_NEW(I64, Ptr) -> Ptr = "rt_array_new";
     RT_ARRAY_LEN(Ptr) -> I64 = "rt_array_len";
+    RT_ARRAY_SAME_BYTES(Ptr, Ptr) -> I8 = "rt_array_same_bytes";
     RT_ARRAY_GET(Ptr, I64, Ptr) = "rt_array_get";
     RT_ARRAY_SET(Ptr, I64, Ptr) -> Ptr = "rt_array_set", takes(0);
     RT_ARRAY_PUSH(Ptr, Ptr, Ptr) -> Ptr = "rt_array_push", takes(0);
