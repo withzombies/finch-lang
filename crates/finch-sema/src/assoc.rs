@@ -122,8 +122,8 @@ impl WhereEnv {
         // First attach all equalities so equivalence groups are formed regardless of order.
         for pred in predicates.clone() {
             if let HirWherePredicate::Equal { lhs, rhs } = pred {
-                let l_idx = env.intern(lhs.clone());
-                let r_idx = env.intern(rhs.clone());
+                let l_idx = env.intern_resolved(ctx, lhs);
+                let r_idx = env.intern_resolved(ctx, rhs);
                 env.union(l_idx, r_idx);
             }
         }
@@ -131,7 +131,7 @@ impl WhereEnv {
         // Then attach all bounds to their equivalence group roots.
         for pred in predicates {
             if let HirWherePredicate::Bound { ty, trait_def } = pred {
-                let idx = env.intern(ty.clone());
+                let idx = env.intern_resolved(ctx, ty);
                 env.add_bound_with_supers(ctx, idx, *trait_def);
             }
         }
@@ -201,6 +201,18 @@ impl WhereEnv {
         self.types.push(ty.clone());
         self.index_of.insert(ty, idx);
         self.parent.push(idx);
+        idx
+    }
+
+    /// A condition can name an associated type that is already known, as
+    /// `Self.Item` in an `impl`. It then holds for that type too.
+    fn intern_resolved(&mut self, ctx: &SemaContext, ty: &Ty) -> usize {
+        let idx = self.intern(ty.clone());
+        let resolved = self.normalize(ctx, ty);
+        if resolved != *ty {
+            let other = self.intern(resolved);
+            self.union(idx, other);
+        }
         idx
     }
 
@@ -360,7 +372,7 @@ impl WhereEnv {
         self.types
             .iter()
             .enumerate()
-            .find(|&(i, t)| self.find_immut(i) == root && is_concrete_rigid(t))
+            .find(|&(i, t)| self.find_immut(i) == root && has_known_shape(t))
             .map(|(_, t)| t.clone())
     }
 
@@ -510,6 +522,22 @@ fn is_concrete_rigid(ty: &Ty) -> bool {
     )
 }
 
+/// Like [`is_concrete_rigid`], and also a type such as `(Self.Key, Self.Value)`.
+/// Its parts can still be unknown, so two of them need not contradict each other.
+fn has_known_shape(ty: &Ty) -> bool {
+    is_concrete_rigid(ty)
+        || matches!(
+            ty,
+            Ty::Tuple(_)
+                | Ty::Array(_)
+                | Ty::Set(_)
+                | Ty::Dict(..)
+                | Ty::Optional(_)
+                | Ty::Result { .. }
+                | Ty::Fn { .. }
+        )
+}
+
 pub(crate) fn add_supertraits(ctx: &SemaContext, out: &mut HashSet<DefId>, root: DefId) {
     if !out.insert(root) {
         return;
@@ -627,9 +655,16 @@ pub fn infer_assoc_bindings(
                 );
             }
             Some(cands) => {
-                let (first_ty, first_span) = &cands[0];
+                // A signature can also use an associated type by its name. That is
+                // no evidence as long as another signature states the type itself.
+                // `check_methods` compares all of them once every type is known.
+                let stated: Vec<_> = cands
+                    .iter()
+                    .filter(|(ty, _)| !ty.mentions_assoc_proj())
+                    .collect();
+                let (first_ty, first_span) = stated.first().copied().unwrap_or(&cands[0]);
                 let mut conflict = false;
-                for (ty, span) in &cands[1..] {
+                for (ty, span) in stated.iter().skip(1) {
                     if ty != first_ty && !ty.is_error() && !first_ty.is_error() {
                         conflict = true;
                         bag.emit(
@@ -678,6 +713,10 @@ fn match_assoc_structural(
             },
             act,
         ) if *pt == trait_def && (base.as_ref() == &Ty::SelfTy || base.as_ref() == target_ty) => {
+            // `Self.Item` in the `impl` names the type and does not determine it.
+            if act == pattern {
+                return;
+            }
             if mentions_any_param(act, method_tps) {
                 bag.emit(
                     Diagnostic::error(format!(

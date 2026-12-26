@@ -262,6 +262,64 @@ func sumIterable<C: Iterable>(_ items: C) -> Int where C.Item == Int {
 }
 ```
 
+### The associated types of a supertrait
+
+A trait that requires another one can use its associated types, in a method
+that it requires and in one that it provides. Here `Self.Item` is the item of
+the `Sequence`. `[T]` takes the slow `has`, and `Span` brings a faster one:
+
+```finch
+trait Bag: Sequence {
+    func adding(_ item: Self.Item) -> Self
+    func has(_ item: Self.Item) -> Bool where Self.Item: Equatable {
+        for other in self { if other == item { return true } }
+        return false
+    }
+}
+
+impl<T> Bag for [T] {
+    func adding(_ item: T) -> [T] { self.appending(item) }
+}
+
+class Steps { let end: Int
+    var next: Int }
+impl Cursor for Steps {
+    func next() -> Int? {
+        if self.next == self.end { return nil }
+        self.next += 1
+        return .some(self.next - 1)
+    }
+}
+
+struct Span { let end: Int }
+impl Sequence for Span { func iter() -> Steps { Steps(end: self.end, next: 0) } }
+impl Bag for Span {
+    func adding(_ item: Int) -> Span { Span(end: item + 1) }
+    func has(_ item: Self.Item) -> Bool { item >= 0 && item < self.end }
+}
+
+func main() {
+    assert(["owl"].adding("wren").has("wren"))
+    assert(Span(end: 3).adding(9).has(8))
+}
+```
+
+In an `impl` write the type itself, as in `adding`, or `Self.Item`, as in
+`has`. Both mean the same. At least one method must state the type.
+
+**Reject** another type. `Few` holds `Int`, so the error `E0272` marks `item`
+and says that the trait expects `Int`:
+
+```finch,compile_fail
+trait Source { associatedtype Item
+    func first() -> Self.Item }
+trait Search: Source { func has(_ item: Self.Item) -> Bool }
+
+struct Few { let items: [Int] }
+impl Source for Few { func first() -> Int { self.items[0] } }
+impl Search for Few { func has(_ item: String) -> Bool { false } }
+```
+
 ### Conditions on an implementing method
 
 A caller that knows only the trait checks the conditions that the trait
@@ -306,9 +364,6 @@ Add the condition to the method in the trait, or remove it from the
 implementation.
 
 ### Conditional implementations
-
-A trait that requires another one can use its associated types, as in
-`trait Tested: Driver { func check(_ item: Self.Item) -> Bool }`.
 
 An `impl` can require a particular associated type. Here only sources
 that return an `Int` support `adjusted(by:)`. The method body can add

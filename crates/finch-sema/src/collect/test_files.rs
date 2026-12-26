@@ -85,6 +85,11 @@ impl SemaContext {
         self.tests.files.contains(&span.file)
     }
 
+    /// Can the code that is being resolved use a declaration at `span`?
+    pub(super) fn sees(&self, span: Span) -> bool {
+        !self.tests.hidden || !self.in_test_file(span)
+    }
+
     pub(crate) fn test_files_of(&self, module: &ModuleScope) -> Vec<FileId> {
         let files = module.files.iter().copied();
         files.filter(|f| self.tests.files.contains(f)).collect()

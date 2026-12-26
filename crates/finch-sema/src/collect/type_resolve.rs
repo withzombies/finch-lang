@@ -655,15 +655,22 @@ pub(super) fn find_assoc_trait_for_base(
             }
         }
         _ => {
+            // Inside an `impl` of a trait, `Self.Item` means what it means in the trait.
+            if scope.self_ty == Some(base)
+                && let Some(tdef) = scope.in_trait
+            {
+                collect_traits_with_assoc(ctx, tdef, assoc_name, &mut candidate_traits);
+            }
             // Restrict concrete lookups to relevant declarations when known.
-            for imp in ctx.impls.values() {
+            let every = candidate_traits.is_empty();
+            for imp in ctx.impls.values().filter(|imp| every && ctx.sees(imp.span)) {
                 if let Some(trait_def) = imp.trait_def
                     && crate::traits::match_conformance_head(&imp.target_ty, base).is_some()
                 {
                     collect_traits_with_assoc(ctx, trait_def, assoc_name, &mut candidate_traits);
                 }
             }
-            if crate::traits::builtin_iterable_item(base).is_some() || base.is_range() {
+            if every && (crate::traits::builtin_iterable_item(base).is_some() || base.is_range()) {
                 collect_traits_with_assoc(
                     ctx,
                     WellKnown::Iterable.def_id(),
@@ -672,7 +679,7 @@ pub(super) fn find_assoc_trait_for_base(
                 );
             }
             if candidate_traits.is_empty() {
-                // A method or typealias can precede the implementation it names.
+                // An alias is resolved before any implementation is known.
                 for tinfo in ctx.traits.values() {
                     if tinfo.assoc_types.iter().any(|a| a.name == assoc_name) {
                         candidate_traits.push(tinfo.def_id);

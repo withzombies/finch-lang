@@ -8,10 +8,12 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::assoc::{WhereEnv, infer_assoc_bindings};
 use crate::collect::{FuncSig, ImplInfo, SemaContext};
-use crate::hir::{HirConformance, HirGenericParam, HirWherePredicate};
-use crate::ids::{CallableKey, ConformanceId, DefId, PackageId, TypeParamId, WellKnown};
+use crate::hir::HirConformance;
+use crate::ids::{ConformanceId, DefId, PackageId, TypeParamId, WellKnown};
 use crate::isolation::StoredFields;
 use crate::ty::{TupleFieldTy, Ty};
+
+mod methods;
 
 /// Checks all trait conformances (handwritten + compiler-synthesized):
 /// - Orphan / package coherence rule (preserving original nominal owner through `typealias`)
@@ -30,6 +32,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
         ctx.register_conformance(conf);
     }
     let external_conf_count = ctx.conformances.len();
+    let mut accepted = Vec::new();
     let impls: Vec<ImplInfo> = ctx.impls.values().cloned().collect();
     for imp in &impls {
         let Some(trait_def) = imp.trait_def else {
@@ -191,10 +194,9 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
         ctx.metrics.assoc_binding_computations += 1;
         let assoc_bindings = infer_assoc_bindings(ctx, imp, trait_def, bag);
 
-        // 7. Validate required & default methods and build `method_impls`.
-        let method_impls = validate_conformance_methods(ctx, imp, trait_def, &assoc_bindings, bag);
-
-        ctx.register_conformance(HirConformance {
+        // The methods are checked below. Their signatures can name an associated
+        // type of any other implementation, so all of those must be known first.
+        let id = ctx.register_conformance(HirConformance {
             module_id: imp.module_id,
             package_id: imp.package_id,
             trait_def,
@@ -202,11 +204,12 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             generics: imp.generics.clone(),
             where_predicates: imp.where_predicates.clone(),
             assoc_bindings,
-            method_impls,
+            method_impls: BTreeMap::new(),
             is_synthesized: imp.is_synthesized,
             span: imp.span,
             id: ConformanceId::new(0),
         });
+        accepted.push((id, imp));
     }
 
     check_iteration_conflicts(ctx, bag);
@@ -308,106 +311,19 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             }
         }
     }
-    for idx in external_conf_count..conf_count {
-        let Some(span) = ctx.conformances.get(idx).map(|conf| conf.span) else {
+
+    // 9. Validate required & default methods and build `method_impls`.
+    for (id, imp) in accepted {
+        ctx.look_from(imp.span, false);
+        let Some(conf) = ctx.conformance(id) else {
             continue;
         };
-        ctx.look_from(span, false);
-        if let Some(conf) = ctx.conformances.get(idx) {
-            check_method_conditions(ctx, conf, bag);
+        let methods = methods::check_methods(ctx, imp, conf, bag);
+        if let Some(conf) = ctx.conformances.get_mut(id.raw() as usize) {
+            conf.method_impls = methods;
         }
     }
     ctx.show_tests();
-}
-
-/// A caller that knows only the trait checks the conditions that the trait
-/// states. A method that needs more would run without them, for example with
-/// a value that is not `Send`. So the conditions of each method must follow
-/// from those of the trait and of the implementation.
-fn check_method_conditions(ctx: &SemaContext, conf: &HirConformance, bag: &mut DiagnosticBag) {
-    let Some(info) = ctx.traits.get(&conf.trait_def) else {
-        return;
-    };
-    for requirement in &info.methods {
-        let req = &ctx.funcs[requirement];
-        let Some(method) = conf.method_impls.get(&req.callable_key) else {
-            continue;
-        };
-        let method = &ctx.funcs[method];
-        if method.def_id == req.def_id
-            || method.generics.len() != req.generics.len()
-            || (method.where_predicates.is_empty()
-                && method.generics.iter().all(|p| p.bounds.is_empty()))
-        {
-            continue;
-        }
-        // Contradictions are reported where the conditions are written.
-        let mut reported = DiagnosticBag::new();
-        let outer = WhereEnv::build(
-            ctx,
-            &conf.generics,
-            &conf.where_predicates,
-            conf.span,
-            &mut reported,
-        );
-        // What the caller has checked, in the names of the implementation.
-        let names = req.generics.iter().zip(&method.generics);
-        let subst = names.clone().map(|(r, m)| (r.id, m.ty())).collect();
-        // The associated types that the implementation binds are concrete here.
-        let own = |ty: &Ty| outer.normalize(ctx, &ty.substitute(&subst, Some(&conf.target_ty)));
-        let mut generics = conf.generics.clone();
-        generics.extend(names.map(|(r, m)| HirGenericParam {
-            bounds: r.bounds.clone(),
-            ..m.clone()
-        }));
-        let mut known = conf.where_predicates.clone();
-        known.extend(req.where_predicates.iter().map(|p| match p {
-            HirWherePredicate::Equal { lhs, rhs } => HirWherePredicate::Equal {
-                lhs: own(lhs),
-                rhs: own(rhs),
-            },
-            HirWherePredicate::Bound { ty, trait_def } => HirWherePredicate::Bound {
-                ty: own(ty),
-                trait_def: *trait_def,
-            },
-        }));
-        let env = WhereEnv::build(ctx, &generics, &known, method.span, &mut reported);
-
-        let bounds = method.generics.iter().flat_map(|p| {
-            let bound = |&trait_def| HirWherePredicate::Bound {
-                ty: p.ty(),
-                trait_def,
-            };
-            p.bounds.iter().map(bound)
-        });
-        for condition in bounds.chain(method.where_predicates.iter().cloned()) {
-            let (follows, shown) = match &condition {
-                HirWherePredicate::Bound { ty, trait_def } => (
-                    satisfies_trait(ctx, ty, *trait_def, &env),
-                    format!("{}: {}", ctx.display_ty(ty), ctx.def_name(*trait_def)),
-                ),
-                HirWherePredicate::Equal { lhs, rhs } => (
-                    env.are_equal(ctx, lhs, rhs),
-                    format!("{} == {}", ctx.display_ty(lhs), ctx.display_ty(rhs)),
-                ),
-            };
-            if !follows {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "method `{}` needs `{shown}`, which trait `{}` does not promise",
-                        method.callable_key, info.name
-                    ))
-                    .with_code("E0271")
-                    .with_primary_label(
-                        method.span,
-                        "a caller that knows only the trait cannot check this",
-                    )
-                    .with_secondary_label(req.span, "the trait declares the method here")
-                    .with_help("add the condition to the method in the trait, or remove it here"),
-                );
-            }
-        }
-    }
 }
 
 /// Checks whether two `impl` target types can match a common concrete instantiation
@@ -466,224 +382,6 @@ fn conformances_overlap(a: &Ty, b: &Ty) -> bool {
             .all_parts(b, &mut conformances_overlap)
             .unwrap_or_else(|| a == b),
         _ => false,
-    }
-}
-
-/// The associated types that the target of `imp` binds for each supertrait of `trait_def`.
-/// A missing implementation is reported by the supertrait check.
-fn inherited_bindings(
-    ctx: &SemaContext,
-    imp: &ImplInfo,
-    trait_def: DefId,
-) -> Vec<(DefId, BTreeMap<String, Ty>)> {
-    let mut supers = HashSet::new();
-    crate::assoc::add_supertraits(ctx, &mut supers, trait_def);
-    supers.remove(&trait_def);
-    let mut out: Vec<_> = ctx
-        .impls
-        .values()
-        .filter(|other| other.target_ty == imp.target_ty)
-        .filter_map(|other| {
-            let sup = other.trait_def.filter(|sup| supers.contains(sup))?;
-            // The implementation of the supertrait reports its own errors.
-            let bindings = infer_assoc_bindings(ctx, other, sup, &mut DiagnosticBag::new());
-            Some((sup, bindings))
-        })
-        .collect();
-    out.sort_by_key(|(sup, _)| *sup);
-    out
-}
-
-fn validate_conformance_methods(
-    ctx: &SemaContext,
-    imp: &ImplInfo,
-    trait_def: DefId,
-    assoc_bindings: &BTreeMap<String, Ty>,
-    bag: &mut DiagnosticBag,
-) -> BTreeMap<CallableKey, DefId> {
-    let mut selected = BTreeMap::new();
-    let Some(tinfo) = ctx.traits.get(&trait_def) else {
-        return selected;
-    };
-
-    let mut impl_by_key: HashMap<CallableKey, DefId> = HashMap::new();
-    for &mid in &imp.methods {
-        let sig = &ctx.funcs[&mid];
-        if impl_by_key.insert(sig.callable_key.clone(), mid).is_some() {
-            bag.emit(
-                Diagnostic::error(format!(
-                    "duplicate method `{}` in `impl {} for {}`",
-                    sig.callable_key,
-                    tinfo.name,
-                    ctx.display_ty(&imp.target_ty)
-                ))
-                .with_code("E0268")
-                .with_primary_label(sig.span, "duplicate method implementation"),
-            );
-        }
-    }
-
-    let req_keys: HashMap<CallableKey, DefId> = tinfo
-        .methods
-        .iter()
-        .map(|&m| (ctx.funcs[&m].callable_key.clone(), m))
-        .collect();
-
-    // A requirement can name an associated type of a supertrait. Conformances are not
-    // stored yet, so take those from the supertrait's own implementation.
-    let inherited = inherited_bindings(ctx, imp, trait_def);
-    let resolve = |ty: &Ty| {
-        let own = substitute_assoc(ty, trait_def, &imp.target_ty, assoc_bindings);
-        inherited.iter().fold(own, |ty, (sup, bindings)| {
-            substitute_assoc(&ty, *sup, &imp.target_ty, bindings)
-        })
-    };
-
-    // Check every requirement of the trait.
-    for &req_id in &tinfo.methods {
-        let req = &ctx.funcs[&req_id];
-        if let Some(&impl_mid) = impl_by_key.get(&req.callable_key) {
-            let impl_sig = &ctx.funcs[&impl_mid];
-            // 1. Check static vs instance dispatch (`guide/src/traits-and-generics.md#static-trait-methods`).
-            if req.is_static != impl_sig.is_static {
-                let msg = if req.is_static {
-                    format!(
-                        "trait requirement `{}` is `static`, but implementation omits `static`",
-                        req.callable_key
-                    )
-                } else {
-                    format!(
-                        "trait requirement `{}` is an instance method, but implementation is marked `static`",
-                        req.callable_key
-                    )
-                };
-                bag.emit(
-                    Diagnostic::error(msg)
-                        .with_code("E0269")
-                        .with_primary_label(impl_sig.span, "mismatched `static` modifier")
-                        .with_secondary_label(req.span, "trait requirement declared here"),
-                );
-            }
-
-            // 2. Check generic parameter count. `check_method_conditions` compares the bounds.
-            if req.generics.len() != impl_sig.generics.len() {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "method `{}` has {} generic parameter(s), but trait `{}` requires {}",
-                        impl_sig.callable_key,
-                        impl_sig.generics.len(),
-                        tinfo.name,
-                        req.generics.len()
-                    ))
-                    .with_code("E0270")
-                    .with_primary_label(impl_sig.span, "generic parameter count mismatch"),
-                );
-            } else {
-                let mut subst = HashMap::new();
-                for (rp, ip) in req.generics.iter().zip(impl_sig.generics.iter()) {
-                    subst.insert(rp.id, ip.ty());
-                }
-
-                // 3. Compare parameter types & return type after substituting `Self` and assoc bindings.
-                for (rp, ip) in req.params.iter().zip(impl_sig.params.iter()) {
-                    let expected = resolve(&rp.ty.substitute(&subst, Some(&imp.target_ty)));
-                    if !expected.is_error() && !ip.ty.is_error() && expected != ip.ty {
-                        bag.emit(
-                            Diagnostic::error(format!(
-                                "parameter `{}` of `{}` has type `{}`, expected `{}` to match trait `{}`",
-                                ip.int_name,
-                                impl_sig.callable_key,
-                                ctx.display_ty(&ip.ty),
-                                ctx.display_ty(&expected),
-                                tinfo.name
-                            ))
-                            .with_code("E0272")
-                            .with_primary_label(ip.span, format!("expected `{}`", ctx.display_ty(&expected))),
-                        );
-                    }
-                }
-                let expected_ret = resolve(&req.ret_ty.substitute(&subst, Some(&imp.target_ty)));
-                if !expected_ret.is_error()
-                    && !impl_sig.ret_ty.is_error()
-                    && expected_ret != impl_sig.ret_ty
-                {
-                    bag.emit(
-                        Diagnostic::error(format!(
-                            "return type of `{}` is `{}`, expected `{}` to match trait `{}`",
-                            impl_sig.callable_key,
-                            ctx.display_ty(&impl_sig.ret_ty),
-                            ctx.display_ty(&expected_ret),
-                            tinfo.name
-                        ))
-                        .with_code("E0273")
-                        .with_primary_label(
-                            impl_sig.span,
-                            format!("expected return type `{}`", ctx.display_ty(&expected_ret)),
-                        ),
-                    );
-                }
-            }
-
-            selected.insert(req.callable_key.clone(), impl_mid);
-        } else if req.has_body {
-            // Trait provides a default method body!
-            selected.insert(req.callable_key.clone(), req_id);
-        } else {
-            // Missing required method (`impl Debug for AccessToken {}` rejected here!).
-            bag.emit(
-                Diagnostic::error(format!(
-                    "missing required method `{}` in `impl {} for {}`",
-                    req.callable_key,
-                    tinfo.name,
-                    ctx.display_ty(&imp.target_ty)
-                ))
-                .with_code("E0274")
-                .with_primary_label(
-                    imp.span,
-                    format!("missing implementation of `{}`", req.callable_key),
-                )
-                .with_help("implement the missing method, or request compiler synthesis on the type declaration"),
-            );
-        }
-    }
-
-    // Warn/reject methods in `impl Trait for Type` that are not part of `Trait`.
-    for &mid in &imp.methods {
-        let sig = &ctx.funcs[&mid];
-        if !req_keys.contains_key(&sig.callable_key) {
-            bag.emit(
-                Diagnostic::error(format!(
-                    "method `{}` is not a member of trait `{}`",
-                    sig.callable_key, tinfo.name
-                ))
-                .with_code("E0275")
-                .with_primary_label(sig.span, "not declared in trait"),
-            );
-        }
-    }
-
-    selected
-}
-
-fn substitute_assoc(
-    ty: &Ty,
-    trait_def: DefId,
-    target_ty: &Ty,
-    bindings: &BTreeMap<String, Ty>,
-) -> Ty {
-    match ty {
-        Ty::AssocProj {
-            base,
-            trait_def: pt,
-            assoc_name,
-        } if *pt == trait_def && (base.as_ref() == &Ty::SelfTy || base.as_ref() == target_ty) => {
-            bindings
-                .get(assoc_name)
-                .cloned()
-                .unwrap_or_else(|| ty.clone())
-        }
-        Ty::AssocProj { .. } => ty.clone(),
-        _ => ty.map_children(|child| substitute_assoc(child, trait_def, target_ty, bindings)),
     }
 }
 

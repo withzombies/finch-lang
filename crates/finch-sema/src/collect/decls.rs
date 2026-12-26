@@ -865,17 +865,17 @@ pub(super) fn owns_seeded_type(ctx: &SemaContext, module: ModuleId, nominal: Def
     module.is_some_and(|m| m.trusted_toolchain.as_slice() == [owner])
 }
 
-pub(super) fn collect_impl<'src>(
+/// Registers what an `impl` block is for, before any signature is resolved.
+/// A signature can name an associated type of a type whose block comes later.
+pub(super) fn collect_impl_head(
     ctx: &mut SemaContext,
     mid: ModuleId,
     pkg_id: PackageId,
-    imp: &'src ImplDecl,
-    bodies: &mut FunctionBodies<'src>,
+    imp: &ImplDecl,
     bag: &mut DiagnosticBag,
-) {
+) -> DefId {
     let generics = resolve_generic_params(ctx, mid, &imp.generics, bag);
     let params = generics.iter().collect();
-
     let trait_def = imp
         .trait_ref
         .as_ref()
@@ -887,11 +887,50 @@ pub(super) fn collect_impl<'src>(
         in_trait: None,
     };
     let target_ty = resolve_type_expr(ctx, scope, &imp.target_ty, bag);
-    let target_nominal = target_ty.nominal_def();
+    let def_id = ctx.def_gen.next_id();
+    ctx.impls.insert(
+        def_id,
+        ImplInfo {
+            def_id,
+            module_id: mid,
+            package_id: pkg_id,
+            generics,
+            trait_def,
+            target_nominal: target_ty.nominal_def(),
+            target_ty,
+            where_predicates: vec![],
+            methods: vec![],
+            inits: vec![],
+            is_synthesized: false,
+            span: imp.span,
+        },
+    );
+    def_id
+}
+
+/// Resolves the conditions and members of the block that [`collect_impl_head`] registered.
+pub(super) fn collect_impl<'src>(
+    ctx: &mut SemaContext,
+    impl_def: DefId,
+    imp: &'src ImplDecl,
+    bodies: &mut FunctionBodies<'src>,
+    bag: &mut DiagnosticBag,
+) {
+    let ImplInfo {
+        module_id: mid,
+        package_id: pkg_id,
+        generics,
+        trait_def,
+        target_ty,
+        target_nominal,
+        ..
+    } = ctx.impls[&impl_def].clone();
+    let params = generics.iter().collect();
     let scope = TypeScope {
+        module: mid,
+        params: &params,
         self_ty: Some(&target_ty),
         in_trait: trait_def,
-        ..scope
     };
     let where_predicates = resolve_where_clause(ctx, scope, imp.where_clause.as_ref(), bag);
 
@@ -928,7 +967,6 @@ pub(super) fn collect_impl<'src>(
         ctx.check_test_impl(nominal, imp.span, "a `Drop` implementation", bag);
     }
 
-    let impl_def = ctx.def_gen.next_id();
     let mut methods = Vec::new();
     let mut inits = Vec::new();
 
@@ -1042,23 +1080,11 @@ pub(super) fn collect_impl<'src>(
         }
     }
 
-    ctx.impls.insert(
-        impl_def,
-        ImplInfo {
-            def_id: impl_def,
-            module_id: mid,
-            package_id: pkg_id,
-            generics,
-            trait_def,
-            target_ty,
-            target_nominal,
-            where_predicates,
-            methods,
-            inits,
-            is_synthesized: false,
-            span: imp.span,
-        },
-    );
+    if let Some(info) = ctx.impls.get_mut(&impl_def) {
+        info.where_predicates = where_predicates;
+        info.methods = methods;
+        info.inits = inits;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1211,6 +1211,21 @@ pub fn collect_package<'src>(
         }
     }
 
+    // For the same reason know what each `impl` block is for.
+    let mut blocks = Vec::new();
+    for &mid in &order {
+        let Some(lm) = loaded.modules.get(&mid) else {
+            continue;
+        };
+        for decl in lm.files.iter().flat_map(|f| &f.decls) {
+            if let DeclKind::Impl(imp) = &decl.kind {
+                ctx.look_from(decl.span, false);
+                blocks.push(collect_impl_head(ctx, mid, lm.package_id, imp, bag));
+            }
+        }
+    }
+    let mut blocks = blocks.into_iter();
+
     // Pass 3: Collect struct/class/enum/trait members & signatures.
     for &mid in &order {
         let Some(lm) = loaded.modules.get(&mid) else {
@@ -1249,7 +1264,7 @@ pub fn collect_package<'src>(
 
     check_supertrait_cycles(ctx, bag);
 
-    // Pass 4: Collect free functions, module lets, and impl blocks.
+    // Pass 4: Collect free functions, module lets, and the members of impl blocks.
     for &mid in &order {
         let Some(lm) = loaded.modules.get(&mid) else {
             continue;
@@ -1264,7 +1279,9 @@ pub fn collect_package<'src>(
                     }
                     DeclKind::ModuleLet(ml) => collect_module_let(ctx, mid, lm.package_id, ml, bag),
                     DeclKind::Impl(imp) => {
-                        collect_impl(ctx, mid, lm.package_id, imp, &mut bodies, bag)
+                        if let Some(id) = blocks.next() {
+                            collect_impl(ctx, id, imp, &mut bodies, bag);
+                        }
                     }
                     _ => {}
                 }
