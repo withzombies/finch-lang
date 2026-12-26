@@ -78,12 +78,12 @@ impl PartialValue {
                 }
                 completed = if kind == 43 { .simpleString(text) } else { .serverError(text) }
             } else if kind == 58 {
-                guard let n = parseIntBytes(buf, lineStart, lineEnd) else {
+                guard let n = strings.parseInt(utf8: buf, in: lineStart..<lineEnd) else {
                     return .invalid("malformed integer reply")
                 }
                 completed = .integer(n)
             } else if kind == 36 || kind == 33 || kind == 61 {
-                guard let n = parseIntBytes(buf, lineStart, lineEnd) else {
+                guard let n = strings.parseInt(utf8: buf, in: lineStart..<lineEnd) else {
                     return .invalid("malformed bulk length")
                 }
                 match readBulk(buf, kind: kind, length: n, start: next) {
@@ -95,7 +95,7 @@ impl PartialValue {
                     case .incomplete => { return .incomplete }
                 }
             } else if kind == 42 || kind == 126 || kind == 62 || kind == 37 || kind == 124 {
-                guard let n = parseIntBytes(buf, lineStart, lineEnd) else {
+                guard let n = strings.parseInt(utf8: buf, in: lineStart..<lineEnd) else {
                     return .invalid("malformed aggregate length")
                 }
                 if n == -1 && kind == 42 {

@@ -190,7 +190,7 @@ fn all_modules_have_linked_pages_examples_and_documentation() {
         strings["parseFloat64"][0].signature,
         "pub func parseFloat64(_ text: String) -> Float64?"
     );
-    assert_eq!(strings["parseInt"].len(), 2);
+    assert_eq!(strings["parseInt"].len(), 3);
     assert!(
         strings["TextDecoder"][0]
             .members

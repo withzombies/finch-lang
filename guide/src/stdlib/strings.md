@@ -302,6 +302,7 @@ func main() {
 | `chr` | `pub func chr(_ code: Int) -> String?` | One scalar as text, or `nil` for a surrogate or an out-of-range number. |
 | `parseFloat64` | `pub func parseFloat64(_ text: String) -> Float64?` | Parses a finite decimal with optional sign, decimal point and exponent. Rejects whitespace, NaN, infinity and overflow. Underflow rounds to a subnormal or signed zero. |
 | `parseInt` | `pub func parseInt(_ text: String) -> Result<Int, ParseIntError>` | Parses a base-10 signed integer with overflow checking. |
+| `parseInt` | `pub func parseInt(utf8 bytes: [UInt8], in range: Range<Int>) -> Int?` | Parses a base-10 integer in place, without a `String` for it. Returns `nil` for text that is not an `Int` and for a range outside the array. |
 | `parseInt` | `pub func parseInt(_ text: String, radix: Int) -> Result<Int, ParseIntError>` | Parses a signed integer in base `radix` (`2...36`). Returns `.err(.invalidRadix(radix))` outside `2...36`. |
 | `formatInt` | `pub func formatInt(_ value: Int, radix: Int) -> String` | Formats `value` in base `radix` (`2...36`). |
 | `padLeft` | `pub func padLeft(_ text: String, toLength width: Int, with pad: String) -> String` | Adds `pad` on the left to reach `width` grapheme clusters. An empty fill or one that cannot increase the width leaves `text` unchanged. |

@@ -20,7 +20,45 @@ pub func parseFloat64(_ text: String) -> Float64? {
 
 /// Parses a signed base-10 integer from `text`, rejecting whitespace and invalid digits.
 pub func parseInt(_ text: String) -> Result<Int, ParseIntError> {
-    parseInt(text, radix: 10)
+    let raw = text.utf8
+    // So few digits cannot overflow. Anything else, also a mistake, takes the way below.
+    if raw.count > 0 && raw.count <= 18 {
+        let hasSign = raw[0] == 45 || raw[0] == 43
+        var number = 0
+        var at = if hasSign { 1 } else { 0 }
+        let isEmpty = at == raw.count
+        while at < raw.count && raw[at] >= 48 && raw[at] <= 57 {
+            number = number * 10 + Int(raw[at]) - 48
+            at += 1
+        }
+        if at == raw.count && !isEmpty { return .ok(if raw[0] == 45 { -number } else { number }) }
+    }
+    return parseInt(text, radix: 10)
+}
+
+/// Parses the base-10 integer in `range` of `bytes`, with an optional sign. Returns nil for
+/// anything else, for an integer outside `Int`, and for a range outside `bytes`. A parser of a
+/// wire format needs no text for each number.
+/// ```finch
+/// import strings
+/// precondition(strings.parseInt(utf8: "id=-42;".utf8.toArray(), in: 3..<6) == .some(-42))
+/// ```
+pub func parseInt(utf8 bytes: [UInt8], in range: Range<Int>) -> Int? {
+    let end = range.upperBound
+    if range.lowerBound < 0 || range.lowerBound >= end || end > bytes.count { return nil }
+    let first = bytes[range.lowerBound]
+    var at = if first == 45 || first == 43 { range.lowerBound + 1 } else { range.lowerBound }
+    if at == end { return nil }
+    // Negative, because `Int.min` has no positive counterpart.
+    var number = 0
+    while at < end {
+        let byte = bytes[at]
+        if byte < 48 || byte > 57 { return nil }
+        guard let shifted = number.checkedMultiply(10), let next = shifted.checkedSubtract(Int(byte) - 48) else { return nil }
+        number = next
+        at += 1
+    }
+    return if first == 45 { .some(number) } else { 0.checkedSubtract(number) }
 }
 
 /// Parses a signed integer from `text` using `radix` in `2...36`.
