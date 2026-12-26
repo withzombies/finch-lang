@@ -1,5 +1,6 @@
 // Transform or search a collection you already have in memory. The array operations
-// here finish before returning. Use pull.finch to stop a pipeline early.
+// here finish before returning. Use pull.finch to stop a pipeline early. To
+// split, group or count an array, import `collections`.
 //
 // ```finch
 // import iter
@@ -7,12 +8,10 @@
 //     let changes = [5, -2, 4, 1]
 //     let balances = iter.scan(changes, initial: 0) { total, change in total + change }
 //     precondition(balances == [5, 3, 7, 8])
-//     precondition(iter.windows(balances, size: 2) == [[5, 3], [3, 7], [7, 8]])
-//     precondition(iter.chunked(balances, size: 2) == [[5, 3], [7, 8]])
+//     precondition(iter.stepBy(balances, step: 2) == [5, 7])
+//     precondition(iter.enumerate(["Ada", "Lin"])[1].0 == 1)
 // }
 // ```
-
-import collections
 
 /// Pairs each element of `items` with its zero-based index.
 pub func enumerate<T>(_ items: [T]) -> [(Int, T)] {
@@ -28,18 +27,6 @@ pub func enumerateFrom<T>(_ items: [T], start: Int) -> [(Int, T)] {
         out = out.appending((index, item))
     }
     return out
-}
-
-/// Splits `items` into consecutive non-overlapping chunks of at most `size` elements.
-/// Returns `[]` when `size <= 0` or `items` is empty.
-pub func chunked<T>(_ items: [T], size: Int) -> [[T]] {
-    collections.chunked(items, size: size)
-}
-
-/// Returns all contiguous sliding windows of length `size` over `items`.
-/// Returns `[]` when `size <= 0` or `size > items.count`.
-pub func windows<T>(_ items: [T], size: Int) -> [[T]] {
-    collections.windowed(items, size: size)
 }
 
 /// Returns every `step`-th element of `items` starting at index `0`.
@@ -98,16 +85,6 @@ pub func dropWhile<T>(_ items: [T], _ predicate: (T) -> Bool) -> [T] {
     return items.slice(idx..<items.count)
 }
 
-/// Splits `items` into `(matching, nonMatching)` while preserving relative order.
-pub func partition<T>(_ items: [T], _ predicate: (T) -> Bool) -> ([T], [T]) {
-    collections.partitioned(items, by: predicate)
-}
-
-/// Groups elements of `items` into buckets keyed by `key(item)`, preserving order within each bucket.
-pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> [K: [T]] {
-    collections.groupBy(items, key: key)
-}
-
 /// Splits `items` into maximal consecutive runs where `sameGroup(prev, curr)` returns `true`.
 pub func chunkBy<T>(_ items: [T], sameGroup: (T, T) -> Bool) -> [[T]] {
     if items.isEmpty {
@@ -129,11 +106,6 @@ pub func chunkBy<T>(_ items: [T], sameGroup: (T, T) -> Bool) -> [[T]] {
     }
     out = out.appending(current)
     return out
-}
-
-/// Counts occurrences of each distinct element in `items`.
-pub func frequencies<T: Hashable>(_ items: [T]) -> [T: Int] {
-    collections.frequencies(items)
 }
 
 /// Collapses consecutive equal elements in `items` into a single representative.
@@ -191,16 +163,6 @@ pub func flatMap<T, U>(_ items: [T], _ transform: (T) -> [U]) -> [U] {
 /// Flattens one level of nesting from `nested` into a single array.
 pub func flatten<T>(_ nested: [[T]]) -> [T] {
     nested.flatMap { group in group }
-}
-
-/// Returns the first element in `items` with the smallest `key(item)` according to `Comparable`, or `nil` if empty.
-pub func minByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T? {
-    collections.minByKey(items, key: key)
-}
-
-/// Returns the first element in `items` with the largest `key(item)` according to `Comparable`, or `nil` if empty.
-pub func maxByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T? {
-    collections.maxByKey(items, key: key)
 }
 
 /// Returns `(min, max)` across `items` in a single pass, or `nil` if `items` is empty.

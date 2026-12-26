@@ -953,7 +953,7 @@ func main() {
         encoding.encodeHex([1, 2]),
         bytes.calcSize(">H"),
         mem.constantTimeEq([1], [1]),
-        iter.chunked([1, 2, 3], size: 2),
+        iter.stepBy([1, 2, 3], step: 2),
         bignum.BigInt.parse("-12345678901234567890"),
         datetime.CivilDate.of(year: 2026, month: 12, day: 17),
         log.Level.parse("info"),

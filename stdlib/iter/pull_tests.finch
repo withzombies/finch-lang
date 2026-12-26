@@ -127,13 +127,8 @@ func iterTakeStepsAndPullFromArray() {
 }
 
 @Test
-func iterStringMinByKeyMaxByKeyAndMinMax() {
+func iterMinMaxOfStrings() {
     let words = ["pear", "fig", "apple", "banana"]
-    let shortest = minByKey(words, key: { w in w.count })
-    let longest = maxByKey(words, key: { w in w.count })
-    #expect(shortest == .some("fig"))
-    #expect(longest == .some("banana"))
-
     let lexBounds = minMax(words)
     #expect(lexBounds.isSome)
     if let (first, last) = lexBounds {

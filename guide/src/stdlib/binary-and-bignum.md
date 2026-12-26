@@ -353,11 +353,10 @@ func main() -> Result<Void, BigNumError> {
 
 ### Working with an array
 
-Use `iter.chunked` to group consecutive items into batches. The final
-batch can be short. `iter.windows` advances one item at a time and gives
-only full windows. Both return arrays immediately. When you import
-`collections` too, qualify shared names such as `iter.chunked` and
-`collections.groupBy`.
+These functions return arrays immediately. To split, group or count an
+array, use [`collections`](collections.md#collection-algorithms):
+`collections.chunked` makes batches, and the last one can be short.
+`collections.windowed` advances one item at a time and gives only full windows.
 
 ```finch
 import iter
@@ -365,24 +364,25 @@ import collections
 
 func main() {
     let ids = [4, 4, 8, 4, 9]
-    precondition(iter.chunked(ids, size: 2) == [[4, 4], [8, 4], [9]])
-    precondition(iter.windows(ids, size: 3) == [[4, 4, 8], [4, 8, 4], [8, 4, 9]])
+    precondition(collections.chunked(ids, size: 2) == [[4, 4], [8, 4], [9]])
+    precondition(collections.windowed(ids, size: 3) == [[4, 4, 8], [4, 8, 4], [8, 4, 9]])
     precondition(iter.dedupConsecutive(ids) == [4, 8, 4, 9])
     precondition(collections.frequencies(ids)[4] == .some(3))
 }
 ```
 
-`iter.minByKey` and `iter.maxByKey` evaluate the key once per item and
+`collections.minByKey` and `collections.maxByKey` evaluate the key once per item and
 keep the first item on a tie. `iter.enumerateFrom` gives each item an
 `Int` label. The last label can be `Int.max`.
 
 ```finch
+import collections
 import iter
 
 func main() {
     let words = ["fig", "kiwi", "tea"]
-    precondition(iter.minByKey(words, key: { w in w.count }) == .some("fig"))
-    precondition(iter.maxByKey(words, key: { w in w.count }) == .some("kiwi"))
+    precondition(collections.minByKey(words, key: { w in w.count }) == .some("fig"))
+    precondition(collections.maxByKey(words, key: { w in w.count }) == .some("kiwi"))
     let numbered = iter.enumerateFrom(words, start: Int.max - 2)
     precondition(numbered[2].0 == Int.max && numbered[2].1 == "tea")
 }

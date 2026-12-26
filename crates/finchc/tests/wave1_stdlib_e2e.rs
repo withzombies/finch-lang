@@ -94,7 +94,7 @@ func main() {
 
     print(mem.constantTimeEq([1, 2, 3], [1, 2, 3]))
 
-    let chunks = iter.chunked([1, 2, 3, 4, 5], size: 2)
+    let chunks = iter.stepBy([1, 2, 3, 4, 5], step: 2)
     print(chunks.count)
 
     match bignum.BigUInt.parse("340282366920938463463374607431768211456") {
