@@ -162,6 +162,7 @@ impl Money {
 
     /// The amount with the digits of its currency: 1.449275 EUR becomes
     /// 1.45 EUR, and 1.5 JPY becomes 2 JPY.
+    /// Stops the program if the result needs more than 28 digits.
     pub func rounded(_ mode: bignum.RoundingMode = .halfEven) -> Money {
         Money(self.amount.round(scale: self.currency.digits(), mode: mode), self.currency)
     }
