@@ -316,7 +316,7 @@ impl FnChecker<'_> {
 }
 
 /// `T?` and `Result<T, E>` have their own representation.
-pub(super) fn enum_type(def: DefId, args: Vec<Ty>) -> Ty {
+pub(crate) fn enum_type(def: DefId, args: Vec<Ty>) -> Ty {
     match args.as_slice() {
         [ok, err] if def == WellKnown::Result.def_id() => Ty::result(ok.clone(), err.clone()),
         [value] if def == WellKnown::Optional.def_id() => Ty::optional(value.clone()),
@@ -371,6 +371,43 @@ pub(super) fn complete_block(ctx: &SemaContext, block: &mut HirBlock, ty: &Ty) {
         && let Some(tail) = &mut block.tail_expr
     {
         complete_expr(ctx, tail, ty);
+    }
+}
+
+/// The declaration behind an enum type and the arguments it was given.
+/// `T?`, `Result<T, E>` and `Never` are the enums the prelude declares.
+pub(crate) struct EnumCases<'a> {
+    pub(crate) def: DefId,
+    info: &'a EnumInfo,
+    args: Vec<Ty>,
+}
+
+impl<'a> EnumCases<'a> {
+    /// The cases in declaration order, which is also tag order.
+    pub(crate) fn iter(&self) -> std::slice::Iter<'a, HirEnumCase> {
+        self.info.cases.iter()
+    }
+
+    /// The payload types of `case` for this type's arguments.
+    pub(crate) fn payload(&self, case: &HirEnumCase) -> Vec<Ty> {
+        specialized_payload(self.info, case, &self.args)
+    }
+}
+
+impl SemaContext {
+    /// Patterns and exhaustiveness read every enum through this lookup.
+    /// Other nominal types have no cases, and neither has an unknown enum.
+    pub(crate) fn enum_cases(&self, ty: &Ty) -> Option<EnumCases<'_>> {
+        if !matches!(
+            ty,
+            Ty::Optional(_) | Ty::Result { .. } | Ty::Enum { .. } | Ty::Never
+        ) {
+            return None;
+        }
+        let def = ty.nominal_def()?;
+        let info = self.enums.get(&def)?;
+        let args = ty.nominal_args();
+        Some(EnumCases { def, info, args })
     }
 }
 

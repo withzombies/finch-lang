@@ -265,23 +265,8 @@ impl FnChecker<'_> {
         case_name: &str,
     ) -> Option<(DefId, u32, Vec<Ty>)> {
         let norm = self.where_env.normalize(self.ctx, ty);
-        match norm {
-            Ty::Optional(inner) => match case_name {
-                "none" => Some((WellKnown::Optional.def_id(), 0, vec![])),
-                "some" => Some((WellKnown::Optional.def_id(), 1, vec![*inner])),
-                _ => None,
-            },
-            Ty::Result { ok, err } => match case_name {
-                "ok" => Some((WellKnown::Result.def_id(), 0, vec![*ok])),
-                "err" => Some((WellKnown::Result.def_id(), 1, vec![*err])),
-                _ => None,
-            },
-            Ty::Enum { def, args } => {
-                let einfo = self.ctx.enums.get(&def)?;
-                let c = einfo.cases.iter().find(|c| c.name == case_name)?;
-                Some((def, c.tag, results::specialized_payload(einfo, c, &args)))
-            }
-            _ => None,
-        }
+        let cases = self.ctx.enum_cases(&norm)?;
+        let case = cases.iter().find(|c| c.name == case_name)?;
+        Some((cases.def, case.tag, cases.payload(case)))
     }
 }

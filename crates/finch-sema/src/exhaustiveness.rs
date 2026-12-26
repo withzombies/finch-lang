@@ -8,7 +8,7 @@
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::collect::SemaContext;
-use crate::hir::{HirMatchArm, HirPatLiteral, HirPattern, HirPatternKind, bind_generics};
+use crate::hir::{HirEnumCase, HirMatchArm, HirPatLiteral, HirPattern, HirPatternKind};
 use crate::ids::{DefId, WellKnown};
 use crate::ty::Ty;
 
@@ -120,12 +120,10 @@ fn lower_pat(p: &HirPattern, ty: &Ty, ctx: &SemaContext) -> Option<Pat> {
                 HirPatLiteral::FloatBits(bits) if f64::from_bits(*bits) == 0.0 => {
                     Ctor::Literal(HirPatLiteral::FloatBits(0))
                 }
-                HirPatLiteral::Nil => Ctor::EnumCase {
-                    enum_def: WellKnown::Optional.def_id(),
-                    tag: 0,
-                    name: "none".to_owned(),
-                    arity: 0,
-                },
+                HirPatLiteral::Nil => {
+                    let def = WellKnown::Optional.def_id();
+                    enum_ctor(def, ctx.enums.get(&def)?.cases.first()?)
+                }
                 other => Ctor::Literal(other.clone()),
             };
             return Some(Pat::Ctor(ctor, vec![]));
@@ -175,7 +173,6 @@ fn push_expanded_rows(matrix: &mut Vec<Vec<Pat>>, row: Vec<Pat>) {
 /// Returns all constructors of a closed type `ty`, or `None` if `ty` is an open domain.
 fn all_constructors(ctx: &SemaContext, ty: &Ty) -> Option<Vec<(Ctor, Vec<Ty>)>> {
     match ty {
-        Ty::Never => Some(Vec::new()), // 0-case empty enum!
         Ty::Void => Some(vec![(Ctor::Tuple(0), vec![])]),
         Ty::Bool => Some(vec![
             (Ctor::Bool(true), vec![]),
@@ -185,92 +182,25 @@ fn all_constructors(ctx: &SemaContext, ty: &Ty) -> Option<Vec<(Ctor, Vec<Ty>)>> 
             Ctor::Tuple(fields.len()),
             fields.iter().map(|f| f.ty.clone()).collect(),
         )]),
-        Ty::Optional(inner) => Some(vec![
-            (
-                Ctor::EnumCase {
-                    enum_def: WellKnown::Optional.def_id(),
-                    tag: 0,
-                    name: "none".to_string(),
-                    arity: 0,
-                },
-                vec![],
-            ),
-            (
-                Ctor::EnumCase {
-                    enum_def: WellKnown::Optional.def_id(),
-                    tag: 1,
-                    name: "some".to_string(),
-                    arity: 1,
-                },
-                vec![(**inner).clone()],
-            ),
-        ]),
-        Ty::Result { ok, err } => Some(vec![
-            (
-                Ctor::EnumCase {
-                    enum_def: WellKnown::Result.def_id(),
-                    tag: 0,
-                    name: "ok".to_string(),
-                    arity: 1,
-                },
-                vec![(**ok).clone()],
-            ),
-            (
-                Ctor::EnumCase {
-                    enum_def: WellKnown::Result.def_id(),
-                    tag: 1,
-                    name: "err".to_string(),
-                    arity: 1,
-                },
-                vec![(**err).clone()],
-            ),
-        ]),
-        Ty::Enum { def, args } => {
-            let einfo = ctx.enums.get(def)?;
-            let subst = bind_generics(&einfo.generics, args);
-            let ctors = einfo
-                .cases
+        // An enum is closed, including `Never` with no case. Structs, classes,
+        // ints, floats, strings, arrays, dicts, etc. are open domains for match.
+        _ => {
+            let cases = ctx.enum_cases(ty)?;
+            let ctors = cases
                 .iter()
-                .map(|c| {
-                    let payload: Vec<Ty> = c
-                        .payload
-                        .iter()
-                        .map(|p| p.substitute(&subst, None))
-                        .collect();
-                    (
-                        Ctor::EnumCase {
-                            enum_def: *def,
-                            tag: c.tag,
-                            name: c.name.clone(),
-                            arity: payload.len(),
-                        },
-                        payload,
-                    )
-                })
-                .collect();
-            Some(ctors)
+                .map(|c| (enum_ctor(cases.def, c), cases.payload(c)));
+            Some(ctors.collect())
         }
-        // Structs, classes, ints, floats, strings, arrays, dicts, etc. are open domains for match.
-        _ => None,
     }
 }
 
-fn enum_case_payload_tys(ctx: &SemaContext, ty: &Ty, enum_def: DefId, tag: u32) -> Vec<Ty> {
-    if let Some(ctors) = all_constructors(ctx, ty) {
-        for (c, payload) in ctors {
-            if let Ctor::EnumCase {
-                enum_def: d,
-                tag: t,
-                ..
-            } = c
-                && d == enum_def
-                && t == tag
-            {
-                return payload;
-            }
-        }
+fn enum_ctor(enum_def: DefId, case: &HirEnumCase) -> Ctor {
+    Ctor::EnumCase {
+        enum_def,
+        tag: case.tag,
+        name: case.name.clone(),
+        arity: case.payload.len(),
     }
-    Vec::new()
 }
 
 fn ctor_arity(c: &Ctor) -> usize {
@@ -283,7 +213,16 @@ fn ctor_arity(c: &Ctor) -> usize {
 
 fn ctor_sub_tys(ctx: &SemaContext, ty: &Ty, c: &Ctor) -> Vec<Ty> {
     match c {
-        Ctor::EnumCase { enum_def, tag, .. } => enum_case_payload_tys(ctx, ty, *enum_def, *tag),
+        Ctor::EnumCase { enum_def, tag, .. } => ctx
+            .enum_cases(ty)
+            .filter(|cases| cases.def == *enum_def)
+            .and_then(|cases| {
+                cases
+                    .iter()
+                    .find(|c| c.tag == *tag)
+                    .map(|c| cases.payload(c))
+            })
+            .unwrap_or_default(),
         Ctor::Tuple(n) => match ty {
             Ty::Tuple(fields) => fields.iter().map(|f| f.ty.clone()).collect(),
             _ => vec![Ty::Error; *n],
@@ -360,26 +299,15 @@ fn is_uninhabited(ctx: &SemaContext, ty: &Ty, depth: usize) -> bool {
         return false;
     }
     match ty {
-        Ty::Never => true,
         Ty::Tuple(fields) => fields.iter().any(|f| is_uninhabited(ctx, &f.ty, depth + 1)),
-        Ty::Result { ok, err } => {
-            is_uninhabited(ctx, ok, depth + 1) && is_uninhabited(ctx, err, depth + 1)
-        }
-        Ty::Enum { def, args } => {
-            let Some(einfo) = ctx.enums.get(def) else {
-                return false;
-            };
-            if einfo.cases.is_empty() {
-                return true;
-            }
-            let subst = bind_generics(&einfo.generics, args);
-            einfo.cases.iter().all(|c| {
-                c.payload
-                    .iter()
-                    .any(|p| is_uninhabited(ctx, &p.substitute(&subst, None), depth + 1))
+        // An enum has a value only if some case has one for every payload.
+        // `Never` has no case and `.none` has no payload.
+        _ => ctx.enum_cases(ty).is_some_and(|cases| {
+            cases.iter().all(|c| {
+                let payload = cases.payload(c);
+                payload.iter().any(|p| is_uninhabited(ctx, p, depth + 1))
             })
-        }
-        _ => false,
+        }),
     }
 }
 

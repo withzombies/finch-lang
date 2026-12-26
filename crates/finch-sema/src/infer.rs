@@ -58,6 +58,7 @@ mod wrapping;
 
 use constants::integer_literal;
 use results::CallContext;
+pub(crate) use results::enum_type;
 
 /// Evaluates all constant expressions (module `let` constants, field defaults, parameter defaults)
 /// and type-checks every function, method, initializer, and computed property, producing the

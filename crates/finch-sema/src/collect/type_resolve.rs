@@ -787,19 +787,17 @@ pub fn instantiate_nominal(
     match info.kind {
         DefKind::Struct => Ty::Struct { def: def_id, args },
         DefKind::Class => Ty::Class { def: def_id, args },
+        DefKind::Enum if def_id == WellKnown::Never.def_id() => Ty::Never,
         DefKind::Enum => {
-            if def_id == WellKnown::Never.def_id() {
-                Ty::Never
-            } else if def_id == WellKnown::Optional.def_id() {
-                Ty::optional(args.into_iter().next().unwrap_or(Ty::Error))
+            // `T?` and `Result<T, E>` keep their representation when the
+            // caller has reported a wrong number of arguments.
+            let mut args = args;
+            if def_id == WellKnown::Optional.def_id() {
+                args.resize(1, Ty::Error);
             } else if def_id == WellKnown::Result.def_id() {
-                let mut it = args.into_iter();
-                let ok = it.next().unwrap_or(Ty::Error);
-                let err = it.next().unwrap_or(Ty::Error);
-                Ty::result(ok, err)
-            } else {
-                Ty::Enum { def: def_id, args }
+                args.resize(2, Ty::Error);
             }
+            crate::infer::enum_type(def_id, args)
         }
         DefKind::Opaque => {
             check_atomic_argument(def_id, &args, span, bag);
