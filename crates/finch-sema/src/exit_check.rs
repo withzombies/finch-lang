@@ -476,7 +476,11 @@ impl<'a> Effects<'a> {
     }
 
     fn operator_method(&mut self, method: WellKnown, ty: &Ty) {
-        if !matches!(ty, Ty::Int(_) | Ty::Float64 | Ty::String | Ty::Error) {
+        // Growing an array is `appending`, which is always bounded.
+        if !matches!(
+            ty,
+            Ty::Int(_) | Ty::Float64 | Ty::String | Ty::Array(_) | Ty::Error
+        ) {
             self.resolve_witness(ty, method);
         }
     }

@@ -42,6 +42,10 @@ impl Room {
     func add(_ n: Int) -> Int { self.items += [n]; return self.items.count }
     func all() -> [Int] { self.items }
 }
+class Guest { let id: Int
+    let shelf: Shelf }
+impl Drop for Guest { func drop() { self.shelf.rows[0] += [self.id]; self.shelf.rows += [[2], [self.id]] } }
+func visit(_ shelf: Shelf) { let _ = Guest(id: 5, shelf: shelf) }
 func note(_ shelf: Shelf, _ text: String, _ index: Int) -> Int { shelf.log += [text]; return index }
 func joined<T>(_ a: [T], _ b: [T]) -> [T] { a + b }
 func grown<T>(_ a: [T], _ x: T) -> [T] { var out = a; out += [x]; return out }
@@ -81,6 +85,9 @@ func main() {
     shelf.birds += [Bird(id: 1)]
     shelf.birds += [Bird(id: 2), Bird(id: 3)] + shelf.birds
     assert(shelf.birds.map { b in b.id } == [1, 2, 3, 1])
+    let visited = Shelf()
+    visit(visited)
+    assert(visited.rows == [[1, 5], [2], [2], [5]])
     let nest = Nest(birds: shelf.birds + [Bird(id: 9)], names: ["a"] + ["b"])
     assert(nest.birds.count == 5 && nest.names == ["a", "b"])
     assert(joined(["x"], ["y"]) == ["x", "y"])
