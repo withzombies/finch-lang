@@ -1,6 +1,7 @@
 //! Semantic analysis, module resolution, type and trait checking, compiler synthesis,
 //! isolation checking, exit-action verification, and `.meta` summaries for Finch.
 
+pub mod api;
 pub mod assoc;
 pub mod closures;
 pub mod collect;

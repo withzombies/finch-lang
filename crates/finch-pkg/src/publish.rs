@@ -9,6 +9,7 @@ use finch_bindgen::sources::{Asked, LOCK_FILE_NAME, Lock, repository_version};
 use finch_bindgen::version::Version;
 
 use crate::AppError;
+use crate::api_check;
 use crate::edit::failed;
 use crate::fetch::{Refs, plain_git, run, write_files};
 use crate::manifest::{MANIFEST_FILE_NAME, RawManifest, locate_manifest};
@@ -129,7 +130,7 @@ pub(crate) fn publish(cwd: &Path, args: &PublishArgs) -> Result<(), AppError> {
     if all.lines().any(|its| its == tag) {
         return Err(taken("in this repository"));
     }
-    if let Some(before) = before.filter(|before| *before >= version) {
+    if let Some(before) = before.as_ref().filter(|before| **before >= version) {
         return Err(failed(format!(
             "{version} is not higher than {before}, a release that this commit comes after\n  = help: write the next version in finch.toml and commit"
         )));
@@ -233,6 +234,19 @@ pub(crate) fn publish(cwd: &Path, args: &PublishArgs) -> Result<(), AppError> {
                 "`finch {command}` fails for the files of the commit, as a user gets them\n  = note: they were checked in an empty folder, without the files that git ignores and without {}",
                 finch_bindgen::sources::LOCAL_FILE_NAME
             )));
+        }
+    }
+
+    // 6. What the version says about the release before.
+    if let Some(before) = &before {
+        let was = work.path().join("before");
+        let commit = format!("{}^{{commit}}", before.tag());
+        let commit = ask(&root, &["rev-parse", &commit]).map_err(failed)?;
+        match write_files(Path::new(&objects), &commit, &was) {
+            Ok(_) => api_check::check(&finch, &was, &export, before, &version).map_err(failed)?,
+            Err(why) => {
+                eprintln!("note: the public declarations are not compared with {before}: {why}")
+            }
         }
     }
 

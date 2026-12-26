@@ -54,6 +54,19 @@ impl Version {
     }
 }
 
+impl Version {
+    /// The first release that may break the users of this one: `2.0.0` after `1.4.2`.
+    pub fn next_series(&self) -> Self {
+        Self(semver::Version::new(self.0.major.saturating_add(1), 0, 0))
+    }
+
+    /// The first release that may add to this one: `1.5.0` after `1.4.2`.
+    pub fn next_adding(&self) -> Self {
+        let minor = self.0.minor.saturating_add(1);
+        Self(semver::Version::new(self.0.major, minor, 0))
+    }
+}
+
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)

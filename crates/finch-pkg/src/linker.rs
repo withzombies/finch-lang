@@ -47,6 +47,10 @@ pub struct PackageMetaFile {
     pub compiler_version: String,
     pub fingerprint: String,
     pub modules: Vec<ModuleSummary>,
+    /// The public declarations as text, which `finch publish` compares
+    /// with those of the release before.
+    #[serde(default)]
+    pub api: finch_sema::api::Listing,
 }
 
 /// Build profile and options shared by `check`, `build`, `run`, and `test`.
@@ -953,6 +957,7 @@ fn build_package_meta_file(
         abi_version: ABI_VERSION,
         compiler_version: COMPILER_VERSION.to_string(),
         fingerprint: fingerprint.to_string(),
+        api: finch_sema::api::listing(typed_pkg, &summaries),
         modules: summaries,
     }
 }

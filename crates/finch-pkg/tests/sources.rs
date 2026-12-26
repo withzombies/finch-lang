@@ -1606,3 +1606,143 @@ fn a_withdrawn_release_is_not_chosen_again() {
         &["`withdrawn` in `[release]`: `soon` is not a version"],
     );
 }
+
+#[test]
+fn publish_compares_the_public_declarations_with_the_release_before() {
+    let world = World::new();
+    let plume = "pub func plume() -> String { \"soft\" }\n";
+    let down = "pub func down(warm: Bool) -> Int { 1 }\n";
+    world.package("feathers", "", &format!("{plume}{down}"));
+    world.write("feathers/.gitignore", "target/\n.finch-cache/\n");
+    world.commit("feathers");
+    // The first release has nothing before it.
+    assert!(!world.ok_in("feathers", &["publish"]).contains("Compared"));
+
+    // Before 1.0 a version promises nothing, and the changes are only said.
+    let thick = "pub func down(warm: Bool, thick: Int = 1) -> Int { thick }\n";
+    let eggs = "pub func eggs() -> [Int] { [1] }\n";
+    world.set_version("feathers", "0.1.1", "");
+    world.write("feathers/src/lib.finch", &format!("{thick}{eggs}"));
+    world.commit("feathers");
+    let told = world.ok_in("feathers", &["publish"]);
+    for part in [
+        "Compared 0.1.1 with 0.1.0\n",
+        "     removed feathers.plume()  func plume() -> String\n",
+        "       added feathers.down(warm:) thick:  thick: Int = ...\n",
+        "       added feathers.eggs()  func eggs() -> [Int]\n",
+        "note: a release before 1.0 promises nothing, so 0.1.1 may follow 0.1.0",
+        "Tagged v0.1.1",
+    ] {
+        assert!(told.contains(part), "no {part:?} in\n{told}");
+    }
+    assert!(
+        !told.contains("changed") && !told.contains("warning:"),
+        "{told}"
+    );
+
+    world.set_version("feathers", "1.0.0", "");
+    world.commit("feathers");
+    let told = world.ok_in("feathers", &["publish"]);
+    let same = "Compared 1.0.0 with 0.1.1: the public declarations are the same";
+    assert!(told.contains(same), "{told}");
+
+    // From 1.0 on the version has to fit. For now this is a warning.
+    let other = "pub func down(warm: Bool, thick: Int = 1) -> String { \"\" }\n";
+    world.set_version("feathers", "1.0.1", "");
+    world.write("feathers/src/lib.finch", other);
+    world.commit("feathers");
+    let told = world.ok_in("feathers", &["publish", "--check"]);
+    for part in [
+        "     removed feathers.eggs()  func eggs() -> [Int]\n",
+        "     changed feathers.down(warm:)  func down(warm: Bool) -> String\n         was func down(warm: Bool) -> Int\n",
+        "warning: 1.0.1 removes `func eggs() -> [Int]`, which 1.0.0 had, and one more declaration is removed or changed\n",
+        "a release that can break its users is 2.0.0",
+        "the next release of Finch refuses to publish this",
+    ] {
+        assert!(told.contains(part), "no {part:?} in\n{told}");
+    }
+    world.write("feathers/src/lib.finch", &format!("{thick}{eggs}{plume}"));
+    world.commit("feathers");
+    let told = world.ok_in("feathers", &["publish", "--check"]);
+    let adds = "warning: 1.0.1 adds `func plume() -> String`, which 1.0.0 did not have\n  = help: write 1.1.0 in finch.toml";
+    assert!(told.contains(adds), "{told}");
+}
+
+/// What a check writes for `finch publish` to compare: a change that cannot
+/// break a user adds a line, and any other removes or changes one.
+#[test]
+fn a_check_lists_the_public_declarations_of_a_library() {
+    let world = World::new();
+    let source = r#"
+pub struct Quill: Equatable {
+    pub let length: Int
+    pub let colour: String = "grey"
+    let hidden: Int = 0
+}
+
+pub enum Bird {
+    case wren
+    case heron(legs: Int)
+}
+
+pub trait Sings {
+    func song() -> String
+    func twice() -> String { self.song() + self.song() }
+}
+
+impl Sings for Quill {
+    func song() -> String { "scratch" }
+}
+
+impl Quill {
+    pub func longer(by more: Int, times: Int = 1) -> Quill {
+        self.copy(length: self.length + more * times)
+    }
+    func secret() -> Int { self.hidden }
+    pub static func short() -> Quill { Quill(length: 1) }
+}
+
+pub let limit: Int = 4
+pub func plume<T: Sings>(_ bird: T, loud: Bool) -> String { bird.song() }
+func helper() -> Int { 1 }
+pub typealias Pen = Quill
+"#;
+    world.package("feathers", "", source);
+    world.write(
+        "feathers/src/inner/nest.finch",
+        "pub func eggs() -> [Int] { [1, 2] }\n",
+    );
+    world.ok_in("feathers", &["check"]);
+    let meta = fs::read_to_string(world.path("feathers/target/debug/deps/check/feathers.meta"));
+    let meta: serde_json::Value = serde_json::from_str(&meta.unwrap()).unwrap();
+    let listed: Vec<String> = meta["api"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, text)| format!("{name} = {}", text.as_str().unwrap()))
+        .collect();
+    let expected = [
+        "feathers.Bird = enum Bird { wren, heron }",
+        "feathers.Bird.heron = case heron(legs: Int)",
+        "feathers.Bird.wren = case wren",
+        "feathers.Bird: Send = Bird can be shared with other tasks",
+        "feathers.Pen = typealias Pen = Quill",
+        "feathers.Quill = struct Quill",
+        "feathers.Quill.colour = let colour: String",
+        "feathers.Quill.init(length:) = init(length: Int) -> Quill",
+        "feathers.Quill.length = let length: Int",
+        "feathers.Quill.longer(by:) = func longer(by: Int) -> Quill",
+        "feathers.Quill.longer(by:) times: = times: Int = ...",
+        "feathers.Quill.short() = static func short() -> Quill",
+        "feathers.Quill: Send = Quill can be shared with other tasks",
+        "feathers.Sings = trait Sings { func song() }",
+        "feathers.Sings.song() = func song() -> String",
+        "feathers.Sings.twice() = func twice() -> String",
+        "feathers.inner.eggs() = func eggs() -> [Int]",
+        "feathers.limit = let limit: Int",
+        "feathers.plume(_:loud:) = func plume<T: Sings>(_: T, loud: Bool) -> String",
+        "feathers: impl Equatable for Quill = impl Equatable for Quill",
+        "feathers: impl Sings for Quill = impl Sings for Quill",
+    ];
+    assert_eq!(listed, expected);
+}

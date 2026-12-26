@@ -366,6 +366,34 @@ error: `finch build` fails for the files of the commit, as a user gets them
   = note: they were checked in an empty folder, without the files that git ignores and without finch.local.toml
 ```
 
+Then it compares the public declarations with those of the release before,
+and prints what was removed, changed and added:
+
+```text
+    Compared 1.0.1 with 1.0.0
+     removed feathers.eggs()  func eggs() -> [Int]
+     changed feathers.down(warm:)  func down(warm: Bool) -> String
+         was func down(warm: Bool) -> Int
+       added feathers.down(warm:) thick:  thick: Int = ...
+warning: 1.0.1 removes `func eggs() -> [Int]`, which 1.0.0 had, and one more declaration is removed or changed
+  = help: a release that can break its users is 2.0.0. Write that in finch.toml, or keep the declarations
+  = note: the next release of Finch refuses to publish this
+```
+
+From 1.0 on, the version has to fit: a declaration that is gone or changed
+needs a new first number, and a new declaration needs a new second number.
+Before 1.0 a version promises nothing, so the list is all you get.
+
+| This cannot break a user, and adds a line | This can, and removes or changes a line |
+| --- | --- |
+| A new function, type, constant or `impl` | Removing or renaming one, or one of its labels |
+| A new parameter or field with a default | A new parameter or field without one |
+| A new trait method with a body | A new trait method without one |
+| A type that tasks can now share | A new case of an enum, since a `match` names them all |
+
+The comparison sees declarations and not behaviour. A function that keeps
+its type and returns something else is not in the list.
+
 **A release is never changed.** Whoever has it in a `finch.lock` gets an
 error if its tag moves. To take a release back, publish the next one and name
 the bad one in its root `finch.toml`:

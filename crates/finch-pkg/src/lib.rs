@@ -1,6 +1,7 @@
 //! Cargo-style Finch project manager, workspace & shared Finch crate linker,
 //! scoped test runner, formatter CLI, and `finch` executable driver.
 
+mod api_check;
 pub mod cli;
 pub mod edit;
 pub mod fetch;
