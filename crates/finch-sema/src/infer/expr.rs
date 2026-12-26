@@ -773,68 +773,11 @@ impl FnChecker<'_> {
                     span,
                 }
             }
-            ExprKind::Expect {
+            ExprKind::Check {
+                kind,
                 expr,
                 source_text,
-                is_test_call: true,
-            } => {
-                let he = self.check_expr(expr, None);
-                let shown = matches!(&he.ty, Ty::Result { err, .. }
-                if [WellKnown::Debug, WellKnown::Display].iter().any(|text| {
-                    satisfies_trait(self.ctx, err, text.def_id(), &self.where_env)
-                }));
-                HirExpr {
-                    kind: HirExprKind::Expect {
-                        expr: Box::new(he),
-                        source_text: source_text.clone(),
-                        debug_lhs: shown.then(|| "error".into()),
-                    },
-                    ty: Ty::Void,
-                    span,
-                }
-            }
-            ExprKind::Expect {
-                expr, source_text, ..
-            } => {
-                let he = self.check_expr(expr, Some(&Ty::Bool));
-                self.check_assignable(&Ty::Bool, &he.ty, expr.span, "`#expect` condition");
-                let debug_lhs = match &he.kind {
-                    HirExprKind::Binary {
-                        op:
-                            BinaryOp::Eq
-                            | BinaryOp::Ne
-                            | BinaryOp::Lt
-                            | BinaryOp::Le
-                            | BinaryOp::Gt
-                            | BinaryOp::Ge,
-                        lhs,
-                        rhs,
-                    } if [lhs, rhs].iter().all(|side| {
-                        satisfies_trait(
-                            self.ctx,
-                            &side.ty,
-                            WellKnown::Debug.def_id(),
-                            &self.where_env,
-                        )
-                    }) =>
-                    {
-                        let base = expr.span.start.to_usize();
-                        let start = lhs.span.start.to_usize().saturating_sub(base);
-                        let end = lhs.span.end.to_usize().saturating_sub(base);
-                        source_text.get(start..end).map(str::to_owned)
-                    }
-                    _ => None,
-                };
-                HirExpr {
-                    kind: HirExprKind::Expect {
-                        expr: Box::new(he),
-                        source_text: source_text.clone(),
-                        debug_lhs,
-                    },
-                    ty: Ty::Void,
-                    span,
-                }
-            }
+            } => self.test_check(*kind, expr, source_text, span),
             ExprKind::Wildcard => {
                 self.bag.emit(
                     Diagnostic::error("`_` discards a value and cannot be read")

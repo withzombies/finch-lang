@@ -1,0 +1,24 @@
+// End a test with a reason. `#expect` and `#require` need no import.
+//
+// ```finch
+// import strings
+// import testing
+//
+// func price(_ text: String) -> Int {
+//     guard case let .ok(cents) = strings.parseInt(text) else { testing.fail(f"'{text}' is no price") }
+//     return cents
+// }
+//
+// @Test
+// func readsAPrice() {
+//     #expect(price("250") == 250)
+// }
+// ```
+
+/// Fail the running test with a reason and end it. Every `onExit` and `Drop` on the
+/// way runs, and the children of the test end. A helper can call this where it needs a
+/// value to go on. Outside of a test the program stops with the reason.
+pub func fail(_ why: String) -> Never {
+    // The call never returns, because it leaves like a call in a cancelled task.
+    while true { _ = rt_test_fail(why) }
+}

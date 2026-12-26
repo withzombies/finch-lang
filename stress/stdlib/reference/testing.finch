@@ -1,0 +1,51 @@
+import testing
+
+struct Order: Equatable, Debug {
+    let item: String
+    let count: Int
+}
+
+func order(_ line: String) -> Result<Order, String> {
+    let words = line.split(separator: " ")
+    guard words.count == 2 else { return .err(f"'{line}' has no count") }
+    return .ok(Order(item: words[1], count: words[0].count))
+}
+
+// https://github.com/swiftlang/swift-testing/blob/8e93ce7dc02e5aa29b096706569bdf3f6a54a4df/Tests/TestingTests/IssueTests.swift#L117
+@Test
+func anOptionalIsReadOnceAndGivesItsValue() {
+    var reads = 0
+    let next = { () -> Int? in
+        reads += 1
+        return .some(reads * 10)
+    }
+    #expect(#require(next()) + #require(next()) == 30)
+    #expect(reads == 2)
+    let nested: Int?? = .some(nil)
+    #expect(#require(nested) == nil)
+}
+
+// https://github.com/stretchr/testify/blob/87a7b9d57689f6579db2da795ab8deeab29cb724/require/requirements_test.go#L210
+@Test
+func aResultWithoutAnErrorGivesItsValue() {
+    #expect(#require(order("xxx eggs")) == Order(item: "eggs", count: 3))
+    let nothing: Result<Void, String> = .ok(())
+    #require(nothing)
+    #require(order("eggs").isErr)
+}
+
+func described(_ found: Result<Order, String>) -> String {
+    match found {
+        case let .ok(order) => order.item
+        case let .err(why) => testing.fail(why)
+    }
+}
+
+// https://github.com/pytest-dev/pytest/blob/b252dc21da10c669486b2ace7b052a6b049b7e4b/testing/test_runner.py#L707
+@Test
+func aFailureFitsWhereAValueIsNeeded() {
+    #expect(described(order("x tea")) == "tea")
+    let words = ["tea": 3]
+    let count = words["tea"] ?? testing.fail("no tea")
+    #expect(count == 3)
+}

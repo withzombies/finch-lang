@@ -16,9 +16,9 @@ use crate::closures::align_arg_param_indices;
 use crate::collect::SemaContext;
 use crate::graph::Dependencies;
 use crate::hir::{
-    BinaryOp, CallTarget, ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind,
-    HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirModule, HirPatternKind,
-    HirStmt, HirStmtKind,
+    BinaryOp, CallTarget, CheckKind, ExitEffectSummary, ExitViolationKind, ExitViolationReason,
+    FuncKind, HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirModule,
+    HirPatternKind, HirStmt, HirStmtKind,
 };
 use crate::ids::{DefId, LocalId, ModuleId, WellKnown};
 use crate::isolation::has_unbounded_drop;
@@ -686,6 +686,13 @@ impl visit::Visitor<'_> for Effects<'_> {
             HirExprKind::Propagate(_) => self.violation(
                 ExitViolationKind::PropagatesError,
                 "exit action cannot propagate errors with `?`",
+            ),
+            HirExprKind::Check {
+                kind: CheckKind::Require,
+                ..
+            } => self.violation(
+                ExitViolationKind::Parks,
+                "`#require` ends the test, so no exit action can contain it. Use `#expect`",
             ),
             HirExprKind::ComputedPropAccess {
                 receiver, prop_def, ..

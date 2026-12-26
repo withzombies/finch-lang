@@ -1,0 +1,24 @@
+// The early end of a test is checked from outside, in `crates/finchc/tests/test_checks.rs`.
+
+import strings
+
+func cents(_ text: String) -> Int {
+    guard case let .ok(value) = strings.parseInt(text) else { fail(f"'{text}' is no price") }
+    return value
+}
+
+@Test
+func aHelperThatCanFailGivesItsValue() {
+    #expect(cents("250") == 250)
+}
+
+@Test
+func requireGivesBackWhatIsInside() {
+    let some: Int? = .some(3)
+    let good: Result<String, Int> = .ok("wren")
+    let nested: Int?? = .some(nil)
+    #expect(#require(some) + 1 == 4)
+    #expect(#require(good) == "wren")
+    #expect(#require(nested) == nil)
+    #require(some == .some(3))
+}

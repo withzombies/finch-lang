@@ -129,6 +129,7 @@
   - [tasks](api/tasks.md)
   - [tempfile](api/tempfile.md)
   - [term](api/term.md)
+  - [testing](api/testing.md)
   - [time](api/time.md)
   - [tls](api/tls.md)
   - [toml](api/toml.md)

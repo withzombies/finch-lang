@@ -11,8 +11,7 @@ use finch_sema::{DefId, FuncKind, HirFunction, Ty, TypeParamId, WellKnown};
 
 use crate::builder::MirBuilder;
 use crate::ir::{
-    BinaryOp, BlockId, ClassId, ClassKind, FuncId, LocalId, MirCallee, MirFunction, MirType,
-    Operand, Place, Rvalue,
+    ClassId, ClassKind, FuncId, LocalId, MirCallee, MirFunction, MirType, Operand, Place,
 };
 
 use super::LowerCtx;
@@ -150,18 +149,6 @@ enum Receiver {
 pub struct PendingMono {
     pub func_id: FuncId,
     pub key: MonoKey,
-}
-
-/// No case can run after losing the progress log. On a write error the
-/// parent sees a successful exit without a final record and stops the suite.
-fn record_progress(b: &mut MirBuilder, index: usize, next: BlockId, done: BlockId, span: Span) {
-    let written = b.runtime_value(
-        symbols::RT_TEST_CASE_PROGRESS,
-        vec![Operand::const_i64(index as i64)],
-        MirType::Bool,
-        span,
-    );
-    b.branch(Operand::move_local(written), next, done, span);
 }
 
 impl<'pkg> LowerCtx<'pkg> {
@@ -302,178 +289,6 @@ impl<'pkg> LowerCtx<'pkg> {
         b.switch_to_block(reported);
         b.return_value(Operand::const_i64(1), span);
         self.module.functions[entry.index()] = b.finish();
-    }
-
-    /// Generates a `finch_main` test harness executing every `@Test` function in the package,
-    /// printing each test name and total pass count (`#expect(expr)` traps on failure).
-    fn lower_test_harness(&mut self) {
-        let test_fns = self.package.test_cases();
-
-        let harness_id = self.reserve_func("finch_main", Vec::new(), MirType::Void, Span::DUMMY);
-        self.module.entry_fn = Some(harness_id);
-
-        let mut b = MirBuilder::new_function(
-            harness_id,
-            "finch_main",
-            Vec::new(),
-            MirType::Void,
-            Span::DUMMY,
-        );
-        b.func_mut().is_cancellable = true;
-
-        let passed_count = b.new_local(MirType::i64(), true, Some("passed".into()), Span::DUMMY);
-        b.set(passed_count, Operand::const_i64(0), Span::DUMMY);
-
-        // A direct invocation prints its own banners and summary. A worker
-        // runs one case. The serial runner consumes private progress records
-        // and can resume a fresh process at the first untouched case.
-        let count = test_fns.len();
-        let serial = b.new_temp(MirType::Bool, Some("serial".into()), Span::DUMMY);
-        let selected = b.new_temp(MirType::i64(), Some("selected".into()), Span::DUMMY);
-        let dispatch = b.new_block();
-        let done = b.new_block();
-        let finished = b.new_block();
-        let summary = b.new_block();
-        let starts: Vec<_> = test_fns.iter().map(|_| b.new_block()).collect();
-        b.call(
-            MirCallee::runtime(symbols::RT_TEST_CASE_INDEX),
-            vec![Operand::const_i64((count * 2) as i64)],
-            Some(Place::local(selected)),
-            dispatch,
-            None,
-            None,
-            false,
-            Span::DUMMY,
-        );
-        b.switch_to_block(dispatch);
-        b.assign(
-            serial,
-            Rvalue::binary(
-                BinaryOp::Gt,
-                Operand::copy_local(selected),
-                Operand::const_i64(count as i64),
-            ),
-            Span::DUMMY,
-        );
-        b.switch_int(
-            Operand::copy_local(selected),
-            starts
-                .iter()
-                .enumerate()
-                .flat_map(|(i, &start)| {
-                    [
-                        (i as i128 + 1, start),
-                        (super::serial_test_selector(count, i) as i128, start),
-                    ]
-                })
-                .collect(),
-            starts.first().copied().unwrap_or(summary),
-            Span::DUMMY,
-        );
-        for (index, (def_id, name, span)) in test_fns.into_iter().enumerate() {
-            b.switch_to_block(starts[index]);
-            let test_fid = self.request_function(def_id, None, Vec::new());
-            let bb_after_print = b.new_block();
-            let bb_after_test = b.new_block();
-            let bb_cancel = b.new_block();
-
-            let bb_banner = b.new_block();
-            let bb_record = b.new_block();
-            b.branch(Operand::copy_local(serial), bb_record, bb_banner, span);
-            b.switch_to_block(bb_record);
-            record_progress(&mut b, index, bb_banner, done, span);
-
-            b.switch_to_block(bb_banner);
-            let banner = b.save_as(
-                "test_name",
-                Operand::const_str(format!("test {name} ...")),
-                MirType::String,
-                span,
-            );
-            b.call(
-                MirCallee::runtime(symbols::RT_PRINT_STR),
-                vec![Operand::move_local(banner)],
-                None,
-                bb_after_print,
-                None,
-                None,
-                false,
-                span,
-            );
-
-            // Execute @Test function.
-            b.switch_to_block(bb_after_print);
-            b.call(
-                MirCallee::Direct(test_fid),
-                Vec::new(),
-                None,
-                bb_after_test,
-                None,
-                Some(bb_cancel),
-                false,
-                span,
-            );
-
-            b.switch_to_block(bb_cancel);
-            b.propagate_cancel(span);
-
-            // Increment passed count.
-            b.switch_to_block(bb_after_test);
-            let next_cnt = b.compute(
-                MirType::i64(),
-                Rvalue::binary(
-                    BinaryOp::Add,
-                    Operand::copy_local(passed_count),
-                    Operand::const_i64(1),
-                ),
-                span,
-            );
-            b.set(passed_count, Operand::move_local(next_cnt), span);
-            let next = starts.get(index + 1).copied().unwrap_or(finished);
-            // Only a worker selecting this exact case exits early.
-            b.switch_int(
-                Operand::copy_local(selected),
-                vec![(index as i128 + 1, done)],
-                next,
-                span,
-            );
-        }
-
-        b.switch_to_block(finished);
-        let bb_record = b.new_block();
-        b.branch(Operand::copy_local(serial), bb_record, summary, Span::DUMMY);
-        b.switch_to_block(bb_record);
-        record_progress(&mut b, count, done, done, Span::DUMMY);
-
-        // Print summary count.
-        b.switch_to_block(summary);
-        let summary_hdr = b.save(
-            Operand::const_str("tests passed:"),
-            MirType::String,
-            Span::DUMMY,
-        );
-        b.call_next(
-            MirCallee::runtime(symbols::RT_PRINT_STR),
-            vec![Operand::move_local(summary_hdr)],
-            None,
-            Span::DUMMY,
-        );
-        b.call(
-            MirCallee::runtime(symbols::RT_PRINT_I64),
-            vec![Operand::move_local(passed_count)],
-            None,
-            done,
-            None,
-            None,
-            false,
-            Span::DUMMY,
-        );
-
-        b.switch_to_block(done);
-        b.set(LocalId::RETURN_PLACE, Operand::const_void(), Span::DUMMY);
-        b.ret(Span::DUMMY);
-
-        self.module.functions[harness_id.index()] = b.finish();
     }
 
     /// Requests monomorphization of a user/trait/inherent function, returning its [`FuncId`].

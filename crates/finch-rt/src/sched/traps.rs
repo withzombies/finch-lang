@@ -150,6 +150,12 @@ impl<'a> Caller<'a> {
         line
     }
 
+    /// `file:line`, as in the failures of a test.
+    pub(crate) fn place(&self) -> String {
+        let path = String::from_utf8_lossy(self.path);
+        format!("{path}:{}", self.site.line)
+    }
+
     /// Return whether it waits for a key. A second lock is then a closure that
     /// waits for itself.
     pub(crate) fn waits_for_key(&self) -> bool {

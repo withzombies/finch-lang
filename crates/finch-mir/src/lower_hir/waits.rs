@@ -143,7 +143,7 @@ fn expr(value: &HirExpr, child: SemaLocalId) -> Next {
             receiver: inner, ..
         }
         | HirExprKind::Match { subject: inner, .. }
-        | HirExprKind::Expect { expr: inner, .. } => expr(inner, child).before_work(),
+        | HirExprKind::Check { expr: inner, .. } => expr(inner, child).before_work(),
         HirExprKind::If { conditions, .. } => condition(conditions, child),
         HirExprKind::InterpolatedString(parts) => parts
             .iter()

@@ -49,10 +49,7 @@ func main() -> Result<Void, http.HttpError> {
 
 @Test
 func countsVisits() {
-    guard let router = routes().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(routes())
     #expect(router.handle(http.Request.post("/visits/home")).status == 200)
 }
 ```

@@ -527,6 +527,11 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   and succeeds when none do.
 - A test returns nothing or `Result<Void, E>`. With a `Result`, use `?` in the
   body and end with `return .ok(())`. A returned `.err` fails the test.
+- Unwrap in a test with `let row = #require(rows.first())`. It takes an optional
+  or a `Result` and ends the test on `nil` or `.err`, with cleanup. Write
+  `#require(rows.count == 2)` before you read `rows[1]`. A helper that finds
+  nothing calls `testing.fail("why")`. Never write
+  `guard let row = ... else { #expect(false); return }`.
 - For files, use `tempfile.withTempDir { dir in ... }`.
 - For a server, bind port 0, read `localPort()`, talk to it and wrap the
   exchange in `tasks.withTimeout`. Never sleep to wait for readiness.

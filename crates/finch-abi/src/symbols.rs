@@ -94,6 +94,12 @@ runtime_symbols! {
     RT_PRECONDITION_FAIL(Ptr, I64, Ptr, I64, I32) = "rt_precondition_fail";
     RT_TEST_CASE_INDEX(I64) -> I64 = "rt_test_case_index";
     RT_TEST_CASE_PROGRESS(I64) -> I8 = "rt_test_case_progress";
+    /// Start a case in a cancellation boundary of its own.
+    RT_TEST_CASE_BEGIN(I64) = "rt_test_case_begin";
+    /// End its children and answer with a [`crate::test_case::Verdict`].
+    RT_TEST_CASE_END(I8) -> I64 = "rt_test_case_end", parks;
+    /// Fail the case and cancel it. Always answers that the task is cancelled.
+    RT_TEST_REQUIRE(Ptr, Ptr, I64, I32) -> I8 = "rt_test_require";
 
     // Memory / ARC / Weak / Cycle Collection / Outcomes
     RT_ALLOC_OBJ(Ptr) -> Ptr = "rt_alloc_obj";

@@ -588,7 +588,7 @@ impl Scope {
     /// A timeout, cancellation handle or race has picked its winner. Stop
     /// the remaining work and wait for all cleanup. An outer signal, even
     /// one raised during that cleanup, takes precedence over the local winner.
-    pub(super) fn finish_boundary(&self) -> Option<Interruption> {
+    pub(crate) fn finish_boundary(&self) -> Option<Interruption> {
         self.cancel();
         let exit = self.drain();
         self.end();

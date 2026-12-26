@@ -148,6 +148,7 @@ source and its uses determine whether an edit is available.
 | `L0029` | `collection-copied-in-loop` | Default | No | An update in a loop copies the whole collection on every iteration. |
 | `L0030` | `collection-copied-through-variable` | Default | No | A collection is changed in a variable while its old place still holds it. |
 | `L0031` | `operator-not-arithmetic` | Default | No | The method behind an arithmetic operator joins its sides, ignores one or always stops. |
+| `L0032` | `guard-that-fails-a-test` | Default | Yes | Use `#require` instead of a guard that only fails the test. |
 
 ## Suppress a deliberate choice
 

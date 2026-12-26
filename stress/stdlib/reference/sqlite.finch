@@ -5,10 +5,7 @@
 // https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_sqlite3/test_transactions.py#L130
 @Test
 func aResultRetainsItsSnapshotAcrossRollback() {
-    guard case let .ok(db) = sqlite.inMemory() else {
-        #expect(false)
-        return
-    }
+    let db = #require(sqlite.inMemory())
     let ended = db.pinned { conn in
         #expect(conn.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1); BEGIN; INSERT INTO t VALUES (2)").isOk)
         let before = conn.query("SELECT n FROM t ORDER BY n", params: [])
@@ -24,10 +21,7 @@ func aResultRetainsItsSnapshotAcrossRollback() {
 // https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/types.rs#L41
 @Test
 func emptyAndZeroFilledBlobsPreserveTheirSqlType() {
-    guard case let .ok(db) = sqlite.inMemory() else {
-        #expect(false)
-        return
-    }
+    let db = #require(sqlite.inMemory())
     db.use { conn in
         let samples: [[UInt8]] = [[], [0], [0, 0, 0, 255], [255, 0, 128]]
         for value in samples {
@@ -47,10 +41,7 @@ func emptyAndZeroFilledBlobsPreserveTheirSqlType() {
 // https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/30.database.transaction.js#L112
 @Test
 func aFailedSavepointLeavesTheOuterTransactionUsable() {
-    guard case let .ok(db) = sqlite.inMemory() else {
-        #expect(false)
-        return
-    }
+    let db = #require(sqlite.inMemory())
     db.use { conn in
         #expect(conn.execBatch("CREATE TABLE spots (n INTEGER UNIQUE)").isOk)
         let saved: Result<Int, sql.SqlError> = sql.withTransaction(conn) { tx in

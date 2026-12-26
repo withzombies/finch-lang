@@ -170,7 +170,7 @@ macro_rules! traversal {
                 | HirExprKind::TupleIndex {
                     receiver: operand, ..
                 }
-                | HirExprKind::Expect { expr: operand, .. } => {
+                | HirExprKind::Check { expr: operand, .. } => {
                     visit_expr(operand, visitor);
                 }
                 HirExprKind::FuncRef {

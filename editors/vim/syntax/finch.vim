@@ -108,7 +108,7 @@ syn match finchOperator /\/\%([/*]\)\@!/
 
 " ---------------------------------------------------------------------------
 " Compiler directives & test forms (`#if`, `#elseif`, `#else`, `#endif`,
-" `@Test`, `#expect`)
+" `@Test`, `#expect`, `#require`)
 " ---------------------------------------------------------------------------
 
 syn region finchCondDirective matchgroup=finchDirective
@@ -120,7 +120,7 @@ syn keyword finchCondPredicate os arch contained
 syn keyword finchCondTarget macOS Linux arm64 x86_64 contained
 
 syn match finchAttribute /@Test\>/
-syn match finchMacro /#expect\>/
+syn match finchMacro /#\(expect\|require\)\>/
 
 " ---------------------------------------------------------------------------
 " Strings, escapes and nested f-string fields

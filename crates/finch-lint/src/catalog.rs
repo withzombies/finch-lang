@@ -99,6 +99,8 @@ define_lints! {
         "A collection is changed in a variable while its old place still holds it.";
     L0031, "operator-not-arithmetic", false,
         "The method behind an arithmetic operator joins its sides, ignores one or always stops.";
+    L0032, "guard-that-fails-a-test", true,
+        "Use `#require` instead of a guard that only fails the test.";
 }
 
 impl LintCode {

@@ -149,7 +149,7 @@
         },
         {
           "name": "support.function.macro.finch",
-          "match": "#expect\\b"
+          "match": "#(?:expect|require)\\b"
         }
       ]
     },

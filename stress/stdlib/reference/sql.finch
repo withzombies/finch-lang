@@ -39,10 +39,7 @@ func gettersAndMetadataAgreeForAWideRow() {
     }
     let result = sql.QueryResult.fromRows(columns: names, rows: [cells])
     #expect(result.columnNames() == names)
-    guard let row = result.first() else {
-        #expect(false)
-        return
-    }
+    let row = #require(result.first())
     #expect(row.count() == 16)
     for i in 0..<16 {
         #expect(result.columns[i].index == i)

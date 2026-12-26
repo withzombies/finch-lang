@@ -4,8 +4,8 @@
 use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, Span, Suggestion};
 
 use crate::ast::{
-    BinaryOp, CallArg, Expr, ExprKind, Ident, IfCondition, MatchArm, OptionalMember, PatternKind,
-    SelectorLabel, StringPart, TupleElem, TypeExpr, UnaryOp,
+    BinaryOp, CallArg, CheckKind, Expr, ExprKind, Ident, IfCondition, MatchArm, OptionalMember,
+    PatternKind, SelectorLabel, StringPart, TupleElem, TypeExpr, UnaryOp,
 };
 use crate::lexer::token::{Keyword, TokenKind};
 
@@ -946,11 +946,16 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Parses `#expect(expr)` capturing the raw source text of `expr`.
+    /// Parses `#expect(expr)` or `#require(expr)` with the source text of `expr`.
     fn parse_hash_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
         let start = self.bump().span; // '#'
-        match self.cur_kind() {
-            TokenKind::Ident(name) if name == "expect" => {
+        let kind = match self.cur_kind() {
+            TokenKind::Ident(name) if name == "expect" => Some(CheckKind::Expect),
+            TokenKind::Ident(name) if name == "require" => Some(CheckKind::Require),
+            _ => None,
+        };
+        match kind {
+            Some(kind) => {
                 self.bump();
                 if self.expect(&TokenKind::LParen, bag).is_none() {
                     return self.expr(ExprKind::Error, start);
@@ -958,18 +963,18 @@ impl<'src> Parser<'src> {
                 let (inner, end) = self.finish_brackets(&TokenKind::RParen, bag, Self::parse_expr);
                 let source_text = self.source_slice(inner.span).to_string();
                 self.expr(
-                    ExprKind::Expect {
+                    ExprKind::Check {
+                        kind,
                         expr: Box::new(inner),
                         source_text,
-                        is_test_call: false,
                     },
                     start.merge_or_self(end),
                 )
             }
-            _ => {
+            None => {
                 let span = self.cur_span();
                 bag.emit(
-                    Diagnostic::error("expected `#expect(...)` expression")
+                    Diagnostic::error("expected `#expect(...)` or `#require(...)`")
                         .with_code("E0106")
                         .with_primary_label(start.merge_or_self(span), "unknown `#` expression"),
                 );

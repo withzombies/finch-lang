@@ -82,6 +82,8 @@ pub struct Task {
     pub(crate) deadline: Mutex<Option<crate::scope::deadline::Deadline>>,
     /// Parents above this task, including those that share its stack.
     pub(crate) nesting: AtomicU32,
+    /// The test case that it belongs to, inherited at launch. Zero for none.
+    pub(crate) test_case: AtomicU64,
     /// Its parent wants it on the same worker. See [`Seat::Near`].
     pub(super) near: bool,
     /// When it ran lately, for its worker only. See [`super::worker::spread::Runs`].
@@ -184,6 +186,7 @@ impl Task {
             bindings: Mutex::new(crate::scope::context::Snapshot::capture()),
             nesting: AtomicU32::new(crate::scope::nesting::below_current()),
             deadline: Mutex::new(crate::scope::deadline::snapshot()),
+            test_case: AtomicU64::new(crate::test_case::of_current_task()),
             near,
             runs: AtomicU64::new(0),
             pinned_worker: AtomicUsize::new(UNPINNED_WORKER),

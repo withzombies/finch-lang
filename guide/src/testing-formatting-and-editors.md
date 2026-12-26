@@ -22,6 +22,94 @@ func clampsOutOfRangePorts() {
 }
 ```
 
+### A step that has to work
+
+Use `#require` for a value that the rest of the test needs. It takes an
+optional or a `Result` and gives back what is inside.
+
+```finch
+import http
+
+struct Bird: Encode, Decode, Debug { let name: String }
+
+@Test
+func readsABird() {
+    let reply = http.Response.ok("{\"name\":\"Robin\"}")
+    let bird = #require(reply.json<Bird>())
+    #expect(bird.name == "Robin")
+}
+```
+
+On `nil` or `.err` the test ends at this line and fails. The message shows
+what was found:
+
+```text
+  birds_tests.finch:8: #require(reply.json<Bird>())
+    error was JsonError.missingField("name")
+```
+
+`#require` also takes a condition, as in `#require(birds.count == 2)`. Use it
+before you read `birds[1]`. It gives back nothing then.
+
+The test ends like a cancelled task. Every `onExit` and `Drop` on the way
+runs, so temporary folders disappear. The children of the test end too. That
+holds in a child task, a `map`, a `withLock`, an actor and the handler of a
+server that the test started. No later code of the test runs, even inside a
+`tasks.withTimeout` or a `withScope` of its own.
+
+A helper can end the test with a reason. `testing.fail` returns `Never`:
+
+```finch
+import strings
+import testing
+
+func cents(_ price: String) -> Int {
+    guard price.hasPrefix("$") else { testing.fail(f"no dollars in '{price}'") }
+    return #require(strings.parseInt(price.dropFirst())) * 100
+}
+
+@Test
+func readsAPrice() {
+    #expect(cents("$12") == 1200)
+}
+```
+
+Two places cannot end a test:
+
+* The `==` or `hash` of a dictionary key. The program of the test stops there
+  with the message, so the test still fails, but nothing is cleaned up.
+* An `onExit` block or a `drop`. **Reject** `#require` there with `E0432` and
+  use `#expect`:
+
+```finch,compile_fail
+@Test
+func countsBirds() {
+    let count: Int? = .some(3)
+    scoped { print("counting") } onExit: { #require(count == .some(3)) }
+}
+```
+
+**Reject** any other type with `E0380`. Only an optional, a `Result` and a
+`Bool` can fail.
+
+```finch,compile_fail
+@Test
+func countsBirds() { #require(3) }
+```
+
+Outside of a test both `#require` and `testing.fail` stop the program with
+their message. An older test may unwrap with a guard that only fails:
+
+```text
+-    guard let row = rows.first() else {
+-        #expect(false)
+-        return
+-    }
++    let row = #require(rows.first())
+```
+
+`finch lint` reports that as `L0032`, and `finch lint --fix` makes this change.
+
 ### Returning an error from a test
 
 A test returns nothing or `Result<Void, E>`. With a `Result`, use `?` for
@@ -566,6 +654,7 @@ Run `finch test` after editing.
 | `L0029` | `collection-copied-in-loop` | An update in a loop copies the whole collection on every iteration. |
 | `L0030` | `collection-copied-through-variable` | A collection is changed in a variable while its old place still holds it. |
 | `L0031` | `operator-not-arithmetic` | The method behind `+`, `-`, `*`, `/` or `%` joins what both sides hold in a type with more signs than `+`, never reads its other side or always stops the program. See [arithmetic operators](traits-and-generics.md#arithmetic-operators). |
+| `L0032` | `guard-that-fails-a-test` | A `guard` whose `else` only has `#expect(false)` and leaves. [`#require`](#a-step-that-has-to-work) says what was missing. |
 
 ### Adding a missing `.some`
 

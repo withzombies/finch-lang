@@ -134,7 +134,11 @@ pub(crate) fn below_zero(number: i64) -> ! {
 #[inline(never)]
 pub(crate) fn held_cancel() -> ! {
     in_program(
-        "a cancellation reached code that has to finish, such as the == or hash of a key",
+        if crate::test_case::is_ending() {
+            "a test cannot end inside code that has to finish, such as the == or hash of a key"
+        } else {
+            "a cancellation reached code that has to finish, such as the == or hash of a key"
+        },
         crate::sched::traps::caller(),
     )
 }

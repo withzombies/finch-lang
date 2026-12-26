@@ -190,6 +190,8 @@ impl ModuleId {
     pub const STD_DECIMAL: Self = Self(61);
     /// Amounts of money with their currency.
     pub const STD_MONEY: Self = Self(62);
+    /// Reasons to end or skip a test.
+    pub const STD_TESTING: Self = Self(63);
     /// First module ID allocated to user/imported modules.
     pub const FIRST_USER: u32 = 64;
 }

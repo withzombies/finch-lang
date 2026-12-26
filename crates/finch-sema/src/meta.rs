@@ -1445,15 +1445,11 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
                 hash_expr(body, scopes, h);
             }
         }
-        HirExprKind::Expect {
-            expr,
-            source_text,
-            debug_lhs,
-        } => {
+        HirExprKind::Check { kind, expr, source } => {
             29u8.hash(h);
+            kind.hash(h);
             hash_expr(expr, scopes, h);
-            source_text.hash(h);
-            debug_lhs.hash(h);
+            source.text.hash(h);
         }
         HirExprKind::Error => 30u8.hash(h),
     }

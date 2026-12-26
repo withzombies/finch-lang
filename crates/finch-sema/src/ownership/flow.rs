@@ -705,7 +705,7 @@ impl<'a> Checker<'a> {
                 operand: receiver, ..
             }
             | HirExprKind::ForceUnwrap(receiver)
-            | HirExprKind::Expect { expr: receiver, .. } => self.expr(receiver, state),
+            | HirExprKind::Check { expr: receiver, .. } => self.expr(receiver, state),
             HirExprKind::BoxExistential { inner, .. } => {
                 if inner.ty.is_noncopyable() {
                     self.emit(

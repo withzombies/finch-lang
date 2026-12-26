@@ -7,10 +7,7 @@
 @Test
 func extractingATreeKeepsEmptyDirectoriesAndBinaryData() {
     let disk = fs.MemFs.empty()
-    guard case let .ok(root) = disk.openRoot("/") else {
-        #expect(false)
-        return
-    }
+    let root = #require(disk.openRoot("/"))
     let output = bytes.ByteWriter.empty()
     let writer = tar.writer(output)
     #expect(writer.addFile("birds/finch/call", data: [0, 255, 0]).isOk)
@@ -28,10 +25,7 @@ func extractingATreeKeepsEmptyDirectoriesAndBinaryData() {
 @Test
 func aDuplicateAfterACompleteFileLeavesNoPartialDirectory() {
     let disk = fs.MemFs.empty()
-    guard case let .ok(root) = disk.openRoot("/") else {
-        #expect(false)
-        return
-    }
+    let root = #require(disk.openRoot("/"))
     let output = bytes.ByteWriter.empty()
     let writer = tar.writer(output)
     #expect(writer.addFile("call", data: [7]).isOk)
@@ -55,10 +49,7 @@ func anExistingDestinationKeepsBothConflictingAndUnrelatedFiles() {
     #expect(disk.createDirAll("/song").isOk)
     #expect(disk.writeString("/song/call", "saved").isOk)
     #expect(disk.writeString("/song/notes", "old").isOk)
-    guard case let .ok(root) = disk.openRoot("/") else {
-        #expect(false)
-        return
-    }
+    let root = #require(disk.openRoot("/"))
     let output = bytes.ByteWriter.empty()
     let writer = tar.writer(output)
     #expect(writer.addFile("extra", data: []).isOk)

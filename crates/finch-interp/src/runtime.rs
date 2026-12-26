@@ -2,7 +2,7 @@
 //! Unknown calls are never dispatched to the host, including on failure.
 mod endian;
 
-use finch_abi::{builtins::BuiltinId, symbols::*};
+use finch_abi::{builtins::BuiltinId, symbols::*, test_case::Verdict};
 use finch_mir::{FuncId, MirType};
 use finch_text::Field;
 use std::collections::BTreeMap;
@@ -162,6 +162,13 @@ impl<'a> Runtime<'a> {
         match (name, args.as_slice()) {
             // Zero selects the direct harness, which runs all selected cases.
             (RT_TEST_CASE_INDEX, [Int(_)]) => Ok(Value::int(0)),
+            // One task and no log. A failed check stops the whole program.
+            (RT_TEST_CASE_PROGRESS, [Int(_)]) => Ok(Bool(true)),
+            (RT_TEST_CASE_BEGIN, [Int(_)]) => Ok(Void),
+            (RT_TEST_CASE_END, [Bool(true)]) => Ok(Value::int(Verdict::Passed as i64)),
+            (RT_TEST_REQUIRE, [text, ..]) => {
+                Err(trap(format!("assertion failed: {}", heap.string(text)?)))
+            }
             (RT_PRINT_BOOL, [Bool(v)]) => self.line(&v.to_string(), false),
             (RT_PRINT_I64 | RT_PRINT_U64, [Int(v)]) => self.line(&v.value.to_string(), false),
             (RT_PRINT_F64, [Float(f)]) => self.line(&f.to_string(), false),

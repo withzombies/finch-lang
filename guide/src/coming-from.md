@@ -30,7 +30,7 @@ Swift developers usually feel at home in Finch within minutes. Finch shares Swif
 - **Copy-on-write value types:** `struct`, `String`, `Array<T>` (`[T]`), `Dictionary<K, V>` (`[K: V]`), and `Set<T>` all have value semantics backed by copy-on-write storage ([UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md)).
 - **Optionals & payload enums:** `T?`, `if let`, `guard let name else` shadowing, optional chaining (`?.`), nil-coalescing (`??`), and enums with associated payloads ([Enums, Optionals, and Pattern Matching](enums-and-matching.md)).
 - **ARC & weak references:** Deterministic Automatic Reference Counting for `class` instances with `weak var` for breaking reference cycles ([Structs, Synthesized `copy`, and Classes](structs-and-classes.md)).
-- **Traits & testing:** `trait` with `associatedtype` mirrors Swift's `protocol`, and `@Test` / `#expect(...)` mirror Swift Testing ([Traits, Generics, and Existentials](traits-and-generics.md), [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md)).
+- **Traits & testing:** `trait` with `associatedtype` mirrors Swift's `protocol`, and `@Test`, `#expect(...)` and `#require(...)` mirror Swift Testing. `#require` needs no `try` ([Traits, Generics, and Existentials](traits-and-generics.md), [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md)).
 
 ### Key differences to know
 

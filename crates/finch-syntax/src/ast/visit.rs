@@ -469,7 +469,7 @@ pub fn walk_expr<'ast, V: Visitor<'ast>>(v: &mut V, expr: &'ast Expr) {
                 v.visit_expr(&arm.body);
             }
         }
-        ExprKind::Expect { expr, .. } => v.visit_expr(expr),
+        ExprKind::Check { expr, .. } => v.visit_expr(expr),
     }
 }
 

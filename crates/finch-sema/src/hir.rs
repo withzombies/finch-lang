@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use finch_diagnostics::Span;
-pub use finch_syntax::ast::{AssignOp, BinaryOp, UnaryOp};
+use finch_diagnostics::{BytePos, Span};
+pub use finch_syntax::ast::{AssignOp, BinaryOp, CheckKind, UnaryOp};
 use serde::{Deserialize, Serialize};
 
 use crate::first_stores::FirstStore;
@@ -1354,16 +1354,33 @@ pub enum HirExprKind {
         subject: Box<HirExpr>,
         arms: Vec<HirMatchArm>,
     },
-    /// A `Bool` condition, or the `Result` of a test that the compiler calls.
-    /// For a `Result`, `source_text` is the name of the test.
-    Expect {
+    /// A check of a test. `#require` has the value inside its optional or
+    /// `Result`, and ends the test like a cancelled task if there is none.
+    /// Every other check has no value.
+    Check {
+        kind: CheckKind,
         expr: Box<HirExpr>,
-        source_text: String,
-        /// Left operand's original spelling when both operands implement Debug.
-        /// For a `Result`, the label of an error with Debug or Display.
-        debug_lhs: Option<String>,
+        source: CheckSource,
     },
     Error,
+}
+
+/// What the program wrote in a check, or the name of a test that the compiler
+/// calls.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckSource {
+    pub text: String,
+    /// The start of `text`. The parts of the operand have spans in it.
+    pub start: BytePos,
+}
+
+impl CheckSource {
+    /// The spelling of a part.
+    pub fn part(&self, span: Span) -> Option<&str> {
+        let start = span.start.to_usize().checked_sub(self.start.to_usize())?;
+        let end = span.end.to_usize().checked_sub(self.start.to_usize())?;
+        self.text.get(start..end)
+    }
 }
 
 impl HirExprKind {

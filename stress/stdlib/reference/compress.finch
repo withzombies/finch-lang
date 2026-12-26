@@ -50,10 +50,7 @@ func resumingAfterAShortReadPreservesTheFollowingMember() {
         var prefix: [UInt8] = []
         while prefix.count < count {
             let chunk = input.read(count - prefix.count).unwrapOr([])
-            guard !chunk.isEmpty else {
-                #expect(false)
-                return
-            }
+            #require(!chunk.isEmpty)
             prefix = prefix.appending(contentsOf: chunk)
         }
         #expect(prefix == expected.prefix(count))

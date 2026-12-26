@@ -1,0 +1,195 @@
+//! What a test does after a failed check, in the native test program.
+
+#![allow(clippy::unwrap_used)]
+
+#[allow(dead_code, clippy::expect_used, clippy::panic)]
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use tempfile::TempDir;
+
+struct Run {
+    out: String,
+    err: String,
+    code: Option<i32>,
+}
+
+/// Run the tests of `source` with a temporary folder of their own, which has
+/// to be empty again afterwards.
+fn run(source: &str, options: &[&str]) -> Run {
+    let dir = TempDir::new().unwrap();
+    let left = dir.path().join("tmp");
+    fs::create_dir(&left).unwrap();
+    fs::write(dir.path().join("a_tests.finch"), source).unwrap();
+    let run = run_in(dir.path(), &left, options);
+    let names: Vec<_> = fs::read_dir(&left)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("finch-dir-"))
+        .collect();
+    assert!(names.is_empty(), "{names:?}\n{}\n{}", run.out, run.err);
+    run
+}
+
+fn run_in(dir: &Path, temporary: &Path, options: &[&str]) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
+    command
+        .args(["test", "a_tests.finch", "--no-cache", "--runtime-lib"])
+        .arg(common::runtime_lib())
+        .args(options)
+        .current_dir(dir)
+        .env("TMPDIR", temporary);
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = common::run_bounded(&mut command, Duration::from_secs(240));
+    Run {
+        out: String::from_utf8_lossy(&stdout).into_owned(),
+        err: String::from_utf8_lossy(&stderr).into_owned(),
+        code: status.code(),
+    }
+}
+
+const MODES: [&[&str]; 3] = [&[], &["--release"], &["--jobs", "4"]];
+
+/// Each case holds a temporary folder and other tasks that sleep for minutes.
+/// It has to end at once, with a failure and without the folder.
+#[test]
+fn a_failed_require_ends_the_test_from_everywhere_with_its_cleanup() {
+    let source = include_str!("test_checks/ends.finch");
+    let cases = source.matches("@Test\n").count();
+    assert_eq!(cases, 20);
+    for mode in MODES {
+        let run = run(source, mode);
+        assert_eq!(run.code, Some(1), "{}\n{}", run.out, run.err);
+        let summary = format!("tests passed:\n1\ntests failed:\n{}\n", cases - 1);
+        assert!(run.out.ends_with(&summary), "{}\n{}", run.out, run.err);
+        assert!(!run.out.contains("not reached"), "{}", run.out);
+        assert_eq!(
+            run.err.matches("FAILED (exit status: 1)").count(),
+            cases - 2,
+            "{}",
+            run.err
+        );
+        // A key cannot stop halfway, so this one ends the program.
+        let key = "a test cannot end inside code that has to finish";
+        assert_eq!(run.err.matches(key).count(), 1, "{}", run.err);
+        for text in [
+            "#require(missing())\n    found nil\n",
+            "#require(request.method == .post)\n    request.method was Method.get\n    expected Method.post\n",
+            "a_tests.finch:167: no bird here\n",
+        ] {
+            assert!(run.err.contains(text), "{text}\n{}", run.err);
+        }
+    }
+}
+
+#[test]
+fn a_failed_require_shows_what_it_found_and_leaves_the_other_tests_alone() {
+    let source = r#"enum LoadError { case notFound(String) }
+struct Silent {}
+
+func load(_ name: String) -> Result<Int, LoadError> { .err(.notFound(name)) }
+func silent() -> Result<Int, Silent> { .err(Silent()) }
+
+@Test func value() { print(f"{#require(load("birds.txt"))}") }
+@Test func hidden() { print(f"{#require(silent())}") }
+@Test func other() { let n: Int? = .some(3); #expect(#require(n) == 3) }
+@Test func stops() { #expect(1 == 2) }
+"#
+    .replace("enum LoadError {", "enum LoadError: Debug {");
+    for mode in MODES {
+        let run = run(&source, mode);
+        assert_eq!(run.code, Some(1));
+        assert!(run.out.ends_with("tests passed:\n1\ntests failed:\n3\n"));
+        let shown = "  a_tests.finch:7: #require(load(\"birds.txt\"))\n    error was LoadError.notFound(\"birds.txt\")\n";
+        assert!(run.err.contains(shown), "{}", run.err);
+        let silent = "  a_tests.finch:8: #require(silent())\n";
+        assert!(run.err.contains(silent), "{}", run.err);
+    }
+}
+
+/// Outside of a test both stop the program, as a trap does.
+#[test]
+fn a_program_stops_at_a_failed_require() {
+    for (statement, message) in [
+        (
+            "#require(1 == 2)",
+            "finch runtime trap: assertion failed at main.finch:3: #require(1 == 2)\n",
+        ),
+        (
+            "testing.fail(\"no bird\")",
+            "finch runtime trap: main.finch:3: no bird\n",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = format!("import testing\nfunc main() {{\n    {statement}\n}}\n");
+        fs::write(dir.path().join("main.finch"), source).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
+        command
+            .args(["run", "main.finch", "--no-cache", "--runtime-lib"])
+            .arg(common::runtime_lib())
+            .current_dir(dir.path());
+        let output = common::run_bounded(&mut command, common::PROGRAM_LIMIT);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(err.contains(message), "{err}");
+    }
+}
+
+#[test]
+fn require_is_refused_where_it_has_no_meaning() {
+    for (body, code, place, text) in [
+        (
+            "#require(Bird())",
+            "E0380",
+            "a_tests.finch:5:22",
+            "`#require` needs an optional, a `Result` or a `Bool`",
+        ),
+        (
+            "#require(Bird())",
+            "E0380",
+            "a_tests.finch:5:22",
+            "this is a `Bird`",
+        ),
+        (
+            "scoped { print(1) } onExit: { #require(1 == 1) }",
+            "E0432",
+            "a_tests.finch:5:",
+            "Use `#expect`",
+        ),
+        (
+            "scoped { print(1) } onExit: { check() }",
+            "E0432",
+            "a_tests.finch:5:",
+            "Use `#expect`",
+        ),
+        (
+            "let n: Int = #require(maybe(\"1\"))",
+            "E0371",
+            "a_tests.finch:5:",
+            "String",
+        ),
+    ] {
+        let source = format!(
+            "struct Bird {{}}\nfunc check() {{ #require(1 == 1) }}\nfunc maybe(_ n: String) -> String? {{ .some(n) }}\n@Test\nfunc a() {{ {body} }}\n"
+        )
+        .replace("func a() { ", "func a() {  ");
+        let run = run(&source, &[]);
+        assert_eq!(run.code, Some(1), "{}", run.err);
+        for part in [code, place, text] {
+            assert!(run.err.contains(part), "{part}\n{}", run.err);
+        }
+    }
+    // The lighter check stays allowed in an exit action.
+    let run = run(
+        "@Test\nfunc a() { scoped { print(1) } onExit: { #expect(1 == 1) } }\n",
+        &[],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.err);
+}

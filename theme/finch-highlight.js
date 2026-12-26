@@ -78,7 +78,7 @@
             className: "meta",
             variants: [
                 { begin: /@Test\b/ },
-                { begin: /#(?:expect|if|elseif|else|endif)\b/ },
+                { begin: /#(?:expect|require|if|elseif|else|endif)\b/ },
             ],
         };
 

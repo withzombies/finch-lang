@@ -163,10 +163,7 @@ func rangesAtTheEndOfAShortFile() {
     ]
     var asks: [[(String, String)]] = []
     for (range, _, _, _) in cases { asks = asks.appending([("Range", range)]) }
-    guard case let .ok(replies) = filed(word, "1", asks) else {
-        #expect(false)
-        return
-    }
+    let replies = #require(filed(word, "1", asks))
     for i in 0..<cases.count {
         let ((_, status, text, part), reply) = (cases[i], replies[i])
         #expect(reply.status == status && (status == 416 || reply.text().ok() == .some(text)))
@@ -184,10 +181,7 @@ func aRangePastTheEndStopsAtTheLastByte() {
         [("Range", "bytes=891-1990")], [("Range", "bytes=-9")], [("Range", "bytes=0-10001")],
         [("Range", "bytes=100000-")], [("Range", "bytes=alpha")], [("Range", "bytes=10-11 12-")]
     ]
-    guard case let .ok(replies) = filed(lines, "1", asks) else {
-        #expect(false)
-        return
-    }
+    let replies = #require(filed(lines, "1", asks))
     let size = lines.utf8.count
     #expect(replies[0].status == 206 && place(replies[0]) == f"bytes 891-{size - 1}/{size}")
     #expect(replies[1].text().ok() == lines.slice(utf8: (size - 9)..<size) && place(replies[1]) == f"bytes {size - 9}-{size - 1}/{size}")
@@ -202,10 +196,7 @@ func aDownloadGoesOnOnlyWithTheSameVersion() {
     let range = ("Range", "bytes=3-5")
     var asks = [[range, ("If-Range", "\"r2\"")]]
     for other in ["\"stale\"", "W/\"r2\"", "Thu, 01 Jan 1970 00:00:00 GMT"] { asks = asks.appending([range, ("If-Range", other)]) }
-    guard case let .ok(replies) = filed("redpoll", "r2", asks) else {
-        #expect(false)
-        return
-    }
+    let replies = #require(filed("redpoll", "r2", asks))
     #expect(replies[0].status == 206 && replies[0].text().ok() == .some("pol") && replies[0].headers.get("etag") == .some("\"r2\""))
     for i in 1..<4 {
         #expect(replies[i].status == 200 && place(replies[i]) == "" && replies[i].text().ok() == .some("redpoll"))

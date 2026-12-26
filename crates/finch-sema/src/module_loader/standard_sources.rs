@@ -243,6 +243,7 @@ standard_modules! {
         "fs/root_tests",
     ],
     "tempfile" => STD_TEMPFILE ["tempfile/tempfile", "tempfile/tempfile_tests"],
+    "testing" => STD_TESTING ["testing/testing", "testing/testing_tests"],
     "watch" => STD_WATCH ["watch/watch", "watch/streams", "watch/mock", "watch/watch_tests"],
     "hash" => STD_HASH ["hash/hash", "hash/fast", "hash/mac", "hash/hash_tests"],
     "crypto" => STD_CRYPTO [

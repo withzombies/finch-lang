@@ -40,6 +40,7 @@ use crate::traits::{
 use crate::ty::{IntKind, TupleFieldTy, Ty};
 use crate::type_bounds::Unmet;
 
+mod checks;
 mod conditions;
 mod constants;
 mod function_values;

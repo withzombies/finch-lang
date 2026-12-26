@@ -1,0 +1,196 @@
+// Each test here fails deep inside of something and has to leave its folder removed.
+import http
+import sync
+import tasks
+import tempfile
+import testing
+import time
+
+let shared = Service<Counter>()
+
+class Counter { var n: Int }
+
+actor Desk { var n: Int = 0 }
+
+impl Desk {
+    func add(_ more: Int?) -> Int {
+        self.n += #require(more)
+        return self.n
+    }
+
+    func read() -> Int { self.n }
+}
+
+struct Odd: Hashable { let n: Int }
+
+impl Equatable for Odd {
+    func equals(_ other: Odd) -> Bool {
+        #require(self.n != 3)
+        return self.n == other.n
+    }
+}
+
+struct Failing {}
+
+impl http.HttpHandler for Failing {
+    func handle(_ request: http.Request) -> http.Response {
+        #require(request.method == .post)
+        return http.Response.ok("never")
+    }
+}
+
+func missing() -> Int? { nil }
+
+func deep(_ n: Int) -> Int {
+    let folder = #require(tempfile.TempDir.create())
+    if n == 0 { return #require(missing()) }
+    let below = deep(n - 1)
+    print(f"not reached {below} {folder.path()}")
+    return below
+}
+
+func sleepLong() { tasks.sleep(time.Duration.minutes(10)) }
+
+// The folder that every test holds while it fails.
+func holding(_ body: () -> Void) {
+    let folder = #require(tempfile.TempDir.create())
+    body()
+    print(f"not reached {folder.path()}")
+}
+
+@Test
+func inHelpers() { holding { _ = deep(3) } }
+
+@Test
+func inAChild() {
+    holding {
+        withScope { scope in
+            scope.spawn { holding { sleepLong() } }
+            scope.spawn { _ = deep(2) }
+            sleepLong()
+        }
+    }
+}
+
+@Test
+func inAParLet() {
+    holding {
+        par let first = deep(1)
+        par let second = { () -> Int in
+            holding { sleepLong() }
+            return 1
+        }()
+        print(f"not reached {first + second}")
+    }
+}
+
+@Test
+func underALock() {
+    holding {
+        let lock = Mutex(1)
+        lock.withLock { n in (n + deep(1), ()) }
+    }
+}
+
+@Test
+func whileAnotherWaitsForTheLock() {
+    holding {
+        let lock = Mutex(1)
+        withScope { scope in
+            for _ in 0..<8 { scope.spawn { lock.withLock { n in (n + deep(1), ()) } } }
+        }
+    }
+}
+
+@Test
+func inAnActor() {
+    holding {
+        let desk = Desk()
+        withScope { scope in
+            for _ in 0..<8 { scope.spawn { _ = desk.add(missing()) } }
+        }
+    }
+}
+
+@Test
+func inAService() {
+    holding {
+        withScope { scope in
+            #require(scope.serve(shared, { () -> Result<Counter, Never> in .ok(Counter(n: 0)) }))
+            _ = shared.call { counter in counter.n += deep(1) }
+            sleepLong()
+        }
+    }
+}
+
+@Test
+func inCallbacks() { holding { _ = [3, 1, 2].map { n in n + deep(0) }.sorted() } }
+
+@Test
+func inAComparison() { holding { _ = [3, 1, 2].sorted { a, b in deep(0) < a + b } } }
+
+@Test
+func inParallelWork() { holding { _ = [1, 2, 3, 1, 2, 3, 1, 2].parMap(limit: 4) { n in deep(n) } } }
+
+@Test
+func inAStream() {
+    holding {
+        for n in [1, 2, 3].stream().map({ n in n + deep(0) }) { print(f"not reached {n}") }
+    }
+}
+
+@Test
+func inAnUpdateThatHasToFinish() {
+    holding {
+        let sum = tasks.Combinable<Int>.of(0)
+        sum.record { n in n + deep(0) }
+    }
+}
+
+@Test
+func inALimit() {
+    holding {
+        let ended = tasks.withTimeout(time.Duration.minutes(1)) { () -> Result<Int, Never> in .ok(deep(0)) }
+        print(f"not reached {ended!r}")
+    }
+}
+
+@Test
+func inARace() {
+    holding { print(f"not reached {tasks.parRace({ deep(0) }, { sleepLong(); return 1 })}") }
+}
+
+@Test
+func inAPool() { holding { Semaphore(1).withPermit { _ = deep(0) } } }
+
+@Test
+func byAHelperWithAReason() { holding { testing.fail("no bird here") } }
+
+@Test
+func byAChildAfterTheTestReturned() {
+    withScope { scope in
+        scope.spawn { holding { tasks.sleep(time.Duration.milliseconds(20)); _ = deep(0) } }
+    }
+}
+
+@Test
+func inAServer() {
+    holding {
+        let server = #require(http.Server.bind("127.0.0.1:0", maxInFlight: 4))
+        withScope { scope in
+            let stop = tasks.Cancellation()
+            scope.spawn { _ = server.serve(Failing(), until: stop) }
+            _ = http.get(f"http://127.0.0.1:{server.localPort()}/")
+            sleepLong()
+        }
+    }
+}
+
+@Test
+func inTheEqualityOfAKey() {
+    let keys: [Odd: Int] = [Odd(n: 3): 1, Odd(n: 4): 2]
+    print(f"not reached {keys[Odd(n: 3)] ?? 0}")
+}
+
+@Test
+func passes() { #require(tempfile.TempDir.create().isOk) }

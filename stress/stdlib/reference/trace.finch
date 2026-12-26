@@ -24,10 +24,7 @@ func eventAttributesAreSnapshotsOfTheCall() {
         fields[0] = trace.TraceAttr.int("try", 2)
         span.addEvent("last", attrs: fields)
     }
-    guard let done = output.findByName("fetch") else {
-        #expect(false)
-        return
-    }
+    let done = #require(output.findByName("fetch"))
     #expect(done.events.map { event in event.name } == ["first", "last"])
     #expect(done.events[0].attrs == [trace.TraceAttr.int("try", 1)])
     #expect(done.events[1].attrs == [trace.TraceAttr.int("try", 2)])

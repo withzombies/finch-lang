@@ -15,6 +15,7 @@ pub(crate) mod perf_and_concurrency;
 pub(crate) mod recursion;
 pub(crate) mod signatures;
 pub(crate) mod statements;
+pub(crate) mod test_guards;
 pub(crate) mod tuples;
 mod values;
 pub(crate) mod variable_copies;
@@ -309,6 +310,7 @@ impl HirVisitor<'_> for FusedBodyVisitor<'_, '_, '_> {
             t.on_statement(stmt);
         }
         self.swaps.on_statement(stmt, self.ctx);
+        test_guards::check(stmt, self.ctx);
         if self.closure_depth == 0
             && let Some(s) = self.status.as_deref_mut()
         {

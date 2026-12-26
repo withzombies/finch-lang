@@ -56,10 +56,10 @@ pub(super) fn lower(
     if runtime
         && matches!(
             name,
-            symbols::RT_ASSERT_FAIL | symbols::RT_PRECONDITION_FAIL
+            symbols::RT_ASSERT_FAIL | symbols::RT_PRECONDITION_FAIL | symbols::RT_TEST_REQUIRE
         )
         && let Some((file, loc)) = fl.cg.source_map.and_then(|map| map.lookup_span_start(span))
-        && let [_, _, file_ptr, file_len, line] = args.as_mut_slice()
+        && let [.., file_ptr, file_len, line] = args.as_mut_slice()
     {
         [*file_ptr, *file_len] = fl.cg.static_diagnostic_bytes(fb, file.name().to_owned())?;
         *line = fb.ins().iconst(types::I32, loc.line as i64);

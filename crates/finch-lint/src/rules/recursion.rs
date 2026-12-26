@@ -317,7 +317,7 @@ impl<'a> Paths<'a> {
             | HirExprKind::TupleIndex {
                 receiver: operand, ..
             }
-            | HirExprKind::Expect { expr: operand, .. } => self.expr(operand),
+            | HirExprKind::Check { expr: operand, .. } => self.expr(operand),
             HirExprKind::Index {
                 receiver, index, ..
             } => self.all([&**receiver, &**index]),

@@ -397,14 +397,25 @@ pub enum ExprKind {
         subject: Box<Expr>,
         arms: Vec<MatchArm>,
     },
-    /// Built-in test expectation `#expect(expr)` with captured source text.
-    /// The call that the compiler makes of a test returning a `Result` sets
-    /// `is_test_call`. It expects `.ok`, and `source_text` names the test.
-    Expect {
+    /// `#expect(expr)` or `#require(expr)` with its source text.
+    Check {
+        kind: CheckKind,
         expr: Box<Expr>,
         source_text: String,
-        is_test_call: bool,
     },
     /// Placeholder produced on parse error recovery.
     Error,
+}
+
+/// What a check of a test does with its operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CheckKind {
+    /// `#expect(condition)`.
+    Expect,
+    /// `#require(value)` gives an optional or a `Result` back without its
+    /// wrapper, or ends the test.
+    Require,
+    /// The call that the compiler makes of a test returning a `Result`. It
+    /// expects `.ok`, and the source text names the test.
+    TestCall,
 }

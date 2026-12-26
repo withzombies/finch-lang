@@ -790,6 +790,7 @@ impl<'a> Summary<'a> {
             }
             | HirExprKind::Propagate(receiver)
             | HirExprKind::ForceUnwrap(receiver)
+            | HirExprKind::Check { expr: receiver, .. }
             | HirExprKind::BoxExistential {
                 inner: receiver, ..
             } => self.expr(receiver, inv_counts, in_loop, in_cross_task),
@@ -819,12 +820,6 @@ impl<'a> Summary<'a> {
                         self.expr(e, inv_counts, in_loop, in_cross_task);
                     }
                 }
-                Sources::default()
-            }
-            HirExprKind::Expect {
-                expr: condition, ..
-            } => {
-                self.expr(condition, inv_counts, in_loop, in_cross_task);
                 Sources::default()
             }
             HirExprKind::Binary { lhs, rhs, .. } => {

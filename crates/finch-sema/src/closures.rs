@@ -219,7 +219,8 @@ pub(super) fn assigned_local(mut expr: &HirExpr) -> Option<LocalId> {
             HirExprKind::FieldAccess { receiver, .. }
             | HirExprKind::Index { receiver, .. }
             | HirExprKind::TupleIndex { receiver, .. }
-            | HirExprKind::ForceUnwrap(receiver) => expr = receiver,
+            | HirExprKind::ForceUnwrap(receiver)
+            | HirExprKind::Check { expr: receiver, .. } => expr = receiver,
             _ => return None,
         }
     }
@@ -231,7 +232,10 @@ pub(super) fn assigned_local(mut expr: &HirExpr) -> Option<LocalId> {
 /// surrounding `par let` still moves evaluation of the entire call into the child.
 fn is_send_projection(ctx: &SemaContext, env: &WhereEnv, arg: &HirExpr) -> bool {
     let mut source = arg;
-    while let HirExprKind::Propagate(inner) | HirExprKind::ForceUnwrap(inner) = &source.kind {
+    while let HirExprKind::Propagate(inner)
+    | HirExprKind::ForceUnwrap(inner)
+    | HirExprKind::Check { expr: inner, .. } = &source.kind
+    {
         source = inner;
     }
     matches!(
@@ -1108,7 +1112,7 @@ impl<'a> ClosureEnforcer<'a> {
             }
             | HirExprKind::Propagate(receiver)
             | HirExprKind::ForceUnwrap(receiver)
-            | HirExprKind::Expect { expr: receiver, .. }
+            | HirExprKind::Check { expr: receiver, .. }
             | HirExprKind::BoxExistential {
                 inner: receiver, ..
             } => self.check_expr(

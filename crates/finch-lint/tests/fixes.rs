@@ -166,3 +166,66 @@ fn standalone_lint_cannot_delete_an_unchecked_siblings_import() {
         0
     );
 }
+
+#[test]
+fn a_guard_that_only_fails_the_test_becomes_require() {
+    for (guard, short) in [
+        (
+            "guard let n = some else {\n        #expect(false)\n        return\n    }\n    print(n)",
+            "let n = #require(some)\n    print(n)",
+        ),
+        (
+            "guard let n: Int = some else { #expect(false); return }\n    print(n)",
+            "let n: Int = #require(some)\n    print(n)",
+        ),
+        (
+            "guard case let .ok(n) = load(1) else { #expect(false); return }\n    print(n)",
+            "let n = #require(load(1))\n    print(n)",
+        ),
+        (
+            "guard case let .some((a, b)) = pair else { #expect(false); return }\n    print(a + b)",
+            "let (a, b) = #require(pair)\n    print(a + b)",
+        ),
+        (
+            "guard case .ok(_) = load(1) else { #expect(false); return }",
+            "#require(load(1))",
+        ),
+        (
+            "guard some == .some(3) else { #expect(false); return }",
+            "#require(some == .some(3))",
+        ),
+        (
+            "for _ in 0..<2 {\n        guard let n = some else { #expect(false); continue }\n        print(n)\n    }",
+            "for _ in 0..<2 {\n        let n = #require(some)\n        print(n)\n    }",
+        ),
+    ] {
+        let source = |body: &str| {
+            format!(
+                "func load(_ n: Int) -> Result<Int, String> {{ .ok(n) }}\n@Test\nfunc a() {{\n    let some: Int? = .some(3)\n    let pair: (Int, Int)? = .some((1, 2))\n    print(f\"{{some!r}} {{pair == nil}}\")\n    {body}\n}}\n"
+            )
+        };
+        let (out, preview, count) = fixed(&source(guard), &LintConfig::new());
+        assert_eq!(out, source(short), "{preview}");
+        assert_eq!(count, 1);
+    }
+}
+
+#[test]
+fn a_guard_with_more_to_say_or_another_pattern_stays() {
+    for guard in [
+        "guard let n = some else { return }\n    print(n)",
+        "guard let n = some else { print(\"no\"); #expect(false); return }\n    print(n)",
+        "guard let n = some else { #expect(false); print(\"no\"); return }\n    print(n)",
+        "guard let n = some else { #expect(some == nil); return }\n    print(n)",
+        "guard let n = some, n > 1 else { #expect(false); return }",
+        "guard case .err(_) = load(1) else { #expect(false); return }",
+        "guard case .ok(3) = load(1) else { #expect(false); return }",
+        "guard let n = some else {\n        // the first bird\n        #expect(false)\n        return\n    }\n    print(n)",
+    ] {
+        let source = format!(
+            "func load(_ n: Int) -> Result<Int, String> {{ .ok(n) }}\n@Test\nfunc a() {{\n    let some: Int? = .some(3)\n    print(f\"{{some!r}}\")\n    {guard}\n}}\n"
+        );
+        let (out, _, _) = fixed(&source, &LintConfig::new());
+        assert_eq!(out, source);
+    }
+}

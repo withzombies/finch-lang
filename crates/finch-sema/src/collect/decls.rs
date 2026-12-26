@@ -766,10 +766,10 @@ pub(super) fn collect_test_cases(
             },
         };
         let expr = if returns_result {
-            let kind = ast::ExprKind::Expect {
+            let kind = ast::ExprKind::Check {
+                kind: ast::CheckKind::TestCall,
                 expr: Box::new(expr),
                 source_text: case.name.clone(),
-                is_test_call: true,
             };
             Expr { id, span, kind }
         } else {

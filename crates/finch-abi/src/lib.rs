@@ -30,6 +30,7 @@ pub mod status;
 pub mod symbols;
 pub mod target;
 pub mod tbb;
+pub mod test_case;
 pub mod traps;
 
 pub use descriptor::{

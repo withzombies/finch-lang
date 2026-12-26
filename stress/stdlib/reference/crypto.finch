@@ -19,10 +19,7 @@ func aReimportedPublicKeyVerifiesBinaryMessages() {
 // https://github.com/pyca/cryptography/blob/a2f420de1d8a0e056d2bee070f724c261f608b26/tests/hazmat/primitives/test_aead.py#L134
 @Test
 func omittedAndEmptyAssociatedDataInteroperate() {
-    guard case let .ok(key) = crypto.SymmetricKey.generate() else {
-        #expect(false)
-        return
-    }
+    let key = #require(crypto.SymmetricKey.generate())
     let cipher = crypto.ChaCha20Poly1305.new()
     let plain: [UInt8] = [0, 255, 0]
     let first = cipher.seal(key: key, plaintext: plain, aad: [])
@@ -34,10 +31,7 @@ func omittedAndEmptyAssociatedDataInteroperate() {
 // https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/test/parallel/test-crypto-authenticated-stream.js#L27
 @Test
 func authenticatedMessagesKeepTheirBinaryMetadata() {
-    guard case let .ok(key) = crypto.SymmetricKey.generate() else {
-        #expect(false)
-        return
-    }
+    let key = #require(crypto.SymmetricKey.generate())
     let cipher = crypto.Aes256Gcm.new()
     let header: [UInt8] = [3, 0, 0, 0, 255]
     for size in [0, 1, 15, 16, 17, 257] {

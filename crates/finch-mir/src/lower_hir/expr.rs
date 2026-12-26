@@ -348,11 +348,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.lower_branches(expr, Use::Value)
             }
 
-            HirExprKind::Expect {
-                expr: cond_expr,
-                source_text,
-                debug_lhs,
-            } => self.lower_expect(cond_expr, source_text, debug_lhs.as_deref(), span),
+            HirExprKind::Check {
+                kind,
+                expr: operand,
+                source,
+            } => self.lower_check(*kind, operand, source, &expr.ty, span),
 
             HirExprKind::Error => {
                 self.internal_error_operand("unresolved expression reached MIR", &expr.ty, span)
@@ -430,125 +430,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let ty = self.lower_ty(&expr.ty);
         let saved = self.b.save(value, ty, expr.span);
         Some(saved)
-    }
-
-    fn lower_expect(
-        &mut self,
-        condition: &HirExpr,
-        source: &str,
-        debug_lhs: Option<&str>,
-        span: Span,
-    ) -> Operand {
-        if let Ty::Result { err, .. } = self.resolve_ty(&condition.ty) {
-            return self.lower_test_outcome(condition, source, debug_lhs, &err, span);
-        }
-        // Only a top-level eager comparison gets snapshots. In particular,
-        // evaluating the operands of && or || here would break short-circuiting.
-        let mut saved = None;
-        let result = if let HirExprKind::Binary { op, lhs, rhs } = &condition.kind
-            && matches!(
-                op,
-                AstBinOp::Eq
-                    | AstBinOp::Ne
-                    | AstBinOp::Lt
-                    | AstBinOp::Le
-                    | AstBinOp::Gt
-                    | AstBinOp::Ge
-            ) {
-            let op = *op;
-            let Some(left) = self.save_expr(lhs) else {
-                return Operand::const_void();
-            };
-            let Some(right) = self.save_expr(rhs) else {
-                return Operand::const_void();
-            };
-            if let Some(label) = debug_lhs {
-                saved = Some((
-                    label,
-                    op,
-                    left,
-                    self.resolve_ty(&lhs.ty),
-                    right,
-                    self.resolve_ty(&rhs.ty),
-                ));
-            }
-            self.lower_eager_binary(
-                op,
-                (Operand::copy_local(left), lhs.span),
-                (Operand::copy_local(right), rhs.span),
-                &lhs.ty,
-                &condition.ty,
-                condition.span,
-            )
-        } else {
-            self.lower_expr(condition)
-        };
-        if !self.is_live() {
-            return Operand::const_void();
-        }
-        let pass = self.b.new_block();
-        let fail = self.b.new_block();
-        self.b.branch(result, pass, fail, span);
-        self.b.switch_to_block(fail);
-        let msg = self.b.new_local(MirType::String, true, None, span);
-        self.b.set(
-            msg,
-            Operand::const_str(format!("#expect({source}) failed")),
-            span,
-        );
-        if let Some((label, op, left, left_ty, right, right_ty)) = saved {
-            let actual = self.diagnostic_value(Operand::copy_local(left), &left_ty, span);
-            let expected = self.diagnostic_value(Operand::copy_local(right), &right_ty, span);
-            self.ctx
-                .append_str_const(&mut self.b, msg, format!("\n  {label} was "), span);
-            self.ctx.append_str_local(&mut self.b, msg, actual, span);
-            let relation = match op {
-                AstBinOp::Ne => "!= ",
-                AstBinOp::Lt => "< ",
-                AstBinOp::Le => "<= ",
-                AstBinOp::Gt => "> ",
-                AstBinOp::Ge => ">= ",
-                _ => "",
-            };
-            self.ctx
-                .append_str_const(&mut self.b, msg, format!("\n  expected {relation}"), span);
-            self.ctx.append_str_local(&mut self.b, msg, expected, span);
-        }
-        self.emit_assert_fail_value(symbols::RT_ASSERT_FAIL, msg, span);
-        self.b.trap(TrapReason::AssertionFailed, span);
-        self.b.switch_to_block(pass);
-        Operand::const_void()
-    }
-
-    /// A test that returns `.err` fails like an expectation. The saved result
-    /// is an ordinary local, so the ARC pass releases it.
-    fn lower_test_outcome(
-        &mut self,
-        call: &HirExpr,
-        name: &str,
-        label: Option<&str>,
-        error_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let Some(result) = self.save_expr(call) else {
-            return Operand::const_void();
-        };
-        let (pass, fail) = self.b.branch_on_tag(result, RES_OK_TAG, span);
-        self.b.switch_to_block(fail);
-        let msg = self.b.new_local(MirType::String, true, None, span);
-        let text = format!("test {name} returned an error");
-        self.b.set(msg, Operand::const_str(text), span);
-        if let Some(label) = label {
-            let error = Operand::payload(result, RES_ERR_TAG);
-            let error = self.diagnostic_value(error, error_ty, span);
-            let label = format!("\n  {label} was ");
-            self.ctx.append_str_const(&mut self.b, msg, label, span);
-            self.ctx.append_str_local(&mut self.b, msg, error, span);
-        }
-        self.emit_assert_fail_value(symbols::RT_ASSERT_FAIL, msg, span);
-        self.b.trap(TrapReason::AssertionFailed, span);
-        self.b.switch_to_block(pass);
-        Operand::const_void()
     }
 
     fn lower_binary_expr(
@@ -1742,7 +1623,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.emit_assert_fail_value(symbol, msg_tmp, span);
     }
 
-    fn emit_assert_fail_value(&mut self, symbol: &str, msg_tmp: LocalId, span: Span) {
+    pub(super) fn emit_assert_fail_value(&mut self, symbol: &str, msg_tmp: LocalId, span: Span) {
         let msg_ptr = self.b.runtime_value(
             symbols::RT_STRING_BYTES_PTR,
             vec![Operand::copy_local(msg_tmp)],

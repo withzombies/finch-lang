@@ -276,21 +276,26 @@ pub extern "C" fn rt_test_case_index(count: i64) -> i64 {
 /// successful return. Keep the file open across worker migrations. A direct,
 /// unbuffered write remains visible to the parent even if the test aborts.
 /// A failed write tells the generated harness to stop before running the case.
+/// Without a log nobody asked for one.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_test_case_progress(index: i64) -> u8 {
     use std::fs::File;
     use std::sync::OnceLock;
 
-    static LOG: OnceLock<io::Result<File>> = OnceLock::new();
+    static LOG: OnceLock<io::Result<Option<File>>> = OnceLock::new();
     let log = LOG.get_or_init(|| {
-        let path = std::env::var_os(finch_abi::symbols::TEST_CASE_PROGRESS_ENV)
-            .ok_or(io::ErrorKind::NotFound)?;
-        File::options().append(true).open(path)
+        std::env::var_os(finch_abi::symbols::TEST_CASE_PROGRESS_ENV)
+            .map(|path| File::options().append(true).open(path))
+            .transpose()
     });
-    let result = log
-        .as_ref()
-        .map_err(io::Error::kind)
-        .and_then(|mut file| file.write_all(&index.to_le_bytes()).map_err(|e| e.kind()));
+    let result = match log {
+        Ok(None) => Ok(()),
+        Ok(Some(file)) => {
+            let mut file = file;
+            file.write_all(&index.to_le_bytes()).map_err(|e| e.kind())
+        }
+        Err(error) => Err(error.kind()),
+    };
     if let Err(reason) = result {
         let _ = writeln!(io::stderr(), "could not record test progress: {reason}");
         return 0;

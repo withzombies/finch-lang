@@ -141,7 +141,7 @@ func doublesAnInteger() {
         panic!("expected expr stmt");
     };
     match &expr.kind {
-        ExprKind::Expect { source_text, .. } => assert_eq!(source_text, "doubled(21) == 42"),
+        ExprKind::Check { source_text, .. } => assert_eq!(source_text, "doubled(21) == 42"),
         other => panic!("expected #expect, got {other:?}"),
     }
 }
