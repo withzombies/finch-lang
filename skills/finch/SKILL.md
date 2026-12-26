@@ -99,7 +99,7 @@ the program can read these files, so keep secrets out of the folder. The build l
 | `mutating func` | Return a replacement with `self.copy(field: value)` |
 | `extension Type: P` | `impl P for Type {}`, methods in `impl Type {}` |
 | `protocol`, `some P` | `trait`, generics such as `<T: P>`, or `any P` |
-| `array.append(x)`, `a + b` | `items = items.appending(x)`, `a.appending(contentsOf: b)` |
+| `array.append(x)` | `items += [x]`, or `items.appending(x)` inside an expression. `a + b` joins two arrays, `items += x` is an error |
 | `names.joined(separator: ", ")` | `names.join(", ")` |
 | `rows.sorted { $0.n > $1.n }` | `rows.sorted(by: { a, b in a.n > b.n })` |
 | `counts[key] += 1` | `counts[key] = (counts[key] ?? 0) + 1` |

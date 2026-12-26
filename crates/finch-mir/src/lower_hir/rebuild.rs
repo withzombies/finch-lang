@@ -61,6 +61,23 @@ impl Pending {
         }
     }
 
+    /// Several updates of one collection, each with one operand.
+    pub(super) fn updates(
+        old: LocalId,
+        steps: impl IntoIterator<Item = (UpdateKind, LocalId)>,
+        span: Span,
+    ) -> Self {
+        steps
+            .into_iter()
+            .fold(Self::Ready(old), |source, (kind, more)| Self::Update {
+                kind,
+                source: Box::new(source),
+                held: Vec::new(),
+                args: vec![more],
+                span,
+            })
+    }
+
     /// Let private places keep the collection, so that a chain of updates
     /// can be applied while later operands still read it. This costs a copy.
     fn keep_private(&mut self) {

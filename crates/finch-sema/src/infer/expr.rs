@@ -1000,10 +1000,20 @@ impl FnChecker<'_> {
             _ => {}
         }
 
-        // Arithmetic & string concatenation (`+`)
+        // Arithmetic, and `+` for strings and arrays
         let before = self.bag.diagnostics().len();
-        let hl = self.check_expr(lhs, expected);
-        let hr = self.check_expr(rhs, Some(&hl.ty));
+        let (hl, hr) = if op == BinaryOp::Add
+            && matches!(&lhs.kind, ExprKind::ArrayLit(items) if items.is_empty())
+            && !matches!(expected, Some(Ty::Array(_)))
+        {
+            // `[]` says nothing about its elements, and evaluating it does nothing.
+            let hr = self.check_expr(rhs, None);
+            (self.check_expr(lhs, Some(&hr.ty)), hr)
+        } else {
+            let hl = self.check_expr(lhs, expected);
+            let hr = self.check_expr(rhs, Some(&hl.ty));
+            (hl, hr)
+        };
         let ty = if hl.ty.is_error()
             || hr.ty.is_error()
             || self.invalid_array_operands(&hl.ty, before)
@@ -1013,13 +1023,8 @@ impl FnChecker<'_> {
             && (supports_arithmetic(op, &hl.ty) || self.has_operator(op, &hl.ty))
         {
             hl.ty.clone()
-        } else if let Some(help) = array_addition_help(op, &hl.ty, &hr.ty) {
-            self.bag.emit(
-                Diagnostic::error("arrays do not support `+`")
-                    .with_code("E0356")
-                    .with_primary_label(span, "appending returns a new array")
-                    .with_help(help),
-            );
+        } else if let Some(error) = array_operand_error(self.ctx, op, &hl.ty, &hr.ty, rhs.span) {
+            self.bag.emit(error.with_code("E0356"));
             Ty::Error
         } else if hl.ty == Ty::Float64 && hr.ty == Ty::Float64 {
             self.bag.emit(
@@ -1069,6 +1074,9 @@ impl FnChecker<'_> {
             Ty::Error
         };
 
+        if matches!(ty, Ty::Array(_)) {
+            return crate::updates::join_arrays(hl, &hr, span);
+        }
         HirExpr {
             kind: HirExprKind::Binary {
                 op,

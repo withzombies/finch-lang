@@ -819,18 +819,31 @@ pub(super) fn presence_test(value: HirExpr, is_some: bool, span: Span) -> HirExp
     }
 }
 
-/// Binary and compound forms have exactly the same operand restrictions.
-pub(super) fn array_addition_help(op: BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<&'static str> {
+/// `+` and `+=` with an array on the left and something else on the right. One
+/// element needs brackets, which keep one row apart from several in an array
+/// of arrays.
+pub(super) fn array_operand_error(
+    ctx: &SemaContext,
+    op: BinaryOp,
+    lhs: &Ty,
+    rhs: &Ty,
+    span: Span,
+) -> Option<Diagnostic> {
     let (BinaryOp::Add, Ty::Array(element)) = (op, lhs) else {
         return None;
     };
-    if lhs == rhs {
-        Some("use `items.appending(contentsOf: more)` to combine two arrays")
-    } else if element.as_ref() == rhs {
-        Some("use `items.appending(value)` to add one element")
-    } else {
-        None
+    if lhs == rhs || rhs.is_never() {
+        return None;
     }
+    let hint = (element.as_ref() == rhs).then_some("write `[value]` to add one element");
+    Some(
+        Diagnostic::error(format!(
+            "`+` joins two arrays of one type, and this is `{}`",
+            ctx.display_ty(rhs)
+        ))
+        .with_primary_label(span, format!("expected `{}`", ctx.display_ty(lhs)))
+        .with_hint(hint),
+    )
 }
 
 pub(super) fn supports_arithmetic(op: BinaryOp, ty: &Ty) -> bool {
@@ -839,7 +852,7 @@ pub(super) fn supports_arithmetic(op: BinaryOp, ty: &Ty) -> bool {
             op,
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
         ),
-        Ty::String => op == BinaryOp::Add,
+        Ty::String | Ty::Array(_) => op == BinaryOp::Add,
         _ => ty.is_int(),
     }
 }

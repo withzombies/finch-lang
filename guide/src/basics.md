@@ -105,7 +105,7 @@ remainder by zero trap. Both `Int.min / -1` and `Int.min % -1` trap because
 the quotient is one larger than `Int.max`. This rule applies at every
 signed width. A compound assignment uses the same operation as
 the long form. For example, both `s += part` and `s = s + part` concatenate
-two strings.
+two strings, and [`items += more`](strings-and-collections.md#joining-and-growing-arrays) adds an array to another.
 
 A trap stops the whole program. The runtime prints the cause and the source
 line to standard error first, in debug and release builds:

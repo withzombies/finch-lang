@@ -12,7 +12,7 @@
 
 use finch_diagnostics::Span;
 use finch_sema::hir::{
-    HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind,
+    AssignOp, HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind,
 };
 use finch_sema::updates::{Source, place, update};
 use finch_sema::visit::{self, Visitor};
@@ -190,7 +190,8 @@ impl<'h> Trail<'h> {
         visit::visit_stmt(statement, &mut Steps { trail: self });
     }
 
-    fn assign(&mut self, target: &'h HirAssignTarget, value: &HirExpr, span: Span) {
+    fn assign(&mut self, target: &'h HirAssignTarget, op: AssignOp, value: &HirExpr, span: Span) {
+        let adds = op != AssignOp::Assign;
         if let HirAssignTarget::Tuple(targets) = target {
             // Several values change at once.
             if targets.iter().any(|target| self.concerns(target)) {
@@ -202,7 +203,8 @@ impl<'h> Trail<'h> {
             return;
         };
         if assigned.holder == Source::local(self.variable) {
-            let result = if assigned.key.is_some() {
+            // `items += more` changes the variable as `appending` does.
+            let result = if assigned.key.is_some() || adds {
                 Some(true)
             } else {
                 self.updates(value)
@@ -215,11 +217,13 @@ impl<'h> Trail<'h> {
                 None => self.end = Some(End::Unknown),
             }
         } else if assigned.is_same(&self.origin) {
-            self.end = Some(if self.changed.is_some() && self.reads_variable(value) {
-                End::StoredAgain
-            } else {
-                End::Unknown
-            });
+            self.end = Some(
+                if !adds && self.changed.is_some() && self.reads_variable(value) {
+                    End::StoredAgain
+                } else {
+                    End::Unknown
+                },
+            );
         } else if self.concerns(target) {
             self.end = Some(End::Unknown);
         }
@@ -289,9 +293,9 @@ struct Steps<'a, 'h> {
 impl<'h> Visitor<'h> for Steps<'_, 'h> {
     fn statement(&mut self, statement: &'h HirStmt) {
         if self.trail.end.is_none()
-            && let HirStmtKind::Assign { target, value, .. } = &statement.kind
+            && let HirStmtKind::Assign { target, op, value } = &statement.kind
         {
-            self.trail.assign(target, value, statement.span);
+            self.trail.assign(target, *op, value, statement.span);
         }
     }
 }

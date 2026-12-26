@@ -341,27 +341,41 @@ assignment, as in `add`. Use the form of `addAll` if there are several changes.
 Do not wait, return early or use `?` while the place is empty, because the
 collection would be lost or another reader would find it empty.
 
-Use `appending(contentsOf:)` to combine two arrays. The order within
-each array stays the same. Finch reserves the space once and copies the
-elements as one block.
+### Joining and growing arrays
+
+`+` joins two arrays into a new one, and `+=` adds an array to the end of a
+variable, field or element. Neither changes another copy of the array.
 
 ```finch
 let header: [UInt8] = [0x01, 0x02]
 let body: [UInt8] = [0x41, 0x42]
-let packet = header.appending(contentsOf: body)
-precondition(packet == [0x01, 0x02, 0x41, 0x42])
+var packet = header + body
+packet += [0xff]
+precondition(packet == [0x01, 0x02, 0x41, 0x42, 0xff])
 precondition(header.count == 2)
 ```
 
-**Reject** `header + body` below. Finch highlights the expression with
-`E0356` and suggests `appending(contentsOf:)`. For one element, use
-`header.appending(0x41)`.
+`items += [item]` costs as much as `items = items.appending(item)`, because
+Finch does not build the array on the right. Both grow the storage in place
+if nothing else holds it. In a chain of calls, `appending(_:)` and
+`appending(contentsOf:)` do the same as `+`.
+
+Each `+` in a loop such as `all = [n] + all` copies everything again. Add at
+the end instead. To go through two arrays without building a third, use
+[`streams.chain`](stdlib/streams.md).
+
+**Reject** an element without brackets. Both sides must be arrays with the
+same type of element, so that `rows += [[1, 2]]` clearly adds one row. Finch
+highlights the right side with `E0331`, or `E0356` for `+`, and suggests
+`[value]`.
 
 ```finch,compile_fail
-let header = [1, 2]
-let body = [3, 4]
-let packet = header + body
+var items = [1, 2]
+items += 3
 ```
+
+A dictionary entry is optional, so `rooms["a"] += [1]` is an error as well.
+Write `rooms["a"] = (rooms["a"] ?? []) + [1]`.
 
 ### Updating a nested value
 

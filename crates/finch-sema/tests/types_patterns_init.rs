@@ -63,30 +63,43 @@ fn assert_reject(src: &str, expected_substr: &str) {
 }
 
 #[test]
-fn array_addition_points_to_the_matching_value_returning_method() {
-    for (expression, code, suggestion) in [
-        ("a + b", "E0356", "appending(contentsOf: more)"),
-        ("a += b", "E0331", "appending(contentsOf: more)"),
-        ("a + 3", "E0356", "appending(value)"),
-        ("a += 3", "E0331", "appending(value)"),
+fn array_addition_needs_an_array_of_the_same_type_on_both_sides() {
+    for (expression, code, part, help) in [
+        ("a + 3", "E0356", "3", Some("[value]")),
+        ("a += 3", "E0331", "3", Some("[value]")),
+        ("a + (1...3)", "E0356", "(1...3)", None),
+        ("a + invalid", "E0356", "invalid", None),
+        ("a += invalid", "E0331", "invalid", None),
     ] {
-        let source = format!("func f() {{ var a = [1]; let b = [2]; {expression} }}");
+        let source = format!("func f() {{ var a = [1]; let invalid = [true]; {expression} }}");
         let out = check_source("arrays.finch", &source);
         let diagnostics = out.diagnostics.diagnostics();
         assert_eq!(out.diagnostics.error_count(), 1, "{diagnostics:?}");
-        assert!(
-            diagnostics.iter().any(|d| {
-                d.code.is_some_and(|c| c.as_str() == code)
-                    && d.primary_span().and_then(|s| source.get(s.range())) == Some(expression)
-                    && d.suggestions.iter().any(|s| s.message.contains(suggestion))
-            }),
-            "{diagnostics:?}"
+        let error = diagnostics
+            .iter()
+            .find(|d| d.is_error())
+            .expect("one error");
+        assert!(error.message.contains("joins two arrays"), "{error:?}");
+        assert_eq!(error.code.map(|c| c.to_string()).as_deref(), Some(code));
+        let marked = error.primary_span().and_then(|s| source.get(s.range()));
+        assert_eq!(marked, Some(part), "{expression}");
+        assert_eq!(
+            error
+                .suggestions
+                .iter()
+                .any(|s| help.is_some_and(|h| s.message.contains(h))),
+            help.is_some(),
+            "{error:?}"
         );
     }
-    assert_ok("func f() { var a = [1]; a = a.appending(2); a = a.appending(contentsOf: [3]) }");
+    assert_ok(
+        "func f() { var a = [1]; a += [2]; a = a + a + []; let b = [] + a; let c: [Int] = [] + [] }",
+    );
+    assert_reject("func f() { let c = [] + [] }", "cannot infer element type");
+    assert_reject("func f() { let a = [1]; let b = a - a }", "not defined for");
     assert_reject(
-        "func f() { let invalid = [true]; let _ = [1] + invalid }",
-        "mismatched operand types",
+        "func f() { var rooms: [String: [Int]] = [:]; rooms[\"a\"] += [1] }",
+        "reads an optional value",
     );
     for stmt in ["let _ = a + [true]", "a += [true]"] {
         let source = format!("func f() {{ var a = [1]; {stmt} }}");

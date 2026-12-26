@@ -4,7 +4,7 @@
 
 use finch_diagnostics::Span;
 use finch_sema::hir::{AssignOp, BinaryOp, HirAssignTarget};
-use finch_sema::updates::{Operands, UpdateKind};
+use finch_sema::updates::{Operands, UpdateKind, additions};
 use finch_sema::{HirExpr, HirExprKind, Ty};
 
 use super::branches::Use;
@@ -120,6 +120,21 @@ impl FnLowerer<'_, '_> {
             return Some(Operand::move_local(joined));
         }
         let ty = self.lower_ty(&value.ty);
+        if op == BinaryOp::Add && matches!(self.resolve_ty(&value.ty), Ty::Array(_)) {
+            // Every operand can still read the old array, so evaluate all of
+            // them before the first update.
+            let old = self.save_operand(old, ty, span);
+            let mut steps = Vec::new();
+            for (kind, more) in additions(value) {
+                steps.push((kind, self.save_expr(more)?));
+            }
+            let join = Pending::updates(old, steps, span);
+            // A local with class instances keeps its value until its scope
+            // ends, so it gives up the storage like any other place.
+            let owners = [Owner::new(target.clone())];
+            let joined = self.finish_rebuild(join, &owners, retired);
+            return Some(Operand::move_local(joined));
+        }
         let old = self.save_operand(old, ty, span);
         let new = self.lower_expr(value);
         self.is_live().then(|| {

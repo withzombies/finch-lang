@@ -819,7 +819,7 @@ mod methods;
 mod stmt;
 
 use calls::is_absent_literal;
-use methods::{array_addition_help, presence_test, supports_arithmetic};
+use methods::{array_operand_error, presence_test, supports_arithmetic};
 
 /// Expressions such as `.ok(1)` and `nil` have no type of their own. Even if
 /// their value is ignored, a neighboring branch must supply the type.

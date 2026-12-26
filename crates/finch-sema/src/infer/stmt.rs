@@ -133,6 +133,7 @@ impl FnChecker<'_> {
                             &hir_target,
                             &target_ty,
                             &hir_val.ty,
+                            value.span,
                             stmt.span,
                         )
                     {
@@ -605,6 +606,7 @@ impl FnChecker<'_> {
         target: &HirAssignTarget,
         lhs: &Ty,
         rhs: &Ty,
+        value_span: Span,
         span: Span,
     ) -> Option<Diagnostic> {
         let error = if matches!(target, HirAssignTarget::Index { is_dict: true, .. }) {
@@ -612,10 +614,8 @@ impl FnChecker<'_> {
                 span,
                 "unwrap the current value or supply a default with `??` before assigning",
             )
-        } else if let Some(help) = array_addition_help(op, lhs, rhs) {
-            Diagnostic::error("arrays do not support compound assignment with `+=`")
-                .with_primary_label(span, "appending returns a new array")
-                .with_help(format!("{help} and assign the result back to the variable"))
+        } else if let Some(error) = array_operand_error(self.ctx, op, lhs, rhs, value_span) {
+            error
         } else if !supports_arithmetic(op, lhs) && !self.has_operator(op, lhs) {
             Diagnostic::error(format!(
                 "compound assignment is not defined for `{}`",

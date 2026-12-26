@@ -379,6 +379,8 @@ fn copies_through_a_variable_are_reported_when_the_place_still_holds_the_value()
         "func f(_ r: Rooms) { var m = r.members[r.key] ?? [:]  m[1] = 1  r.members[r.key] = m }",
         "func f(_ r: Rooms) { var s = r.sides[.left] ?? []  s = s.appending(1)  r.sides[.left] = s }",
         "func f(_ r: Rooms) { var l = r.list  l = l.appending(1)  r.list = l }",
+        "func f(_ r: Rooms) { var l = r.list  l += [1]  r.list = l }",
+        "func f(_ r: Rooms) { var l = r.list  l = l + [1]  r.list = l }",
         "func f(_ r: Rooms) { var l = r.list  for i in 0..<9 { if i > 2 { l = l.appending(i) } }  r.list = l }",
         "func f(_ r: Rooms) { var l = r.list  l[0] = 1  if l.count > 3 { r.list = l } }",
         "func f(_ r: Rooms) { var l = r.list  l[0] = 1  r.list = l.appending(2) }",
@@ -407,6 +409,7 @@ fn copies_through_a_variable_are_reported_when_the_place_still_holds_the_value()
         "func f(_ r: Rooms) { var l = r.list  l = [1]  l = l.appending(2)  r.list = l }",
         "func f(_ r: Rooms, _ i: Int) { var l = r.list  l = if i > 2 { [] } else { l.appending(1) }  r.list = l }",
         "func f(_ start: [Int]) -> [Int] { var a = start  var b = a  b = b.appending(1)  a = b  return a }",
+        "func f(_ r: Rooms) { var l = r.list  l[0] = 1  r.list += l }",
         "func f(_ r: Rooms) { var t = r.text  t += \"x\"  r.text = t }",
     ] {
         let source = format!("{types}{silent}");

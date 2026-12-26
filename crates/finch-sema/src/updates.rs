@@ -6,6 +6,8 @@
 //! shapes and `finch lint` reports the ones for which it cannot, so both
 //! read them from here.
 
+use finch_diagnostics::Span;
+
 use crate::hir::{BinaryOp, CallTarget, HirExpr, HirExprKind, HirStmt, HirStmtKind, HirStringPart};
 use crate::visit::{Visitor, visit_expr};
 use crate::{LocalId, Ty, WellKnown};
@@ -162,6 +164,45 @@ pub fn update(expr: &HirExpr) -> Option<Update<'_>> {
         }
         _ => None,
     }
+}
+
+/// The longest array literal whose elements `+` appends one by one.
+const SHORT_LITERAL: usize = 4;
+
+/// The updates that `+` and `+=` make to an array, in order. A short literal
+/// on the right is never built, so `items += [x]` costs as much as
+/// `items.appending(x)`.
+pub fn additions(more: &HirExpr) -> Vec<(UpdateKind, &HirExpr)> {
+    match &more.kind {
+        HirExprKind::ArrayLit(items) if (1..=SHORT_LITERAL).contains(&items.len()) => items
+            .iter()
+            .map(|item| (UpdateKind::ArrayAppend, item))
+            .collect(),
+        _ => vec![(UpdateKind::ArrayAppendAll, more)],
+    }
+}
+
+/// `array + more` as the calls that it stands for, so that every later check
+/// treats both spellings the same.
+pub(crate) fn join_arrays(array: HirExpr, more: &HirExpr, span: Span) -> HirExpr {
+    additions(more)
+        .into_iter()
+        .fold(array, |array, (kind, value)| {
+            let method = match kind {
+                UpdateKind::ArrayAppend => WellKnown::ArrayAppendingMethod,
+                _ => WellKnown::ArrayAppendingContentsOfMethod,
+            };
+            HirExpr {
+                ty: array.ty.clone(),
+                kind: HirExprKind::Call {
+                    callee: None,
+                    receiver: Some(Box::new(array)),
+                    target: CallTarget::direct(method.def_id(), vec![]),
+                    args: vec![value.clone()],
+                },
+                span,
+            }
+        })
 }
 
 /// How a rebuilt value holds its parts.
