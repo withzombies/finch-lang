@@ -166,10 +166,9 @@ func liteLocked(_ file: String) -> Result<Void, String> {
 func liteReadOnly(_ file: String) -> Result<Void, String> {
     let db = done(sqlite.SqliteDb.openReadOnly(file), "open")?
     alive(db, "opening")?
-    _ = fails(sql.exec(db, "CREATE TABLE nope (n INT)"), "server", "a write")?
+    same(db.query("CREATE TABLE nope (n INT)", params: []), .err(sql.onlyReads()), "a write")?
     let pool = done(sqlite.SqlitePool.openReadOnly(path: file, maxConnections: 2), "pool")?
-    _ = fails(sql.exec(pool, "CREATE TABLE nope (n INT)"), "server", "a write through a pool")?
-    alive(pool, "a refused write")?
+    readPool(done(sqlite.open(file), "open")?, pool)?
     pool.close()
     that(sqlite.SqliteDb.openReadOnly(file + ".missing").isErr, "a missing file")?
     return .ok(())

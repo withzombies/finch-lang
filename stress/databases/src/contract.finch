@@ -30,12 +30,12 @@ func upTo(_ end: Int) -> [Int] {
 }
 
 /// The connection must still answer, and with the answer to this question.
-func alive<DB: sql.SqlExecutor>(_ db: DB, _ what: String) -> Result<Void, String> {
+func alive<DB: sql.SqlReader>(_ db: DB, _ what: String) -> Result<Void, String> {
     let answer = sql.queryOne(db, "SELECT 41 + $1 AS answer", params: [.int(1)]) { row in row.int("answer") }
     return same(answer, .ok(42), f"the next query after {what}")
 }
 
-func one<DB: sql.SqlExecutor>(_ db: DB, _ text: String, _ params: [sql.SqlValue] = []) -> Result<sql.SqlValue, String> {
+func one<DB: sql.SqlReader>(_ db: DB, _ text: String, _ params: [sql.SqlValue] = []) -> Result<sql.SqlValue, String> {
     done(sql.queryOne(db, text, params: params) { row in row.getAt(0) }, text)
 }
 
@@ -345,7 +345,7 @@ func statementErrors<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String)
         if text.isEmpty && db.dialect() == .sqlite { continue }
         _ = fails(sql.exec(db, text), want, text)?
         alive(db, text)?
-        _ = fails(db.query(text, params: none), want, "prepared " + text)?
+        _ = fails(db.executeReturning(text, params: none), want, "prepared " + text)?
         alive(db, "prepared " + text)?
     }
     // The case survives a transaction, which it ends.
@@ -462,15 +462,28 @@ func undoneTests<DB: sql.SqlExecutor & Send>(_ db: DB, _ w: Words, _ table: Stri
 /// An executor around another one, as a program writes it to count or time its statements.
 struct Wrapped<DB: sql.SqlExecutor & Send> { let db: DB }
 
-impl<DB: sql.SqlExecutor & Send> sql.SqlExecutor for Wrapped<DB> {
+impl<DB: sql.SqlExecutor & Send> sql.SqlReader for Wrapped<DB> {
     func dialect() -> sql.SqlDialect { self.db.dialect() }
 
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.db.query(sqlText, params: params)
+    }
+
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        self.db.withRows(sqlText, params: params, mapError: mapError, body)
+    }
+}
+
+impl<DB: sql.SqlExecutor & Send> sql.SqlExecutor for Wrapped<DB> {
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
         self.db.execute(sqlText, params: params)
     }
 
-    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.db.query(sqlText, params: params)
+    func executeReturning(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.db.executeReturning(sqlText, params: params)
     }
 
     func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Wrapped<DB>) -> Result<T, E>) -> Result<T, E> {

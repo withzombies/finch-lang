@@ -43,6 +43,12 @@ func checkPostgres(_ report: Report, _ s: Settings) {
         postgres.PostgresConn.connect(pgConfig(s))
     }
     rowChecks(report, RowKit(label: "pool", dialect: .postgres, isPool: true, survivesCancel: true, slow: slow)) { .ok(kit.make(1)) }
+    report.check("read pool") {
+        let pool = postgres.PostgresReadPool.create(pgConfig(s), maxConnections: 4)
+        readPool(done(kit.connect(), "connect")?, pool)?
+        pool.close()
+        return .ok(())
+    }
     pools(report, kit)
     sharedConnection(report, kit)
     report.check("pool transaction left open") {
@@ -57,7 +63,7 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("pool pings a connection that was idle") {
         pingsWhenIdle(kit.make(1).pingingAfterIdle(time.Duration.milliseconds(20)), session: kit.session()) { pool in kit.opened(pool) }
     }
-    report.check("driver kit") { kitPassed(connections.checkDriver(PgTested(server: postgres.PostgresServer.create(pgConfig(s))))) }
+    report.check("driver kit") { kitPassed(connections.checkDriver(PgTested(server: postgres.PostgresServer.create(pgConfig(s), readOnly: false)))) }
     report.check("rows with a parallel plan") { pgRowsInParallel(kit) }
     report.check("server notices a cancelled query") { pgNoticesCancel(kit) }
     report.check("types") { pgTypes(s) }

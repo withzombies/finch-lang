@@ -78,7 +78,7 @@ func myOtherTypes(_ s: Settings) -> Result<Void, String> {
         same(one(db, "SELECT Vec_ToText(v) FROM spots")?, .text("[1.5,-2.25,3.75]"), "a written vector")?
         myStored(db, "JSON", [("'{\"a\":[1,\"é\"]}'", .text("{\"a\":[1,\"é\"]}"))])?
         _ = run(db, "CREATE TEMPORARY TABLE given (id INT AUTO_INCREMENT PRIMARY KEY, v TEXT)")?
-        let rows = done(db.query("INSERT INTO given (v) VALUES ($1), ($2) RETURNING id, v", params: [.text("a"), .nullValue]), "RETURNING")?
+        let rows = done(db.executeReturning("INSERT INTO given (v) VALUES ($1), ($2) RETURNING id, v", params: [.text("a"), .nullValue]), "RETURNING")?
         same(rows.rows.map { row in row.values }, [[.int(1), .text("a")], [.int(2), .nullValue]], "RETURNING")?
     } else {
         myStored(db, "JSON", [("'{\"b\": 1.50, \"a\": [true, null, \"é\"]}'", .text("{\"a\": [true, null, \"é\"], \"b\": 1.5}")), ("'null'", .text("null"))])?

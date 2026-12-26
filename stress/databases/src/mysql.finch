@@ -49,6 +49,12 @@ func checkMySql(_ report: Report, _ s: Settings) {
     }
     rowChecks(report, RowKit(label: "pool", dialect: .mysql, isPool: true, survivesCancel: true, slow: slow)) { .ok(kit.make(1)) }
     report.check("rows keep a session lock") { myRowsKeepLock(kit) }
+    report.check("read pool") {
+        let pool = mysql.MySqlReadPool.create(myConfig(s), maxConnections: 4)
+        readPool(done(kit.connect(), "connect")?, pool)?
+        pool.close()
+        return .ok(())
+    }
     pools(report, kit)
     sharedConnection(report, kit)
     report.check("pool transaction left open") {
@@ -64,7 +70,7 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("pool pings a connection that was idle") {
         pingsWhenIdle(kit.make(1).pingingAfterIdle(time.Duration.milliseconds(20)), session: kit.session()) { pool in kit.opened(pool) }
     }
-    report.check("driver kit") { kitPassed(connections.checkDriver(MyTested(server: mysql.MySqlServer.create(myConfig(s))))) }
+    report.check("driver kit") { kitPassed(connections.checkDriver(MyTested(server: mysql.MySqlServer.create(myConfig(s), readOnly: false)))) }
     report.check("types") { myTypes(s) }
     report.check("violations in German") {
         let db = done(kit.connect(), "connect")?

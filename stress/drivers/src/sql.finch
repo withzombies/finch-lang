@@ -104,13 +104,13 @@ func bench<DB: sql.SqlExecutor & Send>(_ db: DB, _ text: Statements, _ s: Settin
 
 func told(_ error: sql.SqlError) -> String { f"{error}" }
 
-func readOne<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements, _ id: Int) -> Result<Void, String> {
+func readOne<DB: sql.SqlReader>(_ db: DB, _ text: Statements, _ id: Int) -> Result<Void, String> {
     let item = sql.queryOne(db, text.one, params: [.int(id)], decodeRow: itemOf).mapError(told)?
     item.check(id)?
     return need(item.name == f"item-{id:08d}" && item.note == f"{id:032x}", "the texts of a row")
 }
 
-func readHundred<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements, _ first: Int) -> Result<Void, String> {
+func readHundred<DB: sql.SqlReader>(_ db: DB, _ text: Statements, _ first: Int) -> Result<Void, String> {
     let items = sql.queryAll(db, text.hundred, params: [.int(first)], decodeRow: itemOf)
         .mapError(told)?
     var id = first
@@ -121,7 +121,7 @@ func readHundred<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements, _ first: Int
     return need(items.count == 100, "rows")
 }
 
-func readAll<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements) -> Result<Void, String> {
+func readAll<DB: sql.SqlReader>(_ db: DB, _ text: Statements) -> Result<Void, String> {
     let count = db.withRows(text.all, params: [], mapError: told) { rows in
         var id = 0
         for row in rows {
@@ -141,7 +141,7 @@ func insert<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements, _ n: Int) -> Resu
 }
 
 // Every row is there once. The numbers start at 0.
-func stored<DB: sql.SqlExecutor>(_ db: DB, _ count: Int) -> Result<Void, String> {
+func stored<DB: sql.SqlReader>(_ db: DB, _ count: Int) -> Result<Void, String> {
     let (rows, sum) = sql.queryOne(db, "SELECT count(*) AS c, CAST(sum(n) AS CHAR(30)) AS s FROM sink") { row in
         .ok((row.int("c")?, row.text("s")?))
     }.mapError(told)?

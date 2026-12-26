@@ -41,7 +41,7 @@ impl connections.TestedDriver for PgTested {
     }
     func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> PgTested? {
         let config = self.server.config
-        return .some(PgTested(server: postgres.PostgresServer.create(config.withDialer(change(config.dialer)))))
+        return .some(PgTested(server: postgres.PostgresServer.create(config.withDialer(change(config.dialer)), readOnly: false)))
     }
 }
 
@@ -73,7 +73,7 @@ impl connections.TestedDriver for MyTested {
     }
     func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> MyTested? {
         let config = self.server.config
-        return .some(MyTested(server: mysql.MySqlServer.create(config.withDialer(change(config.dialer)))))
+        return .some(MyTested(server: mysql.MySqlServer.create(config.withDialer(change(config.dialer)), readOnly: false)))
     }
 }
 

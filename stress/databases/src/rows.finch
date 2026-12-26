@@ -321,31 +321,61 @@ func rowWrites<DB: sql.SqlExecutor>(_ db: DB, _ kit: RowKit, _ table: String) ->
             return .ok(1)
         }
     }
-    if kit.isPool {
-        let refused = stop(db)
-        same(refused.err().map(kind), .some("transaction"), f"the error of a write, {refused!r}")?
+    let isRefused = { (result: Result<Int, sql.SqlError>) -> Bool in result == .err(sql.onlyReads()) }
+    if kit.isPool || kit.dialect == .sqlite {
+        that(isRefused(stop(db)), "a write through withRows was not refused")?
         same(count()?, .int(0), "rows after a refused write")?
     } else {
         same(stop(db), .ok(1), "a write on a connection")?
         same(count()?, .int(100_000), "rows after a write that nobody read to the end")?
         _ = run(db, f"DELETE FROM {table}")?
     }
+    // SQLite refuses in a transaction too. The same connection goes on in both cases.
+    let stored = if kit.dialect == .sqlite { 1 } else { 100_001 }
+    let write = { (tx: DB) -> Result<Int, sql.SqlError> in
+        let first = stop(tx)
+        if kit.dialect == .sqlite && isRefused(first) { return .ok(1) }
+        return first
+    }
     let both = sql.withTransaction(db) { tx in
-        let first = stop(tx)?
-        // The same connection goes on, and the transaction is still open.
+        let first = write(tx)?
         _ = sql.exec(tx, f"INSERT INTO {table} VALUES (-1)")?
         return .ok(first)
     }
     same(both, .ok(1), "a write in a transaction")?
-    same(count()?, .int(100_001), "rows after the commit")?
+    same(count()?, .int(stored), "rows after the commit")?
     let undone: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
-        _ = stop(tx)?
+        _ = write(tx)?
         return .err(.decode("undo"))
     }
     same(undone, .err(.decode("undo")), "the error of the block")?
-    same(count()?, .int(100_001), "rows after a rollback")?
+    same(count()?, .int(stored), "rows after a rollback")?
+    if !returning.isEmpty {
+        let ids = db.executeReturning(insert, params: []).andThen { all in all.all { row in row.int("n") } }
+        same(ids.map { found in found.count }, .ok(100_000), "rows of executeReturning")?
+        same(count()?, .int(stored + 100_000), "rows after executeReturning")?
+    }
     _ = run(db, f"DROP TABLE {table}")?
     return alive(db, "writes")
+}
+
+/// A read pool answers many tasks and refuses every write, however it is sent.
+func readPool<DB: sql.SqlExecutor, Pool: sql.SqlReader>(_ db: DB, _ pool: Pool) -> Result<Void, String> {
+    _ = run(db, "DROP TABLE IF EXISTS only_read")?
+    _ = run(db, "CREATE TABLE only_read (n INT)")?
+    _ = run(db, "INSERT INTO only_read VALUES (7)")?
+    let answers = upTo(20).parMapOrdered(limit: 20) { n in echo(pool, n) }
+    same(answers, upTo(20).map { n in Result<Int, sql.SqlError>.ok(n) }, "answers of many tasks")?
+    for text in ["INSERT INTO only_read VALUES (8)", "UPDATE only_read SET n = 9", "DELETE FROM only_read", "DROP TABLE only_read"] {
+        for _ in 0..<3 {
+            same(pool.query(text, params: []), .err(sql.onlyReads()), f"query with {text}")?
+            let read: Result<Int, sql.SqlError> = pool.withRows(text, params: []) { _ in .ok(0) }
+            same(read, .err(sql.onlyReads()), f"withRows with {text}")?
+        }
+    }
+    same(one(pool, "SELECT n FROM only_read")?, .int(7), "the row")?
+    _ = run(db, "DROP TABLE only_read")?
+    return alive(pool, "refused writes")
 }
 
 /// Twenty requests stream from one handle and load more from another.

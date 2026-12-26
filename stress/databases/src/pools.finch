@@ -1,5 +1,5 @@
 // What a pool must do, and what one connection must do when several tasks
-// use it. The driver supplies the counters, which are not part of `SqlExecutor`.
+// use it. The driver supplies the counters, which are not part of `SqlReader`.
 
 import tasks
 import time
@@ -33,7 +33,7 @@ func expired<T: Debug>(_ result: Result<T, tasks.TimeoutError<sql.SqlError>>, _ 
 
 func millisSince(_ start: trace.Instant) -> Int { trace.Instant.now().elapsed(since: start).asMilliseconds() }
 
-func echo<DB: sql.SqlExecutor>(_ db: DB, _ n: Int) -> Result<Int, sql.SqlError> {
+func echo<DB: sql.SqlReader>(_ db: DB, _ n: Int) -> Result<Int, sql.SqlError> {
     sql.queryOne(db, "SELECT 0 + $1 AS n", params: [.int(n)]) { row in row.int("n") }
 }
 
