@@ -1,6 +1,6 @@
 # RFC 0045: Smaller traits that compose
 
-**Status:** Accepted by Ryan on 26 December 2026. Being built: numbers, order and the clock are done. *Today* describes the compiler at `e79c15fb` (26 December 2026). [RFC 0044 on collections](0044-collections.md) already decided `Lookup`, `Keyed`, `Indexed`, the literal traits, `Addable`, `Container`, and that one `impl` block may hold the methods of supertraits. This RFC covers every other trait, and corrects two points there.
+**Status:** Accepted by Ryan on 26 December 2026. All steps of the [plan](#plan) are built. *Today* describes the compiler at `e79c15fb` (26 December 2026). [RFC 0044 on collections](0044-collections.md) already decided `Lookup`, `Keyed`, `Indexed`, the literal traits, `Addable`, `Container`, and that one `impl` block may hold the methods of supertraits. This RFC covers every other trait, and corrects two points there.
 
 ## Summary
 

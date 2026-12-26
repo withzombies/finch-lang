@@ -1,6 +1,6 @@
 # RFC 0046: A method of a library type changes its value in place
 
-**Status:** Accepted by Ryan on 26 December 2026. Being built on the branch `wip/hand-over`: steps 1 to 4 of the [plan](#plan) are done. A prototype is on the branch `wip/updates-in-place` and must not land as it is. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
+**Status:** Accepted by Ryan on 26 December 2026. Steps 1 to 4 of the [plan](#plan) are built, steps 5 and 6 are not. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
 
 ## Summary
 
