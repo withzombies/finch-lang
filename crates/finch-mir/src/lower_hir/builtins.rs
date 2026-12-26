@@ -217,7 +217,11 @@ impl FnLowerer<'_, '_> {
             HasherFinishMethod => {
                 let class = self.ctx.ensure_hasher_class();
                 let hasher = self.b.save(value, MirType::Class(class), span);
-                let word = super::keys::finish_hash_word(&mut self.b, hasher, span);
+                // Without the keyed hash, a program could work out the seed.
+                let state = vec![Operand::Copy(Place::local(hasher).class_field(0))];
+                let word = self
+                    .b
+                    .runtime_value(RT_HASH_WORD, state, MirType::u64(), span);
                 let word = Rvalue::int_cast(64, true, Operand::move_local(word));
                 let hash = self.b.compute(MirType::i64(), word, span);
                 Some(Operand::move_local(hash))
@@ -333,8 +337,11 @@ impl FnLowerer<'_, '_> {
             Mutex => self.lower_mutex_init(args.first()?, span),
             Hasher => {
                 let class_id = self.ctx.ensure_hasher_class();
-                let seed = Operand::const_u64(0xcbf2_9ce4_8422_2325);
-                Some(self.allocate(class_id, vec![seed], span))
+                let zero = vec![Operand::const_u64(0)];
+                let start = self
+                    .b
+                    .runtime_value(RT_HASH_WORD, zero, MirType::u64(), span);
+                Some(self.allocate(class_id, vec![Operand::move_local(start)], span))
             }
             // The non-callable IDs also describe types, traits and methods
             // supplied by witnesses. Getting one here indicates a bad HIR call.

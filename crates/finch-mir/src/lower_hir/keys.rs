@@ -11,47 +11,10 @@ use finch_sema::updates::{Declarations, foreign_key};
 use finch_sema::{DefId, Ty, WellKnown};
 
 use super::LowerCtx;
-use crate::builder::MirBuilder;
 use crate::ir::{
-    BinaryOp, FuncId, LocalId, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue,
+    FuncId, LocalId, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue,
     TerminatorKind,
 };
-
-/// The SplitMix64 finalizer used by `Hasher.finish()`, before casting to Int.
-/// Set members use the same finalizer before combining their contributions.
-pub(super) fn finish_hash_word(b: &mut MirBuilder, hasher: LocalId, span: Span) -> LocalId {
-    let mut state = b.new_temp(MirType::u64(), None, span);
-    b.set(
-        state,
-        Operand::Copy(Place::local(hasher).class_field(0)),
-        span,
-    );
-    let mut binary = |op, lhs, rhs| b.compute(MirType::u64(), Rvalue::binary(op, lhs, rhs), span);
-    for (shift, multiplier) in [
-        (30, Some(0xbf58_476d_1ce4_e5b9)),
-        (27, Some(0x94d0_49bb_1331_11eb)),
-        (31, None),
-    ] {
-        let shifted = binary(
-            BinaryOp::Shr,
-            Operand::copy_local(state),
-            Operand::const_u64(shift),
-        );
-        state = binary(
-            BinaryOp::BitXor,
-            Operand::move_local(state),
-            Operand::move_local(shifted),
-        );
-        if let Some(multiplier) = multiplier {
-            state = binary(
-                BinaryOp::WrapMul,
-                Operand::move_local(state),
-                Operand::const_u64(multiplier),
-            );
-        }
-    }
-    state
-}
 
 fn empty(module: &MirModule, ty: &MirType) -> bool {
     match ty {

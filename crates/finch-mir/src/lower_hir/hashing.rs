@@ -1,14 +1,42 @@
-//! Hash values into a `Hasher`, a class with one 64-bit word of FNV-1a state.
+//! Hash values into a `Hasher`, a class with one 64-bit word of state.
+//!
+//! The state starts with a seed that nobody outside the process knows, and each
+//! word is mixed into all of its bits. Without that, somebody who chooses the
+//! keys of a dictionary could choose many that collide with every seed.
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{Ty, WellKnown};
 
 use super::LowerCtx;
-use super::keys::finish_hash_word;
 use super::types::OPT_SOME_TAG;
 use crate::builder::MirBuilder;
 use crate::ir::{BinaryOp, BlockId, LocalId, MirType, Operand, Place, Rvalue, UnaryOp};
+
+/// The step of SplitMix64. It keeps a state of zero from staying zero.
+const GOLDEN_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// One step of the generator SplitMix64. Every bit of the input changes about
+/// half of the result, and two inputs never give the same one.
+fn mix(b: &mut MirBuilder, input: LocalId, span: Span) -> LocalId {
+    let mut binary = |op, lhs, rhs| b.compute(MirType::u64(), Rvalue::binary(op, lhs, rhs), span);
+    let gamma = Operand::const_u64(GOLDEN_GAMMA);
+    let mut state = binary(BinaryOp::WrapAdd, Operand::move_local(input), gamma);
+    for (shift, factor) in [
+        (30, Some(0xbf58_476d_1ce4_e5b9)),
+        (27, Some(0x94d0_49bb_1331_11eb)),
+        (31, None),
+    ] {
+        let (whole, by) = (Operand::copy_local(state), Operand::const_u64(shift));
+        let high = Operand::move_local(binary(BinaryOp::Shr, whole, by));
+        state = binary(BinaryOp::BitXor, Operand::move_local(state), high);
+        if let Some(factor) = factor {
+            let factor = Operand::const_u64(factor);
+            state = binary(BinaryOp::WrapMul, Operand::move_local(state), factor);
+        }
+    }
+    state
+}
 
 impl LowerCtx<'_> {
     pub(super) fn hash_word(
@@ -20,11 +48,9 @@ impl LowerCtx<'_> {
     ) {
         let state = Place::local(hasher).class_field(0);
         let current = b.save(Operand::Copy(state.clone()), MirType::u64(), span);
-        let mixed = Rvalue::binary(BinaryOp::BitXor, Operand::move_local(current), word);
-        let mixed = b.compute(MirType::u64(), mixed, span);
-        let prime = Operand::const_u64(0x0000_0100_0000_01b3);
-        let next = Rvalue::binary(BinaryOp::WrapMul, Operand::move_local(mixed), prime);
-        let next = b.compute(MirType::u64(), next, span);
+        let input = Rvalue::binary(BinaryOp::BitXor, Operand::move_local(current), word);
+        let input = b.compute(MirType::u64(), input, span);
+        let next = mix(b, input, span);
         b.set(state, Operand::move_local(next), span);
     }
 
@@ -56,11 +82,9 @@ impl LowerCtx<'_> {
                 b.compute(MirType::u64(), bits, span)
             }
             Ty::String => {
-                let args = vec![
-                    value,
-                    Operand::const_u64(0x0706_0504_0302_0100),
-                    Operand::const_u64(0x0f0e_0d0c_0b0a_0908),
-                ];
+                // The secret state is the key for the text.
+                let state = Operand::Copy(Place::local(hasher).class_field(0));
+                let args = vec![value, state, Operand::const_u64(GOLDEN_GAMMA)];
                 b.runtime_value(symbols::RT_STRING_HASH, args, MirType::u64(), span)
             }
             Ty::Tuple(fields) => {
@@ -102,7 +126,7 @@ impl LowerCtx<'_> {
     }
 
     /// Hash the count and then the elements. A set's members have no stable
-    /// order. Give each the same starting state and add up the finished words.
+    /// order. Give each the same starting state and add up the final states.
     #[allow(clippy::too_many_arguments)]
     fn hash_elements(
         &mut self,
@@ -140,7 +164,7 @@ impl LowerCtx<'_> {
             let state = Operand::Copy(Place::local(hasher).class_field(0));
             b.set(Place::local(scratch).class_field(0), state, span);
             self.emit_hash_value(b, scratch, item, element, cancel, span);
-            let word = Operand::move_local(finish_hash_word(b, scratch, span));
+            let word = Operand::Copy(Place::local(scratch).class_field(0));
             let next = Rvalue::binary(BinaryOp::WrapAdd, Operand::copy_local(sum), word);
             b.assign(sum, next, span);
         } else {

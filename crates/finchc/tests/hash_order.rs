@@ -191,3 +191,71 @@ func passes() { #expect(true) }
         "only a failure needs the note: {errors}"
     );
 }
+
+/// Keys that would all collide if a word changed only the higher bits of the
+/// state of a hash, or if two changes could cancel out with every seed.
+#[test]
+fn chosen_keys_do_not_collide() {
+    let source = r#"
+import sync
+
+let compared = sync.Atomic(0)
+
+struct Number: Hashable {
+    let value: Int
+}
+
+impl Equatable for Number {
+    func equals(_ other: Number) -> Bool {
+        _ = compared.add(1)
+        return self.value == other.value
+    }
+}
+
+struct Digits: Hashable {
+    let values: [Int]
+}
+
+impl Equatable for Digits {
+    func equals(_ other: Digits) -> Bool {
+        _ = compared.add(1)
+        return self.values == other.values
+    }
+}
+
+func check(_ name: String, _ count: Int) {
+    let total = compared.read()
+    _ = compared.add(-total)
+    let steps = total / count
+    print(if steps < 40 { f"{name} ok" } else { f"{name} compared {steps} keys for each" })
+}
+
+func main() {
+    let count = 4096
+    var numbers = Set<Number>()
+    for n in 0..<count { numbers = numbers.inserting(Number(value: n << 48)) }
+    check("numbers", count)
+
+    // Each pair of words has its highest bits changed together, or not at all.
+    var digits = Set<Digits>()
+    for n in 0..<count {
+        var values: [Int] = []
+        for bit in 0..<12 {
+            let high = if (n >> bit) & 1 == 1 { Int.min } else { 0 }
+            values = values.appending(high).appending(high)
+        }
+        digits = digits.inserting(Digits(values: values))
+    }
+    check("digits", count)
+}
+"#;
+    let (_dir, program) = build_finch_profile("chosen", source, true);
+    for seed in [None, Some("0"), Some("1"), Some("2")] {
+        let out = run(&program, seed);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "numbers ok\ndigits ok\n",
+            "{out:?}"
+        );
+    }
+}
