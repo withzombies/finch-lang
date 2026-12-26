@@ -8,7 +8,8 @@ Those of a paused RFC stay in the RFC.
 
 ## RFC 0044: Collections with a purpose, beside small native ones
 
-- **141. Should the traits `Keyed`, `Indexed`, `KeyedLiteral`, `ListLiteral` and `Joinable` open `[]`, literals and `+` to every type, with fixed meanings?** I recommend yes. [The section](0044-collections.md#a-variant-replaces-its-native-type-without-other-changes) has the table.
+- **143. May an `impl` block also hold the methods of the supertraits?** I recommend yes. It makes splitting a trait free for the types that have both halves.
+- **141. Should the traits `Lookup`, `Keyed`, `Indexed`, `KeyedLiteral`, `ListLiteral` and `Addable` open `[]`, literals and `+` to every type, with fixed meanings?** I recommend yes. [The section](0044-collections.md#a-variant-replaces-its-native-type-without-other-changes) has the table.
 - **142. Should updates in place for methods of library types come first, with an RFC of their own?** I recommend yes.
 - **140. Should `DefaultDict` get `[]` after all, as an optional like every dictionary, with `value(for:)` for the default?** I recommend yes. It would change answer 131.
 - **136. Should all containers share one trait, `Container`, with `count()` to implement and the common methods as defaults, and no traits for changing or looking up?** I recommend yes. [The section](0044-collections.md#one-trait-for-all-of-them) has a program that runs today.
@@ -25,4 +26,4 @@ Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questi
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
-The next free number is 143.
+The next free number is 144.

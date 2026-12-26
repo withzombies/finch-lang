@@ -295,8 +295,10 @@ struct MyPersonalOrderedDefaultingDict<K: Hashable, V> {
     var count: Int { self.map.count }
 }
 
-impl<K: Hashable, V> Keyed for MyPersonalOrderedDefaultingDict<K, V> {
+impl<K: Hashable, V> Lookup for MyPersonalOrderedDefaultingDict<K, V> {
     func get(_ key: K) -> V? { self.map[key] ?? self.fallback }
+}
+impl<K: Hashable, V> Keyed for MyPersonalOrderedDefaultingDict<K, V> {
     func inserting(_ value: V, forKey key: K) -> Self { ... }
     func removing(_ key: K) -> Self { ... }
 }
@@ -313,21 +315,22 @@ What such a type can and cannot do today, tried on 26 December 2026:
 | `for (k, v) in rooms` | Works, with `Sequence` | |
 | `rooms.count`, `rooms.isEmpty` | Works, as a computed property | A trait cannot ask for a property yet (`E0100`), so generic code cannot read it |
 | `==`, `Debug`, `Encode` | Works, with their traits | |
-| `rooms["hall"]`, `rooms["hall"] = x` | Refused, `E0342` | The trait `Keyed` |
+| `rooms["hall"]`, `rooms["hall"] = x` | Refused, `E0342` | The traits `Lookup` and `Keyed` |
 | `waiting[0]`, `waiting[0] = x` | Refused, `E0342` | The trait `Indexed` |
 | `= ["hall": [1]]`, `= [:]`, `= [1, 2]` | Refused, `E0371` | The traits `KeyedLiteral` and `ListLiteral` |
-| `waiting += [3]` | Refused, `E0331` | The trait `Joinable` |
+| `waiting += [3]` | Refused, `E0331` | The trait `Addable` |
 | Growing a list under a key in place | Copies the list each time | See below |
 
 The traits:
 
 | Trait | A type writes | The compiler then accepts | The type also gets |
 | --- | --- | --- | --- |
-| `Keyed` | `get(_:) -> Value?`, `inserting(_:forKey:)`, `removing(_:)` | `x[key]`, `x[key] = v` | `containsKey`, `get(_:default:)`, `keys`, `values`, `merging` |
+| `Lookup` | `get(_:) -> Value?` | `x[key]` | `containsKey`, `get(_:default:)` |
+| `Keyed: Lookup` | `inserting(_:forKey:)`, `removing(_:)` | `x[key] = v` | `merging`, and with `Sequence` also `keys` and `values` |
 | `Indexed` | `item(at:) -> Item`, `replacing(at:with:)` | `x[i]`, `x[i] = v`, `x[i] += v` | `get(_:)`, `first`, `last` |
 | `KeyedLiteral` | `static from(entries:)` | `["a": 1]` and `[:]` where this type is expected | |
 | `ListLiteral` | `static from(items:)` | `[1, 2]` and `[]` where this type is expected | |
-| `Joinable` | `appending(contentsOf: Self)` | `a + b`, `a += b` | |
+| `Addable` | `adding(_: Self)` | `a + b`, `a += b` | |
 
 Rules:
 
@@ -338,6 +341,16 @@ Rules:
 5. **The native types implement the traits too,** so one function can take both. A program with that has been run: `Keyed` for `[K: V]` and for a type of its own.
 
 These traits replace the sentence above that there is none for changing or looking up. Each is there because a form of the language stands for it.
+
+**Small traits that build on each other.** Ryan likes traits that compose, so each one stands for a single ability, and a function asks for those it needs, as in `<D: Lookup & Container>`. Three splits follow, and each has been tried in a program:
+
+- **`Lookup` apart from `Keyed`.** Something can be read by key and not changed: settings, a layer of defaults over another one, a view of request headers. A `Layers<A, B>` of two `Lookup`s is one short type.
+- **`Addable` apart from `Additive`.** `Additive` asks for `+` and `-` together, which a list or a text cannot give. With `Additive: Addable`, every sign has one trait, `Joinable` is not needed, and one `total` adds distances, lists and texts.
+- **`Container` is `Sequence` with a size,** as described above.
+
+A trait is split only if a real type has one half without the other. `Equatable` and `Hashable`, or the reading and writing half of a codec, are at that point already.
+
+**The price** is one `impl` block for each trait, because a block cannot hold the methods of a supertrait (`E0275`). Question 143 would lift that: `impl Keyed for X` could then hold `get` too, and today's `impl Additive` with both methods still compiles after the split.
 
 **The speed is the hard part.** Setting `rooms["hall"] = (rooms["hall"] ?? []) + [2]` reads the list, changes it and stores it. For a native dictionary the compiler does this in place. For the type above it copies the list: 41, 48 and 66 million instructions for 2,000, 4,000 and 8,000 additions, against 38, 41 and 47. So the compiler has to hand the storage to the method, which is the third alternative [below](#rationale-and-alternatives). It then helps every type that a program defines, and `Deque` and the ordered types may need no native code at all. Without it a program is correct and slower. This needs its own RFC first.
 
@@ -424,7 +437,8 @@ Each step can land alone and updates the guide, the reference and the skill for 
 
 ## Unresolved questions
 
-- **141. Should the traits `Keyed`, `Indexed`, `KeyedLiteral`, `ListLiteral` and `Joinable` open `[]`, literals and `+` to every type, with the fixed meanings above?** I recommend yes.
+- **143. May an `impl` block also hold the methods of the supertraits?** I recommend yes. It makes splitting a trait free for the types that have both halves.
+- **141. Should the traits `Lookup`, `Keyed`, `Indexed`, `KeyedLiteral`, `ListLiteral` and `Addable` open `[]`, literals and `+` to every type, with the fixed meanings above?** I recommend yes.
 - **142. Should updates in place for methods of library types come first, with an RFC of their own?** I recommend yes. The variants could otherwise be slow or need native code.
 - **140. Should `DefaultDict` get `[]` after all, as an optional like every dictionary, with `value(for:)` for the default?** I recommend yes. It would change answer 131.
 - **136. Should all containers share one trait, `Container`, with `count()` to implement and the common methods as defaults, and no traits for changing or looking up?** I recommend yes.
