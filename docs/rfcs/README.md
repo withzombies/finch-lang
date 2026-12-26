@@ -3,7 +3,7 @@
 An RFC proposes a change and explains the choices. Each has a number, in the
 order in which they were written, and its file `NNNN-short-name.md` never moves.
 This page holds the state. **Open** RFCs wait for a decision or are being built.
-**Closed** RFCs are decided. The next free number is **0043**.
+**Closed** RFCs are decided. The next free number is **0044**.
 
 The first 18 arrived together on 19 December 2026, so 0001 to 0018 follow the
 alphabet. The numbers of [the questions](questions.md) are a separate series. The
@@ -25,6 +25,7 @@ right where an old RFC differs.
 | [0040 Exact decimals of a fixed size, and money that knows its currency](0040-decimal-and-money.md) | Implemented, except format codes, the money of a reader and database columns | `Decimal` (with `import decimal`) and the module `money` are on `main` since 25 December 2026. Literals were left out on the same day. The format codes `{x:.2f}` and `{x:,}` are not started. The money of a reader waits for the paused RFC above. Not checked on Linux x64. |
 | [0041 Arithmetic operators for number types of the library](0041-operators-for-library-types.md) | Implemented, except the mixed forms | On `main` since 25 December 2026. Four standard traits give `+`, `-`, `*`, `/` and `%` to structs, as `Comparable` gives `<`. Mixed forms such as `wait * 3` wait for another look. Not checked on Linux x64. |
 | [0042 Libraries are published with a git tag and chosen by version](0042-published-libraries.md) | Being built, stages 1 to 3 of 6 are on `main` | Ryan answered 113 to 122 on 26 December 2026 and said "go". Done: checked versions, `version`, `tag` and `branch` in `[sources]`, the check for a moved tag, choosing the highest release that libraries need, `finch publish` and withdrawn releases. Next: the check of the public API. Not checked on Linux or against a host. |
+| [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Proposed | An answer to [questions 123 to 126](questions.md). Nothing is built. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
