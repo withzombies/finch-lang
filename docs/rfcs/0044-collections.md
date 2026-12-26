@@ -1,6 +1,6 @@
 # RFC 0044: Collections with a purpose, beside small native ones
 
-**Status:** Accepted by Ryan on 26 December 2026, except how the hash seed is chosen in release programs (question 135). Nothing is built. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
+**Status:** Accepted by Ryan on 26 December 2026. Nothing is built. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
 
 ## Summary
 
@@ -217,7 +217,7 @@ They are internal. A program sees only the five types.
 
 1. **The seed changes the order.** Each table already stores its own seed. Only the place that supplies it changes, from a constant to a value of the program.
 2. **In a debug build and in tests** the seed is made from the program, its profile and its target. An edit or another profile gives another order. The same build gives the same order in each run, so a failure can be repeated, and the same source still gives the same binary.
-3. **In a release build** I recommend a random seed at each start, because only that also protects a server. This is question 135.
+3. **In a release build** the seed is random at each start, because only that also protects a server.
 4. **`FINCH_HASH_SEED=17`** fixes the seed for a run, to repeat a failure.
 5. **It holds for everything that shows the order:** loops, `keys()`, `values()`, `toArray()`, `Debug` and JSON. JSON is not sorted in secret. Who signs or compares the text uses `OrderedDict`.
 6. **All tables of one run share the seed.** The order can still differ between two equal dictionaries that were built in different ways, as today.
@@ -304,9 +304,7 @@ Each step can land alone and updates the guide, the reference and the skill for 
 
 ## Unresolved questions
 
-- **135. Should release programs draw a random seed at each start, while debug builds and tests keep one seed for each build?** I recommend yes. A seed for each build alone changes the order too, but anyone who has the program can read it.
-
-Ryan answered on 26 December 2026:
+None. Ryan answered on 26 December 2026:
 
 - **129,** the three types with named operations: yes.
 - **130,** removing `Queue`, `Stack`, `Counter`, `MultiMap` and `mem.RingBuffer`: yes.
@@ -314,6 +312,7 @@ Ryan answered on 26 December 2026:
 - **132,** ordered types: add `OrderedDict` and `OrderedSet` now. The native ones stay unordered, "and ideally the order would change slightly each build or between release and debug so no one can rely on it".
 - **133,** doubled functions of `iter` and `collections` stay only in `collections`: yes.
 - **134,** `filter` for sets, `min()` and `max()` for arrays: yes.
+- **135,** a random seed at each start of a release program, one seed for each build in debug and tests: yes.
 
 ## Future possibilities
 

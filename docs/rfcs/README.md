@@ -26,7 +26,7 @@ right where an old RFC differs.
 | [0041 Arithmetic operators for number types of the library](0041-operators-for-library-types.md) | Implemented, except the mixed forms | On `main` since 25 December 2026. Four standard traits give `+`, `-`, `*`, `/` and `%` to structs, as `Comparable` gives `<`. Mixed forms such as `wait * 3` wait for another look. Not checked on Linux x64. |
 | [0042 Libraries are published with a git tag and chosen by version](0042-published-libraries.md) | Being built, stages 1 to 3 of 6 are on `main` | Ryan answered 113 to 122 on 26 December 2026 and said "go". Done: checked versions, `version`, `tag` and `branch` in `[sources]`, the check for a moved tag, choosing the highest release that libraries need, `finch publish` and withdrawn releases. Next: the check of the public API. Not checked on Linux or against a host. |
 | [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Accepted | Accepted by Ryan on 26 December 2026. Nothing is built. `appending(contentsOf:)` stays. |
-| [0044 Collections with a purpose, beside small native ones](0044-collections.md) | Accepted, one question open | Accepted by Ryan on 26 December 2026. Nothing is built. [Question 135](questions.md) asks how release programs choose the order of dictionaries. |
+| [0044 Collections with a purpose, beside small native ones](0044-collections.md) | Accepted | Accepted by Ryan on 26 December 2026. Nothing is built. It follows the array operators above. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
