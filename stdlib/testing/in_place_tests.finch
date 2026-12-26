@@ -1,0 +1,57 @@
+struct Bag { let items: [Int]; let tag: Int = 0 }
+impl Bag {
+    func adding(_ n: Int) -> Bag { self.copy(items: self.items.appending(n)) }
+}
+
+func copied(_ body: () -> Void) -> Int {
+    let before: Int = rt_copied_items()
+    body()
+    return rt_copied_items() - before
+}
+
+func numbers(_ count: Int) -> [Int] {
+    var all: [Int] = []
+    for i in 0..<count { all = all.appending(i) }
+    return all
+}
+
+@Test
+func updatesInPlacePass() {
+    expectInPlace {
+        var bag = Bag(items: numbers(100))
+        for i in 0..<10 { bag = bag.adding(i) }
+        #expect(bag.items.count == 110)
+        var known = [1: "a"]
+        known[2] = "b"
+        known = known.removing(1)
+        #expect(known.count == 1)
+        var seen: Set<Int> = Set.from([1, 2])
+        seen = seen.inserting(3)
+        #expect(seen.count == 3)
+    }
+}
+
+@Test
+func growingDoesNotCount() {
+    #expect(copied { _ = numbers(5_000) } == 0)
+    #expect(copied { _ = numbers(50).map { n in n + 1 } } == 0)
+}
+
+@Test
+func eachKindOfCopyCountsTheItemsThatItKeeps() {
+    let kept = numbers(10)
+    #expect(copied { _ = kept.appending(1) } == 10)
+    #expect(copied { _ = kept.removingLast() } == 9)
+    #expect(copied { _ = kept.removing(at: 0) } == 9)
+    #expect(copied { _ = kept.replacing(at: 0, with: 7) } == 9)
+    #expect(copied { _ = kept.inserting(7, at: 3) } == 10)
+    #expect(copied { _ = kept + [1, 2] } == 10)
+    let known = [1: "a", 2: "b", 3: "c"]
+    #expect(copied { _ = known.inserting("d", forKey: 4) } == 3)
+    #expect(copied { _ = known.inserting("d", forKey: 1) } == 2)
+    #expect(copied { _ = known.removing(1) } == 2)
+    let seen: Set<Int> = Set.from([1, 2, 3])
+    #expect(copied { _ = seen.inserting(4) } == 3)
+    #expect(copied { _ = seen.inserting(3) } == 0)
+    #expect(kept.count == 10 && known.count == 3 && seen.count == 3)
+}

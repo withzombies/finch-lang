@@ -333,3 +333,46 @@ fn a_negative_duration_names_the_line_of_the_program() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "0ms\n");
     }
 }
+
+const EXPECTED_IN_PLACE: &str = r#"import process
+import testing
+
+func main() {
+    let kept = [1, 2, 3]
+    testing.expectInPlace {
+        var mine: [Int] = []
+        for i in 0..<100 { mine = mine.appending(i) }
+        precondition(mine.count == 100)
+    }
+    if process.args().contains("one") {
+        testing.expectInPlace { _ = [7: kept].inserting(kept, forKey: 7) }
+        testing.expectInPlace { _ = kept.removingLast().removingLast() }
+    }
+    testing.expectInPlace {
+        let more = kept.appending(4)
+        precondition(more.count == 4)
+    }
+    print("finished")
+}
+"#;
+
+#[test]
+fn a_copy_inside_expect_in_place_names_its_line_and_the_items() {
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("in_place", EXPECTED_IN_PLACE, release);
+        for (flag, items, line) in [("one", "2 items were", 13), ("none", "3 items were", 15)] {
+            let out = common::run_bounded(
+                Command::new(&bin).arg(flag).current_dir(dir.path()),
+                Duration::from_secs(10),
+            );
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                error.starts_with("finch runtime trap: ")
+                    && error.contains(&format!(".finch:{line}: {items} copied, because"))
+                    && !error.contains("stdlib/"),
+                "{flag} release={release}: {error}"
+            );
+            assert!(!out.status.success() && out.stdout.is_empty(), "{flag}");
+        }
+    }
+}

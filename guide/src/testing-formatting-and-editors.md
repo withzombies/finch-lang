@@ -256,6 +256,44 @@ test readsTheLastBird, unittests src/lib.finch (birds)
   signal: 6 (SIGABRT)
 ```
 
+### Updates in place
+
+An array, dictionary or set with one owner [changes in place](strings-and-collections.md).
+With a second owner its items are copied first. The result is the same, so a
+test for the result cannot tell. `testing.expectInPlace` can:
+
+```finch
+@Test import testing
+
+struct Deck { let cards: [Int]; let dealt: Int = 0 }
+impl Deck {
+    func dealing() -> Deck {
+        self.copy(cards: self.cards.removingLast(), dealt: self.dealt + 1)
+    }
+}
+
+@Test
+func dealingDoesNotCopy() {
+    testing.expectInPlace {
+        var deck = Deck(cards: [3, 1, 2])
+        deck = deck.dealing()
+        #expect(deck.cards == [3, 1])
+    }
+}
+```
+
+If the block copies, the test ends as with `testing.fail`, and the message has
+the number of items and the line:
+
+```text
+deck_tests.finch:12: 2 items were copied, because the old collection has another owner
+```
+
+Growing an array, building a new one and copying text do not count. Start no
+tasks in the block, since the count belongs to one task. Declare the variable inside the block. A
+variable from outside belongs to the block and its function together, and an
+update of it can copy.
+
 ### Running tests with different arguments
 
 Put the rows in `@Test(arguments: [...])`. Write one expression per

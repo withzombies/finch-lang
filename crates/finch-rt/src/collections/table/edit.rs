@@ -13,6 +13,7 @@ use crate::arc::header::{
     admits_child, keep_mode, rt_rc_dec, share_child, try_edit_unique_cow_buffer,
 };
 use crate::collections::array::{ElemOps, with_aligned_temp};
+use crate::collections::copies;
 use crate::collections::elem::{self, Transfer};
 
 /// How many times larger than needed a table must be to get rid of it. The
@@ -211,6 +212,9 @@ impl<O: TableOps> Table<O> {
             };
             let next = self.resized(room, how);
             next.add(entry, Transfer::Copy);
+            if !unique {
+                copies::record(self.len());
+            }
             if unique {
                 keep_mode(self.buf, next.buf);
                 free_storage::<O>(self.buf.cast());
@@ -294,6 +298,7 @@ impl<O: TableOps> Table<O> {
             let rest = if last {
                 EMPTY_BUFFER_HANDLE
             } else if let Some(cap) = self.sparse(self.len() - 1) {
+                copies::record(self.len() - 1);
                 let next = self.sibling(cap);
                 self.all(|slot, entry| {
                     if slot != found {
@@ -396,6 +401,7 @@ pub(crate) fn duplicate<O: TableOps>(table: &Table<O>, except: Option<usize>) ->
         if let Some(slot) = except {
             next.close_gap(slot);
         }
+        copies::record((*next.buf).len);
     }
     next
 }

@@ -35,6 +35,9 @@ walk through complete tasks and explain how to choose between modules.
 - [`log`](log.md) — Emit structured events with levels, attributes and custom sinks.
 - [`trace`](trace.md) — Track an operation across tasks and propagate its span context.
 
+## Tests
+
+
 ## Files and processes
 
 - [`path`](path.md) — Join path components and inspect file names without touching the disk.

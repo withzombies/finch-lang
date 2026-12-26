@@ -5,6 +5,7 @@ pub mod array;
 pub mod array_edit;
 pub mod array_par;
 mod buffer;
+pub mod copies;
 pub mod dict;
 pub(crate) mod elem;
 pub mod keys;

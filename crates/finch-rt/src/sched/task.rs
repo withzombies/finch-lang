@@ -12,7 +12,7 @@
 
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_void;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::sched::context::{CpuContext, TaskEntryFn};
@@ -84,6 +84,9 @@ pub struct Task {
     pub(crate) nesting: AtomicU32,
     /// The test case that it belongs to, inherited at launch. Zero for none.
     pub(crate) test_case: AtomicU64,
+    /// Items that it copied because a buffer had a second owner, for
+    /// [`crate::collections::copies`]. Only the task itself uses it.
+    pub(crate) copied_items: AtomicI64,
     /// Its parent wants it on the same worker. See [`Seat::Near`].
     pub(super) near: bool,
     /// When it ran lately, for its worker only. See [`super::worker::spread::Runs`].
@@ -185,6 +188,7 @@ impl Task {
             sync_registration: Default::default(),
             bindings: Mutex::new(crate::scope::context::Snapshot::capture()),
             nesting: AtomicU32::new(crate::scope::nesting::below_current()),
+            copied_items: AtomicI64::new(0),
             deadline: Mutex::new(crate::scope::deadline::snapshot()),
             test_case: AtomicU64::new(crate::test_case::of_current_task()),
             near,

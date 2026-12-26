@@ -1,0 +1,40 @@
+// Check that an update changes an array, dictionary or set where it is, and
+// does not copy it first.
+
+// ```finch
+// import testing
+//
+// struct Deck { let cards: [Int]; let dealt: Int = 0 }
+// impl Deck {
+//     func dealing() -> Deck {
+//         self.copy(cards: self.cards.removingLast(), dealt: self.dealt + 1)
+//     }
+// }
+// func main() {
+//     testing.expectInPlace {
+//         var deck = Deck(cards: [3, 1, 2])
+//         deck = deck.dealing()
+//         precondition(deck.cards == [3, 1])
+//     }
+// }
+// ```
+
+/// Runs `body` and fails the test, as `fail` does, if it copied items of an array, a
+/// dictionary or a set because a second owner held them too. The message has
+/// the number of items and the line of this call.
+///
+/// Growing an array does not count, and neither does building a new one, such
+/// as with `map`. Text does not count. Start no tasks in `body`: what they
+/// copy counts only if they happen to run on the stack of this one.
+///
+/// Declare the variable that you update inside `body`. A variable from outside
+/// belongs to `body` and its function together, and Finch may copy it.
+pub func expectInPlace(_ body: () -> Void) {
+    let before: Int = rt_copied_items()
+    body()
+    let items = rt_copied_items() - before
+    if items > 0 {
+        let what = if items == 1 { "item was" } else { "items were" }
+        fail(f"{items} {what} copied, because the old collection has another owner")
+    }
+}

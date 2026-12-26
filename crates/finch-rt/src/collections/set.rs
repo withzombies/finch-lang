@@ -8,6 +8,7 @@
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, TypeDesc, buffer_len};
 
 use super::array::{ElemOps, ElementOwnership, array_elem_ops_copy, array_elem_ops_string};
+use super::copies;
 use super::elem::Transfer;
 use super::keys::{rt_key_eq_i64, rt_key_eq_string, rt_key_hash_i64, rt_key_hash_string};
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
@@ -337,6 +338,9 @@ pub unsafe extern "C" fn rt_set_subtracting(
             return lhs;
         }
         let rest = select([[lhs, rhs]], false);
+        if buffer_len(rhs) <= buffer_len(lhs) {
+            copies::record(buffer_len(rest));
+        }
         rt_rc_dec(lhs.cast());
         rest
     }
@@ -366,6 +370,7 @@ pub unsafe extern "C" fn rt_set_symmetric_difference(
             }));
         }
         let out = select([[lhs, rhs], [rhs, lhs]], false);
+        copies::record(buffer_len(out));
         rt_rc_dec(lhs.cast());
         out
     }

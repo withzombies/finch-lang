@@ -55,6 +55,7 @@ macro_rules! returns {
 
 #[test]
 fn every_native_builtin_links_with_its_declared_c_signature() {
+    use finch_rt::collections::copies::rt_copied_items;
     use finch_rt::io::address::*;
     use finch_rt::io::resolver::*;
     use finch_rt::scope::signals::rt_signal_unregister;
@@ -107,7 +108,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, u8) -> Owned; rt_hex_encode);
     verify!((Borrow, BufferOut, IntOut) -> Void; rt_hex_decode);
     verify!(() -> i64; rt_keep_begin, rt_keep_end);
-    verify!(() -> i64; rt_task_cores, rt_task_key, rt_task_nested_update, rt_task_remaining_ms);
+    verify!(() -> i64; rt_task_cores, rt_task_key, rt_task_nested_update, rt_task_remaining_ms, rt_copied_items);
     verify!((i64) -> u8; rt_signal_unregister, rt_task_pop, rt_text_valid_scalar);
     verify!((Borrow, i64, u8, u8, BufferOut, IntOut, IntOut, IntOut) -> Void; rt_text_decode);
     verify!((Borrow, BufferOut, IntOut, IntOut, IntOut) -> Void; rt_text_decode_utf16, rt_text_decode_utf32);

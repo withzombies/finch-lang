@@ -49,3 +49,41 @@ func aFailureFitsWhereAValueIsNeeded() {
     let count = words["tea"] ?? testing.fail("no tea")
     #expect(count == 3)
 }
+
+// Go counts the allocations of a function that a test passes. This counts the
+// items that were copied, and a new array is no copy.
+// https://github.com/golang/go/blob/9affd0ffedd88def8409d99a04ac54a53fec1dc1/src/testing/allocs_test.go#L23
+@Test
+func aFunctionThatOnlyAllocatesPasses() {
+    testing.expectInPlace { #expect([1, 2, 3].map { n in n * 2 } == [2, 4, 6]) }
+    testing.expectInPlace {}
+}
+
+// Rust changes the value in place if the `Arc` is the only one. A copy that
+// was changed before has its own storage.
+// https://github.com/rust-lang/rust/blob/087137af9877bea8fb2762d1d50d3930e220acb5/library/alloctests/tests/sync.rs#L246
+@Test
+func theOnlyOwnerChangesItsValueInPlace() {
+    let first = [75]
+    let second = first.appending(76)
+    testing.expectInPlace {
+        var own = second.map { n in n }
+        own[0] += 1
+        own = own.appending(7)
+        #expect(own == [76, 76, 7])
+    }
+    #expect(first == [75] && second == [75, 76])
+}
+
+// Immer updates a vector that is moved in without a copy. In Finch the
+// assignment to the same variable does that.
+// https://github.com/arximboldi/immer/blob/7218dfcd93cfa58cdfbf03e6149eb9eef40f7114/test/vector/generic.ipp#L517
+@Test
+func aVectorThatIsGivenAwayIsUpdatedInPlace() {
+    testing.expectInPlace {
+        var v: [Int] = []
+        for i in 0..<666 { v = v.appending(i) }
+        for i in 0..<666 { v = v.replacing(at: i, with: v[i] + 1) }
+        #expect(v[0] == 1 && v[665] == 666)
+    }
+}

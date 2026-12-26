@@ -2,8 +2,8 @@
 
 The 55 importable modules and the prelude each have three test groups
 inspired by three different projects. `sync` has three more for its cache,
-and `http` has seven more for forms with files and for ranges. The 178 groups draw on 78
-upstream repositories. The tables follow the [API index](../../../guide/src/api/index.md).
+`testing` three more for updates in place, and `http` has seven more for forms
+with files and for ranges. The 181 groups draw on 79 upstream repositories. The tables follow the [API index](../../../guide/src/api/index.md).
 Open a module to see its Finch assertions and the exact upstream test
 file, revision and line above each `@Test`. The projects in a row appear
 in test order.
@@ -92,6 +92,11 @@ also compare generated inputs against independent implementations.
 | [`log`](log.finch) | Go, CPython, zap | Sibling attributes, log levels, independent sinks |
 | [`trace`](trace.finch) | OpenTelemetry Go, OpenTelemetry Python, tracing | Flags and IDs, event snapshots, restoring parent spans |
 
+## Tests
+
+| Finch tests | Upstream projects | What the tests cover |
+| --- | --- | --- |
+
 ## Files and processes
 
 | Finch tests | Upstream projects | What the tests cover |
@@ -99,7 +104,7 @@ also compare generated inputs against independent implementations.
 | [`path`](path.finch) | Go, CPython, Rust | Root boundaries, relative paths, file extensions |
 | [`fs`](fs.finch) | Go, CPython, .NET | Replacement, recursive copies, file and directory conflicts |
 | [`tempfile`](tempfile.finch) | Go, CPython, tempfile | Unique names, repeated cleanup, persistence |
-| [`testing`](testing.finch) | Swift Testing, Testify, pytest | Reading a required value once, a `Result` without an error, a failure in place of a value |
+| [`testing`](testing.finch) | Swift Testing, Testify, pytest, Go, Rust, immer | Reading a required value once, a `Result` without an error, a failure in place of a value, new storage, the only owner, updates of a value that is given away |
 | [`watch`](watch.finch) | fsnotify, notify, watchdog | Closed subscriptions, rename flags, pending events |
 | [`process`](process.finch) | Go, CPython, Rust | Binary stdin, stderr and exit status, embedded NULs |
 | [`shlex`](shlex.finch) | CPython, Ruby, mvdan/sh | Empty words, quote error offsets, literal arguments |

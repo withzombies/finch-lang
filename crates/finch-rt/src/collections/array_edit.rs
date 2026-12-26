@@ -12,6 +12,7 @@ use super::array::{
     ArrayMeta, ElemOps, alloc_array_buffer, array_elem_ptr, copy_range, copy_slots, enlarge,
     extend, next_growth_cap, read_array_meta, shared_cow_push_cap, with_aligned_temp,
 };
+use super::copies;
 use super::elem::{self, Transfer, release, transfer};
 use crate::arc::header::{
     admits_child, rt_rc_dec, rt_rc_inc, share_child, try_edit_unique_cow_buffer,
@@ -101,6 +102,7 @@ unsafe fn copy_with(
         copy_slots(buf, meta, 0..index, next, 0);
         copy_slots(buf, meta, rest..len, next, index + 1);
         (*next).len = index + 1 + (len - rest);
+        copies::record(index + (len - rest));
         rt_rc_dec(buf.cast::<ObjHeader>());
     }
 }
@@ -210,6 +212,7 @@ unsafe fn join(
         copy_slots(buf, meta, 0..len, next, 0);
         copy_slots(more, added, 0..count, next, len);
         (*next).len = needed;
+        copies::record(len);
         rt_rc_dec(buf.cast::<ObjHeader>());
         next
     }
@@ -384,6 +387,7 @@ pub unsafe extern "C" fn rt_array_pop(
         } else {
             transfer(&meta.ops, slot, out_elem, 1, Transfer::Copy);
             *buf_inout = copy_range(buf, &meta, 0..last);
+            copies::record(last);
             rt_rc_dec(buf.cast::<ObjHeader>());
         }
     }
@@ -425,6 +429,7 @@ pub unsafe extern "C" fn rt_array_remove(
             copy_slots(buf, &meta, 0..index, next, 0);
             copy_slots(buf, &meta, index + 1..len, next, index);
             (*next).len = last;
+            copies::record(last);
             next
         };
         rt_rc_dec(buf.cast::<ObjHeader>());

@@ -67,7 +67,7 @@ pub const NAMES_PROGRAM: [&str; 4] = [
     "stdlib/sync/",
     "stdlib/tasks/tasks.finch",
     "stdlib/time/duration.finch",
-    "stdlib/testing/testing.finch",
+    "stdlib/testing/",
 ];
 /// Tasks wait here for a key, of a `Cache` and of a `ConcurrentMap`. A mutex in
 /// these files is locked twice only by a closure that needs the key it is
