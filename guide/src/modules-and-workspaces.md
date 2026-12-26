@@ -325,6 +325,58 @@ The copies are in `~/.finch/sources`, one folder for each hash, and all
 projects share them. You can delete that folder. The next build downloads what
 it needs.
 
+## Publishing a library
+
+A release is a tag of the repository, so there is nothing to upload and no
+account. Write the version once, in the `finch.toml` at the root:
+
+```toml
+[package]
+name = "feathers"
+version = "0.2.0"
+```
+
+A workspace writes it as `version` in `[workspace]`. Commit, and then:
+
+```sh
+finch publish --check    # only the checks
+finch publish            # the checks, then the tag v0.2.0 in this repository
+git push origin v0.2.0   # or: finch publish --push
+```
+
+`finch publish` checks the commit the way a user will get it:
+
+- The work tree has no changes, so the commit has everything.
+- The version is higher than every release that the commit comes after, and
+  its tag exists neither here nor at `origin`.
+- No entry of `[sources]` names a `branch`. A branch is for the time before a
+  release, when you change a library and what it needs together. The
+  `finch.lock` of a library does not count for its users, so each of them
+  would get another commit. The message has the line to write instead.
+- `finch.lock` has an entry for everything that `finch.toml` names.
+- The files of the commit are written into an empty folder, as `finch fetch`
+  does it for a user: without what git ignores, without `finch.local.toml`,
+  and without symbolic links, submodules and files of Git LFS, each of which
+  is an error here. `finch build`, `finch test` and `finch lint` run there
+  with `--offline`.
+
+```text
+error: `finch build` fails for the files of the commit, as a user gets them
+  = note: they were checked in an empty folder, without the files that git ignores and without finch.local.toml
+```
+
+**A release is never changed.** Whoever has it in a `finch.lock` gets an
+error if its tag moves. To take a release back, publish the next one and name
+the bad one in its root `finch.toml`:
+
+```toml
+[release]
+withdrawn = ["0.2.0"]   # it lost data when a file was empty
+```
+
+`finch add` and `finch update` then do not choose it again. A project that
+uses it keeps building, and `finch update` tells its owner.
+
 ## Files in the program
 
 A program can carry its styles, pictures, templates or SQL files, so that you copy one file to a

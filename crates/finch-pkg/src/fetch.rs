@@ -33,6 +33,8 @@ pub(crate) struct Chosen {
     pub(crate) rev: String,
     /// A newer release that was not taken, because it may break the program.
     pub(crate) beyond: Option<Version>,
+    /// Whether the authors took this release back, and nothing else fits.
+    pub(crate) withdrawn: bool,
 }
 
 /// The branches and tags of a repository, as `git ls-remote` lists them.
@@ -79,6 +81,11 @@ impl Refs {
         let tags = tags.filter_map(|(_, name)| name.strip_prefix("refs/tags/"));
         tags.filter_map(Version::of_tag)
             .filter(|version| !version.is_pre())
+    }
+
+    /// The newest release that is not for testing.
+    pub(crate) fn newest_release(&self) -> Option<Version> {
+        self.releases().max()
     }
 
     /// The commit that `asked` is today.
@@ -140,10 +147,21 @@ pub(crate) fn choose(
             asked,
             rev: rev.clone(),
             beyond: None,
+            withdrawn: false,
         });
     }
     let refs = Refs::ask(spec)?;
-    let newest = |fits: &dyn Fn(&Version) -> bool| refs.releases().filter(|v| fits(v)).max();
+    // The newest release says which earlier ones its authors took back.
+    let taken_back = match refs.newest_release() {
+        Some(top) if *pick == Pick::Newest => {
+            withdrawn(spec, &refs.commit(&Asked::Version(top.to_string()))?)?
+        }
+        _ => Vec::new(),
+    };
+    let newest = |fits: &dyn Fn(&Version) -> bool| {
+        let left = refs.releases().filter(|v| !taken_back.contains(v));
+        left.filter(|v| fits(v)).max()
+    };
     let asked = match (pick, current) {
         (Pick::Tag(tag), _) => match Version::of_tag(tag) {
             Some(version) => Asked::Version(version.to_string()),
@@ -175,7 +193,42 @@ pub(crate) fn choose(
         let newest = newest(&|_| true)?;
         (newest > taken).then_some(newest)
     });
-    Ok(Chosen { asked, rev, beyond })
+    let withdrawn = asked.version().is_some_and(|v| taken_back.contains(&v));
+    Ok(Chosen {
+        asked,
+        rev,
+        beyond,
+        withdrawn,
+    })
+}
+
+/// The releases that `[release] withdrawn` names in the `finch.toml` at the
+/// root of a commit. A commit without such a list takes nothing back.
+fn withdrawn(spec: &SourceSpec, rev: &str) -> Result<Vec<Version>, String> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        release: Option<Release>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Release {
+        #[serde(default)]
+        withdrawn: Vec<String>,
+    }
+    let nowhere = tempfile::tempdir().map_err(|e| format!("cannot make a folder: {e}"))?;
+    let repository = nowhere.path().join("git");
+    download(&repository, spec, rev)?;
+    let mut show = git(&repository);
+    show.args(["show", &format!("{rev}:finch.toml")]);
+    let Ok(text) = run(show) else {
+        return Ok(Vec::new());
+    };
+    let manifest = toml::from_str::<Manifest>(&String::from_utf8_lossy(&text)).ok();
+    let listed = manifest.and_then(|m| m.release).map(|r| r.withdrawn);
+    let versions = listed.unwrap_or_default();
+    Ok(versions
+        .iter()
+        .filter_map(|v| Version::parse(v).ok())
+        .collect())
 }
 
 /// The newest commit of the main branch.
@@ -194,8 +247,21 @@ pub(crate) struct LeftOut {
 }
 
 impl LeftOut {
+    /// What is missing in the whole repository, such as `symbolic links (2)`.
+    pub(crate) fn parts(&self) -> Option<String> {
+        self.parts_in(Path::new(""))
+    }
+
     /// One sentence about what is missing in one folder of the repository.
     pub(crate) fn sentence(&self, folder: &Path) -> Option<String> {
+        self.parts_in(folder).map(|parts| {
+            format!(
+                "Finch does not copy these parts of the package: {parts}. If it needs them, it does not work"
+            )
+        })
+    }
+
+    fn parts_in(&self, folder: &Path) -> Option<String> {
         let parts: Vec<String> = [
             (&self.links, "symbolic links"),
             (&self.submodules, "submodules"),
@@ -210,12 +276,7 @@ impl LeftOut {
             (count > 0).then(|| format!("{what} ({count})"))
         })
         .collect();
-        (!parts.is_empty()).then(|| {
-            format!(
-                "Finch does not copy these parts of the package: {}. If it needs them, it does not work",
-                parts.join(", ")
-            )
-        })
+        (!parts.is_empty()).then(|| parts.join(", "))
     }
 }
 
@@ -275,7 +336,7 @@ pub(crate) fn fetch(
 }
 
 /// `git` without what a surrounding hook or script may have set for its own repository.
-fn git(repository: &Path) -> Command {
+pub(crate) fn plain_git() -> Command {
     let mut command = Command::new("git");
     for name in [
         "GIT_DIR",
@@ -289,6 +350,12 @@ fn git(repository: &Path) -> Command {
         command.env_remove(name);
     }
     command
+}
+
+/// `git` on a repository that Finch made for a download.
+fn git(repository: &Path) -> Command {
+    let mut command = plain_git();
+    command
         .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .arg("--git-dir")
@@ -298,7 +365,7 @@ fn git(repository: &Path) -> Command {
 }
 
 /// Runs `git` to its end and answers with what it wrote.
-fn run(mut command: Command) -> Result<Vec<u8>, String> {
+pub(crate) fn run(mut command: Command) -> Result<Vec<u8>, String> {
     // Git asks for passwords on the terminal itself, not here.
     let output = command
         .stdin(Stdio::null())
@@ -386,7 +453,11 @@ struct Entry {
 /// `x` program, `l` link, `s` submodule), the length of the path and of the
 /// contents, each as eight bytes with the lowest first, the path and the
 /// contents. Those of a link are its target, those of a submodule its commit.
-fn write_files(repository: &Path, rev: &str, folder: &Path) -> Result<(String, LeftOut), String> {
+pub(crate) fn write_files(
+    repository: &Path,
+    rev: &str,
+    folder: &Path,
+) -> Result<(String, LeftOut), String> {
     let mut list = git(repository);
     list.args(["ls-tree", "-r", "-z", "--full-tree", rev]);
     let mut entries = parse_tree(&run(list)?)?;

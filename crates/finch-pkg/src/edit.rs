@@ -41,7 +41,7 @@ pub struct UpdateArgs {
     pub manifest_path: Option<PathBuf>,
 }
 
-fn failed(reason: impl Into<String>) -> AppError {
+pub(crate) fn failed(reason: impl Into<String>) -> AppError {
     WorkspaceError::from(SourceError::Failed(reason.into())).into()
 }
 
@@ -322,6 +322,12 @@ pub(crate) fn update(
         let beyond = chosen.beyond.as_ref().map_or_else(String::new, |newer| {
             format!(". {newer} may break the program, and `--breaking` takes it")
         });
+        if chosen.withdrawn {
+            eprintln!(
+                "warning: the authors of {name} have withdrawn {}, and there is no newer release that fits",
+                chosen.asked
+            );
+        }
         if chosen.asked != spec.asked {
             let (old, new) = (&spec.asked, &chosen.asked);
             changes.push(format!("     Updated {name} from {old} to {new}{beyond}"));

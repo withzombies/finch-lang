@@ -1389,3 +1389,210 @@ fn a_version_is_checked_and_a_workspace_has_one() {
     world.write("app/finch.toml", &members.replace("0.4.0", "four"));
     world.fails(&["check"], &["`four` is not a version"]);
 }
+
+impl World {
+    #[track_caller]
+    fn ok_in(&self, folder: &str, args: &[&str]) -> String {
+        let output = self.run(env!("CARGO_BIN_EXE_finch"), folder, args);
+        assert!(output.status.success(), "{args:?}: {}", text(&output));
+        text(&output)
+    }
+
+    #[track_caller]
+    fn fails_in(&self, folder: &str, args: &[&str], parts: &[&str]) {
+        let output = self.run(env!("CARGO_BIN_EXE_finch"), folder, args);
+        let text = text(&output);
+        assert!(!output.status.success(), "{args:?}: {text}");
+        for part in parts {
+            assert!(text.contains(part), "{args:?}: no {part:?} in\n{text}");
+        }
+    }
+
+    fn set_version(&self, folder: &str, version: &str, rest: &str) {
+        let manifest = format!("[package]\nname = \"{folder}\"\nversion = \"{version}\"\n{rest}");
+        self.write(&format!("{folder}/finch.toml"), &manifest);
+    }
+}
+
+#[test]
+fn publish_checks_the_commit_and_makes_the_tag() {
+    let world = World::new();
+    world.package("feathers", "", PLUME);
+    world.write(
+        "feathers/.gitignore",
+        "target/\n.finch-cache/\nsrc/more.finch\n",
+    );
+    let first = world.commit("feathers");
+    let tags = || world.git("feathers", &["tag", "--list"]);
+
+    // Looking makes no tag.
+    let told = world.ok_in("feathers", &["publish", "--check"]);
+    assert!(
+        told.contains("Checked 0.1.0. `finch publish` makes the tag v0.1.0"),
+        "{told}"
+    );
+    assert_eq!(tags(), "");
+
+    world.write("feathers/notes", "x");
+    world.fails_in(
+        "feathers",
+        &["publish"],
+        &["changes that are not committed", "?? notes"],
+    );
+    fs::remove_file(world.path("feathers/notes")).unwrap();
+
+    let told = world.ok_in("feathers", &["publish"]);
+    assert!(
+        told.contains("Tagged v0.1.0") && told.contains("can use 0.1.0"),
+        "{told}"
+    );
+    assert_eq!(tags(), "v0.1.0");
+    assert_eq!(
+        world.git("feathers", &["rev-parse", "v0.1.0^{commit}"]),
+        first
+    );
+    assert_eq!(world.git("feathers", &["cat-file", "-t", "v0.1.0"]), "tag");
+    // A user gets it by its version.
+    world.package(
+        "app",
+        "",
+        "import feathers\nfunc main() { print(feathers.plume()) }\n",
+    );
+    world.ok(&["add", "feathers", "--git", &world.address("feathers")]);
+    assert!(world.manifest().contains("version = \"0.1.0\"\n"));
+
+    // A release is never changed, and the next one is higher.
+    world.fails_in(
+        "feathers",
+        &["publish"],
+        &["the tag v0.1.0 exists in this repository"],
+    );
+    world.set_version("feathers", "0.0.9", "");
+    world.commit("feathers");
+    let lower = "0.0.9 is not higher than 0.1.0, a release that this commit comes after";
+    world.fails_in("feathers", &["publish"], &[lower]);
+    world.set_version("feathers", "banana", "");
+    world.commit("feathers");
+    world.fails_in("feathers", &["publish"], &["`banana` is not a version"]);
+
+    // What a user would not get is an error here.
+    world.set_version("feathers", "0.2.0", "");
+    std::os::unix::fs::symlink("lib.finch", world.path("feathers/src/link.finch")).unwrap();
+    world.commit("feathers");
+    world.fails_in(
+        "feathers",
+        &["publish"],
+        &["does not copy for the users of a library: symbolic links (1)"],
+    );
+    fs::remove_file(world.path("feathers/src/link.finch")).unwrap();
+    // It builds here, with a file that git ignores.
+    world.write("feathers/src/more.finch", "pub func more() -> Int { 1 }\n");
+    world.write(
+        "feathers/src/lib.finch",
+        &format!("{PLUME}pub func both() -> Int {{ more() }}\n"),
+    );
+    world.commit("feathers");
+    world.ok_in("feathers", &["check"]);
+    world.fails_in(
+        "feathers",
+        &["publish"],
+        &["`finch build` fails for the files of the commit, as a user gets them"],
+    );
+    assert_eq!(tags(), "v0.1.0");
+}
+
+#[test]
+fn a_published_library_names_no_branch_and_push_sends_the_tag() {
+    let world = World::new();
+    world.release("feathers", "0.1.0", PLUME);
+    let git = world.address("feathers");
+    let sing = "import feathers\npub func sing() -> String { feathers.plume() }\n";
+    let rest = format!(
+        "[dependencies]\nfeathers = {{ from = \"feathers\" }}\n[sources.feathers]\ngit = \"{git}\"\nbranch = \"main\"\n"
+    );
+    world.package("sparrow", &rest, sing);
+    world.write("sparrow/.gitignore", "target/\n.finch-cache/\n");
+    world.ok_in("sparrow", &["fetch"]);
+    world.ok_in("sparrow", &["check"]);
+    world.commit("sparrow");
+    world.fails_in(
+        "sparrow",
+        &["publish"],
+        &[
+            "`[sources.feathers]` names the branch main, which is another commit for each user",
+            "Write version = \"0.1.0\" in its place",
+        ],
+    );
+    let manifest = fs::read_to_string(world.path("sparrow/finch.toml")).unwrap();
+    world.write(
+        "sparrow/finch.toml",
+        &manifest.replace("branch = \"main\"", "version = \"0.1.0\""),
+    );
+    world.commit("sparrow");
+    world.fails_in(
+        "sparrow",
+        &["publish"],
+        &["finch.lock has no entry for `feathers` at 0.1.0"],
+    );
+    world.ok_in("sparrow", &["fetch"]);
+    world.commit("sparrow");
+
+    world.fails_in("sparrow", &["publish", "--push"], &["no remote `origin`"]);
+    world.git(".", &["init", "-q", "--bare", "origin.git"]);
+    let origin = world.address("origin.git");
+    world.git("sparrow", &["remote", "add", "origin", &origin]);
+    world.git("sparrow", &["push", "-q", "origin", "main"]);
+    let told = world.ok_in("sparrow", &["publish", "--push"]);
+    assert!(told.contains("Pushed v0.1.0 to `origin`"), "{told}");
+    assert!(
+        world
+            .git("sparrow", &["ls-remote", "--tags", "origin"])
+            .contains("refs/tags/v0.1.0")
+    );
+    // The same version from another clone is taken.
+    world.git("sparrow", &["tag", "-d", "v0.1.0"]);
+    world.fails_in(
+        "sparrow",
+        &["publish"],
+        &["the tag v0.1.0 exists at `origin`"],
+    );
+    world.fails_in(
+        "sparrow",
+        &["publish", "--check", "--push"],
+        &["nothing to push"],
+    );
+}
+
+#[test]
+fn a_withdrawn_release_is_not_chosen_again() {
+    let world = World::new();
+    world.release("feathers", "0.1.0", PLUME);
+    world.release("feathers", "0.2.0", &format!("{PLUME}// a mistake\n"));
+    let taken_back = "[release]\nwithdrawn = [\"0.2.0\"] # it lost data\n";
+    world.release_with("feathers", "1.0.0", taken_back, PLUME);
+    let git = world.address("feathers");
+    world.package(
+        "app",
+        "",
+        "import feathers\nfunc main() { print(feathers.plume()) }\n",
+    );
+    world.ok(&["add", "feathers", "--git", &git, "--tag", "v0.1.0"]);
+    assert!(
+        world
+            .ok(&["update"])
+            .contains("Unchanged feathers at 0.1.0. 1.0.0 may break")
+    );
+    // Whoever has it keeps it, and is told.
+    world.ok(&["update", "feathers", "--tag", "v0.2.0"]);
+    let told = world.ok(&["update", "--check"]);
+    assert!(
+        told.contains("warning: the authors of feathers have withdrawn 0.2.0"),
+        "{told}"
+    );
+    world.ok(&["check"]);
+    world.set_version("app", "0.1.0", "[release]\nwithdrawn = [\"soon\"]\n");
+    world.fails(
+        &["check"],
+        &["`withdrawn` in `[release]`: `soon` is not a version"],
+    );
+}

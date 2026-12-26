@@ -39,6 +39,29 @@ pub struct FinchManifest {
     /// Optional Rust crate imports (`[rust.<pkg_name>]`).
     #[serde(default)]
     pub rust: BTreeMap<String, RustPackageConfig>,
+    /// What the newest release says about earlier ones (`[release]`).
+    #[serde(default)]
+    pub release: Option<ReleaseSection>,
+}
+
+/// `[release]` in the `finch.toml` at the root of a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseSection {
+    /// Releases that `finch add` and `finch update` should not choose again.
+    #[serde(default)]
+    pub withdrawn: Vec<String>,
+}
+
+impl ReleaseSection {
+    /// Checks that every entry is a version.
+    pub fn validate(&self) -> Result<(), String> {
+        for version in &self.withdrawn {
+            crate::version::Version::parse(version)
+                .map_err(|reason| format!("`withdrawn` in `[release]`: {reason}"))?;
+        }
+        Ok(())
+    }
 }
 
 /// `[workspace]` section of a `finch.toml` workspace root manifest.

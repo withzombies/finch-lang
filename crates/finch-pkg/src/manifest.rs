@@ -46,6 +46,10 @@ pub struct RawManifest {
     /// Rust crate bindings (`[rust.<pkg>]`).
     #[serde(default)]
     pub rust: BTreeMap<String, RustPackageConfig>,
+    /// Releases that the authors took back (`[release]`). Only the manifest
+    /// at the root of a repository counts.
+    #[serde(default)]
+    pub release: Option<finch_bindgen::manifest::ReleaseSection>,
 }
 
 /// `[workspace]` section in a workspace root `finch.toml`.
@@ -300,6 +304,15 @@ impl RawManifest {
                     reason: format!("`version = {version:?}`: {reason}"),
                 })?;
             }
+        }
+
+        if let Some(release) = &self.release {
+            release
+                .validate()
+                .map_err(|reason| ManifestError::InvalidVersion {
+                    path: path.to_path_buf(),
+                    reason,
+                })?;
         }
 
         validate_sources(&self.sources).map_err(|reason| ManifestError::InvalidSource {

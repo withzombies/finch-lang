@@ -10,6 +10,7 @@ pub mod lint_cmd;
 pub mod manifest;
 pub mod metadata;
 mod packed;
+pub mod publish;
 pub mod scaffold;
 pub mod sources;
 pub mod test_runner;
@@ -356,6 +357,10 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
         Command::Update(args) => {
             let fetch = || fetch_project(cwd, args.manifest_path.as_deref());
             edit::update(cwd, &args, fetch)?;
+            Ok(0)
+        }
+        Command::Publish(args) => {
+            publish::publish(cwd, &args)?;
             Ok(0)
         }
         Command::Metadata(args) => {
