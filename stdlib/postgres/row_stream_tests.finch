@@ -199,3 +199,35 @@ func pgLoginAsksNewServersToNoticeAClosedConnection() {
         #expect(asked.contains("client_connection_check_interval") == asks)
     }
 }
+
+/// Bytes go as they are. The list of formats is there only if a parameter needs it.
+@Test
+func pgBindSendsBytesInTheBinaryFormat() {
+    let bind = { (params: [sql.SqlValue]) -> [UInt8] in
+        let out = bytes.ByteWriter.empty()
+        writeRun(out, oids: params.map(pgParamOid), cells: params.map(pgEncodeParam), describe: false)
+        let all = out.toBytes()
+        // Without the letter, the length and the two empty names, and without Execute.
+        return all.slice(7..<(all.count - 10))
+    }
+    #expect(bind([.int(7)]) == [0, 0, 0, 1, 0, 0, 0, 1, 55, 0, 0])
+    #expect(bind([.blob([92, 0, 255]), .nullValue, .blob([])]) == [
+        0, 3, 0, 1, 0, 0, 0, 1, 0, 3, 0, 0, 0, 3, 92, 0, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0,
+    ])
+}
+
+@Test
+func pgIntegersAreReadWhereTheyAre() {
+    let column = { (oid: Int) in PgColMeta(name: "n", oid: oid, format: 0) }
+    let row = { (text: String) -> [UInt8] in
+        let start: [UInt8] = [0, 2, 0, 0, 0, UInt8(text.utf8.count)]
+        return start.appending(contentsOf: text.utf8.toArray()).appending(contentsOf: [0, 0, 0, 1, 57])
+    }
+    let columns = [column(PG_OID_INT8), column(PG_OID_INT4)]
+    for number in [0, -1, 42, Int.max, Int.min] {
+        #expect(parseDataRow(row(f"{number}"), cols: columns) == .ok([.int(number), .int(9)]))
+    }
+    for bad in ["", "-", "1x", "9223372036854775808", " 1"] {
+        #expect(parseDataRow(row(bad), cols: columns) == .err(.protocolError(f"invalid postgres integer '{bad}'")))
+    }
+}

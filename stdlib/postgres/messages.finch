@@ -25,6 +25,7 @@
 // }
 // ```
 
+import endian
 import strings
 
 // The server closes the connection after a longer message, and builds none itself.
@@ -52,7 +53,7 @@ func writeFramed(_ tag: UInt8, _ payload: [UInt8]) -> [UInt8] {
 
 func writeStatement(_ out: bytes.ByteWriter, _ text: String, oids: [Int], cells: [[UInt8]?], describe: Bool) {
     writeParse(out, text, oids: oids)
-    writeRun(out, cells: cells, describe: describe)
+    writeRun(out, oids: oids, cells: cells, describe: describe)
 }
 
 // Parse ('P') of the unnamed statement. The server keeps it until the next one.
@@ -65,13 +66,17 @@ func writeParse(_ out: bytes.ByteWriter, _ text: String, oids: [Int]) {
     out.writeBytes(writeFramed(80, parse.toBytes()))
 }
 
-// Bind ('B') and Execute ('E') of the unnamed statement, with parameters and results as text
-// and no limit on the rows. A limit would rule out a parallel plan.
-func writeRun(_ out: bytes.ByteWriter, cells: [[UInt8]?], describe: Bool) {
+// Bind ('B') and Execute ('E') of the unnamed statement, with no limit on the rows. A limit
+// would rule out a parallel plan. Results come as text, because their types are not known yet.
+// So do parameters, except for bytes, which would have twice the size.
+func writeRun(_ out: bytes.ByteWriter, oids: [Int], cells: [[UInt8]?], describe: Bool) {
     let bind = bytes.ByteWriter.empty()
     bind.writeU8(0)
     bind.writeU8(0)
-    bind.writeI16BE(0)
+    // No list means that everything is text.
+    let formats = if oids.contains(PG_OID_BYTEA) { oids } else { [] }
+    bind.writeU16BE(UInt16(formats.count))
+    for oid in formats { bind.writeI16BE(if oid == PG_OID_BYTEA { 1 } else { 0 }) }
     bind.writeU16BE(UInt16(cells.count))
     for cell in cells {
         if let raw = cell {
@@ -215,6 +220,13 @@ struct PgColMeta {
     let format: Int
 }
 
+impl PgColMeta {
+    // An integer that arrives as text.
+    func isInteger() -> Bool {
+        self.format == 0 && (self.oid == PG_OID_INT8 || self.oid == PG_OID_INT4 || self.oid == PG_OID_INT2)
+    }
+}
+
 func parseRowDescription(_ body: [UInt8]) -> Result<[PgColMeta], sql.SqlError> {
     let r = bytes.ByteReader.fromBytes(body)
     let count = r.readU16BE().mapError { _ in sql.SqlError.protocolError("truncated RowDescription") }?
@@ -281,6 +293,7 @@ func decodePgCell(_ meta: PgColMeta, _ raw: [UInt8]) -> Result<sql.SqlValue, sql
     if meta.format != 0 && !pgPlainText.contains(meta.oid) {
         return .err(.decode(f"column '{meta.name}' arrived in the binary format. Declare the cursor without BINARY"))
     }
+    if meta.oid == PG_OID_BOOL && raw.count == 1 && (raw[0] == 116 || raw[0] == 102) { return .ok(.bool(raw[0] == 116)) }
     let text = sql.decodeUtf8(raw, column: meta.name)?
     if meta.oid == PG_OID_BOOL {
         let lower = text.lowercased()
@@ -305,25 +318,33 @@ func decodePgCell(_ meta: PgColMeta, _ raw: [UInt8]) -> Result<sql.SqlValue, sql
     return .ok(.text(text))
 }
 
+// Reads the numbers and lengths where they are, because a copy of each costs more than the
+// value itself.
 func parseDataRow(_ body: [UInt8], cols: [PgColMeta]) -> Result<[sql.SqlValue], sql.SqlError> {
-    let r = bytes.ByteReader.fromBytes(body)
-    let count = r.readU16BE().mapError { _ in sql.SqlError.protocolError("truncated DataRow") }?
-    if Int(count) != cols.count {
-        return .err(.protocolError(f"DataRow has {count} fields, expected {cols.count}"))
-    }
+    if body.count < 2 { return .err(.protocolError("truncated DataRow")) }
+    let count = Int(body[0]) * 256 + Int(body[1])
+    if count != cols.count { return .err(.protocolError(f"DataRow has {count} fields, expected {cols.count}")) }
     var values: [sql.SqlValue] = []
+    var at = 2
     for column in cols {
-        let length = r.readI32BE().mapError { _ in sql.SqlError.protocolError("truncated DataRow column length") }?
+        guard let length = endian.readI32(body, at: at, order: .big) else {
+            return .err(.protocolError("truncated DataRow column length"))
+        }
+        at += 4
         if length == -1 {
             values = values.appending(.nullValue)
             continue
         }
-        let raw = r.readExact(Int(length)).mapError { _ in
-            sql.SqlError.protocolError(f"invalid DataRow field length {length}")
-        }?
-        values = values.appending(decodePgCell(column, raw)?)
+        let end = at + Int(length)
+        if length < 0 || end > body.count { return .err(.protocolError(f"invalid DataRow field length {length}")) }
+        if column.isInteger(), let number = strings.parseInt(utf8: body, in: at..<end) {
+            values = values.appending(.int(number))
+        } else {
+            values = values.appending(decodePgCell(column, body.slice(at..<end))?)
+        }
+        at = end
     }
-    if !r.isAtEnd() { return .err(.protocolError("extra data after DataRow")) }
+    if at != body.count { return .err(.protocolError("extra data after DataRow")) }
     return .ok(values)
 }
 
@@ -350,14 +371,15 @@ func pgParamOid(_ val: sql.SqlValue) -> Int {
     }
 }
 
-func pgEncodeParamText(_ val: sql.SqlValue) -> [UInt8]? {
+// The value as `writeRun` sends it.
+func pgEncodeParam(_ val: sql.SqlValue) -> [UInt8]? {
     match val {
         case .nullValue => nil
         case let .bool(b) => .some((if b { "t" } else { "f" }).utf8.toArray())
         case let .int(i) => .some(f"{i}".utf8.toArray())
         case let .float(f) => .some(sql.formatFloat64(f).utf8.toArray())
         case let .text(s) => .some(s.utf8.toArray())
-        case let .blob(b) => .some(("\\x" + sql.hexLower(b)).utf8.toArray())
+        case let .blob(b) => .some(b)
     }
 }
 

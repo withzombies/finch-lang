@@ -57,7 +57,7 @@ impl PostgresWire {
                         // The types come from the values, and a text belongs to its types.
                         if parsed != .some(oids) { writeParse(out, native.text, oids: oids) }
                         parsed = .some(oids)
-                        writeRun(out, cells: cells, describe: at == 0 && size == 0)
+                        writeRun(out, oids: oids, cells: cells, describe: at == 0 && size == 0)
                         size += 1
                     }
                     case let .err(error) => { refusal = .some(error) }
@@ -126,14 +126,14 @@ impl PostgresWire {
     }
 }
 
-// The types and the texts of the values.
+// The types of the values, and what to send for them.
 func pgBind(_ native: sql.NativeStatement, _ params: [sql.SqlValue]) -> Result<([Int], [[UInt8]?]), sql.SqlError> {
     let values = native.bind(params)?
     // The protocol counts parameters in 16 bits and the server refuses a message of 1 GiB.
     if values.count > 65535 {
         return .err(.syntax(f"PostgreSQL allows 65535 parameters in one statement, not {values.count}"))
     }
-    let cells = values.map(pgEncodeParamText)
+    let cells = values.map(pgEncodeParam)
     var size = native.text.utf8.count + 6 * values.count
     for cell in cells { size += cell?.count ?? 0 }
     if size > PG_MAX_MESSAGE { return .err(.syntax(f"a PostgreSQL statement with its parameters is limited to 1 GiB, not {size} bytes")) }

@@ -209,6 +209,14 @@ func pgMatchesClient(_ s: Settings) -> Result<Void, String> {
     _ = done(sql.exec(db, "INSERT INTO finch_seen VALUES ($1, $2, $3, $4)", params: row), "insert")?
     let seen = s.ask(["SELECT encode(convert_to(t, 'UTF8'), 'hex'), encode(b, 'hex'), i, f FROM finch_seen"])?
     same(seen, f"{sql.hexLower("été\n🐦".utf8.toArray())}|00ff|{Int.min}|0.1", "stored values")?
+    // Bytes go in another format than the rest, also in a batch and beside NULL.
+    _ = run(db, "TRUNCATE finch_seen")?
+    let all = (0..<256).stream().map { n in UInt8(n) }.toArray()
+    let lists: [[sql.SqlValue]] = [[.nullValue, .blob(all), .int(1), .nullValue], [.text("\\x41"), .nullValue, .int(2), .float(1.5)], [.nullValue, .blob([]), .int(3), .nullValue]]
+    same(done(sql.execBatch(db, "INSERT INTO finch_seen VALUES ($1, $2, $3, $4)", batch: lists), "batch")?, 3, "batch")?
+    let back = done(sql.queryAll(db, "SELECT t, b, i, f FROM finch_seen ORDER BY i") { row in .ok(row.values) }, "batch")?
+    same(back, lists, "rows with bytes")?
+    same(one(db, "SELECT count(*) FROM finch_seen WHERE b = $1", [.blob(all)])?, .int(1), "bytes to compare")?
     _ = run(db, "DROP TABLE finch_seen")?
     return .ok(())
 }

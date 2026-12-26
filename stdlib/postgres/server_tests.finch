@@ -407,6 +407,7 @@ func servePgConnection(_ rawStream: connections.WireStream, _ opts: PgServerOpti
                 } else if tag == 66 {
                     // 'B' Bind
                     boundParams = []
+                    var isBinary: [Bool] = []
                     var pos = 0
                     match readNullTermString(body, at: pos) {
                         case let .ok(p1) => { pos = p1.1 }
@@ -418,6 +419,7 @@ func servePgConnection(_ rawStream: connections.WireStream, _ opts: PgServerOpti
                     }
                     if pos + 2 <= body.count {
                         let fmtCount = Int(body[pos]) * 256 + Int(body[pos + 1])
+                        isBinary = (0..<fmtCount).stream().map { i in body[pos + 3 + 2 * i] == 1 }.toArray()
                         pos += 2 + fmtCount * 2
                     }
                     if pos + 2 <= body.count {
@@ -434,7 +436,9 @@ func servePgConnection(_ rawStream: connections.WireStream, _ opts: PgServerOpti
                             if plen == -1 {
                                 boundParams = boundParams.appending(nil)
                             } else if plen >= 0 && pos + plen <= body.count {
-                                boundParams = boundParams.appending(.some(String.fromUtf8Lossy(body.slice(pos..<(pos + plen)))))
+                                let raw = body.slice(pos..<(pos + plen))
+                                let isBytes = !isBinary.isEmpty && isBinary[i]
+                                boundParams = boundParams.appending(.some(if isBytes { "\\x" + sql.hexLower(raw) } else { String.fromUtf8Lossy(raw) }))
                                 pos += plen
                             }
                             i += 1
