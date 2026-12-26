@@ -734,6 +734,42 @@ let host = configuredHost ?? "127.0.0.1"
 let label = optionalLabel.unwrapOr("unnamed")
 ```
 
+#### Storing a default with `??=`
+
+`place ??= value` stores `value` if the place holds `nil`. Otherwise it
+evaluates nothing and stores nothing. The value has the type inside the
+optional, as the right side of `??` has, and the place then holds
+`.some(value)`.
+
+```finch
+class Page { var title: String? = nil }
+func measured() -> String {
+    print("measuring")
+    return "Finches"
+}
+
+func main() {
+    let page = Page()
+    page.title ??= measured()
+    page.title ??= measured()   // has a title, so nothing is measured
+    assert(page.title == .some("Finches"))
+}
+```
+
+An absent [dictionary entry](strings-and-collections.md#adding-an-entry-that-is-missing)
+reads as `nil`, so `??=` adds it.
+
+**Reject** a place that always has a value. The error `E0331` is at the
+assignment:
+
+```finch,compile_fail
+func main() {
+    var count = 1
+    count ??= 2
+    print(count)
+}
+```
+
 You can also transform the inner value of an optional without unwrapping it manually using `.map`:
 
 ```finch

@@ -559,6 +559,24 @@ func main() {
 }
 ```
 
+#### Adding an entry that is missing
+
+`??=` adds an entry only if the key is absent. The value after it has the
+type of the entry. An entry that exists is neither copied nor stored again,
+and the value is not evaluated.
+
+```finch
+var rooms: [String: [Int]] = [:]
+rooms["den"] ??= []
+rooms["den"] ??= [7]
+assert(rooms["den"] == .some([]))
+rooms["den"] = rooms["den"]!.appending(1)
+assert(rooms["den"] == .some([1]))
+```
+
+No other operator has this form for an entry, because an absent one has no
+value to begin with: `counts["hits"] |= 1` is an error, as `+=` is.
+
 ### Distinguishing `nil` values from absent keys (`[K: V?]`)
 
 When a dictionary's value type is itself optional (`[String: Int?]`), subscript lookup returns `Int??`:

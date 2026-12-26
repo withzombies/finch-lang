@@ -203,6 +203,73 @@ func mixHash(_ state: UInt64, _ word: UInt64) -> UInt64 {
 
 Integer types also support bitwise operators: `&` (AND), `|` (OR), `^` (XOR), `~` (NOT), `<<` (left shift), and `>>` (right shift).
 
+### Assignments with an operator
+
+If the result of `a op b` can be stored in `a`, then `a op= b` does so. It
+means `a = a op b` and evaluates the place on the left once.
+
+| Group | Assignments |
+| --- | --- |
+| Arithmetic | `+=` `-=` `*=` `/=` `%=` |
+| Wrapping | `&+=` `&-=` `&*=` |
+| Bits | `&=` `\|=` `^=` `<<=` `>>=` |
+| Logic | `&&=` `\|\|=` |
+| Default | [`??=`](enums-and-matching.md#storing-a-default-with-) |
+
+```finch
+var flags: UInt8 = 0b0001
+flags |= 0b0110
+flags &= 0b0011
+flags <<= 2
+assert(flags == 0b1100)
+
+var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+hash ^= 97
+hash &*= 0x0100_0000_01b3
+assert(hash == 0xaf63_dc4c_8601_ec8c)
+```
+
+`&&=` and `||=` evaluate the right side only if it can change the result, as
+`&&` and `||` do.
+
+```finch
+func asks(_ name: String) -> Bool {
+    print(f"asking {name}")
+    return true
+}
+
+func main() {
+    var open = false
+    open ||= asks("the door")
+    open ||= asks("the window")   // not called
+    assert(open)
+}
+```
+
+Comparisons and ranges have no assignment, because their result has another
+type than their operands. `<=` and `>=` compare.
+
+**Reject** an operand of another type. The error `E0371` is at `true`:
+
+```finch,compile_fail
+func main() {
+    var flags = 0b0001
+    flags &= true
+    print(flags)
+}
+```
+
+**Reject** an operator that the type does not have. The error `E0331` names
+the assignment:
+
+```finch,compile_fail
+func main() {
+    var ready = true
+    ready &= false   // write `&&=`
+    print(ready)
+}
+```
+
 ## Tuples
 
 A tuple groups a few values in order. To use several of them, write a

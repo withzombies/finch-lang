@@ -242,6 +242,10 @@ bound. `0...n` includes `n`. Use parentheses when mixing shifts and
 arithmetic. Integer addition, subtraction and multiplication check for
 overflow. Write `&+`, `&-` or `&*` for wrapping.
 
+An assignment is a statement and stands below all of these. Every operator
+in groups 3 to 5, 7, 9 and 10 has [its own](basics.md#assignments-with-an-operator),
+such as `bits <<= 2` and `name ??= "Guest"`.
+
 ## Parallel calls and tests
 
 ```finch
