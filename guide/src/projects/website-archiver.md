@@ -661,7 +661,7 @@ pub struct ManifestStore<DB: sql.SqlExecutor> {
 impl<DB: sql.SqlExecutor> ManifestStore<DB> {
     pub func initSchema() -> Result<Void, sql.SqlError> {
         let ddl = "CREATE TABLE IF NOT EXISTS entries (url TEXT NOT NULL, local_path TEXT NOT NULL, status INTEGER NOT NULL, bytes INTEGER NOT NULL, gzipped INTEGER NOT NULL)"
-        let _ = sql.exec(self.db, ddl)?
+        let _ = self.db.execute(ddl)?
         return .ok(())
     }
 
@@ -933,8 +933,8 @@ func verifyOfflineStack() -> Result<Int, String> {
     mem.atomicWriteBytes("/snap/index.html", resp.body).mapError { e in f"{e}" }?
 
     let db = sqlite.inMemory().mapError { e in f"{e}" }?
-    let _ = sql.exec(db, "CREATE TABLE pages (url TEXT NOT NULL, status INTEGER NOT NULL)").mapError { e in f"{e}" }?
-    let _ = sql.exec(db, "INSERT INTO pages VALUES ($1, $2)", params: [.text("https://example.test/"), .int(resp.status)]).mapError { e in f"{e}" }?
+    let _ = db.execute("CREATE TABLE pages (url TEXT NOT NULL, status INTEGER NOT NULL)").mapError { e in f"{e}" }?
+    let _ = db.execute("INSERT INTO pages VALUES ($1, $2)", params: [.text("https://example.test/"), .int(resp.status)]).mapError { e in f"{e}" }?
     return sql.queryOne(db, "SELECT COUNT(*) AS n FROM pages", decodeRow: { r in r.int("n") }).mapError { e in f"{e}" }
 }
 # func main() {

@@ -460,8 +460,8 @@ func runCrossDbShowcase() -> String {
         var name = "sqlite-err"
         match sqlite.SqlitePool.open(path: dbPath, maxConnections: 4) {
             case let .ok(pool) => {
-                _ = sql.exec(pool, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
-                _ = sql.exec(pool, "INSERT INTO users (id, name) VALUES ($1, $2)", params: [.int(42), .text("Ada-SQLite")])
+                _ = pool.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+                _ = pool.execute("INSERT INTO users (id, name) VALUES ($1, $2)", params: [.int(42), .text("Ada-SQLite")])
                 let repo = Repository(db: pool)
                 match repo.findById(42) {
                     case let .ok(u) => {

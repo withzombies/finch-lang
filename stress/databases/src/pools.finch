@@ -49,8 +49,8 @@ func pools<K: PoolKit>(_ report: Report, _ kit: K) {
     report.check("pool refuses work after close") { closedPool(kit) }
     report.check("pool ends a transaction for late tasks") {
         let pool = kit.make(2)
-        _ = done(sql.exec(pool, "DROP TABLE IF EXISTS late_rows"), "drop")?
-        _ = done(sql.exec(pool, "CREATE TABLE late_rows (n INT)"), "create")?
+        _ = done(pool.execute("DROP TABLE IF EXISTS late_rows"), "drop")?
+        _ = done(pool.execute("CREATE TABLE late_rows (n INT)"), "create")?
         lateStatements(pool)?
         kit.close(pool)
         return .ok(())
@@ -88,7 +88,7 @@ func lateStatements<C: sql.SqlExecutor & Send>(_ pool: C) -> Result<Void, String
                         // Go on until the transaction has ended, however fast the machine is. The
                         // limit is for a driver that never refuses.
                         for n in 0..<100_000 {
-                            let isRefused = sql.exec(tx, "INSERT INTO late_rows VALUES ($1)", params: [.int(n)]).isErr
+                            let isRefused = tx.execute("INSERT INTO late_rows VALUES ($1)", params: [.int(n)]).isErr
                             _ = begun.add(1)
                             if isRefused {
                                 _ = refused.add(1)
@@ -192,7 +192,7 @@ func keepsAfterError<K: PoolKit>(_ kit: K) -> Result<Void, String> {
     let pool = kit.make(1)
     let before = one(pool, kit.session())?
     for text in ["SELEC 1", "SELECT * FROM no_such_table"] {
-        that(sql.exec(pool, text).isErr && pool.query(text, params: none).isErr, text)?
+        that(pool.execute(text).isErr && pool.query(text, params: none).isErr, text)?
     }
     if pool.dialect() == .postgres { that(pool.query("SELECT 1 / 0", params: none).isErr, "1 / 0")? }
     same(one(pool, kit.session())?, before, "the session after errors")?
@@ -205,7 +205,7 @@ func killedSession<K: PoolKit>(_ kit: K) -> Result<Void, String> {
     let pool = kit.make(1)
     let admin = kit.make(1)
     guard case let .int(id) = one(pool, kit.session())? else { return .err("no session number") }
-    _ = done(sql.exec(admin, kit.end(id)), "end the session")?
+    _ = done(admin.execute(kit.end(id)), "end the session")?
     tasks.sleep(time.Duration.milliseconds(300))
     // The pool looks at the connection before it lends it, so no caller notices.
     same(echo(pool, 1), .ok(1), "the first query")?
@@ -220,7 +220,7 @@ func endsBeforeCommit<K: PoolKit>(_ kit: K) -> Result<Void, String> {
     let admin = kit.make(1)
     let result: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
         let id = sql.queryOne(tx, kit.session()) { row in row.intAt(0) }?
-        _ = sql.exec(admin, kit.end(id))?
+        _ = admin.execute(kit.end(id))?
         tasks.sleep(time.Duration.milliseconds(300))
         return .ok(id)
     }
@@ -237,7 +237,7 @@ func endsDuringQuery<K: PoolKit>(_ kit: K) -> Result<Void, String> {
     let admin = kit.make(1)
     guard case let .int(id) = one(pool, kit.session())? else { return .err("no session number") }
     par let slow = pool.query(kit.wait("5"), params: none)
-    par let ended = later(300) { sql.exec(admin, kit.end(id)) }
+    par let ended = later(300) { admin.execute(kit.end(id)) }
     _ = done(ended, "end the session")?
     _ = fails(slow, "connection", "the query")?
     same(echo(pool, 4), .ok(4), "the next caller")?
@@ -332,27 +332,27 @@ func transactionError<T: Debug>(_ result: Result<T, sql.SqlError>, _ what: Strin
 /// A borrower leaves a transaction open. `pool` has one connection, so the next
 /// caller would get exactly that one. `begin` holds the words that start one.
 func leavesOpen<P: sql.SqlExecutor>(_ pool: P, begin: [String], table: String) -> Result<Void, String> {
-    _ = done(sql.exec(pool, f"DROP TABLE IF EXISTS {table}"), "drop")?
-    _ = done(sql.exec(pool, f"CREATE TABLE {table} (n INT)"), "create")?
+    _ = done(pool.execute(f"DROP TABLE IF EXISTS {table}"), "drop")?
+    _ = done(pool.execute(f"CREATE TABLE {table} (n INT)"), "create")?
     for word in begin {
-        transactionError(sql.exec(pool, word), word)?
+        transactionError(pool.execute(word), word)?
         // Without the check this insert joins the open transaction.
-        _ = done(sql.exec(pool, f"INSERT INTO {table} VALUES (1)"), "insert")?
+        _ = done(pool.execute(f"INSERT INTO {table} VALUES (1)"), "insert")?
         let block: Result<Int, sql.SqlError> = pool.pinned { db in
-            _ = sql.exec(db, word)?
-            _ = sql.exec(db, f"INSERT INTO {table} VALUES (100)")?
+            _ = db.execute(word)?
+            _ = db.execute(f"INSERT INTO {table} VALUES (100)")?
             return .ok(1)
         }
         transactionError(block, f"a block with {word}")?
         let failed: Result<Int, sql.SqlError> = pool.pinned { db in
-            _ = sql.exec(db, word)?
-            _ = sql.exec(db, f"INSERT INTO {table} VALUES (100)")?
+            _ = db.execute(word)?
+            _ = db.execute(f"INSERT INTO {table} VALUES (100)")?
             return .err(.decode("my own error"))
         }
         same(failed, .err(.decode("my own error")), "the error of the block")?
     }
     // Rolling back here must have nothing to undo.
-    _ = sql.exec(pool, "ROLLBACK")
+    _ = pool.execute("ROLLBACK")
     same(one(pool, f"SELECT COUNT(*) FROM {table}")?, .int(begin.count), "rows")?
     return same(sql.withTransaction(pool) { tx in echo(tx, 7) }, .ok(7), "the next transaction")
 }
@@ -360,12 +360,12 @@ func leavesOpen<P: sql.SqlExecutor>(_ pool: P, begin: [String], table: String) -
 /// One task's transaction fails while others use the same connection. They
 /// wait, so nothing of theirs is rolled back with it.
 func outsider<C: sql.SqlExecutor & Send>(_ db: C, table: String) -> Result<Void, String> {
-    _ = done(sql.exec(db, f"DROP TABLE IF EXISTS {table}"), "drop")?
-    _ = done(sql.exec(db, f"CREATE TABLE {table} (n INT)"), "create")?
+    _ = done(db.execute(f"DROP TABLE IF EXISTS {table}"), "drop")?
+    _ = done(db.execute(f"CREATE TABLE {table} (n INT)"), "create")?
     par let failed = undone(db, table)
-    par let written = later(150) { sql.exec(db, f"INSERT INTO {table} VALUES (2)") }
-    par let second = later(200) { sql.withTransaction(db) { tx in sql.exec(tx, f"INSERT INTO {table} VALUES (3)") } }
-    par let gone = later(200) { tasks.withTimeout(time.Duration.milliseconds(50)) { sql.exec(db, f"INSERT INTO {table} VALUES (50)") } }
+    par let written = later(150) { db.execute(f"INSERT INTO {table} VALUES (2)") }
+    par let second = later(200) { sql.withTransaction(db) { tx in tx.execute(f"INSERT INTO {table} VALUES (3)") } }
+    par let gone = later(200) { tasks.withTimeout(time.Duration.milliseconds(50)) { db.execute(f"INSERT INTO {table} VALUES (50)") } }
     same(failed, .err(.decode("undo")), "the first task")?
     _ = done(written, "the other task's insert")?
     _ = done(second, "the other task's transaction")?
@@ -377,12 +377,12 @@ func outsider<C: sql.SqlExecutor & Send>(_ db: C, table: String) -> Result<Void,
 /// The body uses the outer handle and a child, which both belong to it.
 func undone<C: sql.SqlExecutor & Send>(_ db: C, _ table: String) -> Result<Int, sql.SqlError> {
     sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (1)")?
+        _ = tx.execute(f"INSERT INTO {table} VALUES (1)")?
         // The owner of the block is refused. This must not end the transaction.
-        guard case .err(.transaction(_)) = sql.exec(db, f"INSERT INTO {table} VALUES (10)") else {
+        guard case .err(.transaction(_)) = db.execute(f"INSERT INTO {table} VALUES (10)") else {
             return .err(.decode("the block used its connection from outside"))
         }
-        par let child = sql.exec(tx, f"INSERT INTO {table} VALUES (20)")
+        par let child = tx.execute(f"INSERT INTO {table} VALUES (20)")
         _ = child?
         tasks.sleep(time.Duration.milliseconds(500))
         return .err(.decode("undo"))
@@ -398,9 +398,9 @@ func lateChild<C: sql.SqlExecutor & Send>(_ db: C, _ table: String) -> Result<Vo
         _ = sql.withTransaction(db) { tx in
             scope.spawn {
                 tasks.sleep(time.Duration.milliseconds(100))
-                if sql.exec(db, f"INSERT INTO {table} VALUES (7)").isOk { _ = late.add(1) }
+                if db.execute(f"INSERT INTO {table} VALUES (7)").isOk { _ = late.add(1) }
             }
-            return sql.exec(tx, f"INSERT INTO {table} VALUES (6)")
+            return tx.execute(f"INSERT INTO {table} VALUES (6)")
         }
         _ = undone(db, table)
     }

@@ -29,21 +29,21 @@ func pgCopyRefused(_ s: Settings) -> Result<Void, String> {
     let reads = ["COPY finch_copy FROM STDIN", "COPY finch_copy FROM STDIN (FORMAT binary)", "SELECT 1; COPY finch_copy FROM STDIN; SELECT 2"]
     let writes = ["COPY (SELECT 1) TO STDOUT", "COPY (SELECT generate_series(1, 200000)) TO STDOUT", "COPY finch_copy TO STDOUT"]
     for text in reads.appending(contentsOf: writes) {
-        let simple = fails(sql.exec(pool, text), "syntax", text)?
+        let simple = fails(pool.execute(text), "syntax", text)?
         that(simple.contains("not supported"), simple)?
         if !text.contains(";") { _ = fails(pool.query(text, params: none), "syntax", "extended " + text)? }
         if !text.contains(";") { _ = fails(pool.executeEach(text, batch: [[], []]), "syntax", "batch " + text)? }
         same(one(pool, "SELECT pg_backend_pid()")?, session, "the session after " + text)?
     }
     let failed = sql.withTransaction(pool) { tx in
-        _ = sql.exec(tx, "INSERT INTO finch_copy VALUES (1)")?
-        return sql.exec(tx, "COPY finch_copy FROM STDIN")
+        _ = tx.execute("INSERT INTO finch_copy VALUES (1)")?
+        return tx.execute("COPY finch_copy FROM STDIN")
     }
     _ = fails(failed, "syntax", "COPY in a transaction")?
     same(one(pool, "SELECT count(*) FROM finch_copy")?, .int(0), "rows of the undone transaction")?
     // The server finds these errors before it asks for data.
-    that((fails(sql.exec(pool, "COPY finch_missing FROM STDIN"), "syntax", "a missing table")?).contains("42P01"), "no code 42P01")?
-    _ = fails(sql.exec(pool, "COPY FROM STDIN"), "syntax", "a wrong COPY")?
+    that((fails(pool.execute("COPY finch_missing FROM STDIN"), "syntax", "a missing table")?).contains("42P01"), "no code 42P01")?
+    _ = fails(pool.execute("COPY FROM STDIN"), "syntax", "a wrong COPY")?
     same(one(pool, "SELECT pg_backend_pid()")?, session, "the session at the end")?
     same(pool.evictedCount(), 0, "evicted connections")?
     // Rows that are read one after the other give up the connection.
@@ -71,9 +71,9 @@ func pgBinaryCursor(_ db: postgres.PostgresConn) -> Result<Void, String> {
     let texts = done(db.simpleQuery("DECLARE c BINARY CURSOR FOR SELECT 'é'::text, '\\x00ff'::bytea, NULL::date; FETCH c"), "binary text")?
     same(texts.rows[0].values, [.text("é"), .blob([0, 255]), .nullValue], "binary text")?
     let scrolled = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, "DECLARE d SCROLL CURSOR FOR SELECT g FROM generate_series(1, 5) g")?
+        _ = tx.execute("DECLARE d SCROLL CURSOR FOR SELECT g FROM generate_series(1, 5) g")?
         let first = tx.query("FETCH 2 FROM d", params: none)?
-        let moved = sql.exec(tx, "MOVE FORWARD 2 FROM d")?
+        let moved = tx.execute("MOVE FORWARD 2 FROM d")?
         let last = tx.query("FETCH LAST FROM d", params: none)?
         return .ok((first.rows.count, moved.rowsAffected, last.rows[0].values))
     }
@@ -87,7 +87,7 @@ func pgOtherEncoding(_ s: Settings) -> Result<Void, String> {
     let session = one(pool, "SELECT pg_backend_pid()")?
     _ = run(pool, "SET NAMES 'UTF8'")?
     same(one(pool, "SELECT pg_backend_pid()")?, session, "the session after SET NAMES 'UTF8'")?
-    let got = fails(sql.exec(pool, "SET client_encoding = 'LATIN1'"), "protocolError", "LATIN1")?
+    let got = fails(pool.execute("SET client_encoding = 'LATIN1'"), "protocolError", "LATIN1")?
     that(got.contains("LATIN1") && got.contains("UTF8"), got)?
     // The next session has UTF-8 again.
     same(one(pool, "SELECT octet_length($1::text) AS n", [.text("é")])?, .int(2), "bytes of é")?
@@ -141,7 +141,7 @@ func pgChangedSchema(_ db: postgres.PostgresConn) -> Result<Void, String> {
     same((look()?).1, [[.text("1")], [.text("2")]], "rows after another type")?
     let changed = sql.withTransaction(db) { tx in
         _ = tx.executeEach(insert, batch: [[.text("3")]])?
-        _ = sql.exec(tx, "ALTER TABLE changing ADD COLUMN c int")?
+        _ = tx.execute("ALTER TABLE changing ADD COLUMN c int")?
         _ = tx.executeEach(insert, batch: [[.text("4")], [.text("5")]])?
         return tx.query("SELECT a, c FROM changing WHERE a > $1 ORDER BY a", params: [.text("2")])
     }
@@ -175,7 +175,7 @@ func pgForgets(_ db: postgres.PostgresConn) -> Result<Void, String> {
     _ = run(db, "SET application_name = 'before'")?
     var inside: String? = nil
     let undone: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, "SET application_name = 'inside'")?
+        _ = tx.execute("SET application_name = 'inside'")?
         inside = db.parameter("application_name")
         return .err(.decode("undo this"))
     }
@@ -272,7 +272,7 @@ func pgErrorAfterRows(_ db: postgres.PostgresConn) -> Result<Void, String> {
 func pgExclusion(_ db: postgres.PostgresConn) -> Result<Void, String> {
     _ = run(db, "CREATE TEMP TABLE circles (c circle, CONSTRAINT apart EXCLUDE USING gist (c WITH &&))")?
     _ = run(db, "INSERT INTO circles VALUES ('<(0,0),5>')")?
-    match sql.exec(db, "INSERT INTO circles VALUES ('<(0,2),2>')") {
+    match db.execute("INSERT INTO circles VALUES ('<(0,2),2>')") {
         case let .err(.constraint(violation)) => {
             same(violation.name, .some("apart"), "the constraint")?
             same(violation.table, .some("circles"), "the table")?

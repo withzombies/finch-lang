@@ -66,7 +66,7 @@ func myPacketTooLarge(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
     let before = one(admin, "SELECT @@GLOBAL.max_allowed_packet")?
     _ = run(admin, "SET GLOBAL max_allowed_packet = 1048576")?
     let result = myRefusesLarge(kit)
-    _ = done(sql.exec(admin, "SET GLOBAL max_allowed_packet = " + before.description()), "restore")?
+    _ = done(admin.execute("SET GLOBAL max_allowed_packet = " + before.description()), "restore")?
     return result
 }
 
@@ -104,7 +104,7 @@ func myGeneratedIds(_ s: Settings) -> Result<Void, String> {
         same(plain, sql.ExecOutcome(rowsAffected: 1, lastInsertId: want), f"{type} {id}")?
         alive(db, f"{type} {id}")?
         _ = run(db, "DELETE FROM ids")?
-        let prepared = done(sql.exec(db, f"INSERT INTO ids VALUES ({id}, $1)", params: [.int(1)]), id)?
+        let prepared = done(db.execute(f"INSERT INTO ids VALUES ({id}, $1)", params: [.int(1)]), id)?
         same(prepared.rowsAffected, 1, f"prepared {type} {id}")?
         same(one(db, "SELECT COUNT(*) FROM ids")?, .int(1), f"rows {type} {id}")?
         _ = run(db, "DROP TEMPORARY TABLE ids")?
@@ -126,7 +126,7 @@ func myCharacterSets(_ s: Settings) -> Result<Void, String> {
         ("cp1251", "Привет"), ("koi8r", "Привет"), ("sjis", "表示"), ("gbk", "中文"), ("big5", "中文"), ("euckr", "한국"), ("ascii", "a"),
     ] {
         _ = run(db, f"CREATE TEMPORARY TABLE words (id INT, v VARCHAR(20) CHARACTER SET {charset}, t TEXT CHARACTER SET {charset})")?
-        _ = done(sql.exec(db, "INSERT INTO words VALUES (1, $1, $1)", params: [.text(value)]), charset)?
+        _ = done(db.execute("INSERT INTO words VALUES (1, $1, $1)", params: [.text(value)]), charset)?
         _ = run(db, f"INSERT INTO words VALUES (2, '{value}', '{value}')")?
         for id in [1, 2] { same(myThreeWays(db, f"SELECT v, t FROM words WHERE id = {id}")?, [.text(value), .text(value)], charset)? }
         same(one(db, "SELECT COUNT(*) FROM words WHERE v = $1", [.text(value)])?, .int(2), f"a comparison in {charset}")?
@@ -150,7 +150,7 @@ func myWarnings(_ s: Settings) -> Result<Void, String> {
     let lists: [[sql.SqlValue]] = [[.text("long")], []]
     for params in lists {
         let text = if params.isEmpty { "INSERT INTO short VALUES ('long')" } else { "INSERT INTO short VALUES ($1)" }
-        same((done(sql.exec(db, text, params: params), text)?).rowsAffected, 1, text)?
+        same((done(db.execute(text, params: params), text)?).rowsAffected, 1, text)?
         let seen = done(db.query("SHOW WARNINGS", params: none), "SHOW WARNINGS")?
         same(seen.rows.map { row in row.values }, want, text)?
     }

@@ -1,4 +1,4 @@
-// Call `exec` for statements and `queryOne`, `queryOptional` or `queryAll` for rows.
+// Call `execute` for statements and `queryOne`, `queryOptional` or `queryAll` for rows.
 // Work against `SqlReader`, or `SqlExecutor` if you change something, to share code across
 // drivers and mocks.
 // ```finch
@@ -57,6 +57,8 @@ pub trait SqlReader: Send {
 pub trait SqlExecutor: SqlReader {
     /// Runs a statement that does not return rows.
     func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError>
+    /// Runs a statement that has no parameters and does not return rows.
+    func execute(_ sqlText: String) -> Result<ExecOutcome, SqlError> { self.execute(sqlText, params: []) }
     /// Runs a statement that changes something and returns rows, such as `INSERT ... RETURNING`,
     /// and collects every row. A statement that only reads works too, but it can wait here for
     /// writers that `query` would pass.
@@ -102,17 +104,6 @@ pub trait SqlExecutor: SqlReader {
         _ = self.execute(f"ROLLBACK TO SAVEPOINT {savepoint(depth)}", params: [])?
         return self.execute(commitStatement(at: depth), params: []).map { _ in () }
     }
-}
-
-/// Runs a parameterless statement on any executor.
-pub func exec<DB: SqlExecutor>(_ db: DB, _ sqlText: String) -> Result<ExecOutcome, SqlError> {
-    let empty: [SqlValue] = []
-    return db.execute(sqlText, params: empty)
-}
-
-/// Runs a parameterized statement on any executor.
-pub func exec<DB: SqlExecutor>(_ db: DB, _ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
-    db.execute(sqlText, params: params)
 }
 
 /// Executes `query` once for each parameter list in `paramsList`, returning the total

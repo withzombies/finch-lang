@@ -11,11 +11,12 @@
 // let pool = postgres.PostgresPool.create(local, maxConnections: 2)
 // precondition(pool.openedCount() == 0)
 // pool.close()
-// precondition(sql.exec(pool, "SELECT 1") == .err(.closed))
+// precondition(pool.execute("SELECT 1") == .err(.closed))
 // ```
 
-/// Lends PostgreSQL connections to many tasks. Pass it to `sql.exec`, `sql.queryAll` or
-/// `sql.withTransaction` in place of a connection. `sql.SqlPool` has its options.
+/// Lends PostgreSQL connections to many tasks. Call `execute` on it, and pass it to
+/// `sql.queryAll` or `sql.withTransaction` in place of a connection. `sql.SqlPool` has its
+/// options.
 pub typealias PostgresPool = sql.SqlPool<PostgresServer>
 
 /// Lends PostgreSQL connections that only read. Pass it to a function that takes a

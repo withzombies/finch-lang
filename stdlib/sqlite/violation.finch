@@ -6,7 +6,7 @@
 // func main() -> Result<Void, sql.SqlError> {
 //     let db = sqlite.inMemory()?
 //     _ = db.execBatch("CREATE TABLE birds (name TEXT UNIQUE); INSERT INTO birds VALUES ('finch')")?
-//     guard case let .err(.constraint(violation)) = sql.exec(db, "INSERT INTO birds VALUES ('finch')") else {
+//     guard case let .err(.constraint(violation)) = db.execute("INSERT INTO birds VALUES ('finch')") else {
 //         return .err(.closed)
 //     }
 //     precondition(violation.sort == .unique && violation.columns == ["name"])

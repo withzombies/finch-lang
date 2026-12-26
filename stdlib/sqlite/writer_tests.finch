@@ -29,7 +29,7 @@ func sqliteTransactionsThatReadThenWriteAllSucceed() {
                                 let n = counter(tx)?
                                 // Other tasks run here, and want to write.
                                 tasks.sleep(time.Duration.milliseconds(1))
-                                return sql.exec(tx, "UPDATE t SET n = ?", params: [.int(n + 1)])
+                                return tx.execute("UPDATE t SET n = ?", params: [.int(n + 1)])
                             }
                             if done.isOk { _ = good.add(1) }
                         }
@@ -55,11 +55,11 @@ func sqliteSingleWritesWaitForATransactionOfThePool() {
                     scope.spawn {
                         let done = match i % 3 {
                             case 0 => sql.withTransaction(pool) { tx in
-                                _ = sql.exec(tx, "UPDATE t SET n = n + 1")?
+                                _ = tx.execute("UPDATE t SET n = n + 1")?
                                 tasks.sleep(time.Duration.milliseconds(5))
                                 return .ok(())
                             }
-                            case 1 => sql.exec(pool, "UPDATE t SET n = n + 1").map { _ in () }
+                            case 1 => pool.execute("UPDATE t SET n = n + 1").map { _ in () }
                             case _ => pool.executeReturning("UPDATE t SET n = n + 1 RETURNING n", params: []).map { _ in () }
                         }
                         if done.isOk { _ = good.add(1) }
@@ -84,7 +84,7 @@ func sqliteReadsDoNotWaitForAWriter() {
             withScope { scope in
                 scope.spawn {
                     let written = sql.withTransaction(pool) { tx in
-                        _ = sql.exec(tx, "UPDATE t SET n = 1")?
+                        _ = tx.execute("UPDATE t SET n = 1")?
                         _ = begun.add(1)
                         while read.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
                         return .ok(())
@@ -109,9 +109,9 @@ func sqlitePoolIsRefusedInsideItsOwnTransaction() {
     let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         withCounter(folder.path()) { (_, pool) in
             let outer: Result<Void, sql.SqlError> = sql.withTransaction(pool) { tx in
-                _ = sql.exec(tx, "UPDATE t SET n = 1")?
+                _ = tx.execute("UPDATE t SET n = 1")?
                 // They would wait for the lock that the block has.
-                #expect(isRefused(sql.exec(pool, "UPDATE t SET n = 2")))
+                #expect(isRefused(pool.execute("UPDATE t SET n = 2")))
                 #expect(isRefused(sql.withTransaction(pool) { inner in counter(inner) }))
                 #expect(isRefused(counter(pool)))
                 return .ok(())
@@ -119,7 +119,7 @@ func sqlitePoolIsRefusedInsideItsOwnTransaction() {
             #expect(outer.isOk)
             #expect(counter(pool) == .ok(1))
             // Nothing kept the turn.
-            return sql.exec(pool, "UPDATE t SET n = 3").map { _ in () }
+            return pool.execute("UPDATE t SET n = 3").map { _ in () }
         }
         return .ok(())
     }
@@ -139,7 +139,7 @@ func sqliteTasksRunWhileManyWritersWaitForAnotherConnection() {
                     for _ in 0..<32 {
                         scope.spawn {
                             guard case let .ok(own) = openPool(path, maxConnections: 1) else { return }
-                            if sql.exec(own, "UPDATE t SET n = n + 1").isOk { _ = good.add(1) }
+                            if own.execute("UPDATE t SET n = n + 1").isOk { _ = good.add(1) }
                             own.close()
                         }
                     }
@@ -167,14 +167,14 @@ func sqliteCancelledWriterGivesItsTurnBack() {
                 withScope { scope in
                     for i in 0..<16 {
                         scope.spawn {
-                            let cut = tasks.withTimeout(time.Duration.milliseconds(5 + i)) { sql.exec(pool, "UPDATE t SET n = n + 1") }
+                            let cut = tasks.withTimeout(time.Duration.milliseconds(5 + i)) { pool.execute("UPDATE t SET n = n + 1") }
                             #expect(cut.isErr)
                         }
                     }
                 }
                 _ = owner.execBatch("COMMIT")?
                 owner.close()
-                _ = sql.exec(pool, "UPDATE t SET n = n + 1")?
+                _ = pool.execute("UPDATE t SET n = n + 1")?
                 #expect(counter(pool) == .ok(1))
                 return .ok(())
             }
@@ -205,10 +205,10 @@ func cancelledTransactions(_ path: String) -> Result<Void, sql.SqlError> {
             scope.spawn {
                 let answer = tasks.withTimeout(time.Duration.milliseconds(1 + n % 40)) {
                     sql.withTransaction(pool) { tx in
-                        _ = sql.exec(tx, "INSERT INTO a VALUES (?)", params: [.int(n)])?
+                        _ = tx.execute("INSERT INTO a VALUES (?)", params: [.int(n)])?
                         _ = halfway.add(1)
                         tasks.sleep(time.Duration.milliseconds(1))
-                        return sql.exec(tx, "INSERT INTO b VALUES (?)", params: [.int(n)])
+                        return tx.execute("INSERT INTO b VALUES (?)", params: [.int(n)])
                     }
                 }
                 if answer.isOk { _ = stored.add(1) }
@@ -222,7 +222,7 @@ func cancelledTransactions(_ path: String) -> Result<Void, sql.SqlError> {
     #expect(rows >= stored.read() && rows <= halfway.read())
     // Without a transaction cut in its middle, this test shows nothing.
     #expect(rows < halfway.read())
-    _ = sql.exec(pool, "DELETE FROM a")?
+    _ = pool.execute("DELETE FROM a")?
     #expect(pool.idleCount() >= 1 && pool.pool.peakInUse() <= 4)
     pool.close()
     return .ok(())
@@ -236,15 +236,15 @@ func sqliteLockedFileStillReportsAfterTheBusyTimeout() {
                 let other = SqliteDb.open(path)?
                 _ = owner.execBatch("BEGIN IMMEDIATE")?
                 let locked: Result<sql.ExecOutcome, sql.SqlError> = .err(classifySqliteError(5, "database is locked"))
-                #expect(sql.exec(other, "UPDATE t SET n = 1") == locked)
+                #expect(other.execute("UPDATE t SET n = 1") == locked)
                 for text in ["PRAGMA busy_timeout = 30", "PRAGMA \"busy_timeout\" = 60"] {
                     _ = other.execBatch(text)?
                     let start = rt_monotonic_micros()
-                    #expect(sql.exec(other, "UPDATE t SET n = 1") == locked)
+                    #expect(other.execute("UPDATE t SET n = 1") == locked)
                     #expect(rt_monotonic_micros() - start >= if text.contains("30") { 29000 } else { 59000 })
                 }
                 _ = owner.execBatch("COMMIT")?
-                #expect(sql.exec(other, "UPDATE t SET n = 1").isOk)
+                #expect(other.execute("UPDATE t SET n = 1").isOk)
                 owner.close()
                 other.close()
                 return .ok(())
@@ -284,17 +284,17 @@ func sqliteKeptConnectionIsRefusedAfterItsTransaction() -> Result<Void, sql.SqlE
     _ = db.execBatch("CREATE TABLE t (n INTEGER)")?
     let kept = sql.withTransaction(db) { tx in
         // A child can use the connection of the block.
-        par let child = sql.exec(tx, "INSERT INTO t VALUES (1)")
+        par let child = tx.execute("INSERT INTO t VALUES (1)")
         _ = child?
         return .ok(tx)
     }?
-    #expect(isRefused(sql.exec(kept, "INSERT INTO t VALUES (2)")))
+    #expect(isRefused(kept.execute("INSERT INTO t VALUES (2)")))
     // The same task is in a later transaction on the same connection.
     let undone: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
-        #expect(isRefused(sql.exec(kept, "INSERT INTO t VALUES (3)")))
-        #expect(isRefused(sql.withTransaction(kept) { inner in sql.exec(inner, "INSERT INTO t VALUES (4)") }))
-        #expect(isRefused(sql.exec(db, "INSERT INTO t VALUES (5)")))
-        return sql.exec(tx, "INSERT INTO t VALUES (6)").map { _ in () }
+        #expect(isRefused(kept.execute("INSERT INTO t VALUES (3)")))
+        #expect(isRefused(sql.withTransaction(kept) { inner in inner.execute("INSERT INTO t VALUES (4)") }))
+        #expect(isRefused(db.execute("INSERT INTO t VALUES (5)")))
+        return tx.execute("INSERT INTO t VALUES (6)").map { _ in () }
     }
     #expect(undone.isOk)
     #expect(sql.queryOne(db, "SELECT sum(n) AS n FROM t") { row in row.int("n") } == .ok(7))
@@ -306,7 +306,7 @@ func sqliteTransactionAsTextIsUndone() -> Result<Void, sql.SqlError> {
     let db = inMemory()?
     _ = db.execBatch("CREATE TABLE t (n INTEGER)")?
     #expect(isRefused(db.execBatch("BEGIN; INSERT INTO t VALUES (1)")))
-    #expect(isRefused(sql.exec(db, "SAVEPOINT s")) && !db.handle.inTransaction())
+    #expect(isRefused(db.execute("SAVEPOINT s")) && !db.handle.inTransaction())
     // A batch that ends its own transaction is fine, and so is a block.
     _ = db.execBatch("BEGIN; INSERT INTO t VALUES (2); COMMIT")?
     _ = db.pinned { own in
@@ -334,7 +334,7 @@ func sqliteWriterGivesUpAndSaysWhoHasTheTurn() {
                     #expect(answer.isOk)
                 }
                 while inside.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
-                match sql.exec(pool.waitingAtMost(time.Duration.milliseconds(20)), "UPDATE t SET n = n + 1") {
+                match pool.waitingAtMost(time.Duration.milliseconds(20)).execute("UPDATE t SET n = n + 1") {
                     case let .err(.busy(text)) => {
                         #expect(text.hasPrefix("waited 20 ms for the turn to write; in use by a transaction for "))
                     }
@@ -374,7 +374,7 @@ func lateStatements(_ path: String) -> Result<Void, sql.SqlError> {
                 for _ in 0..<4 {
                     scope.spawn {
                         for n in 0..<20 {
-                            if sql.exec(tx, "INSERT INTO t VALUES (?)", params: [.int(n)]).isErr { _ = refused.add(1) }
+                            if tx.execute("INSERT INTO t VALUES (?)", params: [.int(n)]).isErr { _ = refused.add(1) }
                             _ = begun.add(1)
                         }
                     }
@@ -416,7 +416,7 @@ func sqliteWriterClearsRecordedPurposeOnExitAndError() {
             #expect(pool.execBatch("UPDATE t SET n = 1").isOk)
             #expect(pool.writers.now.read() == ("", 0))
             let failed: Result<Void, sql.SqlError> = sql.withTransaction(pool) { tx in
-                let _ = sql.exec(tx, "UPDATE t SET n = 2")?
+                let _ = tx.execute("UPDATE t SET n = 2")?
                 return .err(.decode("abort"))
             }
             #expect(failed == .err(.decode("abort")))
@@ -450,33 +450,33 @@ func sqliteConflictIsNoLockTimeout() {
             // Somebody else writes between the read and the write. To wait would not help.
             let stale = sql.withTransaction(reader) { tx in
                 _ = counter(tx)?
-                _ = sql.exec(writer, "UPDATE t SET n = 1")?
-                return sql.exec(tx, "UPDATE t SET n = 2")
+                _ = writer.execute("UPDATE t SET n = 1")?
+                return tx.execute("UPDATE t SET n = 2")
             }
             #expect(stale == .err(.tryAgain("database is locked (SQLite error 517)")))
             #expect(sql.withTransaction(reader) { tx in
                 let n = counter(tx)?
-                return sql.exec(tx, "UPDATE t SET n = $1", params: [.int(n + 1)])
+                return tx.execute("UPDATE t SET n = $1", params: [.int(n + 1)])
             }.isOk)
             #expect(counter(reader) == .ok(2))
             // The second run reads what the other connection has written.
             let meddled = MeddledOnce()
             let repeated = sql.withTransaction(reader, attempts: 3) { tx in
                 let n = counter(tx)?
-                if meddled.times.add(1) == 1 { _ = sql.exec(writer, "UPDATE t SET n = 10")? }
-                return sql.exec(tx, "UPDATE t SET n = $1", params: [.int(n + 1)])
+                if meddled.times.add(1) == 1 { _ = writer.execute("UPDATE t SET n = 10")? }
+                return tx.execute("UPDATE t SET n = $1", params: [.int(n + 1)])
             }
             #expect(repeated.isOk && meddled.times.read() == 2 && counter(reader) == .ok(11))
-            _ = sql.exec(reader, "UPDATE t SET n = 2")?
+            _ = reader.execute("UPDATE t SET n = 2")?
             // A lock that stays is not worth a repeat, alone, in a transaction and at BEGIN.
             let second = openPool(path, maxConnections: 1)?
             _ = second.execBatch("PRAGMA busy_timeout = 30")?
             let held = writer.pinned { owner in
                 _ = owner.execBatch("BEGIN IMMEDIATE")?
                 let locked: Result<sql.ExecOutcome, sql.SqlError> = .err(.lockTimeout("database is locked (SQLite error 5)"))
-                #expect(sql.exec(reader, "UPDATE t SET n = 3") == locked)
-                #expect(sql.withTransaction(reader) { tx in sql.exec(tx, "UPDATE t SET n = 3") } == locked)
-                let begun = sql.withTransaction(second) { tx in sql.exec(tx, "UPDATE t SET n = 3") }
+                #expect(reader.execute("UPDATE t SET n = 3") == locked)
+                #expect(sql.withTransaction(reader) { tx in tx.execute("UPDATE t SET n = 3") } == locked)
+                let begun = sql.withTransaction(second) { tx in tx.execute("UPDATE t SET n = 3") }
                 #expect(match begun { case let .err(.lockTimeout(why)) => why.hasPrefix("BEGIN failed: ") case _ => false })
                 return owner.execBatch("ROLLBACK")
             }

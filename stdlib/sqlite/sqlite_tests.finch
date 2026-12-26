@@ -435,7 +435,7 @@ func sqliteCountsOnlyTheRowsOfItsOwnStatement() {
         #expect(false)
         return
     }
-    let count = { (text: String) -> Int in sql.exec(db, text).map({ done in done.rowsAffected }).unwrapOr(-1) }
+    let count = { (text: String) -> Int in db.execute(text).map({ done in done.rowsAffected }).unwrapOr(-1) }
     #expect(count("CREATE TABLE t (n INT)") == 0)
     #expect(count("INSERT INTO t VALUES (1), (2), (3)") == 3)
     #expect(count("CREATE INDEX t_n ON t (n)") == 0)

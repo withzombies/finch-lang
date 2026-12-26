@@ -7,7 +7,7 @@
 //     // One connection keeps both statements in the same in-memory database.
 //     let pool = sqlite.openPool(":memory:", maxConnections: 1)?
 //     precondition(pool.execBatch("CREATE TABLE birds (name TEXT)").isOk)
-//     let added = sql.exec(pool, "INSERT INTO birds VALUES (?)", params: [.text("Pip")])
+//     let added = pool.execute("INSERT INTO birds VALUES (?)", params: [.text("Pip")])
 //     precondition(added.isOk && pool.idleCount() == 1)
 //     pool.close()
 //     return .ok(())

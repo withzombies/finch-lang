@@ -5,7 +5,7 @@
 // db.expectExec("INSERT", rowsAffected: 1, lastInsertId: nil)
 // let added = sql.withRollback(db) { tx in
 //     // The code under test can have transactions of its own.
-//     sql.withTransaction(tx, outermost: true) { inner in sql.exec(inner, "INSERT INTO birds VALUES (1)") }
+//     sql.withTransaction(tx, outermost: true) { inner in inner.execute("INSERT INTO birds VALUES (1)") }
 // }
 // precondition(added.isOk && db.executedSql().last == .some("ROLLBACK"))
 // ```

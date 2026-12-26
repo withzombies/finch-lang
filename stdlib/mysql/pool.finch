@@ -9,10 +9,10 @@
 // let pool = mysql.MySqlPool.create(db, maxConnections: 3)
 // precondition(pool.openedCount() == 0)
 // pool.close()
-// precondition(sql.exec(pool, "SELECT 1") == .err(.closed))
+// precondition(pool.execute("SELECT 1") == .err(.closed))
 // ```
 
-/// Lends MySQL connections to many tasks. Pass it to `sql.exec`, `sql.queryAll` or
+/// Lends MySQL connections to many tasks. Call `execute` on it, and pass it to `sql.queryAll` or
 /// `sql.withTransaction` in place of a connection. `sql.SqlPool` has its options.
 pub typealias MySqlPool = sql.SqlPool<MySqlServer>
 

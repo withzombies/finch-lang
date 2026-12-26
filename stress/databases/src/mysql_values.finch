@@ -74,7 +74,7 @@ func myOtherTypes(_ s: Settings) -> Result<Void, String> {
         // Two numbers of 32 bits, the lowest byte first.
         myStored(db, "VECTOR(2)", [("Vec_FromText('[1,-2]')", .blob([0, 0, 128, 63, 0, 0, 0, 192]))])?
         _ = run(db, "CREATE TEMPORARY TABLE spots (v VECTOR(3))")?
-        _ = done(sql.exec(db, "INSERT INTO spots VALUES ($1)", params: [.blob([0, 0, 192, 63, 0, 0, 16, 192, 0, 0, 112, 64])]), "write a vector")?
+        _ = done(db.execute("INSERT INTO spots VALUES ($1)", params: [.blob([0, 0, 192, 63, 0, 0, 16, 192, 0, 0, 112, 64])]), "write a vector")?
         same(one(db, "SELECT Vec_ToText(v) FROM spots")?, .text("[1.5,-2.25,3.75]"), "a written vector")?
         myStored(db, "JSON", [("'{\"a\":[1,\"é\"]}'", .text("{\"a\":[1,\"é\"]}"))])?
         _ = run(db, "CREATE TEMPORARY TABLE given (id INT AUTO_INCREMENT PRIMARY KEY, v TEXT)")?

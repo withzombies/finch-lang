@@ -70,12 +70,12 @@ pub struct ManifestStore<DB: sql.SqlExecutor> {
 
 impl<DB: sql.SqlExecutor> ManifestStore<DB> {
     pub func initSchema() -> Result<Void, sql.SqlError> {
-        let _ = sql.exec(self.db, schemaSql)?
+        let _ = self.db.execute(schemaSql)?
         return .ok(())
     }
 
     pub func insert(_ entry: ArchivedEntry) -> Result<Void, sql.SqlError> {
-        let _ = sql.exec(self.db, insertEntrySql, params: entryParams(entry))?
+        let _ = self.db.execute(insertEntrySql, params: entryParams(entry))?
         return .ok(())
     }
 

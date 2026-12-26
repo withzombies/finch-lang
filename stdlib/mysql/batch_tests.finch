@@ -92,7 +92,7 @@ func myCounts(_ db: MySqlConn, _ server: MyBatchServer) -> [Int] {
 }
 
 func myAdds(_ db: MySqlConn, _ text: String = "INSERT INTO birds VALUES (?)", _ value: sql.SqlValue = .int(1)) -> Bool {
-    sql.exec(db, text, params: [value]).isOk
+    db.execute(text, params: [value]).isOk
 }
 
 /// Many texts run only once, so a statement stays from its second use on.

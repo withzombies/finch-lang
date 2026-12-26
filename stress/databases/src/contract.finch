@@ -20,7 +20,7 @@ func words(_ dialect: sql.SqlDialect) -> Words {
 let none: [sql.SqlValue] = []
 
 func run<DB: sql.SqlExecutor>(_ db: DB, _ text: String) -> Result<sql.ExecOutcome, String> {
-    done(sql.exec(db, text), text)
+    done(db.execute(text), text)
 }
 
 func upTo(_ end: Int) -> [Int] {
@@ -91,7 +91,7 @@ func roundTrip<DB: sql.SqlExecutor>(
     _ = run(db, f"CREATE TABLE {table} (id {w.key}, v {type})")?
     var id = 0
     for value in values {
-        let inserted = done(sql.exec(db, f"INSERT INTO {table} VALUES ($1, $2)", params: [.int(id), value]), "insert")?
+        let inserted = done(db.execute(f"INSERT INTO {table} VALUES ($1, $2)", params: [.int(id), value]), "insert")?
         same(inserted.rowsAffected, 1, "inserted rows")?
         same(one(db, f"SELECT v FROM {table} WHERE id = $1", [.int(id)])?, value, f"value {id}")?
         id += 1
@@ -115,7 +115,7 @@ func floats<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Resul
     roundTrip(db, w, table, w.float, values.map { x in sql.SqlValue.float(x) })?
     _ = run(db, f"CREATE TABLE {table} (id {w.key}, v {w.float})")?
     for special in [1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0] {
-        let sent = sql.exec(db, f"INSERT INTO {table} VALUES (1, $1)", params: [.float(special)])
+        let sent = db.execute(f"INSERT INTO {table} VALUES (1, $1)", params: [.float(special)])
         // A database without the value must refuse it or store NULL.
         let got: sql.SqlValue = if sent.isOk {
             one(db, f"SELECT v FROM {table}")?
@@ -158,7 +158,7 @@ func nulls<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result
     }
     _ = run(db, f"CREATE TABLE {table} (a BIGINT, b {w.text}, c {w.float}, d BIGINT, e {w.bytes}, f BIGINT, g BIGINT, h BIGINT, i BIGINT)")?
     let row: [sql.SqlValue] = [.nullValue, .text(""), .nullValue, .int(4), .blob([]), .nullValue, .nullValue, .int(8), .nullValue]
-    _ = done(sql.exec(db, f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", params: row), "mixed row")?
+    _ = done(db.execute(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", params: row), "mixed row")?
     let got = done(db.query(f"SELECT * FROM {table}", params: none), "mixed row")?
     same(got.rows.map { r in r.values }, [row], "NULL next to other values")?
     _ = run(db, f"DROP TABLE {table}")?
@@ -175,8 +175,8 @@ func largeValues<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> 
         id += 1
         let text = "0123456789é".repeating(size / 12) + "x".repeating(size % 12)
         let bytes = text.utf8.toArray()
-        _ = done(sql.exec(db, f"INSERT INTO {table} VALUES ($1, $2, $3)", params: [.int(id), .text(text), .nullValue]), f"text of {size}")?
-        _ = done(sql.exec(db, f"UPDATE {table} SET b = $1 WHERE id = $2", params: [.blob(bytes), .int(id)]), f"bytes of {size}")?
+        _ = done(db.execute(f"INSERT INTO {table} VALUES ($1, $2, $3)", params: [.int(id), .text(text), .nullValue]), f"text of {size}")?
+        _ = done(db.execute(f"UPDATE {table} SET b = $1 WHERE id = $2", params: [.blob(bytes), .int(id)]), f"bytes of {size}")?
         let back = done(sql.queryOne(db, f"SELECT t FROM {table} WHERE id = $1", params: [.int(id)]) { row in row.text("t") }, f"text of {size}")?
         that(back == text, f"text of {size} bytes changed, got {back.utf8.count} bytes")?
         let raw = done(sql.queryOne(db, f"SELECT b FROM {table} WHERE id = $1", params: [.int(id)]) { row in row.blob("b") }, f"bytes of {size}")?
@@ -302,7 +302,7 @@ func decoding<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Res
     _ = run(db, f"CREATE TABLE {table} (id {w.key}, common_name {w.text}, weight {w.float}, is_migrant BOOLEAN, note {w.text})")?
     for bird in [wren, robin] {
         let row: [sql.SqlValue] = [.int(bird.id), .text(bird.commonName), .float(bird.weight), .bool(bird.isMigrant), bird.note.toSqlValue()]
-        _ = done(sql.exec(db, f"INSERT INTO {table} VALUES ($1, $2, $3, $4, $5)", params: row), "insert")?
+        _ = done(db.execute(f"INSERT INTO {table} VALUES ($1, $2, $3, $4, $5)", params: row), "insert")?
     }
     let all: Result<[Bird], sql.SqlError> = sql.queryAllDecoded(db, f"SELECT * FROM {table} ORDER BY id")
     same(all, .ok([wren, robin]), "queryAllDecoded")?
@@ -343,15 +343,15 @@ func statementErrors<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String)
         // PostgreSQL accepts an empty statement.
         if text.isEmpty && db.dialect() == .postgres { continue }
         if text.isEmpty && db.dialect() == .sqlite { continue }
-        _ = fails(sql.exec(db, text), want, text)?
+        _ = fails(db.execute(text), want, text)?
         alive(db, text)?
         _ = fails(db.executeReturning(text, params: none), want, "prepared " + text)?
         alive(db, "prepared " + text)?
     }
     // The case survives a transaction, which it ends.
     let twice: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (5, 5)")?
-        return (sql.exec(tx, f"INSERT INTO {table} VALUES (6, 5)")).map { done in done.rowsAffected }
+        _ = tx.execute(f"INSERT INTO {table} VALUES (5, 5)")?
+        return (tx.execute(f"INSERT INTO {table} VALUES (6, 5)")).map { done in done.rowsAffected }
     }
     _ = fails(twice, "constraint", "a unique key in a transaction")?
     same(one(db, f"SELECT COUNT(*) FROM {table}")?, .int(1), "rows after the errors")?
@@ -375,14 +375,14 @@ func violations<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> R
     _ = run(db, f"CREATE TABLE {table}_child (parent INT, CONSTRAINT {table}_link FOREIGN KEY (parent) REFERENCES {table} (id))")?
     let trap = "it's ' for key 'x.y'"
     let add = f"INSERT INTO {table} VALUES ($1, $2, $3)"
-    _ = done(sql.exec(db, add, params: [.int(1), .text(trap), .int(1)]), "insert")?
-    _ = done(sql.exec(db, add, params: [.int(2), .text("robin"), .int(1)]), "insert")?
+    _ = done(db.execute(add, params: [.int(1), .text(trap), .int(1)]), "insert")?
+    _ = done(db.execute(add, params: [.int(2), .text("robin"), .int(1)]), "insert")?
     _ = run(db, f"INSERT INTO {table}_child VALUES (1)")?
     let isLite = db.dialect() == .sqlite
     let isMy = db.dialect() == .mysql
     for (result, what) in [
-        (sql.exec(db, add, params: [.int(3), .text(trap), .int(1)]), "insert"),
-        (sql.exec(db, f"UPDATE {table} SET name = $1 WHERE id = 2", params: [.text(trap)]), "update"),
+        (db.execute(add, params: [.int(3), .text(trap), .int(1)]), "insert"),
+        (db.execute(f"UPDATE {table} SET name = $1 WHERE id = 2", params: [.text(trap)]), "update"),
         (sql.execBatch(db, add, batch: [[.int(3), .text(trap), .int(1)]]).map { _ in sql.ExecOutcome(rowsAffected: 0, lastInsertId: nil) }, "batch"),
     ] {
         let unique = violated(result, what)?
@@ -392,18 +392,18 @@ func violations<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> R
         // MariaDB does not say the table.
         if !(isMy && unique.table.isNone) { same(unique.table, .some(table), what + " table")? }
     }
-    let null = violated(sql.exec(db, f"UPDATE {table} SET name = NULL WHERE id = 2"), "null")?
+    let null = violated(db.execute(f"UPDATE {table} SET name = NULL WHERE id = 2"), "null")?
     same(null.sort, .notNull, "null")?
     same(null.columns, ["name"], "null columns")?
     same(null.table, if isMy { nil } else { .some(table) }, "null table")?
-    let missing = violated(sql.exec(db, f"INSERT INTO {table} (id) VALUES (4)"), "no value")?
+    let missing = violated(db.execute(f"INSERT INTO {table} (id) VALUES (4)"), "no value")?
     same(missing.sort, .notNull, "no value")?
     same(missing.columns, ["name"], "no value columns")?
-    let check = violated(sql.exec(db, f"UPDATE {table} SET n = 100 WHERE id = 2"), "check")?
+    let check = violated(db.execute(f"UPDATE {table} SET n = 100 WHERE id = 2"), "check")?
     same(check.sort, .check, "check")?
     same(check.name, .some(table + "_small"), "check name")?
     for text in [f"INSERT INTO {table}_child VALUES (77)", f"DELETE FROM {table} WHERE id = 1"] {
-        let foreign = violated(sql.exec(db, text), text)?
+        let foreign = violated(db.execute(text), text)?
         same(foreign.sort, .foreignKey, text)?
         same(foreign.name, if isLite { nil } else { .some(table + "_link") }, text)?
         same(foreign.table, if isLite { nil } else { .some(table + "_child") }, text)?
@@ -419,20 +419,20 @@ func transactions<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) ->
     _ = run(db, f"CREATE TABLE {table} (id {w.key})")?
     let count = { () -> Result<sql.SqlValue, String> in one(db, f"SELECT COUNT(*) FROM {table}") }
     let kept = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (1)")?
+        _ = tx.execute(f"INSERT INTO {table} VALUES (1)")?
         return sql.queryOne(tx, f"SELECT COUNT(*) FROM {table}") { row in row.intAt(0) }
     }
     same(kept, .ok(1), "commit")?
     same(count()?, .int(1), "rows after commit")?
     let refused: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (2)")?
+        _ = tx.execute(f"INSERT INTO {table} VALUES (2)")?
         return .err(.decode("my own error"))
     }
     same(refused, .err(.decode("my own error")), "a failing block keeps its error")?
     same(count()?, .int(1), "rows after rollback")?
     let duplicate = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (3)")?
-        return sql.exec(tx, f"INSERT INTO {table} VALUES (1)")
+        _ = tx.execute(f"INSERT INTO {table} VALUES (3)")?
+        return tx.execute(f"INSERT INTO {table} VALUES (1)")
     }
     _ = fails(duplicate, "constraint", "a failing statement")?
     same(count()?, .int(1), "rows after a failing statement")?
@@ -447,9 +447,9 @@ func undoneTests<DB: sql.SqlExecutor & Send>(_ db: DB, _ w: Words, _ table: Stri
     _ = run(db, f"INSERT INTO {table} VALUES (1)")?
     let seen = sql.withRollback(db) { tx in
         for n in [2, 3] {
-            _ = sql.withTransaction(tx, attempts: 2) { inner in sql.exec(inner, f"INSERT INTO {table} VALUES ({n})") }?
+            _ = sql.withTransaction(tx, attempts: 2) { inner in inner.execute(f"INSERT INTO {table} VALUES ({n})") }?
         }
-        let twice = sql.withTransaction(tx, outermost: true) { inner in sql.exec(inner, f"INSERT INTO {table} VALUES (3)") }
+        let twice = sql.withTransaction(tx, outermost: true) { inner in inner.execute(f"INSERT INTO {table} VALUES (3)") }
         guard case .err(.constraint(_)) = twice else { return .err(.decode(f"{twice!r}")) }
         return sql.queryAll(tx, f"SELECT id FROM {table} ORDER BY id") { row in row.intAt(0) }
     }
@@ -502,7 +502,7 @@ func nestedTransaction<DB: sql.SqlExecutor & Send>(_ db: DB, _ w: Words, _ table
     _ = run(db, f"DROP TABLE IF EXISTS {table}")?
     _ = run(db, f"CREATE TABLE {table} (id {w.key})")?
     let add = { (conn: DB, n: Int) -> Result<Void, sql.SqlError> in
-        sql.exec(conn, f"INSERT INTO {table} VALUES ({n})").map { _ in () }
+        conn.execute(f"INSERT INTO {table} VALUES ({n})").map { _ in () }
     }
     let rows = { () -> Result<[Int], String> in
         done(sql.queryAll(db, f"SELECT id FROM {table} ORDER BY id") { row in row.intAt(0) }, "rows")
@@ -564,7 +564,7 @@ func cancelledInside<DB: sql.SqlExecutor & Send>(_ db: DB, _ watcher: DB, _ w: W
     let outer = sql.withTransaction(db) { tx in
         let late = tasks.withTimeout(time.Duration.milliseconds(100)) {
             sql.withTransaction(tx) { inner in
-                _ = sql.exec(inner, f"INSERT INTO {table} VALUES (1)")?
+                _ = inner.execute(f"INSERT INTO {table} VALUES (1)")?
                 tasks.sleep(time.Duration.seconds(5))
                 return .ok(1)
             }
@@ -584,8 +584,8 @@ func ignoredError<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) ->
     _ = run(db, f"DROP TABLE IF EXISTS {table}")?
     _ = run(db, f"CREATE TABLE {table} (id {w.key})")?
     let result: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (1)")?
-        _ = sql.exec(tx, "SELECT * FROM no_such_table")
+        _ = tx.execute(f"INSERT INTO {table} VALUES (1)")?
+        _ = tx.execute("SELECT * FROM no_such_table")
         return .ok(1)
     }
     let stored = one(db, f"SELECT COUNT(*) FROM {table}")?

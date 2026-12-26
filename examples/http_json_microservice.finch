@@ -393,8 +393,7 @@ func verifyRichCodecsAndSql(_ store: TelemetryStore) {
         assert(false)
         return
     }
-    let createRes = sql.exec(
-        db,
+    let createRes = db.execute(
         "CREATE TABLE events (id INTEGER PRIMARY KEY, service TEXT NOT NULL, latency_ms INTEGER NOT NULL)"
     )
     assert(createRes.isOk)

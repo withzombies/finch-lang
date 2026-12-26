@@ -35,7 +35,7 @@ func myOkPacketHasNoNumberForAnIdThatIntCannotHold() {
     for id in ids {
         let ok = myPacket(1, myJoined([[0, 1, 254], id, [2, 0, 0, 0]]))
         let (result, _) = onReplies([ok, myOk(myIdle)]) { db in
-            (sql.exec(db, "INSERT INTO birds VALUES (-10)"), db.ping())
+            (db.execute("INSERT INTO birds VALUES (-10)"), db.ping())
         }
         #expect(result.0 == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
         #expect(result.1 == .ok(()))

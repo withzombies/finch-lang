@@ -38,7 +38,7 @@ func main() -> Result<Void, sql.SqlError> {
     print(f"evicted {pool.evictedCount()}")
 
     let admin = postgres.PostgresConn.connect(config)?
-    _ = sql.exec(admin, "SET statement_timeout = 100")?
+    _ = admin.execute("SET statement_timeout = 100")?
     print(f"{one(admin, "SELECT 1 AS n FROM pg_sleep(1)")!r}")
 
     let ended = sql.withTransaction(pool, body: { tx in
@@ -127,9 +127,9 @@ func show(_ text: String) -> Result<Void, sql.SqlError> {
 
 func main() -> Result<Void, sql.SqlError> {
     let db = connect()?
-    _ = sql.exec(db, "CREATE TABLE IF NOT EXISTS m (a MEDIUMINT, y YEAR)")?
-    _ = sql.exec(db, "DELETE FROM m")?
-    _ = sql.exec(db, "INSERT INTO m VALUES (5, 2026)")?
+    _ = db.execute("CREATE TABLE IF NOT EXISTS m (a MEDIUMINT, y YEAR)")?
+    _ = db.execute("DELETE FROM m")?
+    _ = db.execute("INSERT INTO m VALUES (5, 2026)")?
     show("SELECT CAST('2026-12-22' AS DATE)")?
     show("SELECT CAST('2026-12-22 10:11:12' AS DATETIME)")?
     show("SELECT CAST(18446744073709551615 AS UNSIGNED)")?

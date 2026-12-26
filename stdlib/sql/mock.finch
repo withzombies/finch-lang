@@ -4,7 +4,7 @@
 // import sql
 // let db = sql.MockSqlDb.create()
 // db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
-// let removed = sql.exec(db, "DELETE FROM birds WHERE id = $1", params: [.int(7)])
+// let removed = db.execute("DELETE FROM birds WHERE id = $1", params: [.int(7)])
 // precondition(removed.isOk && db.pendingExpectations() == 0)
 // precondition(db.calls()[0].params == [.int(7)])
 // ```

@@ -4,7 +4,7 @@
 func sqliteOnlyAnInsertReturnsAnId() -> Result<Void, sql.SqlError> {
     let db = inMemory()?
     _ = db.execBatch("CREATE TABLE birds (id INTEGER PRIMARY KEY, name TEXT UNIQUE); CREATE TABLE \"my log\" (id INTEGER PRIMARY KEY, what TEXT)")?
-    let id = { (text: String) -> Result<Int?, sql.SqlError> in sql.exec(db, text).map { done in done.lastInsertId } }
+    let id = { (text: String) -> Result<Int?, sql.SqlError> in db.execute(text).map { done in done.lastInsertId } }
     #expect(id("INSERT INTO birds VALUES (7, 'wren')") == .ok(.some(7)))
     #expect(id("UPDATE birds SET name = 'robin'") == .ok(nil))
     #expect(id("INSERT INTO birds VALUES (-5, 'finch')") == .ok(.some(-5)))
@@ -33,9 +33,9 @@ func sqliteTriggersDoNotChangeTheId() -> Result<Void, sql.SqlError> {
             "CREATE TRIGGER changed AFTER UPDATE ON birds BEGIN INSERT INTO log VALUES (NULL, 'changed'); END;"
     )?
     let insert = "INSERT INTO birds VALUES (?, 'wren') ON CONFLICT (id) DO UPDATE SET name = 'robin'"
-    #expect((sql.exec(db, insert, params: [.int(40)])?).lastInsertId == .some(40))
-    #expect((sql.exec(db, "UPDATE birds SET name = 'rook'")?).lastInsertId.isNone)
-    #expect((sql.exec(db, insert, params: [.int(40)])?).lastInsertId.isNone)
-    #expect((sql.exec(db, insert, params: [.int(41)])?).lastInsertId == .some(41))
+    #expect((db.execute(insert, params: [.int(40)])?).lastInsertId == .some(40))
+    #expect((db.execute("UPDATE birds SET name = 'rook'")?).lastInsertId.isNone)
+    #expect((db.execute(insert, params: [.int(40)])?).lastInsertId.isNone)
+    #expect((db.execute(insert, params: [.int(41)])?).lastInsertId == .some(41))
     return .ok(())
 }

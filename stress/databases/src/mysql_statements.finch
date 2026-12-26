@@ -26,7 +26,7 @@ func myFloats(_ s: Settings) -> Result<Void, String> {
     myTable(db, "id INT, f FLOAT, d DOUBLE")?
     for n in [42.23, 0.1, -1.5, 1e-10, 3.4e38] {
         _ = run(db, f"INSERT INTO finch_statements VALUES (1, {n!r}, {n!r})")?
-        _ = done(sql.exec(db, "INSERT INTO finch_statements VALUES (2, $1, $1)", params: [.float(n)]), "write")?
+        _ = done(db.execute("INSERT INTO finch_statements VALUES (2, $1, $1)", params: [.float(n)]), "write")?
         for id in [1, 2] {
             same(myThreeWays(db, f"SELECT f, d FROM finch_statements WHERE id = {id}")?, [.float(n), .float(n)], f"{n}")?
         }
@@ -71,13 +71,13 @@ func myParameterTypes(_ s: Settings) -> Result<Void, String> {
     myTable(db, "id INT AUTO_INCREMENT PRIMARY KEY, t TIME(6), b BIT(64), one BIT(1)")?
     for (n, bit) in [(5, 1), (9_007_199_254_740_993, 0), (Int.max, 1)] {
         _ = run(db, "TRUNCATE finch_statements")?
-        _ = done(sql.exec(db, "INSERT INTO finch_statements (b, one) VALUES ($1, $2)", params: [.int(n), .int(bit)]), "BIT")?
+        _ = done(db.execute("INSERT INTO finch_statements (b, one) VALUES ($1, $2)", params: [.int(n), .int(bit)]), "BIT")?
         let row = myThreeWays(db, "SELECT CAST(b AS UNSIGNED), CAST(one AS UNSIGNED) FROM finch_statements")?
         same(row, [.int(n), .int(bit)], "integers in BIT columns")?
     }
     for time in ["-12:34:56.000001", "838:59:59.000000", "00:00:00.500000"] {
         _ = run(db, "TRUNCATE finch_statements")?
-        _ = done(sql.exec(db, "INSERT INTO finch_statements (t) VALUES ($1)", params: [.text(time)]), time)?
+        _ = done(db.execute("INSERT INTO finch_statements (t) VALUES ($1)", params: [.text(time)]), time)?
         same(one(db, "SELECT t FROM finch_statements WHERE t = CAST($1 AS TIME(6))", [.text(time)])?, .text(time), "TIME as a parameter")?
     }
     return .ok(())
@@ -134,7 +134,7 @@ func myWideRows(_ s: Settings) -> Result<Void, String> {
         myTable(db, (0..<count).stream().map { n in f"c{n} INT" }.toArray().join(","))?
         let values = (0..<count).stream().map { n -> sql.SqlValue in if n % 3 == 0 { .nullValue } else { .int(n) } }.toArray()
         let marks = values.map { _ in "?" }.join(",")
-        _ = done(sql.exec(db, f"INSERT INTO finch_statements VALUES ({marks})", params: values), f"{count} columns")?
+        _ = done(db.execute(f"INSERT INTO finch_statements VALUES ({marks})", params: values), f"{count} columns")?
         same(myThreeWays(db, "SELECT * FROM finch_statements")?, values, f"{count} columns")?
     }
     // As many columns as a statement can have parameters.
@@ -156,7 +156,7 @@ func myUpserts(_ s: Settings) -> Result<Void, String> {
     let text = "INSERT INTO finch_statements VALUES ($1, $2) ON DUPLICATE KEY UPDATE `a%b` = VALUES(`a%b`)"
     // The server counts a new or equal row once and a changed row twice.
     for (word, want) in [("100%", 1), ("100%", 1), ("50% ?", 2)] {
-        same((done(sql.exec(db, text, params: [.int(1), .text(word)]), word)?).rowsAffected, want, f"rows for {word}")?
+        same((done(db.execute(text, params: [.int(1), .text(word)]), word)?).rowsAffected, want, f"rows for {word}")?
     }
     same(done(sql.execBatch(db, text, batch: [[.int(1), .text("x")], [.int(2), .text("y")], [.int(2), .text("y")]]), "batch")?, 4, "rows of a batch")?
     let rows = done(sql.queryAll(db, "SELECT * FROM finch_statements ORDER BY id") { row in row.text("a%b") }, "read")?
@@ -172,7 +172,7 @@ func myNamesAndLetters(_ s: Settings) -> Result<Void, String> {
     let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
     _ = run(db, "DROP TABLE IF EXISTS `heiße`")?
     _ = run(db, "CREATE TABLE `heiße` (`größe` INT)")?
-    _ = done(sql.exec(db, "INSERT INTO `heiße` VALUES ($1)", params: [.int(5)]), "insert")?
+    _ = done(db.execute("INSERT INTO `heiße` VALUES ($1)", params: [.int(5)]), "insert")?
     same(done(sql.queryOne(db, "SELECT `größe` FROM `heiße` WHERE `größe` = $1", params: [.int(5)]) { row in row.int("größe") }, "select")?, 5, "names")?
     _ = run(db, "DROP TABLE `heiße`")?
     same(myThreeWays(db, "SELECT NULL, '', NULL AS n, 'é' AS e")?, [.nullValue, .text(""), .nullValue, .text("é")], "values without a table")?
@@ -191,7 +191,7 @@ func myNamesAndLetters(_ s: Settings) -> Result<Void, String> {
     raw.writeBytes([0xf4, 0x8f, 0xbf, 0xbf])
     guard let letters = String.fromUtf8(raw.toBytes()) else { return .err("not UTF-8") }
     myTable(db, "v LONGTEXT CHARACTER SET utf8mb4, b LONGBLOB")?
-    _ = done(sql.exec(db, "INSERT INTO finch_statements VALUES ($1, $2)", params: [.text(letters), .blob(raw.toBytes())]), "write")?
+    _ = done(db.execute("INSERT INTO finch_statements VALUES ($1, $2)", params: [.text(letters), .blob(raw.toBytes())]), "write")?
     return same(myThreeWays(db, "SELECT v, b FROM finch_statements")?, [.text(letters), .blob(raw.toBytes())], "every letter")
 }
 

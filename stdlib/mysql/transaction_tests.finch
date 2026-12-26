@@ -42,8 +42,8 @@ func mysqlPoolRefusesAStatementThatLeavesATransactionOpen() {
     withScope { scope in
         scope.spawn { runMockMyServer(listener, opts: opts, state: makeMyMockState(), maxConns: 1) }
         let pool = MySqlPool.create(config, maxConnections: 1)
-        #expect(isTransactionError(sql.exec(pool, "START TRANSACTION")))
-        #expect(sql.withTransaction(pool) { tx in sql.exec(tx, "SELECT id, owner FROM accounts") }.isOk)
+        #expect(isTransactionError(pool.execute("START TRANSACTION")))
+        #expect(sql.withTransaction(pool) { tx in tx.execute("SELECT id, owner FROM accounts") }.isOk)
         #expect(pool.openedCount() == 1 && pool.evictedCount() == 0)
         pool.close()
     }
@@ -68,13 +68,13 @@ func mysqlOtherTasksWaitForATransactionToEnd() {
         }
         par let first = sql.withTransaction(db) { tx in
             tasks.sleep(time.Duration.milliseconds(60))
-            _ = sql.exec(tx, "one")?
-            #expect(isTransactionError(sql.exec(db, "around the block")))
-            par let child = sql.exec(tx, "two")
+            _ = tx.execute("one")?
+            #expect(isTransactionError(db.execute("around the block")))
+            par let child = tx.execute("two")
             return child
         }
         tasks.sleep(time.Duration.milliseconds(20))
-        let other = sql.exec(db, "other")
+        let other = db.execute("other")
         #expect(first.isOk && other.isOk)
         db.close()
     }

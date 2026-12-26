@@ -48,7 +48,7 @@ func countInChild(_ path: String) -> Result<Void, String> {
     for _ in 0..<50 {
         let added = sql.withTransaction(pool) { tx in
             let n = sql.queryOne(tx, "SELECT n FROM t") { row in row.int("n") }?
-            return sql.exec(tx, "UPDATE t SET n = $1", params: [.int(n + 1)])
+            return tx.execute("UPDATE t SET n = $1", params: [.int(n + 1)])
         }
         _ = done(added, "count in the child")?
     }
@@ -93,7 +93,7 @@ func childHasTheLock(_ s: Settings) -> Result<Void, String> {
         let db = filled(path, f"PRAGMA journal_mode = {mode}; PRAGMA busy_timeout = 100")?
         let seen = inChild("lock", path) { child in
             let line = child.readStdoutLine()?
-            let write = sql.exec(db, "INSERT INTO t VALUES (2)")
+            let write = db.execute("INSERT INTO t VALUES (2)")
             let count = one(db, "SELECT count(*) FROM t")
             child.closeStdin()
             _ = child.waitWithTimeout(time.Duration.seconds(30))?
@@ -167,7 +167,7 @@ func shortConnections(_ path: String) -> Result<Void, String> {
     let results = upTo(400).parMap(limit: 16) { n -> Result<Int, sql.SqlError> in
         let db = sqlite.open(path)?
         return db.use { db in
-            _ = sql.exec(db, "INSERT INTO t VALUES ($1)", params: [.int(n)])?
+            _ = db.execute("INSERT INTO t VALUES ($1)", params: [.int(n)])?
             return sql.queryOne(db, "SELECT count(*) AS n FROM t") { row in row.int("n") }
         }
     }
@@ -192,9 +192,9 @@ func randomChanges(_ path: String) -> Result<Void, String> {
         let found: Result<Int?, sql.SqlError> = sql.withTransaction(db) { tx in
             let old = sql.queryOptional(tx, "SELECT v FROM kv WHERE k = ?", params: [.int(key)]) { row in row.int("v") }?
             if old.isSome {
-                _ = sql.exec(tx, "UPDATE kv SET v = ? WHERE k = ?", params: [.int(value), .int(key)])?
+                _ = tx.execute("UPDATE kv SET v = ? WHERE k = ?", params: [.int(value), .int(key)])?
             } else {
-                _ = sql.exec(tx, "INSERT INTO kv (k, v) VALUES (?, ?)", params: [.int(key), .int(value)])?
+                _ = tx.execute("INSERT INTO kv (k, v) VALUES (?, ?)", params: [.int(key), .int(value)])?
             }
             // Every seventh one is undone.
             return if i % 7 == 6 { .err(.decode("undo")) } else { .ok(old) }
@@ -219,7 +219,7 @@ func reopened(_ path: String) -> Result<Void, String> {
     for group in 0..<100 {
         let stored = sql.withTransaction(db) { tx in
             for i in (group * 100 + 1)...(group * 100 + 100) {
-                let added = sql.exec(tx, "INSERT INTO foo VALUES (?, ?, ?)", params: [.int(i), .text(f"{i}"), .float(Float64(i) + 0.141592654)])?
+                let added = tx.execute("INSERT INTO foo VALUES (?, ?, ?)", params: [.int(i), .text(f"{i}"), .float(Float64(i) + 0.141592654)])?
                 if added.rowsAffected != 1 || added.lastInsertId != .some(i) { return .err(.decode(f"row {i} gave {added!r}")) }
             }
             return .ok(1)
@@ -248,10 +248,10 @@ func cancelledStarts(_ path: String) -> Result<Void, String> {
         // From before the start of the transaction to its end.
         let limit = time.Duration.milliseconds(i % 4)
         let cut = tasks.withTimeout(limit) { () -> Result<Int, sql.SqlError> in
-            sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO t VALUES ($1)", params: [.int(-1)]).map { _ in i } }
+            sql.withTransaction(pool) { tx in tx.execute("INSERT INTO t VALUES ($1)", params: [.int(-1)]).map { _ in i } }
         }
         if case let .err(.operation(error)) = cut { return .err(f"transaction {i} failed instead of ending: {error}") }
-        let next = sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO t VALUES ($1)", params: [.int(i)]) }
+        let next = sql.withTransaction(pool) { tx in tx.execute("INSERT INTO t VALUES ($1)", params: [.int(i)]) }
         _ = done(next, f"the transaction after {i}")?
     }
     same(one(pool, "SELECT count(*) || ' ' || sum(n) FROM t WHERE n >= 0")?, .text("300 44850"), "rows of the others")?

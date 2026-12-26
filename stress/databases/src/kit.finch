@@ -35,9 +35,9 @@ impl connections.TestedDriver for PgTested {
     func block<T>(
         _ connection: postgres.PostgresConn, _ body: (postgres.PostgresConn) -> Result<T, sql.SqlError>
     ) -> Result<T, sql.SqlError>? { .some(connection.pinned(body)) }
-    func leaveOpen(_ connection: postgres.PostgresConn) -> Result<Void, sql.SqlError>? { .some(sql.exec(connection, "BEGIN").map { _ in () }) }
+    func leaveOpen(_ connection: postgres.PostgresConn) -> Result<Void, sql.SqlError>? { .some(connection.execute("BEGIN").map { _ in () }) }
     func hangUp(_ connection: postgres.PostgresConn) -> Result<Void, sql.SqlError>? {
-        .some(sql.exec(connection, "SET idle_session_timeout = 50").map { _ in () })
+        .some(connection.execute("SET idle_session_timeout = 50").map { _ in () })
     }
     func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> PgTested? {
         let config = self.server.config
@@ -66,9 +66,9 @@ impl connections.TestedDriver for MyTested {
     func block<T>(
         _ connection: mysql.MySqlConn, _ body: (mysql.MySqlConn) -> Result<T, sql.SqlError>
     ) -> Result<T, sql.SqlError>? { .some(connection.pinned(body)) }
-    func leaveOpen(_ connection: mysql.MySqlConn) -> Result<Void, sql.SqlError>? { .some(sql.exec(connection, "START TRANSACTION").map { _ in () }) }
+    func leaveOpen(_ connection: mysql.MySqlConn) -> Result<Void, sql.SqlError>? { .some(connection.execute("START TRANSACTION").map { _ in () }) }
     func hangUp(_ connection: mysql.MySqlConn) -> Result<Void, sql.SqlError>? {
-        _ = sql.exec(connection, "KILL CONNECTION_ID()")
+        _ = connection.execute("KILL CONNECTION_ID()")
         return .some(.ok(()))
     }
     func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> MyTested? {

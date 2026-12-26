@@ -75,7 +75,7 @@ func sqliteRefusesEveryWriteOfAReader() {
     let done = inFolder { folder in
         let db = inMemory()?
         let pool = openPool(f"{folder}/a.db", maxConnections: 2)?
-        for text in ["CREATE TABLE t (n INTEGER)", "INSERT INTO t VALUES (7)"] { _ = (sql.exec(db, text)?, sql.exec(pool, text)?) }
+        for text in ["CREATE TABLE t (n INTEGER)", "INSERT INTO t VALUES (7)"] { _ = (db.execute(text)?, pool.execute(text)?) }
         refusesWrites(db)
         refusesWrites(pool)
         for made in [sql.withTransaction(db) { tx in
@@ -138,7 +138,7 @@ func sqliteOnlyAStatementThatMayWriteQueuesWithTheWriters() {
 
 func holdTheTurn(_ pool: SqlitePool, _ isWriting: Semaphore, _ isDone: Semaphore) -> Result<Void, sql.SqlError> {
     sql.withTransaction(pool) { tx in
-        _ = sql.exec(tx, "UPDATE t SET n = 8")?
+        _ = tx.execute("UPDATE t SET n = 8")?
         isWriting.release()
         isDone.acquire()
         return .ok(())

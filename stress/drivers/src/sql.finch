@@ -136,7 +136,7 @@ func readAll<DB: sql.SqlReader>(_ db: DB, _ text: Statements) -> Result<Void, St
 func values(_ n: Int) -> [sql.SqlValue] { [.int(n), .text(f"name-{n}"), .float(Float64(n) * 0.5)] }
 
 func insert<DB: sql.SqlExecutor>(_ db: DB, _ text: Statements, _ n: Int) -> Result<Void, String> {
-    let outcome = sql.exec(db, text.insert, params: values(n)).mapError(told)?
+    let outcome = db.execute(text.insert, params: values(n)).mapError(told)?
     return need(outcome.rowsAffected == 1, "rows of an insert")
 }
 

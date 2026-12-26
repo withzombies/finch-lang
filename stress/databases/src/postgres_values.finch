@@ -117,10 +117,10 @@ func pgRecords(_ db: postgres.PostgresConn) -> Result<Void, String> {
         ("ARRAY[ROW('x y', 1), NULL]::finch_pair[]", "{\"(\\\"x y\\\",1)\",NULL}"), ("ARRAY['red', 'dark blue']::finch_hue[]", "{red,\"dark blue\"}"),
     ] { same(one(db, f"SELECT {text} AS v")?, .text(want), text)? }
     let row: [sql.SqlValue] = [.text("(\"x y\",7)"), .text("{\"(a,1)\",\"(,)\"}"), .blob([0, 255])]
-    _ = done(sql.exec(db, "INSERT INTO finch_pairs VALUES ($1::finch_pair, $2::finch_pair[], $3)", params: row), "a record")?
+    _ = done(db.execute("INSERT INTO finch_pairs VALUES ($1::finch_pair, $2::finch_pair[], $3)", params: row), "a record")?
     let got = done(db.query("SELECT *, (p).size, all_of[2] IS NULL AS n FROM finch_pairs", params: none), "a record")?
     same(got.rows[0].values, row.appending(contentsOf: [.int(7), .bool(true)]), "a record")?
-    let refused = fails(sql.exec(db, "INSERT INTO finch_pairs (id) VALUES ($1)", params: [.blob([1])]), "constraint", "a domain")?
+    let refused = fails(db.execute("INSERT INTO finch_pairs (id) VALUES ($1)", params: [.blob([1])]), "constraint", "a domain")?
     that(refused.contains("finch_id_check"), f"no name of the domain in {refused}")?
     _ = run(db, "DROP TABLE finch_pairs")?
     return .ok(())

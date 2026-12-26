@@ -56,8 +56,8 @@ func tasksCanShareAMockAndABlockHasItAlone() {
                     db.withRows("SELECT n FROM t", params: [], numbers) == .ok(upTo(9))
                 } else {
                     withTransaction(db) { tx in
-                        _ = exec(tx, "INSERT INTO t VALUES ($1)", params: [.int(n)])?
-                        return exec(tx, "INSERT INTO t VALUES ($1)", params: [.int(-n)])
+                        _ = tx.execute("INSERT INTO t VALUES ($1)", params: [.int(n)])?
+                        return tx.execute("INSERT INTO t VALUES ($1)", params: [.int(-n)])
                     }.isOk
                 }
                 if !isRight { _ = failed.add(1) }
@@ -73,10 +73,10 @@ func tasksCanShareAMockAndABlockHasItAlone() {
     }
     // As on a connection, only the argument of the block works in it, and only until its end.
     let kept = withTransaction(db) { tx in
-        guard case .err(.transaction(_)) = exec(db, "INSERT INTO t VALUES (1)") else { return .err(.closed) }
+        guard case .err(.transaction(_)) = db.execute("INSERT INTO t VALUES (1)") else { return .err(.closed) }
         return .ok(tx)
     }
-    guard case let .ok(late) = kept, case .err(.transaction(_)) = exec(late, "INSERT INTO t VALUES (1)") else {
+    guard case let .ok(late) = kept, case .err(.transaction(_)) = late.execute("INSERT INTO t VALUES (1)") else {
         #expect(false)
         return
     }

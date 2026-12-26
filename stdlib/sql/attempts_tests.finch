@@ -4,7 +4,7 @@ func updates(_ db: MockSqlDb, _ errors: [SqlError?], attempts: Int) -> Result<Ex
     for error in errors {
         if let error = error { db.expectError("UPDATE", error: error) } else { db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil) }
     }
-    return withTransaction(db, attempts: attempts) { tx in exec(tx, "UPDATE t") }
+    return withTransaction(db, attempts: attempts) { tx in tx.execute("UPDATE t") }
 }
 
 func runs(_ db: MockSqlDb) -> Int { db.executedSql().filter { text in text == "BEGIN" }.count }
@@ -71,7 +71,7 @@ func codeUnderTestCanAskForTheOutermostTransaction() {
     db.expectError("UPDATE", error: .tryAgain("deadlock"))
     db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
     let done = withRollback(db) { tx in
-        #expect(withTransaction(tx, attempts: 2) { inner in exec(inner, "UPDATE t") }.isOk)
+        #expect(withTransaction(tx, attempts: 2) { inner in inner.execute("UPDATE t") }.isOk)
         return withTransaction(tx, outermost: true) { inner in
             #expect(inner.transactionDepth() > 0)
             // The rule still holds inside.

@@ -75,7 +75,7 @@ func sqliteColumnReadAsAnotherTypeIsAnErrorWithItsName() -> Result<Void, sql.Sql
         return .ok(1)
     } == .ok(1))
     // The declared type of a column does not keep a text out.
-    #expect(sql.exec(db, "CREATE TABLE flags (f BOOLEAN)").isOk)
+    #expect(db.execute("CREATE TABLE flags (f BOOLEAN)").isOk)
     for value in [sql.SqlValue.bool(true), .bool(false), .text("nonsense")] {
         #expect(db.execute("INSERT INTO flags VALUES ($1)", params: [value]).isOk)
     }

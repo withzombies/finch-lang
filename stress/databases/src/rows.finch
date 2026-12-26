@@ -72,7 +72,7 @@ func rowValues<DB: sql.SqlExecutor>(_ db: DB, _ kit: RowKit, _ table: String) ->
         [.int(2), .nullValue, .nullValue, .nullValue, .nullValue],
         [.int(3), .int(0), .float(1.25e-7), .text(""), .blob([])],
     ]
-    for line in lines { _ = done(sql.exec(db, f"INSERT INTO {table} VALUES ($1, $2, $3, $4, $5)", params: line), "insert")? }
+    for line in lines { _ = done(db.execute(f"INSERT INTO {table} VALUES ($1, $2, $3, $4, $5)", params: line), "insert")? }
     let text = f"SELECT * FROM {table} WHERE id > $1 ORDER BY id"
     let whole = done(db.query(text, params: [.int(0)]), "query")?
     let streamed = done(db.withRows(text, params: [.int(0)]) { rows in
@@ -339,7 +339,7 @@ func rowWrites<DB: sql.SqlExecutor>(_ db: DB, _ kit: RowKit, _ table: String) ->
     }
     let both = sql.withTransaction(db) { tx in
         let first = write(tx)?
-        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (-1)")?
+        _ = tx.execute(f"INSERT INTO {table} VALUES (-1)")?
         return .ok(first)
     }
     same(both, .ok(1), "a write in a transaction")?

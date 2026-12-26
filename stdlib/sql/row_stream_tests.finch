@@ -303,7 +303,7 @@ func rowsOfTheMockFollowTheRulesOfAConnection() {
     let db = MockSqlDb.create()
     db.stub("birds", reply: .rows(QueryResult.fromRows(columns: ["n"], rows: upTo(20).map { n in [.int(n)] })))
     let inner = db.withRows("SELECT n FROM birds", params: []) { rows in
-        #expect(exec(db, "DELETE FROM birds") == .err(SqlError.from(stillReading())))
+        #expect(db.execute("DELETE FROM birds") == .err(SqlError.from(stillReading())))
         return numbers(rows)
     }
     #expect(inner == .ok(upTo(20)))

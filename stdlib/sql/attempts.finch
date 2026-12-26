@@ -5,7 +5,7 @@
 // db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
 // db.expectError("COMMIT", error: .tryAgain("deadlock"))
 // db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
-// let done = sql.withTransaction(db, attempts: 3) { tx in sql.exec(tx, "UPDATE birds SET weight = 9") }
+// let done = sql.withTransaction(db, attempts: 3) { tx in tx.execute("UPDATE birds SET weight = 9") }
 // precondition(done.isOk && db.executedSql().filter { text in text == "COMMIT" }.count == 2)
 // ```
 

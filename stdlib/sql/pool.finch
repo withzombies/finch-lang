@@ -11,7 +11,7 @@
 //     .waitingAtMost(time.Duration.seconds(5))
 //     .replacingAfter(time.Duration.minutes(30))
 // pool.close()
-// precondition(sql.exec(pool, "SELECT 1") == .err(.closed))
+// precondition(pool.execute("SELECT 1") == .err(.closed))
 // ```
 
 /// What a `SqlPool` needs to know about one kind of server, besides how to connect.
@@ -35,8 +35,9 @@ pub trait SqlDriver: connections.Driver {
     ) -> Result<T, E>
 }
 
-/// Lends connections to statements and transactions. Tasks can share it. Pass it to
-/// `sql.exec`, `sql.queryAll` or `sql.withTransaction` in place of a connection.
+/// Lends connections to statements and transactions. Tasks can share it. Call
+/// `execute` on it, and pass it to `sql.queryAll` or `sql.withTransaction` in place of a
+/// connection.
 ///
 /// It is a `SqlExecutor` if its connections are. A pool of a `ReadOnlyServer` is only a
 /// `SqlReader`.

@@ -240,7 +240,7 @@ func myMixedCalls(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
     let wrong = (0..<300).stream().toArray().parMapOrdered(limit: 20) { n -> String? in
         match n % 7 {
             case 0 => if case .err(.syntax(_)) = db.query(f"SELECT {n} FROM no_such_table", params: none) { nil } else { .some(f"{n}: no .syntax") }
-            case 1 => if sql.exec(db, "INSERT INTO calls VALUES ($1)", params: [.int(n)]) == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)) { nil } else { .some(f"{n}: insert") }
+            case 1 => if db.execute("INSERT INTO calls VALUES ($1)", params: [.int(n)]) == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)) { nil } else { .some(f"{n}: insert") }
             // A client that has not offered local files may not ask for them.
             case 2 => if db.textQuery("LOAD DATA LOCAL INFILE 'x' INTO TABLE calls").isErr { nil } else { .some(f"{n}: a local file") }
             case 3 => if one(db, f"SELECT {n}") == .ok(.int(n)) { nil } else { .some(f"{n}: text") }
@@ -316,14 +316,14 @@ func mySettings(_ s: Settings) -> Result<Void, String> {
     _ = run(db, "CREATE TABLE finch_settings (j JSON)")?
     _ = run(db, "SET SESSION TRANSACTION READ ONLY")?
     for text in ["INSERT INTO finch_settings VALUES ('1')", "DROP TABLE finch_settings"] {
-        that((fails(sql.exec(db, text), "transaction", text)?).contains("1792"), "no code 1792")?
+        that((fails(db.execute(text), "transaction", text)?).contains("1792"), "no code 1792")?
     }
     _ = run(db, "SET SESSION TRANSACTION READ WRITE")?
     // MySQL refuses the value, and MariaDB has a rule for the column.
-    let broken = sql.exec(db, "INSERT INTO finch_settings VALUES ($1)", params: [.text("{\"k\": \"v\"")])
+    let broken = db.execute("INSERT INTO finch_settings VALUES ($1)", params: [.text("{\"k\": \"v\"")])
     let isMaria = db.serverVersion.contains("MariaDB")
     that((fails(broken, if isMaria { "constraint" } else { "server" }, "broken JSON")?).contains(if isMaria { "4025" } else { "3140" }), "another code")?
-    _ = done(sql.exec(db, "INSERT INTO finch_settings VALUES ($1)", params: [.text("{\"k\": \"v\"}")]), "JSON")?
+    _ = done(db.execute("INSERT INTO finch_settings VALUES ($1)", params: [.text("{\"k\": \"v\"}")]), "JSON")?
     same(one(db, "SELECT j FROM finch_settings")?, .text("{\"k\": \"v\"}"), "JSON")?
     return run(db, "DROP TABLE finch_settings").map { _ in () }
 }

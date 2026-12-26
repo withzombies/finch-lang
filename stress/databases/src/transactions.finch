@@ -14,15 +14,15 @@ class Crossing { let arrived: Atomic<Int> = Atomic(0) }
 func cross<DB: sql.SqlExecutor>(_ db: DB, _ crossing: Crossing, _ first: Int, _ second: Int) -> Result<Bool, sql.SqlError> {
     sql.withTransaction(db) { tx in
         let add = "UPDATE deadlocked SET n = n + 1 WHERE id = "
-        _ = sql.exec(tx, f"{add}{first}")?
+        _ = tx.execute(f"{add}{first}")?
         _ = crossing.arrived.add(1)
         while crossing.arrived.read() < 2 { tasks.sleep(time.Duration.milliseconds(1)) }
-        let refused = sql.exec(tx, f"{add}{second}")
+        let refused = tx.execute(f"{add}{second}")
         let isVictim = refused.isErr
         // Two transactions that wait for each other are a conflict on every database.
         if isVictim { guard case .err(.tryAgain(_)) = refused else { return .err(.decode(f"{refused!r}")) } }
         // The database would store this at once.
-        if isVictim { _ = sql.exec(tx, f"{add}3") }
+        if isVictim { _ = tx.execute(f"{add}3") }
         return .ok(isVictim)
     }
 }
@@ -70,9 +70,9 @@ func repeatsConflicts<DB: sql.SqlExecutor & Send>(_ pool: DB) -> Result<Void, St
         let (first, second) = if i % 2 == 0 { (1, 2) } else { (2, 1) }
         return sql.withTransaction(pool, attempts: 50) { tx in
             _ = runs.count.add(1)
-            _ = sql.exec(tx, f"UPDATE repeated SET n = n + 1 WHERE id = {first}")?
+            _ = tx.execute(f"UPDATE repeated SET n = n + 1 WHERE id = {first}")?
             tasks.sleep(time.Duration.milliseconds(5))
-            return sql.exec(tx, f"UPDATE repeated SET n = n + 1 WHERE id = {second}")
+            return tx.execute(f"UPDATE repeated SET n = n + 1 WHERE id = {second}")
         }
     }
     for answer in answers { that(answer.isOk, f"{answer!r}")? }
@@ -95,9 +95,9 @@ func myCommitsInside(_ kit: MyKit) -> Result<Void, String> {
         _ = run(db, "CREATE TABLE commits_a (n INT)")?
         let inside = Mutex<Bool>(false)
         let outer = sql.withTransaction(db) { tx in
-            _ = sql.exec(tx, "INSERT INTO commits_a VALUES (1)")?
+            _ = tx.execute("INSERT INTO commits_a VALUES (1)")?
             let inner = sql.withTransaction(tx) { inner in
-                _ = sql.exec(inner, "CREATE TABLE commits_b (n INT)")?
+                _ = inner.execute("CREATE TABLE commits_b (n INT)")?
                 return if keeps { .ok(1) } else { .err(.closed) }
             }
             _ = inside.update { _ in inner.isOk == keeps }
@@ -124,8 +124,8 @@ func staleRead<DB: sql.SqlExecutor & Send>(
     if !begin.isEmpty { _ = run(db, begin)? }
     let result = sql.withTransaction(db) { tx in
         _ = sql.queryOne(tx, "SELECT n FROM stale WHERE id = 1") { row in row.int("n") }?
-        _ = sql.exec(other, "UPDATE stale SET n = 5 WHERE id = 1")?
-        return sql.exec(tx, "UPDATE stale SET n = 1 WHERE id = 1")
+        _ = other.execute("UPDATE stale SET n = 5 WHERE id = 1")?
+        return tx.execute("UPDATE stale SET n = 1 WHERE id = 1")
     }
     if refuses { _ = fails(result, "tryAgain", "a row that has changed")? } else { that(result.isOk, f"{result!r}")? }
     alive(db, "a conflict")?
@@ -144,7 +144,7 @@ func pgLockTimeout(_ s: Settings) -> Result<Void, String> {
     _ = run(db, "SET lock_timeout = 100")?
     let outcome = Mutex<Result<Void, String>>(.ok(()))
     let held = sql.withTransaction(holder) { tx in
-        _ = sql.exec(tx, "UPDATE pg_locked SET id = 2")?
+        _ = tx.execute("UPDATE pg_locked SET id = 2")?
         let checked = ["UPDATE pg_locked SET id = 3", "SELECT id FROM pg_locked FOR UPDATE NOWAIT"].map { text in
             fails(db.query(text, params: none), "lockTimeout", text)
         }
@@ -170,12 +170,12 @@ func myLockTimeout(_ kit: MyKit) -> Result<Void, String> {
     print(f"rollback on timeout: {endsAll}")
     let outcome = Mutex<Result<Void, String>>(.ok(()))
     let held = sql.withTransaction(holder) { other in
-        _ = sql.exec(other, "UPDATE slow_lock SET n = 9 WHERE id = 1")?
+        _ = other.execute("UPDATE slow_lock SET n = 9 WHERE id = 1")?
         let result = sql.withTransaction(db) { tx in
-            _ = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 2")?
-            let refused = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 1")
+            _ = tx.execute("UPDATE slow_lock SET n = 1 WHERE id = 2")?
+            let refused = tx.execute("UPDATE slow_lock SET n = 1 WHERE id = 1")
             guard case let .err(.lockTimeout(text)) = refused, text.contains("1205") else { return .err(.decode(f"{refused!r}")) }
-            _ = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 3")
+            _ = tx.execute("UPDATE slow_lock SET n = 1 WHERE id = 3")
             return .ok(1)
         }
         let checked = if endsAll { isLost(result, "1205", "after a lock timeout", kind: "lockTimeout") } else { same(result, .ok(1), "after a lock timeout") }
@@ -196,20 +196,20 @@ func myImplicitCommit(_ kit: MyKit) -> Result<Void, String> {
     for table in ["implicit_a", "implicit_b"] { _ = run(db, f"DROP TABLE IF EXISTS {table}")? }
     _ = run(db, "CREATE TABLE implicit_a (id INT PRIMARY KEY)")?
     let last = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, "INSERT INTO implicit_a VALUES (1)")?
-        return sql.exec(tx, "CREATE TABLE implicit_b (id INT)")
+        _ = tx.execute("INSERT INTO implicit_a VALUES (1)")?
+        return tx.execute("CREATE TABLE implicit_b (id INT)")
     }
     that(last.isOk, f"a table at the end: {last!r}")?
     let more = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, "DROP TABLE implicit_b")?
-        return sql.exec(tx, "INSERT INTO implicit_a VALUES (2)")
+        _ = tx.execute("DROP TABLE implicit_b")?
+        return tx.execute("INSERT INTO implicit_a VALUES (2)")
     }
     isLost(more, "DROP TABLE implicit_b", "an INSERT after DROP TABLE")?
     // This one commits first and then fails.
     let failed = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, "INSERT INTO implicit_a VALUES (3)")?
-        that(sql.exec(tx, "CREATE TABLE implicit_a (id INT)").isErr, "a second table").mapError { text in sql.SqlError.decode(text) }?
-        return sql.exec(tx, "INSERT INTO implicit_a VALUES (4)")
+        _ = tx.execute("INSERT INTO implicit_a VALUES (3)")?
+        that(tx.execute("CREATE TABLE implicit_a (id INT)").isErr, "a second table").mapError { text in sql.SqlError.decode(text) }?
+        return tx.execute("INSERT INTO implicit_a VALUES (4)")
     }
     isLost(failed, "CREATE TABLE implicit_a", "an INSERT after a failed CREATE TABLE")?
     let stored = done(sql.queryAll(db, "SELECT id FROM implicit_a ORDER BY id") { row in row.int("id") }, "stored")?

@@ -30,7 +30,8 @@ Finch provides two **database-agnostic traits** (`sql`), `SqlReader` for code th
 | `SqlPool<D>`, `SqlDriver` | The pool behind `PostgresPool` and `MySqlPool`, and what a driver tells it. See [Writing a driver](writing-a-driver.md#drivers-for-sql). |
 | `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError`, `Violation` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.server`, `.connection`). |
 | `SqlDialect` & `rewritePlaceholders` | Quote- and comment-aware placeholder rewriting between `$1, $2` and `?` across PostgreSQL, MySQL, and SQLite. |
-| `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
+| `db.execute(text)`, `db.execute(text, params: values)` | Runs one statement that returns no rows, on any `sql.SqlExecutor`. |
+| `sql.execBatch`, `sql.execBatchTransactional` | Batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
 | `sql.queryAll`, `sql.queryOne`, `sql.queryOptional` | Generic helpers that read and decode rows from any `DB: sql.SqlReader`. |
 | `sql.withTransaction`, `sql.withRollback` | Run a block on one connection of any `DB: sql.SqlExecutor`. |
 | `withRows`, `sql.SqlRows` | Reads the rows while the database sends them. See [Read rows one at a time](#read-rows-one-at-a-time). |
@@ -107,7 +108,7 @@ import sql
 
 func forget(_ pool: postgres.PostgresReadPool) -> Result<Void, sql.SqlError> {
     // error[E0368]: the pool does not implement `SqlExecutor`
-    sql.exec(pool, "DELETE FROM birds").map { _ in () }
+    pool.execute("DELETE FROM birds").map { _ in () }
 }
 ```
 
@@ -512,7 +513,7 @@ enum SignUpError: Equatable, Debug {
 }
 
 func signUp(_ db: sqlite.SqliteDb, name: String) -> Result<Void, SignUpError> {
-    match sql.exec(db, "INSERT INTO accounts (name) VALUES ($1)", params: [.text(name)]) {
+    match db.execute("INSERT INTO accounts (name) VALUES ($1)", params: [.text(name)]) {
         case .ok(_) => .ok(())
         case let .err(.constraint(broken)) if broken.sort == .unique && broken.columns == ["name"] => .err(.nameTaken)
         case let .err(other) => .err(.database(other))
@@ -521,7 +522,7 @@ func signUp(_ db: sqlite.SqliteDb, name: String) -> Result<Void, SignUpError> {
 
 func main() -> Result<Void, sql.SqlError> {
     let db = sqlite.inMemory()?
-    _ = sql.exec(db, "CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)")?
+    _ = db.execute("CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)")?
     precondition(signUp(db, name: "ada") == .ok(()))
     precondition(signUp(db, name: "ada") == .err(.nameTaken))
     return .ok(())
@@ -603,8 +604,8 @@ could reach the next caller. `PostgresConn` and `MySqlConn` close for
 that reason, and later calls return `.err(.closed)`. A pool opens a new
 connection instead. Use a pool to run statements at the same time.
 
-For a pool, pass the pool straight to `sql.queryOne`, `sql.exec` or
-`sql.withTransaction`. Each operation borrows a connection and releases
+Use a pool like a connection: call `pool.execute`, and pass the pool to
+`sql.queryOne` or `sql.withTransaction`. Each operation borrows a connection and releases
 the permit for you. Use the argument passed to the transaction block for
 **all** its statements, also in child tasks. Inside the block, a call on the pool
 or the connection around it returns `.err(.transaction(...))`. It would not be part
@@ -727,7 +728,7 @@ import sqlite
 
 func ship<DB: sql.SqlExecutor>(_ db: DB, order: Int, stock: Int) -> Result<Void, sql.SqlError> {
     sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, "INSERT INTO shipped VALUES (?)", params: [.int(order)])?
+        _ = tx.execute("INSERT INTO shipped VALUES (?)", params: [.int(order)])?
         return if stock > 0 { .ok(()) } else { .err(.server("out of stock")) }
     }
 }
@@ -738,7 +739,7 @@ func main() -> Result<Void, sql.SqlError> {
     sql.withTransaction(db) { tx in
         ship(tx, order: 1, stock: 5)?
         // This one is undone, and the transaction goes on.
-        if ship(tx, order: 2, stock: 0).isErr { _ = sql.exec(tx, "INSERT INTO late VALUES (2)")? }
+        if ship(tx, order: 2, stock: 0).isErr { _ = tx.execute("INSERT INTO late VALUES (2)")? }
         return .ok(())
     }?
     precondition(sql.queryAll(db, "SELECT id FROM shipped") { row in row.int("id") } == .ok([1]))
@@ -764,8 +765,8 @@ func main() -> Result<Void, sql.SqlError> {
     sql.withTransaction(db) { tx in
         let answers = ["wren", "robin"].parMapOrdered { name in
             sql.withTransaction(tx) { inner in
-                precondition(sql.exec(tx, "DELETE FROM birds").isErr)
-                _ = sql.exec(inner, "INSERT INTO birds VALUES (?)", params: [.text(name)])?
+                precondition(tx.execute("DELETE FROM birds").isErr)
+                _ = inner.execute("INSERT INTO birds VALUES (?)", params: [.text(name)])?
                 // Only the wren is undone.
                 return if name == "wren" { .err(.closed) } else { .ok(name) }
             }
@@ -790,7 +791,7 @@ import sqlite
 
 func addBird<DB: sql.SqlExecutor>(_ db: DB, _ name: String) -> Result<Void, sql.SqlError> {
     sql.withTransaction(db, outermost: true) { tx in
-        sql.exec(tx, "INSERT INTO birds VALUES (?)", params: [.text(name)]).map { _ in () }
+        tx.execute("INSERT INTO birds VALUES (?)", params: [.text(name)]).map { _ in () }
     }
 }
 
@@ -832,8 +833,8 @@ func main() -> Result<Void, sql.SqlError> {
     _ = db.execBatch("CREATE TABLE birds (name TEXT UNIQUE); INSERT INTO birds VALUES ('wren')")?
     let result = sql.withTransaction(db) { tx in
         // This error rolls everything back.
-        _ = sql.exec(tx, "INSERT OR ROLLBACK INTO birds VALUES ('wren')")
-        return sql.exec(tx, "INSERT INTO birds VALUES ('robin')")
+        _ = tx.execute("INSERT OR ROLLBACK INTO birds VALUES ('wren')")
+        return tx.execute("INSERT INTO birds VALUES ('robin')")
     }
     guard case let .err(.transaction(why)) = result else { return .err(.closed) }
     precondition(why.contains("it ended when this statement failed: INSERT OR ROLLBACK"))
@@ -862,7 +863,7 @@ func take<DB: sql.SqlExecutor>(_ db: DB, item: Int) -> Result<Int, sql.SqlError>
     let left = sql.withTransaction(db, attempts: 3) { tx in
         let left = sql.queryOne(tx, "SELECT n FROM stock WHERE id = ?", params: [.int(item)]) { row in row.int("n") }?
         if left == 0 { return .err(.server("sold out")) }
-        _ = sql.exec(tx, "UPDATE stock SET n = ? WHERE id = ?", params: [.int(left - 1), .int(item)])?
+        _ = tx.execute("UPDATE stock SET n = ? WHERE id = ?", params: [.int(left - 1), .int(item)])?
         return .ok(left - 1)
     }?
     // The work is stored now, once.
@@ -891,7 +892,7 @@ func names<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
     sql.withTransaction(db, attempts: 3) { tx in
         // error[E0422]: cannot write to captured `var names` from a closure that runs on another task
         names = names.appending("wren")
-        return sql.exec(tx, "DELETE FROM birds")
+        return tx.execute("DELETE FROM birds")
     }?
     return .ok(names)
 }
@@ -986,8 +987,8 @@ func main() -> Result<Void, sql.SqlError> {
     let db = sqlite.inMemory()?
     _ = db.execBatch("CREATE TABLE birds (id INTEGER PRIMARY KEY, name TEXT UNIQUE, seen INT)")?
     let see = "INSERT INTO birds (name, seen) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET seen = seen + 1"
-    precondition((sql.exec(db, see, params: [.text("wren")])?).lastInsertId == .some(1))
-    precondition((sql.exec(db, see, params: [.text("wren")])?).lastInsertId.isNone)
+    precondition((db.execute(see, params: [.text("wren")])?).lastInsertId == .some(1))
+    precondition((db.execute(see, params: [.text("wren")])?).lastInsertId.isNone)
     let id = (db.executeReturning(see + " RETURNING id", params: [.text("wren")])?).one { row in row.int("id") }?
     precondition(id == 1)
     return .ok(())
@@ -1007,7 +1008,7 @@ import sqlite
 func main() -> Result<Void, sql.SqlError> {
     let db = sqlite.inMemory()?
     _ = db.execBatch("CREATE TABLE nests (id INTEGER PRIMARY KEY); CREATE TABLE eggs (nest INT REFERENCES nests)")?
-    guard case .err(.constraint(_)) = sql.exec(db, "INSERT INTO eggs VALUES (7)") else { return .err(.closed) }
+    guard case .err(.constraint(_)) = db.execute("INSERT INTO eggs VALUES (7)") else { return .err(.closed) }
     _ = db.execBatch("PRAGMA foreign_keys=OFF")?
     // Rebuild the table here, and then look for rows without a partner.
     let broken = db.query("PRAGMA foreign_key_check", params: [])?

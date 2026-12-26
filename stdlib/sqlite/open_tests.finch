@@ -21,7 +21,7 @@ func sqliteEveryConnectionChecksForeignKeysAndWaitsForALock() -> Result<Void, sq
             // A pool changes the file to WAL, one connection leaves it as it is.
             #expect(returnedBy(db, "PRAGMA journal_mode") == .ok([[.text("delete")]]))
             _ = db.execBatch("CREATE TABLE p (id INTEGER PRIMARY KEY); CREATE TABLE c (p INT REFERENCES p)")?
-            guard case .err(.constraint(_)) = sql.exec(db, "INSERT INTO c VALUES (1)") else {
+            guard case .err(.constraint(_)) = db.execute("INSERT INTO c VALUES (1)") else {
                 #expect(false)
                 return .ok(())
             }

@@ -66,19 +66,19 @@ func isMyOver<T>(_ result: Result<T, sql.SqlError>, _ cause: String) -> Bool {
 func mysqlDeadlockEndsTheBlock() {
     onMyLedger { db, ledger in
         let retried = sql.withTransaction(db) { tx in
-            _ = sql.exec(tx, "UPDATE a")?
-            #expect(sql.exec(tx, "UPDATE b /* deadlock */").isErr)
-            #expect(isMyOver(sql.exec(tx, "UPDATE b"), "UPDATE b /* deadlock */: conflict with another transaction: Deadlock found"))
+            _ = tx.execute("UPDATE a")?
+            #expect(tx.execute("UPDATE b /* deadlock */").isErr)
+            #expect(isMyOver(tx.execute("UPDATE b"), "UPDATE b /* deadlock */: conflict with another transaction: Deadlock found"))
             #expect(isMyOver(tx.query("UPDATE b", params: [.int(1)]), "1213"))
             #expect(isMyOver(tx.withRows("SELECT b", params: []) { _ in .ok(1) }, "1213"))
-            #expect(isMyOver(tx.pinned { inner in sql.exec(inner, "UPDATE c") }, "1213"))
+            #expect(isMyOver(tx.pinned { inner in inner.execute("UPDATE c") }, "1213"))
             return .ok("done")
         }
         #expect(isMyOver(retried, "COMMIT failed") && ledger.stored.read().isEmpty)
         // Only one question about the state, and no COMMIT.
         #expect(ledger.seen.read() == ["START TRANSACTION", "UPDATE a", "UPDATE b /* deadlock */", "ping", "ROLLBACK"])
         // The next transaction works.
-        #expect(sql.withTransaction(db) { tx in sql.exec(tx, "UPDATE d") }.isOk && ledger.stored.read() == ["UPDATE d"])
+        #expect(sql.withTransaction(db) { tx in tx.execute("UPDATE d") }.isOk && ledger.stored.read() == ["UPDATE d"])
     }
 }
 
@@ -86,9 +86,9 @@ func mysqlDeadlockEndsTheBlock() {
 func mysqlLockTimeoutKeepsTheTransactionIfTheServerDoes() {
     onMyLedger { db, ledger in
         let kept = sql.withTransaction(db) { tx in
-            _ = sql.exec(tx, "UPDATE a")?
-            #expect(sql.exec(tx, "UPDATE b /* too slow */").isErr)
-            return sql.exec(tx, "UPDATE b")
+            _ = tx.execute("UPDATE a")?
+            #expect(tx.execute("UPDATE b /* too slow */").isErr)
+            return tx.execute("UPDATE b")
         }
         #expect(kept.isOk && ledger.stored.read() == ["UPDATE a", "UPDATE b"])
     }
@@ -99,14 +99,14 @@ func mysqlImplicitCommitEndsTheBlockButLosesNothing() {
     onMyLedger { db, ledger in
         // Everything is stored, so this is no failure.
         let last = sql.withTransaction(db) { tx in
-            _ = sql.exec(tx, "UPDATE a")?
-            return sql.exec(tx, "CREATE TABLE t (id INT)")
+            _ = tx.execute("UPDATE a")?
+            return tx.execute("CREATE TABLE t (id INT)")
         }
         #expect(last.isOk && ledger.stored.read() == ["UPDATE a"])
         // A later statement would not be part of any transaction.
         let more = sql.withTransaction(db) { tx in
-            _ = sql.exec(tx, "CREATE TABLE u (id INT)")?
-            #expect(isMyOver(sql.exec(tx, "UPDATE b"), "this statement has ended it: CREATE TABLE u"))
+            _ = tx.execute("CREATE TABLE u (id INT)")?
+            #expect(isMyOver(tx.execute("UPDATE b"), "this statement has ended it: CREATE TABLE u"))
             return .ok(1)
         }
         #expect(isMyOver(more, "CREATE TABLE u") && ledger.stored.read() == ["UPDATE a"])
@@ -125,14 +125,14 @@ func mysqlBlockIsNotMarkedByTheTransactionOfAnotherTask() {
                     while isAsking.read() == 0 { tasks.yieldNow() }
                     // Time for the other task to reach the queue.
                     tasks.sleep(time.Duration.milliseconds(20))
-                    return sql.exec(tx, "UPDATE a")
+                    return tx.execute("UPDATE a")
                 }
                 #expect(first.isOk)
             }
             scope.spawn {
                 while isOpen.read() == 0 { tasks.yieldNow() }
                 _ = isAsking.add(1)
-                #expect(db.pinned { held in sql.exec(held, "UPDATE b") }.isOk)
+                #expect(db.pinned { held in held.execute("UPDATE b") }.isOk)
             }
         }
         #expect(ledger.stored.read() == ["UPDATE a", "UPDATE b"])

@@ -1,7 +1,7 @@
 // Every sort of constraint in a real database.
 
 func slViolation(_ db: SqliteDb, _ text: String) -> sql.Violation {
-    match sql.exec(db, text) {
+    match db.execute(text) {
         case let .err(.constraint(violation)) => {
             #expect(violation.text.hasSuffix(" (SQLite error 19)"))
             return violation
@@ -70,7 +70,7 @@ func sqliteViolationFromABatchAndADeferredKey() {
         return
     }
     #expect(twice.sort == .unique && twice.columns == ["id"])
-    let late = sql.withTransaction(db) { tx in sql.exec(tx, "INSERT INTO eggs VALUES (7)") }
+    let late = sql.withTransaction(db) { tx in tx.execute("INSERT INTO eggs VALUES (7)") }
     guard case let .err(.constraint(violation)) = late else {
         #expect(false)
         return

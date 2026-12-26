@@ -73,7 +73,7 @@ func checkSqlite(_ report: Report, _ s: Settings) {
 func liteTasks(_ pool: sqlite.SqlitePool) -> Result<Void, String> {
     _ = run(pool, "CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, n INT)")?
     let written = upTo(100).parMapOrdered(limit: 20) { n in
-        sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO jobs (n) VALUES ($1)", params: [.int(n)]) }
+        sql.withTransaction(pool) { tx in tx.execute("INSERT INTO jobs (n) VALUES ($1)", params: [.int(n)]) }
     }
     for result in written { _ = done(result, "insert")? }
     same(one(pool, "SELECT COUNT(*) || ' ' || SUM(n) FROM jobs")?, .text("100 4950"), "rows")?
@@ -94,12 +94,12 @@ func liteTypes() -> Result<Void, String> {
     // A column keeps each value's own type unless the table is strict.
     _ = run(db, "CREATE TABLE loose (v INT)")?
     for value in [sql.SqlValue.text("word"), .float(1.5), .blob([1]), .int(3), .nullValue] {
-        _ = done(sql.exec(db, "INSERT INTO loose VALUES ($1)", params: [value]), "insert")?
+        _ = done(db.execute("INSERT INTO loose VALUES ($1)", params: [value]), "insert")?
     }
     let all = done(sql.queryAll(db, "SELECT v FROM loose ORDER BY rowid") { row in row.getAt(0) }, "loose")?
     same(all, [.text("word"), .float(1.5), .blob([1]), .int(3), .nullValue], "loose column")?
     _ = run(db, "CREATE TABLE exact (v INT) STRICT")?
-    _ = fails(sql.exec(db, "INSERT INTO exact VALUES ('word')"), "constraint", "a strict column")?
+    _ = fails(db.execute("INSERT INTO exact VALUES ('word')"), "constraint", "a strict column")?
     match db.query("SELECT CAST(x'ff41' AS TEXT)", params: none) {
         case let .ok(result) => { return .err(f"bytes ff 41 became {result.rows[0].values!r}") }
         case .err(_) => {}
@@ -154,8 +154,8 @@ func liteLocked(_ file: String) -> Result<Void, String> {
     _ = run(first, "CREATE TABLE IF NOT EXISTS locked (n INT)")?
     let start = trace.Instant.now()
     let result = sql.withTransaction(first) { tx in
-        _ = sql.exec(tx, "INSERT INTO locked VALUES (1)")?
-        let blocked = tasks.withTimeout(time.Duration.milliseconds(300)) { sql.exec(second, "INSERT INTO locked VALUES (2)") }
+        _ = tx.execute("INSERT INTO locked VALUES (1)")?
+        let blocked = tasks.withTimeout(time.Duration.milliseconds(300)) { second.execute("INSERT INTO locked VALUES (2)") }
         return .ok(blocked.isErr)
     }
     same(result, .ok(true), "a second writer")?
@@ -178,13 +178,13 @@ func liteSavepoints() -> Result<Void, String> {
     let db = done(sqlite.inMemory(), "open")?
     _ = run(db, "CREATE TABLE t (n INT)")?
     let result: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
-        _ = sql.exec(tx, "INSERT INTO t VALUES (1)")?
+        _ = tx.execute("INSERT INTO t VALUES (1)")?
         let inner: Result<Int, sql.SqlError> = sql.withTransaction(tx) { sp in
-            _ = sql.exec(sp, "INSERT INTO t VALUES (2)")?
+            _ = sp.execute("INSERT INTO t VALUES (2)")?
             return .err(.decode("inner"))
         }
         if inner != .err(.decode("inner")) { return .err(.decode("savepoint")) }
-        _ = sql.withTransaction(tx) { sp in sql.exec(sp, "INSERT INTO t VALUES (3)") }?
+        _ = sql.withTransaction(tx) { sp in sp.execute("INSERT INTO t VALUES (3)") }?
         return .ok(1)
     }
     same(result, .ok(1), "transaction")?
@@ -199,7 +199,7 @@ func liteCounts() -> Result<Void, String> {
     same(three.lastInsertId, .some(3), "lastInsertId")?
     same((run(db, "CREATE TABLE u (n INT)")?).rowsAffected, 0, "CREATE TABLE")?
     same((run(db, "DROP TABLE u")?).rowsAffected, 0, "DROP TABLE")?
-    _ = fails(sql.exec(db, "BEGIN"), "transaction", "BEGIN as text")?
+    _ = fails(db.execute("BEGIN"), "transaction", "BEGIN as text")?
     same((run(db, "INSERT INTO t (n) VALUES (4), (5) RETURNING id")?).rowsAffected, 2, "INSERT RETURNING")?
     return same((run(db, "UPDATE t SET n = n")?).rowsAffected, 5, "UPDATE")
 }

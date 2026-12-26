@@ -184,10 +184,10 @@ func pgTypeParameters(_ s: Settings) -> Result<Void, String> {
     }
     _ = run(db, "CREATE TEMP TABLE small (a int2, b int4, c float4, d numeric, e date)")?
     let row: [sql.SqlValue] = [.int(-32768), .int(2147483647), .float(1.5), .int(7), .nullValue]
-    _ = done(sql.exec(db, "INSERT INTO small VALUES ($1, $2, $3, $4, $5)", params: row), "narrow columns")?
+    _ = done(db.execute("INSERT INTO small VALUES ($1, $2, $3, $4, $5)", params: row), "narrow columns")?
     let got = done(db.query("SELECT * FROM small", params: none), "narrow columns")?
     same(got.rows[0].values, [.int(-32768), .int(2147483647), .float(1.5), .text("7"), .nullValue], "narrow columns")?
-    let wide = sql.exec(db, "INSERT INTO small (a) VALUES ($1)", params: [.int(32768)])
+    let wide = db.execute("INSERT INTO small (a) VALUES ($1)", params: [.int(32768)])
     that(wide.isErr, "int2 took 32768")?
     return alive(db, "a number out of range")
 }
@@ -212,7 +212,7 @@ func pgMatchesClient(_ s: Settings) -> Result<Void, String> {
     _ = run(db, "DROP TABLE IF EXISTS finch_seen")?
     _ = run(db, "CREATE TABLE finch_seen (t text, b bytea, i int8, f float8)")?
     let row: [sql.SqlValue] = [.text("été\n🐦"), .blob([0, 255]), .int(Int.min), .float(0.1)]
-    _ = done(sql.exec(db, "INSERT INTO finch_seen VALUES ($1, $2, $3, $4)", params: row), "insert")?
+    _ = done(db.execute("INSERT INTO finch_seen VALUES ($1, $2, $3, $4)", params: row), "insert")?
     let seen = s.ask(["SELECT encode(convert_to(t, 'UTF8'), 'hex'), encode(b, 'hex'), i, f FROM finch_seen"])?
     same(seen, f"{sql.hexLower("été\n🐦".utf8.toArray())}|00ff|{Int.min}|0.1", "stored values")?
     // Bytes go in another format than the rest, also in a batch and beside NULL.
@@ -251,20 +251,20 @@ func pgErrors(_ s: Settings) -> Result<Void, String> {
     for (text, code) in wrong {
         let got = fails(pool.query(text, params: none), "server", text)?
         that(got.contains(code), f"{text}: no code {code} in {got}")?
-        let simple = fails(sql.exec(pool, text), "server", text)?
+        let simple = fails(pool.execute(text), "server", text)?
         same(simple, got, "simple " + text)?
         alive(pool, text)?
     }
     // The server stops the statement and keeps the session.
     let slow = pool.pinned { db in
-        _ = sql.exec(db, "SET statement_timeout = 100")?
+        _ = db.execute("SET statement_timeout = 100")?
         let result = db.query("SELECT pg_sleep(5)", params: none)
-        _ = sql.exec(db, "RESET statement_timeout")?
+        _ = db.execute("RESET statement_timeout")?
         return result
     }
     that((fails(slow, "server", "statement timeout")?).contains("57014"), "no code 57014")?
     let locked = pool.pinned { db in
-        sql.exec(db, "DO $$ BEGIN PERFORM pg_cancel_backend(pg_backend_pid()); PERFORM pg_sleep(1); END $$")
+        db.execute("DO $$ BEGIN PERFORM pg_cancel_backend(pg_backend_pid()); PERFORM pg_sleep(1); END $$")
     }
     _ = fails(locked, "server", "pg_cancel_backend")?
     same(one(pool, "SELECT pg_backend_pid()")?, session, "the session")?
@@ -277,7 +277,7 @@ func pgDeferred(_ s: Settings) -> Result<Void, String> {
     let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 1)
     _ = run(pool, "DROP TABLE IF EXISTS finch_deferred")?
     _ = run(pool, "CREATE TABLE finch_deferred (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)")?
-    let result = sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO finch_deferred VALUES (1), (1)") }
+    let result = sql.withTransaction(pool) { tx in tx.execute("INSERT INTO finch_deferred VALUES (1), (1)") }
     that((fails(result, "constraint", "COMMIT")?).contains("finch_deferred"), "the message names no constraint")?
     same(one(pool, "SELECT COUNT(*) FROM finch_deferred")?, .int(0), "rows")?
     same(pool.evictedCount(), 0, "evicted connections")?
@@ -293,15 +293,15 @@ func pgConflicts(_ s: Settings) -> Result<Void, String> {
     // The pool refuses a second transaction inside its own block, so the other session has a connection.
     let session = done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?
     let failed: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
-        _ = sql.exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?
+        _ = tx.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?
         _ = sql.queryOne(tx, "SELECT SUM(n) AS n FROM finch_locks") { row in row.get("n") }?
         // Another session changes and reads the same rows in between.
         _ = sql.withTransaction(session) { other in
-            _ = sql.exec(other, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?
+            _ = other.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?
             _ = sql.queryOne(other, "SELECT SUM(n) AS n FROM finch_locks") { row in row.get("n") }?
-            return sql.exec(other, "UPDATE finch_locks SET n = n + 1 WHERE id = 1")
+            return other.execute("UPDATE finch_locks SET n = n + 1 WHERE id = 1")
         }?
-        _ = sql.exec(tx, "UPDATE finch_locks SET n = n + 1 WHERE id = 2")?
+        _ = tx.execute("UPDATE finch_locks SET n = n + 1 WHERE id = 2")?
         return .ok(1)
     }
     that((fails(failed, "tryAgain", "serialization failure")?).contains("40001"), "no code 40001")?
@@ -319,9 +319,9 @@ func deadlock<DB: sql.SqlExecutor & Send>(_ pool: DB, _ table: String) -> Result
     _ = run(pool, f"INSERT INTO {table} VALUES (1, 0), (2, 0)")?
     let cross = { (first: Int, second: Int) -> Result<Int, sql.SqlError> in
         sql.withTransaction(pool) { tx in
-            _ = sql.exec(tx, f"UPDATE {table} SET n = n + 1 WHERE id = {first}")?
+            _ = tx.execute(f"UPDATE {table} SET n = n + 1 WHERE id = {first}")?
             tasks.sleep(time.Duration.milliseconds(500))
-            _ = sql.exec(tx, f"UPDATE {table} SET n = n + 1 WHERE id = {second}")?
+            _ = tx.execute(f"UPDATE {table} SET n = n + 1 WHERE id = {second}")?
             return .ok(first)
         }
     }

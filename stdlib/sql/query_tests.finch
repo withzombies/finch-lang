@@ -223,10 +223,10 @@ func sqlMockDbScriptsRepliesAndRecordsHistory() {
     db.expectError("DELETE", error: .constraint(Violation(sort: .foreignKey, text: "fk")))
     let found = queryOne(db, "SELECT id, owner, balance FROM accounts WHERE id = $1", params: [.int(1)], decodeRow: decodeTestAccount)
     #expect(found == .ok(TestAccount(id: 1, owner: "ada", balance: 100)))
-    let ins = exec(db, "INSERT INTO accounts VALUES ($1)", params: [.text("bob")])
+    let ins = db.execute("INSERT INTO accounts VALUES ($1)", params: [.text("bob")])
     #expect(ins == .ok(ExecOutcome(rowsAffected: 1, lastInsertId: .some(5))))
-    #expect(exec(db, "DELETE FROM accounts") == .err(.constraint(Violation(sort: .foreignKey, text: "fk"))))
-    #expect(exec(db, "DROP TABLE x").isErr)
+    #expect(db.execute("DELETE FROM accounts") == .err(.constraint(Violation(sort: .foreignKey, text: "fk"))))
+    #expect(db.execute("DROP TABLE x").isErr)
     #expect(db.pendingExpectations() == 0)
     #expect(db.calls().count == 4)
     #expect(db.calls()[1].params == [.text("bob")])
@@ -515,7 +515,7 @@ func mockGivesEveryInnerBlockItsOwnSavepoint() {
     db.expectExec("INSERT", rowsAffected: 1, lastInsertId: nil)
     let done = withTransaction(db) { tx in
         let lost: Result<Int, SqlError> = withTransaction(tx) { inner in
-            withTransaction(inner) { deepest in exec(deepest, "INSERT INTO t VALUES (1)") }.andThen { _ in .err(.closed) }
+            withTransaction(inner) { deepest in deepest.execute("INSERT INTO t VALUES (1)") }.andThen { _ in .err(.closed) }
         }
         #expect(lost == .err(.closed))
         return .ok(1)
@@ -538,4 +538,17 @@ func aRefusalKeepsTheCauseThatDecidesAboutARepeat() {
     #expect(match after(.tryAgain("deadlock")) { case let .tryAgain(why) => why.contains("UPDATE t") case _ => false })
     #expect(match after(.lockTimeout("wait")) { case .lockTimeout(_) => true case _ => false })
     #expect(match after(.server("full")) { case .transaction(_) => true case _ => false })
+}
+
+func twice<DB: SqlExecutor>(_ db: DB) -> [Result<ExecOutcome, SqlError>] {
+    [db.execute("DELETE FROM birds"), db.execute("DELETE FROM birds", params: [])]
+}
+
+@Test
+func aStatementWithoutParametersNeedsNoEmptyList() {
+    let db = MockSqlDb.create()
+    db.stub("DELETE", reply: .exec(ExecOutcome(rowsAffected: 3, lastInsertId: nil)))
+    let done = twice(db)
+    #expect(done[0] == .ok(ExecOutcome(rowsAffected: 3, lastInsertId: nil)) && done[0] == done[1])
+    #expect(db.executedSql() == ["DELETE FROM birds", "DELETE FROM birds"])
 }

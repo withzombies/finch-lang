@@ -75,7 +75,7 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("violations in German") {
         let db = done(kit.connect(), "connect")?
         _ = run(db, "SET lc_messages = 'de_DE'")?
-        let refused = fails(sql.exec(db, "SELECT * FROM no_such_table"), "syntax", "a missing table")?
+        let refused = fails(db.execute("SELECT * FROM no_such_table"), "syntax", "a missing table")?
         that(!refused.contains("doesn't exist"), f"not German: {refused}")?
         return violations(db, words(.mysql), "german")
     }
@@ -183,7 +183,7 @@ func myTypes(_ s: Settings) -> Result<Void, String> {
             same(plain.rows[0].values, [want, .int(77)], f"{type} {literal} as text")?
             // A value that was read can be written back.
             if type != "BIT(1)" && type != "BIT(12)" {
-                _ = done(sql.exec(db, "INSERT INTO finch_types VALUES (100, $1, 1)", params: [want]), f"write {type}")?
+                _ = done(db.execute("INSERT INTO finch_types VALUES (100, $1, 1)", params: [want]), f"write {type}")?
                 same(one(db, "SELECT v FROM finch_types WHERE id = 100")?, want, f"written {type}")?
                 _ = run(db, "DELETE FROM finch_types WHERE id = 100")?
             }
@@ -242,7 +242,7 @@ func myErrors(_ s: Settings) -> Result<Void, String> {
         ("KILL 999999999", "1094"),
     ]
     for (text, code) in wrong {
-        let got = fails(sql.exec(pool, text), "server", text)?
+        let got = fails(pool.execute(text), "server", text)?
         that(got.contains(code), f"{text}: no code {code} in {got}")?
         alive(pool, text)?
     }
@@ -252,7 +252,7 @@ func myErrors(_ s: Settings) -> Result<Void, String> {
     } else {
         "SELECT /*+ MAX_EXECUTION_TIME(100) */ COUNT(*) FROM (" + manyRows() + ") x JOIN (" + manyRows() + ") y"
     }
-    _ = fails(sql.exec(pool, limited), "server", "a statement timeout")?
+    _ = fails(pool.execute(limited), "server", "a statement timeout")?
     same(one(pool, "SELECT CAST(CONNECTION_ID() AS SIGNED)")?, session, "the session")?
     same(pool.evictedCount(), 0, "evicted connections")?
     _ = run(pool, "DROP TABLE finch_strict")?
@@ -264,11 +264,11 @@ func myConflicts(_ s: Settings) -> Result<Void, String> {
     let pool = mysql.MySqlPool.create(myConfig(s), maxConnections: 2)
     same(deadlock(pool, "finch_locks")?, ["tryAgain"], "one of two tasks loses")?
     let waited: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
-        _ = sql.exec(tx, "UPDATE finch_locks SET n = 5 WHERE id = 1")?
+        _ = tx.execute("UPDATE finch_locks SET n = 5 WHERE id = 1")?
         return sql.withTransaction(pool) { other in
-            _ = sql.exec(other, "SET SESSION innodb_lock_wait_timeout = 1")?
-            let result = sql.exec(other, "UPDATE finch_locks SET n = 6 WHERE id = 1")
-            _ = sql.exec(other, "SET SESSION innodb_lock_wait_timeout = 50")?
+            _ = other.execute("SET SESSION innodb_lock_wait_timeout = 1")?
+            let result = other.execute("UPDATE finch_locks SET n = 6 WHERE id = 1")
+            _ = other.execute("SET SESSION innodb_lock_wait_timeout = 50")?
             return result.map { r in r.rowsAffected }
         }
     }
@@ -444,19 +444,19 @@ func myWithoutTls(_ s: Settings) -> Result<Void, String> {
 /// starts a transaction says why its work is gone, and withTransaction works.
 func myAutocommit(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
     let admin = kit.make(1)
-    _ = done(sql.exec(admin, "DROP TABLE IF EXISTS auto_off"), "drop")?
-    _ = done(sql.exec(admin, "CREATE TABLE auto_off (n INT)"), "create")?
+    _ = done(admin.execute("DROP TABLE IF EXISTS auto_off"), "drop")?
+    _ = done(admin.execute("CREATE TABLE auto_off (n INT)"), "create")?
     let session = kit.make(1)
     let block = session.pinned { db in
-        _ = sql.exec(db, "SET autocommit = 0")?
-        return sql.exec(db, "INSERT INTO auto_off VALUES (1)")
+        _ = db.execute("SET autocommit = 0")?
+        return db.execute("INSERT INTO auto_off VALUES (1)")
     }
     contains(block, "autocommit is off", "the session")?
     same(one(session, "SELECT COUNT(*) FROM auto_off")?, .int(0), "rows after the session")?
     session.close()
-    _ = done(sql.exec(admin, "SET GLOBAL autocommit = 0"), "server without autocommit")?
+    _ = done(admin.execute("SET GLOBAL autocommit = 0"), "server without autocommit")?
     let result = autocommitOffEverywhere(kit)
-    _ = sql.exec(admin, "SET GLOBAL autocommit = 1")
+    _ = admin.execute("SET GLOBAL autocommit = 1")
     admin.close()
     return result
 }
@@ -465,9 +465,9 @@ func autocommitOffEverywhere(_ kit: MyKit) -> Result<Void, String> {
     let pool = kit.make(1)
     // MySQL 8.4 keeps the autocommit flag set in this case, so that the message
     // can only name the open transaction. MariaDB reports both.
-    contains(sql.exec(pool, "INSERT INTO auto_off VALUES (2)"), "its work was rolled back", "the server")?
-    contains(sql.exec(pool, "SELECT * FROM auto_off"), "its work was rolled back", "a read")?
-    _ = done(sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO auto_off VALUES (3)") }, "withTransaction")?
+    contains(pool.execute("INSERT INTO auto_off VALUES (2)"), "its work was rolled back", "the server")?
+    contains(pool.execute("SELECT * FROM auto_off"), "its work was rolled back", "a read")?
+    _ = done(sql.withTransaction(pool) { tx in tx.execute("INSERT INTO auto_off VALUES (3)") }, "withTransaction")?
     let rows = sql.withTransaction(pool) { tx in sql.queryOne(tx, "SELECT COUNT(*) FROM auto_off") { row in row.intAt(0) } }
     pool.close()
     return same(rows, .ok(1), "rows")
