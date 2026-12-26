@@ -1,6 +1,6 @@
 # RFC 0044: Collections with a purpose, beside small native ones
 
-**Status:** Accepted by Ryan on 26 December 2026, except the trait `Container` (question 136), which he asked to look into. Nothing is built. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
+**Status:** Accepted by Ryan on 26 December 2026. Nothing is built. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
 
 ## Summary
 
@@ -350,7 +350,7 @@ These traits replace the sentence above that there is none for changing or looki
 
 A trait is split only if a real type has one half without the other. `Equatable` and `Hashable`, or the reading and writing half of a codec, are at that point already.
 
-**The price** is one `impl` block for each trait, because a block cannot hold the methods of a supertrait (`E0275`). Question 143 would lift that: `impl Keyed for X` could then hold `get` too, and today's `impl Additive` with both methods still compiles after the split.
+**The price** is one `impl` block for each trait, because a block cannot hold the methods of a supertrait (`E0275`). That will be lifted (answer 143): `impl Keyed for X` may then hold `get` too, and today's `impl Additive` with both methods still compiles after the split.
 
 **The speed is the hard part.** Setting `rooms["hall"] = (rooms["hall"] ?? []) + [2]` reads the list, changes it and stores it. For a native dictionary the compiler does this in place. For the type above it copies the list: 41, 48 and 66 million instructions for 2,000, 4,000 and 8,000 additions, against 38, 41 and 47. So the compiler has to hand the storage to the method, which is the third alternative [below](#rationale-and-alternatives). It then helps every type that a program defines, and `Deque` and the ordered types may need no native code at all. Without it a program is correct and slower. This needs its own RFC first.
 
@@ -425,10 +425,10 @@ A trait is split only if a real type has one half without the other. `Equatable`
 
 ## Plan
 
-0. **Updates in place for library types,** if question 142 is answered with yes, and then the traits for `[]`, literals and `+`. Steps 3 to 6 wait for them, and what they say about native code is then looked at again.
+0. **Updates in place for library types,** and then the traits for `[]`, literals and `+`. Steps 3 to 6 wait for them, and what they say about native code is then looked at again.
 1. **Small additions:** `merging` with a rule, `Set.filter`, `min` and `max`. Remove `Stack`, `Counter`, `MultiMap` and the doubled functions.
 2. **The changing order.** Early, because every later test then runs with it. Repair the tests that it breaks.
-3. **`Container`,** if question 136 is answered with yes, and **`DefaultDict`** over the existing update of an entry. Then look at the single lookup.
+3. **`Container`** and **`DefaultDict`** over the existing update of an entry. Then look at the single lookup.
 4. **`Deque`** with its native ring. Remove `Queue` and `mem.RingBuffer`, and tell the authors of `finch-wisps` which places can use it.
 5. **`OrderedDict` and `OrderedSet`.** The TOML module uses the first.
 6. **`PriorityQueue`.** Last, because no program here needs one yet.
@@ -437,11 +437,7 @@ Each step can land alone and updates the guide, the reference and the skill for 
 
 ## Unresolved questions
 
-- **143. May an `impl` block also hold the methods of the supertraits?** I recommend yes. It makes splitting a trait free for the types that have both halves.
-- **141. Should the traits `Lookup`, `Keyed`, `Indexed`, `KeyedLiteral`, `ListLiteral` and `Addable` open `[]`, literals and `+` to every type, with the fixed meanings above?** I recommend yes.
-- **142. Should updates in place for methods of library types come first, with an RFC of their own?** I recommend yes. The variants could otherwise be slow or need native code.
-- **140. Should `DefaultDict` get `[]` after all, as an optional like every dictionary, with `value(for:)` for the default?** I recommend yes. It would change answer 131.
-- **136. Should all containers share one trait, `Container`, with `count()` to implement and the common methods as defaults, and no traits for changing or looking up?** I recommend yes.
+None.
 
 Ryan answered on 26 December 2026:
 
@@ -453,7 +449,12 @@ Ryan answered on 26 December 2026:
 - **134,** `filter` for sets, `min()` and `max()` for arrays: yes.
 - **135,** a random seed at each start of a release program, one seed for each build in debug and tests: yes.
 - **138,** variants as a second form of the native types in the compiler: no. They must be possible as a library, and every program can write its own.
-- **137,** `[]` for `Deque` and `OrderedDict`, to read and to replace, with the meaning it has for arrays and dictionaries: yes. Sets and `PriorityQueue` get none. `DefaultDict` is question 140.
+- **137,** `[]` for `Deque` and `OrderedDict`, to read and to replace, with the meaning it has for arrays and dictionaries: yes. Sets and `PriorityQueue` get none. For `DefaultDict` see answer 140.
+- **136,** one trait `Container` for the common methods: yes.
+- **140,** `[]` for `DefaultDict` as an optional, and `value(for:)` for the default: yes. This replaces answer 131.
+- **141,** `Lookup`, `Keyed`, `Indexed`, `KeyedLiteral`, `ListLiteral` and `Addable` with fixed meanings: yes. This replaces answer 99 of RFC 0041.
+- **142,** updates in place for library types first, with an RFC of their own: yes.
+- **143,** one `impl` block may hold the methods of the supertraits: yes.
 
 ## Future possibilities
 
