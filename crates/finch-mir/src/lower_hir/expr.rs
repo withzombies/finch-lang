@@ -142,9 +142,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     _ => (None, None),
                 };
                 let mty = self.ctx.lower_ty(&resolved);
-                let tmp = self
-                    .b
-                    .new_local(mty.clone(), true, Some("dict_lit".into()), span);
+                let tmp = self.b.new_local(mty.clone(), true, None, span);
                 let initial = if entries.is_empty() {
                     Operand::empty(mty.clone())
                 } else {

@@ -135,6 +135,26 @@ fn a_method_with_statements_updates_a_local_in_place() {
     check_both("locals", &updates(place, ""), "in place\n");
 }
 
+/// `map` and `filter` build their result in a variable without a name.
+#[test]
+fn a_list_of_files_or_tokens_is_built_in_place() {
+    let source = "
+import testing
+let ended = Atomic(0)
+class Token { let id: Int }
+impl Drop for Token { func drop() { _ = ended.add(1) } }
+func main() {
+    testing.expectInPlace {
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8].map { id in Token(id: id) }
+        let some = tokens.filter { token in token.id % 2 == 0 }.map { token in token }
+        print(some.count)
+    }
+    print(ended.read())
+}
+";
+    check_both("built", source, "4\n8\n");
+}
+
 #[test]
 fn a_failure_before_or_after_the_change_does_not_copy() {
     let source = format!(

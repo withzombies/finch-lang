@@ -386,8 +386,10 @@ fn pinned_locals(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
     pinned.extend(&func.borrowed_params);
     for (idx, decl) in func.locals.iter().enumerate() {
         // A read can be the last use in the dataflow graph without
-        // being the end of a named binding's observable lifetime.
-        if decl.kind == LocalKind::User && module.release_is_visible(&decl.ty) {
+        // being the end of a named binding's observable lifetime. A local that
+        // the compiler made, such as the result of `map`, has no name.
+        let named = decl.kind == LocalKind::User && decl.name.is_some();
+        if named && module.release_is_visible(&decl.ty) {
             pinned.insert(LocalId::new(idx as u32));
         }
     }
