@@ -479,3 +479,13 @@ func f() {
 "#,
     );
 }
+
+/// The default was checked without the bounds of its class.
+#[test]
+fn the_default_of_a_class_field_relies_on_the_bounds_of_the_class() {
+    accept("class Notes<T: Send> { let all: Mutex<[T]> = Mutex([]) }");
+    reject(
+        "class Notes<T> { let all: Mutex<[T]> = Mutex([]) }",
+        "E0370",
+    );
+}

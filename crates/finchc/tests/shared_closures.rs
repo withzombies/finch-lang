@@ -93,6 +93,46 @@ func main() {
 }
 "#;
 
+/// The runtime calls these closures itself. It refused a type that promises
+/// `Send`, although a plain closure around the same one was fine.
+const CALLED: &str = r#"
+import sync
+
+typealias Rule = ((Int) -> Int) & Send
+struct Step { let run: Rule }
+
+class Notes<T: Send> {
+    let all: sync.Mutex<[T]> = sync.Mutex([])
+}
+impl<T: Send> Notes<T> {
+    func add(_ item: T) { self.all.update { list in list + [item] } }
+}
+
+func each(_ rule: Rule) -> [Int] { [1, 2, 3].parMapOrdered(rule) }
+func total(_ rule: Rule) -> Int { [1, 2, 3].parMap(rule).reduce(0) { a, b in a + b } }
+
+func main() {
+    let text = "he".repeating(3)
+    let step = Step(run: { n in n + text.utf8.count })
+    let notes: Notes<String> = Notes()
+    let note: (() -> Void) & Send = { notes.add(text) }
+    withScope { scope in
+        for _ in 0..<8 {
+            scope.spawn {
+                for _ in 0..<200 {
+                    precondition(each(step.run) == [7, 8, 9])
+                    precondition(total(step.run) == 24)
+                }
+            }
+            scope.spawn(note)
+        }
+    }
+    precondition(notes.all.read().count == 8 && notes.all.read()[7] == text)
+    precondition(step.run(1) == 7)
+    print("called")
+}
+"#;
+
 fn repeated(name: &str, source: &str, expected: &str) {
     for release in [false, true] {
         let (_dir, binary) = common::build_finch_profile(name, source, release);
@@ -116,4 +156,9 @@ fn nested_closures_keep_one_environment_across_tasks() {
 #[test]
 fn stored_sendable_closures_keep_their_environments_across_tasks() {
     repeated("stored_closures", STORED, "stored\n");
+}
+
+#[test]
+fn the_runtime_calls_closures_that_promise_send() {
+    repeated("called_closures", CALLED, "called\n");
 }

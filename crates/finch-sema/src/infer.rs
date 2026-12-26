@@ -158,7 +158,7 @@ pub fn check_all_bodies(
                 def: c.def_id,
                 args: generic_args(&c.generics),
             };
-            let fields = check_class_fields(ctx, mid, c.fields, bag);
+            let fields = check_class_fields(ctx, mid, &c.generics, c.fields, bag);
             let mut computed_props = Vec::new();
             for cp in c.computed_props {
                 let sig = cp.getter_signature(mid, scope.package_id, &self_ty, &c.generics);
@@ -475,20 +475,26 @@ fn check_binding(
 }
 
 /// The default of a class field runs for each new object, so any expression
-/// is allowed. Those of structs are constants and were checked with them.
+/// is allowed, and it can rely on the bounds of the class. Those of structs are
+/// constants and were checked with them.
 fn check_class_fields(
     ctx: &mut SemaContext,
     mid: ModuleId,
+    generics: &[crate::hir::HirGenericParam],
     fields: Vec<FieldInfo>,
     bag: &mut DiagnosticBag,
 ) -> Vec<HirField> {
     fields
         .into_iter()
         .map(|f| {
-            let default_expr = f
-                .default_expr
-                .as_ref()
-                .map(|e| check_standalone_expr(ctx, mid, e, Some(&f.ty), bag));
+            let default_expr = f.default_expr.as_ref().map(|e| {
+                ctx.look_from(e.span, false);
+                let bounds = WhereEnv::build(ctx, generics, &[], f.span, bag);
+                let mut checker = FnChecker::new(ctx, mid, bag);
+                checker.where_env = bounds;
+                checker.type_params = generics.iter().collect();
+                checker.standalone(e, Some(&f.ty))
+            });
             if f.ty.is_noncopyable()
                 && let Some(default) = &default_expr
                 && !crate::noncopyable::fresh_storage(default)
