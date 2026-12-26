@@ -122,6 +122,9 @@ impl<'m> Frame<'m> {
             pending_error: None,
         };
         for (&id, value) in function.params.iter().zip(args) {
+            if value.is_incomplete() {
+                return Err(invalid(format!("argument {id} was taken before the call")));
+            }
             frame.store(heap, &Place::local(id), value)?;
         }
         Ok(frame)
@@ -227,6 +230,7 @@ impl<'m> Frame<'m> {
         let mut value = self.local(place.local)?;
         for proj in &place.projections {
             value = match *proj {
+                Projection::Field(_) if matches!(value, Value::Taken) => value,
                 Projection::ClassField(i) => heap.field(value.id()?, i)?,
                 Projection::Index(id) => heap.element(value, self.local(id)?.index()?)?,
                 _ => {
@@ -258,7 +262,9 @@ impl<'m> Frame<'m> {
             .function
             .local_decl(id)
             .ok_or_else(|| invalid(format!("unknown local {id}")))?;
-        heap.expect(&decl.ty, &value)?;
+        if !value.is_incomplete() {
+            heap.expect(&decl.ty, &value)?;
+        }
         let borrows = self.borrows(id);
         let slot = self.slot_mut(id)?;
         if matches!(slot, Slot::Live(v) if v.has_refs()) && !borrows {
@@ -274,7 +280,9 @@ impl<'m> Frame<'m> {
         if dest.is_local() {
             return self.store(heap, dest, value);
         }
-        heap.expect(&self.ty(heap, dest)?, &value)?;
+        if !(value.is_incomplete() && dest.is_inline()) {
+            heap.expect(&self.ty(heap, dest)?, &value)?;
+        }
         if let Some(Projection::Index(index)) = dest.projections.last() {
             let parent = dest
                 .parent()
@@ -303,12 +311,16 @@ impl<'m> Frame<'m> {
             Projection::ClassField(field) => Some((i, field)),
             _ => None,
         });
+        let module = heap.module;
+        let mut root = Place::local(place.local);
+        let function = self.function;
         let (mut value, path) = if let Some((i, field)) = object {
             let prefix = Place {
                 local: place.local,
                 projections: place.projections[..i].to_vec(),
             };
             let id = self.read(heap, &prefix)?.id()?;
+            root = prefix.class_field(field);
             (heap.field_mut(id, field)?, &place.projections[i + 1..])
         } else {
             let Slot::Live(value) = self.slot_mut(place.local)? else {
@@ -325,6 +337,14 @@ impl<'m> Frame<'m> {
                     "in-place write through a nested array projection",
                 ));
             }
+            if matches!(value, Value::Taken) {
+                // The write fills one part. The others stay as they are.
+                *value = module
+                    .place_ty(function, &root)
+                    .and_then(|ty| taken_parts(module, &ty))
+                    .ok_or_else(|| invalid("write into a part of a value that was taken"))?;
+            }
+            root.projections.push(*proj);
             let (_, index) = inline_field(value, proj)?;
             let fields = match value {
                 Value::Struct(_, fields) | Value::Tuple(fields) | Value::Enum(_, _, fields) => {
@@ -337,6 +357,18 @@ impl<'m> Frame<'m> {
                 .ok_or_else(|| invalid("field index out of bounds"))?;
         }
         Ok(value)
+    }
+}
+
+/// A value whose parts were all taken.
+fn taken_parts(module: &MirModule, ty: &MirType) -> Option<Value> {
+    match ty {
+        MirType::Struct(id) => {
+            let fields = &module.struct_def(*id)?.fields;
+            Some(Value::Struct(*id, vec![Value::Taken; fields.len()]))
+        }
+        MirType::Tuple(items) => Some(Value::Tuple(vec![Value::Taken; items.len()])),
+        _ => None,
     }
 }
 

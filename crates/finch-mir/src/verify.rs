@@ -32,6 +32,7 @@ pub(crate) mod grants;
 mod state;
 mod storage;
 mod structure;
+mod taken;
 
 use std::fmt;
 
@@ -121,10 +122,16 @@ pub enum VerifyErrorKind {
     /// A local reads a value without a claim, and nothing is certain to keep
     /// the value alive. Or it gave away a claim that it does not have.
     InvalidBorrow { local: LocalId },
+    /// A part of a local is read, although a `Take` emptied it on some path.
+    /// The program would lose data and nothing would report it.
+    ReadAfterTake {
+        /// The part that is empty.
+        place: Place,
+    },
 }
 
 impl VerifyErrorKind {
-    /// Stable diagnostic code (`MIR001`..`MIR017`).
+    /// Stable diagnostic code (`MIR001`..`MIR018`).
     pub const fn code(&self) -> &'static str {
         match self {
             Self::InvalidStructure(_) => "MIR001",
@@ -144,6 +151,7 @@ impl VerifyErrorKind {
             Self::UnbalancedCancelMask => "MIR015",
             Self::InvalidStorageBorrow { .. } => "MIR016",
             Self::InvalidBorrow { .. } => "MIR017",
+            Self::ReadAfterTake { .. } => "MIR018",
         }
     }
 }
@@ -290,6 +298,7 @@ pub fn verify_function(module: &MirModule, func: &MirFunction) -> Result<(), Vec
     if report.errors.is_empty() {
         flow::check(module, func, &mut report);
         borrows::check(module, func, &mut report);
+        taken::check(module, func, &mut report);
         ends::check_ends(module, func, &mut report);
     }
     report.finish()

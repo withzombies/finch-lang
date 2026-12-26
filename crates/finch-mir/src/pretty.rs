@@ -548,6 +548,7 @@ pub fn format_rvalue(module: &MirModule, rv: &Rvalue) -> String {
                 format_operand(module, operand)
             )
         }
+        Rvalue::Take(place) => format!("Take({})", format_place(place)),
         Rvalue::WeakLoad(place) => format!("WeakLoad({})", format_place(place)),
     }
 }

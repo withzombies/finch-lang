@@ -415,8 +415,45 @@ fn check_statement(
                 report.invalid(format!("{message} ({witness})"));
             }
         }
+        Rvalue::Take(from) => {
+            if let Err(message) = check_take(module, func, dest, from) {
+                report.invalid(format!("cannot take `{}`: {message}", format_place(from)));
+            }
+        }
         _ => {}
     }
+}
+
+/// Only code that names the local may be able to look at the part, and the
+/// value has to get a new owner at once.
+fn check_take(
+    module: &MirModule,
+    func: &MirFunction,
+    dest: &Place,
+    from: &Place,
+) -> Result<(), &'static str> {
+    let owns = |local| func.owns_claim(module, local);
+    if from.is_local() || !from.is_inline() {
+        return Err("it is not a part that a local holds itself");
+    }
+    if !dest.whole().is_some_and(|to| to != from.local && owns(to)) {
+        return Err("another local has to own the value");
+    }
+    if !owns(from.local) {
+        return Err("its local does not own the value");
+    }
+    let mut resources = func.exit_actions.iter().map(|action| action.resource_local);
+    let mut aliases = func.handoffs().flat_map(|(_, meta)| &meta.args);
+    if func.borrowed_params.contains(&from.local)
+        || resources.any(|local| local == Some(from.local))
+        || aliases.any(|arg| arg.aliases.contains(&from.local))
+    {
+        return Err("others can read its local");
+    }
+    if module.place_ty_ref(func, dest) != module.place_ty_ref(func, from) {
+        return Err("the destination has another type");
+    }
+    Ok(())
 }
 
 fn check_terminator(

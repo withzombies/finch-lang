@@ -57,6 +57,25 @@ impl Place {
         self.projections.is_empty()
     }
 
+    /// Is this a local or a part that the local holds itself? A path through
+    /// an object, an enum case or an array element is not.
+    pub fn is_inline(&self) -> bool {
+        self.projections
+            .iter()
+            .all(|step| matches!(step, Projection::Field(_)))
+    }
+
+    /// The part of the local up to the first step that leaves it. Reading this
+    /// place reads that part.
+    pub fn inline_part(&self) -> Self {
+        let steps = self.projections.iter();
+        let inside = steps.take_while(|step| matches!(step, Projection::Field(_)));
+        Self {
+            local: self.local,
+            projections: inside.copied().collect(),
+        }
+    }
+
     /// Appends a `Struct` / `Tuple` field projection.
     pub fn field(mut self, index: usize) -> Self {
         self.projections.push(Projection::Field(index));

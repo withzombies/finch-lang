@@ -1,0 +1,174 @@
+class Item { let n: Int }
+
+// ---- shapes of one method on an array -------------------------------------
+struct Bag<T> { let items: [T]; let tag: Int = 0 }
+impl<T> Bag<T> {
+    func one(_ x: T) -> Bag<T> { self.copy(items: self.items.appending(x)) }
+    func several(_ x: T) -> Bag<T> {
+        let items = self.items.appending(x)
+        return self.copy(items: items)
+    }
+    func variable(_ x: T) -> Bag<T> {
+        var items = self.items
+        items = items.appending(x)
+        return self.copy(items: items)
+    }
+    func branches(_ x: T) -> Bag<T> {
+        if self.items.isEmpty { return self.copy(items: [x]) }
+        return self.copy(items: self.items.appending(x))
+    }
+    func looped(_ x: T) -> Bag<T> {
+        var items = self.items
+        for _ in 0..<2 { items = items.appending(x) }
+        return self.copy(items: items)
+    }
+    func early(_ x: T) -> Bag<T> {
+        guard self.tag == 0 else { return self }
+        let items = self.items.appending(x)
+        return Bag(items: items)
+    }
+    func failing(_ x: T, _ n: Int) -> Result<Bag<T>, String> {
+        _ = checked(n)?
+        let items = self.items.appending(x)
+        return .ok(self.copy(items: items))
+    }
+    func failingLate(_ x: T, _ n: Int) -> Result<Bag<T>, String> {
+        var items = self.items.appending(x)
+        _ = checked(n)?
+        items = items.appending(x)
+        return .ok(self.copy(items: items))
+    }
+    func waiting(_ x: T) -> Bag<T> {
+        var items = self.items.appending(x)
+        tasks.yieldNow()
+        items = items.appending(x)
+        return self.copy(items: items)
+    }
+    func helper(_ x: T) -> Bag<T> { self.several(x).several(x) }
+}
+func checked(_ n: Int) -> Result<Int, String> { if n < 0 { .err("negative") } else { .ok(n) } }
+
+// ---- a deque: a ring in an array ------------------------------------------
+struct Deque<T> { let slots: [T?] = []; let start: Int = 0; let count: Int = 0 }
+impl<T> Deque<T> {
+    func appending(_ x: T) -> Deque<T> {
+        let room = self.withRoom()
+        let at = (room.start + room.count) % room.slots.count
+        return room.copy(slots: room.slots.replacing(at: at, with: .some(x)), count: room.count + 1)
+    }
+    func removingFirst() -> Deque<T> {
+        if self.count == 0 { return self }
+        let slots = self.slots.replacing(at: self.start, with: nil)
+        return self.copy(slots: slots, start: (self.start + 1) % slots.count, count: self.count - 1)
+    }
+    func first() -> T? { if self.count == 0 { nil } else { self.slots[self.start] } }
+    func withRoom() -> Deque<T> {
+        if self.count < self.slots.count { return self }
+        var slots: [T?] = []
+        for i in 0..<self.count { slots = slots.appending(self.slots[(self.start + i) % self.slots.count]) }
+        for _ in 0..<(self.count + 4) { slots = slots.appending(nil) }
+        return Deque(slots: slots, start: 0, count: self.count)
+    }
+}
+
+// ---- a heap ----------------------------------------------------------------
+trait Ranked { func rank() -> Int }
+impl Ranked for Int { func rank() -> Int { self } }
+impl Ranked for Item { func rank() -> Int { self.n } }
+impl Ranked for String { func rank() -> Int { self.utf8.count } }
+struct Heap<T: Ranked> { let items: [T] = [] }
+impl<T: Ranked> Heap<T> {
+    func adding(_ x: T) -> Heap<T> {
+        var items = self.items.appending(x)
+        var at = items.count - 1
+        while at > 0 {
+            let up = (at - 1) / 2
+            if items[up].rank() <= items[at].rank() { break }
+            let moved = items[up]
+            items[up] = items[at]
+            items[at] = moved
+            at = up
+        }
+        return self.copy(items: items)
+    }
+    func removingFirst() -> Heap<T> {
+        if self.items.count < 2 { return Heap() }
+        let last = self.items[self.items.count - 1]
+        var items = self.items.removingLast()
+        items[0] = last
+        var at = 0
+        while true {
+            var least = at
+            for child in [2 * at + 1, 2 * at + 2] {
+                if child < items.count && items[child].rank() < items[least].rank() { least = child }
+            }
+            if least == at { break }
+            let moved = items[least]
+            items[least] = items[at]
+            items[at] = moved
+            at = least
+        }
+        return self.copy(items: items)
+    }
+}
+
+// ---- an ordered dictionary --------------------------------------------------
+struct Entry<K, V> { let key: K; let value: V }
+struct Ordered<K: Hashable, V> { let places: [K: Int] = [:]; let entries: [Entry<K, V>] = [] }
+impl<K: Hashable, V> Ordered<K, V> {
+    func get(_ key: K) -> V? { if let at = self.places[key] { .some(self.entries[at].value) } else { nil } }
+    func inserting(_ value: V, forKey key: K) -> Ordered<K, V> {
+        if let at = self.places[key] {
+            return self.copy(entries: self.entries.replacing(at: at, with: Entry(key: key, value: value)))
+        }
+        return self.copy(
+            places: self.places.inserting(self.entries.count, forKey: key),
+            entries: self.entries.appending(Entry(key: key, value: value)))
+    }
+}
+
+// ---- a dictionary with a default ---------------------------------------------
+struct Defaulting<K: Hashable, V> { let fallback: V; let map: [K: V] = [:] }
+impl<K: Hashable, V> Defaulting<K, V> {
+    func get(_ key: K) -> V { self.map[key] ?? self.fallback }
+    func inserting(_ value: V, forKey key: K) -> Defaulting<K, V> {
+        self.copy(map: self.map.inserting(value, forKey: key))
+    }
+    func updating(_ key: K, _ change: (V) -> V) -> Defaulting<K, V> {
+        let old = self.map[key] ?? self.fallback
+        let new = change(old)
+        return self.copy(map: self.map.inserting(new, forKey: key))
+    }
+}
+// The same, written for a compiler that hands an entry to the closure.
+impl<K: Hashable, V> Defaulting<K, V> {
+    func updatingInside(_ key: K, _ change: (V) -> V) -> Defaulting<K, V> {
+        var map = self.map
+        map[key] = change(map[key] ?? self.fallback)
+        return self.copy(map: map)
+    }
+}
+impl<K: Hashable, V> Ordered<K, V> {
+    func updating(_ key: K, _ start: V, _ change: (V) -> V) -> Ordered<K, V> {
+        if let at = self.places[key] {
+            var entries = self.entries
+            entries[at] = entries[at].changing(change)
+            return self.copy(entries: entries)
+        }
+        return self.inserting(change(start), forKey: key)
+    }
+}
+impl<K, V> Entry<K, V> {
+    func changing(_ change: (V) -> V) -> Entry<K, V> { Entry(key: self.key, value: change(self.value)) }
+}
+
+impl<K: Hashable, V> Ordered<K, V> {
+    func updatingEarly(_ key: K, _ start: V, _ change: (V) -> V) -> Ordered<K, V> {
+        var entries = self.entries
+        if let at = self.places[key] {
+            entries[at] = entries[at].changing(change)
+            return self.copy(entries: entries)
+        }
+        return self.inserting(change(start), forKey: key)
+    }
+}

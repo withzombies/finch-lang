@@ -259,7 +259,7 @@ impl Uses {
                     {
                         self.at(from.local).copies.push(to);
                     }
-                    (Rvalue::IsUnique(place), _) => self.keep([place.local]),
+                    (Rvalue::IsUnique(place) | Rvalue::Take(place), _) => self.keep([place.local]),
                     _ => value.for_each_operand(|op| self.keep(taken(op))),
                 }
             }

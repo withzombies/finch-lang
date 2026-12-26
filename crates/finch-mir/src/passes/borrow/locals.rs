@@ -82,7 +82,7 @@ fn candidates(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
         for stmt in &block.statements {
             match &stmt.kind {
                 StatementKind::Assign { dest, value } => {
-                    if let Rvalue::IsUnique(place) = value {
+                    if let Rvalue::IsUnique(place) | Rvalue::Take(place) = value {
                         found.remove(&place.local);
                     }
                     let Some(local) = dest.whole() else {
@@ -269,6 +269,9 @@ impl Holders<'_> {
                     .filter(|local| self.borrows.contains(local))
                     .map(|local| (local, self.reading(local, value, state)));
                 value.for_each_operand(|op| self.taken(op, state));
+                if let Rvalue::Take(place) = value {
+                    lose(place.local, state);
+                }
                 let Some((local, reading)) = reading else {
                     if !dest.is_local() {
                         self.read(dest, state);

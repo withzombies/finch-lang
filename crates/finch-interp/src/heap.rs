@@ -483,6 +483,9 @@ impl<'m> Heap<'m> {
     pub fn expect(&self, expected: &MirType, v: &Value) -> Eval<()> {
         use MirType as T;
         use Value as V;
+        if v.is_incomplete() {
+            return Err(invalid("use of a value after a part of it was taken"));
+        }
         let ok = match (expected, v) {
             (T::Void, V::Void)
             | (T::Bool, V::Bool(_))

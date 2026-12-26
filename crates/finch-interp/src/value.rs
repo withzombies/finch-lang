@@ -29,6 +29,9 @@ pub(crate) enum Value {
     Null,
     Bytes(Option<Id>),
     Scope(u64),
+    /// Left behind where a value was taken. It owns nothing. It can be copied
+    /// as a part of its variable, but no other use of it is valid.
+    Taken,
 }
 
 impl Value {
@@ -124,6 +127,17 @@ impl Value {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Was the value, or a part that it holds itself, taken?
+    pub fn is_incomplete(&self) -> bool {
+        match self {
+            Self::Taken => true,
+            Self::Tuple(fields) | Self::Struct(_, fields) | Self::Enum(_, _, fields) => {
+                fields.iter().any(Self::is_incomplete)
+            }
+            _ => false,
         }
     }
 

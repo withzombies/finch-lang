@@ -5,11 +5,13 @@
 //! functions that still call themselves to stop at their start.
 //! 1. [`cursor_sroa::run_cursor_sroa`] — scalar replacement of non-escaping
 //!    `Range` and `Array` cursors (before ARC expansion).
-//! 2. [`borrow`] — which calls and variables read without a claim, see
+//! 2. [`take`] — the last read of a field moves its collection out, so that
+//!    a change of it finds one owner.
+//! 3. [`borrow`] — which calls and variables read without a claim, see
 //!    [`PipelineOptions::borrow`].
-//! 3. [`arc_elaborate::run_arc_elaboration`] — last-use `Copy -> Move`,
+//! 4. [`arc_elaborate::run_arc_elaboration`] — last-use `Copy -> Move`,
 //!    `RcInc`/`RcDec`, drop flags, and strict replacement ordering.
-//! 4. [`handoff::run_handoff_lowering`] — pre-send alias retirement,
+//! 5. [`handoff::run_handoff_lowering`] — pre-send alias retirement,
 //!    conditional `FlushSuspects`, and `MakeShared`/`MakeSharedLeaves`.
 
 pub mod arc_elaborate;
@@ -19,6 +21,7 @@ pub mod handoff;
 mod last_use;
 pub mod recursion;
 pub mod tail_loop;
+mod take;
 
 pub use arc_elaborate::{ArcElaborateStats, run_arc_elaboration};
 pub use borrow::BorrowStats;
@@ -40,6 +43,8 @@ pub struct PipelineStats {
     pub handoff: HandoffStats,
     /// Calls and variables that read without a claim.
     pub borrow: BorrowStats,
+    /// Parts of a local that the last read moved out.
+    pub taken: usize,
 }
 
 /// Which calls lend an argument instead of handing over a claim on it.
@@ -58,7 +63,8 @@ pub enum Borrow {
 pub struct PipelineOptions {
     /// Replace cursors that do not escape by plain locals.
     pub optimize: bool,
-    /// Which calls lend their arguments.
+    /// Which calls lend their arguments, and whether the last read of a field
+    /// moves its value.
     pub borrow: Borrow,
 }
 
@@ -70,6 +76,7 @@ impl PipelineStats {
             arc,
             handoff: hf,
             borrow,
+            taken,
         }: PipelineStats,
     ) {
         self.cursor_sroa.cursors_replaced += cs.cursors_replaced;
@@ -80,6 +87,7 @@ impl PipelineStats {
         self.arc.rc_decs_inserted += arc.rc_decs_inserted;
         self.arc.drop_flags_materialized += arc.drop_flags_materialized;
         self.arc.replacements_ordered += arc.replacements_ordered;
+        self.taken += taken;
         self.borrow.parameters += borrow.parameters;
         self.borrow.locals += borrow.locals;
         self.borrow.entries += borrow.entries;
@@ -149,6 +157,7 @@ pub fn run_module_passes(
     module.lends_receivers = borrows;
     module.visible_releases = Some(VisibleReleases::of(module, &functions));
     if borrows {
+        stats.taken = take::run(module, &mut functions);
         borrow::parameters(module, &mut functions, &mut stats.borrow);
     }
     let calls = CallConventions::of(&functions);

@@ -205,6 +205,12 @@ pub fn lower_assign_rvalue(
             store_pair(fl, fb, dest, [object, table], span)
         }
 
+        Rvalue::Take(place) => {
+            let (value, _) = fl.read_place(fb, place, span)?;
+            fl.write_place(fb, dest, value, span)?;
+            fl.empty_place(fb, place, span)
+        }
+
         Rvalue::WeakLoad(place) => {
             let slot = fl.place_addr(fb, place, span)?;
             let object = fl.runtime_value(fb, symbols::RT_WEAK_LOAD, &[slot])?;

@@ -945,6 +945,25 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         }
     }
 
+    /// Clear a part of a local, so that a release of it finds nothing.
+    pub fn empty_place(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        place: &Place,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        match self.resolve_place(fb, place, span)?.0 {
+            ResolvedPlace::ZeroSized => Ok(()),
+            ResolvedPlace::Addr { addr, size, .. } => {
+                zero_bytes(fb, addr, 0..size);
+                Ok(())
+            }
+            ResolvedPlace::Var { .. } | ResolvedPlace::ArrayElem { .. } => {
+                Err(self.invalid(format!("cannot empty {place:?}"), span))
+            }
+        }
+    }
+
     /// Writes a [`LoweredValue`] into a [`Place`].
     pub fn write_place(
         &mut self,
@@ -973,14 +992,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 // composite. Clear the rest, so that no nested discriminant or
                 // reference holds old stack data.
                 if matches!(val, LoweredValue::Scalar(_)) && size > 8 {
-                    let zero = fb.ins().iconst(types::I64, 0);
-                    let words = size & !7;
-                    for offset in (8..words).step_by(8) {
-                        store(fb, zero, addr, offset);
-                    }
-                    for offset in words..size {
-                        store_const(fb, types::I8, 0, addr, offset);
-                    }
+                    zero_bytes(fb, addr, 8..size);
                 }
             }
             ResolvedPlace::ArrayElem {
@@ -1119,6 +1131,18 @@ fn zero_words(fb: &mut FunctionBuilder<'_>, addr: Value, size: usize) {
     let zero = fb.ins().iconst(types::I64, 0);
     for offset in (0..size).step_by(PTR_SIZE) {
         store(fb, zero, addr, offset);
+    }
+}
+
+/// Clears these bytes. The range starts at a whole word.
+fn zero_bytes(fb: &mut FunctionBuilder<'_>, addr: Value, bytes: std::ops::Range<usize>) {
+    let words = bytes.end & !(PTR_SIZE - 1);
+    let zero = fb.ins().iconst(types::I64, 0);
+    for offset in (bytes.start..words).step_by(PTR_SIZE) {
+        store(fb, zero, addr, offset);
+    }
+    for offset in words..bytes.end {
+        store_const(fb, types::I8, 0, addr, offset);
     }
 }
 

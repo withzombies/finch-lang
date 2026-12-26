@@ -205,3 +205,37 @@ pub fn run_watched(binary: &Path, args: &[&str]) -> (Output, u64) {
         (output, watcher.join().expect("watch memory"))
     })
 }
+
+/// Run the program in both profiles.
+pub fn check_both(name: &str, source: &str, expected: &str) {
+    for release in [false, true] {
+        let (_directory, binary) = build_finch_profile(name, source, release);
+        let out = run_bounded(&mut Command::new(binary), PROGRAM_LIMIT);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            expected,
+            "{name} release={release}: {error}"
+        );
+        assert!(out.status.success() && error.is_empty(), "{name}: {error}");
+    }
+}
+
+/// Also run it in the interpreter, with every value counted and without.
+pub fn check_all(name: &str, source: &str, expected: &str) {
+    check_both(name, source, expected);
+    let folder = tempfile::tempdir().expect("folder");
+    let input = folder.path().join("program.finch");
+    std::fs::write(&input, source).expect("write source");
+    let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
+        .args(["interpret", "--compare"])
+        .arg(&input)
+        .output()
+        .expect("run the interpreter");
+    assert!(
+        out.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+}

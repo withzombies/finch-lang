@@ -193,6 +193,11 @@ pub enum Rvalue {
     },
     /// Atomically upgrade a `weak var` place into an optional strong reference (`Class?`).
     WeakLoad(Place),
+    /// Move the value out of a part of a local and leave that part empty. The
+    /// claims go to the destination without a count. Nothing may read the part
+    /// again before a new write, which [`crate::verify`] checks. Releasing it
+    /// does nothing.
+    Take(Place),
 }
 
 impl Rvalue {
@@ -241,14 +246,17 @@ macro_rules! value_visitors {
                 Self::Discriminant(_)
                 | Self::IsUnique(_)
                 | Self::SameBuffer(..)
-                | Self::WeakLoad(_) => {}
+                | Self::WeakLoad(_)
+                | Self::Take(_) => {}
             }
         }
 
         /// Every place that is read, including one that is only borrowed.
         pub fn $places<'a>(&'a $($mut)? self, mut f: impl FnMut(&'a $($mut)? Place)) {
             match self {
-                Self::Discriminant(p) | Self::IsUnique(p) | Self::WeakLoad(p) => f(p),
+                Self::Discriminant(p) | Self::IsUnique(p) | Self::WeakLoad(p) | Self::Take(p) => {
+                    f(p);
+                }
                 Self::SameBuffer(a, b) => {
                     f(a);
                     f(b);

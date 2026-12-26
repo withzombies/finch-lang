@@ -305,6 +305,14 @@ impl Checker<'_, '_, '_> {
                         format!("a count of one says nothing about borrowed {}", place.local)
                     });
                 }
+                if let Rvalue::Take(place) = value {
+                    if self.func.is_borrowed(place.local) {
+                        self.reject(place.local, || {
+                            format!("take a part of borrowed {}", place.local)
+                        });
+                    }
+                    self.lose(place.local);
+                }
                 if !dest.is_local() {
                     self.read(dest);
                 }

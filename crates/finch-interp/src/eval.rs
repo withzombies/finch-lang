@@ -131,6 +131,12 @@ impl<'m> Heap<'m> {
                 let value = self.operand(frame, operand)?;
                 self.boxed(*witness, value)
             }
+            Rvalue::Take(p) => {
+                if p.is_local() || !p.is_inline() {
+                    return Err(invalid("only a part of a local can be taken"));
+                }
+                Ok(std::mem::replace(frame.location(self, p)?, Value::Taken))
+            }
             Rvalue::WeakLoad(p) => {
                 let ty = frame.ty(self, p)?;
                 let weak = frame.read(self, p)?.clone();
