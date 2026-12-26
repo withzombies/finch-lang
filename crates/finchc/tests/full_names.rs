@@ -188,9 +188,9 @@ fn an_unknown_label_lists_every_full_name() {
             "expected order(named:) or order(rank:), found `order()`",
         ),
         (
-            "print(Int.zero())",
+            "print(Int.zero(by: 1))",
             "E0236",
-            "expected zero(at:), found `zero()`",
+            "expected argument label `at:`, found `by:`",
         ),
         (
             "print(\"abc\".prefix(by: 1))",

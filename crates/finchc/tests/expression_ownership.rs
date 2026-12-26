@@ -601,7 +601,7 @@ func main() {
     retire(Ticket<Bool>(number: 1))
     precondition(drops.read() == 11)
 
-    _ = Label<Float64>(number: 999)
+    _ = Label<Ticket<String>>(number: 999)
     precondition(drops.read() == 11)
     _ = Label<[String]>(number: 100)
     precondition(drops.read() == 111)

@@ -471,6 +471,14 @@ fn an_operator_that_does_no_arithmetic_is_reported() {
         let source = format!("{types}impl Additive for Packet {{\n{silent}\n{rest}\n}}");
         assert!(codes(&source).is_empty(), "{silent}");
     }
+    // A list has `+` and no other sign, as an array does.
+    let join = "func adding(_ other: Packet) -> Packet { Packet(layers: self.layers + other.layers, label: self.label, tags: self.tags, size: 0) }";
+    let list = format!("{types}impl Addable for Packet {{ {join} }}");
+    assert!(codes(&list).is_empty());
+    let number = format!(
+        "{list}\nimpl Multiplicative for Packet {{ func multiplied(by other: Packet) -> Packet {{ self.copy(size: other.size) }} }}"
+    );
+    assert_eq!(codes(&number), ["L0031"]);
     // A method of the same name outside the traits is not an operator.
     let named =
         format!("{types}impl Packet {{ func adding(_ other: Packet) -> Packet {{ self }} }}");

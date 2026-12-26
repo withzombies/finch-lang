@@ -100,25 +100,6 @@ impl Money {
         self.checkedAdd(other.negated())
     }
 
-    /// The sum, which `+` calls. Stops the program for two currencies and
-    /// for a sum of more than 28 digits.
-    pub func adding(_ other: Money) -> Money {
-        precondition(self.currency == other.currency)
-        return Money(self.amount + other.amount, self.currency)
-    }
-
-    /// The difference, which `-` calls. Stops the program for two
-    /// currencies and for more than 28 digits.
-    pub func subtracting(_ other: Money) -> Money {
-        precondition(self.currency == other.currency)
-        return Money(self.amount - other.amount, self.currency)
-    }
-
-    /// The same amount with the other sign, which unary `-` calls.
-    pub func negated() -> Money {
-        Money(-self.amount, self.currency)
-    }
-
     /// The same amount without its sign.
     pub func abs() -> Money {
         Money(self.amount.abs(), self.currency)
@@ -174,19 +155,24 @@ impl Money {
     }
 }
 
-impl Additive for Money {
-    func adding(_ other: Money) -> Money {
-        self.adding(other)
-    }
-
-    func subtracting(_ other: Money) -> Money {
-        self.subtracting(other)
-    }
-}
-
 impl Signed for Money {
+    /// The sum, which `+` calls. Stops the program for two currencies and
+    /// for a sum of more than 28 digits.
+    func adding(_ other: Money) -> Money {
+        precondition(self.currency == other.currency)
+        return Money(self.amount + other.amount, self.currency)
+    }
+
+    /// The difference, which `-` calls. Stops the program for two
+    /// currencies and for more than 28 digits.
+    func subtracting(_ other: Money) -> Money {
+        precondition(self.currency == other.currency)
+        return Money(self.amount - other.amount, self.currency)
+    }
+
+    /// The same amount with the other sign, which unary `-` calls.
     func negated() -> Money {
-        self.negated()
+        Money(-self.amount, self.currency)
     }
 }
 

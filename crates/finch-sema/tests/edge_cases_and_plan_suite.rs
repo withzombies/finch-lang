@@ -1552,17 +1552,15 @@ func check(_ on: Bool, _ name: String?) {
 #[test]
 fn reject_unhashable_keys_where_the_collection_is_introduced() {
     for source in [
-        "func bad() { _ = [2.5: 1] }",
-        "func bad() { _ = Set.from([0.0 / 0.0]) }",
-        "func bad() { _ = Set.from([(1, 2.5)]) }",
+        "class Token { let n: Int } func bad(_ t: Token) { _ = Set.from([(1, t)]) }",
         "class Token { let n: Int } func bad() { let _: [Token: Int] = [:] }",
         "struct Key: Equatable { let n: Int } func bad(_ k: Key) { _ = [k: 2] }",
         "func bad<T>(_ t: T) { _ = [t: 1] }",
         "func bad<T>(_ set: Set<T>) { }",
-        "typealias Table = [Float64: Bool]",
+        "class Token { let n: Int } typealias Table = [Token: Bool]",
         "enum Wrong<T> { case payload([Int: Set<T>]) }",
         "struct Wrong<T> { let index: [T: Int] }",
-        "func bad(_ factory: () -> Set<Float64>) {}",
+        "class Token { let n: Int } func bad(_ factory: () -> Set<Token>) {}",
     ] {
         let out = check_source("key.finch", source);
         let errors = out.diagnostics.diagnostics();
@@ -1580,6 +1578,8 @@ func wrap<T: Hashable>(_ t: T) -> Good<T> { Good(index: [t: 1]) }
 func distinct<T: Hashable>(_ t: T) -> Set<T> { Set.from([t]) }
 func lookup(_ values: [Key: Float64], _ key: Key) -> Float64? { values[key] }
 struct Key: Equatable, Hashable { let id: Int }
+typealias Table = [Float64: Bool]
+func floats() { _ = Set.from([(1, 2.5), (1, 0.0 / 0.0)]) }
 "#,
     );
 }
@@ -1590,7 +1590,7 @@ fn temporary_and_nested_collection_types_also_need_valid_keys() {
         "func zero<T>() -> T? { nil } func main() { _ = zero<[Bad: Int]>().isNone }",
         "func main() { _ = { (d: [Bad: Int]) -> Int in d.count } }",
         "func consume<T>(_ f: (T) -> Int) {} func main() { consume { (d: [Bad: Int]) -> Int in d.count } }",
-        "func main() { _ = { (d: [Int: Set<Float64>]) -> Int in d.count } }",
+        "func main() { _ = { (d: [Int: Set<Bad>]) -> Int in d.count } }",
         "struct One<K: Hashable> { let rows: [K: Int] } func main() { let value: One<Bad>? = nil }",
         "class One<K: Hashable> { let rows: [K: Int] } func main() { let value: One<Bad>? = nil }",
         "enum One<K: Hashable> { case rows([K: Int]) } func main() { let value: One<Bad>? = nil }",

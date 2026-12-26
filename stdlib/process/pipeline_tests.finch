@@ -177,8 +177,8 @@ func processInteractivePreservesExplicitModesLinesAndWaitTimeouts() {
     }
     #expect(result == .ok(ExitStatus.exited(0)))
     let piped: Result<ExitStatus, ProcessError> = withChild(cat.stdinPiped()) { child in
-        #expect(child.waitWithTimeout(time.Duration.zero) == .err(.timedOut(time.Duration.zero)))
-        #expect(child.waitWithTimeout(time.Duration.zero).isErr)
+        #expect(child.waitWithTimeout(time.Duration.zero()) == .err(.timedOut(time.Duration.zero())))
+        #expect(child.waitWithTimeout(time.Duration.zero()).isErr)
         child.writeStdinLine("ping")?
         child.closeStdin()
         #expect(child.readStdoutLine() == .ok(.some("ping")))
@@ -239,7 +239,7 @@ func checkProcessModes(
 // The runtime reads 0 as no limit, so a limit of zero must never reach it.
 @Test
 func processZeroIsNoTimeAndNilIsNoLimit() {
-    let zero = time.Duration.zero
+    let zero = time.Duration.zero()
     let quick = Command.new("true")
     #expect(runCommand(quick.timeout(zero)) == .err(.timedOut(zero)))
     #expect(pipeline([quick, quick], timeout: .some(zero)) == .err(.timedOut(zero)))

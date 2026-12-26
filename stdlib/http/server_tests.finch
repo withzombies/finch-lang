@@ -37,7 +37,7 @@ func httpStreamingRetryStopsAtHeadAndKeepsConsumerFailureSeparate() {
     mock.enqueue(.get, "/stream", outcome: .respond(Response.statusOnly(503)))
     let head = ResponseHead(status: 200, headers: Headers.empty())
     mock.onGet("/stream", head: head, chunks: [[], "abc".utf8.toArray(), "def".utf8.toArray()])
-    let client = clientWithTransport(mock).withRetries(maxAttempts: 5, delay: time.Duration.zero)
+    let client = clientWithTransport(mock).withRetries(maxAttempts: 5, delay: time.Duration.zero())
     let req = Request.get("https://mock.test/stream")
     var callbacks = 0
     let result: Result<Int, BodyError<IOError>> = client.withResponseBody(req) { response, body in

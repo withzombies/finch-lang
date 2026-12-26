@@ -83,7 +83,7 @@ func dnsRejectsInvalidEndpointsAndQuestionsBeforeConnecting() {
         #expect(false)
         return
     }
-    #expect(client.query("birds.test", type: .txt, timeout: time.Duration.zero) == .err(.timedOut))
+    #expect(client.query("birds.test", type: .txt, timeout: time.Duration.zero()) == .err(.timedOut))
     #expect(client.query("a..b", type: .txt, timeout: time.Duration.seconds(2)) == .err(.invalidHost("a..b")))
     #expect(client.query("café.example", type: .txt, timeout: time.Duration.seconds(2)) == .err(.internationalName("café.example")))
     #expect(mock.requestCount() == 0)

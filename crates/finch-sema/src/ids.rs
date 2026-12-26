@@ -635,12 +635,17 @@ well_known! {
     Signed = 521,
     Multiplicative = 522,
     Divisible = 523,
-    AdditiveAddingMethod = 524,
+    AddableAddingMethod = 524,
     AdditiveSubtractingMethod = 525,
     SignedNegatedMethod = 526,
     MultiplicativeMultipliedMethod = 527,
     DivisibleDividedMethod = 528,
-    DivisibleRemainderMethod = 529,
+    RemainderRemainderMethod = 529,
+    Addable = 530,
+    Remainder = 531,
+    Zero = 532,
+    ZeroZeroMethod = 533,
+    ArraySumMethod = 534,
 }
 
 impl WellKnown {

@@ -22,7 +22,7 @@ fn rejects(body: &str, wanted: &[&str]) {
 fn a_constant_duration_can_be_a_default() {
     let text = errors(
         "let longest = time.Duration.seconds(2 * 30)
-let never: time.Duration? = .some(Duration.zero)
+let never: time.Duration? = .some(Duration.zero())
 struct Limits {
     let wait: time.Duration = time.Duration.milliseconds(50)
     let read: time.Duration? = .some(time.Duration.hours(1))

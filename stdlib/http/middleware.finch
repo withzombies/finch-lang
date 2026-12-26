@@ -8,7 +8,7 @@
 //     let transport = http.MockHttpTransport.create()
 //     transport.enqueue(.get, "/jobs", outcome: .fail(.timeout))
 //     transport.onGet("/jobs", respond: http.Response.ok("done"))
-//     let client = http.clientWithTransport(transport).withRetries(maxAttempts: 2, delay: time.Duration.zero)
+//     let client = http.clientWithTransport(transport).withRetries(maxAttempts: 2, delay: time.Duration.zero())
 //     let reply = client.get("https://example.com/jobs")?
 //     precondition(reply.isSuccess() && transport.requestCount() == 2)
 //     return .ok(())
@@ -24,7 +24,7 @@ pub struct RetryingTransport<Inner: HttpTransport> {
     /// Maximum total attempts (`<= 1` disables retries).
     pub let maxAttempts: Int = 3
     /// The shortest pause between two attempts.
-    pub let delay: time.Duration = time.Duration.zero
+    pub let delay: time.Duration = time.Duration.zero()
 }
 
 /// Middleware transport that injects `Authorization: Bearer <token>` on every request

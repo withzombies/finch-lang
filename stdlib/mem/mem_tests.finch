@@ -467,6 +467,8 @@ func byteSizeComparableHashableAndArithmetic() {
 
     // Arithmetic
     #expect(s1.adding(s2).asBytes() == 3072)
-    #expect(s2.saturatingSub(s1).asBytes() == 1024)
-    #expect(s1.saturatingSub(s2).asBytes() == 0)
+    #expect(s2.subtractingClamped(s1).asBytes() == 1024)
+    #expect(s1.subtractingClamped(s2).asBytes() == 0)
+    #expect((s2 - s1).asBytes() == 1024 && s1 - s1 == ByteSize.zero())
+    #expect([s1, s2, s1].sum() == ByteSize.kib(4))
 }

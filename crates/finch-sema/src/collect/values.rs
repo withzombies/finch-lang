@@ -113,6 +113,7 @@ impl SemaContext {
             ) -> items(), generic([key]);
             ArrayMinMethod "min"() -> Ty::optional(item.ty());
             ArrayMaxMethod "max"() -> Ty::optional(item.ty());
+            ArraySumMethod "sum"() -> item.ty();
             ArrayCompactMapMethod "compactMap"(
                 arg("transform", func([item.ty()], Ty::optional(compact.ty()))),
             ) -> Ty::array(compact.ty()), generic([compact]);

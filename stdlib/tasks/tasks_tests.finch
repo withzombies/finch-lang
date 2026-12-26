@@ -18,7 +18,7 @@ func slowStep(_ value: Int, delay: time.Duration) -> Result<Int, TaskStepError> 
 
 func runParLetPropagating(_ a: Int, _ b: Int) -> Result<Int, TaskStepError> {
     par let left = slowStep(a, delay: time.Duration.milliseconds(8))?
-    par let right = slowStep(b, delay: time.Duration.zero)?
+    par let right = slowStep(b, delay: time.Duration.zero())?
     return .ok(left + right)
 }
 
@@ -233,7 +233,7 @@ func tasksRetrySucceedsAfterTransientFailures() {
 
 @Test
 func tasksRetryPolicyExhaustedReturnsLastError() {
-    let policy = RetryPolicy.fixed(attempts: 3, delay: time.Duration.zero)
+    let policy = RetryPolicy.fixed(attempts: 3, delay: time.Duration.zero())
     #expect(policy.isValid())
     #expect(RetryPolicy.immediate(attempts: 2).delay.isZero())
     #expect(!RetryPolicy(maxAttempts: 0, delay: time.Duration.milliseconds(10)).isValid())
@@ -329,7 +329,7 @@ func scopedValuesRestoreAfterErrorsAndCancellation() {
 
 @Test
 func deadlineUsesEarliestTimeAndSkipsExpiredWork() {
-    let zero = tasks.withTimeout(time.Duration.zero) { () -> Result<Int, String> in
+    let zero = tasks.withTimeout(time.Duration.zero()) { () -> Result<Int, String> in
         precondition(false)
         return .ok(0)
     }

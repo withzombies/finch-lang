@@ -7,7 +7,7 @@
 //     let watcher = watch.MockWatcher.empty()
 //     let created = watch.WatchEvent(kind: .created, path: "note.txt", rawFlags: 0)
 //     watcher.push([created])
-//     precondition(watcher.poll(timeout: time.Duration.zero) == .ok([created]))
+//     precondition(watcher.poll(timeout: time.Duration.zero()) == .ok([created]))
 //     precondition(watcher.remainingBatches() == 0)
 // }
 // ```

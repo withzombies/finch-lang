@@ -29,6 +29,8 @@ impl Multiplicative for Digits {
 }
 impl Divisible for Digits {
     func divided(by other: Digits) -> Digits { Digits(digits: [self.digits.count / other.digits.count]) }
+}
+impl Remainder for Digits {
     func remainder(dividingBy other: Digits) -> Digits { Digits(digits: [self.digits.count % other.digits.count]) }
 }
 "#;
@@ -145,8 +147,8 @@ func total<T: Additive>(_ items: [T], from start: T) -> T {
     for item in items { sum += item }
     return sum
 }
-func mixed<T: Multiplicative>(_ a: T, _ b: T) -> T { a * b - a + b }
-func parts<T: Divisible>(_ a: T, _ b: T) -> T { a / b + a % b }
+func mixed<T: Additive & Multiplicative>(_ a: T, _ b: T) -> T { a * b - a + b }
+func parts<T: Addable & Divisible & Remainder>(_ a: T, _ b: T) -> T { a / b + a % b }
 func flipped<T: Signed>(_ a: T) -> T { -a }
 
 func main() {
@@ -170,10 +172,16 @@ func main() {
 fn a_number_of_the_language_still_traps_through_a_trait() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let input = dir.path().join("trap.finch");
-    let source = "func sum<T: Additive>(_ a: T, _ b: T) -> T { a + b }\n\
-                  func main() { print(sum(Int.max, 1)) }\n";
-    std::fs::write(&input, source).expect("write testcase");
-    for args in [&["run"][..], &["run", "--release"]] {
+    let generic = "func sum<T: Addable>(_ a: T, _ b: T) -> T { a + b }\n\
+                   func main() { print(sum(Int.max, 1)) }\n";
+    let array = "func main() { print([Int.max, 1].sum()) }\n";
+    for (source, args) in [
+        (generic, &["run"][..]),
+        (generic, &["run", "--release"]),
+        (array, &["run"]),
+        (array, &["run", "--release"]),
+    ] {
+        std::fs::write(&input, source).expect("write testcase");
         let output = common::try_run_bounded(
             Command::new(env!("CARGO_BIN_EXE_finchc"))
                 .args(args)
@@ -214,7 +222,10 @@ fn both_sides_have_one_type_and_the_trait_must_be_implemented() {
         "E0356",
         "a / a",
     );
-    assert!(generic.contains("`Divisible`"), "{generic}");
+    assert!(
+        generic.contains("add `Divisible` to the bounds of `T`"),
+        "{generic}"
+    );
 
     let sign = refused(
         "func main() { let x = Digits(digits: []); print(f\"{-x!r}\") }",
@@ -235,9 +246,9 @@ fn both_sides_have_one_type_and_the_trait_must_be_implemented() {
     );
     // `Float64` has no `%`, and an unsigned integer has no negation.
     refused(
-        "func parts<T: Divisible>(_ a: T) -> T { a % a }\nfunc main() { print(parts(1.5)) }",
+        "func rest<T: Remainder>(_ a: T) -> T { a % a }\nfunc main() { print(rest(1.5)) }",
         "E0368",
-        "parts(1.5)",
+        "rest(1.5)",
     );
     refused(
         "func flipped<T: Signed>(_ a: T) -> T { -a }\nfunc main() { let u: UInt = 1; print(flipped(u)) }",
@@ -286,7 +297,7 @@ fn the_method_behind_an_operator_cannot_wait() {
         "E0446",
         "func adding",
     );
-    assert!(direct.contains("`Additive.adding` can suspend"), "{direct}");
+    assert!(direct.contains("`Addable.adding` can suspend"), "{direct}");
     assert!(
         direct.contains("adding -> pause -> tasks.sleep"),
         "{direct}"
@@ -330,5 +341,137 @@ fn the_method_behind_an_operator_cannot_wait() {
         checked.diagnostics.diagnostics().is_empty(),
         "{:#?}",
         checked.diagnostics.diagnostics()
+    );
+}
+
+/// Types with one sign, and functions that ask for no more than they use.
+#[test]
+fn each_sign_has_a_trait_of_its_own() {
+    let shown = output(
+        r#"
+struct Tally: Equatable, Debug { let seen: Int; let failed: Int }
+impl Zero for Tally {
+    static func zero() -> Tally { Tally(seen: 0, failed: 0) }
+    func adding(_ other: Tally) -> Tally { Tally(seen: self.seen + other.seen, failed: self.failed + other.failed) }
+}
+struct Turn: Debug { let steps: Int }
+impl Multiplicative for Turn { func multiplied(by other: Turn) -> Turn { Turn(steps: (self.steps + other.steps) % 4) } }
+struct Clock: Debug { let hour: Int }
+impl Remainder for Clock { func remainder(dividingBy other: Clock) -> Clock { Clock(hour: self.hour % other.hour) } }
+
+func total<T: Addable>(_ items: [T], from start: T) -> T {
+    var sum = start
+    for item in items { sum += item }
+    return sum + start
+}
+func twice<T: Multiplicative>(_ a: T) -> T { a * a }
+func mean<T: Additive & Divisible>(_ a: T, _ b: T, two: T) -> T { (a + b) / two }
+func wrapped<T: Remainder>(_ a: T, at limit: T) -> T { a % limit }
+func added<T: Zero>(_ items: [T]) -> T { items.reduce(T.zero()) { sum, item in sum + item } }
+
+func main() {
+    let day = [Tally(seen: 5, failed: 1), Tally(seen: 7, failed: 0)]
+    let none: [Tally] = []
+    print(f"{day.sum()!r} {none.sum()!r} {added(day) == day.sum()}")
+    print(f"{twice(Turn(steps: 3))!r} {twice(1.5)} {wrapped(Clock(hour: 25), at: Clock(hour: 24))!r} {wrapped(-7, at: 4)}")
+    print(f"{mean(1.0, 2.0, two: 2.0)} {mean(3, 4, two: 2)} {Tally.zero()!r} {Int.zero()} {Float64.zero()} {UInt8.zero()}")
+    // A text and an array have `+` alone.
+    print(f"{total(["a", "b"], from: "-")} {total([[1], [2, 3]], from: [0])!r} {"a".adding("b")} {[1].adding([2])!r}")
+}
+"#,
+    );
+    assert_eq!(
+        shown,
+        "Tally(seen: 12, failed: 1) Tally(seen: 0, failed: 0) true\n\
+         Turn(steps: 2) 2.25 Clock(hour: 1) -3\n\
+         1.5 3 Tally(seen: 0, failed: 0) 0 0 0\n\
+         -ab- [0, 1, 2, 3, 0] ab [1, 2]\n"
+    );
+}
+
+#[test]
+fn a_missing_sign_is_named() {
+    let plus = refused(
+        "func area<T: Multiplicative>(_ a: T) -> T { a * a + a }",
+        "E0356",
+        "a * a + a",
+    );
+    assert!(
+        plus.contains("add `Addable` to the bounds of `T`"),
+        "{plus}"
+    );
+    let sum = refused(
+        "func main() { let walks = [Meters(value: 1)]; print(f\"{walks.sum()!r}\") }",
+        "E0371",
+        "walks",
+    );
+    assert!(
+        sum.contains("sum() requires elements conforming to `Zero`"),
+        "{sum}"
+    );
+    refused(
+        "func main() { print([\"a\", \"b\"].sum()) }",
+        "E0371",
+        "[\"a\"",
+    );
+    refused(
+        "struct Part { let n: Int }\n\
+         impl Divisible for Part {\n\
+             func divided(by other: Part) -> Part { self }\n\
+             func remainder(dividingBy other: Part) -> Part { other }\n\
+         }",
+        "E0275",
+        "func remainder",
+    );
+    // `sum()` starts from the zero, so making it cannot wait either.
+    refused(
+        "import tasks\nimport time\n\
+         struct Slow { let n: Int }\n\
+         impl Zero for Slow {\n\
+             static func zero() -> Slow { tasks.sleep(time.Duration.milliseconds(1)); return Slow(n: 0) }\n\
+             func adding(_ other: Slow) -> Slow { Slow(n: self.n + other.n) }\n\
+         }",
+        "E0446",
+        "static func zero",
+    );
+}
+
+/// The table of `guide/src/stdlib/prelude.md`: IEEE 754 where the type is
+/// written, the total order of the traits everywhere else.
+#[test]
+fn nan_has_a_place_wherever_the_type_is_a_parameter() {
+    let shown = output(
+        r#"
+struct Reading: Equatable, Hashable { let value: Float64 }
+func written(_ a: Float64, _ b: Float64) -> [Bool] { [a < b, a <= b, a > b, a >= b, a == b, a != b] }
+func generic<T: Comparable>(_ a: T, _ b: T) -> [Bool] { [a < b, a <= b, a > b, a >= b, a == b, a != b] }
+func marks(_ tests: [Bool]) -> String { tests.map { test in if test { "1" } else { "0" } }.join("") }
+
+func main() {
+    let nan = 0.0 / 0.0
+    for (a, b) in [(1.0, 2.0), (1.0, nan), (nan, 1.0), (nan, nan), (-0.0, 0.0), (nan, 1.0 / 0.0)] {
+        print(f"{marks(written(a, b))} {marks(generic(a, b))} {a.equals(b)} {a.compare(to: b)!r}")
+    }
+    let maybe: Float64? = .some(nan)
+    print(f"{[nan] == [nan]} {[nan].contains(nan)} {maybe == .some(nan)} {(nan, 1) == (nan, 1)} {Reading(value: nan) == Reading(value: nan)}")
+    let keys = Set.from([nan, -nan, 0.0, -0.0, 1.5])
+    var seen: [Reading: Int] = [:]
+    for value in [nan, 0.0, nan, -0.0] { seen[Reading(value: value)] = (seen[Reading(value: value)] ?? 0) + 1 }
+    print(f"{keys.count} {keys.contains(nan)} {seen.count} {seen[Reading(value: nan)] ?? 0} {seen[Reading(value: -0.0)] ?? 0}")
+    print(f"{(0.0...nan).contains(5.0)} {(0.0...10.0).contains(nan)}")
+}
+"#,
+    );
+    assert_eq!(
+        shown,
+        "110001 110001 false Ordering.less\n\
+         000001 110001 false Ordering.less\n\
+         000001 001101 false Ordering.greater\n\
+         000001 010110 true Ordering.equal\n\
+         010110 010110 true Ordering.equal\n\
+         000001 001101 false Ordering.greater\n\
+         true true true true true\n\
+         3 true 2 2 2\n\
+         false false\n"
     );
 }

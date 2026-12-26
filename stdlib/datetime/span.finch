@@ -32,11 +32,6 @@ pub struct Span: Equatable, Debug {
 }
 
 impl Span {
-    /// Returns a zero span with all components equal to `0`.
-    pub static func zero() -> Span {
-        Span()
-    }
-
     /// Creates a span of `n` calendar years.
     pub static func years(_ n: Int) -> Span {
         Span(years: n)
@@ -112,8 +107,15 @@ impl Span {
         self.copy(nanoseconds: n)
     }
 
-    /// Combines two spans component-wise.
-    pub func adding(_ other: Span) -> Span {
+    /// Returns `true` when every component of this span is `0`.
+    pub func isZero() -> Bool {
+        self == Span.zero()
+    }
+}
+
+impl Signed for Span {
+    /// Adds each component, which `+` calls. No unit is carried into the next one.
+    func adding(_ other: Span) -> Span {
         Span(
             years: self.years + other.years,
             months: self.months + other.months,
@@ -125,13 +127,21 @@ impl Span {
         )
     }
 
-    /// Returns `true` when every component of this span is `0`.
-    pub func isZero() -> Bool {
-        self == Span.zero()
+    /// Subtracts each component, which `-` calls.
+    func subtracting(_ other: Span) -> Span {
+        Span(
+            years: self.years - other.years,
+            months: self.months - other.months,
+            days: self.days - other.days,
+            hours: self.hours - other.hours,
+            minutes: self.minutes - other.minutes,
+            seconds: self.seconds - other.seconds,
+            nanoseconds: self.nanoseconds - other.nanoseconds
+        )
     }
 
-    /// Returns a new `Span` with every component negated.
-    pub func negated() -> Span {
+    /// Returns a new `Span` with every component negated, which unary `-` calls.
+    func negated() -> Span {
         Span(
             years: -self.years,
             months: -self.months,
@@ -141,6 +151,13 @@ impl Span {
             seconds: -self.seconds,
             nanoseconds: -self.nanoseconds
         )
+    }
+}
+
+impl Zero for Span {
+    /// Returns a zero span with all components equal to `0`.
+    static func zero() -> Span {
+        Span()
     }
 }
 

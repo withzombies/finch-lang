@@ -64,6 +64,17 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             .any(|wk| wk.def_id() == trait_def)
             && !matches!(imp.target_ty, Ty::Struct { .. })
         {
+            // One block of `Additive` also stands for `Addable`. One message is enough.
+            let is_part = impls.iter().any(|outer| {
+                outer.def_id != imp.def_id
+                    && outer.trait_def.is_some()
+                    && outer.span.file == imp.span.file
+                    && outer.span.start <= imp.span.start
+                    && imp.span.end <= outer.span.end
+            });
+            if is_part {
+                continue;
+            }
             bag.emit(
                 Diagnostic::error(format!(
                     "only a `struct` can implement `{trait_name}`, found `{}`",
@@ -803,7 +814,7 @@ pub fn satisfies_builtin_trait(
             _ => false,
         },
         WellKnown::Hashable => match ty {
-            Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::String => true,
+            Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
             Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
                 satisfies(inner, WellKnown::Hashable.def_id())
             }
@@ -822,10 +833,13 @@ pub fn satisfies_builtin_trait(
                 .all(|f| satisfies(&f.ty, WellKnown::Comparable.def_id())),
             _ => false,
         },
-        WellKnown::Additive
+        WellKnown::Addable
+        | WellKnown::Additive
         | WellKnown::Signed
         | WellKnown::Multiplicative
-        | WellKnown::Divisible => crate::operators::builtin(wk, ty),
+        | WellKnown::Divisible
+        | WellKnown::Remainder
+        | WellKnown::Zero => crate::operators::builtin(wk, ty),
         WellKnown::Encode | WellKnown::Decode => match ty {
             Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
             Ty::Optional(inner) | Ty::Array(inner) => satisfies(inner, wk.def_id()),

@@ -91,7 +91,7 @@ func socketAddressAndHostConnection() {
         #expect(false)
         return
     }
-    guard case .err(_) = Socket.connect(host: "localhost", port: port, timeout: time.Duration.zero) else {
+    guard case .err(_) = Socket.connect(host: "localhost", port: port, timeout: time.Duration.zero()) else {
         #expect(false)
         return
     }

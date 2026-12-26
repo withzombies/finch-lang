@@ -6,6 +6,7 @@
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
+use finch_sema::hir::BinaryOp as AstBinOp;
 use finch_sema::{HirExpr, Ty, WellKnown};
 
 use super::super::fn_lower::FnLowerer;
@@ -227,6 +228,7 @@ impl FnLowerer<'_, '_> {
             ArrayMinMethod | ArrayMaxMethod => {
                 self.lower_extreme(wk == ArrayMinMethod, array, item_ty, element, span)
             }
+            ArraySumMethod => self.lower_sum(array, item_ty, element, span),
             ArrayGetMethod => {
                 let optional = self.ctx.ensure_optional_enum(element);
                 self.array_element(array, position?, optional, span)
@@ -286,6 +288,28 @@ impl FnLowerer<'_, '_> {
         Some(Operand::move_local(result))
     }
 
+    /// The zero of the type plus every element, in order.
+    fn lower_sum(&mut self, array: LocalId, item_ty: MirType, element: &Ty, span: Span) -> LocalId {
+        let zero = self.zero_value(element, span);
+        let sum = self.b.new_local(item_ty.clone(), true, None, span);
+        self.b.set(sum, zero, span);
+        let len = self.b.array_length(array, span);
+        let scan = self.b.count(Operand::const_i64(0), len, span);
+        let item = self.b.array_item(array, scan.index, item_ty, span);
+        let sides = (
+            (Operand::copy_local(sum), span),
+            (Operand::move_local(item), span),
+        );
+        let next = self.lower_eager_binary(AstBinOp::Add, sides.0, sides.1, element, element, span);
+        self.b.set(sum, next, span);
+        if element.has_scalar_equality() {
+            self.finish_scalar_indexed_loop(scan, span);
+        } else {
+            self.finish_indexed_loop(scan, span);
+        }
+        sum
+    }
+
     /// The first of the smallest or largest elements. An empty array has no
     /// element 0, so the result is `nil`.
     fn lower_extreme(
@@ -305,9 +329,9 @@ impl FnLowerer<'_, '_> {
             Operand::move_local(item)
         });
         let better = if smallest {
-            self.ordered_before(element, candidate, held, span)
+            self.total_relation(BinaryOp::Lt, element, candidate, held, span)
         } else {
-            self.ordered_before(element, held, candidate, span)
+            self.total_relation(BinaryOp::Lt, element, held, candidate, span)
         };
         let (replace, next) = self.b.fork(better, span);
         self.b.switch_to_block(replace);

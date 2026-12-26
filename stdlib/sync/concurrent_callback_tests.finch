@@ -274,7 +274,7 @@ func syncConcurrentMapUpsertStaysAtomicWhenItsCallbackWaits() {
         for _ in 0..<50 {
             scope.spawn {
                 _ = map.upsert("n", default: { 1 }, update: { n in
-                    tasks.sleep(time.Duration.zero)
+                    tasks.sleep(time.Duration.zero())
                     return n + 1
                 })
             }

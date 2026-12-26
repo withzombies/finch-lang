@@ -44,7 +44,7 @@ func useExistingSubscriptionClosesEveryAlias() {
         }
         let alias = subscription
         let value = subscription.use { live in !live.isClosed() }
-        precondition(value && alias.isClosed() && alias.poll(timeout: time.Duration.zero).isErr)
+        precondition(value && alias.isClosed() && alias.poll(timeout: time.Duration.zero()).isErr)
         return .ok(())
     }
     #expect(result.isOk)
@@ -204,12 +204,12 @@ func watchOnceHelperStartsFreshAfterAWrite() {
             fs.append(target, "-pong")?
             // The existing watch owns the pending change. A one-shot poll
             // starts at the current state and cannot consume that event.
-            let fresh = watchOnce(target, timeout: time.Duration.zero)?
+            let fresh = watchOnce(target, timeout: time.Duration.zero())?
             #expect(fresh.isEmpty)
             let queued = subscription.poll(timeout: time.Duration.seconds(2))?
             #expect(hasEventMatching(queued, kind: .modified, pathSuffix: "ping.txt"))
             fs.removeFile(target)?
-            #expect(watchOnce(target, timeout: time.Duration.zero).isErr)
+            #expect(watchOnce(target, timeout: time.Duration.zero()).isErr)
             return .ok(())
         }
     }
@@ -403,7 +403,7 @@ func watchSubscriptionSeesChangesBetweenReads() {
         let file = dir.childPath("notes")
         fs.writeString(file, "before")?
         return withSubscription([file]) { sub in
-            precondition((sub.poll(timeout: time.Duration.zero)?).isEmpty)
+            precondition((sub.poll(timeout: time.Duration.zero())?).isEmpty)
             fs.append(file, "after")?
             let changed = sub.poll(timeout: time.Duration.seconds(1))?
             precondition(hasEventMatching(changed, kind: .modified, pathSuffix: "notes"))
@@ -422,7 +422,7 @@ func watchRegistrationIsClosedAfterSuccessOrFailure() {
             return .ok(sub)
         }?
         precondition(registration.isClosed())
-        precondition(registration.poll(timeout: time.Duration.zero).isErr)
+        precondition(registration.poll(timeout: time.Duration.zero()).isErr)
         registration.close()
         var saved: Subscription? = nil
         let failed: Result<Void, fs.FsError> = withSubscription([dir.path()]) { sub in
@@ -461,13 +461,13 @@ func watchSubscriptionDoesNotDeliverPartialOverflowBatches() {
 @Test
 func watchOwningTraversalIsLazyAndFallible() {
     var calls = 0
-    for batch in batches(["/nonexistent_finch_watch_target_xyz_999"], pollInterval: time.Duration.zero) {
+    for batch in batches(["/nonexistent_finch_watch_target_xyz_999"], pollInterval: time.Duration.zero()) {
         #expect(batch.isErr)
         calls += 1
     }
     #expect(calls == 1)
     let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-loop-") { dir in
-        let input = batches([dir.path()], pollInterval: time.Duration.zero)
+        let input = batches([dir.path()], pollInterval: time.Duration.zero())
         var index = 0
         for batch in input {
             let events = batch?
@@ -489,7 +489,7 @@ func watchOwningTraversalIsLazyAndFallible() {
 @Test
 func emptyTraversalReportsOneErrorWithoutPolling() {
     var polls = 0
-    for batch in batches([], pollInterval: time.Duration.zero) {
+    for batch in batches([], pollInterval: time.Duration.zero()) {
         #expect(batch.isErr)
         polls += 1
         if polls > 1 { break }
@@ -511,7 +511,7 @@ func tasksShareOneSubscriptionAndCloseIt() {
             sub.close()
             let closed: Result<[WatchEvent], fs.FsError> = .err(.io("closed watch"))
             precondition(waiting == closed || waiting == .ok([]))
-            precondition(sub.poll(timeout: time.Duration.zero) == closed)
+            precondition(sub.poll(timeout: time.Duration.zero()) == closed)
             return .ok(())
         }
     }

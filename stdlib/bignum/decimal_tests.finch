@@ -170,20 +170,20 @@ func bignumDecimalDivisionAndPrecision() {
 }
 
 @Test
-func bignumNumericRingPolymorphismAcrossAllThreeTypes() {
-    let uSum = ringSum([BigUInt.fromUInt64(10), BigUInt.fromUInt64(20), BigUInt.fromUInt64(30)])
-    #expect(uSum == BigUInt.fromUInt64(60))
+func aSumAndAPowerOfEachBigNumber() {
+    #expect([BigUInt.fromUInt64(10), BigUInt.fromUInt64(20), BigUInt.fromUInt64(30)].sum() == BigUInt.fromUInt64(60))
+    #expect([BigInt.fromInt(-15), BigInt.fromInt(40), BigInt.fromInt(-5)].sum() == BigInt.fromInt(20))
+    #expect([mustDec("0.1"), mustDec("0.2"), mustDec("0.7")].sum() == BigDecimal.one())
+    let none: [BigDecimal] = []
+    #expect(none.sum().isZero())
 
-    let iSum = ringSum([BigInt.fromInt(-15), BigInt.fromInt(40), BigInt.fromInt(-5)])
-    #expect(iSum == BigInt.fromInt(20))
-
-    let dSum = ringSum([mustDec("0.1"), mustDec("0.2"), mustDec("0.7")])
-    #expect(dSum == BigDecimal.one())
-
-    #expect(ringPow(BigUInt.fromUInt64(3), exp: 5) == .ok(BigUInt.fromUInt64(243)))
-    #expect(ringPow(BigInt.fromInt(-2), exp: 5) == .ok(BigInt.fromInt(-32)))
-    #expect(ringPow(mustDec("1.1"), exp: 3) == .ok(mustDec("1.331")))
-    #expect(ringPow(BigInt.one(), exp: -1) == .err(.negativeExponent(-1)))
+    #expect(BigUInt.fromUInt64(3).pow(5) == .ok(BigUInt.fromUInt64(243)))
+    #expect(BigInt.fromInt(-2).pow(5) == .ok(BigInt.fromInt(-32)))
+    #expect(mustDec("1.1").pow(3) == .ok(mustDec("1.331")))
+    #expect(mustDec("-0.5").pow(3).map { cube in cube.toString() } == .ok("-0.125"))
+    #expect(mustDec("1.50").pow(0) == .ok(BigDecimal.one()) && BigDecimal.zero().pow(0) == .ok(BigDecimal.one()))
+    #expect(mustDec("1.1").pow(-1) == .err(.negativeExponent(-1)))
+    #expect(mustDec("0.01").pow(Int.max).isErr)
 }
 
 @Test

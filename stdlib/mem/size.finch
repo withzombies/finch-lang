@@ -9,7 +9,7 @@
 //     let request = mem.ByteSize.bytes(5000)
 //     let reserved = request.alignUp(to: page.asBytes())
 //     precondition(reserved == mem.ByteSize.kib(8))
-//     precondition(reserved.saturatingSub(request).asBytes() == 3192)
+//     precondition((reserved - request).asBytes() == 3192)
 // }
 // ```
 
@@ -104,13 +104,8 @@ impl ByteSize {
         return ByteSize(rawBytes: self.rawBytes - (self.rawBytes % alignment))
     }
 
-    /// Returns the sum of `self` and `other`.
-    pub func adding(_ other: ByteSize) -> ByteSize {
-        ByteSize(rawBytes: self.rawBytes + other.rawBytes)
-    }
-
     /// Returns `self - other`, clamped to `0` on underflow.
-    pub func saturatingSub(_ other: ByteSize) -> ByteSize {
+    pub func subtractingClamped(_ other: ByteSize) -> ByteSize {
         if other.rawBytes >= self.rawBytes {
             return ByteSize(rawBytes: 0)
         }
@@ -132,6 +127,26 @@ impl ByteSize {
             return formatScaledTwoDecimals(self.rawBytes, unit: kib, suffix: "KiB")
         }
         return f"{self.rawBytes} B"
+    }
+}
+
+impl Additive for ByteSize {
+    /// Returns the sum of `self` and `other`, which `+` calls.
+    func adding(_ other: ByteSize) -> ByteSize {
+        ByteSize(rawBytes: self.rawBytes + other.rawBytes)
+    }
+
+    /// Returns `self - other`, which `-` calls. Stops the program if `other`
+    /// is larger. `subtractingClamped` gives `0` instead.
+    func subtracting(_ other: ByteSize) -> ByteSize {
+        ByteSize.bytes(self.rawBytes - other.rawBytes)
+    }
+}
+
+impl Zero for ByteSize {
+    /// No bytes at all.
+    static func zero() -> ByteSize {
+        ByteSize(rawBytes: 0)
     }
 }
 

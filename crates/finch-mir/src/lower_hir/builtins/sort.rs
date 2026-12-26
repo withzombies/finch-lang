@@ -183,10 +183,13 @@ impl Sort<'_, '_, '_, '_> {
                 self.f.call_closure_into(predicate, args, Some(test), span);
                 test
             }
-            Order::Natural(element) => self.f.ordered_before(element, whole(a), whole(b), span),
+            Order::Natural(element) => {
+                self.f
+                    .total_relation(BinaryOp::Lt, element, whole(a), whole(b), span)
+            }
             Order::First(key) => {
                 let (a, b) = (Operand::field(a, 0), Operand::field(b, 0));
-                self.f.ordered_before(key, a, b, span)
+                self.f.total_relation(BinaryOp::Lt, key, a, b, span)
             }
         }
     }

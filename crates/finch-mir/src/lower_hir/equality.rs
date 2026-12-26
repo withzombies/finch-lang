@@ -7,13 +7,15 @@ use finch_diagnostics::Span;
 use finch_sema::{Ty, WellKnown};
 
 use super::LowerCtx;
+use super::floats;
 use super::fn_lower::FnLowerer;
 use super::types::OPT_SOME_TAG;
 use crate::builder::MirBuilder;
 use crate::ir::{BinaryOp, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
-    /// Both `==` and `Equatable.equals` can reach user code through a nested
+    /// The `equals` of the type. `==` calls it too, except between two values
+    /// that are written as `Float64`. Either can reach user code through a nested
     /// value. Keep their snapshots and cancellation cleanup identical.
     pub(super) fn lower_value_equality(
         &mut self,
@@ -73,6 +75,10 @@ impl LowerCtx<'_> {
         match ty {
             Ty::Void | Ty::Never => {
                 b.set(out, Operand::const_bool(true), span);
+            }
+            Ty::Float64 => {
+                let equal = floats::equal(b, Operand::Copy(lhs), Operand::Copy(rhs), span);
+                b.set(out, Operand::move_local(equal), span);
             }
             _ if ty.has_scalar_equality() => {
                 b.assign(

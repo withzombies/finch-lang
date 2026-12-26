@@ -235,6 +235,6 @@ func dnsLiteralAndHostErrors() {
         #expect(lookup(name, timeout: time.Duration.milliseconds(500)) == .err(.invalidHost(name)))
     }
     #expect(lookup("tést.example", timeout: time.Duration.milliseconds(500)) == .err(.internationalName("tést.example")))
-    #expect(lookup("birds.test", timeout: time.Duration.zero) == .err(.timedOut))
+    #expect(lookup("birds.test", timeout: time.Duration.zero()) == .err(.timedOut))
     #expect(lookup("localhost", timeout: time.Duration.seconds(2)).isOk)
 }

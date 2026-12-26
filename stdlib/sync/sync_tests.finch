@@ -251,11 +251,11 @@ func syncSemaphoreWithPermitAndTryWithPermit() {
 @Test
 func aPermitWaitWithALimitRunsOrGivesUp() {
     let gate = Semaphore(1)
-    #expect(gate.withPermit(waitingAtMost: time.Duration.zero) { 1 } == .some(1))
+    #expect(gate.withPermit(waitingAtMost: time.Duration.zero()) { 1 } == .some(1))
     gate.withPermit {
-        #expect(gate.withPermit(waitingAtMost: time.Duration.zero) { 2 }.isNone)
+        #expect(gate.withPermit(waitingAtMost: time.Duration.zero()) { 2 }.isNone)
         #expect(gate.withPermit(waitingAtMost: time.Duration.milliseconds(5)) { 2 }.isNone)
-        #expect(gate.withPermit(waitingAtMost: time.Duration.zero) { 2 }.isNone)
+        #expect(gate.withPermit(waitingAtMost: time.Duration.zero()) { 2 }.isNone)
     }
     // The limit is for the wait. Slow work keeps its permit.
     let slow = gate.withPermit(waitingAtMost: time.Duration.milliseconds(1)) {

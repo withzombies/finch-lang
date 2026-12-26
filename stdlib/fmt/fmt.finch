@@ -283,7 +283,7 @@ func fmtQuantitiesAndNumbers() {
     #expect(bytes(512) == "512 B")
     #expect(bytes(1536) == "1.5 KB")
     #expect(bytes(1048576) == "1.0 MB")
-    #expect(duration(time.Duration.zero) == "0ms")
+    #expect(duration(time.Duration.zero()) == "0ms")
     #expect(duration(time.Duration.milliseconds(42)) == "42ms")
     #expect(duration(time.Duration.milliseconds(1850)) == "1.85s")
     #expect(duration(time.Duration.seconds(124)) == "2m 04s")

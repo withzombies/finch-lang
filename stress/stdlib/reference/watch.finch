@@ -11,7 +11,7 @@ func closedSubscriptionsRejectFurtherPolls() {
             let second = live
             live.close()
             second.close()
-            return .ok(second.isClosed() && live.poll(timeout: time.Duration.zero).isErr)
+            return .ok(second.isClosed() && live.poll(timeout: time.Duration.zero()).isErr)
         }
     }
     #expect(done == .ok(true))
@@ -24,7 +24,7 @@ func renameAndMetadataEventsKeepDistinctKindsAndFlags() {
     let metadata = watch.WatchEvent(kind: .attributes, path: "index", rawFlags: 16)
     let watcher = watch.MockWatcher.empty()
     watcher.push([moved, metadata])
-    let batch = watcher.poll(timeout: time.Duration.zero)
+    let batch = watcher.poll(timeout: time.Duration.zero())
     #expect(batch == .ok([moved, metadata]))
     #expect(batch.map { items in items.map { item in item.rawFlags } } == .ok([24, 16]))
 }
@@ -34,9 +34,9 @@ func renameAndMetadataEventsKeepDistinctKindsAndFlags() {
 func boundedPollsLeaveLaterBatchesQueued() {
     let update = watch.WatchEvent(kind: .modified, path: "assets/one", rawFlags: 1)
     let watcher = watch.MockWatcher.fromBatches([[update], [], [update], [update]])
-    let first = watch.eventStream(watcher, pollInterval: time.Duration.zero, maxPolls: 3).toArray()
+    let first = watch.eventStream(watcher, pollInterval: time.Duration.zero(), maxPolls: 3).toArray()
     // A bounded poll keeps the empty interval in the sequence.
     #expect(first == [[update], [], [update]])
     #expect(watcher.polls() == 3 && watcher.remainingBatches() == 1)
-    #expect(watcher.poll(timeout: time.Duration.zero) == .ok([update]))
+    #expect(watcher.poll(timeout: time.Duration.zero()) == .ok([update]))
 }

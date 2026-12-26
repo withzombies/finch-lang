@@ -7,6 +7,7 @@ use finch_diagnostics::Span;
 use finch_sema::{Ty, WellKnown};
 
 use super::LowerCtx;
+use super::floats;
 use super::fn_lower::FnLowerer;
 use super::types::{OPT_SOME_TAG, ORDER_EQUAL_TAG, ORDER_GREATER_TAG, ORDER_LESS_TAG};
 use crate::builder::MirBuilder;
@@ -34,23 +35,24 @@ fn has_builtin_order(ty: &Ty) -> bool {
 }
 
 impl FnLowerer<'_, '_> {
-    /// Collection order is total, including NaNs. Relational operators on
-    /// floating-point values retain their ordinary IEEE behavior.
-    pub(super) fn ordered_before(
+    /// A sign that stands for `compare(to:)`, as it does wherever the type is
+    /// a parameter, and in every sort and search.
+    pub(super) fn total_relation(
         &mut self,
+        op: BinaryOp,
         ty: &Ty,
         lhs: Operand,
         rhs: Operand,
         span: Span,
     ) -> LocalId {
-        if *ty == Ty::Float64
-            && let Some(order) = self.builtin_ordering(ty, &lhs, &rhs, span)
-        {
-            return self.ordering_test(order, BinaryOp::Lt, span);
+        if *ty == Ty::Float64 {
+            return floats::relation(&mut self.b, op, lhs, rhs, span);
         }
-        self.relation(BinaryOp::Lt, ty, lhs, rhs, span)
+        self.relation(op, ty, lhs, rhs, span)
     }
 
+    /// A sign between two values whose type is written out. It follows IEEE
+    /// 754 for `Float64` and `compare(to:)` for every other type.
     pub(super) fn relation(
         &mut self,
         op: BinaryOp,
@@ -187,7 +189,7 @@ fn order_scalars(b: &mut MirBuilder, left: Operand, right: Operand, exits: Exits
 }
 
 /// A single NaN sorts last. Two NaNs fall through to the same tie as signed
-/// zeros, without changing the IEEE equality of the operators.
+/// zeros. `floats::before` answers the same question with one test.
 fn order_nan(b: &mut MirBuilder, left: &Operand, right: &Operand, exits: Exits, span: Span) {
     let mut differ = |left: &Operand, right: &Operand| {
         let test = b.test(BinaryOp::Ne, left.clone(), right.clone(), span);

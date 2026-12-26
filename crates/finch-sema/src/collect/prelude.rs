@@ -64,10 +64,13 @@ impl SemaContext {
         self.seed_trait(Equatable, "Equatable", &[], &[]);
         self.seed_trait(Hashable, "Hashable", &[], &[Equatable]);
         self.seed_trait(Comparable, "Comparable", &[], &[Equatable]);
-        self.seed_trait(Additive, "Additive", &[], &[]);
+        self.seed_trait(Addable, "Addable", &[], &[]);
+        self.seed_trait(Additive, "Additive", &[], &[Addable]);
         self.seed_trait(Signed, "Signed", &[], &[Additive]);
-        self.seed_trait(Multiplicative, "Multiplicative", &[], &[Additive]);
-        self.seed_trait(Divisible, "Divisible", &[], &[Multiplicative]);
+        self.seed_trait(Multiplicative, "Multiplicative", &[], &[]);
+        self.seed_trait(Divisible, "Divisible", &[], &[]);
+        self.seed_trait(Remainder, "Remainder", &[], &[]);
+        self.seed_trait(Zero, "Zero", &[], &[Addable]);
 
         let associated = |of: WellKnown, name: &str| projection(Ty::SelfTy, of, name);
         let reply = self.type_parameter("R", &[]);
@@ -176,8 +179,10 @@ impl SemaContext {
             ComparableCompareMethod "compare"(labeled("to", "other", Ty::SelfTy))
                 -> plain_enum(Ordering);
         }
+        declare! { self, Owner::Requirement(Addable);
+            AddableAddingMethod "adding"(arg("other", Ty::SelfTy)) -> Ty::SelfTy;
+        }
         declare! { self, Owner::Requirement(Additive);
-            AdditiveAddingMethod "adding"(arg("other", Ty::SelfTy)) -> Ty::SelfTy;
             AdditiveSubtractingMethod "subtracting"(arg("other", Ty::SelfTy)) -> Ty::SelfTy;
         }
         declare! { self, Owner::Requirement(Signed);
@@ -189,8 +194,13 @@ impl SemaContext {
         }
         declare! { self, Owner::Requirement(Divisible);
             DivisibleDividedMethod "divided"(labeled("by", "other", Ty::SelfTy)) -> Ty::SelfTy;
-            DivisibleRemainderMethod "remainder"(labeled("dividingBy", "other", Ty::SelfTy))
+        }
+        declare! { self, Owner::Requirement(Remainder);
+            RemainderRemainderMethod "remainder"(labeled("dividingBy", "other", Ty::SelfTy))
                 -> Ty::SelfTy;
+        }
+        declare! { self, Owner::StaticRequirement(Zero);
+            ZeroZeroMethod "zero"() -> Ty::SelfTy;
         }
     }
 

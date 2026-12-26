@@ -59,7 +59,7 @@ func skip(_ n: Int) {
     let stop = tasks.Cancellation()
     stop.cancel()
     let held = Ticket(label: f"skipped-{n}")
-    let timed = tasks.withTimeout(time.Duration.zero) { () -> Result<Ticket, Never> in
+    let timed = tasks.withTimeout(time.Duration.zero()) { () -> Result<Ticket, Never> in
         precondition(false)
         return .ok(held)
     }

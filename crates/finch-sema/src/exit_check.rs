@@ -346,6 +346,10 @@ impl<'a> Effects<'a> {
             (ArraySortedMethod | ArrayMinMethod | ArrayMaxMethod, Some(Ty::Array(item)), _) => {
                 self.witness(item, ComparableCompareMethod)
             }
+            (ArraySumMethod, Some(Ty::Array(item)), _) => {
+                self.operator_method(ZeroZeroMethod, item);
+                self.operator_method(AddableAddingMethod, item);
+            }
             (ArraySortedByKeyMethod, _, [key]) => {
                 if let Ty::Fn { ret, .. } = &key.ty {
                     self.witness(ret, ComparableCompareMethod);

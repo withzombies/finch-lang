@@ -233,8 +233,10 @@ fn well_known_abi_discriminants_preserved_and_new_ids_above_200() {
         (22, WellKnown::Hashable),
         (23, WellKnown::Comparable),
         (520, WellKnown::Additive),
+        (530, WellKnown::Addable),
         (523, WellKnown::Divisible),
-        (529, WellKnown::DivisibleRemainderMethod),
+        (529, WellKnown::RemainderRemainderMethod),
+        (534, WellKnown::ArraySumMethod),
         (30, WellKnown::Optional),
         (31, WellKnown::Result),
         (32, WellKnown::Never),
@@ -821,14 +823,14 @@ func main() {
     assert(collections.eitherLeft(e1).unwrapOr(0) == 7)
 
     // Qualified + unqualified `tasks`, `sync`, `streams`, `codec`
-    let pol = tasks.RetryPolicy.fixed(attempts: 2, delay: time.Duration.zero)
+    let pol = tasks.RetryPolicy.fixed(attempts: 2, delay: time.Duration.zero())
     assert(pol.isValid())
     let flag = sync.OnceFlag.create()
     assert(flag.tryClaim() && !flag.tryClaim())
     let taken = streams.takeStream(streams.chain([1, 2], [3, 4]), count: 3)
     assert(taken.count == 3)
     let rt = codec.roundTripJson(d1)
-    assert(rt.unwrapOr(Duration.zero).millis == 5000)
+    assert(rt.unwrapOr(Duration.zero()).millis == 5000)
 
     // Embedded stdlib types derive `Send` and transfer across `par let`
     par let a = d1.millis + 1

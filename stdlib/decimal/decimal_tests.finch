@@ -108,7 +108,7 @@ func otherNumbers() {
     #expect(dec("0.5").toFloat() == 0.5 && dec("-19.99").toFloat() == -19.99)
     #expect(dec("19.990").toBig().toString() == "19.990")
     #expect(Decimal.fromBig(dec("-0.0725").toBig()) == .some(dec("-0.0725")))
-    #expect(bignum.ringSum([dec("0.1"), dec("0.2")]) == dec("0.3"))
+    #expect([dec("0.1"), dec("0.2")].sum() == dec("0.3"))
 }
 
 @Test

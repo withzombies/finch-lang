@@ -88,7 +88,7 @@ func closingRefusesTheWaiterAndEveryLaterCall() {
     tasks.sleep(time.Duration.milliseconds(20))
     pool.close()
     #expect(waiter == .err(.problem(.closed)))
-    #expect(pool.waitingAtMost(time.Duration.zero).withConnection { id in .ok(id) } == .err(.problem(.closed)))
+    #expect(pool.waitingAtMost(time.Duration.zero()).withConnection { id in .ok(id) } == .err(.problem(.closed)))
     _ = inside.add(1)
     #expect(holder == .ok(1) && pool.idleCount() == 0 && server.closed.read() == 1)
 }

@@ -9,9 +9,10 @@ use finch_diagnostics::Span;
 use finch_sema::{Ty, WellKnown};
 
 use super::LowerCtx;
+use super::floats;
 use super::types::OPT_SOME_TAG;
 use crate::builder::MirBuilder;
-use crate::ir::{BinaryOp, BlockId, LocalId, MirType, Operand, Place, Rvalue, UnaryOp};
+use crate::ir::{BinaryOp, BlockId, LocalId, MirType, Operand, Place, Rvalue};
 
 /// The step of SplitMix64. It keeps a state of zero from staying zero.
 const GOLDEN_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -74,13 +75,7 @@ impl LowerCtx<'_> {
                 word
             }
             Ty::Int(_) => b.compute(MirType::u64(), Rvalue::int_cast(64, false, value), span),
-            Ty::Float64 => {
-                let bits = Rvalue::UnaryOp {
-                    op: UnaryOp::FloatToBits,
-                    operand: value,
-                };
-                b.compute(MirType::u64(), bits, span)
-            }
+            Ty::Float64 => floats::hash_word(b, value, span),
             Ty::String => {
                 // The secret state is the key for the text.
                 let state = Operand::Copy(Place::local(hasher).class_field(0));

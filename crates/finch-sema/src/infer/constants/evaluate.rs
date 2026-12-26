@@ -289,6 +289,22 @@ impl Evaluator<'_> {
             }
             CallTarget::TraitConformance { method_def, .. }
             | CallTarget::GenericTrait { method_def, .. }
+                if args.is_empty() && self.is_zero(*method_def) =>
+            {
+                match &call.ty {
+                    Ty::Int(kind) => Ok(ConstValue::Int {
+                        kind: *kind,
+                        value: 0,
+                    }),
+                    Ty::Float64 => Ok(ConstValue::FloatBits(0.0_f64.to_bits())),
+                    ty if ty.nominal_def() == Some(WellKnown::Duration.def_id()) => {
+                        Ok(duration_of(IntKind::Int, 0))
+                    }
+                    _ => self.function(*method_def, call),
+                }
+            }
+            CallTarget::TraitConformance { method_def, .. }
+            | CallTarget::GenericTrait { method_def, .. }
             | CallTarget::ExistentialWitness { method_def, .. } => self.function(*method_def, call),
             CallTarget::Error => Err(Fault::Reported),
             CallTarget::StructCopy { .. } => {
@@ -299,6 +315,15 @@ impl Evaluator<'_> {
                 "runtime function calls are not allowed in compile-time constant expressions",
             ),
         }
+    }
+
+    /// `zero()` of the standard trait. Those of the language and of
+    /// `time.Duration` have a value that is known here.
+    fn is_zero(&self, method: DefId) -> bool {
+        method == WellKnown::ZeroZeroMethod.def_id()
+            || self.ctx.funcs.get(&method).is_some_and(|sig| {
+                sig.trait_def == Some(WellKnown::Zero.def_id()) && sig.name == "zero"
+            })
     }
 
     /// The milliseconds of `time.Duration.seconds` and its other units.
@@ -327,10 +352,7 @@ impl Evaluator<'_> {
         let Some(value) = millis.filter(|millis| kind.fits_i128(*millis)) else {
             return refuse(span, "the duration does not fit in milliseconds");
         };
-        Ok(ConstValue::Struct {
-            struct_def: WellKnown::Duration.def_id(),
-            parts: parts(&[], vec![(Ty::int(), ConstValue::Int { kind, value })]),
-        })
+        Ok(duration_of(kind, value))
     }
 
     /// Say which code the call would run.
@@ -478,6 +500,14 @@ fn parts(generics: &[HirGenericParam], values: Vec<(Ty, ConstValue)>) -> ConstPa
     ConstParts {
         params: generics.iter().map(|g| g.id).collect(),
         values,
+    }
+}
+
+/// A `time.Duration` of so many milliseconds.
+fn duration_of(kind: IntKind, value: i128) -> ConstValue {
+    ConstValue::Struct {
+        struct_def: WellKnown::Duration.def_id(),
+        parts: parts(&[], vec![(Ty::Int(kind), ConstValue::Int { kind, value })]),
     }
 }
 

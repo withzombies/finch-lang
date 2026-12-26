@@ -135,7 +135,7 @@ func flattenedKeepsTheOwnErrorAndNamesAnExpiry() {
     let late: TimeoutError<TaskStepError> = .expired
     #expect(own.flattened(expired: .cancelled) == .transient(3))
     #expect(late.flattened(expired: .cancelled) == .cancelled)
-    let result = tasks.withTimeout(time.Duration.zero) { slowStep(1, delay: time.Duration.zero) }
+    let result = tasks.withTimeout(time.Duration.zero()) { slowStep(1, delay: time.Duration.zero()) }
         .mapError { e in e.flattened(expired: .cancelled) }
     #expect(result == .err(.cancelled))
 }

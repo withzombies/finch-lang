@@ -94,6 +94,7 @@ standard_modules! {
         "core/collections",
         "core/collections_tests",
         "core/combining_tests",
+        "core/numbers_tests",
         "core/order_tests",
         "core/queues",
         "core/queues_tests",

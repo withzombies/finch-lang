@@ -742,33 +742,18 @@ impl FnChecker<'_> {
         let mut subst: HashMap<TypeParamId, Ty> = HashMap::new();
 
         if let Ty::Array(elem) = rec_ty
-            && let Some(help) = match WellKnown::from_def_id(mdef) {
-                Some(WellKnown::ArraySortedMethod) => Some(
-                    "implement Comparable, or pass a key to `sorted(byKey:)` or a predicate to `sorted(by:)`",
-                ),
-                Some(WellKnown::ArrayMinMethod) => {
-                    Some("implement Comparable or compare a key with `collections.minByKey`")
-                }
-                Some(WellKnown::ArrayMaxMethod) => {
-                    Some("implement Comparable or compare a key with `collections.maxByKey`")
-                }
-                _ => None,
-            }
-            && !satisfies_trait(
-                self.ctx,
-                elem,
-                WellKnown::Comparable.def_id(),
-                &self.where_env,
-            )
+            && let Some((required, lacks, help)) = element_requirement(mdef)
+            && !satisfies_trait(self.ctx, elem, required.def_id(), &self.where_env)
         {
             self.bag.emit(
                 Diagnostic::error(format!(
-                    "{}() requires elements conforming to `Comparable`, found `{}`",
+                    "{}() requires elements conforming to `{}`, found `{}`",
                     sig.name,
+                    self.ctx.def_name(required.def_id()),
                     self.ctx.display_ty(elem)
                 ))
                 .with_code("E0371")
-                .with_primary_label(hrec.span, "these elements have no default order")
+                .with_primary_label(hrec.span, lacks)
                 .with_help(help),
             );
         }
@@ -837,6 +822,35 @@ impl FnChecker<'_> {
             expected,
             span,
         )
+    }
+}
+
+/// What an array method without arguments needs of its elements: the trait,
+/// what they lack without it, and what to write instead.
+fn element_requirement(method: DefId) -> Option<(WellKnown, &'static str, &'static str)> {
+    let order = |help| {
+        Some((
+            WellKnown::Comparable,
+            "these elements have no default order",
+            help,
+        ))
+    };
+    match WellKnown::from_def_id(method)? {
+        WellKnown::ArraySortedMethod => order(
+            "implement Comparable, or pass a key to `sorted(byKey:)` or a predicate to `sorted(by:)`",
+        ),
+        WellKnown::ArrayMinMethod => {
+            order("implement Comparable or compare a key with `collections.minByKey`")
+        }
+        WellKnown::ArrayMaxMethod => {
+            order("implement Comparable or compare a key with `collections.maxByKey`")
+        }
+        WellKnown::ArraySumMethod => Some((
+            WellKnown::Zero,
+            "these elements have no zero to start from",
+            "implement `Zero`, or start from a value with `reduce(first) { sum, item in sum + item }`",
+        )),
+        _ => None,
     }
 }
 

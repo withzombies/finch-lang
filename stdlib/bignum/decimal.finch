@@ -27,11 +27,6 @@ pub struct BigDecimal {
 }
 
 impl BigDecimal {
-    /// Returns `0`.
-    pub static func zero() -> BigDecimal {
-        makeBigDecimal(BigInt.zero(), 0)
-    }
-
     /// Returns `1`.
     pub static func one() -> BigDecimal {
         makeBigDecimal(BigInt.one(), 0)
@@ -60,11 +55,6 @@ impl BigDecimal {
     /// Returns `true` when this decimal equals zero.
     pub func isZero() -> Bool {
         self.unscaled.isZero()
-    }
-
-    /// Returns `-self`.
-    pub func negated() -> BigDecimal {
-        makeBigDecimal(self.unscaled.negated(), self.scale)
     }
 
     /// Returns `|self|`.
@@ -106,19 +96,9 @@ impl BigDecimal {
         return decimalResult(a.adding(b), common).ok()
     }
 
-    /// Returns the exact sum, which `+` calls. Use `checkedAdd` when the scale difference is unknown.
-    pub func adding(_ other: BigDecimal) -> BigDecimal {
-        requireDecimal(self.checkedAdd(other))
-    }
-
     /// Returns the difference, or `nil` if the scales cannot be aligned.
     pub func checkedSubtract(_ other: BigDecimal) -> BigDecimal? {
         self.checkedAdd(other.negated())
-    }
-
-    /// Returns the exact difference, which `-` calls. Use `checkedSubtract` for untrusted scales.
-    pub func subtracting(_ other: BigDecimal) -> BigDecimal {
-        requireDecimal(self.checkedSubtract(other))
     }
 
     /// Returns the exact product, or `nil` if its scale does not fit.
@@ -129,9 +109,12 @@ impl BigDecimal {
         return decimalResult(product, stored).ok()
     }
 
-    /// Returns the exact product, which `*` calls. Use `checkedMultiply` when the combined scale might overflow.
-    pub func multiplied(by other: BigDecimal) -> BigDecimal {
-        requireDecimal(self.checkedMultiply(other))
+    /// Raises `self` to the non-negative power `exp`, exactly. `.overflow` if
+    /// the digits or the scale of the result do not fit.
+    pub func pow(_ exp: Int) -> Result<BigDecimal, BigNumError> {
+        let digits = self.unscaled.pow(exp)?
+        guard let scale = self.scale.checkedMultiply(exp) else { return .err(.overflow) }
+        return decimalResult(digits, if digits.isZero() && scale < 0 { 0 } else { scale })
     }
 
     /// Rounds to the requested scale, or returns `nil` if rescaling would overflow.
@@ -343,39 +326,34 @@ impl Debug for BigDecimal {
     }
 }
 
-impl Additive for BigDecimal {
-    func adding(_ other: BigDecimal) -> BigDecimal {
-        self.adding(other)
-    }
-
-    func subtracting(_ other: BigDecimal) -> BigDecimal {
-        self.subtracting(other)
-    }
-}
-
 impl Signed for BigDecimal {
+    /// Returns the exact sum, which `+` calls. Use `checkedAdd` when the scale difference is unknown.
+    func adding(_ other: BigDecimal) -> BigDecimal {
+        requireDecimal(self.checkedAdd(other))
+    }
+
+    /// Returns the exact difference, which `-` calls. Use `checkedSubtract` for untrusted scales.
+    func subtracting(_ other: BigDecimal) -> BigDecimal {
+        requireDecimal(self.checkedSubtract(other))
+    }
+
+    /// Returns `-self`.
     func negated() -> BigDecimal {
-        self.negated()
+        makeBigDecimal(self.unscaled.negated(), self.scale)
     }
 }
 
 impl Multiplicative for BigDecimal {
+    /// Returns the exact product, which `*` calls. Use `checkedMultiply` when the combined scale might overflow.
     func multiplied(by other: BigDecimal) -> BigDecimal {
-        self.multiplied(by: other)
+        requireDecimal(self.checkedMultiply(other))
     }
 }
 
-impl NumericRing for BigDecimal {
+impl Zero for BigDecimal {
+    /// Returns `0`.
     static func zero() -> BigDecimal {
-        BigDecimal.zero()
-    }
-
-    static func one() -> BigDecimal {
-        BigDecimal.one()
-    }
-
-    func isZero() -> Bool {
-        self.isZero()
+        makeBigDecimal(BigInt.zero(), 0)
     }
 }
 

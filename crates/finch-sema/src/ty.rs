@@ -330,8 +330,8 @@ impl Ty {
         matches!(self, Self::Opaque { def, .. } if *def == WellKnown::UnicodeScalar.def_id())
     }
 
-    /// These values use a single primitive comparison, including the
-    /// validated code point stored in a UnicodeScalar.
+    /// Comparing these values calls no function. They include the validated
+    /// code point stored in a UnicodeScalar.
     pub fn has_scalar_equality(&self) -> bool {
         matches!(self, Self::Bool | Self::Int(_) | Self::Float64) || self.is_unicode_scalar()
     }

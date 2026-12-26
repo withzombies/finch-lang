@@ -74,7 +74,7 @@ pub struct RetryPolicy: Equatable, Debug, Encode, Decode {
 impl RetryPolicy {
     /// Creates a policy that retries immediately without sleeping between attempts.
     pub static func immediate(attempts: Int) -> RetryPolicy {
-        RetryPolicy(maxAttempts: attempts, delay: time.Duration.zero)
+        RetryPolicy(maxAttempts: attempts, delay: time.Duration.zero())
     }
 
     /// Creates a policy with the same pause after each failed attempt.
@@ -101,11 +101,11 @@ pub func retry<T, E>(
         match operation() {
             case let .ok(value) => { return .ok(value) }
             case let .err(error) => {
-                if remainingTime() == .some(time.Duration.zero) { return .err(error) }
+                if remainingTime() == .some(time.Duration.zero()) { return .err(error) }
                 if !delay.isZero() {
                     tasks.sleep(delay)
                 }
-                if remainingTime() == .some(time.Duration.zero) { return .err(error) }
+                if remainingTime() == .some(time.Duration.zero()) { return .err(error) }
             }
         }
         attempt += 1

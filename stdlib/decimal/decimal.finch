@@ -79,11 +79,6 @@ impl Decimal {
         self.flags = sign | (UInt32(truncatingIfNeeded: scale) << 16)
     }
 
-    /// Zero, with no digits after the point.
-    pub static func zero() -> Decimal {
-        Decimal(0)
-    }
-
     /// One, with no digits after the point.
     pub static func one() -> Decimal {
         Decimal(1)
@@ -110,11 +105,6 @@ impl Decimal {
     /// `true` below zero.
     pub func isNegative() -> Bool {
         self.flags & SIGN_BIT != 0
-    }
-
-    /// The same number with the other sign, which unary `-` calls.
-    pub func negated() -> Decimal {
-        Decimal(limbs: self.limbs(), scale: self.scaleValue(), negative: !self.isNegative())
     }
 
     /// The same number without its sign.

@@ -68,7 +68,7 @@ impl FnChecker<'_> {
             }
         }
 
-        // 2. Built-in static trait methods (`defaultValue`, `decode`, `visitFields`)
+        // 2. Built-in static trait methods (`zero`, `decode`, `visitFields`)
         let target_ty = self.builtin_type(type_name, recv_targs, call.expected)?;
         self.check_builtin_static_trait_call(target_ty, call)
     }
@@ -120,18 +120,14 @@ impl FnChecker<'_> {
         target_ty: Ty,
         call: MemberCall<'_>,
     ) -> Option<HirExpr> {
-        let codec = match call.member.name.as_str() {
-            "decode" => Some(WellKnown::DecodeMethod),
-            "visitFields" => Some(WellKnown::DecodeVisitFieldsMethod),
+        let found = match call.member.name.as_str() {
+            "decode" => Some((WellKnown::Decode, WellKnown::DecodeMethod)),
+            "visitFields" => Some((WellKnown::Decode, WellKnown::DecodeVisitFieldsMethod)),
+            "zero" => Some((WellKnown::Zero, WellKnown::ZeroZeroMethod)),
             _ => None,
         };
-        if let Some(method) = codec
-            && satisfies_trait(
-                self.ctx,
-                &target_ty,
-                WellKnown::Decode.def_id(),
-                &self.where_env,
-            )
+        if let Some((required, method)) = found
+            && satisfies_trait(self.ctx, &target_ty, required.def_id(), &self.where_env)
         {
             let sig = self.ctx.funcs[&method.def_id()].clone();
             if let Some(mapping) = match_call_arguments(&sig, call.labels, call.args) {
@@ -139,7 +135,7 @@ impl FnChecker<'_> {
                     None,
                     &target_ty,
                     None,
-                    WellKnown::Decode.def_id(),
+                    required.def_id(),
                     method.def_id(),
                     call.type_args,
                     call.args,

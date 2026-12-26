@@ -543,7 +543,7 @@ impl FnChecker<'_> {
                                 ))
                                 .with_code("E0354")
                                 .with_primary_label(span, "expected numeric type")
-                                .with_help("a struct gets unary `-` by implementing `Signed`"),
+                                .with_help(self.sign_help(crate::operators::NEGATION.0, &hop.ty)),
                             );
                         }
                         hop.ty.clone()
@@ -1045,10 +1045,7 @@ impl FnChecker<'_> {
             if let Some((required, _)) = crate::operators::binary(op)
                 && (hl.ty.nominal_def().is_some() || matches!(hl.ty, Ty::Param { .. }))
             {
-                error = error.with_help(format!(
-                    "`{}` gives this operator to a struct that implements it",
-                    self.ctx.def_name(required.def_id())
-                ));
+                error = error.with_help(self.sign_help(required, &hl.ty));
             }
             self.bag.emit(error);
             Ty::Error
@@ -1084,6 +1081,15 @@ impl FnChecker<'_> {
             },
             ty,
             span,
+        }
+    }
+
+    /// How `ty` gets the operator that `required` stands for.
+    fn sign_help(&self, required: WellKnown, ty: &Ty) -> String {
+        let required = self.ctx.def_name(required.def_id());
+        match ty {
+            Ty::Param { name, .. } => format!("add `{required}` to the bounds of `{name}`"),
+            _ => format!("`{required}` gives this operator to a struct that implements it"),
         }
     }
 

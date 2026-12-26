@@ -65,7 +65,7 @@ impl Server {
         tls identity: tls.TlsServerConfig? = nil
     ) -> Result<Server, HttpError> {
         if maxInFlight <= 0 || maxHeaderBytes <= 0 || maxBodyBytes < 0 || maxDropping < 0 ||
-            [readTimeout, bodyTimeout, writeTimeout].contains(.some(time.Duration.zero)) {
+            [readTimeout, bodyTimeout, writeTimeout].contains(.some(time.Duration.zero())) {
             return .err(.protocolError("invalid server limits"))
         }
         // Report a bad certificate or key now instead of on every connection.

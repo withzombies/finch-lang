@@ -1623,7 +1623,11 @@ func clear(_ shelf: Shelf) {{
 "#
         )
     };
-    for element in ["Ticket<String>", "Wrapper<Ticket<String>>", "Key<Float64>"] {
+    for element in [
+        "Ticket<String>",
+        "Wrapper<Ticket<String>>",
+        "Key<Ticket<String>>",
+    ] {
         assert_ok(&source(element));
     }
     for element in [

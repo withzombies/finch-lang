@@ -681,6 +681,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         res_ty: &Ty,
         span: Span,
     ) -> Operand {
+        // Where the type is a parameter, a comparison is a call of `equals` or
+        // `compare(to:)`, for floats too. Where it is written as `Float64`,
+        // it follows IEEE 754.
+        let is_written_float = *lhs_ty == Ty::Float64;
         let lhs_ty = self.resolve_ty(lhs_ty);
 
         // 4. Ranges `a..<b` and `a...b`.
@@ -699,7 +703,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         if matches!(op, AstBinOp::Eq | AstBinOp::Ne)
-            && !matches!(lhs_ty, Ty::Bool | Ty::Int(_) | Ty::Float64)
+            && !matches!(lhs_ty, Ty::Bool | Ty::Int(_))
+            && !is_written_float
         {
             let eq = if lhs_ty == Ty::String {
                 self.b
@@ -721,9 +726,22 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             return Operand::move_local(ne);
         }
 
-        // A struct's `+` is its `Additive.adding`, as its `<` is its `compare`.
+        // The elements or texts that generic code joins with `+`.
+        let join = match &lhs_ty {
+            Ty::String => Some(UpdateKind::StringJoin),
+            Ty::Array(_) => Some(UpdateKind::ArrayAppendAll),
+            _ => None,
+        };
+        if let Some(join) = join.filter(|_| op == AstBinOp::Add) {
+            let ty = self.lower_ty(&lhs_ty);
+            let [left, right] = [(lval, lhs_span), (rval, rhs_span)]
+                .map(|(side, span)| self.save_operand(side, ty.clone(), span));
+            return Operand::move_local(self.apply_update(join, left, &[right], span));
+        }
+
+        // A struct's `+` is its `Addable.adding`, as its `<` is its `compare`.
         if let Some((required, method)) = finch_sema::operators::binary(op)
-            && !matches!(lhs_ty, Ty::Int(_) | Ty::Float64 | Ty::String)
+            && !matches!(lhs_ty, Ty::Int(_) | Ty::Float64)
         {
             return self.operator_call(required, method, &lhs_ty, vec![lval, rval], span);
         }
@@ -771,7 +789,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             mir_op,
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
         ) {
-            return Operand::move_local(self.relation(mir_op, &lhs_ty, lval, rval, span));
+            let test = if is_written_float {
+                self.relation(mir_op, &lhs_ty, lval, rval, span)
+            } else {
+                self.total_relation(mir_op, &lhs_ty, lval, rval, span)
+            };
+            return Operand::move_local(test);
         }
         let mty = self.lower_ty(res_ty);
         let out = self

@@ -6,18 +6,24 @@
 //! plainest signs that a type borrows `+` for something else:
 //!
 //! - the method joins a collection or a text of `self` to that of the other
-//!   side, so `a + b` stacks or concatenates;
+//!   side, so `a + b` stacks or concatenates, although the type has another
+//!   sign and so claims to be a number. A list or a text of a library has
+//!   `Addable` alone, as those of the language do;
 //! - the method never reads its other side;
 //! - the method stops the program before anything else.
 //!
 //! It reads the body of the method and nothing more. A join hidden behind a
 //! call is not reported.
 
+use std::collections::HashSet;
+
 use finch_diagnostics::Span;
 use finch_sema::hir::{HirStmtKind, HirStringPart};
 use finch_sema::ids::LocalId;
 use finch_sema::updates::{self, Operands, UpdateKind};
-use finch_sema::{CallTarget, HirBlock, HirExpr, HirExprKind, HirFunction, WellKnown, operators};
+use finch_sema::{
+    CallTarget, HirBlock, HirExpr, HirExprKind, HirFunction, Ty, WellKnown, operators,
+};
 
 use crate::rules::{LintContext, walk_hir_block, walk_hir_expr};
 use crate::{CheckedModules, LintCode};
@@ -29,22 +35,30 @@ pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     if !ctx.config.is_enabled(LintCode::L0031) {
         return;
     }
-    let behind_operator = |func: &&HirFunction| {
-        func.trait_def
-            .is_some_and(|def| operators::TRAITS.iter().any(|wk| wk.def_id() == def))
+    let sign = |func: &HirFunction| {
+        let of = WellKnown::from_def_id(func.trait_def?)?;
+        operators::TRAITS.contains(&of).then_some(of)
     };
-    for func in modules
+    let owner = |func: &HirFunction| func.owner_ty.as_ref().and_then(Ty::nominal_def);
+    let methods: Vec<_> = modules
         .values()
         .flat_map(|module| module.callables())
-        .filter(behind_operator)
-    {
+        .filter_map(|func| Some((func, sign(func)?)))
+        .collect();
+    let numbers: HashSet<_> = methods
+        .iter()
+        .filter(|(_, sign)| !matches!(sign, WellKnown::Addable | WellKnown::Zero))
+        .filter_map(|(func, _)| owner(func))
+        .collect();
+    for (func, _) in &methods {
         if let Some(body) = &func.body {
-            check_method(func, body, ctx);
+            let is_number = owner(func).is_some_and(|def| numbers.contains(&def));
+            check_method(func, body, is_number, ctx);
         }
     }
 }
 
-fn check_method(func: &HirFunction, body: &HirBlock, ctx: &mut LintContext<'_>) {
+fn check_method(func: &HirFunction, body: &HirBlock, is_number: bool, ctx: &mut LintContext<'_>) {
     let name = &func.name;
     if let Some(stop) = stops_first(body) {
         ctx.emit_warning(
@@ -68,7 +82,7 @@ fn check_method(func: &HirFunction, body: &HirBlock, ctx: &mut LintContext<'_>) 
             join = Some(expr.span);
         }
     });
-    if let Some(span) = join {
+    if let Some(span) = join.filter(|_| is_number) {
         ctx.emit_warning(
             LintCode::L0031,
             span,

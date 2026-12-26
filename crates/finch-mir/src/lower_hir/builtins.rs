@@ -13,7 +13,8 @@ use finch_sema::{DefId, HirExpr, Ty, WellKnown};
 use super::fn_lower::FnLowerer;
 use super::search::Search;
 use crate::ir::{
-    BinaryOp, BlockId, ClassId, LocalId, LocalKind, MirType, Operand, Place, Rvalue, UnaryOp,
+    BinaryOp, BlockId, ClassId, LocalId, LocalKind, MirConst, MirType, Operand, Place, Rvalue,
+    UnaryOp,
 };
 
 mod calls;
@@ -373,6 +374,25 @@ impl FnLowerer<'_, '_> {
             .emit_hash_value(&mut self.b, hasher, value, ty, cancel, span);
     }
 
+    /// `T.zero()` of a type that has one.
+    pub(super) fn zero_value(&mut self, ty: &Ty, span: Span) -> Operand {
+        match ty {
+            Ty::Float64 => Operand::Const(MirConst::Float64(0.0_f64.to_bits())),
+            Ty::Int(kind) => Operand::Const(MirConst::Int {
+                value: 0,
+                bits: kind.bits(),
+                signed: kind.is_signed(),
+            }),
+            _ => self.operator_call(
+                WellKnown::Zero,
+                WellKnown::ZeroZeroMethod,
+                ty,
+                Vec::new(),
+                span,
+            ),
+        }
+    }
+
     /// Primitive operations and iteration can lower directly without a witness.
     pub fn try_lower_builtin_trait_call(
         &mut self,
@@ -436,10 +456,16 @@ impl FnLowerer<'_, '_> {
                     span,
                 )))
             }
-            WellKnown::Additive | WellKnown::Multiplicative | WellKnown::Divisible => {
+            WellKnown::Zero => finch_sema::operators::builtin(wk_trait, concrete_self)
+                .then(|| self.zero_value(concrete_self, span)),
+            WellKnown::Addable
+            | WellKnown::Additive
+            | WellKnown::Multiplicative
+            | WellKnown::Divisible
+            | WellKnown::Remainder => {
                 let op = finch_sema::operators::of_method(WellKnown::from_def_id(method_def)?)?;
                 let [lhs, rhs] = call_args else { return None };
-                matches!(concrete_self, Ty::Int(_) | Ty::Float64).then(|| {
+                finch_sema::operators::builtin(wk_trait, concrete_self).then(|| {
                     let sides = ((lhs.clone(), span), (rhs.clone(), span));
                     self.lower_eager_binary(
                         op,

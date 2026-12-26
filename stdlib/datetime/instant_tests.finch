@@ -371,6 +371,10 @@ func spanFluentBuilderAndNegation() {
     #expect(Span.zero().isZero())
     let neg = s.negated()
     #expect(neg.days == -2 && neg.hours == -3 && neg.minutes == -4 && neg.seconds == -5 && neg.nanoseconds == -6)
+    #expect(-s == neg && s - s == Span.zero() && s + neg == Span.zero())
+    // Each component stays apart: an hour less is not a day less.
+    #expect(Span.days(2) - Span.hours(3) == Span(days: 2, hours: -3))
+    #expect([s, neg, Span.years(1)].sum() == Span.years(1))
     #expect(Span.weeks(2).days == 14)
     let adjusted = s.withYears(1).withMonths(2).withDays(-3)
     #expect(adjusted == Span(years: 1, months: 2, days: -3, hours: 3, minutes: 4, seconds: 5, nanoseconds: 6))

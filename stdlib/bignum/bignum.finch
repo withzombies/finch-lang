@@ -1,7 +1,7 @@
 // Choose `BigUInt` for a magnitude, `BigInt` for signed arithmetic or `BigDecimal`
 // for a decimal scale and rounding policy. All three have `+`, `-` and `*`, and the
-// whole numbers `/` and `%`. `NumericRing` lets one algorithm operate on several
-// number types.
+// whole numbers `/` and `%`. Generic code takes them through the traits of the signs,
+// as it takes an `Int`.
 //
 // ```finch
 // import bignum
@@ -9,9 +9,9 @@
 // func main() {
 //     let side = bignum.BigInt.fromInt(3)
 //     precondition(side * side + side == bignum.BigInt.fromInt(12))
-//     let volume = bignum.ringPow(side, exp: 3)
-//     precondition(volume == .ok(bignum.BigInt.fromInt(27)))
-//     precondition(bignum.ringPow(side, exp: -1) == .err(.negativeExponent(-1)))
+//     precondition([side, side, side].sum() == side * side)
+//     precondition(side.pow(3) == .ok(bignum.BigInt.fromInt(27)))
+//     precondition(side.pow(-1) == .err(.negativeExponent(-1)))
 // }
 // ```
 
@@ -42,44 +42,4 @@ impl Display for BigNumError {
             case .overflow => "number is out of range"
         }
     }
-}
-
-/// A number with a zero and a one, for algorithms that start from either.
-/// `+`, `-` and `*` come from the standard `Multiplicative`.
-pub trait NumericRing: Multiplicative {
-    /// Additive identity (`0`).
-    static func zero() -> Self
-    /// Multiplicative identity (`1`).
-    static func one() -> Self
-    /// Returns `true` when `self` equals the additive identity.
-    func isZero() -> Bool
-}
-
-/// Sums all elements of `values` in any `NumericRing`.
-pub func ringSum<R: NumericRing>(_ values: [R]) -> R {
-    var acc = R.zero()
-    for v in values {
-        acc += v
-    }
-    return acc
-}
-
-/// Raises `base` to the non-negative power `exp` in any `NumericRing` via binary exponentiation.
-pub func ringPow<R: NumericRing>(_ base: R, exp: Int) -> Result<R, BigNumError> {
-    if exp < 0 {
-        return .err(.negativeExponent(exp))
-    }
-    var result = R.one()
-    var factor = base
-    var remaining = exp
-    while remaining > 0 {
-        if remaining % 2 == 1 {
-            result *= factor
-        }
-        remaining = remaining / 2
-        if remaining > 0 {
-            factor *= factor
-        }
-    }
-    return .ok(result)
 }

@@ -53,64 +53,6 @@ impl Decimal {
         }
     }
 
-    /// The exact sum, which `+` calls. Stops the program if the sum needs
-    /// more than 28 digits, as `+` of `Int` does for an overflow.
-    pub func adding(_ other: Decimal) -> Decimal {
-        // The usual sum: two numbers of one sign and one scale.
-        if self.flags == other.flags {
-            let lo = UInt64(self.lo) + UInt64(other.lo)
-            let mid = UInt64(self.mid) + UInt64(other.mid) + (lo >> 32)
-            let hi = UInt64(self.hi) + UInt64(other.hi) + (mid >> 32)
-            if hi < DIGIT_LIMIT.hi {
-                return Decimal(lo: UInt32(truncatingIfNeeded: lo), mid: UInt32(truncatingIfNeeded: mid),
-                    hi: UInt32(truncatingIfNeeded: hi), flags: self.flags)
-            }
-        }
-        return requireFit(self.checkedAdd(other))
-    }
-
-    /// The exact difference, which `-` calls. Stops the program if it needs
-    /// more than 28 digits.
-    pub func subtracting(_ other: Decimal) -> Decimal {
-        // The usual difference: one sign, one scale, and the larger first.
-        if self.flags == other.flags && self.hi == other.hi && self.mid >= other.mid {
-            let lo = UInt64(self.lo) + PART_BASE - UInt64(other.lo)
-            let mid = UInt64(self.mid) + PART_MASK + (lo >> 32) - UInt64(other.mid)
-            if mid >> 32 != 0 {
-                let low = UInt32(truncatingIfNeeded: lo)
-                let middle = UInt32(truncatingIfNeeded: mid)
-                let flags = if low == 0 && middle == 0 {
-                    self.flags & SCALE_BITS
-                } else {
-                    self.flags
-                }
-                return Decimal(lo: low, mid: middle, hi: 0, flags: flags)
-            }
-        }
-        return requireFit(self.checkedSubtract(other))
-    }
-
-    /// The exact product, which `*` calls. Stops the program if it needs
-    /// more than 28 digits. `multiplied(by:scale:rounding:)` rounds instead.
-    pub func multiplied(by other: Decimal) -> Decimal {
-        // The usual product: two numbers below 2^32, such as a price in
-        // cents and a rate.
-        if self.hi == 0 && self.mid == 0 && other.hi == 0 && other.mid == 0 {
-            let scale = (self.flags & SCALE_BITS) + (other.flags & SCALE_BITS)
-            let product = UInt64(self.lo) * UInt64(other.lo)
-            if scale <= MOST_PLACES {
-                let sign: UInt32 = if product == 0 {
-                    0
-                } else {
-                    (self.flags ^ other.flags) & SIGN_BIT
-                }
-                return Decimal(lo: UInt32(truncatingIfNeeded: product),
-                    mid: UInt32(truncatingIfNeeded: product >> 32), hi: 0, flags: sign | scale)
-            }
-        }
-        return requireFit(self.checkedMultiply(other))
-    }
-
     /// The product, rounded to `scale` places. Stops the program if the
     /// product with that many places needs more than 28 digits or `scale`
     /// is not 0 to 28.
@@ -156,39 +98,77 @@ impl Decimal {
     }
 }
 
-impl Additive for Decimal {
-    func adding(_ other: Decimal) -> Decimal {
-        self.adding(other)
-    }
-
-    func subtracting(_ other: Decimal) -> Decimal {
-        self.subtracting(other)
-    }
-}
-
 impl Signed for Decimal {
+    /// The exact sum, which `+` calls. Stops the program if the sum needs
+    /// more than 28 digits, as `+` of `Int` does for an overflow.
+    func adding(_ other: Decimal) -> Decimal {
+        // The usual sum: two numbers of one sign and one scale.
+        if self.flags == other.flags {
+            let lo = UInt64(self.lo) + UInt64(other.lo)
+            let mid = UInt64(self.mid) + UInt64(other.mid) + (lo >> 32)
+            let hi = UInt64(self.hi) + UInt64(other.hi) + (mid >> 32)
+            if hi < DIGIT_LIMIT.hi {
+                return Decimal(lo: UInt32(truncatingIfNeeded: lo), mid: UInt32(truncatingIfNeeded: mid),
+                    hi: UInt32(truncatingIfNeeded: hi), flags: self.flags)
+            }
+        }
+        return requireFit(self.checkedAdd(other))
+    }
+
+    /// The exact difference, which `-` calls. Stops the program if it needs
+    /// more than 28 digits.
+    func subtracting(_ other: Decimal) -> Decimal {
+        // The usual difference: one sign, one scale, and the larger first.
+        if self.flags == other.flags && self.hi == other.hi && self.mid >= other.mid {
+            let lo = UInt64(self.lo) + PART_BASE - UInt64(other.lo)
+            let mid = UInt64(self.mid) + PART_MASK + (lo >> 32) - UInt64(other.mid)
+            if mid >> 32 != 0 {
+                let low = UInt32(truncatingIfNeeded: lo)
+                let middle = UInt32(truncatingIfNeeded: mid)
+                let flags = if low == 0 && middle == 0 {
+                    self.flags & SCALE_BITS
+                } else {
+                    self.flags
+                }
+                return Decimal(lo: low, mid: middle, hi: 0, flags: flags)
+            }
+        }
+        return requireFit(self.checkedSubtract(other))
+    }
+
+    /// The same number with the other sign, which unary `-` calls.
     func negated() -> Decimal {
-        self.negated()
+        Decimal(limbs: self.limbs(), scale: self.scaleValue(), negative: !self.isNegative())
     }
 }
 
 impl Multiplicative for Decimal {
+    /// The exact product, which `*` calls. Stops the program if it needs
+    /// more than 28 digits. `multiplied(by:scale:rounding:)` rounds instead.
     func multiplied(by other: Decimal) -> Decimal {
-        self.multiplied(by: other)
+        // The usual product: two numbers below 2^32, such as a price in
+        // cents and a rate.
+        if self.hi == 0 && self.mid == 0 && other.hi == 0 && other.mid == 0 {
+            let scale = (self.flags & SCALE_BITS) + (other.flags & SCALE_BITS)
+            let product = UInt64(self.lo) * UInt64(other.lo)
+            if scale <= MOST_PLACES {
+                let sign: UInt32 = if product == 0 {
+                    0
+                } else {
+                    (self.flags ^ other.flags) & SIGN_BIT
+                }
+                return Decimal(lo: UInt32(truncatingIfNeeded: product),
+                    mid: UInt32(truncatingIfNeeded: product >> 32), hi: 0, flags: sign | scale)
+            }
+        }
+        return requireFit(self.checkedMultiply(other))
     }
 }
 
-impl bignum.NumericRing for Decimal {
+impl Zero for Decimal {
+    /// Zero, with no digits after the point.
     static func zero() -> Decimal {
-        Decimal.zero()
-    }
-
-    static func one() -> Decimal {
-        Decimal.one()
-    }
-
-    func isZero() -> Bool {
-        self.isZero()
+        Decimal(0)
     }
 }
 

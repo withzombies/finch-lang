@@ -1,0 +1,90 @@
+// The laws of the number traits, `sum()`, and where NaN goes in an order.
+
+import iter
+
+func isLawfulSum<T: Zero & Equatable>(_ values: [T]) -> Bool {
+    let zero = T.zero()
+    for a in values {
+        if a + zero != a || zero + a != a { return false }
+        for b in values {
+            if a + b != b + a { return false }
+        }
+    }
+    let none: [T] = []
+    return none.sum() == zero && values.sum() == values.reduce(zero) { sum, value in sum + value }
+}
+
+func isLawfulDifference<T: Signed & Zero & Equatable>(_ values: [T]) -> Bool {
+    for a in values {
+        if a - a != T.zero() || -(-a) != a { return false }
+        for b in values {
+            if a - b != a + -b || (a + b) - b != a { return false }
+        }
+    }
+    return true
+}
+
+func isLawfulDivision<T: Zero & Multiplicative & Divisible & Remainder & Equatable>(_ values: [T]) -> Bool {
+    for a in values {
+        for b in values {
+            if b != T.zero() && (a / b) * b + a % b != a { return false }
+        }
+    }
+    return true
+}
+
+@Test
+func everyNumberOfTheLanguageKeepsTheLaws() {
+    #expect(isLawfulSum([0, 1, -1, 7, -1_000_000_007]) && isLawfulDifference([0, 1, -1, 7, -1_000_000_007]))
+    #expect(isLawfulDivision([0, 1, -1, 7, -1_000_000_007]))
+    let small: [Int8] = [0, 1, -3, 17, -20]
+    #expect(isLawfulSum(small) && isLawfulDifference(small) && isLawfulDivision(small))
+    let bytes: [UInt8] = [0, 1, 7, 100]
+    #expect(isLawfulSum(bytes) && isLawfulDivision(bytes))
+    // Halves and quarters are exact.
+    #expect(isLawfulSum([0.0, 0.5, -2.25, 1024.0]) && isLawfulDifference([0.0, 0.5, -2.25, 1024.0]))
+}
+
+@Test
+func sumStartsFromZero() {
+    let none: [Int] = []
+    #expect(none.sum() == 0 && [5].sum() == 5 && [1, 2, 3, 4].sum() == 10)
+    let noFloats: [Float64] = []
+    #expect([0.5, 0.25].sum() == 0.75 && noFloats.sum() == 0.0)
+    let bytes: [UInt8] = [100, 100, 55]
+    #expect(bytes.sum() == 255)
+    let words = ["ab", "", "cde"]
+    #expect(words.map { word in word.utf8.count }.sum() == 5)
+    let many = (0..<5000).stream().toArray().map { i in i - 2500 }
+    #expect(many.sum() == -2500 && many.count == 5000)
+}
+
+@Test
+func nanIsTheLargestNumberWhereverItStands() {
+    let nan = 0.0 / 0.0
+    let infinity = 1.0 / 0.0
+    for items in [[nan, 1.0, 2.0], [1.0, nan, 2.0], [1.0, 2.0, nan]] {
+        #expect(items.sorted() == [1.0, 2.0, nan])
+        #expect(items.min() == .some(1.0) && items.max() == .some(nan))
+        #expect(iter.minMax(items) == .some((1.0, nan)))
+        #expect(items.contains(nan) && items.sum().isNaN)
+        #expect(items.sorted(byKey: { item in -item }).last == .some(nan))
+    }
+    #expect([nan, infinity].min() == .some(infinity) && [nan].min() == .some(nan))
+    #expect([nan, -infinity, nan, 0.0].sorted() == [-infinity, 0.0, nan, nan])
+    // To leave it out, say so.
+    #expect([nan, 1.0, 2.0].filter { item in !item.isNaN }.max() == .some(2.0))
+}
+
+@Test
+func equalFloatsAreOneKey() {
+    let nan = 0.0 / 0.0
+    let otherNaN = Float64.fromBits(0xFFF8_0000_0000_0011)
+    var counts: [Float64: Int] = [:]
+    for value in [1.5, nan, 0.0, otherNaN, -0.0, 1.5] { counts[value] = (counts[value] ?? 0) + 1 }
+    #expect(counts.count == 3 && counts[nan] == .some(2) && counts[0.0] == .some(2) && counts[1.5] == .some(2))
+    let pairs = Set.from([(1, nan), (1, otherNaN), (2, nan)])
+    #expect(pairs.count == 2 && pairs.contains((2, otherNaN)))
+    let nested = Set.from([[0.0], [-0.0], [nan]])
+    #expect(nested.count == 2 && nested.contains([otherNaN]))
+}

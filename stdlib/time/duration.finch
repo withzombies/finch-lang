@@ -24,9 +24,6 @@ pub struct Duration: Equatable, Hashable, Debug, Encode {
 }
 
 impl Duration {
-    /// No time at all (`0ms`).
-    pub static let zero = Duration.milliseconds(0)
-
     /// Constructs a duration from `ms` milliseconds. A negative number stops the program.
     pub static func milliseconds(_ ms: Int) -> Duration { Duration(millis: notNegative(ms)) }
 
@@ -54,23 +51,10 @@ impl Duration {
         self.millis / 1000
     }
 
-    /// Returns the sum of `self` and `other`, which `+` calls.
-    pub func adding(_ other: Duration) -> Duration {
-        Duration(millis: self.millis + other.millis)
-    }
-
-    /// Returns `self` shortened by `other`, which `-` calls. Stops the
-    /// program if `other` is longer, as the subtraction of a `UInt` does.
-    /// `subtractingClamped` gives `Duration.zero` instead.
-    pub func subtracting(_ other: Duration) -> Duration {
-        precondition(other.millis <= self.millis)
-        return Duration(millis: self.millis - other.millis)
-    }
-
-    /// Subtracts `other` from `self`, saturating at `Duration.zero` if `other` is longer.
+    /// Subtracts `other` from `self`, saturating at `Duration.zero()` if `other` is longer.
     pub func subtractingClamped(_ other: Duration) -> Duration {
         if other.millis >= self.millis {
-            return Duration.zero
+            return Duration.zero()
         }
         return Duration(millis: self.millis - other.millis)
     }
@@ -88,12 +72,24 @@ impl Duration {
 // A duration is never negative, so it has no unary `-`. Durations times
 // durations are not a duration, so it has no `*`: use `scaled(by:)`.
 impl Additive for Duration {
+    /// Returns the sum of `self` and `other`, which `+` calls.
     func adding(_ other: Duration) -> Duration {
-        self.adding(other)
+        Duration(millis: self.millis + other.millis)
     }
 
+    /// Returns `self` shortened by `other`, which `-` calls. Stops the
+    /// program if `other` is longer, as the subtraction of a `UInt` does.
+    /// `subtractingClamped` gives `Duration.zero()` instead.
     func subtracting(_ other: Duration) -> Duration {
-        self.subtracting(other)
+        precondition(other.millis <= self.millis)
+        return Duration(millis: self.millis - other.millis)
+    }
+}
+
+impl Zero for Duration {
+    /// No time at all (`0ms`).
+    static func zero() -> Duration {
+        Duration(millis: 0)
     }
 }
 
@@ -127,7 +123,7 @@ impl Comparable for Duration {
 
 @Test
 func durationZero() {
-    let z = Duration.zero
+    let z = Duration.zero()
     #expect(z.isZero())
     #expect(z.asMilliseconds() == 0)
     #expect(z.asSeconds() == 0)
@@ -167,12 +163,15 @@ func durationOperatorsAreTheMethods() {
     #expect(budget - spent == budget.subtracting(spent))
     #expect((budget - spent).asMilliseconds() == 750)
     #expect(spent + (budget - spent) == budget)
-    #expect(budget - budget == Duration.zero)
-    #expect(spent.subtractingClamped(budget) == Duration.zero)
-    var total = Duration.zero
+    #expect(budget - budget == Duration.zero())
+    #expect(spent.subtractingClamped(budget) == Duration.zero())
+    var total = Duration.zero()
     for _ in 0..<4 { total += spent }
     total -= Duration.seconds(1)
     #expect(total.asMilliseconds() == 4000)
+    #expect([budget, spent, spent].sum() == budget + spent.scaled(by: 2))
+    let none: [Duration] = []
+    #expect(none.sum() == Duration.zero())
     #expect(budget.asMilliseconds() == 2000)
 }
 
@@ -270,7 +269,7 @@ func durationDecodeRejectsInvalidStoredValues() {
         #expect(decoded.isErr)
     }
     let zero: Result<Duration, JsonError> = json.decode("{\"millis\":0}")
-    #expect(zero == .ok(Duration.zero))
+    #expect(zero == .ok(Duration.zero()))
     let longest = Duration.milliseconds(Int.max)
     let back: Result<Duration, JsonError> = json.decode(json.encode(longest).unwrapOr(""))
     #expect(back == .ok(longest))

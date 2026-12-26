@@ -39,11 +39,11 @@ func sourcedHeaderFollowsTheOrderOfRetries() {
         let next = { () -> String? in .some(f"{calls.count.add(1)}") }
         let request = Request.get("https://api.example/r")
         let reply = if sourceLast {
-            mock.withRetries(maxAttempts: 2, delay: time.Duration.zero)
+            mock.withRetries(maxAttempts: 2, delay: time.Duration.zero())
                 .withDefaultHeader("X-Try", from: next).send(request)
         } else {
             mock.withDefaultHeader("X-Try", from: next)
-                .withRetries(maxAttempts: 2, delay: time.Duration.zero).send(request)
+                .withRetries(maxAttempts: 2, delay: time.Duration.zero()).send(request)
         }
         #expect(reply.isOk)
         return mock.transport.recordedRequests().map { r in r.headers.get("X-Try") ?? "none" }

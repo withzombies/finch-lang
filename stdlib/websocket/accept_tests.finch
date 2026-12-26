@@ -311,7 +311,7 @@ func openingRequestsAreCheckedBeforeTheHandlerRuns() {
     #expect(opening([("Sec-WebSocket-Protocol", "a, b c")]) == 400)
     #expect(opening([("Sec-WebSocket-Protocol", "a,b")]) == 101)
     #expect(opening([], options: .some(AcceptOptions(protocols: ["a", "a"]))) == 500)
-    #expect(opening([], options: .some(AcceptOptions(pingInterval: .some(time.Duration.zero)))) == 500)
+    #expect(opening([], options: .some(AcceptOptions(pingInterval: .some(time.Duration.zero())))) == 500)
     #expect(opening([], options: .some(AcceptOptions(pingInterval: nil))) == 101)
 }
 

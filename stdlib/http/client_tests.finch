@@ -323,7 +323,7 @@ func httpRetryingTransportRecoversAndStopsOn4xx() {
     mock.enqueue(.get, "/flaky", outcome: .respond(Response.ok("recovered")))
     mock.onGet("/bad", respond: Response.text(400, "invalid"))
 
-    let retrying = RetryingTransport(inner: mock, maxAttempts: 4, delay: time.Duration.zero)
+    let retrying = RetryingTransport(inner: mock, maxAttempts: 4, delay: time.Duration.zero())
     let client = clientWithBaseUrl("http://mock.local", transport: retrying)
 
     match client.get("/flaky") {
@@ -462,7 +462,7 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
     let retryMock: MockClient = mockClient()
     retryMock.transport.enqueue(.get, "/retry", outcome: .respond(Response.statusOnly(503)))
     retryMock.transport.onGet("/retry", respond: Response.ok("pong"))
-    let retried: Client<RetryingTransport<MockHttpTransport>> = retryMock.withRetries(maxAttempts: 2, delay: time.Duration.zero)
+    let retried: Client<RetryingTransport<MockHttpTransport>> = retryMock.withRetries(maxAttempts: 2, delay: time.Duration.zero())
     match retried.get("https://api.example.com/retry") {
         case let .ok(resp) => {
             #expect(resp.status == 200)

@@ -136,7 +136,7 @@ impl SqlitePool {
         if let answer = answer { return answer }
         let (writer, since) = if self.writers.active.read() > 0 { self.writers.now.read() } else { ("", 0) }
         let elapsed = if since == 0 {
-            time.Duration.zero
+            time.Duration.zero()
         } else {
             time.Duration.milliseconds((rt_monotonic_micros() - since) / 1000)
         }

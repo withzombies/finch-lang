@@ -1,5 +1,6 @@
-Additive	Gives a struct `+`, `-`, `+=` and `-=`. Both sides have the same type.
-Additive.adding	Returns the sum, which `+` calls.
+Addable	Gives a struct `+` and `+=`. Both sides have the same type.
+Addable.adding	Returns the sum, which `+` calls.
+Additive	Gives a struct `-` and `-=`, next to the `+` of `Addable`.
 Additive.subtracting	Returns the difference, which `-` calls.
 Array.allSatisfy	Tests every element until the predicate fails. An empty array succeeds.
 Array.appending	Returns a new array with one value or the contents of another array added at the end.
@@ -43,6 +44,7 @@ Array.splitLast	Returns the arrays before and after the last separator, or `nil`
 Array.splitOnce	Returns the arrays before and after the first separator, or `nil` if absent.
 Array.stream	Visits this array lazily in index order without starting a producer task.
 Array.suffix	Keeps up to the requested number of trailing elements. A negative count gives an empty array.
+Array.sum	Adds the elements in index order, starting from the zero of their type. An empty array gives that zero.
 Atomic	A shared integer counter. Each read or addition is one indivisible operation.
 Atomic.add	Adds the amount atomically and returns the new value.
 Atomic.fetchAdd	Adds the amount atomically and returns the value from before the addition.
@@ -91,9 +93,8 @@ Dict.removing	Returns a dictionary without this key. An absent key leaves the co
 Dict.values	Collects the values in an array with no guaranteed order. Repeated values are preserved.
 Display	Supplies the human-readable text used by `print` and f-string fields.
 Display.description	Returns the text to show when displaying this value.
-Divisible	Gives a struct `/`, `%`, `/=` and `%=`. Both sides have the same type.
+Divisible	Gives a struct `/` and `/=`. Both sides have the same type.
 Divisible.divided	Returns the quotient, which `/` calls.
-Divisible.remainder	Returns what is left after the division, which `%` calls.
 Drop	Defines final cleanup for a class that cannot participate in a strong reference cycle.
 Drop.drop	Runs once on final release. Only the runtime invokes this bounded, non-suspending hook.
 Encode	Writes a value through a format-independent encoder.
@@ -135,7 +136,7 @@ File.writeBytes	Writes the entire array of bytes at the shared file position.
 Float64.fromBits	Interprets a binary64 bit pattern without converting its numeric value.
 Float64.isFinite	Returns `true` for finite values, including signed zeros and subnormal numbers.
 Float64.isInfinite	Checks for positive or negative infinity.
-Float64.isNaN	Tests for a NaN, which compares unequal even to itself.
+Float64.isNaN	Tests for a NaN. `==` between two `Float64` is false for it, while a sort or a key treats it as one value.
 Float64.isSignNegative	Tests the sign bit, including on negative zero and NaNs.
 Float64.toBits	Returns the raw IEEE 754 binary64 bits, preserving signed zero and NaN payloads.
 Hashable	Defines how a value contributes to a hash. Equal values must hash alike.
@@ -219,6 +220,8 @@ Reader.readLine	Reads a line at this reader's position. A blank line and end of 
 RecordDecoder	Reads named fields while keeping a missing key distinct from an explicit null.
 RecordDecoder.field	Returns `.missing` for an absent key or `.present(value)` after decoding a present field.
 RecordDecoder.required	Decodes a named field, reporting a missing-key error when absent even if the value type is optional.
+Remainder	Gives a struct `%` and `%=`. Both sides have the same type.
+Remainder.remainder	Returns what is left after the division, which `%` calls.
 Result	Carries either a successful value in `.ok` or a typed failure in `.err`.
 Result.andThen	Calls a fallible transform on success and passes through any earlier error unchanged.
 Result.case.err	The operation failed with an error of type `E`.
@@ -341,6 +344,8 @@ Utf8View	A read-only view of the bytes in a string's UTF-8 encoding.
 Utf8View.firstIndex	Returns the first matching byte index, or `nil` on a miss. A match may fall inside a scalar.
 Utf8View.lastIndex	Returns the last matching byte index, or `nil` on a miss. A match may fall inside a scalar.
 Utf8View.toArray	Copies the UTF-8 bytes into a `[UInt8]` array.
+Zero	A sum starts from its zero, which changes nothing when it is added.
+Zero.zero	Returns the value for which `a + zero == a`.
 json.decode	Decodes one JSON value. Unknown fields are rejected by default and duplicate keys always fail. More than `maxDepth` arrays and objects inside each other are an error, because each level takes stack. Raise the limit only for text that you trust.
 json.decodeInt	Decodes a single JSON integer that fits in `Int`.
 json.encode	Encodes a value as JSON text or returns a typed encoding error. More than `maxDepth` arrays and objects inside each other are an error.

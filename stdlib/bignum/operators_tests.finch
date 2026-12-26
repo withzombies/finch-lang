@@ -19,12 +19,6 @@ func decimal(_ text: String) -> BigDecimal {
     return parsed.unwrapOr(BigDecimal.zero())
 }
 
-func sum<T: Additive>(_ values: [T], from start: T) -> T {
-    var total = start
-    for value in values { total += value }
-    return total
-}
-
 @Test
 func bigIntOperatorsAreTheMethods() {
     let a = big("123456789012345678901234567890")
@@ -117,11 +111,18 @@ func compoundAssignmentReplacesTheValue() {
 }
 
 @Test
-func genericCodeAddsEveryNumber() {
-    #expect(sum([big("1"), big("2"), big("3")], from: BigInt.zero()) == big("6"))
-    #expect(sum([unsigned("1"), unsigned("2")], from: BigUInt.zero()) == unsigned("3"))
-    #expect(sum([decimal("0.1"), decimal("0.2")], from: BigDecimal.zero()).toString() == "0.3")
-    #expect(sum([1, 2, 3], from: 0) == 6)
-    #expect(ringSum([big("4"), big("5")]) == big("9"))
-    #expect(ringPow(decimal("1.5"), exp: 2) == .ok(decimal("2.25")))
+func genericCodeAsksForTheSignsItUses() {
+    #expect(ofPolynomial([big("1"), big("2"), big("3")], at: big("10")) == big("321"))
+    #expect(ofPolynomial([unsigned("1"), unsigned("2")], at: unsigned("5")) == unsigned("11"))
+    #expect(ofPolynomial([decimal("0.1"), decimal("0.2")], at: decimal("0.5")).toString() == "0.20")
+    #expect(ofPolynomial([1, 2, 3], at: 10) == 321 && ofPolynomial([0.5, 0.25], at: 2.0) == 1.0)
+    #expect(gcd(big("-1071"), big("462")) == big("21") && gcd(1071, 462) == 21)
+}
+
+func ofPolynomial<T: Zero & Multiplicative>(_ coefficients: [T], at x: T) -> T {
+    coefficients.reversed().reduce(T.zero()) { sum, next in sum * x + next }
+}
+
+func gcd<T: Zero & Remainder & Equatable>(_ a: T, _ b: T) -> T {
+    if b == T.zero() { a } else { gcd(b, a % b) }
 }
