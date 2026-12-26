@@ -441,16 +441,16 @@ pub fn verify_synthesized_field_bounds(
                 continue;
             }
             let shown = ctx.display_ty(ty);
+            let error = Diagnostic::error(format!(
+                "cannot synthesize `{trait_name}` for `{owner}`: {what} `{shown}`{place} does not conform to `{trait_name}`"
+            ))
+            .with_code("E0255");
             bag.emit(
-                Diagnostic::error(format!(
-                    "cannot synthesize `{trait_name}` for `{owner}`: {what} `{shown}`{place} does not conform to `{trait_name}`"
-                ))
-                .with_code("E0255")
-                .with_primary_label(span, format!("`{shown}` does not implement `{trait_name}`"))
-                .with_secondary_label(
-                    check.trait_span,
-                    format!("synthesis of `{trait_name}` requested here"),
-                ),
+                ctx.explain_missing(error, span, ty, check.trait_def, &where_env)
+                    .with_secondary_label(
+                        check.trait_span,
+                        format!("synthesis of `{trait_name}` requested here"),
+                    ),
             );
         }
     }

@@ -49,25 +49,14 @@ impl SemaContext {
                     if crate::ranges::report_walk(self, ty, req_trait, span, bag) {
                         continue;
                     }
-                    let mut diag = Diagnostic::error(format!(
+                    let error = Diagnostic::error(format!(
                         "type `{}` does not satisfy required bound `{}` for parameter `{}` of `{owner_name}`",
                         self.display_ty(ty),
                         self.def_name(req_trait),
                         gp.name,
                     ))
-                    .with_code("E0368")
-                    .with_primary_label(
-                        span,
-                        format!(
-                            "`{}` does not conform to `{}`",
-                            self.display_ty(ty),
-                            self.def_name(req_trait)
-                        ),
-                    );
-                    if req_trait == WellKnown::Send.def_id() {
-                        diag = self.explain_missing_send(diag, ty, env);
-                    }
-                    bag.emit(diag);
+                    .with_code("E0368");
+                    bag.emit(self.explain_missing(error, span, ty, req_trait, env));
                 }
             }
         }
@@ -226,15 +215,17 @@ impl<'a> Bounds<'a> {
                     return;
                 }
                 self.checked.insert(part.clone());
-                if !satisfies_trait(self.ctx, key, WellKnown::Hashable.def_id(), self.env) {
+                let hashable = WellKnown::Hashable.def_id();
+                if !satisfies_trait(self.ctx, key, hashable, self.env) {
+                    let error = Diagnostic::error(format!(
+                        "dictionary keys and set elements must conform to `Hashable`, but `{}` does not",
+                        self.ctx.display_ty(key)
+                    ))
+                    .with_code("E0372");
                     self.bag.emit(
-                        Diagnostic::error(format!(
-                            "dictionary keys and set elements must conform to `Hashable`, but `{}` does not",
-                            self.ctx.display_ty(key)
-                        ))
-                        .with_code("E0372")
-                        .with_primary_label(span, "this collection needs both hashing and equality")
-                        .with_help("choose a Hashable key or add a Hashable bound to the generic parameter")
+                        self.ctx
+                            .explain_missing(error, span, key, hashable, self.env)
+                            .with_note("this collection needs both hashing and equality"),
                     );
                 }
             }

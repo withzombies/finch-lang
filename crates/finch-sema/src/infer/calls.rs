@@ -1015,26 +1015,17 @@ impl FnChecker<'_> {
                         if crate::ranges::report_walk(self.ctx, &nt, *trait_def, span, self.bag) {
                             continue;
                         }
-                        let mut diag = Diagnostic::error(format!(
-                                "`where` bound not satisfied in call to `{}`: `{}` (`{}`) does not conform to `{}`",
-                                sig.callable_key,
-                                self.ctx.display_ty(ty),
-                                self.ctx.display_ty(&nt),
-                                self.ctx.def_name(*trait_def),
-                            ))
-                            .with_code("E0369")
-                            .with_primary_label(
-                                span,
-                                format!(
-                                    "`{}` does not conform to `{}`",
-                                    self.ctx.display_ty(&nt),
-                                    self.ctx.def_name(*trait_def)
-                                ),
-                            );
-                        if *trait_def == WellKnown::Send.def_id() {
-                            diag = self.ctx.explain_missing_send(diag, &nt, &self.where_env);
-                        }
-                        self.bag.emit(diag);
+                        let error = Diagnostic::error(format!(
+                            "`where` bound not satisfied in call to `{}`: `{}` (`{}`) does not conform to `{}`",
+                            sig.callable_key,
+                            self.ctx.display_ty(ty),
+                            self.ctx.display_ty(&nt),
+                            self.ctx.def_name(*trait_def),
+                        ))
+                        .with_code("E0369");
+                        let env = &self.where_env;
+                        self.bag
+                            .emit(self.ctx.explain_missing(error, span, &nt, *trait_def, env));
                     }
                 }
             }
@@ -1210,15 +1201,15 @@ impl FnChecker<'_> {
                 return;
             }
             if all_traits && !send_ok {
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "cannot erase `{}` to `{}`: type does not conform to `Send`",
-                        self.ctx.display_ty(&na),
-                        self.ctx.display_ty(&ne)
-                    ))
-                    .with_code("E0370")
-                    .with_primary_label(span, "erased existential requires `Send`"),
-                );
+                let error = Diagnostic::error(format!(
+                    "cannot erase `{}` to `{}`: type does not conform to `Send`",
+                    self.ctx.display_ty(&na),
+                    self.ctx.display_ty(&ne)
+                ))
+                .with_code("E0370")
+                .with_primary_label(span, "erased existential requires `Send`");
+                self.bag
+                    .emit(self.ctx.explain_missing_send(error, &na, &self.where_env));
                 return;
             }
         }
@@ -1263,9 +1254,21 @@ impl FnChecker<'_> {
             self.ctx.display_ty(expected),
             self.ctx.display_ty(actual)
         );
-        let error = Diagnostic::error(format!("type mismatch in {context}: {detail}"))
-            .with_code("E0371")
-            .with_primary_label(span, detail);
+        let error =
+            Diagnostic::error(format!("type mismatch in {context}: {detail}")).with_code("E0371");
+        let error = match &ne {
+            Ty::Existential { traits, .. } => {
+                let env = &self.where_env;
+                let missing = traits
+                    .iter()
+                    .find(|t| !satisfies_trait(self.ctx, &na, **t, env));
+                match missing {
+                    Some(&bound) => self.ctx.explain_missing(error, span, &na, bound, env),
+                    None => error.with_primary_label(span, detail),
+                }
+            }
+            _ => error.with_primary_label(span, detail),
+        };
         let error = error.with_hint(hints::duration(expected, actual));
         self.bag
             .emit(wrapping::explain(error, &ne, payload, optional, edits));

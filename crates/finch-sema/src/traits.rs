@@ -285,23 +285,14 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                 }
                 for req_trait in bounds {
                     if !satisfies_trait(ctx, bound_ty, req_trait, &where_env) {
-                        bag.emit(
-                            Diagnostic::error(format!(
-                                "associated type `{assoc_name}` = `{}` in `impl {trait_name} for {}` does not satisfy bound `{}`",
-                                ctx.display_ty(bound_ty),
-                                ctx.display_ty(&target_ty),
-                                ctx.def_name(req_trait)
-                            ))
-                            .with_code("E0267")
-                            .with_primary_label(
-                                span,
-                                format!(
-                                    "`{}` does not conform to `{}`",
-                                    ctx.display_ty(bound_ty),
-                                    ctx.def_name(req_trait)
-                                ),
-                            ),
-                        );
+                        let error = Diagnostic::error(format!(
+                            "associated type `{assoc_name}` = `{}` in `impl {trait_name} for {}` does not satisfy bound `{}`",
+                            ctx.display_ty(bound_ty),
+                            ctx.display_ty(&target_ty),
+                            ctx.def_name(req_trait)
+                        ))
+                        .with_code("E0267");
+                        bag.emit(ctx.explain_missing(error, span, bound_ty, req_trait, &where_env));
                     }
                 }
             }

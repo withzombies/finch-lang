@@ -250,6 +250,21 @@ func describeAndCompare<T: Equatable & Debug>(_ a: T, _ b: T) -> String {
 }
 ```
 
+The error for a type that does not fit names the trait that is missing.
+**Reject** the call to `rating` below. `E0368` says that `Book` "does not
+conform to `Rated`: it has no `Titled`, which `Rated` needs". Each further
+step is a note:
+
+```finch,compile_fail
+trait Titled { func title() -> String }
+trait Rated: Titled { func stars() -> Int }
+
+func rating<T: Rated>(_ item: T) -> String { f"{item.title()} {item.stars()}" }
+
+struct Book {}
+func main() { print(rating(Book())) }
+```
+
 Generic `struct` and `enum` types work the same way:
 
 ```finch
