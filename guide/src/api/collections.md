@@ -1,6 +1,6 @@
 # collections
 
-Group, sort and transform collections or choose a queue or stack.
+Group, sort and transform collections or use a queue.
 
 `import collections` · [Read the guide](../stdlib/collections.md)
 

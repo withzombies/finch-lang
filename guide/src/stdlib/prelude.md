@@ -421,7 +421,6 @@ For `S: Iterable`, `S.Item` names the item type `S.Iter.Item`.
 | `ScalarView` (`s.scalars`) | `UnicodeScalar` | Unicode scalar values |
 | `Range<T>` / `ClosedRange<T>` of an integer type `T` | `T` | Ascending |
 | `Queue<T>`, `RingBuffer<T>` | `T` | First in, first out |
-| `Stack<T>` | `T` | Last in, first out |
 | `Stream<T>` | `T` | Stage-defined (see [`streams`](streams.md)) |
 
 ### `Drop`

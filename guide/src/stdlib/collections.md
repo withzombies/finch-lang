@@ -272,19 +272,21 @@ precondition(collections.count(iter, where: { code in code == 200 }) == 1)
 precondition(iter.next() == nil)
 ```
 
-### Additional Value Containers
+### Queues
 
-All four containers are immutable value `struct`s (`Send` when their type parameters are `Send`):
+`Queue<T>` is an immutable value `struct`, `Send` when `T` is. It conforms to `Sequence` with `QueueCursor<T>`:
 
-- **`Queue<T>`** (conforms to `Sequence` with `QueueCursor<T>`):
-  - Methods: `isEmpty() -> Bool`, `count() -> Int`.
-  - Functions: `emptyQueue<T>() -> Queue<T>`, `queueFrom<T>(_ items: [T]) -> Queue<T>`, `queuePeek<T>(_ queue: Queue<T>) -> T?`, `queueEnqueue<T>(_ queue: Queue<T>, _ item: T) -> Queue<T>`, `queueDequeue<T>(_ queue: Queue<T>) -> (Queue<T>, T?)`, `queueToArray<T>(_ queue: Queue<T>) -> [T]`.
-- **`Stack<T>`** (conforms to `Sequence` with `StackCursor<T>`):
-  - Methods: `isEmpty() -> Bool`, `count() -> Int`.
-  - Functions: `emptyStack<T>() -> Stack<T>`, `stackFrom<T>(_ items: [T]) -> Stack<T>`, `stackPush<T>(_ stack: Stack<T>, _ item: T) -> Stack<T>`, `stackPop<T>(_ stack: Stack<T>) -> (Stack<T>, T?)`, `stackPeek<T>(_ stack: Stack<T>) -> T?`, `stackToArray<T>(_ stack: Stack<T>) -> [T]`.
-- **`Counter<T: Hashable>`**:
-  - Methods: `isEmpty() -> Bool`, `uniqueCount() -> Int`, `total() -> Int`.
-  - Functions: `emptyCounter<T: Hashable>() -> Counter<T>`, `counterFrom<T: Hashable>(_ items: [T]) -> Counter<T>`, `counterIncrement<T: Hashable>(_ counter: Counter<T>, _ item: T, by delta: Int) -> Counter<T>`, `counterCount<T: Hashable>(_ counter: Counter<T>, for item: T) -> Int`, `counterKeys<T: Hashable>(_ counter: Counter<T>) -> [T]`, `counterMerging<T: Hashable>(_ lhs: Counter<T>, _ rhs: Counter<T>) -> Counter<T>`, `counterRemoving<T: Hashable>(_ counter: Counter<T>, _ item: T) -> Counter<T>`.
-- **`MultiMap<K: Hashable, V>`**:
-  - Methods: `isEmpty() -> Bool`, `keyCount() -> Int`, `totalCount() -> Int`.
-  - Functions: `emptyMultiMap<K: Hashable, V>() -> MultiMap<K, V>`, `multiMapInserting<K: Hashable, V>(_ map: MultiMap<K, V>, _ value: V, forKey key: K) -> MultiMap<K, V>`, `multiMapValues<K: Hashable, V>(_ map: MultiMap<K, V>, forKey key: K) -> [V]`, `multiMapContainsKey<K: Hashable, V>(_ map: MultiMap<K, V>, _ key: K) -> Bool`, `multiMapRemovingKey<K: Hashable, V>(_ map: MultiMap<K, V>, _ key: K) -> MultiMap<K, V>`.
+- Methods: `isEmpty() -> Bool`, `count() -> Int`.
+- Functions: `emptyQueue<T>() -> Queue<T>`, `queueFrom<T>(_ items: [T]) -> Queue<T>`, `queuePeek<T>(_ queue: Queue<T>) -> T?`, `queueEnqueue<T>(_ queue: Queue<T>, _ item: T) -> Queue<T>`, `queueDequeue<T>(_ queue: Queue<T>) -> (Queue<T>, T?)`, `queueToArray<T>(_ queue: Queue<T>) -> [T]`.
+
+For last in, first out use an array with `appending`, `last` and
+`removingLast`. To count, use `frequencies`, or `counts[key] = (counts[key] ?? 0) + 1`
+in a loop. To keep several values per key, use `groupBy` or a dictionary of arrays.
+
+```finch
+var open: [String] = []
+open = open.appending("outer").appending("inner")
+assert(open.last == .some("inner"))
+open = open.removingLast()
+assert(open == ["outer"])
+```

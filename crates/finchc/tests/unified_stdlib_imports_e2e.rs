@@ -79,7 +79,7 @@ func main() {{
     assert(parsed == 255 && formatted == "ff" && padded == "007" && rev == "hcnif")
     print(f"strings={{parsed}},{{formatted}},{{padded}},{{rev}}")
 
-    // 4. `collections`: Queue, Stack, Pair, Either, chunked, frequencies
+    // 4. `collections`: Queue, Pair, Either, chunked, frequencies
     let q0: collections.Queue<Int> = collections.emptyQueue()
     let q1 = collections.queueEnqueue(q0, 10)
     let q2 = queueEnqueue(q1, 20)

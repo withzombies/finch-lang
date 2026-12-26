@@ -318,26 +318,26 @@ func itemCode(_ item: String??) -> String {
 
 func containers(_ steps: String) -> String {
     var queue: Queue<String?> = collections.emptyQueue()
-    var stack: Stack<String?> = collections.emptyStack()
+    var stack: [String?] = []
     var savedQueue = queue
     var savedStack = stack
     var fifo = queue.iter()
-    var lifo = stack.iter()
+    var lifo = stack.reversed().iter()
     var log = ""
     for step in steps {
         if step == "-" {
             let (rest, first) = collections.queueDequeue(queue)
-            let (lower, top) = collections.stackPop(stack)
+            let top = stack.last
             queue = rest
-            stack = lower
+            stack = stack.removingLast()
             log += itemCode(first) + itemCode(top)
         } else if step == "?" {
-            log += itemCode(collections.queuePeek(queue)) + itemCode(collections.stackPeek(stack))
+            log += itemCode(collections.queuePeek(queue)) + itemCode(stack.last)
         } else if step == "[" {
             savedQueue = queue
             savedStack = stack
             fifo = queue.iter()
-            lifo = stack.iter()
+            lifo = stack.reversed().iter()
         } else if step == "]" {
             queue = savedQueue
             stack = savedStack
@@ -346,11 +346,11 @@ func containers(_ steps: String) -> String {
         } else {
             let item: String? = if step == "~" { nil } else { .some(step) }
             queue = collections.queueEnqueue(queue, item)
-            stack = collections.stackPush(stack, item)
+            stack = stack.appending(item)
         }
     }
     let front = collections.queueToArray(queue).map { x in x ?? "~" }.join("")
-    let back = collections.stackToArray(stack).map { x in x ?? "~" }.join("")
+    let back = stack.reversed().map { x in x ?? "~" }.join("")
     return f"{log}|{front}|{back}"
 }
 
