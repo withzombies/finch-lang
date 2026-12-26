@@ -6,20 +6,23 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-## RFC 0043: Join arrays with `+` and grow them with `+=`
+## RFC 0044: Collections with a purpose, beside small native ones
 
-The [proposal](0043-array-operators.md) makes `a + b` a new array and `a += b` the short form of `a = a + b`.
+The [proposal](0044-collections.md) adds types with named operations and removes four that nobody uses.
 
-- **123. Should arrays have `+` and `+=`, for two arrays of the same type only?** I recommend yes. One element is `items += [item]`, and it must cost no more than `appending(item)`.
-- **124. Should `appending(contentsOf:)` go when they are there?** I recommend yes, so that there is one spelling. `appending(item)` stays.
-- **125. Should the guide teach `items += [item]` to grow a variable by one element?** I recommend yes. The existing places can wait for other work on those files.
-- **127. Should `d[key, default: value]` read and update an entry, and replace `get(key, default:)`?** I recommend yes. `counts[word, default: 0] += 1` then names the entry once.
-- **128. Should `merging` take a closure that decides for keys in both?** I recommend yes, beside the form without one.
+- **129. Should `collections` get `DefaultDict`, `Deque` and `PriorityQueue`, with named operations?** I recommend yes, in that order.
+- **130. Should `Queue`, `Stack`, `Counter`, `MultiMap` and `mem.RingBuffer` go?** I recommend yes.
+- **131. Should `DefaultDict` stay without `[]`?** I recommend yes. `value(for:)` reads and `updating` changes.
+- **132. Should an `OrderedDict` wait until a program needs it?** I recommend yes.
+- **133. Should the array functions that `iter` and `collections` both have stay only in `collections`?** I recommend yes.
+- **134. Should sets get `filter`, and arrays `min()` and `max()`?** I recommend yes.
 
 ## Answered lately
+
+Questions 123 to 128 of [RFC 0043](0043-array-operators.md#unresolved-questions) were answered on 26 December 2026.
 
 Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questions) were all answered on 26 December 2026. Ryan confirmed the reading of answer 120 and the design for archives.
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
-The next free number is 129.
+The next free number is 135.
