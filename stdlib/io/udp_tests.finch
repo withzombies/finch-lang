@@ -301,7 +301,7 @@ func aBatchStaysWholeWhenItsReaderIsCancelled() {
     }
     let result = receiver.use { socket -> Result<Void, IOError> in
         let sender = UdpSocket.connect(address: socket.localAddress()?)?
-        for _ in 0..<rounds {
+        for round in 1...rounds {
             for _ in 0..<batch { sender.send([1])? }
             let stop = tasks.Cancellation()
             withScope { scope in
@@ -311,11 +311,12 @@ func aBatchStaysWholeWhenItsReaderIsCancelled() {
                     return .ok(())
                 }
             }
-        }
-        while got.read() < rounds * batch {
-            let rest = tasks.withTimeout(time.Duration.seconds(5)) { socket.receive(upTo: 64) }
-            guard case let .ok(packets) = rest else { return .err(.closed) }
-            _ = got.add(packets.count)
+            // Read the rest now. Many cancelled rounds would fill the buffer of the socket.
+            while got.read() < round * batch {
+                let rest = tasks.withTimeout(time.Duration.seconds(5)) { socket.receive(upTo: 64) }
+                guard case let .ok(packets) = rest else { return .err(.closed) }
+                _ = got.add(packets.count)
+            }
         }
         return .ok(())
     }
