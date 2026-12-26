@@ -431,7 +431,10 @@ change is saved. A load must not ask for its own key.
 - `db.withRows(text, params: []) { rows in ... }` reads a large result one row at a
   time. Each item is a `Result`, so write `let row = row?`. `rows.tryParMapOrdered`
   uses every core. The block holds the connection: a second statement on it, or on
-  its pool, returns `.busy`. On a pool it only reads, so write in `withTransaction`.
+  its pool, returns `.busy`.
+- `query` and `withRows` only read. Use `execute` to write, and `executeReturning` for
+  `INSERT ... RETURNING`: `(db.executeReturning(text, params: p)?).one { row in ... }`. A function
+  that only reads takes `DB: sql.SqlReader`, one that writes takes `DB: sql.SqlExecutor`.
 - `sql.withTransaction` commits when its block returns `.ok` and rolls back
   after an error.
 - Write `scoped { ... } onExit: { ... }` only for cleanup that no library

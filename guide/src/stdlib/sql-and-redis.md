@@ -17,7 +17,7 @@ func main() -> Result<Void, redis.RedisError> {
 }
 ```
 
-Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented identically by **`sqlite`** (native `libsqlite3`), **`postgres`** (pure-Finch PostgreSQL v3.0 wire protocol with SCRAM-SHA-256 & STARTTLS), **`mysql`** (pure-Finch MySQL v10 prepared binary protocol with `caching_sha2_password` & `CLIENT_SSL` STARTTLS), and **`MockSqlDb`**—alongside a pure-Finch RESP2/RESP3 **`redis`** client and `KvStore` trait. PostgreSQL, MySQL and Redis can connect directly, through a SOCKS5 or HTTP `CONNECT` proxy, or in memory for tests. All of them share connections between tasks by the same rules, which come from one module. To add a client for another server, read [Writing a driver](writing-a-driver.md).
+Finch provides two **database-agnostic traits** (`sql`), `SqlReader` for code that only reads and `SqlExecutor` for code that also writes. They are implemented identically by **`sqlite`** (native `libsqlite3`), **`postgres`** (pure-Finch PostgreSQL v3.0 wire protocol with SCRAM-SHA-256 & STARTTLS), **`mysql`** (pure-Finch MySQL v10 prepared binary protocol with `caching_sha2_password` & `CLIENT_SSL` STARTTLS), and **`MockSqlDb`**—alongside a pure-Finch RESP2/RESP3 **`redis`** client and `KvStore` trait. PostgreSQL, MySQL and Redis can connect directly, through a SOCKS5 or HTTP `CONNECT` proxy, or in memory for tests. All of them share connections between tasks by the same rules, which come from one module. To add a client for another server, read [Writing a driver](writing-a-driver.md).
 
 ---
 
@@ -25,12 +25,14 @@ Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented
 
 | API | Description |
 | :--- | :--- |
-| `SqlExecutor` | Core trait implemented by `SqliteDb`, `SqlitePool`, `PostgresConn`, `PostgresPool`, `MySqlConn`, `MySqlPool`, and `MockSqlDb`. |
+| `SqlReader` | `query` and `withRows`. Every connection and pool implements it, also those that can only read. See [Code that only reads](#code-that-only-reads). |
+| `SqlExecutor` | A `SqlReader` that also has `execute`, `executeReturning` and transactions. Implemented by `SqliteDb`, `SqlitePool`, `PostgresConn`, `PostgresPool`, `MySqlConn`, `MySqlPool`, and `MockSqlDb`. |
 | `SqlPool<D>`, `SqlDriver` | The pool behind `PostgresPool` and `MySqlPool`, and what a driver tells it. See [Writing a driver](writing-a-driver.md#drivers-for-sql). |
 | `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError`, `Violation` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.server`, `.connection`). |
 | `SqlDialect` & `rewritePlaceholders` | Quote- and comment-aware placeholder rewriting between `$1, $2` and `?` across PostgreSQL, MySQL, and SQLite. |
 | `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
-| `sql.queryAll`, `sql.queryOne`, `sql.queryOptional`, `sql.withTransaction` | Generic helpers that work unchanged on any `DB: sql.SqlExecutor` (automatically pinning a single pool connection across transactions). |
+| `sql.queryAll`, `sql.queryOne`, `sql.queryOptional` | Generic helpers that read and decode rows from any `DB: sql.SqlReader`. |
+| `sql.withTransaction`, `sql.withRollback` | Run a block on one connection of any `DB: sql.SqlExecutor`. |
 | `withRows`, `sql.SqlRows` | Reads the rows while the database sends them. See [Read rows one at a time](#read-rows-one-at-a-time). |
 | `sql.decodeRow`, `SqlRow.decode()`, `sql.queryOneDecoded`, `sql.queryAllDecoded` | Synthesized `Decode` row mapping: matches exact column names first, then `camelCase` → `snake_case` (plus case-insensitive fallback), and accepts both SQL `Bool` and the integers `0` and `1` for `Bool` fields (any other number is an error, as in `row.bool`), mapping `NULL` to `nil` for optionals and honoring declared field defaults. |
 | `connections.WireDialer`, `WireTlsPolicy` | How a driver reaches its server: `tcp`, `memory`, `socks5`, `httpConnect`, `withTls`. |
@@ -49,7 +51,7 @@ func decodeUser(_ row: sql.SqlRow) -> Result<User, sql.SqlError> {
     return .ok(User(id: id, name: name))
 }
 
-func findUser<DB: sql.SqlExecutor>(_ db: DB, id: Int) -> Result<User?, sql.SqlError> {
+func findUser<DB: sql.SqlReader>(_ db: DB, id: Int) -> Result<User?, sql.SqlError> {
     return sql.queryOptional(
         db,
         "SELECT id, name FROM users WHERE id = $1",
@@ -59,6 +61,81 @@ func findUser<DB: sql.SqlExecutor>(_ db: DB, id: Int) -> Result<User?, sql.SqlEr
 }
 ```
 
+### Code that only reads
+
+Ask for a `sql.SqlReader` if your function only reads. It then takes every connection, pool and
+transaction, and also a pool that cannot write:
+
+```finch
+import path
+import sql
+import sqlite
+import tempfile
+
+func names<DB: sql.SqlReader>(_ db: DB) -> Result<[String], sql.SqlError> {
+    sql.queryAll(db, "SELECT name FROM birds ORDER BY name") { row in row.text("name") }
+}
+
+func show(_ file: String) -> Result<Void, sql.SqlError> {
+    let db = sqlite.open(file)?
+    _ = db.execBatch("CREATE TABLE birds (name TEXT)")?
+    let added = (db.executeReturning("INSERT INTO birds VALUES (?) RETURNING name", params: [.text("wren")])?)
+        .one { row in row.text("name") }
+    precondition(added == .ok("wren") && names(db) == .ok(["wren"]))
+
+    let readers = sqlite.SqlitePool.openReadOnly(path: file, maxConnections: 4)?
+    precondition(names(readers) == .ok(["wren"]))
+    // SQLite looks at the statement before it runs.
+    precondition(readers.query("DELETE FROM birds", params: []) == .err(sql.onlyReads()))
+    readers.close()
+    return .ok(())
+}
+
+func main() {
+    let shown = tempfile.withTempDir { folder in .ok(show(path.join(folder.path(), "birds.db"))) }
+    precondition(shown == .ok(.ok(())))
+}
+```
+
+A pool for reading is a `sql.SqlReader` and no `sql.SqlExecutor`.
+`postgres.PostgresReadPool.create` and `mysql.MySqlReadPool.create` open one for a server, for
+example for a replica. **Reject** a call that would write to it:
+
+```finch,compile_fail
+import postgres
+import sql
+
+func forget(_ pool: postgres.PostgresReadPool) -> Result<Void, sql.SqlError> {
+    // error[E0368]: the pool does not implement `SqlExecutor`
+    sql.exec(pool, "DELETE FROM birds").map { _ in () }
+}
+```
+
+Use `execute` for a statement that writes, and `executeReturning` if it also answers with rows,
+such as `INSERT ... RETURNING`. Both exist only on a `SqlExecutor`. The text of a statement is not
+checked by the compiler, so this is what happens if you send a write through a call that reads:
+
+| | `query` | `withRows` |
+| --- | --- | --- |
+| **SQLite**, everywhere | refused | refused |
+| **PostgreSQL and MySQL**, a read pool | refused | refused |
+| **PostgreSQL and MySQL**, an ordinary pool | **the write happens** | refused |
+| **PostgreSQL and MySQL**, a connection or a transaction | **the write happens** | **the write happens** |
+
+A refused statement changes nothing and returns `.err(sql.onlyReads())`. SQLite knows this from the
+prepared statement. A server would need another round trip for each `query`, so the driver leaves
+that to you. The connections of a read pool ask the server for it once, when they open. A
+statement such as `SET` can take that back. To run SQL that you do not trust, use an account
+that has no right to write.
+
+SQLite counts some statements as writes that you may not expect: `PRAGMA journal_mode`, even without
+a value, `PRAGMA wal_checkpoint`, `PRAGMA user_version = 5`, `CREATE TEMP TABLE` and `EXPLAIN` of a
+write. Send those with `executeReturning`. A function of your own that you call in a
+`SELECT` on a server can also write. PostgreSQL refuses that where the table says *refused*.
+
+A read pool has no transactions. If several queries must see the same state, use
+`sql.withTransaction` on an ordinary pool.
+
 ### Batched Execution & Synthesized `Decode`
 
 Instead of writing manual `decodeRow` closures for every query, derive `Decode` on your struct and use `sql.decodeRow`, `row.decode()`, `sql.queryOneDecoded`, or `sql.queryAllDecoded`. Pair them with `sql.execBatch` (or `sql.execBatchTransactional`, which wraps the batch in `sql.withTransaction` and rolls back on failure):
@@ -67,8 +144,8 @@ Instead of writing manual `decodeRow` closures for every query, derive `Decode` 
 pub func execBatch<DB: SqlExecutor>(_ db: DB, _ query: String, batch paramsList: [[SqlValue]]) -> Result<Int, SqlError>
 pub func execBatchTransactional<DB: SqlExecutor>(_ db: DB, _ query: String, batch paramsList: [[SqlValue]]) -> Result<Int, SqlError>
 pub func decodeRow<T: Decode>(_ row: SqlRow) -> Result<T, SqlError>
-pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(_ db: DB, _ query: String, params: [SqlValue] = []) -> Result<T, SqlError>
-pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(_ db: DB, _ query: String, params: [SqlValue] = []) -> Result<[T], SqlError>
+pub func queryOneDecoded<T: Decode, DB: SqlReader>(_ db: DB, _ query: String, params: [SqlValue] = []) -> Result<T, SqlError>
+pub func queryAllDecoded<T: Decode, DB: SqlReader>(_ db: DB, _ query: String, params: [SqlValue] = []) -> Result<[T], SqlError>
 ```
 
 ```finch
@@ -222,7 +299,7 @@ func label(_ row: sql.SqlRow) -> Result<String, sql.SqlError> {
     .ok(f"{row.text("name")?}: {row.int("weight")?} g")
 }
 
-func labels<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
+func labels<DB: sql.SqlReader>(_ db: DB) -> Result<[String], sql.SqlError> {
     db.withRows("SELECT name, weight FROM birds ORDER BY weight", params: []) { rows in
         var all: [String] = []
         for text in rows.tryParMapOrdered(label) { all = all.appending(text?) }
@@ -253,7 +330,7 @@ enum ExportError: Equatable, Debug {
     case tooHeavy(String)
 }
 
-func check<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, ExportError> {
+func check<DB: sql.SqlReader>(_ db: DB) -> Result<Int, ExportError> {
     db.withRows("SELECT name, weight FROM birds", params: [], mapError: { e in ExportError.database(e) }) { rows in
         var count = 0
         for bird in rows.tryMap({ row in .ok((row.text("name")?, row.int("weight")?)) }) {
@@ -290,11 +367,11 @@ connection, and with it such a database. Use a file for data that has to stay.
 
 #### Statements that write
 
-On a pool `withRows` only reads. A statement that writes, such as `INSERT ... RETURNING`,
-changes nothing and returns `.err(.transaction(...))`. Use `sql.withTransaction` and call
-`withRows` on its argument. All changes are then made, even if the block stops early. A
-connection of your own allows writes too. If the database cannot store them at the end, the
-call returns that error instead of the result of the block.
+`withRows` is for reading. SQLite and every pool refuse a statement that writes, and it changes
+nothing. Use `executeReturning`, which collects the rows. A PostgreSQL or MySQL connection
+does not refuse it, and neither does a transaction there. That is useful for one case, more returned
+rows than fit into memory. All changes are then made, even if the block stops early. If the
+database cannot store them at the end, the call returns that error instead of the result of the block.
 
 #### If the block stops early
 
@@ -337,9 +414,9 @@ password and works without TLS too.
 
 | Module | Key Types | Highlights |
 | :--- | :--- | :--- |
-| `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, `execBatch`. Every connection checks foreign keys and waits up to five seconds for a lock. File pools also use WAL mode. Opening fails if these cannot be set. Also top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |
-| `import postgres` | `PostgresConfig`, `PostgresConn`, `PostgresPool` (`Send`) | PostgreSQL v3.0 wire protocol, 8-byte `SSLRequest` STARTTLS, RFC 5802/7677 `SCRAM-SHA-256`, pipelined Extended Query, SQLSTATE classification, SOCKS5 & HTTP `CONNECT` proxy support. |
-| `import mysql` | `MySqlConfig`, `MySqlConn`, `MySqlPool` (`Send`) | MySQL v10 binary protocol, `CLIENT_SSL` STARTTLS, `caching_sha2_password` & `mysql_native_password`, prepared binary statements (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`), `$1` -> `?` rewriting, SOCKS5 & HTTP `CONNECT` proxy support. |
+| `import sqlite` | `SqliteDb`, `SqliteReader`, `SqlitePool`, `SqliteReadPool` (`Send`) | Native `libsqlite3`, `execBatch`. Every connection checks foreign keys and waits up to five seconds for a lock. File pools also use WAL mode. Opening fails if these cannot be set. Also top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |
+| `import postgres` | `PostgresConfig`, `PostgresConn`, `PostgresPool`, `PostgresReadPool` (`Send`) | PostgreSQL v3.0 wire protocol, 8-byte `SSLRequest` STARTTLS, RFC 5802/7677 `SCRAM-SHA-256`, pipelined Extended Query, SQLSTATE classification, SOCKS5 & HTTP `CONNECT` proxy support. |
+| `import mysql` | `MySqlConfig`, `MySqlConn`, `MySqlPool`, `MySqlReadPool` (`Send`) | MySQL v10 binary protocol, `CLIENT_SSL` STARTTLS, `caching_sha2_password` & `mysql_native_password`, prepared binary statements (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`), `$1` -> `?` rewriting, SOCKS5 & HTTP `CONNECT` proxy support. |
 
 Pass a bare host and a separate port to `PostgresConfig.connect` and
 `MySqlConfig.connect`. With `host: "2001:db8::7"` and `port: 5432`,
@@ -717,7 +794,7 @@ func addBird<DB: sql.SqlExecutor>(_ db: DB, _ name: String) -> Result<Void, sql.
     }
 }
 
-func count<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
+func count<DB: sql.SqlReader>(_ db: DB) -> Result<Int, sql.SqlError> {
     sql.queryOne(db, "SELECT count(*) AS n FROM birds") { row in row.int("n") }
 }
 
@@ -850,7 +927,8 @@ on in the meantime and see the last committed state.
 `sql.withTransaction` on a pool takes the write lock at the start, with `BEGIN
 IMMEDIATE`. A transaction can therefore read a value and then change it, and
 other writers of the pool wait instead of failing. A transaction that only reads
-waits with them. Use `SqlitePool.openReadOnly` for those. Keep slow work, such as
+waits with them. For single queries use the pool itself, which never waits for a writer, or
+`SqlitePool.openReadOnly`. Keep slow work, such as
 an HTTP request, outside the block.
 
 Another pool or process can have the lock too. A write then keeps trying for up to
@@ -910,7 +988,7 @@ func main() -> Result<Void, sql.SqlError> {
     let see = "INSERT INTO birds (name, seen) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET seen = seen + 1"
     precondition((sql.exec(db, see, params: [.text("wren")])?).lastInsertId == .some(1))
     precondition((sql.exec(db, see, params: [.text("wren")])?).lastInsertId.isNone)
-    let id = sql.queryOne(db, see + " RETURNING id", params: [.text("wren")]) { row in row.int("id") }?
+    let id = (db.executeReturning(see + " RETURNING id", params: [.text("wren")])?).one { row in row.int("id") }?
     precondition(id == 1)
     return .ok(())
 }
@@ -943,7 +1021,7 @@ In a pool, do this with one connection of your own from `sqlite.open`.
 
 ### One SQLite statement or a batch
 
-Use `db.execute`, `db.query` or `db.runQuery` for a single statement.
+Use `db.execute`, `db.executeReturning` or `db.query` for a single statement.
 Bind values through `params:`. To run several statements of your own
 without parameters, use `db.execBatch`. Add a transaction if the batch
 must succeed or fail as a unit.

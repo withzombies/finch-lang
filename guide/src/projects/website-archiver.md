@@ -228,11 +228,10 @@ Three trait bounds describe the I/O operations it needs.
 | `FS: fs.FileSystem & fs.RootOpener` | `OsFs` opens a real output directory. | `MemFs` keeps the archive in memory. |
 | `DB: sql.SqlExecutor` | `SqliteDb` writes to `manifest.sqlite`. | `sqlite.inMemory()` runs SQLite in memory. `MockSqlDb` checks individual queries. |
 
-Why is there no `Send` bound on `DB`? Only the loop in
-`CrawlContext.crawl` calls `store.insertBatch`. Workers share the
-`CrawlContext`, which contains an HTTP client and an open `fs.Root`.
-The `ManifestStore<DB>` stays with the calling task. This lets the same
-code accept a shareable `SqliteDb` or a task-local `MockSqlDb`.
+Why is there no `Send` bound on `DB`? Every `sql.SqlReader` is `Send`, and a
+`sql.SqlExecutor` is one too. Here only the loop in `CrawlContext.crawl` calls
+`store.insertBatch`. Workers share the `CrawlContext`, which contains an HTTP
+client and an open `fs.Root`.
 
 The CLI uses the green-thread HTTP client with a user agent and bounded retries.
 Each request can return its headers before the body finishes downloading.

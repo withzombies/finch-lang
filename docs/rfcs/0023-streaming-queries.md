@@ -194,6 +194,11 @@ made even if the block stops early.
 The reason is that an early stop on a pool may close the connection. On
 PostgreSQL that would undo a write that the block had already seen.
 
+> **Changed later:** the split of `SqlExecutor` into `SqlReader` and `SqlExecutor` made
+> `withRows` a call that reads. SQLite now refuses a write in every `withRows` and `query`, also in
+> a transaction. `executeReturning` runs a statement that writes and answers with rows. The
+> [guide](../../guide/src/stdlib/sql-and-redis.md#code-that-only-reads) has the rules.
+
 ## Reference-level explanation
 
 ### The API
@@ -247,11 +252,10 @@ other stream methods. The names `tryParMap` and `tryParMapOrdered` are those of
 
 An implementation writes the two methods with `mapError:`. The short forms only
 forward to them. `withTransaction` gets the same pair. There is no default that
-calls `query`: it would hide the memory cost. An old implementation compiles, and its
-`withRows` and `pinned` return an error that names the missing method. The first version of
-this RFC wanted a compile error (`E0274`). But the compiler must assume that a trait method
-without a default body keeps its closure. A block could then no longer use the `Scope` of a
-`withScope` around it (`E0420`), which programs do in `withTransaction` today.
+calls `query`: it would hide the memory cost. An implementation without them does not
+compile (`E0274`). At first both had a default that returned an error, because the compiler
+assumed that a trait method without a body keeps its closure, and refused the `Scope` of a
+`withScope` around the block (`E0420`). It now looks at the implementations.
 
 Neither method works through `any SqlExecutor`. Finch rejects a generic
 method on an erased value (`E0277`). `withTransaction` has the same limit.
@@ -463,7 +467,7 @@ Nothing new. The design uses two rules that landed in December 2026:
 ## Drawbacks
 
 - Every outside `SqlExecutor` must implement `withRows` and `pinned` with `mapError:`, and
-  every `SqlDriver` its `withRows(on:)`. Without them, transactions and rows return an error.
+  every `SqlDriver` its `withRows(on:)`. Without them the program does not compile.
 - A connection is busy for as long as the block runs. That can exhaust a pool
   or keep a WAL file large. A mistake can still hang until a deadline.
 - An early stop outside a pool or in a transaction reads the whole result. Use

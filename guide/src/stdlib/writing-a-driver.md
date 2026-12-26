@@ -483,13 +483,19 @@ func main() {
 
 ## Drivers for SQL
 
-If your server speaks SQL, implement `sql.SqlExecutor` for the connection, with `hold` in
-its `pinned`, and `sql.SqlDriver` for the server. `sql.SqlPool` is then the whole pool. It
-runs statements and `sql.withTransaction`. The PostgreSQL driver names its pool like this:
+If your server speaks SQL, implement `sql.SqlReader` and `sql.SqlExecutor` for the connection,
+with `hold` in its `pinned`, and `sql.SqlDriver` for the server. `sql.SqlPool` is then the whole pool. It
+runs statements and `sql.withTransaction`. `sql.ReadOnlyServer` makes a pool that only reads from
+the same driver. The PostgreSQL driver names its pools like this:
 
 ```finch,ignore
 pub typealias PostgresPool = sql.SqlPool<PostgresServer>
+pub typealias PostgresReadPool = sql.SqlPool<sql.ReadOnlyServer<PostgresServer>>
 ```
+
+`SqlDriver.create` receives `readOnly: true` for the second one. Ask the server in `open` to
+refuse every change of this session, and return its error if it says no. Return
+`sql.onlyReads()` when the server then refuses a write.
 
 [stdlib/postgres/pool.finch](https://github.com/withzombies/finch-lang/blob/main/stdlib/postgres/pool.finch)
 is the rest of that file. Use `sql.SqlError` as the error type.
@@ -585,9 +591,9 @@ call must then find the same message again. So take a message only when it has a
 with `stream.waitForMore(until:)` and `stream.consume`, and send nothing in `next`.
 `finish` runs in the task of the block, and may send.
 
-`sql.RowSession` says how long the connection lives. It is `.kept` for `SqlExecutor.withRows`
+`sql.RowSession` says how long the connection lives. It is `.kept` for `SqlReader.withRows`
 on a connection. A pool calls `SqlDriver.withRows(on:)`, which passes `.once`. Run the statement
-there in a transaction that only reads, and return `sql.writesNeedTransaction()` if the server
+there in a transaction that only reads, and return `sql.onlyReads()` if the server
 refuses a write. `skipRows` then stops after 1 MiB. If it returns `false`, close the connection.
 
 A database can end a transaction by itself. If later statements were sent anyway, it would
@@ -607,6 +613,5 @@ depth it would send `BEGIN` inside a transaction, and without the commit of the 
 report success for work that the database has thrown away.
 
 An executor must implement `withRows` and `pinned` with `mapError:`. The short forms forward to
-them. Without your implementation both return an error, because reading everything first or
-changing the connection in a transaction would surprise the caller. In `pinned`,
-`sql.blockResult` carries an error of the block's own type past `Link.hold`.
+them. Neither has a default, because reading everything first or changing the connection in a
+transaction would surprise the caller. In `pinned`, `sql.blockResult` carries an error of the block's own type past `Link.hold`.

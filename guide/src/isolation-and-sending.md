@@ -522,7 +522,6 @@ reason. A type that contains one of them stays on one task too.
 | `Scope`, `http.BodyReader`, `http.ResponseStream` | They are valid only in the block that lends them. | Open a scope or send a request in each task. Give the pieces of a body to other tasks. |
 | `iter.PullIterable`, `ranges.View`, `ranges.ReversibleView`, `http.UpgradeReply`, `http.Intake`, `http.Answer`, `http.AnswerBody` | Their callbacks may use captured variables. | Call `toArray()` on a view and share the array. The server runs an upgrade, an intake and an answer on the task of its connection. Share the `Response` from `answer.whole()`. |
 | `tls.TlsStream`, `websocket.Connection` | One task owns the connection and its input. | Write from other tasks through `writer()` or `sender()`, or share a `tls.TlsConnection`. |
-| `sql.MockSqlDb` | It records calls in order without a lock. | Use one mock in each task. |
 
 ## Reading compiler isolation diagnostics
 
