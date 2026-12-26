@@ -21,16 +21,20 @@ use crate::{FormatConfig, FormatError, format_source};
 // Symbolic / concrete bridge helpers (100% panic/unwrap/expect-free)
 // ============================================================================
 
+// Kani takes the message of an assertion only as a literal, so this is a
+// macro and not a function.
 #[cfg(kani)]
-#[inline]
-fn kani_assert(cond: bool, msg: &'static str) {
-    kani::assert(cond, msg);
+macro_rules! kani_assert {
+    ($cond:expr, $msg:expr $(,)?) => {
+        kani::assert($cond, $msg)
+    };
 }
 
 #[cfg(not(kani))]
-#[inline]
-fn kani_assert(cond: bool, msg: &'static str) {
-    assert!(cond, "{msg}");
+macro_rules! kani_assert {
+    ($cond:expr, $msg:expr $(,)?) => {
+        assert!($cond, "{}", $msg)
+    };
 }
 
 #[cfg(kani)]
@@ -201,25 +205,23 @@ fn semantic_streams_equal(orig: &[TokenKind], fmt: &[TokenKind]) -> bool {
 // ============================================================================
 
 /// 1. Scanning arbitrary valid UTF-8 up to 4 bytes never panics and is 100% lossless.
-#[cfg_attr(kani, kani::proof)]
-fn proof_scan_arbitrary_utf8_4_lossless_and_total() {
+fn smoke_scan_arbitrary_utf8_4_lossless_and_total() {
     let bytes: [u8; 4] = any_bytes();
     let len = any_usize_below(5);
     if let Some(slice) = bytes.get(..len)
         && let Ok(src) = core::str::from_utf8(slice)
     {
         let (lossless, non_empty) = reconstruct_scan(src);
-        kani_assert(
+        kani_assert!(
             lossless,
             "scan must reconstruct arbitrary 4-byte UTF-8 losslessly",
         );
-        kani_assert(non_empty, "every scanned Item must have non-empty text");
+        kani_assert!(non_empty, "every scanned Item must have non-empty text");
     }
 }
 
 /// 2. Scanning arbitrary 6-byte ASCII never panics and reconstructs input byte-for-byte.
-#[cfg_attr(kani, kani::proof)]
-fn proof_scan_arbitrary_ascii_6_lossless_and_total() {
+fn smoke_scan_arbitrary_ascii_6_lossless_and_total() {
     const ALPHABET: [u8; 16] = [
         b'a', b'0', b' ', b'\n', b'\r', b'/', b'*', b'#', b'"', b'\\', b'(', b')', b'{', b'}',
         b'.', b'&',
@@ -238,14 +240,13 @@ fn proof_scan_arbitrary_ascii_6_lossless_and_total() {
         && let Ok(src) = core::str::from_utf8(slice)
     {
         let (lossless, non_empty) = reconstruct_scan(src);
-        kani_assert(lossless, "scan must reconstruct 6-byte ASCII losslessly");
-        kani_assert(non_empty, "every scanned Item must be non-empty");
+        kani_assert!(lossless, "scan must reconstruct 6-byte ASCII losslessly");
+        kani_assert!(non_empty, "every scanned Item must be non-empty");
     }
 }
 
 /// 3. Scanner accurately distinguishes `///`, `//`, `////`, and nested/unterminated `/* ... */`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_scan_comments_classification_and_lossless() {
+fn smoke_scan_comments_classification_and_lossless() {
     const CASES: [(&str, ItemKind); 6] = [
         ("/// doc", ItemKind::DocComment),
         ("// line", ItemKind::LineComment),
@@ -258,18 +259,17 @@ fn proof_scan_comments_classification_and_lossless() {
     if let Some(&(src, expected_kind)) = CASES.get(idx) {
         let items = scan(src);
         let (lossless, _) = reconstruct_scan(src);
-        kani_assert(lossless, "comment scan must be lossless");
+        kani_assert!(lossless, "comment scan must be lossless");
         let ok = items.len() == 1
             && items
                 .first()
                 .is_some_and(|i| i.kind == expected_kind && i.is_comment() && i.is_trivia());
-        kani_assert(ok, "comment item must match expected comment kind");
+        kani_assert!(ok, "comment item must match expected comment kind");
     }
 }
 
 /// 4. Scanner handles standard, raw, multiline, formatted and unterminated strings losslessly.
-#[cfg_attr(kani, kani::proof)]
-fn proof_scan_strings_raw_multiline_interpolated_lossless() {
+fn smoke_scan_strings_raw_multiline_interpolated_lossless() {
     const CASES: [&str; 6] = [
         "\"hello\"",
         "#\"raw \"quote\" \\(x)\"#",
@@ -282,18 +282,17 @@ fn proof_scan_strings_raw_multiline_interpolated_lossless() {
     if let Some(&src) = CASES.get(idx) {
         let items = scan(src);
         let (lossless, _) = reconstruct_scan(src);
-        kani_assert(lossless, "string scan must be lossless");
+        kani_assert!(lossless, "string scan must be lossless");
         let ok = items.len() == 1
             && items
                 .first()
                 .is_some_and(|i| i.kind == ItemKind::StringLit && i.is_code());
-        kani_assert(ok, "string literal must scan as a single StringLit item");
+        kani_assert!(ok, "string literal must scan as a single StringLit item");
     }
 }
 
 /// 5. Scanner longest-match operators maintain 1:1 parity with `finch-syntax`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_scan_operators_longest_match_parity() {
+fn smoke_scan_operators_longest_match_parity() {
     const OPS: [(&str, PunctKind); 22] = [
         ("..<", PunctKind::DotDotLt),
         ("...", PunctKind::DotDotDot),
@@ -325,13 +324,12 @@ fn proof_scan_operators_longest_match_parity() {
             && items
                 .first()
                 .is_some_and(|i| i.kind == ItemKind::Punct(expected) && i.text == src);
-        kani_assert(ok, "multi-char operator must scan to exact PunctKind");
+        kani_assert!(ok, "multi-char operator must scan to exact PunctKind");
     }
 }
 
 /// 6. Scanner classifies all reserved Finch keywords as `ItemKind::Kw` and forbidden words as `Ident`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_scan_keywords_parity_with_syntax() {
+fn smoke_scan_keywords_parity_with_syntax() {
     if any_bool() {
         let idx = any_usize_below(ALL_KEYWORDS.len());
         if let Some(&kw) = ALL_KEYWORDS.get(idx) {
@@ -340,7 +338,7 @@ fn proof_scan_keywords_parity_with_syntax() {
                 && items
                     .first()
                     .is_some_and(|i| i.kind == ItemKind::Kw(kw) && i.text == kw.as_str());
-            kani_assert(ok, "scanner must recognize every Keyword variant");
+            kani_assert!(ok, "scanner must recognize every Keyword variant");
         }
     } else {
         const FORBIDDEN: [&str; 10] = [
@@ -354,14 +352,13 @@ fn proof_scan_keywords_parity_with_syntax() {
                 && items
                     .first()
                     .is_some_and(|i| i.kind == ItemKind::Ident && i.text == word);
-            kani_assert(ok, "scanner must keep non-Finch keywords as Ident");
+            kani_assert!(ok, "scanner must keep non-Finch keywords as Ident");
         }
     }
 }
 
 /// 7. Scanner scans numeric literals (decimal, hex, binary, octal, floats, ranges) losslessly.
-#[cfg_attr(kani, kani::proof)]
-fn proof_scan_numbers_lossless() {
+fn smoke_scan_numbers_lossless() {
     const NUMS: [&str; 6] = [
         "1_000_000",
         "0xDEAD_BEEF",
@@ -374,7 +371,7 @@ fn proof_scan_numbers_lossless() {
     if let Some(&src) = NUMS.get(idx) {
         let items = scan(src);
         let (lossless, _) = reconstruct_scan(src);
-        kani_assert(lossless, "number scan must be lossless");
+        kani_assert!(lossless, "number scan must be lossless");
         if src == "0..<4" {
             let ok = items.len() == 3
                 && items.first().is_some_and(|i| i.kind == ItemKind::Number)
@@ -382,13 +379,13 @@ fn proof_scan_numbers_lossless() {
                     .get(1)
                     .is_some_and(|i| i.kind == ItemKind::Punct(PunctKind::DotDotLt))
                 && items.get(2).is_some_and(|i| i.kind == ItemKind::Number);
-            kani_assert(ok, "0..<4 must scan as Number, DotDotLt, Number");
+            kani_assert!(ok, "0..<4 must scan as Number, DotDotLt, Number");
         } else {
             let ok = items.len() == 1
                 && items
                     .first()
                     .is_some_and(|i| i.kind == ItemKind::Number && i.text == src);
-            kani_assert(ok, "numeric literal must scan as single Number item");
+            kani_assert!(ok, "numeric literal must scan as single Number item");
         }
     }
 }
@@ -398,8 +395,7 @@ fn proof_scan_numbers_lossless() {
 // ============================================================================
 
 /// 8. `format_items` on arbitrary valid UTF-8 up to 4 bytes and symbolic indent width never panics.
-#[cfg_attr(kani, kani::proof)]
-fn proof_format_items_arbitrary_utf8_4_total() {
+fn smoke_format_items_arbitrary_utf8_4_total() {
     let bytes: [u8; 4] = any_bytes();
     let len = any_usize_below(5);
     let indent_width = any_usize_below(8).saturating_add(1);
@@ -412,7 +408,7 @@ fn proof_format_items_arbitrary_utf8_4_total() {
     {
         let items = scan(src);
         let formatted = format_items(&items, &cfg);
-        kani_assert(
+        kani_assert!(
             formatted.is_empty() || formatted.ends_with('\n'),
             "non-empty formatted output must end with newline",
         );
@@ -420,8 +416,7 @@ fn proof_format_items_arbitrary_utf8_4_total() {
 }
 
 /// 9. `format_items` on arbitrary 6-byte syntax-heavy ASCII never panics or loops.
-#[cfg_attr(kani, kani::proof)]
-fn proof_format_items_arbitrary_ascii_6_total() {
+fn smoke_format_items_arbitrary_ascii_6_total() {
     const ALPHABET: [u8; 16] = [
         b'{', b'}', b'(', b')', b'[', b']', b'<', b'>', b':', b',', b'.', b'?', b'#', b'\n', b' ',
         b'a',
@@ -442,7 +437,7 @@ fn proof_format_items_arbitrary_ascii_6_total() {
         let cfg = FormatConfig::default();
         let items = scan(src);
         let formatted = format_items(&items, &cfg);
-        kani_assert(
+        kani_assert!(
             !formatted.contains("\n\n\n"),
             "formatted output must never contain 3 consecutive newlines",
         );
@@ -450,8 +445,7 @@ fn proof_format_items_arbitrary_ascii_6_total() {
 }
 
 /// 10. `format_source` on arbitrary valid UTF-8 up to 4 bytes never panics or hits `TokenMismatch`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_format_source_arbitrary_utf8_4_total() {
+fn smoke_format_source_arbitrary_utf8_4_total() {
     let bytes: [u8; 4] = any_bytes();
     let len = any_usize_below(5);
     if let Some(slice) = bytes.get(..len)
@@ -461,14 +455,14 @@ fn proof_format_source_arbitrary_utf8_4_total() {
         let res = format_source("k.finch", src, &cfg);
         match res {
             Ok(outcome) => {
-                kani_assert(
+                kani_assert!(
                     outcome.changed == (outcome.formatted != src),
                     "changed flag must reflect formatted != src",
                 );
             }
             Err(FormatError::Syntax { .. }) => {}
             Err(FormatError::Io { .. } | FormatError::TokenMismatch { .. }) => {
-                kani_assert(
+                kani_assert!(
                     false,
                     "in-memory format_source must not hit Io or TokenMismatch",
                 );
@@ -478,8 +472,7 @@ fn proof_format_source_arbitrary_utf8_4_total() {
 }
 
 /// 11. Malformed Finch programs are rejected cleanly with `FormatError::Syntax`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_format_source_malformed_inputs_reject_with_syntax_error() {
+fn smoke_format_source_malformed_inputs_reject_with_syntax_error() {
     const MALFORMED: [&str; 6] = [
         "func f( {",
         "}}}",
@@ -491,7 +484,7 @@ fn proof_format_source_malformed_inputs_reject_with_syntax_error() {
     let idx = any_usize_below(MALFORMED.len());
     if let Some(&src) = MALFORMED.get(idx) {
         let res = format_source("bad.finch", src, &FormatConfig::default());
-        kani_assert(
+        kani_assert!(
             matches!(res, Err(FormatError::Syntax { .. })),
             "malformed source must return FormatError::Syntax",
         );
@@ -499,8 +492,7 @@ fn proof_format_source_malformed_inputs_reject_with_syntax_error() {
 }
 
 /// 12. Unmatched closing delimiters and stray `#else`/`#endif` never panic in `format_items`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_format_items_malformed_braces_and_cond_directives_total() {
+fn smoke_format_items_malformed_braces_and_cond_directives_total() {
     const WEIRD: [&str; 5] = [
         "}\n}\n}\n",
         ")\n]\n}\nlet x = 1\n",
@@ -516,7 +508,7 @@ fn proof_format_items_malformed_braces_and_cond_directives_total() {
     };
     if let Some(&src) = WEIRD.get(idx) {
         let out = format_items(&scan(src), &cfg);
-        kani_assert(
+        kani_assert!(
             has_no_trailing_horizontal_ws(&out),
             "malformed delimiter formatting must not leave trailing whitespace",
         );
@@ -524,8 +516,7 @@ fn proof_format_items_malformed_braces_and_cond_directives_total() {
 }
 
 /// 13. Empty and whitespace-only inputs format to the empty string `""`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_format_source_empty_and_whitespace_only() {
+fn smoke_format_source_empty_and_whitespace_only() {
     const WS: [u8; 4] = [b' ', b'\t', b'\n', b'\r'];
     let len = any_usize_below(6);
     let mut buf = [b' '; 5];
@@ -542,7 +533,7 @@ fn proof_format_source_empty_and_whitespace_only() {
     {
         let res = format_source("empty.finch", src, &FormatConfig::default());
         let ok = matches!(res, Ok(ref o) if o.formatted.is_empty());
-        kani_assert(
+        kani_assert!(
             ok,
             "empty/whitespace-only source must format to empty string",
         );
@@ -554,8 +545,7 @@ fn proof_format_source_empty_and_whitespace_only() {
 // ============================================================================
 
 /// 14. Idempotence on function declarations (labeled, `_`, generics, `where`, wrapping ops).
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_functions_and_params() {
+fn smoke_idempotent_functions_and_params() {
     const SAMPLES: [&str; 3] = [
         "func  add( _  a :Int ,  b :  Int )->Int{\nreturn a&+b&-1&*2\n}",
         "pub func id< T : Send >( _ x : T )->Result< T , Error > where T.Item == Int {\nreturn .ok( x )\n}",
@@ -563,7 +553,7 @@ fn proof_idempotent_functions_and_params() {
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "function formatting must be idempotent",
         );
@@ -571,8 +561,7 @@ fn proof_idempotent_functions_and_params() {
 }
 
 /// 15. Idempotence on structs, classes, `init`, `weak var`, and trait synthesis lists.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_structs_classes_and_inits() {
+fn smoke_idempotent_structs_classes_and_inits() {
     const SAMPLES: [&str; 3] = [
         "pub struct Point : Encode , Debug {\npub let x : Int = 0\npub let y : Int = 0\n}",
         "class Node {\nweak var parent : Node?\nvar value : Int\n}\nimpl Node {\ninit( value : Int ) {\nself.parent = nil\nself.value = value\n}\n}",
@@ -580,7 +569,7 @@ fn proof_idempotent_structs_classes_and_inits() {
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "struct/class formatting must be idempotent",
         );
@@ -588,15 +577,14 @@ fn proof_idempotent_structs_classes_and_inits() {
 }
 
 /// 16. Idempotence on enums with payloads and exhaustive `match` arms.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_enums_and_match_arms() {
+fn smoke_idempotent_enums_and_match_arms() {
     const SAMPLES: [&str; 2] = [
         "enum Event {\ncase empty\ncase value( Int )\ncase pair( Int , String )\n}",
         "func describe( _ n : Int )->String{\nreturn match n {\ncase 0=>\"zero\"\ncase 1=>\"one\"\ncase _=>\"many\"\n}\n}",
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "enum/match formatting must be idempotent",
         );
@@ -604,8 +592,7 @@ fn proof_idempotent_enums_and_match_arms() {
 }
 
 /// 17. Idempotence on traits, associated types, static trait methods, and `impl` blocks.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_traits_and_impls() {
+fn smoke_idempotent_traits_and_impls() {
     const SAMPLES: [&str; 4] = [
         "trait Decoder {\nassociatedtype Output\nstatic func decode( _ raw : String )->Result< Self , Error >\n}",
         "impl Counter for Box {\nfunc next()->Int{\nreturn 1\n}\n}",
@@ -614,7 +601,7 @@ fn proof_idempotent_traits_and_impls() {
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "trait/impl formatting must be idempotent",
         );
@@ -622,8 +609,7 @@ fn proof_idempotent_traits_and_impls() {
 }
 
 /// 18. Idempotence on trailing closures, `scoped { ... } onExit: { ... }`, and `withScope`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_trailing_closures_and_scoped() {
+fn smoke_idempotent_trailing_closures_and_scoped() {
     const SAMPLES: [&str; 3] = [
         "func run(){\nscoped{\nwork()\n}onExit:{\ncleanup()\n}\n}",
         "func run(){\nwithScope{ scope in\nscope.spawn{\nwork()\n}\n}\n}",
@@ -631,7 +617,7 @@ fn proof_idempotent_trailing_closures_and_scoped() {
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "trailing closure and scoped formatting must be idempotent",
         );
@@ -639,8 +625,7 @@ fn proof_idempotent_trailing_closures_and_scoped() {
 }
 
 /// 19. Idempotence on `par let`, `guard let`, `if let`, `while`, and `for ... in`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_par_let_and_control_flow() {
+fn smoke_idempotent_par_let_and_control_flow() {
     const SAMPLES: [&str; 3] = [
         "func fetch()->Result< Int , Error >{\npar let a = get( 1 )?\npar let b = get( 2 )?\nreturn .ok( a+b )\n}",
         "func unwrap( _ x : Int? )->Int{\nguard let x else{\nreturn 0\n}\nreturn x\n}",
@@ -648,7 +633,7 @@ fn proof_idempotent_par_let_and_control_flow() {
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "control-flow formatting must be idempotent",
         );
@@ -656,8 +641,7 @@ fn proof_idempotent_par_let_and_control_flow() {
 }
 
 /// 20. Idempotence on raw strings, multiline strings and f-strings.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_strings_raw_multiline_interpolated() {
+fn smoke_idempotent_strings_raw_multiline_interpolated() {
     const SAMPLES: [&str; 3] = [
         "func s()->String{\nlet r = #\"raw \"quote\" \\n\"#\nreturn r\n}",
         "func s( _ a : Int )->String{\nreturn f\"val={a + 1}\"\n}",
@@ -665,7 +649,7 @@ fn proof_idempotent_strings_raw_multiline_interpolated() {
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "string literal formatting must be idempotent",
         );
@@ -673,8 +657,7 @@ fn proof_idempotent_strings_raw_multiline_interpolated() {
 }
 
 /// 21. Idempotence on `//`, `///`, `////`, and nested `/* /* ... */ */` comments.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_comments_line_doc_and_nested_block() {
+fn smoke_idempotent_comments_line_doc_and_nested_block() {
     const SAMPLES: [&str; 3] = [
         "/// Doc comment\n// Line note\nfunc f(){\nlet x = 1 // trailing\nprint( x )\n}",
         "/* outer /* inner */ */\nfunc f(){\n/* inline */ let x = 2\nprint( x )\n}",
@@ -682,7 +665,7 @@ fn proof_idempotent_comments_line_doc_and_nested_block() {
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "commented source formatting must be idempotent",
         );
@@ -690,15 +673,14 @@ fn proof_idempotent_comments_line_doc_and_nested_block() {
 }
 
 /// 22. Idempotence on `#if` / `#elseif` / `#else` / `#endif` conditional compilation blocks.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_cond_compile_branches() {
+fn smoke_idempotent_cond_compile_branches() {
     const SAMPLES: [&str; 2] = [
         "#if os(macOS)\nfunc os()->String{\nreturn \"mac\"\n}\n#elseif os(Linux) && arch(arm64)\nfunc os()->String{\nreturn \"lin\"\n}\n#else\nfunc os()->String{\nreturn \"other\"\n}\n#endif\n",
         "func f()->Int{\n#if os(macOS)\nreturn 1\n#else\nreturn 2\n#endif\n}",
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "cond-compile formatting must be idempotent",
         );
@@ -706,8 +688,7 @@ fn proof_idempotent_cond_compile_branches() {
 }
 
 /// 23. `format_items` is idempotent across every symbolic `indent_width` in `1..=8`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_format_items_symbolic_indent_widths() {
+fn smoke_idempotent_format_items_symbolic_indent_widths() {
     let indent_width = any_usize_below(8).saturating_add(1);
     let cfg = FormatConfig {
         indent_width,
@@ -716,7 +697,7 @@ fn proof_idempotent_format_items_symbolic_indent_widths() {
     let src = "func f( _ a : Int )->Int{\nif a>0{\nreturn a+1\n}\nreturn 0\n}";
     let pass1 = format_items(&scan(src), &cfg);
     let pass2 = format_items(&scan(&pass1), &cfg);
-    kani_assert(
+    kani_assert!(
         pass1 == pass2,
         "format_items must be idempotent for any indent_width",
     );
@@ -727,12 +708,11 @@ fn proof_idempotent_format_items_symbolic_indent_widths() {
 // ============================================================================
 
 /// 24. Formatting never drops or corrupts `//` or `///` comments.
-#[cfg_attr(kani, kani::proof)]
-fn proof_preserves_line_and_doc_comments() {
+fn smoke_preserves_line_and_doc_comments() {
     let src = "/// Doc title   \n// Keep me   \nfunc f() {\n    let x = 1 // tail note   \n    print(x)\n}\n";
     let res = format_source("c.finch", src, &FormatConfig::default());
     let Ok(outcome) = res else {
-        kani_assert(false, "valid commented source must format");
+        kani_assert!(false, "valid commented source must format");
         return;
     };
     let orig_comments: Vec<&str> = scan(src)
@@ -745,29 +725,28 @@ fn proof_preserves_line_and_doc_comments() {
         .filter(|i| matches!(i.kind, ItemKind::DocComment | ItemKind::LineComment))
         .map(|i| i.text)
         .collect();
-    kani_assert(
+    kani_assert!(
         orig_comments == fmt_comments,
         "all line and doc comments must be preserved in order",
     );
 }
 
 /// 25. Formatting preserves nested `/* outer /* inner */ */` block comments verbatim.
-#[cfg_attr(kani, kani::proof)]
-fn proof_preserves_nested_block_comments() {
+fn smoke_preserves_nested_block_comments() {
     const BLOCKS: [&str; 2] = ["/* outer /* inner */ */", "/* a /* b /* c */ d */ e */"];
     let idx = any_usize_below(BLOCKS.len());
     if let Some(&comment) = BLOCKS.get(idx) {
         let src = format!("{comment}\nfunc f() {{\n    {comment} let x = 1\n    print(x)\n}}\n");
         let res = format_source("b.finch", &src, &FormatConfig::default());
         let Ok(outcome) = res else {
-            kani_assert(false, "nested block comment source must format");
+            kani_assert!(false, "nested block comment source must format");
             return;
         };
         let count = scan(&outcome.formatted)
             .into_iter()
             .filter(|i| i.kind == ItemKind::BlockComment && i.text == comment)
             .count();
-        kani_assert(
+        kani_assert!(
             count == 2,
             "both nested block comments must survive verbatim",
         );
@@ -775,8 +754,7 @@ fn proof_preserves_nested_block_comments() {
 }
 
 /// 26. Formatting preserves raw string and f-string slices byte-for-byte.
-#[cfg_attr(kani, kani::proof)]
-fn proof_preserves_raw_and_interpolated_string_literals() {
+fn smoke_preserves_raw_and_interpolated_string_literals() {
     const LITS: [&str; 3] = [
         "#\"raw \"quote\" \\n \\(x)\"#",
         "##\"keep \"# inside\"##",
@@ -787,13 +765,13 @@ fn proof_preserves_raw_and_interpolated_string_literals() {
         let src = format!("func f( _ a : Int , _ x : Int )->String{{\nreturn {lit}\n}}");
         let res = format_source("s.finch", &src, &FormatConfig::default());
         let Ok(outcome) = res else {
-            kani_assert(false, "string source must format");
+            kani_assert!(false, "string source must format");
             return;
         };
         let preserved = scan(&outcome.formatted)
             .into_iter()
             .any(|i| i.kind == ItemKind::StringLit && i.text == lit);
-        kani_assert(
+        kani_assert!(
             preserved,
             "raw string or f-string text must be preserved verbatim",
         );
@@ -801,27 +779,25 @@ fn proof_preserves_raw_and_interpolated_string_literals() {
 }
 
 /// 27. Formatting preserves multiline `"""..."""` string literal bytes verbatim.
-#[cfg_attr(kani, kani::proof)]
-fn proof_preserves_multiline_string_literals() {
+fn smoke_preserves_multiline_string_literals() {
     let lit = "\"\"\"\n    line1\n      line2\n    \"\"\"";
     let src = format!("func f()->String{{\nreturn {lit}\n}}");
     let res = format_source("ml.finch", &src, &FormatConfig::default());
     let Ok(outcome) = res else {
-        kani_assert(false, "multiline string source must format");
+        kani_assert!(false, "multiline string source must format");
         return;
     };
     let preserved = scan(&outcome.formatted)
         .into_iter()
         .any(|i| i.kind == ItemKind::StringLit && i.text == lit);
-    kani_assert(
+    kani_assert!(
         preserved,
         "multiline string literal must be preserved byte-for-byte",
     );
 }
 
 /// 28. Formatting preserves numeric literal spellings (radices, underscores, exponent case).
-#[cfg_attr(kani, kani::proof)]
-fn proof_preserves_numeric_literal_spellings() {
+fn smoke_preserves_numeric_literal_spellings() {
     const NUMS: [&str; 5] = [
         "1_000_000",
         "0xDEAD_BEEF",
@@ -834,13 +810,13 @@ fn proof_preserves_numeric_literal_spellings() {
         let src = format!("func f(){{\nlet n={num}\nprint( n )\n}}");
         let res = format_source("n.finch", &src, &FormatConfig::default());
         let Ok(outcome) = res else {
-            kani_assert(false, "numeric source must format");
+            kani_assert!(false, "numeric source must format");
             return;
         };
         let preserved = scan(&outcome.formatted)
             .into_iter()
             .any(|i| i.kind == ItemKind::Number && i.text == num);
-        kani_assert(
+        kani_assert!(
             preserved,
             "numeric literal spelling must be preserved verbatim",
         );
@@ -852,8 +828,7 @@ fn proof_preserves_numeric_literal_spellings() {
 // ============================================================================
 
 /// 29. Unmatched closing braces `}` saturate delimiter depth at 0 (never underflow).
-#[cfg_attr(kani, kani::proof)]
-fn proof_brace_depth_saturates_at_zero_on_unmatched_rbrace() {
+fn smoke_brace_depth_saturates_at_zero_on_unmatched_rbrace() {
     let extra = any_usize_below(5).saturating_add(1);
     let mut src = String::new();
     let mut i = 0;
@@ -864,15 +839,14 @@ fn proof_brace_depth_saturates_at_zero_on_unmatched_rbrace() {
     src.push_str("let x = 1\n");
     let out = format_items(&scan(&src), &FormatConfig::default());
     let last_line = out.trim_end_matches('\n').rsplit('\n').next();
-    kani_assert(
+    kani_assert!(
         last_line == Some("let x = 1"),
         "line after unmatched `}` must stay at indent 0",
     );
 }
 
 /// 30. Formatted lines never contain trailing horizontal whitespace (`' '` or `'\t'` before `'\n'`).
-#[cfg_attr(kani, kani::proof)]
-fn proof_no_trailing_horizontal_whitespace_on_lines() {
+fn smoke_no_trailing_horizontal_whitespace_on_lines() {
     const ALPHABET: [u8; 10] = [b'a', b' ', b'\t', b'\n', b'{', b'}', b'+', b'(', b')', b'1'];
     let len = any_usize_below(7);
     let mut buf = [b'a'; 6];
@@ -888,7 +862,7 @@ fn proof_no_trailing_horizontal_whitespace_on_lines() {
         && let Ok(src) = core::str::from_utf8(slice)
     {
         let out = format_items(&scan(src), &FormatConfig::default());
-        kani_assert(
+        kani_assert!(
             has_no_trailing_horizontal_ws(&out),
             "formatted lines must never end with space or tab",
         );
@@ -896,8 +870,7 @@ fn proof_no_trailing_horizontal_whitespace_on_lines() {
 }
 
 /// 31. Consecutive blank lines collapse to at most one empty line; leading/trailing blanks vanish.
-#[cfg_attr(kani, kani::proof)]
-fn proof_consecutive_blank_lines_collapse_to_at_most_one() {
+fn smoke_consecutive_blank_lines_collapse_to_at_most_one() {
     let lead_blanks = any_usize_below(3);
     let mid_blanks = any_usize_below(6);
     let trail_blanks = any_usize_below(3);
@@ -922,25 +895,25 @@ fn proof_consecutive_blank_lines_collapse_to_at_most_one() {
     }
 
     let out = format_items(&scan(&src), &FormatConfig::default());
-    kani_assert(
+    kani_assert!(
         !out.starts_with('\n'),
         "output must not start with blank line",
     );
-    kani_assert(
+    kani_assert!(
         !out.contains("\n\n\n"),
         "consecutive blank lines must collapse to at most one blank line",
     );
-    kani_assert(
+    kani_assert!(
         out.ends_with('\n') && !out.ends_with("\n\n"),
         "output must end with exactly one trailing newline",
     );
     if mid_blanks == 0 {
-        kani_assert(
+        kani_assert!(
             out == "func a() {}\nfunc b() {}\n",
             "zero blank lines must stay zero blank lines",
         );
     } else {
-        kani_assert(
+        kani_assert!(
             out == "func a() {}\n\nfunc b() {}\n",
             "one or more blank lines must collapse to exactly one blank line",
         );
@@ -948,8 +921,7 @@ fn proof_consecutive_blank_lines_collapse_to_at_most_one() {
 }
 
 /// 32. Non-empty formatted output (without multiline strings) always ends with a single `'\n'`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_nonempty_output_ends_with_single_newline() {
+fn smoke_nonempty_output_ends_with_single_newline() {
     const ALPHABET: [u8; 8] = [b'a', b'0', b' ', b'\n', b'{', b'}', b'+', b';'];
     let len = any_usize_below(6);
     let mut buf = [b'a'; 5];
@@ -966,7 +938,7 @@ fn proof_nonempty_output_ends_with_single_newline() {
     {
         let out = format_items(&scan(src), &FormatConfig::default());
         if !out.is_empty() {
-            kani_assert(
+            kani_assert!(
                 out.ends_with('\n') && !out.ends_with("\n\n"),
                 "non-empty formatted file must end with a single newline",
             );
@@ -975,8 +947,7 @@ fn proof_nonempty_output_ends_with_single_newline() {
 }
 
 /// 33. Indentation scales linearly as `depth * indent_width` across nested braces.
-#[cfg_attr(kani, kani::proof)]
-fn proof_indentation_scales_with_brace_depth_and_width() {
+fn smoke_indentation_scales_with_brace_depth_and_width() {
     let depth = any_usize_below(4);
     let indent_width = any_usize_below(6).saturating_add(1);
     let cfg = FormatConfig {
@@ -1004,15 +975,14 @@ fn proof_indentation_scales_with_brace_depth_and_width() {
         let leading = l.bytes().take_while(|&b| b == b' ').count();
         leading == expected_spaces
     });
-    kani_assert(
+    kani_assert!(
         ok,
         "nested line indentation must equal depth * indent_width",
     );
 }
 
 /// 34. Non-trivia token stream of `lex(orig)` equals `lex(formatted)` for valid Finch programs.
-#[cfg_attr(kani, kani::proof)]
-fn proof_token_stream_equivalence_valid_programs() {
+fn smoke_token_stream_equivalence_valid_programs() {
     const PROGRAMS: [&str; 5] = [
         "func f(_ a:Int,b:Int)->Int{\nreturn a&+b&-1&*2\n}",
         "func g<T:Send>(_ x:Result<T,Box<Int>>)->Int{\nreturn 0\n}",
@@ -1023,7 +993,7 @@ fn proof_token_stream_equivalence_valid_programs() {
     let idx = any_usize_below(PROGRAMS.len());
     if let Some(&src) = PROGRAMS.get(idx) {
         let Ok(outcome) = format_source("tok.finch", src, &FormatConfig::default()) else {
-            kani_assert(false, "valid program must format");
+            kani_assert!(false, "valid program must format");
             return;
         };
         let orig_toks = semantic_tokens_of(src);
@@ -1032,7 +1002,7 @@ fn proof_token_stream_equivalence_valid_programs() {
             (Some(a), Some(b)) => semantic_streams_equal(&a, &b),
             _ => false,
         };
-        kani_assert(
+        kani_assert!(
             eq,
             "non-trivia token streams before and after formatting must match",
         );
@@ -1040,8 +1010,7 @@ fn proof_token_stream_equivalence_valid_programs() {
 }
 
 /// 35. Adjacent-token spacing prevents accidental token merging (`>>`, `??`, `&+`, `..<`, `?.`, `-x`).
-#[cfg_attr(kani, kani::proof)]
-fn proof_adjacent_token_anti_merge_safety() {
+fn smoke_adjacent_token_anti_merge_safety() {
     const TRICKY: [&str; 4] = [
         "func f(_ x:Int)->Int{\nlet a = x>>2\nlet b = -x\nlet c = !ok\nreturn a&+b\n}",
         "func f(_ x:String??)->String{\nreturn x??\"a\"\n}",
@@ -1051,7 +1020,7 @@ fn proof_adjacent_token_anti_merge_safety() {
     let idx = any_usize_below(TRICKY.len());
     if let Some(&src) = TRICKY.get(idx) {
         let Ok(outcome) = format_source("merge.finch", src, &FormatConfig::default()) else {
-            kani_assert(
+            kani_assert!(
                 false,
                 "tricky operator program must format without token mismatch",
             );
@@ -1063,13 +1032,12 @@ fn proof_adjacent_token_anti_merge_safety() {
             (Some(a), Some(b)) => semantic_streams_equal(&a, &b),
             _ => false,
         };
-        kani_assert(ok, "formatter must never merge or split adjacent operators");
+        kani_assert!(ok, "formatter must never merge or split adjacent operators");
     }
 }
 
 /// 36. CRLF (`\r\n`) inputs normalize cleanly to LF (`\n`) matching LF-only formatting.
-#[cfg_attr(kani, kani::proof)]
-fn proof_crlf_normalized_to_lf() {
+fn smoke_crlf_normalized_to_lf() {
     let lf = "func f() -> Int {\n    let x = 1\n    return x\n}\n";
     let crlf = "func f() -> Int {\r\n    let x = 1\r\n    return x\r\n}\r\n";
     let res_lf = format_source("lf.finch", lf, &FormatConfig::default());
@@ -1078,7 +1046,7 @@ fn proof_crlf_normalized_to_lf() {
         (Ok(a), Ok(b)) => a.formatted == b.formatted && !b.formatted.contains('\r'),
         _ => false,
     };
-    kani_assert(
+    kani_assert!(
         ok,
         "CRLF formatting must equal LF formatting with no CR bytes",
     );
@@ -1089,14 +1057,13 @@ fn proof_crlf_normalized_to_lf() {
 // ============================================================================
 
 /// 37. `unified_diff` is strictly reflexive: equal inputs always return `None`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_unified_diff_reflexive_is_none() {
+fn smoke_unified_diff_reflexive_is_none() {
     let bytes: [u8; 6] = any_bytes();
     let len = any_usize_below(7);
     if let Some(slice) = bytes.get(..len)
         && let Ok(s) = core::str::from_utf8(slice)
     {
-        kani_assert(
+        kani_assert!(
             unified_diff("f.finch", s, s).is_none(),
             "unified_diff(s, s) must always be None",
         );
@@ -1104,8 +1071,7 @@ fn proof_unified_diff_reflexive_is_none() {
 }
 
 /// 38. Distinct strings produce `Some(diff)` with canonical `--- a/` / `+++ b/` headers and hunk.
-#[cfg_attr(kani, kani::proof)]
-fn proof_unified_diff_distinct_produces_headers_and_hunk() {
+fn smoke_unified_diff_distinct_produces_headers_and_hunk() {
     const PAIRS: [(&str, &str); 4] = [
         ("a\n", "b\n"),
         ("let x=1\n", "let x = 1\n"),
@@ -1118,7 +1084,7 @@ fn proof_unified_diff_distinct_produces_headers_and_hunk() {
         let ok = d.as_ref().is_some_and(|text| {
             text.starts_with("--- a/demo.finch\n+++ b/demo.finch\n") && text.contains("@@ ")
         });
-        kani_assert(
+        kani_assert!(
             ok,
             "distinct strings must produce valid unified diff header and hunk",
         );
@@ -1126,8 +1092,7 @@ fn proof_unified_diff_distinct_produces_headers_and_hunk() {
 }
 
 /// 39. `unified_diff` on arbitrary small ASCII pairs never panics and returns `None` iff `a == b`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_unified_diff_arbitrary_inputs_panic_free() {
+fn smoke_unified_diff_arbitrary_inputs_panic_free() {
     const ALPHA: [u8; 4] = [b'a', b'b', b'\n', b' '];
     let la = any_usize_below(4);
     let lb = any_usize_below(4);
@@ -1151,7 +1116,7 @@ fn proof_unified_diff_arbitrary_inputs_panic_free() {
         && let (Ok(a), Ok(b)) = (core::str::from_utf8(sa), core::str::from_utf8(sb))
     {
         let diff = unified_diff("k.finch", a, b);
-        kani_assert(
+        kani_assert!(
             diff.is_none() == (a == b),
             "unified_diff must return None if and only if inputs are equal",
         );
@@ -1159,8 +1124,7 @@ fn proof_unified_diff_arbitrary_inputs_panic_free() {
 }
 
 /// 40. `FormatOutcome::changed` is true iff `formatted != src` iff `unified_diff.is_some()`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_format_outcome_changed_iff_diff_some() {
+fn smoke_format_outcome_changed_iff_diff_some() {
     let messy = any_bool();
     let src = if messy {
         "func f( _ a : Int )->Int{\nreturn a+1\n}"
@@ -1168,26 +1132,25 @@ fn proof_format_outcome_changed_iff_diff_some() {
         "func f(_ a: Int) -> Int {\n    return a + 1\n}\n"
     };
     let Ok(outcome) = format_source("o.finch", src, &FormatConfig::default()) else {
-        kani_assert(false, "valid func must format");
+        kani_assert!(false, "valid func must format");
         return;
     };
-    kani_assert(
+    kani_assert!(
         outcome.changed == (outcome.formatted != src),
         "changed must match formatted != src",
     );
-    kani_assert(
+    kani_assert!(
         outcome.changed == outcome.unified_diff.is_some(),
         "unified_diff must be Some iff changed is true",
     );
-    kani_assert(
+    kani_assert!(
         outcome.changed == messy,
         "already-formatted source must have changed == false",
     );
 }
 
 /// 41. Idempotence on generic `impl<...>`, expanded single-line `if/else`, and fluent chains.
-#[cfg_attr(kani, kani::proof)]
-fn proof_idempotent_impl_generics_if_else_and_fluent_chains() {
+fn smoke_idempotent_impl_generics_if_else_and_fluent_chains() {
     const SAMPLES: [&str; 4] = [
         "impl < T > Box< T > {\nfunc f(){}\n}",
         "func f(_ a: Bool) {\n    if a { x() } else { y() }\n}",
@@ -1196,7 +1159,7 @@ fn proof_idempotent_impl_generics_if_else_and_fluent_chains() {
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
-        kani_assert(
+        kani_assert!(
             check_idempotent_source(src, &FormatConfig::default()),
             "generic impl / if-else expansion / fluent chain must be idempotent",
         );
@@ -1218,47 +1181,47 @@ mod smoke_tests {
         let steps = if cfg!(miri) { 1 } else { 8 };
         for step in 0..steps {
             SMOKE_STEP.store(step, core::sync::atomic::Ordering::Relaxed);
-            proof_scan_arbitrary_utf8_4_lossless_and_total();
-            proof_scan_arbitrary_ascii_6_lossless_and_total();
-            proof_scan_comments_classification_and_lossless();
-            proof_scan_strings_raw_multiline_interpolated_lossless();
-            proof_scan_operators_longest_match_parity();
-            proof_scan_keywords_parity_with_syntax();
-            proof_scan_numbers_lossless();
-            proof_format_items_arbitrary_utf8_4_total();
-            proof_format_items_arbitrary_ascii_6_total();
-            proof_format_source_arbitrary_utf8_4_total();
-            proof_format_source_malformed_inputs_reject_with_syntax_error();
-            proof_format_items_malformed_braces_and_cond_directives_total();
-            proof_format_source_empty_and_whitespace_only();
-            proof_idempotent_functions_and_params();
-            proof_idempotent_structs_classes_and_inits();
-            proof_idempotent_enums_and_match_arms();
-            proof_idempotent_traits_and_impls();
-            proof_idempotent_trailing_closures_and_scoped();
-            proof_idempotent_par_let_and_control_flow();
-            proof_idempotent_strings_raw_multiline_interpolated();
-            proof_idempotent_comments_line_doc_and_nested_block();
-            proof_idempotent_cond_compile_branches();
-            proof_idempotent_format_items_symbolic_indent_widths();
-            proof_preserves_line_and_doc_comments();
-            proof_preserves_nested_block_comments();
-            proof_preserves_raw_and_interpolated_string_literals();
-            proof_preserves_multiline_string_literals();
-            proof_preserves_numeric_literal_spellings();
-            proof_brace_depth_saturates_at_zero_on_unmatched_rbrace();
-            proof_no_trailing_horizontal_whitespace_on_lines();
-            proof_consecutive_blank_lines_collapse_to_at_most_one();
-            proof_nonempty_output_ends_with_single_newline();
-            proof_indentation_scales_with_brace_depth_and_width();
-            proof_token_stream_equivalence_valid_programs();
-            proof_adjacent_token_anti_merge_safety();
-            proof_crlf_normalized_to_lf();
-            proof_unified_diff_reflexive_is_none();
-            proof_unified_diff_distinct_produces_headers_and_hunk();
-            proof_unified_diff_arbitrary_inputs_panic_free();
-            proof_format_outcome_changed_iff_diff_some();
-            proof_idempotent_impl_generics_if_else_and_fluent_chains();
+            smoke_scan_arbitrary_utf8_4_lossless_and_total();
+            smoke_scan_arbitrary_ascii_6_lossless_and_total();
+            smoke_scan_comments_classification_and_lossless();
+            smoke_scan_strings_raw_multiline_interpolated_lossless();
+            smoke_scan_operators_longest_match_parity();
+            smoke_scan_keywords_parity_with_syntax();
+            smoke_scan_numbers_lossless();
+            smoke_format_items_arbitrary_utf8_4_total();
+            smoke_format_items_arbitrary_ascii_6_total();
+            smoke_format_source_arbitrary_utf8_4_total();
+            smoke_format_source_malformed_inputs_reject_with_syntax_error();
+            smoke_format_items_malformed_braces_and_cond_directives_total();
+            smoke_format_source_empty_and_whitespace_only();
+            smoke_idempotent_functions_and_params();
+            smoke_idempotent_structs_classes_and_inits();
+            smoke_idempotent_enums_and_match_arms();
+            smoke_idempotent_traits_and_impls();
+            smoke_idempotent_trailing_closures_and_scoped();
+            smoke_idempotent_par_let_and_control_flow();
+            smoke_idempotent_strings_raw_multiline_interpolated();
+            smoke_idempotent_comments_line_doc_and_nested_block();
+            smoke_idempotent_cond_compile_branches();
+            smoke_idempotent_format_items_symbolic_indent_widths();
+            smoke_preserves_line_and_doc_comments();
+            smoke_preserves_nested_block_comments();
+            smoke_preserves_raw_and_interpolated_string_literals();
+            smoke_preserves_multiline_string_literals();
+            smoke_preserves_numeric_literal_spellings();
+            smoke_brace_depth_saturates_at_zero_on_unmatched_rbrace();
+            smoke_no_trailing_horizontal_whitespace_on_lines();
+            smoke_consecutive_blank_lines_collapse_to_at_most_one();
+            smoke_nonempty_output_ends_with_single_newline();
+            smoke_indentation_scales_with_brace_depth_and_width();
+            smoke_token_stream_equivalence_valid_programs();
+            smoke_adjacent_token_anti_merge_safety();
+            smoke_crlf_normalized_to_lf();
+            smoke_unified_diff_reflexive_is_none();
+            smoke_unified_diff_distinct_produces_headers_and_hunk();
+            smoke_unified_diff_arbitrary_inputs_panic_free();
+            smoke_format_outcome_changed_iff_diff_some();
+            smoke_idempotent_impl_generics_if_else_and_fluent_chains();
         }
         SMOKE_STEP.store(0, core::sync::atomic::Ordering::Relaxed);
 

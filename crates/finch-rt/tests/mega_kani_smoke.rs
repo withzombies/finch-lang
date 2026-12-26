@@ -30,7 +30,7 @@ const SMOKE_SEEDS: &[u64] = if cfg!(miri) {
 
 #[test]
 fn mega_arc_weak_all_30_harnesses() {
-    let harnesses: [(&str, fn()); 30] = [
+    let harnesses: [(&str, fn()); 31] = [
         (
             "proof_arc_tagged_desc_bijection",
             mega_arc_weak::proof_arc_tagged_desc_bijection,
@@ -148,6 +148,10 @@ fn mega_arc_weak_all_30_harnesses() {
             mega_arc_weak::proof_cycle_color_lattice_no_white_resurrection,
         ),
         (
+            "smoke_cycle_real_suspect_list_swap_remove_bijection",
+            mega_arc_weak::smoke_cycle_real_suspect_list_swap_remove_bijection,
+        ),
+        (
             "proof_cycle_real_suspect_list_swap_remove_bijection",
             mega_arc_weak::proof_cycle_real_suspect_list_swap_remove_bijection,
         ),
@@ -196,16 +200,16 @@ fn mega_collections_cow_all_32_harnesses() {
             mega_collections_cow::proof_array_empty_buffer_handle_invariants,
         ),
         (
-            "proof_array_push_pop_lifo_roundtrip",
-            mega_collections_cow::proof_array_push_pop_lifo_roundtrip,
+            "smoke_array_push_pop_lifo_roundtrip",
+            mega_collections_cow::smoke_array_push_pop_lifo_roundtrip,
         ),
         (
-            "proof_array_real_cow_set_preserves_shared_snapshot",
-            mega_collections_cow::proof_array_real_cow_set_preserves_shared_snapshot,
+            "smoke_array_real_cow_set_preserves_shared_snapshot",
+            mega_collections_cow::smoke_array_real_cow_set_preserves_shared_snapshot,
         ),
         (
-            "proof_array_real_slice_bounds_and_values",
-            mega_collections_cow::proof_array_real_slice_bounds_and_values,
+            "smoke_array_real_slice_bounds_and_values",
+            mega_collections_cow::smoke_array_real_slice_bounds_and_values,
         ),
         (
             "proof_array_insert_remove_exact_inverse",
@@ -323,20 +327,20 @@ fn mega_sync_protocols_all_28_harnesses() {
             mega_sync_protocols::proof_parking_four_state_duplicate_unpark_no_double_enqueue,
         ),
         (
-            "proof_real_park_state_machine_all_interleavings",
-            mega_sync_protocols::proof_real_park_state_machine_all_interleavings,
+            "smoke_real_park_state_machine_all_interleavings",
+            mega_sync_protocols::smoke_real_park_state_machine_all_interleavings,
         ),
         (
-            "proof_real_park_state_machine_grant_survives_concurrent_cancel",
-            mega_sync_protocols::proof_real_park_state_machine_grant_survives_concurrent_cancel,
+            "smoke_real_park_state_machine_grant_survives_concurrent_cancel",
+            mega_sync_protocols::smoke_real_park_state_machine_grant_survives_concurrent_cancel,
         ),
         (
-            "proof_real_park_state_machine_stale_generation_rejected",
-            mega_sync_protocols::proof_real_park_state_machine_stale_generation_rejected,
+            "smoke_real_park_state_machine_stale_generation_rejected",
+            mega_sync_protocols::smoke_real_park_state_machine_stale_generation_rejected,
         ),
         (
-            "proof_real_park_state_machine_cancel_mask_defers_interruption",
-            mega_sync_protocols::proof_real_park_state_machine_cancel_mask_defers_interruption,
+            "smoke_real_park_state_machine_cancel_mask_defers_interruption",
+            mega_sync_protocols::smoke_real_park_state_machine_cancel_mask_defers_interruption,
         ),
         (
             "proof_wake_reasons_bitmask_orthogonality",
@@ -597,8 +601,8 @@ fn mega_utf8_codec_all_26_harnesses() {
             mega_utf8_codec::proof_utf8_real_rt_string_slice_utf8_soundness,
         ),
         (
-            "proof_utf8_real_rt_string_from_utf8_array_soundness",
-            mega_utf8_codec::proof_utf8_real_rt_string_from_utf8_array_soundness,
+            "smoke_utf8_real_rt_string_from_utf8_array_soundness",
+            mega_utf8_codec::smoke_utf8_real_rt_string_from_utf8_array_soundness,
         ),
         (
             "proof_utf8_exact_byte_equality_non_normalizing",
@@ -621,8 +625,8 @@ fn mega_utf8_codec_all_26_harnesses() {
             mega_utf8_codec::proof_utf8_real_string_from_utf8_roundtrip_zero_leak,
         ),
         (
-            "proof_utf8_byte_len_ge_scalar_count_eq_iff_ascii",
-            mega_utf8_codec::proof_utf8_byte_len_ge_scalar_count_eq_iff_ascii,
+            "smoke_utf8_byte_len_ge_scalar_count_eq_iff_ascii",
+            mega_utf8_codec::smoke_utf8_byte_len_ge_scalar_count_eq_iff_ascii,
         ),
         (
             "proof_codec_varint_u64_roundtrip_all_values",
@@ -669,8 +673,8 @@ fn mega_utf8_codec_all_26_harnesses() {
             mega_utf8_codec::proof_codec_rfc8259_whitespace_exact,
         ),
         (
-            "proof_codec_real_rt_codec_json_quote_zero_leak",
-            mega_utf8_codec::proof_codec_real_rt_codec_json_quote_zero_leak,
+            "smoke_codec_real_rt_codec_json_quote_zero_leak",
+            mega_utf8_codec::smoke_codec_real_rt_codec_json_quote_zero_leak,
         ),
     ];
 

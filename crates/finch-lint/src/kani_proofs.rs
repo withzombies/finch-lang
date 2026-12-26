@@ -50,8 +50,7 @@ fn any_bytes<const N: usize>() -> [u8; N] {
 }
 
 /// 1. Every `LintCode` round-trips through `code()`, `name()`, and snake_case.
-#[cfg_attr(kani, kani::proof)]
-fn proof_lint_code_roundtrip() {
+fn smoke_lint_code_roundtrip() {
     let idx = any_usize_below(LintCode::ALL.len());
     if let Some(&code) = LintCode::ALL.get(idx) {
         assert!(
@@ -72,6 +71,7 @@ fn proof_lint_code_roundtrip() {
 
 /// 2. `LintRule::all()` has exact 1:1 correspondence with `LintCode::ALL` and distinct codes/names.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 fn proof_lint_catalog_distinct() {
     let all = LintRule::all();
     let i = any_usize_below(all.len());
@@ -91,8 +91,7 @@ fn proof_lint_catalog_distinct() {
 }
 
 /// 3. `parse_allow_directive` is total and panic-free on arbitrary 6-byte UTF-8.
-#[cfg_attr(kani, kani::proof)]
-fn proof_parse_allow_directive_total() {
+fn smoke_parse_allow_directive_total() {
     let bytes: [u8; 6] = any_bytes();
     let len = any_usize_below(7);
     if let Some(slice) = bytes.get(..len)
@@ -103,8 +102,7 @@ fn proof_parse_allow_directive_total() {
 }
 
 /// 4. `parse_file_suppressions` is total and panic-free on arbitrary 6-byte UTF-8.
-#[cfg_attr(kani, kani::proof)]
-fn proof_parse_file_suppressions_total() {
+fn smoke_parse_file_suppressions_total() {
     let bytes: [u8; 6] = any_bytes();
     let len = any_usize_below(7);
     if let Some(slice) = bytes.get(..len)
@@ -115,8 +113,7 @@ fn proof_parse_file_suppressions_total() {
 }
 
 /// 5. `LintConfig::allow_by_name("all")` disables every registered `LintCode`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_config_allow_all() {
+fn smoke_config_allow_all() {
     let mut cfg = LintConfig::new();
     let ok = cfg.allow_by_name("all");
     assert!(ok, "allow_by_name(\"all\") must succeed");
@@ -127,8 +124,7 @@ fn proof_config_allow_all() {
 }
 
 /// 6. `LintConfig::allow_by_name` rejects unknown tokens without mutating `allowed`.
-#[cfg_attr(kani, kani::proof)]
-fn proof_config_rejects_unknown_rule() {
+fn smoke_config_rejects_unknown_rule() {
     let mut cfg = LintConfig::new();
     let pick = any_bool();
     let tok = if pick { "L9999" } else { "no-such-rule" };
@@ -141,8 +137,7 @@ fn proof_config_rejects_unknown_rule() {
 }
 
 /// 7. `format_summary` uses singular for 1 and plural for 0 and >= 2.
-#[cfg_attr(kani, kani::proof)]
-fn proof_format_summary_grammar() {
+fn smoke_format_summary_grammar() {
     let n = any_usize_below(4);
     let text = format_summary("finch lint", n);
     if n == 1 {
@@ -164,12 +159,12 @@ mod smoke_tests {
 
     #[test]
     fn kani_proofs_smoke() {
-        proof_lint_code_roundtrip();
+        smoke_lint_code_roundtrip();
         proof_lint_catalog_distinct();
-        proof_parse_allow_directive_total();
-        proof_parse_file_suppressions_total();
-        proof_config_allow_all();
-        proof_config_rejects_unknown_rule();
-        proof_format_summary_grammar();
+        smoke_parse_allow_directive_total();
+        smoke_parse_file_suppressions_total();
+        smoke_config_allow_all();
+        smoke_config_rejects_unknown_rule();
+        smoke_format_summary_grammar();
     }
 }

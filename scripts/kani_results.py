@@ -303,6 +303,7 @@ REQUIRED = {
         "kani_proofs::collections::proof_collection_ownership_descriptors": 4,
         "kani_proofs::mega_arc_weak::proof_arc_real_local_shared_lifecycle_zero_leak": 2,
         "kani_proofs::mega_arc_weak::proof_arc_real_alloc_shared_starts_negative_one": 2,
+        "kani_proofs::mega_arc_weak::proof_cycle_real_suspect_list_swap_remove_bijection": 2,
         "kani_proofs::mega_utf8_codec::proof_utf8_real_rt_string_slice_utf8_soundness": 2,
         "kani_proofs::mega_utf8_codec::proof_utf8_exact_byte_equality_non_normalizing": 2,
         "kani_proofs::mega_utf8_codec::proof_utf8_real_string_from_utf8_roundtrip_zero_leak": 2,

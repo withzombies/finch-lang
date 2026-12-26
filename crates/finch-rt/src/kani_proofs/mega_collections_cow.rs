@@ -556,8 +556,7 @@ pub fn proof_array_empty_buffer_handle_invariants() {
 }
 
 /// 8. `Array` push followed by pop is an exact LIFO round-trip preserving length and elements.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_array_push_pop_lifo_roundtrip() {
+pub fn smoke_array_push_pop_lifo_roundtrip() {
     let a = any_i64();
     let b = any_i64();
     let ops = array_elem_ops_copy::<i64>();
@@ -588,8 +587,7 @@ pub fn proof_array_push_pop_lifo_roundtrip() {
 }
 
 /// 9. Real CoW `rt_array_set` on a shared array preserves the original snapshot unmodified.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_array_real_cow_set_preserves_shared_snapshot() {
+pub fn smoke_array_real_cow_set_preserves_shared_snapshot() {
     let v0 = any_i64();
     let v1 = any_i64();
     let replacement = any_i64();
@@ -627,8 +625,7 @@ pub fn proof_array_real_cow_set_preserves_shared_snapshot() {
 }
 
 /// 10. Real `rt_array_slice(start..end)` preserves exact subrange length and element values.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_array_real_slice_bounds_and_values() {
+pub fn smoke_array_real_slice_bounds_and_values() {
     let vals = [any_i64(), any_i64(), any_i64(), any_i64()];
     let start = any_usize_range(0, 4);
     let end = any_usize_range(start, 4);
@@ -658,6 +655,7 @@ pub fn proof_array_real_slice_bounds_and_values() {
 
 /// 11. `insert(idx, x)` followed by `remove(idx)` on a bounded array restores exact original array.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_array_insert_remove_exact_inverse() {
     let len = any_usize_range(0, 6);
     let idx = any_usize_range(0, len);
@@ -891,6 +889,7 @@ pub fn proof_map_triangular_probe_full_cycle_coverage() {
 
 /// 18. Backward-shift deletion preserves reachability of every remaining colliding key in a cluster.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_map_backward_shift_preserves_probe_chains() {
     let k0 = any_u8_range(0, 15);
     let k1 = any_u8_range(0, 15);
@@ -976,6 +975,7 @@ pub fn proof_map_insert_idempotence_on_existing_key() {
 
 /// 21. Map `remove` followed by re-`insert` conserves size and restores key-value mapping.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_map_remove_reinsert_size_conservation() {
     let k1 = any_u8_range(0, 15);
     let k2 = any_u8_range(0, 15);

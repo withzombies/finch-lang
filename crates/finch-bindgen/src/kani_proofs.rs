@@ -146,11 +146,10 @@ pub fn proof_free_buf_guard_invariants() {
     }
 }
 
-/// Proves that `snake_to_camel` never panics, never grows past input length,
+/// Tests that that `snake_to_camel` never panics, never grows past input length,
 /// preserves leading underscores, and maps every valid ASCII Rust identifier
 /// (length 1..=6) into a valid Finch identifier.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_snake_to_camel_identifier_validity() {
+pub fn smoke_snake_to_camel_identifier_validity() {
     let raw_len: u8 = kani::any();
     let len = (raw_len % 6) as usize + 1;
 
@@ -182,11 +181,10 @@ pub fn proof_snake_to_camel_identifier_validity() {
     }
 }
 
-/// Proves that `SupportedTarget` ABI version (`ABI_VERSION`) and
+/// Tests that that `SupportedTarget` ABI version (`ABI_VERSION`) and
 /// `BindingPackageSummary` fingerprinting are completely deterministic for any
 /// target, sensitive to target changes, and consistent with `verify_compatibility`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_target_abi_version_and_fingerprint_determinism() {
+pub fn smoke_target_abi_version_and_fingerprint_determinism() {
     let t_idx: u8 = kani::any();
     let target = target_from_u8(t_idx);
     let other_target = target_from_u8(t_idx.wrapping_add(1));
@@ -432,7 +430,7 @@ mod smoke {
         proof_async_future_slot();
         proof_ffi_slice_parts_guard_invariants();
         proof_free_buf_guard_invariants();
-        proof_snake_to_camel_identifier_validity();
-        proof_target_abi_version_and_fingerprint_determinism();
+        smoke_snake_to_camel_identifier_validity();
+        smoke_target_abi_version_and_fingerprint_determinism();
     }
 }

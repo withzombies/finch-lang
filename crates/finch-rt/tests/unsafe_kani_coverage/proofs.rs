@@ -13,119 +13,111 @@ enum ProofKind {
     Contract,
 }
 
-/// Keep the stream proofs in a separate process to release their working set.
-/// The extra mega suites run with seeded inputs, except for proofs explicitly
-/// promoted to symbolic checks. A smoke-only proof cannot justify an unsafe tag.
-fn batch(module: &str, name: &str, kind: ProofKind) -> Option<&'static str> {
+/// Every harness runs under Kani. This only says in which process: the
+/// stream proofs run apart to release their working set, and the scheduler
+/// job takes the scheduler's own.
+fn batch(module: &str, kind: ProofKind) -> &'static str {
     // The runtime job checks every finch-rt contract against the compiled
     // metadata and the solver receipts from that same job. This includes
     // contracts next to ordinary scheduler and stream proofs.
     if kind == ProofKind::Contract {
-        return Some("runtime");
+        return "runtime";
     }
     match module {
-        "tbb_engine" => Some("streams"),
-        "ring_queue" | "sched" | "sched_x64" | "scope_and_sync" | "uring" => Some("scheduler"),
-        // Keep historical deque and scope sketches out of the release gate.
-        "mega_sched_arm64"
-            if name.starts_with("proof_arm64_")
-                || name == "proof_scope_cancel_mask_depth_nesting" =>
-        {
-            Some("scheduler")
-        }
-        "mega_sync_protocols" => match name {
-            "proof_mutex_committed_grant_mutual_exclusion_and_once_unlock"
-            | "proof_real_semaphore_try_acquire_release_conservation" => Some("scheduler"),
-            _ => None,
-        },
-        "mega_arc_weak" => match name {
-            "proof_arc_real_local_shared_lifecycle_zero_leak"
-            | "proof_arc_real_alloc_shared_starts_negative_one" => Some("runtime"),
-            _ => None,
-        },
-        "mega_utf8_codec" => match name {
-            "proof_utf8_real_rt_string_slice_utf8_soundness"
-            | "proof_utf8_exact_byte_equality_non_normalizing"
-            | "proof_utf8_real_string_from_utf8_roundtrip_zero_leak" => Some("runtime"),
-            _ => None,
-        },
-        other if other.starts_with("mega_") => None,
-        _ => Some("runtime"),
+        "tbb_engine" => "streams",
+        "ring_queue"
+        | "sched"
+        | "sched_x64"
+        | "scope_and_sync"
+        | "uring"
+        | "mega_sched_arm64"
+        | "mega_sync_protocols" => "scheduler",
+        _ => "runtime",
     }
 }
 
+/// The crates whose unsafe sites name proofs with `// KANI:`.
+fn has_proof_tags(package: &str) -> bool {
+    matches!(
+        package,
+        "finch-rt" | "finch-abi" | "finch-runtime" | "finch-bindgen"
+    )
+}
+
+/// The module that a source file of a library defines.
+fn module_of(src: &Path, path: &Path) -> Vec<String> {
+    let mut parts = Vec::new();
+    for part in path.strip_prefix(src).unwrap().with_extension("").iter() {
+        let part = part.to_str().unwrap();
+        if part != "mod" && !(parts.is_empty() && part == "lib") {
+            parts.push(part.to_owned());
+        }
+    }
+    parts
+}
+
+/// Lists every harness of the crate for the gate, and returns the proofs
+/// that an unsafe site of the crate may name.
 pub(super) fn schedule(
     package: &str,
     src: &Path,
     inventory: &mut String,
 ) -> BTreeMap<String, String> {
-    // Only crates whose selections are consumed by verify-kani.sh can
-    // provide proof tags. New unsafe crates must join the gate explicitly.
-    if !matches!(
-        package,
-        "finch-rt" | "finch-abi" | "finch-runtime" | "finch-bindgen"
-    ) {
-        return BTreeMap::new();
-    }
-    let dir = src.join("kani_proofs");
     let mut files = Vec::new();
-    if dir.is_dir() {
-        collect_rs_files(&dir, &mut files);
+    if src.is_dir() {
+        collect_rs_files(src, &mut files);
     }
-    let root = src.join("kani_proofs.rs");
-    if root.is_file() {
-        files.push(root.clone());
-    }
-    let mut proofs = BTreeMap::new();
+    files.sort();
+    let mut selected = BTreeMap::new();
+    let mut count = 0;
     for path in files {
         let text = fs::read_to_string(&path).unwrap();
-        let file = syn::parse_file(&text)
-            .unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()));
-        let mut module = String::from("kani_proofs");
-        if path != root {
-            for part in path.strip_prefix(&dir).unwrap().with_extension("").iter() {
-                let part = part.to_str().unwrap();
-                if part != "mod" {
-                    module.push_str("::");
-                    module.push_str(part);
-                }
-            }
-        }
-        collect_annotated_proofs(&file.items, &module, &mut proofs);
-    }
-
-    let mut selected = BTreeMap::new();
-    for (name, (module, kind)) in &proofs {
-        // Identifier parsing and full package fingerprints currently run
-        // with concrete inputs only. Do not accept either as a safety proof.
-        if package == "finch-bindgen"
-            && matches!(
-                name.as_str(),
-                "proof_snake_to_camel_identifier_validity"
-                    | "proof_target_abi_version_and_fingerprint_determinism"
-            )
-        {
+        if !text.contains("kani") {
             continue;
         }
-        let group = if package == "finch-rt" {
-            let root = module.split("::").nth(1).unwrap_or_default();
-            let Some(group) = batch(root, name, *kind) else {
-                continue;
+        let file = syn::parse_file(&text)
+            .unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()));
+        let parts = module_of(src, &path);
+        let mut proofs = BTreeMap::new();
+        collect_annotated_proofs(&file.items, &parts.join("::"), &mut proofs);
+        if proofs.is_empty() {
+            continue;
+        }
+        // The gate runs the library. A harness elsewhere would never run.
+        let first = parts.first().map(String::as_str);
+        assert!(
+            !matches!(first, Some("main" | "bin")),
+            "{}: move this Kani harness into the library, the gate runs only that",
+            path.display()
+        );
+        let tags = has_proof_tags(package) && first == Some("kani_proofs");
+        for (name, (module, kind)) in proofs {
+            let group = if package == "finch-rt" {
+                let root = if tags {
+                    parts.get(1).map_or("", String::as_str)
+                } else {
+                    ""
+                };
+                batch(root, kind)
+            } else {
+                package
             };
-            group
-        } else {
-            package
-        };
-        let full = format!("{module}::{name}");
-        inventory.push_str(&format!("{group}\t{full}\n"));
-        selected.insert(name.to_owned(), full);
+            let full = format!("{module}::{name}");
+            inventory.push_str(&format!("{group}\t{full}\n"));
+            count += 1;
+            if tags {
+                let previous = selected.insert(name.clone(), full);
+                assert!(previous.is_none(), "ambiguous Kani tag {name} in {package}");
+            }
+        }
     }
-    assert!(!selected.is_empty(), "{package} selected no proofs");
-    eprintln!(
-        "{package} selected {} harnesses for Kani, {} reserved for smoke tests",
-        selected.len(),
-        proofs.len() - selected.len()
+    assert!(
+        !has_proof_tags(package) || !selected.is_empty(),
+        "{package} selected no proofs"
     );
+    if count > 0 {
+        eprintln!("{package} schedules {count} harnesses for Kani");
+    }
     selected
 }
 
@@ -270,15 +262,20 @@ fn proof_recognition_follows_attributes_across_stubs_but_never_between_items() {
 #[test]
 fn runtime_contracts_stay_with_their_metadata_audit() {
     for (module, ordinary) in [("uring", "scheduler"), ("tbb_engine", "streams")] {
-        assert_eq!(
-            batch(module, "proof_example", ProofKind::Ordinary),
-            Some(ordinary)
-        );
-        assert_eq!(
-            batch(module, "proof_example", ProofKind::Contract),
-            Some("runtime")
-        );
+        assert_eq!(batch(module, ProofKind::Ordinary), ordinary);
+        assert_eq!(batch(module, ProofKind::Contract), "runtime");
     }
+}
+
+#[test]
+fn no_harness_is_left_out_of_the_gate() {
+    for module in ["mega_arc_weak", "mega_collections_cow", "array", ""] {
+        assert_eq!(batch(module, ProofKind::Ordinary), "runtime");
+    }
+    assert_eq!(
+        batch("mega_sync_protocols", ProofKind::Ordinary),
+        "scheduler"
+    );
 }
 
 #[test]

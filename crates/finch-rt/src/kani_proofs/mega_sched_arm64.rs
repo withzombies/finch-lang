@@ -478,6 +478,7 @@ pub fn proof_chase_lev_last_element_cas_single_winner() {
 
 /// 4. Chase–Lev wrapping index arithmetic works seamlessly across `usize::MAX -> 0` wraparound!
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_chase_lev_wraparound_near_usize_max() {
     let offset = any_usize_range(0, 8);
     let start = usize::MAX.wrapping_sub(offset);
@@ -633,6 +634,7 @@ pub fn proof_scope_par_let_first_error_arbitration() {
 ///     `scope_cancelled == true`! When `scope_cancelled == false`, unstarted tasks MUST run to
 ///     normal completion (`CompletedOk`).
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_scope_drain_regression_f234523_unstarted_tasks() {
     let n = any_usize_range(1, 4);
     let scope_cancelled = any_bool();

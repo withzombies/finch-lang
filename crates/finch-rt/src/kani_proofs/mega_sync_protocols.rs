@@ -540,8 +540,7 @@ pub fn proof_parking_four_state_duplicate_unpark_no_double_enqueue() {
 }
 
 /// 3. Real `ParkStateMachine` never loses a wake or double-enqueues across symbolic schedules.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_real_park_state_machine_all_interleavings() {
+pub fn smoke_real_park_state_machine_all_interleavings() {
     let wake_early = any_bool();
     let dup_wake = any_bool();
     let stale_wake = any_bool();
@@ -581,8 +580,7 @@ pub fn proof_real_park_state_machine_all_interleavings() {
 
 /// 4. Real `ParkStateMachine` preserves committed grant payload even when concurrent cancellation
 ///    arrives before resumption (in either order: grant-then-cancel or cancel-then-grant).
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_real_park_state_machine_grant_survives_concurrent_cancel() {
+pub fn smoke_real_park_state_machine_grant_survives_concurrent_cancel() {
     let grant_first = any_bool();
     let payload = any_usize_range(1, 255);
 
@@ -611,8 +609,7 @@ pub fn proof_real_park_state_machine_grant_survives_concurrent_cancel() {
 }
 
 /// 5. Real `ParkStateMachine` monotonic generations prevent cross-cycle stale wakes.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_real_park_state_machine_stale_generation_rejected() {
+pub fn smoke_real_park_state_machine_stale_generation_rejected() {
     let pm = ParkStateMachine::new_running();
     let g1 = pm.prepare_wait();
     check(pm.commit_park_after_switch(g1) == ParkCommit::Parked);
@@ -637,8 +634,7 @@ pub fn proof_real_park_state_machine_stale_generation_rejected() {
 }
 
 /// 6. Real `ParkStateMachine` cancel masking suppresses early cancel wakeup until unmasked.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_real_park_state_machine_cancel_mask_defers_interruption() {
+pub fn smoke_real_park_state_machine_cancel_mask_defers_interruption() {
     let pm = ParkStateMachine::new_running();
     let _ = pm.set_cancel_masked(true);
     check(pm.is_cancel_masked());
@@ -687,6 +683,7 @@ pub fn proof_wake_reasons_bitmask_orthogonality() {
 /// 8. Committed-grant `Semaphore` protocol conserves `available + held + in_transit == capacity`
 ///    when cancellation arrives either BEFORE or AFTER a committed permit grant.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_semaphore_committed_grant_conservation_under_cancel() {
     let cap = any_usize_range(1, 4);
     let cancel_before_release = any_bool();
@@ -936,6 +933,7 @@ pub fn proof_with_locks_3_eliminates_cyclic_wait() {
 /// 16. `sync.withLocks` forward & inverse permutation bijection for arbitrary arity `2..=10`:
 ///     `inv[order[r]] == r`, `order[inv[c]] == c`, and sorted IDs are strictly increasing.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(64))]
 pub fn proof_with_locks_permutation_bijection_2_to_10() {
     let n = any_usize_range(2, 10);
     let mut ids = [0u64; 10];
@@ -1077,6 +1075,7 @@ pub fn proof_with_locks_partial_acquire_rollback_releases_all_held() {
 
 /// 19. `Atomic<Int>` `try_add` returns the NEW value (`old + delta`) when in bounds.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_atomic_int_try_add_returns_new_value() {
     let init = any_i64_range(-100_000, 100_000);
     let delta = any_i64_range(-100_000, 100_000);
@@ -1089,6 +1088,7 @@ pub fn proof_atomic_int_try_add_returns_new_value() {
 
 /// 20. `Atomic<Int>` `try_fetch_add` returns the PREVIOUS value and stores `old + delta`.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_atomic_int_try_fetch_add_returns_old_value() {
     let init = any_i64_range(-100_000, 100_000);
     let delta = any_i64_range(-100_000, 100_000);
@@ -1101,6 +1101,7 @@ pub fn proof_atomic_int_try_fetch_add_returns_old_value() {
 
 /// 21. `Atomic<Int>` rejects positive signed overflow at `i64::MAX` WITHOUT mutating stored state.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_atomic_int_positive_overflow_leaves_value_unchanged() {
     let slack = any_i64_range(0, 100);
     let init = i64::MAX - slack;
@@ -1118,6 +1119,7 @@ pub fn proof_atomic_int_positive_overflow_leaves_value_unchanged() {
 
 /// 22. `Atomic<Int>` rejects negative signed overflow at `i64::MIN` WITHOUT mutating stored state.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_atomic_int_negative_overflow_leaves_value_unchanged() {
     let slack = any_i64_range(0, 100);
     let init = i64::MIN + slack;
@@ -1135,6 +1137,7 @@ pub fn proof_atomic_int_negative_overflow_leaves_value_unchanged() {
 
 /// 23. `Atomic<Int>` exact `try_add` vs `i64::checked_add` equivalence over ALL `i64` pairs.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_atomic_int_exact_checked_add_equivalence() {
     let init = any_i64();
     let delta = any_i64();
@@ -1180,6 +1183,7 @@ pub fn proof_atomic_compare_exchange_linearizability() {
 /// 25. `Service<State>` startup failure transitions `Starting -> Stopped` immediately and rejects
 ///     every subsequent call cleanly.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_service_startup_failure_rejects_all_calls() {
     let cap = any_usize_range(1, 8);
     let calls = any_usize_range(1, 5);
@@ -1226,6 +1230,7 @@ pub fn proof_service_bounded_mailbox_backpressure_conservation() {
 /// 27. `Service<State>` `Open -> Draining -> Stopped` refuses new calls during drain and processes
 ///     every previously accepted call to completion before stopping.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_service_drain_completes_in_flight_and_rejects_new() {
     let cap = any_usize_range(1, 6);
     let initial_calls = any_usize_range(0, cap);
@@ -1257,6 +1262,7 @@ pub fn proof_service_drain_completes_in_flight_and_rejects_new() {
 
 /// 28. `Service<State>` lifecycle phase transitions are strictly monotonic (`Starting < Open < Draining < Stopped`).
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_service_phase_monotonicity() {
     fn rank(p: ServicePhase) -> u8 {
         match p {

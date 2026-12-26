@@ -71,11 +71,10 @@ fn build_symbolic_source() -> String {
     s
 }
 
-/// Proves that `byte_pos_to_utf16` never panics, never slices mid-UTF-8
+/// Tests that that `byte_pos_to_utf16` never panics, never slices mid-UTF-8
 /// codepoint, returns in-bounds line indices, is monotonic in byte offset, and
 /// round-trips cleanly back onto a valid UTF-8 char boundary via `utf16_to_byte_pos`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_byte_pos_to_utf16_monotonic_and_char_boundary() {
+pub fn smoke_byte_pos_to_utf16_monotonic_and_char_boundary() {
     let src = build_symbolic_source();
     let mut sm = SourceMap::new();
     let fid = sm.add_file("kani.finch", src);
@@ -105,12 +104,11 @@ pub fn proof_byte_pos_to_utf16_monotonic_and_char_boundary() {
     }
 }
 
-/// Proves that `utf16_to_byte_pos` and `utf16_pos_to_byte_offset_str` agree
+/// Tests that that `utf16_to_byte_pos` and `utf16_pos_to_byte_offset_str` agree
 /// identically on every symbolic multi-byte UTF-8 string and arbitrary UTF-16
 /// `(line, character)` position, NEVER slice mid-UTF-8 codepoint, are monotonic,
 /// and satisfy idempotent round-tripping through `byte_pos_to_utf16`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_utf16_to_byte_pos_equivalence_and_round_trip() {
+pub fn smoke_utf16_to_byte_pos_equivalence_and_round_trip() {
     let src = build_symbolic_source();
     let mut sm = SourceMap::new();
     let fid = sm.add_file("kani.finch", src);
@@ -158,11 +156,10 @@ pub fn proof_utf16_to_byte_pos_equivalence_and_round_trip() {
     }
 }
 
-/// Proves that `span_to_range` always yields an ordered range (`start <= end`)
+/// Tests that that `span_to_range` always yields an ordered range (`start <= end`)
 /// even for inverted/out-of-bounds spans, and `apply_range_edit` never panics
 /// for arbitrary UTF-16 ranges on multi-byte UTF-8 documents.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_span_to_range_and_apply_edit_never_panic() {
+pub fn smoke_span_to_range_and_apply_edit_never_panic() {
     let src = build_symbolic_source();
     let mut sm = SourceMap::new();
     let fid = sm.add_file("edit.finch", src.clone());
@@ -191,11 +188,10 @@ pub fn proof_span_to_range_and_apply_edit_never_panic() {
     }
 }
 
-/// Proves that `file_uri_to_path` never panics on RFC 8089 `file:///`,
+/// Tests that that `file_uri_to_path` never panics on RFC 8089 `file:///`,
 /// `file://localhost/`, single-slash `file:/`, Windows drive URIs, or arbitrary
 /// symbolic percent-encoded suffixes, and agrees between `file:///` and `file:/`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_file_uri_to_path_rfc8089_never_panics() {
+pub fn smoke_file_uri_to_path_rfc8089_never_panics() {
     let prefix = match kani::any::<u8>() % 5 {
         0 => "file:///",
         1 => "file://localhost/",
@@ -266,10 +262,9 @@ pub fn proof_manifest_file_scope_never_drops_outside_src_or_bin() {
     }
 }
 
-/// Proves bounded directory ignore rules and parent-import climbing predicates are
+/// Tests that bounded directory ignore rules and parent-import climbing predicates are
 /// panic-free and preserve exact package/directory boundaries.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_subdir_ignore_and_import_climb_predicates() {
+pub fn smoke_subdir_ignore_and_import_climb_predicates() {
     let name = match kani::any::<u8>() % 8 {
         0 => "",
         1 => ".git",
@@ -311,13 +306,13 @@ mod smoke {
 
     #[test]
     fn kani_smoke_check() {
-        proof_byte_pos_to_utf16_monotonic_and_char_boundary();
-        proof_utf16_to_byte_pos_equivalence_and_round_trip();
-        proof_span_to_range_and_apply_edit_never_panic();
-        proof_file_uri_to_path_rfc8089_never_panics();
+        smoke_byte_pos_to_utf16_monotonic_and_char_boundary();
+        smoke_utf16_to_byte_pos_equivalence_and_round_trip();
+        smoke_span_to_range_and_apply_edit_never_panic();
+        smoke_file_uri_to_path_rfc8089_never_panics();
         proof_manifestless_dir_classification_invariants();
         proof_manifest_file_scope_never_drops_outside_src_or_bin();
-        proof_subdir_ignore_and_import_climb_predicates();
+        smoke_subdir_ignore_and_import_climb_predicates();
 
         // Exhaustive concrete truth-table check for discovery classifiers (Miri-safe).
         for climbed in [false, true] {

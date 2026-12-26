@@ -651,6 +651,7 @@ pub fn proof_arc_demotion_leaves_descendants_independent() {
 
 /// 14. Re-promotion before sharing across tasks transitions demoted `Local(1)` back to `Shared(-1)`.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
 pub fn proof_arc_demote_then_repromote_before_share() {
     let extra_refs = any_usize_range(0, 4);
     let mut m = ArcCountModel::new_shared();
@@ -804,6 +805,7 @@ pub fn proof_arc_real_alloc_shared_starts_negative_one() {
 
 /// 18. Weak upgrade succeeds if and only if a weak slot exists and `strong > 0`.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
 pub fn proof_weak_upgrade_iff_strong_nonzero() {
     let initial_strong = any_usize_range(1, 4);
     let releases_before = any_usize_range(0, 4);
@@ -831,6 +833,7 @@ pub fn proof_weak_upgrade_iff_strong_nonzero() {
 
 /// 19. Target death is irreversible: once `strong == 0`, no weak upgrade or new weak store can revive it.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
 pub fn proof_weak_death_is_irreversible() {
     let slots = any_usize_range(1, 4);
     let mut m = WeakLifecycleModel::new_target(1);
@@ -853,6 +856,7 @@ pub fn proof_weak_death_is_irreversible() {
 
 /// 20. Weak control block deallocates if and only if BOTH target is dead (`strong == 0`) AND `weak_slots == 0`.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
 pub fn proof_weak_control_block_dealloc_iff_strong_and_weak_zero() {
     let slots = any_usize_range(1, 4);
     let clear_first = any_bool();
@@ -898,6 +902,7 @@ pub fn proof_weak_table_shard_index_in_bounds() {
 /// 22. Iterative destruction worklist drains a linear chain of length `N` in O(1) stack depth,
 ///     visiting every node exactly once and never exceeding queue capacity `N`.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(18))]
 pub fn proof_worklist_iterative_chain_drain_bounded() {
     let n = any_usize_range(1, 16);
     let mut stack = [0usize; 16];
@@ -938,6 +943,7 @@ pub fn proof_worklist_iterative_chain_drain_bounded() {
 /// 23. Iterative worklist drains a binary tree of up to 15 nodes with every node freed once
 ///     and bounded worklist height `<= depth + 1`.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(17))]
 pub fn proof_worklist_iterative_binary_tree_drain() {
     let n = any_usize_range(1, 15);
     let mut stack = [0usize; 16];
@@ -1132,10 +1138,57 @@ pub fn proof_cycle_color_lattice_no_white_resurrection() {
     check(valid_transition(CycleColor::Gray, CycleColor::White));
 }
 
-/// 30. Real `TaskSuspectList` `record_suspect` / `unlink` swap-remove maintains O(1) index
-///     bijection across arbitrary removal orders without leaking or corrupting headers.
+/// 30. The real `TaskSuspectList` keeps its index and the marks of its headers
+///     in step when either of two candidates leaves by swap removal. Two is
+///     the most that the list holds under Kani, see `bounded::Map`, and the
+///     least at which a removal moves another entry.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
 pub fn proof_cycle_real_suspect_list_swap_remove_bijection() {
+    let remove_first = any_bool();
+    let mut list = TaskSuspectList::with_threshold(4);
+    let mut h0 = ObjHeader::new_local(&MEGA_CYCLIC_DESC);
+    let mut h1 = ObjHeader::new_local(&MEGA_CYCLIC_DESC);
+    let (gone, kept) = if remove_first {
+        (core::ptr::addr_of_mut!(h0), core::ptr::addr_of_mut!(h1))
+    } else {
+        (core::ptr::addr_of_mut!(h1), core::ptr::addr_of_mut!(h0))
+    };
+
+    // SAFETY: Both headers are live on this frame, local, and in no list.
+    unsafe {
+        list.record_suspect(core::ptr::addr_of_mut!(h0));
+        list.record_suspect(core::ptr::addr_of_mut!(h1));
+        // A candidate is recorded once.
+        list.record_suspect(gone);
+    }
+    check(list.len() == 2 && list.contains(gone) && list.contains(kept));
+
+    // SAFETY: `gone` is live and this list holds it.
+    unsafe { list.unlink(gone) };
+    check(list.len() == 1 && !list.contains(gone) && list.contains(kept));
+    // SAFETY: Both headers are live.
+    unsafe {
+        check(!(*gone).is_buffered() && (*gone).cycle_color() == CycleColor::Black);
+        check((*kept).is_buffered() && (*kept).cycle_color() == CycleColor::Purple);
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(remove_first, "the last entry moved into the gap");
+        kani::cover!(!remove_first, "the last entry left");
+    }
+
+    // The entry that moved is still found through the index.
+    // SAFETY: `kept` is live and this list holds it.
+    unsafe { list.unlink(kept) };
+    check(list.is_empty() && !list.contains(kept));
+    // SAFETY: `kept` is live.
+    check(unsafe { !(*kept).is_buffered() });
+}
+
+/// 30b. The same with three candidates and every order, with sampled inputs:
+///     three are more than the list holds under Kani.
+pub fn smoke_cycle_real_suspect_list_swap_remove_bijection() {
     let remove_idx = any_usize_range(0, 2);
     let mut list = TaskSuspectList::with_threshold(4);
 

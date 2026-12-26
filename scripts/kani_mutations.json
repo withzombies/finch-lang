@@ -5085,5 +5085,13 @@
     "after": "array_bytes(&a, 1) == array_bytes(&b, 1)",
     "harness": "kani_proofs::text::proof_unicode_units_adapter",
     "expect": "equal numbers"
+  },
+  {
+    "id": "unlink-leaves-the-list-entry",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "        remove_suspect(&mut self.entries, &mut self.index, obj.addr());\n",
+    "after": "",
+    "harness": "kani_proofs::mega_arc_weak::proof_cycle_real_suspect_list_swap_remove_bijection",
+    "expect": "mega_arc_weak invariant violated"
   }
 ]

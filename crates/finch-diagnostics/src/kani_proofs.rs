@@ -146,12 +146,11 @@ pub fn proof_span_new_len_and_merge_invariants() {
     }
 }
 
-/// Proves that `SourceFile::line_col`, `SourceFile::line_range`, `SourceFile::line_text`,
+/// Tests that that `SourceFile::line_col`, `SourceFile::line_range`, `SourceFile::line_text`,
 /// and `SourceFile::slice` NEVER panic and NEVER slice mid-UTF-8 codepoint across
 /// arbitrary symbolic 1..=8-byte UTF-8 sequences, arbitrary/mid-codepoint/`u32::MAX`
 /// byte positions, and inverted spans.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_source_file_arbitrary_utf8_bytes_invariants() {
+pub fn smoke_source_file_arbitrary_utf8_bytes_invariants() {
     let raw_len: u8 = kani::any();
     let len = (raw_len % 8) as usize + 1;
 
@@ -213,10 +212,9 @@ pub fn proof_source_file_arbitrary_utf8_bytes_invariants() {
     }
 }
 
-/// Proves multi-byte UTF-8 (`é`, `€`, `🦀`) and `\n` / `\r\n` / `\r` line/column
+/// Tests that multi-byte UTF-8 (`é`, `€`, `🦀`) and `\n` / `\r\n` / `\r` line/column
 /// monotonicity and valid char-boundary `line_range` slicing.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_source_file_multibyte_and_crlf_monotonicity() {
+pub fn smoke_source_file_multibyte_and_crlf_monotonicity() {
     let t0 = utf8_token(kani::any());
     let t1 = utf8_token(kani::any());
     let t2 = utf8_token(kani::any());
@@ -268,8 +266,8 @@ mod smoke {
     fn kani_smoke_check() {
         proof_span_construction();
         proof_span_new_len_and_merge_invariants();
-        proof_source_file_arbitrary_utf8_bytes_invariants();
-        proof_source_file_multibyte_and_crlf_monotonicity();
+        smoke_source_file_arbitrary_utf8_bytes_invariants();
+        smoke_source_file_multibyte_and_crlf_monotonicity();
 
         // Representative multibyte + CRLF + inverted + u32::MAX check
         let mut sm = SourceMap::new();

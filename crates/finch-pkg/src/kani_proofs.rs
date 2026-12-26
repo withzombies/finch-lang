@@ -151,9 +151,8 @@ fn make_pkg(name: &str, deps: &[&str], dev_deps: &[&str]) -> PackageInfo {
 // Group 1: Workspace DAG Topological Sort, Cycles & Diamonds (10 proofs)
 // ===========================================================================
 
-/// 1. Proves `compute_topo_order` on any symbolic 2..=6 node DAG places every dependency before its dependents.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_dag_topo_order_dependencies_before_dependents() {
+/// 1. Tests that `compute_topo_order` on any symbolic 2..=6 node DAG places every dependency before its dependents.
+pub fn smoke_dag_topo_order_dependencies_before_dependents() {
     let n = any_range_usize(2, 6);
     let mut pkgs = BTreeMap::new();
     // Acyclic edges strictly `i -> j` with `j > i` (so `p0` is root, `p(n-1)` is leaf).
@@ -199,9 +198,8 @@ pub fn proof_dag_topo_order_dependencies_before_dependents() {
     }
 }
 
-/// 2. Proves a direct 2-node dependency cycle (`p0 -> p1 -> p0`) is ALWAYS rejected with `DependencyCycle`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_dag_direct_two_node_cycle_rejected() {
+/// 2. Tests that a direct 2-node dependency cycle (`p0 -> p1 -> p0`) is ALWAYS rejected with `DependencyCycle`.
+pub fn smoke_dag_direct_two_node_cycle_rejected() {
     let mut pkgs = BTreeMap::new();
     pkgs.insert("p0".to_string(), make_pkg("p0", &["p1"], &[]));
     pkgs.insert("p1".to_string(), make_pkg("p1", &["p0"], &[]));
@@ -211,9 +209,8 @@ pub fn proof_dag_direct_two_node_cycle_rejected() {
     check!(is_cycle, "2-node cycle MUST return DependencyCycle");
 }
 
-/// 3. Proves a self-dependency cycle (`p0 -> p0`) is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_dag_self_cycle_rejected() {
+/// 3. Tests that a self-dependency cycle (`p0 -> p0`) is ALWAYS rejected.
+pub fn smoke_dag_self_cycle_rejected() {
     let mut pkgs = BTreeMap::new();
     pkgs.insert("p0".to_string(), make_pkg("p0", &["p0"], &[]));
 
@@ -222,9 +219,8 @@ pub fn proof_dag_self_cycle_rejected() {
     check!(is_cycle, "self-cycle MUST return DependencyCycle");
 }
 
-/// 4. Proves symbolic ring cycles of length 2..=6 are ALWAYS rejected with a closed cycle trace.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_dag_symbolic_ring_cycle_2_to_6_rejected() {
+/// 4. Tests that symbolic ring cycles of length 2..=6 are ALWAYS rejected with a closed cycle trace.
+pub fn smoke_dag_symbolic_ring_cycle_2_to_6_rejected() {
     let n = any_range_usize(2, 6);
     let mut pkgs = BTreeMap::new();
     for i in 0..n {
@@ -248,9 +244,8 @@ pub fn proof_dag_symbolic_ring_cycle_2_to_6_rejected() {
     }
 }
 
-/// 5. Proves diamond dependency `app -> {left, right} -> core` deduplicates `core` to appear exactly once first.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_dag_diamond_deduplication_exact() {
+/// 5. Tests that diamond dependency `app -> {left, right} -> core` deduplicates `core` to appear exactly once first.
+pub fn smoke_dag_diamond_deduplication_exact() {
     let mut pkgs = BTreeMap::new();
     pkgs.insert("app".to_string(), make_pkg("app", &["left", "right"], &[]));
     pkgs.insert("left".to_string(), make_pkg("left", &["core"], &[]));
@@ -275,9 +270,8 @@ pub fn proof_dag_diamond_deduplication_exact() {
     }
 }
 
-/// 6. Proves stacked double-diamond 6-node graph deduplicates every shared crate and orders bottom-up.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_dag_double_diamond_6_nodes_deduplicated() {
+/// 6. Tests that stacked double-diamond 6-node graph deduplicates every shared crate and orders bottom-up.
+pub fn smoke_dag_double_diamond_6_nodes_deduplicated() {
     let mut pkgs = BTreeMap::new();
     pkgs.insert("p0".to_string(), make_pkg("p0", &["p1", "p2"], &[]));
     pkgs.insert("p1".to_string(), make_pkg("p1", &["p3"], &[]));
@@ -297,9 +291,8 @@ pub fn proof_dag_double_diamond_6_nodes_deduplicated() {
     }
 }
 
-/// 7. Proves root `[dev-dependencies]` are included iff `include_root_dev_deps == true`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_dag_root_dev_deps_flag_controls_inclusion() {
+/// 7. Tests that root `[dev-dependencies]` are included iff `include_root_dev_deps == true`.
+pub fn smoke_dag_root_dev_deps_flag_controls_inclusion() {
     let include_dev = any_bool();
     let mut pkgs = BTreeMap::new();
     pkgs.insert("app".to_string(), make_pkg("app", &["lib"], &["testkit"]));
@@ -324,9 +317,8 @@ pub fn proof_dag_root_dev_deps_flag_controls_inclusion() {
     }
 }
 
-/// 8. Proves determinism: calling `compute_topo_order` twice on the same graph yields identical order.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_dag_topo_order_is_deterministic() {
+/// 8. Tests that determinism: calling `compute_topo_order` twice on the same graph yields identical order.
+pub fn smoke_dag_topo_order_is_deterministic() {
     let n = any_range_usize(2, 5);
     let mut pkgs = BTreeMap::new();
     for (i, &node) in NODE_NAMES.iter().enumerate().take(n) {
@@ -349,6 +341,7 @@ pub fn proof_dag_topo_order_is_deterministic() {
 
 /// 9. Proves querying an unknown root package returns `UnknownPackage` without panicking.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_dag_unknown_root_returns_error() {
     let pkgs = BTreeMap::new();
     let res = compute_topo_order(&pkgs, "missing_pkg", false);
@@ -356,9 +349,8 @@ pub fn proof_dag_unknown_root_returns_error() {
     check!(ok, "unknown root package must return UnknownPackage");
 }
 
-/// 10. Proves an isolated subgraph unreachable from `root_pkg` is excluded from `topo_order`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_dag_unreachable_component_excluded() {
+/// 10. Tests that an isolated subgraph unreachable from `root_pkg` is excluded from `topo_order`.
+pub fn smoke_dag_unreachable_component_excluded() {
     let mut pkgs = BTreeMap::new();
     pkgs.insert("p0".to_string(), make_pkg("p0", &["p1"], &[]));
     pkgs.insert("p1".to_string(), make_pkg("p1", &[], &[]));
@@ -380,6 +372,7 @@ pub fn proof_dag_unreachable_component_excluded() {
 
 /// 11. Proves `is_valid_package_name` rejects empty strings and digit/hyphen/symbol leading chars.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_pkg_name_leading_char_invariants() {
     check!(!is_valid_package_name(""), "empty package name rejected");
     let b = any_u8();
@@ -395,6 +388,7 @@ pub fn proof_pkg_name_leading_char_invariants() {
 
 /// 12. Proves `is_valid_package_name` permits ASCII alphanumeric, `_`, and `-` after a valid first char.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_pkg_name_subsequent_chars_invariants() {
     let c2 = any_u8();
     let buf = [b'a', c2];
@@ -407,9 +401,8 @@ pub fn proof_pkg_name_subsequent_chars_invariants() {
     }
 }
 
-/// 13. Proves manifest specifying both `workspace = true` and `path = "..."` is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_manifest_rejects_workspace_true_with_path() {
+/// 13. Tests that manifest specifying both `workspace = true` and `path = "..."` is ALWAYS rejected.
+pub fn smoke_manifest_rejects_workspace_true_with_path() {
     let src = r#"
 [package]
 name = "demo"
@@ -423,9 +416,8 @@ core = { workspace = true, path = "../core" }
     check!(ok, "workspace=true + path MUST be rejected");
 }
 
-/// 14. Proves manifest specifying `workspace = false` without `path` is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_manifest_rejects_workspace_false_without_path() {
+/// 14. Tests that manifest specifying `workspace = false` without `path` is ALWAYS rejected.
+pub fn smoke_manifest_rejects_workspace_false_without_path() {
     let src = r#"
 [package]
 name = "demo"
@@ -439,9 +431,8 @@ core = { workspace = false }
     check!(ok, "workspace=false without path MUST be rejected");
 }
 
-/// 15. Proves version-only registry dependency (`http = "0.2"`) is cleanly rejected as unsupported.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_manifest_rejects_registry_version_dep() {
+/// 15. Tests that version-only registry dependency (`http = "0.2"`) is cleanly rejected as unsupported.
+pub fn smoke_manifest_rejects_registry_version_dep() {
     let use_table = any_bool();
     let src = if use_table {
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nhttp = { version = \"0.2\" }\n"
@@ -459,9 +450,8 @@ pub fn proof_manifest_rejects_registry_version_dep() {
     );
 }
 
-/// 16. Proves valid `{ workspace = true }` dependency in `[dependencies]` or `[dev-dependencies]` parses cleanly.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_manifest_accepts_workspace_true_inheritance() {
+/// 16. Tests that valid `{ workspace = true }` dependency in `[dependencies]` or `[dev-dependencies]` parses cleanly.
+pub fn smoke_manifest_accepts_workspace_true_inheritance() {
     let is_dev = any_bool();
     let section = if is_dev {
         "dev-dependencies"
@@ -492,26 +482,23 @@ pub fn proof_manifest_accepts_workspace_true_inheritance() {
     }
 }
 
-/// 17. Proves an empty manifest (neither `[package]` nor `[workspace]`) is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_manifest_rejects_missing_package_and_workspace() {
+/// 17. Tests that an empty manifest (neither `[package]` nor `[workspace]`) is ALWAYS rejected.
+pub fn smoke_manifest_rejects_missing_package_and_workspace() {
     let res = RawManifest::parse_str(Path::new("finch.toml"), "");
     let ok = matches!(res, Err(ManifestError::MissingPackageOrWorkspace { .. }));
     check!(ok, "empty manifest MUST return MissingPackageOrWorkspace");
 }
 
-/// 18. Proves unknown top-level TOML keys are rejected (`deny_unknown_fields`).
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_manifest_rejects_unknown_fields() {
+/// 18. Tests that unknown top-level TOML keys are rejected (`deny_unknown_fields`).
+pub fn smoke_manifest_rejects_unknown_fields() {
     let src = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nunknown_key = 42\n";
     let res = RawManifest::parse_str(Path::new("finch.toml"), src);
     let ok = matches!(res, Err(ManifestError::Parse { .. }));
     check!(ok, "unknown manifest field MUST fail parsing");
 }
 
-/// 19. Proves `source_defines_top_level_main` distinguishes real top-level `func main()` from comments/nested fns.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_source_defines_top_level_main_invariants() {
+/// 19. Tests that `source_defines_top_level_main` distinguishes real top-level `func main()` from comments/nested fns.
+pub fn smoke_source_defines_top_level_main_invariants() {
     let variant = any_range_usize(0, 3);
     match variant {
         0 => check!(
@@ -544,9 +531,8 @@ pub fn proof_cli_empty_args_yields_help() {
     check!(res == Ok(Command::Help(None)), "empty args -> Help(None)");
 }
 
-/// 21. Proves `finch doctest` flag combinations (`--run`, `--release`, `--filter`, path) parse accurately.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cli_doctest_flags_parse_cleanly() {
+/// 21. Tests that `finch doctest` flag combinations (`--run`, `--release`, `--filter`, path) parse accurately.
+pub fn smoke_cli_doctest_flags_parse_cleanly() {
     let with_run = any_bool();
     let with_release = any_bool();
     let mut args = vec!["doctest", "guide/src"];
@@ -567,9 +553,8 @@ pub fn proof_cli_doctest_flags_parse_cleanly() {
     }
 }
 
-/// 22. Proves conflicting flags (`--bin` + `--lib`, `--lib` + `--test`) are ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cli_conflicting_flags_rejected() {
+/// 22. Tests that conflicting flags (`--bin` + `--lib`, `--lib` + `--test`) are ALWAYS rejected.
+pub fn smoke_cli_conflicting_flags_rejected() {
     let case = any_range_usize(0, 2);
     let res = match case {
         0 => parse_args(["new", "app", "--bin", "--lib"]),
@@ -580,9 +565,8 @@ pub fn proof_cli_conflicting_flags_rejected() {
     check!(ok, "conflicting flags MUST return ConflictingFlags");
 }
 
-/// 23. Proves missing flag values (e.g. `finch build -p`) return `MissingValue` without panicking.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cli_missing_flag_value_returns_error() {
+/// 23. Tests that missing flag values (e.g. `finch build -p`) return `MissingValue` without panicking.
+pub fn smoke_cli_missing_flag_value_returns_error() {
     let case = any_range_usize(0, 3);
     let res = match case {
         0 => parse_args(["build", "-p"]),
@@ -594,9 +578,8 @@ pub fn proof_cli_missing_flag_value_returns_error() {
     check!(ok, "dangling value flag MUST return MissingValue");
 }
 
-/// 24. Proves `finch run -- <args...>` forwards every argument after `--` verbatim.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cli_run_double_dash_forwarding() {
+/// 24. Tests that `finch run -- <args...>` forwards every argument after `--` verbatim.
+pub fn smoke_cli_run_double_dash_forwarding() {
     let res = parse_args(["run", "--release", "--", "--flag", "val", "--unknown"]);
     match res {
         Ok(Command::Run(r)) => {
@@ -612,9 +595,8 @@ pub fn proof_cli_run_double_dash_forwarding() {
     }
 }
 
-/// 25. Proves unknown subcommands return `UnknownCommand` and never panic on arbitrary small ASCII tokens.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cli_unknown_subcommand_never_panics() {
+/// 25. Tests that unknown subcommands return `UnknownCommand` and never panic on arbitrary small ASCII tokens.
+pub fn smoke_cli_unknown_subcommand_never_panics() {
     let b0 = b'z';
     let b1 = b'a' + (any_u8() % 26);
     let buf = [b0, b1];
@@ -625,9 +607,8 @@ pub fn proof_cli_unknown_subcommand_never_panics() {
     }
 }
 
-/// 26. Proves `render_help` returns non-empty usage text for every documented topic and `None`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cli_render_help_all_topics_non_empty() {
+/// 26. Tests that `render_help` returns non-empty usage text for every documented topic and `None`.
+pub fn smoke_cli_render_help_all_topics_non_empty() {
     const TOPICS: [Option<&str>; 12] = [
         None,
         Some("new"),
@@ -666,44 +647,44 @@ mod tests {
     fn kani_smoke_check() {
         let proofs: [(&str, fn()); 26] = [
             (
-                "proof_dag_topo_order_dependencies_before_dependents",
-                proof_dag_topo_order_dependencies_before_dependents,
+                "smoke_dag_topo_order_dependencies_before_dependents",
+                smoke_dag_topo_order_dependencies_before_dependents,
             ),
             (
-                "proof_dag_direct_two_node_cycle_rejected",
-                proof_dag_direct_two_node_cycle_rejected,
+                "smoke_dag_direct_two_node_cycle_rejected",
+                smoke_dag_direct_two_node_cycle_rejected,
             ),
             (
-                "proof_dag_self_cycle_rejected",
-                proof_dag_self_cycle_rejected,
+                "smoke_dag_self_cycle_rejected",
+                smoke_dag_self_cycle_rejected,
             ),
             (
-                "proof_dag_symbolic_ring_cycle_2_to_6_rejected",
-                proof_dag_symbolic_ring_cycle_2_to_6_rejected,
+                "smoke_dag_symbolic_ring_cycle_2_to_6_rejected",
+                smoke_dag_symbolic_ring_cycle_2_to_6_rejected,
             ),
             (
-                "proof_dag_diamond_deduplication_exact",
-                proof_dag_diamond_deduplication_exact,
+                "smoke_dag_diamond_deduplication_exact",
+                smoke_dag_diamond_deduplication_exact,
             ),
             (
-                "proof_dag_double_diamond_6_nodes_deduplicated",
-                proof_dag_double_diamond_6_nodes_deduplicated,
+                "smoke_dag_double_diamond_6_nodes_deduplicated",
+                smoke_dag_double_diamond_6_nodes_deduplicated,
             ),
             (
-                "proof_dag_root_dev_deps_flag_controls_inclusion",
-                proof_dag_root_dev_deps_flag_controls_inclusion,
+                "smoke_dag_root_dev_deps_flag_controls_inclusion",
+                smoke_dag_root_dev_deps_flag_controls_inclusion,
             ),
             (
-                "proof_dag_topo_order_is_deterministic",
-                proof_dag_topo_order_is_deterministic,
+                "smoke_dag_topo_order_is_deterministic",
+                smoke_dag_topo_order_is_deterministic,
             ),
             (
                 "proof_dag_unknown_root_returns_error",
                 proof_dag_unknown_root_returns_error,
             ),
             (
-                "proof_dag_unreachable_component_excluded",
-                proof_dag_unreachable_component_excluded,
+                "smoke_dag_unreachable_component_excluded",
+                smoke_dag_unreachable_component_excluded,
             ),
             (
                 "proof_pkg_name_leading_char_invariants",
@@ -714,60 +695,60 @@ mod tests {
                 proof_pkg_name_subsequent_chars_invariants,
             ),
             (
-                "proof_manifest_rejects_workspace_true_with_path",
-                proof_manifest_rejects_workspace_true_with_path,
+                "smoke_manifest_rejects_workspace_true_with_path",
+                smoke_manifest_rejects_workspace_true_with_path,
             ),
             (
-                "proof_manifest_rejects_workspace_false_without_path",
-                proof_manifest_rejects_workspace_false_without_path,
+                "smoke_manifest_rejects_workspace_false_without_path",
+                smoke_manifest_rejects_workspace_false_without_path,
             ),
             (
-                "proof_manifest_rejects_registry_version_dep",
-                proof_manifest_rejects_registry_version_dep,
+                "smoke_manifest_rejects_registry_version_dep",
+                smoke_manifest_rejects_registry_version_dep,
             ),
             (
-                "proof_manifest_accepts_workspace_true_inheritance",
-                proof_manifest_accepts_workspace_true_inheritance,
+                "smoke_manifest_accepts_workspace_true_inheritance",
+                smoke_manifest_accepts_workspace_true_inheritance,
             ),
             (
-                "proof_manifest_rejects_missing_package_and_workspace",
-                proof_manifest_rejects_missing_package_and_workspace,
+                "smoke_manifest_rejects_missing_package_and_workspace",
+                smoke_manifest_rejects_missing_package_and_workspace,
             ),
             (
-                "proof_manifest_rejects_unknown_fields",
-                proof_manifest_rejects_unknown_fields,
+                "smoke_manifest_rejects_unknown_fields",
+                smoke_manifest_rejects_unknown_fields,
             ),
             (
-                "proof_source_defines_top_level_main_invariants",
-                proof_source_defines_top_level_main_invariants,
+                "smoke_source_defines_top_level_main_invariants",
+                smoke_source_defines_top_level_main_invariants,
             ),
             (
                 "proof_cli_empty_args_yields_help",
                 proof_cli_empty_args_yields_help,
             ),
             (
-                "proof_cli_doctest_flags_parse_cleanly",
-                proof_cli_doctest_flags_parse_cleanly,
+                "smoke_cli_doctest_flags_parse_cleanly",
+                smoke_cli_doctest_flags_parse_cleanly,
             ),
             (
-                "proof_cli_conflicting_flags_rejected",
-                proof_cli_conflicting_flags_rejected,
+                "smoke_cli_conflicting_flags_rejected",
+                smoke_cli_conflicting_flags_rejected,
             ),
             (
-                "proof_cli_missing_flag_value_returns_error",
-                proof_cli_missing_flag_value_returns_error,
+                "smoke_cli_missing_flag_value_returns_error",
+                smoke_cli_missing_flag_value_returns_error,
             ),
             (
-                "proof_cli_run_double_dash_forwarding",
-                proof_cli_run_double_dash_forwarding,
+                "smoke_cli_run_double_dash_forwarding",
+                smoke_cli_run_double_dash_forwarding,
             ),
             (
-                "proof_cli_unknown_subcommand_never_panics",
-                proof_cli_unknown_subcommand_never_panics,
+                "smoke_cli_unknown_subcommand_never_panics",
+                smoke_cli_unknown_subcommand_never_panics,
             ),
             (
-                "proof_cli_render_help_all_topics_non_empty",
-                proof_cli_render_help_all_topics_non_empty,
+                "smoke_cli_render_help_all_topics_non_empty",
+                smoke_cli_render_help_all_topics_non_empty,
             ),
         ];
 

@@ -66,7 +66,7 @@ Suppose the compiler hands a string to a Rust adapter. The adapter wants
 to keep it. A pointer tells us where the string lives. It leaves an
 important question unanswered. **Who will release the string?**
 
-[`Claim::take`](../crates/finch-rt/src/arc/claim.rs) accepts an existing
+[`Claim::take`](../crates/finch-rt/src/arc/obj_claim.rs) accepts an existing
 strong reference. `Claim::retain` borrows one and acquires a second.
 Dropping either guard releases one reference. `into_raw` transfers that
 responsibility to the next owner. Ordinary Rust code can now use a guard
@@ -192,6 +192,27 @@ Rust adapters. The compiler job checks the emitted standalone, linked and
 Tokio variants and executes the standalone fixture in Rust and Kani.
 A successful standalone proof says nothing about an external executor
 running callbacks on another thread.
+
+The same audit lists every function marked as a Kani proof in every
+crate, and [the gate](../scripts/verify-kani.sh) runs them all. No list is
+kept by hand, so a new harness cannot be left out. A function named
+`proof_` must carry the mark, and each proof must end within the time
+limit of the gate, `FINCH_KANI_HARNESS_TIMEOUT`. A loop needs a
+`kani::unwind` bound if Kani cannot find one. A bound that is too small
+fails the proof. It never hides a path.
+
+A check that Kani cannot finish is not a proof and has no mark. It is a
+function named `smoke_` that the tests of its crate call with sampled
+inputs. On 26 December 2026 the gate ran 492 of 870 marked functions.
+Of the other 378, 153 proved, 28 of them only after they got a loop
+bound, and 225 became `smoke_` tests: most run text through the real
+lexer, parser or formatter, 42 need a random seed for a hash map, 4 make
+a mutex of the system, and 6 reach `std::sync::Once`, where Kani 0.68
+stops with an internal error. To make one a proof again, give it a small
+model that Kani can finish, and mark it. The check of the suspect list
+shows how: three candidates are more than the list holds under Kani, so
+`proof_cycle_real_suspect_list_swap_remove_bijection` proves the removal
+with two real headers, and the version with three stays a `smoke_` test.
 
 The [entry audit](../scripts/kani_reach.py) puts a unique cover goal at
 each unsafe body in a **temporary copy** and runs the assigned harnesses.
@@ -981,10 +1002,10 @@ Below is the complete ledger of real issues uncovered during our Kani, Miri, and
 
 #### 11. Overlapping Token Spans on Interpolated Multiline Strings
 - **Where:** `crates/finch-syntax/src/lexer/strings.rs:465`
-- **Caught by:** `finch_syntax::kani_proofs::proof_lex_all_spans_monotonic_non_overlapping`
+- **Caught by:** `finch_syntax::kani_proofs::smoke_lex_all_spans_monotonic_non_overlapping`
 - **Counterexample:** `"""\na\(x)\n"""`
 - **What went wrong:** `lex_multiline_string` pushed `(open_end, close_start)`—the *entire* multiline string body span—onto every `RawPart::Text`, so `StringSegment("a")` spanned `4..10` while the following `InterpStart` started at `5..7`, violating monotonic non-overlapping token spans (`prev.end <= next.start`).
-- **Fix:** Tracked exact `seg_start` across each `RawPart::Text` (`(seg_start, esc_start)` before interpolations and `(seg_start, close_start)` after the last interpolation). Removed the multiline exemption from all lexer Kani proofs and added `proof_lex_multiline_interp_spans_and_multibyte_e0005_boundary`.
+- **Fix:** Tracked exact `seg_start` across each `RawPart::Text` (`(seg_start, esc_start)` before interpolations and `(seg_start, close_start)` after the last interpolation). Removed the multiline exemption from all lexer Kani proofs and added `smoke_lex_multiline_interp_spans_and_multibyte_e0005_boundary`.
 
 #### 12. Mid-UTF-8-Codepoint Diagnostic Span on Under-Indented Multibyte Multiline Strings
 - **Where:** `crates/finch-syntax/src/lexer/strings.rs:444`
@@ -995,7 +1016,7 @@ Below is the complete ledger of real issues uncovered during our Kani, Miri, and
 
 #### 13. Lone `\r` at EOF Divergence in LSP UTF-16 Position Mapping
 - **Where:** `crates/finch-lsp/src/position.rs`
-- **Caught by:** `finch_lsp::kani_proofs::proof_utf16_to_byte_pos_equivalence_and_round_trip`
+- **Caught by:** `finch_lsp::kani_proofs::smoke_utf16_to_byte_pos_equivalence_and_round_trip`
 - **Counterexample:** Source text ending in a lone `'\r'` without a following `'\n'`
 - **What went wrong:** `utf16_pos_to_byte_offset_str` stripped a trailing `'\r'` even when not paired with `'\n'`, diverging from `SourceFile::line_range` and causing off-by-one cursor positions on bare-CR lines.
 - **Fix:** Strip `'\r'` strictly as part of `\r\n`, preserving exact agreement with `SourceFile::line_range`.
@@ -1011,7 +1032,7 @@ Below is the complete ledger of real issues uncovered during our Kani, Miri, and
 - **Where:** `crates/finch-lsp/src/workspace.rs`, `crates/finch-lsp/src/analysis/{goto.rs,mod.rs}`, `crates/finch-syntax/src/parser/expr.rs:35,444`
 - **Caught by:** `finch_lsp::kani_proofs` (3 new workspace/discovery harnesses) + `lsp_features_comprehensive.rs`, `lsp_incremental_and_recovery.rs`, `project_discovery_matrix.rs`, and `repo_every_finch_file_e2e.rs`
 - **What went wrong & fixes:**
-  - **Manifestless script isolation & discovery boundaries (`workspace.rs`):** Manifestless multi-entrypoint directories (e.g., `examples/`) previously merged all standalone scripts into one `"main"` module and descended into nested `finch.toml`/`Cargo.toml` sub-packages. Replaced with bounded AST-aware classification (`SingleFile` vs `Directory` vs `ManifestStandalone`) and locked down by 3 new symbolic Kani proofs (`proof_manifestless_dir_classification_invariants`, `proof_manifest_file_scope_never_drops_outside_src_or_bin`, `proof_subdir_ignore_and_import_climb_predicates`) plus a repo-wide e2e test verifying 0 diagnostics across all 32 `.finch` files under `examples/**` and `stdlib/**`.
+  - **Manifestless script isolation & discovery boundaries (`workspace.rs`):** Manifestless multi-entrypoint directories (e.g., `examples/`) previously merged all standalone scripts into one `"main"` module and descended into nested `finch.toml`/`Cargo.toml` sub-packages. Replaced with bounded AST-aware classification (`SingleFile` vs `Directory` vs `ManifestStandalone`) and locked down by 3 new symbolic Kani proofs (`proof_manifestless_dir_classification_invariants`, `proof_manifest_file_scope_never_drops_outside_src_or_bin`, `smoke_subdir_ignore_and_import_climb_predicates`) plus a repo-wide e2e test verifying 0 diagnostics across all 32 `.finch` files under `examples/**` and `stdlib/**`.
   - **Multi-ancestor path canonicalization for unsaved overlays (`workspace.rs`):** On macOS (`/var` -> `/private/var`), opening an unsaved file inside a not-yet-created subdirectory (`src/helpers/extra.finch`) failed `strip_prefix` because `canonical_or_normalized` only canonicalized 1 parent level. Fixed to walk up arbitrary ancestors to the deepest existing directory.
   - **Non-existent root URI & symlink directory crawl guard (`workspace.rs`):** Hover/query requests on a non-existent root-level URI (`file:///nonexistent_virtual_file.finch`) previously fell back to `PackageRootKey::Directory { root_dir: "/" }` and recursively crawled the filesystem root. Guarded `snapshot_for_uri` against un-opened non-existent URIs, forbade classifying filesystem roots (`parent.is_none()`) as multi-file package directories, switched bounded directory traversal to `entry.file_type()` (avoiding symlink cycles), and capped recursion depth & visited directories.
   - **Local reference `includeDeclaration: false` & LHS reassignment writes (`analysis/goto.rs`):** `collect_local_refs_in_stmt` unconditionally emitted pattern binding declarations even when `includeDeclaration: false`, while `collect_local_in_assign_target` skipped `HirAssignTarget::Local(id)` writes (`acc = acc + 1`). Fixed both so `references` respects `includeDeclaration` for all locals and reports every LHS local write as `DocumentHighlightKind::Write`.

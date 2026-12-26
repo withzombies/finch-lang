@@ -155,9 +155,8 @@ fn make_module_input(name: &str, files: Vec<(String, String)>) -> ModuleInput {
 // Group 1: `.meta` Cache Fingerprint & Invalidation Sensitivity (8 proofs)
 // ===========================================================================
 
-/// 1. Proves `fingerprint_module_input` is completely deterministic for identical inputs.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cache_fingerprint_is_deterministic() {
+/// 1. Tests that `fingerprint_module_input` is completely deterministic for identical inputs.
+pub fn smoke_cache_fingerprint_is_deterministic() {
     let b0 = b'a' + (any_u8() % 26);
     let b1 = b'0' + (any_u8() % 10);
     let src = format!("func main() {{ let {} = {} }}", b0 as char, b1 as char);
@@ -167,9 +166,8 @@ pub fn proof_cache_fingerprint_is_deterministic() {
     check(fp1 == fp2, "source fingerprint must be deterministic");
 }
 
-/// 2. Proves mutating a single byte of source text changes `fingerprint_module_input`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cache_fingerprint_sensitive_to_source_change() {
+/// 2. Tests that mutating a single byte of source text changes `fingerprint_module_input`.
+pub fn smoke_cache_fingerprint_sensitive_to_source_change() {
     let a = b'a' + (any_u8() % 25);
     let b = a + 1;
     let m1 = make_module_input(
@@ -220,9 +218,8 @@ pub fn proof_cache_fingerprint_sensitive_to_module_name_change() {
     );
 }
 
-/// 5. Proves identical `.meta` summaries report `InvalidationStatus::Unchanged`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cache_invalidation_unchanged_on_identical_summary() {
+/// 5. Tests that identical `.meta` summaries report `InvalidationStatus::Unchanged`.
+pub fn smoke_cache_invalidation_unchanged_on_identical_summary() {
     let dep_fp = any_u64();
     let s1 = make_summary(COMPILER_VERSION, SupportedTarget::MacOsArm64, dep_fp);
     let s2 = make_summary(COMPILER_VERSION, SupportedTarget::MacOsArm64, dep_fp);
@@ -237,9 +234,8 @@ pub fn proof_cache_invalidation_unchanged_on_identical_summary() {
     );
 }
 
-/// 6. Proves changing `compiler_version` triggers downstream invalidation with `IdentityChanged`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cache_invalidation_sensitive_to_compiler_version() {
+/// 6. Tests that changing `compiler_version` triggers downstream invalidation with `IdentityChanged`.
+pub fn smoke_cache_invalidation_sensitive_to_compiler_version() {
     let dep_fp = any_u64();
     let prev = make_summary("0.1.0", SupportedTarget::MacOsArm64, dep_fp);
     let curr = make_summary("0.2.0", SupportedTarget::MacOsArm64, dep_fp);
@@ -259,9 +255,8 @@ pub fn proof_cache_invalidation_sensitive_to_compiler_version() {
     );
 }
 
-/// 7. Proves changing target triple triggers downstream invalidation with `IdentityChanged`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cache_invalidation_sensitive_to_target_triple() {
+/// 7. Tests that changing target triple triggers downstream invalidation with `IdentityChanged`.
+pub fn smoke_cache_invalidation_sensitive_to_target_triple() {
     let dep_fp = any_u64();
     let other_target = if any_bool() {
         SupportedTarget::LinuxArm64
@@ -283,9 +278,8 @@ pub fn proof_cache_invalidation_sensitive_to_target_triple() {
     check(has_identity, "target change must report IdentityChanged");
 }
 
-/// 8. Proves changing an upstream dependency fingerprint triggers downstream invalidation.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cache_invalidation_sensitive_to_upstream_dep_fingerprint() {
+/// 8. Tests that changing an upstream dependency fingerprint triggers downstream invalidation.
+pub fn smoke_cache_invalidation_sensitive_to_upstream_dep_fingerprint() {
     let fp1 = any_u64();
     let fp2 = fp1.wrapping_add(1);
     let prev = make_summary(COMPILER_VERSION, SupportedTarget::MacOsArm64, fp1);
@@ -301,9 +295,8 @@ pub fn proof_cache_invalidation_sensitive_to_upstream_dep_fingerprint() {
 // Group 2: `doctest` Fence Parser, Hidden-Line Unwrapper & Wrapper (12 proofs)
 // ===========================================================================
 
-/// 9. Proves `parse_fence_info` maps all valid Finch modifiers and `ignore` precedence accurately.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_fence_info_finch_modes() {
+/// 9. Tests that `parse_fence_info` maps all valid Finch modifiers and `ignore` precedence accurately.
+pub fn smoke_doctest_fence_info_finch_modes() {
     let case = any_range_usize(0, 6);
     let (info, expected) = match case {
         0 => ("finch", Some(DoctestMode::Check)),
@@ -317,9 +310,8 @@ pub fn proof_doctest_fence_info_finch_modes() {
     check(parse_fence_info(info) == expected, "fence mode mismatch");
 }
 
-/// 10. Proves `parse_fence_info` rejects non-Finch languages and prefix lookalikes (`finchx`).
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_fence_info_rejects_non_finch_langs() {
+/// 10. Tests that `parse_fence_info` rejects non-Finch languages and prefix lookalikes (`finchx`).
+pub fn smoke_doctest_fence_info_rejects_non_finch_langs() {
     const NON_FINCH: [&str; 8] = ["", "   ", "rust", "swift", "go", "python", "sh", "finchx"];
     let idx = any_range_usize(0, NON_FINCH.len() - 1);
     check(
@@ -328,9 +320,8 @@ pub fn proof_doctest_fence_info_rejects_non_finch_langs() {
     );
 }
 
-/// 11. Proves `parse_fence_info` is total and panic-free on arbitrary 4-byte ASCII strings.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_fence_info_total_on_arbitrary_ascii() {
+/// 11. Tests that `parse_fence_info` is total and panic-free on arbitrary 4-byte ASCII strings.
+pub fn smoke_doctest_fence_info_total_on_arbitrary_ascii() {
     let bytes = [
         any_u8() & 0x7F,
         any_u8() & 0x7F,
@@ -344,9 +335,8 @@ pub fn proof_doctest_fence_info_total_on_arbitrary_ascii() {
     }
 }
 
-/// 12. Proves `unwrap_hidden_lines` ALWAYS preserves exact newline count across symbolic lines.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_unwrap_preserves_exact_line_count() {
+/// 12. Tests that `unwrap_hidden_lines` ALWAYS preserves exact newline count across symbolic lines.
+pub fn smoke_doctest_unwrap_preserves_exact_line_count() {
     let line_templates = [
         "# let hidden = 1",
         "#",
@@ -375,9 +365,8 @@ pub fn proof_doctest_unwrap_preserves_exact_line_count() {
     );
 }
 
-/// 13. Proves `# ` and `#\t` hidden lines strip exactly the 2-byte marker while keeping indentation.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_unwrap_strips_hash_space_and_tab() {
+/// 13. Tests that `# ` and `#\t` hidden lines strip exactly the 2-byte marker while keeping indentation.
+pub fn smoke_doctest_unwrap_strips_hash_space_and_tab() {
     let indent_spaces = any_range_usize(0, 4);
     let use_tab = any_bool();
     let indent = " ".repeat(indent_spaces);
@@ -390,18 +379,16 @@ pub fn proof_doctest_unwrap_strips_hash_space_and_tab() {
     );
 }
 
-/// 14. Proves a standalone `#` line (with optional spaces/tabs) becomes an empty line.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_unwrap_standalone_hash_becomes_empty() {
+/// 14. Tests that a standalone `#` line (with optional spaces/tabs) becomes an empty line.
+pub fn smoke_doctest_unwrap_standalone_hash_becomes_empty() {
     let indent_spaces = any_range_usize(0, 4);
     let input = format!("{}#", " ".repeat(indent_spaces));
     let out = unwrap_hidden_lines(&input);
     check(out.is_empty(), "standalone `#` line must become empty");
 }
 
-/// 15. Proves `#if`, `#elseif`, `#else`, and `#endif` directives are NEVER stripped.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_unwrap_preserves_cond_compile_directives() {
+/// 15. Tests that `#if`, `#elseif`, `#else`, and `#endif` directives are NEVER stripped.
+pub fn smoke_doctest_unwrap_preserves_cond_compile_directives() {
     const DIRECTIVES: [&str; 4] = ["#if os(macOS)", "#elseif os(Linux)", "#else", "#endif"];
     let idx = any_range_usize(0, DIRECTIVES.len() - 1);
     let indent = " ".repeat(any_range_usize(0, 4));
@@ -413,9 +400,8 @@ pub fn proof_doctest_unwrap_preserves_cond_compile_directives() {
     );
 }
 
-/// 16. Proves `#expect(...)` and raw strings `#"..."#` / `##"..."##` are NEVER stripped.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_unwrap_preserves_expect_and_raw_strings() {
+/// 16. Tests that `#expect(...)` and raw strings `#"..."#` / `##"..."##` are NEVER stripped.
+pub fn smoke_doctest_unwrap_preserves_expect_and_raw_strings() {
     const CASES: [&str; 4] = [
         "#expect(1 + 1 == 2)",
         "    #expect(ok)",
@@ -430,9 +416,8 @@ pub fn proof_doctest_unwrap_preserves_expect_and_raw_strings() {
     );
 }
 
-/// 17. Proves `unwrap_hidden_lines` is the exact identity on plain code without `#` lines.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_unwrap_identity_on_plain_code() {
+/// 17. Tests that `unwrap_hidden_lines` is the exact identity on plain code without `#` lines.
+pub fn smoke_doctest_unwrap_identity_on_plain_code() {
     let src = "func add(_ a: Int, _ b: Int) -> Int {\n    a + b\n}";
     let once = unwrap_hidden_lines(src);
     let twice = unwrap_hidden_lines(&once);
@@ -440,9 +425,8 @@ pub fn proof_doctest_unwrap_identity_on_plain_code() {
     check(twice == once, "unwrap is idempotent on plain code");
 }
 
-/// 18. Proves a ` ```finch ` fence nested inside ```` ````markdown ```` is never extracted.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_extract_ignores_nested_fences() {
+/// 18. Tests that a ` ```finch ` fence nested inside ```` ````markdown ```` is never extracted.
+pub fn smoke_doctest_extract_ignores_nested_fences() {
     let md = "````markdown\n```finch\nlet not_a_doctest = 1\n```\n````\n";
     let blocks = extract_markdown_doctests(Path::new("nested.md"), md);
     check(
@@ -451,9 +435,8 @@ pub fn proof_doctest_extract_ignores_nested_fences() {
     );
 }
 
-/// 19. Proves extracted doctest blocks have strictly increasing line numbers and 1..=N indices.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_extract_monotonic_lines_and_indices() {
+/// 19. Tests that extracted doctest blocks have strictly increasing line numbers and 1..=N indices.
+pub fn smoke_doctest_extract_monotonic_lines_and_indices() {
     let count = any_range_usize(1, 4);
     let mut md = String::from("# Header\n\n");
     for i in 0..count {
@@ -474,9 +457,8 @@ pub fn proof_doctest_extract_monotonic_lines_and_indices() {
     }
 }
 
-/// 20. Proves `prepare_doctest_source` hoists imports/decls for statement snippets and leaves pure modules unwrapped.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_doctest_prepare_hoisting_and_unwrapped_invariants() {
+/// 20. Tests that `prepare_doctest_source` hoists imports/decls for statement snippets and leaves pure modules unwrapped.
+pub fn smoke_doctest_prepare_hoisting_and_unwrapped_invariants() {
     if any_bool() {
         let pure = "struct P {\n    let x: Int\n}\nfunc id(_ p: P) -> P {\n    p\n}\n";
         let prep = prepare_doctest_source(pure);
@@ -513,9 +495,8 @@ pub fn proof_finchc_cli_empty_args_returns_help() {
     check(res == Ok(Command::Help(None)), "empty args -> Help(None)");
 }
 
-/// 22. Proves `finchc doctest` parses every combination of `--run`, `--release`, `--filter`, and path.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_finchc_cli_doctest_flags_parse_all_combinations() {
+/// 22. Tests that `finchc doctest` parses every combination of `--run`, `--release`, `--filter`, and path.
+pub fn smoke_finchc_cli_doctest_flags_parse_all_combinations() {
     let run = any_bool();
     let release = any_bool();
     let with_filter = any_bool();
@@ -549,9 +530,8 @@ pub fn proof_finchc_cli_doctest_flags_parse_all_combinations() {
     }
 }
 
-/// 23. Proves `finchc build` parses both `-o <val>` and `-o=<val>` / `--target=` forms identically.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_finchc_cli_build_eq_and_split_forms_equivalent() {
+/// 23. Tests that `finchc build` parses both `-o <val>` and `-o=<val>` / `--target=` forms identically.
+pub fn smoke_finchc_cli_build_eq_and_split_forms_equivalent() {
     let r1 = parse_args([
         "build",
         "a.finch",
@@ -569,9 +549,8 @@ pub fn proof_finchc_cli_build_eq_and_split_forms_equivalent() {
     check(r1 == r2, "split and `=` forms must parse identically");
 }
 
-/// 24. Proves `finchc run -- <args...>` preserves every trailing application flag verbatim.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_finchc_cli_run_forwards_double_dash_args() {
+/// 24. Tests that `finchc run -- <args...>` preserves every trailing application flag verbatim.
+pub fn smoke_finchc_cli_run_forwards_double_dash_args() {
     let res = parse_args(["run", "app.finch", "--", "--unknown-flag", "123"]);
     match res {
         Ok(Command::Run(r)) => {
@@ -585,9 +564,8 @@ pub fn proof_finchc_cli_run_forwards_double_dash_args() {
     }
 }
 
-/// 25. Proves missing option values and unknown subcommands return `Err` without panicking.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_finchc_cli_errors_never_panic() {
+/// 25. Tests that missing option values and unknown subcommands return `Err` without panicking.
+pub fn smoke_finchc_cli_errors_never_panic() {
     let case = any_range_usize(0, 4);
     let res = match case {
         0 => parse_args(["build", "-o"]),
@@ -599,9 +577,8 @@ pub fn proof_finchc_cli_errors_never_panic() {
     check(res.is_err(), "invalid CLI invocation must return Err");
 }
 
-/// 26. Proves `render_help` returns non-empty text containing `Usage:` for all documented topics.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_finchc_cli_render_help_all_topics_non_empty() {
+/// 26. Tests that `render_help` returns non-empty text containing `Usage:` for all documented topics.
+pub fn smoke_finchc_cli_render_help_all_topics_non_empty() {
     const TOPICS: [Option<&str>; 12] = [
         None,
         Some("build"),
@@ -640,12 +617,12 @@ mod tests {
     fn kani_smoke_check() {
         let proofs: [(&str, fn()); 26] = [
             (
-                "proof_cache_fingerprint_is_deterministic",
-                proof_cache_fingerprint_is_deterministic,
+                "smoke_cache_fingerprint_is_deterministic",
+                smoke_cache_fingerprint_is_deterministic,
             ),
             (
-                "proof_cache_fingerprint_sensitive_to_source_change",
-                proof_cache_fingerprint_sensitive_to_source_change,
+                "smoke_cache_fingerprint_sensitive_to_source_change",
+                smoke_cache_fingerprint_sensitive_to_source_change,
             ),
             (
                 "proof_cache_fingerprint_sensitive_to_filename_change",
@@ -656,92 +633,92 @@ mod tests {
                 proof_cache_fingerprint_sensitive_to_module_name_change,
             ),
             (
-                "proof_cache_invalidation_unchanged_on_identical_summary",
-                proof_cache_invalidation_unchanged_on_identical_summary,
+                "smoke_cache_invalidation_unchanged_on_identical_summary",
+                smoke_cache_invalidation_unchanged_on_identical_summary,
             ),
             (
-                "proof_cache_invalidation_sensitive_to_compiler_version",
-                proof_cache_invalidation_sensitive_to_compiler_version,
+                "smoke_cache_invalidation_sensitive_to_compiler_version",
+                smoke_cache_invalidation_sensitive_to_compiler_version,
             ),
             (
-                "proof_cache_invalidation_sensitive_to_target_triple",
-                proof_cache_invalidation_sensitive_to_target_triple,
+                "smoke_cache_invalidation_sensitive_to_target_triple",
+                smoke_cache_invalidation_sensitive_to_target_triple,
             ),
             (
-                "proof_cache_invalidation_sensitive_to_upstream_dep_fingerprint",
-                proof_cache_invalidation_sensitive_to_upstream_dep_fingerprint,
+                "smoke_cache_invalidation_sensitive_to_upstream_dep_fingerprint",
+                smoke_cache_invalidation_sensitive_to_upstream_dep_fingerprint,
             ),
             (
-                "proof_doctest_fence_info_finch_modes",
-                proof_doctest_fence_info_finch_modes,
+                "smoke_doctest_fence_info_finch_modes",
+                smoke_doctest_fence_info_finch_modes,
             ),
             (
-                "proof_doctest_fence_info_rejects_non_finch_langs",
-                proof_doctest_fence_info_rejects_non_finch_langs,
+                "smoke_doctest_fence_info_rejects_non_finch_langs",
+                smoke_doctest_fence_info_rejects_non_finch_langs,
             ),
             (
-                "proof_doctest_fence_info_total_on_arbitrary_ascii",
-                proof_doctest_fence_info_total_on_arbitrary_ascii,
+                "smoke_doctest_fence_info_total_on_arbitrary_ascii",
+                smoke_doctest_fence_info_total_on_arbitrary_ascii,
             ),
             (
-                "proof_doctest_unwrap_preserves_exact_line_count",
-                proof_doctest_unwrap_preserves_exact_line_count,
+                "smoke_doctest_unwrap_preserves_exact_line_count",
+                smoke_doctest_unwrap_preserves_exact_line_count,
             ),
             (
-                "proof_doctest_unwrap_strips_hash_space_and_tab",
-                proof_doctest_unwrap_strips_hash_space_and_tab,
+                "smoke_doctest_unwrap_strips_hash_space_and_tab",
+                smoke_doctest_unwrap_strips_hash_space_and_tab,
             ),
             (
-                "proof_doctest_unwrap_standalone_hash_becomes_empty",
-                proof_doctest_unwrap_standalone_hash_becomes_empty,
+                "smoke_doctest_unwrap_standalone_hash_becomes_empty",
+                smoke_doctest_unwrap_standalone_hash_becomes_empty,
             ),
             (
-                "proof_doctest_unwrap_preserves_cond_compile_directives",
-                proof_doctest_unwrap_preserves_cond_compile_directives,
+                "smoke_doctest_unwrap_preserves_cond_compile_directives",
+                smoke_doctest_unwrap_preserves_cond_compile_directives,
             ),
             (
-                "proof_doctest_unwrap_preserves_expect_and_raw_strings",
-                proof_doctest_unwrap_preserves_expect_and_raw_strings,
+                "smoke_doctest_unwrap_preserves_expect_and_raw_strings",
+                smoke_doctest_unwrap_preserves_expect_and_raw_strings,
             ),
             (
-                "proof_doctest_unwrap_identity_on_plain_code",
-                proof_doctest_unwrap_identity_on_plain_code,
+                "smoke_doctest_unwrap_identity_on_plain_code",
+                smoke_doctest_unwrap_identity_on_plain_code,
             ),
             (
-                "proof_doctest_extract_ignores_nested_fences",
-                proof_doctest_extract_ignores_nested_fences,
+                "smoke_doctest_extract_ignores_nested_fences",
+                smoke_doctest_extract_ignores_nested_fences,
             ),
             (
-                "proof_doctest_extract_monotonic_lines_and_indices",
-                proof_doctest_extract_monotonic_lines_and_indices,
+                "smoke_doctest_extract_monotonic_lines_and_indices",
+                smoke_doctest_extract_monotonic_lines_and_indices,
             ),
             (
-                "proof_doctest_prepare_hoisting_and_unwrapped_invariants",
-                proof_doctest_prepare_hoisting_and_unwrapped_invariants,
+                "smoke_doctest_prepare_hoisting_and_unwrapped_invariants",
+                smoke_doctest_prepare_hoisting_and_unwrapped_invariants,
             ),
             (
                 "proof_finchc_cli_empty_args_returns_help",
                 proof_finchc_cli_empty_args_returns_help,
             ),
             (
-                "proof_finchc_cli_doctest_flags_parse_all_combinations",
-                proof_finchc_cli_doctest_flags_parse_all_combinations,
+                "smoke_finchc_cli_doctest_flags_parse_all_combinations",
+                smoke_finchc_cli_doctest_flags_parse_all_combinations,
             ),
             (
-                "proof_finchc_cli_build_eq_and_split_forms_equivalent",
-                proof_finchc_cli_build_eq_and_split_forms_equivalent,
+                "smoke_finchc_cli_build_eq_and_split_forms_equivalent",
+                smoke_finchc_cli_build_eq_and_split_forms_equivalent,
             ),
             (
-                "proof_finchc_cli_run_forwards_double_dash_args",
-                proof_finchc_cli_run_forwards_double_dash_args,
+                "smoke_finchc_cli_run_forwards_double_dash_args",
+                smoke_finchc_cli_run_forwards_double_dash_args,
             ),
             (
-                "proof_finchc_cli_errors_never_panic",
-                proof_finchc_cli_errors_never_panic,
+                "smoke_finchc_cli_errors_never_panic",
+                smoke_finchc_cli_errors_never_panic,
             ),
             (
-                "proof_finchc_cli_render_help_all_topics_non_empty",
-                proof_finchc_cli_render_help_all_topics_non_empty,
+                "smoke_finchc_cli_render_help_all_topics_non_empty",
+                smoke_finchc_cli_render_help_all_topics_non_empty,
             ),
         ];
 

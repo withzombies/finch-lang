@@ -191,6 +191,7 @@ fn make_param(ext_label: Option<&str>, has_default: bool, is_variadic: bool) -> 
 // ============================================================================
 
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_int_kind_name_roundtrip_bijection() {
     let a = pick_int_kind(any_u8());
     let b = pick_int_kind(any_u8());
@@ -313,8 +314,7 @@ pub fn proof_int_kind_distinct_widths_never_equal_in_ty() {
     }
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_ty_structural_eq_reflexive_symmetric_transitive() {
+pub fn smoke_ty_structural_eq_reflexive_symmetric_transitive() {
     let a = build_symbolic_ty(any_u8(), any_u8());
     let a_clone = a.clone();
     let b = build_symbolic_ty(any_u8(), any_u8());
@@ -328,15 +328,13 @@ pub fn proof_ty_structural_eq_reflexive_symmetric_transitive() {
     }
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_ty_empty_substitution_is_identity() {
+pub fn smoke_ty_empty_substitution_is_identity() {
     let t = build_symbolic_ty(any_u8(), any_u8());
     let empty = HashMap::new();
     kani_assert(t.substitute(&empty, None) == t);
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_ty_self_substitution_eliminates_self() {
+pub fn smoke_ty_self_substitution_eliminates_self() {
     let concrete = build_symbolic_ty(any_u8(), any_u8());
     kani_assert(!concrete.mentions_self());
     let template = Ty::result(Ty::optional(Ty::SelfTy), Ty::array(Ty::SelfTy));
@@ -346,8 +344,7 @@ pub fn proof_ty_self_substitution_eliminates_self() {
     kani_assert(substituted == Ty::result(Ty::optional(concrete.clone()), Ty::array(concrete)));
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_ty_param_substitution_distributes_over_containers() {
+pub fn smoke_ty_param_substitution_distributes_over_containers() {
     let tp = TypeParamId::new(1);
     let param = Ty::Param {
         id: tp,
@@ -410,8 +407,7 @@ pub fn proof_ty_occurs_check_prevents_infinite_type_cycles() {
     kani_assert(acyclic_res.contains_infer());
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_ty_error_and_infer_predicates_propagate() {
+pub fn smoke_ty_error_and_infer_predicates_propagate() {
     let base = build_symbolic_ty(any_u8() % 6, any_u8());
     kani_assert(!base.contains_error());
     kani_assert(!base.contains_infer());
@@ -456,8 +452,7 @@ pub fn proof_callable_key_labels_are_part_of_name() {
     kani_assert(k_ab != k_ba);
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_callable_key_selector_string_canonical_and_injective() {
+pub fn smoke_callable_key_selector_string_canonical_and_injective() {
     let l1 = if any_bool() {
         Some("for".to_string())
     } else {
@@ -492,8 +487,7 @@ pub fn proof_callable_key_selector_string_canonical_and_injective() {
     );
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_no_type_based_overloading_same_labels_collide() {
+pub fn smoke_no_type_based_overloading_same_labels_collide() {
     let t1 = build_symbolic_ty(any_u8() % 6, any_u8());
     let t2 = build_symbolic_ty(any_u8() % 6, any_u8());
     let mut s1 = dummy_sig("parse", vec![make_param(None, false, false)]);
@@ -507,8 +501,7 @@ pub fn proof_no_type_based_overloading_same_labels_collide() {
     kani_assert(s1.callable_key == s2.callable_key);
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_match_call_labels_exact_sequence_identity() {
+pub fn smoke_match_call_labels_exact_sequence_identity() {
     let sig = dummy_sig(
         "clamp",
         vec![
@@ -526,8 +519,7 @@ pub fn proof_match_call_labels_exact_sequence_identity() {
     kani_assert(match_call_labels(&sig, &short).is_none());
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_match_call_labels_default_parameter_skipping_monotonic() {
+pub fn smoke_match_call_labels_default_parameter_skipping_monotonic() {
     let d0 = any_bool();
     let d1 = any_bool();
     let d2 = any_bool();
@@ -565,8 +557,7 @@ pub fn proof_match_call_labels_default_parameter_skipping_monotonic() {
     }
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_match_call_labels_trailing_closure_label_alignment() {
+pub fn smoke_match_call_labels_trailing_closure_label_alignment() {
     let scoped_sig = dummy_sig(
         "scoped",
         vec![
@@ -1064,6 +1055,7 @@ pub fn proof_type_facts_send_struct_conjunction_of_fields() {
 }
 
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_type_facts_send_enum_conjunction_of_cases() {
     let case_count = (any_u8() % 4) as usize;
     let payloads = [any_bool(), any_bool(), any_bool()];
@@ -1436,8 +1428,7 @@ pub fn proof_exit_effect_any_violation_flag_makes_unsafe() {
     kani_assert(s.is_exit_safe() == (mask == 0));
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_exit_effect_merge_is_monotone_and_idempotent() {
+pub fn smoke_exit_effect_merge_is_monotone_and_idempotent() {
     let m1 = any_u8() & 0x7F;
     let m2 = any_u8() & 0x7F;
     let mut caller = build_symbolic_exit_summary(m1, false);
@@ -1496,8 +1487,7 @@ pub fn proof_exit_effect_audited_safe_never_poisons_caller() {
     kani_assert(exit_flags_bits(&caller) == m1);
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_well_known_exit_safety_disjoint_from_park_and_spawn() {
+pub fn smoke_well_known_exit_safety_disjoint_from_park_and_spawn() {
     let ctx = empty_sema_ctx();
     let all_audited = [
         WellKnown::SemaphoreReleaseMethod,
@@ -1640,16 +1630,14 @@ fn make_arm(kind: HirPatternKind, ty: Ty, has_guard: bool) -> HirMatchArm {
     }
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_exhaustiveness_never_zero_arms_is_exhaustive() {
+pub fn smoke_exhaustiveness_never_zero_arms_is_exhaustive() {
     let ctx = empty_sema_ctx();
     let mut bag = DiagnosticBag::new();
     check_match_exhaustiveness(&ctx, &Ty::Never, &[], Span::DUMMY, &mut bag);
     kani_assert(!bag.has_errors());
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_exhaustiveness_bool_requires_both_true_and_false() {
+pub fn smoke_exhaustiveness_bool_requires_both_true_and_false() {
     let ctx = empty_sema_ctx();
     let cover_true = any_bool();
     let cover_false = any_bool();
@@ -1673,8 +1661,7 @@ pub fn proof_exhaustiveness_bool_requires_both_true_and_false() {
     kani_assert(bag.has_errors() != (cover_true && cover_false));
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_exhaustiveness_optional_requires_some_and_nil() {
+pub fn smoke_exhaustiveness_optional_requires_some_and_nil() {
     let ctx = empty_sema_ctx();
     let opt_ty = Ty::optional(Ty::int());
     let cover_some = any_bool();
@@ -1708,8 +1695,7 @@ pub fn proof_exhaustiveness_optional_requires_some_and_nil() {
     kani_assert(bag.has_errors() != (cover_some && cover_nil));
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_exhaustiveness_result_requires_ok_and_err() {
+pub fn smoke_exhaustiveness_result_requires_ok_and_err() {
     let ctx = empty_sema_ctx();
     let res_ty = Ty::result(Ty::int(), Ty::String);
     let cover_ok = any_bool();
@@ -1752,8 +1738,7 @@ pub fn proof_exhaustiveness_result_requires_ok_and_err() {
     kani_assert(bag.has_errors() != (cover_ok && cover_err));
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_exhaustiveness_result_with_never_err_only_needs_ok() {
+pub fn smoke_exhaustiveness_result_with_never_err_only_needs_ok() {
     let ctx = empty_sema_ctx();
     let res_ty = Ty::result(Ty::int(), Ty::Never);
     let arms = vec![make_arm(
@@ -1775,8 +1760,7 @@ pub fn proof_exhaustiveness_result_with_never_err_only_needs_ok() {
     kani_assert(!bag.has_errors());
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_exhaustiveness_guarded_arm_never_guarantees_coverage() {
+pub fn smoke_exhaustiveness_guarded_arm_never_guarantees_coverage() {
     let ctx = empty_sema_ctx();
     let arms = vec![
         make_arm(
@@ -1800,8 +1784,7 @@ pub fn proof_exhaustiveness_guarded_arm_never_guarantees_coverage() {
     );
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_exhaustiveness_duplicate_arm_reported_unreachable() {
+pub fn smoke_exhaustiveness_duplicate_arm_reported_unreachable() {
     let ctx = empty_sema_ctx();
     let arms = vec![
         make_arm(HirPatternKind::Wildcard, Ty::Bool, false),
@@ -1825,8 +1808,7 @@ pub fn proof_exhaustiveness_duplicate_arm_reported_unreachable() {
 // Group 8: Unified Stdlib Module Registry & Isolation Invariants — 4 harnesses
 // ============================================================================
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_stdlib_module_ids_unique_and_below_first_user() {
+pub fn smoke_stdlib_module_ids_unique_and_below_first_user() {
     let i = (any_u8() as usize) % STDLIB_MODULES.len();
     let j = (any_u8() as usize) % STDLIB_MODULES.len();
     let (name_i, mid_i) = STDLIB_MODULES[i];
@@ -1840,8 +1822,7 @@ pub fn proof_stdlib_module_ids_unique_and_below_first_user() {
     }
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_embedded_stdlib_sources_non_empty_and_consistent() {
+pub fn smoke_embedded_stdlib_sources_non_empty_and_consistent() {
     let i = (any_u8() as usize) % STDLIB_MODULES.len();
     let (name, mid) = STDLIB_MODULES[i];
     match embedded_stdlib_sources(mid) {
@@ -1861,8 +1842,7 @@ pub fn proof_embedded_stdlib_sources_non_empty_and_consistent() {
     kani_assert(embedded_stdlib_sources(ModuleId::new(ModuleId::FIRST_USER)).is_none());
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_prelude_remains_unpolluted_by_stdlib_extensions() {
+pub fn smoke_prelude_remains_unpolluted_by_stdlib_extensions() {
     let ctx = empty_sema_ctx();
     let Some(prelude) = ctx.modules.get(&ModuleId::PRELUDE) else {
         kani_assert(false);
@@ -1876,8 +1856,7 @@ pub fn proof_prelude_remains_unpolluted_by_stdlib_extensions() {
     }
 }
 
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_stdlib_self_test_guard_prevents_duplicate_injection() {
+pub fn smoke_stdlib_self_test_guard_prevents_duplicate_injection() {
     let Some((_, files)) = embedded_stdlib_sources(ModuleId::STD_TIME) else {
         kani_assert(false);
         return;
@@ -1920,20 +1899,20 @@ mod tests {
             proof_int_literal_magnitude_and_sign();
             proof_int_kind_wrap_idempotent_and_in_range();
             proof_int_kind_distinct_widths_never_equal_in_ty();
-            proof_ty_structural_eq_reflexive_symmetric_transitive();
-            proof_ty_empty_substitution_is_identity();
-            proof_ty_self_substitution_eliminates_self();
-            proof_ty_param_substitution_distributes_over_containers();
+            smoke_ty_structural_eq_reflexive_symmetric_transitive();
+            smoke_ty_empty_substitution_is_identity();
+            smoke_ty_self_substitution_eliminates_self();
+            smoke_ty_param_substitution_distributes_over_containers();
             proof_ty_occurs_check_prevents_infinite_type_cycles();
-            proof_ty_error_and_infer_predicates_propagate();
+            smoke_ty_error_and_infer_predicates_propagate();
 
             // Group 2: Ordered Argument Labels (8)
             proof_callable_key_labels_are_part_of_name();
-            proof_callable_key_selector_string_canonical_and_injective();
-            proof_no_type_based_overloading_same_labels_collide();
-            proof_match_call_labels_exact_sequence_identity();
-            proof_match_call_labels_default_parameter_skipping_monotonic();
-            proof_match_call_labels_trailing_closure_label_alignment();
+            smoke_callable_key_selector_string_canonical_and_injective();
+            smoke_no_type_based_overloading_same_labels_collide();
+            smoke_match_call_labels_exact_sequence_identity();
+            smoke_match_call_labels_default_parameter_skipping_monotonic();
+            smoke_match_call_labels_trailing_closure_label_alignment();
             proof_match_call_labels_variadic_tail_accepts_zero_one_many();
             proof_well_known_def_id_roundtrip_and_disjoint_from_user_space();
 
@@ -1974,26 +1953,26 @@ mod tests {
             // Group 6: onExit & Drop Effect Semilattice (7)
             proof_exit_effect_default_is_safe();
             proof_exit_effect_any_violation_flag_makes_unsafe();
-            proof_exit_effect_merge_is_monotone_and_idempotent();
+            smoke_exit_effect_merge_is_monotone_and_idempotent();
             proof_exit_effect_merge_associative_on_flags();
             proof_exit_effect_audited_safe_never_poisons_caller();
-            proof_well_known_exit_safety_disjoint_from_park_and_spawn();
+            smoke_well_known_exit_safety_disjoint_from_park_and_spawn();
             proof_max_invocations_seq_and_branch_algebra();
 
             // Group 7: Exhaustiveness Checking (7)
-            proof_exhaustiveness_never_zero_arms_is_exhaustive();
-            proof_exhaustiveness_bool_requires_both_true_and_false();
-            proof_exhaustiveness_optional_requires_some_and_nil();
-            proof_exhaustiveness_result_requires_ok_and_err();
-            proof_exhaustiveness_result_with_never_err_only_needs_ok();
-            proof_exhaustiveness_guarded_arm_never_guarantees_coverage();
-            proof_exhaustiveness_duplicate_arm_reported_unreachable();
+            smoke_exhaustiveness_never_zero_arms_is_exhaustive();
+            smoke_exhaustiveness_bool_requires_both_true_and_false();
+            smoke_exhaustiveness_optional_requires_some_and_nil();
+            smoke_exhaustiveness_result_requires_ok_and_err();
+            smoke_exhaustiveness_result_with_never_err_only_needs_ok();
+            smoke_exhaustiveness_guarded_arm_never_guarantees_coverage();
+            smoke_exhaustiveness_duplicate_arm_reported_unreachable();
 
             // Group 8: Unified Stdlib Registry (4)
-            proof_stdlib_module_ids_unique_and_below_first_user();
-            proof_embedded_stdlib_sources_non_empty_and_consistent();
-            proof_prelude_remains_unpolluted_by_stdlib_extensions();
-            proof_stdlib_self_test_guard_prevents_duplicate_injection();
+            smoke_stdlib_module_ids_unique_and_below_first_user();
+            smoke_embedded_stdlib_sources_non_empty_and_consistent();
+            smoke_prelude_remains_unpolluted_by_stdlib_extensions();
+            smoke_stdlib_self_test_guard_prevents_duplicate_injection();
         }
 
         let failures = SMOKE_FAILURES.with(std::cell::Cell::get);

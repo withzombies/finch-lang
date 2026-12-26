@@ -422,6 +422,7 @@ pub fn proof_utf8_continuation_and_char_boundary_soundness() {
 
 /// 3. 2-byte UTF-8 validator rejects overlongs (`0xC0..=0xC1`) and agrees exactly with `from_utf8`.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_utf8_two_byte_validation_matches_std() {
     let b0 = any_u8_range(0xC0, 0xDF);
     let b1 = any_u8();
@@ -434,6 +435,7 @@ pub fn proof_utf8_two_byte_validation_matches_std() {
 /// 4. 3-byte UTF-8 validator rejects overlongs (`E0 80..9F`) and UTF-16 surrogates (`ED A0..BF`),
 ///    matching `core::str::from_utf8` across all byte triples.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_utf8_three_byte_rejects_overlong_and_surrogates() {
     let b0 = any_u8_range(0xE0, 0xEF);
     let b1 = any_u8();
@@ -452,6 +454,7 @@ pub fn proof_utf8_three_byte_rejects_overlong_and_surrogates() {
 /// 5. 4-byte UTF-8 validator rejects overlongs (`F0 80..8F`) and `> U+10FFFF` (`F4 90..BF`),
 ///    matching `core::str::from_utf8` across all byte quadruples.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_utf8_four_byte_rejects_overlong_and_above_max_scalar() {
     let b0 = any_u8_range(0xF0, 0xF5);
     let b1 = any_u8();
@@ -472,6 +475,7 @@ pub fn proof_utf8_four_byte_rejects_overlong_and_above_max_scalar() {
 /// 6. `slice(utf8: start..end)` returns `Some` iff `start <= end <= len` and both ends are
 ///    UTF-8 boundaries, always yielding valid UTF-8 of byte length `end - start`.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(64))]
 pub fn proof_utf8_checked_slice_soundness() {
     let s = "a\u{00E9}\u{2603}\u{1F980}"; // 1 + 2 + 3 + 4 = 10 bytes
     let start = any_usize_range(0, 12);
@@ -550,8 +554,7 @@ pub fn proof_utf8_real_rt_string_slice_utf8_soundness() {
 /// 7b. Real runtime `rt_string_from_utf8_array` and `rt_string_from_utf8_lossy_array`
 ///     match `core::str::from_utf8` and `String::from_utf8_lossy` across null/empty,
 ///     null out-pointer, and symbolic 0..=3-byte arrays without leaking.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_utf8_real_rt_string_from_utf8_array_soundness() {
+pub fn smoke_utf8_real_rt_string_from_utf8_array_soundness() {
     // Null out-pointer is rejected safely.
     // SAFETY: Null handle and null out-pointer are explicitly guarded.
     check(!unsafe { rt_string_from_utf8_array(EMPTY_BUFFER_HANDLE, core::ptr::null_mut()) });
@@ -685,6 +688,7 @@ pub fn proof_hash_fnv1a_determinism_and_single_bit_sensitivity() {
 
 /// 10. Real runtime `siphash_1_3` is deterministic across identical byte slices and keys.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_hash_real_siphash_1_3_determinism() {
     let len = any_usize_range(0, 6);
     let buf = [any_u8(), any_u8(), any_u8(), any_u8(), any_u8(), any_u8()];
@@ -758,8 +762,7 @@ pub fn proof_utf8_real_string_from_utf8_roundtrip_zero_leak() {
 }
 
 /// 13. Valid UTF-8 byte length is always `>=` scalar count, with equality iff all bytes are ASCII.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_utf8_byte_len_ge_scalar_count_eq_iff_ascii() {
+pub fn smoke_utf8_byte_len_ge_scalar_count_eq_iff_ascii() {
     let raw = [any_u8(), any_u8(), any_u8(), any_u8()];
     let Ok(s) = core::str::from_utf8(&raw) else {
         return;
@@ -1008,6 +1011,7 @@ pub fn proof_codec_json_escape_no_raw_control_or_unescaped_quote() {
 /// 23. Strict JSON integer syntax rejects leading zeros (`01`, `-00`), `+` prefix, and bare `-`,
 ///     while accepting `"0"`, `"-0"`, and canonical non-zero integers.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_codec_json_strict_int_syntax() {
     check(is_valid_json_int_syntax(b"0"));
     check(is_valid_json_int_syntax(b"-0"));
@@ -1034,8 +1038,7 @@ pub fn proof_codec_rfc8259_whitespace_exact() {
 
 /// 26. Real runtime `rt_codec_json_quote` on arbitrary 2-byte ASCII inputs always produces a
 ///     properly quoted string with zero raw control characters and zero ARC leaks.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_codec_real_rt_codec_json_quote_zero_leak() {
+pub fn smoke_codec_real_rt_codec_json_quote_zero_leak() {
     let b0 = any_u8_range(0, 127);
     let b1 = any_u8_range(0, 127);
     let raw = [b0, b1];

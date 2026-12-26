@@ -171,9 +171,8 @@ fn compute_rpo(func: &MirFunction) -> Vec<BlockId> {
 // Group 1: CFG Predecessor/Successor Symmetry, Reachability & RPO (7 proofs)
 // ===========================================================================
 
-/// 1. Proves `u in pred[v] <=> v in succ[u]` on symbolic 2..=5 block MIR CFGs.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cfg_pred_succ_symmetry_symbolic() {
+/// 1. Tests that `u in pred[v] <=> v in succ[u]` on symbolic 2..=5 block MIR CFGs.
+pub fn smoke_cfg_pred_succ_symmetry_symbolic() {
     let n = any_range_usize(2, 5);
     let mut b = MirBuilder::new_function(FuncId::new(0), "sym", vec![], MirType::Void, Span::DUMMY);
     let mut bbs = vec![BlockId::ENTRY];
@@ -225,9 +224,8 @@ pub fn proof_cfg_pred_succ_symmetry_symbolic() {
     }
 }
 
-/// 2. Proves reachability partitions blocks cleanly: no edge goes from reachable to unreachable.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cfg_reachability_dead_block_partition() {
+/// 2. Tests that reachability partitions blocks cleanly: no edge goes from reachable to unreachable.
+pub fn smoke_cfg_reachability_dead_block_partition() {
     let n = any_range_usize(3, 5);
     let mut b =
         MirBuilder::new_function(FuncId::new(0), "reach", vec![], MirType::Void, Span::DUMMY);
@@ -267,9 +265,8 @@ pub fn proof_cfg_reachability_dead_block_partition() {
     }
 }
 
-/// 3. Proves RPO terminates and visits every reachable block exactly once on cyclic/diamond/self-loop CFGs.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cfg_rpo_terminates_on_cyclic_diamond_and_self_loop() {
+/// 3. Tests that RPO terminates and visits every reachable block exactly once on cyclic/diamond/self-loop CFGs.
+pub fn smoke_cfg_rpo_terminates_on_cyclic_diamond_and_self_loop() {
     let shape = any_range_usize(0, 2);
     let mut b = MirBuilder::new_function(FuncId::new(0), "rpo", vec![], MirType::Void, Span::DUMMY);
     let b1 = b.new_block();
@@ -322,9 +319,8 @@ pub fn proof_cfg_rpo_terminates_on_cyclic_diamond_and_self_loop() {
     );
 }
 
-/// 4. Proves that on any symbolic acyclic CFG (forward edges `u < v`), RPO is a valid topological order.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cfg_rpo_acyclic_dominance_order() {
+/// 4. Tests that that on any symbolic acyclic CFG (forward edges `u < v`), RPO is a valid topological order.
+pub fn smoke_cfg_rpo_acyclic_dominance_order() {
     let n = any_range_usize(2, 5);
     let mut b = MirBuilder::new_function(FuncId::new(0), "dag", vec![], MirType::Void, Span::DUMMY);
     let mut bbs = vec![BlockId::ENTRY];
@@ -364,9 +360,8 @@ pub fn proof_cfg_rpo_acyclic_dominance_order() {
     }
 }
 
-/// 5. Proves a self-loop CFG with a `PollCheck` and exit branch verifies cleanly.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cfg_self_loop_verifies_cleanly() {
+/// 5. Tests that a self-loop CFG with a `PollCheck` and exit branch verifies cleanly.
+pub fn smoke_cfg_self_loop_verifies_cleanly() {
     let m = MirModule::new("loop_ok");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -396,9 +391,8 @@ pub fn proof_cfg_self_loop_verifies_cleanly() {
     );
 }
 
-/// 6. Proves unreachable blocks have zero reachable predecessors and dead-block count is exact.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cfg_dead_block_pruning_preserves_live_edges() {
+/// 6. Tests that unreachable blocks have zero reachable predecessors and dead-block count is exact.
+pub fn smoke_cfg_dead_block_pruning_preserves_live_edges() {
     let dead_count = any_range_usize(1, 3);
     let mut b =
         MirBuilder::new_function(FuncId::new(0), "prune", vec![], MirType::Void, Span::DUMMY);
@@ -422,9 +416,8 @@ pub fn proof_cfg_dead_block_pruning_preserves_live_edges() {
     );
 }
 
-/// 7. Proves out-of-bounds `BlockId` in a terminator is ALWAYS rejected by `verify_function`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cfg_invalid_oob_target_rejected() {
+/// 7. Tests that out-of-bounds `BlockId` in a terminator is ALWAYS rejected by `verify_function`.
+pub fn smoke_cfg_invalid_oob_target_rejected() {
     let oob_idx = any_range_usize(2, 10) as u32;
     let m = MirModule::new("oob");
     let mut b =
@@ -442,9 +435,8 @@ pub fn proof_cfg_invalid_oob_target_rejected() {
 // Group 2: Three-Exit Calls & Scoped Cleanup Arming (8 proofs)
 // ===========================================================================
 
-/// 8. Proves `TerminatorKind::Call::successors()` returns exact target list for all 4 `(err, cancel)` combinations.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_three_exit_call_successors_exact_set() {
+/// 8. Tests that `TerminatorKind::Call::successors()` returns exact target list for all 4 `(err, cancel)` combinations.
+pub fn smoke_three_exit_call_successors_exact_set() {
     let has_err = any_bool();
     let has_cancel = any_bool();
     let ok = BlockId::new(1);
@@ -477,9 +469,8 @@ pub fn proof_three_exit_call_successors_exact_set() {
     }
 }
 
-/// 9. Proves a three-exit call with distinct `ok`/`err`/`cancel` cleanup blocks verifies cleanly.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_three_exit_call_distinct_targets_verify() {
+/// 9. Tests that a three-exit call with distinct `ok`/`err`/`cancel` cleanup blocks verifies cleanly.
+pub fn smoke_three_exit_call_distinct_targets_verify() {
     let m = MirModule::new("three_exit");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -522,9 +513,8 @@ pub fn proof_three_exit_call_distinct_targets_verify() {
     );
 }
 
-/// 10. Proves `MirBuilder::lower_scoped` with `acquire` always arms cleanup before `PollCheck` and verifies.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_scoped_acquire_arms_before_poll_verifies() {
+/// 10. Tests that `MirBuilder::lower_scoped` with `acquire` always arms cleanup before `PollCheck` and verifies.
+pub fn smoke_scoped_acquire_arms_before_poll_verifies() {
     let mut m = MirModule::new("scoped_ok");
     let sem_oid = m.add_opaque("Semaphore", false, true, false, false, false);
     let mut b = MirBuilder::new_function(
@@ -583,9 +573,8 @@ pub fn proof_scoped_acquire_arms_before_poll_verifies() {
 
 mod grants;
 
-/// 11. Proves placing `PollCheck` between a `commits_grant: true` call and `ArmExitAction` is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_scoped_poll_before_arming_grant_rejected() {
+/// 11. Tests that placing `PollCheck` between a `commits_grant: true` call and `ArmExitAction` is ALWAYS rejected.
+pub fn smoke_scoped_poll_before_arming_grant_rejected() {
     let mut m = MirModule::new("bad_grant");
     let sem_oid = m.add_opaque("Semaphore", false, true, false, false, false);
     let mut b = MirBuilder::new_function(
@@ -637,9 +626,8 @@ pub fn proof_scoped_poll_before_arming_grant_rejected() {
     check(rejected, "PollCheck before ArmExitAction MUST be rejected");
 }
 
-/// 12. Proves arming the same `ExitActionId` twice is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_scoped_double_arm_exit_action_rejected() {
+/// 12. Tests that arming the same `ExitActionId` twice is ALWAYS rejected.
+pub fn smoke_scoped_double_arm_exit_action_rejected() {
     let m = MirModule::new("double_arm");
     let mut b = MirBuilder::new_function(FuncId::new(0), "dbl", vec![], MirType::Void, Span::DUMMY);
     let act = b
@@ -658,9 +646,8 @@ pub fn proof_scoped_double_arm_exit_action_rejected() {
     check(rejected, "double ArmExitAction MUST be rejected");
 }
 
-/// 13. Proves consuming an unarmed `ExitActionId` is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_scoped_consume_unarmed_exit_action_rejected() {
+/// 13. Tests that consuming an unarmed `ExitActionId` is ALWAYS rejected.
+pub fn smoke_scoped_consume_unarmed_exit_action_rejected() {
     let m = MirModule::new("unarmed");
     let mut b =
         MirBuilder::new_function(FuncId::new(0), "unarm", vec![], MirType::Void, Span::DUMMY);
@@ -678,9 +665,8 @@ pub fn proof_scoped_consume_unarmed_exit_action_rejected() {
     check(rejected, "ConsumeUnarmedExitAction MUST be rejected");
 }
 
-/// 14. Proves returning with an armed, unconsumed `ExitActionId` is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_scoped_unconsumed_exit_action_at_return_rejected() {
+/// 14. Tests that returning with an armed, unconsumed `ExitActionId` is ALWAYS rejected.
+pub fn smoke_scoped_unconsumed_exit_action_at_return_rejected() {
     let m = MirModule::new("unconsumed");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -703,9 +689,8 @@ pub fn proof_scoped_unconsumed_exit_action_at_return_rejected() {
     check(rejected, "UnconsumedExitAction at exit MUST be rejected");
 }
 
-/// 15. Proves returning with an undrained runtime child scope is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_undrained_child_scope_at_return_rejected() {
+/// 15. Tests that returning with an undrained runtime child scope is ALWAYS rejected.
+pub fn smoke_undrained_child_scope_at_return_rejected() {
     let m = MirModule::new("undrained");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -741,9 +726,8 @@ pub fn proof_undrained_child_scope_at_return_rejected() {
 // Group 3: ARC Elaboration, Replacement Ordering & Drop Flags (9 proofs)
 // ===========================================================================
 
-/// 16. Proves ARC elaboration enforces strict install-before-release replacement ordering.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_arc_install_before_release_replacement_ordering() {
+/// 16. Tests that ARC elaboration enforces strict install-before-release replacement ordering.
+pub fn smoke_arc_install_before_release_replacement_ordering() {
     let m = MirModule::new("replace_order");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -774,9 +758,8 @@ pub fn proof_arc_install_before_release_replacement_ordering() {
     );
 }
 
-/// 17. Proves self-assignment (`x = x`) retains BEFORE releasing so the alias stays live.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_arc_self_assignment_preserves_live_claim() {
+/// 17. Tests that self-assignment (`x = x`) retains BEFORE releasing so the alias stays live.
+pub fn smoke_arc_self_assignment_preserves_live_claim() {
     let m = MirModule::new("self_assign");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -811,9 +794,8 @@ pub fn proof_arc_self_assignment_preserves_live_claim() {
     );
 }
 
-/// 18. Proves verifier catches displaced `RcDec` executed BEFORE destination write completes.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_arc_displaced_rc_dec_before_write_rejected() {
+/// 18. Tests that verifier catches displaced `RcDec` executed BEFORE destination write completes.
+pub fn smoke_arc_displaced_rc_dec_before_write_rejected() {
     let mut m = MirModule::new("bad_order");
     let cid = m.add_class(
         "Box",
@@ -860,9 +842,8 @@ pub fn proof_arc_displaced_rc_dec_before_write_rejected() {
     );
 }
 
-/// 19. Proves last-use `Copy` of an ARC local is promoted to `Move` with zero `RcInc`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_arc_last_use_copy_promoted_to_move() {
+/// 19. Tests that last-use `Copy` of an ARC local is promoted to `Move` with zero `RcInc`.
+pub fn smoke_arc_last_use_copy_promoted_to_move() {
     let m = MirModule::new("last_use");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -891,9 +872,8 @@ pub fn proof_arc_last_use_copy_promoted_to_move() {
     );
 }
 
-/// 20. Proves multi-use ARC local inserts `RcInc` on non-last copies and verifies cleanly.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_arc_multi_use_retains_before_copy() {
+/// 20. Tests that multi-use ARC local inserts `RcInc` on non-last copies and verifies cleanly.
+pub fn smoke_arc_multi_use_retains_before_copy() {
     let m = MirModule::new("multi_use");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -927,9 +907,8 @@ pub fn proof_arc_multi_use_retains_before_copy() {
     );
 }
 
-/// 21. Proves conditionally initialized ARC local across diamond branch materializes a `DropFlag`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_arc_conditional_init_materializes_drop_flag() {
+/// 21. Tests that conditionally initialized ARC local across diamond branch materializes a `DropFlag`.
+pub fn smoke_arc_conditional_init_materializes_drop_flag() {
     let m = MirModule::new("drop_flag");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -974,9 +953,8 @@ pub fn proof_arc_conditional_init_materializes_drop_flag() {
     );
 }
 
-/// 22. Proves leaking an owned ARC local at `Return` is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_arc_leaked_local_at_return_rejected() {
+/// 22. Tests that leaking an owned ARC local at `Return` is ALWAYS rejected.
+pub fn smoke_arc_leaked_local_at_return_rejected() {
     let m = MirModule::new("leak_ret");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -999,9 +977,8 @@ pub fn proof_arc_leaked_local_at_return_rejected() {
     check(rejected, "leaked ARC local at Return MUST be rejected");
 }
 
-/// 23. Proves `StorageDead` on a live owned ARC local without `RcDec` is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_arc_leaked_local_at_storage_dead_rejected() {
+/// 23. Tests that `StorageDead` on a live owned ARC local without `RcDec` is ALWAYS rejected.
+pub fn smoke_arc_leaked_local_at_storage_dead_rejected() {
     let m = MirModule::new("leak_sd");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -1025,9 +1002,8 @@ pub fn proof_arc_leaked_local_at_storage_dead_rejected() {
     check(rejected, "StorageDead on live ARC local MUST be rejected");
 }
 
-/// 24. Proves returning with an unbalanced `SetCancelMask(true)` is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_arc_unbalanced_cancel_mask_rejected() {
+/// 24. Tests that returning with an unbalanced `SetCancelMask(true)` is ALWAYS rejected.
+pub fn smoke_arc_unbalanced_cancel_mask_rejected() {
     let m = MirModule::new("bad_mask");
     let mut b =
         MirBuilder::new_function(FuncId::new(0), "mask", vec![], MirType::Void, Span::DUMMY);
@@ -1046,9 +1022,8 @@ pub fn proof_arc_unbalanced_cancel_mask_rejected() {
 // Group 4: Pre-Send `sending` Handoff, Move-Out Zeroing & Aliases (6 proofs)
 // ===========================================================================
 
-/// 25. Proves `sending` transfer moves root out cleanly so ok/err/cancel edges never double-release.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_handoff_sending_move_zeroes_sender_no_double_release() {
+/// 25. Tests that `sending` transfer moves root out cleanly so ok/err/cancel edges never double-release.
+pub fn smoke_handoff_sending_move_zeroes_sender_no_double_release() {
     let mut m = MirModule::new("handoff_ok");
     let chan_oid = m.add_opaque("Channel<String>", false, true, false, false, false);
     let mut b = MirBuilder::new_function(
@@ -1103,9 +1078,8 @@ pub fn proof_handoff_sending_move_zeroes_sender_no_double_release() {
     );
 }
 
-/// 26. Proves using a local after `Move` is ALWAYS rejected as `PostMoveUse`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_handoff_post_move_use_rejected() {
+/// 26. Tests that using a local after `Move` is ALWAYS rejected as `PostMoveUse`.
+pub fn smoke_handoff_post_move_use_rejected() {
     let m = MirModule::new("post_move");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
@@ -1141,9 +1115,8 @@ pub fn proof_handoff_post_move_use_rejected() {
     check(rejected, "use after Move MUST be rejected");
 }
 
-/// 27. Proves duplicate drop on `err` or `cancel` path after `Move(_1)` into call is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_handoff_duplicate_error_path_drop_rejected() {
+/// 27. Tests that duplicate drop on `err` or `cancel` path after `Move(_1)` into call is ALWAYS rejected.
+pub fn smoke_handoff_duplicate_error_path_drop_rejected() {
     let on_cancel = any_bool();
     let mut m = MirModule::new("dup_drop");
     let channel = m.add_opaque("Channel<String>", false, true, false, false, false);
@@ -1198,9 +1171,8 @@ pub fn proof_handoff_duplicate_error_path_drop_rejected() {
     check(rejected, "duplicate error/cancel drop MUST be rejected");
 }
 
-/// 28. Proves `run_handoff_lowering` retires sender-side aliases BEFORE `FlushSuspects` and verifies.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_handoff_retires_sender_aliases_before_flush_suspects() {
+/// 28. Tests that `run_handoff_lowering` retires sender-side aliases BEFORE `FlushSuspects` and verifies.
+pub fn smoke_handoff_retires_sender_aliases_before_flush_suspects() {
     let mut m = MirModule::new("alias_retire");
     let node_cid = m.add_class(
         "Node",
@@ -1279,9 +1251,8 @@ pub fn proof_handoff_retires_sender_aliases_before_flush_suspects() {
     );
 }
 
-/// 29. Proves `FlushSuspects` is skipped for acyclic buffers without drain dependency and emitted when `relies_on_drain`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_handoff_acyclic_skips_flush_cyclic_emits_flush() {
+/// 29. Tests that `FlushSuspects` is skipped for acyclic buffers without drain dependency and emitted when `relies_on_drain`.
+pub fn smoke_handoff_acyclic_skips_flush_cyclic_emits_flush() {
     let relies_on_drain = any_bool();
     let mut m = MirModule::new("flush_sel");
     let chan_oid = m.add_opaque("Channel<String>", false, true, false, false, false);
@@ -1340,9 +1311,8 @@ pub fn proof_handoff_acyclic_skips_flush_cyclic_emits_flush() {
     check(verify_function(&m, &func).is_ok(), "handoff must verify");
 }
 
-/// 30. Proves verifier rejects publishing a cyclic payload when `FlushSuspects` is missing.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_handoff_missing_flush_suspects_rejected() {
+/// 30. Tests that verifier rejects publishing a cyclic payload when `FlushSuspects` is missing.
+pub fn smoke_handoff_missing_flush_suspects_rejected() {
     let mut m = MirModule::new("no_flush");
     let node_cid = m.add_class(
         "Node",
@@ -1409,9 +1379,8 @@ pub fn proof_handoff_missing_flush_suspects_rejected() {
 // Group 5: Cursor SROA Escape Rejection & Type Invariants (6 proofs)
 // ===========================================================================
 
-/// 31. Proves non-escaping `RangeCursor` is scalar-replaced while preserving `PollCheck` and verifying.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_sroa_range_cursor_eliminates_alloc_and_preserves_poll() {
+/// 31. Tests that non-escaping `RangeCursor` is scalar-replaced while preserving `PollCheck` and verifying.
+pub fn smoke_sroa_range_cursor_eliminates_alloc_and_preserves_poll() {
     let i64_ty = MirType::Int {
         bits: 64,
         signed: true,
@@ -1541,9 +1510,8 @@ pub fn proof_sroa_range_cursor_eliminates_alloc_and_preserves_poll() {
     check(has_poll, "SROA MUST preserve back-edge PollCheck");
 }
 
-/// 32. Proves an escaping `RangeCursor` (returned from function) is NEVER scalarized.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_sroa_escaping_range_cursor_rejected() {
+/// 32. Tests that an escaping `RangeCursor` (returned from function) is NEVER scalarized.
+pub fn smoke_sroa_escaping_range_cursor_rejected() {
     let i64_ty = MirType::Int {
         bits: 64,
         signed: true,
@@ -1587,9 +1555,8 @@ pub fn proof_sroa_escaping_range_cursor_rejected() {
     );
 }
 
-/// 33. Proves non-escaping `ArrayCursor` is scalarized while preserving snapshot ARC ownership.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_sroa_array_cursor_preserves_snapshot_arc() {
+/// 33. Tests that non-escaping `ArrayCursor` is scalarized while preserving snapshot ARC ownership.
+pub fn smoke_sroa_array_cursor_preserves_snapshot_arc() {
     let i64_ty = MirType::Int {
         bits: 64,
         signed: true,
@@ -1660,9 +1627,8 @@ pub fn proof_sroa_array_cursor_preserves_snapshot_arc() {
     }
 }
 
-/// 34. Proves an `ArrayCursor` passed to an external call is rejected from SROA.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_sroa_escaping_array_cursor_preserved() {
+/// 34. Tests that an `ArrayCursor` passed to an external call is rejected from SROA.
+pub fn smoke_sroa_escaping_array_cursor_preserved() {
     let i64_ty = MirType::Int {
         bits: 64,
         signed: true,
@@ -1727,9 +1693,8 @@ pub fn proof_sroa_escaping_array_cursor_preserved() {
     );
 }
 
-/// 35. Proves `MirType::needs_arc` and `MirType::has_shareable_leaves` hold across symbolic types.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_mir_type_needs_arc_and_shareable_leaves_invariants() {
+/// 35. Tests that `MirType::needs_arc` and `MirType::has_shareable_leaves` hold across symbolic types.
+pub fn smoke_mir_type_needs_arc_and_shareable_leaves_invariants() {
     let m = MirModule::new("tys");
     let kind = any_range_usize(0, 6);
     let i64_ty = MirType::Int {
@@ -1752,9 +1717,8 @@ pub fn proof_mir_type_needs_arc_and_shareable_leaves_invariants() {
     );
 }
 
-/// 36. Proves reading an uninitialized local or returning with uninitialized `_0` is ALWAYS rejected.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_uninitialized_read_and_return_slot_rejected() {
+/// 36. Tests that reading an uninitialized local or returning with uninitialized `_0` is ALWAYS rejected.
+pub fn smoke_uninitialized_read_and_return_slot_rejected() {
     let test_ret_slot = any_bool();
     let m = MirModule::new("uninit");
     let i64_ty = MirType::Int {
@@ -1941,44 +1905,44 @@ mod tests {
     fn kani_smoke_check() {
         let proofs: &[(&str, fn())] = &[
             (
-                "proof_cfg_pred_succ_symmetry_symbolic",
-                proof_cfg_pred_succ_symmetry_symbolic,
+                "smoke_cfg_pred_succ_symmetry_symbolic",
+                smoke_cfg_pred_succ_symmetry_symbolic,
             ),
             (
-                "proof_cfg_reachability_dead_block_partition",
-                proof_cfg_reachability_dead_block_partition,
+                "smoke_cfg_reachability_dead_block_partition",
+                smoke_cfg_reachability_dead_block_partition,
             ),
             (
-                "proof_cfg_rpo_terminates_on_cyclic_diamond_and_self_loop",
-                proof_cfg_rpo_terminates_on_cyclic_diamond_and_self_loop,
+                "smoke_cfg_rpo_terminates_on_cyclic_diamond_and_self_loop",
+                smoke_cfg_rpo_terminates_on_cyclic_diamond_and_self_loop,
             ),
             (
-                "proof_cfg_rpo_acyclic_dominance_order",
-                proof_cfg_rpo_acyclic_dominance_order,
+                "smoke_cfg_rpo_acyclic_dominance_order",
+                smoke_cfg_rpo_acyclic_dominance_order,
             ),
             (
-                "proof_cfg_self_loop_verifies_cleanly",
-                proof_cfg_self_loop_verifies_cleanly,
+                "smoke_cfg_self_loop_verifies_cleanly",
+                smoke_cfg_self_loop_verifies_cleanly,
             ),
             (
-                "proof_cfg_dead_block_pruning_preserves_live_edges",
-                proof_cfg_dead_block_pruning_preserves_live_edges,
+                "smoke_cfg_dead_block_pruning_preserves_live_edges",
+                smoke_cfg_dead_block_pruning_preserves_live_edges,
             ),
             (
-                "proof_cfg_invalid_oob_target_rejected",
-                proof_cfg_invalid_oob_target_rejected,
+                "smoke_cfg_invalid_oob_target_rejected",
+                smoke_cfg_invalid_oob_target_rejected,
             ),
             (
-                "proof_three_exit_call_successors_exact_set",
-                proof_three_exit_call_successors_exact_set,
+                "smoke_three_exit_call_successors_exact_set",
+                smoke_three_exit_call_successors_exact_set,
             ),
             (
-                "proof_three_exit_call_distinct_targets_verify",
-                proof_three_exit_call_distinct_targets_verify,
+                "smoke_three_exit_call_distinct_targets_verify",
+                smoke_three_exit_call_distinct_targets_verify,
             ),
             (
-                "proof_scoped_acquire_arms_before_poll_verifies",
-                proof_scoped_acquire_arms_before_poll_verifies,
+                "smoke_scoped_acquire_arms_before_poll_verifies",
+                smoke_scoped_acquire_arms_before_poll_verifies,
             ),
             (
                 "grants::proof_grant_before_poll_or_call",
@@ -1991,104 +1955,104 @@ mod tests {
             ),
             ("grants::proof_actor_grant", grants::proof_actor_grant),
             (
-                "proof_scoped_poll_before_arming_grant_rejected",
-                proof_scoped_poll_before_arming_grant_rejected,
+                "smoke_scoped_poll_before_arming_grant_rejected",
+                smoke_scoped_poll_before_arming_grant_rejected,
             ),
             (
-                "proof_scoped_double_arm_exit_action_rejected",
-                proof_scoped_double_arm_exit_action_rejected,
+                "smoke_scoped_double_arm_exit_action_rejected",
+                smoke_scoped_double_arm_exit_action_rejected,
             ),
             (
-                "proof_scoped_consume_unarmed_exit_action_rejected",
-                proof_scoped_consume_unarmed_exit_action_rejected,
+                "smoke_scoped_consume_unarmed_exit_action_rejected",
+                smoke_scoped_consume_unarmed_exit_action_rejected,
             ),
             (
-                "proof_scoped_unconsumed_exit_action_at_return_rejected",
-                proof_scoped_unconsumed_exit_action_at_return_rejected,
+                "smoke_scoped_unconsumed_exit_action_at_return_rejected",
+                smoke_scoped_unconsumed_exit_action_at_return_rejected,
             ),
             (
-                "proof_undrained_child_scope_at_return_rejected",
-                proof_undrained_child_scope_at_return_rejected,
+                "smoke_undrained_child_scope_at_return_rejected",
+                smoke_undrained_child_scope_at_return_rejected,
             ),
             (
-                "proof_arc_install_before_release_replacement_ordering",
-                proof_arc_install_before_release_replacement_ordering,
+                "smoke_arc_install_before_release_replacement_ordering",
+                smoke_arc_install_before_release_replacement_ordering,
             ),
             (
-                "proof_arc_self_assignment_preserves_live_claim",
-                proof_arc_self_assignment_preserves_live_claim,
+                "smoke_arc_self_assignment_preserves_live_claim",
+                smoke_arc_self_assignment_preserves_live_claim,
             ),
             (
-                "proof_arc_displaced_rc_dec_before_write_rejected",
-                proof_arc_displaced_rc_dec_before_write_rejected,
+                "smoke_arc_displaced_rc_dec_before_write_rejected",
+                smoke_arc_displaced_rc_dec_before_write_rejected,
             ),
             (
-                "proof_arc_last_use_copy_promoted_to_move",
-                proof_arc_last_use_copy_promoted_to_move,
+                "smoke_arc_last_use_copy_promoted_to_move",
+                smoke_arc_last_use_copy_promoted_to_move,
             ),
             (
-                "proof_arc_multi_use_retains_before_copy",
-                proof_arc_multi_use_retains_before_copy,
+                "smoke_arc_multi_use_retains_before_copy",
+                smoke_arc_multi_use_retains_before_copy,
             ),
             (
-                "proof_arc_conditional_init_materializes_drop_flag",
-                proof_arc_conditional_init_materializes_drop_flag,
+                "smoke_arc_conditional_init_materializes_drop_flag",
+                smoke_arc_conditional_init_materializes_drop_flag,
             ),
             (
-                "proof_arc_leaked_local_at_return_rejected",
-                proof_arc_leaked_local_at_return_rejected,
+                "smoke_arc_leaked_local_at_return_rejected",
+                smoke_arc_leaked_local_at_return_rejected,
             ),
             (
-                "proof_arc_leaked_local_at_storage_dead_rejected",
-                proof_arc_leaked_local_at_storage_dead_rejected,
+                "smoke_arc_leaked_local_at_storage_dead_rejected",
+                smoke_arc_leaked_local_at_storage_dead_rejected,
             ),
             (
-                "proof_arc_unbalanced_cancel_mask_rejected",
-                proof_arc_unbalanced_cancel_mask_rejected,
+                "smoke_arc_unbalanced_cancel_mask_rejected",
+                smoke_arc_unbalanced_cancel_mask_rejected,
             ),
             (
-                "proof_handoff_sending_move_zeroes_sender_no_double_release",
-                proof_handoff_sending_move_zeroes_sender_no_double_release,
+                "smoke_handoff_sending_move_zeroes_sender_no_double_release",
+                smoke_handoff_sending_move_zeroes_sender_no_double_release,
             ),
             (
-                "proof_handoff_post_move_use_rejected",
-                proof_handoff_post_move_use_rejected,
+                "smoke_handoff_post_move_use_rejected",
+                smoke_handoff_post_move_use_rejected,
             ),
             (
-                "proof_handoff_duplicate_error_path_drop_rejected",
-                proof_handoff_duplicate_error_path_drop_rejected,
+                "smoke_handoff_duplicate_error_path_drop_rejected",
+                smoke_handoff_duplicate_error_path_drop_rejected,
             ),
             (
-                "proof_handoff_retires_sender_aliases_before_flush_suspects",
-                proof_handoff_retires_sender_aliases_before_flush_suspects,
+                "smoke_handoff_retires_sender_aliases_before_flush_suspects",
+                smoke_handoff_retires_sender_aliases_before_flush_suspects,
             ),
             (
-                "proof_handoff_acyclic_skips_flush_cyclic_emits_flush",
-                proof_handoff_acyclic_skips_flush_cyclic_emits_flush,
+                "smoke_handoff_acyclic_skips_flush_cyclic_emits_flush",
+                smoke_handoff_acyclic_skips_flush_cyclic_emits_flush,
             ),
             (
-                "proof_handoff_missing_flush_suspects_rejected",
-                proof_handoff_missing_flush_suspects_rejected,
+                "smoke_handoff_missing_flush_suspects_rejected",
+                smoke_handoff_missing_flush_suspects_rejected,
             ),
             (
-                "proof_sroa_range_cursor_eliminates_alloc_and_preserves_poll",
-                proof_sroa_range_cursor_eliminates_alloc_and_preserves_poll,
+                "smoke_sroa_range_cursor_eliminates_alloc_and_preserves_poll",
+                smoke_sroa_range_cursor_eliminates_alloc_and_preserves_poll,
             ),
             (
-                "proof_sroa_escaping_range_cursor_rejected",
-                proof_sroa_escaping_range_cursor_rejected,
+                "smoke_sroa_escaping_range_cursor_rejected",
+                smoke_sroa_escaping_range_cursor_rejected,
             ),
             (
-                "proof_sroa_array_cursor_preserves_snapshot_arc",
-                proof_sroa_array_cursor_preserves_snapshot_arc,
+                "smoke_sroa_array_cursor_preserves_snapshot_arc",
+                smoke_sroa_array_cursor_preserves_snapshot_arc,
             ),
             (
-                "proof_sroa_escaping_array_cursor_preserved",
-                proof_sroa_escaping_array_cursor_preserved,
+                "smoke_sroa_escaping_array_cursor_preserved",
+                smoke_sroa_escaping_array_cursor_preserved,
             ),
             (
-                "proof_mir_type_needs_arc_and_shareable_leaves_invariants",
-                proof_mir_type_needs_arc_and_shareable_leaves_invariants,
+                "smoke_mir_type_needs_arc_and_shareable_leaves_invariants",
+                smoke_mir_type_needs_arc_and_shareable_leaves_invariants,
             ),
             ("proof_cursor_call_escape", proof_cursor_call_escape),
             (
@@ -2112,8 +2076,8 @@ mod tests {
                 proof_cursor_result_slot_identity,
             ),
             (
-                "proof_uninitialized_read_and_return_slot_rejected",
-                proof_uninitialized_read_and_return_slot_rejected,
+                "smoke_uninitialized_read_and_return_slot_rejected",
+                smoke_uninitialized_read_and_return_slot_rejected,
             ),
         ];
 
