@@ -204,7 +204,10 @@ fn a_failed_expect_goes_on_and_shows_the_parts_that_ran() {
     for mode in MODES {
         let run = run(include_str!("test_checks/shown.finch"), mode);
         assert_eq!(run.code, Some(1));
-        assert_eq!(run.err, include_str!("test_checks/shown.txt"));
+        // The seed of the hash order differs in each run.
+        let (checks, seed) = run.err.split_once("note: FINCH_HASH_SEED=").unwrap();
+        assert_eq!(checks, include_str!("test_checks/shown.txt"));
+        assert_eq!(seed.lines().count(), 1, "{seed}");
         // `say` prints when it runs. The third side of the `&&` does not.
         assert!(run.out.contains("1\n2\n4\n5\n"), "{}", run.out);
         assert!(run.out.ends_with("tests passed:\n0\ntests failed:\n3\n"));

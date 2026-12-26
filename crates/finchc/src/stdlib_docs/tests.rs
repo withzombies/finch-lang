@@ -187,11 +187,18 @@ fn all_modules_have_linked_pages_examples_and_documentation() {
         }
     }
     let strings = &modules["strings"].items;
+    let mut parsers: Vec<_> = strings["parseInt"]
+        .iter()
+        .map(|item| item.signature.as_str())
+        .collect();
+    parsers.sort_unstable();
     assert_eq!(
-        strings["parseInt"][0].signature,
-        "pub func parseInt(utf8 bytes: [UInt8], in range: Range<Int>) -> Int?"
+        parsers,
+        [
+            "pub func parseInt(_ text: String, radix: Int) -> Result<Int, ParseIntError>",
+            "pub func parseInt(utf8 bytes: [UInt8], in range: Range<Int>) -> Int?",
+        ]
     );
-    assert_eq!(strings["parseInt"].len(), 2);
     assert!(
         strings["TextDecoder"][0]
             .members
