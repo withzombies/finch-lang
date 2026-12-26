@@ -332,7 +332,7 @@ Accepted by Ryan on 26 December 2026, and narrowed on the same day to the operat
 | Wrapping | | `&+=` `&-=` `&*=` |
 | Bits | | `&=` `\|=` `^=` `<<=` `>>=` |
 
-- **`??`, `&&` and `||` have none.** They can skip their right side. `x ??= y` would then not evaluate `y` and store nothing, although it looks like an assignment. Ryan: "im not a huge fan of assignments when an operation could short circuit". They were built and taken out before they reached `main`. The compiler recognizes them and says what to write (`E0107`): `if x == nil { x = ... }`, `ready = ready && ...`.
+- **`??`, `&&` and `||` have none.** They can skip their right side. `x ??= y` would then not evaluate `y` and store nothing, although it looks like an assignment. Ryan: "im not a huge fan of assignments when an operation could short circuit". They were built and taken out before they reached `main`. The compiler recognizes them and says what to write (`E0107`): `x = .some(x ?? ...)`, `rooms[name] = rooms[name] ?? ...`, `ready = ready && ...`.
 - **Comparisons and ranges have none.** `a < b` gives a `Bool` and `a..<b` a range, so the result has another type than `a`. `<=` and `>=` stay comparisons.
 - **The compiler has one table** from the assignment to its operator, and the rest follows from the operator.
 - **A dictionary entry has no such assignment,** as before. It reads as an optional.

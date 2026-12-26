@@ -203,15 +203,11 @@ fn operands_and_places_must_fit_the_operator() {
 #[test]
 fn a_lazy_operator_has_no_assignment() {
     for (body, marked, help) in [
-        (
-            "name ??= \"a\"",
-            "??=",
-            "write `if name == nil { name = ... }`",
-        ),
+        ("name ??= \"a\"", "??=", "write `name = .some(name ?? ...)`"),
         (
             "rooms[\"a\"] ??= []",
             "??=",
-            "write `if rooms[\"a\"] == nil { rooms[\"a\"] = ... }`",
+            "write `rooms[\"a\"] = rooms[\"a\"] ?? ...`",
         ),
         ("on &&= flags > 1", "&&=", "write `on = on && ...`"),
         ("on ||= flags > 1", "||=", "write `on = on || ...`"),

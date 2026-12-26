@@ -246,10 +246,14 @@ func main() {
     assert(open)
 
     var title: String? = nil
-    if title == nil { title = .some("Finches") }
+    title = .some(title ?? "Finches")
     assert(title == .some("Finches"))
 }
 ```
+
+`title ?? "Finches"` is a `String`, so storing it in a `String?` takes `.some`.
+An [entry of a dictionary](strings-and-collections.md#dictionaries-dictionaryk-v--mapk-v--k-v) stores the
+plain value: `rooms["den"] = rooms["den"] ?? []`.
 
 **Reject** an operand of another type. The error `E0371` is at `true`:
 

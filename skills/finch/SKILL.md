@@ -111,7 +111,7 @@ the program can read these files, so keep secrets out of the folder. The build l
 | `rows.sorted { ($0.a, $0.b) < ($1.a, $1.b) }` | `rows.sorted(byKey: { row in (row.a, row.b) })` |
 | `a.merging(b, uniquingKeysWith: +)` | `a.merging(b) { old, new in old + new }` |
 | `counts[key] += 1` | `counts[key] = (counts[key] ?? 0) + 1` |
-| `map[key] ??= []`, `x ??= y`, `ok &&= check()` | `if map[key] == nil { map[key] = [] }`, `if x == nil { x = .some(y) }`, `ok = ok && check()`. An assignment always stores, so `??`, `&&` and `\|\|` have none |
+| `map[key] ??= []`, `x ??= y`, `ok &&= check()` | `map[key] = map[key] ?? []`, `x = .some(x ?? y)`, `ok = ok && check()`. An assignment always stores, so `??`, `&&` and `\|\|` have none |
 | `ok &= check()` for a `Bool` | `ok = ok && check()`. For integers every operator has its assignment: `\|=`, `<<=`, `&+=` |
 | `text[0]`, `text.count` as bytes | No integer indexing. `text.utf8.count` for bytes |
 | `{ $0 + 1 }` | `{ n in n + 1 }` |

@@ -89,7 +89,11 @@ impl<'src> Parser<'src> {
         let operator = operator.merge_or_self(self.bump().span);
         let name = self.source_slice(place.span);
         let (text, help) = match op {
-            BinaryOp::Coalesce => ("??", format!("write `if {name} == nil {{ {name} = ... }}`")),
+            // An entry of a dictionary reads as an optional and stores a plain value.
+            BinaryOp::Coalesce if matches!(place.kind, ExprKind::Index { .. }) => {
+                ("??", format!("write `{name} = {name} ?? ...`"))
+            }
+            BinaryOp::Coalesce => ("??", format!("write `{name} = .some({name} ?? ...)`")),
             BinaryOp::And => ("&&", format!("write `{name} = {name} && ...`")),
             _ => ("||", format!("write `{name} = {name} || ...`")),
         };

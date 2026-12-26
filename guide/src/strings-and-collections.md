@@ -560,12 +560,12 @@ func main() {
 ```
 
 No other operator has this form for an entry either, because an absent one
-has no value to begin with. To add an entry only if the key is absent, test it:
+has no value to begin with. To keep an entry or add a missing one, use `??`:
 
 ```finch
 var rooms: [String: [Int]] = [:]
-if rooms["den"] == nil { rooms["den"] = [] }
-if rooms["den"] == nil { rooms["den"] = [7] }
+rooms["den"] = rooms["den"] ?? []
+rooms["den"] = rooms["den"] ?? [7]
 assert(rooms["den"] == .some([]))
 ```
 
