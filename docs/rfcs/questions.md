@@ -35,6 +35,16 @@ The background is in [the RFC](0047-test-support.md).
 
 - **169. Should `Duration.milliseconds(-5)` stop the program, and no longer give zero?** I recommend yes, for all factories and for a negative factor. A `Duration` stays nonnegative. Zero hides a mistake: a test of `finch-wisps` moved its clock back by 1,000 seconds, and nothing happened. A program that works out a difference and wants at least zero writes `max(0, n)`. `clock.set(to:)` moves a clock back.
 
+These came up while the accepted RFCs were built.
+
+- **170. Should `strings.parseInt` and `strings.parseFloat64` go, in favour of `Int.parse` and `Float64.parse`?** I recommend yes. They do the same since `FromText` exists. About 64 uses here and 37 in `finch-wisps`.
+- **171. Should `sql.exec(db, ...)` go, in favour of `db.execute(...)`?** I recommend yes, for the same reason. About 300 uses here and 60 in `finch-wisps`.
+- **172. Should a `where` on a struct, class or enum be checked?** I recommend yes. Today `struct Tag<T> where T: Named` accepts any `T` without a word.
+- **173. Should a trait be refused that repeats a method name of its supertrait?** I recommend yes. Nobody can call the second one.
+- **174. Is `var count: Int` the right form for a property that a trait requires, without Swift's `{ get }`?** I recommend yes. It reads like a method without a body, and no property can be set through a trait.
+- **175. Should `query` on an ordinary PostgreSQL or MySQL pool refuse to write, as it now does on SQLite?** I recommend no. MySQL would need a round trip more for each query. A read pool refuses, and there writing is already an error of the compiler.
+- **176. Should there be a short form of `sorted(byKey:)` for the largest first?** I recommend no. `sorted(by: { a, b in (a.stamp, a.id) > (b.stamp, b.id) })` is one line.
+
 ## Answered lately
 
 Questions 144 to 153 of [RFC 0045](0045-smaller-traits.md#unresolved-questions) were answered on 26 December 2026.
