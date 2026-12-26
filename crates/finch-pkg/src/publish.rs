@@ -170,6 +170,11 @@ pub(crate) fn publish(cwd: &Path, args: &PublishArgs) -> Result<(), AppError> {
     let manifest = RawManifest::from_path(&root_manifest).map_err(WorkspaceError::from)?;
     let lock = Lock::read(&root).map_err(failed)?;
     for (name, spec) in &manifest.sources {
+        if let Some(other) = &spec.replaces {
+            return Err(failed(format!(
+                "`[sources.{name}]` has `replaces`, which counts only in the project that is built\n  = note: the users of this library would get {other} itself\n  = help: name a release of {other} that has what this library needs, or publish the package of `{name}` under a name of its own"
+            )));
+        }
         let locked = lock.entry(spec);
         match &spec.asked {
             Asked::Branch(branch) => {

@@ -325,6 +325,48 @@ The copies are in `~/.finch/sources`, one folder for each hash, and all
 projects share them. You can delete that folder. The next build downloads what
 it needs.
 
+### A fork in place of a repository
+
+A library names the repository that it needs. To build with another copy of
+it, such as a fork with a fix that is not published yet, the project says
+which repository its own stands for:
+
+```toml
+[sources.feathers]
+git = "https://example.org/me/feathers"
+branch = "fix-moult"
+replaces = "https://example.org/birds/feathers"
+```
+
+Every library that names `https://example.org/birds/feathers` now gets the
+fork. `finch fetch` notes which packages were written for another release.
+Only the project that is built can say this: `replaces` in a library has no
+effect, and `finch publish` refuses it.
+
+### A copy in the project
+
+`finch vendor` copies every repository in `finch.lock` into the project:
+
+```text
+$ finch vendor
+    Vendored feathers in vendor/7f0c…e1 (14 files)
+        Next commit `vendor`. A build reads these copies before `~/.finch/sources`, and checks them against finch.lock
+```
+
+A machine with the project then needs no network and no store. Each build
+hashes the copies and compares them with `finch.lock`, so a changed, added or
+missing file stops it:
+
+```text
+error: `vendor/7f0c…e1` does not have the files that finch.lock names for `feathers`
+  = help: `finch vendor` writes the copy again. To change a library, use a fork or a folder in finch.local.toml
+```
+
+Run `finch vendor` again after `finch update`. It writes the new copies and
+removes those that the lock names no more. Other files in `vendor` stay.
+A file `<hash>.left-out` beside a copy records the symbolic links and
+submodules of its repository, which the hash covers and no copy has.
+
 ## Publishing a library
 
 A release is a tag of the repository, so there is nothing to upload and no

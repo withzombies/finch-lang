@@ -26,6 +26,7 @@ pub enum Command {
     Add(AddArgs),
     Update(UpdateArgs),
     Publish(crate::publish::PublishArgs),
+    Vendor(crate::vendor::VendorArgs),
     Metadata(crate::metadata::MetadataArgs),
     Tree(TreeArgs),
     Clean(CleanArgs),
@@ -277,6 +278,7 @@ where
         "update" => finish("update", parse_update(rest), Command::Update),
         "fetch" => finish("fetch", parse_fetch(rest), Command::Fetch),
         "publish" => finish("publish", parse_publish(rest), Command::Publish),
+        "vendor" => finish("vendor", parse_vendor(rest), Command::Vendor),
         "tree" => finish("tree", parse_tree(rest), Command::Tree),
         "clean" => finish("clean", parse_clean(rest), Command::Clean),
         "lsp" => Ok(Command::Lsp(LspArgs {
@@ -302,6 +304,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--offline] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
         Some("add") => "Usage: finch add <package>... [--git <address>] [--tag <tag> | --branch <branch> | --rev <commit>] [--name <source>] [--dev] [--manifest-path <path>]\n\nAdd packages from a git repository to `finch.toml`, and fetch them. Without a choice, this is the newest release, which is the highest tag such as `v0.3.1`. A repository without a release gives the newest commit of its main branch.\n  --git     Address of the repository. It can be left out if the project names one already\n  --tag     A release such as `v0.3.1`, or any other tag\n  --branch  A branch. `finch.lock` holds its commit until `finch update`\n  --rev     The full hash of a commit\n  --name    Name in `[sources]`. The default is the last part of the address\n  --dev     Add to `[dev-dependencies]`\n".to_string(),
+        Some("vendor") => "Usage: finch vendor [--manifest-path <path>]\n\nFetch what `[sources]` names and copy it into `vendor/<sha256>` of the project, one folder for each repository in `finch.lock`. A build reads a copy there before `~/.finch/sources`, so a machine with the project needs no network and no store. Each build checks the copies against `finch.lock`: a changed file stops it. Copies that the lock names no more are removed.\n".to_string(),
         Some("publish") => "Usage: finch publish [--check] [--push] [--manifest-path <path>]\n\nPublish the version in the root `finch.toml` of this repository as a release: the tag `v` plus the version. Nothing is uploaded. The commit must have everything, and it is built, tested and linted in an empty folder, with the files as `finch fetch` writes them for a user.\n  --check  Only the checks. No tag is made\n  --push   Also push the tag to `origin`. A tag that is public is never changed\n".to_string(),
         Some("update") => "Usage: finch update [<source>...] [--tag <tag> | --branch <branch> | --rev <commit>] [--breaking] [--check] [--manifest-path <path>]\n\nChange what `finch.toml` asks of repositories in `[sources]`, and fetch it. Without a name, this is every repository. Without a choice, a release moves to the newest one with the same first number, a branch to its newest commit, and a commit to the newest one of the main branch. A tag that is not a release stays. A release that a package needs is raised with it.\n  --breaking  Also take a release with another first number, which may break the program\n  --check     Only say what would change\n".to_string(),
         Some("fetch") => "Usage: finch fetch [--manifest-path <path>]\n\nDownload the git repositories that `finch.toml` names in `[sources]`, and the Rust crates of all packages and their tests. Write `finch.lock` and `finch-rust.lock`, and commit both. The other commands use only what these files name.\n".to_string(),
@@ -324,6 +327,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  add      Add packages from a git repository\n",
             "  update   Use a newer release or commit of a repository in `[sources]`\n",
             "  publish  Check a library as its users get it, and tag the release\n",
+            "  vendor   Copy the repositories in `finch.lock` into `vendor` of the project\n",
             "  fetch    Download packages and Rust crates, and write the lock files\n",
             "  metadata Print workspace, package and target information in JSON\n",
             "  tree     Display the ASCII workspace dependency tree\n",
@@ -619,6 +623,21 @@ fn parse_update(args: &[String]) -> Parsed<UpdateArgs> {
             }
             _ if arg.starts_with('-') => return Err(args.unexpected()),
             _ => out.sources.push(arg.to_owned()),
+        }
+    }
+    Ok(Some(out))
+}
+
+fn parse_vendor(args: &[String]) -> Parsed<crate::vendor::VendorArgs> {
+    let mut out = crate::vendor::VendorArgs::default();
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
+            }
+            _ => return Err(args.unexpected()),
         }
     }
     Ok(Some(out))

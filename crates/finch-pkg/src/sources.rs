@@ -268,6 +268,9 @@ pub(crate) fn raised(needs: &[&Need]) -> Option<Version> {
 pub struct ProjectSources {
     root: PathBuf,
     named: BTreeMap<String, (String, SourceSpec)>,
+    /// The address of the project's repository that stands for another one,
+    /// by the address of the other (`replaces`).
+    stands_for: BTreeMap<String, String>,
     access: SourceAccess,
     /// Folders to use instead, by address.
     local: BTreeMap<String, PathBuf>,
@@ -305,6 +308,23 @@ impl ProjectSources {
             }
             named.insert(address, (name.clone(), spec.clone()));
         }
+        let mut stands_for: BTreeMap<String, String> = BTreeMap::new();
+        for (name, spec) in sources {
+            let Some(other) = spec.replaced() else {
+                continue;
+            };
+            // Both would be the repository that libraries mean.
+            let taken = named.get(other).map(|(first, _)| first);
+            let twice = stands_for.get(other).and_then(|own| named.get(own));
+            if let Some(first) = taken.or(twice.map(|(first, _)| first)) {
+                return Err(SourceError::SameAddress {
+                    first: first.clone(),
+                    second: name.clone(),
+                    address: other.to_owned(),
+                });
+            }
+            stands_for.insert(other.to_owned(), spec.address().to_owned());
+        }
         let mut local = BTreeMap::new();
         // The lock is for everybody, so `finch fetch` ignores the folders of one user.
         if matches!(access, SourceAccess::Download | SourceAccess::Offline) {
@@ -321,6 +341,7 @@ impl ProjectSources {
             local,
             root: root.to_path_buf(),
             named,
+            stands_for,
             access,
             lock: None,
             used: BTreeMap::new(),
@@ -345,7 +366,11 @@ impl ProjectSources {
         if self.access == SourceAccess::Ignore {
             return Ok(None);
         }
-        let Some((own_name, own)) = self.named.get(spec.address()).cloned() else {
+        // The project may use its own repository in place of the one that a
+        // library names, such as a fork with a fix.
+        let address = spec.address();
+        let address = self.stands_for.get(address).map_or(address, String::as_str);
+        let Some((own_name, own)) = self.named.get(address).cloned() else {
             self.unnamed.push(UnnamedUse {
                 package: package.to_owned(),
                 manifest_dir: manifest_dir.to_path_buf(),
@@ -445,7 +470,19 @@ impl ProjectSources {
                 asked: spec.asked.clone(),
             });
         }
-        let present = locked.as_ref().and_then(|locked| stored(&locked.sha256));
+        let present = match &locked {
+            Some(locked) => {
+                let copy = crate::vendor::checked(&self.root, name, &locked.sha256);
+                // `finch vendor` fetches first, and then writes a bad copy again.
+                let copy = if update {
+                    copy.unwrap_or(None)
+                } else {
+                    copy.map_err(SourceError::Failed)?
+                };
+                copy.or_else(|| stored(&locked.sha256))
+            }
+            None => None,
+        };
         let (folder, sha256) = match (present, &locked) {
             (Some(folder), Some(locked)) => (folder, locked.sha256.clone()),
             _ if self.access == SourceAccess::Offline => {

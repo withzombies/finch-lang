@@ -118,6 +118,9 @@ pub struct SourceSpec {
     /// Packages in it that may build Rust code. Only the entry of the project
     /// being built counts.
     pub rust: Vec<String>,
+    /// The address of a repository that this one stands for, wherever a
+    /// library names it. Only the entry of the project being built counts.
+    pub replaces: Option<String>,
 }
 
 /// The entry as it is written.
@@ -135,6 +138,8 @@ struct RawSource {
     rev: Option<String>,
     #[serde(default)]
     rust: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaces: Option<String>,
 }
 
 /// Exactly one of the four, or `None`.
@@ -173,6 +178,7 @@ impl TryFrom<RawSource> for SourceSpec {
             git: raw.git,
             asked,
             rust: raw.rust,
+            replaces: raw.replaces,
         })
     }
 }
@@ -186,6 +192,7 @@ impl From<SourceSpec> for RawSource {
             branch: None,
             rev: None,
             rust: spec.rust,
+            replaces: spec.replaces,
         };
         match spec.asked {
             Asked::Version(text) => raw.version = Some(text),
@@ -215,7 +222,18 @@ impl SourceSpec {
     /// Checks the address and what is asked of it.
     pub fn validate(&self) -> Result<(), String> {
         validate_address(&self.git)?;
+        if let Some(other) = &self.replaces {
+            validate_address(other).map_err(|reason| reason.replace("`git", "`replaces"))?;
+            if address_of(other) == self.address() {
+                return Err("`replaces` names the repository itself".to_owned());
+            }
+        }
         self.asked.validate()
+    }
+
+    /// The address that `replaces` names, without a final `/` or `.git`.
+    pub fn replaced(&self) -> Option<&str> {
+        self.replaces.as_deref().map(address_of)
     }
 }
 
@@ -441,12 +459,34 @@ pub fn stored(sha256: &str) -> Option<PathBuf> {
     fs::canonicalize(store()?.join(sha256)).ok()
 }
 
-/// The stored copy that contains `path`, which must be canonical. Paths of
+/// The folder in a project for copies of repositories: `vendor/<sha256>`.
+pub const VENDOR_DIR: &str = "vendor";
+
+/// The copy with this hash in `vendor` of the project in `root`, as a
+/// canonical path. Nothing is checked here: a build hashes it first.
+pub fn vendored(root: &Path, sha256: &str) -> Option<PathBuf> {
+    let copy = root.join(VENDOR_DIR).join(sha256);
+    copy.is_dir().then(|| fs::canonicalize(copy).ok())?
+}
+
+/// The copy of a repository that contains `path`, which must be canonical:
+/// one in the store, or one in `vendor/<sha256>` of a project. Paths of
 /// packages in it, and the search for their workspace, may not lead out of it.
 pub fn repository_of(path: &Path) -> Option<PathBuf> {
-    let store = fs::canonicalize(store()?).ok()?;
-    let copy = path.strip_prefix(&store).ok()?.components().next()?;
-    Some(store.join(copy))
+    let in_store = || {
+        let store = fs::canonicalize(store()?).ok()?;
+        let copy = path.strip_prefix(&store).ok()?.components().next()?;
+        Some(store.join(copy))
+    };
+    let is_copy = |folder: &&Path| {
+        let name = folder.file_name().and_then(|name| name.to_str());
+        let vendor = folder.parent().filter(|v| v.ends_with(VENDOR_DIR));
+        name.is_some_and(|name| is_lower_hex(name, 64))
+            && vendor
+                .and_then(Path::parent)
+                .is_some_and(|p| p.join("finch.toml").is_file())
+    };
+    in_store().or_else(|| path.ancestors().find(is_copy).map(Path::to_path_buf))
 }
 
 /// The version of a repository: that of the workspace in its root, or of the
@@ -552,7 +592,10 @@ impl StoredSources {
         let mut local = read_local(root).unwrap_or_default();
         let mut found = Self::default();
         for (name, spec) in &sources {
-            let copy = || stored(&lock.entry(spec)?.sha256);
+            let copy = || {
+                let sha256 = &lock.entry(spec)?.sha256;
+                vendored(root, sha256).or_else(|| stored(sha256))
+            };
             let copy = local.remove(name).or_else(copy);
             if let Some(copy) = copy {
                 found.rust.insert(copy.clone(), spec.rust.clone());
@@ -637,6 +680,7 @@ mod tests {
             git: git.to_owned(),
             asked: Asked::Rev(rev.to_owned()),
             rust: Vec::new(),
+            replaces: None,
         }
     }
 

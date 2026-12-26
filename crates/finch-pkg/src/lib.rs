@@ -16,6 +16,7 @@ pub mod scaffold;
 pub mod sources;
 pub mod test_runner;
 pub mod tree;
+pub mod vendor;
 pub mod workspace;
 
 #[cfg(any(kani, feature = "kani-check"))]
@@ -358,6 +359,11 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
         Command::Update(args) => {
             let fetch = || fetch_project(cwd, args.manifest_path.as_deref());
             edit::update(cwd, &args, fetch)?;
+            Ok(0)
+        }
+        Command::Vendor(args) => {
+            let fetch = || fetch_project(cwd, args.manifest_path.as_deref());
+            vendor::vendor(cwd, &args, fetch)?;
             Ok(0)
         }
         Command::Publish(args) => {

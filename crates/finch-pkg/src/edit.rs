@@ -145,7 +145,7 @@ impl Edited {
 
 /// The manifests of the package in the current folder and of its project,
 /// which has the `[sources]`.
-fn project(cwd: &Path, explicit: Option<&Path>) -> Result<(PathBuf, PathBuf), AppError> {
+pub(crate) fn project(cwd: &Path, explicit: Option<&Path>) -> Result<(PathBuf, PathBuf), AppError> {
     let package = locate_manifest(cwd, explicit).map_err(WorkspaceError::from)?;
     let folder = package.parent().unwrap_or(cwd);
     let root = owning_workspace(folder)?.map_or_else(
@@ -155,7 +155,7 @@ fn project(cwd: &Path, explicit: Option<&Path>) -> Result<(PathBuf, PathBuf), Ap
     Ok((package, root))
 }
 
-fn sources_of(manifest: &Path) -> Result<SourceTable, AppError> {
+pub(crate) fn sources_of(manifest: &Path) -> Result<SourceTable, AppError> {
     let manifest = RawManifest::from_path(manifest).map_err(WorkspaceError::from)?;
     Ok(manifest.sources)
 }
@@ -238,6 +238,7 @@ fn pick_source(
         // Any commit will do for checking the address.
         asked: Asked::Rev("0".repeat(40)),
         rust: Vec::new(),
+        replaces: None,
     };
     let known = named.iter().find(|(_, s)| s.address() == spec.address());
     if let Some((name, _)) = known {

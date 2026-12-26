@@ -15,6 +15,8 @@ use finch_bindgen::sources::{Asked, SourceSpec, short_rev, store};
 use finch_bindgen::version::Version;
 use sha2::{Digest, Sha256};
 
+use crate::vendor::{HASH_START, Recorded, hash_head, record_path, record_text};
+
 /// What `finch add` and `finch update` were told to take.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Pick {
@@ -244,6 +246,8 @@ pub(crate) struct LeftOut {
     links: Vec<String>,
     submodules: Vec<String>,
     large: Vec<String>,
+    /// What the hash covers and no file has.
+    recorded: Vec<Recorded>,
 }
 
 impl LeftOut {
@@ -329,6 +333,12 @@ pub(crate) fn fetch(
         ));
     }
     let folder = store.join(&sha256);
+    // First what was left out, so that a stored copy can always be checked.
+    if !left_out.recorded.is_empty() {
+        let record = work.path().join("left-out");
+        fs::write(&record, record_text(&left_out.recorded)).map_err(problem("write a file"))?;
+        fs::rename(&record, record_path(&folder)).map_err(problem("store a file"))?;
+    }
     if let Err(error) = fs::rename(&files, &folder)
         // Another build stored the same files first.
         && !folder.is_dir()
@@ -473,7 +483,7 @@ pub(crate) fn write_files(
 
     let mut objects = Objects::open(repository)?;
     let mut hash = Sha256::new();
-    hash.update(b"finch sources 1\n");
+    hash.update(HASH_START);
     let mut left_out = LeftOut::default();
     let failed = |path: &str| {
         let path = path.to_owned();
@@ -482,26 +492,29 @@ pub(crate) fn write_files(
     fs::create_dir(folder).map_err(failed("."))?;
     for Entry { path, kind, object } in &entries {
         let failed = failed(path);
-        let mut head = |letter: &[u8], length: u64| {
-            hash.update(letter);
-            hash.update((path.len() as u64).to_le_bytes());
-            hash.update(length.to_le_bytes());
-            hash.update(path.as_bytes());
+        let record = |letter: u8, content: Vec<u8>| Recorded {
+            letter,
+            path: path.clone(),
+            content,
         };
         let program = match kind {
             Kind::Submodule => {
                 left_out.submodules.push(path.clone());
-                head(b"s", object.len() as u64);
+                hash_head(&mut hash, b's', path, object.len() as u64);
                 hash.update(object.as_bytes());
+                let content = object.as_bytes().to_vec();
+                left_out.recorded.push(record(b's', content));
                 continue;
             }
             Kind::Link => {
                 left_out.links.push(path.clone());
                 let size = objects.next(object).map_err(&failed)?;
-                head(b"l", size);
+                hash_head(&mut hash, b'l', path, size);
+                let mut target = Vec::new();
                 objects
-                    .copy(size, &mut hash, &mut io::sink())
+                    .copy(size, &mut hash, &mut target)
                     .map_err(&failed)?;
+                left_out.recorded.push(record(b'l', target));
                 continue;
             }
             Kind::File => false,
@@ -512,7 +525,7 @@ pub(crate) fn write_files(
             fs::create_dir_all(parent).map_err(&failed)?;
         }
         let size = objects.next(object).map_err(&failed)?;
-        head(if program { b"x" } else { b"f" }, size);
+        hash_head(&mut hash, if program { b'x' } else { b'f' }, path, size);
         // `create_new` also refuses two names that this disk takes for one.
         let file = OpenOptions::new()
             .write(true)

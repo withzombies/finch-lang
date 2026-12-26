@@ -149,8 +149,11 @@ impl World {
         let Ok(entries) = fs::read_dir(self.path("home/.finch/sources")) else {
             return Vec::new();
         };
-        let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
-        names.collect()
+        // Beside a copy there may be a file with what was left out of it.
+        let copies = entries.map(|e| e.unwrap()).filter(|e| e.path().is_dir());
+        copies
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect()
     }
 
     fn empty_store(&self) {
@@ -1758,4 +1761,149 @@ pub typealias Pen = Quill
         "feathers: impl Sings for Quill = impl Sings for Quill",
     ];
     assert_eq!(listed, expected);
+}
+
+#[test]
+fn a_fork_stands_for_the_repository_that_libraries_name() {
+    let world = World::new();
+    world.release("feathers", "0.1.0", PLUME);
+    let mended = "pub func plume() -> String { \"mended\" }\n";
+    world.package("forks/feathers", "", mended);
+    world.commit("forks/feathers");
+    let (git, fork) = (world.address("feathers"), world.address("forks/feathers"));
+    let sing = "import feathers\npub func sing() -> String { feathers.plume() }\n";
+    world.package("sparrow", &world.feathers("0.1.0"), sing);
+    let sparrow = "[dependencies]\nsparrow = { path = \"../sparrow\" }\n";
+    let stands =
+        format!("[sources.mended]\ngit = \"{fork}\"\nbranch = \"main\"\nreplaces = \"{git}\"\n");
+    let main = "import sparrow\nfunc main() { print(sparrow.sing()) }\n";
+    world.package("app", &format!("{sparrow}{stands}"), main);
+    let told = world.ok(&["fetch"]);
+    let note = "`sparrow` was written with feathers at 0.1.0, and this project uses branch main";
+    assert!(told.contains(note), "{told}");
+    assert_eq!(world.ok(&["run"]).lines().next(), Some("mended"));
+    let lock = world.lock();
+    assert!(
+        lock.contains(&fork) && !lock.contains(&format!("\"{git}\"")),
+        "{lock}"
+    );
+
+    // The repository and what stands for it cannot both be named.
+    let both =
+        format!("{sparrow}{stands}[sources.feathers]\ngit = \"{git}\"\nversion = \"0.1.0\"\n");
+    world.package("app", &both, main);
+    world.fails(
+        &["check"],
+        &["`[sources.feathers]` and `[sources.mended]` are both"],
+    );
+    let itself = stands.replace(&git, &fork);
+    world.package("app", &format!("{sparrow}{itself}"), main);
+    world.fails(&["check"], &["`replaces` names the repository itself"]);
+    let plain = stands.replace(&format!("replaces = \"{git}\""), "replaces = \"feathers\"");
+    world.package("app", &format!("{sparrow}{plain}"), main);
+    world.fails(
+        &["check"],
+        &["`replaces = \"feathers\"` must begin with `https://`"],
+    );
+
+    // In a library it would mean nothing to its users.
+    let rest = world.feathers("0.1.0").replace(&git, &fork) + &format!("replaces = \"{git}\"\n");
+    world.package(
+        "wren",
+        &rest.replace("version = \"0.1.0\"", "branch = \"main\""),
+        sing,
+    );
+    world.commit("wren");
+    world.fails_in(
+        "wren",
+        &["publish", "--check"],
+        &["`[sources.feathers]` has `replaces`, which counts only in the project that is built"],
+    );
+}
+
+#[test]
+fn a_vendored_copy_builds_without_the_store_and_is_checked() {
+    let world = World::new();
+    world.package("feathers", "", PLUME);
+    // The hash also covers a link, which no copy has as a file.
+    std::os::unix::fs::symlink("finch.toml", world.path("feathers/notes")).unwrap();
+    world.commit("feathers");
+    world.git("feathers", &["tag", "v0.1.0"]);
+    let main = "import feathers\nfunc main() { print(feathers.plume()) }\n";
+    world.package("app", "", main);
+    world.ok(&["add", "feathers", "--git", &world.address("feathers")]);
+
+    let told = world.ok(&["vendor"]);
+    let lock = world.lock();
+    let sha256 = lock
+        .split("sha256 = \"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let copy = format!("app/vendor/{sha256}");
+    assert!(
+        told.contains(&format!("Vendored feathers in vendor/{sha256} (2 files)")),
+        "{told}"
+    );
+    assert!(world.path(&format!("{copy}.left-out")).is_file());
+    assert!(!world.path(&copy).join("notes").exists());
+
+    // Nothing else is needed now, and nothing is downloaded.
+    world.empty_store();
+    assert_eq!(
+        world.ok(&["run", "--offline"]).lines().next(),
+        Some("plume")
+    );
+    let told = world.ok(&["vendor"]);
+    assert!(
+        told.contains("Unchanged feathers in vendor/") && !told.contains("Fetching"),
+        "{told}"
+    );
+    assert!(world.stored().is_empty());
+
+    // A changed byte stops the build, and so does a file too many.
+    let wrong = ["does not have the files that finch.lock names for `feathers`"];
+    let lib = world.path(&copy).join("src/lib.finch");
+    let mut writable = fs::metadata(&lib).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    writable.set_readonly(false);
+    fs::set_permissions(&lib, writable).unwrap();
+    fs::write(&lib, PLUME.replace("plume\"", "lead\"")).unwrap();
+    world.fails(&["check"], &wrong);
+    let told = world.ok(&["vendor"]);
+    assert!(
+        told.contains("Fetching feathers") && told.contains("Vendored feathers"),
+        "{told}"
+    );
+    assert_eq!(world.ok(&["run"]).lines().next(), Some("plume"));
+    world.write(&format!("{copy}/src/more.finch"), "");
+    world.fails(&["check"], &wrong);
+    fs::remove_file(world.path(&copy).join("src/more.finch")).unwrap();
+    world.ok(&["check"]);
+    fs::remove_file(world.path(&format!("{copy}.left-out"))).unwrap();
+    world.fails(&["check"], &wrong);
+
+    // The copy of a release that the lock names no more goes away.
+    world.write(
+        "feathers/finch.toml",
+        "[package]\nname = \"feathers\"\nversion = \"0.1.1\"\n",
+    );
+    world.commit("feathers");
+    world.git("feathers", &["tag", "v0.1.1"]);
+    world.ok(&["update"]);
+    world.write("app/vendor/README", "ours");
+    let told = world.ok(&["vendor"]);
+    let gone = format!("Removed vendor/{sha256}, which finch.lock names no more");
+    assert!(
+        told.contains(&gone) && told.contains("Vendored feathers"),
+        "{told}"
+    );
+    let left: Vec<_> = fs::read_dir(world.path("app/vendor")).unwrap().collect();
+    assert_eq!(left.len(), 3, "{left:?}");
+    assert_eq!(
+        world.ok(&["run", "--offline"]).lines().next(),
+        Some("plume")
+    );
 }
