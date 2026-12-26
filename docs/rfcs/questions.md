@@ -6,7 +6,19 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-No question is open.
+## RFC 0047: Shorter tests that say what went wrong
+
+The background is in [the RFC](0047-test-support.md).
+
+- **160. Should a failed `#expect` go on, and `#require` stop the test with all its cleanup and give back the value?** I recommend yes.
+- **161. Should each test run in a process of its own by default, as many at a time as there are cores, and `--serial` go?** I recommend yes. `--jobs 1` stays, and `@Test(alone: true)` marks a test that measures real time.
+- **162. Should there be no generated double, and `testing.Answers` for the ones that are written by hand?** I recommend yes. Generating would replace about 35 lines of 21,494.
+- **163. Should fixtures stay ordinary functions and values, without `@Fixture` or `setUp`, with `testing.afterwards` for cleanup that has to wait?** I recommend yes.
+- **164. Should `testing.skip` report a skipped test with its reason, and `--deny-skips` refuse any?** I recommend yes.
+- **165. Should files in `tests/` share helpers through the folder `tests/support/`?** I recommend yes.
+- **166. Should a test have a limit of 60 seconds unless it names another one?** I recommend yes.
+- **167. Should an unexpected call of the library's doubles end the test, and no longer return an error?** I recommend yes.
+- **168. Should `testing.forAll` come with a fixed seed, as the last step?** I recommend yes. Leaving it out costs the least of all.
 
 ## Answered lately
 

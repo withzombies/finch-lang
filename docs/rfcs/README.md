@@ -27,6 +27,7 @@ right where an old RFC differs.
 | [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Stage 1 implemented | On `main` since 26 December 2026. `+` and `+=` work for two arrays of one type. Building a chain at once is open. `appending(contentsOf:)` stays. |
 | [0044 Collections with a purpose, beside small native ones](0044-collections.md) | Accepted | Accepted by Ryan on 26 December 2026. Nothing is built. It follows the array operators above. The variants are library types over public traits. Updates in place for library types come first. |
 | [0045 Smaller traits that compose](0045-smaller-traits.md) | Being built | Accepted by Ryan on 26 December 2026. A few traits are split, five merged and six removed. The clock is done. |
+| [0047 Shorter tests that say what went wrong](0047-test-support.md) | Proposed | Ryan asked for it on 26 December 2026. Questions 160 to 168 wait. A failed check should show its values and still clean up. Doubles get answers from the library and are not generated. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
