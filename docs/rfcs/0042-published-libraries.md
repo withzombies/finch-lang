@@ -1,6 +1,6 @@
 # RFC 0042: Libraries are published with a git tag and chosen by version
 
-**Status:** Proposed, not implemented. Ryan answered all ten questions on 26 December 2026, and [three answers](#unresolved-questions) changed the first design. He has not said to start building. *Today* describes the compiler at `b83b42d7` (26 December 2026), with the tools installed from `2917c3e1`; no commit between the two changes a tool. Programs were run on macOS arm64.
+**Status:** Proposed, not implemented. Ryan answered all ten questions on 26 December 2026, and [three answers](#unresolved-questions) changed the first design. He confirmed the reading of answer 120 and the design for archives on the same day. He has not said to start building. *Today* describes the compiler at `b83b42d7` (26 December 2026), with the tools installed from `2917c3e1`; no commit between the two changes a tool. Programs were run on macOS arm64.
 
 This builds on [RFC 0036](0036-packages-and-shipping.md), which gave Finch packages from a git repository by exact commit. It changes one answer that Ryan gave there on 24 December 2026: question 1, "exact commits only, no branches or tags in the manifest". Ryan asked for this on 26 December 2026: "it needs to be local and via git/https (with tags and branch names and hashes)", and no website like crates.io. He confirmed the change on the same day. Everything else in RFC 0036 stays.
 
@@ -213,13 +213,17 @@ Step 6 uses the catalog of public declarations that `finchc` makes for the [API 
 
 ### Archives
 
-- `url` is an `https` or `file` address of a `.tar.gz` or `.zip` file. `http` is refused.
+- `url` is an `https` or `file` address of a `.tar.gz` file. `http` is refused, and so is a redirect to it. GitHub, GitLab and Gitea all offer `.tar.gz` for a tag *(from memory)*, and one format is one reader to get right.
 - The files are those of the archive, without its one top folder if it has one. The rules of a fetched repository hold: no path that leads out, no absolute path, no names that differ only in case, and links are not created.
 - The lock entry has `url` and `sha256`. The hash is over path, executable bit and bytes of each file, as for git. The bytes of the archive itself do not count, so packing it again changes nothing.
 - A source is known by its address, and the address of an archive changes with each release. So a library and the project agree on an archive only if they name the same one. If libraries name the git repository and the project wants the archive, the project adds `replaces = "<address of the repository>"`. The version in the archive's `finch.toml` is then checked against what the libraries need.
 - `finch update` does nothing for a `url`. `finch publish` makes no archive. An author who offers one packs the tagged commit, for example with `git archive`.
 
-Finch fetches repositories with the installed `git` and has no client for https of its own today. Which one it uses for archives is open: the installed `curl`, or a Rust crate in `finch-pkg`.
+**Downloading** uses the installed `curl`, for the reason that fetching uses the installed `git`: the proxy, the certificates and the sign-in of the machine are already right there, and `finch-pkg` gets no TLS code of its own. Finch calls it with `--proto =https`, `--proto-redir =https`, `--fail`, `--location` and `--netrc-optional`, so a private server takes the credential from `~/.netrc` and never asks. A machine without `curl` gets an error that says so. A `file` address is read directly.
+
+**Unpacking** is done by Finch itself and never by the installed `tar`, because every name has to be checked before anything is written. `flate2` is already among the crates of the workspace. The entries are read one after the other, hashed while they are written, and placed beside the final folder, which is renamed at the end, as for git. Memory does not grow with the archive. An archive that unpacks to more than 500 MiB is refused with its size, which is [the limit Go has](https://go.dev/ref/mod#zip-path-size-constraints) for a module. Entries that are not files or folders are left out and reported, like links today.
+
+**What an archive can differ in.** `git archive` leaves out files marked `export-ignore` and changes files marked `export-subst`. Such an archive is still a valid source. It only has another hash than the commit, so a project cannot change between the two without a new lock.
 
 ### Copies, mirrors and forks
 
@@ -282,7 +286,8 @@ Signing in stays with `git`. `fetch` should set `GIT_TERMINAL_PROMPT=0`, so that
 - A machine without a network and with `vendor/` builds. A changed byte in `vendor/` stops it.
 - A repository with 1,000 tags: `finch update --check` makes one request for each source.
 - A private address without a credential fails at once, and does not ask.
-- An archive and the git commit it was packed from give the same hash. Hostile archives: `..`, absolute paths, links, a file of 10 GB behind a small download, two top folders.
+- An archive and the git commit it was packed from give the same hash, with and without a top folder. One made with `export-subst` gives another, and the message says that the files differ.
+- A machine without `curl`, a redirect to `http`, and a server that wants a credential, with and without `~/.netrc`. Hostile archives: `..`, absolute paths, links, a file of 10 GB behind a small download, two top folders.
 - A library with a `branch` source: a project builds with it, and `finch publish` refuses it with the line to write.
 - The guide's chapter on packages, and `finch new`, which should write nothing that the publish check refuses.
 
@@ -308,9 +313,9 @@ None is open. Ryan answered all ten on 26 December 2026.
 117. **Does the project still name every repository, with `add` and `update` writing and raising the entries?** Answered: yes.
 118. **One copy of each package in a program, also when two libraries need releases that break each other?** Answered: yes, an error that names both.
 119. **Does `finch publish` make the tag here and push only with `--push`?** Answered: yes.
-120. **May a published library name a commit, but not a branch?** Answered: "i think a branch is nice if youre doing local dev in lock step before publishing". Read as: a library may name a branch until it is published, a project builds with such a library, and `finch publish` still refuses the branch and says what to write. *Ryan has not confirmed this reading.* The other reading is that a published library may keep a branch.
+120. **May a published library name a commit, but not a branch?** Answered: "i think a branch is nice if youre doing local dev in lock step before publishing". Read as: a library may name a branch until it is published, a project builds with such a library, and `finch publish` still refuses the branch and says what to write. Ryan confirmed this reading.
 121. **Should `finch publish` refuse a version that does not fit the change in the public API?** Answered: yes, after one release in which it only reports. With answer 116 this holds from 1.0 on.
-122. **Git only, and no archives over plain https?** Answered: no, "also https archives". The recommendation was git only. [Archives](#archives) is the design for it, and it is new: exact like `rev`, the hash of the files, and `replaces` to stand for a repository. *Ryan has not seen these details.*
+122. **Git only, and no archives over plain https?** Answered: no, "also https archives". The recommendation was git only. [Archives](#archives) is the design for it, and it is new: exact like `rev`, the hash of the files, and `replaces` to stand for a repository. Ryan accepted it: "yes good do the archive design". Downloading with `curl`, `.tar.gz` only and the limit of 500 MiB were settled after that.
 
 ## Future possibilities
 
@@ -331,9 +336,9 @@ None is open. Ryan answered all ten on 26 December 2026.
 - `finch publish` and `finch package` are unknown subcommands.
 - A build with `url.<copy>.insteadOf` in git's configuration fetched a copy of a repository whose address was gone. Without it, the same build failed with git's message.
 
-**Read:** RFC 0036, the [guide chapter](../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository), and [`fetch.rs`](../../crates/finch-pkg/src/fetch.rs), which asks for one commit with `--depth=1`, allows `https`, `ssh` and `file`, and does not set `GIT_TERMINAL_PROMPT`. The pages linked in *Prior art* were read on 26 December 2026 by two research passes; rows marked *(from memory)* were not.
+**Read:** `Cargo.lock`, which has `flate2`, `sha2` and `rustls` and no crate for tar or zip. RFC 0036, the [guide chapter](../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository), and [`fetch.rs`](../../crates/finch-pkg/src/fetch.rs), which asks for one commit with `--depth=1`, allows `https`, `ssh` and `file`, and does not set `GIT_TERMINAL_PROMPT`. The pages linked in *Prior art* were read on 26 December 2026 by two research passes; rows marked *(from memory)* were not.
 
-**Guessed:** how archives are downloaded, and that unpacking with the rules of a fetched repository needs no more than a small crate. that the catalog of public declarations which `finchc` makes for the standard library can be made for any package without much work. That reading the `finch.toml` of each named release is fast enough with one shallow fetch each. How a prompt for a password behaves in CI today. None of the messages marked as drafts exist.
+**Guessed:** that reading tar entries with the rules of a fetched repository needs no more than a small crate or a short reader of our own, and that 500 MiB is a good limit. No archive was downloaded or unpacked for this RFC. that the catalog of public declarations which `finchc` makes for the standard library can be made for any package without much work. That reading the `finch.toml` of each named release is fast enough with one shallow fetch each. How a prompt for a password behaves in CI today. None of the messages marked as drafts exist.
 
 **Not checked:** Linux, and any host other than a local folder.
 
