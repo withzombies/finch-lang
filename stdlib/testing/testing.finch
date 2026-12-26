@@ -1,11 +1,11 @@
-// End a test with a reason. `#expect` and `#require` need no import.
+// End or skip a test with a reason. `#expect` and `#require` need no import.
 //
 // ```finch
 // import strings
 // import testing
 //
 // func price(_ text: String) -> Int {
-//     guard case let .ok(cents) = strings.parseInt(text) else { testing.fail(f"'{text}' is no price") }
+//     guard case let .ok(cents) = Int.parse(text) else { testing.fail(f"'{text}' is no price") }
 //     return cents
 // }
 //
@@ -21,4 +21,11 @@
 pub func fail(_ why: String) -> Never {
     // The call never returns, because it leaves like a call in a cancelled task.
     while true { _ = rt_test_fail(why) }
+}
+
+/// End the running test without a failure, because something that it needs is not
+/// there. The runner prints the reason. `finch test --deny-skips` fails then. A check
+/// that failed before still fails the test. Outside of a test the program stops.
+pub func skip(_ why: String) -> Never {
+    while true { _ = rt_test_skip(why) }
 }

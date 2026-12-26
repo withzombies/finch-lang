@@ -205,7 +205,7 @@ impl FnChecker<'_> {
     }
 }
 
-/// `{ text in strings.parseInt(text) }`
+/// `{ text in Int.parse(text) }`
 fn closure_calling(place: &str, sig: &FuncSig) -> String {
     let has_receiver = !sig.is_static && sig.owner_def.is_some();
     let mut names = Vec::new();

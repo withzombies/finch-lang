@@ -126,6 +126,10 @@ fn a_program_stops_at_a_failed_require() {
             "testing.fail(\"no bird\")",
             "finch runtime trap: main.finch:3: no bird\n",
         ),
+        (
+            "testing.skip(\"no bird\")",
+            "finch runtime trap: main.finch:3: no bird\n",
+        ),
     ] {
         let dir = TempDir::new().unwrap();
         let source = format!("import testing\nfunc main() {{\n    {statement}\n}}\n");
@@ -261,4 +265,109 @@ let shared = Service<Counter>()
         assert!(run.err.contains("    counter.n was 0\n    expected 1\n"));
         assert!(run.out.ends_with("tests passed:\n1\ntests failed:\n1\n"));
     }
+}
+
+const SKIPS: &str = r#"import tempfile
+import testing
+import time
+import tasks
+
+func server() -> Int { testing.skip("set BIRD_PORT") }
+
+@Test func first() {}
+@Test func onTheServer() {
+    let folder = #require(tempfile.TempDir.create())
+    print(f"not reached {server()} {folder.path()}")
+}
+@Test func inAChild() {
+    withScope { scope in
+        scope.spawn { _ = server() }
+        scope.spawn { testing.skip("set BIRD_PORT") }
+        tasks.sleep(time.Duration.minutes(10))
+    }
+}
+@Test(arguments: [1, 2])
+func rows(_ n: Int) { if n == 2 { testing.skip("two\nlines") } }
+@Test func last() {}
+"#;
+
+#[test]
+fn a_skipped_test_says_why_and_ends_with_its_cleanup() {
+    for mode in MODES {
+        let skipped = run(SKIPS, mode);
+        assert_eq!(skipped.code, Some(0), "{}", skipped.err);
+        assert_eq!(skipped.err, "");
+        for line in [
+            "test onTheServer ... skipped: set BIRD_PORT\n",
+            "test inAChild ... skipped: set BIRD_PORT\n",
+            "test rows[1] 2 ... skipped: two\nlines\n",
+        ] {
+            assert_eq!(skipped.out.matches(line).count(), 1, "{}", skipped.out);
+        }
+        assert!(!skipped.out.contains("not reached"));
+        let summary = "\ntests passed:\n3\ntests skipped:\n3\n";
+        assert!(skipped.out.ends_with(summary), "{}", skipped.out);
+
+        let denied = run(SKIPS, &[mode, &["--deny-skips"]].concat());
+        assert_eq!(denied.code, Some(1));
+        assert!(denied.out.ends_with(summary));
+        let filtered = [mode, &["--deny-skips", "--filter", "first"]].concat();
+        assert_eq!(run(SKIPS, &filtered).code, Some(0));
+    }
+}
+
+#[test]
+fn a_failure_counts_more_than_a_skip() {
+    let source = r#"import testing
+@Test func before() { #expect(1 == 2); testing.skip("late") }
+@Test func after() {
+    withScope { scope in
+        scope.spawn { scoped { testing.skip("early") } onExit: { #expect(3 == 4) } }
+    }
+}
+@Test func passes() {}
+"#;
+    for mode in MODES {
+        let run = run(source, mode);
+        assert_eq!(run.code, Some(1), "{}", run.out);
+        assert!(!run.out.contains("skipped"), "{}", run.out);
+        assert!(run.out.ends_with("tests passed:\n1\ntests failed:\n2\n"));
+    }
+}
+
+/// Also for a process that stopped: a trap of the generated code, one of the
+/// runtime, a failed `precondition` and a signal that nobody explained.
+#[test]
+fn the_failures_stand_together_at_the_end() {
+    let source = r#"import process
+@Test func early() { #expect("a" == "b"); #expect(1 == 2) }
+@Test func passes() { print("noise") }
+@Test func generated() { let empty: Int? = nil; #expect(empty.isSome); print(f"{empty!}") }
+@Test func runtime() { let none: [Int] = []; print(f"{none[none.count]}") }
+@Test func condition() { precondition(1 == 2) }
+@Test func killed() { print(process.shell("kill -9 $PPID").isOk) }
+@Test func last() { print("noise") }
+"#;
+    for mode in MODES {
+        let run = run(source, mode);
+        assert_eq!(run.code, Some(1));
+        let (_, end) = run.out.split_once("\nfailures:\n").expect(&run.out);
+        let end = end.replace(" (core dumped)", "");
+        for text in [
+            "\ntest early\n  a_tests.finch:2: #expect(\"a\" == \"b\")\n    \"a\" was \"a\"\n    expected \"b\"\n  a_tests.finch:2: #expect(1 == 2)\n    1 was 1\n    expected 2\n\n",
+            "\ntest generated\n  a_tests.finch:4: #expect(empty.isSome)\n    empty was nil\n  finch runtime trap: force unwrap of nil at a_tests.finch:4:",
+            "\ntest runtime\n  finch runtime trap: ",
+            "\ntest condition\n  finch runtime trap: precondition failed at a_tests.finch:6\n",
+            "\ntest killed\n  the test program ended: signal: 9 (SIGKILL)\n",
+        ] {
+            assert_eq!(end.matches(text).count(), 1, "{text}\n{end}");
+        }
+        assert!(!end.contains("noise") && !end.contains("passes"), "{end}");
+        assert!(end.ends_with("\n\ntests passed:\n2\ntests failed:\n5\n"));
+    }
+    assert!(
+        !run("@Test func passes() {}\n", &[])
+            .out
+            .contains("failures")
+    );
 }

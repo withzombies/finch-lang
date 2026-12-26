@@ -87,4 +87,4 @@ walk through complete tasks and explain how to choose between modules.
 
 ## Tests
 
-- [`testing`](testing.md) — End a test from a helper with a reason.
+- [`testing`](testing.md) — End or skip a test from a helper with a reason.

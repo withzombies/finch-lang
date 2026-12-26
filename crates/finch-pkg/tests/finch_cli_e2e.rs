@@ -1557,3 +1557,52 @@ fn a_path_dependency_keeps_its_own_workspace() {
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("no enclosing `[workspace]`"), "{error}");
 }
+
+#[test]
+fn a_workspace_run_counts_skips_and_repeats_its_failures_last() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("finch.toml"),
+        "[package]\nname = \"birds\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.finch"),
+        "import testing\n@Test func server() { testing.skip(\"set BIRDS_PORT\") }\n@Test func same() { #expect(1 == 2) }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/later.finch"),
+        "@Test func same() {}\n@Test func works() {}\n",
+    )
+    .unwrap();
+    for jobs in ["1", "3"] {
+        let failed = run_finch(root, &["test", "--jobs", jobs]);
+        assert_eq!(failed.status.code(), Some(1));
+        let out = String::from_utf8_lossy(&failed.stdout);
+        for line in [
+            "test server ... skipped: set BIRDS_PORT\n",
+            "test result: FAILED. 0 passed; 1 failed; 1 skipped\n",
+            "test result: ok. 2 passed; 0 failed; 0 skipped\n",
+        ] {
+            assert_eq!(out.matches(line).count(), 1, "{out}");
+        }
+        let (_, repeated) = out.split_once("0 skipped\n\nfailures:\n\n").expect(&out);
+        assert!(repeated.starts_with("test same, unittests src/lib.finch (birds)\n"));
+        assert!(
+            repeated.ends_with("/src/lib.finch:3: #expect(1 == 2)\n    1 was 1\n    expected 2\n")
+        );
+
+        let skipped = run_finch(root, &["test", "--jobs", jobs, "server"]);
+        assert_ok(&skipped, "a skipped test");
+        assert!(!String::from_utf8_lossy(&skipped.stdout).contains("failures"));
+        let denied = run_finch(root, &["test", "--deny-skips", "--jobs", jobs, "server"]);
+        assert_eq!(denied.status.code(), Some(1));
+        let out = String::from_utf8_lossy(&denied.stdout);
+        let result = "FAILED. 0 passed; 0 failed; 1 skipped, which --deny-skips refuses\n";
+        assert!(out.contains(result), "{out}");
+    }
+}

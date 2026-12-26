@@ -3,7 +3,7 @@
 import strings
 
 func cents(_ text: String) -> Int {
-    guard case let .ok(value) = strings.parseInt(text) else { fail(f"'{text}' is no price") }
+    guard case let .ok(value) = Int.parse(text) else { fail(f"'{text}' is no price") }
     return value
 }
 

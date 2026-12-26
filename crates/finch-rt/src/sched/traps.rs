@@ -258,6 +258,7 @@ mod os {
             // A failed write leaves only the signal, as before.
             // KANI: proof_trap_site_lookup
             unsafe { libc::write(libc::STDERR_FILENO, text.as_ptr().cast(), text.len()) };
+            crate::test_log::record_stop(text);
         }
         // SAFETY: Restoring the default action is async-signal-safe. On
         // return the same instruction runs again and stops the process.

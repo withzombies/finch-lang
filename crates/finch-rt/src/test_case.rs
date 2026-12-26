@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use finch_abi::test_case::Verdict;
+use finch_abi::test_case::{RecordKind, Verdict};
 use finch_abi::{BufferHeader, CallStatus, ObjHeader};
 
 use crate::batteries::input::{Input, buffer_export};
@@ -17,12 +17,14 @@ use crate::collections::string::{string_as_str, string_from_str};
 use crate::core_io::{decode_diag_str, format_trap_message};
 use crate::sched::current_task;
 use crate::scope::scope::Scope;
+use crate::test_log;
 
 struct Case {
     /// Unlike an index, no two cases of a process share it. Zero means none.
     number: u64,
     boundary: Arc<Scope>,
     failures: usize,
+    skipped: bool,
     /// It has been cancelled.
     ending: bool,
 }
@@ -40,6 +42,14 @@ impl Case {
             print_failure(&format!(
                 "{MOST_FAILURES} checks failed, so the test ends here"
             ));
+        }
+    }
+
+    /// Only the first reason counts.
+    fn skip(&mut self, why: &str) {
+        if !self.skipped {
+            self.skipped = true;
+            test_log::record(RecordKind::Skipped, why);
         }
     }
 
@@ -97,6 +107,7 @@ pub extern "C" fn rt_test_case_begin(_index: i64) {
         number,
         boundary,
         failures: 0,
+        skipped: false,
         ending: false,
     });
     drop(cases);
@@ -114,11 +125,14 @@ pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
     // A child can still fail while the boundary drains.
     let outer = boundary.and_then(|boundary| boundary.finish_boundary());
     enter(0);
-    let failures = cases().current.take().map_or(0, |case| case.failures);
+    let case = cases().current.take();
+    let (failures, skipped) = case.map_or((0, false), |case| (case.failures, case.skipped));
     let verdict = if outer.is_some() {
         Verdict::Interrupted
     } else if failures > 0 {
         Verdict::Failed
+    } else if skipped {
+        Verdict::Skipped
     } else if completed == 0 {
         // No failure asked for this. Never report it as a success.
         print_failure("the test was cancelled");
@@ -137,6 +151,7 @@ fn print_failure(text: &str) {
         lines.push('\n');
     }
     let _ = std::io::stderr().lock().write_all(lines.as_bytes());
+    test_log::record(RecordKind::Failed, text);
 }
 
 /// Why a failure cannot end a test.
@@ -148,13 +163,13 @@ enum Elsewhere {
     ForeignTask,
 }
 
-/// Note one failure of the running case and cancel the case.
-fn end_case(text: &str) -> Result<(), Elsewhere> {
+/// Tell the running case why it ends, and cancel it.
+fn end_case(why: impl FnOnce(&mut Case)) -> Result<(), Elsewhere> {
     let boundary = {
         let mut cases = cases();
         let case = cases.current.as_mut().ok_or(Elsewhere::Program)?;
         // Under the lock, so that two failures do not mix.
-        case.note(text);
+        why(case);
         if case.number != of_current_task() {
             return Err(Elsewhere::ForeignTask);
         }
@@ -187,8 +202,7 @@ fn or_stop(ended: Result<(), Elsewhere>, message: impl FnOnce() -> String) {
             "finch runtime trap: this task does not belong to the test, so it cannot end it".into()
         }
     };
-    let _ = writeln!(std::io::stderr(), "{message}");
-    std::process::abort();
+    crate::trap::stop(&message);
 }
 
 /// A failed `#expect`, or a test that returned an error.
@@ -246,33 +260,50 @@ pub unsafe extern "C" fn rt_test_require(
     // SAFETY: The compiler passes a live string and a static path.
     // KANI: proof_core_io_decode_diag_str_null_and_bounds, proof_string_utf8_validation_and_slice_bounds
     let (text, file) = unsafe { (string_as_str(text), decode_diag_str(file, file_len)) };
-    or_stop(end_case(&format!("{file}:{line}: {text}")), || {
-        format_trap_message("assertion", text, file, line)
-    });
+    or_stop(
+        end_case(|case| case.note(&format!("{file}:{line}: {text}"))),
+        || format_trap_message("assertion", text, file, line),
+    );
     CallStatus::Cancel.as_u8()
 }
 
-/// `testing.fail`. It names the line of the program that led here.
-///
-/// # Safety
-/// `text` is a live Finch string or null.
-// KANI: proof_string_utf8_validation_and_slice_bounds
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_test_fail(text: *const ObjHeader) -> i64 {
-    // SAFETY: The caller supplies a live string.
-    // KANI: proof_string_utf8_validation_and_slice_bounds
-    let text = unsafe { string_as_str(text.cast()) };
-    let place = crate::sched::traps::caller()
-        .map(|caller| crate::sched::traps::outside(caller).place())
-        .unwrap_or_default();
-    let named = if place.is_empty() {
-        text.to_owned()
-    } else {
-        format!("{place}: {text}")
-    };
-    or_stop(end_case(&named), || format!("finch runtime trap: {named}"));
-    // A suspended call answers like this after a cancellation.
-    -1
+/// The line of the program that led to a call of the module `testing`.
+fn placed(text: &str) -> String {
+    let caller = crate::sched::traps::caller();
+    let place = caller.map(|caller| crate::sched::traps::outside(caller).place());
+    match place.filter(|place| !place.is_empty()) {
+        Some(place) => format!("{place}: {text}"),
+        None => text.to_owned(),
+    }
+}
+
+/// A suspended call answers like this after a cancellation.
+const CANCELLED: i64 = -1;
+
+buffer_export! {
+    /// `testing.fail`.
+    fn rt_test_fail(why: input) -> i64 => fail;
+}
+buffer_export! {
+    /// `testing.skip`.
+    fn rt_test_skip(why: input) -> i64 => skip;
+}
+
+fn fail(why: Input<'_>) -> i64 {
+    let why = placed(why.text().unwrap_or_default());
+    or_stop(end_case(|case| case.note(&why)), || {
+        format!("finch runtime trap: {why}")
+    });
+    CANCELLED
+}
+
+/// A failure of the case counts more, before or after this.
+fn skip(why: Input<'_>) -> i64 {
+    let why = why.text().unwrap_or_default();
+    or_stop(end_case(|case| case.skip(why)), || {
+        format!("finch runtime trap: {}", placed(why))
+    });
+    CANCELLED
 }
 
 #[cfg(test)]
@@ -282,12 +313,15 @@ mod tests {
     /// The only test that touches the running case of this process.
     #[test]
     fn a_failure_counts_wherever_it_happens_but_only_the_case_can_end_itself() {
-        assert_eq!(end_case("no case"), Err(Elsewhere::Program));
+        assert_eq!(end_case(|_| ()), Err(Elsewhere::Program));
         assert_eq!(note("no case"), Err(Elsewhere::Program));
 
         // This thread runs no Finch task, so nothing here belongs to a case.
         rt_test_case_begin(0);
-        assert_eq!(end_case("from outside"), Err(Elsewhere::ForeignTask));
+        assert_eq!(
+            end_case(|case| case.note("from outside")),
+            Err(Elsewhere::ForeignTask)
+        );
         assert!(!is_ending());
         assert_eq!(note("one more"), Ok(()));
         for _ in 2..MOST_FAILURES {
@@ -302,6 +336,20 @@ mod tests {
         assert!(!is_ending());
         assert_eq!(rt_test_case_end(1), Verdict::Passed as i64);
         rt_test_case_begin(2);
+        assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
+        // A failure wins over a skip, and the first reason stays.
+        rt_test_case_begin(3);
+        assert_eq!(
+            end_case(|case| case.skip("no server")),
+            Err(Elsewhere::ForeignTask)
+        );
+        assert_eq!(rt_test_case_end(0), Verdict::Skipped as i64);
+        rt_test_case_begin(4);
+        assert_eq!(note("before"), Ok(()));
+        assert_eq!(
+            end_case(|case| case.skip("no server")),
+            Err(Elsewhere::ForeignTask)
+        );
         assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
         assert_eq!(note("after the last case"), Err(Elsewhere::Program));
     }

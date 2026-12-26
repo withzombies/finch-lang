@@ -64,7 +64,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
         },
         deadline::rt_task_remaining_ms,
     };
-    use finch_rt::test_case::{rt_test_comparison, rt_test_fail};
+    use finch_rt::test_case::{rt_test_comparison, rt_test_fail, rt_test_skip};
     let mut checked = HashSet::new();
     macro_rules! check {
         (($($arg:ident),*) -> $result:ident, $name:ident) => {{
@@ -114,7 +114,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, i64, BufferOut, IntOut, IntOut) -> Void; rt_text_encode);
     verify!((Borrow) -> Owned; rt_text_from_scalars, rt_text_utf16_units);
     verify!((Borrow, Borrow, Borrow, Borrow, u8) -> Owned; rt_test_comparison);
-    verify!((Borrow) -> i64; rt_test_fail, rt_text_utf16_count);
+    verify!((Borrow) -> i64; rt_test_fail, rt_test_skip, rt_text_utf16_count);
     verify!((f64, i64, Borrow, i64, i64) -> Owned; rt_format_float);
     verify!((Borrow, i64, Borrow, i64, i64) -> Owned; rt_format_text);
     verify!((Borrow) -> Owned;

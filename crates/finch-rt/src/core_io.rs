@@ -272,37 +272,6 @@ pub extern "C" fn rt_test_case_index(count: i64) -> i64 {
     test_case_selector(selection, count)
 }
 
-/// Record the case about to start, or one past the end after the last
-/// successful return. Keep the file open across worker migrations. A direct,
-/// unbuffered write remains visible to the parent even if the test aborts.
-/// A failed write tells the generated harness to stop before running the case.
-/// Without a log nobody asked for one.
-#[unsafe(no_mangle)]
-pub extern "C" fn rt_test_case_progress(index: i64) -> u8 {
-    use std::fs::File;
-    use std::sync::OnceLock;
-
-    static LOG: OnceLock<io::Result<Option<File>>> = OnceLock::new();
-    let log = LOG.get_or_init(|| {
-        std::env::var_os(finch_abi::symbols::TEST_CASE_PROGRESS_ENV)
-            .map(|path| File::options().append(true).open(path))
-            .transpose()
-    });
-    let result = match log {
-        Ok(None) => Ok(()),
-        Ok(Some(file)) => {
-            let mut file = file;
-            file.write_all(&index.to_le_bytes()).map_err(|e| e.kind())
-        }
-        Err(error) => Err(error.kind()),
-    };
-    if let Err(reason) = result {
-        let _ = writeln!(io::stderr(), "could not record test progress: {reason}");
-        return 0;
-    }
-    1
-}
-
 pub(crate) fn test_case_selector(index: i64, count: i64) -> i64 {
     if (1..=count).contains(&index) {
         index
@@ -340,9 +309,7 @@ pub unsafe extern "C" fn rt_assert_fail(
     // SAFETY: Caller guarantees `file_ptr` is readable for `file_len` bytes when non-empty.
     // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let file = unsafe { decode_diag_str(file_ptr, file_len) };
-    let formatted = format_trap_message("assertion", msg, file, line);
-    let _ = writeln!(io::stderr(), "{formatted}");
-    std::process::abort()
+    crate::trap::stop(&format_trap_message("assertion", msg, file, line))
 }
 
 /// Terminates the process after reporting a failed `precondition(...)`.
@@ -367,7 +334,5 @@ pub unsafe extern "C" fn rt_precondition_fail(
     // SAFETY: Caller guarantees `file_ptr` is readable for `file_len` bytes when non-empty.
     // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let file = unsafe { decode_diag_str(file_ptr, file_len) };
-    let formatted = format_trap_message("precondition", msg, file, line);
-    let _ = writeln!(io::stderr(), "{formatted}");
-    std::process::abort()
+    crate::trap::stop(&format_trap_message("precondition", msg, file, line))
 }

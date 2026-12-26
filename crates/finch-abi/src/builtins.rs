@@ -402,6 +402,7 @@ registry! {
     rt_task_nested_update ["tasks"] () -> Int, Cleanup;
     rt_test_comparison ["testing"] (Text, Text, Text, Text, Bool) -> Text, Allocate;
     rt_test_fail ["testing"] (Text) -> Int, Suspend;
+    rt_test_skip ["testing"] (Text) -> Int, Suspend;
     rt_signal_unregister ["process"] (Int) -> Bool, Cleanup;
     rt_monotonic_micros ["connections", "http", "log", "sqlite", "time", "trace"] () -> Int, Cleanup;
     rt_time_below_zero ["time"] (Int) -> Int, Cleanup;

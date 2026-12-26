@@ -507,6 +507,8 @@ fn run_with<T>(
 
 /// Builds and runs `@Test` suites (`finchc test`).
 pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
+    use crate::testing::Outcome;
+
     let tmp = ScopedDir::create_in(
         &std::env::temp_dir(),
         "finchc-test",
@@ -523,8 +525,7 @@ pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
         no_cache: args.no_cache,
     };
     let outcome = build_filtered(&build_args, true, args.filter.as_deref())?;
-    let mut passed = 0;
-    let mut failed = 0;
+    let mut tally = crate::testing::Tally::default();
     crate::testing::run_cases(
         &outcome.linked.output_path,
         outcome.test_cases.len(),
@@ -534,15 +535,16 @@ pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
             let output = batch.output;
             print!("{}", String::from_utf8_lossy(&output.stdout));
             eprint!("{}", String::from_utf8_lossy(&output.stderr));
-            passed += batch.cases.len();
-            if !output.status.success() {
-                let name = outcome
-                    .test_cases
-                    .get(batch.cases.end.saturating_sub(1))
-                    .map_or("<unknown>", String::as_str);
-                eprintln!("test {name} ... FAILED ({})", output.status);
-                passed -= 1;
-                failed += 1;
+            let names = outcome.test_cases.iter().skip(batch.first);
+            for (name, outcome) in names.zip(batch.outcomes) {
+                match &outcome {
+                    Outcome::Passed => {}
+                    Outcome::Skipped(why) => println!("test {name} ... skipped: {why}"),
+                    Outcome::Failed(_) => {
+                        eprintln!("test {name} ... FAILED ({})", output.status);
+                    }
+                }
+                tally.add(name, None, outcome);
             }
         },
     )
@@ -550,14 +552,22 @@ pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
         "execute test binary",
         &outcome.linked.output_path,
     ))?;
-    println!("tests passed:\n{passed}");
-    if failed > 0 {
-        println!("tests failed:\n{failed}");
-        if let Some(note) = crate::hash_seed::how_to_repeat(outcome.hash_seed) {
-            eprintln!("{note}");
+    let repeated = tally.repeated();
+    if !repeated.is_empty() {
+        println!("\n{repeated}");
+    }
+    println!("tests passed:\n{}", tally.passed);
+    for (what, count) in [("failed", tally.failed()), ("skipped", tally.skipped)] {
+        if count > 0 {
+            println!("tests {what}:\n{count}");
         }
     }
-    Ok(i32::from(failed > 0))
+    if tally.failed() > 0
+        && let Some(note) = crate::hash_seed::how_to_repeat(outcome.hash_seed)
+    {
+        eprintln!("{note}");
+    }
+    Ok(i32::from(!tally.is_ok(args.deny_skips)))
 }
 
 /// A new directory that is deleted with its contents when dropped.

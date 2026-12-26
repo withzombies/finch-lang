@@ -106,7 +106,7 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
         ),
         (
             symbols::RT_TEST_CASE_PROGRESS,
-            finch_rt::core_io::rt_test_case_progress as *const () as usize,
+            finch_rt::test_log::rt_test_case_progress as *const () as usize,
         ),
         (
             symbols::RT_TEST_CASE_BEGIN,

@@ -1,6 +1,6 @@
 # RFC 0047: Shorter tests that say what went wrong
 
-**Status:** Accepted by Ryan on 26 December 2026, not implemented. *Today* describes the compiler at `c31e12ac` (26 December 2026). Examples marked `ignore` show the proposed syntax and do not compile. It builds on [RFC 0045 on smaller traits](0045-smaller-traits.md), which brings `datetime.ManualClock`.
+**Status:** Accepted by Ryan on 26 December 2026. Steps 1 to 3 of the [plan](#plan) are implemented. *Today* describes the compiler at `c31e12ac` (26 December 2026). Examples marked `ignore` show the proposed syntax and do not compile. It builds on [RFC 0045 on smaller traits](0045-smaller-traits.md), which brings `datetime.ManualClock`.
 
 ## Summary
 
@@ -461,9 +461,9 @@ Ordered by how much it removes from real tests. Each step can land alone.
 
 | Step | Work | What it removes |
 | --- | --- | --- |
-| 1 | `#require`, `testing.fail`, and a boundary for each case. An automatic fix rewrites `else { #expect(false) ... }` | About 925 lines, four `must`, 356 unwraps without a reason, and lost cleanup |
-| 2 | `#expect` goes on and shows its parts. Better differences | The guessing at 5,700 checks |
-| 3 | `testing.skip`, `--deny-skips`, failures repeated at the end | 23 tests that lie |
+| 1 | *Done.* `#require`, `testing.fail`, and a boundary for each case. An automatic fix rewrites `else { #expect(false) ... }` | About 925 lines, four `must`, 356 unwraps without a reason, and lost cleanup |
+| 2 | *Done.* `#expect` goes on and shows its parts. Better differences | The guessing at 5,700 checks |
+| 3 | *Done.* `testing.skip`, `--deny-skips`, failures repeated at the end | 23 tests that lie |
 | 4 | A process for each case by default, its own `TMPDIR`, the limit, `--repeat` | Hanging runs and shared state. First mark the cases that need to be `alone` |
 | 5 | The way to the test | Repeated context in about 190 helpers |
 | 6 | `tests/support/` | Eleven copies of `port`, six of `onPostgres` |

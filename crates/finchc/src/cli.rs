@@ -93,6 +93,8 @@ pub struct LintArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TestArgs {
     pub workers: Option<usize>,
+    /// Fail if a test skips itself.
+    pub deny_skips: bool,
     pub filter: Option<String>,
     pub path: Option<PathBuf>,
     pub release: bool,
@@ -335,6 +337,7 @@ fn parse_test(args: &[String]) -> Parsed<TestArgs> {
             "-h" | "--help" => return Ok(None),
             "--release" => out.release = true,
             "--no-cache" => out.no_cache = true,
+            "--deny-skips" => out.deny_skips = true,
             _ if args.worker_count(&mut out.workers)? => {}
             _ if let Some(v) = args.value(&["--filter"])? => out.filter = Some(v),
             _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
@@ -494,6 +497,7 @@ Options:
   --filter <substring>      Select by function or indexed case name
   --jobs <count>, -j        Run cases in at most this many independent processes
   --serial                  Run the suite in one shared process (default)
+  --deny-skips              Fail if a test skips itself
   --release                 Build test binary in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
   --target <name>           Select the target platform
@@ -624,11 +628,18 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_args(["test", "--release", "--runtime-lib=/tmp/rt.a"]).unwrap(),
+            parse_args([
+                "test",
+                "--release",
+                "--deny-skips",
+                "--runtime-lib=/tmp/rt.a"
+            ])
+            .unwrap(),
             Command::Test(TestArgs {
                 path: None,
                 filter: None,
                 workers: None,
+                deny_skips: true,
                 release: true,
                 runtime_lib: Some(PathBuf::from("/tmp/rt.a")),
                 target: None,

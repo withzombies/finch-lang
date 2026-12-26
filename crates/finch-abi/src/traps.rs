@@ -62,8 +62,7 @@ pub const LIBRARY_CALL: u32 = 12;
 /// Where the standard library lives in the names of its source files.
 pub const LIBRARY_DIR: &str = "stdlib/";
 /// Library files whose callers list their return addresses: the turns of a
-/// key, `Combinable`, the factories of `Duration` and the
-/// end of a test.
+/// key, `Combinable`, the factories of `Duration` and the end of a test.
 pub const NAMES_PROGRAM: [&str; 4] = [
     "stdlib/sync/",
     "stdlib/tasks/tasks.finch",
@@ -78,7 +77,7 @@ pub const KEY_FILES: [&str; 2] = ["stdlib/sync/cache.finch", "stdlib/sync/concur
 /// Runtime functions that name their caller's line in a message. The last
 /// three can warn about endlessly nested tasks. The others stop the program or
 /// the test.
-pub const CALLS: [&str; 15] = [
+pub const CALLS: [&str; 16] = [
     crate::symbols::RT_ARRAY_GET,
     crate::symbols::RT_ARRAY_SET,
     crate::symbols::RT_SEMAPHORE_NEW,
@@ -91,6 +90,7 @@ pub const CALLS: [&str; 15] = [
     "rt_task_nested_update",
     "rt_time_below_zero",
     "rt_test_fail",
+    "rt_test_skip",
     "rt_scope_spawn_closure_void",
     "rt_scope_claim_next",
     "rt_par_spawn_owned",

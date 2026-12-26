@@ -13,6 +13,8 @@ use crate::ir::{BinaryOp, BlockId, FuncId, LocalId, MirCallee, MirType, Operand,
 struct Exits {
     /// The case passed.
     passed: BlockId,
+    /// It said why it could not run.
+    skipped: BlockId,
     /// It failed. The process ends, so that a later case starts in a new one.
     failed: BlockId,
 }
@@ -42,6 +44,7 @@ impl LowerCtx<'_> {
             span,
         );
         let [done, failed, finished] = [b.new_block(), b.new_block(), b.new_block()];
+        let worked = b.new_block();
         let starts: Vec<_> = tests.iter().map(|_| b.new_block()).collect();
         let selectors = starts.iter().enumerate().flat_map(|(i, &start)| {
             [
@@ -59,14 +62,15 @@ impl LowerCtx<'_> {
         for (index, (def_id, name, span)) in tests.into_iter().enumerate() {
             b.switch_to_block(starts[index]);
             let test = self.request_function(def_id, None, Vec::new());
-            let ended = b.new_block();
+            let [counted, ended] = [b.new_block(), b.new_block()];
             let exits = Exits {
-                passed: ended,
+                passed: counted,
+                skipped: ended,
                 failed,
             };
             run_case(&mut b, index, &name, test, exits, done, span);
 
-            b.switch_to_block(ended);
+            b.switch_to_block(counted);
             let sum = Rvalue::binary(
                 BinaryOp::Add,
                 Operand::copy_local(passed),
@@ -74,18 +78,25 @@ impl LowerCtx<'_> {
             );
             let sum = b.compute(MirType::i64(), sum, span);
             b.set(passed, Operand::move_local(sum), span);
-            // Only a worker selecting this exact case exits early.
+            b.goto(ended, span);
+            b.switch_to_block(ended);
+            // Only a worker that has this exact case is done now.
             b.switch_int(
                 Operand::copy_local(selected),
-                vec![(index as i128 + 1, done)],
+                vec![(index as i128 + 1, worked)],
                 starts.get(index + 1).copied().unwrap_or(finished),
                 span,
             );
         }
 
+        // The number of a worker's case is also one past that case.
+        b.switch_to_block(worked);
+        record_progress(&mut b, Operand::copy_local(selected), span);
+        b.goto(done, span);
+
         b.switch_to_block(finished);
         let summary = b.new_block();
-        let written = record_progress(&mut b, count, span);
+        let written = record_progress(&mut b, Operand::const_i64(count as i64), span);
         b.branch(Operand::move_local(written), summary, done, span);
         b.switch_to_block(summary);
         let serial = Rvalue::binary(
@@ -128,7 +139,7 @@ fn run_case(
     // No case can run after losing the progress log. The parent sees a
     // successful exit without a final record and stops the suite.
     let begin = b.new_block();
-    let written = record_progress(b, index, span);
+    let written = record_progress(b, Operand::const_i64(index as i64), span);
     b.branch(Operand::move_local(written), begin, lost, span);
     b.switch_to_block(begin);
     print_line(b, format!("test {name} ..."), span);
@@ -169,6 +180,7 @@ fn run_case(
         Operand::move_local(verdict),
         vec![
             (Verdict::Passed as i128, exits.passed),
+            (Verdict::Skipped as i128, exits.skipped),
             (Verdict::Interrupted as i128, interrupted),
         ],
         exits.failed,
@@ -176,10 +188,10 @@ fn run_case(
     );
 }
 
-fn record_progress(b: &mut MirBuilder, index: usize, span: Span) -> LocalId {
+fn record_progress(b: &mut MirBuilder, index: Operand, span: Span) -> LocalId {
     b.runtime_value(
         symbols::RT_TEST_CASE_PROGRESS,
-        vec![Operand::const_i64(index as i64)],
+        vec![index],
         MirType::Bool,
         span,
     )

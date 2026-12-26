@@ -96,12 +96,14 @@ pub struct RunArgs {
     pub app_args: Vec<String>,
 }
 
-/// `finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--target <name>] [--manifest-path <path>] [filter]`
+/// `finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--serial | --jobs <count>] [--deny-skips] [--release] [--target <name>] [--manifest-path <path>] [filter]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TestArgs {
     /// Use only repositories that are on this machine already.
     pub offline: bool,
     pub workers: Option<usize>,
+    /// Fail if a test skips itself.
+    pub deny_skips: bool,
     pub package: Option<String>,
     pub workspace: bool,
     pub lib: bool,
@@ -296,7 +298,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("check") => "Usage: finch check [-p <pkg>] [--workspace] [--release] [--target <name>] [--offline] [--manifest-path <path>]\n\nType-check Finch packages and workspace members without linking.\n".to_string(),
         Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
-        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--offline] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases.\n".to_string(),
+        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--serial | --jobs <count>] [--deny-skips] [--release] [--offline] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases. A test that skips itself with `testing.skip` counts as a success unless you pass --deny-skips.\n".to_string(),
         Some("interpret") => finchc::interpret::help("finch"),
         Some("doctest") => finchc::doctest::command::help("finch"),
         Some("fmt") => "Usage: finch fmt [--check] [-v] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch files in place. Explicit file or directory paths override package discovery.\n  --check        Print a unified diff and exit 1 if any file would change. Writes nothing.\n  -v, --verbose  List the files formatted in place\n".to_string(),
@@ -480,6 +482,7 @@ fn parse_test(args: &[String]) -> Parsed<TestArgs> {
             "--offline" => out.offline = true,
             "--workspace" => out.workspace = true,
             "--lib" => out.lib = true,
+            "--deny-skips" => out.deny_skips = true,
             "--release" => out.release = true,
             "-v" | "--verbose" => out.verbose = true,
             _ if args.worker_count(&mut out.workers)? => {}

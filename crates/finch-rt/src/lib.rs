@@ -19,6 +19,7 @@ pub(crate) mod sharded;
 pub mod stream;
 pub mod sync;
 pub mod test_case;
+pub mod test_log;
 mod trap;
 
 #[cfg(any(kani, feature = "kani-check"))]

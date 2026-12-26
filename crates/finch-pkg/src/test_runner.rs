@@ -11,6 +11,7 @@ use finch_sema::{ImportGraph, target_env_for};
 use finch_syntax::{ast::DeclKind, parse_with_target};
 use finchc::DriverError;
 use finchc::backend::Product;
+use finchc::testing::{Outcome, Tally};
 
 use crate::linker::{
     BuildConfig, BuildError, NativeLibraries, ResolvedRustBinding, assemble_binary_package_input,
@@ -24,6 +25,8 @@ use crate::workspace::{BinTarget, IntegrationTestTarget, PackageInfo, Workspace,
 #[derive(Debug, Clone, Default)]
 pub struct TestRunOptions {
     pub workers: Option<usize>,
+    /// A skipped test fails the run.
+    pub deny_skips: bool,
     pub lib_only: bool,
     pub specific_integration_test: Option<String>,
     pub name_filter: Option<String>,
@@ -46,7 +49,7 @@ struct CompiledSuite {
     packed: Vec<PackedFolder>,
 }
 
-/// Run the suites of all `selected_packages`. Returns whether every test passed.
+/// Run the suites of all `selected_packages`. Returns whether that is a success.
 pub fn run_workspace_tests(
     ws: &Workspace,
     selected_packages: &[String],
@@ -83,17 +86,18 @@ pub fn run_workspace_tests(
         rust_cache: BTreeMap::new(),
         native: NativeLibraries::default(),
     };
-    let mut passed = true;
+    let mut total = Tally::default();
     for (pkg, suites) in packages {
         let compiled = suites
             .iter()
             .map(|suite| session.compile(pkg, suite))
             .collect::<Result<Vec<_>, _>>()?;
         for suite in compiled {
-            passed &= session.run(suite)?;
+            total.append(session.run(suite)?);
         }
     }
-    Ok(passed)
+    print!("{}", total.repeated());
+    Ok(total.is_ok(options.deny_skips))
 }
 
 fn select_suites<'a>(
@@ -205,12 +209,12 @@ impl TestSession<'_> {
         })
     }
 
-    fn run(&mut self, suite: CompiledSuite) -> Result<bool, BuildError> {
+    fn run(&mut self, suite: CompiledSuite) -> Result<Tally, BuildError> {
         println!("     Running {}", suite.label);
         let Some(object) = &suite.object else {
             println!("running 0 tests");
-            println!("test result: ok. 0 passed; 0 failed\n");
-            return Ok(true);
+            println!("test result: ok. 0 passed; 0 failed; 0 skipped\n");
+            return Ok(Tally::default());
         };
 
         let deps_dir = self
@@ -239,8 +243,7 @@ impl TestSession<'_> {
             tests.len(),
             if tests.len() == 1 { "" } else { "s" }
         );
-        let mut passed = 0;
-        let mut failed = 0;
+        let mut tally = Tally::default();
         finchc::testing::run_cases(
             &linked.output_path,
             tests.len(),
@@ -248,33 +251,43 @@ impl TestSession<'_> {
             finchc::testing::TestOutput::Capture,
             |batch| {
                 let output = batch.output;
-                let end = batch.cases.end;
-                for index in batch.cases {
-                    let name = &tests[index];
-                    if index + 1 == end && !output.status.success() {
-                        failed += 1;
-                        println!("test {name} ... FAILED");
-                        eprintln!(
-                            "{}{}test {name} exited with {}",
-                            String::from_utf8_lossy(&output.stdout),
-                            String::from_utf8_lossy(&output.stderr),
-                            output.status
-                        );
-                    } else {
-                        passed += 1;
-                        println!("test {name} ... ok");
+                for (name, outcome) in tests.iter().skip(batch.first).zip(batch.outcomes) {
+                    match &outcome {
+                        Outcome::Passed => println!("test {name} ... ok"),
+                        Outcome::Skipped(why) => println!("test {name} ... skipped: {why}"),
+                        Outcome::Failed(_) => {
+                            println!("test {name} ... FAILED");
+                            eprintln!(
+                                "{}{}test {name} exited with {}",
+                                String::from_utf8_lossy(&output.stdout),
+                                String::from_utf8_lossy(&output.stderr),
+                                output.status
+                            );
+                        }
                     }
+                    tally.add(name, Some(&suite.label), outcome);
                 }
             },
         )
         .map_err(DriverError::io("execute test binary", &linked.output_path))?;
-        if failed > 0
+        let denied = self.options.deny_skips && tally.skipped > 0;
+        if tally.failed() > 0
             && let Some(note) = finchc::hash_seed::how_to_repeat(object.hash_seed)
         {
             eprintln!("{note}");
         }
-        let result = if failed == 0 { "ok" } else { "FAILED" };
-        println!("test result: {result}. {passed} passed; {failed} failed\n");
-        Ok(failed == 0)
+        println!(
+            "test result: {}. {} passed; {} failed; {} skipped{}\n",
+            if tally.is_ok(denied) { "ok" } else { "FAILED" },
+            tally.passed,
+            tally.failed(),
+            tally.skipped,
+            if denied {
+                ", which --deny-skips refuses"
+            } else {
+                ""
+            },
+        );
+        Ok(tally)
     }
 }

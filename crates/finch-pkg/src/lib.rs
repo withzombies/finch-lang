@@ -290,6 +290,7 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             };
             let opts = TestRunOptions {
                 workers: args.workers,
+                deny_skips: args.deny_skips,
                 lib_only: args.lib,
                 specific_integration_test: args.test,
                 name_filter: args.filter,

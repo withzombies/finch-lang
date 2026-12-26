@@ -4,6 +4,21 @@
 //! rest of the runtime stays strictly panic-free (`clippy::panic = "deny"`,
 //! `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"`).
 
+/// Print why the program stops, tell the runner of a test, and stop.
+#[cold]
+#[inline(never)]
+pub(crate) fn stop(message: &str) -> ! {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{message}");
+    recorded(message)
+}
+
+/// Stop after the message is printed.
+fn recorded(message: &str) -> ! {
+    crate::test_log::record(finch_abi::test_case::RecordKind::Stopped, message);
+    std::process::abort();
+}
+
 /// No allocation or unwinding may follow an impossible checked field size.
 #[cold]
 #[inline(never)]
@@ -20,11 +35,23 @@ pub(crate) fn at_caller(message: std::fmt::Arguments<'_>) -> ! {
     use std::io::Write;
     let mut error = std::io::stderr().lock();
     let _ = write!(error, "finch runtime trap: {message}");
-    if let Some(caller) = crate::sched::traps::caller() {
-        let _ = error.write_all(caller.line().text());
-    }
+    let line = crate::sched::traps::caller().map(|caller| caller.line());
+    finish(error, message, line)
+}
+
+/// Add the line to a message that is printed already, and stop.
+fn finish(
+    mut error: std::io::StderrLock<'_>,
+    message: std::fmt::Arguments<'_>,
+    line: Option<crate::sched::traps::Line>,
+) -> ! {
+    use std::io::Write;
+    let line = line.as_ref().map_or(&b""[..], |line| line.text());
+    let _ = error.write_all(line);
     let _ = error.write_all(b"\n");
-    std::process::abort();
+    drop(error);
+    let line = String::from_utf8_lossy(line);
+    recorded(&format!("finch runtime trap: {message}{line}"))
 }
 
 /// A UTF-8 view uses the same bounds contract as an array.
@@ -98,11 +125,8 @@ fn in_program(
     use std::io::Write;
     let mut error = std::io::stderr().lock();
     let _ = write!(error, "finch runtime trap: {message}");
-    if let Some(caller) = caller {
-        let _ = error.write_all(crate::sched::traps::outside(caller).line().text());
-    }
-    let _ = error.write_all(b"\n");
-    std::process::abort();
+    let line = caller.map(|caller| crate::sched::traps::outside(caller).line());
+    finish(error, format_args!("{message}"), line)
 }
 
 /// The call would wait for a lock that its own update holds, or work until
@@ -168,8 +192,9 @@ pub(crate) fn trap_atomic_overflow(op: &str, current: i64, delta: i64) -> ! {
 #[cold]
 #[inline(never)]
 pub(crate) fn actor_invariant(reason: &str) -> ! {
-    eprintln!("finch runtime trap: actor turn invariant violated: {reason}");
-    std::process::abort();
+    stop(&format!(
+        "finch runtime trap: actor turn invariant violated: {reason}"
+    ))
 }
 
 /// The search for unreachable actors declared an object dead that a task still
@@ -177,12 +202,11 @@ pub(crate) fn actor_invariant(reason: &str) -> ! {
 #[cold]
 #[inline(never)]
 pub(crate) fn retained_dead_object() -> ! {
-    eprintln!(
+    stop(
         "finch runtime trap: this is a fault of Finch and not of your program. \
          The search for unreachable actors was about to free an object that a task still uses. \
-         Please report it with the steps that lead here."
-    );
-    std::process::abort();
+         Please report it with the steps that lead here.",
+    )
 }
 
 /// Tasks that wait for each other, where nothing can cancel any of them. The
@@ -190,11 +214,12 @@ pub(crate) fn retained_dead_object() -> ! {
 #[cold]
 #[inline(never)]
 pub(crate) fn deadlock(edges: &[String]) -> ! {
-    eprintln!("finch runtime trap: deadlock (confirmed wait cycle)");
+    let mut message = String::from("finch runtime trap: deadlock (confirmed wait cycle)");
     for edge in edges {
-        eprintln!("  {edge}");
+        message.push_str("\n  ");
+        message.push_str(edge);
     }
-    std::process::abort();
+    stop(&message)
 }
 
 /// The same report for a cycle that a cancellation could still end. A closed

@@ -97,7 +97,7 @@ func countsBirds() {
 func countsBirds() { #require(3) }
 ```
 
-Outside of a test both `#require` and `testing.fail` stop the program with
+Outside of a test `#require`, `testing.fail` and `testing.skip` stop the program with
 their message. An older test may unwrap with a guard that only fails:
 
 ```text
@@ -109,6 +109,41 @@ their message. An older test may unwrap with a guard that only fails:
 ```
 
 `finch lint` reports that as `L0032`, and `finch lint --fix` makes this change.
+
+### Skip a test that cannot run here
+
+Some tests need a server or a tool that is not on every machine. Say so with
+`testing.skip`. It ends the test like `testing.fail`, but not as a failure.
+
+```finch
+import process
+import strings
+import testing
+
+func databasePort() -> Int {
+    guard let text = process.envVar("BIRDS_PORT") else {
+        testing.skip("set BIRDS_PORT")
+    }
+    return #require(Int.parse(text))
+}
+
+@Test
+func storesABird() {
+    let port = databasePort()
+    #expect(port > 0)
+}
+```
+
+The runner prints the reason and counts the test on its own:
+
+```text
+test storesABird ... skipped: set BIRDS_PORT
+test result: ok. 812 passed; 0 failed; 1 skipped
+```
+
+Where everything must run, such as in CI, add `--deny-skips`. Then a skipped
+test makes the run fail. A check that failed before the skip, or in the
+cleanup after it, still fails the test.
 
 ### Returning an error from a test
 
@@ -201,6 +236,24 @@ the lines that differ:
     - <li>Wren</li>
     + <li>Robin</li>
       </ul>
+```
+
+### Find the failures of a long run
+
+Both commands repeat every failure at the end, below the output of the other
+tests. A test that stopped its process shows the trap, or else the signal:
+
+```text
+failures:
+
+test describesTheWren, unittests src/lib.finch (birds)
+  birds_tests.finch:12: #expect(wren.name == "Wren")
+    wren.name was "Robin"
+    expected "Wren"
+
+test readsTheLastBird, unittests src/lib.finch (birds)
+  finch runtime trap: array index 2 out of bounds for length 2 at birds_tests.finch:20:15
+  signal: 6 (SIGABRT)
 ```
 
 ### Running tests with different arguments

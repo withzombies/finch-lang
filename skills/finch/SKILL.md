@@ -534,6 +534,8 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   `#require(rows.count == 2)` before you read `rows[1]`. A helper that finds
   nothing calls `testing.fail("why")`. Never write
   `guard let row = ... else { #expect(false); return }`.
+- A test that needs a server or a tool calls `testing.skip("set BIRDS_PORT")`
+  where it is missing, and never returns silently. `--deny-skips` refuses that.
 - For files, use `tempfile.withTempDir { dir in ... }`.
 - For a server, bind port 0, read `localPort()`, talk to it and wrap the
   exchange in `tasks.withTimeout`. Never sleep to wait for readiness.
