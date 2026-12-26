@@ -156,9 +156,7 @@ impl Flow {
                 self.kept.insert(at);
                 continue;
             }
-            let observed = module
-                .visible_releases
-                .contains(&func.locals[func.params[index].index()].ty);
+            let observed = module.release_is_visible(&func.locals[func.params[index].index()].ty);
             let mut names = BTreeSet::from([func.params[index]]);
             let mut pending = vec![func.params[index]];
             while let Some(name) = pending.pop() {
@@ -187,7 +185,7 @@ impl Flow {
         // order where a program can see it.
         let visible = params.iter().filter(|&&index| {
             let ty = &func.locals[func.params[index].index()].ty;
-            module.visible_releases.contains(ty)
+            module.release_is_visible(ty)
         });
         let visible: Vec<_> = visible.collect();
         for (at, &&first) in visible.iter().enumerate() {

@@ -1,6 +1,6 @@
 # RFC 0046: A method of a library type changes its value in place
 
-**Status:** Accepted by Ryan on 26 December 2026, not implemented. A prototype is on the branch `wip/updates-in-place` and must not land as it is. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
+**Status:** Accepted by Ryan on 26 December 2026. Being built on the branch `wip/hand-over`: step 1 of the [plan](#plan) is done. A prototype is on the branch `wip/updates-in-place` and must not land as it is. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
 
 ## Summary
 
@@ -365,7 +365,7 @@ rooms["hall"] = (rooms["hall"] ?? []) + [7]
 
 Each step can land alone. The smallest useful one comes first.
 
-1. **Ask precisely whether an object's end can be seen.** A named variable is treated as if every class had a `drop` method. The precise answer [exists since RFC 0027](../../crates/finch-mir/src/ir/release.rs) and is not used here. One line, and it repairs cause B for all classes without `drop` or `weak`. Go on if all drop tests stay as they are, and if `actor_withdraw`, `stream_drain` and `lent_recursion` turn out not to be slower because of it.
+1. *Done.* **Ask precisely whether an object's end can be seen.** A named variable is treated as if every class had a `drop` method. The precise answer [exists since RFC 0027](../../crates/finch-mir/src/ir/release.rs) and is not used here. One line, and it repairs cause B for all classes without `drop` or `weak`. Go on if all drop tests stay as they are, and if `actor_withdraw`, `stream_drain` and `lent_recursion` turn out not to be slower because of it. (They only lose counts, seen in their intermediate code. Two of them run until a deadline, so their instructions say nothing.)
 2. **The statement for an emptied field, its check in the verifier, and step A.** This repairs every form on a local variable, for items without `drop`, and `collections.Queue`.
 3. **Step B for local variables,** with their elements and entries. It adds items with `drop`, and makes `updating` in plain Finch possible. Needs question 154. Step 3 also covers a value under a lock.
 4. **The lint and `testing.expectInPlace`.** After this the promise goes into the guide, and the list of exceptions under *Strings and collections* gets shorter.

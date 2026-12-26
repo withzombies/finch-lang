@@ -400,9 +400,9 @@ impl Holders<'_> {
     /// can notice when that happens, a holder has to last until then.
     fn end(&mut self, local: LocalId, state: &mut State) {
         if state.remove(&local) == Some(Reading::Lost)
-            && self.func.locals[local.index()]
-                .ty
-                .release_is_observable(self.module)
+            && self
+                .module
+                .release_is_visible(&self.func.locals[local.index()].ty)
         {
             self.failed.insert(local);
         }

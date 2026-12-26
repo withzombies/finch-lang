@@ -17,7 +17,8 @@ use super::{ClassId, ClassKind, MirFunction, MirModule, MirType};
 /// known functions, and for calls through a closure or a trait.
 ///
 /// [`MirType::release_is_observable`] asks less precisely, for one type and
-/// without the program around it. It takes every object for a visible one.
+/// without the program around it. It takes every object for a visible one, and
+/// is for the passes that run before the module is complete.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VisibleReleases {
     /// Something in the program can see a release at all.

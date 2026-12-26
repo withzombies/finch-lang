@@ -387,7 +387,7 @@ fn pinned_locals(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
     for (idx, decl) in func.locals.iter().enumerate() {
         // A read can be the last use in the dataflow graph without
         // being the end of a named binding's observable lifetime.
-        if decl.kind == LocalKind::User && decl.ty.release_is_observable(module) {
+        if decl.kind == LocalKind::User && module.release_is_visible(&decl.ty) {
             pinned.insert(LocalId::new(idx as u32));
         }
     }

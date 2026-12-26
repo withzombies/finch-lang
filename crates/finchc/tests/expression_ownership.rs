@@ -1565,10 +1565,8 @@ fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&s
             on_self = expr.replace("OLD", "self.v"),
         );
         for (place, template) in PLACES.iter().enumerate() {
-            // A name holds its objects until the end of its scope, where a
-            // weak reference can still find them.
-            let names_the_old_value = ["if let v = ", ".some(v)", "STATEMENTS"];
-            if ty.contains("Item") && names_the_old_value.iter().any(|n| template[2].contains(n)) {
+            // The entry still holds the value that the `match` inspects.
+            if ty.contains("Item") && template[2].contains(".some(v)") {
                 continue;
             }
             let [setup, _, step, result] = template.map(|text| {

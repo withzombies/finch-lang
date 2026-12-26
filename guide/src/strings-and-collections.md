@@ -267,10 +267,12 @@ update. That happens in these cases:
 
 - Another variable or a closure still holds the old value. A `match` holds the
   value it inspects until the arm ends, so use `if let` to update an optional.
-- The collection contains class instances and `if let` or a `case` gave it a
-  name. A name keeps its instances until the end of its scope. Use `??` instead,
-  as in `draft = .some((draft ?? []).appending(item))`. For the same reason
-  `page = page.adding(item)` copies if `page` is a local variable with class
+- The collection contains instances whose end the program can see, and `if let`
+  or a `case` gave it a name. That is an instance with a `drop` method, one that
+  a `weak` reference watches, a closure, a trait object or a handle. A name
+  keeps these until the end of its scope. Use `??` instead, as in
+  `draft = .some((draft ?? []).appending(item))`. For the same reason
+  `page = page.adding(item)` copies if `page` is a local variable with such
   instances and the method has a longer body. A field or a `Mutex` with a
   method of one expression does not copy.
 - An `if` or `match` expression chooses the new value of a field, element or

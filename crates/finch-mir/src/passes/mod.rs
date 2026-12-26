@@ -147,8 +147,8 @@ pub fn run_module_passes(
     }
     let borrows = options.borrow == Borrow::All;
     module.lends_receivers = borrows;
+    module.visible_releases = Some(VisibleReleases::of(module, &functions));
     if borrows {
-        module.visible_releases = VisibleReleases::of(module, &functions);
         borrow::parameters(module, &mut functions, &mut stats.borrow);
     }
     let calls = CallConventions::of(&functions);

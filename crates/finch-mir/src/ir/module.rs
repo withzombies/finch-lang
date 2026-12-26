@@ -57,8 +57,9 @@ pub struct MirModule {
     /// A call through a trait lends the receiver, and one through a closure
     /// lends the environment. Both hand the other arguments over.
     pub lends_receivers: bool,
-    /// The types whose last release a program can see.
-    pub visible_releases: VisibleReleases,
+    /// The types whose last release a program can see, once the module is
+    /// complete. Ask with [`Self::release_is_visible`].
+    pub visible_releases: Option<VisibleReleases>,
 }
 
 impl MirModule {
@@ -305,6 +306,15 @@ impl MirModule {
             };
         }
         Some(ty)
+    }
+
+    /// Can a program see when the last reference to such a value goes away?
+    /// Until the module is complete, every object counts as visible.
+    pub(crate) fn release_is_visible(&self, ty: &MirType) -> bool {
+        match &self.visible_releases {
+            Some(visible) => visible.contains(ty),
+            None => ty.release_is_observable(self),
+        }
     }
 
     /// Does the function behind this call borrow the argument? Without its
