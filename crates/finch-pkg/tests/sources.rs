@@ -1022,12 +1022,24 @@ impl World {
     /// A repository with one package. Each release is a commit with its
     /// version in `finch.toml` and a tag.
     fn release(&self, name: &str, version: &str, code: &str) -> String {
+        self.release_with(name, version, "", code)
+    }
+
+    fn release_with(&self, name: &str, version: &str, rest: &str, code: &str) -> String {
         self.package(name, "", code);
-        let manifest = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n");
+        let manifest = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n{rest}");
         self.write(&format!("{name}/finch.toml"), &manifest);
         let rev = self.commit(name);
         self.git(name, &["tag", &format!("v{version}")]);
         rev
+    }
+
+    /// The lines of a library that uses `feathers` at a release.
+    fn feathers(&self, version: &str) -> String {
+        let git = self.address("feathers");
+        format!(
+            "[dependencies]\nfeathers = {{ from = \"feathers\" }}\n[sources.feathers]\ngit = \"{git}\"\nversion = \"{version}\"\n"
+        )
     }
 }
 
@@ -1178,47 +1190,162 @@ fn a_release_has_the_version_of_its_tag() {
     }
 }
 
+const DOWN: &str = "pub func plume() -> String { \"plume\" }\npub func down() -> Int { 2 }\n";
+
 #[test]
-fn a_library_that_needs_a_newer_release_is_reported() {
+fn the_project_names_the_highest_release_that_a_library_needs() {
     let world = World::new();
     world.release("feathers", "0.1.0", PLUME);
-    world.release(
-        "feathers",
-        "0.2.0",
-        &format!("{PLUME}pub func down() -> Int {{ 2 }}\n"),
-    );
-    world.release("feathers", "1.0.0", &format!("{PLUME}// stable\n"));
-    let git = world.address("feathers");
-    let needs = |version: &str, more: &str| {
-        format!(
-            "[dependencies]\nfeathers = {{ from = \"feathers\" }}\n{more}[sources.feathers]\ngit = \"{git}\"\nversion = \"{version}\"\n"
-        )
-    };
+    world.release("feathers", "0.2.0", DOWN);
+    world.release("feathers", "1.0.0", &format!("{DOWN}// stable\n"));
+    let sing = "import feathers\npub func sing() -> String { feathers.plume() }\n";
+    world.release_with("sparrow", "1.0.0", &world.feathers("0.1.0"), sing);
+    world.release_with("wren", "1.0.0", &world.feathers("0.1.0"), sing);
+    let down = "import feathers\npub func sing() -> String { f\"{feathers.down()} down\" }\n";
+    world.release_with("wren", "1.1.0", &world.feathers("0.2.0"), down);
     world.package(
+        "app",
+        "",
+        "import sparrow\nimport wren\nfunc main() { print(sparrow.sing() + \", \" + wren.sing()) }\n",
+    );
+
+    world.ok(&["add", "sparrow", "--git", &world.address("sparrow")]);
+    world.ok(&[
+        "add",
         "wren",
-        &needs("0.2.0", ""),
-        "import feathers\npub func sing() -> Int { feathers.down() }\n",
-    );
-    let app = |version: &str| {
-        world.package(
-            "app",
-            &needs(version, "wren = { path = \"../wren\" }\n"),
-            "import wren\nfunc main() { print(wren.sing()) }\n",
-        );
-    };
-    app("0.1.0");
-    let told = world.ok(&["fetch"]);
+        "--git",
+        &world.address("wren"),
+        "--tag",
+        "v1.0.0",
+    ]);
+    let after = world.manifest();
     assert!(
-        told.contains("note: `wren` needs feathers 0.2.0 or later, and this project uses 0.1.0"),
-        "{told}"
+        after.contains("version = \"0.1.0\" # used by sparrow\n"),
+        "{after}"
     );
-    // A newer release that fits is what the library asked for.
-    app("0.2.0");
-    assert!(!world.ok(&["fetch"]).contains("note:"));
-    assert_eq!(world.ok(&["run"]).lines().next(), Some("2"));
-    app("1.0.0");
-    let told = world.ok(&["fetch"]);
-    assert!(told.contains("`wren` was written with feathers 0.2.0, and this project uses 1.0.0, which may break it"), "{told}");
+    assert_eq!(world.ok(&["run"]).lines().next(), Some("plume, plume"));
+
+    // Looking changes nothing.
+    let told = world.ok(&["update", "--check"]);
+    for part in [
+        "Newer wren from 1.0.0 to 1.1.0",
+        "Newer feathers from 0.1.0 to 0.2.0. 1.0.0 may break the program, and `--breaking` takes it",
+        "Unchanged sparrow at 1.0.0",
+    ] {
+        assert!(told.contains(part), "no {part:?} in\n{told}");
+    }
+    assert_eq!(world.manifest(), after);
+
+    // The new wren needs more, and says so by its version of feathers.
+    let told = world.ok(&["update", "wren"]);
+    for part in [
+        "Updated wren from 1.0.0 to 1.1.0",
+        "Updated feathers from 0.1.0 to 0.2.0, which wren needs",
+    ] {
+        assert!(told.contains(part), "no {part:?} in\n{told}");
+    }
+    assert_eq!(world.ok(&["run"]).lines().next(), Some("plume, 2 down"));
+
+    // By hand, the build stops and has the line to write.
+    let raised = world.manifest();
+    world.write("app/finch.toml", &raised.replace("0.2.0", "0.1.0"));
+    let needs = "`wren` needs feathers 0.2.0 or later, and this project names 0.1.0";
+    let help = "write `version = \"0.2.0\"` in [sources.feathers], or run `finch update feathers`";
+    world.fails(&["fetch"], &[needs, help]);
+    // The fetch wrote no lock for it, so a build asks for the fetch.
+    world.fails(
+        &["check"],
+        &["finch.lock has no entry for `feathers` at 0.1.0"],
+    );
+    // Every repository at once.
+    assert!(
+        world
+            .ok(&["update"])
+            .contains("Updated feathers from 0.1.0 to 0.2.0")
+    );
+    assert_eq!(world.manifest(), raised);
+
+    // A program has one copy, so a release that may break a library stops it.
+    world.fails(
+        &["update", "feathers", "--breaking"],
+        &[
+            "need releases of feathers that may break each other",
+            "`wren` needs feathers 0.2.0",
+            "`sparrow` needs feathers 0.1.0",
+            "this project names feathers 1.0.0",
+        ],
+    );
+    assert_eq!(world.manifest(), raised);
+    world.fails(&["update", "--tag", "v1.0.0"], &["name the repository"]);
+}
+
+#[test]
+fn two_libraries_bring_the_higher_release() {
+    let world = World::new();
+    world.release("feathers", "0.1.0", PLUME);
+    world.release("feathers", "0.2.0", DOWN);
+    let sing = "import feathers\npub func sing() -> String { feathers.plume() }\n";
+    world.package("sparrow", &world.feathers("0.1.0"), sing);
+    world.package("wren", &world.feathers("0.2.0"), sing);
+    let rest =
+        "[dependencies]\nsparrow = { path = \"../sparrow\" }\nwren = { path = \"../wren\" }\n";
+    world.package(
+        "app",
+        rest,
+        "import sparrow\nimport wren\nfunc main() { print(sparrow.sing() + wren.sing()) }\n",
+    );
+    // A fetch writes no finch.toml, so it lists both.
+    world.fails(
+        &["fetch"],
+        &["which this project does not name", "choose one of these"],
+    );
+    let told = world.ok(&["update"]);
+    assert!(told.contains("which wren uses"), "{told}");
+    let after = world.manifest();
+    assert!(
+        after.contains("version = \"0.2.0\" # used by wren\n"),
+        "{after}"
+    );
+    assert_eq!(world.ok(&["run"]).lines().next(), Some("plumeplume"));
+}
+
+#[test]
+fn the_lock_of_a_library_tells_of_a_moved_tag() {
+    let world = World::new();
+    let first = world.release("feathers", "0.1.0", PLUME);
+    let sing = "import feathers\npub func sing() -> String { feathers.plume() }\n";
+    world.package("sparrow", &world.feathers("0.1.0"), sing);
+    let output = world.run(env!("CARGO_BIN_EXE_finch"), "sparrow", &["fetch"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(world.path("sparrow/finch.lock").exists());
+    world.commit("sparrow");
+    world.git("sparrow", &["tag", "v0.1.0"]);
+
+    // Somebody moves the tag before this project has ever seen it.
+    world.write(
+        "feathers/src/lib.finch",
+        "pub func plume() -> String { \"lead\" }\n",
+    );
+    let second = world.commit("feathers");
+    world.git("feathers", &["tag", "-f", "v0.1.0"]);
+    world.empty_store();
+    world.package(
+        "app",
+        "",
+        "import sparrow\nfunc main() { print(sparrow.sing()) }\n",
+    );
+    let before = world.manifest();
+    let told = format!(
+        "the tag v0.1.0 of `feathers` is {} here, and was {} when `sparrow` was published",
+        &second[..12],
+        &first[..12]
+    );
+    world.fails(
+        &["add", "sparrow", "--git", &world.address("sparrow")],
+        &[&told],
+    );
+    assert_eq!(world.manifest(), before);
+    assert!(!world.path("app/finch.lock").exists());
 }
 
 #[test]

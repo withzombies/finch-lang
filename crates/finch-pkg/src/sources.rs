@@ -15,6 +15,8 @@ use finch_bindgen::sources::{
     find_package, read_local, repository_version, short_rev, stored,
 };
 
+use finch_bindgen::version::Version;
+
 use crate::fetch::{LeftOut, Refs, fetch};
 
 /// What a command may do to get the files of a repository.
@@ -38,6 +40,16 @@ pub struct UnnamedUse {
     pub(crate) manifest_dir: PathBuf,
     pub(crate) name: String,
     pub(crate) spec: SourceSpec,
+}
+
+/// A package that needs another release than the project names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Need {
+    pub(crate) package: String,
+    /// The project's name for the repository.
+    pub(crate) name: String,
+    pub(crate) wants: Version,
+    pub(crate) has: Version,
 }
 
 /// Why a package from a repository cannot be used.
@@ -71,6 +83,8 @@ pub enum SourceError {
     },
     /// Packages use repositories that the project does not name.
     Unnamed(Vec<UnnamedUse>),
+    /// Packages need other releases than the project names.
+    Needs(Vec<Need>),
     /// The repository has no package with this name.
     NoPackage { name: String, dependency: String },
     /// A package from a repository builds Rust code, and the project does not allow it.
@@ -129,6 +143,7 @@ impl fmt::Display for SourceError {
                 short_rev(now)
             ),
             Self::Unnamed(uses) => fmt_unnamed(uses, f),
+            Self::Needs(needs) => fmt_needs(needs, f),
             Self::NoPackage { name, dependency } => write!(
                 f,
                 "`{name}` has no package `{dependency}`\n  = note: Finch looks at the package in the root of the repository and at the members of the workspace there"
@@ -195,6 +210,59 @@ fn fmt_unnamed(uses: &[UnnamedUse], f: &mut fmt::Formatter<'_>) -> fmt::Result {
     Ok(())
 }
 
+/// Writes one part for each repository: the release to write, or the packages
+/// that cannot be built together.
+fn fmt_needs(needs: &[Need], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let mut by_name: BTreeMap<&str, Vec<&Need>> = BTreeMap::new();
+    for need in needs {
+        by_name.entry(&need.name).or_default().push(need);
+    }
+    for (index, (name, needs)) in by_name.iter().enumerate() {
+        if index > 0 {
+            f.write_str("\nerror: ")?;
+        }
+        let Some(first) = needs.first() else { continue };
+        match raised(needs) {
+            Some(highest) => {
+                let user = needs.iter().find(|need| need.wants == highest);
+                let user = user.map_or(first.package.as_str(), |need| &need.package);
+                write!(
+                    f,
+                    "`{user}` needs {name} {highest} or later, and this project names {}\n  = help: write `version = \"{highest}\"` in [sources.{name}], or run `finch update {name}`",
+                    first.has
+                )?;
+            }
+            None => {
+                write!(
+                    f,
+                    "these packages need releases of {name} that may break each other, and a program has one copy of it"
+                )?;
+                for need in needs {
+                    write!(
+                        f,
+                        "\n  = note: `{}` needs {name} {}",
+                        need.package, need.wants
+                    )?;
+                }
+                write!(
+                    f,
+                    "\n  = note: this project names {name} {}\n  = help: a release with another first number may break its users. Use releases of these packages that were written for the same one",
+                    first.has
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The release that satisfies all these needs of one repository, if raising
+/// the project's own to it breaks nothing.
+pub(crate) fn raised(needs: &[&Need]) -> Option<Version> {
+    let highest = needs.iter().map(|need| &need.wants).max()?;
+    let fits = |need: &&Need| highest.satisfies(&need.wants) && highest.satisfies(&need.has);
+    needs.iter().all(fits).then(|| highest.clone())
+}
+
 /// The repositories of the project being built.
 #[derive(Debug, Clone)]
 pub struct ProjectSources {
@@ -211,6 +279,10 @@ pub struct ProjectSources {
     left_out: BTreeMap<PathBuf, LeftOut>,
     warned: BTreeSet<PathBuf>,
     unnamed: Vec<UnnamedUse>,
+    needs: Vec<Need>,
+    /// What the locks of the repositories say about releases and tags, with
+    /// the project's name of the repository that says it.
+    witnesses: Vec<(String, LockedSource)>,
     /// Packages that were written with another commit than the project's.
     other_commits: BTreeSet<String>,
 }
@@ -255,6 +327,8 @@ impl ProjectSources {
             left_out: BTreeMap::new(),
             warned: BTreeSet::new(),
             unnamed: Vec::new(),
+            needs: Vec::new(),
+            witnesses: Vec::new(),
             other_commits: BTreeSet::new(),
         })
     }
@@ -280,8 +354,22 @@ impl ProjectSources {
             });
             return Ok(None);
         };
-        if let Some(sentence) = difference(package, name, &spec.asked, &own.asked) {
-            self.other_commits.insert(sentence);
+        match (spec.asked.version(), own.asked.version()) {
+            (Some(wants), Some(has)) if has.satisfies(&wants) => {}
+            (Some(wants), Some(has)) => self.needs.push(Need {
+                package: package.to_owned(),
+                name: own_name.clone(),
+                wants,
+                has,
+            }),
+            // A commit has no order, so nothing can be checked.
+            _ if spec.asked != own.asked => {
+                self.other_commits.insert(format!(
+                    "`{package}` was written with {name} at {}, and this project uses {}",
+                    spec.asked, own.asked
+                ));
+            }
+            _ => {}
         }
         let repository = self.repository(&own_name, &own)?;
         match find_package(&repository, dependency).map_err(SourceError::Failed)? {
@@ -381,6 +469,15 @@ impl ProjectSources {
         let entry = LockedSource::new(spec, &rev, sha256);
         self.used
             .insert(address.to_owned(), (folder.clone(), Some(entry)));
+        // The lock of a library does not decide what is built. It does say
+        // which commit a tag named when the library was published.
+        let its = Lock::read(&folder).unwrap_or_default();
+        let tags = its
+            .sources()
+            .iter()
+            .filter(|entry| matches!(entry.asked(), Ok(Asked::Version(_) | Asked::Tag(_))));
+        self.witnesses
+            .extend(tags.map(|entry| (name.to_owned(), entry.clone())));
         Ok(folder)
     }
 
@@ -423,13 +520,34 @@ impl ProjectSources {
         Some(format!("{name} at {}", short_rev(&entry.as_ref()?.rev)))
     }
 
-    /// Reports all repositories that the project has to name, at once.
+    /// Reports all repositories that the project has to name, at once, and
+    /// then all releases that it has to raise.
     pub(crate) fn finish(&mut self) -> Result<(), SourceError> {
-        if self.unnamed.is_empty() {
-            Ok(())
-        } else {
-            Err(SourceError::Unnamed(std::mem::take(&mut self.unnamed)))
+        if !self.unnamed.is_empty() {
+            return Err(SourceError::Unnamed(std::mem::take(&mut self.unnamed)));
         }
+        for (witness, was) in &self.witnesses {
+            let Some((_, Some(now))) = self.used.get(&was.git) else {
+                continue;
+            };
+            let same_tag = now.asked().ok() == was.asked().ok();
+            if same_tag && (now.rev != was.rev || now.sha256 != was.sha256) {
+                let name = self.named.get(&was.git).map(|(name, _)| name.as_str());
+                let name = name.unwrap_or(&was.git);
+                let tag = now.asked().ok().and_then(|asked| asked.tag());
+                // A package was published when the tag named another commit.
+                return Err(SourceError::Failed(format!(
+                    "the tag {} of `{name}` is {} here, and was {} when `{witness}` was published\n  = note: the {LOCK_FILE_NAME} of `{witness}` says so\n  = help: somebody moved the tag. Ask the authors which one is right before you trust either",
+                    tag.unwrap_or_default(),
+                    short_rev(&now.rev),
+                    short_rev(&was.rev)
+                )));
+            }
+        }
+        if !self.needs.is_empty() {
+            return Err(SourceError::Needs(std::mem::take(&mut self.needs)));
+        }
+        Ok(())
     }
 
     /// Whether a folder of the user stands in for a repository.
@@ -485,26 +603,6 @@ fn same_version(name: &str, asked: &Asked, folder: &Path) -> Result<(), SourceEr
     Err(SourceError::Failed(format!(
         "the tag v{version} of `{name}` is on a commit whose finch.toml {says}\n  = note: a release has one version, for the tag and for every package in it\n  = help: ask the authors for a release that agrees with itself, or name the commit with `rev`"
     )))
-}
-
-/// A sentence if a package was written with something else than the project
-/// uses, and that may matter. A newer release that fits is what is wanted.
-fn difference(package: &str, name: &str, wants: &Asked, has: &Asked) -> Option<String> {
-    if wants == has {
-        return None;
-    }
-    match (wants.version(), has.version()) {
-        (Some(wants), Some(has)) if has.satisfies(&wants) => None,
-        (Some(wants), Some(has)) if has.series() == wants.series() => Some(format!(
-            "`{package}` needs {name} {wants} or later, and this project uses {has}"
-        )),
-        (Some(wants), Some(has)) => Some(format!(
-            "`{package}` was written with {name} {wants}, and this project uses {has}, which may break it"
-        )),
-        _ => Some(format!(
-            "`{package}` was written with {name} at {wants}, and this project uses {has}"
-        )),
-    }
 }
 
 /// Makes a lock file have this text, or removes it if there is nothing to

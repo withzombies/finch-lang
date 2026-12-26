@@ -31,6 +31,8 @@ pub enum Pick {
 pub(crate) struct Chosen {
     pub(crate) asked: Asked,
     pub(crate) rev: String,
+    /// A newer release that was not taken, because it may break the program.
+    pub(crate) beyond: Option<Version>,
 }
 
 /// The branches and tags of a repository, as `git ls-remote` lists them.
@@ -104,6 +106,7 @@ pub(crate) fn choose(
     spec: &SourceSpec,
     pick: &Pick,
     current: Option<&Asked>,
+    breaking: bool,
 ) -> Result<Chosen, String> {
     if let Pick::Rev(rev) = pick {
         let asked = Asked::Rev(rev.clone());
@@ -136,6 +139,7 @@ pub(crate) fn choose(
         return Ok(Chosen {
             asked,
             rev: rev.clone(),
+            beyond: None,
         });
     }
     let refs = Refs::ask(spec)?;
@@ -154,7 +158,7 @@ pub(crate) fn choose(
         // A release moves to the newest one that fits it.
         (Pick::Newest, Some(Asked::Version(text))) => {
             let now = Version::parse(text)?;
-            let newer = newest(&|version| version.satisfies(&now));
+            let newer = newest(&|version| version.satisfies(&now) || (breaking && *version > now));
             Asked::Version(newer.map_or_else(|| text.clone(), |version| version.to_string()))
         }
         (Pick::Newest, Some(Asked::Rev(_))) => head(&refs)?,
@@ -167,7 +171,11 @@ pub(crate) fn choose(
     };
     checked.validate()?;
     let rev = refs.commit(&asked)?;
-    Ok(Chosen { asked, rev })
+    let beyond = asked.version().and_then(|taken| {
+        let newest = newest(&|_| true)?;
+        (newest > taken).then_some(newest)
+    });
+    Ok(Chosen { asked, rev, beyond })
 }
 
 /// The newest commit of the main branch.

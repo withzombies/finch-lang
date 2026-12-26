@@ -419,6 +419,11 @@ impl Lock {
         self
     }
 
+    /// Every entry, sorted by address.
+    pub fn sources(&self) -> &[LockedSource] {
+        &self.source
+    }
+
     /// Whether nothing is locked.
     pub fn is_empty(&self) -> bool {
         self.source.is_empty()

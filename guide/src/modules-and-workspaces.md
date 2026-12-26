@@ -182,8 +182,12 @@ commit that the line meant on that day, and a hash of the files. Commit
 ```sh
 finch build            # downloads only what finch.lock names, and never writes it
 finch build --offline  # downloads nothing
-finch update birds     # the newest release with the same first number, or the newest commit of the branch
-finch update birds --tag v1.0.0   # or exactly this: --tag, --branch or --rev
+finch update           # for every repository: the newest release with the same first number,
+                       # or the newest commit of the branch
+finch update birds     # for one
+finch update birds --tag v1.0.0   # exactly this: --tag, --branch or --rev
+finch update birds --breaking     # also a release with another first number
+finch update --check   # only says what would change
 finch fetch            # after editing finch.toml by hand: downloads and writes finch.lock
 ```
 
@@ -234,15 +238,43 @@ error: `sparrow` (…/crates/sparrow) uses `html` from https://example.org/html,
 ```
 
 What your project names is what is built. A `version` in a library says the
-least that it needs. A newer release with the same first number fits, and
-nothing is said. Otherwise `finch fetch` and `finch build -v` tell you:
+least that it needs. A newer release with the same first number fits. If
+yours is older, `finch add` and `finch update` raise it and say so:
 
 ```text
-note: `wren` needs feathers 0.2.0 or later, and this project uses 0.1.0
+     Updated wren from 1.0.0 to 1.1.0
+     Updated feathers from 0.1.0 to 0.2.0, which wren needs
+```
+
+Finch takes the highest release that somebody names, and never a newer one by
+itself. `finch fetch` and `finch build` write no `finch.toml`. If you edit it
+by hand and a release is too old, they stop with the line to write:
+
+```text
+error: `wren` needs feathers 0.2.0 or later, and this project names 0.1.0
+  = help: write `version = "0.2.0"` in [sources.feathers], or run `finch update feathers`
+```
+
+A release with another first number may break its users, and a program has
+one copy of each package. So this stops the build until the libraries agree:
+
+```text
+error: these packages need releases of feathers that may break each other, and a program has one copy of it
+  = note: `wren` needs feathers 0.2.0
+  = note: `sparrow` needs feathers 0.1.0
+  = note: this project names feathers 1.0.0
 ```
 
 Before `1.0.0` a release promises nothing about the ones before it, so every
 `0.x` release counts as fitting an older one. The compiler finds a real break.
+
+If your project names a repository by `branch`, `tag` or `rev`, that is used,
+and Finch cannot check it against a version. `finch fetch` and `finch build -v`
+then say what each library was written with.
+
+The `finch.lock` of a library does not decide what you build. It is a witness:
+if it holds another commit for a release than your project gets, somebody
+moved the tag before you came, and the build stops.
 
 Downloading and checking a package runs none of its code. A path in it cannot
 lead out of its repository. Finch does not copy symbolic links, submodules

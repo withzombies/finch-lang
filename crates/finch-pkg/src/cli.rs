@@ -300,7 +300,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--offline] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
         Some("add") => "Usage: finch add <package>... [--git <address>] [--tag <tag> | --branch <branch> | --rev <commit>] [--name <source>] [--dev] [--manifest-path <path>]\n\nAdd packages from a git repository to `finch.toml`, and fetch them. Without a choice, this is the newest release, which is the highest tag such as `v0.3.1`. A repository without a release gives the newest commit of its main branch.\n  --git     Address of the repository. It can be left out if the project names one already\n  --tag     A release such as `v0.3.1`, or any other tag\n  --branch  A branch. `finch.lock` holds its commit until `finch update`\n  --rev     The full hash of a commit\n  --name    Name in `[sources]`. The default is the last part of the address\n  --dev     Add to `[dev-dependencies]`\n".to_string(),
-        Some("update") => "Usage: finch update <source>... [--tag <tag> | --branch <branch> | --rev <commit>] [--manifest-path <path>]\n\nChange what `finch.toml` asks of repositories in `[sources]`, and fetch it. Without a choice, a release moves to the newest one with the same first number, a branch to its newest commit, and a commit to the newest one of the main branch. A tag that is not a release stays.\n".to_string(),
+        Some("update") => "Usage: finch update [<source>...] [--tag <tag> | --branch <branch> | --rev <commit>] [--breaking] [--check] [--manifest-path <path>]\n\nChange what `finch.toml` asks of repositories in `[sources]`, and fetch it. Without a name, this is every repository. Without a choice, a release moves to the newest one with the same first number, a branch to its newest commit, and a commit to the newest one of the main branch. A tag that is not a release stays. A release that a package needs is raised with it.\n  --breaking  Also take a release with another first number, which may break the program\n  --check     Only say what would change\n".to_string(),
         Some("fetch") => "Usage: finch fetch [--manifest-path <path>]\n\nDownload the git repositories that `finch.toml` names in `[sources]`, and the Rust crates of all packages and their tests. Write `finch.lock` and `finch-rust.lock`, and commit both. The other commands use only what these files name.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
         Some("lsp") => "Usage: finch lsp [args...]\n\nLaunch the `finch-lsp` language server forwarding arguments and stdio.\n".to_string(),
@@ -607,6 +607,8 @@ fn parse_update(args: &[String]) -> Parsed<UpdateArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
+            "--breaking" => out.breaking = true,
+            "--check" => out.check = true,
             _ if parse_pick(&mut args, &mut out.pick)? => {}
             _ if let Some(v) = args.value(&["--manifest-path"])? => {
                 out.manifest_path = Some(v.into())
@@ -614,9 +616,6 @@ fn parse_update(args: &[String]) -> Parsed<UpdateArgs> {
             _ if arg.starts_with('-') => return Err(args.unexpected()),
             _ => out.sources.push(arg.to_owned()),
         }
-    }
-    if out.sources.is_empty() {
-        return Err(ArgError::MissingArgument("source"));
     }
     Ok(Some(out))
 }

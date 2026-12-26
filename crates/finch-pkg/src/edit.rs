@@ -14,7 +14,7 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
 use crate::AppError;
 use crate::fetch::{Chosen, Pick, choose};
 use crate::manifest::{MANIFEST_FILE_NAME, RawManifest, locate_manifest};
-use crate::sources::{SourceError, UnnamedUse, write_lock_file};
+use crate::sources::{Need, SourceError, UnnamedUse, raised, write_lock_file};
 use crate::workspace::{WorkspaceError, owning_workspace};
 
 /// `finch add <package>... --git <address> [--tag | --branch | --rev] [--name] [--dev]`
@@ -28,11 +28,16 @@ pub struct AddArgs {
     pub manifest_path: Option<PathBuf>,
 }
 
-/// `finch update <source>... [--tag | --branch | --rev]`
+/// `finch update [<source>...] [--tag | --branch | --rev] [--breaking] [--check]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UpdateArgs {
+    /// Without a name, every repository.
     pub sources: Vec<String>,
     pub pick: Pick,
+    /// Also take a release that may break the program.
+    pub breaking: bool,
+    /// Only say what would change.
+    pub check: bool,
     pub manifest_path: Option<PathBuf>,
 }
 
@@ -256,7 +261,7 @@ fn pick_source(
             other.address()
         )));
     }
-    let chosen = choose(&spec, &args.pick, None).map_err(failed)?;
+    let chosen = choose(&spec, &args.pick, None, false).map_err(failed)?;
     Ok((name, Some((git.to_owned(), chosen))))
 }
 
@@ -293,7 +298,18 @@ pub(crate) fn update(
     let old_lock = Lock::read(folder).map_err(failed)?;
     let mut lock = old_lock.clone();
     let mut changes = Vec::new();
-    for name in &args.sources {
+    let all: Vec<String> = named.keys().cloned().collect();
+    let names = if args.sources.is_empty() {
+        if args.pick != Pick::Newest {
+            return Err(failed(
+                "name the repository that `--tag`, `--branch` or `--rev` is for",
+            ));
+        }
+        &all
+    } else {
+        &args.sources
+    };
+    for name in names {
         let Some(spec) = named.get(name) else {
             let names: Vec<_> = named.keys().map(String::as_str).collect();
             return Err(failed(format!(
@@ -301,11 +317,14 @@ pub(crate) fn update(
                 names.join(", ")
             )));
         };
-        let chosen = choose(spec, &args.pick, Some(&spec.asked)).map_err(failed)?;
+        let chosen = choose(spec, &args.pick, Some(&spec.asked), args.breaking).map_err(failed)?;
         let locked = old_lock.entry(spec).map(|entry| entry.rev.clone());
+        let beyond = chosen.beyond.as_ref().map_or_else(String::new, |newer| {
+            format!(". {newer} may break the program, and `--breaking` takes it")
+        });
         if chosen.asked != spec.asked {
             let (old, new) = (&spec.asked, &chosen.asked);
-            changes.push(format!("     Updated {name} from {old} to {new}"));
+            changes.push(format!("     Updated {name} from {old} to {new}{beyond}"));
             edit.set_asked(name, new, "")?;
         } else if let Some(locked) = locked.filter(|locked| *locked != chosen.rev)
             && matches!(chosen.asked, Asked::Branch(_))
@@ -316,8 +335,14 @@ pub(crate) fn update(
             changes.push(format!("     Updated {name} from {old} to {new}"));
             lock = lock.without(spec.address());
         } else {
-            changes.push(format!("   Unchanged {name} at {}", spec.asked));
+            changes.push(format!("   Unchanged {name} at {}{beyond}", spec.asked));
         }
+    }
+    if args.check {
+        for line in changes {
+            eprintln!("{}", line.replacen("Updated", "  Newer", 1));
+        }
+        return Ok(());
     }
     let lock_path = folder.join(LOCK_FILE_NAME);
     let write_lock = |lock: &Lock| {
@@ -351,52 +376,84 @@ fn needs_permission(error: &AppError) -> bool {
     )
 }
 
-/// Fetches, and names the repositories that the new packages need themselves,
-/// with what they were written with.
+/// Fetches, and writes what the packages need and the project does not say
+/// yet: the repositories that they use themselves, and newer releases.
 fn fetch_with_others(
     root: &Path,
     fetch: &impl Fn() -> Result<(), AppError>,
 ) -> Result<(), AppError> {
     loop {
-        let uses = match fetch() {
-            Err(AppError::Workspace(WorkspaceError::Source(SourceError::Unnamed(uses)))) => uses,
+        let error = match fetch() {
+            Err(AppError::Workspace(WorkspaceError::Source(error))) => error,
             result => return result,
         };
-        let named = sources_of(root)?;
         let mut edit = Edited::open(root.to_path_buf())?;
-        let mut added: SourceTable = SourceTable::new();
-        for UnnamedUse {
-            package,
-            name,
-            spec,
-            ..
-        } in &uses
-        {
-            let same = added.values().find(|s| s.address() == spec.address());
-            match same {
-                Some(same) if same.asked == spec.asked => continue,
-                // Which one is right is not for a tool to guess.
-                Some(_) => {
-                    return Err(WorkspaceError::from(SourceError::Unnamed(uses.clone())).into());
-                }
-                None => {}
-            }
-            let mut free = name.clone();
-            while named.contains_key(&free) || added.contains_key(&free) {
-                free.push('_');
-            }
-            edit.set_source(
-                &free,
-                spec.address(),
-                &spec.asked,
-                &format!("used by {package}"),
-            )?;
-            eprintln!(
-                "       Added {free} ({}), which {package} uses",
-                spec.address()
-            );
-            added.insert(free, spec.clone());
+        match &error {
+            SourceError::Unnamed(uses) => name_others(root, &mut edit, uses)?,
+            SourceError::Needs(needs) => raise(&mut edit, needs)?,
+            _ => return Err(WorkspaceError::from(error).into()),
         }
         edit.write()?;
     }
+}
+
+/// Names repositories with what the packages were written with. Of several
+/// releases that fit each other it takes the highest.
+fn name_others(root: &Path, edit: &mut Edited, uses: &[UnnamedUse]) -> Result<(), AppError> {
+    let unsolved = || AppError::from(WorkspaceError::from(SourceError::Unnamed(uses.to_vec())));
+    let named = sources_of(root)?;
+    let mut added: Vec<(String, &UnnamedUse)> = Vec::new();
+    for new in uses {
+        let same = added
+            .iter_mut()
+            .find(|(_, old)| old.spec.address() == new.spec.address());
+        let Some((_, old)) = same else {
+            let mut free = new.name.clone();
+            while named.contains_key(&free) || added.iter().any(|(name, _)| *name == free) {
+                free.push('_');
+            }
+            added.push((free, new));
+            continue;
+        };
+        if old.spec.asked == new.spec.asked {
+            continue;
+        }
+        match (old.spec.asked.version(), new.spec.asked.version()) {
+            (Some(has), Some(wants)) if wants.satisfies(&has) => *old = new,
+            (Some(has), Some(wants)) if has.satisfies(&wants) => {}
+            // Which one is right is not for a tool to guess.
+            _ => return Err(unsolved()),
+        }
+    }
+    for (name, UnnamedUse { package, spec, .. }) in added {
+        let about = format!("used by {package}");
+        edit.set_source(&name, spec.address(), &spec.asked, &about)?;
+        eprintln!(
+            "       Added {name} ({}), which {package} uses",
+            spec.address()
+        );
+    }
+    Ok(())
+}
+
+/// Raises releases to what the packages need, where that breaks nothing.
+fn raise(edit: &mut Edited, needs: &[Need]) -> Result<(), AppError> {
+    let unsolved = || AppError::from(WorkspaceError::from(SourceError::Needs(needs.to_vec())));
+    let mut names: Vec<&str> = needs.iter().map(|need| need.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    for name in names {
+        let of_one: Vec<&Need> = needs.iter().filter(|need| need.name == name).collect();
+        let highest = raised(&of_one).ok_or_else(unsolved)?;
+        let user = of_one.iter().find(|need| need.wants == highest);
+        let (Some(user), Some(first)) = (user, of_one.first()) else {
+            return Err(unsolved());
+        };
+        edit.set_asked(name, &Asked::Version(highest.to_string()), "")?;
+        eprintln!(
+            "     Updated {name} from {} to {highest}, which {} needs",
+            first.has, user.package
+        );
+    }
+    Ok(())
 }
