@@ -81,6 +81,17 @@ impl Owner {
             _ => None,
         }
     }
+
+    /// The place to clear, or the part of a local around an element or an entry.
+    pub(super) fn storage(&self) -> Option<Place> {
+        self.place().or_else(|| match &self.target {
+            Target::Store(around)
+            | Target::Dictionary {
+                container: around, ..
+            } => Some(around.inline_part()),
+            _ => None,
+        })
+    }
 }
 
 pub(super) fn extend(mut place: Place, path: &[Projection]) -> Place {
@@ -88,67 +99,105 @@ pub(super) fn extend(mut place: Place, path: &[Projection]) -> Place {
     place
 }
 
+/// A collection inside a value, and a local or a part of one that holds it too.
+pub(super) struct Shared {
+    /// The way to it from the value.
+    pub inside: Vec<Projection>,
+    pub held: Place,
+}
+
 impl FnLowerer<'_, '_> {
-    /// Clear the part of `owner` that holds the same buffer as `held`.
+    /// Clear the value of `owner` if `held` has the same buffer.
+    pub(super) fn give_up(&mut self, owner: &Owner, held: LocalId, span: Span) {
+        let whole = Shared {
+            inside: Vec::new(),
+            held: Place::local(held),
+        };
+        self.give_up_parts(owner, &[whole], span);
+    }
+
+    /// Clear each part of `owner` that holds the same buffer as somebody else.
     ///
     /// Evaluating the update may have stored another value there, so compare
-    /// the buffers first. The claim in `held` keeps this one alive, and any
-    /// other claim still forces an ordinary copy. Nothing between this and
-    /// the final store can run user code or leave the function, so nobody
-    /// sees the empty value.
-    pub(super) fn give_up(&mut self, owner: &Owner, held: LocalId, span: Span) {
-        let next = self.b.new_block();
+    /// the buffers first. The other claim keeps this one alive, and any
+    /// third claim still forces an ordinary copy. Until the final store nobody
+    /// may read the empty value. For a native update no user code runs until
+    /// then. For any other call see [`super::handed`].
+    pub(super) fn give_up_parts(&mut self, owner: &Owner, parts: &[Shared], span: Span) {
         if let Some(place) = owner.place() {
-            self.clear_if_held(&place, held, next, span);
-            self.b.goto(next, span);
-            self.b.switch_to_block(next);
+            self.clear_shared(&place, parts, span);
             return;
         }
         let Some(found) = self.read_target(&owner.target, span) else {
             return;
         };
-        let other = self.b.new_block();
         let part = extend(Place::local(found), &owner.path);
-        self.clear_if_held(&part, held, other, span);
+        let mut absent = None;
         let value = match owner.target {
+            // Evaluating the update may have removed the entry.
             Target::Dictionary { .. } => {
                 let whole = Place::local(found).variant_payload(OPT_SOME_TAG, 0);
-                match self.ctx.module.place_ty(self.b.func(), &whole) {
-                    Some(ty) => self.take_payload(found, OPT_SOME_TAG, ty, span),
-                    None => {
-                        self.emit_internal_error("missing type of dictionary value", span);
-                        return;
-                    }
-                }
+                let Some(ty) = self.ctx.module.place_ty(self.b.func(), &whole) else {
+                    self.emit_internal_error("missing type of dictionary value", span);
+                    return;
+                };
+                let (gone, next) = (self.b.new_block(), self.b.new_block());
+                absent = Some(next);
+                let tag = self.b.tag(Place::local(found), span);
+                self.branch_or(tag, OPT_SOME_TAG.into(), gone, span);
+                let present = self.b.current_block();
+                self.b.switch_to_block(gone);
+                self.b.storage_dead(found, span);
+                self.b.goto(next, span);
+                self.b.switch_to_block(present);
+                self.clear_shared(&part, parts, span);
+                self.take_payload(found, OPT_SOME_TAG, ty, span)
             }
-            _ => Operand::move_local(found),
+            _ => {
+                self.clear_shared(&part, parts, span);
+                Operand::move_local(found)
+            }
         };
         self.store_target(owner.target.clone(), value, span);
-        self.b.goto(next, span);
-        self.b.switch_to_block(other);
-        self.b.storage_dead(found, span);
-        self.b.goto(next, span);
-        self.b.switch_to_block(next);
+        if let Some(next) = absent {
+            self.b.goto(next, span);
+            self.b.switch_to_block(next);
+        }
+    }
+
+    fn clear_shared(&mut self, whole: &Place, parts: &[Shared], span: Span) {
+        for part in parts {
+            let other = self.b.new_block();
+            let place = extend(whole.clone(), &part.inside);
+            self.clear_if_held(&place, &part.held, other, span);
+            self.b.goto(other, span);
+            self.b.switch_to_block(other);
+        }
     }
 
     /// Continue after clearing `place`, or at `other` if it holds anything
     /// but `held`. An enum case on the way may not be the active one.
-    fn clear_if_held(&mut self, place: &Place, held: LocalId, other: BlockId, span: Span) {
-        for (index, step) in place.projections.iter().enumerate() {
-            if let Projection::VariantPayload { tag, .. } = *step {
-                let whole = Place {
-                    local: place.local,
-                    projections: place.projections[..index].to_vec(),
+    fn clear_if_held(&mut self, place: &Place, held: &Place, other: BlockId, span: Span) {
+        for (whole, index) in [place, held]
+            .into_iter()
+            .flat_map(|place| (0..place.projections.len()).map(move |index| (place, index)))
+        {
+            if let Projection::VariantPayload { tag, .. } = whole.projections[index] {
+                let around = Place {
+                    local: whole.local,
+                    projections: whole.projections[..index].to_vec(),
                 };
-                let active = self.b.tag(whole, span);
+                let active = self.b.tag(around, span);
                 self.branch_or(active, tag.into(), other, span);
             }
         }
         let same = self.b.new_temp(MirType::Bool, None, span);
-        let test = Rvalue::SameBuffer(place.clone(), Place::local(held));
+        let test = Rvalue::SameBuffer(place.clone(), held.clone());
         self.b.assign(same, test, span);
         self.branch_or(same, 1, other, span);
-        self.clear_buffer(place, held, span);
+        if let Some(ty) = self.ctx.module.place_ty(self.b.func(), held) {
+            self.b.set(place.clone(), Operand::empty(ty), span);
+        }
     }
 
     fn branch_or(&mut self, value: LocalId, wanted: i128, other: BlockId, span: Span) {

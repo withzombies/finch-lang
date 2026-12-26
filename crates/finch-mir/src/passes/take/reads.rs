@@ -1,6 +1,7 @@
 //! Which parts of a local some path reads later.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::ir::{
@@ -13,7 +14,67 @@ use crate::ir::{
 #[derive(Clone)]
 pub(super) struct Reads {
     followed: Rc<[bool]>,
-    parts: BTreeSet<Place>,
+    names: Rc<RefCell<Names>>,
+    parts: Parts,
+}
+
+/// A number for each part that is read anywhere in the function. A struct can
+/// hold thousands, and every block needs to know about all of them.
+#[derive(Default)]
+struct Names {
+    numbers: HashMap<Place, usize>,
+    /// The numbers of the parts of each local.
+    of_local: HashMap<LocalId, Vec<(usize, Rc<Place>)>>,
+}
+
+impl Names {
+    fn number(&mut self, place: Place) -> usize {
+        if let Some(&number) = self.numbers.get(&place) {
+            return number;
+        }
+        let number = self.numbers.len();
+        let parts = self.of_local.entry(place.local).or_default();
+        parts.push((number, Rc::new(place.clone())));
+        self.numbers.insert(place, number);
+        number
+    }
+}
+
+/// One bit for each number.
+#[derive(Clone, Default)]
+struct Parts(Vec<u64>);
+
+impl Parts {
+    fn contains(&self, number: usize) -> bool {
+        let word = self.0.get(number / 64);
+        word.is_some_and(|word| word & (1 << (number % 64)) != 0)
+    }
+
+    fn insert(&mut self, number: usize) {
+        if self.0.len() <= number / 64 {
+            self.0.resize(number / 64 + 1, 0);
+        }
+        self.0[number / 64] |= 1 << (number % 64);
+    }
+
+    fn remove(&mut self, number: usize) {
+        if let Some(word) = self.0.get_mut(number / 64) {
+            *word &= !(1 << (number % 64));
+        }
+    }
+
+    /// Returns whether anything was new.
+    fn add(&mut self, more: &Self) -> bool {
+        if self.0.len() < more.0.len() {
+            self.0.resize(more.0.len(), 0);
+        }
+        let mut changed = false;
+        for (word, more) in self.0.iter_mut().zip(&more.0) {
+            changed |= *more & !*word != 0;
+            *word |= more;
+        }
+        changed
+    }
 }
 
 /// For each block, what is read after its last statement. Follows `locals`
@@ -21,7 +82,8 @@ pub(super) struct Reads {
 pub(super) fn reads_after(func: &MirFunction, locals: BTreeSet<LocalId>) -> Vec<Reads> {
     let empty = Reads {
         followed: followed(func, locals),
-        parts: BTreeSet::new(),
+        names: Rc::default(),
+        parts: Parts::default(),
     };
     let mut starts = vec![empty.clone(); func.blocks.len()];
     let mut ends = starts.clone();
@@ -42,8 +104,8 @@ pub(super) fn reads_after(func: &MirFunction, locals: BTreeSet<LocalId>) -> Vec<
             start.before_statement(&stmt.kind);
         }
         ends[id.index()] = end;
-        if start.parts != starts[id.index()].parts {
-            starts[id.index()] = start;
+        // More is read at the start of a block with every round, never less.
+        if starts[id.index()].parts.add(&start.parts) {
             for &previous in &before[id.index()] {
                 if !std::mem::replace(&mut waits[previous.index()], true) {
                     pending.push_back(previous);
@@ -79,14 +141,19 @@ fn followed(func: &MirFunction, locals: BTreeSet<LocalId>) -> Rc<[bool]> {
 impl Reads {
     /// Is any part of `place`, or a value around it, read later?
     pub(super) fn contains(&self, place: &Place) -> bool {
-        self.of(place.local)
-            .any(|part| part.is_prefix_of(place) || place.is_prefix_of(part))
+        !self.overlapping(place).is_empty()
     }
 
-    fn of(&self, local: LocalId) -> impl Iterator<Item = &Place> {
-        self.parts
-            .range(Place::local(local)..)
-            .take_while(move |part| part.local == local)
+    fn overlapping(&self, place: &Place) -> Vec<Rc<Place>> {
+        let names = self.names.borrow();
+        let parts = names.of_local.get(&place.local).into_iter().flatten();
+        parts
+            .filter(|(number, part)| {
+                self.parts.contains(*number)
+                    && (part.is_prefix_of(place) || place.is_prefix_of(part))
+            })
+            .map(|(_, part)| Rc::clone(part))
+            .collect()
     }
 
     /// Reading through an object, an enum case or an array reads the handle
@@ -98,13 +165,19 @@ impl Reads {
             }
         }
         if self.followed[place.local.index()] {
-            self.parts.insert(place.inline_part());
+            let number = self.names.borrow_mut().number(place.inline_part());
+            self.parts.insert(number);
         }
     }
 
     fn write(&mut self, dest: &Place) {
         if dest.is_inline() {
-            self.parts.retain(|part| !dest.is_prefix_of(part));
+            let names = self.names.borrow();
+            for (number, part) in names.of_local.get(&dest.local).into_iter().flatten() {
+                if dest.is_prefix_of(part) {
+                    self.parts.remove(*number);
+                }
+            }
         } else {
             self.read(dest);
         }
@@ -120,8 +193,8 @@ impl Reads {
                 // A copy is read as far as its own parts are.
                 let known = self.followed[dest.local.index()];
                 let later: Vec<Vec<Projection>> = self
-                    .of(dest.local)
-                    .filter(|part| part.is_prefix_of(dest) || dest.is_prefix_of(part))
+                    .overlapping(dest)
+                    .iter()
                     .map(|part| {
                         let rest = part.projections.get(dest.projections.len()..);
                         rest.unwrap_or_default().to_vec()
@@ -171,16 +244,14 @@ impl Reads {
                 reads.write(dest);
             }
             for next in err.iter().chain(cancel) {
-                let more = &starts[next.index()].parts;
-                reads.parts.extend(more.iter().cloned());
+                reads.parts.add(&starts[next.index()].parts);
             }
             if let MirCallee::Closure(place) | MirCallee::FnPtr(place) = callee {
                 reads.read(place);
             }
         } else {
             for next in term.successors() {
-                let more = &starts[next.index()].parts;
-                reads.parts.extend(more.iter().cloned());
+                reads.parts.add(&starts[next.index()].parts);
             }
         }
         if matches!(term, TerminatorKind::Return) {

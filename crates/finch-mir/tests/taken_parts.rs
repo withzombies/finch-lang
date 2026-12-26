@@ -6,13 +6,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod programs;
+
 use finch_diagnostics::Span;
 use finch_mir::{
-    Borrow, LocalId, LocalKind, LowerOptions, MirFunction, MirModule, MirType, Operand, Place,
-    Rvalue, Statement, StatementKind, TerminatorKind, VerifyError, VerifyErrorKind, format_module,
-    lower_typed_package, verify_module,
+    Borrow, LocalId, LocalKind, MirFunction, MirModule, MirType, Operand, Place, Rvalue, Statement,
+    StatementKind, TerminatorKind, VerifyErrorKind, verify_module,
 };
-use finch_sema::check_source;
+use programs::{function, part};
 
 const TYPES: &str = "
 struct Bag { let items: [Int]; let names: [String] = []; let tag: Int = 0 }
@@ -35,29 +36,16 @@ fn lower(body: &str, borrow: Borrow) -> MirModule {
     });
     let calls: String = calls.collect();
     let source = format!("{TYPES}{body}\nfunc main() {{\n{calls}}}\n");
-    let checked = check_source("test.finch", &source);
-    assert!(checked.is_ok(), "{:?}", checked.diagnostics.diagnostics());
-    let options = LowerOptions {
-        borrow,
-        ..LowerOptions::default()
-    };
-    lower_typed_package(&checked.package, &options)
-        .unwrap_or_else(|bag| panic!("{:?}", bag.diagnostics()))
-        .into_module()
-}
-
-fn function<'a>(module: &'a mut MirModule, name: &str) -> &'a mut MirFunction {
-    let text = format_module(module);
-    let wanted = format!("{name}$d");
-    let mut functions = module.functions.iter_mut();
-    functions
-        .find(|f| f.symbol == name || f.symbol.starts_with(&wanted))
-        .unwrap_or_else(|| panic!("no `{name}` in\n{text}"))
+    programs::lower(&source, borrow)
 }
 
 /// The parts that `name` takes, in source order.
 fn taken(body: &str, name: &str) -> Vec<Place> {
-    let mut module = lower(body, Borrow::All);
+    taken_with(body, name, Borrow::All)
+}
+
+fn taken_with(body: &str, name: &str, borrow: Borrow) -> Vec<Place> {
+    let mut module = lower(body, borrow);
     let blocks = &function(&mut module, name).blocks;
     let statements = blocks.iter().flat_map(|block| &block.statements);
     statements
@@ -69,11 +57,6 @@ fn taken(body: &str, name: &str) -> Vec<Place> {
             _ => None,
         })
         .collect()
-}
-
-fn part(local: u32, fields: &[usize]) -> Place {
-    let place = Place::local(LocalId::new(local));
-    fields.iter().fold(place, |place, &i| place.field(i))
 }
 
 /// Take `part` at its first read, although the program reads it again. The
@@ -101,20 +84,10 @@ fn take_early(func: &mut MirFunction, part: &Place) {
 }
 
 fn refused(body: &str, name: &str, change: impl FnOnce(&mut MirFunction)) {
-    let mut module = lower(body, Borrow::All);
-    verify_module(&module).expect("the unchanged program is accepted");
-    change(function(&mut module, name));
-    let errors = verify_module(&module).expect_err("the broken program has to be refused");
-    let read = |e: &VerifyError| matches!(e.kind, VerifyErrorKind::ReadAfterTake { .. });
-    let found = errors.iter().find(|e| read(e));
-    assert!(
-        found.is_some_and(|e| {
-            e.kind.code() == "MIR018" && e.message.contains("was taken out of it")
-        }),
-        "{:#?}\n{}",
-        errors.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        format_module(&module)
-    );
+    let module = lower(body, Borrow::All);
+    programs::refused(module, "was taken out of it", |module| {
+        change(function(module, name));
+    });
 }
 
 /// The program keeps the value because of a later read. A compiler that
@@ -166,38 +139,40 @@ func total(_ bag: Bag) -> Int {
 }
 
 #[test]
-fn nothing_is_taken_without_borrowing() {
-    let body = "
-func one(_ bag: Bag) -> Bag {
-    let items = bag.items.appending(1)
-    return bag.copy(items: items)
-}";
-    let mut module = lower(body, Borrow::Off);
-    let blocks = &function(&mut module, "one").blocks;
-    let mut statements = blocks.iter().flat_map(|block| &block.statements);
-    assert!(!statements.any(|stmt| matches!(
-        stmt.kind,
-        StatementKind::Assign {
-            value: Rvalue::Take(_),
-            ..
-        }
-    )));
-}
-
-#[test]
-fn an_object_whose_end_can_be_seen_stays_in_its_value() {
+fn only_a_visible_end_is_moved_without_borrowing() {
     let body = "
 let gone = Atomic(0)
 class Token { let id: Int }
 impl Drop for Token { func drop() { _ = gone.add(1) } }
-struct Page { let tokens: [Token]; let lines: [Int] }
+struct Page { let tokens: [Token]; let lines: [Int]; let more: [Token]? = nil }
 func first(_ page: Page) -> Page {
     let tokens = page.tokens.removingFirst()
     let lines = page.lines.appending(1)
+    let more = (page.more ?? []).removingLast()
+    return Page(tokens: tokens, lines: lines, more: .some(more))
+}
+func named(_ page: Page) -> Page {
+    let own = page
+    let tokens = own.tokens.removingFirst()
+    let lines = own.lines.appending(1)
     return Page(tokens: tokens, lines: lines)
 }";
+    let payload = part(1, &[2]).variant_payload(1, 0);
     let all = taken(body, "first");
-    assert!(all.contains(&part(1, &[1])) && !all.contains(&part(1, &[0])));
+    assert_eq!(all, [part(1, &[0]), part(1, &[1]), payload.clone()]);
+    // The end of a token is the same with and without borrowing.
+    assert_eq!(
+        taken_with(body, "first", Borrow::Off),
+        [part(1, &[0]), payload]
+    );
+    // A named variable keeps its tokens until its block ends.
+    let of_name = taken(body, "named");
+    assert!(
+        of_name
+            .iter()
+            .all(|place| place.projections[0] != finch_mir::Projection::Field(0))
+    );
+    assert_eq!(of_name.len(), 1);
 }
 
 #[test]

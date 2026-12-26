@@ -92,6 +92,8 @@ pub fn lower_statement(
         // Static MIR verification markers; no runtime instructions needed.
         StatementKind::ArmExitAction(_)
         | StatementKind::ConsumeExitAction(_)
+        | StatementKind::Vacated(_)
+        | StatementKind::Filled(_)
         | StatementKind::StorageLive(_)
         | StatementKind::StorageDead(_) => Ok(()),
     }

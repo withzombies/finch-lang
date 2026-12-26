@@ -19,6 +19,7 @@ impl<'m> Heap<'m> {
             } => Value::Int(Integer::literal(*value, *bits, *signed)?),
             MirConst::Float64(bits) => Value::Float(f64::from_bits(*bits)),
             MirConst::String(s) => self.literal(s)?,
+            MirConst::Returns(_) => Value::Bool(false),
             MirConst::IsMade(maker) => Value::Bool(self.constant_made_by(*maker).is_some()),
             MirConst::Made(maker, _) => self
                 .constant_made_by(*maker)
@@ -132,7 +133,7 @@ impl<'m> Heap<'m> {
                 self.boxed(*witness, value)
             }
             Rvalue::Take(p) => {
-                if p.is_local() || !p.is_inline() {
+                if p.is_local() || !p.is_held() {
                     return Err(invalid("only a part of a local can be taken"));
                 }
                 Ok(std::mem::replace(frame.location(self, p)?, Value::Taken))
@@ -207,6 +208,7 @@ impl<'m> Heap<'m> {
                 }
             }
             SetCancelMask(mask) | SetKeyCallback(mask) => frame.masked = *mask,
+            Vacated(_) | Filled(_) => {}
             PollCheck => {
                 if frame.grant {
                     return Err(invalid("poll before arming mandatory cleanup"));

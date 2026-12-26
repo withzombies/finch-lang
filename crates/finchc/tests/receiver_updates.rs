@@ -1,7 +1,8 @@
 //! A method of a library type changes the collections inside its receiver in
 //! place (`docs/rfcs/0046-library-updates-in-place.md`).
 //!
-//! These tests count the items that are copied, which is none.
+//! These tests count the items that are copied, which is none. For what happens
+//! to the objects in a value that was handed over see `handed_objects.rs`.
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -27,6 +28,13 @@ func bag<T>(_ item: T) -> Bag<T> {
     for _ in 0..<50 { items = items.appending(item) }
     return Bag(items: items, seen: Set(), part: Part(list: items.map { i in i }), maybe: .some(items.map { i in i }))
 }
+impl<T> Part<T> {
+    func adding(_ x: T, _ n: Int) -> Part<T> {
+        let list = self.list.appending(x)
+        return self.copy(list: list, name: f"{n}")
+    }
+}
+func adding<T>(_ part: Part<T>, _ x: T, _ n: Int) -> Part<T> { part.adding(x, part.list.count + n) }
 func checked(_ n: Int) -> Result<Int, String> { if n < 0 { .err("negative") } else { .ok(n) } }
 
 impl<T> Bag<T> {
@@ -64,6 +72,13 @@ impl<T> Bag<T> {
         let part = self.part.copy(list: list)
         return self.copy(part: part)
     }
+    /// Reads a collection in the arguments of its own update.
+    func arguments(_ x: T, _ n: Int) -> Bag<T> {
+        let names = self.names.inserting(self.names.count, forKey: "b")
+        let part = adding(self.part, x, self.part.list.count)
+        let items = self.items.appending(contentsOf: self.items.prefix(1))
+        return self.copy(items: items, names: names, part: part)
+    }
     func optional(_ x: T, _ n: Int) -> Bag<T> {
         let maybe = (self.maybe ?? []).appending(x)
         return self.copy(maybe: .some(maybe))
@@ -92,8 +107,19 @@ func longer<T>(_ items: [T], _ x: T) -> [T] {
 "#;
 
 const FORMS: &[&str] = &[
-    "one", "several", "variable", "branches", "looped", "early", "nested", "matched", "waits",
-    "calls", "handsOn",
+    "one",
+    "several",
+    "variable",
+    "branches",
+    "looped",
+    "early",
+    "nested",
+    "optional",
+    "matched",
+    "waits",
+    "calls",
+    "handsOn",
+    "arguments",
 ];
 
 /// Item types and a value of each.
@@ -101,6 +127,7 @@ const ITEMS: &[(&str, &str)] = &[
     ("Int", "i"),
     ("String", "f\"number {i}\""),
     ("Plain", "Plain(id: i)"),
+    ("Noisy", "Noisy(id: i)"),
 ];
 
 /// A program that updates a value in every form and stops if one copies.
@@ -133,6 +160,36 @@ fn a_method_with_statements_updates_a_local_in_place() {
     }
 ";
     check_both("locals", &updates(place, ""), "in place\n");
+}
+
+/// The other places that only the function itself can read, and arguments that
+/// read the variable too.
+#[test]
+fn elements_entries_and_chains_update_in_place() {
+    let place = "    testing.expectInPlace {
+        let i = 7
+        var row: [Bag<TYPE>] = [bag(VALUE)]
+        for i in 0..<4 { row[0] = row[0].FORM(VALUE, i) }
+        var table: [String: Bag<TYPE>] = [:]
+        table[\"a\"] = bag(VALUE)
+        for i in 0..<4 { table[\"a\"] = (table[\"a\"] ?? bag(VALUE)).FORM(VALUE, i) }
+        var x: Bag<TYPE> = bag(VALUE)
+        for i in 0..<4 { x = x.FORM(VALUE, x.items.count).several(VALUE, i).FORM(VALUE, i) }
+    }
+";
+    check_both("places", &updates(place, ""), "in place\n");
+}
+
+#[test]
+fn a_value_under_a_lock_updates_in_place_unless_the_method_waits() {
+    let place = "    testing.expectInPlace {
+        let i = 7
+        let mutex = Mutex(bag(VALUE))
+        for i in 0..<4 { mutex.withLock { x in (x.FORM(VALUE, i), ()) } }
+        for i in 0..<4 { _ = mutex.withLock { x in (x.FORM(VALUE, i), (i, true)) } }
+    }
+";
+    check_both("mutexes", &updates(place, "waits"), "in place\n");
 }
 
 /// `map` and `filter` build their result in a variable without a name.

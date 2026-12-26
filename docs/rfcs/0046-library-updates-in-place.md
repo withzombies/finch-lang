@@ -163,7 +163,7 @@ In `P = call(...)`, once every argument is evaluated, `P` gives up each collecti
 | --- | --- |
 | A plain local variable, or an element or entry in one | Always. No other code can read it |
 | A field of an object, or something inside, also a captured variable that changes | If the function is **quiet**, see below |
-| Under a lock, as the result of a closure | Always. Nobody else can hold the lock, and cancellation already waits |
+| Under a lock, as the result of a closure | If the function surely comes back: it does not wait and calls no closure, trait object or native function that could. Then cancellation waits for it, as for a change in the mutex. Otherwise a cancelled task could leave the mutex empty for the next one |
 
 **A function is quiet** if neither it nor anything it calls
 
@@ -367,7 +367,7 @@ Each step can land alone. The smallest useful one comes first.
 
 1. *Done.* **Ask precisely whether an object's end can be seen.** A named variable is treated as if every class had a `drop` method. The precise answer [exists since RFC 0027](../../crates/finch-mir/src/ir/release.rs) and is not used here. One line, and it repairs cause B for all classes without `drop` or `weak`. Go on if all drop tests stay as they are, and if `actor_withdraw`, `stream_drain` and `lent_recursion` turn out not to be slower because of it. (They only lose counts, seen in their intermediate code. Two of them run until a deadline, so their instructions say nothing.)
 2. *Done.* **The statement for an emptied field, its check in the verifier, and step A.** This repairs every form on a local variable, for items without `drop`, and `collections.Queue`.
-3. **Step B for local variables,** with their elements and entries. It adds items with `drop`, and makes `updating` in plain Finch possible. Needs question 154. Step 3 also covers a value under a lock.
+3. *Done.* **Step B for local variables,** with their elements and entries. It adds items with `drop`, and makes `updating` in plain Finch possible. Needs question 154. Step 3 also covers a value under a lock.
 4. **The lint and `testing.expectInPlace`.** After this the promise goes into the guide, and the list of exceptions under *Strings and collections* gets shorter.
 5. **Step B for fields of objects,** with quiet functions. Needs questions 155 and 158. The guide has a workaround until then: read the value, store an empty one, change it, store it.
 6. **Step C,** together with `Keyed` and `Indexed` of RFC 0044. Then `Deque`, `PriorityQueue`, `DefaultDict` and the ordered types can be plain Finch. Each has to pass the growth test. If one does not, it gets a native operation as RFC 0044 planned.

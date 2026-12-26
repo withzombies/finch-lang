@@ -1058,6 +1058,8 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
             finch_mir::MirConst::Bool(b) => {
                 LoweredValue::Scalar(fb.ins().iconst(types::I8, i64::from(*b)))
             }
+            // The passes answer this for a whole module. Nobody asked them.
+            finch_mir::MirConst::Returns(_) => LoweredValue::Scalar(fb.ins().iconst(types::I8, 0)),
             finch_mir::MirConst::Int { value, bits, .. } => {
                 let clif_ty = match bits {
                     8 => types::I8,

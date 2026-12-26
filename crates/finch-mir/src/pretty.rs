@@ -390,6 +390,7 @@ pub fn format_const(module: &MirModule, c: &MirConst) -> String {
         MirConst::NullPtr => "const null".to_owned(),
         MirConst::Made(by, _) => format!("const made by {by}"),
         MirConst::IsMade(by) => format!("const is made by {by}"),
+        MirConst::Returns(func) => format!("const {func} returns"),
         MirConst::PackedFiles(symbol) => format!("const files {symbol}"),
         MirConst::FnPtr(fid) => {
             if let Some(f) = module.function(*fid) {
@@ -580,6 +581,8 @@ pub fn format_statement(module: &MirModule, stmt: &Statement) -> String {
         StatementKind::ConsumeExitAction(id) => format!("ConsumeExitAction({id})"),
         StatementKind::SetCancelMask(masked) => format!("SetCancelMask({masked})"),
         StatementKind::SetKeyCallback(begins) => format!("SetKeyCallback({begins})"),
+        StatementKind::Vacated(place) => format!("Vacated({})", format_place(place)),
+        StatementKind::Filled(place) => format!("Filled({})", format_place(place)),
         StatementKind::StorageLive(local) => format!("StorageLive({local})"),
         StatementKind::StorageDead(local) => format!("StorageDead({local})"),
         StatementKind::PollCheck => "PollCheck".to_owned(),

@@ -323,9 +323,17 @@ pub enum StatementKind {
     ConsumeExitAction(ExitActionId),
     /// Toggle cancellation masking (`true` during mandatory cleanup / drains, `false` to restore).
     SetCancelMask(bool),
-    /// Begin (`true`) or end (`false`) the `==` or `hash` of a key. Only a
+    /// Begin (`true`) or end (`false`) code that has to come back: the `==` or
+    /// `hash` of a key, or a call while a mutex holds no value. Only a
     /// cancellation or a deadline from outside of it waits for the end.
     SetKeyCallback(bool),
+    /// Storage gave up the value that the next call replaces. From here on
+    /// nobody may read it until it is written again or marked as [`Self::Filled`].
+    /// Only the verifier looks at this. It is no read of the place.
+    Vacated(Place),
+    /// The value that replaces the one in this storage exists. Ends the effect
+    /// of [`Self::Vacated`] where writing one part reads the value around it.
+    Filled(Place),
     /// Mark the start of a local slot's storage lifetime.
     StorageLive(LocalId),
     /// Assert the end of a local slot's storage lifetime.
@@ -373,6 +381,8 @@ macro_rules! statement_visitors {
                 | Self::ConsumeExitAction(_)
                 | Self::SetCancelMask(_)
                 | Self::SetKeyCallback(_)
+                | Self::Vacated(_)
+                | Self::Filled(_)
                 | Self::StorageLive(_)
                 | Self::StorageDead(_)
                 | Self::PollCheck => {}

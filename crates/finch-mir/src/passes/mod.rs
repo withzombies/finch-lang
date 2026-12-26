@@ -2,7 +2,8 @@
 //!
 //! Check borrowed storage and publish actor fields before the ownership passes.
 //! First, [`tail_loop`] turns calls into loops and [`recursion`] prepares the
-//! functions that still call themselves to stop at their start.
+//! functions that still call themselves to stop at their start. [`returns`]
+//! answers which functions come back whatever happens.
 //! 1. [`cursor_sroa::run_cursor_sroa`] — scalar replacement of non-escaping
 //!    `Range` and `Array` cursors (before ARC expansion).
 //! 2. [`take`] — the last read of a field moves its collection out, so that
@@ -20,6 +21,7 @@ pub mod cursor_sroa;
 pub mod handoff;
 mod last_use;
 pub mod recursion;
+mod returns;
 pub mod tail_loop;
 mod take;
 
@@ -63,8 +65,8 @@ pub enum Borrow {
 pub struct PipelineOptions {
     /// Replace cursors that do not escape by plain locals.
     pub optimize: bool,
-    /// Which calls lend their arguments, and whether the last read of a field
-    /// moves its value.
+    /// Which calls lend their arguments. Without any, only the last read of a
+    /// field whose end can be seen moves its value.
     pub borrow: Borrow,
 }
 
@@ -146,6 +148,7 @@ pub fn run_module_passes(
     module.functions = functions;
     // Only calls that are still calls can make a function recursive.
     recursion::run_recursion_stops(module);
+    returns::run(module);
     let mut functions = std::mem::take(&mut module.functions);
     for func in &mut functions {
         stats.add(PipelineStats {
@@ -154,10 +157,18 @@ pub fn run_module_passes(
         });
     }
     let borrows = options.borrow == Borrow::All;
-    module.lends_receivers = borrows;
     module.visible_releases = Some(VisibleReleases::of(module, &functions));
+    // A program can see where an object with a `drop` method ends, so that is
+    // the same with every option.
+    module.lends_receivers = true;
+    let parts = if borrows {
+        take::Parts::All
+    } else {
+        take::Parts::WithVisibleEnd
+    };
+    stats.taken = take::run(module, &mut functions, parts);
+    module.lends_receivers = borrows;
     if borrows {
-        stats.taken = take::run(module, &mut functions);
         borrow::parameters(module, &mut functions, &mut stats.borrow);
     }
     let calls = CallConventions::of(&functions);

@@ -355,6 +355,13 @@ fn check_statement(
             }
             return;
         }
+        StatementKind::Vacated(place) | StatementKind::Filled(place) => {
+            if !can_vacate(module, func, place) {
+                let place = format_place(place);
+                report.invalid(format!("`{place}` cannot give up its value to a call"));
+            }
+            return;
+        }
         _ => return,
     };
     let promoted = matches!(value, Rvalue::Use(Operand::Move(source))
@@ -424,6 +431,21 @@ fn check_statement(
     }
 }
 
+/// A value that only this function can read: a part of a local, or what a mutex
+/// holds that the caller locked.
+fn can_vacate(module: &MirModule, func: &MirFunction, place: &Place) -> bool {
+    let root = Place::local(place.local);
+    match place.projections.as_slice() {
+        [Projection::ClassField(0)] => {
+            func.params.contains(&place.local)
+                && module
+                    .place_ty_ref(func, &root)
+                    .is_some_and(|ty| ty.is_storage(module))
+        }
+        _ => place.is_inline() && func.local_decl(place.local).is_some(),
+    }
+}
+
 /// Only code that names the local may be able to look at the part, and the
 /// value has to get a new owner at once.
 fn check_take(
@@ -433,7 +455,7 @@ fn check_take(
     from: &Place,
 ) -> Result<(), &'static str> {
     let owns = |local| func.owns_claim(module, local);
-    if from.is_local() || !from.is_inline() {
+    if from.is_local() || !from.is_held() {
         return Err("it is not a part that a local holds itself");
     }
     if !dest.whole().is_some_and(|to| to != from.local && owns(to)) {

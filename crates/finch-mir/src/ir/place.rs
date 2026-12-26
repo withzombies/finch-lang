@@ -65,6 +65,16 @@ impl Place {
             .all(|step| matches!(step, Projection::Field(_)))
     }
 
+    /// Whether the local itself holds this place, also as the payload of a case.
+    pub fn is_held(&self) -> bool {
+        self.projections.iter().all(|step| {
+            matches!(
+                step,
+                Projection::Field(_) | Projection::VariantPayload { .. }
+            )
+        })
+    }
+
     /// The part of the local up to the first step that leaves it. Reading this
     /// place reads that part.
     pub fn inline_part(&self) -> Self {
@@ -153,6 +163,10 @@ pub enum MirConst {
     Made(FuncId, MirType),
     /// Whether the constant that this function makes exists.
     IsMade(FuncId),
+    /// Whether this function comes back to its caller without waiting, however
+    /// its task is cancelled. Only the finished module can tell, so
+    /// `passes::returns` replaces the branch that asks.
+    Returns(FuncId),
     /// Null raw pointer / empty handle sentinel.
     NullPtr,
     /// Address of a direct MIR function.
@@ -191,7 +205,7 @@ impl MirConst {
     pub fn ty(&self) -> MirType {
         match self {
             Self::Void => MirType::Void,
-            Self::Bool(_) | Self::IsMade(_) => MirType::Bool,
+            Self::Bool(_) | Self::IsMade(_) | Self::Returns(_) => MirType::Bool,
             Self::Int { bits, signed, .. } => MirType::Int {
                 bits: *bits,
                 signed: *signed,

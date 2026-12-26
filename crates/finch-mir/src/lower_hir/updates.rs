@@ -33,7 +33,7 @@ impl FnLowerer<'_, '_> {
         Operand::move_local(self.apply_update(kind, old, &args, span))
     }
 
-    /// Save the receiver and then the operands. If the receiver is a plain
+    /// Save the receiver and then the operands. If the receiver is held by a
     /// local and no operand assigns one, the order cannot be observed. Read
     /// it last in that case, as in `x.removing(at: x.count - 1)`, so that this
     /// can be its last use and take its claim.
@@ -44,7 +44,7 @@ impl FnLowerer<'_, '_> {
         operands: &Operands<'_>,
         span: Span,
     ) -> Option<(LocalId, Vec<LocalId>)> {
-        let last = matches!(&receiver, Operand::Copy(place) if place.is_local())
+        let last = matches!(&receiver, Operand::Copy(place) if place.is_held())
             && !operands.assign_locals();
         if last {
             let args = self.save_operands(operands, span)?;

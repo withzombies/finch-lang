@@ -121,6 +121,8 @@ pub(crate) struct FnLowerer<'a, 'pkg> {
     pub(super) result_owners: Vec<Owner>,
     /// Parameters among `result_owners`.
     pub(super) held_values: Vec<LocalId>,
+    /// The storage that a call inside the next expression empties.
+    pub(super) hand: Option<super::handed::Hand>,
     /// What becomes of the value of the next block.
     pub(super) block_use: BlockUse,
     /// Mutexes held around the next closure, which replaces their values.
@@ -157,6 +159,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             declared_empty: HashSet::new(),
             result_owners: Vec::new(),
             held_values: Vec::new(),
+            hand: None,
             block_use: BlockUse::Value,
             held: None,
             watched: Vec::new(),

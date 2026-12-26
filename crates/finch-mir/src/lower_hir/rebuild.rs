@@ -122,6 +122,14 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         retired: &mut Retired,
     ) -> Option<Operand> {
         let step = self.steps(value);
+        // An update that starts at a variable is applied after everything else.
+        // Any other value comes from a call, which can take the old one over.
+        if step.origins.iter().all(|origin| origin.local.is_none())
+            && let Some(hand) = self.hand_for(target, place, value)
+        {
+            let new = self.lower_handing(hand, value);
+            return self.is_live().then_some(new);
+        }
         let owner = self.owner_to_clear(target, place, &step);
         if owner.is_none() && !matches!(step.work, Work::Parts { .. }) {
             let new = self.lower_expr(value);
@@ -171,6 +179,9 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             if !step.origins.is_empty() {
                 let owners = self.result_owners.clone();
                 return self.lower_steps(&step, &owners, self.held_values.clone());
+            }
+            if let Some(hand) = self.hand_under_lock(expr) {
+                return self.lower_handing(hand, expr);
             }
         }
         self.lower_expr(expr)
@@ -235,7 +246,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
 
     /// Whether a plain local still has a value after evaluating `value`. It
     /// might not if it was declared without one or moved away.
-    fn is_initialized(&self, id: SemaLocalId, value: &HirExpr) -> bool {
+    pub(super) fn is_initialized(&self, id: SemaLocalId, value: &HirExpr) -> bool {
         let can_be_empty = self.declared_empty.contains(&id)
             || self
                 .hir_locals_meta

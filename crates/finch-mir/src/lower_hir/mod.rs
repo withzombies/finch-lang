@@ -21,6 +21,7 @@ pub(crate) mod expr;
 mod floats;
 pub(crate) mod fn_lower;
 mod formatting;
+mod handed;
 mod harness;
 mod hashing;
 mod inline;

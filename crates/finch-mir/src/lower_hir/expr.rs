@@ -427,6 +427,20 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Some(Operand::copy_local(self.b.save(value, ty, expr.span)))
     }
 
+    /// A part of a local whose value is needed after `later` is evaluated. The
+    /// order cannot be observed, because nothing assigns a local meanwhile. If
+    /// this is the last read, it can move the part, as in
+    /// `self.items.appending(self.items.count)`.
+    fn read_after(&mut self, expr: &HirExpr, later: &[HirExpr]) -> Option<Operand> {
+        if later.is_empty() || later.iter().any(updates::assigns_locals) {
+            return None;
+        }
+        updates::source(expr).filter(|found| !found.path.is_empty())?;
+        let place = self.stored_place(expr)?;
+        let ty = self.lower_ty(&expr.ty);
+        (place.is_held() && ty.needs_arc(&self.ctx.module)).then_some(Operand::Copy(place))
+    }
+
     /// Freeze the current value before evaluating any later side effects.
     pub(super) fn save_expr(&mut self, expr: &HirExpr) -> Option<LocalId> {
         let value = self.lower_expr(expr);
@@ -1163,8 +1177,17 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         // Evaluate the receiver once before dispatch.
+        let reads_receiver_last = match target {
+            CallTarget::Direct { def_id, .. } => WellKnown::from_def_id(*def_id)
+                .is_none_or(|known| UpdateKind::of_method(known).is_some()),
+            CallTarget::TraitConformance { .. } => true,
+            _ => false,
+        };
         let eval_rec = receiver.and_then(|receiver| {
-            let value = self.eval_before(receiver, args)?;
+            let last = reads_receiver_last.then(|| self.read_after(receiver, args));
+            let value = last
+                .flatten()
+                .or_else(|| self.eval_before(receiver, args))?;
             Some((value, self.resolve_ty(&receiver.ty)))
         });
         if !self.is_live() {
@@ -1228,7 +1251,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let fid = self.ctx.request_function(*def_id, owner_ty, targs);
                 let ret_mty = self.lower_ty(ret_ty);
                 let dest = self.result_slot(ret_mty, Some("call_res"), span);
-                self.call_direct(fid, call_args, dest, span)
+                self.call_handing(MirCallee::Direct(fid), call_args, dest, ret_ty, span)
             }
 
             CallTarget::TraitConformance {
@@ -1295,7 +1318,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 ) {
                     let ret_mty = self.lower_ty(ret_ty);
                     let dest = self.result_slot(ret_mty, Some("trait_res"), span);
-                    self.call_direct(fid, call_args, dest, span)
+                    self.call_handing(MirCallee::Direct(fid), call_args, dest, ret_ty, span)
                 } else {
                     let method = self.ctx.package.def_name(*method_def);
                     let receiver = self.ctx.package.display_ty(&concrete_self);
@@ -1378,7 +1401,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 }
                 let ret_mty = self.lower_ty(ret_ty);
                 let dest = self.result_slot(ret_mty, Some("ind_res"), span);
-                let result = self.call_closure_into(callee_local, call_args, dest, span);
+                let callee = MirCallee::Closure(Place::local(callee_local));
+                let result = self.call_handing(callee, call_args, dest, ret_ty, span);
                 self.b.storage_dead(callee_local, span);
                 result
             }
@@ -1529,7 +1553,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         out: &mut Vec<Operand>,
     ) -> bool {
         for (i, arg) in args.iter().enumerate() {
-            let Some(value) = self.eval_before(arg, &args[i + 1..]) else {
+            let later = &args[i + 1..];
+            let read = self.read_after(arg, later);
+            let Some(value) = read.or_else(|| self.eval_before(arg, later)) else {
                 return false;
             };
             let value = match expected.next() {
@@ -1537,6 +1563,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 None => value,
             };
             out.push(value);
+        }
+        let span = args.last().map_or(Span::DUMMY, |arg| arg.span);
+        for value in out {
+            if let Operand::Copy(place) = &*value
+                && !place.is_local()
+                && place.is_held()
+                && let Some(ty) = self.ctx.module.place_ty(self.b.func(), place)
+            {
+                *value = Operand::move_local(self.b.save(value.clone(), ty, span));
+            }
         }
         true
     }
