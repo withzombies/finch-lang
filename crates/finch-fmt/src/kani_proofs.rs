@@ -106,43 +106,7 @@ fn any_bytes<const N: usize>() -> [u8; N] {
     out
 }
 
-const ALL_KEYWORDS: [Keyword; 35] = [
-    Keyword::Import,
-    Keyword::Pub,
-    Keyword::Func,
-    Keyword::Static,
-    Keyword::Init,
-    Keyword::Struct,
-    Keyword::Class,
-    Keyword::Enum,
-    Keyword::Case,
-    Keyword::Trait,
-    Keyword::Impl,
-    Keyword::For,
-    Keyword::Associatedtype,
-    Keyword::Typealias,
-    Keyword::Where,
-    Keyword::Let,
-    Keyword::Var,
-    Keyword::Weak,
-    Keyword::Return,
-    Keyword::If,
-    Keyword::Else,
-    Keyword::Guard,
-    Keyword::While,
-    Keyword::In,
-    Keyword::Match,
-    Keyword::Break,
-    Keyword::Continue,
-    Keyword::Par,
-    Keyword::SelfLower,
-    Keyword::SelfUpper,
-    Keyword::Any,
-    Keyword::True,
-    Keyword::False,
-    Keyword::Nil,
-    Keyword::Underscore,
-];
+const ALL_KEYWORDS: &[Keyword] = Keyword::ALL;
 
 fn reconstruct_scan(src: &str) -> (bool, bool) {
     let items = scan(src);

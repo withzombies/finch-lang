@@ -276,6 +276,32 @@ macro_rules! punctuation {
                     _ => None,
                 }
             }
+
+            /// Human-readable description for parser diagnostics.
+            ///
+            /// The match names every variant, so a new token kind cannot
+            /// compile without a description.
+            pub fn describe(&self) -> &'static str {
+                match self {
+                    $(Self::$name => PunctKind::$name.quoted(),)+
+                    Self::Kw(kw) => kw.as_str(),
+                    Self::Ident(_) => "identifier",
+                    Self::IntLit { .. } => "integer literal",
+                    Self::FloatLit { .. } => "float literal",
+                    Self::StringLit(_) | Self::StringStart => "string literal",
+                    Self::StringSegment(_) => "string segment",
+                    Self::FieldStart => "opening field brace",
+                    Self::FieldEnd => "closing field brace",
+                    Self::DimensionStart => "opening width or precision brace",
+                    Self::DimensionEnd => "closing width or precision brace",
+                    Self::FormatConversion(_) => "format conversion",
+                    Self::FormatAtom(_) => "format character",
+                    Self::StringEnd => "closing quote",
+                    Self::DocComment(_) => "doc comment",
+                    Self::VirtualSemi => "newline",
+                    Self::Eof => "end of file",
+                }
+            }
         }
     };
 }
@@ -337,35 +363,6 @@ punctuation! {
     RBracket = b']',
     LBrace = b'{',
     RBrace = b'}',
-}
-
-impl TokenKind {
-    /// Human-readable description for parser diagnostics.
-    pub fn describe(&self) -> &'static str {
-        if let Some(punct) = self.punct() {
-            return punct.quoted();
-        }
-        match self {
-            Self::Kw(kw) => kw.as_str(),
-            Self::Ident(_) => "identifier",
-            Self::IntLit { .. } => "integer literal",
-            Self::FloatLit { .. } => "float literal",
-            Self::StringLit(_) | Self::StringStart => "string literal",
-            Self::StringSegment(_) => "string segment",
-            Self::FieldStart => "opening field brace",
-            Self::FieldEnd => "closing field brace",
-            Self::DimensionStart => "opening width or precision brace",
-            Self::DimensionEnd => "closing width or precision brace",
-            Self::FormatConversion(_) => "format conversion",
-            Self::FormatAtom(_) => "format character",
-            Self::StringEnd => "closing quote",
-            Self::DocComment(_) => "doc comment",
-            Self::VirtualSemi => "newline",
-            Self::Eof => "end of file",
-            // Operators and punctuation returned above.
-            _ => "",
-        }
-    }
 }
 
 /// A single lexed token with byte span and leading whitespace/newline metadata.
