@@ -2,6 +2,7 @@
 //! `where`-clause equivalence groups, and bounded cached projection normalization.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
@@ -31,9 +32,31 @@ pub struct WhereEnv {
     class_bounds: HashMap<usize, HashSet<DefId>>,
     /// Memoized concrete projection resolutions.
     proj_cache: HashMap<(Ty, DefId, String), Ty>,
+    /// How many implementations wait for the answer to one of their conditions.
+    searches: Cell<usize>,
+}
+
+/// The conditions of nested types end long before this.
+const MAX_SEARCHES: usize = 128;
+
+pub(crate) struct Search<'a>(&'a Cell<usize>);
+
+impl Drop for Search<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
 }
 
 impl WhereEnv {
+    /// `None` if too many searches for an implementation are open.
+    pub(crate) fn enter_search(&self) -> Option<Search<'_>> {
+        let open = self.searches.get();
+        (open < MAX_SEARCHES).then(|| {
+            self.searches.set(open + 1);
+            Search(&self.searches)
+        })
+    }
+
     /// Inference, ownership, and capture checks must all see the same
     /// enclosing bounds. In particular an associated type equality on an
     /// impl is available when checking every method body in that impl.

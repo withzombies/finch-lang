@@ -913,7 +913,16 @@ impl<'src> Parser<'src> {
         let name = self.expect_name(bag);
         let generics = self.parse_optional_generics(bag);
         let supertraits = self.parse_optional_bounds(bag);
-        let where_clause = self.parse_optional_where_clause(bag);
+        if let Some(clause) = self.parse_optional_where_clause(bag) {
+            bag.emit(
+                Diagnostic::error("a trait cannot have a `where` clause")
+                    .with_code("E0130")
+                    .with_primary_label(clause.span, "remove this")
+                    .with_help(
+                        "write the condition after each method that needs it, as in `func has(_ item: Self.Item) -> Bool where Self.Item: Equatable`",
+                    ),
+            );
+        }
 
         let mut assoc_types = Vec::new();
         let mut methods = Vec::new();
@@ -992,7 +1001,6 @@ impl<'src> Parser<'src> {
             name,
             generics,
             supertraits,
-            where_clause,
             assoc_types,
             methods,
             span: start.merge_or_self(end),

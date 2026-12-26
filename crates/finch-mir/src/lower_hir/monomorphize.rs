@@ -729,7 +729,11 @@ impl<'pkg> LowerCtx<'pkg> {
         {
             return None;
         }
-        if matches!(concrete_self, Ty::Existential { .. }) {
+        // The table of a box has the methods of its own bounds. Any other
+        // trait has an implementation for the box, as for other types.
+        if let Ty::Existential { traits, .. } = concrete_self
+            && self.witness_bounds(traits).contains(&trait_def)
+        {
             return self.request_witness_adapter(concrete_self, trait_def, method_def);
         }
         let witness = match selected {

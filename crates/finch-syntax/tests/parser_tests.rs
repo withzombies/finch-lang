@@ -1640,6 +1640,39 @@ fn a_function_type_takes_a_bound_after_its_parentheses() {
             && matches!(&ret.kind, TypeKind::Existential(b) if b.len() == 2)));
 }
 
+#[test]
+fn a_trait_has_no_where_clause() {
+    let src = "trait Cmp: Src where Self.Item: Equatable { func e(_ x: Self.Item) -> Bool }";
+    let bag = parse_err(src);
+    let [error] = bag.diagnostics() else {
+        panic!("{:#?}", bag.diagnostics());
+    };
+    assert_eq!(error.code.map(|c| c.0), Some("E0130"));
+    let marked = &src[error.labels[0].span.range()];
+    assert_eq!(marked, "where Self.Item: Equatable");
+    assert!(error.suggestions[0].message.contains("after each method"));
+}
+
+#[test]
+fn a_property_of_a_trait_is_a_requirement_or_a_default() {
+    let ast = parse_ok(
+        "trait Sized { var count: Int
+    pub var isEmpty: Bool { self.count == 0 }
+    var name: String; func f() }
+impl Sized for Shelf { var count: Int { 1 } }",
+    );
+    let DeclKind::Trait(t) = &ast.decls[0].kind else {
+        panic!("expected Trait");
+    };
+    let shape = t.methods.iter().map(|m| (m.is_property, m.body.is_some()));
+    let expected = [(true, false), (true, true), (true, false), (false, false)];
+    assert_eq!(shape.collect::<Vec<_>>(), expected);
+    let DeclKind::Impl(imp) = &ast.decls[1].kind else {
+        panic!("expected Impl");
+    };
+    assert!(matches!(&imp.items[0], ImplItem::Method(m) if m.is_property));
+}
+
 /// The marked text and the help of each error for a local declaration.
 fn local_declarations(src: &str) -> Vec<(String, String)> {
     let bag = parse_err(src);

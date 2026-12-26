@@ -107,9 +107,6 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
             for b in &t.supertraits {
                 walk_trait_bound(v, b);
             }
-            if let Some(wc) = &t.where_clause {
-                walk_where_clause(v, wc);
-            }
             for assoc in &t.assoc_types {
                 for b in &assoc.bounds {
                     walk_trait_bound(v, b);

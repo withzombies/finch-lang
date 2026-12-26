@@ -237,7 +237,6 @@ pub struct TraitDecl {
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub supertraits: Vec<TraitBound>,
-    pub where_clause: Option<WhereClause>,
     pub assoc_types: Vec<AssocTypeDecl>,
     pub methods: Vec<FuncDecl>,
     pub span: Span,

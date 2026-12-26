@@ -69,6 +69,50 @@ pub(super) fn check_supertrait_cycles(ctx: &SemaContext, bag: &mut DiagnosticBag
     }
 }
 
+/// `impl<T: B> A for T` and `impl<T: A> B for T` need each other, so no type
+/// can have either. A search for an implementation would not end.
+pub(super) fn check_blanket_cycles(ctx: &SemaContext, bag: &mut DiagnosticBag) {
+    let mut needs: BTreeMap<DefId, (Vec<DefId>, Span)> = BTreeMap::new();
+    for info in ctx.impls.values() {
+        let (Some(trait_def), Ty::Param { id, .. }) = (info.trait_def, &info.target_ty) else {
+            continue;
+        };
+        // A `where` clause can only ask for a trait of an associated type.
+        // That is another type and can end the search.
+        let own = info.generics.iter().filter(|param| param.id == *id);
+        let entry = needs.entry(trait_def).or_insert((vec![], info.span));
+        entry
+            .0
+            .extend(own.flat_map(|param| param.bounds.iter().copied()));
+        entry.1 = entry.1.min(info.span);
+    }
+    let graph = crate::graph::Dependencies::build(needs.keys().copied(), |id| {
+        let bounds = needs.get(&id).into_iter().flat_map(|(bounds, _)| bounds);
+        bounds.copied().filter(|bound| needs.contains_key(bound))
+    });
+    for cycle in graph.cycles {
+        let names: Vec<_> = cycle.iter().map(|id| ctx.def_name(*id)).collect();
+        let Some((_, span)) = cycle.first().and_then(|id| needs.get(id)) else {
+            continue;
+        };
+        let message = match &names[..] {
+            [only] => format!("this implementation of `{only}` needs `{only}` itself"),
+            names => format!(
+                "the implementations of `{}` for every type need each other",
+                names.join("` and `")
+            ),
+        };
+        let mut error = Diagnostic::error(message)
+            .with_code("E0376")
+            .with_primary_label(*span, "so no type can use it")
+            .with_help("implement one of the traits for the types that have it");
+        for id in &cycle[1..] {
+            error = error.with_secondary_label(needs[id].1, "also part of this cycle");
+        }
+        bag.emit(error);
+    }
+}
+
 pub(super) fn collect_type_alias(
     ctx: &mut SemaContext,
     mid: ModuleId,

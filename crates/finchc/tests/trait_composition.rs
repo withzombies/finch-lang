@@ -387,3 +387,41 @@ func main() {
          h=2+ 2false 2+\noak\n4 z\n41\n3\n"
     );
 }
+
+/// An erased value has the methods of an implementation for every `T: A`, and
+/// of one for `any A`. The box is the receiver.
+#[test]
+fn a_blanket_covers_an_erased_value() {
+    let shown = output(
+        r#"
+trait A { func a() -> Int }
+trait B { func b() -> Int }
+trait AB: A & B { func ab() -> Int { self.a() * 10 + self.b() } }
+impl<T: A & B> AB for T {}
+trait Shown { func shown() -> String { "default" }
+    var size: Int { 0 } }
+impl Shown for any A { func shown() -> String { f"any {self.a()}" }
+    var size: Int { self.a() + 1 } }
+trait Paired { func pair() -> String }
+impl<T: A> Paired for T { func pair() -> String { f"<{self.a()}>" } }
+
+struct S { let n: Int }
+impl A for S { func a() -> Int { self.n } }
+impl B for S { func b() -> Int { 2 } }
+
+func lower<T: AB>(_ t: T) -> Int { t.ab() }
+func shown<T: Shown>(_ t: T) -> String { f"{t.shown()} {t.size}" }
+
+func main() {
+    let both: any A & B = S(n: 1)
+    print(f"{both.ab()} {lower(both)} {both.pair()}")
+    let one: any A = both
+    print(f"{one.shown()} {one.size} {shown(one)} {one.pair()}")
+    print([one, S(n: 7)].map { item in item.pair() }.join(" "))
+    let boxed: any AB = both
+    print(f"{boxed.ab()} {boxed.a()}")
+}
+"#,
+    );
+    assert_eq!(shown, "12 12 <1>\nany 1 2 any 1 2 <1>\n<1> <7>\n12 1\n");
+}

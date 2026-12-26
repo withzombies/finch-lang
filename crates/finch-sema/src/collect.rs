@@ -1304,6 +1304,7 @@ pub fn collect_package<'src>(
         }
     }
 
+    check_blanket_cycles(ctx, bag);
     ctx.separate_test_names();
 
     // Pass 5: Validate `weak var` field types (must be optional class references)

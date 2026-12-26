@@ -5,7 +5,7 @@ use super::{CallContext, FnChecker, OptionalMember, ast};
 use crate::collect::{FuncSig, SemaContext};
 use crate::hints::{self, WithHint};
 use crate::hir::{HirExpr, HirExprKind, bind_generics};
-use crate::traits::{check_existential_object_safety, satisfies_trait};
+use crate::traits::{TraitMethod, check_existential_object_safety, satisfies_trait};
 use crate::{CallableKey, DefId, Diagnostic, ModuleId, Span, Ty, WellKnown};
 
 /// A builtin's index is local to its receiver type. Its source name is
@@ -151,6 +151,12 @@ impl Property {
     }
 }
 
+/// Whether the box of `ty` selects the method. An implementation for `any A`
+/// or for every `T: A` also has methods for a box. They get the box itself.
+pub(super) fn is_erased(hit: &TraitMethod, ty: &Ty) -> bool {
+    hit.conformance.is_none() && matches!(ty, Ty::Existential { .. })
+}
+
 impl FnChecker<'_> {
     pub(super) fn optional_receiver(
         &mut self,
@@ -277,25 +283,18 @@ impl FnChecker<'_> {
         Some(property)
     }
 
-    /// Reads a property that a trait of the receiver declares. It is a method
-    /// without parameters. `Err` says that the error is reported.
+    /// The property `field` that a trait of the receiver declares. It is a
+    /// method without parameters. `Err` says that the error is reported.
     pub(super) fn trait_property(
         &mut self,
-        rec: HirExpr,
         ty: &Ty,
         field: &ast::Ident,
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> Result<HirExpr, Option<HirExpr>> {
+    ) -> Result<Option<TraitMethod>, ()> {
         let accept = |sig: &FuncSig| sig.callable_key.is_property.then(Vec::new);
         let key = CallableKey::property(&field.name);
-        let hit = match self.select_trait_member(ty, &key, accept, false, field.span) {
-            Ok(Some(hit)) => hit,
-            Ok(None) => return Err(Some(rec)),
-            Err(()) => return Err(None),
-        };
-        let erased = matches!(ty, Ty::Existential { .. });
-        if erased
+        let hit = self.select_trait_member(ty, &key, accept, false, field.span)?;
+        if let Some(hit) = &hit
+            && is_erased(hit, ty)
             && !check_existential_object_safety(
                 &self.ctx.funcs[&hit.method],
                 &self.ctx.def_name(hit.trait_def),
@@ -303,9 +302,20 @@ impl FnChecker<'_> {
                 self.bag,
             )
         {
-            return Err(None);
+            return Err(());
         }
-        Ok(self.check_trait_method_call(
+        Ok(hit)
+    }
+
+    pub(super) fn read_trait_property(
+        &mut self,
+        rec: HirExpr,
+        ty: &Ty,
+        hit: &TraitMethod,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> HirExpr {
+        self.check_trait_method_call(
             Some(rec),
             ty,
             hit.conformance,
@@ -315,9 +325,9 @@ impl FnChecker<'_> {
             &[],
             &hit.mapping,
             CallContext::Direct(expected),
-            erased,
+            is_erased(hit, ty),
             span,
-        ))
+        )
     }
 
     pub(super) fn check_property(
@@ -368,12 +378,12 @@ impl FnChecker<'_> {
                 }
             }
         }
-        let rec = match self.trait_property(rec, &rec_ty, field, expected, span) {
-            Ok(value) => return value,
-            Err(Some(rec)) => rec,
-            Err(None) => return HirExpr::error(span),
-        };
-        if !rec.ty.is_error() && !rec_ty.is_error() {
+        match self.trait_property(&rec_ty, field) {
+            Ok(Some(hit)) => return self.read_trait_property(rec, &rec_ty, &hit, expected, span),
+            Ok(None) => {}
+            Err(()) => return HirExpr::error(span),
+        }
+        if !rec_ty.is_error() {
             self.bag.emit(
                 Diagnostic::error(format!(
                     "value of type `{}` has no member `{name}`",

@@ -97,7 +97,7 @@ impl<'pkg> LowerCtx<'pkg> {
         active: &mut HashSet<Ty>,
     ) -> Option<Ty> {
         let binding = |protocol| {
-            let (conf, subst) = self.find_conformance(base, protocol)?;
+            let (conf, subst) = self.match_conformance(base, protocol)?;
             Some(
                 conf.assoc_bindings
                     .get(name)?

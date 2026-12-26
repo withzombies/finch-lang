@@ -275,7 +275,7 @@ impl FnChecker<'_> {
         // method. Try it before reporting an argument mismatch.
         match self.select_trait_method(&rec_ty, &method.name, arg_labels, args, false, span) {
             Ok(Some(hit)) => {
-                let is_existential = matches!(rec_ty, Ty::Existential { .. });
+                let is_existential = properties::is_erased(&hit, &rec_ty);
                 if is_existential
                     && let Some(sig) = self.ctx.funcs.get(&hit.method)
                     && !check_existential_object_safety(
@@ -513,11 +513,18 @@ impl FnChecker<'_> {
             let field = property.read(hrec, method, method.span);
             return self.check_indirect_call(field, type_args.len(), args, arg_labels, span);
         }
-        let hrec = match self.trait_property(hrec, &rec_ty, method, None, method.span) {
-            Ok(field) if matches!(field.ty, Ty::Fn { .. }) => {
-                return self.check_indirect_call(field, type_args.len(), args, arg_labels, span);
-            }
-            Ok(field) => {
+        match self.trait_property(&rec_ty, method) {
+            Ok(Some(hit)) => {
+                let field = self.read_trait_property(hrec, &rec_ty, &hit, None, method.span);
+                if matches!(field.ty, Ty::Fn { .. }) {
+                    return self.check_indirect_call(
+                        field,
+                        type_args.len(),
+                        args,
+                        arg_labels,
+                        span,
+                    );
+                }
                 if !field.ty.is_error() {
                     self.bag.emit(
                         Diagnostic::error(format!(
@@ -531,9 +538,9 @@ impl FnChecker<'_> {
                 }
                 return HirExpr::error(span);
             }
-            Err(Some(hrec)) => hrec,
-            Err(None) => return HirExpr::error(span),
-        };
+            Ok(None) => {}
+            Err(()) => return HirExpr::error(span),
+        }
 
         // 9. Check if `receiver` is `any Trait` calling a non-object-safe method (like `any Cursor.next()` or `any Decode.decode`)!
         if let Ty::Existential { traits, .. } = &rec_ty {

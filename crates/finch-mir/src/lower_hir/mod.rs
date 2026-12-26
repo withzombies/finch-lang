@@ -315,9 +315,24 @@ impl<'pkg> LowerCtx<'pkg> {
         })
     }
 
-    /// Sema rejects overlaps. Reuse its structural matcher so repeated
-    /// parameters agree and projections can use the same substitution.
+    /// The implementation whose head and conditions fit. A type can have a
+    /// built-in one while a declared one for every `T: A` does not apply.
     fn find_conformance(
+        &self,
+        concrete_ty: &Ty,
+        trait_def: DefId,
+    ) -> Option<(&'pkg HirConformance, HashMap<TypeParamId, Ty>)> {
+        let (conf, subst) = self.match_conformance(concrete_ty, trait_def)?;
+        let unconditional = conf.where_predicates.is_empty()
+            && conf.generics.iter().all(|param| param.bounds.is_empty());
+        (unconditional || self.implicit_conformance(concrete_ty, trait_def).is_some())
+            .then_some((conf, subst))
+    }
+
+    /// Sema rejects overlaps, so at most one head fits. Reuse its structural
+    /// matcher so repeated parameters agree. An associated type is read
+    /// without the conditions, because a condition can name that type.
+    fn match_conformance(
         &self,
         concrete_ty: &Ty,
         trait_def: DefId,

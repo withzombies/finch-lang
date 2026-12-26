@@ -514,6 +514,9 @@ fn applicable_substitution(
     receiver: &Ty,
     env: &WhereEnv,
 ) -> Option<HashMap<TypeParamId, Ty>> {
+    // A condition can ask for the same trait of another type. If that has no
+    // end, the implementation does not apply.
+    let _search = env.enter_search()?;
     match_applicable_conformance(
         conf,
         receiver,

@@ -586,6 +586,41 @@ func main() {
 }
 ```
 
+An `impl` can also cover every type with a bound, and `any` values with it:
+
+```finch
+trait Named { func name() -> String }
+trait Greeter { func greet() -> String }
+impl<T: Named> Greeter for T { func greet() -> String { f"Hello {self.name()}" } }
+
+struct Guest {}
+impl Named for Guest { func name() -> String { "Ada" } }
+
+func main() {
+    let guest: any Named = Guest()
+    assert(guest.greet() == "Hello Ada")
+}
+```
+
+**Reject** two of them that need each other. No type could have either trait,
+so `E0376` names both:
+
+```finch,compile_fail
+trait Named { func name() -> String }
+trait Titled { func title() -> String }
+impl<T: Titled> Named for T { func name() -> String { self.title() } }
+impl<T: Named> Titled for T { func title() -> String { self.name() } }
+```
+
+A condition belongs to an `impl` or to a method. **Reject** one after the
+name of a trait (`E0130`):
+
+```finch,compile_fail
+trait Source { associatedtype Item
+    func next() -> Self.Item }
+trait Search: Source where Self.Item: Equatable { func has(_ item: Self.Item) -> Bool }
+```
+
 ## Coherence, one-field wrappers, and `typealias`
 
 A module may implement a local trait for any type, or implement a foreign trait for a **local** type (avoiding conflicting orphan implementations across packages).

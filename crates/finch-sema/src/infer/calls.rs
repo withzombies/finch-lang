@@ -1186,15 +1186,14 @@ impl FnChecker<'_> {
         if let Ty::Existential { traits, is_send } = &ne {
             // Narrowing an existing box projects its witness table. It does
             // not require the erased type itself to implement Self methods.
-            let all_traits = match &na {
-                Ty::Existential { traits: held, .. } => {
-                    let available = crate::traits::erased_bounds(self.ctx, held);
-                    traits.iter().all(|t| available.contains(t))
-                }
-                _ => traits
-                    .iter()
-                    .all(|&t| satisfies_trait(self.ctx, &na, t, &self.where_env)),
+            // For any other trait the box needs an implementation, as a value.
+            let held = match &na {
+                Ty::Existential { traits, .. } => crate::traits::erased_bounds(self.ctx, traits),
+                _ => vec![],
             };
+            let all_traits = traits
+                .iter()
+                .all(|&t| held.contains(&t) || satisfies_trait(self.ctx, &na, t, &self.where_env));
             let send_ok = !*is_send
                 || satisfies_trait(self.ctx, &na, WellKnown::Send.def_id(), &self.where_env);
             if all_traits && send_ok {
