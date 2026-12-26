@@ -1,5 +1,6 @@
 use finch_abi::SupportedTarget;
 
+use super::explicit::ExplicitInventory;
 use super::*;
 use crate::error::BindgenError;
 use crate::manifest::FinchManifest;
@@ -247,7 +248,7 @@ fn a_constant_method_can_name_its_calling_convention() {
 }
 
 #[test]
-fn explicit_inventory_and_api_snapshot_diff_work() {
+fn an_explicit_inventory_resolves_like_a_scanned_crate() {
     let inv_v1 = ExplicitInventory::from_toml_str(
         r#"
 crate_name = "stats"
@@ -299,21 +300,33 @@ exports = "*"
     let r1 = resolve_exports("stats", &m.rust["stats"], &inv_v1).unwrap();
     let r2 = resolve_exports("stats", &m.rust["stats"], &inv_v2).unwrap();
 
-    let s1 = ApiSnapshot::from_resolved(&r1);
-    let s2 = ApiSnapshot::from_resolved(&r2);
-
-    let serialized = s1.to_toml_string().unwrap();
-    let roundtrip = ApiSnapshot::from_toml_str(&serialized).unwrap();
-    assert_eq!(s1, roundtrip);
-
-    let diff = s1.diff(&s2);
-    assert!(!diff.is_empty());
-    assert_eq!(diff.added_functions.len(), 1);
-    assert_eq!(diff.added_functions[0].0, "median");
-    assert_eq!(diff.removed_functions.len(), 1);
-    assert_eq!(diff.removed_functions[0].0, "count");
-    assert_eq!(diff.changed_functions.len(), 1);
-    assert_eq!(diff.changed_functions[0].0, "mean");
+    let exports = |resolved: &ResolvedExports| -> Vec<(String, RustType)> {
+        resolved
+            .exported_functions
+            .iter()
+            .map(|f| (f.rust_path.clone(), f.return_type.clone()))
+            .collect()
+    };
+    let optional = RustType::Option(Box::new(RustType::F64));
+    assert_eq!(r1.crate_version.as_deref(), Some("0.1.0"));
+    assert_eq!(
+        exports(&r1),
+        [
+            ("count".to_string(), RustType::I64),
+            ("mean".to_string(), RustType::F64),
+        ]
+    );
+    assert_eq!(
+        exports(&r2),
+        [
+            ("mean".to_string(), optional.clone()),
+            ("median".to_string(), optional),
+        ]
+    );
+    assert_eq!(
+        r2.exported_functions[0].params[0].ty,
+        RustType::ByteSliceRef
+    );
 }
 
 #[test]

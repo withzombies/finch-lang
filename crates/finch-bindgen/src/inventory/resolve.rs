@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::{BindgenError, UnsupportedItemInfo};
 use crate::manifest::{AsyncRuntime, ExportPolicy, RustPackageConfig};
 
-use super::explicit::CrateInventory;
-use super::types::{OpaqueTypeKind, RustFunctionItem, RustTypeItem};
+use super::types::{CrateInventory, OpaqueTypeKind, RustFunctionItem, RustTypeItem};
 
 /// Resolved binding surface after applying [`ExportPolicy`] to a [`CrateInventory`].
 #[derive(Debug, Clone, PartialEq, Eq)]

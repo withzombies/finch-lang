@@ -24,12 +24,8 @@ pub(crate) fn signature(function: &ExportedFunctionSummary) -> RustFunctionAbi {
     let base = usize::from(function.receiver_ownership.is_some());
     for (index, param) in function.params.iter().enumerate() {
         match param.ownership {
-            Param::ConsumedHandle | Param::OptionalConsumedHandle => {
-                call.consumed.push(base + index)
-            }
-            Param::BorrowedHandleMut | Param::OptionalBorrowedHandleMut => {
-                call.exclusive.push(base + index)
-            }
+            Param::ConsumedHandle => call.consumed.push(base + index),
+            Param::BorrowedHandleMut => call.exclusive.push(base + index),
             _ => {}
         }
         let leaf = if let FinchType::Optional(inner) = &param.finch_type {

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::rust_lock::metadata;
-use crate::shim_gen::dependency_fields;
+use crate::shim_gen::{TARGET_IDENT, dependency_fields};
 use crate::{BindgenError, RustPackageConfig, ShimGenOptions, SupportedTarget};
 
 pub(crate) struct ResolvedCrate {
@@ -52,7 +52,7 @@ impl Metadata {
     fn selected(self) -> Option<ResolvedCrate> {
         let graph = self.resolve;
         let root = graph.nodes.iter().find(|n| n.id == graph.root)?;
-        let id = &root.deps.iter().find(|d| d.name == "finch_target")?.pkg;
+        let id = &root.deps.iter().find(|d| d.name == TARGET_IDENT)?.pkg;
         let package = self.packages.into_iter().find(|p| p.id == *id)?;
         let selected = graph.nodes.into_iter().find(|n| n.id == package.id)?;
         Some(ResolvedCrate {
@@ -92,7 +92,7 @@ publish = false
 path = "lib.rs"
 
 [dependencies]
-finch_target = {{ {dependency} }}
+{TARGET_IDENT} = {{ {dependency} }}
 "#
     );
     std::fs::write(&manifest, contents)

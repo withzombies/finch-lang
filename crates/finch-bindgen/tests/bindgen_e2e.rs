@@ -10,22 +10,36 @@
 )]
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-use finch_abi::{ABI_VERSION, SupportedTarget};
+use finch_abi::ABI_VERSION;
 use finch_bindgen::{
-    ApiSnapshot, BindgenError, ExecutionMode, ExportPolicy, ExtractContext, FinchManifest,
-    FinchType, ShimGenOptions, generate_manifest_bindings, generate_package_binding_from_dir,
-    parse_rust_source, resolve_exports,
+    BindgenError, BindingPackageSummary, ExecutionMode, ExportedFunctionSummary, ExtractContext,
+    FinchManifest, FinchType, GeneratedPackageBinding, ShimGenOptions,
+    generate_package_binding_from_dir, parse_rust_source, resolve_exports,
 };
 use tempfile::TempDir;
 
-fn workspace_finch_abi_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/ dir")
-        .join("finch-abi")
+/// Bind `[rust.<package>]` of the manifest the way a build does.
+fn bind(manifest_path: &Path, package: &str) -> Result<GeneratedPackageBinding, BindgenError> {
+    let (manifest, target) = FinchManifest::from_path(manifest_path, Some("aarch64-apple-darwin"))?;
+    let options = ShimGenOptions {
+        manifest_dir: manifest_path.parent().map(Path::to_path_buf),
+        ..Default::default()
+    };
+    generate_package_binding_from_dir(package, &manifest.rust[package], target, &options)
+}
+
+fn function<'a>(
+    summary: &'a BindingPackageSummary,
+    owner: Option<&str>,
+    name: &str,
+) -> Option<&'a ExportedFunctionSummary> {
+    summary
+        .functions
+        .iter()
+        .find(|f| f.owner_type.as_deref() == owner && f.finch_name == name)
 }
 
 fn write_rust_crate(dir: &Path, name: &str, lib_rs: &str, extra_files: &[(&str, &str)]) {
@@ -92,32 +106,20 @@ exports = ["add_ints"]
     )
     .unwrap();
 
-    let selected_bindings = generate_manifest_bindings(
-        &selected_toml_path,
-        Some("aarch64-apple-darwin"),
-        Some(&workspace_finch_abi_path()),
-    )
-    .expect("selected export should succeed");
-    let selected = &selected_bindings["math"];
+    let selected = bind(&selected_toml_path, "math").expect("selected export should succeed");
 
     assert_eq!(selected.summary.functions.len(), 1);
-    assert!(
-        selected
-            .summary
-            .lookup_function(None, "addInts", &[None, None])
-            .is_some()
-    );
+    let add = function(&selected.summary, None, "addInts").expect("addInts is exported");
+    assert!(add.params.iter().all(|p| p.external_label.is_none()));
+    assert_eq!(add.params.len(), 2);
     // Calling the unselected function must fail type-checking before linking and
     // expose a lookup hint pointing to `finch.toml`.
-    assert!(
-        selected
-            .summary
-            .lookup_function(None, "multiplyInts", &[None, None])
-            .is_none()
-    );
+    assert!(function(&selected.summary, None, "multiplyInts").is_none());
     let hint = selected
         .summary
-        .lookup_unselected_hint(None, "multiplyInts")
+        .unselected_hints
+        .iter()
+        .find(|h| h.owner_type.is_none() && h.finch_name == "multiplyInts")
         .expect("unselected hint should exist for multiplyInts");
     assert_eq!(hint.rust_path, "multiply_ints");
     assert_eq!(
@@ -145,13 +147,8 @@ exports = "*"
     )
     .unwrap();
 
-    let whole_bindings = generate_manifest_bindings(
-        &whole_toml_path,
-        Some("aarch64-apple-darwin"),
-        Some(&workspace_finch_abi_path()),
-    )
-    .expect("whole-crate export should succeed for two concrete functions");
-    let whole = &whole_bindings["math"];
+    let whole = bind(&whole_toml_path, "math")
+        .expect("whole-crate export should succeed for two concrete functions");
     assert_eq!(whole.summary.functions.len(), 2);
     assert!(whole.summary.unselected_hints.is_empty());
 
@@ -174,12 +171,8 @@ exports = "*"
     write_rust_crate(&math_dir, "math_rs", &with_generic_src, &[]);
 
     // Whole-crate `exports = "*"` MUST reject and explicitly name `parse`!
-    let whole_err = generate_manifest_bindings(
-        &whole_toml_path,
-        Some("aarch64-apple-darwin"),
-        Some(&workspace_finch_abi_path()),
-    )
-    .expect_err("whole-crate export must reject unsupported generic `parse<T>`");
+    let whole_err = bind(&whole_toml_path, "math")
+        .expect_err("whole-crate export must reject unsupported generic `parse<T>`");
     match &whole_err {
         BindgenError::UnsupportedWholeCrateItems { package, items } => {
             assert_eq!(package, "math");
@@ -195,14 +188,10 @@ exports = "*"
     assert!(diag.notes.iter().any(|n| n.contains("parse")));
 
     // Selected `exports = ["add_ints"]` MUST remain completely unchanged (same fingerprint)!
-    let selected_after = generate_manifest_bindings(
-        &selected_toml_path,
-        Some("aarch64-apple-darwin"),
-        Some(&workspace_finch_abi_path()),
-    )
-    .expect("selected export must ignore unreferenced generic `parse<T>`");
+    let selected_after = bind(&selected_toml_path, "math")
+        .expect("selected export must ignore unreferenced generic `parse<T>`");
     assert_eq!(
-        selected.summary.fingerprint, selected_after["math"].summary.fingerprint,
+        selected.summary.fingerprint, selected_after.summary.fingerprint,
         "selected interface fingerprint must remain invariant when an unrelated generic item is added"
     );
 }
@@ -344,20 +333,12 @@ send_types = ["Matcher", "MatchError"]
     )
     .unwrap();
 
-    let bindings = generate_manifest_bindings(
-        &finch_toml_path,
-        Some("aarch64-apple-darwin"),
-        Some(&workspace_finch_abi_path()),
-    )
-    .expect("full binding generation should succeed");
-    let binding = &bindings["textkit"];
+    let binding =
+        bind(&finch_toml_path, "textkit").expect("full binding generation should succeed");
 
     // Verify summary metadata contracts.
     assert_eq!(binding.summary.abi_version, ABI_VERSION);
-    let slow = binding
-        .summary
-        .lookup_function(None, "slowLookup", &[None])
-        .expect("slowLookup exported");
+    let slow = function(&binding.summary, None, "slowLookup").expect("slowLookup exported");
     assert_eq!(slow.execution_mode, ExecutionMode::Blocking);
     assert_eq!(
         slow.return_type,
@@ -396,15 +377,14 @@ send_types = ["Matcher", "MatchError"]
     );
 
     // Unselected method on pulled-in opaque type `Matcher` is NOT exported, and has a hint.
-    assert!(
-        binding
-            .summary
-            .lookup_function(Some("Matcher"), "unselectedDebugLen", &[])
-            .is_none()
-    );
+    assert!(function(&binding.summary, Some("Matcher"), "unselectedDebugLen").is_none());
     let hint = binding
         .summary
-        .lookup_unselected_hint(Some("Matcher"), "unselectedDebugLen")
+        .unselected_hints
+        .iter()
+        .find(|h| {
+            h.owner_type.as_deref() == Some("Matcher") && h.finch_name == "unselectedDebugLen"
+        })
         .expect("hint for unselected method on Matcher");
     assert_eq!(
         hint.suggestion,
@@ -520,10 +500,9 @@ mod generated_shim_runtime_tests {
 
             // Drop once through `TypeDesc::drop_hook` (simulating Finch final ARC release).
             let before = __finch_rust_textkit_drop_count_snapshot();
+            use __finch_desc_abi::{FLAG_HAS_DROP, FLAG_IS_CLASS, FLAG_SHAREABLE};
             let desc = __finch_rust_textkit_Matcher_type_desc();
-            assert!(desc.flags.is_class());
-            assert!(desc.flags.has_drop());
-            assert!(desc.flags.is_shareable());
+            assert_eq!(desc.flags, FLAG_IS_CLASS | FLAG_HAS_DROP | FLAG_SHAREABLE);
             let mut payload_slot: *mut u8 = ok_handle;
             let hook = desc.drop_hook.expect("drop hook populated");
             hook((&mut payload_slot as *mut *mut u8).cast::<u8>());
@@ -532,9 +511,7 @@ mod generated_shim_runtime_tests {
 
             // LocalCounter is task-local (`!SHAREABLE`) and supports `Option<i64>` param.
             let local_desc = __finch_rust_textkit_LocalCounter_type_desc();
-            assert!(local_desc.flags.is_class());
-            assert!(local_desc.flags.has_drop());
-            assert!(!local_desc.flags.is_shareable());
+            assert_eq!(local_desc.flags, FLAG_IS_CLASS | FLAG_HAS_DROP);
 
             let lc = __finch_rust_textkit_LocalCounter_create(10);
             assert_eq!(__finch_rust_textkit_LocalCounter_bump(lc, 0, 999), 11);
@@ -634,15 +611,11 @@ send_types = ["NotSend"]
     );
     let (manifest, target) =
         FinchManifest::parse_str(&finch_toml, Some("aarch64-apple-darwin")).unwrap();
-    let opts = ShimGenOptions {
-        finch_abi_path: Some(workspace_finch_abi_path()),
-        ..Default::default()
-    };
     let binding = generate_package_binding_from_dir(
         "badsend",
         &manifest.rust["badsend"],
-        Some(target.canonical_triple()),
-        &opts,
+        target,
+        &ShimGenOptions::default(),
     )
     .unwrap();
 
@@ -661,7 +634,7 @@ send_types = ["NotSend"]
 }
 
 #[test]
-fn rejects_unsupported_target_before_touching_missing_crate_dir() {
+fn rejects_an_invalid_config_before_touching_missing_crate_dir() {
     let toml_src = r#"
 [package]
 name = "app"
@@ -671,16 +644,25 @@ version = "0.1.0"
 path = "/definitely/does/not/exist"
 exports = "*"
 "#;
-    let (manifest, _) = FinchManifest::parse_str(toml_src, Some("aarch64-apple-darwin")).unwrap();
+    let (manifest, target) =
+        FinchManifest::parse_str(toml_src, Some("aarch64-apple-darwin")).unwrap();
 
+    // A caller holds a `SupportedTarget`, so only the config is left to check
+    // here. It is checked before the crate directory is read.
+    let mut config = manifest.rust["nonexistent"].clone();
+    config.blocking.insert("not a path".to_string());
     let err = generate_package_binding_from_dir(
         "nonexistent",
-        &manifest.rust["nonexistent"],
-        Some("x86_64-pc-windows-msvc"),
+        &config,
+        target,
         &ShimGenOptions::default(),
     )
-    .expect_err("unsupported target must be rejected before reading crate directory");
-    assert!(matches!(err, BindgenError::UnsupportedTarget(_)));
+    .expect_err("an invalid config must be rejected before reading crate directory");
+    assert!(matches!(err, BindgenError::ManifestValidation { .. }));
+
+    let unsupported = FinchManifest::parse_str(toml_src, Some("x86_64-pc-windows-msvc"))
+        .expect_err("unsupported target must be rejected by the manifest");
+    assert!(matches!(unsupported, BindgenError::UnsupportedTarget(_)));
 }
 
 #[test]
@@ -718,59 +700,6 @@ exports = "*"
         }
         other => panic!("expected UnsupportedWholeCrateItems, got {other:?}"),
     }
-}
-
-#[test]
-fn api_snapshot_tracks_additions_removals_and_signature_changes() {
-    let v1 = r#"
-pub struct Item;
-pub fn alpha(x: i64) -> i64 { x }
-pub fn beta(s: &str) -> bool { !s.is_empty() }
-"#;
-    let v2 = r#"
-pub struct Item;
-pub struct NewItem;
-pub fn alpha(x: i64) -> Option<i64> { Some(x) }
-pub fn gamma(b: &[u8]) -> usize { b.len() }
-"#;
-    let toml_src = r#"
-[package]
-name = "app"
-version = "0.1.0"
-
-[rust.evo]
-path = "../evo"
-exports = "*"
-"#;
-    let (m, target) = FinchManifest::parse_str(toml_src, Some("aarch64-apple-darwin")).unwrap();
-    assert_eq!(m.rust["evo"].exports, ExportPolicy::All);
-
-    let r1 = resolve_exports(
-        "evo",
-        &m.rust["evo"],
-        &parse_rust_source("evo", v1, &ExtractContext::new(target, [])).unwrap(),
-    )
-    .unwrap();
-    let r2 = resolve_exports(
-        "evo",
-        &m.rust["evo"],
-        &parse_rust_source("evo", v2, &ExtractContext::new(target, [])).unwrap(),
-    )
-    .unwrap();
-
-    let s1 = ApiSnapshot::from_resolved(&r1);
-    let s2 = ApiSnapshot::from_resolved(&r2);
-    let diff = s1.diff(&s2);
-
-    assert_eq!(diff.added_types, vec!["NewItem".to_string()]);
-    assert!(diff.removed_types.is_empty());
-    assert_eq!(diff.added_functions.len(), 1);
-    assert_eq!(diff.added_functions[0].0, "gamma");
-    assert_eq!(diff.removed_functions.len(), 1);
-    assert_eq!(diff.removed_functions[0].0, "beta");
-    assert_eq!(diff.changed_functions.len(), 1);
-    assert_eq!(diff.changed_functions[0].0, "alpha");
-    let _ = SupportedTarget::MacOsArm64;
 }
 
 #[test]
@@ -896,13 +825,8 @@ exports = "*"
     )
     .unwrap();
 
-    let bindings = generate_manifest_bindings(
-        &finch_toml_path,
-        Some("aarch64-apple-darwin"),
-        Some(&workspace_finch_abi_path()),
-    )
-    .expect("adapter whole-crate binding should succeed");
-    let adapted = &bindings["adapted"];
+    let adapted =
+        bind(&finch_toml_path, "adapted").expect("adapter whole-crate binding should succeed");
 
     let shim_dir = tmp.path().join("shim_adapted");
     adapted.shim_crate.write_to_dir(&shim_dir).unwrap();
@@ -947,10 +871,7 @@ exports = "*"
             ),
         )
         .unwrap();
-        generate_manifest_bindings(&manifest, Some("aarch64-apple-darwin"), None)
-            .unwrap()
-            .remove("bridge")
-            .unwrap()
+        bind(&manifest, "bridge").unwrap()
     };
     let direct = bind("pub ", "");
     let native = bind("pub async ", "");

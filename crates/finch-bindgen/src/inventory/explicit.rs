@@ -1,39 +1,19 @@
-//! Crate inventory data model and explicit TOML inventory manifest schema.
+//! Explicit TOML inventory manifest, a deterministic fixture for the tests.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::error::{BindgenError, UnsupportedItemInfo};
 
-use super::lexer::split_owner_and_item;
 use super::types::{
-    OpaqueTypeKind, ReceiverKind, RustFunctionItem, RustParam, RustType, RustTypeItem,
+    CrateInventory, OpaqueTypeKind, ReceiverKind, RustFunctionItem, RustParam, RustType,
+    RustTypeItem,
 };
 
-/// Complete inventory of public (and known private) items discovered in a Rust crate.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct CrateInventory {
-    /// Rust crate name.
-    pub crate_name: String,
-    /// Optional crate version string.
-    pub crate_version: Option<String>,
-    /// All nominal structs/enums keyed by canonical crate path.
-    pub types: BTreeMap<String, RustTypeItem>,
-    /// All free functions and inherent methods keyed by canonical crate path.
-    pub functions: BTreeMap<String, RustFunctionItem>,
-    /// Non-function/non-struct public items that cannot cross the C ABI
-    /// (e.g. `pub trait`, `pub static`), surfaced in whole-crate `"*"` mode.
-    pub unsupported_public_items: Vec<UnsupportedItemInfo>,
-}
-
 /// Explicit checked inventory manifest format (`guide/src/json-and-rust-interop.md#selected-exports-exports--`).
-///
-/// Serves both as a deterministic fixture format and as the fallback when source
-/// extraction cannot reconstruct a crate's public surface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplicitInventory {
     /// Rust crate name.
@@ -53,7 +33,7 @@ pub struct ExplicitInventory {
 }
 
 /// Type entry in [`ExplicitInventory`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplicitTypeEntry {
     /// Canonical Rust path (e.g. `Regex`).
@@ -70,7 +50,7 @@ pub struct ExplicitTypeEntry {
 }
 
 /// Function/method entry in [`ExplicitInventory`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplicitFunctionEntry {
     /// Canonical Rust path (e.g. `add`, `Regex::new`, `Regex::is_match`).
@@ -99,7 +79,7 @@ pub struct ExplicitFunctionEntry {
 }
 
 /// Parameter entry in [`ExplicitFunctionEntry`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplicitParamEntry {
     /// Parameter name.
@@ -109,7 +89,7 @@ pub struct ExplicitParamEntry {
 }
 
 /// Unsupported public item entry in [`ExplicitInventory`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplicitUnsupportedEntry {
     /// Canonical Rust path.
@@ -139,18 +119,6 @@ impl ExplicitInventory {
     pub fn from_toml_str(src: &str) -> Result<Self, BindgenError> {
         toml::from_str(src).map_err(|err| BindgenError::InventoryParse {
             path: PathBuf::from("<explicit-inventory>"),
-            message: err.to_string(),
-        })
-    }
-
-    /// Reads and parses an explicit inventory TOML file from disk.
-    pub fn from_path(path: &Path) -> Result<Self, BindgenError> {
-        let content = fs::read_to_string(path).map_err(|err| BindgenError::Io {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        })?;
-        toml::from_str(&content).map_err(|err| BindgenError::InventoryParse {
-            path: path.to_path_buf(),
             message: err.to_string(),
         })
     }
@@ -229,4 +197,25 @@ impl ExplicitInventory {
 
         inv
     }
+}
+
+fn split_owner_and_item(
+    path: &str,
+    known_types: &BTreeMap<String, RustTypeItem>,
+) -> (Option<String>, String) {
+    if let Some((prefix, leaf)) = path.rsplit_once("::") {
+        // Treat `Type::method` as owned if `prefix` is a known type or its last segment
+        // starts with an uppercase ASCII letter (standard Rust type convention).
+        let last_seg = prefix.rsplit("::").next().unwrap_or(prefix);
+        let looks_like_type = known_types.contains_key(prefix)
+            || last_seg
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase());
+        if looks_like_type {
+            return (Some(prefix.to_string()), leaf.to_string());
+        }
+        return (None, leaf.to_string());
+    }
+    (None, path.to_string())
 }

@@ -2,9 +2,6 @@
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
-use std::str::FromStr;
-
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::UnsupportedItemInfo;
 
@@ -493,62 +490,9 @@ impl fmt::Display for FinchType {
     }
 }
 
-impl FromStr for FinchType {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let trimmed = s.trim();
-        if let Some(inner) = trimmed.strip_suffix('?') {
-            return Ok(Self::Optional(Box::new(Self::from_str(inner)?)));
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("Result<")
-            .and_then(|r| r.strip_suffix('>'))
-        {
-            let parts = split_top_level_comma(rest);
-            if parts.len() != 2 {
-                return Err(format!("invalid Finch `Result` type `{trimmed}`"));
-            }
-            return Ok(Self::Result {
-                ok: Box::new(Self::from_str(&parts[0])?),
-                err: Box::new(Self::from_str(&parts[1])?),
-            });
-        }
-        Ok(match trimmed {
-            "Int" | "Int64" => Self::Int,
-            "Int8" => Self::Int8,
-            "Int16" => Self::Int16,
-            "Int32" => Self::Int32,
-            "UInt" | "UInt64" => Self::UInt,
-            "UInt8" => Self::UInt8,
-            "UInt16" => Self::UInt16,
-            "UInt32" => Self::UInt32,
-            "Float64" => Self::Float64,
-            "Bool" => Self::Bool,
-            "Void" => Self::Void,
-            "String" => Self::String,
-            "[UInt8]" => Self::Bytes,
-            other if !other.is_empty() => Self::Opaque(other.to_string()),
-            _ => return Err("empty Finch type".to_string()),
-        })
-    }
-}
-
-impl Serialize for FinchType {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for FinchType {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Self::from_str(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
 /// Method receiver kind on a Rust `impl` item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub enum ReceiverKind {
     /// Free function or associated (`static`) method with no `self` parameter.
     None,
@@ -570,12 +514,29 @@ pub struct RustParam {
 }
 
 /// Kind of nominal opaque Rust type (`struct` or `enum`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub enum OpaqueTypeKind {
     /// Rust `struct`.
     Struct,
     /// Rust `enum` (opaque across the C ABI, e.g. `regex::Error`).
     Enum,
+}
+
+/// Complete inventory of public (and known private) items discovered in a Rust crate.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CrateInventory {
+    /// Rust crate name.
+    pub crate_name: String,
+    /// Optional crate version string.
+    pub crate_version: Option<String>,
+    /// All nominal structs/enums keyed by canonical crate path.
+    pub types: BTreeMap<String, RustTypeItem>,
+    /// All free functions and inherent methods keyed by canonical crate path.
+    pub functions: BTreeMap<String, RustFunctionItem>,
+    /// Non-function/non-struct public items that cannot cross the C ABI
+    /// (e.g. `pub trait`, `pub static`), surfaced in whole-crate `"*"` mode.
+    pub unsupported_public_items: Vec<UnsupportedItemInfo>,
 }
 
 /// A nominal Rust `struct` or `enum` discovered in the crate inventory.
@@ -637,33 +598,6 @@ impl RustFunctionItem {
             param.ty.collect_opaque_types(out);
         }
         self.return_type.collect_opaque_types(out);
-    }
-
-    /// Formats a canonical Rust signature string for API snapshots and diffs.
-    pub fn canonical_signature(&self) -> String {
-        let mut parts = Vec::new();
-        match self.receiver {
-            ReceiverKind::None => {}
-            ReceiverKind::ByValue => parts.push("self".to_string()),
-            ReceiverKind::SharedRef => parts.push("&self".to_string()),
-            ReceiverKind::MutRef => parts.push("&mut self".to_string()),
-        }
-        for p in &self.params {
-            parts.push(format!("{}: {}", p.name, p.ty));
-        }
-        let gen_part = if self.generics.is_empty() {
-            String::new()
-        } else {
-            format!("<{}>", self.generics.join(", "))
-        };
-        let async_prefix = if self.is_async { "async " } else { "" };
-        let unsafe_prefix = if self.is_unsafe { "unsafe " } else { "" };
-        format!(
-            "{async_prefix}{unsafe_prefix}fn {}{gen_part}({}) -> {}",
-            self.rust_path,
-            parts.join(", "),
-            self.return_type
-        )
     }
 
     /// Checks whether this function is directly bridgeable across the Finch C ABI.

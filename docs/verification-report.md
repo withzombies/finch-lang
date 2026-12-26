@@ -188,8 +188,8 @@ parses Rust source in workspace crates and build scripts. Each unsafe
 operation needs its own safety explanation and a named proof scheduled
 in the same crate. An outer function's annotation cannot cover an unsafe
 block inside it. This mapping also applies to representative generated
-Rust adapters. The compiler job checks the emitted standalone, linked and
-Tokio variants and executes the standalone fixture in Rust and Kani.
+Rust adapters. The compiler job checks the emitted standalone and Tokio
+variants and executes the standalone fixture in Rust and Kani.
 A successful standalone proof says nothing about an external executor
 running callbacks on another thread.
 

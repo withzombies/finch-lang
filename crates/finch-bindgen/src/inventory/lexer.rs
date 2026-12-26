@@ -1,9 +1,5 @@
 //! Lightweight pure-Rust lexer, balanced-delimiter scanners, and path/type string helpers.
 
-use std::collections::BTreeMap;
-
-use super::types::RustTypeItem;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TokKind {
     Ident(String),
@@ -508,27 +504,6 @@ pub(super) fn join_mod_path(mod_path: &[String], leaf: &str) -> String {
     } else {
         format!("{}::{leaf}", mod_path.join("::"))
     }
-}
-
-pub(super) fn split_owner_and_item(
-    path: &str,
-    known_types: &BTreeMap<String, RustTypeItem>,
-) -> (Option<String>, String) {
-    if let Some((prefix, leaf)) = path.rsplit_once("::") {
-        // Treat `Type::method` as owned if `prefix` is a known type or its last segment
-        // starts with an uppercase ASCII letter (standard Rust type convention).
-        let last_seg = prefix.rsplit("::").next().unwrap_or(prefix);
-        let looks_like_type = known_types.contains_key(prefix)
-            || last_seg
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_uppercase());
-        if looks_like_type {
-            return (Some(prefix.to_string()), leaf.to_string());
-        }
-        return (None, leaf.to_string());
-    }
-    (None, path.to_string())
 }
 
 pub(super) fn strip_call<'a>(s: &'a str, name: &str) -> Option<&'a str> {

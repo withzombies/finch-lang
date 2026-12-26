@@ -1,10 +1,9 @@
-//! Versioned, fingerprinted Finch binding package summaries (`.meta`) and
-//! canonical C-ABI symbol / ownership contracts (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
+//! Fingerprinted Finch binding package summaries and canonical C-ABI symbol /
+//! ownership contracts (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 use std::collections::BTreeMap;
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
-use serde::{Deserialize, Serialize};
 
 use crate::error::BindgenError;
 use crate::inventory::{FinchType, ReceiverKind, ResolvedExports, RustType};
@@ -13,17 +12,8 @@ use crate::naming::{MappedFunction, MappedPackage};
 
 pub use finch_sema::module_loader::RustExecution as ExecutionMode;
 
-/// Thread affinity contract for a foreign Rust call (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Affinity {
-    /// May execute on any worker or blocking-pool thread.
-    Unrestricted,
-    /// Must stay pinned to its creating thread (e.g. non-`Send` opaque handle).
-    CreatorThread,
-}
-
 /// Ownership contract for a method receiver (`self`, `&self`, `&mut self`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReceiverOwnership {
     /// Shared borrow (`&self`); Finch retains handle across call.
     BorrowedShared,
@@ -34,7 +24,9 @@ pub enum ReceiverOwnership {
 }
 
 /// Ownership contract for a single foreign parameter crossing into Rust.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// `Option<T>` has the contract of `T`: the parameter's
+/// [`FinchType::Optional`] says that a presence flag precedes the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ParamOwnership {
     /// Fixed-width scalar passed by value.
     CopyScalar,
@@ -48,73 +40,10 @@ pub enum ParamOwnership {
     BorrowedHandleMut,
     /// Consumed opaque handle pointer (`T`, transferred into Rust via `Box::from_raw`).
     ConsumedHandle,
-    /// `Option<scalar>`.
-    OptionalCopyScalar,
-    /// `Option<&str>` or `Option<&[u8]>`.
-    OptionalBorrowedSpan,
-    /// `Option<String>` or `Option<Vec<u8>>`.
-    OptionalOwnedCopy,
-    /// `Option<&T>`.
-    OptionalBorrowedHandle,
-    /// `Option<&mut T>`.
-    OptionalBorrowedHandleMut,
-    /// `Option<T>`.
-    OptionalConsumedHandle,
-}
-
-/// Leaf ownership contract for a single return value or error payload.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind")]
-pub enum LeafReturnOwnership {
-    /// Unit `Void` (`()`).
-    Unit,
-    /// Fixed-width scalar returned by value or out-pointer.
-    CopyScalar,
-    /// Owned Rust heap buffer (`String` or `Vec<u8>`) released via `free_symbol`.
-    OwnedBuffer {
-        /// C-ABI free shim symbol (`__finch_rust_<pkg>_free_buf`).
-        free_symbol: String,
-    },
-    /// Owned opaque Rust struct/enum wrapped via `Box::into_raw`, released once
-    /// on final Finch ARC release via `drop_symbol`.
-    OwnedHandle {
-        /// C-ABI final-release destructor shim (`__finch_rust_<pkg>_<Type>_drop`).
-        drop_symbol: String,
-    },
-}
-
-/// Complete return-value ownership & C-ABI marshaling contract.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "wrapper")]
-pub enum ReturnOwnership {
-    /// Direct return (`T`).
-    Direct {
-        /// Ownership of the returned value.
-        value: LeafReturnOwnership,
-    },
-    /// Optional return (`Option<T>` -> status `0=None, 1=Some` + out-pointer).
-    Optional {
-        /// Ownership when status == `1` (`Some`).
-        some: LeafReturnOwnership,
-    },
-    /// Fallible return (`Result<T, E>` -> status `0=Ok, 1=Err` + out-pointers).
-    Result {
-        /// Ownership when status == `0` (`Ok`).
-        ok: LeafReturnOwnership,
-        /// Ownership when status == `1` (`Err`).
-        err: LeafReturnOwnership,
-    },
-    /// Fallible optional return (`Result<Option<T>, E>`).
-    ResultOptional {
-        /// Ownership when status == `0` (`Ok(Some(v))`).
-        ok_some: LeafReturnOwnership,
-        /// Ownership when status == `1` (`Err(e)`).
-        err: LeafReturnOwnership,
-    },
 }
 
 /// Summary of an exported opaque Rust type in a Finch package.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedTypeSummary {
     /// Public Finch type name (e.g. `Regex`, `Error`).
     pub finch_name: String,
@@ -134,10 +63,9 @@ pub struct ExportedTypeSummary {
 }
 
 /// Summary of a single parameter on an exported Finch function or method.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedParamSummary {
     /// External argument label (`None` means `_` unlabeled).
-    #[serde(default)]
     pub external_label: Option<String>,
     /// Internal parameter name in Finch signatures.
     pub internal_name: String,
@@ -148,97 +76,35 @@ pub struct ExportedParamSummary {
 }
 
 /// Summary of an exported Finch function or inherent method.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedFunctionSummary {
     /// Finch base name (e.g. `compile`, `isMatch`, `firstWord`).
     pub finch_name: String,
     /// Owning Finch opaque type name if this is a method or static method.
-    #[serde(default)]
     pub owner_type: Option<String>,
     /// `true` for associated (`static`) methods on `owner_type` (no `self` receiver).
     pub is_static: bool,
     /// Receiver ownership contract for instance methods (`None` for free/static fns).
-    #[serde(default)]
     pub receiver_ownership: Option<ReceiverOwnership>,
     /// Original Rust item path (e.g. `Regex::new`).
     pub rust_path: String,
     /// C-ABI shim symbol (`__finch_rust_<pkg>_<item>`).
     pub c_symbol: String,
     /// Ordered non-receiver parameters with external labels and ownership.
-    #[serde(default)]
     pub params: Vec<ExportedParamSummary>,
     /// Finch return type.
     pub return_type: FinchType,
-    /// Return value ownership and C-ABI marshaling contract.
-    pub return_ownership: ReturnOwnership,
     /// Native stack, joined pool, or green task polling a future.
     pub execution_mode: ExecutionMode,
-    /// Thread affinity requirement.
-    pub affinity: Affinity,
-}
-
-impl ExportedFunctionSummary {
-    /// Renders a human-readable Finch declaration string, e.g.
-    /// `pub func firstWord(_ input: String) -> String?`.
-    pub fn render_finch_declaration(&self) -> String {
-        let mut params_str = Vec::with_capacity(self.params.len());
-        for p in &self.params {
-            match &p.external_label {
-                None => params_str.push(format!("_ {}: {}", p.internal_name, p.finch_type)),
-                Some(lbl) if lbl == &p.internal_name => {
-                    params_str.push(format!("{lbl}: {}", p.finch_type))
-                }
-                Some(lbl) => {
-                    params_str.push(format!("{lbl} {}: {}", p.internal_name, p.finch_type))
-                }
-            }
-        }
-        let static_kw = if self.owner_type.is_some() && self.is_static {
-            "static "
-        } else {
-            ""
-        };
-        let owner_prefix = match &self.owner_type {
-            Some(owner) => format!("{owner}."),
-            None => String::new(),
-        };
-        format!(
-            "pub {static_kw}func {owner_prefix}{}({}) -> {}",
-            self.finch_name,
-            params_str.join(", "),
-            self.return_type
-        )
-    }
-
-    /// Returns `true` if this function matches the given owner, base name, and
-    /// ordered external argument labels (`guide/src/functions-and-closures.md`).
-    pub fn matches_call(
-        &self,
-        owner_type: Option<&str>,
-        finch_name: &str,
-        labels: &[Option<&str>],
-    ) -> bool {
-        if self.owner_type.as_deref() != owner_type || self.finch_name != finch_name {
-            return false;
-        }
-        if self.params.len() != labels.len() {
-            return false;
-        }
-        self.params
-            .iter()
-            .zip(labels.iter())
-            .all(|(p, lbl)| p.external_label.as_deref() == *lbl)
-    }
 }
 
 /// Hint for a public Rust item that was NOT included in `[rust.<pkg>].exports`,
 /// enabling `finch-sema` to emit actionable suggestions before linking.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnselectedItemHint {
     /// Expected Finch function/method name.
     pub finch_name: String,
     /// Expected Finch owner type name, if this is a method on an opaque type.
-    #[serde(default)]
     pub owner_type: Option<String>,
     /// Canonical Rust path to add to `exports`.
     pub rust_path: String,
@@ -248,7 +114,7 @@ pub struct UnselectedItemHint {
 }
 
 /// Versioned, fingerprinted summary for an imported `[rust.<pkg>]` package.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingPackageSummary {
     /// Finch compiler/runtime ABI version (`finch_abi::ABI_VERSION`).
     pub abi_version: u32,
@@ -257,7 +123,6 @@ pub struct BindingPackageSummary {
     /// Underlying Rust crate name.
     pub crate_name: String,
     /// Optional Rust crate version.
-    #[serde(default)]
     pub crate_version: Option<String>,
     /// Target triple (`SupportedTarget::canonical_triple()`).
     pub target: String,
@@ -271,17 +136,13 @@ pub struct BindingPackageSummary {
     /// C symbol exporting `fingerprint` in the generated staticlib.
     pub fingerprint_symbol: String,
     /// Optional C free shim symbol for owned `String`/`Vec<u8>` return buffers.
-    #[serde(default)]
     pub free_buf_symbol: Option<String>,
     /// Exported opaque Rust types.
-    #[serde(default)]
     pub types: Vec<ExportedTypeSummary>,
     /// Exported functions and methods.
-    #[serde(default)]
     pub functions: Vec<ExportedFunctionSummary>,
     /// Unselected public items in the Rust crate, retained as lookup hints for
     /// `finch-sema` (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
-    #[serde(default)]
     pub unselected_hints: Vec<UnselectedItemHint>,
 }
 
@@ -297,8 +158,7 @@ impl BindingPackageSummary {
         let free_sym = free_buf_symbol_name(pkg);
         let mut uses_owned_buf = false;
 
-        // Build exported type summaries and index drop symbols by Rust type path.
-        let mut drop_symbols: BTreeMap<String, String> = BTreeMap::new();
+        // Build exported type summaries and index `is_send` by Rust type path.
         let mut send_by_rust_type: BTreeMap<String, bool> = BTreeMap::new();
         let mut types = Vec::with_capacity(mapped.types.len());
 
@@ -308,7 +168,6 @@ impl BindingPackageSummary {
             let type_desc_builder_fn = type_desc_builder_fn_name(pkg, &ty.rust.rust_path);
             let type_id = compute_type_id(pkg, &ty.rust.rust_path, &ty.finch_name);
 
-            drop_symbols.insert(ty.rust.rust_path.clone(), drop_symbol.clone());
             send_by_rust_type.insert(ty.rust.rust_path.clone(), ty.is_send);
 
             types.push(ExportedTypeSummary {
@@ -362,26 +221,22 @@ impl BindingPackageSummary {
                     package: pkg.clone(),
                     message,
                 })?;
-            let (return_ownership, ret_uses_buf) =
-                classify_return_ownership(&func.rust.return_type, &free_sym, &drop_symbols);
-            uses_owned_buf |= ret_uses_buf;
+            uses_owned_buf |= returns_owned_buffer(&func.rust.return_type);
 
             let execution_mode = func.execution;
 
             // Both arguments and results cross threads for a pool call.
-            let affinity = match task_local_type(func, &send_by_rust_type) {
-                None => Affinity::Unrestricted,
-                Some(ty) if execution_mode == ExecutionMode::Blocking => {
-                    return Err(BindgenError::InvalidContract {
-                        package: pkg.clone(),
-                        message: format!(
-                            "blocking function `{}` uses task-local Rust handle `{ty}` in an argument or result. Add `{ty}` to `[rust.{pkg}].send_types` if it implements `Send + Sync` or remove the function from `blocking`",
-                            func.rust.rust_path
-                        ),
-                    });
-                }
-                Some(_) => Affinity::CreatorThread,
-            };
+            if execution_mode == ExecutionMode::Blocking
+                && let Some(ty) = task_local_type(func, &send_by_rust_type)
+            {
+                return Err(BindgenError::InvalidContract {
+                    package: pkg.clone(),
+                    message: format!(
+                        "blocking function `{}` uses task-local Rust handle `{ty}` in an argument or result. Add `{ty}` to `[rust.{pkg}].send_types` if it implements `Send + Sync` or remove the function from `blocking`",
+                        func.rust.rust_path
+                    ),
+                });
+            }
 
             functions.push(ExportedFunctionSummary {
                 finch_name: func.finch_name.clone(),
@@ -392,9 +247,7 @@ impl BindingPackageSummary {
                 c_symbol,
                 params,
                 return_type,
-                return_ownership,
                 execution_mode,
-                affinity,
             });
         }
 
@@ -499,100 +352,14 @@ impl BindingPackageSummary {
                 h.write_str(&format!("{:?}", p.ownership));
             }
             h.write_str(&func.return_type.to_string());
-            h.write_str(&format!("{:?}", func.return_ownership));
             h.write_u8(match func.execution_mode {
                 ExecutionMode::Direct => 0,
                 ExecutionMode::Blocking => 1,
                 ExecutionMode::Async => 2,
                 ExecutionMode::Tokio => 3,
             });
-            h.write_u8(match func.affinity {
-                Affinity::Unrestricted => 0,
-                Affinity::CreatorThread => 1,
-            });
         }
         h.finish()
-    }
-
-    /// Looks up an exported function by owner type, Finch base name, and ordered
-    /// external argument labels (`guide/src/functions-and-closures.md`).
-    pub fn lookup_function(
-        &self,
-        owner_type: Option<&str>,
-        finch_name: &str,
-        labels: &[Option<&str>],
-    ) -> Option<&ExportedFunctionSummary> {
-        self.functions
-            .iter()
-            .find(|f| f.matches_call(owner_type, finch_name, labels))
-    }
-
-    /// Looks up an unselected public Rust item hint when a Finch caller invokes
-    /// an operation that was not included in `[rust.<pkg>].exports`.
-    pub fn lookup_unselected_hint(
-        &self,
-        owner_type: Option<&str>,
-        finch_name: &str,
-    ) -> Option<&UnselectedItemHint> {
-        self.unselected_hints
-            .iter()
-            .find(|h| h.owner_type.as_deref() == owner_type && h.finch_name == finch_name)
-    }
-
-    /// Validates that this summary matches the expected target, ABI version,
-    /// internal integrity fingerprint, and optional linked-shim fingerprint.
-    pub fn verify_compatibility(
-        &self,
-        expected_target: SupportedTarget,
-        expected_abi_version: u32,
-        expected_fingerprint: Option<u64>,
-    ) -> Result<(), BindgenError> {
-        if self.target != expected_target.canonical_triple() {
-            return Err(BindgenError::SummaryMismatch {
-                field: "target",
-                expected: expected_target.canonical_triple().to_string(),
-                actual: self.target.clone(),
-            });
-        }
-        if self.abi_version != expected_abi_version {
-            return Err(BindgenError::SummaryMismatch {
-                field: "abi_version",
-                expected: expected_abi_version.to_string(),
-                actual: self.abi_version.to_string(),
-            });
-        }
-        let recomputed = self.recompute_fingerprint();
-        if self.fingerprint != recomputed {
-            return Err(BindgenError::SummaryMismatch {
-                field: "fingerprint",
-                expected: format!("{recomputed:#018x}"),
-                actual: format!("{:#018x}", self.fingerprint),
-            });
-        }
-        if let Some(expected_fp) = expected_fingerprint
-            && self.fingerprint != expected_fp
-        {
-            return Err(BindgenError::SummaryMismatch {
-                field: "fingerprint",
-                expected: format!("{expected_fp:#018x}"),
-                actual: format!("{:#018x}", self.fingerprint),
-            });
-        }
-        Ok(())
-    }
-
-    /// Serializes this summary to deterministic TOML (`.meta`) text.
-    pub fn to_toml_string(&self) -> Result<String, BindgenError> {
-        toml::to_string_pretty(self).map_err(|err| BindgenError::Serialization {
-            message: err.to_string(),
-        })
-    }
-
-    /// Deserializes a [`BindingPackageSummary`] from TOML text.
-    pub fn from_toml_str(src: &str) -> Result<Self, BindgenError> {
-        toml::from_str(src).map_err(|err| BindgenError::Serialization {
-            message: err.to_string(),
-        })
     }
 }
 
@@ -684,89 +451,28 @@ fn compute_type_id(pkg: &str, rust_path: &str, finch_name: &str) -> u64 {
 }
 
 fn classify_param_ownership(ty: &RustType) -> ParamOwnership {
-    match ty {
+    let leaf = match ty {
+        RustType::Option(inner) => inner.as_ref(),
+        value => value,
+    };
+    match leaf {
         RustType::StrRef | RustType::ByteSliceRef => ParamOwnership::BorrowedSpan,
         RustType::StringOwned | RustType::VecU8 => ParamOwnership::OwnedCopy,
         RustType::OpaqueRef(_) | RustType::SelfRef => ParamOwnership::BorrowedHandle,
         RustType::OpaqueMutRef(_) | RustType::SelfMutRef => ParamOwnership::BorrowedHandleMut,
         RustType::Opaque(_) | RustType::SelfVal => ParamOwnership::ConsumedHandle,
-        RustType::Option(inner) => match inner.as_ref() {
-            RustType::StrRef | RustType::ByteSliceRef => ParamOwnership::OptionalBorrowedSpan,
-            RustType::StringOwned | RustType::VecU8 => ParamOwnership::OptionalOwnedCopy,
-            RustType::OpaqueRef(_) | RustType::SelfRef => ParamOwnership::OptionalBorrowedHandle,
-            RustType::OpaqueMutRef(_) | RustType::SelfMutRef => {
-                ParamOwnership::OptionalBorrowedHandleMut
-            }
-            RustType::Opaque(_) | RustType::SelfVal => ParamOwnership::OptionalConsumedHandle,
-            _ => ParamOwnership::OptionalCopyScalar,
-        },
         _ => ParamOwnership::CopyScalar,
     }
 }
 
-fn classify_leaf_return(
-    ty: &RustType,
-    free_sym: &str,
-    drop_symbols: &BTreeMap<String, String>,
-) -> (LeafReturnOwnership, bool) {
+/// A returned string or byte buffer is a Rust allocation, which Finch gives
+/// back through the package's free shim.
+fn returns_owned_buffer(ty: &RustType) -> bool {
     match ty {
-        RustType::Unit => (LeafReturnOwnership::Unit, false),
-        RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => (
-            LeafReturnOwnership::OwnedBuffer {
-                free_symbol: free_sym.to_string(),
-            },
-            true,
-        ),
-        RustType::Opaque(name) => {
-            let drop_symbol = drop_symbols
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| format!("__finch_drop_{name}"));
-            (LeafReturnOwnership::OwnedHandle { drop_symbol }, false)
-        }
-        _ => (LeafReturnOwnership::CopyScalar, false),
-    }
-}
-
-fn classify_return_ownership(
-    ty: &RustType,
-    free_sym: &str,
-    drop_symbols: &BTreeMap<String, String>,
-) -> (ReturnOwnership, bool) {
-    match ty {
-        RustType::Option(inner) => {
-            let (some, uses_buf) = classify_leaf_return(inner, free_sym, drop_symbols);
-            (ReturnOwnership::Optional { some }, uses_buf)
-        }
-        RustType::Result { ok, err } => {
-            let (err_own, err_buf) = classify_leaf_return(err, free_sym, drop_symbols);
-            match ok.as_ref() {
-                RustType::Option(inner) => {
-                    let (ok_some, ok_buf) = classify_leaf_return(inner, free_sym, drop_symbols);
-                    (
-                        ReturnOwnership::ResultOptional {
-                            ok_some,
-                            err: err_own,
-                        },
-                        ok_buf || err_buf,
-                    )
-                }
-                _ => {
-                    let (ok_own, ok_buf) = classify_leaf_return(ok, free_sym, drop_symbols);
-                    (
-                        ReturnOwnership::Result {
-                            ok: ok_own,
-                            err: err_own,
-                        },
-                        ok_buf || err_buf,
-                    )
-                }
-            }
-        }
-        other => {
-            let (value, uses_buf) = classify_leaf_return(other, free_sym, drop_symbols);
-            (ReturnOwnership::Direct { value }, uses_buf)
-        }
+        RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => true,
+        RustType::Option(inner) => returns_owned_buffer(inner),
+        RustType::Result { ok, err } => returns_owned_buffer(ok) || returns_owned_buffer(err),
+        _ => false,
     }
 }
 
@@ -838,7 +544,7 @@ mod tests {
     use crate::naming::map_package_names;
 
     #[test]
-    fn builds_fingerprinted_summary_with_unselected_hints_and_toml_roundtrip() {
+    fn builds_fingerprinted_summary_with_unselected_hints() {
         let rust_src = r#"
 pub struct Regex;
 pub enum Error { Bad }
@@ -850,6 +556,10 @@ impl Regex {
 pub fn first_word(input: &str) -> Option<String> {
     input.split_whitespace().next().map(str::to_owned)
 }
+pub fn pick(re: Option<&mut Regex>, name: Option<&str>, limit: Option<i64>, spare: Regex) -> i64 {
+    let _ = (re, name, spare);
+    limit.unwrap_or(0)
+}
 "#;
         let toml = r#"
 [package]
@@ -858,7 +568,7 @@ version = "0.1.0"
 
 [rust.regex]
 path = "../regex"
-exports = ["Regex::new", "Regex::is_match", "first_word"]
+exports = ["Regex::new", "Regex::is_match", "first_word", "pick"]
 renames = { "Regex::new" = "compile" }
 send_types = ["Regex"]
 "#;
@@ -890,33 +600,51 @@ send_types = ["Regex"]
             .unwrap();
         assert!(!err_ty.is_send);
 
-        // Verify Finch declaration rendering.
-        let fw = summary
-            .lookup_function(None, "firstWord", &[None])
-            .expect("firstWord(_:) should be exported");
+        let function = |owner: Option<&str>, name: &str| {
+            summary
+                .functions
+                .iter()
+                .find(|f| f.owner_type.as_deref() == owner && f.finch_name == name)
+        };
+        let fw = function(None, "firstWord").expect("firstWord(_:) should be exported");
+        assert_eq!(fw.params.len(), 1);
+        assert_eq!(fw.params[0].external_label, None);
+        assert_eq!(fw.params[0].finch_type, FinchType::String);
+        assert_eq!(fw.params[0].ownership, ParamOwnership::BorrowedSpan);
         assert_eq!(
-            fw.render_finch_declaration(),
-            "pub func firstWord(_ input: String) -> String?"
+            fw.return_type,
+            FinchType::Optional(Box::new(FinchType::String))
         );
 
-        let compile = summary
-            .lookup_function(Some("Regex"), "compile", &[None])
-            .expect("Regex.compile(_:) should be exported");
+        let compile = function(Some("Regex"), "compile").expect("Regex.compile(_:) is exported");
         assert!(compile.is_static);
         assert_eq!(compile.c_symbol, "__finch_rust_regex_Regex_new");
+        assert_eq!(compile.return_type.to_string(), "Result<Regex, Error>");
+
+        // An optional parameter has the contract of its value. Its type alone
+        // says that it is optional.
+        let pick = function(None, "pick").expect("pick is exported");
+        let contracts: Vec<_> = pick
+            .params
+            .iter()
+            .map(|p| (p.finch_type.to_string(), p.ownership))
+            .collect();
         assert_eq!(
-            compile.render_finch_declaration(),
-            "pub static func Regex.compile(_ pattern: String) -> Result<Regex, Error>"
+            contracts,
+            [
+                ("Regex?".to_string(), ParamOwnership::BorrowedHandleMut),
+                ("String?".to_string(), ParamOwnership::BorrowedSpan),
+                ("Int?".to_string(), ParamOwnership::CopyScalar),
+                ("Regex".to_string(), ParamOwnership::ConsumedHandle),
+            ]
         );
 
-        // Verify unselected hint lookup for `Regex::other`.
-        assert!(
-            summary
-                .lookup_function(Some("Regex"), "other", &[])
-                .is_none()
-        );
+        // `Regex::other` is not exported, and the summary says how to export it.
+        assert!(function(Some("Regex"), "other").is_none());
         let hint = summary
-            .lookup_unselected_hint(Some("Regex"), "other")
+            .unselected_hints
+            .iter()
+            .find(|h| h.owner_type.as_deref() == Some("Regex") && h.finch_name == "other")
             .expect("unselected hint should exist for Regex.other");
         assert_eq!(hint.rust_path, "Regex::other");
         assert_eq!(
@@ -924,34 +652,11 @@ send_types = ["Regex"]
             "add 'Regex::other' to [rust.regex].exports in finch.toml"
         );
 
-        // Verify TOML round-trip and compatibility validation.
-        let toml_out = summary.to_toml_string().unwrap();
-        let decoded = BindingPackageSummary::from_toml_str(&toml_out).unwrap();
-        assert_eq!(summary, decoded);
-
-        decoded
-            .verify_compatibility(
-                SupportedTarget::MacOsArm64,
-                ABI_VERSION,
-                Some(summary.fingerprint),
-            )
-            .expect("compatibility check should pass");
-
-        // Mismatched target or ABI version must fail cleanly.
-        assert!(matches!(
-            decoded.verify_compatibility(SupportedTarget::LinuxArm64, ABI_VERSION, None),
-            Err(BindgenError::SummaryMismatch {
-                field: "target",
-                ..
-            })
-        ));
-        assert!(matches!(
-            decoded.verify_compatibility(SupportedTarget::MacOsArm64, ABI_VERSION + 1, None),
-            Err(BindgenError::SummaryMismatch {
-                field: "abi_version",
-                ..
-            })
-        ));
+        // The fingerprint covers the target and is the same on every run.
+        assert_eq!(summary.fingerprint, summary.recompute_fingerprint());
+        let linux =
+            BindingPackageSummary::build(&resolved, &mapped, SupportedTarget::LinuxArm64).unwrap();
+        assert_ne!(summary.fingerprint, linux.fingerprint);
     }
 
     #[test]

@@ -213,7 +213,7 @@ and the trace output must show it.
 | [`arc/cycles/current.rs`](../../crates/finch-rt/src/arc/cycles/current.rs) `LISTS` | Cycle suspects are kept per thread. After a move, the unlink misses its entry. | Put the list on `Task` |
 | [`batteries_sys/dispose.rs`](../../crates/finch-rt/src/batteries_sys/dispose.rs) `PENDING` | Delayed cleanup is kept per thread | Put it on `Task` |
 | [`ffi/future.rs`](../../crates/finch-rt/src/ffi/future.rs) `drive` | A Rust future may not be `Send` | `stay` |
-| [`finch-bindgen/src/summary.rs`](../../crates/finch-bindgen/src/summary.rs) `Affinity::CreatorThread` | A handle may not be `Send` | `stay` |
+| [`finch-bindgen/src/summary.rs`](../../crates/finch-bindgen/src/summary.rs) `ExportedTypeSummary::is_send` | A handle may not be `Send` | `stay` |
 | [`sched/asan.rs`](../../crates/finch-rt/src/sched/asan.rs) `WORKER` | The worker's stack is recorded only when a task first starts there | Record it each time a worker resumes a task |
 | [`sched/worker.rs`](../../crates/finch-rt/src/sched/worker.rs) around `context_switch` | TSan is not told about stack switches | Add its fiber calls |
 

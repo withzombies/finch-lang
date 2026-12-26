@@ -9,7 +9,6 @@ use finch_abi::SupportedTarget;
 
 use crate::error::{BindgenError, UnsupportedItemInfo};
 
-use super::explicit::CrateInventory;
 use super::lexer::{
     Nesting, Tok, TokKind, collect_balanced_tokens, collect_delimited_text,
     collect_type_until_body_or_where, collect_until_semicolon, find_top_level_colon, is_punct,
@@ -18,7 +17,8 @@ use super::lexer::{
     tokenize_rust,
 };
 use super::types::{
-    OpaqueTypeKind, ReceiverKind, RustFunctionItem, RustParam, RustType, RustTypeItem,
+    CrateInventory, OpaqueTypeKind, ReceiverKind, RustFunctionItem, RustParam, RustType,
+    RustTypeItem,
 };
 
 /// Active compilation configuration used when filtering `#[cfg(...)]` attributes

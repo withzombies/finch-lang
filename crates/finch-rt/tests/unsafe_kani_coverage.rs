@@ -74,7 +74,7 @@ impl Audit {
     }
 
     fn emitted(&mut self, dir: &Path, selected: &BTreeMap<String, String>) {
-        for name in ["standalone.rs", "linked.rs", "tokio.rs"] {
+        for name in ["standalone.rs", "tokio.rs"] {
             let src = fs::read_to_string(dir.join(name))
                 .unwrap_or_else(|e| panic!("missing generated fixture {name}: {e}"));
             let count = self.check(&format!("generated/{name}"), &src, selected);

@@ -21,18 +21,15 @@ mod slice_guard;
 pub use free_guard::{FreeBufDecision, classify_free_buf_args};
 pub use slice_guard::{FfiSliceDecision, classify_ffi_slice_parts};
 
+/// The name under which a wrapper, and the Cargo project that finds a
+/// registry crate, depend on the bound crate or its adapter.
+pub(crate) const TARGET_IDENT: &str = "finch_target";
+
 /// Options controlling companion Rust `staticlib` crate emission.
 #[derive(Debug, Clone, Default)]
 pub struct ShimGenOptions {
     /// Base directory used to resolve relative `path` / `adapter` entries in `finch.toml`.
     pub manifest_dir: Option<PathBuf>,
-    /// Optional path to the `finch-abi` crate directory. When `Some`, the
-    /// generated `Cargo.toml` depends on `finch-abi` and `src/lib.rs` emits
-    /// `finch_abi::TypeDesc` statics and const builders directly.
-    pub finch_abi_path: Option<PathBuf>,
-    /// Optional override for the Rust dependency identifier referenced inside
-    /// `src/lib.rs` (defaults to `finch_target`).
-    pub target_crate_ident: Option<String>,
     /// The crates that Cargo may choose.
     pub cargo: CargoPolicy,
 }
@@ -99,18 +96,8 @@ pub fn generate_shim_crate(
         "finch_shim_{}",
         sanitize_symbol_segment(&summary.package_name)
     );
-    let target_ident = options
-        .target_crate_ident
-        .as_deref()
-        .unwrap_or("finch_target");
-
-    let cargo_toml = emit_cargo_toml(&shim_crate_name, target_ident, config, summary, options)?;
-    let lib_rs = emit_lib_rs(
-        target_ident,
-        mapped,
-        summary,
-        options.finch_abi_path.is_some(),
-    )?;
+    let cargo_toml = emit_cargo_toml(&shim_crate_name, config, summary, options)?;
+    let lib_rs = emit_lib_rs(mapped, summary)?;
 
     Ok(GeneratedShimCrate {
         shim_crate_name,
@@ -169,7 +156,6 @@ pub(crate) fn dependency_fields(
 
 fn emit_cargo_toml(
     shim_crate_name: &str,
-    target_ident: &str,
     config: &RustPackageConfig,
     summary: &BindingPackageSummary,
     options: &ShimGenOptions,
@@ -189,9 +175,9 @@ fn emit_cargo_toml(
     let _ = writeln!(out);
     let _ = writeln!(out, "[dependencies]");
 
-    // Emit the bound crate (or adapter crate if configured) as `target_ident`.
+    // Emit the bound crate (or adapter crate if configured) as `TARGET_IDENT`.
     let dependency = dependency_fields(&summary.package_name, config, options)?;
-    let _ = writeln!(out, "{target_ident} = {{ {dependency} }}");
+    let _ = writeln!(out, "{TARGET_IDENT} = {{ {dependency} }}");
 
     if summary
         .functions
@@ -201,15 +187,6 @@ fn emit_cargo_toml(
         let _ = writeln!(
             out,
             "tokio = {{ version = \"1\", default-features = false, features = [\"rt-multi-thread\", \"time\", \"net\"] }}"
-        );
-    }
-
-    if let Some(abi_path) = &options.finch_abi_path {
-        let resolved = options.resolve_dep_path(abi_path)?;
-        let _ = writeln!(
-            out,
-            "finch-abi = {{ path = \"{}\" }}",
-            toml_escape(&resolved.display().to_string())
         );
     }
 
@@ -231,10 +208,8 @@ fn emit_cargo_toml(
 }
 
 fn emit_lib_rs(
-    target_ident: &str,
     mapped: &MappedPackage,
     summary: &BindingPackageSummary,
-    use_finch_abi: bool,
 ) -> Result<String, BindgenError> {
     let mut out = String::new();
     let _ = writeln!(
@@ -337,8 +312,9 @@ fn emit_lib_rs(
         emit_owned_buf_helpers(&mut out, free_sym);
     }
 
-    // Emit fallback ABI-identical TypeDesc module shared from `finch-abi` if `finch-abi` crate is not linked.
-    if !use_finch_abi && !summary.types.is_empty() {
+    // The wrapper has no path back to a compiler checkout, so it carries the
+    // ABI-identical `TypeDesc` definition shared with `finch-abi`.
+    if !summary.types.is_empty() {
         emit_kernel(
             &mut out,
             "__finch_desc_abi",
@@ -350,7 +326,7 @@ fn emit_lib_rs(
     // Emit Send + Sync compile-time assertions (ONLY for `send_types`), drop shims,
     // and static `TypeDesc` builders for every exported opaque Rust type.
     for ty in &summary.types {
-        let rust_full_ty = format!("::{target_ident}::{}", ty.rust_path);
+        let rust_full_ty = format!("::{TARGET_IDENT}::{}", ty.rust_path);
         if ty.is_send {
             let _ = writeln!(
                 out,
@@ -439,47 +415,24 @@ fn emit_lib_rs(
         let _ = writeln!(out, "}}");
         let _ = writeln!(out);
 
-        // Static `finch_abi::TypeDesc` builder and exported static descriptor.
-        let (desc, size, align, offset, flags) = if use_finch_abi {
-            let shareable = if ty.is_send {
-                ".union(::finch_abi::TypeFlags::SHAREABLE)"
-            } else {
-                ""
-            };
-            (
-                "::finch_abi::TypeDesc",
-                "::finch_abi::OBJ_HEADER_SIZE",
-                "::finch_abi::OBJ_HEADER_ALIGN",
-                "::finch_abi::OBJ_HEADER_SIZE",
-                format!(
-                    "::finch_abi::TypeFlags::IS_CLASS.union(::finch_abi::TypeFlags::HAS_DROP){shareable}"
-                ),
-            )
-        } else {
-            (
-                "FinchTypeDesc",
-                "__finch_desc_abi::OBJ_HEADER_SIZE",
-                "__finch_desc_abi::OBJ_HEADER_ALIGN",
-                "__finch_desc_abi::OBJ_HEADER_SIZE",
-                format!("__finch_desc_abi::opaque_handle_flags({})", ty.is_send),
-            )
-        };
-        let (builder, symbol, type_id) = (
+        // Static `TypeDesc` builder and exported static descriptor.
+        let (builder, symbol, type_id, is_send) = (
             &ty.type_desc_builder_fn,
             &ty.type_desc_symbol,
             format!("{:#018x}", ty.type_id),
+            ty.is_send,
         );
         let _ = writeln!(
             out,
             "\
 #[allow(non_snake_case)]
-pub const fn {builder}() -> {desc} {{
-    {desc} {{
+pub const fn {builder}() -> FinchTypeDesc {{
+    FinchTypeDesc {{
         type_id: {type_id},
-        size: {size} + ::core::mem::size_of::<*mut u8>(),
-        align: {align},
-        payload_offset: {offset},
-        flags: {flags},
+        size: __finch_desc_abi::OBJ_HEADER_SIZE + ::core::mem::size_of::<*mut u8>(),
+        align: __finch_desc_abi::OBJ_HEADER_ALIGN,
+        payload_offset: __finch_desc_abi::OBJ_HEADER_SIZE,
+        flags: __finch_desc_abi::opaque_handle_flags({is_send}),
         drop_hook: ::core::option::Option::Some({hook_fn}),
         destroy_fields: ::core::option::Option::None,
         visit_strong: ::core::option::Option::None,
@@ -488,7 +441,7 @@ pub const fn {builder}() -> {desc} {{
 }}
 
 #[unsafe(no_mangle)]
-pub static {symbol}: {desc} = {builder}();
+pub static {symbol}: FinchTypeDesc = {builder}();
 "
         );
     }
@@ -510,13 +463,7 @@ pub static {symbol}: {desc} = {builder}();
                 ),
             });
         }
-        emit_function_shim(
-            &mut out,
-            &summary.package_name,
-            target_ident,
-            mapped_fn,
-            summary_fn,
-        )?;
+        emit_function_shim(&mut out, &summary.package_name, mapped_fn, summary_fn)?;
     }
 
     Ok(out)
@@ -576,16 +523,11 @@ fn entry_proof(summary: &ExportedFunctionSummary) -> Option<&'static str> {
     }
     for param in &summary.params {
         match param.ownership {
-            CopyScalar | OptionalCopyScalar => {}
-            BorrowedSpan | OwnedCopy | OptionalBorrowedSpan | OptionalOwnedCopy => {
-                return Some("proof_shim_spans");
+            CopyScalar => {}
+            BorrowedSpan | OwnedCopy => return Some("proof_shim_spans"),
+            BorrowedHandle | BorrowedHandleMut | ConsumedHandle => {
+                return Some("proof_shim_handle");
             }
-            BorrowedHandle
-            | BorrowedHandleMut
-            | ConsumedHandle
-            | OptionalBorrowedHandle
-            | OptionalBorrowedHandleMut
-            | OptionalConsumedHandle => return Some("proof_shim_handle"),
         }
     }
     // Pure value calls have no unsafe precondition. Opaque constructors
@@ -626,7 +568,6 @@ fn emit_handle_argument(
 fn emit_function_shim(
     out: &mut String,
     package_name: &str,
-    target_ident: &str,
     mapped_fn: &crate::naming::MappedFunction,
     summary: &ExportedFunctionSummary,
 ) -> Result<(), BindgenError> {
@@ -662,7 +603,7 @@ fn emit_function_shim(
         emit_handle_argument(
             &mut prelude_stmts,
             func.receiver,
-            &format!("::{target_ident}::{owner}"),
+            &format!("::{TARGET_IDENT}::{owner}"),
             "self_ptr",
             "__finch_self",
         );
@@ -672,7 +613,6 @@ fn emit_function_shim(
     for (idx, param) in func.params.iter().enumerate() {
         let cname = format!("arg_{idx}");
         emit_param_marshaling(
-            target_ident,
             &cname,
             &param.ty,
             &mut c_params,
@@ -691,14 +631,14 @@ fn emit_function_shim(
         }
         (Some(owner), ReceiverKind::None) => {
             format!(
-                "::{target_ident}::{owner}::{}({})",
+                "::{TARGET_IDENT}::{owner}::{}({})",
                 func.item_name,
                 call_args.join(", ")
             )
         }
         (None, _) => {
             format!(
-                "::{target_ident}::{}({})",
+                "::{TARGET_IDENT}::{}({})",
                 func.rust_path,
                 call_args.join(", ")
             )
@@ -827,7 +767,6 @@ fn emit_function_shim(
 }
 
 fn emit_param_marshaling(
-    target_ident: &str,
     cname: &str,
     ty: &RustType,
     c_params: &mut WrapperParams,
@@ -879,7 +818,7 @@ fn emit_param_marshaling(
             emit_handle_argument(
                 prelude_stmts,
                 kind,
-                &format!("::{target_ident}::{name}"),
+                &format!("::{TARGET_IDENT}::{name}"),
                 cname,
                 cname,
             );
@@ -891,7 +830,6 @@ fn emit_param_marshaling(
             let mut inner_args = Vec::new();
             let inner_name = format!("{cname}_val");
             emit_param_marshaling(
-                target_ident,
                 &inner_name,
                 inner,
                 c_params,
@@ -1153,10 +1091,7 @@ send_types = ["Handle"]
             &m.rust["demo"],
             &mapped,
             &summary,
-            &ShimGenOptions {
-                finch_abi_path: Some(PathBuf::from("/path/to/finch-abi")),
-                ..Default::default()
-            },
+            &ShimGenOptions::default(),
         )
         .unwrap();
 
@@ -1165,7 +1100,7 @@ send_types = ["Handle"]
                 .cargo_toml
                 .contains("crate-type = [\"staticlib\"]")
         );
-        assert!(generated.cargo_toml.contains("finch-abi"));
+        assert!(!generated.cargo_toml.contains("finch-abi"));
 
         // Panic abort guard & empty span check.
         assert!(generated.lib_rs.contains("std::panic::catch_unwind"));
@@ -1191,7 +1126,7 @@ send_types = ["Handle"]
         assert!(
             generated
                 .lib_rs
-                .contains("pub static __FINCH_TYPEDESC_DEMO_HANDLE: ::finch_abi::TypeDesc")
+                .contains("pub static __FINCH_TYPEDESC_DEMO_HANDLE: FinchTypeDesc")
         );
         assert!(
             generated

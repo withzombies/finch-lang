@@ -183,7 +183,7 @@ pub fn smoke_snake_to_camel_identifier_validity() {
 
 /// Tests that that `SupportedTarget` ABI version (`ABI_VERSION`) and
 /// `BindingPackageSummary` fingerprinting are completely deterministic for any
-/// target, sensitive to target changes, and consistent with `verify_compatibility`.
+/// target and sensitive to target changes.
 pub fn smoke_target_abi_version_and_fingerprint_determinism() {
     let t_idx: u8 = kani::any();
     let target = target_from_u8(t_idx);
@@ -225,23 +225,6 @@ pub fn smoke_target_abi_version_and_fingerprint_determinism() {
         assert_eq!(s1.fingerprint, s2.fingerprint);
         assert_eq!(s1.fingerprint, s1.recompute_fingerprint());
         assert_ne!(s1.fingerprint, s_other.fingerprint);
-
-        assert!(
-            s1.verify_compatibility(target, ABI_VERSION, Some(s1.fingerprint))
-                .is_ok()
-        );
-        assert!(
-            s1.verify_compatibility(other_target, ABI_VERSION, Some(s1.fingerprint))
-                .is_err()
-        );
-        assert!(
-            s1.verify_compatibility(target, ABI_VERSION.wrapping_add(1), Some(s1.fingerprint))
-                .is_err()
-        );
-        assert!(
-            s1.verify_compatibility(target, ABI_VERSION, Some(s1.fingerprint ^ 1))
-                .is_err()
-        );
     }
 }
 

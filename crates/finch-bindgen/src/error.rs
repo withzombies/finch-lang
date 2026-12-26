@@ -117,20 +117,6 @@ pub enum BindgenError {
         /// Explanation of the contract violation.
         message: String,
     },
-    /// Failed to serialize or deserialize a summary or API snapshot.
-    Serialization {
-        /// Underlying serializer error message.
-        message: String,
-    },
-    /// Summary compatibility check failed (target, ABI version, or fingerprint mismatch).
-    SummaryMismatch {
-        /// Field that mismatched (`target`, `abi_version`, or `fingerprint`).
-        field: &'static str,
-        /// Expected value.
-        expected: String,
-        /// Actual value found in the summary.
-        actual: String,
-    },
     /// Invoking `cargo build` to compile the generated Rust `staticlib` wrapper failed.
     WrapperBuildFailed {
         /// Finch package name (`[rust.<pkg>]`).
@@ -235,19 +221,6 @@ impl BindgenError {
                 "invalid FFI contract in `[rust.{package}]`: {message}"
             ))
             .with_code("E0912"),
-            Self::Serialization { message } => {
-                Diagnostic::error(format!("binding metadata serialization error: {message}"))
-                    .with_code("E0913")
-            }
-            Self::SummaryMismatch {
-                field,
-                expected,
-                actual,
-            } => Diagnostic::error(format!(
-                "binding summary `{field}` mismatch: expected `{expected}`, found `{actual}`"
-            ))
-            .with_code("E0914")
-            .with_help("regenerate the Rust wrapper shim and `.meta` summary"),
             Self::WrapperBuildFailed {
                 package,
                 manifest_path,
@@ -350,19 +323,6 @@ impl fmt::Display for BindgenError {
             }
             Self::InvalidContract { package, message } => {
                 write!(f, "invalid contract in `[rust.{package}]`: {message}")
-            }
-            Self::Serialization { message } => {
-                write!(f, "binding serialization error: {message}")
-            }
-            Self::SummaryMismatch {
-                field,
-                expected,
-                actual,
-            } => {
-                write!(
-                    f,
-                    "binding summary `{field}` mismatch: expected `{expected}`, found `{actual}`"
-                )
             }
             Self::WrapperBuildFailed {
                 package,

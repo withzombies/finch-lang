@@ -89,10 +89,7 @@ pub fn binding_summary_to_external_module(
                     external_label: p.external_label.clone(),
                     internal_name: p.internal_name.clone(),
                     ty: finch_type_to_sema_ty(&p.finch_type, &opaque_def_ids),
-                    is_sending: matches!(
-                        p.ownership,
-                        ParamOwnership::ConsumedHandle | ParamOwnership::OptionalConsumedHandle
-                    ),
+                    is_sending: p.ownership == ParamOwnership::ConsumedHandle,
                     has_default: false,
                 })
                 .collect();
@@ -153,10 +150,7 @@ fn requires_exclusive_handle(summary: &BindingPackageSummary, name: &str) -> boo
                 matches!(leaf, FinchType::Opaque(ty) if ty == name)
                     && matches!(
                         p.ownership,
-                        ParamOwnership::BorrowedHandleMut
-                            | ParamOwnership::OptionalBorrowedHandleMut
-                            | ParamOwnership::ConsumedHandle
-                            | ParamOwnership::OptionalConsumedHandle
+                        ParamOwnership::BorrowedHandleMut | ParamOwnership::ConsumedHandle
                     )
             })
     })
@@ -221,75 +215,13 @@ pub fn generate_rust_external_module(
     target: SupportedTarget,
     cargo: &CargoPolicy,
 ) -> Result<(GeneratedPackageBinding, ExternalModuleSummary), BindgenError> {
-    bind_package(manifest_dir, package_name, rust_dep, target, None, cargo)
-}
-
-fn bind_package(
-    manifest_dir: &Path,
-    package_name: &str,
-    rust_dep: &RustPackageConfig,
-    target: SupportedTarget,
-    finch_abi_path: Option<&Path>,
-    cargo: &CargoPolicy,
-) -> Result<(GeneratedPackageBinding, ExternalModuleSummary), BindgenError> {
     let options = ShimGenOptions {
         manifest_dir: Some(manifest_dir.to_path_buf()),
-        finch_abi_path: finch_abi_path.map(Path::to_path_buf),
-        target_crate_ident: None,
         cargo: cargo.clone(),
     };
-    let binding = generate_package_binding_from_dir(
-        package_name,
-        rust_dep,
-        Some(target.canonical_triple()),
-        &options,
-    )?;
+    let binding = generate_package_binding_from_dir(package_name, rust_dep, target, &options)?;
     let external = binding_summary_to_external_module(&binding.summary);
     Ok((binding, external))
-}
-
-/// Generates the companion Rust `staticlib` wrapper crate via `shim_gen`, runs
-/// `cargo build` (offline/cached where possible) inside `cache_dir` to produce
-/// `lib<wrapper>.a`, and returns `(ExternalModuleSummary, archive_path)`.
-pub fn build_rust_wrapper_staticlib(
-    manifest_dir: &Path,
-    package_name: &str,
-    rust_dep: &RustPackageConfig,
-    target: SupportedTarget,
-    cache_dir: &Path,
-) -> Result<(ExternalModuleSummary, PathBuf), BindgenError> {
-    build_rust_wrapper_staticlib_with_options(
-        manifest_dir,
-        package_name,
-        rust_dep,
-        target,
-        cache_dir,
-        false,
-        None,
-    )
-}
-
-/// Variant of [`build_rust_wrapper_staticlib`] accepting explicit `release` and
-/// optional `finch_abi_path` settings.
-pub fn build_rust_wrapper_staticlib_with_options(
-    manifest_dir: &Path,
-    package_name: &str,
-    rust_dep: &RustPackageConfig,
-    target: SupportedTarget,
-    cache_dir: &Path,
-    release: bool,
-    finch_abi_path: Option<&Path>,
-) -> Result<(ExternalModuleSummary, PathBuf), BindgenError> {
-    let (binding, external) = bind_package(
-        manifest_dir,
-        package_name,
-        rust_dep,
-        target,
-        finch_abi_path,
-        &CargoPolicy::default(),
-    )?;
-    let archive_path = build_generated_wrapper_staticlib(&binding, target, cache_dir, release)?;
-    Ok((external, archive_path))
 }
 
 /// Builds the generated wrapper with Cargo's dependency tracking. A Finch
@@ -304,7 +236,6 @@ pub fn build_generated_wrapper_staticlib(
     let rust_cache_root = cache_dir.join("rust");
     let shim_dir = rust_cache_root.join(&binding.shim_crate.shim_crate_name);
     let target_dir = rust_cache_root.join("target");
-    let meta_path = shim_dir.join("binding.meta.toml");
 
     let profile_dir = if release { "release" } else { "debug" };
     let is_host_target = SupportedTarget::host().is_ok_and(|host| host == target);
@@ -320,8 +251,6 @@ pub fn build_generated_wrapper_staticlib(
 
     // Preserve file timestamps so Cargo can reuse an unchanged build.
     binding.shim_crate.write_to_dir(&shim_dir)?;
-    let summary_toml = binding.summary.to_toml_string()?;
-    crate::shim_gen::write_if_changed(&meta_path, &summary_toml)?;
 
     let cargo_manifest = shim_dir.join("Cargo.toml");
     let alias = &binding.summary.package_name;
@@ -686,7 +615,7 @@ impl Compiled {
     }
 
     #[test]
-    fn build_rust_wrapper_staticlib_produces_and_caches_archive() {
+    fn build_generated_wrapper_staticlib_produces_and_caches_archive() {
         let tmp = TempDir::new().expect("tempdir");
         let math_dir = tmp.path().join("math_rs");
         let cache_dir = tmp.path().join(".finch-cache");
@@ -708,9 +637,18 @@ impl Compiled {
         };
 
         let host = SupportedTarget::host().expect("supported host");
-        let (ext1, archive1) =
-            build_rust_wrapper_staticlib(tmp.path(), "math", &cfg, host, &cache_dir)
-                .expect("first staticlib build should succeed");
+        let build = || {
+            let (binding, external) = generate_rust_external_module(
+                tmp.path(),
+                "math",
+                &cfg,
+                host,
+                &CargoPolicy::default(),
+            )?;
+            let archive = build_generated_wrapper_staticlib(&binding, host, &cache_dir, false)?;
+            Ok::<_, BindgenError>((external, archive))
+        };
+        let (ext1, archive1) = build().expect("first staticlib build should succeed");
 
         assert!(
             archive1.is_file(),
@@ -734,9 +672,7 @@ impl Compiled {
             .expect("archive mtime");
 
         // Second invocation with unchanged sources must hit the cache cleanly!
-        let (ext2, archive2) =
-            build_rust_wrapper_staticlib(tmp.path(), "math", &cfg, host, &cache_dir)
-                .expect("cached staticlib build should succeed");
+        let (ext2, archive2) = build().expect("cached staticlib build should succeed");
         assert_eq!(archive1, archive2);
         assert_eq!(ext1, ext2);
         let mtime2 = fs::metadata(&archive2)

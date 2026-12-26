@@ -11,7 +11,7 @@ use std::{fs, path::PathBuf};
 
 const TARGET: &str = include_str!("fixtures/audit_target.rs");
 
-fn generate(linked: bool, tokio: bool) -> String {
+fn generate(tokio: bool) -> String {
     let runtime = if tokio { "runtime = \"tokio\"" } else { "" };
     let toml = format!(
         r#"
@@ -34,10 +34,7 @@ send_types = ["Handle"]
         &manifest.rust["audit"],
         &inventory,
         target,
-        &ShimGenOptions {
-            finch_abi_path: linked.then(|| PathBuf::from("../finch-abi")),
-            ..Default::default()
-        },
+        &ShimGenOptions::default(),
     )
     .unwrap();
     assert_eq!(binding.summary.functions.len(), 14);
@@ -48,12 +45,8 @@ send_types = ["Handle"]
 #[test]
 fn audit_generated_shims() {
     let destination = std::env::var_os("FINCH_BINDGEN_AUDIT_DIR").map(PathBuf::from);
-    for (file, linked, tokio) in [
-        ("standalone.rs", false, false),
-        ("linked.rs", true, false),
-        ("tokio.rs", false, true),
-    ] {
-        let source = generate(linked, tokio);
+    for (file, tokio) in [("standalone.rs", false), ("tokio.rs", true)] {
+        let source = generate(tokio);
         for body in [
             include_str!("../src/shim_gen/handles.rs"),
             include_str!("../src/shim_gen/output.rs"),
@@ -71,7 +64,7 @@ fn audit_generated_shims() {
             );
         }
         assert_eq!(source.contains("mod __finch_tokio"), tokio);
-        assert_eq!(source.contains("pub struct FinchTypeDesc"), !linked);
+        assert!(source.contains("pub struct FinchTypeDesc"));
         assert!(source.contains("pub extern \"C\" fn __finch_rust_audit_scalar("));
         assert!(source.contains("pub unsafe extern \"C\" fn __finch_rust_audit_input("));
         if let Some(dir) = &destination {
