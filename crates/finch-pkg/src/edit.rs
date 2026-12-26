@@ -22,6 +22,8 @@ use crate::workspace::{WorkspaceError, owning_workspace};
 pub struct AddArgs {
     pub packages: Vec<String>,
     pub git: Option<String>,
+    /// The address of an archive, in place of a repository.
+    pub url: Option<String>,
     pub pick: Pick,
     pub name: Option<String>,
     pub dev: bool,
@@ -100,6 +102,11 @@ impl Edited {
         about: &str,
     ) -> Result<(), AppError> {
         let mut entry = Table::new();
+        if *asked == Asked::Archive {
+            entry.insert("url", value(git));
+            self.table("sources")?.insert(name, Item::Table(entry));
+            return Ok(());
+        }
         entry.insert("git", value(git));
         self.table("sources")?.insert(name, Item::Table(entry));
         self.set_asked(name, asked, about)
@@ -179,9 +186,15 @@ pub(crate) fn add(
         )));
     }
     let named = sources_of(&root)?;
-    let (name, new) = match &args.git {
-        Some(git) => pick_source(git, args, &named)?,
-        None => (known_source(args, &named)?, None),
+    let (name, new) = match (&args.git, &args.url) {
+        (Some(_), Some(_)) => {
+            return Err(failed(
+                "`--git` and `--url` cannot both be given. A source is a repository or an archive",
+            ));
+        }
+        (Some(git), None) => pick_source(git, args, &named)?,
+        (None, Some(url)) => archive_source(url, args, &named)?,
+        (None, None) => (known_source(args, &named)?, None),
     };
 
     let mut package_edit = Edited::open(package)?;
@@ -266,6 +279,45 @@ fn pick_source(
     Ok((name, Some((git.to_owned(), chosen))))
 }
 
+/// The name for an archive, and its entry if the project does not name it yet.
+/// Without `--name` it is called like the first package that is added.
+fn archive_source(
+    url: &str,
+    args: &AddArgs,
+    named: &SourceTable,
+) -> Result<(String, NewSource), AppError> {
+    if args.pick != Pick::Newest {
+        return Err(failed(
+            "`--tag`, `--branch` and `--rev` choose from a repository. An archive is one set of files",
+        ));
+    }
+    let spec = SourceSpec {
+        git: url.to_owned(),
+        asked: Asked::Archive,
+        rust: Vec::new(),
+        replaces: None,
+    };
+    if let Some((name, _)) = named.iter().find(|(_, s)| s.address() == spec.address()) {
+        return Ok((name.clone(), None));
+    }
+    let name = args.name.clone().or_else(|| args.packages.first().cloned());
+    let name = name.ok_or_else(|| failed("name the package to add"))?;
+    validate_sources(&SourceTable::from([(name.clone(), spec.clone())])).map_err(failed)?;
+    if let Some(other) = named.get(&name) {
+        return Err(failed(format!(
+            "`[sources.{name}]` is {} already\n  = help: choose another name with `--name`, or change its `url` in finch.toml",
+            other.address()
+        )));
+    }
+    let chosen = Chosen {
+        asked: Asked::Archive,
+        rev: String::new(),
+        beyond: None,
+        withdrawn: false,
+    };
+    Ok((name, Some((url.to_owned(), chosen))))
+}
+
 /// Without `--git`: the only source, or the one that `--name` names.
 fn known_source(args: &AddArgs, named: &SourceTable) -> Result<String, AppError> {
     let names: Vec<&str> = named.keys().map(String::as_str).collect();
@@ -318,6 +370,17 @@ pub(crate) fn update(
                 names.join(", ")
             )));
         };
+        if spec.asked == Asked::Archive {
+            if args.pick != Pick::Newest {
+                return Err(failed(format!(
+                    "`{name}` is an archive, which has no tags, branches or commits\n  = help: write the address of another archive in `url` of [sources.{name}]"
+                )));
+            }
+            changes.push(format!(
+                "   Unchanged {name}: an archive is exact. Another `url` in finch.toml changes it"
+            ));
+            continue;
+        }
         let chosen = choose(spec, &args.pick, Some(&spec.asked), args.breaking).map_err(failed)?;
         let locked = old_lock.entry(spec).map(|entry| entry.rev.clone());
         let beyond = chosen.beyond.as_ref().map_or_else(String::new, |newer| {

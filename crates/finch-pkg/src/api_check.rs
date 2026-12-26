@@ -102,7 +102,7 @@ impl Differences {
                 n => format!(", and {n} more declarations"),
             };
             format!(
-                "{version} adds `{text}`{more}, which {before} did not have\n  = help: write {least} in finch.toml. A project that asks for {version} could get {before} with the same promise, and would not build"
+                "{version} adds `{text}`{more}, which {before} did not have\n  = help: write {least} in finch.toml. Additions need a new second number, so that a project can ask for the release that has them"
             )
         })
     }

@@ -1,6 +1,6 @@
 # RFC 0042: Libraries are published with a git tag and chosen by version
 
-**Status:** Being built since 26 December 2026, when Ryan answered all ten questions, accepted the design for archives and said "go". Stages 1 to 5 of the [plan](#plan) are on `main`, and the [guide](../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository) describes them. The rest is not built. *Today* in the motivation describes the compiler at `b83b42d7`, before any of this. Programs were run on macOS arm64.
+**Status:** Being built since 26 December 2026, when Ryan answered all ten questions, accepted the design for archives and said "go". All six stages of the [plan](#plan) are on `main`, and the [guide](../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository) describes them. It stays "being built" until the checks under [Verification](#verification) that are marked open have been run. *Today* in the motivation describes the compiler at `b83b42d7`, before any of this. Programs were run on macOS arm64.
 
 This builds on [RFC 0036](0036-packages-and-shipping.md), which gave Finch packages from a git repository by exact commit. It changes one answer that Ryan gave there on 24 December 2026: question 1, "exact commits only, no branches or tags in the manifest". Ryan asked for this on 26 December 2026: "it needs to be local and via git/https (with tags and branch names and hashes)", and no website like crates.io. He confirmed the change on the same day. Everything else in RFC 0036 stays.
 
@@ -288,6 +288,21 @@ Signing in stays with `git`. `fetch` should set `GIT_TERMINAL_PROMPT=0`, so that
 - A private address without a credential fails at once, and does not ask.
 - An archive and the git commit it was packed from give the same hash, with and without a top folder. One made with `export-subst` gives another, and the message says that the files differ.
 - A machine without `curl`, a redirect to `http`, and a server that wants a credential, with and without `~/.netrc`. Hostile archives: `..`, absolute paths, links, a file of 10 GB behind a small download, two top folders.
+
+What was run on 26 December 2026, on macOS arm64:
+
+| Check | State |
+| --- | --- |
+| The example of the motivation, a moved tag in both forms, two first numbers, each fault of `finch publish` alone | Run. They are tests in `crates/finch-pkg/tests/sources.rs`. The messages name the file or the entry, and no line |
+| `finch publish` on `wisps` | In part. `finch publish --check` passes on a fresh clone of it, with 18 members and Rust code, in under six minutes. It found a linked `AGENTS.md`, which Finch refused wrongly, and tests of one application that needed a file which git ignores. **Open:** making the tag and adding `wisps` by version in a new project |
+| A build with `vendor/` and without a store or a network, and a changed byte | Run, as a test |
+| 1,000 tags | Run by hand with 999. `finch update --check` takes 0.16 s and makes two requests for each source, not one: `ls-remote`, and one small fetch for the list of withdrawn releases |
+| A private address without a credential | Run by hand against a public host. It fails after 0.3 s with "terminal prompts disabled" |
+| An archive and its commit give the same hash | Run as a test, for an archive with one top folder made by `git archive`. **Open:** one without a top folder, and `export-subst` |
+| An archive over https | Run by hand against a public host: a download through a redirect, and an address that does not exist |
+| Hostile archives | Run as tests of the reader: `..`, a path from the root, names that differ in capital letters, a file under a file, a link, a hard link, a damaged header, the size limit with a small number, two top folders. **Open:** a real file of 10 GB behind a small download |
+| A machine without `curl`, a redirect to `http`, a server that wants a credential | **Open** |
+| Linux arm64 and x64 | **Open** |
 - A library with a `branch` source: a project builds with it, and `finch publish` refuses it with the line to write.
 - The guide's chapter on packages, and `finch new`, which should write nothing that the publish check refuses.
 
@@ -298,7 +313,7 @@ Signing in stays with `git`. `fetch` should set `GIT_TERMINAL_PROMPT=0`, so that
 3. *Done.* **`finch publish`**, steps 1 to 5 and 7, and `withdrawn`. The [guide](../../guide/src/modules-and-workspaces.md#publishing-a-library) has it. `add` and `update` read the list of withdrawn releases from the `finch.toml` of the newest release, with one small fetch for each repository. If `origin` cannot be asked, `finch publish` warns, and only `--push` makes that an error. A link, a submodule or a file of Git LFS is an error only among the sources, tests, `[files]` folders and Rust part of a package, and is said otherwise: the first try on `wisps` stopped at a linked `AGENTS.md` in its root, which no user needs. A path of a `[rust]` part that leads out of the repository gets the sentence of `finch add`. A dependency by `path` that does so fails the build in the empty folder like any missing folder, without a message of its own.
 4. *Done.* **The API check**, step 6. It reports for one release of Finch, and is an error after that for libraries from 1.0 on: the constant `REFUSES` in `finch-pkg/src/api_check.rs` turns it on. Every build and check now writes the public declarations of a library as text into its `.meta` file (`finch_sema::api`), and `finch publish` checks the files of the release before with the same Finch and compares the two lists. This is not the catalog of the API pages, as this RFC guessed: that one reads declarations from the sources of the standard library. A parameter or field with a default is a line of its own, an enum names its cases and a trait its required methods, so that only a change which can break a user removes or changes a line. Two known cases are stricter than needed: a required parameter that gets a default, and a required trait method that gets a body, both count as changed. If the release before does not pass `finch check` with this Finch, a note says that nothing was compared.
 5. *Done.* **`replaces` and `finch vendor`.** `replaces` in a library has no effect and `finch publish` refuses it. The hash in `finch.lock` also covers the targets of links and the commits of submodules, which no copy has as files. A fetch now writes them to `<sha256>.left-out` beside the stored copy, and `finch vendor` copies that file, so that each build can compute the hash of a vendored copy from the disk. A copy that an older Finch stored for a repository with links cannot be vendored, and the message says to fetch it again. A folder `vendor/<sha256>` beside a `finch.toml` is a repository for the rule that no path leads out of one.
-6. **Archives:** `url`, `finch add --url`, and `replaces` for them.
+6. *Done.* **Archives:** `url`, `finch add --url`, and `replaces` for them. Three things differ from the text above. The files are hashed after they are written and not while, because the hash takes the paths in sorted order and an archive has its own order. A symbolic link is recorded with its target, as for git, so that an archive and its commit have the same hash. A hard link, a device or a pipe is refused, and not left out. Without `--name`, `finch add --url` names the source like the first package that is added. `fetch` now sets `GIT_TERMINAL_PROMPT=0`.
 
 Each stage is useful alone, and each updates the [guide](../../guide/src/modules-and-workspaces.md#packages-from-a-git-repository).
 
@@ -340,7 +355,7 @@ None is open. Ryan answered all ten on 26 December 2026.
 
 **Guessed:** that reading tar entries with the rules of a fetched repository needs no more than a small crate or a short reader of our own, and that 500 MiB is a good limit. No archive was downloaded or unpacked for this RFC. That the catalog of public declarations which `finchc` makes for the standard library can be made for any package without much work: it could not, and stage 4 writes a list of its own. That reading the `finch.toml` of each named release is fast enough with one shallow fetch each. How a prompt for a password behaves in CI today. None of the messages marked as drafts exist.
 
-**Not checked:** Linux, and any host other than a local folder.
+**Not checked:** see the rows marked open under [Verification](#verification).
 
 ## References
 

@@ -343,6 +343,44 @@ fork. `finch fetch` notes which packages were written for another release.
 Only the project that is built can say this: `replaces` in a library has no
 effect, and `finch publish` refuses it.
 
+### An archive in place of a repository
+
+A source can also be a `.tar.gz` archive at an `https` or `file` address,
+for a host that offers no git, or for a release that is given out as a file:
+
+```sh
+finch add feathers --url https://example.org/feathers-0.3.1.tar.gz
+```
+
+```toml
+[sources.feathers]
+url = "https://example.org/feathers-0.3.1.tar.gz"
+```
+
+An archive is exact, like a commit: it has no releases to choose from, and
+`finch update` leaves it alone. `finch.lock` holds the hash of its files, so
+other bytes at the same address stop the build. The files are those in the
+archive, without its one top folder if it has one. The hash is the one that
+a commit with the same files has, and packing the archive again changes
+nothing.
+
+Finch downloads with the installed `curl`, which knows the proxy and the
+certificates of the machine, and takes a credential from `~/.netrc`. It
+follows a redirect only to `https`. Finch unpacks the archive itself and
+checks every name first: a path that leads out, a path from the root of the
+disk and two names that differ only in capital letters are refused. Links
+are not made. An archive that unpacks to more than 500 MiB is refused.
+
+Libraries usually name the git repository. A project that wants the archive
+says which repository it stands for, and Finch checks the version in the
+archive's `finch.toml` against what the libraries need:
+
+```toml
+[sources.feathers]
+url = "https://example.org/feathers-0.3.1.tar.gz"
+replaces = "https://example.org/birds/feathers"
+```
+
 ### A copy in the project
 
 `finch vendor` copies every repository in `finch.lock` into the project:

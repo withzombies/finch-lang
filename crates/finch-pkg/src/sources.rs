@@ -388,6 +388,7 @@ impl ProjectSources {
                 has,
             }),
             // A commit has no order, so nothing can be checked.
+            _ if own.asked == Asked::Archive && spec.asked.version().is_some() => {}
             _ if spec.asked != own.asked => {
                 self.other_commits.insert(format!(
                     "`{package}` was written with {name} at {}, and this project uses {}",
@@ -397,6 +398,18 @@ impl ProjectSources {
             _ => {}
         }
         let repository = self.repository(&own_name, &own)?;
+        // An archive names no release. Its `finch.toml` says which one it is.
+        if own.asked == Asked::Archive
+            && let Some(wants) = spec.asked.version()
+        {
+            let has = repository_version(&repository).map_err(SourceError::Failed)?;
+            let has = has.and_then(|text| Version::parse(&text).ok());
+            if let Some(has) = has.filter(|has| !has.satisfies(&wants)) {
+                return Err(SourceError::Failed(format!(
+                    "`{package}` needs {own_name} {wants} or a later release that fits it, and the archive that this project names has {has}\n  = help: write the address of another archive in `url` of [sources.{own_name}]"
+                )));
+            }
+        }
         match find_package(&repository, dependency).map_err(SourceError::Failed)? {
             Some(folder) => Ok(Some(folder)),
             None => Err(SourceError::NoPackage {
@@ -440,6 +453,8 @@ impl ProjectSources {
         let update = self.access == SourceAccess::Update;
         let rev = match (&spec.asked, &locked) {
             (Asked::Rev(rev), _) => rev.clone(),
+            // An archive is its files, and the lock has their hash.
+            (Asked::Archive, _) => String::new(),
             (asked, Some(locked)) => {
                 // A release never changes. If its tag names another commit
                 // now, somebody has to find out why.
@@ -492,7 +507,11 @@ impl ProjectSources {
                 });
             }
             (_, locked) => {
-                eprintln!("    Fetching {name} ({address}) at {}", short_rev(&rev));
+                if rev.is_empty() {
+                    eprintln!("    Fetching {name} ({address})");
+                } else {
+                    eprintln!("    Fetching {name} ({address}) at {}", short_rev(&rev));
+                }
                 let expected = locked.as_ref().map(|locked| locked.sha256.as_str());
                 let fetched = fetch(spec, &rev, expected).map_err(SourceError::Failed)?;
                 self.left_out

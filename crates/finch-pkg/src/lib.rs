@@ -2,6 +2,7 @@
 //! scoped test runner, formatter CLI, and `finch` executable driver.
 
 mod api_check;
+mod archive;
 pub mod cli;
 pub mod edit;
 pub mod fetch;

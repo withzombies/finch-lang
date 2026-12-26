@@ -191,6 +191,9 @@ pub(crate) fn publish(cwd: &Path, args: &PublishArgs) -> Result<(), AppError> {
             Asked::Rev(_) => eprintln!(
                 "note: `[sources.{name}]` names a commit. A project that uses this library with a release of {name} is told so"
             ),
+            Asked::Archive => eprintln!(
+                "note: `[sources.{name}]` names an archive. A project that uses this library has to name the same archive, or one that `replaces` it"
+            ),
             Asked::Version(_) | Asked::Tag(_) => {}
         }
         if locked.is_none() {

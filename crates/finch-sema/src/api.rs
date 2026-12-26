@@ -294,7 +294,7 @@ impl Printer<'_> {
         for (position, param) in optional {
             let label = match &param.ext_label {
                 Some(label) => format!("{label}:"),
-                None => format!("_{position}:"),
+                None => format!("argument {}", position + 1),
             };
             self.add(
                 format!("{name} {label}"),

@@ -33,6 +33,9 @@ pub enum Asked {
     Branch(String),
     /// The full hash of a commit.
     Rev(String),
+    /// The files of an archive, whose address stands where that of a
+    /// repository does. It is exact, like a commit.
+    Archive,
 }
 
 impl Asked {
@@ -43,6 +46,7 @@ impl Asked {
             Self::Tag(_) => "tag",
             Self::Branch(_) => "branch",
             Self::Rev(_) => "rev",
+            Self::Archive => "url",
         }
     }
 
@@ -50,6 +54,7 @@ impl Asked {
     pub fn value(&self) -> &str {
         match self {
             Self::Version(text) | Self::Tag(text) | Self::Branch(text) | Self::Rev(text) => text,
+            Self::Archive => "",
         }
     }
 
@@ -71,7 +76,7 @@ impl Asked {
         match self {
             Self::Version(text) => Some(format!("v{text}")),
             Self::Tag(tag) => Some(tag.clone()),
-            Self::Branch(_) | Self::Rev(_) => None,
+            Self::Branch(_) | Self::Rev(_) | Self::Archive => None,
         }
     }
 
@@ -91,6 +96,7 @@ impl Asked {
             }
             Self::Branch(branch) => validate_ref("branch", branch),
             Self::Rev(rev) => validate_rev(rev),
+            Self::Archive => Ok(()),
         }
     }
 }
@@ -103,6 +109,7 @@ impl fmt::Display for Asked {
             Self::Tag(tag) => write!(f, "tag {tag}"),
             Self::Branch(branch) => write!(f, "branch {branch}"),
             Self::Rev(rev) => f.write_str(short_rev(rev)),
+            Self::Archive => f.write_str("its archive"),
         }
     }
 }
@@ -111,7 +118,9 @@ impl fmt::Display for Asked {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawSource", into = "RawSource")]
 pub struct SourceSpec {
-    /// An `https`, `ssh` or `file` address.
+    /// An `https`, `ssh` or `file` address of a repository. For
+    /// [`Asked::Archive`] it is the `https` or `file` address of the archive,
+    /// which `finch.toml` writes as `url`.
     pub git: String,
     /// The release, tag, branch or commit.
     pub asked: Asked,
@@ -127,7 +136,10 @@ pub struct SourceSpec {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSource {
-    git: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,11 +183,26 @@ impl TryFrom<RawSource> for SourceSpec {
     type Error = String;
 
     fn try_from(raw: RawSource) -> Result<Self, String> {
-        let asked = one_asked(raw.version, raw.tag, raw.branch, raw.rev)?.ok_or(
-            "a repository needs one of `version = \"0.3.1\"` for a release, `tag`, `branch` and `rev`",
-        )?;
+        let asked = one_asked(raw.version, raw.tag, raw.branch, raw.rev)?;
+        let (git, asked) = match (raw.git, raw.url, asked) {
+            (Some(git), None, Some(asked)) => (git, asked),
+            (Some(_), None, None) => return Err(
+                "a repository needs one of `version = \"0.3.1\"` for a release, `tag`, `branch` and `rev`".to_owned(),
+            ),
+            (None, Some(url), None) => (url, Asked::Archive),
+            (None, Some(_), Some(asked)) => return Err(format!(
+                "`url` and `{}` cannot both be given. An archive is one set of files",
+                asked.key()
+            )),
+            (Some(_), Some(_), _) => return Err(
+                "`git` and `url` cannot both be given. A source is a repository or an archive".to_owned(),
+            ),
+            (None, None, _) => return Err(
+                "a source needs `git`, the address of a repository, or `url`, the address of a `.tar.gz` archive".to_owned(),
+            ),
+        };
         Ok(Self {
-            git: raw.git,
+            git,
             asked,
             rust: raw.rust,
             replaces: raw.replaces,
@@ -185,8 +212,10 @@ impl TryFrom<RawSource> for SourceSpec {
 
 impl From<SourceSpec> for RawSource {
     fn from(spec: SourceSpec) -> Self {
+        let archive = spec.asked == Asked::Archive;
         let mut raw = Self {
-            git: spec.git,
+            git: (!archive).then(|| spec.git.clone()),
+            url: archive.then_some(spec.git),
             version: None,
             tag: None,
             branch: None,
@@ -199,6 +228,7 @@ impl From<SourceSpec> for RawSource {
             Asked::Tag(text) => raw.tag = Some(text),
             Asked::Branch(text) => raw.branch = Some(text),
             Asked::Rev(text) => raw.rev = Some(text),
+            Asked::Archive => {}
         }
         raw
     }
@@ -221,7 +251,11 @@ impl SourceSpec {
 
     /// Checks the address and what is asked of it.
     pub fn validate(&self) -> Result<(), String> {
-        validate_address(&self.git)?;
+        if self.asked == Asked::Archive {
+            validate_archive(&self.git)?;
+        } else {
+            validate_address(&self.git)?;
+        }
         if let Some(other) = &self.replaces {
             validate_address(other).map_err(|reason| reason.replace("`git", "`replaces"))?;
             if address_of(other) == self.address() {
@@ -277,6 +311,25 @@ fn validate_address(git: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The ending of the one kind of archive that Finch reads.
+pub const ARCHIVE_ENDING: &str = ".tar.gz";
+
+fn validate_archive(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("file://") {
+        return Err(format!(
+            "`url = {url:?}` must begin with `https://` or `file://`"
+        ));
+    }
+    validate_address(url).map_err(|reason| reason.replace("`git", "`url"))?;
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    if !path.ends_with(ARCHIVE_ENDING) {
+        return Err(format!(
+            "`url = {url:?}` must end with `{ARCHIVE_ENDING}`, the one kind of archive that Finch reads"
+        ));
+    }
+    Ok(())
+}
+
 fn is_lower_hex(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -321,9 +374,12 @@ pub struct Lock {
 
 /// One repository that the project uses, with the hash of its files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawLocked", into = "RawLocked")]
 pub struct LockedSource {
+    /// The address of the repository, or of the archive.
     pub git: String,
+    /// Whether the address is that of an archive, which has no commit.
+    pub archive: bool,
     /// What `finch.toml` asked for when the commit was found. A commit that
     /// was named itself has none of the three.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,8 +388,71 @@ pub struct LockedSource {
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The commit. An archive has none, and this is empty.
     pub rev: String,
     pub sha256: String,
+}
+
+/// The entry as it is written.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLocked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rev: Option<String>,
+    sha256: String,
+}
+
+impl TryFrom<RawLocked> for LockedSource {
+    type Error = String;
+
+    fn try_from(raw: RawLocked) -> Result<Self, String> {
+        let asked = [&raw.version, &raw.tag, &raw.branch, &raw.rev];
+        let (git, archive, rev) =
+            match (raw.git, raw.url, raw.rev.clone()) {
+                (Some(git), None, Some(rev)) => (git, false, rev),
+                (None, Some(url), _) if asked.iter().all(|key| key.is_none()) => {
+                    (url, true, String::new())
+                }
+                _ => return Err(
+                    "an entry has `git` and `rev` for a repository, or `url` alone for an archive"
+                        .to_owned(),
+                ),
+            };
+        Ok(Self {
+            git,
+            archive,
+            version: raw.version,
+            tag: raw.tag,
+            branch: raw.branch,
+            rev,
+            sha256: raw.sha256,
+        })
+    }
+}
+
+impl From<LockedSource> for RawLocked {
+    fn from(entry: LockedSource) -> Self {
+        let archive = entry.archive;
+        Self {
+            git: (!archive).then(|| entry.git.clone()),
+            url: archive.then_some(entry.git),
+            version: entry.version,
+            tag: entry.tag,
+            branch: entry.branch,
+            rev: (!archive).then_some(entry.rev),
+            sha256: entry.sha256,
+        }
+    }
 }
 
 impl LockedSource {
@@ -341,8 +460,10 @@ impl LockedSource {
     pub fn new(spec: &SourceSpec, rev: &str, sha256: String) -> Self {
         let text = |asked: &Asked| Some(asked.value().to_owned());
         let asked = &spec.asked;
+        let archive = *asked == Asked::Archive;
         Self {
             git: spec.address().to_owned(),
+            archive,
             version: matches!(asked, Asked::Version(_))
                 .then(|| text(asked))
                 .flatten(),
@@ -352,13 +473,20 @@ impl LockedSource {
             branch: matches!(asked, Asked::Branch(_))
                 .then(|| text(asked))
                 .flatten(),
-            rev: rev.to_owned(),
+            rev: if archive {
+                String::new()
+            } else {
+                rev.to_owned()
+            },
             sha256,
         }
     }
 
     /// What `finch.toml` asked for.
     pub fn asked(&self) -> Result<Asked, String> {
+        if self.archive {
+            return Ok(Asked::Archive);
+        }
         let (version, tag, branch) = (self.version.clone(), self.tag.clone(), self.branch.clone());
         let asked = one_asked(version, tag, branch, None)?;
         Ok(asked.unwrap_or_else(|| Asked::Rev(self.rev.clone())))
@@ -387,9 +515,13 @@ impl Lock {
     fn parse(text: &str) -> Result<Self, String> {
         let lock: Self = toml::from_str(text).map_err(|error| error.to_string())?;
         for entry in &lock.source {
-            validate_address(&entry.git)?;
-            entry.asked()?.validate()?;
-            validate_rev(&entry.rev)?;
+            if entry.archive {
+                validate_archive(&entry.git)?;
+            } else {
+                validate_address(&entry.git)?;
+                entry.asked()?.validate()?;
+                validate_rev(&entry.rev)?;
+            }
             // The hash becomes the name of a folder.
             if !is_lower_hex(&entry.sha256, 64) {
                 return Err(format!("`sha256 = {:?}` is not a hash", entry.sha256));
@@ -410,12 +542,16 @@ impl Lock {
             let git = toml::Value::from(git.as_str());
             // A name that passed `validate_ref` needs no escape.
             let asked = match entry.asked() {
-                Ok(Asked::Rev(_)) | Err(_) => String::new(),
+                Ok(Asked::Rev(_) | Asked::Archive) | Err(_) => String::new(),
                 Ok(asked) => format!("{}\n", asked.line()),
             };
-            text += &format!(
-                "\n[[source]]\ngit = {git}\n{asked}rev = \"{rev}\"\nsha256 = \"{sha256}\"\n"
-            );
+            text += &if entry.archive {
+                format!("\n[[source]]\nurl = {git}\nsha256 = \"{sha256}\"\n")
+            } else {
+                format!(
+                    "\n[[source]]\ngit = {git}\n{asked}rev = \"{rev}\"\nsha256 = \"{sha256}\"\n"
+                )
+            };
         }
         text
     }

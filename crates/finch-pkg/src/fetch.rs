@@ -103,6 +103,9 @@ impl Refs {
                 format!("branch {branch}"),
             ),
             Asked::Rev(rev) => return Ok(rev.clone()),
+            Asked::Archive => {
+                return Err(format!("{} is an archive, which has no commits", self.git));
+            }
         };
         found.ok_or_else(|| format!("{} has no {what}", self.git))
     }
@@ -184,6 +187,7 @@ pub(crate) fn choose(
         (Pick::Newest, Some(Asked::Rev(_))) => head(&refs)?,
         (Pick::Newest, Some(same @ (Asked::Tag(_) | Asked::Branch(_)))) => same.clone(),
         (Pick::Rev(rev), _) => Asked::Rev(rev.clone()),
+        (Pick::Newest, Some(Asked::Archive)) => Asked::Archive,
     };
     let checked = SourceSpec {
         asked: asked.clone(),
@@ -243,11 +247,11 @@ fn head(refs: &Refs) -> Result<Asked, String> {
 /// What a repository has and its stored copy leaves out, with its paths.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct LeftOut {
-    links: Vec<String>,
-    submodules: Vec<String>,
-    large: Vec<String>,
+    pub(crate) links: Vec<String>,
+    pub(crate) submodules: Vec<String>,
+    pub(crate) large: Vec<String>,
     /// What the hash covers and no file has.
-    recorded: Vec<Recorded>,
+    pub(crate) recorded: Vec<Recorded>,
 }
 
 impl LeftOut {
@@ -306,6 +310,9 @@ pub(crate) fn fetch(
     rev: &str,
     expected: Option<&str>,
 ) -> Result<Fetched, String> {
+    if spec.asked == Asked::Archive {
+        return crate::archive::fetch(&spec.git, expected);
+    }
     let store = store().ok_or("cannot find the home folder, because `HOME` is not set")?;
     let problem = |what: &str| {
         let place = store.display().to_string();
@@ -374,6 +381,8 @@ fn git(repository: &Path) -> Command {
     let mut command = plain_git();
     command
         .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
+        // Without a credential a job fails at once, and waits for nobody.
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .arg("--git-dir")
         .arg(repository)
@@ -603,7 +612,7 @@ fn refuse_same_names(entries: &[Entry]) -> Result<(), String> {
 }
 
 /// A file being written, which notices a pointer of Git LFS.
-struct Written {
+pub(crate) struct Written {
     file: BufWriter<File>,
     start: Vec<u8>,
 }
@@ -611,14 +620,14 @@ struct Written {
 const LFS_POINTER: &[u8] = b"version https://git-lfs.github.com/spec/";
 
 impl Written {
-    fn new(file: File) -> Self {
+    pub(crate) fn new(file: File) -> Self {
         Self {
             file: BufWriter::new(file),
             start: Vec::new(),
         }
     }
 
-    fn finish(self) -> io::Result<bool> {
+    pub(crate) fn finish(self) -> io::Result<bool> {
         self.file
             .into_inner()
             .map_err(io::IntoInnerError::into_error)?;

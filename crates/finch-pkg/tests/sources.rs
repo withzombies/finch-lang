@@ -1720,6 +1720,7 @@ impl Quill {
 
 pub let limit: Int = 4
 pub func plume<T: Sings>(_ bird: T, loud: Bool) -> String { bird.song() }
+pub func hop(_ times: Int = 1) -> Int { times }
 func helper() -> Int { 1 }
 pub typealias Pen = Quill
 "#;
@@ -1754,6 +1755,8 @@ pub typealias Pen = Quill
         "feathers.Sings = trait Sings { func song() }",
         "feathers.Sings.song() = func song() -> String",
         "feathers.Sings.twice() = func twice() -> String",
+        "feathers.hop() = func hop() -> Int",
+        "feathers.hop() argument 1 = _: Int = ...",
         "feathers.inner.eggs() = func eggs() -> [Int]",
         "feathers.limit = let limit: Int",
         "feathers.plume(_:loud:) = func plume<T: Sings>(_: T, loud: Bool) -> String",
@@ -1906,4 +1909,159 @@ fn a_vendored_copy_builds_without_the_store_and_is_checked() {
         world.ok(&["run", "--offline"]).lines().next(),
         Some("plume")
     );
+}
+
+impl World {
+    /// Packs a tag of a repository as `git archive` does, and answers with
+    /// the address of the file.
+    fn archive(&self, folder: &str, tag: &str) -> String {
+        let name = format!("{folder}-{tag}.tar.gz");
+        let prefix = format!("--prefix={folder}-{tag}/");
+        let output = format!("--output={}", self.path(&name).display());
+        self.git(
+            folder,
+            &["archive", "--format=tar.gz", &prefix, &output, tag],
+        );
+        format!("file://{}", self.path(&name).display())
+    }
+}
+
+#[test]
+fn an_archive_is_a_source_with_the_hash_of_its_files() {
+    let world = World::new();
+    world.package("feathers", "", PLUME);
+    std::os::unix::fs::symlink("finch.toml", world.path("feathers/notes")).unwrap();
+    let rev = world.commit("feathers");
+    world.git("feathers", &["tag", "v0.1.0"]);
+    let url = world.archive("feathers", "v0.1.0");
+    let main = "import feathers\nfunc main() { print(feathers.plume()) }\n";
+    world.package("app", "", main);
+
+    let told = world.ok(&["add", "feathers", "--url", &url]);
+    assert!(
+        told.contains(&format!("Fetching feathers ({url})\n")),
+        "{told}"
+    );
+    let entry = format!("[sources.feathers]\nurl = \"{url}\"\n");
+    assert!(world.manifest().ends_with(&entry), "{}", world.manifest());
+    let lock = world.lock();
+    let sha256 = lock
+        .split("sha256 = \"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    assert_eq!(lock.lines().count(), 5, "{lock}");
+    assert!(
+        lock.contains(&format!("[[source]]\nurl = \"{url}\"\nsha256 = \"")),
+        "{lock}"
+    );
+    assert_eq!(world.ok(&["run"]).lines().next(), Some("plume"));
+    // Without its one top folder, and without the link.
+    let copy = world.path("home/.finch/sources").join(sha256);
+    assert!(copy.join("finch.toml").is_file() && !copy.join("notes").exists());
+
+    // The commit has the same files, and so the same hash.
+    let git = world.source("feathers", "feathers", &rev);
+    world.package(
+        "other",
+        &format!("[dependencies]\nfeathers = {{ from = \"feathers\" }}\n{git}"),
+        main,
+    );
+    world.ok_in("other", &["fetch"]);
+    let other = fs::read_to_string(world.path("other/finch.lock")).unwrap();
+    assert!(other.contains(sha256), "{other}\n{lock}");
+
+    // An archive is exact.
+    let told = world.ok(&["update"]);
+    assert!(
+        told.contains("Unchanged feathers: an archive is exact"),
+        "{told}"
+    );
+    world.fails(
+        &["update", "feathers", "--tag", "v0.1.0"],
+        &["`feathers` is an archive"],
+    );
+    // Other bytes at the same address are not what was locked.
+    world.write(
+        "feathers/src/lib.finch",
+        "pub func plume() -> String { \"lead\" }\n",
+    );
+    world.commit("feathers");
+    world.git("feathers", &["tag", "-f", "v0.1.0"]);
+    world.archive("feathers", "v0.1.0");
+    world.empty_store();
+    world.fails(
+        &["fetch"],
+        &["are not those that finch.lock was written for"],
+    );
+    assert!(world.stored().is_empty());
+}
+
+#[test]
+fn an_archive_stands_for_a_repository_and_its_mistakes_are_explained() {
+    let world = World::new();
+    world.release("feathers", "0.1.0", PLUME);
+    world.release("feathers", "0.2.0", DOWN);
+    let (old, new) = (
+        world.archive("feathers", "v0.1.0"),
+        world.archive("feathers", "v0.2.0"),
+    );
+    let git = world.address("feathers");
+    let sing = "import feathers\npub func sing() -> String { feathers.plume() }\n";
+    world.package("sparrow", &world.feathers("0.2.0"), sing);
+    let main = "import sparrow\nfunc main() { print(sparrow.sing()) }\n";
+    let rest = |url: &str| {
+        format!(
+            "[dependencies]\nsparrow = {{ path = \"../sparrow\" }}\n[sources.feathers]\nurl = \"{url}\"\nreplaces = \"{git}\"\n"
+        )
+    };
+    // The version in the archive is checked against what a library needs.
+    world.package("app", &rest(&old), main);
+    world.fails(
+        &["fetch"],
+        &["`sparrow` needs feathers 0.2.0 or a later release that fits it, and the archive that this project names has 0.1.0"],
+    );
+    world.package("app", &rest(&new), main);
+    world.ok(&["fetch"]);
+    assert_eq!(world.ok(&["run"]).lines().next(), Some("plume"));
+
+    let entry = |lines: &str| format!("[sources.feathers]\n{lines}");
+    for (lines, said) in [
+        (
+            "url = \"http://example.org/a.tar.gz\"\n",
+            "must begin with `https://` or `file://`",
+        ),
+        (
+            "url = \"https://example.org/a.zip\"\n",
+            "must end with `.tar.gz`",
+        ),
+        (
+            "url = \"https://example.org/a.tar.gz\"\nrev = \"abc\"\n",
+            "`url` and `rev` cannot both be given",
+        ),
+        (
+            "url = \"https://example.org/a.tar.gz\"\ngit = \"https://example.org/a\"\n",
+            "`git` and `url` cannot both be given",
+        ),
+        (
+            "replaces = \"https://example.org/a\"\n",
+            "a source needs `git`",
+        ),
+    ] {
+        world.package("app", &entry(lines), main);
+        world.fails(&["check"], &[said]);
+    }
+    // What is not an archive says so.
+    world.write("not.tar.gz", "plain text");
+    let wrong = format!("url = \"file://{}\"\n", world.path("not.tar.gz").display());
+    world.package("app", &entry(&wrong), "import feathers\nfunc main() {}\n");
+    fs::write(
+        world.path("app/finch.toml"),
+        fs::read_to_string(world.path("app/finch.toml")).unwrap()
+            + "[dependencies]\nfeathers = { from = \"feathers\" }\n",
+    )
+    .unwrap();
+    world.fails(&["fetch"], &["cannot use file://", "not.tar.gz"]);
 }
