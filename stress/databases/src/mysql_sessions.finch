@@ -8,6 +8,7 @@ func mySessionChecks(_ report: Report, _ s: Settings, _ kit: MyKit) {
     report.check("session: idle for too long") { myIdleSession(s, kit) }
     report.check("session: too many connections") { myTooManyConnections(s, kit) }
     report.check("session: statements leave the server") { myStatementsLeave(s, kit) }
+    report.check("session: neighbours make room") { myNeighboursMakeRoom(s, kit) }
     report.check("session: kept statements") { myKeptStatements(s, kit) }
     report.check("session: calls and errors of many tasks") { myMixedCalls(s, kit) }
     report.check("session: tasks that give up") { myRandomEnds(s, kit) }
@@ -129,8 +130,10 @@ func myStatementsLeave(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
     }
     let before = count()?
     myWithGlobal(admin, "max_prepared_stmt_count", f"{before + 10}") {
-        for n in 0..<300 {
-            same(one(db, f"SELECT ? + {n}", [.int(1)])?, .int(n + 1), "a statement")?
+        // Every tenth round gives all of them back, so end between two of those.
+        for n in 0..<305 {
+            // The second use stays in the server.
+            for _ in 0..<2 { same(one(db, f"SELECT ? + {n}", [.int(1)])?, .int(n + 1), "a statement")? }
             _ = fails(db.query(f"SELECT (SELECT {n} UNION SELECT ?)", params: [.int(-1)]), "server", "two rows in one place")?
             let first = db.withRows(f"SELECT {n} AS n UNION ALL SELECT ?", params: [.int(1)]) { rows in
                 for row in rows { return (row?).int("n") }
@@ -141,7 +144,7 @@ func myStatementsLeave(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
         let kept = count()?
         that(kept > before && kept <= before + 10, f"{kept} statements in the server, {before} at first")
     }?
-    for n in 0..<100 { same(one(db, f"SELECT ? - {n}", [.int(n)])?, .int(0), "a statement")? }
+    for n in 0..<200 { same(one(db, f"SELECT ? - {n / 2}", [.int(n / 2)])?, .int(0), "a statement")? }
     same(count()?, before + 32, "the last statements")?
     // Each combination of types is a statement of its own.
     for n in 0..<200 {
@@ -151,10 +154,33 @@ func myStatementsLeave(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
         same(one(db, text, mixed)?, .text("1".repeating(sum)), "a mixed row")?
     }
     let many = count()?
-    that(many > before + 32 && many <= before + 128, f"{many} statements in the server, {before} at first")?
+    that(many > before && many <= before + 32, f"{many} statements in the server, {before} at first")?
     db.close()
     // The server closes them when it reads the farewell.
     while count()? != before { tasks.yieldNow() }
+    return .ok(())
+}
+
+/// The connections of a pool share the room in the server. None may fail because the others
+/// hold statements that nobody uses now, and none may be replaced for that.
+func myNeighboursMakeRoom(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
+    let admin = done(kit.connect(), "connect")?
+    let pool = mysql.MySqlPool.create(myConfig(s), maxConnections: 8)
+    let rounds = { (tasks: Int, texts: Int) -> Int in
+        (0..<(tasks * 40)).stream().toArray().parMap(limit: tasks) { n -> Int in
+            if one(pool, f"SELECT ? + {n % texts}", [.int(n)]) == .ok(.int(n + n % texts)) { 0 } else { 1 }
+        }.reduce(0) { all, bad in all + bad }
+    }
+    // Every connection fills up.
+    same(rounds(8, 20), 0, "errors with enough room")?
+    same(pool.evictedCount(), 0, "replaced connections")?
+    myWithGlobal(admin, "max_prepared_stmt_count", "12") {
+        // One at a time finds seven idle connections.
+        for n in 0..<50 { same(one(pool, f"SELECT ? - {n}", [.int(n)])?, .int(0), "a new text")? }
+        same(rounds(8, 9), 0, "errors with little room")?
+        return same(pool.evictedCount(), 0, "replaced connections")
+    }?
+    kit.close(pool)
     return .ok(())
 }
 

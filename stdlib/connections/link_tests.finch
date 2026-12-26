@@ -51,6 +51,20 @@ func linkFarewellIsSentOnlyBetweenRequests() {
 }
 
 @Test
+func linkGivesAnIdleTurnOnlyWhenNobodyUsesIt() {
+    let (link, server) = linked()
+    let tidy = { () -> Result<Int, TestError>? in link.withTurnIfIdle { _ in .ok(.answer(1)) } }
+    #expect(tidy() == .some(.ok(1)))
+    let inTurn: Result<Bool, TestError> = link.withTurn { _ in .ok(.answer(tidy().isNone)) }
+    let inBlock: Result<Bool, TestError> = link.hold { held in
+        let inside: Result<Int, TestError>? = held.withTurnIfIdle { _ in .ok(.answer(1)) }
+        return .ok(tidy().isNone && inside.isNone)
+    }
+    #expect(inTurn == .ok(true) && inBlock == .ok(true) && tidy() == .some(.ok(1)))
+    server.close()
+}
+
+@Test
 func linkGivesEachTaskItsOwnReply() {
     let (link, server) = linked()
     withScope { scope in

@@ -65,16 +65,17 @@ func myRowsRunInATransactionThatOnlyReads() {
     let (client, server) = connections.WireStream.memoryPair()
     let db = sharedMyConn(client)
     par let commands = myPeer(server, [
-        myOk(myOpen), myPrepared(), myRowsReply([1, 2, 300], end: myEnd(myOpen)), myOk(myIdle),
+        myOk(myOpen), myPrepared(), myRowsReply([1, 2, 300], end: myEnd(myOpen)), [], myOk(myIdle),
     ])
     let read = db.readRows("SELECT n FROM t", params: [], for: .once, mapError: { e in e }, myNumbers)
     #expect(read == .ok([1, 2, 300]))
     let sent = commands
-    #expect(sent.count == 4)
+    #expect(sent.count == 5)
     #expect(sent[0] == myCommand(COM_QUERY, "START TRANSACTION READ ONLY"))
     #expect(sent[1] == myCommand(COM_STMT_PREPARE, "SELECT n FROM t"))
     #expect(sent[2].slice(0..<5) == [COM_STMT_EXECUTE, 9, 0, 0, 0])
-    #expect(sent[3] == myCommand(COM_QUERY, "COMMIT"))
+    #expect(sent[3] == [COM_STMT_CLOSE, 9, 0, 0, 0])
+    #expect(sent[4] == myCommand(COM_QUERY, "COMMIT"))
     #expect(!db.isClosed())
 }
 
@@ -85,7 +86,7 @@ func myRowsReadAReplyInPiecesOfAnySize() {
             let (client, server) = connections.WireStream.memoryPair()
             let db = sharedMyConn(client)
             let end = if fails { myPacket(5, myBuildErrPacket(code: 1317, state: "70100", msg: "interrupted")) } else { myEnd(myIdle) }
-            par let commands = myPeer(server, [myPrepared(), myRowsReply([41, 42], end: end)], size: size)
+            par let commands = myPeer(server, [myPrepared(), myRowsReply([41, 42], end: end), []], size: size)
             var good: [Int] = []
             let read = db.withRows("SELECT n", params: []) { rows in
                 for row in rows { good = good.appending((row?).int("n")?) }
@@ -93,7 +94,7 @@ func myRowsReadAReplyInPiecesOfAnySize() {
             }
             #expect(good == [41, 42])
             #expect(read.isErr == fails)
-            #expect(commands.count == 2)
+            #expect(commands.last == .some([COM_STMT_CLOSE, 9, 0, 0, 0]))
             #expect(!db.isClosed())
         }
     }
@@ -104,7 +105,7 @@ func myRowsExplainARefusedWriteAndRollBack() {
     let (client, server) = connections.WireStream.memoryPair()
     let db = sharedMyConn(client)
     let error = myPacket(1, myBuildErrPacket(code: 1792, state: "25006", msg: "Cannot execute statement in a READ ONLY transaction."))
-    par let commands = myPeer(server, [myOk(myOpen), myPrepared(), error, myOk(myIdle)])
+    par let commands = myPeer(server, [myOk(myOpen), myPrepared(), error, [], myOk(myIdle)])
     let refused = db.readRows("INSERT INTO t VALUES (1)", params: [], for: .once, mapError: { e in e }, myNumbers)
     #expect(refused == .err(sql.writesNeedTransaction()))
     #expect(commands.last == .some(myCommand(COM_QUERY, "ROLLBACK")))
@@ -123,9 +124,9 @@ func myRowsCloseTheConnectionOnlyIfMuchIsLeft() {
             scope.spawn {
                 let reply = myRowsReply(numbers, end: myEnd(myIdle))
                 _ = if session == .once {
-                    myPeer(server, [myOk(myOpen), myPrepared(), reply, myOk(myIdle)])
+                    myPeer(server, [myOk(myOpen), myPrepared(), reply, [], myOk(myIdle)])
                 } else {
-                    myPeer(server, [myPrepared(), reply])
+                    myPeer(server, [myPrepared(), reply, []])
                 }
             }
             let first = db.readRows("SELECT n", params: [], for: session, mapError: { e in e }) { rows in

@@ -150,16 +150,30 @@ With `execBatchTransactional` nothing stays, and it is faster too:
 | PostgreSQL | prepares once for 256 lists, one round trip for each | one round trip for up to 256 lists |
 | MySQL | prepares once, one round trip for each list | the same |
 
-Each connection remembers its last 32 statements of up to 16 KiB. SQLite and MySQL also keep
-them prepared, so the next call costs one step less. Write a statement once with placeholders,
-and do not put values into its text.
+Each connection remembers its last 32 statements of up to 16 KiB. SQLite also keeps them
+prepared, and MySQL does so from the second use of a text on, so the next call costs one step
+less. Write a statement once with placeholders, and do not put values into its text.
 
 MySQL keeps one form of a statement for each combination of value types, where `.nullValue`
 counts as a type. With one form for all it would convert the values, and a large number in a
-`.text` could lose digits. A connection keeps up to 128 forms, and those that have rested
+`.text` could lose digits. A connection keeps up to 32 forms, and those that have rested
 longest make room. MySQL also prepares again after `USE`, `SET`, `CALL` and other statements
-that can change the session. The kept statements count towards `max_prepared_stmt_count` of
-the server, which is 16,382 by default.
+that can change the session.
+
+All connections of a MySQL server share its `max_prepared_stmt_count`, which is 16,382 by
+default. When the server has too many, a connection closes the ones that it keeps, and idle
+connections of the same pool do so too. If other programs hold them all, a statement with
+parameters fails with error 1461. Set another number for each connection with
+`keepingStatements`. Zero keeps none:
+
+```finch
+import mysql
+let config = mysql.MySqlConfig.connect(
+    host: "localhost", port: 3306, user: "writer", password: "", database: "birds"
+).keepingStatements(atMost: 100)
+let pool = mysql.MySqlPool.create(config, maxConnections: 8)
+pool.close()
+```
 
 ### Read rows one at a time
 

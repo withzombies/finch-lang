@@ -117,14 +117,14 @@ impl<E: ConnectionError & Send> Turns<E> {
                 }
             }
         }
-        return self.line.session.withPermit {
-            self.takeTurn(refusing ?? midRequest()) { () -> Result<T, E> in
-                if self.isOver() { return .err(E.from(partEnded())) }
-                self.line.settle()?
-                _ = self.line.unsettled.add(1)
-                return self.undoing(work())
-            }
-        }
+        return self.line.session.withPermit { self.outsideBlocks(refusing ?? midRequest(), work) }
+    }
+
+    /// Like `run`, but returns nil at once if another task has a turn or a block, and inside a
+    /// block. A driver can tidy up an idle connection with it.
+    pub func runIfIdle<T>(_ work: () -> Result<T, E>) -> Result<T, E>? {
+        if self.block.isSome || self.refusal().isSome { return nil }
+        return self.line.session.tryWithPermit { self.outsideBlocks(midRequest(), work) }
     }
 
     /// Runs `body` with turns that have the connection to themselves. They return an error
@@ -188,6 +188,16 @@ impl<E: ConnectionError & Send> Turns<E> {
             let result = body(held)
             block.session.withPermit { block.end() }
             return result
+        }
+    }
+
+    // The caller has the session.
+    func outsideBlocks<T>(_ refusal: Problem, _ work: () -> Result<T, E>) -> Result<T, E> {
+        self.takeTurn(refusal) { () -> Result<T, E> in
+            if self.isOver() { return .err(E.from(partEnded())) }
+            self.line.settle()?
+            _ = self.line.unsettled.add(1)
+            return self.undoing(work())
         }
     }
 

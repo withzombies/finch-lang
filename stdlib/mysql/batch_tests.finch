@@ -39,12 +39,12 @@ impl MyBatchServer {
     func count(_ command: UInt8) -> Int { self.commands.read().filter { seen in seen == Int(command) }.count }
 }
 
-func onMyBatchServer(failsAt: Int = 0, error: Int = 1062, _ body: (MySqlConn, MyBatchServer) -> Void) {
+func onMyBatchServer(failsAt: Int = 0, error: Int = 1062, keeping: Int = 32, _ body: (MySqlConn, MyBatchServer) -> Void) {
     let (client, peer) = connections.WireStream.memoryPair()
     let server = MyBatchServer(error: error)
     withScope { scope in
         scope.spawn { server.serve(peer, failsAt: failsAt) }
-        let db = sharedMyConn(client)
+        let db = sharedMyConn(client, keeping: keeping)
         body(db, server)
         db.close()
     }
@@ -95,14 +95,22 @@ func myAdds(_ db: MySqlConn, _ text: String = "INSERT INTO birds VALUES (?)", _ 
     sql.exec(db, text, params: [value]).isOk
 }
 
+/// Many texts run only once, so a statement stays from its second use on.
 @Test
-func mysqlKeepsAStatementForTheNextCall() {
+func mysqlKeepsAStatementFromItsSecondUse() {
     onMyBatchServer { db, server in
-        for _ in 0..<5 { #expect(myAdds(db)) }
-        #expect(myCounts(db, server) == [1, 5, 0])
-        // Another type, and the first one again.
+        #expect(myAdds(db) && myCounts(db, server) == [1, 1, 1])
+        for _ in 0..<4 { #expect(myAdds(db)) }
+        #expect(myCounts(db, server) == [2, 5, 1])
+        // Another type of the same text, and the first one again.
         #expect(myAdds(db, "INSERT INTO birds VALUES (?)", .text("a")) && myAdds(db))
-        #expect(myCounts(db, server) == [2, 7, 0])
+        #expect(myCounts(db, server) == [3, 7, 1])
+    }
+    // With zero it keeps none, but a batch still prepares once.
+    onMyBatchServer(keeping: 0) { db, server in
+        #expect(myAdds(db) && myAdds(db) && myAdds(db) && myCounts(db, server) == [3, 3, 3])
+        #expect(sql.execBatch(db, "INSERT INTO birds VALUES (?)", batch: [[.int(1)], [.int(2)], [.int(3)]]) == .ok(3))
+        #expect(myCounts(db, server) == [4, 6, 4])
     }
 }
 
@@ -111,14 +119,14 @@ func mysqlKeepsAStatementForTheNextCall() {
 func mysqlForgetsStatementsWhenTheSessionCanHaveChanged() {
     for change in ["USE other", "  use other", "SET sql_mode = ''", "/*!40101 SET NAMES utf8 */", "CALL p()", "(((", ""] {
         onMyBatchServer { db, server in
-            #expect(myAdds(db) && db.textQuery(change).isOk && myAdds(db))
-            #expect((change, myCounts(db, server)) == (change, [2, 2, 1]))
+            #expect(myAdds(db) && myAdds(db) && db.textQuery(change).isOk && myAdds(db))
+            #expect((change, myCounts(db, server)) == (change, [3, 3, 2]))
         }
     }
     for plain in ["SELECT 1", " \n(select 1)", "COMMIT", "update birds set n = 1"] {
         onMyBatchServer { db, server in
-            #expect(myAdds(db) && db.textQuery(plain).isOk && myAdds(db))
-            #expect((plain, myCounts(db, server)) == (plain, [1, 2, 0]))
+            #expect(myAdds(db) && myAdds(db) && db.textQuery(plain).isOk && myAdds(db))
+            #expect((plain, myCounts(db, server)) == (plain, [2, 3, 1]))
         }
     }
 }
@@ -126,11 +134,15 @@ func mysqlForgetsStatementsWhenTheSessionCanHaveChanged() {
 @Test
 func mysqlKeepsOnlyTheLastStatements() {
     onMyBatchServer { db, server in
-        for n in 0..<40 { #expect(myAdds(db, f"INSERT INTO birds{n} VALUES (?)")) }
-        #expect(myCounts(db, server) == [40, 40, 8])
+        for n in 0..<40 {
+            let text = f"INSERT INTO birds{n} VALUES (?)"
+            #expect(myAdds(db, text) && myAdds(db, text))
+        }
+        // Each closed its first statement, and eight gave their place away.
+        #expect(myCounts(db, server) == [80, 80, 48])
         // This one is new enough, and the first is gone.
         #expect(myAdds(db, "INSERT INTO birds39 VALUES (?)") && myAdds(db, "INSERT INTO birds0 VALUES (?)"))
-        #expect(myCounts(db, server) == [41, 42, 9])
+        #expect(myCounts(db, server) == [81, 82, 50])
     }
     // A long text was probably built for one use.
     onMyBatchServer { db, server in
@@ -144,8 +156,9 @@ func mysqlKeepsOnlyTheLastStatements() {
 /// All texts of a connection share one limit, and the statements that rested longest make room.
 @Test
 func mysqlSharesItsLimitBetweenTheTexts() {
-    onMyBatchServer { db, server in
-        #expect(myAdds(db, "INSERT INTO rare VALUES (?)") && myAdds(db, "INSERT INTO busy VALUES (?)"))
+    onMyBatchServer(keeping: 128) { db, server in
+        let rare = "INSERT INTO rare VALUES (?)"
+        let busy = "INSERT INTO busy VALUES (?)"
         let rows = { (from: Int, to: Int) -> Bool in
             for n in from..<to {
                 let mixed = (0..<7).stream().map { bit -> sql.SqlValue in if (n >> bit) & 1 == 1 { .int(n) } else { .nullValue } }.toArray()
@@ -153,15 +166,17 @@ func mysqlSharesItsLimitBetweenTheTexts() {
             }
             return true
         }
-        #expect(rows(0, 126) && myCounts(db, server) == [128, 128, 0])
+        #expect(myAdds(db, rare) && myAdds(db, rare) && myAdds(db, busy) && myAdds(db, busy) && rows(0, 1))
+        #expect(myCounts(db, server) == [5, 5, 3])
+        #expect(rows(0, 126) && myCounts(db, server) == [131, 131, 3])
         // All of them are still there.
-        #expect(rows(0, 126) && myAdds(db, "INSERT INTO busy VALUES (?)") && myCounts(db, server) == [128, 255, 0])
+        #expect(rows(0, 126) && myAdds(db, busy) && myCounts(db, server) == [131, 258, 3])
         // `rare` has rested much longer than the rest.
-        #expect(rows(126, 127) && myCounts(db, server) == [129, 256, 1])
+        #expect(rows(126, 127) && myCounts(db, server) == [132, 259, 4])
         // Now the oldest half of the rows goes, and the others stay.
-        #expect(rows(127, 128) && myCounts(db, server) == [130, 257, 65])
-        #expect(rows(64, 128) && myAdds(db, "INSERT INTO busy VALUES (?)") && myCounts(db, server) == [130, 322, 65])
-        #expect(rows(0, 1) && myAdds(db, "INSERT INTO rare VALUES (?)") && myCounts(db, server) == [132, 324, 65])
+        #expect(rows(127, 128) && myCounts(db, server) == [133, 260, 68])
+        #expect(rows(64, 128) && myAdds(db, busy) && myCounts(db, server) == [133, 325, 68])
+        #expect(rows(0, 1) && myAdds(db, rare) && myCounts(db, server) == [135, 327, 68])
     }
 }
 
@@ -169,30 +184,81 @@ func mysqlSharesItsLimitBetweenTheTexts() {
 @Test
 func mysqlPreparesALostStatementAgain() {
     for error in [1243, 1615] {
-        onMyBatchServer(failsAt: 2, error: error) { db, server in
-            #expect(myAdds(db) && myAdds(db))
-            #expect(myCounts(db, server) == [2, 3, 1])
+        onMyBatchServer(failsAt: 3, error: error) { db, server in
+            #expect(myAdds(db) && myAdds(db) && myAdds(db))
+            #expect(myCounts(db, server) == [3, 4, 2])
         }
         // A new statement cannot be lost, so this is an ordinary error.
         onMyBatchServer(failsAt: 1, error: error) { db, server in
             #expect(!myAdds(db) && myAdds(db))
         }
     }
-    onMyBatchServer(failsAt: 2) { db, server in
-        #expect(myAdds(db) && !myAdds(db) && myAdds(db))
-        #expect(myCounts(db, server) == [1, 3, 0])
+    onMyBatchServer(failsAt: 3) { db, server in
+        #expect(myAdds(db) && myAdds(db) && !myAdds(db) && myAdds(db))
+        #expect(myCounts(db, server) == [2, 4, 1])
     }
 }
 
 @Test
 func mysqlGivesStatementsBackWhenTheServerHasTooMany() {
     onMyBatchServer { db, server in
-        #expect(myAdds(db, "INSERT INTO a VALUES (?)") && myAdds(db, "INSERT INTO b VALUES (?)"))
+        for text in ["INSERT INTO a VALUES (?)", "INSERT INTO b VALUES (?)"] { #expect(myAdds(db, text) && myAdds(db, text)) }
         _ = server.refusals.add(1)
         #expect(myAdds(db))
-        #expect(myCounts(db, server) == [4, 3, 2])
-        // Now only this one is left to give back, and that does not help.
-        _ = server.refusals.add(2)
+        #expect(myCounts(db, server) == [6, 5, 5])
+        // Now it has nothing to give back.
+        _ = server.refusals.add(1)
         #expect(!myAdds(db, "INSERT INTO a VALUES (?)") && myAdds(db))
+    }
+}
+
+/// A connection without statements of its own asks the others of its pool that nobody uses.
+@Test
+func mysqlNeighboursGiveStatementsBack() {
+    onMyBatchServer { idle, first in
+        onMyBatchServer { full, second in
+            let pool = MyNeighbours()
+            pool.join(idle)
+            pool.join(idle)
+            pool.join(full)
+            #expect(pool.all.read().count == 2 && myAdds(idle) && myAdds(idle))
+            let adds = { () -> Bool in full.link.lend { link in myAdds(full.over(link, beside: pool)) } }
+            _ = second.refusals.add(1)
+            #expect(adds() && myCounts(idle, first) == [2, 2, 2])
+            // One that is in use for long keeps its statements for now, and the call fails.
+            #expect(myAdds(idle))
+            _ = second.refusals.add(9)
+            let busy: Result<Bool, sql.SqlError> = idle.link.withTurn { _ in .ok(.answer(adds())) }
+            #expect(busy == .ok(false) && second.refusals.read() == 0 && myCounts(idle, first) == [3, 3, 2])
+            // It closes them after its next statement.
+            #expect(myAdds(idle) && myCounts(idle, first) == [3, 4, 3])
+            // A connection that has left keeps its statements.
+            #expect(myAdds(idle))
+            pool.leave(idle)
+            _ = second.refusals.add(9)
+            #expect(!adds() && myCounts(idle, first) == [4, 5, 3])
+        }
+    }
+}
+
+/// While a neighbour closes statements, the pool must neither replace the connection nor call it broken.
+@Test
+func mysqlConnectionStaysReadyDuringAVisit() {
+    onMyBatchServer { db, _ in
+        let config = MySqlConfig.connect(host: "h", port: 1, user: "u", password: "", database: "")
+        let server = MySqlServer(config: config)
+        let state = db.wire.state
+        let during = { () -> connections.Readiness in
+            let found: Result<connections.Readiness, sql.SqlError> = db.link.withTurn { _ in .ok(.answer(server.readiness(db))) }
+            return found.unwrapOr(.unusable)
+        }
+        #expect(server.readiness(db) == .ready && during() == .unusable)
+        _ = state.visits.add(1)
+        #expect(during() == .ready)
+        _ = state.visitsEnded.add(1)
+        #expect(during() == .unusable)
+        _ = state.visits.add(1)
+        db.close()
+        #expect(server.readiness(db) == .unusable)
     }
 }

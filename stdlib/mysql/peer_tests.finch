@@ -92,7 +92,7 @@ func myPacketNumbersCountUpInEveryResult() {
             }
             let run = { (reply: [UInt8]) -> (Result<[Int], sql.SqlError>, Bool) in
                 let (client, server) = connections.WireStream.memoryPair()
-                par let commands = myPeer(server, [myPrepared(), reply], size: size)
+                par let commands = myPeer(server, [myPrepared(), reply, []], size: size)
                 let db = sharedMyConn(client)
                 let result = (read(db), db.isClosed())
                 db.close()
@@ -188,12 +188,12 @@ func myParameterWithoutADescription() {
         let parameters = [column(2, "?"), column(3, "?")].prefix(described)
         let prepared = myJoined([head, myJoined(parameters), eof(2 + described), column(3 + described, "n"), eof(4 + described)])
         let marks = if count == 1 { "$1" } else { "$1, $2" }
-        let (got, commands) = onReplies([prepared, result, myOk(myIdle)], deprecateEof: false) { db in
+        let (got, commands) = onReplies([prepared, result, [], myOk(myIdle)], deprecateEof: false) { db in
             let read = db.query("SELECT n FROM t ORDER BY " + marks, params: (0..<count).stream().map { n -> sql.SqlValue in .int(n) }.toArray())
             return (read.map { result in result.rows[0].values }, db.ping())
         }
         #expect(got == (.ok([.int(7)]), .ok(())))
-        #expect(commands.count == 4)
+        #expect(commands.count == 5)
     }
 }
 

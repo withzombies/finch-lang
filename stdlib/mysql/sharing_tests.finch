@@ -3,9 +3,9 @@
 import tasks
 import time
 
-func sharedMyConn(_ stream: connections.WireStream) -> MySqlConn {
+func sharedMyConn(_ stream: connections.WireStream, keeping: Int = 32) -> MySqlConn {
     MySqlConn.over(
-        MySqlWire(stream: stream, deprecateEof: true, state: MySqlState()), serverVersion: "8.4", connectionId: 1
+        MySqlWire(stream: stream, deprecateEof: true, state: MySqlState(keptStatements: keeping)), serverVersion: "8.4", connectionId: 1
     )
 }
 

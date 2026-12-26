@@ -18,9 +18,22 @@ pub typealias MySqlPool = sql.SqlPool<MySqlServer>
 
 /// Opens and checks MySQL connections. With it, `connections.Pool.of` makes a pool that
 /// lends the connections themselves.
-pub struct MySqlServer: Debug {
+pub struct MySqlServer {
     /// The settings of every connection.
     pub let config: MySqlConfig
+    let neighbours: MyNeighbours
+}
+
+impl MySqlServer {
+    /// A driver for connections with these settings.
+    pub init(config: MySqlConfig) {
+        self.config = config
+        self.neighbours = MyNeighbours()
+    }
+}
+
+impl Debug for MySqlServer {
+    func debugDescription() -> String { f"MySqlServer(config: {self.config!r})" }
 }
 
 impl sql.SqlDriver for MySqlServer {
@@ -38,20 +51,29 @@ impl sql.SqlDriver for MySqlServer {
 impl connections.Driver for MySqlServer {
     func open() -> Result<MySqlConn, sql.SqlError> { MySqlConn.connect(self.config) }
 
-    func close(_ connection: MySqlConn) { connection.close() }
+    func close(_ connection: MySqlConn) {
+        self.neighbours.leave(connection)
+        connection.close()
+    }
 
     func readiness(_ connection: MySqlConn) -> connections.Readiness {
         if connection.wire.inTransaction() {
             return .leftOpen(if connection.wire.autocommits() { "a transaction" } else { "a transaction (autocommit is off in this session)" })
         }
         // Servers send an error before they hang up on an idle connection.
-        return connection.link.readiness()
+        let state = connection.wire.state
+        let ended = state.visitsEnded.read()
+        let found = connection.link.readiness()
+        if found == .ready || state.visits.read() == ended { return found }
+        // A neighbour has used the connection meanwhile. That is no fault, and it ends soon.
+        return if connection.isClosed() { .unusable } else { .ready }
     }
 
     func lend<T>(
         _ connection: MySqlConn, _ body: (MySqlConn) -> Result<T, sql.SqlError>
     ) -> Result<T, sql.SqlError> {
-        connection.link.lend { link in body(connection.over(link)) }
+        self.neighbours.join(connection)
+        return connection.link.lend { link in body(connection.over(link, beside: self.neighbours)) }
     }
 }
 

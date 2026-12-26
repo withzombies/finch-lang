@@ -25,13 +25,15 @@ pub struct MySqlConfig {
     pub let dialer: connections.WireDialer
     /// Controls the MySQL `CLIENT_SSL` upgrade. `connect` disables it by default.
     pub let tls: connections.WireTlsPolicy
+    /// The most statements that each connection keeps prepared in the server.
+    pub let keptStatements: Int = 32
 }
 
 impl Debug for MySqlConfig {
     func debugDescription() -> String {
         // A dialer can hold proxy credentials, so leave it out.
         let account = f"user: {self.user!r}, password: [REDACTED], database: {self.database!r}"
-        return f"MySqlConfig(host: {self.host!r}, port: {self.port}, {account}, tls: {self.tls!r})"
+        return f"MySqlConfig(host: {self.host!r}, port: {self.port}, {account}, tls: {self.tls!r}, keptStatements: {self.keptStatements})"
     }
 }
 
@@ -63,6 +65,14 @@ impl MySqlConfig {
     /// Returns a copy using `tls` for mid-connection `CLIENT_SSL` STARTTLS negotiation.
     pub func withTls(_ tls: connections.WireTlsPolicy) -> MySqlConfig {
         self.copy(tls: tls)
+    }
+
+    /// Returns a copy whose connections keep at most `count` statements prepared in the server,
+    /// and none with zero. Without this it is 32. More can save a round trip for a program with
+    /// many different statements. All connections of a server share its `max_prepared_stmt_count`.
+    pub func keepingStatements(atMost count: Int) -> MySqlConfig {
+        precondition(count >= 0)
+        return self.copy(keptStatements: count)
     }
 
     /// Pass the host without brackets. IPv6 needs brackets only in the

@@ -42,9 +42,59 @@ let myPlainStatements: [String] = [
     "savepoint", "release", "show", "explain",
 ]
 
-// How many statements a connection keeps in the server, for all its texts together. A text with
-// many nullable parameters can use most of them.
-let MY_KEPT_STATEMENTS: Int = 128
+// The connections of one pool. The server limits the statements of all together, so a connection
+// that needs room asks those that nobody uses.
+class MyNeighbours {
+    let all: Mutex<[MySqlConn]> = Mutex([])
+    let numbers: Atomic<Int> = Atomic(0)
+}
+
+impl MyNeighbours {
+    // A connection joins at its first loan, so one that a program opened for itself is never here.
+    func join(_ connection: MySqlConn) {
+        if connection.wire.state.member.read() > 0 { return }
+        _ = connection.wire.state.member.add(self.numbers.add(1))
+        _ = self.all.update { all in all.appending(connection) }
+    }
+
+    // Makes room in the server with the first connection that nobody uses, or asks all others to
+    // do so after their work, and then returns false.
+    func giveBack() -> Bool {
+        let all = self.all.read()
+        for connection in all { if connection.givesBack() { return true } }
+        for connection in all {
+            if !connection.wire.state.prepared.read().isEmpty { _ = connection.wire.state.asked.add(1) }
+        }
+        return false
+    }
+
+    func leave(_ connection: MySqlConn) {
+        let number = connection.wire.state.member.read()
+        if number > 0 { _ = self.all.update { all in all.filter { other in other.wire.state.member.read() != number } } }
+    }
+}
+
+impl MySqlConn {
+    // Closes the statements of this connection if nobody uses it, and returns whether the server
+    // has done so. This never waits for another task, so two connections can ask each other.
+    func givesBack() -> Bool {
+        let state = self.wire.state
+        if state.prepared.read().isEmpty { return false }
+        return scoped(acquire: { state.visits.add(1) }) { _ in
+            let done = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<Void, sql.SqlError> in
+                self.link.withTurnIfIdle { stream in
+                    let wire = self.wire.copy(stream: stream)
+                    wire.forgetAll()?
+                    // Closing has no reply, so ask for one to know that it has happened.
+                    return wire.ping()
+                } ?? .err(.closed)
+            }
+            return done.isOk
+        } onExit: { _ in
+            _ = state.visitsEnded.add(1)
+        }
+    }
+}
 
 impl MySqlWire {
     // MySQL reads a name without a database by the one that was current at the prepare, and
@@ -70,9 +120,21 @@ impl MySqlWire {
         return .ok(())
     }
 
-    // Closes the statement again if its text has no place. Call this when a use has ended.
+    // Closes the statement again if its text has no place, or if this was its first use. Many
+    // texts run only once. Call this when a use has ended.
     func release(_ bound: MyBound) -> Result<Void, sql.SqlError> {
-        if bound.place < 0 { self.forget(self.kinds { kind in kind.place == bound.place }) } else { .ok(()) }
+        let once = self.state.once.read()
+        if once != 0 {
+            _ = self.state.once.add(-once)
+            let kept = self.state.prepared.read()
+            self.forget(self.kinds { kind in kept[kind].map { statement in statement.id == once }.unwrapOr(false) })?
+        }
+        let asked = self.state.asked.read()
+        if asked > 0 {
+            _ = self.state.asked.add(-asked)
+            return self.forgetAll()
+        }
+        return if bound.place < 0 { self.forget(self.kinds { kind in kind.place == bound.place }) } else { .ok(()) }
     }
 
     // Those that have rested more than half as long as the oldest. Statements in use stay, and
@@ -96,6 +158,7 @@ impl MySqlWire {
     func begin(_ bound: MyBound) -> Result<connections.Reply<MySqlHead, sql.SqlError>, sql.SqlError> {
         let kind = MyKind(place: bound.place, types: bound.values.map(mysqlTypeOf))
         if let known = self.state.prepared.read()[kind], known.text == bound.text {
+            if self.state.keptStatements > 0 { self.mark(once: 0) }
             let head = self.run(known, bound)?
             // The server has lost the statement, perhaps because a proxy went on with another one.
             // It has not run, so prepare it and ask again.
@@ -114,18 +177,49 @@ impl MySqlWire {
         return self.readResultHead()
     }
 
+    // The caller has the turn, so nobody else changes this.
+    func mark(once id: Int) { _ = self.state.once.add(id - self.state.once.read()) }
+
+    // `isFull` says afterwards whether the server refused because it has too many.
+    func tryPrepare(_ bound: MyBound) -> Result<connections.Reply<Int, sql.SqlError>, sql.SqlError> {
+        _ = self.state.lastError.add(-self.state.lastError.read())
+        return self.prepare(bound.text, bound.values)
+    }
+
+    func isFull() -> Bool { self.state.lastError.read() == MYSQL_TOO_MANY_STATEMENTS }
+
     func prepareInPlace(_ bound: MyBound, _ kind: MyKind) -> Result<connections.Reply<MyPrepared, sql.SqlError>, sql.SqlError> {
         // Another text can have had this place before.
         if self.state.prepared.read()[kind].isSome { self.forget([kind])? }
-        if self.state.prepared.read().count >= MY_KEPT_STATEMENTS { self.forget(self.rested())? }
-        var reply = self.prepare(bound.text, bound.values)?
-        // The server allows only so many in all. Give back those of this connection.
-        if case .refused(_) = reply, self.state.lastError.read() == MYSQL_TOO_MANY_STATEMENTS && !self.state.prepared.read().isEmpty {
+        if self.state.prepared.read().count >= self.state.keptStatements { self.forget(self.rested())? }
+        var reply = self.tryPrepare(bound)?
+        // The server allows only so many in all. First give back those of this connection.
+        if self.isFull() && !self.state.prepared.read().isEmpty {
             self.forgetAll()?
-            reply = self.prepare(bound.text, bound.values)?
+            reply = self.tryPrepare(bound)?
+        }
+        if let neighbours = self.neighbours {
+            var pause = 1
+            while self.isFull() && pause <= 128 {
+                if !neighbours.giveBack() {
+                    // All that hold statements are in use. They close them when that ends.
+                    tasks.sleep(time.Duration.milliseconds(pause))
+                    pause *= 2
+                }
+                reply = self.tryPrepare(bound)?
+            }
         }
         match reply {
             case let .answer(id) => {
+                let isFirst = self.state.keptStatements == 0 || self.state.known.read()[bound.place] != .some(bound.text)
+                self.mark(once: if isFirst { id } else { 0 })
+                if isFirst && bound.place >= 0 {
+                    _ = self.state.known.update { known in
+                        var next = known
+                        next[bound.place] = bound.text
+                        return next
+                    }
+                }
                 let new = MyPrepared(text: bound.text, id: id)
                 _ = self.state.prepared.update { kept in
                     var next = kept

@@ -37,6 +37,8 @@ struct MySqlWire {
     let stream: connections.WireStream
     let deprecateEof: Bool
     let state: MySqlState
+    // The other connections of the pool, during a loan.
+    let neighbours: MyNeighbours? = nil
 }
 
 // Shared by a connection and those that its blocks receive.
@@ -51,6 +53,17 @@ class MySqlState {
     // The texts of the last statements, and what the server has prepared for their places.
     let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
     let prepared: Mutex<[MyKind: MyPrepared]> = Mutex([:])
+    // How many of them stay after their use.
+    let keptStatements: Int = 32
+    // The text at each place that has been prepared before, and the statement of the first use.
+    let known: Mutex<[Int: String]> = Mutex([:])
+    let once: Atomic<Int> = Atomic(0)
+    // A number in the pool, and how often a neighbour began and ended to close statements here.
+    let member: Atomic<Int> = Atomic(0)
+    let visits: Atomic<Int> = Atomic(0)
+    let visitsEnded: Atomic<Int> = Atomic(0)
+    // Above 0 if a neighbour needs room in the server and this connection was in use.
+    let asked: Atomic<Int> = Atomic(0)
     // How many statements have run.
     let runs: Atomic<Int> = Atomic(0)
     // The number of the last error packet.
@@ -81,7 +94,11 @@ impl MySqlConn {
         if accepted.isErr { login.stream.close() }
         let flags = accepted?
         let skipsEof = (login.capabilities & CLIENT_DEPRECATE_EOF) != 0
-        let wire = MySqlWire(stream: login.stream, deprecateEof: skipsEof, state: MySqlState(status: Atomic(flags)))
+        let count = config.keptStatements
+        let state = MySqlState(
+            status: Atomic(flags), statements: sql.StatementCache.create(atMost: if count > 32 { count } else { 32 }), keptStatements: count
+        )
+        let wire = MySqlWire(stream: login.stream, deprecateEof: skipsEof, state: state)
         return .ok(MySqlConn.over(wire, serverVersion: login.server.serverVersion, connectionId: login.server.connectionId))
     }
 
@@ -136,6 +153,14 @@ impl MySqlConn {
 
     // The same connection for a loan.
     func over(_ link: connections.Link<sql.SqlError>) -> MySqlConn { self.over(link, depth: self.depth) }
+
+    // The same connection for a loan of a pool.
+    func over(_ link: connections.Link<sql.SqlError>, beside neighbours: MyNeighbours) -> MySqlConn {
+        MySqlConn(
+            serverVersion: self.serverVersion, connectionId: self.connectionId,
+            wire: self.wire.copy(neighbours: .some(neighbours)), link: link, depth: self.depth
+        )
+    }
 
     func over(_ link: connections.Link<sql.SqlError>, depth: Int) -> MySqlConn {
         MySqlConn(

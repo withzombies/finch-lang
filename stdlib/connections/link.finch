@@ -84,6 +84,12 @@ impl<E: ConnectionError & Send> Link<E> {
         self.turns.run(refusing: refusing) { self.complete { body(self.now(canSend: true)) } }
     }
 
+    /// Like `withTurn`, but returns nil at once if another task uses the connection. A driver
+    /// can tidy up an idle connection with it.
+    pub func withTurnIfIdle<T>(_ body: (WireStream) -> Result<Reply<T, E>, E>) -> Result<T, E>? {
+        self.turns.runIfIdle { self.complete { body(self.now(canSend: true)) } }
+    }
+
     /// Gives the connection to `body` until it ends, for a transaction for example. Child
     /// tasks can use the link that `body` receives. It returns an error after the block, and
     /// so does this link inside the block. If `body` is cancelled, the connection closes.
