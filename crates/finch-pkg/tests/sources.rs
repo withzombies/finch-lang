@@ -1495,6 +1495,19 @@ fn publish_checks_the_commit_and_makes_the_tag() {
     let said = "note: users of this release do not get AGENTS.md (a symbolic link)";
     assert!(told.contains(said), "{told}");
     fs::remove_file(world.path("feathers/AGENTS.md")).unwrap();
+    // A folder beside the repository is not in a release.
+    world.set_version(
+        "feathers",
+        "0.2.0",
+        "[rust.elsewhere]\npath = \"../elsewhere\"\nexports = []\n",
+    );
+    world.commit("feathers");
+    world.fails_in(
+        "feathers",
+        &["publish"],
+        &["finch.toml: the path `../elsewhere` leads out of its repository"],
+    );
+    world.set_version("feathers", "0.2.0", "");
     // It builds here, with a file that git ignores.
     world.write("feathers/src/more.finch", "pub func more() -> Int { 1 }\n");
     world.write(

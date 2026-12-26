@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use finch_bindgen::sources::{Asked, LOCK_FILE_NAME, Lock, repository_version};
+use finch_bindgen::sources::{Asked, LOCK_FILE_NAME, Lock, inside, repository_version};
 use finch_bindgen::version::Version;
 
 use crate::AppError;
@@ -43,6 +43,7 @@ fn ask(root: &Path, args: &[&str]) -> Result<String, String> {
 /// sources, tests, the folders of `[files]` and the Rust parts.
 fn package_folders(export: &Path, root: &RawManifest) -> Result<Vec<PathBuf>, AppError> {
     let mut folders = Vec::new();
+    let whole = std::fs::canonicalize(export).unwrap_or_else(|_| export.to_path_buf());
     let members = root.workspace.iter().flat_map(|w| w.members.iter());
     let packages = members.map(PathBuf::from).chain([PathBuf::new()]);
     for package in packages {
@@ -58,7 +59,17 @@ fn package_folders(export: &Path, root: &RawManifest) -> Result<Vec<PathBuf>, Ap
         let rust = rust.flat_map(|part| [part.path.clone(), part.adapter.clone()]);
         let named = manifest.files.values().cloned().map(Some).chain(rust);
         let own = ["src", "tests", MANIFEST_FILE_NAME].map(|name| Some(PathBuf::from(name)));
-        for folder in own.into_iter().chain(named).flatten() {
+        let named: Vec<PathBuf> = named.flatten().collect();
+        // A user gets this repository and nothing beside it.
+        for path in &named {
+            inside(&whole, &whole.join(&package), path).map_err(|why| {
+                failed(format!(
+                    "{}: {why}\n  = help: the users of a release get this repository and nothing beside it",
+                    package.join(MANIFEST_FILE_NAME).display()
+                ))
+            })?;
+        }
+        for folder in own.into_iter().flatten().chain(named) {
             folders.push(normal(&package.join(folder)));
         }
     }
