@@ -6,7 +6,17 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-No question is waiting now.
+## RFC 0045: Smaller traits that compose
+
+- **144. Should generic code use the total order, so that `nan == nan` and `1.0 < nan` are true there, and no `PartialOrd` exists?** I recommend yes.
+- **145. Should the number traits be the seven above, with `*`, `/` and `%` independent, and `sum()` for every `Zero`?** I recommend yes.
+- **146. Should tuples, `Bool`, optionals and arrays have an order, with `false` and `nil` first, and `sorted(byKey:)`?** I recommend yes.
+- **147. Should `Clock` lose its time zone?** I recommend yes.
+- **148. Should streams and files be split as shown, without `flush`?** I recommend yes.
+- **149. Should `SqlReader` be split off, with `executeReturning`?** I recommend yes.
+- **150. May a trait ask for a property, so that `count` is written the same everywhere?** I recommend yes, before `Container` is built.
+- **151. Should `Default` go too?** Its only generic function is used by nothing but tests. I recommend yes. `Zero` covers numbers.
+- **152. Should the six unused traits and the `...With` functions go, the five others merge, and `FromText` come?** I recommend yes.
 
 ## Answered lately
 
@@ -18,4 +28,4 @@ Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questi
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
-The next free number is 144.
+The next free number is 153.
