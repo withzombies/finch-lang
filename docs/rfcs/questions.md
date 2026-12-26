@@ -6,6 +6,17 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
+## RFC 0046: A method of a library type changes its value in place
+
+The background is in [the RFC](0046-library-updates-in-place.md).
+
+- **154.** May an object that a method removes from its receiver end in the method, and no longer after the assignment? I recommend **yes**. The method owns the value then, and a container of files or tokens would copy at each step otherwise.
+- **155.** May cancellation wait until a method on a field of an actor or class has returned, if that method does not wait itself? I recommend **yes**. A change under a lock works like this already. The alternative is a copy at each call.
+- **156.** Should `Keyed` ask for `updating(_:_:)` and give `inserting`, and `Indexed` ask for `updating(at:_:)` and give `replacing`? I recommend **yes**. It is the only form that can be in place, and an author who writes `inserting` would not learn that his type copies.
+- **157.** Should the compiler promise this, in the words [of the RFC](0046-library-updates-in-place.md#what-is-promised), with tests for each form? I recommend **yes**. Without a promise nobody can build a container on it.
+- **158.** Should fields of objects be handed over at all (step 5), although an edit in a helper can end it? I recommend **yes**, after the lint. Most state of a server is in actors.
+- **159.** `testing.expectInPlace` as the name and place of the check? I recommend **yes**, only in tests, and no setting for whole programs.
+
 ## RFC 0047: Shorter tests that say what went wrong
 
 The background is in [the RFC](0047-test-support.md).
