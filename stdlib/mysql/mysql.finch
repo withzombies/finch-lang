@@ -48,9 +48,11 @@ class MySqlState {
     // The number of the next packet from the server.
     let next: Atomic<Int> = Atomic(0)
     let watch: sql.TransactionWatch = sql.TransactionWatch.create()
-    // The texts of the last statements, and what the server has prepared for the same places.
+    // The texts of the last statements, and what the server has prepared for their places.
     let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
-    let prepared: Mutex<[Int: [MyPrepared]]> = Mutex([:])
+    let prepared: Mutex<[MyKind: MyPrepared]> = Mutex([:])
+    // How many statements have run.
+    let runs: Atomic<Int> = Atomic(0)
     // The number of the last error packet.
     let lastError: Atomic<Int> = Atomic(0)
 }

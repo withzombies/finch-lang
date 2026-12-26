@@ -154,11 +154,12 @@ Each connection remembers its last 32 statements of up to 16 KiB. SQLite and MyS
 them prepared, so the next call costs one step less. Write a statement once with placeholders,
 and do not put values into its text.
 
-MySQL keeps up to four forms of a statement, one for each combination of value types. With one
-form for all it would convert the values, and a large number in a `.text` could lose digits.
-`.nullValue` counts as a type. MySQL also prepares again after `USE`, `SET`, `CALL` and other
-statements that can change the session. The kept statements count towards
-`max_prepared_stmt_count` of the server, which is 16,382 by default.
+MySQL keeps one form of a statement for each combination of value types, where `.nullValue`
+counts as a type. With one form for all it would convert the values, and a large number in a
+`.text` could lose digits. A connection keeps up to 128 forms, and those that have rested
+longest make room. MySQL also prepares again after `USE`, `SET`, `CALL` and other statements
+that can change the session. The kept statements count towards `max_prepared_stmt_count` of
+the server, which is 16,382 by default.
 
 ### Read rows one at a time
 

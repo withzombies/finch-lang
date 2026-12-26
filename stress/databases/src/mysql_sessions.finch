@@ -143,6 +143,15 @@ func myStatementsLeave(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
     }?
     for n in 0..<100 { same(one(db, f"SELECT ? - {n}", [.int(n)])?, .int(0), "a statement")? }
     same(count()?, before + 32, "the last statements")?
+    // Each combination of types is a statement of its own.
+    for n in 0..<200 {
+        let mixed = (0..<8).stream().map { bit -> sql.SqlValue in if (n >> bit) & 1 == 1 { .int(1) } else { .nullValue } }.toArray()
+        let sum = (0..<8).stream().map { bit in (n >> bit) & 1 }.toArray().reduce(0) { all, bit in all + bit }
+        let text = "SELECT CONCAT_WS('', ?, ?, ?, ?, ?, ?, ?, ?)"
+        same(one(db, text, mixed)?, .text("1".repeating(sum)), "a mixed row")?
+    }
+    let many = count()?
+    that(many > before + 32 && many <= before + 128, f"{many} statements in the server, {before} at first")?
     db.close()
     // The server closes them when it reads the farewell.
     while count()? != before { tasks.yieldNow() }

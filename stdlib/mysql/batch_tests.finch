@@ -18,10 +18,11 @@ impl MyBatchServer {
                 _ = self.refusals.add(-1)
                 _ = writePacket(stream, seq: 1, payload: myBuildErrPacket(code: 1461, state: "42000", msg: "Too many"))
             } else if command == COM_STMT_PREPARE {
-                // One parameter and no column.
+                // No column, and a parameter for each mark.
+                let marks = packet.filter { byte in byte == 63 }.count
                 let id = UInt8(self.count(COM_STMT_PREPARE))
-                _ = writePacket(stream, seq: 1, payload: [0, id, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0])
-                _ = writePacket(stream, seq: 2, payload: myBuildColDef("?", colType: MYSQL_TYPE_VAR_STRING))
+                _ = writePacket(stream, seq: 1, payload: [0, id, 0, 0, 0, 0, 0, UInt8(marks), 0, 0, 0, 0])
+                for n in 0..<marks { _ = writePacket(stream, seq: UInt8(n + 2), payload: myBuildColDef("?", colType: MYSQL_TYPE_VAR_STRING)) }
             } else if command == COM_PING || command == COM_QUERY {
                 _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
             } else if command == COM_STMT_EXECUTE {
@@ -72,8 +73,7 @@ func mysqlBatchPreparesOnce() {
 func mysqlBatchPreparesAgainAfterAFloat() {
     let cases: [([sql.SqlValue], Int, Int)] = [
         ([.float(1.5), .float(2.5), .nullValue, .float(3.5), .nullValue], 2, 0), ([.int(1), .text("a"), .float(1.5), .int(2), .text("b")], 3, 0),
-        // Four stay, and the oldest goes.
-        ([.float(1.5), .nullValue, .int(7), .bool(true), .text("a"), .int(8), .float(2.5)], 6, 2),
+        ([.float(1.5), .nullValue, .int(7), .bool(true), .text("a"), .blob([98]), .int(8), .float(2.5)], 6, 0),
     ]
     for (values, prepares, closes) in cases {
         onMyBatchServer { db, server in
@@ -138,6 +138,30 @@ func mysqlKeepsOnlyTheLastStatements() {
         #expect(myAdds(db, long) && myAdds(db, long))
         #expect(sql.execBatch(db, long, batch: [[.int(1)], [.int(2)], [.int(3)]]) == .ok(3))
         #expect(myCounts(db, server) == [3, 5, 3])
+    }
+}
+
+/// All texts of a connection share one limit, and the statements that rested longest make room.
+@Test
+func mysqlSharesItsLimitBetweenTheTexts() {
+    onMyBatchServer { db, server in
+        #expect(myAdds(db, "INSERT INTO rare VALUES (?)") && myAdds(db, "INSERT INTO busy VALUES (?)"))
+        let rows = { (from: Int, to: Int) -> Bool in
+            for n in from..<to {
+                let mixed = (0..<7).stream().map { bit -> sql.SqlValue in if (n >> bit) & 1 == 1 { .int(n) } else { .nullValue } }.toArray()
+                if db.executePrepared("INSERT INTO wide VALUES (?, ?, ?, ?, ?, ?, ?)", params: mixed).isErr { return false }
+            }
+            return true
+        }
+        #expect(rows(0, 126) && myCounts(db, server) == [128, 128, 0])
+        // All of them are still there.
+        #expect(rows(0, 126) && myAdds(db, "INSERT INTO busy VALUES (?)") && myCounts(db, server) == [128, 255, 0])
+        // `rare` has rested much longer than the rest.
+        #expect(rows(126, 127) && myCounts(db, server) == [129, 256, 1])
+        // Now the oldest half of the rows goes, and the others stay.
+        #expect(rows(127, 128) && myCounts(db, server) == [130, 257, 65])
+        #expect(rows(64, 128) && myAdds(db, "INSERT INTO busy VALUES (?)") && myCounts(db, server) == [130, 322, 65])
+        #expect(rows(0, 1) && myAdds(db, "INSERT INTO rare VALUES (?)") && myCounts(db, server) == [132, 324, 65])
     }
 }
 
