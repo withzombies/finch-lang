@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
+use finch_diagnostics::{DiagnosticBag, FileId, SourceMap, Span};
 use finch_sema::collect::{ComputedPropInfo, DefInfo, DefKind, SemaContext};
 use finch_sema::{
     DefId, HirConformance, HirModule, ModuleId, PackageAnalysis, PackageInput, SemaConfig,
@@ -207,16 +207,12 @@ pub(super) fn run_full_analysis_with_extras_and_scope(
             for decl in &ast_file.decls {
                 if let DeclKind::Import(imp) = &decl.kind
                     && let Some(root_seg) = imp.path.segments.first()
-                    && let Some(err_msg) = extras.rust_binding_errors.get(&root_seg.name)
+                    && let Some(error) = extras.rust_binding_errors.get(&root_seg.name)
                 {
-                    bag.emit(
-                        Diagnostic::error(err_msg.clone())
-                            .with_code("E0901")
-                            .with_primary_label(
-                                imp.path.span,
-                                format!("`[rust.{}]` failed to load", root_seg.name),
-                            ),
-                    );
+                    bag.emit(error.clone().with_primary_label(
+                        imp.path.span,
+                        format!("`[rust.{}]` failed to load", root_seg.name),
+                    ));
                 }
             }
         }

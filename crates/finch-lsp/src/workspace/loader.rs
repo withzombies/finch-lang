@@ -18,6 +18,7 @@ use finch_bindgen::{
     BindgenError, DependencySpec, FinchManifest, ResolvedRustDep, RustImport, RustPackageConfig,
     WorkspaceSection, read_workspace_section_from_path,
 };
+use finch_diagnostics::Diagnostic;
 use finch_sema::{
     ExternalModuleSummary, ModuleInput, PackageInput, PackedModule, child_module_name,
     module_loader,
@@ -34,8 +35,9 @@ use crate::protocol::Location;
 /// Extra metadata gathered while loading `[rust.*]` bindings from `finch.toml`.
 #[derive(Debug, Default)]
 pub struct PackageLoadExtras {
-    /// Failed `[rust.<pkg>]` bindings (`rust_pkg -> diagnostic message`).
-    pub rust_binding_errors: HashMap<String, String>,
+    /// Failed `[rust.<pkg>]` bindings (`rust_pkg -> diagnostic`, with the
+    /// code of the failure and no label yet).
+    pub rust_binding_errors: HashMap<String, Diagnostic>,
     /// The wrappers of the program. The names below are theirs, and two
     /// packages can use one alias for different ones.
     pub rust_bindings: Vec<ResolvedRustDep>,
@@ -97,7 +99,7 @@ struct CachedRustSuccess {
 #[derive(Clone)]
 enum CachedRustOutcome {
     Ok(std::sync::Arc<CachedRustSuccess>),
-    Err(String),
+    Err(Diagnostic),
 }
 
 #[derive(Clone)]
@@ -580,10 +582,10 @@ fn apply_cached_rust_outcome(
 ) {
     let cached = match outcome {
         CachedRustOutcome::Ok(cached) => cached,
-        CachedRustOutcome::Err(message) => {
+        CachedRustOutcome::Err(diagnostic) => {
             extras
                 .rust_binding_errors
-                .insert(import.alias.to_owned(), message.clone());
+                .insert(import.alias.to_owned(), diagnostic.clone());
             return;
         }
     };
@@ -599,10 +601,10 @@ fn apply_cached_rust_outcome(
         Ok(_) if extras.rust_bindings.len() == known => return,
         Ok(wrapper) => wrapper,
         Err(err) => {
-            let message = binding_error(import.alias, manifest_path, &err);
+            let diagnostic = binding_error(import.alias, manifest_path, &err);
             extras
                 .rust_binding_errors
-                .insert(import.alias.to_owned(), message);
+                .insert(import.alias.to_owned(), diagnostic);
             return;
         }
     };
@@ -630,11 +632,16 @@ fn apply_cached_rust_outcome(
         .insert(wrapper, cached.module_location.clone());
 }
 
-fn binding_error(alias: &str, manifest_path: &Path, err: &BindgenError) -> String {
-    format!(
-        "failed to load `[rust.{alias}]` binding declared in `{}`: {err}",
-        manifest_path.display()
-    )
+/// The diagnostic of the failure, with its own code, notes and help. The
+/// message also names the binding and the manifest that declares it.
+fn binding_error(alias: &str, manifest_path: &Path, err: &BindgenError) -> Diagnostic {
+    let mut diagnostic = err.to_diagnostic();
+    diagnostic.message = format!(
+        "failed to load `[rust.{alias}]` binding declared in `{}`: {}",
+        manifest_path.display(),
+        diagnostic.message
+    );
+    diagnostic
 }
 
 fn compute_rust_binding_outcome(import: RustImport<'_>, manifest_path: &Path) -> CachedRustOutcome {

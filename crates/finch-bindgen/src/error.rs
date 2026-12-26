@@ -138,61 +138,107 @@ impl From<TargetError> for BindgenError {
     }
 }
 
+/// What one [`BindgenError`] says: the only table of codes and wording.
+struct Parts {
+    code: &'static str,
+    message: String,
+    notes: Vec<String>,
+    help: Option<String>,
+}
+
+impl Parts {
+    fn new(code: &'static str, message: String) -> Self {
+        Self {
+            code,
+            message,
+            notes: Vec::new(),
+            help: None,
+        }
+    }
+
+    fn help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+}
+
 impl BindgenError {
     /// Converts this bindgen error into a structured compiler [`Diagnostic`].
     pub fn to_diagnostic(&self) -> Diagnostic {
+        let parts = self.parts();
+        let mut diag = Diagnostic::error(parts.message).with_code(parts.code);
+        for note in parts.notes {
+            diag = diag.with_note(note);
+        }
+        match parts.help {
+            Some(help) => diag.with_help(help),
+            None => diag,
+        }
+    }
+
+    fn parts(&self) -> Parts {
         match self {
-            Self::UnsupportedTarget(err) => Diagnostic::error(err.to_string()).with_code("E0901"),
-            Self::Io { path, message } => {
-                Diagnostic::error(format!("I/O error at `{}`: {message}", path.display()))
-                    .with_code("E0902")
-            }
-            Self::ManifestParse { message } => {
-                Diagnostic::error(format!("failed to parse `finch.toml`: {message}"))
-                    .with_code("E0903")
-            }
-            Self::ManifestValidation { package, message } => {
-                let prefix = match package {
-                    Some(pkg) => format!("invalid `[rust.{pkg}]` configuration: "),
-                    None => String::from("invalid `finch.toml` configuration: "),
-                };
-                Diagnostic::error(format!("{prefix}{message}")).with_code("E0904")
-            }
-            Self::InventoryParse { path, message } => Diagnostic::error(format!(
-                "failed to inspect Rust crate inventory at `{}`: {message}",
-                path.display()
-            ))
-            .with_code("E0905"),
-            Self::MissingExport { package, rust_path } => Diagnostic::error(format!(
-                "selected export `{rust_path}` in `[rust.{package}]` was not found in the Rust crate"
-            ))
-            .with_code("E0906")
-            .with_help(format!(
+            Self::UnsupportedTarget(err) => Parts::new("E0901", err.to_string()),
+            Self::Io { path, message } => Parts::new(
+                "E0902",
+                format!("I/O error at `{}`: {message}", path.display()),
+            ),
+            Self::ManifestParse { message } => Parts::new(
+                "E0903",
+                format!("failed to parse `finch.toml`: {message}"),
+            ),
+            Self::ManifestValidation { package, message } => Parts::new(
+                "E0904",
+                match package {
+                    Some(pkg) => format!("invalid `[rust.{pkg}]` configuration: {message}"),
+                    None => format!("invalid `finch.toml` configuration: {message}"),
+                },
+            ),
+            Self::InventoryParse { path, message } => Parts::new(
+                "E0905",
+                format!(
+                    "failed to inspect Rust crate inventory at `{}`: {message}",
+                    path.display()
+                ),
+            ),
+            Self::MissingExport { package, rust_path } => Parts::new(
+                "E0906",
+                format!(
+                    "selected export `{rust_path}` in `[rust.{package}]` was not found in the Rust crate"
+                ),
+            )
+            .help(format!(
                 "verify the path `{rust_path}` exists and is publicly exported by the crate"
             )),
-            Self::PrivateExport { package, rust_path } => Diagnostic::error(format!(
-                "selected export `{rust_path}` in `[rust.{package}]` is private and cannot be exported"
-            ))
-            .with_code("E0907")
-            .with_help(
-                "mark the item `pub` in the Rust crate or wrap it in a companion adapter crate",
-            ),
-            Self::UnsupportedItem { package, item } => Diagnostic::error(format!(
-                "unsupported Rust export `{}` in `[rust.{package}]`: {}",
-                item.rust_path, item.reason
-            ))
-            .with_code("E0908")
-            .with_help(item.suggestion.clone()),
+            Self::PrivateExport { package, rust_path } => Parts::new(
+                "E0907",
+                format!(
+                    "selected export `{rust_path}` in `[rust.{package}]` is private and cannot be exported"
+                ),
+            )
+            .help("mark the item `pub` in the Rust crate or wrap it in a companion adapter crate"),
+            Self::UnsupportedItem { package, item } => Parts::new(
+                "E0908",
+                format!(
+                    "unsupported Rust export `{}` in `[rust.{package}]`: {}",
+                    item.rust_path, item.reason
+                ),
+            )
+            .help(item.suggestion.clone()),
             Self::UnsupportedWholeCrateItems { package, items } => {
-                let mut diag = Diagnostic::error(format!(
-                    "whole-crate binding `[rust.{package}]` (`exports = \"*\"`) cannot bind {} unsupported public item(s)",
-                    items.len()
-                ))
-                .with_code("E0909");
-                for item in items {
-                    diag = diag.with_note(format!("unsupported `{}`: {}", item.rust_path, item.reason));
-                }
-                diag.with_help(format!(
+                let mut parts = Parts::new(
+                    "E0909",
+                    format!(
+                        "whole-crate binding `[rust.{package}]` (`exports = \"*\"`) cannot bind {} unsupported public item(s)",
+                        items.len()
+                    ),
+                );
+                parts.notes.extend(
+                    items
+                        .iter()
+                        .map(|item| format!("unsupported `{}`: {}", item.rust_path, item.reason)),
+                );
+                parts.help(format!(
                     "replace `exports = \"*\"` with an explicit selection list in `[rust.{package}].exports` or provide a concrete Rust adapter"
                 ))
             }
@@ -200,12 +246,14 @@ impl BindgenError {
                 package,
                 finch_name,
                 rust_paths,
-            } => Diagnostic::error(format!(
-                "ambiguous Finch name `{finch_name}` in `[rust.{package}]` mapped from multiple Rust items: {}",
-                rust_paths.join(", ")
-            ))
-            .with_code("E0910")
-            .with_help(format!(
+            } => Parts::new(
+                "E0910",
+                format!(
+                    "ambiguous Finch name `{finch_name}` in `[rust.{package}]` mapped from multiple Rust items: {}",
+                    rust_paths.join(", ")
+                ),
+            )
+            .help(format!(
                 "disambiguate with `[rust.{package}].renames` in `finch.toml`"
             )),
             Self::InvalidRename {
@@ -213,14 +261,16 @@ impl BindgenError {
                 rust_path,
                 target_name,
                 reason,
-            } => Diagnostic::error(format!(
-                "invalid rename `{rust_path}` -> `{target_name}` in `[rust.{package}]`: {reason}"
-            ))
-            .with_code("E0911"),
-            Self::InvalidContract { package, message } => Diagnostic::error(format!(
-                "invalid FFI contract in `[rust.{package}]`: {message}"
-            ))
-            .with_code("E0912"),
+            } => Parts::new(
+                "E0911",
+                format!(
+                    "invalid rename `{rust_path}` -> `{target_name}` in `[rust.{package}]`: {reason}"
+                ),
+            ),
+            Self::InvalidContract { package, message } => Parts::new(
+                "E0912",
+                format!("invalid FFI contract in `[rust.{package}]`: {message}"),
+            ),
             Self::WrapperBuildFailed {
                 package,
                 manifest_path,
@@ -232,16 +282,20 @@ impl BindgenError {
                     Some(c) => format!("exit status {c}"),
                     None => "terminated by signal".to_string(),
                 };
-                let mut diag = Diagnostic::error(format!(
-                    "failed to build Rust wrapper staticlib for `[rust.{package}]` ({code_desc})"
-                ))
-                .with_code("E0915")
-                .with_note(format!("wrapper manifest: {}", manifest_path.display()));
+                let mut parts = Parts::new(
+                    "E0915",
+                    format!(
+                        "failed to build Rust wrapper staticlib for `[rust.{package}]` ({code_desc})"
+                    ),
+                );
+                parts
+                    .notes
+                    .push(format!("wrapper manifest: {}", manifest_path.display()));
                 let trimmed = stderr.trim();
                 if !trimmed.is_empty() {
-                    diag = diag.with_note(format!("cargo stderr:\n{trimmed}"));
+                    parts.notes.push(format!("cargo stderr:\n{trimmed}"));
                 }
-                diag.with_help(
+                parts.help(
                     "inspect the Rust dependency and `[rust.<pkg>]` configuration in `finch.toml`",
                 )
             }
@@ -249,98 +303,59 @@ impl BindgenError {
     }
 }
 
+/// The text of the diagnostic without its code: the message, then each note
+/// and the help on lines of their own, as the compiler prints them.
 impl fmt::Display for BindgenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnsupportedTarget(err) => write!(f, "{err}"),
-            Self::Io { path, message } => {
-                write!(f, "I/O error at `{}`: {message}", path.display())
-            }
-            Self::ManifestParse { message } => {
-                write!(f, "failed to parse `finch.toml`: {message}")
-            }
-            Self::ManifestValidation { package, message } => match package {
-                Some(pkg) => write!(f, "invalid `[rust.{pkg}]`: {message}"),
-                None => write!(f, "invalid `finch.toml`: {message}"),
-            },
-            Self::InventoryParse { path, message } => {
-                write!(
-                    f,
-                    "failed to parse Rust inventory `{}`: {message}",
-                    path.display()
-                )
-            }
-            Self::MissingExport { package, rust_path } => {
-                write!(
-                    f,
-                    "selected export `{rust_path}` in `[rust.{package}]` does not exist"
-                )
-            }
-            Self::PrivateExport { package, rust_path } => {
-                write!(
-                    f,
-                    "selected export `{rust_path}` in `[rust.{package}]` is private"
-                )
-            }
-            Self::UnsupportedItem { package, item } => {
-                write!(f, "unsupported export in `[rust.{package}]`: {item}")
-            }
-            Self::UnsupportedWholeCrateItems { package, items } => {
-                write!(
-                    f,
-                    "whole-crate export (`exports = \"*\"`) for `[rust.{package}]` failed with {} unsupported public item(s): ",
-                    items.len()
-                )?;
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, "; ")?;
-                    }
-                    write!(f, "{item}")?;
-                }
-                Ok(())
-            }
-            Self::NamingCollision {
-                package,
-                finch_name,
-                rust_paths,
-            } => {
-                write!(
-                    f,
-                    "naming collision in `[rust.{package}]`: `{finch_name}` produced by {}",
-                    rust_paths.join(", ")
-                )
-            }
-            Self::InvalidRename {
-                package,
-                rust_path,
-                target_name,
-                reason,
-            } => {
-                write!(
-                    f,
-                    "invalid rename `{rust_path}` -> `{target_name}` in `[rust.{package}]`: {reason}"
-                )
-            }
-            Self::InvalidContract { package, message } => {
-                write!(f, "invalid contract in `[rust.{package}]`: {message}")
-            }
-            Self::WrapperBuildFailed {
-                package,
-                manifest_path,
-                status_code,
-                stderr,
-                ..
-            } => {
-                write!(
-                    f,
-                    "failed to build Rust wrapper staticlib for `[rust.{package}]` at `{}` (status: {:?}): {}",
-                    manifest_path.display(),
-                    status_code,
-                    stderr.trim()
-                )
-            }
+        let parts = self.parts();
+        f.write_str(&parts.message)?;
+        for note in &parts.notes {
+            write!(f, "\n  = note: {note}")?;
         }
+        if let Some(help) = &parts.help {
+            write!(f, "\n  = help: {help}")?;
+        }
+        Ok(())
     }
 }
 
 impl std::error::Error for BindgenError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool that prints the error as text says what the compiler's
+    /// diagnostic says, so one failure has one wording.
+    #[test]
+    fn the_text_of_an_error_is_the_text_of_its_diagnostic() {
+        let missing = BindgenError::MissingExport {
+            package: "birds".into(),
+            rust_path: "sing".into(),
+        };
+        let diag = missing.to_diagnostic();
+        assert_eq!(diag.code, Some("E0906".into()));
+        assert_eq!(
+            missing.to_string(),
+            "selected export `sing` in `[rust.birds]` was not found in the Rust crate\n  \
+             = help: verify the path `sing` exists and is publicly exported by the crate"
+        );
+        assert!(missing.to_string().starts_with(&diag.message));
+
+        let failed = BindgenError::WrapperBuildFailed {
+            package: "birds".into(),
+            manifest_path: PathBuf::from("/w/Cargo.toml"),
+            status_code: Some(101),
+            stdout: String::new(),
+            stderr: "error: no such crate\n".into(),
+        };
+        assert_eq!(
+            failed.to_string(),
+            "failed to build Rust wrapper staticlib for `[rust.birds]` (exit status 101)\n  \
+             = note: wrapper manifest: /w/Cargo.toml\n  \
+             = note: cargo stderr:\nerror: no such crate\n  \
+             = help: inspect the Rust dependency and `[rust.<pkg>]` configuration in `finch.toml`"
+        );
+        assert_eq!(failed.to_diagnostic().notes.len(), 2);
+    }
+}

@@ -1725,8 +1725,8 @@ exports = ["foo"]
         pub_diag
             .diagnostics
             .iter()
-            .any(|d| { d.code.as_deref() == Some("E0901") && d.message.contains("[rust.broken]") }),
-        "expected explicit E0901 bindgen failure diagnostic on `import broken`, got: {:#?}",
+            .any(|d| { d.code.as_deref() == Some("E0905") && d.message.contains("[rust.broken]") }),
+        "expected the compiler's E0905 for a crate it cannot inspect on `import broken`, got: {:#?}",
         pub_diag.diagnostics
     );
 }

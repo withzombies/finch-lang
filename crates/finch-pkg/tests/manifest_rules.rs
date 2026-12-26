@@ -98,7 +98,7 @@ fn finch_keeps_its_messages_and_the_order_of_its_checks() {
     assert!(finch.unwrap_err().starts_with(registry));
     assert_eq!(
         finchc.unwrap_err(),
-        "invalid `finch.toml`: invalid dependency `b`: `workspace = false` requires a local `path = \"...\"` or `from = \"...\"`"
+        "invalid `finch.toml` configuration: invalid dependency `b`: `workspace = false` requires a local `path = \"...\"` or `from = \"...\"`"
     );
     let (finch, finchc) = both("[dependencies]\na = \"1.0\"\n");
     assert!(finch.unwrap_err().starts_with(registry));

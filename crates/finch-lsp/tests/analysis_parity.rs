@@ -1,5 +1,6 @@
 //! Editor overlays and compiler inputs must agree on language rules.
 
+use finch_diagnostics::Diagnostic;
 use finch_lsp::workspace::{PackageLoadExtras, run_full_analysis, run_full_analysis_with_extras};
 use finch_sema::{ModuleId, PackageInput, SemaConfig, SupportedTarget, check_package};
 
@@ -104,15 +105,16 @@ func run(_ desk: Desk) {
     );
 
     let mut extras = PackageLoadExtras::default();
-    extras
-        .rust_binding_errors
-        .insert("broken".into(), "fixture failed".into());
+    extras.rust_binding_errors.insert(
+        "broken".into(),
+        Diagnostic::error("fixture failed").with_code("E0906"),
+    );
     let with_extras = run_full_analysis_with_extras(&input, config, &Default::default(), &extras);
     let binding_error = with_extras
         .diagnostics
         .diagnostics()
         .iter()
-        .find(|d| d.code == Some("E0901".into()))
+        .find(|d| d.code == Some("E0906".into()))
         .and_then(|d| d.primary_span())
         .and_then(|span| with_extras.source_map.snippet(span));
     assert_eq!(binding_error, Some("broken"));
