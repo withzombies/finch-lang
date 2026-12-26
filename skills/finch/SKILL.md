@@ -67,11 +67,15 @@ sparrow = { from = "birds" }       # a package from a git repository
 
 [sources.birds]
 git = "https://example.org/birds"
-rev = "4a972b9bc5f3e2f77ebcda63b46ab100fb196f77"   # always a full commit
+version = "0.3.1"   # a release: the tag v0.3.1. Or one of `tag`, `branch`, `rev`
 ```
 
-`finch add sparrow --git https://example.org/birds [--tag v0.3]` writes these
-lines, and `finch update birds` moves to a newer commit. After changing `[sources]` or a `[rust]` section, run `finch fetch` and commit
+`finch add sparrow --git https://example.org/birds` writes these lines with the
+newest release, or with `rev` if the repository has none. `finch update` takes
+newer releases with the same first number, and `--breaking` any newer one.
+`url = "https://…/birds-0.3.1.tar.gz"` in place of `git` names an archive
+(`finch add sparrow --url …`). `finch vendor` copies what the lock names into
+`vendor/`, and `finch publish` checks a library and makes the tag of its version. After changing `[sources]` or a `[rust]` section, run `finch fetch` and commit
 `finch.lock` and `finch-rust.lock`. A package from a repository that has Rust
 code needs `rust = ["its_name"]` in `[sources.birds]`. The
 project names every repository, also those that only its libraries use. There
