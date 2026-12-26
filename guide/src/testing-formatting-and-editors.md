@@ -65,7 +65,7 @@ import testing
 
 func cents(_ price: String) -> Int {
     guard price.hasPrefix("$") else { testing.fail(f"no dollars in '{price}'") }
-    return #require(strings.parseInt(price.dropFirst())) * 100
+    return #require(Int.parse(price.dropFirst())) * 100
 }
 
 @Test
