@@ -49,8 +49,27 @@ impl UtcOffset {
         return UtcOffset.fromSeconds(hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE)
     }
 
+    /// Formats the offset in ISO 8601 form (`"+00:00"`, `"+05:30"`, `"-05:00"`, or `"-04:56:02"` when sub-minute).
+    pub func formatIso() -> String {
+        let sign = if self.totalSeconds < 0 { "-" } else { "+" }
+        let absSecs = if self.totalSeconds < 0 { -self.totalSeconds } else { self.totalSeconds }
+        let hh = absSecs / SECONDS_PER_HOUR
+        let mm = (absSecs % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
+        let ss = absSecs % SECONDS_PER_MINUTE
+        if ss != 0 {
+            return f"{sign}{hh:02d}:{mm:02d}:{ss:02d}"
+        }
+        return f"{sign}{hh:02d}:{mm:02d}"
+    }
+
+    init(totalSeconds: Int) {
+        self.totalSeconds = totalSeconds
+    }
+}
+
+impl strings.FromText for UtcOffset {
     /// Parses an ISO 8601 / RFC 3339 UTC offset (`"Z"`, `"z"`, `"+05:30"`, `"-05:00"`, `"+0530"`, `"-04:56:02"`).
-    pub static func parse(_ text: String) -> Result<UtcOffset, DateTimeError> {
+    static func parse(_ text: String) -> Result<UtcOffset, DateTimeError> {
         let raw = text.utf8.toArray()
         if raw.isEmpty {
             return .err(.invalidFormat("empty UTC offset"))
@@ -83,23 +102,6 @@ impl UtcOffset {
             return .err(.outOfRange(f"UTC offset {text} out of range"))
         }
         return UtcOffset.fromSeconds(sign * (hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE + ss))
-    }
-
-    /// Formats the offset in ISO 8601 form (`"+00:00"`, `"+05:30"`, `"-05:00"`, or `"-04:56:02"` when sub-minute).
-    pub func formatIso() -> String {
-        let sign = if self.totalSeconds < 0 { "-" } else { "+" }
-        let absSecs = if self.totalSeconds < 0 { -self.totalSeconds } else { self.totalSeconds }
-        let hh = absSecs / SECONDS_PER_HOUR
-        let mm = (absSecs % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
-        let ss = absSecs % SECONDS_PER_MINUTE
-        if ss != 0 {
-            return f"{sign}{hh:02d}:{mm:02d}:{ss:02d}"
-        }
-        return f"{sign}{hh:02d}:{mm:02d}"
-    }
-
-    init(totalSeconds: Int) {
-        self.totalSeconds = totalSeconds
     }
 }
 

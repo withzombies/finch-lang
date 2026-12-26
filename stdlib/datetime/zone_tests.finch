@@ -344,3 +344,11 @@ func zonedRequiresWellFormedElectiveExtensions() {
         #expect(Zoned.parseRfc9557(base + tag).isErr)
     }
 }
+
+func readText<T: strings.FromText>(_ text: String) -> Result<T, T.Failure> { T.parse(text) }
+
+@Test
+func anOffsetIsReadThroughFromText() {
+    let india: Result<UtcOffset, DateTimeError> = readText("+05:30")
+    #expect(india.map { offset in offset.formatIso() } == .ok("+05:30"))
+}
