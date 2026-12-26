@@ -263,13 +263,13 @@ They go into `AGENTS.md`:
 
 ## Plan
 
-1. **The compiler:** rows 1 to 5 above. Row 6 before `Container` is built.
+1. **The compiler:** rows 1 to 6 above. *Done.* A trait asks for a property with `var count: Int`, without `{ get }`.
 2. **Numbers and order.** They touch only the prelude, `bignum`, `iter` and the operators.
-3. **`Clock`** with `ManualClock`. *Done.* The removals, `Send` where every implementer has it, and the required methods of `SqlExecutor`.
+3. **`Clock`** with `ManualClock`, the removals, `Send` where every implementer has it: *Done.* Then the required methods of `SqlExecutor`.
 4. **Streams,** in one commit, because two traits with `close()` would be ambiguous.
 5. **Files,** then `RandomAccess`.
 6. **`SqlReader`** with `executeReturning`.
-7. **`FromText`.**
+7. **`FromText`.** *Done.*
 
 Each step can land alone. The authors of `finch-wisps` get a list with each.
 
