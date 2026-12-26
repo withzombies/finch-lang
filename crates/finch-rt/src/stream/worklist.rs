@@ -22,7 +22,7 @@ use finch_abi::{BufferHeader, FEEDER_TYPE_ID, ObjHeader};
 
 use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_owned_handle};
 use crate::collections::array::{ElemOps, array_elem_ops_rc, rt_array_get, rt_array_len};
-use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1};
+use crate::collections::seed;
 use crate::collections::set::SetOps;
 use crate::scope::pool::{PoolInner, acquire_slot, current_pool};
 use crate::sharded::Padded;
@@ -83,10 +83,10 @@ impl DedupSet {
             .key_fn
             .call1(item.clone_value(), self.set_ops.key)
             .map_err(|_| ())?;
+        let [seed0, seed1] = seed::program();
         // SAFETY: `key` holds a live key value described by `set_ops.key`.
         // KANI: proof_worklist_dedup_and_termination
-        let h =
-            unsafe { (self.set_ops.hash)(key.as_ptr(), DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1) };
+        let h = unsafe { (self.set_ops.hash)(key.as_ptr(), seed0, seed1) };
         // Another task may add the key and compare it right afterwards.
         key.promote();
         let mut compared = 0;

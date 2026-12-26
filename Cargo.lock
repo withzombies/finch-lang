@@ -824,6 +824,7 @@ dependencies = [
 name = "finchc"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "finch-abi",
  "finch-bindgen",
  "finch-codegen",

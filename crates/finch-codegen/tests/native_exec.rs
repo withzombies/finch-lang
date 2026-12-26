@@ -308,7 +308,10 @@ void rt_stack_call(uintptr_t needed, int32_t (*thunk)(void *), void *packet) {
 }
 
 typedef int32_t (*EntryFn)(void);
-int32_t FINCH_RUNTIME_MAIN(int32_t argc, const char *const *argv, EntryFn entry) {
+int32_t FINCH_RUNTIME_MAIN(int32_t argc, const char *const *argv, EntryFn entry,
+                           uint8_t has_seed, uint64_t hash_seed) {
+    (void)has_seed;
+    (void)hash_seed;
     (void)argc;
     (void)argv;
     if (!entry) return 1;

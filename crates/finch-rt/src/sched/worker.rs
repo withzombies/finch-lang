@@ -1495,6 +1495,8 @@ fn worker_thread_main(
 /// - `argc` / `argv` must satisfy `parse_c_argv` preconditions.
 /// - `entry`, if `Some`, must be a valid `extern "C" fn() -> i32` function pointer that
 ///   does not unwind across the C ABI boundary.
+///
+/// `has_seed` says whether the build fixes `hash_seed`, as in debug and in tests.
 // SAFETY: The shared ABI registry reserves this symbol for this entry point.
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(export_name = finch_abi::runtime_abi!(entry))]
@@ -1502,6 +1504,8 @@ pub unsafe extern "C" fn rt_runtime_main(
     argc: i32,
     argv: *const *const libc::c_char,
     entry: Option<unsafe extern "C" fn() -> i32>,
+    has_seed: u8,
+    hash_seed: u64,
 ) -> i32 {
     // SAFETY: Caller guarantees valid C `argc`/`argv` for program startup.
     // KANI: proof_cli_flags_parse_c_argv_null_and_bounds
@@ -1513,6 +1517,13 @@ pub unsafe extern "C" fn rt_runtime_main(
         }
     };
     set_par_map_default(flags.par_map_default);
+
+    // Before anything can hash.
+    #[cfg(not(kani))]
+    if let Err(err) = crate::collections::seed::start((has_seed != 0).then_some(hash_seed)) {
+        eprintln!("finch runtime error: {err}");
+        return 2;
+    }
 
     let Some(entry_fn) = entry else {
         return 0;
@@ -1996,7 +2007,7 @@ mod tests {
 
         // SAFETY: Null entry / null argv are explicitly handled by `rt_runtime_main`.
         unsafe {
-            assert_eq!(rt_runtime_main(0, std::ptr::null(), None), 0);
+            assert_eq!(rt_runtime_main(0, std::ptr::null(), None, 0, 0), 0);
             assert_eq!(rt_scoped_mask_set(std::ptr::null_mut(), 1), 0);
             assert_eq!(rt_cancel_is_requested(std::ptr::null_mut()), 0);
         }

@@ -10,6 +10,7 @@ pub(crate) mod elem;
 pub mod keys;
 mod ownership;
 pub(crate) mod pin;
+pub(crate) mod seed;
 pub mod set;
 pub(crate) mod storage;
 pub mod string;
@@ -27,6 +28,7 @@ pub use dict::{
     rt_dict_insert, rt_dict_len, rt_dict_merge, rt_dict_new, rt_dict_remove,
 };
 pub use pin::{rt_buffer_borrow_pin, rt_buffer_borrow_unpin};
+pub use seed::rt_hash_word;
 pub use set::{
     SetOps, rt_set_contains, rt_set_insert, rt_set_intersection, rt_set_len, rt_set_new,
     rt_set_remove, rt_set_subtracting, rt_set_symmetric_difference, rt_set_union, set_elements,

@@ -4340,6 +4340,22 @@
     "expect": "the borrowed operand keeps its own claim"
   },
   {
+    "id": "table-visit-block-twice",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "index.reverse_bits().rotate_left(bits)",
+    "after": "(index | 1).reverse_bits().rotate_left(bits) & ((1 << bits) - 1)",
+    "harness": "kani_proofs::table::proof_table_blocks",
+    "expect": "a visit reaches each block once"
+  },
+  {
+    "id": "table-visit-past-last-block",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "index.reverse_bits().rotate_left(bits)",
+    "after": "index.reverse_bits().rotate_left(bits + 1)",
+    "harness": "kani_proofs::table::proof_table_blocks",
+    "expect": "a visit stays inside the table"
+  },
+  {
     "id": "table-reserve-without-headroom",
     "path": "crates/finch-rt/src/collections/table.rs",
     "before": "count.checked_mul(4)?.checked_add(2)? / 3",

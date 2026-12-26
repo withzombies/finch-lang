@@ -29,6 +29,7 @@ pub struct LoweredProgram {
     pub(crate) mir: VerifiedModule,
     pub(crate) options: CodegenOptions,
     source_map: SourceMap,
+    build_seed: u64,
 }
 
 /// Check only when building an executable. A library may contain helpers
@@ -97,7 +98,12 @@ impl Product {
             Self::Library => EntryMode::Library,
             Self::Binary | Self::Tests => EntryMode::RuntimeMain,
         };
+        // A server needs a seed that nobody can know. A developer needs one
+        // that repeats a failure.
+        let build_seed = crate::hash_seed::of_build(&sema.source_map, self, target, release);
+        let repeats = !release || self == Self::Tests;
         let options = CodegenOptions::for_target(target)
+            .with_hash_seed(repeats.then_some(build_seed))
             .with_opt_level(if release {
                 OptLevel::Speed
             } else {
@@ -108,11 +114,18 @@ impl Product {
             mir,
             options,
             source_map: sema.source_map,
+            build_seed,
         })
     }
 }
 
 impl LoweredProgram {
+    /// An example with a `main` is a test too, also in a release build.
+    pub(crate) fn into_test(mut self) -> Self {
+        self.options.hash_seed = Some(self.build_seed);
+        self
+    }
+
     /// Keep source locations in user binaries. Text dumps and doctests
     /// use virtual or machine-specific paths and omit them.
     pub fn emit(self) -> Result<CompiledObject, CodegenError> {

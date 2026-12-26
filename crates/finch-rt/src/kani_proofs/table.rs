@@ -10,8 +10,8 @@ use crate::collections::dict::*;
 use crate::collections::keys::rt_key_eq_u8;
 use crate::collections::set::*;
 use crate::collections::table::{
-    Meta, Shape, Table, TableOps, checked_capacity, free_storage, next_slot, prefix_size, shape,
-    should_grow,
+    Meta, Shape, Table, TableOps, checked_capacity, free_storage, next_slot, nth_block,
+    prefix_size, shape, should_grow,
 };
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -455,6 +455,27 @@ pub(super) fn proof_table_growth() {
     });
 }
 
+/// A visit goes through as many blocks as there are. If each is one of them
+/// and no two are the same, it reaches every entry exactly once.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_table_blocks() {
+    let bits = u32::from(kani::any::<u8>() % 58);
+    let blocks = 1_usize << bits;
+    let (first, second): (usize, usize) = (kani::any(), kani::any());
+    kani::assume(first < blocks && second < blocks);
+    let (left, right) = (nth_block(first, bits), nth_block(second, bits));
+    assert!(left < blocks, "a visit stays inside the table");
+    assert!(
+        (left == right) == (first == second),
+        "a visit reaches each block once"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(bits == 0 && left == 0, "a small table is one block");
+        kani::cover!(bits == 57 && left != first, "a large one changes the order");
+    }
+}
+
 /// Each entry has a key and a value, and each of them holds one claim. A
 /// table without another owner gives up the claims of what it loses. A copy
 /// takes new claims for what it has, and the other owner keeps its own.
@@ -722,6 +743,7 @@ pub(super) fn smoke() {
     proof_table_capacity_and_layout();
     proof_table_first_entry();
     proof_table_growth();
+    proof_table_blocks();
     proof_table_edit_claims();
     proof_table_copy_one_counted_column();
     proof_table_compact();

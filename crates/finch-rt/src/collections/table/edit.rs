@@ -6,8 +6,8 @@
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
 
 use super::{
-    DEFAULT_SEEDS, EMPTY, Entry, MIN_CAP, OCCUPIED, Table, TableOps, capacity, free_storage,
-    next_slot, should_grow,
+    EMPTY, Entry, MIN_CAP, OCCUPIED, Table, TableOps, capacity, free_storage, next_slot,
+    should_grow,
 };
 use crate::arc::header::{
     admits_child, keep_mode, rt_rc_dec, share_child, try_edit_unique_cow_buffer,
@@ -81,16 +81,16 @@ impl<O: TableOps> Table<O> {
     /// `entry` must hold an initialized key and value for `ops`.
     // KANI: proof_table_first_entry
     pub(crate) unsafe fn singleton(ops: O, entry: Entry) -> *mut BufferHeader {
-        let table = Self::allocate(MIN_CAP, ops, DEFAULT_SEEDS);
+        let table = Self::allocate(MIN_CAP, ops);
         // SAFETY: The new table has eight empty buckets and no other owner.
         // KANI: proof_table_first_entry
         unsafe { table.add(entry, Transfer::Copy) };
         table.buf
     }
 
-    /// An empty table with the same operations and seeds.
+    /// An empty table with the same operations.
     fn sibling(&self, cap: usize) -> Self {
-        Self::allocate(cap, self.meta.ops, self.meta.shape.seeds)
+        Self::allocate(cap, self.meta.ops)
     }
 
     /// A table of another capacity with the entries of this one.
@@ -103,7 +103,10 @@ impl<O: TableOps> Table<O> {
         let next = self.sibling(cap);
         // SAFETY: Only this function can reach the new table yet.
         // KANI: proof_table_growth
-        self.for_each(|entry| unsafe { next.add(entry, how) });
+        self.all(|_, entry| unsafe {
+            next.add(entry, how);
+            true
+        });
         next
     }
 
@@ -361,12 +364,12 @@ impl<O: TableOps> Table<O> {
     }
 }
 
-/// A copy with the same capacity. Every entry stays in its bucket, so no
-/// key is hashed. The bucket `except` is empty in the copy.
+/// A copy with the same capacity and seeds. Every entry stays in its bucket,
+/// so no key is hashed. The bucket `except` is empty in the copy.
 // KANI: proof_table_edit_claims
 pub(crate) fn duplicate<O: TableOps>(table: &Table<O>, except: Option<usize>) -> Table<O> {
     let cap = table.cap();
-    let next = table.sibling(cap);
+    let next = Table::allocate_with(cap, table.meta.ops, table.meta.shape.seeds);
     let ops = &table.meta.ops;
     let retains = ops.key().retain.is_some() || ops.val().retain.is_some();
     // SAFETY: Both tables have the same capacity. Only this function can

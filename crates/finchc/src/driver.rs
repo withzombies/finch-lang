@@ -70,6 +70,8 @@ pub struct LintOutcome {
 /// Result of running `finchc build`.
 #[derive(Debug)]
 pub struct BuildOutcome {
+    /// The hash seed in the executable, unless it draws one at each start.
+    pub hash_seed: Option<u64>,
     /// Selected test names in harness order, empty for normal builds.
     pub test_cases: Vec<String>,
     pub target: SupportedTarget,
@@ -452,6 +454,7 @@ fn build_filtered(
     let linked = link_executable(&compiled_obj, &link_opts)?;
 
     Ok(BuildOutcome {
+        hash_seed: compiled_obj.hash_seed,
         test_cases,
         target: project.target,
         linked,
@@ -550,6 +553,9 @@ pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
     println!("tests passed:\n{passed}");
     if failed > 0 {
         println!("tests failed:\n{failed}");
+        if let Some(note) = crate::hash_seed::how_to_repeat(outcome.hash_seed) {
+            eprintln!("{note}");
+        }
     }
     Ok(i32::from(failed > 0))
 }

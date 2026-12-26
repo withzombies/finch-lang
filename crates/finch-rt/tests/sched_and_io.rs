@@ -1369,7 +1369,15 @@ fn rt_runtime_main_validates_par_map_flag_and_ignores_args_after_double_dash() {
         let cstrings: Vec<CString> = args.iter().map(|s| CString::new(*s).unwrap()).collect();
         let ptrs: Vec<*const libc::c_char> = cstrings.iter().map(|c| c.as_ptr()).collect();
         // SAFETY: `ptrs` holds `ptrs.len()` valid NUL-terminated C string pointers.
-        unsafe { rt_runtime_main(ptrs.len() as i32, ptrs.as_ptr(), Some(sample_finch_main)) }
+        unsafe {
+            rt_runtime_main(
+                ptrs.len() as i32,
+                ptrs.as_ptr(),
+                Some(sample_finch_main),
+                1,
+                17,
+            )
+        }
     };
 
     // Valid custom flag + untouched invalid-looking flag after `--`.

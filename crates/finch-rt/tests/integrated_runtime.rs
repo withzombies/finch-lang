@@ -319,6 +319,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             rt_string_hash as *const () as usize,
         ),
         (
+            symbols::RT_HASH_WORD,
+            finch_rt::collections::rt_hash_word as *const () as usize,
+        ),
+        (
             symbols::RT_STRING_CLUSTER_COUNT,
             rt_string_cluster_count as *const () as usize,
         ),

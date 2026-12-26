@@ -117,7 +117,7 @@ runtime_symbols! {
     // Scheduler / Tasks / Scopes / Cancellation
     /// Finch executables import this versioned entry point so the linker
     /// rejects stale objects after a change to the runtime ABI.
-    RT_RUNTIME_MAIN(I32, Ptr, Ptr) -> I32 = crate::runtime_abi!(entry);
+    RT_RUNTIME_MAIN(I32, Ptr, Ptr, I8, I64) -> I32 = crate::runtime_abi!(entry);
     RT_STACK_REMAINING() -> Ptr = "rt_stack_remaining";
     /// Must a function that can call itself report a cancellation?
     RT_STACK_STOPS() -> I8 = "rt_stack_stops";
@@ -169,6 +169,7 @@ runtime_symbols! {
     RT_STRING_EQ(Ptr, Ptr) -> I8 = "rt_string_eq";
     RT_STRING_CMP(Ptr, Ptr) -> I32 = "rt_string_cmp";
     RT_STRING_HASH(Ptr, I64, I64) -> I64 = "rt_string_hash";
+    RT_HASH_WORD(I64) -> I64 = "rt_hash_word";
     RT_STRING_CLUSTER_COUNT(Ptr) -> I64 = "rt_string_cluster_count";
     RT_STRING_CLUSTER_AT(Ptr, I64) -> Ptr = "rt_string_cluster_at";
     RT_STRING_PREFIX(Ptr, I64) -> Ptr = "rt_string_prefix";

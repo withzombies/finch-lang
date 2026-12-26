@@ -33,7 +33,8 @@ use finch_mir::{
 };
 
 use crate::abi::{
-    EntryMode, FuncAbi, OutcomeAllocation, compute_func_abi, emit_entry, known_runtime_signature,
+    EntryMode, FuncAbi, OutcomeAllocation, RuntimeStart, compute_func_abi, emit_entry,
+    known_runtime_signature,
 };
 use crate::descriptors::DescriptorTable;
 use crate::error::CodegenError;
@@ -56,6 +57,9 @@ pub struct CodegenOptions {
     pub capture_clif: bool,
     /// Original files for source locations in runtime diagnostics.
     pub source_map: Option<finch_diagnostics::SourceMap>,
+    /// Fixes the order of dictionaries and sets for this executable. Without
+    /// it the runtime draws a random seed at each start.
+    pub hash_seed: Option<u64>,
 }
 
 impl CodegenOptions {
@@ -68,12 +72,19 @@ impl CodegenOptions {
             outcome_allocation: OutcomeAllocation::StackSlot,
             capture_clif: false,
             source_map: None,
+            hash_seed: None,
         }
     }
 
     /// Attach Finch source locations without embedding the source text.
     pub fn with_source_map(mut self, map: finch_diagnostics::SourceMap) -> Self {
         self.source_map = Some(map);
+        self
+    }
+
+    /// Sets the hash seed that the executable starts with.
+    pub const fn with_hash_seed(mut self, hash_seed: Option<u64>) -> Self {
+        self.hash_seed = hash_seed;
         self
     }
 
@@ -116,6 +127,8 @@ pub struct CompiledObject {
     pub object_bytes: Vec<u8>,
     /// Optional deterministic CLIF IR dump of all lowered functions.
     pub clif_ir: Option<String>,
+    /// The hash seed of [`CodegenOptions`], for the report of a failed test.
+    pub hash_seed: Option<u64>,
 }
 
 /// What a word for the whole process holds.
@@ -254,8 +267,11 @@ impl<'a> ModuleCodegen<'a> {
             let entry_clif_id = cg.func_ids[&entry_fid];
             let entry_abi = cg.func_abis[&entry_fid].clone();
             let entry_ret_ty = cg.mir.functions[entry_fid.index()].return_ty.clone();
-            let rt_main_id = if options.entry_mode == EntryMode::RuntimeMain {
-                Some(cg.ensure_known_runtime_import(symbols::RT_RUNTIME_MAIN)?)
+            let runtime = if options.entry_mode == EntryMode::RuntimeMain {
+                Some(RuntimeStart {
+                    main: cg.ensure_known_runtime_import(symbols::RT_RUNTIME_MAIN)?,
+                    hash_seed: options.hash_seed,
+                })
             } else {
                 None
             };
@@ -265,7 +281,7 @@ impl<'a> ModuleCodegen<'a> {
                 entry_clif_id,
                 &entry_abi,
                 &entry_ret_ty,
-                rt_main_id,
+                runtime,
                 &mut output,
             )?;
         }
@@ -314,6 +330,7 @@ impl<'a> ModuleCodegen<'a> {
             target: options.target,
             object_bytes,
             clif_ir,
+            hash_seed: options.hash_seed,
         })
     }
 

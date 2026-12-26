@@ -20,7 +20,7 @@ use crate::collections::array::{
     array_free_storage_only, array_get_with_meta, array_meta_ptr, compute_array_layout,
     next_growth_cap, rt_array_data_ptr, rt_array_len, shared_cow_push_cap, with_aligned_temp,
 };
-use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1, DictOps};
+use crate::collections::dict::DictOps;
 use crate::collections::elem::replace;
 use crate::collections::set::SetOps;
 use crate::collections::string::{
@@ -103,12 +103,11 @@ pub(super) fn proof_collection_ownership_descriptors() {
         assert_eq!((*array_meta_ptr(a)).ops.ownership, k);
         array_free_storage_only(a.cast());
 
-        let seeds = [DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1];
-        let s = Table::allocate(8, set, seeds);
+        let s = Table::allocate(8, set);
         check((*s.buf).header.desc(), k.is_send, k.reaches_cycle);
         free_storage::<SetOps>(s.buf.cast());
 
-        let d = Table::allocate(8, dict, seeds);
+        let d = Table::allocate(8, dict);
         check(
             (*d.buf).header.desc(),
             k.is_send && v.is_send,

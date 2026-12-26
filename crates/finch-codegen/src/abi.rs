@@ -268,6 +268,15 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
     Some(make(params, results))
 }
 
+/// How `main` starts the runtime.
+#[derive(Clone, Copy)]
+pub(crate) struct RuntimeStart {
+    /// `rt_runtime_main`.
+    pub main: ClifFuncId,
+    /// See [`crate::CodegenOptions::hash_seed`].
+    pub hash_seed: Option<u64>,
+}
+
 /// Emits the C process entry point `main(argc: i32, argv: *const *const u8) -> i32`
 /// and internal `__finch_entry_trampoline() -> i32` calling `entry_func_id`.
 /// The runtime function starts the scheduler. Without it, `main` calls the
@@ -278,7 +287,7 @@ pub(crate) fn emit_entry(
     entry_func_id: ClifFuncId,
     entry_abi: &FuncAbi,
     entry_ret_ty: &MirType,
-    runtime_main: Option<ClifFuncId>,
+    runtime: Option<RuntimeStart>,
     output: &mut ClifOutput<'_>,
 ) -> Result<(), CodegenError> {
     let conv = default_call_conv(target);
@@ -336,11 +345,17 @@ pub(crate) fn emit_entry(
         sig,
         output,
         |module, fb, args| {
-            let inst = match runtime_main {
+            let inst = match runtime {
                 Some(start) => {
                     let entry = module.declare_func_in_func(trampoline, fb.func);
                     let entry = fb.ins().func_addr(PTR_CLIF_TYPE, entry);
-                    call(module, fb, start, &[args[0], args[1], entry])
+                    let has_seed = fb
+                        .ins()
+                        .iconst(types::I8, i64::from(start.hash_seed.is_some()));
+                    let seed = start.hash_seed.unwrap_or(0).cast_signed();
+                    let seed = fb.ins().iconst(types::I64, seed);
+                    let args = [args[0], args[1], entry, has_seed, seed];
+                    call(module, fb, start.main, &args)
                 }
                 None => call(module, fb, trampoline, &[]),
             };

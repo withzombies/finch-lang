@@ -20,6 +20,7 @@ pub mod collections;
 pub mod descriptor;
 pub mod formatting;
 pub mod future;
+pub mod hash_seed;
 pub mod header;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;

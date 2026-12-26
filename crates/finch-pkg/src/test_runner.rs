@@ -268,6 +268,11 @@ impl TestSession<'_> {
             },
         )
         .map_err(DriverError::io("execute test binary", &linked.output_path))?;
+        if failed > 0
+            && let Some(note) = finchc::hash_seed::how_to_repeat(object.hash_seed)
+        {
+            eprintln!("{note}");
+        }
         let result = if failed == 0 { "ok" } else { "FAILED" };
         println!("test result: {result}. {passed} passed; {failed} failed\n");
         Ok(failed == 0)

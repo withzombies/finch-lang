@@ -6,6 +6,7 @@
 use super::kani;
 use crate::collections::dict::*;
 use crate::collections::keys::*;
+use crate::collections::seed;
 use crate::collections::string::{siphash_1_3, string_free_storage_only, string_from_str};
 use core::sync::atomic::Ordering::Relaxed;
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
@@ -162,8 +163,7 @@ pub(super) fn proof_dict_allocation_wrappers() {
             let Some(table) = Table::<DictOps>::open(d) else {
                 return;
             };
-            let seeds = [DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1];
-            assert_eq!(table.meta.shape.seeds, seeds);
+            assert_eq!(table.meta.shape.seeds, seed::for_table(8));
             let slot = usize::from(kani::any::<u8>() & 7);
             assert!(bucket(d, slot).is_none(), "initialize all buckets as empty");
             #[cfg(kani)]

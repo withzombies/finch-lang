@@ -17,22 +17,44 @@ use finch_abi::{
 };
 
 pub(crate) mod edit;
+#[cfg(test)]
+mod tests;
 
 use super::array::{self, ElemOps, ElementOwnership, alloc_array_buffer};
 use super::buffer;
 use super::elem::{self, Transfer};
+use super::seed;
 use crate::arc::header::rt_rc_inc;
 
 pub use finch_abi::collections::{KeyEqFn, KeyHashFn};
 
-/// Default deterministic SipHash seeds for runtime hash tables.
-pub const DEFAULT_HASH_SEED0: u64 = 0x0706_0504_0302_0100;
-pub const DEFAULT_HASH_SEED1: u64 = 0x0f0e_0d0c_0b0a_0908;
-pub(crate) const DEFAULT_SEEDS: [u64; 2] = [DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1];
-
 const EMPTY: u8 = 0;
 const OCCUPIED: u8 = 1;
 pub(crate) const MIN_CAP: usize = 8;
+
+/// How many neighboring buckets [`Table::for_each`] visits in one go.
+const BLOCK: usize = 64;
+
+/// The buckets of a table in the order in which a program sees them.
+///
+/// From the first bucket to the last, the keys would come in the order of
+/// their positions. A loop that adds them to another table of this capacity
+/// would fill that table from one end, in one long run that every search has
+/// to walk through. The time would grow with the square of the size. Blocks in
+/// the order of their reversed bits are spread evenly at every moment.
+pub(crate) fn blocks(cap: usize) -> impl Iterator<Item = core::ops::Range<usize>> {
+    let bits = (cap / BLOCK).checked_ilog2().unwrap_or(0);
+    (0..1_usize << bits).map(move |index| {
+        let start = nth_block(index, bits) * BLOCK;
+        start..start + BLOCK
+    })
+}
+
+/// The block that comes at `index` among `1 << bits` blocks. Each has one turn,
+/// and a visit that releases the entries relies on that.
+pub(crate) const fn nth_block(index: usize, bits: u32) -> usize {
+    index.reverse_bits().rotate_left(bits)
+}
 
 /// The operations of one kind of table. Generated code passes a pointer to
 /// this record, and every buffer keeps a copy.
@@ -159,8 +181,13 @@ pub(crate) struct Table<O> {
 }
 
 impl<O: TableOps> Table<O> {
-    /// Allocates a local table without entries.
-    pub(crate) fn allocate(cap: usize, ops: O, seeds: [u64; 2]) -> Self {
+    /// Allocates a local table without entries, with the seeds of the program.
+    pub(crate) fn allocate(cap: usize, ops: O) -> Self {
+        Self::allocate_with(cap, ops, seed::for_table(cap))
+    }
+
+    /// [`Self::allocate`] with given seeds.
+    pub(crate) fn allocate_with(cap: usize, ops: O, seeds: [u64; 2]) -> Self {
         let Some(shape) = shape(cap, &ops, seeds) else {
             eprintln!("finch runtime trap: {} allocation size overflow", O::NAME);
             std::process::abort();
@@ -301,12 +328,14 @@ impl<O: TableOps> Table<O> {
         true
     }
 
-    /// Calls `visit` for each entry in bucket order. See [`Self::all`].
+    /// Calls `visit` for each entry in the order of [`blocks`]. See [`Self::all`].
     pub(crate) fn for_each(&self, mut visit: impl FnMut(Entry)) {
-        self.all(|_, entry| {
-            visit(entry);
-            true
-        });
+        for block in blocks(self.cap()) {
+            self.all_in(block, |_, entry| {
+                visit(entry);
+                true
+            });
+        }
     }
 
     /// # Safety
@@ -421,7 +450,7 @@ pub(crate) unsafe fn merge<O: TableOps>(
     }
 }
 
-/// Copies one column into a newly owned `Array`, in bucket order. `pick`
+/// Copies one column into a newly owned `Array`, in the order of [`blocks`]. `pick`
 /// names the column by its operations and the slot in an entry.
 ///
 /// # Safety

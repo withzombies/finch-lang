@@ -11,6 +11,7 @@ kani-check = []
 cross-compile = ["finch-codegen/cross-compile"]
 
 [dependencies]
+blake3.workspace = true
 finch-abi.workspace = true
 object = { workspace = true, features = ["archive", "read_core"] }
 finch-diagnostics.workspace = true

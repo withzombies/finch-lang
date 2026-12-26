@@ -23,6 +23,7 @@ pub mod cache;
 pub mod cli;
 pub mod doctest;
 pub mod driver;
+pub mod hash_seed;
 pub mod interpret;
 pub mod project;
 pub mod runtime_locator;

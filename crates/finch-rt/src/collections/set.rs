@@ -11,7 +11,7 @@ use super::array::{ElemOps, ElementOwnership, array_elem_ops_copy, array_elem_op
 use super::elem::Transfer;
 use super::keys::{rt_key_eq_i64, rt_key_eq_string, rt_key_hash_i64, rt_key_hash_string};
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
-use super::table::{self, DEFAULT_SEEDS, Entry, KeyEqFn, KeyHashFn, Table, TableOps};
+use super::table::{self, Entry, KeyEqFn, KeyHashFn, Table, TableOps};
 use crate::arc::header::rt_rc_dec;
 
 pub use finch_abi::collections::SetOps;
@@ -111,7 +111,7 @@ pub unsafe extern "C" fn rt_set_new(cap: usize, ops: *const SetOps) -> *mut Buff
     // SAFETY: Caller guarantees `ops` is valid.
     // KANI: proof_set_reserve
     let ops = unsafe { *ops };
-    Table::allocate(table::capacity::<SetOps>(cap), ops, DEFAULT_SEEDS).buf
+    Table::allocate(table::capacity::<SetOps>(cap), ops).buf
 }
 
 /// Returns the number of elements in `buf` in O(1) time (`0` for null).
@@ -263,7 +263,7 @@ unsafe fn select<const N: usize>(
             sum.saturating_add(buffer_len(*from))
         });
         let cap = table::capacity::<SetOps>(most);
-        let out = Table::allocate(cap, first.meta.ops, DEFAULT_SEEDS);
+        let out = Table::allocate(cap, first.meta.ops);
         for [from, other] in &sources {
             if let Some(table) = Table::<SetOps>::open(*from) {
                 table.for_each(|entry| {

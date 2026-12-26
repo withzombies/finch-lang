@@ -282,6 +282,7 @@ REQUIRED = {
         "kani_proofs::table::proof_table_equal_key": 2,
         "kani_proofs::table::proof_table_first_entry": 2,
         "kani_proofs::table::proof_table_growth": 2,
+        "kani_proofs::table::proof_table_blocks": 2,
         "kani_proofs::collections::proof_dict_two_keys": 3,
         "kani_proofs::collections::proof_set_two_keys": 3,
         "kani_proofs::set::proof_set_relations": 3,

@@ -12,9 +12,9 @@ use super::array::{ElemOps, ElementOwnership, array_elem_ops_copy, array_elem_op
 use super::elem::{self, Transfer};
 use super::keys::{rt_key_eq_i64, rt_key_eq_string, rt_key_hash_i64, rt_key_hash_string};
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
-use super::table::{self, DEFAULT_SEEDS, Entry, Table, TableOps};
+use super::table::{self, Entry, Table, TableOps};
 
-pub use super::table::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1, KeyEqFn, KeyHashFn};
+pub use super::table::{KeyEqFn, KeyHashFn};
 pub use finch_abi::collections::DictOps;
 
 /// Unique static `TypeDesc::type_id` for CoW `Dictionary` buffers.
@@ -116,7 +116,7 @@ pub unsafe extern "C" fn rt_dict_new(cap: usize, ops: *const DictOps) -> *mut Bu
     // SAFETY: Caller guarantees `ops` is non-null and valid.
     // KANI: proof_dict_allocation_wrappers
     let ops = unsafe { *ops };
-    Table::allocate(table::capacity::<DictOps>(cap), ops, DEFAULT_SEEDS).buf
+    Table::allocate(table::capacity::<DictOps>(cap), ops).buf
 }
 
 /// Returns the number of key-value entries in `buf` in O(1) time (`0` for null).

@@ -1015,6 +1015,10 @@
   "kani_proofs::string::proof_string_units": [
     "string-drop-continuation"
   ],
+  "kani_proofs::table::proof_table_blocks": [
+    "table-visit-block-twice",
+    "table-visit-past-last-block"
+  ],
   "kani_proofs::table::proof_table_capacity_and_layout": [
     "table-fill-every-bucket",
     "table-overlap-columns",

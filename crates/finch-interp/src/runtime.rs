@@ -376,6 +376,11 @@ impl<'a> Runtime<'a> {
                 hasher.write(heap.string(s)?.as_bytes());
                 Ok(Value::word(hasher.finish()))
             }
+            // A seed of its own. What a program prints must not depend on it.
+            (RT_HASH_WORD, [Int(word)]) if word.ty() == MirType::u64() => {
+                let hasher = siphasher::sip::SipHasher13::new_with_keys(1, 2);
+                Ok(Value::word(hasher.hash(&(word.value as u64).to_le_bytes())))
+            }
             (RT_STRING_CMP, [a, b]) => {
                 let ordering = heap.string(a)?.cmp(heap.string(b)?) as i32;
                 Ok(Int(crate::number::Integer::literal(

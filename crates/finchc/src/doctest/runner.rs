@@ -227,11 +227,14 @@ impl DoctestReport {
     }
 }
 
-struct TempDoctestBinary(PathBuf);
+struct TempDoctestBinary {
+    path: PathBuf,
+    hash_seed: Option<u64>,
+}
 
 impl Drop for TempDoctestBinary {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -290,7 +293,7 @@ fn check_single_doctest(
         && (prepared.has_main || prepared.has_test)
         && let Some(rt_lib) = runtime_lib
     {
-        return compile_doctest_binary(program, rt_lib).map(Some);
+        return compile_doctest_binary(program.into_test(), rt_lib).map(Some);
     }
     Ok(None)
 }
@@ -309,18 +312,22 @@ fn compile_doctest_binary(
     let linked = link_executable(&compiled, &link_opts)
         .map_err(|err| format!("linking failed for doctest: {err}"))?;
 
-    Ok(TempDoctestBinary(linked.output_path))
+    Ok(TempDoctestBinary {
+        path: linked.output_path,
+        hash_seed: compiled.hash_seed,
+    })
 }
 
 fn execute_doctest_binary(binary: &TempDoctestBinary) -> Result<(), String> {
-    let output = ProcessCommand::new(&binary.0)
+    let output = ProcessCommand::new(&binary.path)
         .output()
         .map_err(|err| format!("failed to execute doctest binary: {err}"))?;
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let note = crate::hash_seed::how_to_repeat(binary.hash_seed).unwrap_or_default();
         return Err(format!(
-            "doctest exited with non-zero status ({})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            "doctest exited with non-zero status ({})\nstdout:\n{stdout}\nstderr:\n{stderr}\n{note}",
             output.status
         ));
     }
