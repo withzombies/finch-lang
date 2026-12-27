@@ -2516,6 +2516,8 @@ impl alpha.Shape for Tile {
     pub func sides() -> Int { return 4 }
 }
 pub trait Solid: alpha.Shape { func depth() -> Int }
+pub func depthOf<T: Solid>(_ solid: T) -> Int { return solid.depth() }
+pub func depthOfAny(_ solid: any Solid) -> Int { return solid.depth() }
 "#,
         vec![alpha.clone()],
     );
@@ -2541,7 +2543,26 @@ import beta
 import gamma
 func sides<T: alpha.Shape>(_ shape: T) -> Int { return shape.sides() }
 func all<T: gamma.Solid>(_ solid: T) -> Int { return solid.sides() + solid.depth() }
-func main() { print(sides(gamma.Tile(edge: 1))) }
+struct Brick { let height: Int }
+impl alpha.Shape for Brick {
+    func sides() -> Int { return 6 }
+}
+impl gamma.Solid for Brick {
+    func depth() -> Int { return self.height }
+}
+func main() {
+    print(sides(gamma.Tile(edge: 1)))
+    print(gamma.depthOf(Brick(height: 2)))
+    print(gamma.depthOfAny(Brick(height: 3)))
+}
+"#;
+    // A bound that the summary itself writes on its own trait is that trait:
+    // `Tile` has `alpha.Shape` and no `gamma.Solid`.
+    let own_bound = r#"
+import alpha
+import beta
+import gamma
+func main() { print(gamma.depthOf(gamma.Tile(edge: 1))) }
 "#;
     let rejected = r#"
 import alpha
@@ -2557,25 +2578,31 @@ func main() { print(corners(gamma.Tile(edge: 1))) }
         let out = check(accepted, externals.clone());
         assert!(out.is_ok(), "{:#?}", out.diagnostics.diagnostics());
 
-        let out = check(rejected, externals);
-        let found: Vec<_> =
-            out.diagnostics
+        for (source, message, place) in [
+            (
+                rejected,
+                "type `Tile` does not satisfy required bound `Shape` for parameter `T` of `corners(_:)`",
+                "corners(gamma.Tile(edge: 1))",
+            ),
+            (
+                own_bound,
+                "type `Tile` does not satisfy required bound `Solid` for parameter `T` of `depthOf(_:)`",
+                "gamma.depthOf(gamma.Tile(edge: 1))",
+            ),
+        ] {
+            let out = check(source, externals.clone());
+            let found: Vec<_> = out
+                .diagnostics
                 .diagnostics()
                 .iter()
                 .map(|d| {
                     let at = d.labels.first().map(|label| {
-                        &rejected[label.span.start.0 as usize..label.span.end.0 as usize]
+                        &source[label.span.start.0 as usize..label.span.end.0 as usize]
                     });
                     (d.code.as_ref().map(|c| c.0), d.message.as_str(), at)
                 })
                 .collect();
-        assert_eq!(
-            found,
-            [(
-                Some("E0368"),
-                "type `Tile` does not satisfy required bound `Shape` for parameter `T` of `corners(_:)`",
-                Some("corners(gamma.Tile(edge: 1))")
-            )]
-        );
+            assert_eq!(found, [(Some("E0368"), message, Some(place))]);
+        }
     }
 }
