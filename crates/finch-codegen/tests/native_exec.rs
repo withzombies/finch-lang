@@ -1670,8 +1670,7 @@ fn linker_missing_runtime_library_and_undefined_symbol_diagnostics() {
     )
     .expect_err("missing runtime library must error");
     assert!(matches!(err, LinkError::MissingRuntimeLibrary { .. }));
-    let diag = err.to_diagnostic();
-    assert!(diag.message.contains("missing Finch runtime library"));
+    assert!(err.to_string().contains("missing Finch runtime library"));
     assert!(
         !out_bin.exists(),
         "output executable must not be created on error"
@@ -1686,11 +1685,10 @@ fn linker_missing_runtime_library_and_undefined_symbol_diagnostics() {
     )
     .expect_err("undefined foreign symbol must fail linking");
     assert!(matches!(err2, LinkError::LinkerFailed { .. }));
-    let diag2 = err2.to_diagnostic();
+    let message = err2.to_string();
     assert!(
-        diag2.message.contains("undefined_foreign_symbol_xyz_42"),
-        "expected missing symbol name in linker diagnostic: {}",
-        diag2.message
+        message.contains("undefined_foreign_symbol_xyz_42"),
+        "expected missing symbol name in linker error: {message}"
     );
     assert!(
         !out_bin.exists(),
@@ -1707,8 +1705,11 @@ fn invalid_mir_is_rejected_before_object_emission() {
 
     let err = compile_module(&m, &CodegenOptions::host().unwrap())
         .expect_err("invalid MIR must fail verification");
-    let diag = err.to_diagnostic();
-    assert!(diag.message.contains("MIR verification failed"));
+    assert!(
+        matches!(err, finch_codegen::CodegenError::MirVerification(_)),
+        "{err}"
+    );
+    assert!(err.to_string().contains("MIR verification failed"));
 }
 
 #[test]

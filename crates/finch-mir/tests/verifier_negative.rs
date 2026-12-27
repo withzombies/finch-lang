@@ -12,11 +12,11 @@
 )]
 
 use finch_abi::symbols;
-use finch_diagnostics::{DiagnosticBag, Span};
+use finch_diagnostics::Span;
 use finch_mir::{
     AggregateKind, ClassKind, EnumShape, EnumVariantDef, FieldDef, FuncId, HandoffArg, HandoffMeta,
     HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue,
-    ScopeId, VerifyErrorKind, verify_function, verify_function_diagnostics, verify_module,
+    ScopeId, VerifyErrorKind, verify_function, verify_module,
 };
 
 fn assert_rejects(module: &MirModule, func: &finch_mir::MirFunction, expected: VerifyErrorKind) {
@@ -26,9 +26,6 @@ fn assert_rejects(module: &MirModule, func: &finch_mir::MirFunction, expected: V
         errs.iter().any(|e| e.kind == expected),
         "expected {expected:?}, got: {errs:#?}"
     );
-    let mut bag = DiagnosticBag::new();
-    assert!(!verify_function_diagnostics(module, func, &mut bag));
-    assert!(bag.has_errors());
 }
 
 #[test]

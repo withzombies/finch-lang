@@ -50,6 +50,4 @@ pub use pretty::{
     format_const, format_function, format_module, format_operand, format_place, format_rvalue,
     format_statement, format_terminator, format_type,
 };
-pub use verify::{
-    VerifyError, VerifyErrorKind, verify_function, verify_function_diagnostics, verify_module,
-};
+pub use verify::{VerifyError, VerifyErrorKind, verify_function, verify_module};

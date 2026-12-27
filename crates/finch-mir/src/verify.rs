@@ -39,7 +39,7 @@ mod taken;
 
 use std::fmt;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, Span};
 
 use crate::ir::{
     BlockId, ExitActionId, LocalId, MirFunction, MirModule, MirType, Place, Statement,
@@ -275,23 +275,6 @@ pub fn verify_module(module: &MirModule) -> Result<(), Vec<VerifyError>> {
         }
     }
     report.finish()
-}
-
-/// Verifies a single [`MirFunction`] against `module` and emits any failures into `bag`.
-pub fn verify_function_diagnostics(
-    module: &MirModule,
-    func: &MirFunction,
-    bag: &mut DiagnosticBag,
-) -> bool {
-    match verify_function(module, func) {
-        Ok(()) => true,
-        Err(errs) => {
-            for e in errs {
-                bag.emit(e.to_diagnostic());
-            }
-            false
-        }
-    }
 }
 
 /// Verifies structural and dataflow invariants for a single [`MirFunction`].

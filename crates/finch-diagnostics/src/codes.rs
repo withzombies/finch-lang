@@ -275,19 +275,6 @@ codes! {
 
     // Internal errors, code generation and linking.
     E9001, "MIR lowering met a program shape it does not expect (a compiler bug).";
-    E9002, "The Cranelift target configuration failed.";
-    E9003, "Emitting the object file failed.";
-    E9004, "Cranelift rejected generated IR.";
-    E9005, "Code generation met invalid MIR.";
-    E9006, "A construct exceeds a limit of the backend.";
-    E9007, "MIR verification failed before code generation.";
-    E9008, "The target is not one of the supported platforms.";
-    E9101, "The Finch runtime library is missing.";
-    E9102, "A static library to link is missing.";
-    E9103, "The linker was given no object files.";
-    E9104, "A file needed for linking cannot be read or written.";
-    E9105, "The linker driver cannot be started.";
-    E9106, "The linker failed.";
 
     // Warnings.
     W0001, "A command line is built from formatted text instead of arguments.";

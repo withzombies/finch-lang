@@ -1,10 +1,10 @@
-//! Error types and diagnostic conversions for Cranelift code generation and linking.
+//! Error types for Cranelift code generation and linking.
 
 use core::fmt;
 use std::path::PathBuf;
 
 use finch_abi::TargetError;
-use finch_diagnostics::{Diagnostic, Label, Span, codes};
+use finch_diagnostics::Span;
 
 /// Error produced during target selection, layout calculation, MIR lowering,
 /// Cranelift verification, or object emission.
@@ -43,51 +43,6 @@ pub enum CodegenError {
     },
     /// MIR verification failed prior to code generation.
     MirVerification(String),
-}
-
-impl CodegenError {
-    /// Converts this codegen error into a structured [`Diagnostic`].
-    pub fn to_diagnostic(&self) -> Diagnostic {
-        match self {
-            Self::UnsupportedTarget(err) => {
-                Diagnostic::error(err.to_string()).with_code(codes::E9008)
-            }
-            Self::IsaConfig(msg) => Diagnostic::error(format!("ISA configuration failed: {msg}"))
-                .with_code(codes::E9002),
-            Self::Module(msg) => {
-                Diagnostic::error(format!("object emission failed: {msg}")).with_code(codes::E9003)
-            }
-            Self::ClifVerify {
-                symbol, details, ..
-            } => Diagnostic::error(format!(
-                "Cranelift IR verification failed for `{symbol}`: {details}"
-            ))
-            .with_code(codes::E9004),
-            Self::InvalidMir {
-                function,
-                message,
-                span,
-            } => {
-                let mut diag = Diagnostic::error(format!("invalid MIR in `{function}`: {message}"))
-                    .with_code(codes::E9005);
-                if !span.is_dummy() {
-                    diag = diag.with_label(Label::primary(*span, message.clone()));
-                }
-                diag
-            }
-            Self::Unsupported { message, span } => {
-                let mut diag = Diagnostic::error(message.clone()).with_code(codes::E9006);
-                if !span.is_dummy() {
-                    diag = diag.with_label(Label::primary(*span, message.clone()));
-                }
-                diag
-            }
-            Self::MirVerification(details) => {
-                Diagnostic::error(format!("MIR verification failed before codegen: {details}"))
-                    .with_code(codes::E9007)
-            }
-        }
-    }
 }
 
 impl From<TargetError> for CodegenError {
@@ -169,52 +124,6 @@ pub enum LinkError {
         /// Captured standard error.
         stderr: String,
     },
-}
-
-impl LinkError {
-    /// Converts this link error into a structured [`Diagnostic`].
-    pub fn to_diagnostic(&self) -> Diagnostic {
-        match self {
-            Self::MissingRuntimeLibrary { path } => Diagnostic::error(format!(
-                "missing Finch runtime library `{}`: build `finch-rt` (`cargo build -p finch-rt`) or pass a valid runtime archive path",
-                path.display()
-            ))
-            .with_code(codes::E9101),
-            Self::MissingLibrary { path } => {
-                Diagnostic::error(format!("missing static library `{}`", path.display()))
-                    .with_code(codes::E9102)
-            }
-            Self::NoObjects => Diagnostic::error("linker invoked with no input object files")
-                .with_code(codes::E9103),
-            Self::Io {
-                action,
-                path,
-                source,
-            } => Diagnostic::error(format!("failed to {action} `{}`: {source}", path.display()))
-                .with_code(codes::E9104),
-            Self::SpawnDriver { driver, source } => {
-                Diagnostic::error(format!("failed to invoke linker driver `{driver}`: {source}"))
-                    .with_code(codes::E9105)
-            }
-            Self::LinkerFailed {
-                driver,
-                status_code,
-                stderr,
-                ..
-            } => {
-                let code_desc = status_code
-                    .map(|c| format!("exit code {c}"))
-                    .unwrap_or_else(|| "terminated by signal".to_owned());
-                let trimmed = stderr.trim();
-                let msg = if trimmed.is_empty() {
-                    format!("linker `{driver}` failed ({code_desc})")
-                } else {
-                    format!("linker `{driver}` failed ({code_desc}):\n{trimmed}")
-                };
-                Diagnostic::error(msg).with_code(codes::E9106)
-            }
-        }
-    }
 }
 
 impl fmt::Display for LinkError {
