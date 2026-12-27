@@ -231,7 +231,7 @@ impl FnLowerer<'_, '_> {
             ArraySumMethod => self.lower_sum(array, item_ty, element, span),
             ArrayGetMethod => {
                 let optional = self.ctx.ensure_optional_enum(element);
-                self.array_element(array, position?, optional, span)
+                self.array_element(array, position?, item_ty, optional, span)
             }
             ArraySliceMethod => self.lower_array_slice(array, position?, ret_ty, span),
             _ => {
@@ -340,7 +340,7 @@ impl FnLowerer<'_, '_> {
         self.b.switch_to_block(next);
         self.finish_indexed_loop(scan, span);
         let optional = self.ctx.ensure_optional_enum(element);
-        self.array_element(array, best, optional, span)
+        self.array_element(array, best, item_ty, optional, span)
     }
 
     /// Pass one element to a callback and append what it selects.
@@ -434,12 +434,14 @@ impl FnLowerer<'_, '_> {
     /// The element at `idx` as an optional with its own claim.
     pub(in crate::lower_hir) fn array_element(
         &mut self,
-        array: LocalId,
+        array: impl Into<Place>,
         idx: LocalId,
+        element: MirType,
         optional: EnumId,
         span: Span,
     ) -> LocalId {
-        let len = self.b.array_length(array, span);
+        let array = array.into();
+        let len = self.b.array_length(array.clone(), span);
         let index = || Operand::copy_local(idx);
         let above = self
             .b
@@ -453,11 +455,8 @@ impl FnLowerer<'_, '_> {
             Operand::move_local(below),
             span,
         );
-        let element = match &self.b.func().locals[array.index()].ty {
-            MirType::Array(element) => (**element).clone(),
-            other => other.clone(),
-        };
-        let out = self.b.new_temp(MirType::Enum(optional), None, span);
+        let name = Some("arr_item".into());
+        let out = self.b.new_temp(MirType::Enum(optional), name, span);
         let (some, none) = self.b.fork(valid, span);
         let done = self.b.new_block();
 

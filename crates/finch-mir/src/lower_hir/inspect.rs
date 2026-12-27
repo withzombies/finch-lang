@@ -4,7 +4,6 @@
 //! between finding the value and reading the part, so the field that stores
 //! the value can keep the only claim.
 
-use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::updates;
 use finch_sema::{BuiltinProperty, HirExpr, HirExprKind, Ty, WellKnown};
@@ -41,6 +40,23 @@ pub(super) struct Inspected {
 impl Inspected {
     pub fn stored(place: Place) -> Self {
         Self { place, owned: None }
+    }
+
+    /// Look only at one field, and still end the inspection of the whole.
+    pub fn field(self, index: usize) -> Self {
+        Self {
+            place: self.place.field(index),
+            owned: self.owned,
+        }
+    }
+
+    /// Pass the whole value to a call, which takes over the claim of a slot
+    /// and borrows a stored value.
+    pub fn into_operand(self) -> Operand {
+        match self.owned {
+            Some((slot, _)) => Operand::move_local(slot),
+            None => Operand::Copy(self.place),
+        }
     }
 }
 
@@ -178,29 +194,20 @@ impl FnLowerer<'_, '_> {
         payload
     }
 
-    /// Read an element without another claim on the collection. The index
-    /// cannot change it and neither can the lookup.
+    /// The stored collection that `receiver[index]` can read without another
+    /// claim on it, or the stored string of a UTF-8 view. The index cannot
+    /// change it and neither can the lookup.
     pub(super) fn index_in_place(
         &mut self,
         receiver: &HirExpr,
         ty: &Ty,
         index: &HirExpr,
-        item: &Ty,
-        span: Span,
-    ) -> Option<Operand> {
+    ) -> Option<Inspected> {
         if !only_reads(index) {
             return None;
         }
-        let item = self.lower_ty(item);
-        match ty {
-            Ty::Array(_) => {
-                let array = self.stored_place(receiver)?;
-                let position = self.save_expr(index)?;
-                let value = Operand::Copy(array.index(position));
-                Some(Operand::move_local(
-                    self.b.save_as("arr_elem", value, item, span),
-                ))
-            }
+        let base = match ty {
+            Ty::Array(_) => self.stored_place(receiver)?,
             Ty::Dict(..) => {
                 let mty = self.ctx.lower_ty(ty);
                 if !self.ctx.has_quiet_keys(&mty) {
@@ -210,27 +217,11 @@ impl FnLowerer<'_, '_> {
                 if dict.is_local() && mty.release_is_observable(&self.ctx.module) {
                     return None;
                 }
-                let key = self.lower_expr(index);
-                let out = self.b.new_temp(item, Some("dict_get".into()), span);
-                let dest = Some(Place::local(out));
-                self.emit_runtime_call(
-                    symbols::RT_DICT_GET,
-                    vec![Operand::Copy(dict), key],
-                    dest,
-                    span,
-                );
-                Some(Operand::move_local(out))
+                dict
             }
-            Ty::Opaque { def, .. } if *def == WellKnown::Utf8View.def_id() => {
-                let text = Operand::Copy(self.viewed_text(receiver)?);
-                let position = self.lower_expr(index);
-                let args = vec![text, position];
-                let byte = self
-                    .b
-                    .runtime_value(symbols::RT_STRING_BYTE_AT, args, item, span);
-                Some(Operand::move_local(byte))
-            }
-            _ => None,
-        }
+            _ if ty.is_well_known(WellKnown::Utf8View) => self.viewed_text(receiver)?,
+            _ => return None,
+        };
+        Some(Inspected::stored(base))
     }
 }

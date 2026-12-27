@@ -3600,11 +3600,11 @@ func main() {
             "field {index} is read in place:\n{fields}"
         );
     }
-    for native in ["rt_array_len", "rt_string", "arr_edge"] {
+    for native in ["rt_array_len", "rt_string", "arr_item"] {
         assert!(!fields.contains(native), "{native} in:\n{fields}");
     }
     let builtins = section("builtins");
-    assert_eq!(builtins.matches("// arr_edge").count(), 2, "{builtins}");
+    assert_eq!(builtins.matches("// arr_item").count(), 2, "{builtins}");
     assert!(builtins.contains("rt_array_len(Copy(_1))"), "{builtins}");
     assert!(builtins.contains("Discriminant(_2)"), "{builtins}");
 }

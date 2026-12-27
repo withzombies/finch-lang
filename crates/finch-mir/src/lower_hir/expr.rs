@@ -241,11 +241,21 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 if let Some(BuiltinProperty::Count | BuiltinProperty::IsEmpty) = builtin
                     && let Ty::Opaque { def, .. } = &ty
                     && WellKnown::is_string_view(*def)
-                    && let Some(text) = self.viewed_text(receiver)
                 {
-                    let text = Operand::Copy(text);
+                    let text = match self.viewed_text(receiver) {
+                        Some(text) => Inspected::stored(text),
+                        None => {
+                            let Some(view) = self.eval(receiver) else {
+                                return Operand::const_void();
+                            };
+                            self.inspect_value(view, &ty, span).field(0)
+                        }
+                    };
                     let empty = *builtin == Some(BuiltinProperty::IsEmpty);
-                    return self.lower_view_size(*def, text, empty, span);
+                    let units = Operand::Copy(text.place.clone());
+                    let size = self.lower_view_size(*def, units, empty, span);
+                    self.end_inspection(&text, span);
+                    return size;
                 }
                 // Nothing runs between finding a value and reading one of
                 // these from it, so its owner can keep the only claim.
@@ -794,17 +804,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
     }
 
-    /// `count` or `isEmpty` of a collection, a string, a view of a string
-    /// or, for `isEmpty`, a range of integers.
+    /// `count` or `isEmpty` of a collection, a string or, for `isEmpty`, a
+    /// range of integers.
     fn lower_size(&mut self, rec_op: Operand, rec_ty: &Ty, empty: bool, span: Span) -> Operand {
         let symbol = match rec_ty {
-            Ty::Opaque { def, .. } if WellKnown::is_string_view(*def) => {
-                let view = self.inspect_value(rec_op, rec_ty, span);
-                let text = Operand::Copy(view.place.clone().field(0));
-                let result = self.lower_view_size(*def, text, empty, span);
-                self.end_inspection(&view, span);
-                return result;
-            }
             Ty::Opaque { def, .. } => {
                 let range = self.inspect_value(rec_op, rec_ty, span);
                 let end = |index| Operand::Copy(range.place.clone().field(index));
@@ -862,55 +865,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.hold_value(rec_op, ty, None, span)
             }
         };
-        let len = self.b.array_length(array.place.clone(), span);
-        let is_empty = self.b.test(
-            BinaryOp::Eq,
-            Operand::copy_local(len),
-            Operand::const_i64(0),
-            span,
-        );
-        let opt_eid = self.ctx.ensure_optional_enum(elem_ty);
-        let out = self
-            .b
-            .new_temp(MirType::Enum(opt_eid), Some("arr_edge".into()), span);
-        let bb_none = self.b.new_block();
-        let bb_some = self.b.new_block();
-        let bb_join = self.b.new_block();
-        self.b
-            .branch(Operand::move_local(is_empty), bb_none, bb_some, span);
-
-        self.b.switch_to_block(bb_none);
-        self.b
-            .set_variant(out, opt_eid, OPT_NONE_TAG, Vec::new(), span);
-        self.b.goto(bb_join, span);
-
-        self.b.switch_to_block(bb_some);
-        let idx = self.b.new_temp(MirType::i64(), None, span);
-        if last {
-            self.b.assign(
-                idx,
-                Rvalue::binary(
-                    BinaryOp::Sub,
-                    Operand::copy_local(len),
-                    Operand::const_i64(1),
-                ),
-                span,
-            );
+        let index = if last {
+            let len = self.b.array_length(array.place.clone(), span);
+            let len = Operand::move_local(len);
+            let before = Rvalue::binary(BinaryOp::Sub, len, Operand::const_i64(1));
+            self.b.compute(MirType::i64(), before, span)
         } else {
-            self.b.set(idx, Operand::const_i64(0), span);
-        }
-        let elem_mty = self.ctx.lower_ty(elem_ty);
-        let elem_val = self.b.array_item(array.place.clone(), idx, elem_mty, span);
-        self.b.set_variant(
-            out,
-            opt_eid,
-            OPT_SOME_TAG,
-            vec![Operand::move_local(elem_val)],
-            span,
-        );
-        self.b.goto(bb_join, span);
-
-        self.b.switch_to_block(bb_join);
+            self.b.save(Operand::const_i64(0), MirType::i64(), span)
+        };
+        // An empty array has neither element 0 nor element -1.
+        let optional = self.ctx.ensure_optional_enum(elem_ty);
+        let element = self.ctx.lower_ty(elem_ty);
+        let place = array.place.clone();
+        let out = self.array_element(place, index, element, optional, span);
         // The selected value has its own reference. A temporary
         // array must not keep its other elements alive.
         self.end_inspection(&array, span);
@@ -962,61 +929,55 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         span: Span,
     ) -> Operand {
         let rec_ty = self.resolve_ty(&receiver.ty);
-        if let Some(item) = self.index_in_place(receiver, &rec_ty, index, expr_ty, span) {
-            return item;
-        }
-        // The subscript expression may rebind the receiver. Always read the
-        // container first, and release that snapshot when the read finishes.
-        let Some(base) = self.save_expr(receiver) else {
+        let is_bytes = rec_ty.is_well_known(WellKnown::Utf8View);
+        // The subscript expression may rebind the receiver. Always find the
+        // container first, and hold it until the read finishes unless the
+        // subscript cannot change where it is stored.
+        let base = match self.index_in_place(receiver, &rec_ty, index) {
+            Some(stored) => stored,
+            None => {
+                let Some(value) = self.eval(receiver) else {
+                    return Operand::const_void();
+                };
+                let ty = self.ctx.lower_ty(&rec_ty);
+                let held = self.hold_value(value, ty, None, receiver.span);
+                if is_bytes { held.field(0) } else { held }
+            }
+        };
+        let Some(position) = self.eval(index) else {
             return Operand::const_void();
         };
-        let idx_op = self.lower_expr(index);
-        if !self.is_live() {
-            return Operand::const_void();
-        }
         let out_mty = self.lower_ty(expr_ty);
 
-        // Keep the string alive for the entire checked access, without
-        // manufacturing a pointer whose lifetime can outlast the owner.
-        if let Ty::Opaque { def, .. } = &rec_ty
-            && *def == WellKnown::Utf8View.def_id()
-        {
-            let byte = self.b.runtime_value(
-                symbols::RT_STRING_BYTE_AT,
-                vec![Operand::field(base, 0), idx_op],
-                out_mty,
-                span,
-            );
-            let view_mty = self.ctx.lower_ty(&rec_ty);
-            self.release_snapshot(base, &view_mty, span);
-            return Operand::move_local(byte);
-        }
-
         if is_dict {
-            // `dict[k] -> V?`: call `rt_dict_get` and wrap/return Optional.
+            // The lookup returns `V?`. It can run user code to hash or compare
+            // the key, and then it owns the dictionary that it reads.
             let out = self.b.new_temp(out_mty, Some("dict_get".into()), span);
             self.emit_runtime_call(
                 symbols::RT_DICT_GET,
-                vec![Operand::move_local(base), idx_op],
+                vec![base.into_operand(), position],
                 Some(Place::local(out)),
                 span,
             );
             return Operand::move_local(out);
         }
 
-        // Array indexing via `Place::index` (bounds-checked by Cranelift lowering!).
-        let idx_mty = self.lower_ty(&index.ty);
-        let idx_tmp = self.b.save_as("arr_idx", idx_op, idx_mty, span);
-        let out = self.b.save_as(
-            "arr_elem",
-            Operand::Copy(Place::local(base).index(idx_tmp)),
-            out_mty,
-            span,
-        );
-        // rt_array_get returned an owned element. A lingering claim on the
-        // receiver here would force the next append to copy the entire array.
-        let rec_mty = self.ctx.lower_ty(&rec_ty);
-        self.release_snapshot(base, &rec_mty, span);
+        let out = if is_bytes {
+            // Keep the string alive for the entire checked access, without
+            // manufacturing a pointer whose lifetime can outlast the owner.
+            let args = vec![Operand::Copy(base.place.clone()), position];
+            self.b
+                .runtime_value(symbols::RT_STRING_BYTE_AT, args, out_mty, span)
+        } else {
+            // Array indexing via `Place::index` (bounds-checked by Cranelift lowering!).
+            let ty = self.lower_ty(&index.ty);
+            let at = self.b.save_as("arr_idx", position, ty, span);
+            let element = Operand::Copy(base.place.clone().index(at));
+            self.b.save_as("arr_elem", element, out_mty, span)
+        };
+        // The element has its own claim. A lingering one on the receiver
+        // would force the next append to copy the entire array.
+        self.end_inspection(&base, span);
         Operand::move_local(out)
     }
 

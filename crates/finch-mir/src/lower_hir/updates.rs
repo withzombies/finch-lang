@@ -330,7 +330,7 @@ impl FnLowerer<'_, '_> {
             return None;
         };
         let optional = self.ctx.ensure_optional_mir(&element);
-        Some(self.array_element(array, at, optional, span))
+        Some(self.array_element(array, at, *element, optional, span))
     }
 
     /// The value stored for `key`, as an optional with its own claim.
