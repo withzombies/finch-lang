@@ -463,6 +463,9 @@ change is saved. A load must not ask for its own key.
   time. Each item is a `Result`, so write `let row = row?`. `rows.tryParMapOrdered`
   uses every core. The block holds the connection: a second statement on it, or on
   its pool, returns `.busy`.
+- `db.insertRows(birds, into: "birds", columns: ["name", "weight"]) { bird in .ok([.text(bird.name), .int(bird.weight)]) }`
+  stores many rows, all or none, on every database. It is `COPY` on PostgreSQL. The items can be
+  an array, a stream or the rows of another `withRows`. For any other statement use `sql.execBatchTransactional`.
 - `query` and `withRows` only read. Use `execute` to write, and `executeReturning` for
   `INSERT ... RETURNING`: `(db.executeReturning(text, params: p)?).one { row in ... }`. A function
   that only reads takes `DB: sql.SqlReader`, one that writes takes `DB: sql.SqlExecutor`.

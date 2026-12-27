@@ -142,7 +142,7 @@ with `gap` describes wanted behavior that the drivers do not have yet. The
 check fails once it starts to work, so that the mark is removed.
 
 The programs are in `stress/databases/src`. `contract.finch` and `pools.finch`
-hold the checks that every SQL driver must pass. A file for each driver covers
+hold the checks that every SQL driver must pass, and `inserted.finch` those of `insertRows`. A file for each driver covers
 its types, logins, TLS and errors, and compares values with `psql`, `mysql` or
 `redis-cli` in the container. After fixing a driver, also add a fast test with
 the captured bytes to the module's own `*_tests.finch`.

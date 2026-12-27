@@ -560,6 +560,34 @@ func main() -> Result<Void, sql.SqlError> {
 `sql.execBatch` calls `executeEach`, which runs `execute` for each list of values. Write your
 own `executeEach` if the server can take many lists at once.
 
+`insertRows` has a default too, which sends `INSERT` in a transaction. If your server has a faster way
+to load a table, implement it. `sql.InsertTarget` quotes the names and finds a row with the wrong
+number of values:
+
+```finch
+import sql
+
+func main() -> Result<Void, sql.SqlError> {
+    let target = sql.InsertTarget.of("birds", schema: "", columns: ["name", "weight"])?
+    precondition(target.text(for: .postgres) == "\"birds\" (\"name\", \"weight\")")
+    precondition(target.problem(with: [.text("wren"), .int(9)], row: 1).isNone)
+    return .ok(())
+}
+```
+
+Keep these promises, which [stdlib/postgres/copy.finch](https://github.com/withzombies/finch-lang/blob/main/stdlib/postgres/copy.finch)
+shows:
+
+- **All or none.** Only the end of the items makes the server store anything. An error of the block, a
+  cancellation and a lost connection never look like that end.
+- **Read while you send.** A server can write a warning for each row. If nobody reads them, both
+  sides wait for ever.
+- **Take the next item only when the server has room**, and stop soon after it refuses a row.
+- **Refuse a call from the block** by passing `sql.stillStoring()` to `Link.withTurn`.
+
+A type that wraps another executor must pass `insertRows` on to it. The default would work, but
+PostgreSQL would then get `INSERT`.
+
 ### Rows in parts
 
 `withRows` reads one reply in parts. Everything about tasks, turns, blocks and errors is in

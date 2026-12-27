@@ -20,7 +20,7 @@ to see edge cases and failure paths.
 | Handling text and bytes | [Strings](core/strings.finch) | [Encoding](core/text_encoding.finch), [integer parsing](core/integers.finch) |
 | Writing a client for a server | [Guide](../guide/src/stdlib/writing-a-driver.md), [connections](connections/connections.finch) | [Turns and blocks](connections/link.finch), [pool](connections/pool.finch), [driver checks](connections/kit.finch), [example](connections/example_tests.finch) |
 | Listening to PostgreSQL and Redis | [Guide](../guide/src/stdlib/listening.md), [events](pubsub/pubsub.finch) | [One connection for many loops](pubsub/channels.finch), [the reader](pubsub/reading.finch), [what a driver adds](pubsub/server.finch), [tests](pubsub/churn_tests.finch) |
-| Reading database rows | [SQL](sql/sql.finch) | [Rows](sql/rows.finch), [decoding](sql/decoding.finch), [queries](sql/query_tests.finch) |
+| Reading database rows | [SQL](sql/sql.finch) | [Rows](sql/rows.finch), [decoding](sql/decoding.finch), [queries](sql/query_tests.finch), [many rows](sql/insert_rows.finch) |
 | Styling output | [Terminal](term/term.finch) | [Styles](term/style.finch), [layout](term/layout.finch) |
 
 A few imports share a directory. `math`, `strings` and `collections` each

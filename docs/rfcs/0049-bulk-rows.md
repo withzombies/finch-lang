@@ -1,6 +1,6 @@
 # RFC 0049: Storing many rows at once
 
-**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. Being built. *Today* describes the library at `a8846e37` (December 2026). Examples marked `ignore` show the proposal and do not compile.
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation, and implemented. See [Store many rows](../../guide/src/stdlib/sql-and-redis.md#store-many-rows). *Today* describes the library at `a8846e37` (December 2026). Examples marked `ignore` show the proposal and do not compile.
 
 ## Summary
 
@@ -318,11 +318,24 @@ with cursor.copy("COPY birds (name, weight) FROM STDIN") as copy:
 
 | Step | Work | Go on when |
 | --- | --- | --- |
-| 1 | `insertRows` with its default, `schema:`, `SqlPool` and `UndoneTransaction`. The guide chapter with the table above | The suite passes on all databases with `INSERT` |
-| 2 | `COPY` in `postgres`, and the place of a failed row in its errors | The same suite and the scripted server pass |
-| 3 | Better texts for a refused `COPY`. An import and an export of a file as an example in the guide | |
+| 1 | *Done.* `insertRows` with its default, `schema:`, `SqlPool` and `UndoneTransaction`. The guide chapter with the table above | The suite passes on all databases with `INSERT` |
+| 2 | *Done.* `COPY` in `postgres`, and the place of a failed row in its errors | The same suite and the scripted server pass |
+| 3 | *Done.* Better texts for a refused `COPY`. An import and an export of a file as an example in the guide | |
 
 Step 1 is useful alone. On PostgreSQL its `INSERT` would still need casts for dates and the like, so the two should be released together. No change to the compiler or the runtime is needed.
+
+### What was built differently
+
+- **A call from inside the block** returns `.busy` on PostgreSQL and on every `SqlPool`. On one SQLite or MySQL
+  connection, a `SqlitePool` and a mock it returns `.transaction`, because the default is a transaction and they already
+  refuse it that way.
+- **No items at all** only asks the server on PostgreSQL. The default sends nothing between `BEGIN` and `COMMIT`, so a wrong
+  name stays hidden there.
+- **A lost connection** is `.mayBeStored` only if the end of the rows was sent. The prototype also sent the end after it had
+  seen an error, so it said `.mayBeStored` more often than needed.
+- **`sql.InsertTarget`**, `sql.stillStoring` and `sql.stillStoringPool` are public, for authors of other drivers.
+- **A cursor over an open file is not `Send`.** So the guide imports a file in parts, with one `insertRows` for each and one
+  `withTransaction` around them.
 
 ## Unresolved questions
 

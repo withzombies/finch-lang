@@ -150,7 +150,8 @@ pub func execBatch<DB: SqlExecutor>(_ db: DB, _ query: String, batch paramsList:
     }
 }
 
-/// Executes `execBatch` inside a single `withTransaction`, rolling back on failure.
+/// Executes `execBatch` inside a single `withTransaction`, rolling back on failure. To add new
+/// rows to one table, use `SqlExecutor.insertRows`.
 pub func execBatchTransactional<DB: SqlExecutor>(
     _ db: DB,
     _ query: String,

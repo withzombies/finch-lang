@@ -31,6 +31,7 @@ Finch provides two **database-agnostic traits** (`sql`), `SqlReader` for code th
 | `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError`, `Violation` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.server`, `.connection`). |
 | `SqlDialect` & `rewritePlaceholders` | Quote- and comment-aware placeholder rewriting between `$1, $2` and `?` across PostgreSQL, MySQL, and SQLite. |
 | `db.execute(text)`, `db.execute(text, params: values)` | Runs one statement that returns no rows, on any `sql.SqlExecutor`. |
+| `db.insertRows(items, into: table, columns: names) { item in ... }` | Adds many rows to one table, all or none. See [Store many rows](#store-many-rows). |
 | `sql.execBatch`, `sql.execBatchTransactional` | Batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
 | `sql.queryAll`, `sql.queryOne`, `sql.queryOptional` | Generic helpers that read and decode rows from any `DB: sql.SqlReader`. |
 | `sql.withTransaction`, `sql.withRollback` | Run a block on one connection of any `DB: sql.SqlExecutor`. |
@@ -252,6 +253,204 @@ let config = mysql.MySqlConfig.connect(
 let pool = mysql.MySqlPool.create(config, maxConnections: 8)
 pool.close()
 ```
+
+### Store many rows
+
+`insertRows` adds one row to a table for each item, and stores **all rows or none**:
+
+```finch
+import sql
+import sqlite
+
+struct Bird {
+    let name: String
+    let weight: Int
+    let seen: String?
+}
+
+func save<DB: sql.SqlExecutor>(_ db: DB, _ birds: [Bird]) -> Result<Int, sql.SqlError> {
+    db.insertRows(birds, into: "birds", columns: ["name", "weight", "seen"]) { bird in
+        .ok([.text(bird.name), .int(bird.weight), bird.seen.toSqlValue()])
+    }
+}
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execute("CREATE TABLE birds (name TEXT, weight INTEGER CHECK (weight > 0), seen TEXT)")?
+    let wren = Bird(name: "wren", weight: 9, seen: .some("2026-12-27"))
+    precondition(save(db, [wren, Bird(name: "robin", weight: 18, seen: nil)]) == .ok(2))
+    // The second bird is refused, so the first one is not stored either.
+    precondition(save(db, [wren, Bird(name: "ghost", weight: 0, seen: nil)]).isErr)
+    precondition(sql.queryOne(db, "SELECT count(*) FROM birds") { row in row.intAt(0) } == .ok(2))
+    return .ok(())
+}
+```
+
+The block makes the values of one item, in the order of `columns`. The call returns how many
+rows the database stored. Nothing is stored after an error of the block, a row with too few
+values, a value that the database refuses, a lost connection or a cancellation. If the connection breaks
+at the very end, the error is `.mayBeStored`, [as for every write](#is-the-write-stored).
+
+The items can be an array, a range, a stream or the rows of another query. `insertRows` takes
+the next one only when the database has room, so memory does not grow with their number.
+The library quotes the names. Write them exactly as the database has them, and add
+`schema: "archive"` for a table in another schema. A block with its own error type needs `mapError:`,
+as for `withRows`.
+
+PostgreSQL gets the rows with `COPY`, which is about ten times as fast as one `INSERT` for each
+row. SQLite, MySQL and `MockSqlDb` get `INSERT` in a transaction, so there `insertRows` is as fast as
+`execBatchTransactional`.
+
+| You want to | Call |
+| --- | --- |
+| Add many new rows to one table, all or none | `insertRows` |
+| Run another statement many times, such as `UPDATE`, `DELETE` or `INSERT ... ON CONFLICT` | `sql.execBatchTransactional` |
+| Keep the rows before an error | `sql.execBatch` |
+| Get the new ids | `executeReturning` |
+| Copy inside one database | `execute("INSERT INTO ... SELECT ...")`, so that no row travels |
+| Read many rows | [`withRows`](#read-rows-one-at-a-time) |
+
+To change rows that may exist, use `insertRows` into a temporary table, and then one
+`INSERT ... SELECT ... ON CONFLICT`. Do both in one `sql.withTransaction`.
+
+#### Move rows to another database
+
+An item of `withRows` can be an error. The `?` in the block passes it on, and then nothing is
+stored. If the new database is slow, the old one waits:
+
+```finch
+import sql
+import sqlite
+
+func move<A: sql.SqlReader, B: sql.SqlExecutor>(from old: A, to new: B) -> Result<Int, sql.SqlError> {
+    old.withRows("SELECT name, weight FROM birds", params: []) { rows in
+        new.insertRows(rows, into: "birds", columns: ["name", "weight"]) { row in .ok((row?).values) }
+    }
+}
+
+func main() -> Result<Void, sql.SqlError> {
+    let old = sqlite.inMemory()?
+    let new = sqlite.inMemory()?
+    for db in [old, new] { _ = db.execute("CREATE TABLE birds (name TEXT, weight INTEGER)")? }
+    _ = old.execute("INSERT INTO birds VALUES ('wren', 9), ('robin', 18)")?
+    precondition(move(from: old, to: new) == .ok(2))
+    return .ok(())
+}
+```
+
+#### Import and export a file
+
+Read a large file in parts, and store each part with `insertRows`. The transaction around the
+loop makes all parts one import. For the other direction, `withRows` gives the rows and
+`io.withWriter` publishes the file only if the last one arrives:
+
+```finch
+import encoding
+import fs
+import io
+import sql
+import sqlite
+import tempfile
+
+enum ImportError: Debug {
+    case database(sql.SqlError)
+    case file(io.IOError)
+    case csv(encoding.EncodingError)
+    case weight(String)
+}
+
+func load<DB: sql.SqlExecutor>(_ db: DB, from path: String) -> Result<Int, ImportError> {
+    let file = io.File.openReadOnly(path).mapError { e in ImportError.file(e) }?
+    let input = file.reader().mapError { e in ImportError.file(e) }?
+    let parser = encoding.CsvParser.new()
+    return sql.withTransaction(db, mapError: { e in ImportError.database(e) }) { tx in
+        var stored = 0
+        while true {
+            let part = input.read(262_144).mapError { e in ImportError.file(e) }?
+            let found = if part.isEmpty { parser.finish() } else { parser.push(bytes: part) }
+            let records = found.mapError { e in ImportError.csv(e) }?
+            stored += tx.insertRows(records, into: "birds", columns: ["name", "weight"], mapError: { e in ImportError.database(e) }) { record in
+                guard let weight = Int.parse(record[1]).ok() else { return .err(.weight(record[1])) }
+                return .ok([.text(record[0]), .int(weight)])
+            }?
+            if part.isEmpty { break }
+        }
+        return .ok(stored)
+    }
+}
+
+func save<DB: sql.SqlReader>(_ db: DB, to path: String) -> Result<Void, io.IOError> {
+    io.withWriter(path, mode: .atomicReplace) { output in
+        db.withRows("SELECT name, weight FROM birds ORDER BY weight", params: [], mapError: { e in io.IOError.other(f"{e}") }) { rows in
+            for row in rows {
+                let fields = (row?).values.map { value in match value { case let .text(text) => text case _ => f"{value}" } }
+                let line = encoding.formatCsv([fields]).mapError { e in io.IOError.other(f"{e}") }?
+                output.writeAll((line + "\r\n").utf8.toArray())?
+            }
+            return .ok(())
+        }
+    }
+}
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execute("CREATE TABLE birds (name TEXT, weight INTEGER)")?
+    _ = db.execute("INSERT INTO birds VALUES ('wren, small', 9), ('robin', 18)")?
+    let loaded: Result<Int, fs.FsError> = tempfile.withTempDir { folder in
+        let path = folder.childPath("birds.csv")
+        precondition(save(db, to: path).isOk)
+        return .ok(load(db, from: path).unwrapOr(0))
+    }
+    precondition(loaded == .ok(2))
+    return .ok(())
+}
+```
+
+#### The connection belongs to the import
+
+Until the last item, nothing else can use the connection, and a transaction is open. On SQLite
+other writers wait too. So fetch what is slow first. A call on the same connection or pool from inside the
+block returns `.busy` or `.transaction` at once and does not wait.
+
+The block runs on the calling task, one item after the other. If making a row is real work,
+let every core do it before:
+
+```finch
+import sql
+
+func store<DB: sql.SqlExecutor>(_ db: DB, _ photos: [String]) -> Result<Int, sql.SqlError> {
+    let sizes = photos.stream().parMapOrdered { photo in (photo, photo.utf8.count) }
+    return db.insertRows(sizes, into: "photos", columns: ["name", "size"]) { photo in .ok([.text(photo.0), .int(photo.1)]) }
+}
+# func main() {
+#     let db = sql.MockSqlDb.create()
+#     db.stub("INSERT INTO", reply: .exec(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+#     precondition(store(db, ["a", "bb"]) == .ok(2))
+# }
+```
+
+The items must be `Send`. A cursor over an open file is not, so read it in parts as above.
+
+**In a transaction** a failed `insertRows` undoes its own rows, and the transaction goes on. PostgreSQL
+is different: the transaction has failed, as after every other error there. Put a
+`sql.withTransaction` around the import to keep the rest.
+
+#### `COPY` in PostgreSQL
+
+`COPY` is not the same as `INSERT` in every way:
+
+- Values travel as text, and the server reads them as the type of the column. A date, a `numeric`,
+  a `uuid`, an array or `jsonb` needs no cast. But nothing is converted, so `.float(3.0)` does not fit an
+  `integer` column.
+- An error names the row and the column: `invalid input syntax for type double precision: "heavy"
+  [COPY birds, line 50000, column weight: "heavy"] (SQLSTATE 22P02)`.
+- **Row-level security:** the server refuses `COPY` for a role that the policies apply to. The driver
+  returns that error and does not change to `INSERT`. Use `sql.execBatchTransactional`.
+- A column that is `GENERATED ALWAYS AS IDENTITY` takes the number that you give, which `INSERT` refuses.
+  Leave it out of `columns`, and the server counts.
+- Triggers, defaults and constraints work. Rules do not run, and a view needs an `INSTEAD OF INSERT` trigger.
+- A name of more than 63 bytes is refused, because the server would cut it.
+- After a failed import the rows take space in the table until the next `VACUUM`, although nobody sees them.
 
 ### Read rows one at a time
 
@@ -687,10 +886,10 @@ returns an error and the connection closes, because the next text could
 be stored as other characters. A cursor that is declared as `BINARY` can return
 only text and `bytea`. Other types give a `.decode` error.
 
-`COPY` with `STDIN` or `STDOUT` is not supported and returns a `.syntax` error. The
+`COPY` with `STDIN` or `STDOUT` as the text of a statement is not supported and returns a `.syntax` error. The
 connection stays usable, except inside `withRows`, which closes it. The server still runs
 the query inside `COPY (...) TO STDOUT`, and stores what that changes. Use
-`executeEach` to store many rows and `withRows` to read them.
+[`insertRows`](#store-many-rows) to store many rows, which is `COPY` too, and `withRows` to read them.
 
 ### Who closes a connection?
 
@@ -1047,7 +1246,7 @@ can leave the outcome unknown. Check the stored result before retrying.
 
 ### Is the write stored?
 
-If `execute`, `executeReturning` or `executeEach` fails outside a transaction, the error answers
+If `execute`, `executeReturning`, `executeEach` or `insertRows` fails outside a transaction, the error answers
 that. The rule is the same for every driver:
 
 | Error | Is the write stored? |
