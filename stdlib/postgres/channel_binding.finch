@@ -1,0 +1,106 @@
+// Tie a login to the certificate of the server (SCRAM-SHA-256-PLUS). Somebody who ends TLS on
+// the way, with another certificate that this program trusts, cannot pass such a login on.
+// ```finch
+// import postgres
+// let url = "postgres://ada:pw@db.example.com/birds?sslmode=require&channel_binding=require"
+// let config = postgres.PostgresConfig.parse(url)
+// precondition(config.map { c in c.channelBinding } == .ok(postgres.ChannelBinding.require))
+// ```
+
+import tls
+
+/// Whether a login is tied to the certificate that the server showed in TLS. Without TLS
+/// there is nothing to tie it to.
+pub enum ChannelBinding: Equatable, Debug {
+    /// Never. For a server behind something that ends TLS with a certificate of its own.
+    case disable
+    /// If the connection has TLS and the server offers it. If somebody removed the offer on the
+    /// way, the server learns that this program saw none, and refuses.
+    case prefer
+    /// Always. The connection fails before it sends anything that depends on the password if it
+    /// has no TLS, or if the server does not offer channel binding or asks for another login.
+    case require
+}
+
+// How to log in with SCRAM. `header` starts the first message and is `p=...` for a login with a
+// binding, `y` if only the server cannot bind, and `n` if this side does not (RFC 5802, section 7).
+struct ScramMechanism {
+    let header: String
+    let binding: [UInt8]? = nil
+}
+
+let pgScram: String = "SCRAM-SHA-256"
+let pgScramPlus: String = "SCRAM-SHA-256-PLUS"
+
+impl ChannelBinding {
+    // The value of `channel_binding` in a URL.
+    static func named(_ text: String) -> Result<ChannelBinding, String> {
+        match text.lowercased() {
+            case "disable" => .ok(.disable)
+            case "prefer" => .ok(.prefer)
+            case "require" => .ok(.require)
+            case _ => .err("channel_binding has an unknown value. Known are disable, prefer, require")
+        }
+    }
+
+    // Stops before the server hears anything if the connection cannot have what is required.
+    func check(_ endPoint: Result<[UInt8], tls.TlsError>?) -> Result<Void, sql.SqlError> {
+        if self != .require { return .ok(()) }
+        match endPoint {
+            case nil => .err(.auth("channel binding is required, but this connection has no TLS. Write sslmode=verify-full, or use withTls"))
+            case let .some(.err(error)) => .err(.auth(f"channel binding is required, but not possible: {error}"))
+            case .some(.ok(_)) => .ok(())
+        }
+    }
+}
+
+impl ScramMechanism {
+    // `endPoint` is nil without TLS.
+    static func choose(
+        _ offered: [String], _ wanted: ChannelBinding, _ endPoint: Result<[UInt8], tls.TlsError>?
+    ) -> Result<ScramMechanism, sql.SqlError> {
+        if let endPoint, wanted != .disable {
+            if offered.contains(pgScramPlus) {
+                // Going on without a binding would let anybody avoid it with such a certificate.
+                let binding = endPoint.mapError { error in sql.SqlError.auth(
+                    f"the server offers channel binding, but it is not possible: {error}. channel_binding=disable does without")
+                }?
+                return .ok(ScramMechanism(header: "p=tls-server-end-point,,", binding: .some(binding)))
+            }
+            if wanted == .require { return .err(.auth("channel binding is required, but the server does not offer SCRAM-SHA-256-PLUS")) }
+            return ScramMechanism.plain("y,,", offered)
+        }
+        return ScramMechanism.plain("n,,", offered)
+    }
+
+    static func plain(_ header: String, _ offered: [String]) -> Result<ScramMechanism, sql.SqlError> {
+        if offered.contains(pgScram) { .ok(ScramMechanism(header: header)) } else { .err(.auth("server did not offer SCRAM-SHA-256")) }
+    }
+
+    func isBound() -> Bool { self.binding.isSome }
+
+    func name() -> String { if self.isBound() { pgScramPlus } else { pgScram } }
+
+    // What the proof covers, so that nobody can change it on the way.
+    func channel() -> [UInt8] { self.header.utf8.toArray().appending(contentsOf: self.binding ?? []) }
+}
+
+// The names in AuthenticationSASL, which end with an empty one.
+func pgMechanisms(_ body: [UInt8]) -> Result<[String], sql.SqlError> {
+    var names: [String] = []
+    var position = 0
+    while position < body.count && body[position] != 0 {
+        let (name, next) = readNullTermString(body, at: position)?
+        names += [name]
+        position = next
+    }
+    return .ok(names)
+}
+
+func pgOtherLogin(_ code: Int) -> String {
+    match code {
+        case 0 => "the server accepted the connection without it"
+        case 3 => "the server asks for the password itself"
+        case _ => f"the server asks for login method {code}"
+    }
+}

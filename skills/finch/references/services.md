@@ -72,6 +72,9 @@ func countsVisits() {
 - Read the URL of a hosted database with `postgres.PostgresConfig.parse(url)?`,
   `mysql.MySqlConfig.parse(url)?` or `redis.RedisConfig.parse(url)?`. Every `sslmode` that
   requires TLS checks the certificate. A private authority needs `withTls`.
+- PostgreSQL logins over TLS use channel binding if the server offers it. `channel_binding=require` in
+  the URL, or `.withChannelBinding(.require)`, refuses a server without it. Write
+  `channel_binding=disable` only for a proxy that ends TLS itself or an Ed25519 certificate.
 - Postgres and MySQL connect in plaintext by default. Across a network add
   `.withTls(connections.WireTlsPolicy.verified(serverName: host))`. `RedisConfig` has the same.
 

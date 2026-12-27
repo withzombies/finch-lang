@@ -491,8 +491,43 @@ func openCache(url: String) -> Result<redis.RedisPool, redis.RedisError> {
 }
 ```
 
-`channel_binding=require`, which some PostgreSQL services add, is an error, because the driver has no channel
-binding. Remove it from the URL and write `sslmode=verify-full`.
+### Tie the login to the certificate
+
+Some PostgreSQL services hand out a URL with `channel_binding=require`. It works as it is:
+
+```finch
+import postgres
+
+func main() {
+    let url = "postgresql://ada:pw@db.example.com/birds?sslmode=require&channel_binding=require"
+    let config = postgres.PostgresConfig.parse(url)
+    precondition(config.map { c in c.channelBinding } == .ok(postgres.ChannelBinding.require))
+}
+```
+
+TLS trusts every certificate from an authority that you trust. Somebody who gets one for your server's
+name could stand in the middle and pass your login on. With channel binding the login covers a
+hash of the certificate that the driver saw. The server compares it with its own and refuses the
+login if they differ. Without a URL, write `config.withChannelBinding(.require)`.
+
+| `channel_binding` | `ChannelBinding` | What happens |
+| --- | --- | --- |
+| no value, `prefer` | `.prefer` | The driver uses it if the connection has TLS and the server offers it. If somebody removes the offer, the server notices and refuses |
+| `require` | `.require` | The connection fails without TLS, without the offer, or if the server asks for another login. The driver has then sent nothing that depends on the password |
+| `disable` | `.disable` | The driver never uses it |
+
+`prefer` protects a login with SCRAM. It does not choose the kind of login. A server that asks for the
+password itself gets it over TLS, and so would somebody with such a certificate. Write `require`
+if your server offers SCRAM-SHA-256 over TLS, as PostgreSQL does by default since version 14.
+
+Two servers need `channel_binding=disable`:
+
+- One behind a proxy that ends TLS with a certificate of its own and passes the login on to
+  PostgreSQL over TLS. That looks the same as an attack, so the login fails with `SCRAM channel binding check
+  failed` or `negotiation error`. A pooler that checks the password itself, such as PgBouncer, is not affected.
+- One whose certificate has an Ed25519 signature. The [standard](https://www.rfc-editor.org/rfc/rfc5929#section-4)
+  defines no hash for it. PostgreSQL offers channel binding all the same, and `psql` cannot log in there either.
+  The driver stops with an error, because going on would let anybody avoid the check with such a certificate.
 
 **Reject** `redis://word@host`. `redis-cli` reads the word as the password, and other clients as the
 user name. Write `redis://:password@host` or `redis://user:password@host`. A user with an empty password is

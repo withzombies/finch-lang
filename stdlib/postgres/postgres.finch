@@ -31,13 +31,16 @@ pub struct PostgresConfig {
     pub let dialer: connections.WireDialer
     /// Controls the PostgreSQL `SSLRequest` upgrade. `connect` disables it by default.
     pub let tls: connections.WireTlsPolicy
+    /// Ties the login to the certificate of the server. The default is `.prefer`.
+    pub let channelBinding: ChannelBinding = .prefer
 }
 
 impl Debug for PostgresConfig {
     func debugDescription() -> String {
         // A dialer can hold proxy credentials, so leave it out.
         let account = f"user: {self.user!r}, password: [REDACTED], database: {self.database!r}"
-        return f"PostgresConfig(host: {self.host!r}, port: {self.port}, {account}, tls: {self.tls!r})"
+        let protection = f"tls: {self.tls!r}, channelBinding: {self.channelBinding!r}"
+        return f"PostgresConfig(host: {self.host!r}, port: {self.port}, {account}, {protection})"
     }
 }
 
@@ -67,7 +70,8 @@ impl PostgresConfig {
     ///
     /// `sslmode` is `disable`, or `require`, `verify-ca` or `verify-full`, which **all check the
     /// certificate and the host name**. Without it there is no TLS. Use `withTls` for an authority
-    /// of your own. Anything else in the URL is a `.connection` error, which never shows the URL.
+    /// of your own. `channel_binding` is `disable`, `prefer` or `require`, as for `ChannelBinding`,
+    /// and `prefer` if it is missing. Anything else in the URL is a `.connection` error, which never shows the URL.
     pub static func parse(_ url: String) -> Result<PostgresConfig, sql.SqlError> {
         readPostgresUrl(url).mapError { why in .connection(f"the PostgreSQL URL is not usable: {why}") }
     }
@@ -82,6 +86,11 @@ impl PostgresConfig {
         self.copy(tls: tls)
     }
 
+    /// Returns a copy that ties the login to the certificate of the server as `binding` says.
+    pub func withChannelBinding(_ binding: ChannelBinding) -> PostgresConfig {
+        self.copy(channelBinding: binding)
+    }
+
     /// Pass the host without brackets. IPv6 needs brackets only in the
     /// combined endpoint. A custom dialer can also accept opaque names.
     pub func endpoint() -> String {
@@ -94,14 +103,12 @@ func readPostgresUrl(_ text: String) -> Result<PostgresConfig, String> {
     let url = connections.ServerUrl.parse(
         text, schemes: ["postgres", "postgresql"], port: 5432, parameters: ["sslmode", "channel_binding"])?
     let tls = url.tls("sslmode", off: "disable", mayBePlain: ["allow", "prefer"], checked: ["verify-full", "verify-ca", "require"])?
-    if let binding = url.parameter("channel_binding"), binding != "disable" {
-        return .err("channel_binding is not supported. Remove it from the URL and write sslmode=verify-full")
-    }
+    let binding = ChannelBinding.named(url.parameter("channel_binding") ?? "prefer")?
     let user = url.user ?? ""
     if user.isEmpty { return .err("it names no user") }
     return .ok(PostgresConfig.connect(
         host: url.host, port: url.port, user: user, password: url.password ?? "", database: url.name
-    ).withTls(tls))
+    ).withTls(tls).withChannelBinding(binding))
 }
 
 /// A PostgreSQL v3.0 connection (`Send`, implementing `sql.SqlExecutor`). Tasks can

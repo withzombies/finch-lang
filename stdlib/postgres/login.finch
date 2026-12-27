@@ -19,6 +19,8 @@ impl PostgresConn {
     static func start(_ stream: connections.WireStream, _ config: PostgresConfig, encrypted: Bool) -> Result<PostgresConn, sql.SqlError> {
         refuseNul(config.user, "user name")?
         refuseNul(config.database, "database name")?
+        let endPoint = stream.serverEndPointBinding()
+        config.channelBinding.check(endPoint)?
         // Send StartupMessage (protocol 3.0 = 0x00030000)
         let body = bytes.ByteWriter.empty()
         body.writeI32BE(196608)
@@ -42,6 +44,8 @@ impl PostgresConn {
         var ready = false
         // Who skips this step has not shown that it knows the password.
         var accepted = false
+        // Set once the server has proved that it saw the same certificate.
+        var isBound = false
         while !ready {
             let (tag, payload) = readBackendMessage(stream, limit: PG_LOGIN_LIMIT)?
             if tag == 82 {
@@ -50,6 +54,9 @@ impl PostgresConn {
                     return .err(.protocolError("truncated Authentication message"))
                 }
                 if accepted { return .err(.protocolError("an Authentication message after AuthenticationOk")) }
+                if code != 10 && !isBound && config.channelBinding == .require {
+                    return .err(.auth(f"channel binding is required, but {pgOtherLogin(code)}"))
+                }
                 if code == 0 {
                     // AuthenticationOk
                     accepted = true
@@ -64,7 +71,10 @@ impl PostgresConn {
                     stream.writeAll(writeFramed(112, pw.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
                 } else if code == 10 {
                     // AuthenticationSASL
-                    performSaslScram(stream, config, payload.slice(4..<payload.count))?
+                    let offered = pgMechanisms(payload.slice(4..<payload.count))?
+                    let mechanism = ScramMechanism.choose(offered, config.channelBinding, endPoint)?
+                    performSaslScram(stream, config, mechanism)?
+                    isBound = mechanism.isBound()
                 } else {
                     return .err(.auth(f"unsupported postgres authentication method {code}"))
                 }
@@ -123,25 +133,12 @@ func readSasl(_ stream: connections.WireStream, _ expected: String) -> Result<(I
     return .ok((code, String.fromUtf8Lossy(payload.slice(4..<payload.count))))
 }
 
-func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig, _ mechBody: [UInt8]) -> Result<Void, sql.SqlError> {
-    var hasScram = false
-    var pos = 0
-    while pos < mechBody.count && mechBody[pos] != 0 {
-        let pair = readNullTermString(mechBody, at: pos)?
-        if pair.0 == "SCRAM-SHA-256" {
-            hasScram = true
-        }
-        pos = pair.1
-    }
-    if !hasScram {
-        return .err(.auth("server did not offer SCRAM-SHA-256"))
-    }
-
+func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig, _ mechanism: ScramMechanism) -> Result<Void, sql.SqlError> {
     let clientNonce = makeClientNonce()?
     let clientFirstBare = f"n=,r={clientNonce}"
-    let clientFirstFull = f"n,,{clientFirstBare}"
+    let clientFirstFull = f"{mechanism.header}{clientFirstBare}"
     let initWriter = bytes.ByteWriter.empty()
-    writeCString(initWriter, "SCRAM-SHA-256")
+    writeCString(initWriter, mechanism.name())
     let cfBytes = clientFirstFull.utf8.toArray()
     initWriter.writeI32BE(Int32(cfBytes.count))
     initWriter.writeBytes(cfBytes)
@@ -170,7 +167,7 @@ func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig
         return .err(.protocolError(f"SCRAM iteration count out of range: {iterations}"))
     }
 
-    let clientFinalNoProof = f"c=biws,r={combinedNonce}"
+    let clientFinalNoProof = f"c={encoding.encodeBase64(mechanism.channel())},r={combinedNonce}"
     let authMessage = f"{clientFirstBare},{serverFirst},{clientFinalNoProof}"
     let (clientProof, expectedServerSig) = scramAnswers(config.password, salt: saltBytes, iterations: iterations, authMessage)
     let clientFinal = f"{clientFinalNoProof},p={encoding.encodeBase64(clientProof)}"

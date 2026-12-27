@@ -113,7 +113,7 @@ func pgScramRefusesABadLastAnswer() {
     }
 }
 
-/// The driver has no channel binding, so it takes the plain mechanism if the server offers it.
+/// Without TLS there is nothing to bind a login to, so only the plain mechanism is possible.
 // https://github.com/jackc/pgx/blob/a1bdfe326385ac9613b15e913d943f5d05f585b8/pgconn/auth_policy_test.go#L228
 @Test
 func pgScramChoosesItsMechanism() {

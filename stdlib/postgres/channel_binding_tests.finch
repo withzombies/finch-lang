@@ -1,0 +1,282 @@
+// SCRAM-SHA-256-PLUS against servers that check it as RFC 5802 says, and against somebody in
+// the middle, who ends TLS with another certificate that this program trusts.
+
+import encoding
+import strings
+import tls
+
+// Made with OpenSSL for db.example, for these tests only. Its signature names no hash.
+let pgEd25519: String = """
+-----BEGIN CERTIFICATE-----
+MIIBMzCB5qADAgECAhQHWuLoZJb0smCU0P3nYoZZuHgv2jAFBgMrZXAwFTETMBEG
+A1UEAwwKZGIuZXhhbXBsZTAgFw0yNjEyMjcxMzQ4MDdaGA8yMTI2MTIwMzEzNDgw
+N1owFTETMBEGA1UEAwwKZGIuZXhhbXBsZTAqMAUGAytlcAMhAPvPtg70yvA0baOV
++TFTFYpmzhpKbPRY5ysuf9Y3tuZFo0YwRDAdBgNVHQ4EFgQUb0ypELRrbe2Ja739
+h+VHZZ6E7FkwDAYDVR0TAQH/BAIwADAVBgNVHREEDjAMggpkYi5leGFtcGxlMAUG
+AytlcANBAGxXzGYWyPrlqe2UGqpAXv7YOXcuSi3f/+P4FL3FsSGBCCR0Pn+Y3nS+
+4TSCu7oyq80bV3NKUZQd3NtpEgp8lQ0=
+-----END CERTIFICATE-----
+"""
+let pgEd25519Key: String = """
+-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIA2O6XNLa2iGJ49Vc/34Qk7tBR9NR5+2eDb8hVsZEL+r
+-----END PRIVATE KEY-----
+"""
+let pgBoth: String = "SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0"
+let pgPlusHeader: String = "p=tls-server-end-point,,"
+
+func pgIdentity() -> tls.SelfSignedIdentity { #require(tls.SelfSignedIdentity.generate(["db.example"])) }
+
+// A client that trusts all of these certificates.
+func pgTrusting(_ identities: [tls.SelfSignedIdentity], _ stream: connections.WireStream) -> Result<connections.WireStream, sql.SqlError> {
+    let roots = identities.map { identity in identity.certPem }.join("\n")
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(roots)
+    return stream.secured(serverName: "db.example", config: trust).mapError { e in sql.sqlErrorFromIO(e) }
+}
+
+func pgServerTls(
+    _ stream: connections.WireStream, _ identity: tls.SelfSignedIdentity
+) -> Result<(connections.WireStream, Result<[UInt8], tls.TlsError>), sql.SqlError> {
+    let link = tls.TlsConnection.server(over: stream, config: tls.TlsServerConfig.fromIdentity(identity))
+        .mapError { e in sql.SqlError.connection(f"{e}") }?
+    return .ok((connections.WireStream.wrap(link), link.serverEndPointBinding()))
+}
+
+// What a server learned from its clients.
+class PgSeen {
+    // The name of the mechanism, and the header in front of the first message.
+    let started: Mutex<[String]> = Mutex([])
+    let proofs: Atomic<Int> = Atomic(0)
+    let accepted: Atomic<Int> = Atomic(0)
+}
+
+func pgReadStartup(_ s: connections.WireStream) -> Result<[UInt8], sql.SqlError> {
+    let head = s.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
+    let size = Int(bytes.ByteReader.fromBytes(head).readI32BE().unwrapOr(4))
+    let rest = s.readExact(size - 4).mapError { e in sql.sqlErrorFromIO(e) }?
+    return .ok(head.appending(contentsOf: rest))
+}
+
+// A server with the password "pencil". `endPoint` is its own binding, or nil if it has no TLS or
+// cannot bind. If it can, it refuses a client that believes otherwise.
+func pgServeScram(_ s: connections.WireStream, offers: String, endPoint: [UInt8]?, _ seen: PgSeen) -> Result<Void, sql.SqlError> {
+    let refuse = { (why: String) -> Result<Void, sql.SqlError> in
+        pgSendError(s, code: "28000", msg: why)
+        return .err(.auth(why))
+    }
+    _ = pgReadStartup(s)?
+    pgSendAuthInt(s, 10, extra: offers.utf8.toArray())
+    let (_, first) = readBackendMessage(s)?
+    let (name, next) = readNullTermString(first, at: 0)?
+    let message = String.fromUtf8Lossy(first.slice((next + 4)..<first.count))
+    guard let (start, bare) = strings.splitOnce(message, separator: ",,") else { return refuse("malformed SCRAM message") }
+    let header = start + ",,"
+    _ = seen.started.update { all in all.appending(f"{name} {header}") }
+    if (name == "SCRAM-SHA-256-PLUS") != (header == pgPlusHeader) { return refuse("malformed SCRAM message") }
+    if header == "y,," && endPoint.isSome { return refuse("SCRAM channel binding negotiation error") }
+    let nonce = (parseScramAttrs(bare)["r"] ?? "") + "x"
+    let answer = f"r={nonce},s=W22ZaJ0SNY7soEsUEjb6gQ==,i=2"
+    pgSendAuthInt(s, 11, extra: answer.utf8.toArray())
+    let fields = parseScramAttrs(String.fromUtf8Lossy((readBackendMessage(s)?).1))
+    _ = seen.proofs.add(1)
+    let bound: [UInt8] = if header == pgPlusHeader { endPoint ?? [] } else { [] }
+    let channel = encoding.encodeBase64(header.utf8.toArray().appending(contentsOf: bound))
+    if fields["c"] != .some(channel) { return refuse("SCRAM channel binding check failed") }
+    let salt = encoding.decodeBase64("W22ZaJ0SNY7soEsUEjb6gQ==").unwrapOr([])
+    let (proof, signature) = scramAnswers("pencil", salt: salt, iterations: 2, f"{bare},{answer},c={channel},r={nonce}")
+    if fields["p"] != .some(encoding.encodeBase64(proof)) { return refuse("password authentication failed") }
+    _ = seen.accepted.add(1)
+    pgSendAuthInt(s, 12, extra: f"v={encoding.encodeBase64(signature)}".utf8.toArray())
+    pgSendAuthInt(s, 0, extra: [])
+    pgSendReady(s, status: pgIdle)
+    return .ok(())
+}
+
+// Passes a login on between two streams. With `strips` it takes the offer of PLUS away.
+func pgRelay(_ client: connections.WireStream, _ server: connections.WireStream, strips: Bool) -> Result<Void, sql.SqlError> {
+    let pass = { (from: connections.WireStream, to: connections.WireStream) -> Result<Void, sql.SqlError> in
+        let (tag, body) = readBackendMessage(from)?
+        return to.writeAll(writeFramed(tag, body)).mapError { e in sql.sqlErrorFromIO(e) }
+    }
+    _ = server.writeAll(pgReadStartup(client)?)
+    let (tag, offered) = readBackendMessage(server)?
+    let text = String.fromUtf8Lossy(offered)
+    let shown = if strips { text.replacing("SCRAM-SHA-256-PLUS\0", with: "") } else { text }
+    _ = client.writeAll(writeFramed(tag, shown.utf8.toArray()))
+    for _ in 0..<2 {
+        pass(client, server)?
+        pass(server, client)?
+    }
+    // AuthenticationOk and ReadyForQuery
+    pass(server, client)?
+    return pass(server, client)
+}
+
+func pgBindingConfig(_ binding: ChannelBinding) -> PostgresConfig {
+    PostgresConfig.connect(host: "db.example", port: 5432, user: "finch", password: "pencil", database: "app")
+        .withChannelBinding(binding)
+}
+
+// Serves one login with TLS and closes `stream`, whatever happens.
+func pgServeOverTls(
+    _ stream: connections.WireStream, _ identity: tls.SelfSignedIdentity, offers: String, canBind: Bool, _ seen: PgSeen
+) -> Result<Void, sql.SqlError> {
+    stream.use { plain in
+        let (secure, endPoint) = pgServerTls(plain, identity)?
+        return secure.use { s in pgServeScram(s, offers: offers, endPoint: if canBind { endPoint.ok() } else { nil }, seen) }
+    }
+}
+
+func pgLogin(_ stream: connections.WireStream, _ binding: ChannelBinding, trusting: [tls.SelfSignedIdentity]) -> Result<Void, sql.SqlError> {
+    stream.use { plain in
+        (pgTrusting(trusting, plain)?).use { secure in
+            PostgresConn.start(secure, pgBindingConfig(binding), encrypted: true).map { _ in () }
+        }
+    }
+}
+
+func pgLoginOverTls(_ binding: ChannelBinding, offers: String, canBind: Bool = true, _ seen: PgSeen) -> Result<Void, sql.SqlError> {
+    let identity = pgIdentity()
+    let (client, server) = connections.WireStream.memoryPair()
+    par let served = pgServeOverTls(server, identity, offers: offers, canBind: canBind, seen)
+    let result = pgLogin(client, binding, trusting: [identity])
+    _ = served
+    return result
+}
+
+// The same with somebody in the middle, who has the certificate `middle`.
+func pgLoginThroughMiddle(
+    _ binding: ChannelBinding, server own: tls.SelfSignedIdentity, middle: tls.SelfSignedIdentity, strips: Bool, _ seen: PgSeen
+) -> Result<Void, sql.SqlError> {
+    let (client, clientSide) = connections.WireStream.memoryPair()
+    let (serverSide, server) = connections.WireStream.memoryPair()
+    par let served = pgServeOverTls(server, own, offers: pgBoth, canBind: true, seen)
+    par let relayed = clientSide.use { left in
+        serverSide.use { right -> Result<Void, sql.SqlError> in
+            let (outer, _) = pgServerTls(left, middle)?
+            return pgRelay(outer, pgTrusting([own], right)?, strips: strips)
+        }
+    }
+    let result = pgLogin(client, binding, trusting: [own, middle])
+    _ = served
+    _ = relayed
+    return result
+}
+
+func pgRefusal(_ result: Result<Void, sql.SqlError>) -> String {
+    if case let .err(.auth(why)) = result { why } else { f"not refused: {result!r}" }
+}
+
+/// Python's hmac and hashlib computed this from RFC 5802, with the bytes 0 to 31 as the binding.
+@Test
+func pgPlusMatchesKnownAnswers() -> Result<Void, encoding.EncodingError> {
+    let binding = encoding.decodeBase64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")?
+    let mechanism = #require(ScramMechanism.choose(["SCRAM-SHA-256", "SCRAM-SHA-256-PLUS"], .prefer, .some(.ok(binding))))
+    let channel = encoding.encodeBase64(mechanism.channel())
+    #expect(channel == "cD10bHMtc2VydmVyLWVuZC1wb2ludCwsAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+    let nonce = "rOprNGfwEbeRWgbNEkqO"
+    let both = nonce + "%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0"
+    let salt = encoding.decodeBase64("W22ZaJ0SNY7soEsUEjb6gQ==")?
+    let (proof, signature) = scramAnswers(
+        "pencil", salt: salt, iterations: 4096, f"n=,r={nonce},r={both},s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096,c={channel},r={both}")
+    #expect(encoding.encodeBase64(proof) == "Q8h71kjaoMzNI7dPksDrhRE/5mTUObF0fUHVIgBOWQg=")
+    #expect(encoding.encodeBase64(signature) == "ykwoqH8mLqO5AQCeuwwf6lsj9f8zyJZT/CcvAbN4Ssc=")
+    return .ok(())
+}
+
+/// The three headers of RFC 5802, with a server that accepts the login each time.
+@Test
+func pgBindsIfTheServerOffersIt() {
+    let plain = "SCRAM-SHA-256\0\0"
+    let cases: [(ChannelBinding, String, Bool, String)] = [
+        (.prefer, pgBoth, true, "SCRAM-SHA-256-PLUS p=tls-server-end-point,,"),
+        (.require, pgBoth, true, "SCRAM-SHA-256-PLUS p=tls-server-end-point,,"),
+        (.require, "SCRAM-SHA-256-PLUS\0\0", true, "SCRAM-SHA-256-PLUS p=tls-server-end-point,,"),
+        (.disable, pgBoth, true, "SCRAM-SHA-256 n,,"),
+        (.prefer, plain, false, "SCRAM-SHA-256 y,,"),
+        (.disable, plain, false, "SCRAM-SHA-256 n,,"),
+    ]
+    for (binding, offers, canBind, want) in cases {
+        let seen = PgSeen()
+        let result = pgLoginOverTls(binding, offers: offers, canBind: canBind, seen)
+        #expect(pgNamed(f"{want}: {result!r}", result.isOk && seen.accepted.read() == 1))
+        #expect(seen.started.read() == [want])
+    }
+    // Without TLS there is nothing to bind to, whatever the server says.
+    for binding in [ChannelBinding.prefer, ChannelBinding.disable] {
+        let seen = PgSeen()
+        let (client, server) = connections.WireStream.memoryPair()
+        par let served = pgServeScram(server, offers: pgBoth, endPoint: nil, seen)
+        #expect(PostgresConn.start(client, pgBindingConfig(binding), encrypted: false).isOk && served.isOk)
+        #expect(seen.started.read() == ["SCRAM-SHA-256 n,,"])
+    }
+}
+
+/// Another certificate that the client trusts is not enough to pass a login on.
+@Test(arguments: [
+    (ChannelBinding.prefer, false, false, "SCRAM channel binding check failed"),
+    (ChannelBinding.require, false, false, "SCRAM channel binding check failed"),
+    // The server hears that the client saw no offer.
+    (ChannelBinding.prefer, false, true, "SCRAM channel binding negotiation error"),
+    (ChannelBinding.require, false, true, "does not offer SCRAM-SHA-256-PLUS"),
+    // A certificate that cannot be bound to is no way around it.
+    (ChannelBinding.prefer, true, false, "does not name one hash function"),
+    (ChannelBinding.require, true, false, "does not name one hash function"),
+    (ChannelBinding.prefer, true, true, "SCRAM channel binding negotiation error"),
+    (ChannelBinding.require, true, true, "does not name one hash function"),
+])
+func pgBindingStopsSomebodyInTheMiddle(_ binding: ChannelBinding, _ hasNoHash: Bool, _ strips: Bool, _ want: String) {
+    let middle = if hasNoHash { tls.SelfSignedIdentity(certPem: pgEd25519, keyPem: pgEd25519Key) } else { pgIdentity() }
+    let seen = PgSeen()
+    let why = pgRefusal(pgLoginThroughMiddle(binding, server: pgIdentity(), middle: middle, strips: strips, seen))
+    #expect(why.contains(want))
+    #expect(seen.accepted.read() == 0)
+}
+
+/// Without this the test above would pass with a relay that never works.
+@Test
+func pgMiddlePassesALoginOnThatIsNotBoundToAnotherCertificate() {
+    let own = pgIdentity()
+    for (binding, middle) in [(ChannelBinding.require, own), (ChannelBinding.disable, pgIdentity())] {
+        let seen = PgSeen()
+        #expect(pgLoginThroughMiddle(binding, server: own, middle: middle, strips: false, seen) == .ok(()))
+        #expect(seen.accepted.read() == 1)
+    }
+}
+
+/// The client stops before it sends anything that depends on the password.
+@Test
+func pgRequiredBindingRefusesEveryOtherLogin() {
+    let identity = pgIdentity()
+    let servers: [(String, ((connections.WireStream) -> Void) & Send)] = [
+        ("does not offer SCRAM-SHA-256-PLUS", { s in pgSendAuthInt(s, 10, extra: pgScramOnly.utf8.toArray()) }),
+        ("asks for the password itself", { s in pgSendAuthInt(s, 3, extra: []) }),
+        ("asks for login method 5", { s in pgSendAuthInt(s, 5, extra: [1, 2, 3, 4]) }),
+        ("accepted the connection without it", { s in pgSendAuthInt(s, 0, extra: []); pgSendReady(s, status: pgIdle) }),
+    ]
+    for (want, serve) in servers {
+        let (client, server) = connections.WireStream.memoryPair()
+        par let heard = server.use { plain in
+            let (secure, _) = #require(pgServerTls(plain, identity))
+            _ = pgReadStartup(secure)
+            serve(secure)
+            return readBackendMessage(secure).isOk
+        }
+        let why = pgRefusal(pgLogin(client, .require, trusting: [identity]))
+        #expect(pgNamed(f"{want}: {why}", why.contains(want) && !heard))
+    }
+}
+
+/// Without TLS the server does not even hear the name of the user.
+@Test
+func pgRequiredBindingNeedsTls() {
+    let network = connections.MemoryNetwork.create()
+    let config = pgBindingConfig(.require).withDialer(connections.WireDialer.memory(network))
+    let refused = network.listen("db.example:5432").use { listener in
+        let opened = PostgresConn.connect(config).map { _ in () }
+        let server = #require(listener.accept())
+        #expect(server.readByte() == .err(.closed))
+        return pgRefusal(opened)
+    }
+    #expect(refused.contains("this connection has no TLS"))
+}

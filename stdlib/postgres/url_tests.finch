@@ -32,6 +32,18 @@ func pgUrlBecomesAConfiguration() {
     #expect(config.withTls(connections.WireTlsPolicy.disabled()).tls.mode == .disable)
 }
 
+// https://www.postgresql.org/docs/19/libpq-connect.html#LIBPQ-CONNECT-CHANNEL-BINDING
+@Test
+func pgUrlSaysHowToBindTheLogin() {
+    for (tail, want) in [
+        ("?sslmode=require&channel_binding=require", ChannelBinding.require), ("?sslmode=require&channel_binding=prefer", ChannelBinding.prefer),
+        ("?channel_binding=DISABLE&sslmode=require", ChannelBinding.disable), ("?sslmode=require", ChannelBinding.prefer), ("", ChannelBinding.prefer),
+    ] {
+        let config = #require(PostgresConfig.parse("postgres://ada:pw@host/birds" + tail))
+        #expect(config.channelBinding == want && config.tls.mode == (if tail.isEmpty { .disable } else { .require }))
+    }
+}
+
 // https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg-connection-string/test/parse.ts#L285
 // https://github.com/jackc/pgx/blob/f983d5bc589a32568a647b1360d92a338dfceb82/pgconn/config_test.go
 @Test
@@ -45,7 +57,8 @@ func pgUrlThatCannotBeKeptIsRefused() {
         ("postgres://ada:secret@host/birds?sslmode=prefer", "sslmode=prefer is not supported"),
         ("postgres://ada:secret@host/birds?sslmode=allow", "Write sslmode=verify-full for TLS, or sslmode=disable"),
         ("postgres://ada:secret@host/birds?sslmode=no-verify", "Known are disable, verify-full, verify-ca, require"),
-        ("postgres://ada:secret@host/birds?sslmode=require&channel_binding=require", "channel_binding is not supported. Remove it from the URL and write sslmode=verify-full"),
+        ("postgres://ada:secret@host/birds?sslmode=require&channel_binding=yes", "channel_binding has an unknown value. Known are disable, prefer, require"),
+        ("postgres://ada:secret@host/birds?channel_binding=require&channel_binding=disable", "channel_binding appears twice"),
         ("postgres://ada:secret@host/birds?sslmode=require&sslmode=disable", "sslmode appears twice"),
         ("postgres://ada:secret@host/birds?sslmode=verify-full&sslrootcert=a.crt", "\"sslrootcert\". Known are sslmode, channel_binding"),
         ("postgres://ada@host/birds?ssl=true&password=secret", "\"ssl\", \"password\""),

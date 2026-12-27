@@ -330,7 +330,7 @@ func main() {
 "#,
         true,
         r#"WireTlsPolicy(mode: WireTlsMode.require, serverName: "db")
-PostgresConfig(host: "db", port: 5432, user: "app", password: [REDACTED], database: "birds", tls: WireTlsPolicy(mode: WireTlsMode.disable, serverName: ""))
+PostgresConfig(host: "db", port: 5432, user: "app", password: [REDACTED], database: "birds", tls: WireTlsPolicy(mode: WireTlsMode.disable, serverName: ""), channelBinding: ChannelBinding.prefer)
 "#,
         "",
     );
