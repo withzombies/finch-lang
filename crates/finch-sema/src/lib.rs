@@ -54,10 +54,10 @@ use finch_syntax::TargetEnv;
 
 pub use hir::{
     CallTarget, CaptureMode, ConstValue, ExitEffectSummary, ExitViolationKind, ExitViolationReason,
-    FuncKind, HirBlock, HirClass, HirClosureCapture, HirConformance, HirEnum, HirExpr, HirExprKind,
-    HirField, HirFunction, HirImpl, HirLocal, HirMatchArm, HirModule, HirModuleLet, HirParam,
-    HirPattern, HirPatternKind, HirStmt, HirStmtKind, HirStruct, HirTrait, MaxInvocations,
-    NumericConversion, ParamSummary, SemaMetrics, TypeFacts, TypedPackage, Vis,
+    FuncKind, HirBlock, HirClosureCapture, HirConformance, HirEnum, HirExpr, HirExprKind, HirField,
+    HirFunction, HirImpl, HirLocal, HirMatchArm, HirModule, HirModuleLet, HirParam, HirPattern,
+    HirPatternKind, HirRecord, HirStmt, HirStmtKind, HirTrait, MaxInvocations, NumericConversion,
+    ParamSummary, SemaMetrics, TypeFacts, TypedPackage, Vis,
 };
 pub use ids::{
     CallableKey, ClosureId, ConformanceId, DefId, LocalId, ModuleId, PackageId, TypeParamId,

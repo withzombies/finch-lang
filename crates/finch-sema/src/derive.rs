@@ -7,11 +7,11 @@
 use std::collections::{HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
-use finch_syntax::ast::Path;
+use finch_syntax::ast::{Path, TypeDeclKind};
 
 use crate::assoc::WhereEnv;
 use crate::collect::{
-    DefKind, EnumInfo, FieldInfo, FuncSig, ImplInfo, ParamSig, SemaContext, StoredKind, StructInfo,
+    DefKind, EnumInfo, FieldInfo, FuncSig, ImplInfo, ParamSig, RecordInfo, SemaContext, StoredKind,
     generic_args, resolve_trait_path,
 };
 use crate::hir::{FuncKind, HirGenericParam, HirWherePredicate, Vis};
@@ -48,10 +48,7 @@ pub fn expand_synthesized_traits(
             module: s.module_id,
             package: s.package_id,
             name: s.name.clone(),
-            ty: Ty::Struct {
-                def: sid,
-                args: generic_args(&s.generics),
-            },
+            ty: s.self_ty(),
             generics: s.generics.clone(),
             where_predicates: s.where_predicates.clone(),
         };
@@ -210,11 +207,7 @@ fn requested_trait(
 /// - Must have a synthesized memberwise initializer (no explicit `init`).
 /// - Every stored field must be visible at the struct's visibility level
 ///   (for `pub struct`, every stored field must be `pub` even if it has a default!).
-fn check_decode_eligibility(
-    s: &crate::collect::StructInfo,
-    trait_span: Span,
-    bag: &mut DiagnosticBag,
-) -> bool {
+fn check_decode_eligibility(s: &RecordInfo, trait_span: Span, bag: &mut DiagnosticBag) -> bool {
     if s.has_explicit_init {
         bag.emit(
             Diagnostic::error(format!(
@@ -302,24 +295,22 @@ fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, s
                     name_span: case.name_span,
                 })
                 .collect();
-            ctx.structs.insert(
-                def,
-                StructInfo {
-                    def_id: def,
-                    module_id: e.module_id,
-                    package_id: e.package_id,
-                    name,
-                    vis: Vis::Private,
-                    generics: e.generics.clone(),
-                    where_predicates: e.where_predicates.clone(),
-                    fields,
-                    computed_props: vec![],
-                    synthesized_trait_paths: vec![],
-                    synthesized_ops: None,
-                    has_explicit_init: false,
-                    span: case.span,
-                },
-            );
+            ctx.add_record(RecordInfo {
+                def_id: def,
+                kind: TypeDeclKind::Struct,
+                module_id: e.module_id,
+                package_id: e.package_id,
+                name,
+                vis: Vis::Private,
+                generics: e.generics.clone(),
+                where_predicates: e.where_predicates.clone(),
+                fields,
+                computed_props: vec![],
+                synthesized_trait_paths: vec![],
+                memberwise: None,
+                has_explicit_init: false,
+                span: case.span,
+            });
             def
         });
         let target = Ty::Struct {

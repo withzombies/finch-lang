@@ -427,7 +427,7 @@ impl FnChecker<'_> {
         span: Span,
     ) -> HirExpr {
         let s = self.ctx.structs[&sdef].clone();
-        let Some(ops) = s.synthesized_ops.clone() else {
+        let Some(ops) = s.memberwise.clone() else {
             self.bag.emit(
                 Diagnostic::error(format!(
                     "`{}` has no synthesized `copy` because it defines an explicit `init`",

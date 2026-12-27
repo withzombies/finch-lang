@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use finch_diagnostics::Span;
-use finch_sema::hir::{HirClass, HirEnum, HirStruct};
+use finch_sema::hir::{HirEnum, HirRecord};
 use finch_sema::updates::{Declarations, foreign_key};
 use finch_sema::{DefId, Ty, WellKnown};
 
@@ -28,7 +28,7 @@ fn empty(module: &MirModule, ty: &MirType) -> bool {
 }
 
 impl Declarations for LowerCtx<'_> {
-    fn structure(&self, def: DefId) -> Option<&HirStruct> {
+    fn structure(&self, def: DefId) -> Option<&HirRecord> {
         self.structs.get(&def).copied()
     }
 
@@ -36,7 +36,7 @@ impl Declarations for LowerCtx<'_> {
         self.enums.get(&def).copied()
     }
 
-    fn class(&self, def: DefId) -> Option<&HirClass> {
+    fn class(&self, def: DefId) -> Option<&HirRecord> {
         self.classes.get(&def).copied()
     }
 

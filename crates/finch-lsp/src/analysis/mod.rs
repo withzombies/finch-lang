@@ -13,7 +13,7 @@ pub mod signature;
 pub mod symbols;
 
 use finch_diagnostics::{BytePos, FileId, SourceFile, Span};
-use finch_sema::collect::{FieldInfo, FuncSig, SemaContext, StructInfo, TypeLookup};
+use finch_sema::collect::{FieldInfo, FuncSig, RecordInfo, SemaContext, TypeLookup};
 pub use finch_sema::presentation::{
     builtin_properties_for_ty, format_func_sig, format_param_sig, native_doc_for_def,
     native_doc_for_enum_case,
@@ -140,18 +140,25 @@ pub struct MemberwiseParams<'a> {
     pub params: Vec<(String, &'a FieldInfo)>,
 }
 
-/// Builds `head(field: Type, ...) -> type_name` from the fields that code in
-/// `from_module` may name on a type of the module `owner`.
+/// The generated `init(field: Type, ...) -> Name` or `copy(...)` of `record`,
+/// with the fields that code in `from_module` may name.
 pub fn memberwise_params<'a>(
     ctx: &SemaContext,
-    head: &str,
-    (type_name, owner, fields): (&str, ModuleId, &'a [FieldInfo]),
+    record: &'a RecordInfo,
     from_module: ModuleId,
     op: MemberwiseOp,
 ) -> MemberwiseParams<'a> {
-    let params: Vec<(String, &FieldInfo)> = fields
+    let generated = record.memberwise.as_ref();
+    let is_pub = generated.is_some_and(|ops| ops.vis.is_pub());
+    let vis = if is_pub { "pub " } else { "" };
+    let head = match op {
+        MemberwiseOp::Init => "init",
+        MemberwiseOp::Copy => "func copy",
+    };
+    let params: Vec<(String, &FieldInfo)> = record
+        .fields
         .iter()
-        .filter(|f| is_visible_from(f.vis, owner, from_module))
+        .filter(|f| is_visible_from(f.vis, record.module_id, from_module))
         .map(|f| {
             let optional = match op {
                 MemberwiseOp::Init => f.has_default(),
@@ -164,26 +171,9 @@ pub fn memberwise_params<'a>(
         .collect();
     let texts: Vec<&str> = params.iter().map(|(text, _)| text.as_str()).collect();
     MemberwiseParams {
-        label: format!("{head}({}) -> {type_name}", texts.join(", ")),
+        label: format!("{vis}{head}({}) -> {}", texts.join(", "), record.name),
         params,
     }
-}
-
-/// The synthesized `init(...)` or `copy(...)` of the struct `st`.
-pub fn struct_memberwise_params<'a>(
-    ctx: &SemaContext,
-    st: &'a StructInfo,
-    from_module: ModuleId,
-    op: MemberwiseOp,
-) -> MemberwiseParams<'a> {
-    let vis = st.synthesized_ops.as_ref().filter(|ops| ops.vis.is_pub());
-    let vis = vis.map_or("", |_| "pub ");
-    let head = match op {
-        MemberwiseOp::Init => "init",
-        MemberwiseOp::Copy => "func copy",
-    };
-    let ty = (st.name.as_str(), st.module_id, st.fields.as_slice());
-    memberwise_params(ctx, &format!("{vis}{head}"), ty, from_module, op)
 }
 
 /// Formats derived `TypeFacts` (`Send`, `Drop`, cycle notes) as concise Markdown bullets.

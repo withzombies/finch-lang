@@ -410,7 +410,7 @@ impl FnChecker<'_> {
 
         // 2. Synthesized struct memberwise `init` (`guide/src/structs-and-classes.md`)!
         if let Some(s) = self.ctx.structs.get(&tdef).cloned() {
-            let Some(ops) = s.synthesized_ops.clone() else {
+            let Some(ops) = s.memberwise.clone() else {
                 self.bag.emit(
                     Diagnostic::error(format!(
                         "`{}` has no accessible memberwise initializer",
@@ -500,7 +500,7 @@ impl FnChecker<'_> {
                 );
                 return HirExpr::error(span);
             }
-            if c.synthesized_init.is_none() {
+            if c.memberwise.is_none() {
                 return HirExpr::error(span);
             }
             let fields: Vec<_> = c.fields.iter().collect();

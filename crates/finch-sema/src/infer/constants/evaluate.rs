@@ -437,7 +437,7 @@ impl Evaluator<'_> {
     }
 
     fn object(&self, class: DefId, span: Span) -> Evaluated {
-        let is_actor = self.ctx.classes.get(&class).is_some_and(|c| c.is_actor);
+        let is_actor = self.ctx.classes.get(&class).is_some_and(|c| c.is_actor());
         Err(Fault::Refused {
             span,
             reason: format!(

@@ -618,48 +618,30 @@ impl SemaContext {
                 .collect();
 
             let self_ty = match t.kind {
-                MetaTypeKind::Struct => {
-                    self.structs.insert(
+                MetaTypeKind::Struct | MetaTypeKind::Class | MetaTypeKind::Actor => {
+                    let kind = match t.kind {
+                        MetaTypeKind::Actor => TypeDeclKind::Actor,
+                        MetaTypeKind::Class => TypeDeclKind::Class,
+                        _ => TypeDeclKind::Struct,
+                    };
+                    self.add_record(RecordInfo {
                         def_id,
-                        StructInfo {
-                            def_id,
-                            module_id: mid,
-                            package_id: pkg_id,
-                            name: t.name.clone(),
-                            vis: Vis::Pub,
-                            generics: generics.clone(),
-                            where_predicates,
-                            fields,
-                            computed_props: Vec::new(),
-                            synthesized_trait_paths: Vec::new(),
-                            synthesized_ops: None,
-                            has_explicit_init: !t.synthesized_init_pub,
-                            span: Span::DUMMY,
-                        },
-                    );
-                    Ty::Struct { def: def_id, args }
-                }
-                MetaTypeKind::Class | MetaTypeKind::Actor => {
-                    self.classes.insert(
-                        def_id,
-                        ClassInfo {
-                            def_id,
-                            is_actor: t.kind == MetaTypeKind::Actor,
-                            module_id: mid,
-                            package_id: pkg_id,
-                            name: t.name.clone(),
-                            vis: Vis::Pub,
-                            generics: generics.clone(),
-                            where_predicates,
-                            fields,
-                            computed_props: Vec::new(),
-                            synthesized_trait_paths: Vec::new(),
-                            synthesized_init: None,
-                            has_explicit_init: true,
-                            span: Span::DUMMY,
-                        },
-                    );
-                    Ty::Class { def: def_id, args }
+                        kind,
+                        module_id: mid,
+                        package_id: pkg_id,
+                        name: t.name.clone(),
+                        vis: Vis::Pub,
+                        generics: generics.clone(),
+                        where_predicates,
+                        fields,
+                        computed_props: Vec::new(),
+                        synthesized_trait_paths: Vec::new(),
+                        memberwise: None,
+                        // A class never exports its generated `init`.
+                        has_explicit_init: !t.synthesized_init_pub,
+                        span: Span::DUMMY,
+                    });
+                    record_ty(kind, def_id, args)
                 }
                 MetaTypeKind::Enum => {
                     let cases = t

@@ -180,14 +180,11 @@ pub fn check_callable_overlaps(ctx: &SemaContext, bag: &mut DiagnosticBag) {
             by_base.entry(f.name.clone()).or_default().push(m);
         }
         // Include synthesized `copy` if present on this struct (`guide/src/structs-and-classes.md#memberwise-construction-and-synthesized-copy`)
-        if let Some(s) = ctx.structs.get(&nom_def)
-            && let Some(ops) = &s.synthesized_ops
-            && by_base.contains_key("copy")
+        let generated = ctx.record(nom_def).and_then(|r| r.memberwise.as_ref());
+        if let Some(copy_def) = generated.and_then(|ops| ops.copy_def)
+            && let Some(written) = by_base.get_mut("copy")
         {
-            by_base
-                .entry("copy".to_string())
-                .or_default()
-                .push(ops.copy_def);
+            written.push(copy_def);
         }
         for (base_name, defs) in &by_base {
             check_group_overlaps(ctx, base_name, defs, bag);

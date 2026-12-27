@@ -43,7 +43,7 @@ func main() {
 "#,
     );
     let flight = &out.package.modules[&out.package.root_module].classes[0];
-    assert!(flight.is_actor && out.package.type_facts[&flight.def_id].is_send);
+    assert!(flight.is_actor() && out.package.type_facts[&flight.def_id].is_send);
 }
 
 #[test]

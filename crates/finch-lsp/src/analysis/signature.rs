@@ -15,7 +15,7 @@ use crate::analysis::member_lookup::{
 use crate::analysis::{
     MemberwiseOp, MemberwiseParams, checked_function, format_func_sig, format_param_sig,
     in_test_body, is_visible_from, memberwise_params, move_requirement, native_doc_for_def,
-    native_doc_for_enum_case, resolve_visible_type, struct_memberwise_params,
+    native_doc_for_enum_case, resolve_visible_type,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -294,23 +294,13 @@ fn collect_type_init_sigs(
             }
         }
     }
-    // Synthesized memberwise struct init.
-    if let Some(st) = snap.ctx.structs.get(&type_def)
-        && let Some(ops) = &st.synthesized_ops
-        && is_visible_from(ops.vis, st.module_id, caller_mod)
+    // The generated memberwise init, which is always private for a class.
+    if let Some(record) = snap.ctx.record(type_def)
+        && let Some(ops) = &record.memberwise
+        && is_visible_from(ops.vis, record.module_id, caller_mod)
     {
-        let init = struct_memberwise_params(&snap.ctx, st, caller_mod, MemberwiseOp::Init);
-        let doc = snap.doc_for_span(st.span).map(MarkupContent::markdown);
-        out.push(memberwise_signature(snap, init, doc));
-    }
-    // Synthesized class init (module-private).
-    if let Some(cl) = snap.ctx.classes.get(&type_def)
-        && cl.synthesized_init.is_some()
-        && cl.module_id == caller_mod
-    {
-        let ty = (cl.name.as_str(), cl.module_id, cl.fields.as_slice());
-        let init = memberwise_params(&snap.ctx, "init", ty, caller_mod, MemberwiseOp::Init);
-        let doc = snap.doc_for_span(cl.span).map(MarkupContent::markdown);
+        let init = memberwise_params(&snap.ctx, record, caller_mod, MemberwiseOp::Init);
+        let doc = snap.doc_for_span(record.span).map(MarkupContent::markdown);
         out.push(memberwise_signature(snap, init, doc));
     }
 }
@@ -364,7 +354,7 @@ fn collect_method_sigs_on_ty(
     if method_name == "copy"
         && let Some(st) = visible_synthesized_copy(&snap.ctx, recv_ty, caller_mod)
     {
-        let copy = struct_memberwise_params(&snap.ctx, st, caller_mod, MemberwiseOp::Copy);
+        let copy = memberwise_params(&snap.ctx, st, caller_mod, MemberwiseOp::Copy);
         let doc = MarkupContent::markdown("Synthesized struct copy operation.");
         out.push(memberwise_signature(snap, copy, Some(doc)));
     }

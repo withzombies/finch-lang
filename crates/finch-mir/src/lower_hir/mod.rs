@@ -53,8 +53,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_sema::{
-    DefId, HirClass, HirConformance, HirEnum, HirFunction, HirImpl, HirModuleLet, HirStruct,
-    HirTrait, Ty, TypeParamId, TypedPackage,
+    DefId, HirConformance, HirEnum, HirFunction, HirImpl, HirModuleLet, HirRecord, HirTrait, Ty,
+    TypeParamId, TypedPackage,
 };
 
 use crate::ir::{
@@ -100,8 +100,8 @@ pub(crate) struct LowerCtx<'pkg> {
     pub diagnostics: DiagnosticBag,
 
     // Indexed HIR declarations
-    pub structs: HashMap<DefId, &'pkg HirStruct>,
-    pub classes: HashMap<DefId, &'pkg HirClass>,
+    pub structs: HashMap<DefId, &'pkg HirRecord>,
+    pub classes: HashMap<DefId, &'pkg HirRecord>,
     pub enums: HashMap<DefId, &'pkg HirEnum>,
     pub traits: HashMap<DefId, &'pkg HirTrait>,
     pub functions: HashMap<DefId, &'pkg HirFunction>,

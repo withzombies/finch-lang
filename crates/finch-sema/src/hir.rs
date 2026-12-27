@@ -5,9 +5,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{BytePos, Span};
-use finch_syntax::ast::TestOptions;
-pub use finch_syntax::ast::{AssignOp, BinaryOp, CheckKind, UnaryOp};
-use finch_syntax::ast::{CallArg, Ident};
+pub use finch_syntax::ast::{AssignOp, BinaryOp, CheckKind, TypeDeclKind, UnaryOp};
+use finch_syntax::ast::{CallArg, Ident, TestOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::collect::FuncSig;
@@ -625,8 +624,9 @@ pub struct HirModule {
     /// Each loaded import name maps to its first resolved use per source file.
     /// An empty list distinguishes an unused import from an unchecked test graph.
     pub import_uses: BTreeMap<String, Vec<Span>>,
-    pub structs: Vec<HirStruct>,
-    pub classes: Vec<HirClass>,
+    pub structs: Vec<HirRecord>,
+    /// Classes and actors.
+    pub classes: Vec<HirRecord>,
     pub enums: Vec<HirEnum>,
     pub traits: Vec<HirTrait>,
     pub type_aliases: Vec<HirTypeAlias>,
@@ -644,6 +644,11 @@ impl HirModule {
         self.functions_and_methods().chain(self.getters())
     }
 
+    /// The structs, then the classes and actors.
+    pub fn records(&self) -> impl Iterator<Item = &HirRecord> {
+        self.structs.iter().chain(&self.classes)
+    }
+
     pub(crate) fn functions_and_methods(&self) -> impl Iterator<Item = &HirFunction> {
         self.functions
             .iter()
@@ -652,19 +657,17 @@ impl HirModule {
     }
 
     pub(crate) fn getters(&self) -> impl Iterator<Item = &HirFunction> {
-        self.classes
-            .iter()
-            .flat_map(|c| &c.computed_props)
-            .chain(self.structs.iter().flat_map(|s| &s.computed_props))
+        let records = self.classes.iter().chain(&self.structs);
+        records.flat_map(|record| &record.computed_props)
     }
 
     pub(crate) fn callables_mut(&mut self) -> impl Iterator<Item = &mut HirFunction> {
+        let records = self.classes.iter_mut().chain(&mut self.structs);
         self.functions
             .iter_mut()
             .chain(self.impls.iter_mut().flat_map(|i| &mut i.methods))
             .chain(self.traits.iter_mut().flat_map(|t| &mut t.methods))
-            .chain(self.classes.iter_mut().flat_map(|c| &mut c.computed_props))
-            .chain(self.structs.iter_mut().flat_map(|s| &mut s.computed_props))
+            .chain(records.flat_map(|record| &mut record.computed_props))
     }
 }
 
@@ -744,19 +747,22 @@ pub struct HirField {
     pub span: Span,
 }
 
-/// Synthesized memberwise `init` and `copy` metadata on a `struct`.
+/// The generated memberwise `init` and `copy` of a type without an `init` of
+/// its own (`guide/src/structs-and-classes.md#visibility-rules-for-generated-operations`).
 #[derive(Debug, Clone)]
-pub struct SynthesizedStructOps {
-    /// DefId for synthesized `copy(...)` (if no explicit `init` exists).
-    pub copy_def: DefId,
-    /// Visibility inferred by the 3-part rule (`guide/src/structs-and-classes.md#visibility-rules-for-generated-operations`).
+pub struct Memberwise {
+    /// The generated `copy(...)`. Only a struct has one.
+    pub copy_def: Option<DefId>,
+    /// The visibility of both. That of a class or actor is always private.
     pub vis: Vis,
 }
 
-/// Typed `struct` declaration in HIR.
+/// A checked `struct`, `class` or `actor`. An actor has the identity and the
+/// initializer rules of a class, with a turn boundary on instance methods.
 #[derive(Debug, Clone)]
-pub struct HirStruct {
+pub struct HirRecord {
     pub def_id: DefId,
+    pub kind: TypeDeclKind,
     pub module_id: ModuleId,
     pub name: String,
     pub vis: Vis,
@@ -765,25 +771,14 @@ pub struct HirStruct {
     pub fields: Vec<HirField>,
     /// Read-only getters, kept separate from method lookup.
     pub computed_props: Vec<HirFunction>,
-    pub synthesized_ops: Option<SynthesizedStructOps>,
+    pub memberwise: Option<Memberwise>,
     pub span: Span,
 }
 
-/// A class or actor declaration. Actors have the same nominal identity and
-/// initializer rules as classes, with a turn boundary on instance methods.
-#[derive(Debug, Clone)]
-pub struct HirClass {
-    pub def_id: DefId,
-    pub is_actor: bool,
-    pub module_id: ModuleId,
-    pub name: String,
-    pub vis: Vis,
-    pub generics: Vec<HirGenericParam>,
-    pub where_predicates: Vec<HirWherePredicate>,
-    pub fields: Vec<HirField>,
-    /// Read-only getters, kept separate from method lookup.
-    pub computed_props: Vec<HirFunction>,
-    pub span: Span,
+impl HirRecord {
+    pub fn is_actor(&self) -> bool {
+        self.kind == TypeDeclKind::Actor
+    }
 }
 
 /// Single variant of an `enum` in HIR.

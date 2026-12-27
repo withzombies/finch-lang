@@ -20,7 +20,7 @@ use crate::analysis::member_lookup::{
 use crate::analysis::{
     MemberwiseOp, STDLIB_MODULES, builtin_properties_for_ty, find_enclosing_function,
     find_innermost_expr, format_func_sig, in_test_body, is_visible_from, keyword_completions,
-    native_doc_for_def, native_doc_for_enum_case, struct_memberwise_params,
+    memberwise_params, native_doc_for_def, native_doc_for_enum_case,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -363,7 +363,7 @@ impl<'a> DotCollector<'a> {
             }
             if let Some(st) = visible_synthesized_copy(self.ctx, receiver_ty, self.mod_id) {
                 let op = MemberwiseOp::Copy;
-                let sig = struct_memberwise_params(self.ctx, st, self.mod_id, op).label;
+                let sig = memberwise_params(self.ctx, st, self.mod_id, op).label;
                 self.push_item(
                     "fn:copy".to_string(),
                     CompletionItem {
@@ -916,7 +916,7 @@ fn format_enum_case_detail(
 fn type_kind(ctx: &SemaContext, def_id: DefId) -> (CompletionItemKind, &'static str) {
     match ctx.defs.get(&def_id).map(|def| def.kind) {
         Some(DefKind::Struct) => (CompletionItemKind::Struct, "struct"),
-        Some(DefKind::Class) if ctx.classes.get(&def_id).is_some_and(|cl| cl.is_actor) => {
+        Some(DefKind::Class) if ctx.classes.get(&def_id).is_some_and(|cl| cl.is_actor()) => {
             (CompletionItemKind::Class, "actor")
         }
         Some(DefKind::Class) => (CompletionItemKind::Class, "class"),

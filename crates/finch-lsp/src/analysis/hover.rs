@@ -10,8 +10,8 @@ use crate::analysis::goto::{SymbolTarget, resolve_symbol_at};
 use crate::analysis::{
     MemberwiseOp, builtin_properties_for_ty, checked_function, field_label_at,
     find_enclosing_function, find_innermost_expr, find_local, format_func_sig,
-    format_markdown_hover, format_type_facts, move_requirement, native_doc_for_def,
-    native_doc_for_enum_case, span_contains_inclusive, struct_memberwise_params,
+    format_markdown_hover, format_type_facts, memberwise_params, move_requirement,
+    native_doc_for_def, native_doc_for_enum_case, span_contains_inclusive,
 };
 use crate::position::{span_to_range, utf16_to_byte_pos};
 use crate::protocol::{Hover, MarkupContent, Position};
@@ -63,7 +63,7 @@ fn hover_special_expr(
             ..
         } => {
             let st = snap.ctx.structs.get(struct_def)?;
-            let sig = struct_memberwise_params(&snap.ctx, st, mod_id, MemberwiseOp::Copy).label;
+            let sig = memberwise_params(&snap.ctx, st, mod_id, MemberwiseOp::Copy).label;
             let md = format_markdown_hover(
                 &sig,
                 Some("Compiler-synthesized copy operation. Omitted fields retain their values."),
@@ -83,7 +83,7 @@ fn hover_special_expr(
                 return None;
             }
             let st = snap.ctx.structs.get(struct_def)?;
-            let sig = struct_memberwise_params(&snap.ctx, st, mod_id, MemberwiseOp::Init).label;
+            let sig = memberwise_params(&snap.ctx, st, mod_id, MemberwiseOp::Init).label;
             let doc = snap.doc_for_span(st.span);
             let facts = snap
                 .ctx
@@ -225,27 +225,20 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
         return Some(format_markdown_hover(&sig, doc, extra.as_deref()));
     }
 
-    if let Some(st) = snap.ctx.structs.get(&def_id) {
-        let vis = if st.vis.is_pub() { "pub " } else { "" };
-        let generics = format_generics(&snap.ctx, &st.generics);
-        let mut sig = format!("{vis}struct {}{generics}", st.name);
-        if !st.fields.is_empty() {
-            sig.push_str(&visible_fields(snap, &st.fields, st.module_id, mod_id));
+    if let Some(record) = snap.ctx.record(def_id) {
+        let vis = if record.vis.is_pub() { "pub " } else { "" };
+        let generics = format_generics(&snap.ctx, &record.generics);
+        let kind = record.kind.keyword();
+        let mut sig = format!("{vis}{kind} {}{generics}", record.name);
+        if !record.is_actor() && !record.fields.is_empty() {
+            sig.push_str(&visible_fields(
+                snap,
+                &record.fields,
+                record.module_id,
+                mod_id,
+            ));
         }
-        let doc = snap.doc_for_span(st.span).or(wk_doc);
-        let facts = snap.ctx.type_facts.get(&def_id).and_then(format_type_facts);
-        return Some(format_markdown_hover(&sig, doc, facts.as_deref()));
-    }
-
-    if let Some(cl) = snap.ctx.classes.get(&def_id) {
-        let vis = if cl.vis.is_pub() { "pub " } else { "" };
-        let generics = format_generics(&snap.ctx, &cl.generics);
-        let kind = if cl.is_actor { "actor" } else { "class" };
-        let mut sig = format!("{vis}{kind} {}{generics}", cl.name);
-        if !cl.is_actor && !cl.fields.is_empty() {
-            sig.push_str(&visible_fields(snap, &cl.fields, cl.module_id, mod_id));
-        }
-        let doc = snap.doc_for_span(cl.span).or(wk_doc);
+        let doc = snap.doc_for_span(record.span).or(wk_doc);
         let facts = snap.ctx.type_facts.get(&def_id).and_then(format_type_facts);
         return Some(format_markdown_hover(&sig, doc, facts.as_deref()));
     }

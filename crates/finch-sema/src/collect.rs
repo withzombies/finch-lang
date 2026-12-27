@@ -17,7 +17,7 @@ use crate::hints;
 use crate::hir::{
     ConstValue, ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind,
     HirConformance, HirEnum, HirGenericParam, HirWherePredicate, Implicit, MaxInvocations,
-    ParamSummary, PayloadDefault, SemaMetrics, SynthesizedStructOps, TypeFacts, Vis,
+    Memberwise, ParamSummary, PayloadDefault, SemaMetrics, TypeFacts, Vis,
 };
 use crate::ids::{CallableKey, DefId, DefIdGen, ModuleId, PackageId, TypeParamId, WellKnown};
 use crate::module_loader::{
@@ -311,10 +311,11 @@ impl ComputedPropInfo {
     }
 }
 
-/// Collected `struct` metadata.
+/// Collected `struct`, `class` or `actor` metadata.
 #[derive(Debug, Clone)]
-pub struct StructInfo {
+pub struct RecordInfo {
     pub def_id: DefId,
+    pub kind: TypeDeclKind,
     pub module_id: ModuleId,
     pub package_id: PackageId,
     pub name: String,
@@ -324,28 +325,29 @@ pub struct StructInfo {
     pub fields: Vec<FieldInfo>,
     pub computed_props: Vec<ComputedPropInfo>,
     pub synthesized_trait_paths: Vec<Path>,
-    pub synthesized_ops: Option<SynthesizedStructOps>,
+    /// Absent before synthesis and for a type that gets no generated `init`.
+    pub memberwise: Option<Memberwise>,
     pub has_explicit_init: bool,
     pub span: Span,
 }
 
-/// Collected class or actor metadata.
-#[derive(Debug, Clone)]
-pub struct ClassInfo {
-    pub def_id: DefId,
-    pub is_actor: bool,
-    pub module_id: ModuleId,
-    pub package_id: PackageId,
-    pub name: String,
-    pub vis: Vis,
-    pub generics: Vec<HirGenericParam>,
-    pub where_predicates: Vec<HirWherePredicate>,
-    pub fields: Vec<FieldInfo>,
-    pub computed_props: Vec<ComputedPropInfo>,
-    pub synthesized_trait_paths: Vec<Path>,
-    pub synthesized_init: Option<DefId>,
-    pub has_explicit_init: bool,
-    pub span: Span,
+impl RecordInfo {
+    pub fn is_actor(&self) -> bool {
+        self.kind == TypeDeclKind::Actor
+    }
+
+    /// The type inside its own declaration, e.g. `Box<T>`.
+    pub(crate) fn self_ty(&self) -> Ty {
+        record_ty(self.kind, self.def_id, generic_args(&self.generics))
+    }
+}
+
+/// The type `def<args>` of a record of this kind.
+pub(crate) fn record_ty(kind: TypeDeclKind, def: DefId, args: Vec<Ty>) -> Ty {
+    match kind {
+        TypeDeclKind::Struct => Ty::Struct { def, args },
+        TypeDeclKind::Class | TypeDeclKind::Actor => Ty::Class { def, args },
+    }
 }
 
 pub use crate::hir::HirEnumCase as EnumCaseInfo;
@@ -589,8 +591,9 @@ pub struct SemaContext {
     pub modules: BTreeMap<ModuleId, ModuleScope>,
     pub module_by_name: HashMap<String, ModuleId>,
 
-    pub structs: HashMap<DefId, StructInfo>,
-    pub classes: HashMap<DefId, ClassInfo>,
+    pub structs: HashMap<DefId, RecordInfo>,
+    /// Classes and actors.
+    pub classes: HashMap<DefId, RecordInfo>,
     pub enums: HashMap<DefId, EnumInfo>,
     pub opaques: HashMap<DefId, OpaqueInfo>,
     pub traits: HashMap<DefId, TraitInfo>,
@@ -1079,12 +1082,33 @@ impl SemaContext {
         ty.display_with(self)
     }
 
+    /// The struct, class or actor that `id` declares.
+    pub fn record(&self, id: DefId) -> Option<&RecordInfo> {
+        self.structs.get(&id).or_else(|| self.classes.get(&id))
+    }
+
+    fn record_mut(&mut self, id: DefId) -> Option<&mut RecordInfo> {
+        let found = self.structs.get_mut(&id);
+        found.or_else(|| self.classes.get_mut(&id))
+    }
+
+    /// Every struct, then every class and actor.
+    pub fn records(&self) -> impl Iterator<Item = &RecordInfo> {
+        self.structs.values().chain(self.classes.values())
+    }
+
+    /// Adds a struct, class or actor to the table of its kind.
+    pub(crate) fn add_record(&mut self, record: RecordInfo) {
+        let table = match record.kind {
+            TypeDeclKind::Struct => &mut self.structs,
+            TypeDeclKind::Class | TypeDeclKind::Actor => &mut self.classes,
+        };
+        table.insert(record.def_id, record);
+    }
+
     /// The stored fields of a struct or class. Other types have none.
     pub fn stored_fields(&self, id: DefId) -> &[FieldInfo] {
-        let fields = self.structs.get(&id).map(|s| &s.fields);
-        fields
-            .or_else(|| self.classes.get(&id).map(|c| &c.fields))
-            .map_or(&[], Vec::as_slice)
+        self.record(id).map_or(&[], |record| &record.fields)
     }
 
     /// Everything a struct, class or enum stores, in declaration order: the
@@ -1099,10 +1123,12 @@ impl SemaContext {
     /// the two stay apart here.
     pub fn stored_parts(&self, def: DefId) -> Option<impl Iterator<Item = StoredPart<'_>>> {
         let (kind, fields, cases): (_, &[FieldInfo], &[EnumCaseInfo]) =
-            if let Some(s) = self.structs.get(&def) {
-                (StoredKind::StructField, &s.fields, &[])
-            } else if let Some(c) = self.classes.get(&def) {
-                (StoredKind::ClassField, &c.fields, &[])
+            if let Some(record) = self.record(def) {
+                let kind = match record.kind {
+                    TypeDeclKind::Struct => StoredKind::StructField,
+                    TypeDeclKind::Class | TypeDeclKind::Actor => StoredKind::ClassField,
+                };
+                (kind, &record.fields, &[])
             } else {
                 (StoredKind::Payload, &[], &self.enums.get(&def)?.cases)
             };
@@ -1127,11 +1153,8 @@ impl SemaContext {
 
     /// Records that a struct or class declares an initializer of its own.
     pub(crate) fn mark_explicit_init(&mut self, nominal: DefId) {
-        if let Some(s) = self.structs.get_mut(&nominal) {
-            s.has_explicit_init = true;
-        }
-        if let Some(c) = self.classes.get_mut(&nominal) {
-            c.has_explicit_init = true;
+        if let Some(record) = self.record_mut(nominal) {
+            record.has_explicit_init = true;
         }
     }
 
@@ -1151,10 +1174,7 @@ impl SemaContext {
     }
 
     pub fn computed_properties(&self, id: DefId) -> &[ComputedPropInfo] {
-        let properties = self.structs.get(&id).map(|s| &s.computed_props);
-        properties
-            .or_else(|| self.classes.get(&id).map(|c| &c.computed_props))
-            .map_or(&[], Vec::as_slice)
+        self.record(id).map_or(&[], |record| &record.computed_props)
     }
 
     /// Whether `func` supplies `requirement` of a built-in trait: it belongs
@@ -1169,7 +1189,7 @@ impl SemaContext {
 
     /// An actor is a nominal reference with a turn boundary at instance calls.
     pub fn is_actor(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Class { def, .. } if self.classes.get(def).is_some_and(|c| c.is_actor))
+        matches!(ty, Ty::Class { def, .. } if self.classes.get(def).is_some_and(RecordInfo::is_actor))
     }
 
     /// Returns the owning module of a nominal type.

@@ -7,24 +7,24 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, Suggestion, TextEdit, codes};
 use finch_syntax::ast::{
     self, AssignOp, AssignTarget, BinaryOp, Block, CallArg, Expr, ExprKind, IfCondition,
-    OptionalMember, PatLiteral, Pattern, SelectorLabel, Stmt, StmtKind, StringPart, TypeExpr,
-    UnaryOp,
+    OptionalMember, PatLiteral, Pattern, SelectorLabel, Stmt, StmtKind, StringPart, TypeDeclKind,
+    TypeExpr, UnaryOp,
 };
 
 use crate::assoc::WhereEnv;
 use crate::collect::{
     ELEMENT_PARAM, FieldInfo, FuncSig, FunctionBodies, Reported, SemaContext, TypeLookup,
-    TypeParams, TypeScope, VALUE_PARAM, generic_args, resolve_type_expr,
+    TypeParams, TypeScope, VALUE_PARAM, resolve_type_expr,
 };
 use crate::definite_init::check_function_definite_init;
 use crate::exhaustiveness::{check_irrefutable_pattern, check_match_exhaustiveness};
 use crate::hints::{self, WithHint};
 use crate::hir::{
-    CallNames, CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClass,
-    HirClosureCapture, HirCondition, HirEnum, HirEnumCase, HirExpr, HirExprKind, HirField,
-    HirFunction, HirGenericParam, HirImpl, HirLocal, HirMatchArm, HirModule, HirParam,
-    HirPatLiteral, HirPattern, HirPatternKind, HirStmt, HirStmtKind, HirStringPart, HirStruct,
-    HirTrait, HirTypeAlias, HirWherePredicate, NumericConversion, bind_generics,
+    CallNames, CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClosureCapture,
+    HirCondition, HirEnum, HirEnumCase, HirExpr, HirExprKind, HirField, HirFunction,
+    HirGenericParam, HirImpl, HirLocal, HirMatchArm, HirModule, HirParam, HirPatLiteral,
+    HirPattern, HirPatternKind, HirRecord, HirStmt, HirStmtKind, HirStringPart, HirTrait,
+    HirTypeAlias, HirWherePredicate, NumericConversion, bind_generics,
 };
 use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,
@@ -77,19 +77,10 @@ pub fn check_all_bodies(
 
     // Step 2: Pre-group declaration IDs by owning module once in O(|decls|)
     // instead of scanning every declaration map per module in O(|modules| * |decls|).
-    let mut structs_by_mod: HashMap<ModuleId, Vec<DefId>> = HashMap::new();
-    for s in ctx.structs.values() {
-        structs_by_mod
-            .entry(s.module_id)
-            .or_default()
-            .push(s.def_id);
-    }
-    let mut classes_by_mod: HashMap<ModuleId, Vec<DefId>> = HashMap::new();
-    for c in ctx.classes.values() {
-        classes_by_mod
-            .entry(c.module_id)
-            .or_default()
-            .push(c.def_id);
+    let mut records_by_mod: HashMap<ModuleId, Vec<DefId>> = HashMap::new();
+    for record in ctx.records() {
+        let ids = records_by_mod.entry(record.module_id).or_default();
+        ids.push(record.def_id);
     }
     let mut enums_by_mod: HashMap<ModuleId, Vec<DefId>> = HashMap::new();
     for e in ctx.enums.values() {
@@ -128,76 +119,45 @@ pub fn check_all_bodies(
 
         let module_lets = constants.lets.remove(&mid).unwrap_or_default();
 
-        // Check structs (including computed properties & field defaults)
+        // Check structs, classes and actors, with their getters and field defaults.
         let mut structs = Vec::new();
-        for s_id in structs_by_mod.remove(&mid).unwrap_or_default() {
-            let Some(s) = ctx.structs.get(&s_id).cloned() else {
-                continue;
-            };
-            let self_ty = Ty::Struct {
-                def: s.def_id,
-                args: generic_args(&s.generics),
-            };
-            let defaults = constants.fields.remove(&s.def_id).unwrap_or_default();
-            let fields = s.fields.into_iter().zip(defaults);
-            let fields = fields.map(|(f, default)| hir_field(f, default)).collect();
-            let mut computed_props = Vec::new();
-            for cp in s.computed_props {
-                let sig = cp.getter_signature(
-                    mid,
-                    scope.package_id,
-                    &self_ty,
-                    (&s.generics, &s.where_predicates),
-                );
-                computed_props.push(check_callable(ctx, bodies, sig, None, bag));
-            }
-            structs.push(HirStruct {
-                def_id: s.def_id,
-                module_id: mid,
-                name: s.name,
-                vis: s.vis,
-                generics: s.generics,
-                where_predicates: s.where_predicates,
-                fields,
-                computed_props,
-                synthesized_ops: s.synthesized_ops,
-                span: s.span,
-            });
-        }
-
-        // Check classes
         let mut classes = Vec::new();
-        for c_id in classes_by_mod.remove(&mid).unwrap_or_default() {
-            let Some(c) = ctx.classes.get(&c_id).cloned() else {
+        for id in records_by_mod.remove(&mid).unwrap_or_default() {
+            let Some(record) = ctx.record(id).cloned() else {
                 continue;
             };
-            let self_ty = Ty::Class {
-                def: c.def_id,
-                args: generic_args(&c.generics),
+            let self_ty = record.self_ty();
+            let bounds = (&record.generics[..], &record.where_predicates[..]);
+            let (list, fields) = match record.kind {
+                // The defaults of a struct are constants and evaluated above.
+                TypeDeclKind::Struct => {
+                    let defaults = constants.fields.remove(&id).unwrap_or_default();
+                    let fields = record.fields.into_iter().zip(defaults);
+                    let fields = fields.map(|(f, default)| hir_field(f, default)).collect();
+                    (&mut structs, fields)
+                }
+                TypeDeclKind::Class | TypeDeclKind::Actor => (
+                    &mut classes,
+                    check_class_fields(ctx, mid, bounds, record.fields, bag),
+                ),
             };
-            let fields =
-                check_class_fields(ctx, mid, (&c.generics, &c.where_predicates), c.fields, bag);
             let mut computed_props = Vec::new();
-            for cp in c.computed_props {
-                let sig = cp.getter_signature(
-                    mid,
-                    scope.package_id,
-                    &self_ty,
-                    (&c.generics, &c.where_predicates),
-                );
+            for cp in record.computed_props {
+                let sig = cp.getter_signature(mid, scope.package_id, &self_ty, bounds);
                 computed_props.push(check_callable(ctx, bodies, sig, None, bag));
             }
-            classes.push(HirClass {
-                def_id: c.def_id,
-                is_actor: c.is_actor,
+            list.push(HirRecord {
+                def_id: id,
+                kind: record.kind,
                 module_id: mid,
-                name: c.name,
-                vis: c.vis,
-                generics: c.generics,
-                where_predicates: c.where_predicates,
+                name: record.name,
+                vis: record.vis,
+                generics: record.generics,
+                where_predicates: record.where_predicates,
                 fields,
                 computed_props,
-                span: c.span,
+                memberwise: record.memberwise,
+                span: record.span,
             });
         }
 

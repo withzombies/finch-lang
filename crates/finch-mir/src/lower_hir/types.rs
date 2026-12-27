@@ -819,7 +819,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let display_name = self.package.display_ty(&self_ty);
         let drop_method = self.drop_method(&self_ty);
         let span = self.classes.get(&def).map_or(Span::DUMMY, |c| c.span);
-        let is_actor = self.classes.get(&def).is_some_and(|c| c.is_actor);
+        let is_actor = self.classes.get(&def).is_some_and(|c| c.is_actor());
 
         // Phase 1: insert placeholder to break recursive class cycles.
         let cid = self.module.add_class(

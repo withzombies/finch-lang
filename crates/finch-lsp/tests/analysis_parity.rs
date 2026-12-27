@@ -60,7 +60,7 @@ func linuxX64() {}
                 .any(|f| f.is_test && f.name == "decode")
         );
         let desk = &module.classes[0];
-        assert!(desk.is_actor && editor.ctx.type_facts[&desk.def_id].is_send);
+        assert!(desk.is_actor() && editor.ctx.type_facts[&desk.def_id].is_send);
         assert_eq!(
             editor.doc_for_span(desk.span),
             Some("Holds the remaining seats.")

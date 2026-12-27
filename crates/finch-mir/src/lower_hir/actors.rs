@@ -20,7 +20,8 @@ impl FnLowerer<'_, '_> {
         let Ty::Class { def, .. } = self.self_ty.as_ref()? else {
             return None;
         };
-        if self.is_init || self.self_sema_local.is_none() || !self.ctx.classes.get(def)?.is_actor {
+        if self.is_init || self.self_sema_local.is_none() || !self.ctx.classes.get(def)?.is_actor()
+        {
             return None;
         }
         let params = self.b.func().params.clone();

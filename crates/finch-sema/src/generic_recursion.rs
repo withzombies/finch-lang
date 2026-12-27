@@ -178,14 +178,9 @@ pub(crate) fn check(
 ) {
     let mut flow = Flow::default();
     for module in modules.values() {
-        let fields = module
-            .structs
-            .iter()
-            .map(|s| (s.def_id, &s.fields))
-            .chain(module.classes.iter().map(|c| (c.def_id, &c.fields)));
-        for (owner, fields) in fields {
-            for field in fields {
-                flow.field(ctx, owner, &field.ty, field.span);
+        for record in module.records() {
+            for field in &record.fields {
+                flow.field(ctx, record.def_id, &field.ty, field.span);
             }
         }
         for e in &module.enums {

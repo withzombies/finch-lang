@@ -17,10 +17,8 @@ use std::collections::{HashMap, HashSet};
 
 impl SemaContext {
     pub(crate) fn nominal_generics(&self, id: DefId) -> &[HirGenericParam] {
-        if let Some(s) = self.structs.get(&id) {
-            &s.generics
-        } else if let Some(c) = self.classes.get(&id) {
-            &c.generics
+        if let Some(record) = self.record(id) {
+            &record.generics
         } else if let Some(e) = self.enums.get(&id) {
             &e.generics
         } else if let Some(o) = self.opaques.get(&id) {
@@ -34,10 +32,8 @@ impl SemaContext {
 
     /// The `where` clause of a struct, class or enum.
     fn nominal_conditions(&self, id: DefId) -> &[HirWherePredicate] {
-        if let Some(s) = self.structs.get(&id) {
-            &s.where_predicates
-        } else if let Some(c) = self.classes.get(&id) {
-            &c.where_predicates
+        if let Some(record) = self.record(id) {
+            &record.where_predicates
         } else if let Some(e) = self.enums.get(&id) {
             &e.where_predicates
         } else {
@@ -462,21 +458,12 @@ pub(crate) fn check_declarations(
         bounds.check(&binding.ty, binding.span);
         visit_expr(&binding.init, &mut |expr: &HirExpr| bounds.expression(expr));
     }
-    for (generics, conditions, fields, span) in module
-        .structs
-        .iter()
-        .map(|s| (&s.generics, &s.where_predicates, &s.fields, s.span))
-        .chain(
-            module
-                .classes
-                .iter()
-                .map(|c| (&c.generics, &c.where_predicates, &c.fields, c.span)),
-        )
-    {
-        ctx.look_from(span, false);
-        let env = WhereEnv::build(ctx, generics, conditions, span, bag);
+    for record in module.records() {
+        ctx.look_from(record.span, false);
+        let (generics, conditions) = (&record.generics, &record.where_predicates);
+        let env = WhereEnv::build(ctx, generics, conditions, record.span, bag);
         let mut bounds = Bounds::new(ctx, &env, bag);
-        for field in fields {
+        for field in &record.fields {
             bounds.check(&field.ty, field.span);
             if let Some(default) = &field.default_expr {
                 visit_expr(default, &mut |expr: &HirExpr| bounds.expression(expr));

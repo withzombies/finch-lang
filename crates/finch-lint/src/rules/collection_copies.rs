@@ -15,8 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use finch_sema::hir::{
-    ConformancesByTrait, HirAssignTarget, HirBlock, HirClass, HirConformance, HirEnum,
-    HirPatternKind, HirStmt, HirStmtKind, HirStruct,
+    ConformancesByTrait, HirAssignTarget, HirBlock, HirConformance, HirEnum, HirPatternKind,
+    HirRecord, HirStmt, HirStmtKind,
 };
 use finch_sema::updates::{
     Declarations, KeepsOld, Shape, Source, UpdateKind, call_inputs, expansion, input_names,
@@ -34,9 +34,9 @@ use crate::{CheckedModules, LintCode};
 /// The declarations of all modules by identity.
 pub(crate) struct Program<'a> {
     functions: BTreeMap<DefId, &'a HirFunction>,
-    structs: BTreeMap<DefId, &'a HirStruct>,
+    structs: BTreeMap<DefId, &'a HirRecord>,
     enums: BTreeMap<DefId, &'a HirEnum>,
-    classes: BTreeMap<DefId, &'a HirClass>,
+    classes: BTreeMap<DefId, &'a HirRecord>,
     conformances: &'a [HirConformance],
     by_trait: ConformancesByTrait,
     /// Methods by trait, implementing type and requirement.
@@ -44,7 +44,7 @@ pub(crate) struct Program<'a> {
 }
 
 impl Declarations for Program<'_> {
-    fn structure(&self, def: DefId) -> Option<&HirStruct> {
+    fn structure(&self, def: DefId) -> Option<&HirRecord> {
         self.structs.get(&def).copied()
     }
 
@@ -52,7 +52,7 @@ impl Declarations for Program<'_> {
         self.enums.get(&def).copied()
     }
 
-    fn class(&self, def: DefId) -> Option<&HirClass> {
+    fn class(&self, def: DefId) -> Option<&HirRecord> {
         self.classes.get(&def).copied()
     }
 
@@ -226,7 +226,7 @@ impl<'a> Program<'a> {
 
     pub(super) fn is_actor(&self, ty: &Ty) -> bool {
         let class = ty.nominal_def().and_then(|def| self.classes.get(&def));
-        class.is_some_and(|class| class.is_actor)
+        class.is_some_and(|class| class.is_actor())
     }
 
     /// The method with which a type implements a trait of the language.

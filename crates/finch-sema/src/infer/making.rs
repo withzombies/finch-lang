@@ -25,15 +25,10 @@ pub(super) fn required_arguments(
         });
         return needed.min_by_key(Vec::len);
     }
-    let (home, vis) = if let Some(info) = ctx.structs.get(&def) {
-        (info.module_id, info.synthesized_ops.as_ref()?.vis)
-    } else {
-        let info = ctx.classes.get(&def)?;
-        (info.module_id, Vis::Private)
-    };
-    is_visible(home, vis).then(|| {
-        let fields = ctx.stored_fields(def).iter();
-        let needed = fields.filter(|f| !f.has_default());
+    let record = ctx.record(def)?;
+    let vis = record.memberwise.as_ref()?.vis;
+    is_visible(record.module_id, vis).then(|| {
+        let needed = record.fields.iter().filter(|f| !f.has_default());
         needed.map(|f| Some(f.name.as_str())).collect()
     })
 }

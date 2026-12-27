@@ -5,15 +5,15 @@
 use std::collections::HashSet;
 
 use super::UpdateKind;
-use crate::hir::{HirClass, HirEnum, HirField, HirGenericParam, HirStruct, bind_generics};
+use crate::hir::{HirEnum, HirField, HirGenericParam, HirRecord, bind_generics};
 use crate::{DefId, Ty, WellKnown};
 
 /// The declarations behind nominal types. Lowering and lint index them
 /// differently but have to reach the same decision.
 pub trait Declarations {
-    fn structure(&self, def: DefId) -> Option<&HirStruct>;
+    fn structure(&self, def: DefId) -> Option<&HirRecord>;
     fn enumeration(&self, def: DefId) -> Option<&HirEnum>;
-    fn class(&self, def: DefId) -> Option<&HirClass>;
+    fn class(&self, def: DefId) -> Option<&HirRecord>;
     /// The stored fields of a struct or class. Other types have none.
     fn fields(&self, def: DefId) -> &[HirField] {
         let fields = self.structure(def).map(|found| &found.fields);

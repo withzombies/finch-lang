@@ -2,77 +2,47 @@
 
 use super::*;
 
-/// Computes synthesized memberwise `init` and `copy` for structs (and module-private
-/// memberwise `init` for classes) following `guide/src/structs-and-classes.md`.
+/// Computes the generated memberwise `init` and `copy` of structs and the
+/// module-private memberwise `init` of classes and actors, following
+/// `guide/src/structs-and-classes.md`. The ids are sorted because each
+/// operation takes the next free id, which has to be the same in every run.
 pub(super) fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
-    let struct_ids: Vec<DefId> = ctx.structs.keys().copied().collect();
-    for sid in struct_ids {
-        let s = ctx.structs[&sid].clone();
-        if s.has_explicit_init
-            || s.fields.iter().any(|f| {
+    let sorted = |records: &HashMap<DefId, RecordInfo>| {
+        let mut ids: Vec<DefId> = records.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    };
+    let ids = [sorted(&ctx.structs), sorted(&ctx.classes)].concat();
+    for id in ids {
+        let Some(record) = ctx.record(id).filter(|r| !r.has_explicit_init).cloned() else {
+            continue;
+        };
+        let is_struct = record.kind == TypeDeclKind::Struct;
+        if is_struct
+            && record.fields.iter().any(|f| {
                 f.ty.is_noncopyable() || crate::noncopyable::noncopyable_payload(&f.ty).is_some()
             })
         {
             continue;
         }
-        // Public iff:
-        // 1. struct is `pub`
-        // 2. every private stored field has a declaration default
-        // 3. no explicit `init`
-        let all_private_have_defaults = s
-            .fields
-            .iter()
-            .filter(|f| !f.vis.is_pub())
-            .all(|f| f.has_default());
-        let syn_vis = if s.vis.is_pub() && all_private_have_defaults {
-            Vis::Pub
-        } else {
-            Vis::Private
-        };
-
+        // The operations of a public struct are public if a caller elsewhere
+        // can leave out every private field.
+        let is_public = is_struct
+            && record.vis.is_pub()
+            && (record.fields.iter()).all(|f| f.vis.is_pub() || f.has_default());
         let owner = Synthesized {
-            def: sid,
-            ty: Ty::Struct {
-                def: sid,
-                args: generic_args(&s.generics),
-            },
-            scope: (s.module_id, s.package_id),
-            fields: &s.fields,
-            vis: syn_vis,
-            span: s.span,
+            def: id,
+            ty: record.self_ty(),
+            scope: (record.module_id, record.package_id),
+            fields: &record.fields,
+            vis: if is_public { Vis::Pub } else { Vis::Private },
+            span: record.span,
         };
         owner.register(ctx, DefKind::SynthesizedInit);
-        let copy_def = owner.register(ctx, DefKind::SynthesizedCopy);
-
-        if let Some(st) = ctx.structs.get_mut(&sid) {
-            st.synthesized_ops = Some(SynthesizedStructOps {
-                copy_def,
-                vis: syn_vis,
-            });
-        }
-    }
-
-    // Classes get a module-private synthesized memberwise `init` (if no explicit `init`) and NO `copy`.
-    let class_ids: Vec<DefId> = ctx.classes.keys().copied().collect();
-    for cid in class_ids {
-        let c = ctx.classes[&cid].clone();
-        if c.has_explicit_init {
-            continue;
-        }
-        let owner = Synthesized {
-            def: cid,
-            ty: Ty::Class {
-                def: cid,
-                args: generic_args(&c.generics),
-            },
-            scope: (c.module_id, c.package_id),
-            fields: &c.fields,
-            vis: Vis::Private,
-            span: c.span,
-        };
-        let init_def = owner.register(ctx, DefKind::SynthesizedInit);
-        if let Some(cl) = ctx.classes.get_mut(&cid) {
-            cl.synthesized_init = Some(init_def);
+        let copy_def = is_struct.then(|| owner.register(ctx, DefKind::SynthesizedCopy));
+        let vis = owner.vis;
+        if let Some(record) = ctx.record_mut(id) {
+            record.memberwise = Some(Memberwise { copy_def, vis });
         }
     }
 }
@@ -121,5 +91,37 @@ impl Synthesized<'_> {
         });
         ctx.set_name_span(id, ctx.name_span(self.def));
         id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module_loader::{PackageInput, load_package};
+
+    /// The tables of records have no fixed order. The ids must not depend on it.
+    #[test]
+    fn generated_operations_take_their_ids_in_declaration_order() {
+        let source: String = (0..12)
+            .map(|n| format!("struct S{n} {{ let a: Int }}\nclass C{n} {{ let a: Int }}\n"))
+            .collect();
+        let mut bag = DiagnosticBag::new();
+        let input = PackageInput::single_file("records.finch", source);
+        let loaded = load_package(&input, crate::TargetEnv::host(), &mut bag);
+        let mut ctx = SemaContext::new(&loaded);
+        collect_package(&mut ctx, &loaded, &mut bag);
+        assert!(!bag.has_errors(), "{:#?}", bag.diagnostics());
+
+        let inits: BTreeMap<DefId, DefId> = ctx
+            .funcs
+            .values()
+            .filter(|sig| sig.kind == FuncKind::SynthesizedInit)
+            .filter(|sig| sig.module_id == ctx.root_module)
+            .filter_map(|sig| Some((sig.def_id, sig.owner_def?)))
+            .collect();
+        let owners: Vec<String> = inits.values().map(|id| ctx.def_name(*id)).collect();
+        let structs = (0..12).map(|n| format!("S{n}"));
+        let expected: Vec<String> = structs.chain((0..12).map(|n| format!("C{n}"))).collect();
+        assert_eq!(owners, expected);
     }
 }

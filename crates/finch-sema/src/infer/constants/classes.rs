@@ -9,7 +9,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::collect::SemaContext;
 use crate::graph::Dependencies;
-use crate::hir::{CallTarget, FuncKind, HirClass, HirCondition, HirExpr, HirExprKind};
+use crate::hir::{CallTarget, FuncKind, HirCondition, HirExpr, HirExprKind, HirRecord};
 use crate::ids::DefId;
 use crate::visit::{Visitor, visit_expr, walk_expr};
 
@@ -109,7 +109,7 @@ impl Visitor<'_> for Defaults<'_> {
 
 pub(in crate::infer) fn check<'a>(
     ctx: &SemaContext,
-    classes: impl Iterator<Item = &'a HirClass>,
+    classes: impl Iterator<Item = &'a HirRecord>,
     bag: &mut DiagnosticBag,
 ) {
     let mut edges = BTreeMap::<Field, Vec<Edge>>::new();

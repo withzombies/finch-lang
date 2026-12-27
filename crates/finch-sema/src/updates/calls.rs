@@ -65,7 +65,7 @@ pub fn expansion<'f>(
         // An actor has to run its methods in a turn of their own.
         Some(Ty::Class { def, .. }) => declarations
             .class(*def)
-            .is_some_and(|class| !class.is_actor),
+            .is_some_and(|class| !class.is_actor()),
         Some(_) => false,
     };
     let params: Vec<_> = input_names(function).collect();

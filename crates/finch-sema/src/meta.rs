@@ -18,7 +18,7 @@ use core::hash::{Hash, Hasher};
 use std::collections::BTreeMap;
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
-use finch_syntax::ast::{FormatConversion, FormatField, FormatSpec, Interpolation};
+use finch_syntax::ast::{FormatConversion, FormatField, FormatSpec, Interpolation, TypeDeclKind};
 use serde::{Deserialize, Serialize};
 
 use crate::hir::{
@@ -288,29 +288,21 @@ impl ModuleSummary {
         // ---- Section 2: Public Types ----
         let mut types = Vec::new();
         let facts = |def| pkg.type_facts.get(&def).cloned().unwrap_or_default();
-        for s in hmod.structs.iter().filter(|s| s.vis.is_pub()) {
-            let ops = s.synthesized_ops.as_ref();
-            let syn_pub = ops.is_some_and(|ops| ops.vis.is_pub());
-            types.push(MetaTypeEntry {
-                fields: s.fields.iter().map(field_entry).collect(),
-                synthesized_init_pub: syn_pub,
-                synthesized_copy_pub: syn_pub,
-                where_predicates: s.where_predicates.clone(),
-                facts: facts(s.def_id),
-                ..MetaTypeEntry::new(s.def_id, &s.name, MetaTypeKind::Struct, &s.generics)
-            });
-        }
-        for c in hmod.classes.iter().filter(|c| c.vis.is_pub()) {
-            let kind = if c.is_actor {
-                MetaTypeKind::Actor
-            } else {
-                MetaTypeKind::Class
+        for record in hmod.records().filter(|r| r.vis.is_pub()) {
+            let kind = match record.kind {
+                TypeDeclKind::Struct => MetaTypeKind::Struct,
+                TypeDeclKind::Class => MetaTypeKind::Class,
+                TypeDeclKind::Actor => MetaTypeKind::Actor,
             };
+            let generated = record.memberwise.as_ref();
+            let is_generated_pub = generated.is_some_and(|ops| ops.vis.is_pub());
             types.push(MetaTypeEntry {
-                fields: c.fields.iter().map(field_entry).collect(),
-                where_predicates: c.where_predicates.clone(),
-                facts: facts(c.def_id),
-                ..MetaTypeEntry::new(c.def_id, &c.name, kind, &c.generics)
+                fields: record.fields.iter().map(field_entry).collect(),
+                synthesized_init_pub: is_generated_pub,
+                synthesized_copy_pub: is_generated_pub,
+                where_predicates: record.where_predicates.clone(),
+                facts: facts(record.def_id),
+                ..MetaTypeEntry::new(record.def_id, &record.name, kind, &record.generics)
             });
         }
         for e in hmod.enums.iter().filter(|e| e.vis.is_pub()) {

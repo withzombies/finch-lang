@@ -227,11 +227,7 @@ pub(super) fn collect_properties<'src>(
     };
     let generics = resolve_generic_params(ctx, mid, &owner.generics, bag);
     let type_params = generics.iter().collect();
-    let args = generic_args(&generics);
-    let self_ty = match owner.kind {
-        TypeDeclKind::Struct => Ty::Struct { def: def_id, args },
-        TypeDeclKind::Class | TypeDeclKind::Actor => Ty::Class { def: def_id, args },
-    };
+    let self_ty = record_ty(owner.kind, def_id, generic_args(&generics));
 
     let scope = TypeScope {
         module: mid,
@@ -315,49 +311,22 @@ pub(super) fn collect_properties<'src>(
         });
     }
 
-    match owner.kind {
-        TypeDeclKind::Struct => {
-            ctx.structs.insert(
-                def_id,
-                StructInfo {
-                    def_id,
-                    module_id: mid,
-                    package_id: pkg_id,
-                    name: owner.name.name.clone(),
-                    vis: to_vis(owner.vis),
-                    generics,
-                    where_predicates,
-                    fields,
-                    computed_props,
-                    synthesized_trait_paths: owner.synthesized_traits.clone(),
-                    synthesized_ops: None,
-                    has_explicit_init: false,
-                    span: owner.span,
-                },
-            );
-        }
-        TypeDeclKind::Class | TypeDeclKind::Actor => {
-            ctx.classes.insert(
-                def_id,
-                ClassInfo {
-                    def_id,
-                    is_actor: owner.kind == TypeDeclKind::Actor,
-                    module_id: mid,
-                    package_id: pkg_id,
-                    name: owner.name.name.clone(),
-                    vis: to_vis(owner.vis),
-                    generics,
-                    where_predicates,
-                    fields,
-                    computed_props,
-                    synthesized_trait_paths: owner.synthesized_traits.clone(),
-                    synthesized_init: None,
-                    has_explicit_init: false,
-                    span: owner.span,
-                },
-            );
-        }
-    }
+    ctx.add_record(RecordInfo {
+        def_id,
+        kind: owner.kind,
+        module_id: mid,
+        package_id: pkg_id,
+        name: name.clone(),
+        vis: to_vis(owner.vis),
+        generics,
+        where_predicates,
+        fields,
+        computed_props,
+        synthesized_trait_paths: owner.synthesized_traits.clone(),
+        memberwise: None,
+        has_explicit_init: false,
+        span: owner.span,
+    });
 }
 
 pub(super) fn collect_enum(
@@ -1324,7 +1293,7 @@ pub(super) fn validate_weak_fields(ctx: &SemaContext, bag: &mut DiagnosticBag) {
             }
             match &f.ty {
                 Ty::Optional(inner)
-                    if !cinfo.is_actor
+                    if !cinfo.is_actor()
                         && matches!(inner.as_ref(), Ty::Class { .. })
                         && !ctx.is_actor(inner) => {}
                 Ty::Error => {}

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use finch_diagnostics::{BytePos, FileId};
-use finch_sema::collect::{EnumCaseInfo, EnumInfo, FuncSig, SemaContext, StructInfo};
+use finch_sema::collect::{EnumCaseInfo, EnumInfo, FuncSig, RecordInfo, SemaContext};
 use finch_sema::{BuiltinOwner, DefId, ModuleId, Ty, WellKnown};
 
 use crate::analysis::{
@@ -264,15 +264,15 @@ pub(crate) fn method_module_visible(
             .is_some_and(|home| finch_sema::ranges::in_scope(ctx, caller_mod, home.names(in_test)))
 }
 
-/// Returns the [`StructInfo`] of `receiver_ty` if it has a visible synthesized `copy(...)` method.
+/// Returns the [`RecordInfo`] of `receiver_ty` if it has a visible synthesized `copy(...)` method.
 pub(crate) fn visible_synthesized_copy<'a>(
     ctx: &'a SemaContext,
     receiver_ty: &Ty,
     caller_mod: ModuleId,
-) -> Option<&'a StructInfo> {
+) -> Option<&'a RecordInfo> {
     let def_id = receiver_ty.nominal_def()?;
     let st = ctx.structs.get(&def_id)?;
-    let ops = st.synthesized_ops.as_ref()?;
+    let ops = st.memberwise.as_ref()?;
     is_visible_from(ops.vis, st.module_id, caller_mod).then_some(st)
 }
 

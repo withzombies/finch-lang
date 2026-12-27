@@ -286,10 +286,10 @@ pub(crate) fn reference_sharing<'a>(
 
 pub(crate) fn class_sharing<'a>(
     ctx: &SemaContext,
-    class: &'a crate::collect::ClassInfo,
+    class: &'a crate::collect::RecordInfo,
 ) -> ReferenceSharing<'a> {
     reference_sharing(
-        class.is_actor,
+        class.is_actor(),
         class
             .fields
             .iter()
@@ -373,7 +373,7 @@ impl<'a> Derivation<'a> {
     /// The parameters that `def` stores, or the first value that refuses.
     fn stored_params(&self, def: DefId) -> Result<Vec<usize>, String> {
         let mut params = BTreeSet::new();
-        if self.ctx.classes.get(&def).is_some_and(|c| c.is_actor) {
+        if self.ctx.classes.get(&def).is_some_and(|c| c.is_actor()) {
             return Ok(Vec::new());
         }
         let generics = self.ctx.nominal_generics(def);

@@ -103,7 +103,7 @@ impl Catalog<'_> {
             }
             let kind = match def.kind {
                 DefKind::Struct => Kind::Struct,
-                DefKind::Class if self.ctx.classes[&def.id].is_actor => Kind::Actor,
+                DefKind::Class if self.ctx.classes[&def.id].is_actor() => Kind::Actor,
                 DefKind::Class => Kind::Class,
                 DefKind::Opaque => Kind::Handle,
                 DefKind::Trait => Kind::Trait,
