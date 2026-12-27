@@ -190,6 +190,17 @@ fn a_library_brings_its_files_and_only_used_ones_are_packed() {
     let bytes = fs::read(app.join("target/debug/app")).unwrap();
     let has = |text: &[u8]| bytes.windows(text.len()).any(|part| part == text);
     assert!(has(b"from wren") && !has(b"a starter that only"));
+
+    // A test program has an entry of its own. It gets the same files.
+    write(
+        root,
+        "app/src/files_tests.finch",
+        "import app.own\nimport wren\n\n@Test\nfunc eachPackageReadsItsOwnFiles() {\n    precondition(wren.text() == \"from wren\")\n    precondition(own.text() == \"7 from app\")\n}\n",
+    );
+    for profile in [&["test"][..], &["test", "--release"]] {
+        let text = succeeds(&app, profile);
+        assert!(text.contains("1 passed; 0 failed"), "{text}");
+    }
 }
 
 /// Each check runs on the packed folder, on the same folder on disk and in memory.
