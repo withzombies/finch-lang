@@ -227,6 +227,11 @@ pub(crate) struct StoredFields {
 }
 
 impl StoredFields {
+    /// Whether the walk is inside a declaration, at a value that it stores.
+    pub(crate) fn in_holder(&self) -> bool {
+        !self.path.is_empty()
+    }
+
     pub(crate) fn any(
         &mut self,
         ctx: &SemaContext,

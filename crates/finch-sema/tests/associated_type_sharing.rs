@@ -2,7 +2,9 @@
 //! that associated type `Send`. Every implementation then has to keep it.
 #![allow(clippy::expect_used, clippy::panic)]
 
-use finch_sema::{SemaOutput, check_source};
+use finch_sema::{
+    PackageInput, SemaConfig, SemaOutput, SupportedTarget, check_package, check_source,
+};
 
 fn source(bound: &str, rest: &str) -> String {
     format!(
@@ -91,4 +93,59 @@ fn an_implementation_cannot_break_the_bound() {
     );
     assert!(!output.is_ok(), "`Counter` has mutable state");
     assert!(errors(&output).contains("Send"), "{}", errors(&output));
+}
+
+/// A holder answers the same for a generic type of its own module and for an
+/// imported one: the implementation that it names decides.
+#[test]
+fn a_holder_of_an_imported_owner_follows_the_known_implementation() {
+    let library = check_source(
+        "ends.finch",
+        "pub trait Endpoint { associatedtype Conn
+    func open() -> Self.Conn }
+pub struct Slot<E: Endpoint> { pub let conn: E.Conn? }
+pub enum Reply<E: Endpoint> { case fresh(E.Conn)
+    case none }
+pub class Pool<E: Endpoint> { let idle: Mutex<[E.Conn]> }
+",
+    );
+    assert!(library.is_ok(), "{}", errors(&library));
+    let summary = library
+        .emit_module_summary(library.package.root_module, SupportedTarget::MacOsArm64)
+        .expect("a summary");
+    let mut external = summary.to_external_module_summary();
+    external.module_name = "ends".into();
+
+    let link = "class Link { let turn: Semaphore = Semaphore(1) }";
+    let counter = "class Link { var n: Int = 0 }";
+    for stored in ["Slot", "Reply", "Pool"] {
+        for (class, is_send) in [(link, true), (counter, false)] {
+            let source = format!(
+                "import ends
+{class}
+struct Notes {{ let n: Int }}
+impl ends.Endpoint for Notes {{ func open() -> Link {{ Link() }} }}
+struct Owner {{ let stored: ends.{stored}<Notes> }}
+func shared<T: Send>(_ value: T) -> Bool {{ true }}
+func use(_ owner: Owner) -> Bool {{ shared(owner) }}
+"
+            );
+            let mut app = PackageInput::single_file("app.finch", source.clone());
+            app.external_modules.push(external.clone());
+            let output = check_package(&app, SemaConfig::default());
+            if is_send {
+                assert!(output.is_ok(), "{source}\n{}", errors(&output));
+                continue;
+            }
+            let [error] = output.diagnostics.diagnostics() else {
+                panic!("one error for {source}\n{}", errors(&output));
+            };
+            assert_eq!(
+                error.code.map(|code| code.to_string()),
+                Some("E0368".into())
+            );
+            let at = error.primary_span().map(|span| span.start.0 as usize);
+            assert_eq!(at, source.rfind("shared(owner)"), "{error:#?}");
+        }
+    }
 }

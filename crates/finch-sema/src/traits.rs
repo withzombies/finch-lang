@@ -833,6 +833,10 @@ pub fn is_ty_send(ctx: &SemaContext, ty: &Ty, where_env: &WhereEnv) -> bool {
 /// A declared type answers from its facts. The isolation pass has not derived
 /// those of this package while its bodies are checked, so what the type stores
 /// decides until then.
+///
+/// That includes the imported types that it stores. The facts of `Slot<E>`
+/// refuse a field of type `E.Conn`, but the holder of a `Slot<Notes>` names
+/// the implementation, and the type that it chose may be `Send`.
 fn is_ty_send_visiting(
     ctx: &SemaContext,
     ty: &Ty,
@@ -846,8 +850,9 @@ fn is_ty_send_visiting(
         | Ty::Class { def, args }
         | Ty::Enum { def, args }
         | Ty::Opaque { def, args } => {
-            let handle = || ctx.opaques.get(def).map(|opaque| &opaque.facts);
-            if let Some(facts) = ctx.type_facts.get(def).or_else(handle) {
+            let nominal = || ctx.type_facts.get(def).filter(|_| !visiting.in_holder());
+            let handle = ctx.opaques.get(def).map(|opaque| &opaque.facts);
+            if let Some(facts) = handle.or_else(nominal) {
                 facts.is_send_for(args, |arg| check(arg, visiting))
             } else if let Some(class) = ctx.classes.get(def) {
                 crate::isolation::class_sharing(ctx, class).allows(|| visiting.all(ctx, ty, check))
