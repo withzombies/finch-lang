@@ -6,7 +6,8 @@ and scope cleanup visible to the [interpreter](../finch-interp/README.md)
 and the [native backend](../finch-codegen/README.md).
 
 Start with [`lower_typed_package`](src/lower_hir/). The [builder](src/builder.rs)
-constructs blocks and exits. [Passes](src/passes/) can eliminate cursor
+constructs blocks and exits, with the templates for [`scoped`](src/builder/scoped.rs)
+and [`par let`](src/builder/par_let.rs) beside it. [Passes](src/passes/) can eliminate cursor
 allocations, insert retain and release operations, and publish shared data
 before a child can access it. The [verifier](src/verify.rs) checks the
 result, including the facts that must hold on every incoming path.
