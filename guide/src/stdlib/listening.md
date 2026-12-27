@@ -277,8 +277,12 @@ object. SQLite cannot notify, so `postgres.notify` returns an error there.
 - **Channels are no protection in PostgreSQL.** Everyone who can log in to the database can
   listen and send. Put no secrets in a message.
 - **Many writers.** A PostgreSQL transaction that notifies takes a lock for the whole server
-  while it commits, so these commits run one after the other. If many tasks notify all the time,
-  use Redis.
+  while it commits, so these commits run one after the other. If it also stores rows, each one
+  waits for the disk alone. In one test 16 connections inserted single rows: about 20,000 a second
+  without a message, 13,000 with `notify` as a statement of its own after the insert, and 4,000
+  with both in one transaction. So with many writers, notify after the commit. A crash in between
+  then loses the message, and the loop that listens should also look at the table every now and
+  then. If many tasks notify all the time, use Redis.
 - **Redis does not say who heard it.** `publish` returns nothing, because the number that Redis
   answers counts connections and not loops.
 
