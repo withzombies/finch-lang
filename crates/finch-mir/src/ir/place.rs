@@ -351,3 +351,52 @@ impl Operand {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{FuncId, MirConst, MirType};
+
+    /// A new constant does not compile here before somebody decides what it is.
+    fn is_address(constant: &MirConst) -> bool {
+        match constant {
+            MirConst::String(_)
+            | MirConst::Made(..)
+            | MirConst::NullPtr
+            | MirConst::FnPtr(_)
+            | MirConst::EmptyBuffer(_) => true,
+            MirConst::Void
+            | MirConst::Bool(_)
+            | MirConst::Int { .. }
+            | MirConst::Float64(_)
+            | MirConst::IsMade(_)
+            | MirConst::IsQuiet(_)
+            | MirConst::PackedIndex(_) => false,
+        }
+    }
+
+    /// An address with the type of an integer would reach Finch as an `Int`,
+    /// which a program can make up.
+    #[test]
+    fn no_address_has_an_integer_type() {
+        let array = MirType::Array(Box::new(MirType::i64()));
+        let constants = [
+            MirConst::Void,
+            MirConst::Bool(true),
+            MirConst::i64(1),
+            MirConst::u64(1),
+            MirConst::float64(1.0),
+            MirConst::String("a".to_owned()),
+            MirConst::Made(FuncId(0), array.clone()),
+            MirConst::IsMade(FuncId(0)),
+            MirConst::IsQuiet(0),
+            MirConst::NullPtr,
+            MirConst::FnPtr(FuncId(0)),
+            MirConst::PackedIndex("a".to_owned()),
+            MirConst::EmptyBuffer(array),
+        ];
+        for constant in constants {
+            let integer = matches!(constant.ty(), MirType::Int { .. });
+            assert!(!(integer && is_address(&constant)), "{constant:?}");
+        }
+    }
+}
