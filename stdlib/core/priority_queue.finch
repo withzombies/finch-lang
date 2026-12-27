@@ -1,0 +1,122 @@
+// Always the smallest item next, however many there are. For the largest first, give the
+// type of the items an order the other way round.
+//
+// ```finch
+// import collections
+// func main() {
+//     var due = collections.PriorityQueue<(Int, String)>()
+//     due = due.adding((30, "tea")).adding((10, "eggs")).adding((20, "toast"))
+//     precondition(due.first == .some((10, "eggs")))
+//     due = due.removingFirst()
+//     precondition(due.toSortedArray() == [(20, "toast"), (30, "tea")])
+// }
+// ```
+
+/// A queue that gives the smallest item first. Adding an item and removing the first take
+/// a number of steps that grows by one each time the queue doubles.
+///
+/// Items that compare as equal come out in no fixed order. Put a number into the item if
+/// they need one. A loop and `toArray()` also have no fixed order, and `toSortedArray()`
+/// has one.
+pub struct PriorityQueue<T: Comparable> {
+    // A heap: no item is smaller than the one at `(i - 1) / 2`.
+    let items: [T] = []
+
+    /// The number of items.
+    pub var count: Int { self.items.count }
+
+    /// The smallest item, or `nil` if there is none.
+    pub var first: T? { self.items.first }
+}
+
+impl<T: Comparable> PriorityQueue<T> {
+    /// A queue with these items. It takes less time than adding one after the other.
+    pub static func from(items: [T]) -> PriorityQueue<T> {
+        var heap = items
+        for i in (0..<heap.count / 2) { heap = sinking(heap, from: heap.count / 2 - 1 - i) }
+        return PriorityQueue(items: heap)
+    }
+
+    /// Adds `item`.
+    pub func adding(_ item: T) -> PriorityQueue<T> {
+        let items = rising(self.items.appending(item))
+        return self.copy(items: items)
+    }
+
+    /// Removes the smallest item. An empty queue stays empty.
+    pub func removingFirst() -> PriorityQueue<T> {
+        guard let last = self.items.last else { return self }
+        if self.count == 1 { return PriorityQueue() }
+        let items = sinking(self.items.removingLast().replacing(at: 0, with: last), from: 0)
+        return self.copy(items: items)
+    }
+
+    /// The items from the smallest to the largest.
+    pub func toSortedArray() -> [T] { self.items.sorted() }
+}
+
+impl<T: Comparable> Sequence for PriorityQueue<T> {
+    func iter() -> ListCursor<T> { ListCursor(items: self.items) }
+}
+
+impl<T: Comparable> Container for PriorityQueue<T> {}
+
+/// Two are equal if they hold the same items, each as often. How they are arranged does
+/// not count.
+impl<T: Comparable> Equatable for PriorityQueue<T> {
+    func equals(_ other: PriorityQueue<T>) -> Bool {
+        if self.count != other.count { return false }
+        let left = self.toSortedArray()
+        var right = other.toSortedArray()
+        // Items of one rank can differ, and they stand in any order.
+        for i in 0..<left.count {
+            var at = i
+            while left[i] != right[at] {
+                at += 1
+                if at == right.count || left[i].compare(to: right[at]) != .equal { return false }
+            }
+            let found = right[at]
+            right[at] = right[i]
+            right[i] = found
+        }
+        return true
+    }
+}
+
+/// Shows the items from the smallest to the largest.
+impl<T: Comparable & Debug> Debug for PriorityQueue<T> {
+    func debugDescription() -> String { f"{self.toSortedArray()!r}" }
+}
+
+// Private helpers
+
+// Moves the last item up until the one above it is not larger.
+func rising<T: Comparable>(_ items: [T]) -> [T] {
+    var heap = items
+    var at = heap.count - 1
+    while at > 0 {
+        let above = (at - 1) / 2
+        if heap[at].compare(to: heap[above]) != .less { break }
+        let item = heap[at]
+        heap[at] = heap[above]
+        heap[above] = item
+        at = above
+    }
+    return heap
+}
+
+// Moves the item at `start` down until none of the two below it is smaller.
+func sinking<T: Comparable>(_ items: [T], from start: Int) -> [T] {
+    var heap = items
+    var at = start
+    while 2 * at + 1 < heap.count {
+        var below = 2 * at + 1
+        if below + 1 < heap.count && heap[below + 1].compare(to: heap[below]) == .less { below += 1 }
+        if heap[below].compare(to: heap[at]) != .less { break }
+        let item = heap[at]
+        heap[at] = heap[below]
+        heap[below] = item
+        at = below
+    }
+    return heap
+}

@@ -19,6 +19,7 @@ Finch makes collection ordering explicit:
 | `Set<T>` | **Unordered** | The same. Sort with `.toArray().sorted()` when the order counts. |
 | `Deque<T>` | Front to back | |
 | `OrderedDict<K, V>`, `OrderedSet<T>` | The order in which the keys were added | A known key keeps its place. |
+| `DefaultDict<K, V>`, `PriorityQueue<T>` | **Unordered** | `PriorityQueue.toSortedArray()` gives the items in order. |
 | `Array.parMap` | **Completion order** | Workers deliver results as they finish; pass `limit:` to bound concurrency. |
 | `Array.parMapOrdered` | Index order (`0..<count`) | Workers run concurrently while preserving exact input index order. |
 
@@ -336,6 +337,7 @@ until one of the two changes.
 | A value for a key that is missing, as in a counter or a group | [`DefaultDict<K, V>`](#defaultdict) |
 | Keys in the order in which you added them | [`OrderedDict<K, V>`](#ordereddict-and-orderedset) |
 | Each item once | `Set<T>`, or [`OrderedSet<T>`](#ordereddict-and-orderedset) to keep the order |
+| The smallest item next | [`PriorityQueue<T>`](#priorityqueue) |
 
 A change such as `line = line.appending(x)` updates the storage in place if
 `line` is a local variable, an array element or a dictionary entry. If it is a
@@ -460,6 +462,32 @@ func main() {
   there are. A removal too.
 - `OrderedSet` can be read from JSON, and refuses an item that comes twice.
   `OrderedDict` can only be written.
+
+### PriorityQueue
+
+The smallest item is always next. Adding one or taking one takes a few more
+steps each time the number of items doubles.
+
+```finch
+import collections
+
+func main() {
+    var due = collections.PriorityQueue<(Int, String)>()
+    due = due.adding((30, "tea")).adding((10, "eggs")).adding((20, "toast"))
+    var order: [String] = []
+    while let (_, name) = due.first {
+        order = order.appending(name)
+        due = due.removingFirst()
+    }
+    precondition(order == ["eggs", "toast", "tea"])
+}
+```
+
+`from(items:)` takes a whole array at once, and `toSortedArray()` gives the
+items in order. A loop over the queue has no fixed order. Items that compare as
+equal come out in no fixed order either. Add a number to them if they need one.
+
+For the largest first, give your type the opposite order in `compare(to:)`.
 
 ### What every collection can do
 

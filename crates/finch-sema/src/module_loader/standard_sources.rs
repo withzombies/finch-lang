@@ -111,6 +111,8 @@ standard_modules! {
         "core/ordered_dict",
         "core/ordered_set",
         "core/ordered_tests",
+        "core/priority_queue",
+        "core/priority_queue_tests",
         "core/traits",
         "core/traits_tests",
     ],

@@ -11,7 +11,7 @@ walk through complete tasks and explain how to choose between modules.
 - [`strings`](strings.md) — Search and convert text, decode byte streams and parse numbers.
 - [`fmt`](fmt.md) — Align columns, pad values and format quantities for display.
 - [`regex`](regex.md) — Find patterns, inspect captures and replace matching text.
-- [`collections`](collections.md) — Group, sort and transform collections or choose a queue or stack.
+- [`collections`](collections.md) — Group, sort and transform collections or choose a deque, a priority queue, an ordered dictionary or one with a default.
 - [`iter`](iter.md) — Advance a cursor and combine values across sequences.
 - [`ranges`](ranges.md) — Build lazy views and consume only the items you need.
 

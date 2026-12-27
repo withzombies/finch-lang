@@ -420,6 +420,7 @@ For `S: Iterable`, `S.Item` names the item type `S.Iter.Item`.
 | `collections.OrderedDict<K, V>` | `(K, V)` | As the keys were added |
 | `collections.OrderedSet<T>` | `T` | As the items were added |
 | `collections.DefaultDict<K, V>` | `(K, V)` | Unordered |
+| `collections.PriorityQueue<T>` | `T` | Unordered |
 | `Stream<T>` | `T` | Stage-defined (see [`streams`](streams.md)) |
 
 ### `Drop`

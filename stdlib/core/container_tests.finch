@@ -118,6 +118,7 @@ func checkContainers<T: Hashable & Comparable>(_ count: Int, _ make: (Int) -> T)
     checkContainer(OrderedSet<T>.from(items: items), items, missing)
     checkContainer(OrderedDict<T, T>.from(entries: pairs), pairs, noPair)
     checkUnordered(Set.from(items), items, missing)
+    checkUnordered(PriorityQueue<T>.from(items: items), items, missing)
     var plain: [T: T] = [:]
     for item in items { plain[item] = item }
     checkUnordered(plain, pairs, noPair)
@@ -163,6 +164,7 @@ func everyContainerCanGoToOtherTasks() {
     let items = [1, 2, 3]
     #expect(totalOfTwoTasks(Deque<Int>.from(items: items)) == 12)
     #expect(totalOfTwoTasks(OrderedSet<Int>.from(items: items)) == 12)
+    #expect(totalOfTwoTasks(PriorityQueue<Int>.from(items: items)) == 12)
     let counts = DefaultDict<Int, Int>(fallback: 0).inserting(4, forKey: 1)
     let fields = OrderedDict<Int, Int>().inserting(5, forKey: 1)
     par let left = counts.value(for: 1)

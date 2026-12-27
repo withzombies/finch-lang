@@ -1,0 +1,87 @@
+// The priority queue against an array that is sorted after each change.
+
+import testing
+
+struct Reminder: Equatable, Debug {
+    let at: Int
+    let text: String
+}
+
+impl Comparable for Reminder {
+    func compare(to other: Reminder) -> Ordering { self.at.compare(to: other.at) }
+}
+
+func checkPriorityQueue<T: Comparable & Debug>(_ seed: Int, _ make: (Int) -> T) {
+    let dice = Dice(state: seed)
+    var queue = PriorityQueue<T>()
+    var items: [T] = []
+    var earlier: [(PriorityQueue<T>, [T])] = []
+    for round in 0..<500 {
+        if round % 9 == 0 { earlier = earlier.appending((queue, items)) }
+        if dice.roll(100) < (if round % 200 < 120 { 65 } else { 30 }) {
+            let item = make(dice.roll(90))
+            queue = queue.adding(item)
+            items = items.appending(item).sorted()
+        } else {
+            queue = queue.removingFirst()
+            items = items.removingFirst()
+        }
+        #require(queue.first == items.first && queue.count == items.count)
+        #require(queue.toSortedArray() == items)
+        #require(queue == PriorityQueue<T>.from(items: items.reversed()))
+    }
+    for (queue, items) in earlier {
+        var rest = queue
+        for item in items {
+            #require(rest.first == .some(item))
+            rest = rest.removingFirst()
+        }
+        #require(rest.isEmpty && rest.removingFirst().isEmpty && queue.toSortedArray() == items)
+    }
+}
+
+@Test(arguments: [1, 2, 3])
+func aPriorityQueueAgreesWithASortedArray(_ seed: Int) {
+    checkPriorityQueue(seed, numberOf)
+    checkPriorityQueue(seed, textOf)
+    checkPriorityQueue(seed, birdOf)
+    checkPriorityQueue(seed, optionalOf)
+}
+
+func reminders(_ texts: [String]) -> PriorityQueue<Reminder> {
+    PriorityQueue<Reminder>.from(items: texts.map { text in Reminder(at: text.count, text: text) })
+}
+
+@Test
+func equalRanksDoNotHideADifference() {
+    let left = reminders(["aa", "bb", "cc", "d"])
+    #expect(left == reminders(["d", "cc", "aa", "bb"]) && left == reminders(["bb", "d", "cc", "aa"]))
+    #expect(left != reminders(["d", "cc", "aa", "aa"]) && left != reminders(["d", "cc", "aa", "bbb"]))
+    #expect(left != reminders(["d", "cc", "aa"]))
+    #expect(f"{PriorityQueue<Int>.from(items: [3, 1, 2])!r}" == "[1, 2, 3]")
+}
+
+@Test
+func changesOfAPriorityQueueStayInPlace() {
+    testing.expectInPlace {
+        var birds = PriorityQueue<Bird>()
+        for n in 0..<200 { birds = birds.adding(Bird(id: n * 37 % 200)) }
+        birds = birds.adding(Bird(id: -1)).adding(Bird(id: 90))
+        birds = birds.removingFirst()
+        birds = birds.removingFirst().removingFirst()
+        #expect(birds.count == 199 && birds.first == .some(Bird(id: 2)))
+    }
+}
+
+@Test
+func eachTokenOfAPriorityQueueEndsOnce() {
+    let ended = Ended()
+    var line = PriorityQueue<Token>()
+    for n in 0..<100 { line = line.adding(Token(id: n * 37 % 100, ended: ended)) }
+    #expect(ended.count.read() == 0)
+    for n in 0..<100 {
+        #expect(line.first.map { token in token.id } == .some(n))
+        line = line.removingFirst()
+        #expect(ended.count.read() == n + 1)
+    }
+}
