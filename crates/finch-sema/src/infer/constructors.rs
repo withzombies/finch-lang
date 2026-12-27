@@ -180,6 +180,9 @@ impl FnChecker<'_> {
         if exp.is_error() {
             return HirExpr::error(span);
         }
+        if let Some(start) = self.new_draw(exp) {
+            return HirExpr::call(CallTarget::direct(start, vec![]), vec![], exp.clone(), span);
+        }
 
         // The enum's payload declaration preserves the link between a
         // nested literal such as `.item(nil)` and the type argument of Wrap<T>.

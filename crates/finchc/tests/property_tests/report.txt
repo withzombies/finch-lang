@@ -1,0 +1,145 @@
+test passes ... ok
+test aSum ... FAILED at try 4 of 1000, made smaller in 96 tries
+test aText ... FAILED at try 93 of 1000, made smaller in 17 tries
+test aTrap ... FAILED at try 5 of 1000, made smaller in 6 tries
+test anError ... FAILED at try 2 of 1000, made smaller in 9 tries
+test ownTypes ... FAILED at try 2 of 1000, made smaller in 30 tries
+test manyChecks ... FAILED at try 4 of 1000, made smaller in 11 tries
+test withTasks ... FAILED at try 2 of 1000, made smaller in 8 tries
+test equalOnes ... FAILED at try 63 of 1000, made smaller in 5 tries
+test otherKinds ... FAILED at try 2 of 1000, made smaller in 90 tries
+test someAreLeftOut ... FAILED at try 5 of 1000, made smaller in 17 tries
+test mostAreLeftOut ... FAILED
+test allAreSkipped ... skipped: no server
+test remembers ... FAILED at try 30 of 1000, and only after other tries
+test aFewTries ... FAILED at try 2 of 12, made smaller in 1 try
+test nothingToPick ... FAILED at try 1 of 1000
+test rows[0] -1 ... ok
+test rows[1] 0 ... ok
+test rows[2] 1 ... FAILED
+
+failures:
+
+test aSum at try 4 of 1000, made smaller in 96 tries
+  a_tests.finch:8: #expect(numbers.reduce(0) { sum, n in sum + n } <= 1500)
+    numbers.reduce(0) { sum, n in sum + n } was 1501
+    expected <= 1500
+    numbers was [501, 1000]
+  drawn:
+    a_tests.finch:7: [501, 1000]
+
+test aText at try 93 of 1000, made smaller in 17 tries
+  a_tests.finch:15: #require(!text.contains("/"))
+    text was "/"
+  drawn:
+    a_tests.finch:13: "/"
+
+test aTrap at try 5 of 1000, made smaller in 6 tries
+  finch runtime trap: array index 4 out of bounds for length 0 at a_tests.finch:22:29
+  signal: 6 (SIGABRT)
+  drawn:
+    a_tests.finch:20: []
+    a_tests.finch:21: 4
+
+test anError at try 2 of 1000, made smaller in 9 tries
+  a_tests.finch:26: test anError returned an error
+    error was "large"
+  drawn:
+    a_tests.finch:27: 4
+
+test ownTypes at try 2 of 1000, made smaller in 30 tries
+  a_tests.finch:41: #expect(spans.count < 2 || other.last < 50)
+    spans.count was 2
+    expected < 2
+    spans was [Span(first: 0, last: 0), Span(first: 0, last: 0)]
+    other.last was 50
+    expected < 50
+  drawn:
+    a_tests.finch:39: [Span(first: 0, last: 0), Span(first: 0, last: 0)]
+    a_tests.finch:40: Span(first: 0, last: 50)
+
+test manyChecks at try 4 of 1000, made smaller in 11 tries
+  a_tests.finch:48: #expect(round < 2)
+    round was 2
+    expected < 2
+  drawn:
+    a_tests.finch:47: 0
+    a_tests.finch:47: 0
+    a_tests.finch:47: 0
+
+test withTasks at try 2 of 1000, made smaller in 8 tries
+  a_tests.finch:58: #expect(n < 8)
+    n was 8
+    expected < 8
+    started at a_tests.finch:58 in withTasks
+  drawn:
+    a_tests.finch:56: [8]
+
+test equalOnes at try 63 of 1000, made smaller in 5 tries
+  a_tests.finch:65: #expect(first != second || first == "")
+    first was "wren"
+    expected != "wren"
+    first was "wren"
+    expected ""
+  drawn:
+    a_tests.finch:63: "wren"
+    a_tests.finch:64: "wren"
+
+test otherKinds at try 2 of 1000, made smaller in 90 tries
+  a_tests.finch:73: #expect(bytes.count < 2 || number < 9.5 || bird == "wren")
+    bytes.count was 2
+    expected < 2
+    bytes was [0, 0]
+    number was 10
+    expected < 9.5
+    bird was "robin"
+    expected "wren"
+  drawn:
+    a_tests.finch:70: [0, 0]
+    a_tests.finch:71: 10
+    a_tests.finch:72: "robin"
+
+test someAreLeftOut at try 5 of 1000, made smaller in 17 tries
+  a_tests.finch:79: #expect(draw.int(in: -50...50) > -40)
+    draw.int(in: -50...50) was -40
+    expected > -40
+  drawn:
+    a_tests.finch:78: false
+    a_tests.finch:79: -40
+
+test mostAreLeftOut
+  only 0 of 10000 tries were left, because the test skipped the others. Draw values that fit instead
+  the last reason: not 7777
+
+test remembers at try 30 of 1000, and only after other tries
+  a_tests.finch:94: #expect(calls.add(1) < 30 || number > 5)
+    calls.add(1) was 30
+    expected < 30
+    number was 4
+    expected > 5
+    started at a_tests.finch:94 in remembers
+  This try passes alone. The program keeps something from one try to the next, or the order of its tasks matters
+  drawn:
+    a_tests.finch:93: 4
+
+test aFewTries at try 2 of 12, made smaller in 1 try
+  a_tests.finch:97: #expect(draw.pick([1, 2]) == 1)
+    draw.pick([1, 2]) was 2
+    expected 1
+  drawn:
+    a_tests.finch:97: 2
+
+test nothingToPick at try 1 of 1000
+  a_tests.finch:99: draw.pick needs at least one item
+
+test rows[2] 1
+  a_tests.finch:101: #expect(n < 1)
+    n was 1
+    expected < 1
+
+tests passed:
+3
+tests failed:
+15
+tests skipped:
+1

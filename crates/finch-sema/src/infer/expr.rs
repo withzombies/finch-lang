@@ -84,6 +84,9 @@ impl FnChecker<'_> {
     }
 
     pub(super) fn check_expr(&mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
+        if let Some(call) = self.drawn_call(expr, expected) {
+            return call;
+        }
         let result = self.infer_expression(expr, expected);
         if !result.ty.fits_expansion(None, None) {
             self.bag.emit(crate::ty::expansion_error(expr.span));

@@ -1,0 +1,101 @@
+import testing
+
+@Test func passes(_ draw: testing.Draw) { #expect(draw.int(in: 0...9) < 10) }
+
+@Test
+func aSum(_ draw: testing.Draw) {
+    let numbers = draw.list(upTo: 8) { draw.int(in: 0...1000) }
+    #expect(numbers.reduce(0) { sum, n in sum + n } <= 1500)
+}
+
+@Test
+func aText(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 20)
+    print(f"a text of {text.count}")
+    #require(!text.contains("/"))
+}
+
+@Test
+func aTrap(_ draw: testing.Draw) {
+    let items = draw.list(upTo: 6) { draw.bool() }
+    let index = draw.int(in: 0...6)
+    if index > 3 { print(f"{items[index]}") }
+}
+
+@Test
+func anError(_ draw: testing.Draw) -> Result<Void, String> {
+    return if draw.float(in: 0.0...10.0) > 3.3 { .err("large") } else { .ok(()) }
+}
+
+struct Span: Debug { let first: Int; let last: Int }
+
+func someSpan(_ draw: testing.Draw) -> Span {
+    let first = draw.int(in: 0...100)
+    return Span(first: first, last: first + draw.int(in: 0...100))
+}
+
+@Test
+func ownTypes(_ draw: testing.Draw) {
+    let spans = draw.list(upTo: 5) { someSpan(draw) }
+    let other = someSpan(draw)
+    #expect(spans.count < 2 || other.last < 50)
+}
+
+@Test
+func manyChecks(_ draw: testing.Draw) {
+    for round in draw.steps(upTo: 9) {
+        match draw.int(in: 0...2) {
+            case 0 => #expect(round < 2)
+            case _ => {}
+        }
+    }
+}
+
+@Test
+func withTasks(_ draw: testing.Draw) {
+    let numbers = draw.list(upTo: 9) { draw.int(in: 0...9) }
+    testing.afterwards { print("cleaned") }
+    withScope { s in for n in numbers { s.spawn { #expect(n < 8) } } }
+}
+
+@Test
+func equalOnes(_ draw: testing.Draw) {
+    let first = draw.text(upTo: 9, of: ["wren", "owl"])
+    let second = draw.text(upTo: 9, of: ["wren", "owl"])
+    #expect(first != second || first == "")
+}
+
+@Test
+func otherKinds(_ draw: testing.Draw) {
+    let bytes = draw.bytes(upTo: 40)
+    let number = draw.anyFloat()
+    let bird = draw.pick(["wren", "robin", "owl"])
+    #expect(bytes.count < 2 || number < 9.5 || bird == "wren")
+}
+
+@Test
+func someAreLeftOut(_ draw: testing.Draw) {
+    if draw.bool() { testing.skip("not this one") }
+    #expect(draw.int(in: -50...50) > -40)
+}
+
+@Test
+func mostAreLeftOut(_ draw: testing.Draw) {
+    if draw.int(in: 0...100_000) != 7777 { testing.skip("not 7777") }
+}
+
+@Test func allAreSkipped(_ draw: testing.Draw) { testing.skip("no server") }
+
+let calls = Atomic(0)
+
+@Test
+func remembers(_ draw: testing.Draw) {
+    let number = draw.int(in: 0...5)
+    withScope { s in s.spawn { #expect(calls.add(1) < 30 || number > 5) } }
+}
+
+@Test(tries: 12) func aFewTries(_ draw: testing.Draw) { #expect(draw.pick([1, 2]) == 1) }
+
+@Test func nothingToPick(_ draw: testing.Draw) { print(draw.pick(["a"].filter { _ in false })) }
+
+@Test(arguments: -1...1) func rows(_ n: Int) { #expect(n < 1) }

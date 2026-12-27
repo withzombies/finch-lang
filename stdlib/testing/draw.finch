@@ -1,0 +1,143 @@
+// Let Finch choose the values of a test, and get the smallest ones that make it fail.
+//
+// ```finch
+// import json
+// import testing
+//
+// @Test
+// func namesComeBackFromJson(_ draw: testing.Draw) {
+//     let names = draw.list(upTo: 4) { draw.text(upTo: 9) }
+//     let back: Result<[String], JsonError> = json.decode(#require(json.encode(names)))
+//     #expect(back == .ok(names))
+// }
+// ```
+
+/// The values of a property test. A test with one parameter of this type runs 1,000 times,
+/// each time with other values. When it fails, Finch looks for the smallest values with
+/// which it still fails, and shows them.
+///
+/// The same values come every time. `finch test --seed 7 --tries 100000` tries others, and
+/// `@Test(tries: 20)` is for a slow test. `testing.skip` leaves out one try. Values of your
+/// own types come from ordinary functions that take a `Draw`.
+///
+/// It is task-local, because the order of the calls is a part of the case. Draw first, and
+/// then start the tasks that use the values.
+pub class Draw {
+    // Tells the lists of a try apart.
+    var lists: Int
+}
+
+impl Draw {
+    /// A number of the range. Its ends, zero and small numbers come more often.
+    pub func int(in range: ClosedRange<Int>) -> Int {
+        if range.isEmpty { fail("draw.int(in:) needs a range that has a number") }
+        return self.number(range.lowerBound, range.upperBound, isEven: false)
+    }
+
+    /// `true` or `false`.
+    pub func bool() -> Bool {
+        let first = rt_draw_shown()
+        let value = rt_draw_int(0, 1, true) == 1
+        if first >= 0 { _ = rt_draw_show(first, f"{value}") }
+        return value
+    }
+
+    /// A number of the range. Its ends, zero and whole numbers come more often. The ends
+    /// have to be numbers, so neither can be NaN.
+    pub func float(in range: ClosedRange<Float64>) -> Float64 {
+        if !(range.lowerBound <= range.upperBound) { fail("draw.float(in:) needs a range that has a number") }
+        return self.float(range.lowerBound, range.upperBound, isAny: false)
+    }
+
+    /// Any `Float64`, also NaN, both infinities and negative zero.
+    pub func anyFloat() -> Float64 { self.float(0.0, 0.0, isAny: true) }
+
+    /// A text of at most `most` Unicode scalars, so its `count` is not larger. Anything can
+    /// be in it, such as line breaks, quotes, emoji and invisible characters.
+    pub func text(upTo most: Int) -> String {
+        let first = rt_draw_shown()
+        let value = rt_draw_text(checked(most))
+        if first >= 0 { _ = rt_draw_show(first, f"{value!r}") }
+        return value
+    }
+
+    /// A text of at most `most` of these pieces, such as `["a", "/", ".."]`.
+    pub func text(upTo most: Int, of pieces: [String]) -> String {
+        let first = rt_draw_shown()
+        let value = self.list(upTo: most) { self.pick(pieces) }.join("")
+        if first >= 0 { _ = rt_draw_show(first, f"{value!r}") }
+        return value
+    }
+
+    /// At most `most` bytes, for a decoder.
+    pub func bytes(upTo most: Int) -> [UInt8] {
+        let first = rt_draw_shown()
+        let value = rt_draw_bytes(checked(most))
+        if first >= 0 { _ = rt_draw_show(first, f"{value!r}") }
+        return value
+    }
+
+    /// One of `items`. When Finch makes a failure smaller, it prefers those at the front.
+    pub func pick<T>(_ items: [T]) -> T {
+        if items.isEmpty { fail("draw.pick needs at least one item") }
+        return items[self.number(0, items.count - 1, isEven: true)]
+    }
+
+    /// An array of at most `most` items. `item` makes one of them. When Finch makes a
+    /// failure smaller, it can leave out each item with everything that was drawn for it.
+    pub func list<T>(upTo most: Int, _ item: () -> T) -> [T] {
+        var items: [T] = []
+        for _ in self.steps(upTo: most) { items = items.appending(item()) }
+        return items
+    }
+
+    /// For a loop of at most `most` rounds, such as one that does something else in each
+    /// round and compares the result with a simple model. It counts the rounds from zero.
+    ///
+    /// ```finch,ignore
+    /// for _ in draw.steps(upTo: 60) {
+    ///     match draw.int(in: 0...1) { ... }
+    /// }
+    /// ```
+    pub func steps(upTo most: Int) -> DrawnSteps {
+        self.lists += 1
+        return DrawnSteps(list: self.lists, most: checked(most))
+    }
+
+    // Only the compiler calls this, for each try of a test.
+    static func start() -> Draw { Draw(lists: 0) }
+
+    func number(_ low: Int, _ high: Int, isEven: Bool) -> Int {
+        let first = rt_draw_shown()
+        let value = rt_draw_int(low, high, isEven)
+        if first >= 0 { _ = rt_draw_show(first, f"{value}") }
+        return value
+    }
+
+    func float(_ low: Float64, _ high: Float64, isAny: Bool) -> Float64 {
+        let first = rt_draw_shown()
+        let value = rt_draw_float(low, high, isAny)
+        if first >= 0 { _ = rt_draw_show(first, f"{value!r}") }
+        return value
+    }
+}
+
+/// The rounds of `draw.steps`. It is task-local, because each step moves one position.
+pub class DrawnSteps {
+    let list: Int
+    let most: Int
+    var done: Int = 0
+}
+
+impl Cursor for DrawnSteps {
+    func next() -> Int? {
+        if !rt_draw_more(self.list, self.most - self.done) { return nil }
+        self.done += 1
+        return .some(self.done - 1)
+    }
+}
+
+func checked(_ most: Int) -> Int {
+    if most < 0 { fail("`upTo:` is the most that can be drawn, so it cannot be negative") }
+    return most
+}

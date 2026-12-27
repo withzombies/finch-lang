@@ -454,6 +454,10 @@ struct FnChecker<'a> {
     /// The expression is a default or a constant and no part of a closure, so
     /// an empty literal is a value and no call, see [`making`].
     is_default: bool,
+    /// The `testing.Draw` that a test takes, outside of calls that get it.
+    draw: Option<LocalId>,
+    /// The body is the call that the compiler makes of a test that draws.
+    is_drawing_case: bool,
     bag: &'a mut DiagnosticBag,
 }
 
@@ -605,6 +609,7 @@ fn check_callable(
     checker.type_params = type_params;
     checker.self_ty = sig.owner_ty.clone();
     checker.in_trait = in_trait;
+    checker.is_drawing_case = sig.is_drawing_case();
     if sig.kind != FuncKind::Init {
         checker.ret_ty = sig.ret_ty.clone();
     }
@@ -640,6 +645,11 @@ fn check_callable(
             default_const: p.default_const.clone(),
             span: p.span,
         });
+    }
+
+    if sig.is_test {
+        let draw = hir_params.iter().find(|p| checker.ctx.is_draw(&p.ty));
+        checker.draw = draw.map(|p| p.local_id);
     }
 
     // Check body if present.
@@ -721,6 +731,8 @@ impl<'a> FnChecker<'a> {
             has_library_subscripts: false,
             written_in_closures: HashSet::new(),
             is_default: false,
+            draw: None,
+            is_drawing_case: false,
             bag,
         }
     }

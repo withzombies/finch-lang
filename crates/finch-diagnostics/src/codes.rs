@@ -114,6 +114,7 @@ codes! {
     E0234, "A function or method is private.";
     E0235, "A Rust dependency does not export this function or method.";
     E0236, "The arguments or their labels do not fit the callee.";
+    E0237, "A test that draws values takes something else too, or `tries:` stands at another test.";
     E0238, "A test has parameters without arguments or a wrong return type.";
     E0239, "A test is among the shared helpers in `tests/support/`.";
     E0240, "An associated type name is provided by several traits.";

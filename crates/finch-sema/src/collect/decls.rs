@@ -673,6 +673,48 @@ pub(super) fn collect_free_func<'src>(
     }
 }
 
+/// A test draws all of its values or none, and only then it has tries.
+fn draw_misuse(f: &FuncDecl, draw: Option<usize>) -> Option<Diagnostic> {
+    let refused = |message: &str| Diagnostic::error(message).with_code("E0237");
+    let Some(draw) = draw else {
+        return f.test_options.tries.map(|_| {
+            refused("only a test that draws values has `tries:`").with_primary_label(
+                f.test_attr_span.unwrap_or(f.name.span),
+                "take a `testing.Draw`, or remove `tries:`",
+            )
+        });
+    };
+    let instead = "use `draw.int(in:)`, or `@Test(arguments: [...])` without a `testing.Draw`";
+    let other = f
+        .params
+        .iter()
+        .enumerate()
+        .find(|(index, _)| *index != draw);
+    let extra = other.map(|(_, param)| param.span);
+    let extra = extra.or_else(|| f.generics.first().map(|param| param.span));
+    let extra = extra.or_else(|| f.test_cases.first().map(|case| case.span));
+    extra.map(|span| {
+        refused("a test that draws values takes nothing else").with_primary_label(span, instead)
+    })
+}
+
+/// `.start()`, which makes the `testing.Draw` of a test. Only a case that the
+/// compiler generated may call it.
+fn new_draw(span: Span) -> Expr {
+    let expr = |kind| Expr {
+        id: ast::NodeId::DUMMY,
+        span,
+        kind,
+    };
+    expr(ast::ExprKind::Call {
+        callee: Box::new(expr(ast::ExprKind::ImplicitMember(ast::Ident::new(
+            "start", span,
+        )))),
+        type_args: Vec::new(),
+        args: Vec::new(),
+    })
+}
+
 pub(super) fn collect_test_cases(
     ctx: &mut SemaContext,
     mid: ModuleId,
@@ -682,7 +724,14 @@ pub(super) fn collect_test_cases(
     bodies: &mut FunctionBodies<'_>,
     bag: &mut DiagnosticBag,
 ) {
-    if !f.generics.is_empty() || (f.test_cases.is_empty() && !f.params.is_empty()) {
+    let params = &ctx.funcs[&fdef].params;
+    let draw = params.iter().position(|param| ctx.is_draw(&param.ty));
+    if let Some(why) = draw_misuse(f, draw) {
+        bag.emit(why);
+        return;
+    }
+    if !f.generics.is_empty() || (f.test_cases.is_empty() && !f.params.is_empty() && draw.is_none())
+    {
         bag.emit(
             Diagnostic::error("a test requires concrete arguments for every parameter")
                 .with_code("E0238")
@@ -711,10 +760,14 @@ pub(super) fn collect_test_cases(
     // The harness calls a test directly if it has no arguments and no result.
     let only = ast::TestCase {
         name: f.name.name.clone(),
-        arguments: Vec::new(),
+        arguments: draw.map(|_| new_draw(f.name.span)).into_iter().collect(),
         span: f.name.span,
     };
-    let cases = if returns_result && f.test_cases.is_empty() {
+    let mut test_options = f.test_options.clone();
+    if draw.is_some() {
+        test_options.tries.get_or_insert(ast::USUAL_TRIES);
+    }
+    let cases = if (returns_result || draw.is_some()) && f.test_cases.is_empty() {
         std::slice::from_ref(&only)
     } else {
         &f.test_cases
@@ -792,7 +845,7 @@ pub(super) fn collect_test_cases(
             is_test: true,
             test_attr_span: f.test_attr_span,
             test_cases: Vec::new(),
-            test_options: f.test_options.clone(),
+            test_options: test_options.clone(),
             vis: ast::Visibility::Private,
             is_static: false,
             is_property: false,

@@ -195,6 +195,12 @@ impl FuncSig {
         }
     }
 
+    /// Whether the compiler generated this case of a test that draws values. The
+    /// test itself takes a parameter.
+    pub(crate) fn is_drawing_case(&self) -> bool {
+        self.is_test && self.params.is_empty() && self.test_options.tries.is_some()
+    }
+
     /// A method inherits the type parameters of its impl or trait. Getters
     /// already carry the type parameters and conditions of their type in their own signature.
     pub(crate) fn outer_generics<'a>(&self, ctx: &'a SemaContext) -> &'a [HirGenericParam] {
@@ -491,6 +497,8 @@ pub struct SemaContext {
     pub defs: HashMap<DefId, DefInfo>,
     pub modules: BTreeMap<ModuleId, ModuleScope>,
     pub module_by_name: HashMap<String, ModuleId>,
+    /// The module `testing` of the library, under each id that it has here.
+    testing_modules: HashSet<ModuleId>,
 
     pub structs: HashMap<DefId, StructInfo>,
     pub classes: HashMap<DefId, ClassInfo>,
@@ -777,6 +785,7 @@ impl SemaContext {
             defs: HashMap::new(),
             modules: BTreeMap::new(),
             module_by_name: loaded.module_by_name.clone(),
+            testing_modules: HashSet::new(),
             structs: HashMap::new(),
             classes: HashMap::new(),
             enums: HashMap::new(),
@@ -906,6 +915,7 @@ impl SemaContext {
             }
             if lm.trusted_toolchain.contains(&ModuleId::STD_TESTING) {
                 ctx.seed_test_cleanup(mid);
+                ctx.testing_modules.insert(mid);
             }
             if lm.trusted_toolchain.contains(&ModuleId::STD_RANGES) {
                 ctx.seed_range_positions(mid);
@@ -926,6 +936,12 @@ impl SemaContext {
         let id = TypeParamId::new(self.next_type_param);
         self.next_type_param += 1;
         id
+    }
+
+    /// Whether this is `testing.Draw`, which only a test can take.
+    pub(crate) fn is_draw(&self, ty: &Ty) -> bool {
+        let def = ty.nominal_def().and_then(|id| self.defs.get(&id));
+        def.is_some_and(|def| def.name == "Draw" && self.testing_modules.contains(&def.module_id))
     }
 
     /// Human-readable name of a [`DefId`].

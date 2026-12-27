@@ -418,4 +418,7 @@ pub enum CheckKind {
     /// The call that the compiler makes of a test returning a `Result`. It
     /// expects `.ok`, and the source text names the test.
     TestCall,
+    /// A call that gets the `testing.Draw` of the test. The compiler adds this.
+    /// It gives back the value of the call, and tells the report about it.
+    Drawn,
 }

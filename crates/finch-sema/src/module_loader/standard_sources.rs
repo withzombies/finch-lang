@@ -263,6 +263,8 @@ standard_modules! {
         "testing/testing_tests",
         "testing/answers",
         "testing/answers_tests",
+        "testing/draw",
+        "testing/draw_tests",
         "testing/in_place",
         "testing/in_place_tests",
     ],

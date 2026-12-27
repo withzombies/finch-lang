@@ -1,0 +1,44 @@
+// What the values of a `Draw` promise. How a failure becomes smaller is checked from
+// outside, in `crates/finchc/tests/property_tests.rs`.
+
+struct Span: Equatable, Debug { let first: Int; let last: Int }
+
+class Cleaned { let times: Atomic<Int> = Atomic(0) }
+
+func someSpan(_ draw: Draw) -> Span {
+    let first = draw.int(in: 0...100)
+    return Span(first: first, last: first + draw.int(in: 0...100))
+}
+
+@Test
+func valuesKeepTheirLimits(_ draw: Draw) {
+    #expect((-3...12).contains(draw.int(in: -3...12)))
+    #expect(draw.int(in: 7...7) == 7)
+    let part = draw.float(in: -0.5...2.0)
+    #expect(part >= -0.5 && part <= 2.0)
+    #expect(draw.text(upTo: 9).count <= 9)
+    #expect(draw.text(upTo: 3, of: ["a", ".."]).count <= 6)
+    #expect(draw.bytes(upTo: 5).count <= 5)
+    #expect(["wren", "robin"].contains(draw.pick(["wren", "robin"])))
+    #expect(draw.list(upTo: 4) { draw.bool() }.count <= 4)
+    let span = someSpan(draw)
+    #expect(span.first <= span.last)
+    var rounds = 0
+    for round in draw.steps(upTo: 6) { #expect(round == rounds); rounds += 1 }
+    #expect(rounds <= 6 && draw.list(upTo: 0) { 1 } == [])
+}
+
+@Test(tries: 5)
+func aTryCanWorkWithTasksAndClean(_ draw: Draw) {
+    let numbers = draw.list(upTo: 9) { draw.int(in: 0...9) }
+    let cleaned = Cleaned()
+    afterwards { #expect(cleaned.times.add(1) == 1) }
+    #expect(numbers.parMapOrdered(limit: 4) { n in n + 1 } == numbers.map { n in n + 1 })
+}
+
+@Test
+func aTryCanBeLeftOut(_ draw: Draw) -> Result<Void, String> {
+    let number = draw.int(in: 0...1)
+    if number == 1 { skip("needs zero") }
+    return if number == 0 { .ok(()) } else { .err("not reached") }
+}

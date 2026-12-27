@@ -99,6 +99,84 @@ fn all_nominal_types_reject_duplicate_getters_and_stored_properties() {
     }
 }
 
+/// Errors are at `at`, a part of the source.
+#[test]
+fn a_test_that_draws_values_takes_nothing_else() {
+    let source = "import testing\n\
+        @Test func t(_ draw: testing.Draw) { helper(draw, 1) }\n\
+        @Test(tries: 20, limit: .seconds(5)) func u(_ d: testing.Draw) -> Result<Void, String> { .ok(()) }\n\
+        func helper(_ draw: testing.Draw, _ size: Int) { print(draw.int(in: 0...size)) }";
+    let output = check_source("draws.finch", source);
+    assert!(output.is_ok(), "{:?}", output.diagnostics.diagnostics());
+    let cases = output.package.test_cases();
+    let tries: Vec<_> = cases.iter().map(|case| case.options.tries).collect();
+    assert_eq!(tries, [Some(1000), Some(20)]);
+
+    let with_more = "a test that draws values takes nothing else";
+    let without = "only a test that draws values has `tries:`";
+    for (test, at, message) in [
+        (
+            "@Test func t(_ d: testing.Draw, _ n: Int) {}",
+            "_ n: Int",
+            with_more,
+        ),
+        (
+            "@Test func t(_ n: Int, _ d: testing.Draw) {}",
+            "_ n: Int",
+            with_more,
+        ),
+        (
+            "@Test func t(_ d: testing.Draw, _ e: testing.Draw) {}",
+            "_ e: testing.Draw",
+            with_more,
+        ),
+        (
+            "@Test(arguments: 1...2) func t(_ d: testing.Draw) {}",
+            "1...2",
+            with_more,
+        ),
+        ("@Test func t<T>(_ d: testing.Draw) {}", "T>", with_more),
+        ("@Test(tries: 20) func t() {}", "@Test(tries: 20)", without),
+        (
+            "@Test(arguments: [1], tries: 20) func t(_ n: Int) {}",
+            "@Test(arguments",
+            without,
+        ),
+    ] {
+        let source = format!("import testing\n{test}");
+        let output = check_source("draws.finch", source.clone());
+        let errors = output.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{test}: {errors:?}");
+        assert_eq!(errors[0].code.map(|c| c.as_str()), Some("E0237"));
+        assert_eq!(errors[0].message, message);
+        let start = errors[0].labels[0].span.start.to_usize();
+        assert!(
+            source[start..].starts_with(at),
+            "{test}: {}",
+            &source[start..]
+        );
+    }
+    // Only the compiler makes a `Draw`, and only for a test.
+    for body in [
+        "let d: testing.Draw = .start()",
+        "let d = testing.Draw.start()",
+        "let d = testing.Draw(lists: 0)",
+    ] {
+        let source = format!("import testing\n@Test func t() {{ {body} }}");
+        assert!(!check_source("draws.finch", source).is_ok(), "{body}");
+    }
+    // Its own type of that name is not special.
+    let source = "class Draw { let n: Int }\n@Test func t(_ draw: Draw) {}";
+    let output = check_source("draws.finch", source);
+    let codes: Vec<_> = output
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .filter_map(|d| d.code)
+        .collect();
+    assert!(!codes.is_empty() && codes.iter().all(|code| code.as_str() != "E0237"));
+}
+
 #[test]
 fn a_test_returns_nothing_or_a_result_without_a_value() {
     for signature in [
