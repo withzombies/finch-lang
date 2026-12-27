@@ -12,30 +12,23 @@
 //! 6. `runtime_locator` + `finch-bindgen::build_generated_wrapper_staticlib` ->
 //!    `finch_codegen::link_objects`.
 
-use core::fmt::{self, Write as _};
+use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use finch_abi::SupportedTarget;
 use finch_bindgen::BindgenError;
-use finch_codegen::{
-    CodegenError, LinkError, LinkOptions, LinkedExecutable, compile_verified, link_objects,
-};
+use finch_codegen::{CodegenError, LinkError, LinkOptions, LinkedExecutable, link_objects};
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
 use finch_lint::{LintConfig, analyze_modules, fixes::FixPlan};
-use finch_mir::format_module;
 use finch_sema::{
-    ImportGraph, PackageInput, SemaConfig, SemaOutput, TypedPackage, check_loaded_package_for,
-    check_package_for, target_env_for,
+    ImportGraph, PackageInput, SemaConfig, SemaOutput, check_loaded_package_for, check_package_for,
 };
-use finch_syntax::parse_with_target;
 
-use crate::backend::{LoweredProgram, LoweringError, Product};
-use crate::cli::{
-    BuildArgs, CheckArgs, CliError, CompileOptions, DumpArgs, DumpStage, LintArgs, RunArgs,
-    TestArgs,
-};
+use crate::backend::{LoweringError, Product};
+use crate::cli::{BuildArgs, CheckArgs, CliError, CompileOptions, LintArgs, RunArgs, TestArgs};
+pub use crate::dump::{dump, dump_ast, dump_clif, dump_hir, dump_mir};
 use crate::live::ScopedDir;
 use crate::native_libraries::NativeLibraries;
 use crate::project::{
@@ -189,7 +182,11 @@ pub fn check(args: &CheckArgs) -> Result<CheckOutcome, DriverError> {
     check_path(args.path.as_deref(), args.target.as_deref())
 }
 
-fn check_path(path: Option<&Path>, target: Option<&str>) -> Result<CheckOutcome, DriverError> {
+/// Check the file or package at `path`, or the current directory.
+pub(crate) fn check_path(
+    path: Option<&Path>,
+    target: Option<&str>,
+) -> Result<CheckOutcome, DriverError> {
     let project = load_project(path, target)?;
     // A direct file check includes the file's inline examples and tests.
     let graph = if project.kind == ProjectKind::SingleFile {
@@ -495,81 +492,6 @@ pub fn link(objects: &[&[u8]], options: &LinkOptions) -> Result<LinkedExecutable
     Ok(link_objects(objects, options, work.path())?)
 }
 
-/// Returns what `finchc dump-ast`, `dump-hir`, `dump-mir` or `dump-clif` prints.
-pub fn dump(stage: DumpStage, args: &DumpArgs) -> Result<String, DriverError> {
-    match stage {
-        DumpStage::Ast => dump_ast(args),
-        DumpStage::Hir => dump_hir(args),
-        DumpStage::Mir => dump_mir(args),
-        DumpStage::Clif => dump_clif(args),
-    }
-}
-
-/// Parses all source files in `args.path` and returns a deterministic AST dump
-/// (`finchc dump-ast <path>`).
-pub fn dump_ast(args: &DumpArgs) -> Result<String, DriverError> {
-    let project = load_project(Some(&args.path), args.target.as_deref())?;
-    let target_env = target_env_for(project.target);
-    let mut source_map = SourceMap::new();
-    let mut bag = DiagnosticBag::new();
-    let mut out = String::new();
-
-    for module in &project.package_input.modules {
-        let _ = writeln!(out, "// === module {} ===", module.name);
-        for (file_name, source) in &module.files {
-            let file_id = source_map.add_file(file_name.clone(), source.clone());
-            let ast = parse_with_target(file_id, source, target_env, &mut bag);
-            let _ = writeln!(out, "// file: {file_name}");
-            let _ = writeln!(out, "{ast:#?}");
-        }
-    }
-
-    if bag.has_errors() {
-        bag.sort_deterministic();
-        return Err(DriverError::Diagnostics {
-            source_map,
-            diagnostics: bag,
-        });
-    }
-
-    Ok(out)
-}
-
-/// Runs semantic checking on `args.path` and returns a deterministic typed HIR
-/// dump (`finchc dump-hir <path>`).
-pub fn dump_hir(args: &DumpArgs) -> Result<String, DriverError> {
-    let checked = check_path(Some(&args.path), args.target.as_deref())?;
-    Ok(format_typed_package_hir(&checked.sema.package))
-}
-
-fn lower_for_dump(args: &DumpArgs) -> Result<LoweredProgram, DriverError> {
-    let checked = check_path(Some(&args.path), args.target.as_deref())?;
-    // Dumps also accept a library fragment without a main declaration.
-    let package = &checked.sema.package;
-    let product = if package
-        .modules
-        .get(&package.root_module)
-        .is_some_and(|m| m.functions.iter().any(|f| f.name == "main"))
-    {
-        Product::Binary
-    } else {
-        Product::Library
-    };
-    Ok(product.lower(checked.sema, checked.target, args.release)?)
-}
-
-/// Pretty-print the same verified MIR used by native builds.
-pub fn dump_mir(args: &DumpArgs) -> Result<String, DriverError> {
-    Ok(format_module(lower_for_dump(args)?.mir.as_module()))
-}
-
-/// Emit verified Cranelift IR for `finchc dump-clif`.
-pub fn dump_clif(args: &DumpArgs) -> Result<String, DriverError> {
-    let program = lower_for_dump(args)?;
-    let compiled = compile_verified(&program.mir, &program.options.with_capture_clif(true))?;
-    Ok(compiled.clif_ir.unwrap_or_default())
-}
-
 /// Check every module of a loaded project, its path dependencies included.
 pub(crate) fn check_loaded_project(
     project: &LoadedProject,
@@ -601,165 +523,6 @@ fn keep_object_path(output_path: &Path) -> PathBuf {
     let mut os = output_path.as_os_str().to_os_string();
     os.push(".o");
     PathBuf::from(os)
-}
-
-/// Formats a deterministic, human-readable HIR dump of a [`TypedPackage`].
-pub fn format_typed_package_hir(pkg: &TypedPackage) -> String {
-    let mut out = String::new();
-    let _ = writeln!(out, "package {} ({})", pkg.package_name, pkg.package_id);
-
-    for hmod in pkg.modules.values() {
-        let _ = writeln!(out, "\nmodule {} ({}) {{", hmod.name, hmod.id);
-
-        for s in &hmod.structs {
-            let vis = if s.vis.is_pub() { "pub " } else { "" };
-            let facts = pkg.type_facts.get(&s.def_id);
-            let send_tag = if facts.is_some_and(|f| f.is_send) {
-                " [Send]"
-            } else {
-                ""
-            };
-            let _ = writeln!(out, "  {vis}struct {} ({}){send_tag} {{", s.name, s.def_id);
-            for f in &s.fields {
-                let fvis = if f.vis.is_pub() { "pub " } else { "" };
-                let kw = if f.is_var { "var" } else { "let" };
-                let _ = writeln!(out, "    {fvis}{kw} {}: {}", f.name, pkg.display_ty(&f.ty));
-            }
-            let _ = writeln!(out, "  }}");
-        }
-
-        for c in &hmod.classes {
-            let vis = if c.vis.is_pub() { "pub " } else { "" };
-            let _ = writeln!(out, "  {vis}class {} ({}) {{", c.name, c.def_id);
-            for f in &c.fields {
-                let fvis = if f.vis.is_pub() { "pub " } else { "" };
-                let kw = if f.is_weak {
-                    "weak var"
-                } else if f.is_var {
-                    "var"
-                } else {
-                    "let"
-                };
-                let _ = writeln!(out, "    {fvis}{kw} {}: {}", f.name, pkg.display_ty(&f.ty));
-            }
-            let _ = writeln!(out, "  }}");
-        }
-
-        for e in &hmod.enums {
-            let vis = if e.vis.is_pub() { "pub " } else { "" };
-            let _ = writeln!(out, "  {vis}enum {} ({}) {{", e.name, e.def_id);
-            for case in &e.cases {
-                if case.payload.is_empty() {
-                    let _ = writeln!(out, "    case {} // tag {}", case.name, case.tag);
-                } else {
-                    let values = case.payload.iter().enumerate();
-                    let tys: Vec<String> = values
-                        .map(|(i, ty)| {
-                            let default = case.default_at(i).map_or("", |_| " = ...");
-                            format!("{}{default}", pkg.display_ty(ty))
-                        })
-                        .collect();
-                    let _ = writeln!(
-                        out,
-                        "    case {}({}) // tag {}",
-                        case.name,
-                        tys.join(", "),
-                        case.tag
-                    );
-                }
-            }
-            let _ = writeln!(out, "  }}");
-        }
-
-        for tr in &hmod.traits {
-            let vis = if tr.vis.is_pub() { "pub " } else { "" };
-            let _ = writeln!(out, "  {vis}trait {} ({}) {{", tr.name, tr.def_id);
-            for a in &tr.assoc_types {
-                let _ = writeln!(out, "    associatedtype {}", a.name);
-            }
-            for m in &tr.methods {
-                format_hir_func(&mut out, pkg, m, "    ");
-            }
-            let _ = writeln!(out, "  }}");
-        }
-
-        for imp in &hmod.impls {
-            let syn_tag = if imp.is_synthesized {
-                " /* synthesized */"
-            } else {
-                ""
-            };
-            match imp.trait_def {
-                Some(tdef) => {
-                    let _ = writeln!(
-                        out,
-                        "  impl {} for {}{syn_tag} {{",
-                        pkg.def_name(tdef),
-                        pkg.display_ty(&imp.target_ty)
-                    );
-                }
-                None => {
-                    let _ = writeln!(out, "  impl {}{syn_tag} {{", pkg.display_ty(&imp.target_ty));
-                }
-            }
-            for m in &imp.methods {
-                format_hir_func(&mut out, pkg, m, "    ");
-            }
-            let _ = writeln!(out, "  }}");
-        }
-
-        for f in &hmod.functions {
-            format_hir_func(&mut out, pkg, f, "  ");
-        }
-
-        let _ = writeln!(out, "}}");
-    }
-
-    out
-}
-
-fn format_hir_func(
-    out: &mut String,
-    pkg: &TypedPackage,
-    f: &finch_sema::HirFunction,
-    indent: &str,
-) {
-    let vis = if f.vis.is_pub() { "pub " } else { "" };
-    let test_attr = if f.is_test { "@Test " } else { "" };
-    let static_kw = if f.is_static { "static " } else { "" };
-    let params: Vec<String> = f
-        .params
-        .iter()
-        .map(|p| {
-            let label = match &p.ext_label {
-                None => format!("_ {}", p.int_name),
-                Some(l) if l == &p.int_name => l.clone(),
-                Some(l) => format!("{l} {}", p.int_name),
-            };
-            let requirement = if p.is_sending {
-                " /* caller moves */"
-            } else {
-                ""
-            };
-            format!("{label}: {}{requirement}", pkg.display_ty(&p.ty))
-        })
-        .collect();
-    let _ = writeln!(
-        out,
-        "{indent}{test_attr}{vis}{static_kw}func {}({}) -> {} // {}",
-        f.name,
-        params.join(", "),
-        pkg.display_ty(&f.ret_ty),
-        f.def_id
-    );
-    if let Some(body) = &f.body {
-        let _ = writeln!(
-            out,
-            "{indent}  // locals: {}, stmts: {}",
-            f.locals.len(),
-            body.stmts.len()
-        );
-    }
 }
 
 #[cfg(test)]

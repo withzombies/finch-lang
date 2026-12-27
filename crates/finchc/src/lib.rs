@@ -22,6 +22,7 @@ pub mod backend;
 pub mod cli;
 pub mod doctest;
 pub mod driver;
+mod dump;
 pub mod fsutil;
 pub mod hash_seed;
 pub mod interpret;
@@ -47,7 +48,7 @@ pub use doctest::{
 };
 pub use driver::{
     BuildOutcome, CheckOutcome, DriverError, LintOutcome, build, check, dump, dump_ast, dump_clif,
-    dump_hir, dump_mir, format_typed_package_hir, lint, run_interactive, test_interactive,
+    dump_hir, dump_mir, lint, run_interactive, test_interactive,
 };
 pub use finch_abi::SupportedTarget;
 pub use finch_bindgen::ResolvedRustDep;
