@@ -5,13 +5,17 @@ import testing
 func stepped<T>(_ deque: Deque<T>, _ items: [T], _ dice: Dice, _ make: (Int) -> T) -> (Deque<T>, [T]) {
     let value = make(dice.roll(50))
     let at = dice.roll(items.count.max(1))
-    return match dice.roll(12) {
+    let cut = dice.roll(4)
+    let end = (items.count - dice.roll(4)).max(cut)
+    return match dice.roll(14) {
         case 0 | 1 | 2 => (deque.appending(value), items.appending(value))
         case 3 | 4 => (deque.prepending(value), items.inserting(value, at: 0))
         case 5 | 6 => (deque.removingFirst(), items.removingFirst())
         case 7 => (deque.removingLast(), items.removingLast())
         case 8 => (deque.inserting(value, at: at), items.inserting(value, at: at))
         case 9 => (deque + deque.prefix(3), items + items.prefix(3))
+        case 11 => (deque.dropFirst(cut), items.dropFirst(cut))
+        case 12 if end <= items.count => (deque.slice(cut..<end), items.slice(cut..<end))
         case _ if items.isEmpty => (deque.appending(contentsOf: [value]), [value])
         case 10 => (deque.removing(at: at), items.removing(at: at))
         case _ => (deque.replacing(at: at, with: value), items.replacing(at: at, with: value))
@@ -167,4 +171,25 @@ func eachTokenOfADequeEndsOnce() {
     #expect(ended.count.read() == 70)
     while !line.isEmpty { line = line.removingFirst() }
     #expect(ended.count.read() == 201)
+}
+
+@Test
+func leavingOutAFewItemsKeepsTheRing() {
+    let line = Deque<Int>.from(items: (0..<100).stream().toArray())
+    #expect(line.start == 0)
+    // A new deque would start at the first place again.
+    #expect(line.dropFirst(3).start == 3)
+    #expect(line.suffix(90).start == 10)
+    #expect(line.slice(1..<99).start == 1)
+    for rest in [line.dropFirst(3), line.dropLast(3), line.prefix(97), line.slice(2..<99)] {
+        #expect(rest.slots.count == line.slots.count)
+        // The places that are left out hold nothing.
+        #expect(rest.slots.filter { slot in slot != nil }.count == rest.count)
+    }
+    #expect(line.toArray() == (0..<100).stream().toArray())
+    // A small part does not hold on to a large ring, even if it got small step by step.
+    #expect(line.prefix(3).slots.count < 10)
+    var rest = line
+    while rest.count > 3 { rest = rest.dropFirst() }
+    #expect(rest.toArray() == [97, 98, 99] && rest.slots.count < 20)
 }

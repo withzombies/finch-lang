@@ -14,10 +14,16 @@
 // ```
 
 impl<T> Deque<T> {
-    /// The items at the places in `range`. Traps if it goes beyond the deque.
+    /// The items at the places in `range`. Traps if it goes beyond the deque. Only what is
+    /// left out costs time if that is the smaller part and nobody else has the deque.
     pub func slice(_ range: Range<Int>) -> Deque<T> {
         precondition(range.lowerBound >= 0 && range.lowerBound <= range.upperBound)
         precondition(range.upperBound <= self.count)
+        let kept = range.upperBound - range.lowerBound
+        // A ring that is mostly empty gives its memory back.
+        if kept >= self.size - kept && kept >= self.slots.count / 4 {
+            return self.keeping(from: range.lowerBound, count: kept)
+        }
         var items = Deque<T>()
         for index in range { items = items.appending(self.item(at: index)) }
         return items

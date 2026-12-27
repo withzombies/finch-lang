@@ -397,6 +397,7 @@ It has the methods of arrays, and these are its own or differ:
 | `[1, 2]`, `Deque<T>()`, `Deque<T>.from(items:)` | A literal where the type is written, an empty deque, or one with the items of an array. |
 | `prepending(_:)` | Adds an item at the front. |
 | `removingFirst()`, `removingLast()` | An empty deque stays empty, as an array does. |
+| `dropFirst(_:)`, `dropLast(_:)`, `prefix(_:)`, `suffix(_:)`, `slice(_:)` | Remove in place too. Leaving out one item of a million costs as much as leaving out one of ten. |
 | `line[i]`, `get(_:)` | The item at an index. The brackets trap if there is none, and `get` gives `nil`. |
 | `line[i] = x`, `updating(at:_:)` | Replaces an item, or makes it from the old one with a closure. |
 | `inserting(_:at:)`, `removing(at:)` | Move the items on the shorter side. |

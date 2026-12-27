@@ -197,6 +197,15 @@ impl<T> Deque<T> {
             slots: self.slots.replacing(at: at, with: .some(item)), start: at, size: self.size + 1)
     }
 
+    // Empties the places before `first` and those after the next `kept` items.
+    func keeping(from first: Int, count kept: Int) -> Deque<T> {
+        let start = self.start
+        var slots = self.slots
+        for index in 0..<first { slots[wrapped(start + index, slots.count)] = nil }
+        for index in first + kept..<self.size { slots[wrapped(start + index, slots.count)] = nil }
+        return self.copy(slots: slots, start: wrapped(start + first, slots.count), size: kept)
+    }
+
     // Moves one item. Those between the two places move by one towards where it was.
     func moving(from: Int, to: Int) -> Deque<T> {
         let start = self.start

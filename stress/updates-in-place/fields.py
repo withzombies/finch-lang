@@ -33,7 +33,7 @@ KINDS = {
     "array": ("[T]", "[]", "X = X.appending(V)", {"append": "X = X.appending(V)", "+=": "X += [V]", "element": "X[i % 9] = V", "remove": "X = X.appending(V).removingLast()"}),
     "dictionary": ("[Int: T]", "[:]", "X[i] = V", {"entry": "X[i] = V", "old entry": "X[i % 9] = V", "remove": "X[i] = V\n X = X.removing(i)"}),
     "lists": ("[Int: [T]]", "[:]", "X[1] = (X[1] ?? []) + [V]", {"grow": "X[1] = (X[1] ?? []) + [V]", "updating": "X = X.updating(1) { v in (v ?? []).appending(V) }"}),
-    "Deque": ("collections.Deque<T>", "collections.Deque()", "X = X.appending(V)", {"append": "X = X.appending(V)", "queue": "X = X.appending(V)\n X = X.removingFirst()", "chain": "X = X.appending(V).removingFirst()", "element": "X[i % 9] = V", "+=": "X += [V]"}),
+    "Deque": ("collections.Deque<T>", "collections.Deque()", "X = X.appending(V)", {"append": "X = X.appending(V)", "queue": "X = X.appending(V)\n X = X.removingFirst()", "chain": "X = X.appending(V).removingFirst()", "drop": "X = X.appending(V)\n X = X.dropFirst(1)", "element": "X[i % 9] = V", "+=": "X += [V]"}),
     "OrderedDict": ("collections.OrderedDict<Int, T>", "collections.OrderedDict()", "X[i] = V", {"entry": "X[i] = V", "old entry": "X[i % 9] = V", "inserting": "X = X.inserting(V, forKey: i)", "remove": "X[i] = V\n X = X.removing(i)"}),
     "OrderedDict lists": ("collections.OrderedDict<Int, [T]>", "collections.OrderedDict()", "X[1] = (X[1] ?? []) + [V]", {"grow": "X[1] = (X[1] ?? []) + [V]", "updating": "X = X.updating(1) { v in (v ?? []).appending(V) }"}),
     "OrderedSet": ("collections.OrderedSet<Int>", "collections.OrderedSet()", "X = X.inserting(i)", {"insert": "X = X.inserting(i)", "remove": "X = X.inserting(i).removing(i)"}),
