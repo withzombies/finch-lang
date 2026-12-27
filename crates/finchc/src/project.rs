@@ -14,9 +14,11 @@ use finch_bindgen::{
 };
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, PackageInput, load_directory_input,
+    source_root_of,
 };
 
 use crate::cache::DEFAULT_CACHE_DIR_NAME;
+use crate::scaffold::package_name_for;
 
 /// Mode under which a Finch input was loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +67,28 @@ pub struct LoadedProject {
 }
 
 impl LoadedProject {
+    /// A project of one package: a single file or a directory without a manifest.
+    fn without_dependencies(
+        kind: ProjectKind,
+        target: SupportedTarget,
+        default_binary_name: String,
+        default_output_dir: PathBuf,
+        cache_dir: Option<PathBuf>,
+        package_input: PackageInput,
+    ) -> Self {
+        Self {
+            kind,
+            target,
+            default_binary_name,
+            default_output_dir,
+            cache_dir,
+            package_input,
+            finch_deps: Vec::new(),
+            rust_deps: Vec::new(),
+            external_fingerprints: BTreeMap::new(),
+        }
+    }
+
     /// Returns the default executable output path when `-o` is omitted.
     pub fn default_output_path(&self) -> PathBuf {
         self.default_output_dir.join(&self.default_binary_name)
@@ -196,9 +220,11 @@ pub fn load_project_for(
     graph: ImportGraph,
 ) -> Result<LoadedProject, ProjectError> {
     // Reject unsupported explicit targets upfront before touching any files.
-    if let Some(triple) = explicit_target {
-        let _ = validate_target(Some(triple))?;
-    }
+    // The host is checked only where no manifest can name the target.
+    let explicit = explicit_target
+        .map(|triple| validate_target(Some(triple)))
+        .transpose()?;
+    let target = || explicit.map_or_else(|| validate_target(None), Ok);
 
     let resolved_path = match input_path {
         Some(p) => p.to_path_buf(),
@@ -221,15 +247,11 @@ pub fn load_project_for(
 
     if resolved_path.is_file() {
         if resolved_path.file_name().and_then(|s| s.to_str()) == Some("finch.toml") {
-            let manifest_dir = resolved_path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf();
-            return load_manifest_project(&manifest_dir, &resolved_path, explicit_target, graph);
+            let manifest_dir = parent_or_dot(&resolved_path);
+            return load_manifest_project(manifest_dir, &resolved_path, explicit_target, graph);
         }
         if resolved_path.extension().and_then(|s| s.to_str()) == Some("finch") {
-            return load_single_file_project(&resolved_path, explicit_target);
+            return load_single_file_project(&resolved_path, target()?);
         }
         return Err(ProjectError::UnsupportedFileExtension {
             path: resolved_path,
@@ -241,15 +263,14 @@ pub fn load_project_for(
     if manifest_path.is_file() {
         load_manifest_project(&resolved_path, &manifest_path, explicit_target, graph)
     } else {
-        load_bare_directory_project(&resolved_path, explicit_target)
+        load_bare_directory_project(&resolved_path, target()?)
     }
 }
 
 fn load_single_file_project(
     file_path: &Path,
-    explicit_target: Option<&str>,
+    target: SupportedTarget,
 ) -> Result<LoadedProject, ProjectError> {
-    let target = validate_target(explicit_target)?;
     let source = fs::read_to_string(file_path).map_err(ProjectError::io(file_path))?;
 
     let stem = file_path
@@ -260,40 +281,30 @@ fn load_single_file_project(
         .to_string();
 
     let package_input = PackageInput::single_file(file_path.display().to_string(), source);
-    let default_output_dir = std::env::current_dir().unwrap_or_else(|_| {
-        file_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf()
-    });
+    let default_output_dir =
+        std::env::current_dir().unwrap_or_else(|_| parent_or_dot(file_path).to_path_buf());
 
-    Ok(LoadedProject {
-        kind: ProjectKind::SingleFile {
+    Ok(LoadedProject::without_dependencies(
+        ProjectKind::SingleFile {
             file_path: file_path.to_path_buf(),
         },
         target,
-        default_binary_name: stem,
+        stem,
         default_output_dir,
-        cache_dir: None,
+        None,
         package_input,
-        finch_deps: Vec::new(),
-        rust_deps: Vec::new(),
-        external_fingerprints: BTreeMap::new(),
-    })
+    ))
 }
 
 fn load_bare_directory_project(
     root_dir: &Path,
-    explicit_target: Option<&str>,
+    target: SupportedTarget,
 ) -> Result<LoadedProject, ProjectError> {
-    let target = validate_target(explicit_target)?;
     let pkg_name = root_dir
         .file_name()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
-        .map(sanitize_ident)
-        .unwrap_or_else(|| "main".to_string());
+        .map_or_else(|| "main".to_string(), |_| package_name_for(root_dir, false));
 
     let src_root = source_root_of(root_dir);
 
@@ -303,19 +314,16 @@ fn load_bare_directory_project(
         return Err(ProjectError::NoSourceFiles { root: src_root });
     }
 
-    Ok(LoadedProject {
-        kind: ProjectKind::Directory {
+    Ok(LoadedProject::without_dependencies(
+        ProjectKind::Directory {
             root_dir: root_dir.to_path_buf(),
         },
         target,
-        default_binary_name: pkg_name,
-        default_output_dir: root_dir.join("target"),
-        cache_dir: Some(root_dir.join(DEFAULT_CACHE_DIR_NAME)),
+        pkg_name,
+        root_dir.join("target"),
+        Some(root_dir.join(DEFAULT_CACHE_DIR_NAME)),
         package_input,
-        finch_deps: Vec::new(),
-        rust_deps: Vec::new(),
-        external_fingerprints: BTreeMap::new(),
-    })
+    ))
 }
 
 fn load_manifest_project(
@@ -550,33 +558,11 @@ fn resolve_finch_dependencies(
     Ok(())
 }
 
-fn sanitize_ident(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for (idx, ch) in raw.chars().enumerate() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            if idx == 0 && !ch.is_ascii_alphabetic() && ch != '_' {
-                out.push('_');
-            }
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        "main".to_string()
-    } else {
-        out
-    }
-}
-
-/// The sources of a package stand in `src`, or beside the manifest without it.
-fn source_root_of(package_dir: &Path) -> PathBuf {
-    let src = package_dir.join("src");
-    if src.is_dir() {
-        src
-    } else {
-        package_dir.to_path_buf()
-    }
+/// The directory of `path`, or `.` for a bare file name.
+pub(crate) fn parent_or_dot(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 #[cfg(test)]
@@ -608,6 +594,26 @@ mod tests {
             },
         );
         assert!(out.is_ok(), "{:#?}", out.diagnostics.diagnostics());
+    }
+
+    #[test]
+    fn names_a_bare_directory_package_after_its_folder() {
+        let tmp = TempDir::new().expect("tempdir");
+        for (folder, name) in [
+            ("9-lives", "_9_lives"),
+            ("my.app", "my_app"),
+            ("tool", "tool"),
+        ] {
+            let dir = tmp.path().join(folder);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(dir.join("src/main.finch"), "func main() { print(1) }\n").unwrap();
+
+            let proj = load_project(Some(&dir), Some("aarch64-apple-darwin")).expect("load dir");
+            assert_eq!(proj.default_binary_name, name);
+            assert_eq!(proj.package_input.package_name, name);
+            assert_eq!(proj.default_output_dir, dir.join("target"));
+            assert!(proj.finch_deps.is_empty() && proj.rust_deps.is_empty());
+        }
     }
 
     #[test]

@@ -602,10 +602,7 @@ fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
 /// and `fs::rename`, preventing concurrent compiler runs from observing partial
 /// or truncated `.meta.json` / `.inputs.json` files.
 fn write_cache_file_atomic(path: &Path, contents: &[u8]) -> Result<(), CacheError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = crate::project::parent_or_dot(path);
     fs::create_dir_all(parent).map_err(CacheError::io(parent))?;
 
     let tmp_path = parent.join(crate::driver::unique_name(".finch-meta-tmp"));

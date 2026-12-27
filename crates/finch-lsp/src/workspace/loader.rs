@@ -21,7 +21,7 @@ use finch_bindgen::{
 use finch_diagnostics::Diagnostic;
 use finch_sema::{
     ExternalModuleSummary, ModuleInput, PackageInput, PackedModule, child_module_name,
-    module_loader,
+    module_loader, source_root_of,
 };
 
 use super::discovery::{dir_has_package_boundary_manifest, is_ignored_module_subdir_name};
@@ -835,12 +835,8 @@ fn load_local_dependencies(
         }
 
         let dep_manifest_path = canon_dep.join("finch.toml");
-        let dep_has_src = canon_dep.join("src").is_dir();
-        let dep_src = if dep_has_src {
-            canon_dep.join("src")
-        } else {
-            canon_dep.clone()
-        };
+        let dep_src = source_root_of(&canon_dep);
+        let dep_has_src = dep_src != canon_dep;
 
         let key = DepModulesCacheKey {
             dep_dir: canon_dep.clone(),
@@ -1134,14 +1130,27 @@ pub(super) fn load_bounded_directory_input(
     skip_root_bin_dir: bool,
 ) -> PackageInput {
     let mut modules = Vec::new();
-    let mut visited_dirs = 0usize;
-    let _ = collect_bounded_dir_modules(
+    walk_bounded_module_dirs(
         root_dir,
         package_name,
-        0,
         skip_root_bin_dir,
-        &mut visited_dirs,
-        &mut modules,
+        &mut |mod_name, entries| {
+            let files: Vec<_> = entries
+                .iter()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    let content = fs::read_to_string(&path).ok()?;
+                    Some((path.display().to_string(), content))
+                })
+                .collect();
+            if !files.is_empty() {
+                modules.push(ModuleInput {
+                    name: mod_name.to_string(),
+                    package_name: None,
+                    files,
+                });
+            }
+        },
     );
     PackageInput {
         package_name: package_name.to_string(),
@@ -1152,97 +1161,66 @@ pub(super) fn load_bounded_directory_input(
     }
 }
 
-fn collect_bounded_dir_modules(
+/// Collects `(path, mtime, len)` metadata stamps for all `.finch` files under `root_dir`
+/// in the directories that [`load_bounded_directory_input`] reads, without
+/// reading file contents from disk.
+fn collect_bounded_finch_stamps(root_dir: &Path, skip_root_bin_dir: bool) -> Vec<FileStamp> {
+    let mut stamps = Vec::new();
+    walk_bounded_module_dirs(root_dir, "", skip_root_bin_dir, &mut |_, entries| {
+        for entry in entries {
+            if let Ok(meta) = entry.metadata() {
+                stamps.push(FileStamp {
+                    path: entry.path(),
+                    modified: meta.modified().ok(),
+                    len: meta.len(),
+                });
+            }
+        }
+    });
+    stamps
+}
+
+/// Visits each directory of the bounded walk, parent before children and
+/// names in order, with the name of its module and its `.finch` files. An
+/// unreadable directory is left out.
+fn walk_bounded_module_dirs(
+    root_dir: &Path,
+    root_module: &str,
+    skip_root_bin_dir: bool,
+    visit: &mut dyn FnMut(&str, &[fs::DirEntry]),
+) {
+    let mut visited_dirs = 0usize;
+    walk_bounded_module_dir(
+        root_dir,
+        root_module,
+        0,
+        skip_root_bin_dir,
+        &mut visited_dirs,
+        visit,
+    );
+}
+
+fn walk_bounded_module_dir(
     dir: &Path,
     mod_name: &str,
     depth: usize,
     skip_root_bin_dir: bool,
     visited_dirs: &mut usize,
-    out: &mut Vec<ModuleInput>,
-) -> std::io::Result<()> {
+    visit: &mut dyn FnMut(&str, &[fs::DirEntry]),
+) {
     if depth > MAX_BOUNDED_MODULE_DEPTH || *visited_dirs >= MAX_BOUNDED_MODULE_DIRS {
-        return Ok(());
+        return;
     }
     *visited_dirs += 1;
 
-    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|e| e.file_name());
+    let Ok(mut entries) =
+        fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+    else {
+        return;
+    };
+    entries.sort_by_key(fs::DirEntry::file_name);
 
     let mut files = Vec::new();
-    let mut subdirs = Vec::new();
-
-    for entry in entries {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        if file_type.is_dir() {
-            if let Some(name) = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(ToString::to_string)
-                && !is_ignored_module_subdir_name(&name)
-                && !(depth == 0 && skip_root_bin_dir && name == "bin")
-                && !dir_has_package_boundary_manifest(&path)
-            {
-                subdirs.push((path, name));
-            }
-        } else if file_type.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("finch")
-            && let Ok(content) = fs::read_to_string(&path)
-        {
-            files.push((path.display().to_string(), content));
-        }
-    }
-
-    if !files.is_empty() {
-        out.push(ModuleInput {
-            name: mod_name.to_string(),
-            package_name: None,
-            files,
-        });
-    }
-
-    for (sub_path, sub_name) in subdirs {
-        let child_mod = child_module_name(mod_name, &sub_name);
-        let _ =
-            collect_bounded_dir_modules(&sub_path, &child_mod, depth + 1, false, visited_dirs, out);
-    }
-
-    Ok(())
-}
-
-/// Collects `(path, mtime, len)` metadata stamps for all `.finch` files under `root_dir`
-/// using the exact same bounded traversal rules as [`load_bounded_directory_input`],
-/// without reading file contents from disk.
-fn collect_bounded_finch_stamps(root_dir: &Path, skip_root_bin_dir: bool) -> Vec<FileStamp> {
-    let mut stamps = Vec::new();
-    let mut visited_dirs = 0usize;
-    let _ = collect_bounded_dir_stamps(
-        root_dir,
-        0,
-        skip_root_bin_dir,
-        &mut visited_dirs,
-        &mut stamps,
-    );
-    stamps
-}
-
-fn collect_bounded_dir_stamps(
-    dir: &Path,
-    depth: usize,
-    skip_root_bin_dir: bool,
-    visited_dirs: &mut usize,
-    out: &mut Vec<FileStamp>,
-) -> std::io::Result<()> {
-    if depth > MAX_BOUNDED_MODULE_DEPTH || *visited_dirs >= MAX_BOUNDED_MODULE_DIRS {
-        return Ok(());
-    }
-    *visited_dirs += 1;
-
-    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|e| e.file_name());
-
     let mut subdirs = Vec::new();
     for entry in entries {
         let Ok(file_type) = entry.file_type() else {
@@ -1255,25 +1233,20 @@ fn collect_bounded_dir_stamps(
                 && !(depth == 0 && skip_root_bin_dir && name == "bin")
                 && !dir_has_package_boundary_manifest(&path)
             {
-                subdirs.push(path);
+                let child_mod = child_module_name(mod_name, name);
+                subdirs.push((path, child_mod));
             }
-        } else if file_type.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("finch")
-            && let Ok(meta) = entry.metadata()
+        } else if file_type.is_file() && path.extension().and_then(|e| e.to_str()) == Some("finch")
         {
-            out.push(FileStamp {
-                path,
-                modified: meta.modified().ok(),
-                len: meta.len(),
-            });
+            files.push(entry);
         }
     }
 
-    for sub_path in subdirs {
-        let _ = collect_bounded_dir_stamps(&sub_path, depth + 1, false, visited_dirs, out);
-    }
+    visit(mod_name, &files);
 
-    Ok(())
+    for (sub_path, child_mod) in subdirs {
+        walk_bounded_module_dir(&sub_path, &child_mod, depth + 1, false, visited_dirs, visit);
+    }
 }
 
 fn relative_path_crosses_boundary(

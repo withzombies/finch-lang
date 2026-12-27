@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use finch_bindgen::is_workspace_only_manifest;
 use finch_diagnostics::{DiagnosticBag, FileId};
-use finch_sema::{module_loader, target_env_for};
+use finch_sema::{module_loader, source_root_of, target_env_for};
 use finch_syntax::TargetEnv;
 use finch_syntax::ast::DeclKind;
 
@@ -193,12 +193,8 @@ impl Workspace {
             if manifest_path.is_file() && !is_workspace_only_manifest(&manifest_path) {
                 let canon_dir = canonical_or_normalized(dir);
                 let canon_manifest = canon_dir.join("finch.toml");
-                let has_src_dir = canon_dir.join("src").is_dir();
-                let source_root = if has_src_dir {
-                    canon_dir.join("src")
-                } else {
-                    canon_dir.clone()
-                };
+                let source_root = source_root_of(&canon_dir);
+                let has_src_dir = source_root != canon_dir;
                 let within_src = canon_doc_path.starts_with(&source_root);
                 let within_src_bin =
                     has_src_dir && canon_doc_path.starts_with(source_root.join("bin"));

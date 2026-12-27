@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use finch_bindgen::{FinchManifest, WorkspaceSection, is_workspace_only_manifest};
 use finch_sema::collect::DefKind;
+use finch_sema::source_root_of;
 
 use super::{
     AnalysisSnapshot, OverlayView, PackageRootKey, Workspace, apply_overlays_to_package,
@@ -279,11 +280,8 @@ impl Workspace {
     /// Include newly created, unsaved targets as well as files on disk.
     fn reference_targets(&self, dir: &Path) -> Vec<PackageRootKey> {
         let manifest_path = dir.join("finch.toml");
-        let mut source_root = dir.join("src");
-        let has_src_dir = source_root.is_dir();
-        if !has_src_dir {
-            source_root = dir.to_owned();
-        }
+        let source_root = source_root_of(dir);
+        let has_src_dir = source_root != dir;
         let mut targets = vec![PackageRootKey::Manifest {
             manifest_dir: dir.to_owned(),
             manifest_path: manifest_path.clone(),

@@ -15,7 +15,7 @@ use finch_bindgen::{
     BindgenError, CargoPolicy, DependencySpec, RustPackageConfig, validate_target,
 };
 use finch_diagnostics::{DiagnosticBag, FileId};
-use finch_sema::{ModuleInput, PackedModule};
+use finch_sema::{ModuleInput, PackedModule, source_root_of};
 use finch_syntax::lexer::lex;
 use finch_syntax::lexer::token::{Keyword, TokenKind};
 
@@ -118,12 +118,7 @@ impl PackageInfo {
 
     /// Returns the package's `src/` directory if it exists, otherwise the manifest directory.
     pub fn source_root(&self) -> PathBuf {
-        let src = self.manifest_dir.join("src");
-        if src.is_dir() {
-            src
-        } else {
-            self.manifest_dir.clone()
-        }
+        source_root_of(&self.manifest_dir)
     }
 
     /// Collects all `.finch` files belonging to this package (sources + integration tests),
@@ -1111,12 +1106,7 @@ pub fn discover_package_targets(
     manifest_dir: &Path,
     package_name: &str,
 ) -> Result<PackageTargets, WorkspaceError> {
-    let src_dir = manifest_dir.join("src");
-    let source_root = if src_dir.is_dir() {
-        src_dir
-    } else {
-        manifest_dir.to_path_buf()
-    };
+    let source_root = source_root_of(manifest_dir);
 
     let lib_file = source_root.join("lib.finch");
     let main_file = source_root.join("main.finch");

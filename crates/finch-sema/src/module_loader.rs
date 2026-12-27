@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 use finch_syntax::ast::{DeclKind, SourceFile};
@@ -560,6 +560,16 @@ fn toolchain_siblings(
         }
     }
     siblings
+}
+
+/// The sources of a package stand in `src`, or beside the manifest without it.
+pub fn source_root_of(package_dir: &Path) -> PathBuf {
+    let src = package_dir.join("src");
+    if src.is_dir() {
+        src
+    } else {
+        package_dir.to_path_buf()
+    }
 }
 
 /// Loads all `.finch` files from a directory tree into a [`PackageInput`],
