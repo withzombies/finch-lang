@@ -54,19 +54,44 @@ pub(crate) fn replacement_parts<'a>(
 
 // Each width has its own typed entry points. Finch has already checked
 // that the incoming UInt fits the word. Only the ABI carrier is wider.
+buffer_export! {
+    fn rt_endian_read_u16(data: bytes, at: i64, little: u8)
+        out(value: u64) -> u8 => u16::read, 0;
+}
+buffer_export! {
+    fn rt_endian_append_u16(data: bytes, value: u64, little: u8) -> Handle => u16::append;
+}
+buffer_export! {
+    fn rt_endian_write_u16(data: bytes, at: i64, value: u64, little: u8)
+        out(changed: Handle) -> u8 => u16::write, 0;
+}
+
+buffer_export! {
+    fn rt_endian_read_u32(data: bytes, at: i64, little: u8)
+        out(value: u64) -> u8 => u32::read, 0;
+}
+buffer_export! {
+    fn rt_endian_append_u32(data: bytes, value: u64, little: u8) -> Handle => u32::append;
+}
+buffer_export! {
+    fn rt_endian_write_u32(data: bytes, at: i64, value: u64, little: u8)
+        out(changed: Handle) -> u8 => u32::write, 0;
+}
+
+buffer_export! {
+    fn rt_endian_read_u64(data: bytes, at: i64, little: u8)
+        out(value: u64) -> u8 => u64::read, 0;
+}
+buffer_export! {
+    fn rt_endian_append_u64(data: bytes, value: u64, little: u8) -> Handle => u64::append;
+}
+buffer_export! {
+    fn rt_endian_write_u64(data: bytes, at: i64, value: u64, little: u8)
+        out(changed: Handle) -> u8 => u64::write, 0;
+}
+
 macro_rules! word {
-    ($ty:ident, $read:ident, $append:ident, $write:ident) => {
-        buffer_export! {
-            fn $read(data: bytes, offset: i64, little: u8)
-                out(value: u64) -> u8 => $ty::read, 0;
-        }
-        buffer_export! {
-            fn $append(data: bytes, value: u64, little: u8) -> Handle => $ty::append;
-        }
-        buffer_export! {
-            fn $write(data: bytes, offset: i64, value: u64, little: u8)
-                out(changed: Handle) -> u8 => $ty::write, 0;
-        }
+    ($ty:ident) => {
         impl Word for $ty {
             type Bytes = [u8; size_of::<Self>()];
 
@@ -112,24 +137,10 @@ pub(crate) trait Word {
     }
 }
 
-word!(
-    u16,
-    rt_endian_read_u16,
-    rt_endian_append_u16,
-    rt_endian_write_u16
-);
-word!(
-    u32,
-    rt_endian_read_u32,
-    rt_endian_append_u32,
-    rt_endian_write_u32
-);
-word!(
-    u64,
-    rt_endian_read_u64,
-    rt_endian_append_u64,
-    rt_endian_write_u64
-);
+word!(u16);
+word!(u32);
+word!(u64);
+
 #[cfg(test)]
 mod tests {
     use super::*;
