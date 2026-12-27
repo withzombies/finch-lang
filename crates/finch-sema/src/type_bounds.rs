@@ -108,7 +108,8 @@ impl SemaContext {
     }
 
     /// Explain a failed `Send` bound. Point at the field that keeps the value
-    /// in one task and say what to change.
+    /// in one task and say what to change. The reason is a note unless the
+    /// headline of `diag` already ends with it.
     pub(crate) fn explain_missing_send(
         &self,
         diag: Diagnostic,
@@ -122,7 +123,12 @@ impl SemaContext {
             Some(span) => diag.with_secondary_label(span, "this field keeps it in one task"),
             None => diag,
         };
-        diag.with_note(part.reason).with_help(part.advice)
+        let diag = if diag.message.ends_with(&part.reason) {
+            diag
+        } else {
+            diag.with_note(part.reason)
+        };
+        diag.with_help(part.advice)
     }
 
     /// Why the declaration of a nominal type keeps it in one task, in the

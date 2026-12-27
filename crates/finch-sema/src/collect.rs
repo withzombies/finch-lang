@@ -762,6 +762,10 @@ impl SemaContext {
     /// Whether code in `from` may use a declaration of `owner` with `vis`:
     /// any `pub` one and all of its own module. The module of packed files
     /// also sees what `fs` keeps private, which is how it opens them.
+    /// Decision 196 removes this exception and is not built: a `pub`
+    /// `fs.packedRoot(_ table: Int)` would let any program hand the runtime
+    /// a forged table address. It needs a result type that only `fs` can
+    /// make, or a runtime that validates the table.
     pub(crate) fn can_see(&self, vis: Vis, owner: ModuleId, from: ModuleId) -> bool {
         vis.is_pub()
             || owner == from

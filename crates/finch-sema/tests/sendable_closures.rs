@@ -346,6 +346,39 @@ fn sharing_a_class_with_a_plain_function_field_advises_send() {
     );
 }
 
+/// The headline already says why a class with a `var` field or a library
+/// handle stays in one task, so no note repeats it. The field of the class
+/// has the secondary label, and the help says what to change.
+#[test]
+fn sharing_a_class_with_a_mutable_field_states_the_reason_once() {
+    let body = "class Tally { var count: Int }
+         func make() -> Tally { Tally(count: 0) }
+         func relay<T>(_ item: T) { withScope { scope in scope.spawn { let _ = item } } }
+         func main() { let t = make()\n relay(t) }";
+    let (message, at, notes, help) = error_with(body, "E0421");
+    assert_eq!(
+        message,
+        "cannot share `t` across tasks: class `Tally` has mutable field `count`"
+    );
+    assert_eq!(at, "t");
+    assert_eq!(notes, [] as [&str; 0]);
+    assert_eq!(
+        help,
+        [
+            "declare the field with `let`, keep shared state in an `actor` or a `Mutex`, or do this work in one task"
+        ]
+    );
+    let output = check(body);
+    let source = format!("{HOOK}{body}\n");
+    let labels: Vec<_> = (output.diagnostics.diagnostics().iter())
+        .filter(|d| d.code.as_ref().is_some_and(|c| c.to_string() == "E0421"))
+        .flat_map(|d| &d.labels)
+        .filter(|label| label.message.as_deref() == Some("this field keeps it in one task"))
+        .map(|label| source.get(label.span.range()))
+        .collect();
+    assert_eq!(labels, [Some("var count: Int")]);
+}
+
 /// E0423 has one headline wherever a closure of another task captures a
 /// value that is not `Send`: a parameter, or a `var` that is read.
 #[test]
