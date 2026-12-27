@@ -3,8 +3,8 @@ use finch_diagnostics::Span;
 use finch_mir::{
     AggregateKind, BinaryOp, ClassKind, EnumShape, EnumVariantDef, FieldDef, FuncId, HandoffArg,
     HandoffMeta, HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place,
-    Rvalue, format_function, run_arc_elaboration, run_cursor_sroa, run_function_pipeline,
-    run_handoff_lowering, run_module_pipeline, verify_function, verify_module,
+    Rvalue, format_function, run_arc_elaboration, run_cursor_sroa, run_handoff_lowering,
+    run_module_pipeline, verify_function, verify_module,
 };
 
 // ---------------------------------------------------------------------------
@@ -162,12 +162,13 @@ fn cursor_sroa_scalarizes_array_cursor_loop_preserving_poll_and_snapshot_arc() {
     );
     b.ret(Span::DUMMY);
 
-    let mut func = b.finish();
-    let stats = run_function_pipeline(&m, &mut func).expect("SROA + ARC pipeline must verify");
+    let id = m.add_function(b.finish());
+    let stats = run_module_pipeline(&mut m).expect("SROA + ARC pipeline must verify");
+    let func = &m.functions[id.index()];
     assert_eq!(stats.cursor_sroa.cursors_replaced, 1);
     assert_eq!(stats.cursor_sroa.scopes_elided, 1);
 
-    let dump = format_function(&m, &func);
+    let dump = format_function(&m, func);
     // Zero heap cursor allocation, zero traversal scope calls, PollCheck preserved!
     assert!(
         !dump.contains("AllocClass ArrayCursor"),
@@ -314,10 +315,10 @@ fn cursor_sroa_scalarizes_range_cursor_and_rejects_escaping_cursor() {
     );
     b.ret(Span::DUMMY);
 
-    let mut range_fn = b.finish();
-    let s = run_function_pipeline(&m, &mut range_fn).expect("scalarized range loop verifies");
+    let id = m.add_function(b.finish());
+    let s = run_module_pipeline(&mut m).expect("scalarized range loop verifies");
     assert_eq!(s.cursor_sroa.cursors_replaced, 1);
-    let dump = format_function(&m, &range_fn);
+    let dump = format_function(&m, &m.functions[id.index()]);
     assert!(!dump.contains("AllocClass"));
     assert!(dump.contains("PollCheck;"));
 
@@ -1333,8 +1334,8 @@ fn arc_preserves_an_alias_until_its_handoff_retires_it() {
     );
     b.switch_to_block(done);
     b.ret(Span::DUMMY);
-    let mut f = b.finish();
-    let stats = run_function_pipeline(&module, &mut f).expect("copy remains live until retirement");
+    module.add_function(b.finish());
+    let stats = run_module_pipeline(&mut module).expect("copy remains live until retirement");
     assert_eq!(stats.arc.rc_incs_inserted, 1);
     assert_eq!(stats.arc.copies_promoted_to_moves, 0);
     assert_eq!(stats.handoff.aliases_retired, 1);

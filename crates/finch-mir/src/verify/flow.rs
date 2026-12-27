@@ -508,16 +508,7 @@ impl Checker<'_, '_, '_> {
         {
             self.state.active_scopes.remove(&scope);
         }
-        if !matches!(
-            runtime,
-            Some(
-                symbols::RT_MAKE_SHARED
-                    | symbols::RT_MAKE_SHARED_LEAVES
-                    | symbols::RT_FLUSH_SUSPECTS
-            )
-        ) {
-            self.state.dirty_flush();
-        }
+        self.state.dirty_flush();
         if let Some(place) = dest
             && !place.is_local()
         {
@@ -639,14 +630,10 @@ impl Checker<'_, '_, '_> {
                 "function returns normally without definitely initializing `_0`",
             );
         }
-        for (index, decl) in func.locals.iter().enumerate() {
+        for index in 0..func.locals.len() {
             let local = LocalId::new(index as u32);
             let leaves = (returns && local == LocalId::RETURN_PLACE) || moved_error == Some(local);
-            if state.slots[index].is_live()
-                && !leaves
-                && !func.borrowed_params.contains(&local)
-                && decl.owns_claim(self.module)
-            {
+            if state.slots[index].is_live() && !leaves && func.owns_claim(self.module, local) {
                 report.error(
                     VerifyErrorKind::LeakedArcLocal { local },
                     format!("owned ARC local `{local}` is still live at function exit"),

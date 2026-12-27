@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use finch_abi::symbols;
 
 use crate::ir::{
-    ClassId, ClassKind, LocalId, LocalKind, MirCallee, MirFunction, MirModule, MirType, Operand,
-    Place, Projection, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
+    ClassId, LocalId, LocalKind, MirCallee, MirFunction, MirModule, MirType, Operand, Place,
+    Projection, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 
 /// Summary statistics returned by [`run_cursor_sroa`].
@@ -57,12 +57,7 @@ fn find_non_escaping_cursors(module: &MirModule, func: &MirFunction) -> Vec<Curs
             } = &stmt.kind
                 && dest.is_local()
                 && let Some(class_def) = module.class_def(*class_id)
-                && matches!(
-                    class_def.kind,
-                    ClassKind::RangeCursor { .. }
-                        | ClassKind::ArrayCursor { .. }
-                        | ClassKind::StringCursor
-                )
+                && class_def.kind.is_cursor()
             {
                 let entry = alloc_counts.entry(dest.local).or_insert((*class_id, 0));
                 entry.1 += 1;

@@ -89,25 +89,8 @@ pub struct StructDef {
     pub can_cycle: bool,
     /// `true` if any stored field transitively reaches a cyclic class.
     pub reaches_cycle: bool,
-    /// Always `false` for Finch structs (kept for uniform ABI metadata).
-    pub has_drop: bool,
     /// Declaration source span.
     pub span: Span,
-}
-
-impl StructDef {
-    /// Computes [`TypeFlags`] for descriptor emission when boxed (e.g. inside an existential).
-    pub const fn type_flags(&self) -> TypeFlags {
-        with_flags(
-            0,
-            [
-                self.is_send,
-                self.can_cycle,
-                self.reaches_cycle,
-                self.has_drop,
-            ],
-        )
-    }
 }
 
 /// One variant of a concrete monomorphized `enum`.
@@ -179,8 +162,6 @@ pub struct EnumDef {
     /// A small payload field that uses the room between the tag and the other
     /// fields, so that it does not make the enum larger.
     pub beside_tag: Option<usize>,
-    /// Always `false` for Finch enums (kept for uniform ABI metadata).
-    pub has_drop: bool,
     /// Declaration source span.
     pub span: Span,
 }
@@ -216,19 +197,6 @@ impl EnumDef {
         }
         Some((self.payload(RES_OK_TAG)?, self.payload(RES_ERR_TAG)?))
     }
-
-    /// Computes [`TypeFlags`] for descriptor emission.
-    pub const fn type_flags(&self) -> TypeFlags {
-        with_flags(
-            0,
-            [
-                self.is_send,
-                self.can_cycle,
-                self.reaches_cycle,
-                self.has_drop,
-            ],
-        )
-    }
 }
 
 /// Specialization tag distinguishing compiler-known cursor and runtime-backing
@@ -263,6 +231,22 @@ pub enum ClassKind {
     },
 }
 
+impl ClassKind {
+    /// Does the program give the object its fields? The runtime keeps values
+    /// in its other kinds of objects and changes them as it likes.
+    pub const fn has_source_layout(&self) -> bool {
+        matches!(self, Self::User | Self::Actor | Self::ClosureEnv)
+    }
+
+    /// Is this the position of a traversal over a range, an array or a string?
+    pub const fn is_cursor(&self) -> bool {
+        matches!(
+            self,
+            Self::RangeCursor { .. } | Self::ArrayCursor { .. } | Self::StringCursor
+        )
+    }
+}
+
 /// Concrete monomorphized reference-counted `class` layout definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassDef {
@@ -292,13 +276,11 @@ impl ClassDef {
     /// Is this a `let` field that only the construction of the object writes?
     /// The runtime changes its own kinds of objects as it likes.
     pub(crate) fn is_fixed(&self, field: usize) -> bool {
-        matches!(
-            self.kind,
-            ClassKind::User | ClassKind::Actor | ClassKind::ClosureEnv
-        ) && self
-            .fields
-            .get(field)
-            .is_some_and(|field| !field.is_mutable && !field.is_weak)
+        self.kind.has_source_layout()
+            && self
+                .fields
+                .get(field)
+                .is_some_and(|field| !field.is_mutable && !field.is_weak)
     }
 
     /// Computes [`TypeFlags`] for runtime `TypeDesc` emission.

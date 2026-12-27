@@ -7,12 +7,6 @@ use crate::ir::{
     BlockId, FuncId, LocalId, MirCallee, MirFunction, MirModule, Operand, TerminatorKind,
 };
 
-/// Is a parameter lent to a function that is called through a trait table or
-/// a closure? Only the receiver and the environment are.
-pub(super) fn lends_unnamed(module: &MirModule, index: usize) -> bool {
-    module.lends_receivers && index == 0
-}
-
 /// Give each method in a trait table that decided something else about its
 /// parameters a small second one that adapts. The code of a closure needs none.
 /// Nothing calls it by name, so it owns its arguments, and it only reads fields
@@ -32,9 +26,8 @@ pub(super) fn add_entries(
         let mut lent = Vec::with_capacity(func.params.len());
         let mut differs = false;
         for (index, &param) in func.params.iter().enumerate() {
-            let counted = func.is_borrowed(param)
-                || func.owns_claim(module, param) && !func.borrowed_params.contains(&param);
-            let wanted = counted && lends_unnamed(module, index);
+            let counted = func.is_borrowed(param) || func.owns_claim(module, param);
+            let wanted = counted && module.lends_unnamed(index);
             differs |= wanted != func.is_borrowed(param);
             lent.push(wanted);
         }

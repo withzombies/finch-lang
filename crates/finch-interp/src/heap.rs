@@ -213,10 +213,8 @@ impl<'m> Heap<'m> {
             .module
             .class_def(id)
             .ok_or_else(|| invalid(format!("unknown class {id}")))?;
-        match def.kind {
-            ClassKind::ArrayCursor { .. }
-            | ClassKind::RangeCursor { .. }
-            | ClassKind::StringCursor => self.cursors += 1,
+        match &def.kind {
+            kind if kind.is_cursor() => self.cursors += 1,
             ClassKind::User | ClassKind::ClosureEnv => {}
             _ => {
                 return Err(crate::unsupported(format!(

@@ -38,7 +38,7 @@ Ryan answered these on 26 December 2026.
 - **191.** `node_modules` is an ordinary directory, for the compiler and the editor. Both skip directories that start with a dot, `target` and `bin` at the root. Not built yet.
 - **192.** `E0421` and `E0423` both stay, each with one headline. `E0423` always says "cannot capture non-`Send` variable". Not built yet.
 - **193.** Yes: `E0421` explains from the structure of the type why it is not `Send`, as `E0368`, `E0266` and `E0267` do. The reasons of library handles and Rust types stay. Not built yet.
-- **194.** The MIR verifier keeps its own walk for functions entered by pointer or through a table. Only `MirModule::lends_unnamed` is shared. Not built yet.
+- **194.** The MIR verifier keeps its own walk for functions entered by pointer or through a table. Only `MirModule::lends_unnamed` is shared. Built: the pass and the verifier ask that one method which parameter such a call lends, and a comment at each walk says why there are two.
 - **195.** Yes: a pattern that can fail is an error in `let`, `var` and `for`, with a hint to use `guard let` or `match`. Tuples, enums of one case and `Result<T, Never>` stay accepted. It closes a hole in memory safety. Built: the error is `E0312`. MIR has one binder for patterns, which tests the case in these statements too and stops the program if it is another.
 - **196.** Yes: the exception to privacy for packed files goes. The `fs` entry points that the generated `[files]` module needs become `pub`. Not built yet.
 

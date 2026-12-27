@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use super::{ClassId, ClassKind, MirFunction, MirModule, MirType};
+use super::types::strong_fields;
+use super::{ClassId, MirFunction, MirModule, MirType};
 
 /// The types whose last release a program can see. It can if that
 ///
@@ -65,22 +66,15 @@ impl VisibleReleases {
         while changed {
             changed = false;
             for (index, class) in module.classes.iter().enumerate() {
-                // The runtime keeps values in its own kinds of objects.
-                let known = matches!(
-                    class.kind,
-                    ClassKind::User | ClassKind::Actor | ClassKind::ClosureEnv
-                );
-                let mut fields = class.fields.iter().filter(|field| !field.is_weak);
-                let seen = !known
+                let seen = !class.kind.has_source_layout()
                     || class.has_drop
                     || watches_all
                     || watched.contains(&class.id)
-                    || fields.any(|field| all.contains(&field.ty));
+                    || strong_fields(&class.fields).any(|ty| all.contains(ty));
                 changed |= seen && !std::mem::replace(&mut all.classes[index], seen);
             }
             for (index, def) in module.structs.iter().enumerate() {
-                let mut fields = def.fields.iter().filter(|field| !field.is_weak);
-                let seen = fields.any(|field| all.contains(&field.ty));
+                let seen = strong_fields(&def.fields).any(|ty| all.contains(ty));
                 changed |= seen && !std::mem::replace(&mut all.structs[index], seen);
             }
             for (index, def) in module.enums.iter().enumerate() {

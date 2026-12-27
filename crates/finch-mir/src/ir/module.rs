@@ -127,7 +127,6 @@ impl MirModule {
             is_send,
             can_cycle,
             reaches_cycle,
-            has_drop: false,
             span,
         });
         id
@@ -153,7 +152,6 @@ impl MirModule {
             can_cycle,
             reaches_cycle,
             beside_tag: None,
-            has_drop: false,
             span,
         });
         id
@@ -374,12 +372,17 @@ impl MirModule {
         }
     }
 
+    /// Is the parameter at `index` lent to a function that is called through a
+    /// trait table or a closure? Only the receiver and the environment are.
+    pub(crate) fn lends_unnamed(&self, index: usize) -> bool {
+        self.lends_receivers && index == 0
+    }
+
     /// Does the function behind this call borrow the argument? Without its
     /// name only the receiver of a trait method is certain. The caller holds
     /// that one anyway, as it holds the environment of a closure.
     pub(crate) fn lends_receiver(&self, callee: &MirCallee, index: usize) -> bool {
-        self.lends_receivers
-            && index == 0
+        self.lends_unnamed(index)
             && matches!(
                 callee,
                 MirCallee::Witness { .. } | MirCallee::DynamicWitness { .. }

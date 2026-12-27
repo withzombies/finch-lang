@@ -361,9 +361,21 @@ impl MirFunction {
         self.local_decl(local).is_some_and(|decl| decl.is_borrowed)
     }
 
+    /// Does this local own a counted reference while it is initialized? A
+    /// parameter in `borrowed_params` does not. [`LocalDecl::owns_claim`] does
+    /// not know that set and says that it does. The two can differ only
+    /// because `verify/storage.rs` rejects every move, replacement, release
+    /// and end of storage of such a parameter.
     pub(crate) fn owns_claim(&self, module: &MirModule, local: LocalId) -> bool {
-        self.local_decl(local)
-            .is_some_and(|decl| decl.owns_claim(module))
+        !self.borrowed_params.contains(&local)
+            && self
+                .local_decl(local)
+                .is_some_and(|decl| decl.owns_claim(module))
+    }
+
+    /// Does this local read a value that another owner keeps alive?
+    pub fn reads_without_claim(&self, local: LocalId) -> bool {
+        self.borrowed_params.contains(&local) || self.is_borrowed(local)
     }
 
     /// These locals and every local that receives a whole copy of one,

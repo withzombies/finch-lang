@@ -217,8 +217,7 @@ impl Emitter<'_, '_, '_> {
             }
             None => None,
         };
-        let mutex = matches!(class.kind, ClassKind::MutexStorage);
-        self.type_desc(&symbol, &layout, class.type_flags(), drop_hook, mutex)
+        self.type_desc(&symbol, &layout, class.type_flags(), drop_hook)
     }
 
     /// The environments of closures, by the types that they capture.
@@ -266,7 +265,7 @@ impl Emitter<'_, '_, '_> {
                 flags |= TypeFlags::REACHES_CYCLE;
             }
             let symbol = format!("__finch_closure_env_{index}");
-            let id = self.type_desc(&symbol, &layout, flags, None, false)?;
+            let id = self.type_desc(&symbol, &layout, flags, None)?;
             table.closure_env_descs.insert((types, captured), id);
         }
         Ok(())
@@ -292,7 +291,7 @@ impl Emitter<'_, '_, '_> {
                     layout = own_lines(layout);
                 }
                 let symbol = format!("__finch_wt_box_{name}");
-                self.type_desc(&symbol, &layout, witness.type_flags, None, false)?
+                self.type_desc(&symbol, &layout, witness.type_flags, None)?
             }
         };
         table.witness_box_descs.insert(witness.id, boxed);
@@ -342,8 +341,8 @@ impl Emitter<'_, '_, '_> {
         layout: &ClassLayout,
         flags: TypeFlags,
         drop_hook: Option<ClifFuncId>,
-        mutex: bool,
     ) -> Result<DataId, CodegenError> {
+        let mutex = flags.is_mutex();
         let fields = layout.fields.as_slice();
         let owns = |field: &FieldLayout| !field.is_weak && field.ty.needs_arc(self.mir);
         let owns = fields.iter().any(owns);

@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::ends::Ends;
-use super::entries::{add_entries, lends_unnamed};
+use super::entries::add_entries;
 use super::{BorrowStats, changes_borrowed, changes_local};
 use crate::ir::{
     FuncId, LocalId, MirCallee, MirConst, MirFunction, MirModule, Operand, Place, Rvalue,
     Statement, StatementKind, TerminatorKind,
 };
-use crate::passes::arc_elaborate::CallConventions;
+use crate::passes::arc_elaborate::{CallConventions, takes_claim};
 use crate::passes::last_use;
 
 type Param = (FuncId, usize);
@@ -22,6 +22,8 @@ pub(in crate::passes) fn parameters(
     stats: &mut BorrowStats,
 ) {
     // Code that calls through a pointer hands its arguments over.
+    // `verify/borrows.rs` collects these functions and the unnamed ones in a
+    // walk of its own, so that a source forgotten here fails that check.
     let mut fixed: BTreeSet<FuncId> = module.entry_fn.into_iter().collect();
     fixed.extend(module.classes.iter().filter_map(|class| class.drop_fn));
     fixed.extend(module.key_callbacks.values().flat_map(|&(a, b)| [a, b]));
@@ -60,13 +62,13 @@ pub(in crate::passes) fn parameters(
     let mut candidates = Vec::new();
     for func in functions.iter_mut() {
         for (index, &param) in func.params.iter().enumerate() {
-            if !func.owns_claim(module, param) || func.borrowed_params.contains(&param) {
+            if !func.owns_claim(module, param) {
                 continue;
             }
             // A function that is only called through a table or a closure
             // follows that convention, and needs no second entry then.
             let wanted = called.contains(&func.id)
-                || unnamed.contains(&func.id) && lends_unnamed(module, index);
+                || unnamed.contains(&func.id) && module.lends_unnamed(index);
             if fixed.contains(&func.id) || func.actor_guard.is_some() || !wanted {
                 flow.kept.insert((func.id, index));
             } else {
@@ -129,9 +131,7 @@ impl Flow {
         let params: Vec<_> = (0..func.params.len())
             .filter(|&index| {
                 let param = func.params[index];
-                func.owns_claim(module, param)
-                    && !func.borrowed_params.contains(&param)
-                    && !self.kept.contains(&(func.id, index))
+                func.owns_claim(module, param) && !self.kept.contains(&(func.id, index))
             })
             .collect();
         if params.is_empty() {
@@ -290,7 +290,6 @@ impl Uses {
         for site in handoff.iter().flat_map(|meta| &meta.args) {
             self.keep(site.aliases.iter().copied());
         }
-        let conventions = CallConventions::default();
         for (index, arg) in args.iter().enumerate() {
             if changes_borrowed(callee, index) {
                 self.keep(arg.place().map(|place| place.local));
@@ -305,7 +304,7 @@ impl Uses {
                 _ if module.lends_receiver(callee, index) && handoff.is_none() => {
                     self.at(local).lent |= arg.moved().is_some();
                 }
-                _ if conventions.consumes(callee, index) || handoff.is_some() => {
+                _ if takes_claim(callee, index) || handoff.is_some() => {
                     self.at(local).kept = true;
                 }
                 _ => {}

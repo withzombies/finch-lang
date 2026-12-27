@@ -3,7 +3,7 @@ use finch_abi::symbols;
 use finch_mir::{
     ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta, HandoffMode, LocalId, MirBuilder,
     MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue, Span, StatementKind,
-    TerminatorKind, VerifyErrorKind, run_function_pipeline, verify_function,
+    TerminatorKind, VerifyErrorKind, run_module_pipeline, verify_function,
 };
 
 const S: Span = Span::DUMMY;
@@ -63,8 +63,9 @@ fn cyclic_owner() -> (MirModule, MirFunction) {
     );
     b.switch_to_block(done);
     b.ret(S);
-    let mut function = b.finish();
-    let stats = run_function_pipeline(&module, &mut function).expect("valid handoff");
+    let id = module.add_function(b.finish());
+    let stats = run_module_pipeline(&mut module).expect("valid handoff");
+    let function = module.functions[id.index()].clone();
     assert_eq!(stats.handoff.aliases_retired, 1);
     assert_eq!(stats.handoff.flushes_inserted, 1);
     assert_eq!(stats.handoff.make_shared_leaves_inserted, 1);
@@ -202,10 +203,10 @@ fn moving_a_projected_copy_into_an_outgoing_slot_keeps_its_original_mode() {
     b.propagate_cancel(S);
     b.switch_to_block(done);
     b.ret(S);
-    let mut f = b.finish();
-    let stats = run_function_pipeline(&m, &mut f).expect("shared projection");
+    let id = m.add_function(b.finish());
+    let stats = run_module_pipeline(&mut m).expect("shared projection");
     assert_eq!(stats.handoff.make_shared_inserted, 1);
-    let block = &f.blocks[0];
+    let block = &m.functions[id.index()].blocks[0];
     let TerminatorKind::Call {
         args,
         handoff: Some(site),

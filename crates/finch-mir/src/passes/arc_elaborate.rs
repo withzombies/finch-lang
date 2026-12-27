@@ -79,16 +79,8 @@ pub(crate) fn retire_handoff_aliases(state: &mut [InitState], handoff: Option<&H
 /// Runs ARC ownership elaboration on `func`.
 pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcElaborateStats {
     let calls = CallConventions::for_function(module, func);
-    elaborate(module, func, &calls)
-}
-
-pub(super) fn elaborate(
-    module: &MirModule,
-    func: &mut MirFunction,
-    calls: &CallConventions,
-) -> ArcElaborateStats {
-    let promoted = last_use::move_last_uses(module, func, calls);
-    insert_claims(module, func, calls, promoted)
+    let promoted = last_use::move_last_uses(module, func, &calls);
+    insert_claims(module, func, &calls, promoted)
 }
 
 /// Last uses are already moves, so the forward analysis sees them on every
@@ -188,9 +180,20 @@ impl CallConventions {
         self.lent.extend(lent.map(|&p| (func.id, p)));
     }
 
+    /// How does a call pass the argument at `index`?
+    pub(super) fn passing(&self, module: &MirModule, callee: &MirCallee, index: usize) -> Passing {
+        if self.lends(module, callee, index) {
+            Passing::Lent
+        } else if self.consumes(callee, index) {
+            Passing::Owned
+        } else {
+            Passing::Kept
+        }
+    }
+
     /// Does the function borrow an ordinary value here? It runs any code, so
     /// the caller has to hold the argument until it returns.
-    pub(super) fn lends(&self, module: &MirModule, callee: &MirCallee, index: usize) -> bool {
+    fn lends(&self, module: &MirModule, callee: &MirCallee, index: usize) -> bool {
         match callee {
             MirCallee::Direct(id) => self.lent.contains(&(*id, LocalId::new((index + 1) as u32))),
             _ => module.lends_receiver(callee, index),
@@ -198,7 +201,7 @@ impl CallConventions {
     }
 
     /// Does the callee consume a +1 claim on an argument that is not lent?
-    pub(super) fn consumes(&self, callee: &MirCallee, arg_idx: usize) -> bool {
+    fn consumes(&self, callee: &MirCallee, arg_idx: usize) -> bool {
         match callee {
             MirCallee::Direct(id) => !self
                 .borrowed
@@ -206,6 +209,17 @@ impl CallConventions {
             _ => takes_claim(callee, arg_idx),
         }
     }
+}
+
+/// What a call does with the claim of one argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Passing {
+    /// The callee takes the claim.
+    Owned,
+    /// The caller holds the value until the call returns.
+    Lent,
+    /// The callee reads the value and takes no claim.
+    Kept,
 }
 
 /// Does a call take the claim of an argument, if the function that it names
@@ -395,10 +409,7 @@ impl Elaborator<'_> {
             // any required release precedes it in the elaborated MIR.
             StatementKind::StorageDead(local) => {
                 let state = std::mem::replace(&mut self.init[local.index()], InitState::Uninit);
-                if state != InitState::Uninit
-                    && self.func.owns_claim(self.module, local)
-                    && !self.func.borrowed_params.contains(&local)
-                {
+                if state != InitState::Uninit && self.func.owns_claim(self.module, local) {
                     self.release(local, state, Storage::End, span);
                 } else {
                     // The iteration may have skipped the first read of a
@@ -534,9 +545,7 @@ impl Elaborator<'_> {
         };
         let mut cleared = Vec::new();
         let mut borrowed: Vec<(LocalId, InitState)> = Vec::new();
-        let lent: Vec<_> = (0..args.len())
-            .map(|index| self.calls.lends(self.module, callee, index))
-            .collect();
+        let mut lends = false;
         // A closure lends its environment to the call, which could replace
         // the field that the closure came from.
         if self.module.lends_receivers
@@ -550,10 +559,12 @@ impl Elaborator<'_> {
             }
         }
         for (index, arg) in args.iter_mut().enumerate() {
-            if !lent[index] && self.calls.consumes(callee, index) {
+            let passing = self.calls.passing(self.module, callee, index);
+            if passing == Passing::Owned {
                 self.operand(arg, &mut cleared, span);
                 continue;
             }
+            lends |= passing == Passing::Lent;
             // Evaluating a subscript produces
             // a fresh owned handle, even when the callee borrows it.
             // Give that claim the same cleanup as a borrowed move.
@@ -566,7 +577,7 @@ impl Elaborator<'_> {
             };
             // The called function could replace a `var` field while it still
             // reads the old value, so that argument needs a claim.
-            let replaceable = lent[index]
+            let replaceable = passing == Passing::Lent
                 && fresh.is_none()
                 && matches!(arg, Operand::Copy(p) if !self.module.place_is_fixed(self.func, p));
             if replaceable
@@ -592,7 +603,7 @@ impl Elaborator<'_> {
             }
         }
         // A function releases its parameters from the last to the first.
-        if lent.contains(&true) {
+        if lends {
             borrowed.reverse();
         }
         // The callee owns these arguments on every exit.
@@ -755,7 +766,6 @@ impl Elaborator<'_> {
                 state != InitState::Uninit
                     && !(returns && local == LocalId::RETURN_PLACE)
                     && moved_error != Some(local)
-                    && !self.func.borrowed_params.contains(&local)
                     && self.func.owns_claim(self.module, local)
             })
             .collect();

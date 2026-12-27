@@ -413,8 +413,8 @@
   {
     "id": "borrow-from-runtime-storage",
     "path": "crates/finch-mir/src/ir/layout.rs",
-    "before": "ClassKind::User | ClassKind::Actor | ClassKind::ClosureEnv\n        ) && self",
-    "after": "ClassKind::User | ClassKind::Actor | ClassKind::ClosureEnv | ClassKind::MutexStorage\n        ) && self",
+    "before": "matches!(self, Self::User | Self::Actor | Self::ClosureEnv)",
+    "after": "matches!(self, Self::User | Self::Actor | Self::ClosureEnv | Self::MutexStorage)",
     "harness": "kani_proofs::proof_only_fixed_fields_can_be_borrowed",
     "expect": "a field that can be replaced must not be borrowed"
   },

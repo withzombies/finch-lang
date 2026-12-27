@@ -3,7 +3,7 @@ use finch_abi::symbols;
 use finch_mir::{
     BlockId, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta, HandoffMode, LocalId,
     MirBuilder, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue, Span,
-    StatementKind, TerminatorKind, run_function_pipeline, run_module_pipeline,
+    StatementKind, TerminatorKind, run_module_pipeline,
 };
 
 const S: Span = Span::DUMMY;
@@ -67,7 +67,7 @@ fn drop_blocks(f: &MirFunction, alias: LocalId) -> Vec<BlockId> {
 
 #[test]
 fn reinitializing_a_retired_alias_restores_cleanup_in_a_later_block() {
-    let (m, mut b, alias) = sender();
+    let (mut m, mut b, alias) = sender();
     let refill = b.new_block();
     let done = b.new_block();
     b.assign(alias, Rvalue::Use(Operand::const_str("first")), S);
@@ -78,9 +78,9 @@ fn reinitializing_a_retired_alias_restores_cleanup_in_a_later_block() {
     b.switch_to_block(done);
     b.ret(S);
 
-    let mut f = b.finish();
-    run_function_pipeline(&m, &mut f).expect("the replacement owns a new claim");
-    assert_eq!(drop_blocks(&f, alias), [BlockId::ENTRY, done]);
+    m.add_function(b.finish());
+    run_module_pipeline(&mut m).expect("the replacement owns a new claim");
+    assert_eq!(drop_blocks(&m.functions[0], alias), [BlockId::ENTRY, done]);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn returning_into_a_retired_alias_initializes_only_the_success_edge() {
 
 #[test]
 fn an_explicit_second_release_after_publication_is_still_an_error() {
-    let (m, mut b, alias) = sender();
+    let (mut m, mut b, alias) = sender();
     let done = b.new_block();
     b.assign(alias, Rvalue::Use(Operand::const_str("message")), S);
     send_and_retire(&mut b, alias, done);
@@ -141,15 +141,15 @@ fn an_explicit_second_release_after_publication_is_still_an_error() {
     b.rc_dec(alias, false, S);
     b.ret(S);
 
-    let mut f = b.finish();
-    let errors = run_function_pipeline(&m, &mut f).expect_err("duplicate release");
+    m.add_function(b.finish());
+    let errors = run_module_pipeline(&mut m).expect_err("duplicate release");
     assert!(errors.iter().any(|e| e.block == done
         && e.kind == finch_mir::VerifyErrorKind::UninitializedRead { local: alias }));
 }
 
 #[test]
 fn loop_backedge_preserves_the_drop_before_each_publication() {
-    let (m, mut b, alias) = sender();
+    let (mut m, mut b, alias) = sender();
     let init = b.new_block();
     let send = b.new_block();
     let again = b.new_block();
@@ -170,15 +170,15 @@ fn loop_backedge_preserves_the_drop_before_each_publication() {
     b.switch_to_block(done);
     b.ret(S);
 
-    let mut f = b.finish();
-    let stats = run_function_pipeline(&m, &mut f).expect("each iteration retires its alias");
-    assert_eq!(drop_blocks(&f, alias), [send]);
+    m.add_function(b.finish());
+    let stats = run_module_pipeline(&mut m).expect("each iteration retires its alias");
+    assert_eq!(drop_blocks(&m.functions[0], alias), [send]);
     assert_eq!(stats.arc.drop_flags_materialized, 0);
 }
 
 #[test]
 fn bypassing_a_handoff_keeps_the_unsent_alias_live_at_the_join() {
-    let (m, mut b, alias) = sender();
+    let (mut m, mut b, alias) = sender();
     let send = b.new_block();
     let done = b.new_block();
     b.assign(alias, Rvalue::Use(Operand::const_str("message")), S);
@@ -193,8 +193,9 @@ fn bypassing_a_handoff_keeps_the_unsent_alias_live_at_the_join() {
     b.switch_to_block(done);
     b.ret(S);
 
-    let mut f = b.finish();
-    let stats = run_function_pipeline(&m, &mut f).expect("only the bypass still needs cleanup");
+    m.add_function(b.finish());
+    let stats = run_module_pipeline(&mut m).expect("only the bypass still needs cleanup");
+    let f = &m.functions[0];
     assert_eq!(stats.arc.drop_flags_materialized, 1);
     let TerminatorKind::SwitchInt { discr, targets, .. } = &f.blocks[done.index()]
         .terminator
@@ -204,7 +205,7 @@ fn bypassing_a_handoff_keeps_the_unsent_alias_live_at_the_join() {
     else {
         panic!("expected an exit drop flag");
     };
-    assert_eq!(drop_blocks(&f, alias), [send, targets[0].1]);
+    assert_eq!(drop_blocks(f, alias), [send, targets[0].1]);
     // A conditional release at the join only works if the publishing path
     // clears this exact flag before draining its suspect buffer.
     let statements = &f.blocks[send.index()].statements;
@@ -290,7 +291,7 @@ fn conditional_replacement_keeps_the_handoff_with_the_send() {
 }
 
 #[test]
-fn actor_fields_are_published_by_both_pipeline_entry_points() {
+fn actor_fields_are_published_by_the_module_pipeline() {
     let mut m = MirModule::new("actors");
     let state = m.add_class(
         "Draft",
@@ -336,12 +337,9 @@ fn actor_fields_are_published_by_both_pipeline_entry_points() {
         S,
     );
     b.ret(S);
-    let mut func = b.finish();
-    m.add_function(func.clone());
-    run_function_pipeline(&m, &mut func).expect("standalone actor");
+    m.add_function(b.finish());
     run_module_pipeline(&mut m).expect("actor in module");
-    assert_eq!(m.functions[0], func);
-    let statements = &func.blocks[0].statements;
+    let statements = &m.functions[0].blocks[0].statements;
     // Flush the caller's candidates before changing any reference counts.
     // An aliased string needs a shared count. The private Draft must stay
     // local, while any strings reachable through it may still be aliased.

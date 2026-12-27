@@ -32,7 +32,7 @@ pub use handoff::{HandoffStats, run_handoff_lowering};
 pub use quiet::{KeptValue, Noise};
 
 use crate::ir::{MirFunction, MirModule, VisibleReleases};
-use crate::verify::{VerifyError, check_storage_borrows, verify_function, verify_module};
+use crate::verify::{VerifyError, check_storage_borrows, verify_module};
 use arc_elaborate::CallConventions;
 
 /// Combined statistics for a full [`run_module_pipeline`] execution.
@@ -100,26 +100,6 @@ impl PipelineStats {
         self.handoff.make_shared_inserted += hf.make_shared_inserted;
         self.handoff.make_shared_leaves_inserted += hf.make_shared_leaves_inserted;
     }
-}
-
-/// Runs the same checks and passes as optimized module compilation.
-pub fn run_function_pipeline(
-    module: &MirModule,
-    func: &mut MirFunction,
-) -> Result<PipelineStats, Vec<VerifyError>> {
-    let calls = CallConventions::for_function(module, func);
-    let errors = check_storage_borrows(module, func);
-    tail_loop::run_tail_loops(module, func);
-    let cursor_sroa = prepare(module, func, true);
-    let arc = arc_elaborate::elaborate(module, func, &calls);
-    let handoff = run_handoff_lowering(module, func);
-    let stats = PipelineStats {
-        cursor_sroa,
-        arc,
-        handoff,
-        ..PipelineStats::default()
-    };
-    finish(stats, errors, verify_function(module, func))
 }
 
 /// Optimizes and verifies a complete module of unelaborated MIR.

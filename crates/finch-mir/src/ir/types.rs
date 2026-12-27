@@ -210,7 +210,7 @@ pub enum MirType {
 }
 
 /// The types that end with their owner. A weak field owns nothing.
-fn strong_fields(fields: &[FieldDef]) -> impl Iterator<Item = &MirType> {
+pub(super) fn strong_fields(fields: &[FieldDef]) -> impl Iterator<Item = &MirType> {
     fields.iter().filter(|f| !f.is_weak).map(|f| &f.ty)
 }
 
@@ -498,6 +498,7 @@ impl MirType {
     /// references can stay in local count mode on exclusive transfer
     /// (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md#site-selection-in-mir`).
     pub fn has_shareable_leaves(&self, module: &MirModule) -> bool {
+        let strong = |fields: &[FieldDef]| strong_fields(fields).any(|ty| ty.needs_arc(module));
         match self {
             Self::Void
             | Self::Bool
@@ -510,21 +511,15 @@ impl MirType {
             Self::Array(elem) | Self::Set(elem) => elem.needs_arc(module),
             Self::Dict(k, v) => k.needs_arc(module) || v.needs_arc(module),
             Self::Tuple(elems) => elems.iter().any(|e| e.needs_arc(module)),
-            Self::Struct(id) => module.struct_def(*id).is_some_and(|def| {
-                def.fields
-                    .iter()
-                    .any(|f| !f.is_weak && f.ty.needs_arc(module))
-            }),
+            Self::Struct(id) => module
+                .struct_def(*id)
+                .is_some_and(|def| strong(&def.fields)),
             Self::Enum(id) => module.enum_def(*id).is_some_and(|def| {
                 def.variants
                     .iter()
                     .any(|v| v.fields.iter().any(|ty| ty.needs_arc(module)))
             }),
-            Self::Class(id) => module.class_def(*id).is_some_and(|def| {
-                def.fields
-                    .iter()
-                    .any(|f| !f.is_weak && f.ty.needs_arc(module))
-            }),
+            Self::Class(id) => module.class_def(*id).is_some_and(|def| strong(&def.fields)),
             Self::Closure { .. } | Self::Existential { .. } => true,
             Self::OpaqueHandle(id) => module.opaque_def(*id).is_some_and(|def| def.needs_arc),
         }

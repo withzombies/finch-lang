@@ -9,6 +9,11 @@ use crate::ir::{
     Terminator, TerminatorKind, TrapReason, UnaryOp,
 };
 
+/// The name of a definition, or its id if the module does not have it.
+fn name_or_id(name: Option<&String>, id: impl ToString) -> String {
+    name.map_or_else(|| id.to_string(), Clone::clone)
+}
+
 /// Formats an entire [`MirModule`] deterministically as readable MIR text.
 pub fn format_module(module: &MirModule) -> String {
     let mut out = String::new();
@@ -113,11 +118,7 @@ pub fn format_module(module: &MirModule) -> String {
             if i > 0 {
                 out.push_str(", ");
             }
-            if let Some(f) = module.function(*fid) {
-                out.push_str(&f.symbol);
-            } else {
-                let _ = write!(out, "{fid}");
-            }
+            out.push_str(&name_or_id(module.function(*fid).map(|f| &f.symbol), fid));
         }
         out.push_str("]\n");
     }
@@ -157,7 +158,7 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
             out.push_str(", ");
         }
         if let Some(decl) = func.local_decl(param_id) {
-            if func.borrowed_params.contains(&param_id) || decl.is_borrowed {
+            if func.reads_without_claim(param_id) {
                 out.push_str("borrow ");
             }
             let _ = write!(out, "{param_id}: {}", format_type(module, &decl.ty));
@@ -197,20 +198,10 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
             LocalKind::Return => " // return".to_owned(),
             LocalKind::DropFlag { tracked } => format!(" // drop_flag({tracked})"),
             LocalKind::JoinFlag { tracked } => format!(" // joined({tracked})"),
-            LocalKind::Temp => {
-                if let Some(name) = &decl.name {
-                    format!(" // {name}")
-                } else {
-                    String::new()
-                }
-            }
-            LocalKind::User => {
-                if let Some(name) = &decl.name {
-                    format!(" // {name}")
-                } else {
-                    String::new()
-                }
-            }
+            LocalKind::Temp | LocalKind::User => decl
+                .name
+                .as_ref()
+                .map_or_else(String::new, |name| format!(" // {name}")),
             LocalKind::Param => " // param".to_owned(),
         };
         let _ = writeln!(
@@ -292,15 +283,9 @@ pub fn format_type(module: &MirModule, ty: &MirType) -> String {
             let parts: Vec<String> = elems.iter().map(|e| format_type(module, e)).collect();
             format!("({})", parts.join(", "))
         }
-        MirType::Struct(id) => module
-            .struct_def(*id)
-            .map_or_else(|| id.to_string(), |d| d.name.clone()),
-        MirType::Enum(id) => module
-            .enum_def(*id)
-            .map_or_else(|| id.to_string(), |d| d.name.clone()),
-        MirType::Class(id) => module
-            .class_def(*id)
-            .map_or_else(|| id.to_string(), |d| d.name.clone()),
+        MirType::Struct(id) => name_or_id(module.struct_def(*id).map(|d| &d.name), id),
+        MirType::Enum(id) => name_or_id(module.enum_def(*id).map(|d| &d.name), id),
+        MirType::Class(id) => name_or_id(module.class_def(*id).map(|d| &d.name), id),
         MirType::FnPtr { params, ret } => {
             let ps: Vec<String> = params.iter().map(|p| format_type(module, p)).collect();
             format!("fn({}) -> {}", ps.join(", "), format_type(module, ret))
@@ -333,9 +318,7 @@ pub fn format_type(module: &MirModule, ty: &MirType) -> String {
             }
             format!("any {}", ts.join(" & "))
         }
-        MirType::OpaqueHandle(id) => module
-            .opaque_def(*id)
-            .map_or_else(|| id.to_string(), |d| d.name.clone()),
+        MirType::OpaqueHandle(id) => name_or_id(module.opaque_def(*id).map(|d| &d.name), id),
         MirType::RawPtr => "RawPtr".to_owned(),
     }
 }
@@ -393,11 +376,8 @@ pub fn format_const(module: &MirModule, c: &MirConst) -> String {
         MirConst::IsQuiet(question) => format!("const is_quiet {question}"),
         MirConst::PackedFiles(symbol) => format!("const files {symbol}"),
         MirConst::FnPtr(fid) => {
-            if let Some(f) = module.function(*fid) {
-                format!("const fn({})", f.symbol)
-            } else {
-                format!("const fn({fid})")
-            }
+            let name = name_or_id(module.function(*fid).map(|f| &f.symbol), fid);
+            format!("const fn({name})")
         }
         MirConst::EmptyBuffer(ty) => format!("const empty<{}>", format_type(module, ty)),
     }
@@ -417,45 +397,23 @@ pub fn format_rvalue(module: &MirModule, rv: &Rvalue) -> String {
     match rv {
         Rvalue::Use(op) => format_operand(module, op),
         Rvalue::UnaryOp { op, operand } => {
+            let operand = format_operand(module, operand);
+            let sign = |signed| if signed { 'i' } else { 'u' };
             let op_s = match op {
                 UnaryOp::Neg => "Neg",
                 UnaryOp::Not => "Not",
                 UnaryOp::BitNot => "BitNot",
-                UnaryOp::IntCast {
-                    to_bits,
-                    to_signed: true,
-                } => {
-                    return format!("IntCast<i{to_bits}>({})", format_operand(module, operand));
-                }
-                UnaryOp::IntCast {
-                    to_bits,
-                    to_signed: false,
-                } => {
-                    return format!("IntCast<u{to_bits}>({})", format_operand(module, operand));
+                UnaryOp::IntCast { to_bits, to_signed } => {
+                    return format!("IntCast<{}{to_bits}>({operand})", sign(*to_signed));
                 }
                 UnaryOp::IntToFloat => "IntToFloat",
-                UnaryOp::FloatToInt {
-                    to_bits,
-                    to_signed: true,
-                } => {
-                    return format!(
-                        "FloatToInt<i{to_bits}>({})",
-                        format_operand(module, operand)
-                    );
-                }
-                UnaryOp::FloatToInt {
-                    to_bits,
-                    to_signed: false,
-                } => {
-                    return format!(
-                        "FloatToInt<u{to_bits}>({})",
-                        format_operand(module, operand)
-                    );
+                UnaryOp::FloatToInt { to_bits, to_signed } => {
+                    return format!("FloatToInt<{}{to_bits}>({operand})", sign(*to_signed));
                 }
                 UnaryOp::FloatToBits => "FloatToBits",
                 UnaryOp::BitsToFloat => "BitsToFloat",
             };
-            format!("{op_s}({})", format_operand(module, operand))
+            format!("{op_s}({operand})")
         }
         Rvalue::BinaryOp { op, lhs, rhs } => {
             let sym = match op {
@@ -497,9 +455,7 @@ pub fn format_rvalue(module: &MirModule, rv: &Rvalue) -> String {
             match kind {
                 AggregateKind::Tuple => format!("({})", ops.join(", ")),
                 AggregateKind::Struct(sid) => {
-                    let name = module
-                        .struct_def(*sid)
-                        .map_or_else(|| sid.to_string(), |d| d.name.clone());
+                    let name = name_or_id(module.struct_def(*sid).map(|d| &d.name), sid);
                     format!("{name} {{ {} }}", ops.join(", "))
                 }
                 AggregateKind::Enum { enum_id, tag } => {
@@ -524,16 +480,12 @@ pub fn format_rvalue(module: &MirModule, rv: &Rvalue) -> String {
             }
         }
         Rvalue::AllocClass { class_id, fields } => {
-            let name = module
-                .class_def(*class_id)
-                .map_or_else(|| class_id.to_string(), |d| d.name.clone());
+            let name = name_or_id(module.class_def(*class_id).map(|d| &d.name), class_id);
             let ops: Vec<String> = fields.iter().map(|o| format_operand(module, o)).collect();
             format!("AllocClass {name}({})", ops.join(", "))
         }
         Rvalue::AllocClosure { func, captures } => {
-            let fname = module
-                .function(*func)
-                .map_or_else(|| func.to_string(), |f| f.symbol.clone());
+            let fname = name_or_id(module.function(*func).map(|f| &f.symbol), func);
             let ops: Vec<String> = captures.iter().map(|o| format_operand(module, o)).collect();
             format!("AllocClosure {fname}[{}]", ops.join(", "))
         }
@@ -541,9 +493,7 @@ pub fn format_rvalue(module: &MirModule, rv: &Rvalue) -> String {
         Rvalue::IsUnique(place) => format!("IsUnique({})", format_place(place)),
         Rvalue::SameBuffer(a, b) => format!("SameBuffer({}, {})", format_place(a), format_place(b)),
         Rvalue::BoxExistential { operand, witness } => {
-            let wname = module
-                .witness_table(*witness)
-                .map_or_else(|| witness.to_string(), |w| w.name.clone());
+            let wname = name_or_id(module.witness_table(*witness).map(|w| &w.name), witness);
             format!(
                 "BoxExistential({}, {wname})",
                 format_operand(module, operand)
@@ -642,16 +592,12 @@ pub fn format_terminator(module: &MirModule, term: &Terminator) -> String {
             ..
         } => {
             let callee_s = match callee {
-                MirCallee::Direct(fid) => module
-                    .function(*fid)
-                    .map_or_else(|| fid.to_string(), |f| f.symbol.clone()),
+                MirCallee::Direct(fid) => name_or_id(module.function(*fid).map(|f| &f.symbol), fid),
                 MirCallee::DynamicWitness { slot, requirement } => {
                     format!("witness(receiver)[{slot}] // requirement #{requirement}")
                 }
                 MirCallee::Witness { table, slot } => {
-                    let wname = module
-                        .witness_table(*table)
-                        .map_or_else(|| table.to_string(), |w| w.name.clone());
+                    let wname = name_or_id(module.witness_table(*table).map(|w| &w.name), table);
                     format!("witness({wname})[{slot}]")
                 }
                 MirCallee::Runtime(sym) => format!("runtime::{sym}"),

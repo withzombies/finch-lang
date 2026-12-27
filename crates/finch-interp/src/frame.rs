@@ -183,7 +183,7 @@ impl<'m> Frame<'m> {
 
     /// The slot reads a value that another owner keeps alive.
     fn borrows(&self, id: LocalId) -> bool {
-        self.function.borrowed_params.contains(&id) || self.function.is_borrowed(id)
+        self.function.reads_without_claim(id)
     }
 
     pub fn storage(&mut self, id: LocalId, live: bool) -> Eval<()> {

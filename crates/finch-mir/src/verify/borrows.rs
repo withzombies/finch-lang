@@ -38,6 +38,10 @@ pub(super) fn check_entries(module: &MirModule, report: &mut Reporter<'_>) {
             pointers.insert(*id);
         }
     };
+    // `passes/borrow/parameters.rs` collects the same two sets in a walk of
+    // its own. This check exists to find a function that is entered by a
+    // pointer and borrows all the same. If both read one list, a source that
+    // the list forgot would pass here as well.
     let methods = module.witness_tables.iter().flat_map(|t| &t.methods);
     let mut unnamed: BTreeSet<_> = methods.copied().collect();
     for block in module.functions.iter().flat_map(|func| &func.blocks) {
@@ -81,7 +85,7 @@ pub(super) fn check_entries(module: &MirModule, report: &mut Reporter<'_>) {
         expect(id, &|_, _| false, "a caller that only has its address");
     }
     for id in &unnamed {
-        let lent = |_: &MirFunction, index| module.lends_receivers && index == 0;
+        let lent = |_: &MirFunction, index| module.lends_unnamed(index);
         expect(id, &lent, "a call through a table or a closure");
     }
 }
