@@ -141,8 +141,13 @@ pub(crate) fn unary(op: UnaryOp, value: Value) -> Eval<Value> {
             let n = f.trunc();
             let width = 1_i128 << if to_signed { 63 } else { 64 };
             let min = if to_signed { -width } else { 0 };
-            if !n.is_finite() || n < min as f64 || n >= width as f64 {
+            // The native conversion names NaN and a number out of range
+            // differently.
+            if n.is_nan() {
                 return Err(trap(traps::message(traps::CONVERSION)));
+            }
+            if n < min as f64 || n >= width as f64 {
+                return Err(trap(traps::message(traps::OVERFLOW)));
             }
             Ok(Int(Integer::cast(n as i128, 64, to_signed)?))
         }

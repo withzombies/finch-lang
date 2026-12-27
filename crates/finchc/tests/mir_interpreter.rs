@@ -63,22 +63,43 @@ func main() {
     );
 }
 
-/// Both backends take the text of a trap from one table.
+/// Both backends take the text of a trap from one table. The native program
+/// writes it after `finch runtime trap: ` and before the place. The interpreter
+/// ends a line with it.
 #[test]
 fn traps_read_the_same_in_both_backends() {
+    use finch_abi::traps;
+    const PREFIX: &str = "finch runtime trap: ";
     let float = "func whole(_ x: Float64) -> Int {\n    Int(x)\n}\nfunc main() {\n    print(whole(1.0e30))\n}\n";
     let division = "func ratio(_ a: Int, _ b: Int) -> Int {\n    a / b\n}\nfunc main() {\n    print(ratio(Int.min, -1))\n}\n";
-    for (source, message) in [
-        (float, "number does not fit the integer type"),
-        (division, "integer overflow"),
+    let nan = "func whole(_ x: Float64, _ y: Float64) -> Int {\n    Int(x / y)\n}\nfunc main() {\n    print(whole(0.0, 0.0))\n}\n";
+    for (name, source, reason) in [
+        // The native conversion reports a number out of range as an overflow
+        // and only NaN as a number that does not fit.
+        ("trap_range", float, traps::OVERFLOW),
+        ("trap_nan", nan, traps::CONVERSION),
+        ("trap_overflow", division, traps::OVERFLOW),
     ] {
-        let out = interpret(source, &[]);
-        assert!(!out.status.success(), "{out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.lines().any(|line| line.ends_with(message)),
-            "{stderr}"
-        );
+        for release in [false, true] {
+            let (_dir, exe) = common::build_finch_profile(name, source, release);
+            let native = common::run_bounded(&mut Command::new(exe), Duration::from_secs(60));
+            assert!(!native.status.success(), "{native:?}");
+            let native_stderr = String::from_utf8_lossy(&native.stderr);
+            let native_text = native_stderr
+                .lines()
+                .find_map(|line| line.strip_prefix(PREFIX))
+                .map(|rest| rest.split(" at ").next().unwrap_or(rest))
+                .expect("the native program names its trap");
+            assert_eq!(native_text, traps::message(reason), "{native_stderr}");
+
+            let out = interpret(source, if release { &["--release"] } else { &[] });
+            assert!(!out.status.success(), "{out:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.lines().any(|line| line.ends_with(native_text)),
+                "{name} (release={release}): the native program says {native_text:?}, the interpreter says\n{stderr}"
+            );
+        }
     }
 }
 
