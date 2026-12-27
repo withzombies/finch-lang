@@ -422,11 +422,8 @@ fn lower_call(
             };
             let function = load_ptr(fb, addr, 0);
             let environment = load_ptr(fb, addr, PTR_SIZE);
-            // The callee can take one owner of its environment. The closure
-            // keeps its own, so that it can be called again.
-            if !fl.cg.mir.lends_receivers {
-                fl.call_runtime(fb, symbols::RT_RC_INC, &[environment])?;
-            }
+            // The closure lends its environment to the call and keeps its
+            // own claim, so that it can be called again.
             let (sig, convention) = indirect(fl, params, ret, true, FuncAbiMode::ThreeExit, 0);
             let code = Code::Pointer(function, fb.import_signature(sig));
             call_finch(fl, fb, code, &convention, (Some(environment), &[]), &call)

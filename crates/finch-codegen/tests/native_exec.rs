@@ -842,6 +842,7 @@ fn native_closure_capture_and_witness_table_dispatch() {
     let mock_rt = build_mock_runtime_archive(rt_dir.path());
 
     let mut m = MirModule::new("closure_witness_exec");
+    m.lends_receivers = true;
 
     // Closure env class layout: captures [offset: Int].
     // Closure function: fn add_offset(_1: Class(env), _2: Int) -> Int { return _1.offset + _2 }
@@ -866,15 +867,16 @@ fn native_closure_capture_and_witness_table_dispatch() {
         MirType::i64(),
         Span::DUMMY,
     );
-    // A closure is always called with an outcome record first.
+    // A closure is always called with an outcome record first, and its
+    // caller lends it the environment.
     b_cl.func_mut().is_cancellable = true;
+    b_cl.func_mut().locals[1].is_borrowed = true;
     let off = b_cl.new_temp(MirType::i64(), Some("off".into()), Span::DUMMY);
     b_cl.assign(
         off,
         Rvalue::Use(Operand::Copy(Place::local(LocalId::new(1)).class_field(0))),
         Span::DUMMY,
     );
-    b_cl.rc_dec(LocalId::new(1), false, Span::DUMMY);
     b_cl.assign(
         LocalId::RETURN_PLACE,
         Rvalue::BinaryOp {
@@ -972,7 +974,8 @@ fn native_closure_capture_and_witness_table_dispatch() {
             table: wt_id,
             slot: 0,
         },
-        vec![Operand::move_local(r1)],
+        // A call through a trait table lends its receiver.
+        vec![Operand::copy_local(r1)],
         Some(Place::local(r2)),
         bb2,
         None,

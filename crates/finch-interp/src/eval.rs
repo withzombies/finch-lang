@@ -96,17 +96,15 @@ impl<'m> Heap<'m> {
                 self.class(*class_id, values)
             }
             Rvalue::AllocClosure { func, captures } => {
-                let callee = self
+                if self.module.function(*func).is_none() {
+                    return Err(invalid("unknown closure function"));
+                }
+                let entry = self
                     .module
-                    .function(*func)
-                    .ok_or_else(|| invalid("unknown closure function"))?;
-                let env = callee
-                    .params
-                    .first()
-                    .and_then(|&p| callee.local_decl(p))
+                    .closure_entry(*func)
                     .ok_or_else(|| invalid("missing closure environment parameter"))?;
                 let captures = self.operands(frame, captures)?;
-                let handle = match env.ty {
+                let handle = match entry.env_decl.ty {
                     MirType::RawPtr if captures.is_empty() => None,
                     MirType::Class(id) => Some(self.class(id, captures)?.id()?),
                     _ => return Err(invalid("invalid closure environment")),

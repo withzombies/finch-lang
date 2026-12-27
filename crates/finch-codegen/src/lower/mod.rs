@@ -35,7 +35,7 @@ use cranelift_codegen::ir::{AbiParam, Signature, types};
 use cranelift_module::{DataDescription, DataId, FuncId as ClifFuncId, Linkage, Module};
 use finch_abi::{SupportedTarget, symbols};
 use finch_mir::{
-    FuncId, MirCallee, MirConst, MirFunction, MirModule, MirType, Operand, StatementKind,
+    FuncId, MirCallee, MirConst, MirFunction, MirModule, MirType, Operand, Rvalue, StatementKind,
     TerminatorKind,
 };
 
@@ -196,12 +196,56 @@ pub struct ModuleCodegen<'a> {
     accept_thunk: Option<ClifFuncId>,
 }
 
+/// Native code knows one convention for a closure: the caller lends the
+/// environment, which starts with the address of the code. MIR that was
+/// elaborated for a callee that takes the environment over would release it
+/// once too often, so refuse it where a closure is made or called.
+fn lends_environments(mir: &MirModule) -> Result<(), CodegenError> {
+    if mir.lends_receivers {
+        return Ok(());
+    }
+    for function in &mir.functions {
+        for block in &function.blocks {
+            let made = block.statements.iter().find(|statement| {
+                matches!(
+                    statement.kind,
+                    StatementKind::Assign {
+                        value: Rvalue::AllocClosure { .. },
+                        ..
+                    }
+                )
+            });
+            let called = block.terminator.as_ref().filter(|terminator| {
+                matches!(
+                    terminator.kind,
+                    TerminatorKind::Call {
+                        callee: MirCallee::Closure(_),
+                        ..
+                    }
+                )
+            });
+            let Some(span) = made.map(|s| s.span).or(called.map(|t| t.span)) else {
+                continue;
+            };
+            return Err(CodegenError::InvalidMir {
+                function: function.symbol.clone(),
+                message: "native code needs a module whose closures lend their environment \
+                          (`lends_receivers`)"
+                    .to_owned(),
+                span,
+            });
+        }
+    }
+    Ok(())
+}
+
 impl<'a> ModuleCodegen<'a> {
     /// Called by the crate's entry points after MIR verification.
     pub(super) fn compile(
         mir: &MirModule,
         options: &CodegenOptions,
     ) -> Result<CompiledObject, CodegenError> {
+        lends_environments(mir)?;
         let isa = build_isa(options.target, options.opt_level, !mir.declared.is_empty())?;
         let module_name = if mir.name.is_empty() {
             "finch_module"

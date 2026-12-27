@@ -4,7 +4,7 @@
 use finch_abi::TypeFlags;
 use finch_diagnostics::Span;
 
-use crate::ir::func::MirFunction;
+use crate::ir::func::{LocalDecl, MirFunction};
 use crate::ir::layout::{
     ClassDef, ClassKind, EnumDef, EnumShape, EnumVariantDef, FieldDef, OpaqueDef, StructDef,
     WitnessTableDef,
@@ -13,8 +13,55 @@ use crate::ir::place::{Operand, Place, Projection};
 use crate::ir::release::VisibleReleases;
 use crate::ir::term::MirCallee;
 use crate::ir::types::{
-    ClassId, EnumId, FuncId, MirType, OpaqueId, StructId, TraitId, WitnessTableId,
+    ClassId, EnumId, FuncId, LocalId, MirType, OpaqueId, StructId, TraitId, WitnessTableId,
 };
+
+/// How a function looks to the closure values that point at it. The verifier,
+/// the code generator and the interpreter each judge a closure by this one
+/// reading, with their own conditions.
+#[derive(Debug, Clone, Copy)]
+pub struct ClosureEntry<'a> {
+    /// The first parameter, which receives the environment.
+    pub env: LocalId,
+    /// Its declaration. The type is a class with one field for each capture,
+    /// or a plain pointer when the closure captures nothing.
+    pub env_decl: &'a LocalDecl,
+    /// The parameters after the environment, which the caller supplies.
+    pub inputs: &'a [LocalId],
+    /// What a successful call produces.
+    pub ret: &'a MirType,
+    /// An actor guards the function. No closure may point at such a function.
+    pub guarded: bool,
+    function: &'a MirFunction,
+}
+
+impl ClosureEntry<'_> {
+    /// The class that holds the captures, if the entry takes any.
+    pub fn env_class(&self) -> Option<ClassId> {
+        match self.env_decl.ty {
+            MirType::Class(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Does a closure of this type call the function with the arguments and
+    /// the result that it declares?
+    pub fn accepts(&self, params: &[MirType], ret: &MirType) -> bool {
+        self.function.takes(self.inputs, params, ret)
+    }
+}
+
+impl MirFunction {
+    /// Do `inputs` have the types `params`, and does the function return `ret`?
+    pub fn takes(&self, inputs: &[LocalId], params: &[MirType], ret: &MirType) -> bool {
+        self.return_ty == *ret
+            && inputs.len() == params.len()
+            && inputs
+                .iter()
+                .zip(params)
+                .all(|(&input, ty)| self.local_decl(input).is_some_and(|decl| decl.ty == *ty))
+    }
+}
 
 /// Object-safe part of a trait requirement. Its receiver comes from the box.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +349,22 @@ impl MirModule {
     /// Looks up a function by ID.
     pub fn function(&self, id: FuncId) -> Option<&MirFunction> {
         self.functions.get(id.index())
+    }
+
+    /// Reads a function as the entry of a closure. It needs a parameter for
+    /// the environment. Whether a closure may point at it is a separate
+    /// question: see [`MirFunction::is_closure_entry`].
+    pub fn closure_entry(&self, id: FuncId) -> Option<ClosureEntry<'_>> {
+        let function = self.function(id)?;
+        let (&env, inputs) = function.params.split_first()?;
+        Some(ClosureEntry {
+            env,
+            env_decl: function.local_decl(env)?,
+            inputs,
+            ret: &function.return_ty,
+            guarded: function.actor_guard.is_some(),
+            function,
+        })
     }
 
     /// Looks up a mutable function by ID.

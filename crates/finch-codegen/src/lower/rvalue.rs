@@ -128,9 +128,7 @@ pub fn lower_assign_rvalue(
                 };
                 let descriptor = fl.data_addr(fb, descriptor);
                 let object = allocate_object(fl, fb, dest, descriptor, &layout)?;
-                if fl.cg.mir.lends_receivers {
-                    store(fb, function, object, OBJ_HEADER_SIZE);
-                }
+                store(fb, function, object, OBJ_HEADER_SIZE);
                 store_fields(fb, object, layout.payload_offset, &layout.fields, values);
                 object
             };

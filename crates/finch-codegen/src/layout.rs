@@ -168,9 +168,7 @@ impl ClassLayout {
 /// Bytes at the start of a closure's environment for the address of its code.
 /// A closure lends the environment to its code. The runtime hands it over, and
 /// calls a function that finds the code there and releases it afterwards.
-pub fn code_word(module: &MirModule) -> usize {
-    if module.lends_receivers { PTR_SIZE } else { 0 }
-}
+pub const CODE_WORD: usize = PTR_SIZE;
 
 /// Storage representation chosen for a [`MirType`] in local slots and registers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -468,7 +466,7 @@ impl LayoutCache {
             let fields = class.map_or(&[][..], |def| def.fields.as_slice());
             let kind = class.map(|def| &def.kind);
             let start = match kind {
-                Some(ClassKind::ClosureEnv) => code_word(module),
+                Some(ClassKind::ClosureEnv) => CODE_WORD,
                 _ => 0,
             };
             let fields = fields.iter().map(|f| (&f.ty, f.is_weak));
@@ -494,7 +492,7 @@ impl LayoutCache {
         capture_tys: &[MirType],
     ) -> ClassLayout {
         let fields = capture_tys.iter().map(|ty| (ty, false));
-        ClassLayout::holding(self.record_at(module, code_word(module), fields))
+        ClassLayout::holding(self.record_at(module, CODE_WORD, fields))
     }
 }
 

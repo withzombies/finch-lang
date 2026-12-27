@@ -152,7 +152,6 @@ fn slot_thunk(
     if let Some(&id) = cg.slot_thunks.get(&key) {
         return Ok(id);
     }
-    let retain = cg.ensure_known_runtime_import(symbols::RT_RC_INC)?;
     let release = cg.ensure_known_runtime_import(symbols::RT_RC_DEC_ACYCLIC)?;
     let (target, _) = compute_indirect_sig(
         cg.mir,
@@ -181,19 +180,10 @@ fn slot_thunk(
             let pair = slots[1];
             let function = load_ptr(fb, pair, OBJ_HEADER_SIZE);
             let environment = load_ptr(fb, pair, OBJ_HEADER_SIZE + PTR_SIZE);
-            if !mir.lends_receivers {
-                // The call needs its own owner before the pair gives up the other.
-                call(module, fb, retain, &[environment]);
-                call(module, fb, release, &[pair]);
-            }
             let mut args = vec![slots[0], environment];
             for (ty, addr) in params.iter().zip(&slots[2..]) {
                 let layout = layouts.type_layout(mir, ty);
                 args.extend(LoweredValue::at(fb, *addr, &layout).word());
-            }
-            if !mir.lends_receivers {
-                return_call(fb, function, target, &args);
-                return Ok(());
             }
             // The closure borrows its environment and owns its arguments.
             let status = status_of(fb, function, target, &args);
@@ -237,9 +227,6 @@ pub(super) fn owned_entry(
     function: Value,
     environment: Value,
 ) -> Result<Value, CodegenError> {
-    if !fl.cg.mir.lends_receivers {
-        return Ok(function);
-    }
     let thunk = environment_thunk(fl.cg)?;
     let thunk = fl.func_addr(fb, thunk);
     let captures = fb.ins().icmp_imm_s(IntCC::NotEqual, environment, 0);
@@ -279,19 +266,14 @@ pub(super) fn body(cg: &mut ModuleCodegen<'_>) -> Result<ClifFuncId, CodegenErro
         return Ok(id);
     }
     let conv = default_call_conv(cg.target);
-    let retain = cg.ensure_known_runtime_import(symbols::RT_RC_INC)?;
-    let lends = cg.mir.lends_receivers;
     let id = build_local(
         &mut cg.object_module,
         "__finch_body_thunk",
         signature(conv, &[PTR_CLIF_TYPE], &[types::I8]),
         &mut ClifOutput::Skip,
-        |module, fb, args| {
+        |_, fb, args| {
             let [function, environment, outcome] =
                 [0, 1, 2].map(|word| load_ptr(fb, args[0], word * PTR_SIZE));
-            if !lends {
-                call(module, fb, retain, &[environment]);
-            }
             let sig = signature(conv, &[PTR_CLIF_TYPE; 2], &[types::I8]);
             return_call(fb, function, sig, &[outcome, environment]);
             Ok(())

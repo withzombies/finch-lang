@@ -519,9 +519,14 @@ impl<'m> Heap<'m> {
                 if let Some(env) = env {
                     self.object(*env)?;
                 }
-                self.signature(*id, 1, params, ret)
+                self.module
+                    .closure_entry(*id)
+                    .is_some_and(|entry| entry.accepts(params, ret))
             }
-            (T::FnPtr { params, ret }, V::Function(id)) => self.signature(*id, 0, params, ret),
+            (T::FnPtr { params, ret }, V::Function(id)) => self
+                .module
+                .function(*id)
+                .is_some_and(|func| func.takes(&func.params, params, ret)),
             _ => false,
         };
         if !ok {
@@ -531,19 +536,6 @@ impl<'m> Heap<'m> {
             )));
         }
         Ok(())
-    }
-
-    fn signature(&self, id: FuncId, hidden: usize, params: &[MirType], ret: &MirType) -> bool {
-        self.module.function(id).is_some_and(|func| {
-            func.return_ty == *ret
-                && func.params.len() == params.len() + hidden
-                && func
-                    .params
-                    .iter()
-                    .skip(hidden)
-                    .zip(params)
-                    .all(|(&p, t)| func.local_decl(p).is_some_and(|d| d.ty == *t))
-        })
     }
 
     pub fn expect_fields(&self, types: &[MirType], values: &[Value]) -> Eval<()> {

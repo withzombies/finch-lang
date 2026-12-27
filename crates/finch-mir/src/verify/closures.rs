@@ -63,21 +63,14 @@ pub(super) fn assignment(
             if !entry.is_closure_entry() {
                 return Err("closure entry calling convention or error payload mismatch");
             }
-            let (&env, inputs) = entry
-                .params
-                .split_first()
-                .ok_or("missing closure environment parameter")?;
-            if entry.actor_guard.is_some()
-                || entry.return_ty != **ret
-                || inputs.len() != params.len()
-                || !inputs
-                    .iter()
-                    .zip(params)
-                    .all(|(&id, ty)| entry.local_decl(id).is_some_and(|p| p.ty == *ty))
-            {
+            if entry.params.is_empty() {
+                return Err("missing closure environment parameter");
+            }
+            let shape = module.closure_entry(*func);
+            if !shape.is_some_and(|shape| !shape.guarded && shape.accepts(params, ret)) {
                 return Err("closure entry signature mismatch");
             }
-            match entry.local_decl(env).map(|d| &d.ty) {
+            match shape.map(|shape| &shape.env_decl.ty) {
                 Some(MirType::RawPtr) if captures.is_empty() => {}
                 Some(MirType::Class(id))
                     if !captures.is_empty()

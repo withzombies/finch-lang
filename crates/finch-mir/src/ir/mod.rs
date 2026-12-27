@@ -19,7 +19,7 @@ pub use layout::{
     ClassDef, ClassKind, EnumDef, EnumShape, EnumVariantDef, FieldDef, OPT_NONE_TAG, OPT_SOME_TAG,
     OpaqueDef, RES_ERR_TAG, RES_OK_TAG, StructDef, WitnessTableDef,
 };
-pub use module::MirModule;
+pub use module::{ClosureEntry, MirModule};
 pub use place::{MirConst, Operand, Place, Projection};
 pub use release::VisibleReleases;
 pub use stmt::{AggregateKind, BinaryOp, Rvalue, Statement, StatementKind, UnaryOp};

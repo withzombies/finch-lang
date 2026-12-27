@@ -6,9 +6,9 @@ use finch_codegen::{
 };
 use finch_diagnostics::Span;
 use finch_mir::{
-    AggregateKind, BinaryOp, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta, HandoffMode,
-    LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue, TraitId,
-    run_module_pipeline,
+    AggregateKind, BinaryOp, Borrow, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta,
+    HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, PipelineOptions,
+    Place, Rvalue, TraitId, run_module_passes, run_module_pipeline,
 };
 
 /// A trap of Finch carries its reason from the trap table as its code.
@@ -339,7 +339,12 @@ fn discarded_aggregate_still_gets_a_full_result_slot() {
             caller.propagate_cancel(span);
         }
         module.add_function(caller.finish());
-        run_module_pipeline(&mut module).expect("apply ARC to the closure parameter");
+        // Native code calls a closure by lending it the environment.
+        let lending = PipelineOptions {
+            optimize: true,
+            borrow: Borrow::All,
+        };
+        run_module_passes(&mut module, lending).expect("apply ARC to the closure parameter");
 
         let clif = dump_clif(&module).expect("discarded calls lower to valid CLIF");
         let caller = clif.split_once("; === discard ===").expect("caller").1;
@@ -920,4 +925,80 @@ fn clif_snapshot_static_strings_large_memmove_and_enum_walk_switch() {
         exercise.contains("%Memmove"),
         ">128-byte struct copies must emit %Memmove libcall instead of unrolled loads/stores:\n{exercise}"
     );
+}
+
+/// The only closures that native code knows lend their environment. Without
+/// the flag of the module the callee would release an environment that the
+/// caller never retained, so such a module is refused where it calls one.
+#[test]
+fn a_closure_call_is_refused_unless_the_module_lends_environments() {
+    let span = Span::from_offsets(finch_diagnostics::FileId(0), 40, 46);
+    let build = |calls: bool| {
+        let mut module = MirModule::new("lending");
+        let closure = MirType::Closure {
+            params: vec![],
+            ret: Box::new(MirType::i64()),
+            is_send: false,
+        };
+        let mut caller = MirBuilder::new_function(
+            FuncId::new(0),
+            "invoke",
+            vec![(None, closure, Span::DUMMY)],
+            MirType::i64(),
+            Span::DUMMY,
+        );
+        caller.func_mut().is_cancellable = true;
+        if calls {
+            let (done, cancel) = (caller.new_block(), caller.new_block());
+            caller.call(
+                MirCallee::Closure(Place::local(LocalId::new(1))),
+                vec![],
+                Some(Place::local(LocalId::RETURN_PLACE)),
+                done,
+                None,
+                Some(cancel),
+                false,
+                span,
+            );
+            caller.switch_to_block(cancel);
+            caller.propagate_cancel(Span::DUMMY);
+            caller.switch_to_block(done);
+        } else {
+            caller.assign(
+                LocalId::RETURN_PLACE,
+                Rvalue::Use(Operand::const_i64(1)),
+                Span::DUMMY,
+            );
+        }
+        caller.ret(Span::DUMMY);
+        module.add_function(caller.finish());
+        let lending = PipelineOptions {
+            optimize: true,
+            borrow: Borrow::All,
+        };
+        run_module_passes(&mut module, lending).expect("pipeline");
+        module
+    };
+
+    let mut module = build(true);
+    assert!(module.lends_receivers);
+    dump_clif(&module).expect("a lending module compiles");
+    module.lends_receivers = false;
+    match dump_clif(&module) {
+        Err(finch_codegen::CodegenError::InvalidMir {
+            function,
+            message,
+            span: at,
+        }) => {
+            assert_eq!(function, "invoke");
+            assert!(message.contains("lend their environment"), "{message}");
+            assert_eq!(at, span, "the error points at the call");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+
+    // A module that neither makes nor calls a closure needs no convention.
+    let mut module = build(false);
+    module.lends_receivers = false;
+    dump_clif(&module).expect("no closure is made or called");
 }

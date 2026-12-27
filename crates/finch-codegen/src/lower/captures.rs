@@ -13,7 +13,7 @@ use finch_mir::{
     Operand, Place, Rvalue, StatementKind, TerminatorKind,
 };
 
-use crate::layout::{PTR_SIZE, code_word};
+use crate::layout::{CODE_WORD, PTR_SIZE};
 
 /// Budget stack space conservatively, including rejected candidates. This
 /// also caps the number of control-flow traversals per function.
@@ -301,15 +301,12 @@ impl Sites {
                             && matches!(&fields[..], [op] if module.operand_ty(f, op).as_ref() == Some(&class.fields[0].ty))
                             && local.ty == MirType::Class(*class_id) =>
                     {
-                        (&mut sites.cells, 1 + code_word(module) / PTR_SIZE)
+                        (&mut sites.cells, 1 + CODE_WORD / PTR_SIZE)
                     }
                     Rvalue::AllocClosure { captures, .. }
                         if !captures.is_empty() && matches!(local.ty, MirType::Closure { .. }) =>
                     {
-                        (
-                            &mut sites.closures,
-                            captures.len() + code_word(module) / PTR_SIZE,
-                        )
+                        (&mut sites.closures, captures.len() + CODE_WORD / PTR_SIZE)
                     }
                     _ => continue,
                 };
@@ -354,26 +351,16 @@ impl Sites {
         func: FuncId,
         captures: &[Operand],
     ) -> Option<(Slot, Vec<Slot>)> {
-        let target = module.function(func)?;
-        let (&env, args) = target.params.split_first()?;
-        let input = target.local_decl(env)?;
-        let MirType::Class(id) = input.ty else {
-            return None;
-        };
+        let entry = module.closure_entry(func)?;
         let MirType::Closure { params, ret, .. } = closure(f, dest)? else {
             return None;
         };
-        let class = module.class_def(id)?;
+        let class = module.class_def(entry.env_class()?)?;
         if !environment(class)
-            || !target.is_closure_entry()
-            || input.is_weak
-            || target.actor_guard.is_some()
-            || target.return_ty != **ret
-            || args.len() != params.len()
-            || !args
-                .iter()
-                .zip(params)
-                .all(|(&id, ty)| target.local_decl(id).is_some_and(|l| l.ty == *ty))
+            || !module.function(func)?.is_closure_entry()
+            || entry.env_decl.is_weak
+            || entry.guarded
+            || !entry.accepts(params, ret)
             || class.fields.len() != captures.len()
         {
             return None;
@@ -393,7 +380,7 @@ impl Sites {
         }
         // An environment of immutable scalars has no cell, but can use
         // the same frame when none of its aliases escape.
-        Some(((func, env), cells))
+        Some(((func, entry.env), cells))
     }
 }
 
