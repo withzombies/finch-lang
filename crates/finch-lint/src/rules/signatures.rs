@@ -132,8 +132,9 @@ fn check_init(init: &InitDecl, ctx: &mut LintContext<'_>) {
 }
 
 /// Searches `ty` and every type written inside it, such as `T?`,
-/// `Result<T, E>`, `[T]`, `[K: V]` and the arguments of a bound, for the first
-/// tuple with `>= WIDE_TUPLE_THRESHOLD` elements.
+/// `Result<T, E>`, `[T]`, `[K: V]` and a function type, for the first tuple
+/// with `>= WIDE_TUPLE_THRESHOLD` elements. The walk also enters the arguments
+/// of a bound, which no checked program has: no trait takes type arguments.
 fn find_wide_tuple(ty: &TypeExpr) -> Option<(Span, usize)> {
     struct WideTuple(Option<(Span, usize)>);
 

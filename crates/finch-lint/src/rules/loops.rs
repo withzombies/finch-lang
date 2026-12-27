@@ -39,10 +39,10 @@ pub(crate) fn check_block(block: &HirBlock, counts: &CountDefs, ctx: &mut LintCo
         for candidate in block.stmts.get(idx.saturating_add(1)..).unwrap_or(&[]) {
             match &candidate.kind {
                 HirStmtKind::While { conditions, body } => {
-                    if let Some((name_span, seq_span)) = while_lt_count(conditions, index, counts)
+                    if let Some((name_span, count_span)) = while_lt_count(conditions, index, counts)
                         && has_only_trailing_unit_increment(body, index)
                     {
-                        let seq_text = ctx.snippet_or(seq_span, "items");
+                        let seq_text = count_receiver_text(ctx.snippet_or(count_span, ""));
                         let var_name = ctx.snippet_or(name_span, "index");
                         let help = if start_val == 0 {
                             format!(
@@ -101,8 +101,24 @@ fn index_var_init(stmt: &HirStmt) -> Option<(LocalId, i128)> {
     }
 }
 
+/// The text of `<seq>` as written, cut from the text of `<seq>.count` or
+/// `<seq>.count()`. The checked expression of `(xs + ys).count` has lost the
+/// parentheses of its receiver, and the suggestion needs them.
+fn count_receiver_text(count_text: &str) -> &str {
+    let member = count_text.trim_end();
+    let member = member.strip_suffix(')').map_or(member, |call| {
+        call.trim_end().strip_suffix('(').unwrap_or(call).trim_end()
+    });
+    let receiver = member
+        .strip_suffix("count")
+        .and_then(|rest| rest.trim_end().strip_suffix('.'))
+        .map(str::trim_end)
+        .filter(|receiver| !receiver.is_empty());
+    receiver.unwrap_or("items")
+}
+
 /// Matches `while i < <seq>.count` or `while i < <seq>.count()`. Returns the
-/// spans of `i` and of `<seq>`.
+/// spans of `i` and of `<seq>.count`.
 fn while_lt_count(
     conditions: &[HirCondition],
     index: LocalId,
@@ -122,7 +138,7 @@ fn while_lt_count(
     if !is_local(lhs, index) {
         return None;
     }
-    let seq = match &rhs.kind {
+    let is_count = match &rhs.kind {
         HirExprKind::Call {
             callee,
             receiver,
@@ -130,30 +146,23 @@ fn while_lt_count(
             args,
         } if args.is_empty() => match (callee, receiver) {
             // A stored function named `count`.
-            (Some(callee), _) => count_owner(callee, counts)?,
-            (None, Some(receiver)) => {
-                let method = target.callee_def()?;
-                counts.0.contains(&method).then_some(receiver)?
+            (Some(callee), _) => is_count_member(callee, counts),
+            (None, Some(_)) => {
+                (target.callee_def()).is_some_and(|method| counts.0.contains(&method))
             }
-            (None, None) => return None,
+            (None, None) => false,
         },
-        _ => count_owner(rhs, counts)?,
+        _ => is_count_member(rhs, counts),
     };
-    Some((lhs.span, seq.span))
+    is_count.then_some((lhs.span, rhs.span))
 }
 
-/// `<seq>` of `<seq>.count`.
-fn count_owner<'hir>(expr: &'hir HirExpr, counts: &CountDefs) -> Option<&'hir HirExpr> {
+/// `<seq>.count` as a stored field or a computed property.
+fn is_count_member(expr: &HirExpr, counts: &CountDefs) -> bool {
     match &expr.kind {
-        HirExprKind::FieldAccess {
-            receiver,
-            field_name,
-            ..
-        } if field_name == "count" => Some(receiver),
-        HirExprKind::ComputedPropAccess { receiver, prop_def } if counts.0.contains(prop_def) => {
-            Some(receiver)
-        }
-        _ => None,
+        HirExprKind::FieldAccess { field_name, .. } => field_name == "count",
+        HirExprKind::ComputedPropAccess { prop_def, .. } => counts.0.contains(prop_def),
+        _ => false,
     }
 }
 

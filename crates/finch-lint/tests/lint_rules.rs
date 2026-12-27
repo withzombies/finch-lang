@@ -340,6 +340,137 @@ func sum(_ xs: [Int]) -> Int {
     assert_eq!(warning_codes(&nested), vec!["L0002"; 3]);
 }
 
+/// The message and the suggestion quote the sequence as it is written,
+/// parentheses included: `xs + ys.count` would be other code.
+#[test]
+fn l0002_quotes_a_parenthesized_sequence_as_written() {
+    let texts = |src: &str| {
+        let report = lint_source("test.finch", src, &LintConfig::new());
+        assert!(!report.has_errors(), "{}", report.render(ColorMode::Plain));
+        let found: Vec<_> = (report.diagnostics.diagnostics().iter())
+            .filter(|d| d.code.is_some_and(|c| c.as_str() == "L0002"))
+            .map(|d| (d.message.clone(), d.notes.clone()))
+            .collect();
+        found
+    };
+    let joined = r#"
+func sumTail(_ xs: [Int], _ ys: [Int]) -> Int {
+    var total = 0
+    var i = 1
+    while i < (xs + ys).count {
+        total += (xs + ys)[i]
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(
+        texts(joined),
+        vec![(
+            "C-style index loop over `(xs + ys)` using mutable index `i` [c-style-index-loop]".to_string(),
+            vec![
+                "help: replace with `for item in (xs + ys).slice(from: 1, to: (xs + ys).count) { ... }` (or `for item in (xs + ys)`)"
+                    .to_string()
+            ],
+        )]
+    );
+
+    let method = r#"
+import bytes
+
+func drain(_ first: bytes.ByteQueue?, _ second: bytes.ByteQueue) -> Int {
+    var total = 0
+    var i = 0
+    while i < (first ?? second).count() {
+        total += 1
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(
+        texts(method),
+        vec![(
+            "C-style index loop over `(first ?? second)` using mutable index `i` [c-style-index-loop]".to_string(),
+            vec![
+                "help: replace with `for item in (first ?? second) { ... }` (or `(first ?? second).slice(...)` for a subrange)"
+                    .to_string()
+            ],
+        )]
+    );
+}
+
+/// `count` is matched by name whatever declares it: a stored field, a
+/// computed property, a method, a requirement of a bound or a stored function.
+#[test]
+fn l0002_finds_every_declared_form_of_count() {
+    let loop_over = |declarations: &str, parameter: &str, count: &str| {
+        format!(
+            r#"{declarations}
+func visit({parameter}) -> Int {{
+    var total = 0
+    var i = 0
+    while i < {count} {{
+        total += i
+        i += 1
+    }}
+    return total
+}}
+"#
+        )
+    };
+    let cases = [
+        (
+            "import collections",
+            "_ items: collections.Deque<Int>",
+            "items.count",
+        ),
+        ("import bytes", "_ items: bytes.ByteQueue", "items.count()"),
+        (
+            "struct Shelf { let count: Int }",
+            "_ items: Shelf",
+            "items.count",
+        ),
+        (
+            "struct Shelf {\n    let size: Int\n    var count: Int { self.size }\n}",
+            "_ items: Shelf",
+            "items.count",
+        ),
+        (
+            "trait Counted { func count() -> Int }",
+            "_ items: any Counted",
+            "items.count()",
+        ),
+        (
+            "struct Shelf { let count: () -> Int }",
+            "_ items: Shelf",
+            "items.count()",
+        ),
+    ];
+    for (declarations, parameter, count) in cases {
+        let src = loop_over(declarations, parameter, count);
+        assert_eq!(warning_codes(&src), vec!["L0002"], "{src}");
+    }
+
+    let generic = r#"
+trait Counted { func count() -> Int }
+func visit<T: Counted>(_ items: T) -> Int {
+    var total = 0
+    var i = 0
+    while i < items.count() {
+        total += i
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(generic), vec!["L0002"]);
+
+    // A labelled tuple element is no sequence to iterate.
+    let element = loop_over("", "_ items: (count: Int, step: Int)", "items.count");
+    assert_eq!(warning_codes(&element), Vec::<String>::new());
+}
+
 /// A name bound again inside the loop is another variable. Only writes to the
 /// index itself count.
 #[test]
@@ -598,15 +729,15 @@ func quad() -> Result<(Int, Int, Int, Int), String> {
 "#;
     assert_eq!(warning_codes(bad), vec!["L0004", "L0004"]);
 
-    // The search covers every type written in the result, including the
-    // arguments of a bound.
-    let in_bound = r#"
-trait Shape { func area() -> Int }
-struct Unit {}
-impl Shape for Unit { func area() -> Int { 1 } }
-func make() -> any Shape<(Int, Int, Int)> { Unit() }
+    // The search covers every type written in the result. No test puts a
+    // tuple in the arguments of a bound (`any Shape<(Int, Int, Int)>`): no
+    // trait takes type arguments, so no valid program writes one.
+    let in_function_type = r#"
+func make() -> ((Int, Int, Int)) -> [Int: (Int, Int)] {
+    return { triple in [:] }
+}
 "#;
-    assert_eq!(warning_codes(in_bound), vec!["L0004"]);
+    assert_eq!(warning_codes(in_function_type), vec!["L0004"]);
 
     let clean = r#"
 struct Triple {
