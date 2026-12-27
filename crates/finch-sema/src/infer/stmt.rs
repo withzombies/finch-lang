@@ -481,33 +481,20 @@ impl FnChecker<'_> {
             return (None, Ty::Error, Ty::Error);
         }
         let iterable_def = WellKnown::Iterable.def_id();
-        let sequence_def = WellKnown::Sequence.def_id();
-        let cursor_def = WellKnown::Cursor.def_id();
-        if let Some(item) = builtin_iterable_item(&norm) {
-            return (None, crate::traits::iter_projection(norm), item);
-        }
-        if satisfies_trait(self.ctx, &norm, iterable_def, &self.where_env) {
-            // A cursor borrows the current position. A Sequence opens one
-            // fresh cursor, and a scoped Iterable supplies its own factory.
-            let id = [iterable_def, sequence_def]
-                .into_iter()
-                .find_map(|trait_def| {
-                    find_conformance(self.ctx, &norm, trait_def, &self.where_env).map(|(c, _)| c.id)
-                });
-            let cursor = if satisfies_trait(self.ctx, &norm, cursor_def, &self.where_env) {
-                norm
+        if let Some((cursor, item)) =
+            crate::traits::iteration_types(self.ctx, &self.where_env, &norm)
+        {
+            // The language walks a built-in source itself.
+            let id = if builtin_iterable_item(&norm).is_some() {
+                None
             } else {
-                self.where_env
-                    .normalize(self.ctx, &crate::traits::iter_projection(norm))
+                [iterable_def, WellKnown::Sequence.def_id()]
+                    .into_iter()
+                    .find_map(|trait_def| {
+                        find_conformance(self.ctx, &norm, trait_def, &self.where_env)
+                            .map(|(c, _)| c.id)
+                    })
             };
-            let item = self.where_env.normalize(
-                self.ctx,
-                &Ty::AssocProj {
-                    base: Box::new(cursor.clone()),
-                    trait_def: cursor_def,
-                    assoc_name: "Item".to_string(),
-                },
-            );
             return (id, cursor, item);
         }
 

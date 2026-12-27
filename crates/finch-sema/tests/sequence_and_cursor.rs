@@ -1,7 +1,13 @@
 //! The standard iteration hierarchy is keyed by prelude declaration IDs.
 
 use finch_diagnostics::render_plain;
-use finch_sema::{SemaOutput, check_source};
+use finch_sema::assoc::WhereEnv;
+use finch_sema::module_loader::load_package;
+use finch_sema::traits::{item_projection, iter_projection};
+use finch_sema::{
+    DiagnosticBag, IntKind, PackageAnalysis, PackageInput, SemaConfig, SemaOutput, Ty, WellKnown,
+    analyze_loaded_package, check_source, target_env_for,
+};
 
 fn check(src: &str, expect: Option<&str>) -> SemaOutput {
     let out = check_source("traversal.finch", src);
@@ -596,4 +602,58 @@ func main() {{
         "Feed(start: 1).iter()",
         "`Feed` needs a traversal scope and has no `iter()` method",
     );
+}
+
+/// `Iterable.Iter` and `Sequence.Iter` are one cursor, and a cursor is its own.
+/// `each_iteration_trait_names_the_same_cursor` in `finch-mir` asks the same of
+/// `LowerCtx::project`, in `src/lower_hir/types/tests.rs`.
+#[test]
+fn each_iteration_trait_names_the_same_cursor() {
+    let source = r#"
+class Countdown { var left: Int }
+impl Cursor for Countdown { func next() -> Int? { nil } }
+struct Numbers { let start: Int }
+impl Sequence for Numbers { func iter() -> Countdown { Countdown(left: self.start) } }
+struct Feed { let start: Int }
+impl Iterable for Feed {
+    func cursor(in scope: Scope) -> Countdown { Countdown(left: self.start) }
+}
+struct Relay<S: Sequence> { let source: S }
+impl<S: Sequence> Sequence for Relay<S> { func iter() -> S.Iter { self.source.iter() } }
+func sources(_ a: Countdown, _ b: Numbers, _ c: Relay<Numbers>, _ d: Feed, _ e: [Int]) {}
+func main() {}
+"#;
+    let input = PackageInput::single_file("traversal.finch", source);
+    let mut bag = DiagnosticBag::new();
+    let target = target_env_for(SemaConfig::default().target);
+    let loaded = load_package(&input, target, &mut bag);
+    let PackageAnalysis { ctx, modules } = analyze_loaded_package(&loaded, &mut bag);
+    assert!(!bag.has_errors(), "{:?}", bag.diagnostics());
+    let types: Vec<Ty> = modules[&ctx.root_module]
+        .callables()
+        .filter(|f| f.name == "sources")
+        .flat_map(|f| f.params.iter().map(|p| p.ty.clone()))
+        .collect();
+    let resolve = |ty: &Ty| WhereEnv::default().normalize(&ctx, ty);
+    let [countdown, numbers, relay, feed, array] = &types[..] else {
+        panic!("{types:?}");
+    };
+    let iter = |of: WellKnown, base: &Ty| {
+        resolve(&Ty::AssocProj {
+            base: Box::new(base.clone()),
+            trait_def: of.def_id(),
+            assoc_name: "Iter".into(),
+        })
+    };
+    for source in [countdown, numbers, relay] {
+        assert_eq!(&iter(WellKnown::Iterable, source), countdown, "{source:?}");
+        assert_eq!(&iter(WellKnown::Sequence, source), countdown, "{source:?}");
+    }
+    assert_eq!(&iter(WellKnown::Iterable, feed), countdown);
+    let walk = iter_projection(array.clone());
+    assert_eq!(iter(WellKnown::Iterable, array), walk);
+    assert_eq!(iter(WellKnown::Sequence, array), walk);
+    for cursor in [countdown.clone(), walk] {
+        assert_eq!(resolve(&item_projection(cursor)), Ty::Int(IntKind::Int));
+    }
 }

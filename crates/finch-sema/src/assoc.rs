@@ -402,9 +402,7 @@ impl WhereEnv {
                 if norm_base.is_error() {
                     return Ty::Error;
                 }
-                if assoc_name == "Iter"
-                    && (*trait_def == WellKnown::Sequence.def_id()
-                        || *trait_def == WellKnown::Iterable.def_id())
+                if crate::traits::is_iter_projection(ty)
                     && matches!(norm_base, Ty::Param { .. } | Ty::SelfTy)
                     && self.has_bound(ctx, &norm_base, WellKnown::Cursor.def_id())
                 {

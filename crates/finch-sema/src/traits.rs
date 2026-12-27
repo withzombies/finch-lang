@@ -439,6 +439,10 @@ fn conformances_overlap(a: &Ty, b: &Ty) -> bool {
 
 /// Looks up the inferred associated-type binding `base.assoc_name` for `trait_def`
 /// from the stored conformances and built-in iterables (`Array`, `String`, `Range`, `Dict`, `Set`).
+///
+/// `LowerCtx::project` in `finch-mir` answers the same question for the concrete
+/// types of a lowered program. This one also takes open types, such as `S` and
+/// `Self`, and leaves it to `WhereEnv` to normalize the answer. Change the two together.
 pub fn lookup_assoc_binding(
     ctx: &SemaContext,
     base: &Ty,
@@ -494,7 +498,8 @@ pub fn lookup_assoc_binding(
     None
 }
 
-pub(crate) fn iter_projection(base: Ty) -> Ty {
+/// `base.Iter`, the cursor that a traversal of `base` reads from.
+pub fn iter_projection(base: Ty) -> Ty {
     Ty::AssocProj {
         base: Box::new(base),
         trait_def: WellKnown::Iterable.def_id(),
@@ -502,10 +507,40 @@ pub(crate) fn iter_projection(base: Ty) -> Ty {
     }
 }
 
-pub(crate) fn is_iter_projection(ty: &Ty) -> bool {
+/// Whether `ty` is `S.Iter`. `Iterable` and `Sequence` both declare it, for one cursor.
+pub fn is_iter_projection(ty: &Ty) -> bool {
     matches!(ty, Ty::AssocProj { trait_def, assoc_name, .. }
         if (*trait_def == WellKnown::Iterable.def_id() || *trait_def == WellKnown::Sequence.def_id())
             && assoc_name == "Iter")
+}
+
+/// `cursor.Item`, the value that each step of `cursor` gives.
+pub fn item_projection(cursor: Ty) -> Ty {
+    Ty::AssocProj {
+        base: Box::new(cursor),
+        trait_def: WellKnown::Cursor.def_id(),
+        assoc_name: "Item".to_string(),
+    }
+}
+
+/// The cursor and the item of a `for` loop over `source`, which is normalized.
+/// `None` if `source` cannot be iterated.
+pub(crate) fn iteration_types(ctx: &SemaContext, env: &WhereEnv, source: &Ty) -> Option<(Ty, Ty)> {
+    if let Some(item) = builtin_iterable_item(source) {
+        return Some((iter_projection(source.clone()), item));
+    }
+    if !satisfies_trait(ctx, source, WellKnown::Iterable.def_id(), env) {
+        return None;
+    }
+    // A cursor borrows the current position. A Sequence opens one
+    // fresh cursor, and a scoped Iterable supplies its own factory.
+    let cursor = if satisfies_trait(ctx, source, WellKnown::Cursor.def_id(), env) {
+        source.clone()
+    } else {
+        env.normalize(ctx, &iter_projection(source.clone()))
+    };
+    let item = env.normalize(ctx, &item_projection(cursor.clone()));
+    Some((cursor, item))
 }
 
 /// Returns the item type yielded by a built-in iterable (`Array<T>`, `String`, `Range<UInt8>`, `Dict`, `Set`, views).

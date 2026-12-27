@@ -253,3 +253,67 @@ func run(_ source: () -> Void, _ swap: Bool) {
     assert_eq!(effects[0].max_invocations, MaxInvocations::ZeroOrOne);
     assert_eq!(effects[1].max_invocations, MaxInvocations::Zero);
 }
+
+/// `item_type` and a `for` loop agree on the items of each kind of source.
+#[test]
+fn the_elements_of_a_source_are_those_of_a_loop_over_it() {
+    let source = r#"
+class Countdown { var left: Int }
+impl Cursor for Countdown { func next() -> Int? { nil } }
+struct Numbers { let start: Int }
+impl Sequence for Numbers { func iter() -> Countdown { Countdown(left: self.start) } }
+class Feed { let start: Int }
+impl Iterable for Feed {
+    func cursor(in scope: Scope) -> Countdown { Countdown(left: self.start) }
+}
+enum Choice {
+    case one
+    case many(count: Int)
+}
+impl Sequence for Choice { func iter() -> Countdown { Countdown(left: 1) } }
+class Queue { var left: Int }
+impl Cursor for Queue { func next() -> (() -> Void)? { nil } }
+struct Jobs { let count: Int }
+impl Sequence for Jobs { func iter() -> Queue { Queue(left: self.count) } }
+struct Relay<S: Sequence> { let source: S }
+impl<S: Sequence> Sequence for Relay<S> { func iter() -> S.Iter { self.source.iter() } }
+struct Plain { let start: Int }
+func sources(
+    _ a: [Int], _ b: String, _ c: [String: Int], _ d: Set<Int>, _ e: Range<Int>,
+    _ f: Countdown, _ g: Numbers, _ h: Feed, _ i: Choice, _ j: Jobs, _ k: Relay<[Int]>,
+    _ l: Plain
+) {}
+"#;
+    let (PackageAnalysis { ctx, modules }, bag) = analyze(source);
+    assert!(bag.diagnostics().is_empty(), "{:#?}", bag.diagnostics());
+    let f = modules[&ctx.root_module]
+        .callables()
+        .find(|f| f.name == "sources")
+        .unwrap();
+    let env = WhereEnv::for_function(&ctx, f);
+    let items: Vec<_> = f
+        .params
+        .iter()
+        .map(|p| {
+            let item = crate::closures::calls::item_type(&ctx, &p.ty);
+            let walked = crate::traits::iteration_types(&ctx, &env, &p.ty);
+            assert_eq!(item, walked.map(|(_, item)| item), "{:?}", p.ty);
+            item.map_or("none".to_owned(), |item| ctx.display_ty(&item))
+        })
+        .collect();
+    let expected = [
+        "Int",
+        "String",
+        "(String, Int)",
+        "Int",
+        "Int",
+        "Int",
+        "Int",
+        "Int",
+        "Int",
+        "() -> Void",
+        "Int",
+        "none",
+    ];
+    assert_eq!(items, expected);
+}

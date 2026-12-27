@@ -6,7 +6,7 @@ use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{
     DefId, HirBlock, HirConformance, HirExpr, HirPattern, IntKind, Ty, WellKnown,
-    traits::builtin_iterable_item,
+    traits::{builtin_iterable_item, is_iter_projection, item_projection, iter_projection},
 };
 
 use super::LowerCtx;
@@ -17,24 +17,11 @@ use crate::ir::{
     Operand, Place, Rvalue,
 };
 
-pub(super) fn iter_of(ty: &Ty) -> Ty {
-    Ty::AssocProj {
-        base: Box::new(ty.clone()),
-        trait_def: WellKnown::Iterable.def_id(),
-        assoc_name: "Iter".into(),
-    }
-}
-
+/// The source of a cursor that the language supplies.
 pub(super) fn cursor_source(ty: &Ty) -> Option<&Ty> {
     match ty {
-        Ty::AssocProj {
-            base,
-            trait_def,
-            assoc_name,
-        } if assoc_name == "Iter"
-            && (*trait_def == WellKnown::Iterable.def_id()
-                || *trait_def == WellKnown::Sequence.def_id())
-            && builtin_iterable_item(base).is_some() =>
+        Ty::AssocProj { base, .. }
+            if is_iter_projection(ty) && builtin_iterable_item(base).is_some() =>
         {
             Some(base)
         }
@@ -181,7 +168,7 @@ impl FnLowerer<'_, '_> {
         if self.ctx.is_cursor(ty) {
             return self.cursor_temp(ty, source, span);
         }
-        let cursor_ty = self.resolve_ty(&iter_of(ty));
+        let cursor_ty = self.resolve_ty(&iter_projection(ty.clone()));
         let mty = self.ctx.lower_ty(&cursor_ty);
         let cur = self.b.new_temp(mty.clone(), Some("cursor".into()), span);
         if is_stream(ty) {
@@ -316,12 +303,8 @@ impl FnLowerer<'_, '_> {
         if is_stream(ty) {
             return source;
         }
-        let cursor = self.resolve_ty(&iter_of(ty));
-        let item = self.resolve_ty(&Ty::AssocProj {
-            base: Box::new(cursor.clone()),
-            trait_def: WellKnown::Cursor.def_id(),
-            assoc_name: "Item".into(),
-        });
+        let cursor = self.resolve_ty(&iter_projection(ty.clone()));
+        let item = self.resolve_ty(&item_projection(cursor.clone()));
         let scope = Ty::well_known_opaque(WellKnown::Scope, vec![]);
         let next = Ty::Optional(Box::new(item.clone()));
         let cached = self.ctx.stream_positions.get(ty).copied();
@@ -568,7 +551,7 @@ impl FnLowerer<'_, '_> {
         }
         let depth = self.cleanup_stack.len();
         let cur = self.start_traversal(source, &ty, span);
-        let cursor_ty = self.resolve_ty(&iter_of(&ty));
+        let cursor_ty = self.resolve_ty(&iter_projection(ty.clone()));
         let item = self.resolve_ty(item_ty);
         let header = self.b.new_block();
         let advance = self.b.new_block();
@@ -663,7 +646,7 @@ impl FnLowerer<'_, '_> {
     ) -> Operand {
         let depth = self.cleanup_stack.len();
         let cur = self.start_traversal(receiver, ty, span);
-        let cursor_mty = self.lower_ty(&iter_of(ty));
+        let cursor_mty = self.lower_ty(&iter_projection(ty.clone()));
         let result = self.lower_ty(ret);
         let callback = self.b.save(
             body,

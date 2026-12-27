@@ -616,11 +616,7 @@ pub(super) fn check_written_arity(
 pub(super) fn project_type(base: Ty, found: Option<DefId>, name: &str) -> Ty {
     let trait_def = found.unwrap_or_default();
     if name == "Item" && trait_def == WellKnown::Iterable.def_id() {
-        return Ty::AssocProj {
-            base: Box::new(crate::traits::iter_projection(base)),
-            trait_def: WellKnown::Cursor.def_id(),
-            assoc_name: "Item".to_owned(),
-        };
+        return crate::traits::item_projection(crate::traits::iter_projection(base));
     }
     Ty::AssocProj {
         base: Box::new(base),

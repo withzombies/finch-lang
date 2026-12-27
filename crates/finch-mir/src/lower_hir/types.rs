@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use finch_abi::prelude_cases::{PreludeCase, PreludeEnum};
 use finch_diagnostics::Span;
+use finch_sema::traits::{builtin_iterable_item, item_projection, iter_projection};
 use finch_sema::{DefId, HirField, IntKind, Ty, TypeFacts, TypeParamId, WellKnown};
 
 use crate::ir::{
@@ -108,6 +109,9 @@ impl<'pkg> LowerCtx<'pkg> {
         resolved.unwrap_or(projection)
     }
 
+    /// The type that `base` binds to `name`, for a type without parameters.
+    /// `finch_sema::traits::lookup_assoc_binding` has the same rules for the
+    /// open types of the checker. Change the two together.
     fn project(
         &self,
         base: &Ty,
@@ -144,17 +148,12 @@ impl<'pkg> LowerCtx<'pkg> {
                 }
                 "Item" => {
                     let source = super::iteration::cursor_source(base).unwrap_or(base);
-                    if let Some(item) = finch_sema::traits::builtin_iterable_item(source) {
+                    if let Some(item) = builtin_iterable_item(source) {
                         return Some(item);
                     }
-                    let cursor = self.normalize_with_path(&super::iteration::iter_of(base), active);
+                    let cursor = self.normalize_with_path(&iter_projection(base.clone()), active);
                     if &cursor != base && self.is_cursor(&cursor) {
-                        let item = Ty::AssocProj {
-                            base: Box::new(cursor),
-                            trait_def: WellKnown::Cursor.def_id(),
-                            assoc_name: "Item".to_owned(),
-                        };
-                        return Some(self.normalize_with_path(&item, active));
+                        return Some(self.normalize_with_path(&item_projection(cursor), active));
                     }
                 }
                 _ => {}
@@ -973,3 +972,6 @@ impl<'pkg> LowerCtx<'pkg> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

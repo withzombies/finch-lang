@@ -44,6 +44,10 @@ pub(super) fn needs_contract(ty: &Ty, generic: bool) -> bool {
 
 /// Use the same Iterable.Iter.Item projection as a for loop. A task-local
 /// cursor can yield a perfectly ordinary value such as an integer.
+///
+/// `traits::iteration_types` answers for the loop itself. This lookup does not
+/// normalize what it finds, so it gives no item for a wrapper that forwards the
+/// cursor of another user type, such as `Relay<Numbers>`.
 pub(super) fn item_type(ctx: &SemaContext, ty: &Ty) -> Option<Ty> {
     if let Some(item) = builtin_iterable_item(ty) {
         return Some(item);
