@@ -266,8 +266,6 @@ codes! {
     E0910, "Several Rust items map to one Finch name.";
     E0911, "A rename in a Rust binding is invalid.";
     E0912, "An FFI contract in a Rust binding is invalid.";
-    E0913, "Binding metadata cannot be serialized.";
-    E0914, "A binding summary does not match its metadata.";
     E0915, "The Rust wrapper library for a binding failed to build.";
 
     // Internal errors, code generation and linking.
