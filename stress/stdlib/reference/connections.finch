@@ -21,11 +21,12 @@ impl connections.Driver for RefServer {
     func open() -> Result<Int, RefError> { .ok(self.opened.add(1)) }
     func close(_ connection: Int) { _ = self.closed.add(1) }
     func readiness(_ connection: Int) -> connections.Readiness {
-        if self.broken.read() > 0 {
-            _ = self.broken.add(-1)
-            return .unusable
+        // One step, because several tasks give connections back at once.
+        if self.broken.fetchAdd(-1) > 0 {
+            .unusable
+        } else {
+            .ready
         }
-        return .ready
     }
 }
 
