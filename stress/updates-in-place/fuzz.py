@@ -1,7 +1,12 @@
 # Random methods that replace their receiver, in random places. The output of
 # the unmodified compiler is the expected one. Half of the programs count the
 # ends of their items. Where an item ends may differ, but each ends once.
-import random,subprocess,sys,os,tempfile
+# `fields` adds steps on every kind of place in an object and on a variable that
+# a closure changes. Other names, closures and `drop` methods look at them while
+# a method runs, and write down what they see.
+#
+#   python3 fuzz.py BASE_TOOLS NEW_TOOLS FIRST COUNT [WORKERS]
+import random,re,subprocess,sys,os,tempfile
 from concurrent.futures import ThreadPoolExecutor
 B,T,first,count=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4])
 HEAD='''class Item { let n: Int }
@@ -74,7 +79,7 @@ def gen(seed):
     for i in range(r.randrange(3,7)): method(i)
     ok=[n for n,f in names if not f] ; bad=[n for n,f in names if f]
     desk="".join(f"    func {n}(_ k: Int, _ seen: Seen) {{ self.box = self.box.{n}(k, seen) }}\n" for n in ok)+"    func read() -> Box { self.box }\n}\n"
-    src=HEAD.replace("actor","class Seen { var total: Int = 0\n    let shop: Shop }\nimpl Seen { func add(_ n: Int) { self.total = self.total &* 31 &+ n }\n    func peek() { self.add(self.shop.box.a.count + self.shop.box.b.count) } }\nactor") + desk.replace("seen: Seen","seen: Int").replace("(k, seen) }","(k, Seen(shop: Shop(box: Box()))) }")
+    src="import collections\n"+HEAD.replace("actor","class Seen { var total: Int = 0\n    let shop: Shop }\nimpl Seen { func add(_ n: Int) { self.total = self.total &* 31 &+ n }\n    func peek() { self.add(self.shop.box.a.count + self.shop.box.b.count) } }\nactor") + desk.replace("seen: Seen","seen: Int").replace("(k, seen) }","(k, Seen(shop: Shop(box: Box()))) }")
     src+="impl Box {\n"+"\n".join(out)+"\n}\nfunc sorted(_ m: [Int: [Int]]) -> [String] { var o: [String] = []\n    for k in 0..<3 { o = o.appending(f\"{(m[k] ?? [])!r}\") }\n    return o }\n"
     if ok:
         of=lambda k: f"self.{ok[k%len(ok)]}({'other.n' if k else '1'}, Seen(shop: Shop(box: {'other' if k else 'Box()'})))"
@@ -106,8 +111,79 @@ def gen(seed):
         src=src.replace("class Item { let n: Int }","let ended = Atomic(0)\nclass Item { let n: Int }\nimpl Drop for Item { func drop() { _ = ended.add(self.n * self.n + 1) } }",1)
         src=src.replace("func main() {","func all() {",1)+"func main() {\n    all()\n    print(ended.read())\n}\n"
     return src
+# The places in a `Shop`, how to read each, and how to look at it as a number.
+PLACES={"shop.box":"shop.box","shop.room.box":"shop.room.box","shop.rows[1]":"shop.rows[1]",
+ "shop.map[1]":"(shop.map[1] ?? Box())","shop.table[1]":"(shop.table[1] ?? Box())","shop.queue[0]":"shop.queue[0]","y":"y"}
+def fields(src,seed):
+    r=random.Random(seed*7+1); spies=r.random()<.3
+    ok=re.findall(r"^    func (m\d+)\(_ k: Int, _ seen: Seen\) -> Box ",src,re.M)
+    if not ok or "func run(" not in src: return src
+    src=src.replace("class Shop { var box: Box }","""struct Room { var box: Box = Box(); let tag: Int = 0 }
+class Shop { var box: Box
+    var room: Room = Room()
+    var rows: [Box] = [Box(), Box()]
+    var map: [Int: Box] = [1: Box()]
+    var table: collections.OrderedDict<Int, Box> = [1: Box()]
+    var queue: collections.Deque<Box> = [Box()]
+    var maybe: Box? = .some(Box())
+    var seen: [Int] = [] }
+impl Shop { func look() -> Int { let n = self.sizes(); self.seen = self.seen.appending(n % 1000); return n % 7 }
+    func sizes() -> Int { SIZES } }
+class Spy { weak var shop: Shop? = nil }
+impl Drop for Spy { func drop() { if let shop = self.shop { shop.seen = shop.seen.appending(shop.LOOKED) } } }""")
+    looks=[v+".a.count" for k,v in PLACES.items() if k!="y"]+["(shop.maybe ?? Box()).b.count"]
+    r.shuffle(looks)
+    src=src.replace("SIZES"," &* 3 &+ ".join(looks[:r.randrange(1,4)]).replace("shop.","self."))
+    looked=r.choice(["shop.box","shop.room.box","shop.rows[1]"])
+    src=src.replace("shop.LOOKED",looked+".a.count")
+    if spies: # Then a method that ends a box can look at the shop. No other task can have such a box.
+        src=src.replace("actor Desk","class Desk",1).replace("Mutex(Box())","Guard(box: Box())")
+        src+="class Guard { var box: Box }\nimpl Guard {\n    func withLock<R>(_ change: (Box) -> (Box, R)) -> R { let (box, reply) = change(self.box); self.box = box; return reply }\n    func read() -> Box { self.box }\n}\n"
+        src=src.replace("let n: Int = 0 }\nstruct Room","let n: Int = 0; let e: [Spy] = [] }\nstruct Room",1)
+        src=src.replace("impl Box {\n","impl Box {\n    func spied(_ shop: Shop) -> Box { let e = [Spy(shop: .some(shop))]; return self.copy(e: e) }\n",1)
+    more=""
+    for i,m in enumerate(ok[:3]):
+        more+=f"""    func w{i}(_ k: Int, _ seen: Seen, _ f: (Int) -> Int) -> Box {{
+        let v = self.a.appending(f(k))
+        let next = self.copy(a: v)
+        return next.{m}(f(self.n), seen)
+    }}
+    func t{i}(_ k: Int, _ seen: Seen, _ f: (Int) -> Int) -> Box {{ self.w{i}(k, seen) {{ n in f(n) + 1 }} }}
+"""
+    src=src.replace("impl Box {\n","impl Box {\n"+more,1)
+    def closure(p):
+        look="y.a.count" if p=="y" else r.choice(["shop.look()",PLACES[p]+".a.count"])
+        return r.choice(["{ n in n + 1 }","{ n in count += 1; return n + count }","{ n in n + offset }","{ n in seen.add(n); return n % 5 }",f"{{ n in n % 3 + {look} }}","one","two"])
+    def step():
+        p=r.choice(list(PLACES)); v=PLACES[p]; q=r.random()
+        if q<.45: return f"{p} = {v}.{r.choice(ok)}({r.choice(['i','i + 1',v+'.a.count % 6','shop.look()'])}, seen)"
+        if q<.75:
+            f=closure(p); call=f"{v}.{r.choice('wt')}{r.randrange(min(3,len(ok)))}(i, seen"
+            return f"{p} = {call}, {f})" if f in ("one","two") else f"{p} = {call}) {f}"
+        if q<.82: return f"shop.maybe = shop.maybe.map {{ b in b.{r.choice(ok)}(i{r.choice([' + shop.look()',''])}, seen) }}"
+        if q<.9 and spies: return f"{p} = {v}.spied(shop)"
+        if q<.94: return f"kept.add({v})"
+        if q<.96 and "??" not in v: return f"{p} += {PLACES[r.choice(list(PLACES))]}"
+        return f"edit(i)"
+    stranger=r.choice(["n * 2","n + shop.look()","n + shop.sizes() % 9"])
+    steps="".join("        "+step()+"\n" for _ in range(r.randrange(5,11)))
+    if spies: steps+=f"        {looked} = {looked}.spied(shop)\n"
+    shows="".join(f"        print(show({v}))\n" for v in PLACES.values())+'        print(show(shop.maybe ?? Box()))\n        print(f"{shop.seen!r} {count}")\n'
+    edit=closure("y"); edit="{ n in n + 2 }" if edit in ("one","two") else edit
+    src+=f"""func other(_ shop: Shop, _ kept: Log, _ one: (Int) -> Int) {{
+    let seen = Seen(shop: shop)
+    var y = Box()
+    var count = 0
+    let offset = 3
+    let two = {{ (n: Int) in n + shop.box.a.count }}
+    let edit = {{ (i: Int) in y = y.w0(i, seen) {edit} }}
+    for i in 0..<9 {{
+{steps}{shows}    }}
+}}
+"""
+    return src.replace("    print(f\"{run(shop, kept)!r}\")\n","    print(f\"{run(shop, kept)!r}\")\n    other(shop, kept) { n in LOOK }\n".replace("LOOK",stranger),1)
 def one(seed):
-    d=tempfile.mkdtemp(prefix="uipfuzz"); f=d+"/p.finch"; open(f,"w").write(gen(seed)); res=[]
+    d=tempfile.mkdtemp(prefix="uipfuzz"); f=d+"/p.finch"; open(f,"w").write(fields(gen(seed),seed)); res=[]
     for name,root,mode in (("base",B,["--release"]),("new",T,["--release"]),("newdebug",T,[])):
         c=subprocess.run([root+"/finchc","build",f,"-o",d+"/"+name,"--no-cache","--runtime-lib",root+"/libfinch_rt.a"]+mode,capture_output=True,text=True,stdin=subprocess.DEVNULL)
         if c.returncode: return seed,"refused "+name,c.stderr[:400],0
@@ -116,7 +192,7 @@ def one(seed):
     if same: subprocess.run(["rm","-r","--",d])
     return seed,"same" if same else "DIFFERENT",d,res[0][1].count("\n")
 tally={}; lines=0; shown=0
-with ThreadPoolExecutor(6) as ex:
+with ThreadPoolExecutor(int(sys.argv[5]) if len(sys.argv)>5 else 6) as ex:
     for s,k,info,n in ex.map(one,range(first,first+count)):
         tally[k]=tally.get(k,0)+1; lines+=n
         if k!="same" and shown<3: shown+=1; print(s,k,info)

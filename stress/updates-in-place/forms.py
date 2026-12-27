@@ -3,7 +3,13 @@
 # the same, whatever the right side of an assignment does. The native collections
 # are the expected output. Every other program is compiled for release.
 #
-#   python3 forms.py FINCHC RUNTIME FIRST COUNT [WORKERS]
+# `hush`, `peek` and `spoil` do not print. So the first can run while a field of
+# an object is empty, and the others look at that field or change it.
+#
+#   python3 forms.py FINCHC RUNTIME FIRST COUNT [WORKERS [BASE]]
+#
+# With BASE, a folder with an older `finchc` and its runtime, the native
+# collections of that compiler are the expected output.
 import random, re, subprocess, sys, tempfile, os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -48,6 +54,10 @@ struct Pack { var m: MAP<Int, [Int]>; var l: LIST<[Int]>; var i: Int }
 class Obj { var m: MAP<Int, [Int]>; var l: LIST<[Int]>; var i: Int = 0 }
 func say(_ k: Int, _ n: Int) -> Int { print(f"  say {k} {n}"); return n }
 func dup(_ xs: [Int]) -> [Int] { print(f"  dup {xs.count}"); return xs + [xs.count] }
+func hush(_ xs: [Int]) -> [Int] { var all = xs; for i in 0..<2 { all = all.appending(i + xs.count) }; return all }
+func peek(_ o: Obj, _ xs: [Int]) -> [Int] { let more = o.m.count + o.l[0].count + (o.m[0] ?? []).count; return xs + [more] }
+func spoil(_ o: Obj, _ xs: [Int]) -> [Int] { o.m[xs.count % 3] = xs; o.l[1] = [o.i]; return hush(xs) }
+func each(_ xs: [Int], _ change: (Int) -> Int) -> [Int] { var all = xs; for i in 0..<all.count { all[i] = change(all[i]) }; return all }
 func opt(_ xs: [Int]?) -> [Int] { print("  opt"); return xs ?? [7] }
 func sure(_ k: Int, _ xs: [Int]) -> Result<[Int], String> { if k % 4 == 3 { .err(f"stop {xs.count}") } else { .ok(xs) } }
 func poke(_ o: Obj, _ k: Int) -> Int { o.m[k % 3] = [k, o.i]; o.l[0] = o.l[0] + [k]; o.i += 1; print(f"  poke {k}"); return k }
@@ -142,7 +152,12 @@ class Program:
         if choice == 2: return self.read('lists')
         if choice in (3, 4): return f'({again()} + {again()})'
         if choice in (5, 6): return f'{again()}.appending({number()})'
-        if choice == 7: return f'dup({again()})'
+        if choice == 7:
+            call = self.pick('dup(', 'hush(', 'hush(', f'peek({self.pick("o", "c")}, ', f'spoil({self.pick("o", "c")}, ')
+            if self.r.random() < .3:
+                change = self.pick('v + 1', 'v + a', 'v + o.i', 'v + o.m.count', 'v + o.l[0].count', 'bump() + v')
+                return f'each({again()}) {{ v in {change} }}'
+            return f'{call}{again()})'
         if choice == 8: return f'(sure(k, {again()})?)'
         if choice == 9: return f'(if {number()} % 2 == 0 {{ {again()} }} else {{ {again()} }})'
         if choice == 10: return f'{again()}.map {{ v in v + a }}'
@@ -253,13 +268,14 @@ def output(folder, name, text, compiler, runtime, profile):
     return done.returncode, done.stdout, done.stderr
 
 
-def check(seed, compiler, runtime):
+def check(seed, compiler, runtime, base):
     text = Program(seed).text()
     profile = ['--release'] if seed % 2 else []
     with tempfile.TemporaryDirectory() as folder:
-        want = output(folder, 'native', native(text), compiler, runtime, profile)
+        first = (os.path.join(base, 'finchc'), os.path.join(base, 'libfinch_rt.a')) if base else (compiler, runtime)
+        want = output(folder, 'expected', native(text), *first, profile)
         if want[0] != 0: return seed, 'skipped', want[2][:600]
-        for types in (library, standard):
+        for types in (native, library, standard) if base else (library, standard):
             got = output(folder, types.__name__, types(text), compiler, runtime, profile)
             if got[0] != 0: return seed, 'failed', f'{types.__name__}: {got[2][:900]}'
             if want[1] != got[1]: break
@@ -274,9 +290,10 @@ def check(seed, compiler, runtime):
 if __name__ == '__main__':
     compiler, runtime, first, count = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
     workers = int(sys.argv[5]) if len(sys.argv) > 5 else 4
+    base = sys.argv[6] if len(sys.argv) > 6 else None
     totals = {}
     with ThreadPoolExecutor(workers) as pool:
-        for seed, state, detail in pool.map(lambda s: check(s, compiler, runtime), range(first, first + count)):
+        for seed, state, detail in pool.map(lambda s: check(s, compiler, runtime, base), range(first, first + count)):
             totals[state] = totals.get(state, 0) + 1
             if state != 'same' and totals[state] <= 5: print(f'seed {seed}: {state}\n{detail}\n')
     print(totals)
