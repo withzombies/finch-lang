@@ -27,20 +27,6 @@ fn empty(module: &MirModule, ty: &MirType) -> bool {
     }
 }
 
-/// Hashing and equality for these keys run entirely inside the runtime.
-/// All other keys require a generated callback, which may call Finch code.
-pub(super) fn uses_runtime_key_ops(key: &MirType) -> bool {
-    matches!(
-        key,
-        MirType::Bool
-            | MirType::String
-            | MirType::Int {
-                bits: 8 | 32 | 64,
-                ..
-            }
-    )
-}
-
 impl Declarations for LowerCtx<'_> {
     fn structure(&self, def: DefId) -> Option<&HirStruct> {
         self.structs.get(&def).copied()
@@ -67,13 +53,13 @@ impl Declarations for LowerCtx<'_> {
 impl LowerCtx<'_> {
     pub(super) fn lower_key_type(&mut self, ty: &Ty) -> MirType {
         let key = self.lower_ty(ty);
-        if !uses_runtime_key_ops(&key)
+        if key.runtime_key().is_none()
             && !self.derived_keys.contains(&key)
             && foreign_key(ty, self).is_none()
         {
             self.derived_keys.insert(key.clone());
         }
-        if !uses_runtime_key_ops(&key)
+        if key.runtime_key().is_none()
             && !self.module.key_callbacks.contains_key(&key)
             && !self.pending_keys.iter().any(|(pending, _)| pending == &key)
         {
@@ -86,7 +72,7 @@ impl LowerCtx<'_> {
     /// runtime or the compiler supplies.
     pub(super) fn has_quiet_keys(&self, collection: &MirType) -> bool {
         matches!(collection, MirType::Dict(key, _) | MirType::Set(key)
-            if uses_runtime_key_ops(key) || self.derived_keys.contains(&**key))
+            if key.runtime_key().is_some() || self.derived_keys.contains(&**key))
     }
 
     pub(super) fn lower_key_callbacks(&mut self, key: MirType, ty: &Ty) {

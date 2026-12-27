@@ -16,8 +16,8 @@ use crate::abi::{FuncAbi, FuncAbiMode, OUTCOME_ALIGN, init_outcome};
 use crate::error::CodegenError;
 use crate::layout::{CLOSURE_ENV_OFFSET, FieldLayout, LayoutCache, PTR_CLIF_TYPE, StorageRepr};
 use crate::lower::emit::{
-    RELEASE, build_local, build_passage, call, field_addr, load, load_ptr, signature, store,
-    store_const,
+    RELEASE, build_local, build_passage, call, field_addr, import_runtime, load, load_ptr,
+    signature, store, store_const,
 };
 use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
 
@@ -49,9 +49,12 @@ impl Emitter<'_, '_, '_> {
             // Visiting calls no runtime function.
             Action::Promote | Action::Visit => [symbols::RT_MAKE_SHARED; 2],
         };
-        let (acyclic, cyclic) = (self.runtime(acyclic)?, self.runtime(cyclic)?);
-        let end_weak = self.runtime(symbols::RT_WEAK_DESTROY)?;
-        let end_mutex = self.runtime(symbols::RT_MUTEX_DESTROY)?;
+        let (acyclic, cyclic) = (
+            import_runtime(self.module, self.conv, acyclic)?,
+            import_runtime(self.module, self.conv, cyclic)?,
+        );
+        let end_weak = import_runtime(self.module, self.conv, symbols::RT_WEAK_DESTROY)?;
+        let end_mutex = import_runtime(self.module, self.conv, symbols::RT_MUTEX_DESTROY)?;
         let params = if action == Action::Visit { 3 } else { 1 };
         let sig = signature(self.conv, &vec![PTR_CLIF_TYPE; params], &[]);
         let callback = signature(self.conv, &[PTR_CLIF_TYPE; 2], &[]);
@@ -153,7 +156,7 @@ impl Emitter<'_, '_, '_> {
             )));
         };
         let abi = &self.func_abis[&id];
-        let retain = self.runtime(symbols::RT_RC_INC)?;
+        let retain = import_runtime(self.module, self.conv, symbols::RT_RC_INC)?;
         let mut types = method
             .params
             .iter()

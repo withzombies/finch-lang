@@ -12,22 +12,22 @@ use std::collections::HashMap;
 use cranelift_codegen::ir::Type;
 use cranelift_codegen::ir::types::{I8, I64};
 use cranelift_codegen::isa::CallConv;
-use cranelift_module::{DataId, FuncId as ClifFuncId, Linkage, Module};
+use cranelift_module::{DataId, FuncId as ClifFuncId};
 use finch_abi::collections::{DictOps, ElemOps, SetOps};
-use finch_abi::{CACHE_LINE_BYTES, SupportedTarget, TypeDesc, TypeFlags, WitnessTable};
+use finch_abi::{CACHE_LINE_BYTES, SupportedTarget, TypeDesc, TypeFlags, WitnessTable, symbols};
 use finch_mir::{
-    ClassDef, ClassId, ClassKind, FuncId, MirFunction, MirModule, MirType, TaskCaptures,
-    WitnessTableDef, WitnessTableId,
+    ClassDef, ClassId, ClassKind, FuncId, MirFunction, MirModule, MirType, RuntimeKey,
+    TaskCaptures, WitnessTableDef, WitnessTableId,
 };
 
 use self::hooks::Action;
 pub(crate) use self::hooks::emit_walk_arc_value;
-use crate::abi::{FuncAbi, FuncAbiMode, known_runtime_signature};
+use crate::abi::{FuncAbi, FuncAbiMode};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{ClassLayout, FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE};
 use crate::lower::code_module::CodeModule;
-use crate::lower::emit::{ClifOutput, constant, signature};
+use crate::lower::emit::{ClifOutput, constant, import_runtime};
 
 // Compile-time assertions locking our byte-serialization offsets to `finch_abi`.
 const _: () = {
@@ -251,13 +251,6 @@ fn own_lines(mut layout: ClassLayout) -> ClassLayout {
 }
 
 impl Emitter<'_, '_, '_> {
-    /// Imports a runtime function. Cranelift returns the same ID each time.
-    fn runtime(&mut self, name: &str) -> Result<ClifFuncId, CodegenError> {
-        let sig = known_runtime_signature(name, self.conv)
-            .ok_or_else(|| CodegenError::Module(format!("missing runtime signature for {name}")))?;
-        Ok(self.module.declare_function(name, Linkage::Import, &sig)?)
-    }
-
     /// A class that a new task captures itself gets its own cache lines.
     fn class(&mut self, class: &ClassDef, captured: bool) -> Result<DataId, CodegenError> {
         let mut layout = self.layouts.class_layout(self.mir, class.id).clone();
@@ -505,22 +498,18 @@ impl Emitter<'_, '_, '_> {
             };
             return Ok([callback(hash_id, hash)?, callback(eq_id, eq)?]);
         }
-        let names = match ty {
-            MirType::String => ["rt_key_hash_string", "rt_key_eq_string"],
-            MirType::Bool | MirType::Int { bits: 8, .. } => ["rt_key_hash_u8", "rt_key_eq_u8"],
-            MirType::Int { bits: 32, .. } => ["rt_key_hash_u32", "rt_key_eq_u32"],
-            MirType::Int { bits: 64, .. } => ["rt_key_hash_i64", "rt_key_eq_i64"],
-            _ => {
-                let message = format!("missing collection key callbacks for {ty:?}");
-                return Err(CodegenError::Module(message));
-            }
+        let Some(key) = ty.runtime_key() else {
+            let message = format!("missing collection key callbacks for {ty:?}");
+            return Err(CodegenError::Module(message));
         };
-        let mut import = |name, (params, result): (&[Type], Type)| {
-            let sig = signature(self.conv, params, &[result]);
-            let id = self.module.declare_function(name, Linkage::Import, &sig)?;
-            Ok::<_, CodegenError>(id)
+        let names = match key {
+            RuntimeKey::String => [symbols::RT_KEY_HASH_STRING, symbols::RT_KEY_EQ_STRING],
+            RuntimeKey::U8 => [symbols::RT_KEY_HASH_U8, symbols::RT_KEY_EQ_U8],
+            RuntimeKey::U32 => [symbols::RT_KEY_HASH_U32, symbols::RT_KEY_EQ_U32],
+            RuntimeKey::I64 => [symbols::RT_KEY_HASH_I64, symbols::RT_KEY_EQ_I64],
         };
-        Ok([import(names[0], hash)?, import(names[1], eq)?])
+        let [hash, eq] = names.map(|name| import_runtime(self.module, self.conv, name));
+        Ok([hash?, eq?])
     }
 }
 

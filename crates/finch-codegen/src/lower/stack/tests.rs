@@ -1,5 +1,7 @@
 //! Compile real frames so changes in Cranelift's call-site or relocation
 //! format cannot silently turn an unknown call into an unchecked leaf.
+use cranelift_module::Linkage;
+
 use super::*;
 use crate::layout::PTR_CLIF_TYPE as PTR;
 use crate::lower::code_module::CodeModule;

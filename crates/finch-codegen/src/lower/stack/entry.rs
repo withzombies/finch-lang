@@ -12,9 +12,9 @@ use cranelift_module::ModuleError;
 use finch_abi::{status::STACK_ENTRY_RESERVE, symbols};
 
 use super::{Checked, Compiled, EntryCalls, FUNCTIONS, Part, Stop, code_of, error, frame_size};
-use crate::abi::known_runtime_signature;
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE as PTR;
+use crate::lower::emit::runtime_signature;
 
 /// Marks the call that grows the stack, whose address a trap report needs.
 fn growth_site() -> SourceLoc {
@@ -34,9 +34,7 @@ pub(in crate::lower) fn runtime_function(
             return Err(error(format!("{part:?} is not a runtime function")));
         }
     };
-    let signature = known_runtime_signature(name, conv)
-        .ok_or_else(|| error(format!("missing runtime signature for {name}")))?;
-    Ok((name, signature))
+    Ok((name, runtime_signature(conv, name)?))
 }
 
 fn import(

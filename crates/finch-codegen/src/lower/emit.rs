@@ -17,6 +17,7 @@ use finch_abi::{BufferHeader, ObjHeader, UNCOUNTED, symbols};
 use super::code_module::CodeModule;
 use super::report::Report;
 use super::stack::Body;
+use crate::abi::known_runtime_signature;
 use crate::error::CodegenError;
 use crate::layout::{CLOSURE_ENV_OFFSET, PTR_CLIF_TYPE};
 
@@ -43,6 +44,23 @@ pub(crate) fn signature(conv: CallConv, params: &[Type], results: &[Type]) -> Si
         returns: slots(results),
         call_conv: conv,
     }
+}
+
+/// The signature that `finch-abi` records for a function of the runtime.
+pub(crate) fn runtime_signature(conv: CallConv, name: &str) -> Result<Signature, CodegenError> {
+    known_runtime_signature(name, conv)
+        .ok_or_else(|| CodegenError::Module(format!("missing runtime signature for {name}")))
+}
+
+/// Import a function of the runtime by name. Cranelift returns the same ID
+/// each time.
+pub(crate) fn import_runtime(
+    module: &mut CodeModule<'_>,
+    conv: CallConv,
+    name: &str,
+) -> Result<FuncId, CodegenError> {
+    let sig = runtime_signature(conv, name)?;
+    Ok(module.declare_function(name, Linkage::Import, &sig)?)
 }
 
 /// Build and define the function `id`. The body starts in the entry block,

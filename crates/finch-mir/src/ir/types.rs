@@ -499,6 +499,33 @@ impl MirType {
     pub const fn is_void(&self) -> bool {
         matches!(self, Self::Void)
     }
+
+    /// How the runtime hashes and compares a key of this type by itself.
+    /// Every other key needs a generated callback, which may call Finch code.
+    pub const fn runtime_key(&self) -> Option<RuntimeKey> {
+        match self {
+            Self::Bool | Self::Int { bits: 8, .. } => Some(RuntimeKey::U8),
+            Self::Int { bits: 32, .. } => Some(RuntimeKey::U32),
+            Self::Int { bits: 64, .. } => Some(RuntimeKey::I64),
+            Self::String => Some(RuntimeKey::String),
+            _ => None,
+        }
+    }
+}
+
+/// The stored form of a dictionary or set key that the runtime hashes and
+/// compares without a callback. Signed and unsigned keys of one width share
+/// a form, because both operations read only the bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuntimeKey {
+    /// One byte: `Bool`, `Int8` and `UInt8`.
+    U8,
+    /// Four bytes: `Int32` and `UInt32`.
+    U32,
+    /// Eight bytes: `Int` and `UInt`.
+    I64,
+    /// A string handle, compared by its UTF-8 bytes.
+    String,
 }
 
 impl MirType {

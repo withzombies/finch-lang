@@ -25,6 +25,6 @@ pub use release::VisibleReleases;
 pub use stmt::{AggregateKind, BinaryOp, Rvalue, Statement, StatementKind, UnaryOp};
 pub use term::{MirCallee, Terminator, TerminatorKind, TrapReason};
 pub use types::{
-    BlockId, ClassId, EnumId, ExitActionId, FuncId, LocalId, MirType, OpaqueId, ScopeId, StructId,
-    TraitId, WitnessTableId,
+    BlockId, ClassId, EnumId, ExitActionId, FuncId, LocalId, MirType, OpaqueId, RuntimeKey,
+    ScopeId, StructId, TraitId, WitnessTableId,
 };
