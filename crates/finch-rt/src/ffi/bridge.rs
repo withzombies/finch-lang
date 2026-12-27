@@ -229,7 +229,6 @@ pub unsafe extern "C" fn rt_ffi_call(thunk: Option<NativeThunkFn>, arg: *mut c_v
 /// - `arg` must be a heap-owned record that remains valid until `thunk(arg)` returns
 ///   (even if the calling green thread cancels early).
 // KANI: proof_ffi_thunk_dispatch_and_null_guard
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_ffi_call_blocking(
     thunk: Option<NativeThunkFn>,
     arg: *mut c_void,

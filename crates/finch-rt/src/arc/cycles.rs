@@ -373,7 +373,6 @@ impl TaskSuspectList {
 /// # Safety
 /// If `suspects` is non-null, it must point to an exclusively owned
 /// [`TaskSuspectList`] belonging to the current task.
-#[unsafe(no_mangle)]
 // KANI: proof_cycle_dispatch
 pub unsafe extern "C" fn rt_collect_cycles(suspects: *mut TaskSuspectList) -> usize {
     if suspects.is_null() {

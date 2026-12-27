@@ -388,7 +388,6 @@ pub(crate) unsafe fn unlink_buffered(obj: *mut ObjHeader) {
 /// from `rt_alloc_obj` and have cleaned up any initialized fields. No weak
 /// upgrade or other access may race rollback. Existing weak slots can be
 /// read again once this operation has invalidated them.
-#[unsafe(no_mangle)]
 // KANI: proof_arc_object_rollback
 #[cfg_attr(
     kani,

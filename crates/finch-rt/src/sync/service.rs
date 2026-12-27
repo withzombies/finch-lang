@@ -949,7 +949,6 @@ pub unsafe extern "C" fn rt_module_service(
 /// - `factory` must follow [`RtServiceFactoryFn`].
 /// - `out_err_kind` and `out_err_word`, if non-null, must be writable.
 // KANI: proof_service_c_abi_null_and_lifecycle_guards
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_service_serve(
     service: *mut RtService,
     scope: *mut RtScope,
@@ -1038,7 +1037,6 @@ pub unsafe extern "C" fn rt_service_serve(
 /// - `work` must follow [`RtServiceCallFn`].
 /// - `out_reply` and `out_err_kind`, if non-null, must be writable.
 // KANI: proof_service_c_abi_null_and_lifecycle_guards
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_service_call(
     service: *mut RtService,
     work: RtServiceCallFn,
@@ -1113,7 +1111,6 @@ pub unsafe extern "C" fn rt_service_call(
 /// # Safety
 /// `service` must be a valid live `RtService` pointer.
 // KANI: proof_service_c_abi_null_and_lifecycle_guards
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_service_close(service: *mut RtService) {
     if service.is_null() {
         return;

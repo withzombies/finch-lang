@@ -1422,7 +1422,6 @@ pub unsafe extern "C" fn rt_scope_begin(parent: *mut RtScope) -> *mut RtScope {
 /// - `ctx` must remain valid for the child's execution (or until `drop_ctx` runs)
 ///   and be safe to transfer to another thread.
 // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_spawn(
     scope: *mut RtScope,
     entry: RtChildEntryFn,
@@ -1498,7 +1497,6 @@ pub unsafe extern "C" fn rt_scope_spawn(
 ///   call consumes and frees `child` when the join returns `Ok` or `Err`.
 /// - `out_value`, if non-null, must point to writable aligned `usize` storage.
 // KANI: proof_scope_c_abi_handle_and_null_guards
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_task_join(
     scope: *mut RtScope,
     child: *mut RtChild,
@@ -1746,7 +1744,6 @@ pub struct RtParTask {
 /// # Safety
 /// Same requirements as [`rt_scope_spawn`].
 // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_par_spawn_raw(
     scope: *mut RtScope,
     entry: RtChildEntryFn,
@@ -1782,7 +1779,6 @@ pub unsafe extern "C" fn rt_par_spawn_raw(
 /// - `task` must be null or a valid pointer returned by [`rt_par_spawn_raw`] not yet joined.
 /// - `out_value`, if non-null, must point to writable `usize` storage.
 // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_par_join_raw(task: *mut RtParTask, out_value: *mut usize) -> u8 {
     if task.is_null() {
         return CallStatus::Cancel.as_u8();

@@ -353,7 +353,6 @@ pub unsafe extern "C" fn rt_array_insert(
 /// - `buf_inout` must be a valid non-null pointer holding an owned `Array` handle.
 /// - If the array is non-empty, `out_elem` must be valid and writable for
 ///   `elem_size` bytes aligned to `elem_align`.
-#[unsafe(no_mangle)]
 // KANI: proof_array_pop_transfer
 pub unsafe extern "C" fn rt_array_pop(
     buf_inout: *mut *mut BufferHeader,

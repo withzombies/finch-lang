@@ -865,7 +865,6 @@ pub unsafe extern "C" fn rt_string_drop_last(
 /// - `handle` must be null or a valid, live Finch `String` `BufferHeader`.
 /// - Non-null slots must be exclusively writable and disjoint from one
 ///   another and the string. The offset must be initialized.
-#[unsafe(no_mangle)]
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::string::live_string(handle)))]
 #[cfg_attr(kani, kani::requires(byte_offset.is_null() || kani::mem::can_dereference(byte_offset)))]
 #[cfg_attr(kani, kani::requires(out_cluster.is_null() || kani::mem::can_write(out_cluster)))]

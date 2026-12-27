@@ -186,7 +186,6 @@ pub type RtTimeoutBodyFn =
 /// - `out_payload` and `out_expired`, if non-null, must point to valid writable
 ///   storage.
 // KANI: proof_timeout_c_abi_outputs_and_status_mapping
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_with_timeout(
     parent_scope: *mut RtScope,
     duration_ms: u64,

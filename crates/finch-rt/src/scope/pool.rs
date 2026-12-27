@@ -527,7 +527,6 @@ pub unsafe extern "C" fn rt_pool_limit(pool: *const ObjHeader) -> i64 {
 }
 
 /// Returns the current task's ambient pool (`+1`) or null.
-#[unsafe(no_mangle)]
 pub extern "C" fn rt_pool_current() -> *mut ObjHeader {
     current_pool_handle().map_or(core::ptr::null_mut(), OwnedHandle::into_raw)
 }
@@ -613,7 +612,6 @@ pub unsafe extern "C" fn rt_pool_admit_sibling(
 
 /// Acquires only the `+1` token for a bounded sibling. Callers deciding
 /// whether to run a child must use [`rt_pool_admit_sibling`] instead.
-#[unsafe(no_mangle)]
 pub extern "C" fn rt_pool_try_acquire_sibling() -> *mut ObjHeader {
     admit_sibling(false).1
 }

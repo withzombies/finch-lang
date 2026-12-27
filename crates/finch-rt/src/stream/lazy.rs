@@ -37,7 +37,6 @@ impl Source for EmptySource {
 }
 
 /// Returns a `+1` handle to the empty stream.
-#[unsafe(no_mangle)]
 pub extern "C" fn rt_stream_empty() -> *mut ObjHeader {
     new_stream(Arc::new(EmptySource))
 }
