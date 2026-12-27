@@ -550,22 +550,22 @@ statement, as in `SELECT tags ? $1`. The number of values must fit. Too few and
 too many are both a `.syntax` error, because a statement that has lost its
 `WHERE` would otherwise change every row.
 
-A column can hold text that is not UTF-8, for example in a PostgreSQL
-database with the encoding `SQL_ASCII`. Every driver then returns
-`.err(.decode("column 'name' holds text that is not UTF-8"))` and
-replaces no character. Cast the column to bytes in the query to read it as a blob.
-Outside a transaction, PostgreSQL and MariaDB can still store a write whose `RETURNING`
-gives such an error. Use `sql.withTransaction` if that matters.
+A column can hold text that is not UTF-8. `query` then returns
+`.err(.decode("column 'name' holds text that is not UTF-8"))` and replaces no character. A
+PostgreSQL database with the encoding `SQL_ASCII` refuses to send it, which is a `.server`
+error. Cast the column to bytes in the query to read it as a blob.
+If a write returns such a row, see [Is the write stored?](#is-the-write-stored).
 
 A PostgreSQL type without its own `SqlValue` case, such as `numeric`, a date, an
 array or a range, arrives as `.text`, written as the server writes it. The driver
 always speaks UTF-8. If a statement changes `client_encoding` to anything else, it
-returns a `.protocolError` and the connection closes, because the next text could
+returns an error and the connection closes, because the next text could
 be stored as other characters. A cursor that is declared as `BINARY` can return
 only text and `bytea`. Other types give a `.decode` error.
 
 `COPY` with `STDIN` or `STDOUT` is not supported and returns a `.syntax` error. The
-connection stays usable, except inside `withRows`, which closes it. Use
+connection stays usable, except inside `withRows`, which closes it. The server still runs
+the query inside `COPY (...) TO STDOUT`, and stores what that changes. Use
 `executeEach` to store many rows and `withRows` to read them.
 
 ### Who closes a connection?
@@ -902,8 +902,8 @@ func names<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
 
 Neither `.tryAgain` nor `.lockTimeout` says whether the transaction is still open. `sql.withTransaction` finds that out and
 rolls back what is left. `BEGIN` and `COMMIT` keep the case of their cause and name the statement
-in the text. A connection that breaks during `COMMIT` is `.connection`. The database may
-or may not have stored the work, so check that before you repeat it.
+in the text. A connection that breaks during `COMMIT` is `.connection`, and the
+[outcome is unknown](#is-the-write-stored).
 
 A lock timeout in MySQL (error 1205) ends only the statement, unless the server has
 `innodb_rollback_on_timeout`. The driver does not guess. After an error in a transaction it
@@ -921,13 +921,64 @@ that. SQLite rolls back, and the connection [stays](#a-cancelled-transaction-in-
 A surviving alias cannot commit the unfinished work. If the server already received `COMMIT`, a lost reply
 can leave the outcome unknown. Check the stored result before retrying.
 
-An unknown outcome is always `.connection`, and the text ends with "the work may or may not be
-stored". `attempts:` never repeats that. SQLite has it only if the disk fails while the write is
-stored. A write that SQLite reports as `interrupted` is certainly not stored.
-The same holds for a write with `RETURNING` if SQLite cannot return one of its rows. Inside a
-transaction that write stays part of it, and the end of the transaction decides.
-A timeout of your own says less. `tasks.withTimeout` can return `.expired` just after the
-database has stored the write.
+### Is the write stored?
+
+If `execute`, `executeReturning` or `executeEach` fails outside a transaction, the error answers
+that. The rule is the same for every driver:
+
+| Error | Is the write stored? |
+| --- | --- |
+| `.stored(why)` | Yes. But a row that it returned could not be read. |
+| `.connection(why)`, and `why` ends with "the work may or may not be stored" | Nobody knows. The connection broke after the request was sent and before the whole answer came. |
+| Any other | No. |
+
+```finch
+import sql
+
+enum Added: Equatable, Debug {
+    case yes
+    case no(sql.SqlError)
+    case unknown(sql.SqlError)
+}
+
+func add<DB: sql.SqlExecutor>(_ db: DB, _ name: String) -> Added {
+    match db.executeReturning("INSERT INTO birds (name) VALUES (?) RETURNING note", params: [.text(name)]) {
+        case .ok(_) | .err(.stored(_)) => .yes
+        // Any broken connection. Only the text says whether the request was sent.
+        case let .err(.connection(why)) => .unknown(.connection(why))
+        case let .err(error) => .no(error)
+    }
+}
+
+func main() {
+    let db = sql.MockSqlDb.create()
+    db.expectError("INSERT", error: .stored("column 'note' holds text that is not UTF-8"))
+    db.expectError("INSERT", error: sql.mayBeStored("connection closed by peer"))
+    db.expectError("INSERT", error: .syntax("no such table: birds"))
+    precondition(add(db, "Pip") == .yes)
+    precondition(add(db, "Wren") == .unknown(sql.mayBeStored("connection closed by peer")))
+    precondition(add(db, "Robin") == .no(.syntax("no such table: birds")))
+}
+```
+
+Look at the database before you repeat an unknown write. Nothing in the library repeats one: `attempts:`
+runs a block again only after `.tryAgain`, and a pool never sends a statement twice.
+
+- The driver does not read the SQL to find out whether it writes. It goes by your call, so a plain
+  `SELECT` through `executeReturning` can return these errors too. `query` and `withRows` are for reading,
+  and their errors say nothing about writes.
+- In `executeEach` the error is about one list of values. Those before it are stored.
+- Inside a transaction no error says that anything is stored, because the end of the transaction decides. If the
+  answer to `COMMIT` is lost, the outcome is unknown. In MySQL, `CREATE TABLE` and similar statements commit
+  too, and an error does not mention that.
+- A text or a procedure can commit in its middle and fail later. The error is then that of the later part, and what
+  was committed before stays. The same holds for MySQL tables without transactions, such as MyISAM.
+- SQLite never returns `.stored`. If it cannot return a row, it undoes the write. An
+  unknown outcome is possible only if the disk fails while the write is stored. A write that it reports as
+  `interrupted` is certainly not stored.
+- A timeout of your own says less. `tasks.withTimeout` can return `.expired` just after the
+  database has stored the write.
+- MySQL and MariaDB refuse to `CALL` a procedure that returns rows, before it runs.
 
 ### A cancelled transaction in SQLite
 
