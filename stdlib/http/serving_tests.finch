@@ -54,3 +54,17 @@ func aCancelledBlockStopsTheServer() {
     }
     #expect(Socket.connect(f"127.0.0.1:{server.localPort()}").isErr)
 }
+
+// The block ends before the task of the server has begun, at least sometimes.
+@Test
+func aBlockThatIsCancelledAtOnceClosesThePort() {
+    for _ in 0..<100 {
+        let server = #require(Server.bind("127.0.0.1:0", maxInFlight: 2, grace: time.Duration.zero()))
+        let stop = tasks.Cancellation()
+        let cut = tasks.withCancellation(stop) {
+            withServer(birdRouter(), on: server) { _ in stop.cancel(); tasks.sleep(time.Duration.minutes(1)) }
+        }
+        #expect(cut == .err(.cancelled))
+        #require(Socket.connect(f"127.0.0.1:{server.localPort()}").isErr)
+    }
+}

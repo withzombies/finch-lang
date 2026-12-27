@@ -32,7 +32,11 @@ pub func withServer<H: HttpHandler, T>(
     let scheme = if server.identity.isSome { "https" } else { "http" }
     let stop = tasks.Cancellation()
     par let running = server.serve(handler, until: stop)
-    let value = scoped { body(f"{scheme}://127.0.0.1:{server.localPort()}") } onExit: { stop.cancel() }
+    let value = scoped { body(f"{scheme}://127.0.0.1:{server.localPort()}") } onExit: {
+        stop.cancel()
+        // A cancellation can come before the task of the server begins. Then nobody else closes it.
+        server.close()
+    }
     running?
     return .ok(value)
 }
