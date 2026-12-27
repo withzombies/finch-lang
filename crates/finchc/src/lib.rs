@@ -37,29 +37,14 @@ pub mod testing;
 #[cfg(any(kani, feature = "kani-check"))]
 mod kani_proofs;
 
-pub use cli::{
-    BuildArgs, CheckArgs, CliError, Command, CompileOptions, DoctestArgs, DumpArgs, DumpStage,
-    InitArgs, LintArgs, NewArgs, RunArgs, TestArgs, parse_args, render_help,
-};
-pub use doctest::{
-    DoctestBlock, DoctestFailure, DoctestLocation, DoctestMode, DoctestOptions, DoctestReport,
-    PreparedDoctest, check_mdbook, discover_markdown_files, extract_markdown_doctests,
-    parse_fence_info, prepare_doctest_source, run_doctests, unwrap_hidden_lines,
-};
-pub use driver::{
-    BuildOutcome, CheckOutcome, DriverError, LintOutcome, build, check, dump, dump_ast, dump_clif,
-    dump_hir, dump_mir, lint, run_interactive, test_interactive,
-};
-pub use finch_abi::SupportedTarget;
+pub use doctest::extract_markdown_doctests;
+pub use driver::DriverError;
 pub use finch_bindgen::ResolvedRustDep;
-pub use finch_diagnostics::{ColorMode, DiagnosticBag, SourceMap};
+pub use finch_diagnostics::ColorMode;
 pub use native_libraries::NativeLibraries;
-pub use project::{LoadedProject, ProjectError, ProjectKind, load_project};
 pub use runtime_locator::{
-    FINCH_ALLOW_OTHER_RUNTIME_ENV, FINCH_RT_LIB_ENV, RUNTIME_LIB_NAME, RUNTIME_SOURCES,
-    RuntimeLocateError, RuntimeSearchConfig, find_finch_workspace_root, locate_runtime_lib,
+    RUNTIME_SOURCES, RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib,
 };
-pub use scaffold::{ScaffoldError, ScaffoldOutcome, create_new_package, init_existing_package};
 
 /// Returns the version banner for `finchc`.
 pub fn version_string() -> &'static str {
