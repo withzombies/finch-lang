@@ -2,10 +2,12 @@
 //! (`target/{debug,release}/deps/lib<pkg>.a` + `.meta` + `.fingerprint`),
 //! incremental `Fresh` tracking, and native executable linking.
 
-mod fingerprint;
+mod files;
+pub(crate) mod fingerprint;
+pub(crate) mod program;
 
+use core::cell::RefCell;
 use core::fmt;
-use finchc::driver::unique_name;
 use finchc::live::ScopedDir;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -15,20 +17,24 @@ use std::process::Command;
 use finch_abi::{ABI_VERSION, SupportedTarget};
 use finch_bindgen::rust_lock::{RUST_LOCK_FILE_NAME, lock_wrappers};
 use finch_bindgen::{BindgenError, CargoPolicy, RustImport, build_generated_wrapper_staticlib};
-use finch_codegen::{CodegenError, LinkError, LinkOptions, LinkedExecutable, packed_symbols};
+use finch_codegen::{CodegenError, LinkError, LinkOptions};
 use finch_diagnostics::ColorMode;
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, PackageInput, PackedModule,
     SemaConfig, SemaOutput, check_package_for,
 };
 pub use finchc::ResolvedRustDep as ResolvedRustBinding;
-use finchc::backend::{LoweringError, Product};
+use finchc::backend::{LoweringError, Product as BackendProduct};
 use finchc::{DriverError, RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
 use serde::{Deserialize, Serialize};
 
-use crate::packed::{self, PackedFolder, Record};
+use crate::packed;
 use crate::sources::{SourceError, write_lock_file};
 use crate::test_support;
+use files::{write_bytes_atomic, write_json_atomic};
+use fingerprint::Product;
+use program::{Compiled, Plan, Programs, Progress};
+
 use crate::workspace::{
     BinTarget, IntegrationTestTarget, PackageInfo, Workspace, WorkspaceError, load_library_modules,
     load_pure_main_modules,
@@ -375,14 +381,8 @@ struct BuildSession<'a> {
     config: &'a BuildConfig,
     built_libs: BTreeMap<String, BuiltLibrary>,
     rust_cache: BTreeMap<String, ResolvedRustBinding>,
-    native: NativeLibraries,
+    programs: Programs<'a>,
     report: BuildReport,
-}
-
-struct BinaryLink {
-    options: LinkOptions,
-    fingerprint: String,
-    packed: Vec<PackedFolder>,
 }
 
 impl<'a> BuildSession<'a> {
@@ -392,39 +392,9 @@ impl<'a> BuildSession<'a> {
             config,
             built_libs: BTreeMap::new(),
             rust_cache: BTreeMap::new(),
-            native: NativeLibraries::default(),
+            programs: Programs::new(ws, config),
             report: BuildReport::default(),
         }
-    }
-
-    fn profile_dir(&self) -> PathBuf {
-        self.ws.target_dir.join(self.config.profile_dir_name())
-    }
-
-    fn deps_dir(&self) -> PathBuf {
-        self.profile_dir().join("deps")
-    }
-
-    fn prepare_binary_link(
-        &mut self,
-        output: &Path,
-        stem: &str,
-        bindings: &[ResolvedRustBinding],
-        source_key: &str,
-        packed: Vec<PackedFolder>,
-    ) -> Result<BinaryLink, BuildError> {
-        let options = self
-            .native
-            .link_options(self.ws, self.config, output, bindings)?;
-        let fingerprint = fingerprint::binary(source_key, &options, &packed)?;
-        // The debugger on macOS reads this file. Everywhere, a build that finds
-        // only native code changed links it again.
-        let options = options.with_keep_object(self.deps_dir().join(format!("{stem}.finch.o")));
-        Ok(BinaryLink {
-            options,
-            fingerprint,
-            packed,
-        })
     }
 
     /// Build the libraries that `pkg` uses, in topological order, and return
@@ -460,7 +430,7 @@ impl<'a> BuildSession<'a> {
         )?;
         let fingerprint = fingerprint::compute(
             pkg,
-            None,
+            Product::Library,
             &pkg_input,
             self.ws.target,
             self.config,
@@ -468,12 +438,13 @@ impl<'a> BuildSession<'a> {
             &rust_bindings,
         )?;
 
-        let deps_dir = self.deps_dir();
+        let deps_dir = self.programs.deps_dir().to_path_buf();
         let archive_path = deps_dir.join(format!("lib{}.a", pkg.name));
         let meta_path = deps_dir.join(format!("{}.meta", pkg.name));
         let fingerprint_path = deps_dir.join(format!("{}.fingerprint", pkg.name));
 
         // 3. Check incremental cache (`Fresh`).
+        let _lock = files::lock(&deps_dir, &format!("lib{}.a", pkg.name))?;
         let was_fresh = archive_path.is_file()
             && meta_path.is_file()
             && fingerprint_path.is_file()
@@ -492,13 +463,12 @@ impl<'a> BuildSession<'a> {
 
             let meta_file =
                 build_package_meta_file(pkg, &sema.package, self.ws.target, &fingerprint);
-            let compiled_obj = Product::Library
+            let compiled_obj = BackendProduct::Library
                 .lower(sema, self.ws.target, self.config.release)?
                 .emit()?;
 
-            fs::create_dir_all(&deps_dir)
-                .map_err(DriverError::io("create deps directory", &deps_dir))?;
-
+            // A build that is stopped here must not leave the old one behind.
+            let _ = fs::remove_file(&fingerprint_path);
             archive_object_to_staticlib(&pkg.name, &compiled_obj.object_bytes, &archive_path)?;
 
             write_json_atomic(&meta_path, &meta_file)?;
@@ -545,126 +515,50 @@ impl<'a> BuildSession<'a> {
         )?;
         let source_key = fingerprint::compute(
             pkg,
-            Some(bin),
+            Product::Binary(bin),
             &pkg_input,
             self.ws.target,
             self.config,
             &dep_fps,
             &rust_bindings,
         )?;
-
-        let deps_dir = self.deps_dir();
-        let binary_path = self.config.executable(self.ws, bin);
-        // Packages of a workspace may share a binary name.
-        let stem = format!("{}--{}", pkg.name, bin.name);
-        let fp_path = deps_dir.join(format!("{stem}.bin.fingerprint"));
-
-        // Validate native archives on a possible hit. On a cold build, report
-        // Finch diagnostics before invoking Cargo or looking for a runtime.
-        let stored = fs::read_to_string(&fp_path).ok();
-        // The last build of the same sources tells which packed folders they use.
-        let record_path = deps_dir.join(format!("{stem}.files.json"));
-        let record = if pkg_input.packed_modules.is_empty() {
-            None
-        } else {
-            Some(Record::read(&record_path))
+        let plan = Plan {
+            // Packages of a workspace may share a binary name.
+            name: format!("{}--{}", pkg.name, bin.name),
+            output: self.config.executable(self.ws, bin),
+            input: pkg_input,
+            bindings: rust_bindings,
+            source_key,
         };
-        let candidate = if binary_path.is_file()
-            && record.as_ref().is_none_or(|r| r.source_key == source_key)
-            && stored
-                .as_ref()
-                .is_some_and(|key| key.starts_with(&source_key))
-        {
-            let used = record.as_ref().map(Record::used).unwrap_or_default();
-            let packed = packed::pack(self.ws, &pkg_input, &used)?;
-            Some(self.prepare_binary_link(
-                &binary_path,
-                &stem,
-                &rust_bindings,
-                &source_key,
-                packed,
-            )?)
-        } else {
-            None
+        let described = format!("{} v{} (bin `{}`)", pkg.name, pkg.version, bin.name);
+        let lines = RefCell::new(Vec::new());
+        let say = |line: String| {
+            eprintln!("{line}");
+            lines.borrow_mut().push(line);
         };
-        if let Some(link) = &candidate
-            && stored.as_ref() == Some(&link.fingerprint)
-            && link
-                .options
-                .keep_object
-                .as_ref()
-                .is_none_or(|path| path.is_file())
-        {
-            if self.config.verbose {
-                self.status(format!(
-                    "       Fresh {} v{} (bin `{}`)",
-                    pkg.name, pkg.version, bin.name
-                ));
-            }
-            return Ok(BuiltBinary {
-                package_name: pkg.name.clone(),
-                bin_name: bin.name.clone(),
-                binary_path,
-                was_fresh: true,
-            });
-        }
-
-        let object_key_path = deps_dir.join(format!("{stem}.object.key"));
-        let kept = candidate.as_ref().and_then(|link| {
-            let object = fs::read(link.options.keep_object.as_ref()?).ok()?;
-            let key = fs::read_to_string(&object_key_path).ok()?;
-            (key == fingerprint::object(&source_key, &object)).then_some(object)
+        let progress = |progress| match progress {
+            Progress::Fresh if !self.config.verbose => {}
+            Progress::Fresh => say(format!("       Fresh {described}")),
+            Progress::Linking => say(format!("     Linking {described}")),
+            Progress::Compiling => say(format!("   Compiling {described}")),
+            Progress::Packing(lines) => lines.into_iter().for_each(say),
+        };
+        let built = self.programs.build(&plan, &progress, || {
+            let sema = run_sema_reporting(&plan.input, self.ws.target, ImportGraph::Production)?;
+            let program =
+                BackendProduct::Binary.lower(sema, self.ws.target, self.config.release)?;
+            Ok(Compiled {
+                object: Some(program.emit()?.object_bytes),
+                about: (),
+            })
         });
-        let action = if kept.is_some() {
-            "  Linking"
-        } else {
-            "Compiling"
-        };
-        self.status(format!(
-            "   {action} {} v{} (bin `{}`)",
-            pkg.name, pkg.version, bin.name
-        ));
-
-        let object = match kept {
-            Some(object) => object,
-            None => {
-                let sema = run_sema_reporting(&pkg_input, self.ws.target, ImportGraph::Production)?;
-                Product::Binary
-                    .lower(sema, self.ws.target, self.config.release)?
-                    .emit()?
-                    .object_bytes
-            }
-        };
-
-        let link = match candidate {
-            Some(link) => link,
-            None => {
-                let packed = packed::pack(self.ws, &pkg_input, &packed_symbols(&object)?)?;
-                self.prepare_binary_link(&binary_path, &stem, &rust_bindings, &source_key, packed)?
-            }
-        };
-        let linked: LinkedExecutable =
-            finchc::driver::link(&packed::objects(&object, &link.packed), &link.options)?;
-
-        fs::create_dir_all(&deps_dir)
-            .map_err(DriverError::io("create deps directory", &deps_dir))?;
-        write_bytes_atomic(
-            &object_key_path,
-            fingerprint::object(&source_key, &object).as_bytes(),
-        )?;
-        if let Some(before) = record {
-            write_json_atomic(&record_path, &Record::new(&source_key, &link.packed))?;
-            for line in before.describe(&link.packed) {
-                self.status(line);
-            }
-        }
-        write_bytes_atomic(&fp_path, link.fingerprint.as_bytes())?;
+        self.report.status_lines.extend(lines.take());
 
         Ok(BuiltBinary {
             package_name: pkg.name.clone(),
             bin_name: bin.name.clone(),
-            binary_path: linked.output_path,
-            was_fresh: false,
+            was_fresh: built?.was_fresh,
+            binary_path: plan.output,
         })
     }
 }
@@ -1005,31 +899,5 @@ pub fn archive_object_to_staticlib(
     fs::rename(&staged_archive, archive_path)
         .map_err(DriverError::io("install static archive", archive_path))?;
 
-    Ok(())
-}
-
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), BuildError> {
-    let json = serde_json::to_string_pretty(value).map_err(|err| BuildError::Serialize {
-        path: path.to_path_buf(),
-        message: err.to_string(),
-    })?;
-    write_bytes_atomic(path, json.as_bytes())
-}
-
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), BuildError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .map_err(DriverError::io("create output parent directory", parent))?;
-
-    let staged_path = parent.join(unique_name(".finch-tmp"));
-    fs::write(&staged_path, bytes)
-        .map_err(DriverError::io("write temporary file", &staged_path))?;
-    if let Err(source) = fs::rename(&staged_path, path) {
-        let _ = fs::remove_file(&staged_path);
-        return Err(DriverError::io("install output file", path)(source).into());
-    }
     Ok(())
 }

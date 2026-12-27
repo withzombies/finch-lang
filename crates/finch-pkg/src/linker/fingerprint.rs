@@ -6,7 +6,7 @@ use std::path::Path;
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
 use finch_codegen::LinkOptions;
-use finch_sema::PackageInput;
+use finch_sema::{ImportGraph, PackageInput};
 use finchc::DriverError;
 
 use crate::packed::PackedFolder;
@@ -14,9 +14,34 @@ use crate::packed::PackedFolder;
 use super::{BuildConfig, BuildError, COMPILER_VERSION, ResolvedRustBinding};
 use crate::workspace::{BinTarget, PackageInfo};
 
-pub(super) fn compute(
+/// What is made from the sources. Two products of one package never share a key.
+#[derive(Clone, Copy)]
+pub(crate) enum Product<'a> {
+    Library,
+    Binary(&'a BinTarget),
+    Tests(Suite<'a>),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Suite<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) graph: ImportGraph,
+    /// A test that no name selects is not in the program.
+    pub(crate) name_filters: &'a [String],
+}
+
+impl Product<'_> {
+    const fn graph(self) -> ImportGraph {
+        match self {
+            Self::Library | Self::Binary(_) => ImportGraph::Production,
+            Self::Tests(suite) => suite.graph,
+        }
+    }
+}
+
+pub(crate) fn compute(
     pkg: &PackageInfo,
-    bin: Option<&BinTarget>,
+    product: Product<'_>,
     input: &PackageInput,
     target: SupportedTarget,
     config: &BuildConfig,
@@ -44,12 +69,22 @@ pub(super) fn compute(
     // Preserve native paths, even when two source labels display identically.
     hash.update_bytes(pkg.manifest_path.as_os_str().as_encoded_bytes());
     hash.update_str(&pkg.manifest_source);
-    if let Some(bin) = bin {
-        hash.update_str("binary");
-        hash.update_str(&bin.name);
-        hash.update_bytes(bin.path.as_os_str().as_encoded_bytes());
-    } else {
-        hash.update_str("library");
+    match product {
+        Product::Library => hash.update_str("library"),
+        Product::Binary(bin) => {
+            hash.update_str("binary");
+            hash.update_str(&bin.name);
+            hash.update_bytes(bin.path.as_os_str().as_encoded_bytes());
+        }
+        Product::Tests(suite) => {
+            hash.update_str("tests");
+            hash.update_str(suite.name);
+            hash.update_str(&format!("{:?}", suite.graph));
+            hash.update_u64(suite.name_filters.len() as u64);
+            for part in suite.name_filters {
+                hash.update_str(part);
+            }
+        }
     }
 
     // Assembly orders directories and files deterministically. The dependency
@@ -64,10 +99,11 @@ pub(super) fn compute(
                 .unwrap_or(&input.package_name),
         );
         hash.update_str(&module.name);
-        // An edit of a test file leaves the build up to date.
+        // An edit of a test file leaves a build up to date, and the suites that
+        // do not see it.
         let files = module.files.iter();
         let files: Vec<_> = files
-            .filter(|(path, _)| !input.belongs_to_tests(module, path))
+            .filter(|(path, _)| input.is_read(module, path, product.graph()))
             .collect();
         hash.update_u64(files.len() as u64);
         for (path, source) in files {
@@ -96,13 +132,10 @@ pub(super) fn compute(
     Ok(hash.finish_hex())
 }
 
-/// The source prefix lets a cold build defer resolving archives until after
-/// type checking. A warm build must match all native inputs in link order.
-pub(super) fn binary(
-    source_key: &str,
-    options: &LinkOptions,
-    packed: &[PackedFolder],
-) -> Result<String, BuildError> {
+/// Apart from the key of the sources, so that a cold build can defer resolving
+/// archives until after type checking. A warm build must match all native inputs
+/// in link order.
+pub(super) fn binary(options: &LinkOptions, packed: &[PackedFolder]) -> Result<String, BuildError> {
     let mut hash = Fingerprint::default();
     // A different Linux sysroot or target toolchain can use the very
     // same object inputs. Re-link a warm package when its driver changes.
@@ -125,13 +158,20 @@ pub(super) fn binary(
     for folder in packed {
         hash.update_bytes(&folder.object);
     }
-    Ok(format!("{source_key} {}", hash.finish_hex()))
+    Ok(hash.finish_hex())
 }
 
-/// The contents belong to the key. A build that was stopped, or a second one at
-/// the same time, can leave the object of other sources behind.
-pub(super) fn object(source_key: &str, object: &[u8]) -> String {
-    format!("{source_key} {}", blake3::hash(object).to_hex())
+/// A build that was stopped can leave the object of other sources behind.
+pub(super) fn object(object: &[u8]) -> String {
+    blake3::hash(object).to_hex().to_string()
+}
+
+/// Which file lies at `path`, or none. Two packages can have a program of the
+/// same name, and then each build replaces that of the other one.
+pub(super) fn installed(path: &Path) -> Option<String> {
+    let mut hash = Fingerprint::default();
+    hash.installed(path).ok()?;
+    Some(hash.finish_hex())
 }
 
 /// Length-prefix variable-sized fields so two different sequences of
@@ -160,10 +200,9 @@ impl Fingerprint {
         Ok(())
     }
 
-    // Debug runtimes and tools can exceed 150 MiB. Track replacement by device and
-    // inode, and in-place edits by change time even when mtime is preserved.
+    /// Without the change time, which moves with every new link to the file.
     #[cfg(unix)]
-    fn replaceable(&mut self, path: &Path) -> std::io::Result<()> {
+    fn installed(&mut self, path: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let meta = path.metadata()?;
         self.update_u64(meta.dev());
@@ -171,6 +210,21 @@ impl Fingerprint {
         self.update_u64(meta.len());
         self.update_u64(meta.mtime() as u64);
         self.update_u64(meta.mtime_nsec() as u64);
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn installed(&mut self, path: &Path) -> std::io::Result<()> {
+        self.contents(path)
+    }
+
+    // Debug runtimes and tools can exceed 150 MiB. Track replacement by device and
+    // inode, and in-place edits by change time even when mtime is preserved.
+    #[cfg(unix)]
+    fn replaceable(&mut self, path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        self.installed(path)?;
+        let meta = path.metadata()?;
         self.update_u64(meta.ctime() as u64);
         self.update_u64(meta.ctime_nsec() as u64);
         Ok(())
@@ -236,7 +290,7 @@ mod tests {
         };
         compute(
             pkg,
-            bin.as_ref(),
+            bin.as_ref().map_or(Product::Library, Product::Binary),
             input,
             SupportedTarget::MacOsArm64,
             &config,
@@ -252,8 +306,8 @@ mod tests {
             LinkOptions::new(SupportedTarget::LinuxX64, "output").with_driver("toolchain-a/cc");
         let second = first.clone().with_driver("toolchain-b/cc");
         assert_ne!(
-            binary("fixture", &first, &[]).expect("initial link"),
-            binary("fixture", &second, &[]).expect("changed linker"),
+            binary(&first, &[]).expect("initial link"),
+            binary(&second, &[]).expect("changed linker"),
         );
     }
 

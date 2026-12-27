@@ -33,13 +33,9 @@ pub(crate) struct PackedFolder {
     pub(crate) object: Vec<u8>,
 }
 
-/// The names in the last program that was linked at one place, by symbol. The key of its
-/// sources says whether the same program would come out, and so which folders it uses.
+/// The names of the files in one program, by the symbol of their folder.
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub(crate) struct Record {
-    pub(crate) source_key: String,
-    folders: BTreeMap<String, BTreeSet<String>>,
-}
+pub(crate) struct Names(BTreeMap<String, BTreeSet<String>>);
 
 fn failed(package: &PackageInfo, name: &str, reason: impl Into<String>) -> BuildError {
     BuildError::Files {
@@ -163,26 +159,16 @@ fn read(ws: &Workspace, module: &PackedModule) -> Result<PackedFolder, BuildErro
     })
 }
 
-impl Record {
-    pub(crate) fn new(source_key: &str, packed: &[PackedFolder]) -> Self {
+impl Names {
+    pub(crate) fn new(packed: &[PackedFolder]) -> Self {
         let names = |folder: &PackedFolder| folder.listing.files.keys().cloned().collect();
-        Self {
-            source_key: source_key.to_owned(),
-            folders: packed
-                .iter()
-                .map(|folder| (folder.symbol.clone(), names(folder)))
-                .collect(),
-        }
+        let folders = packed.iter();
+        Self(folders.map(|f| (f.symbol.clone(), names(f))).collect())
     }
 
-    pub(crate) fn read(path: &Path) -> Self {
-        let text = fs::read(path).ok();
-        text.and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn used(&self) -> BTreeSet<String> {
-        self.folders.keys().cloned().collect()
+    /// The folders that the program uses.
+    pub(crate) fn symbols(&self) -> BTreeSet<String> {
+        self.0.keys().cloned().collect()
     }
 
     /// What the build says about the folders that it packs.
@@ -198,7 +184,7 @@ impl Record {
                 if files.len() == 1 { "" } else { "s" },
                 readable(folder.size),
             ));
-            let before = self.folders.get(&folder.symbol);
+            let before = self.0.get(&folder.symbol);
             let new = files
                 .keys()
                 .filter(|name| before.is_none_or(|b| !b.contains(*name)));

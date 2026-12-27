@@ -93,6 +93,15 @@ impl PackageInput {
         let is_program = module.name == self.root_module_name && module.files.len() == 1;
         is_test_file(file) && !is_program
     }
+
+    /// Whether a check with `graph` looks into this file of `module`. It leaves
+    /// out the test files whose tests it does not include.
+    pub fn is_read(&self, module: &ModuleInput, file: &str, graph: ImportGraph) -> bool {
+        let package = module.package_name.as_ref().unwrap_or(&self.package_name);
+        let is_root_module = module.name == self.root_module_name;
+        !self.belongs_to_tests(module, file)
+            || graph.includes_tests(*package == self.package_name, is_root_module)
+    }
 }
 
 /// Only a test graph checks inline tests in the selected package. Upstream
@@ -106,10 +115,10 @@ pub enum ImportGraph {
 }
 
 impl ImportGraph {
-    fn includes_tests(self, package: PackageId, is_root_module: bool) -> bool {
+    fn includes_tests(self, is_root_package: bool, is_root_module: bool) -> bool {
         match self {
             Self::Production => false,
-            Self::Tests => package == PackageId::ROOT,
+            Self::Tests => is_root_package,
             Self::RootModuleTests => is_root_module,
         }
     }
@@ -328,7 +337,7 @@ fn load_package_input(
         let mut parsed_files = Vec::with_capacity(mod_in.files.len() + siblings.len());
         let mut raw_imports = Vec::new();
         let mut raw_test_imports = Vec::new();
-        let include_tests = graph.includes_tests(pkg_id, mid == root_module);
+        let include_tests = graph.includes_tests(pkg_id == PackageId::ROOT, mid == root_module);
         let mut test_files = Vec::new();
         let mut test_sources = Vec::new();
 
@@ -403,7 +412,10 @@ fn load_package_input(
     let mut pending_std: Vec<ModuleId> = Vec::new();
     for loaded in modules.values_mut() {
         let mut seen = HashSet::new();
-        let include_tests = graph.includes_tests(loaded.package_id, loaded.id == root_module);
+        let include_tests = graph.includes_tests(
+            loaded.package_id == PackageId::ROOT,
+            loaded.id == root_module,
+        );
         let ordinary = loaded.raw_imports.iter().map(|edge| (edge, false));
         let tests = loaded
             .raw_test_imports
