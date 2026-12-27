@@ -1,8 +1,11 @@
 //! Child tasks: `par let`, `scope.spawn` and the failures they leave.
 
+use std::mem::offset_of;
+
 use cranelift_codegen::ir::{BlockArg, InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::{FunctionBuilder, Switch};
 use cranelift_module::{FuncId as ClifFuncId, Module};
+use finch_abi::child::{Abandon, ChildCall, ChildEntry, Discard};
 use finch_abi::tbb::SiblingAdmission;
 use finch_abi::{
     CallStatus, OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_STATUS_OFFSET, symbols,
@@ -17,9 +20,9 @@ use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE, TypeLayout, align_up};
 use crate::lower::ModuleCodegen;
+use crate::lower::callback::signature;
 use crate::lower::emit::{
-    ClifOutput, RELEASE, build, build_local, call, load, load_closure, load_ptr, signature, store,
-    store_const,
+    ClifOutput, RELEASE, build, build_local, call, load, load_closure, load_ptr, store, store_const,
 };
 use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::rvalue::store_value_at;
@@ -384,18 +387,24 @@ pub(super) fn join(
     Ok(())
 }
 
-/// Call a claimed child through the words at the start of its frame, which
-/// `finch_rt::scope::claim::Call` defines. Both kinds of child take pointer
-/// words in registers. A closure's entry ignores the last two.
+/// Call a claimed child through the [`ChildCall`] at the start of its frame.
+/// Both kinds of child take words in registers. A closure's entry ignores the
+/// last two.
 fn call_claimed_child(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
     claim: Value,
 ) -> Result<(), CodegenError> {
-    let entry = load_ptr(fb, claim, 0);
-    let args = [1, 2, 3, 4].map(|word| load_ptr(fb, claim, word * PTR_SIZE));
+    let entry = load_ptr(fb, claim, offset_of!(ChildCall, entry));
+    let args = [
+        offset_of!(ChildCall, first),
+        offset_of!(ChildCall, second),
+        offset_of!(ChildCall, child),
+        offset_of!(ChildCall, word),
+    ]
+    .map(|offset| load_ptr(fb, claim, offset));
     let conv = default_call_conv(fl.cg.target);
-    let sig = fb.import_signature(signature(conv, &[PTR_CLIF_TYPE; 4], &[types::I8]));
+    let sig = fb.import_signature(signature::<ChildEntry<u8>>(conv));
     let inst = fb.ins().call_indirect(sig, entry, &args);
     let status = fb.inst_results(inst)[0];
     fl.call_runtime(fb, symbols::RT_CLAIM_FINISH, &[claim, status])?;
@@ -427,8 +436,7 @@ fn call_par_thunk(
     status
 }
 
-/// The functions for one `par let` child. The entry is a C function with
-/// the parameters `(context, scope, child ID, out)`.
+/// The functions for one `par let` child. The entry is a [`ChildEntry`].
 fn par_thunk(cg: &mut ModuleCodegen<'_>, id: FuncId) -> Result<ParThunkEntry, CodegenError> {
     if let Some(entry) = cg.par_thunk_entries.get(&id) {
         return Ok(entry.clone());
@@ -459,11 +467,7 @@ fn par_thunk(cg: &mut ModuleCodegen<'_>, id: FuncId) -> Result<ParThunkEntry, Co
     let enter = cg.ensure_known_runtime_import(symbols::RT_POOL_SIBLING_ENTER)?;
     let leave = cg.ensure_known_runtime_import(symbols::RT_POOL_RELEASE_SIBLING)?;
     let release = cg.ensure_known_runtime_import(symbols::RT_RC_DEC_ACYCLIC)?;
-    let sig = signature(
-        default_call_conv(cg.target),
-        &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE],
-        &[types::I8],
-    );
+    let sig = signature::<ChildEntry<u8>>(default_call_conv(cg.target));
     let name = format!("{}$par_entry", definition.symbol);
     let module = &mut cg.object_module;
     let entry = build_local(
@@ -543,7 +547,11 @@ fn cleanup(
     let [acyclic, cyclic] = RELEASE;
     let cyclic = cg.ensure_known_runtime_import(cyclic)?;
     let acyclic = cg.ensure_known_runtime_import(acyclic)?;
-    let sig = signature(default_call_conv(cg.target), &[PTR_CLIF_TYPE], &[]);
+    let conv = default_call_conv(cg.target);
+    let sig = match kind {
+        Cleanup::Context { .. } => signature::<Abandon>(conv),
+        Cleanup::Outcome | Cleanup::Error => signature::<Discard>(conv),
+    };
     let id = cg.object_module.declare_anonymous_function(&sig)?;
     let (mir, layouts) = (cg.mir, &mut cg.layouts);
     build(

@@ -12,6 +12,7 @@
 
 mod actor;
 mod builtins;
+pub(crate) mod callback;
 mod captures;
 pub(crate) mod code_module;
 mod debug;

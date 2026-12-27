@@ -12,12 +12,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use finch_abi::CallStatus;
+use finch_abi::child::{ChildCall, Discard};
+use finch_abi::{CallStatus, RtNullaryThunk};
 
 use super::context::Snapshot;
 use super::deadline::{self, Deadline};
 use super::origins::{Note, Origin};
-use super::owned_par::{Discard, Pack, RtOwnedParTask, finish_outcome};
+use super::owned_par::{Pack, RtOwnedParTask, finish_outcome};
 use super::scope::{ChildContext, ChildOutcome, Payload, RtChildEntryFn, RtScope, Scope};
 use crate::sync::actor::{inline_enter, rt_actor_inline_exit, waits};
 use crate::sync::bridge::scheduler_hooks;
@@ -90,8 +91,6 @@ impl Place {
     }
 }
 
-pub(crate) type ClosureEntry = unsafe extern "C" fn(*mut u8, *mut u8) -> u8;
-
 /// A generated child that has not started. Dropping it releases its captures.
 pub(crate) enum Compiled {
     /// `par let`, with a result or an error for the parent.
@@ -102,27 +101,17 @@ pub(crate) enum Compiled {
         propagates_err: bool,
     },
     /// `scope.spawn`, whose closure returns nothing.
-    Closure { entry: ClosureEntry, env: Pack },
-}
-
-/// The words that generated code loads for its call, in argument order.
-/// A closure reads only the first two, which hold its outcome and captures.
-#[repr(C)]
-pub(crate) struct Call {
-    pub(crate) entry: *const (),
-    pub(crate) first: *mut u8,
-    pub(crate) second: *mut u8,
-    pub(crate) child: u64,
-    pub(crate) word: *mut usize,
+    Closure { entry: RtNullaryThunk, env: Pack },
 }
 
 #[repr(C, align(16))]
 struct Header([u8; 32]);
 
 /// Storage for one call. Its address stays fixed until the child returns.
+/// Generated code reads the call at the start.
 #[repr(C)]
 pub struct Frame<S> {
-    pub(crate) call: Call,
+    pub(crate) call: ChildCall,
     scope: S,
     word: usize,
     header: Header,
@@ -130,6 +119,8 @@ pub struct Frame<S> {
     /// The drain's own mask was lifted for this child.
     pub(crate) remask: bool,
 }
+
+const _: () = assert!(std::mem::offset_of!(RtClaim, call) == 0);
 
 /// Fix the storage before taking the addresses that the child writes to.
 pub(crate) fn open_frame<S>(work: Compiled, scope: S, child: u64) -> *mut Frame<S> {
@@ -143,7 +134,7 @@ pub(crate) fn open_frame<S>(work: Compiled, scope: S, child: u64) -> *mut Frame<
         Compiled::Closure { entry, env } => (entry as *const (), env.take(), None),
     };
     let frame = Box::into_raw(Box::new(Frame {
-        call: Call {
+        call: ChildCall {
             entry,
             first: captures,
             second: captures,
@@ -226,7 +217,7 @@ impl Compiled {
     /// over `captures` once it runs. The caller transfers one strong reference
     /// to these sendable captures, or passes null if there are none.
     // KANI: proof_par_result_ownership
-    pub(crate) unsafe fn closure(entry: ClosureEntry, captures: *mut u8) -> Self {
+    pub(crate) unsafe fn closure(entry: RtNullaryThunk, captures: *mut u8) -> Self {
         // SAFETY: An unstarted closure owns one strong reference or null.
         // KANI: proof_par_result_ownership
         unsafe extern "C" fn release(captures: *mut u8) {
@@ -427,7 +418,7 @@ mod tests {
             during();
             // SAFETY: Every child here is a closure with this exact entry type.
             let status = unsafe {
-                let entry = std::mem::transmute::<*const (), ClosureEntry>(frame.call.entry);
+                let entry = std::mem::transmute::<*const (), RtNullaryThunk>(frame.call.entry);
                 entry(frame.call.first, frame.call.second)
             };
             // SAFETY: The call returned, and this is the claim's only finish.

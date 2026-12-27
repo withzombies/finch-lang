@@ -9,9 +9,7 @@ use super::scope::{
     ChildHandle, ChildOutcome, JoinOutcome, Payload, RawPayload, RtChildEntryFn, RtScope, Scope,
 };
 use finch_abi::CallStatus;
-
-pub(crate) type Discard = extern "C" fn(usize);
-type Abandon = unsafe extern "C" fn(*mut u8);
+use finch_abi::child::{Abandon, Discard};
 
 /// Own an argument pack until its child entry takes responsibility for it.
 pub(crate) struct Pack {

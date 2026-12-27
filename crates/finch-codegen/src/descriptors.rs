@@ -13,11 +13,10 @@ mod tests;
 use core::mem::{align_of, offset_of, size_of};
 use std::collections::HashMap;
 
-use cranelift_codegen::ir::Type;
-use cranelift_codegen::ir::types::{I8, I64};
+use cranelift_codegen::ir::Signature;
 use cranelift_codegen::isa::CallConv;
 use cranelift_module::{DataId, FuncId as ClifFuncId};
-use finch_abi::collections::{DictOps, ElemOps, SetOps};
+use finch_abi::collections::{DictOps, ElemOps, KeyEqFn, KeyHashFn, SetOps};
 use finch_abi::{CACHE_LINE_BYTES, SupportedTarget, TypeDesc, TypeFlags, WitnessTable, symbols};
 use finch_mir::{
     ClassDef, ClassId, ClassKind, FuncId, MirFunction, MirModule, MirType, RuntimeKey,
@@ -28,7 +27,8 @@ use self::hooks::Action;
 use crate::abi::{FuncAbi, FuncAbiMode};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
-use crate::layout::{ClassLayout, FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE};
+use crate::layout::{ClassLayout, FieldLayout, LayoutCache, PTR_SIZE};
+use crate::lower::callback;
 use crate::lower::code_module::CodeModule;
 use crate::lower::emit::{ClifOutput, constant, import_runtime};
 
@@ -475,25 +475,20 @@ impl Emitter<'_, '_, '_> {
 
     /// The functions that hash and compare the keys of a hash table.
     fn key_functions(&mut self, ty: &MirType) -> Result<[ClifFuncId; 2], CodegenError> {
-        let hash: (&[Type], Type) = (&[PTR_CLIF_TYPE, I64, I64], I64);
-        let eq: (&[Type], Type) = (&[PTR_CLIF_TYPE; 2], I8);
         if let Some(&(hash_id, eq_id)) = self.mir.key_callbacks.get(ty) {
             // A callback gets addresses of live key slots. Reject any MIR
             // that would pass a value by the wrong convention or width.
-            let callback = |id, (params, result): (&[Type], Type)| {
+            let callback = |id, expected: Signature| {
                 let valid = self.func_abis.get(&id).is_some_and(|abi| {
-                    let types = |slots: &[cranelift_codegen::ir::AbiParam]| -> Vec<_> {
-                        slots.iter().map(|slot| slot.value_type).collect()
-                    };
-                    abi.mode == FuncAbiMode::Direct
-                        && types(&abi.signature.params) == params
-                        && types(&abi.signature.returns) == [result]
+                    abi.mode == FuncAbiMode::Direct && abi.signature == expected
                 });
                 let function = self.func_ids.get(&id).filter(|_| valid);
                 function.copied().ok_or_else(|| {
                     CodegenError::Module(format!("invalid key callback {id} for {ty:?}"))
                 })
             };
+            let hash = callback::signature::<KeyHashFn>(self.conv);
+            let eq = callback::signature::<KeyEqFn>(self.conv);
             return Ok([callback(hash_id, hash)?, callback(eq_id, eq)?]);
         }
         let Some(key) = ty.runtime_key() else {

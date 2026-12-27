@@ -13,13 +13,13 @@ use std::io::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use finch_abi::test_case::{RecordKind, Verdict, limit_text};
-use finch_abi::{BufferHeader, CallStatus, ObjHeader};
+use finch_abi::{BufferHeader, CallStatus, ObjHeader, RtNullaryThunk};
 
 use crate::batteries::input::{Input, NewText, buffer_export};
 use crate::collections::string::{string_as_str, string_from_str};
 use crate::core_io::{decode_diag_str, format_trap_message};
 use crate::sched::callers::Way;
-use crate::scope::claim::{ClosureEntry, Compiled};
+use crate::scope::claim::Compiled;
 use crate::scope::origins;
 use crate::scope::scope::Scope;
 use crate::sync::bridge::{Clock as _, Interruption, RuntimeClock, TimerHandle};
@@ -298,7 +298,7 @@ pub(crate) fn end_with_failure(text: &str) {
 // KANI: proof_par_result_ownership
 #[runtime(names_caller)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_test_afterwards_closure(entry: ClosureEntry, captures: *mut u8) {
+pub unsafe extern "C" fn rt_test_afterwards_closure(entry: RtNullaryThunk, captures: *mut u8) {
     // SAFETY: The compiler passes both halves of a closure that it hands over.
     // KANI: proof_par_result_ownership
     let action = unsafe { Compiled::closure(entry, captures) };
@@ -495,7 +495,7 @@ mod tests {
         finish_action("second", captures)
     }
 
-    fn action(entry: ClosureEntry) -> Compiled {
+    fn action(entry: RtNullaryThunk) -> Compiled {
         // SAFETY: The entry matches its captures, and the action gets their
         // only strong reference.
         unsafe { Compiled::closure(entry, rt_alloc_obj(&raw const CAPTURES).cast()) }

@@ -4,9 +4,11 @@
 
 use cranelift_codegen::ir::{InstBuilder, types};
 use cranelift_module::{FuncId as ClifFuncId, Linkage, Module};
+use finch_abi::collections::ElemRetainFn;
 use finch_abi::{
-    CallStatus, MUTEX_VALUE_OFFSET, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET,
-    OUTCOME_HEADER_SIZE, OUTCOME_STATUS_OFFSET, symbols,
+    CallStatus, DestroyFieldsFn, DropHookFn, MUTEX_VALUE_OFFSET, OUTCOME_FLAG_PAYLOAD_INITIALIZED,
+    OUTCOME_FLAGS_OFFSET, OUTCOME_HEADER_SIZE, OUTCOME_STATUS_OFFSET, PromoteChildrenFn,
+    VisitCallbackFn, VisitStrongFn, symbols,
 };
 use finch_mir::{FuncId, MirType};
 
@@ -14,6 +16,7 @@ use super::Emitter;
 use crate::abi::{FuncAbi, FuncAbiMode, OUTCOME_ALIGN};
 use crate::error::CodegenError;
 use crate::layout::{FieldLayout, PTR_CLIF_TYPE, StorageRepr};
+use crate::lower::callback;
 use crate::lower::emit::{
     RELEASE, alloc_temp_slot, build_local, build_passage, call, emit_memcpy, field_addr,
     import_runtime, init_outcome, signature, store, store_const, word_slot,
@@ -55,9 +58,14 @@ impl Emitter<'_, '_, '_> {
         );
         let end_weak = import_runtime(self.module, self.conv, symbols::RT_WEAK_DESTROY)?;
         let end_mutex = import_runtime(self.module, self.conv, symbols::RT_MUTEX_DESTROY)?;
-        let params = if action == Action::Visit { 3 } else { 1 };
-        let sig = signature(self.conv, &vec![PTR_CLIF_TYPE; params], &[]);
-        let callback = signature(self.conv, &[PTR_CLIF_TYPE; 2], &[]);
+        // The table of an element has the same types as a descriptor here.
+        let sig = match action {
+            Action::Retain => callback::signature::<ElemRetainFn>(self.conv),
+            Action::Release { .. } => callback::signature::<DestroyFieldsFn>(self.conv),
+            Action::Visit => callback::signature::<VisitStrongFn>(self.conv),
+            Action::Promote => callback::signature::<PromoteChildrenFn>(self.conv),
+        };
+        let visitor = callback::signature::<VisitCallbackFn>(self.conv);
         let (mir, layouts) = (self.mir, &mut *self.layouts);
         build_local(
             self.module,
@@ -73,7 +81,7 @@ impl Emitter<'_, '_, '_> {
                     let object = fb.ins().iadd_imm_s(base, -(MUTEX_VALUE_OFFSET as i64));
                     call(module, fb, end_mutex, &[object]);
                 }
-                let callback = (action == Action::Visit).then(|| fb.import_signature(callback));
+                let callback = (action == Action::Visit).then(|| fb.import_signature(visitor));
                 for field in fields {
                     if field.is_weak && matches!(action, Action::Release { .. }) {
                         let addr = field_addr(fb, base, field.offset);
@@ -107,7 +115,7 @@ impl Emitter<'_, '_, '_> {
         function: ClifFuncId,
         abi: &FuncAbi,
     ) -> Result<ClifFuncId, CodegenError> {
-        let sig = signature(self.conv, &[PTR_CLIF_TYPE], &[]);
+        let sig = callback::signature::<DropHookFn>(self.conv);
         build_local(
             self.module,
             symbol,
@@ -236,5 +244,31 @@ impl Emitter<'_, '_, '_> {
                 Ok(())
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use finch_abi::SupportedTarget;
+    use finch_abi::collections::{ElemReleaseFn, ElemVisitFn};
+
+    use super::*;
+    use crate::isa::default_call_conv;
+
+    /// `walk` writes one function for an element and for the fields of an
+    /// object, so the runtime has to call both in the same way.
+    #[test]
+    fn an_element_and_an_object_have_the_same_hooks() {
+        for target in SupportedTarget::ALL {
+            let conv = default_call_conv(target);
+            assert_eq!(
+                callback::signature::<ElemReleaseFn>(conv),
+                callback::signature::<DestroyFieldsFn>(conv)
+            );
+            assert_eq!(
+                callback::signature::<ElemVisitFn>(conv),
+                callback::signature::<VisitStrongFn>(conv)
+            );
+        }
     }
 }

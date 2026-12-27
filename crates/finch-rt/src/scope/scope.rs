@@ -1385,12 +1385,7 @@ pub(crate) fn raw_alloc_layout(size: usize) -> Option<std::alloc::Layout> {
 /// C ABI child entry trampoline signature:
 /// `(ctx, scope, child_id, out_payload) -> CallStatus (0=Ok, 1=Err, 2=Cancel)`.
 // KANI: proof_scope_c_abi_handle_and_null_guards
-pub type RtChildEntryFn = unsafe extern "C" fn(
-    ctx: *mut u8,
-    scope: *mut RtScope,
-    child_id: u64,
-    out_payload: *mut usize,
-) -> u8;
+pub type RtChildEntryFn = finch_abi::child::ChildEntry<RtScope>;
 
 /// Begins a new structured scope (`finch_abi::symbols::RT_SCOPE_BEGIN`).
 ///

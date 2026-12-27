@@ -1,11 +1,14 @@
 //! Finch closures that the runtime calls. The runtime passes arguments and
 //! results by address, whatever their type, so most closures need a thunk.
 
-use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
+use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{DataId, FuncId as ClifFuncId};
 use finch_abi::status::CHECKED_CALL_OK;
-use finch_abi::{CallStatus, OBJ_HEADER_SIZE, TypeDesc, TypeFlags, symbols};
+use finch_abi::{
+    CallStatus, DestroyFieldsFn, OBJ_HEADER_SIZE, PromoteChildrenFn, RtAcceptThunk, RtBinaryThunk,
+    RtBodyThunk, RtNullaryThunk, RtUnaryThunk, TypeDesc, TypeFlags, symbols,
+};
 use finch_diagnostics::Span;
 use finch_mir::MirType;
 
@@ -14,10 +17,11 @@ use crate::abi::{FuncAbiMode, compute_indirect_sig};
 use crate::descriptors::type_desc_bytes;
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
-use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE};
+use crate::layout::PTR_SIZE;
 use crate::lower::ModuleCodegen;
+use crate::lower::callback::signature;
 use crate::lower::emit::{
-    ClifOutput, build_local, call, constant, load_closure, load_ptr, signature, store, zeroed_slot,
+    ClifOutput, build_local, call, constant, load_closure, load_ptr, store, zeroed_slot,
 };
 use crate::lower::func::{FuncLowering, LoweredValue};
 
@@ -100,20 +104,22 @@ fn pair_desc(cg: &mut ModuleCodegen<'_>) -> Result<DataId, CodegenError> {
         return Ok(id);
     }
     let mut hooks = Vec::new();
-    for (offset, name, operation) in [
+    let conv = default_call_conv(cg.target);
+    for (offset, name, sig, operation) in [
         (
             std::mem::offset_of!(TypeDesc, destroy_fields),
             "__finch_callback_destroy",
+            signature::<DestroyFieldsFn>(conv),
             symbols::RT_RC_DEC,
         ),
         (
             std::mem::offset_of!(TypeDesc, promote_children),
             "__finch_callback_promote",
+            signature::<PromoteChildrenFn>(conv),
             symbols::RT_MAKE_SHARED,
         ),
     ] {
         let operation = cg.ensure_known_runtime_import(operation)?;
-        let sig = signature(default_call_conv(cg.target), &[PTR_CLIF_TYPE], &[]);
         let module = &mut cg.object_module;
         let hook = build_local(
             module,
@@ -163,8 +169,16 @@ fn slot_thunk(
         &mut cg.layouts,
         cg.target,
     );
-    let slots = vec![PTR_CLIF_TYPE; 2 + params.len()];
-    let sig = signature(default_call_conv(cg.target), &slots, &[types::I8]);
+    let conv = default_call_conv(cg.target);
+    let sig = match params {
+        [] => signature::<RtNullaryThunk>(conv),
+        [_] => signature::<RtUnaryThunk>(conv),
+        [_, _] => signature::<RtBinaryThunk>(conv),
+        _ => {
+            let message = "the runtime calls no closure with more than two parameters";
+            return Err(CodegenError::Module(message.to_owned()));
+        }
+    };
     let name = format!(
         "__finch_slot_thunk_{}_{}",
         params.len(),
@@ -245,11 +259,11 @@ fn environment_thunk(cg: &mut ModuleCodegen<'_>) -> Result<ClifFuncId, CodegenEr
     let id = build_local(
         &mut cg.object_module,
         "__finch_environment_thunk",
-        signature(conv, &[PTR_CLIF_TYPE; 2], &[types::I8]),
+        signature::<RtNullaryThunk>(conv),
         &mut ClifOutput::Skip,
         |module, fb, args| {
             let function = load_ptr(fb, args[1], OBJ_HEADER_SIZE);
-            let sig = signature(conv, &[PTR_CLIF_TYPE; 2], &[types::I8]);
+            let sig = signature::<RtNullaryThunk>(conv);
             let status = status_of(fb, function, sig, args);
             call(module, fb, release, &[args[1]]);
             fb.ins().return_(&[status]);
@@ -270,12 +284,12 @@ pub(super) fn body(cg: &mut ModuleCodegen<'_>) -> Result<ClifFuncId, CodegenErro
     let id = build_local(
         &mut cg.object_module,
         "__finch_body_thunk",
-        signature(conv, &[PTR_CLIF_TYPE], &[types::I8]),
+        signature::<RtBodyThunk>(conv),
         &mut ClifOutput::Skip,
         |_, fb, args| {
             let [function, environment, outcome] =
                 [0, 1, 2].map(|word| load_ptr(fb, args[0], word * PTR_SIZE));
-            let sig = signature(conv, &[PTR_CLIF_TYPE; 2], &[types::I8]);
+            let sig = signature::<RtNullaryThunk>(conv);
             return_call(fb, function, sig, &[outcome, environment]);
             Ok(())
         },
@@ -296,7 +310,7 @@ pub(super) fn accept(cg: &mut ModuleCodegen<'_>) -> Result<ClifFuncId, CodegenEr
     let id = build_local(
         &mut cg.object_module,
         "__finch_accept_thunk",
-        signature(conv, &[PTR_CLIF_TYPE; 2], &[types::I8]),
+        signature::<RtAcceptThunk>(conv),
         &mut ClifOutput::Skip,
         |module, fb, args| {
             let listener = load_ptr(fb, args[0], OBJ_HEADER_SIZE);
