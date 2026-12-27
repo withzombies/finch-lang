@@ -1205,6 +1205,19 @@ pub enum CallTarget {
 }
 
 impl CallTarget {
+    /// A call of the function `def_id` with the signature `sig`: through its
+    /// C symbol if it is foreign and directly otherwise.
+    pub(crate) fn for_sig(sig: &FuncSig, def_id: DefId) -> Self {
+        if !sig.is_external_ffi {
+            return Self::direct(def_id, vec![]);
+        }
+        Self::ExternalFfi {
+            module_id: sig.module_id,
+            c_symbol: sig.ffi_c_symbol.clone().unwrap_or_default(),
+            is_blocking: sig.ffi_is_blocking,
+        }
+    }
+
     pub fn direct(def_id: DefId, type_args: Vec<Ty>) -> Self {
         Self::Direct {
             def_id,

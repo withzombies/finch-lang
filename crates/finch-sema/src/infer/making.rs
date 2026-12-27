@@ -75,11 +75,10 @@ impl NamesIn<'_> {
     fn path(&self, def: DefId) -> Option<String> {
         let scope = self.ctx.modules.get(&self.module)?;
         let name = self.ctx.def_name(def);
-        let near = [Some(scope), self.ctx.modules.get(&ModuleId::PRELUDE)];
-        let mut near = near.into_iter().flatten();
-        let near = near.find_map(|module| module.types.get(&name).copied());
-        let imported = || self.ctx.lookup_imported_std_type(self.module, &name);
-        if near.or_else(|| imported().ok().flatten()) == Some(def) {
+        if let TypeLookup::Module(found) | TypeLookup::Prelude(found) | TypeLookup::StdImport(found) =
+            self.ctx.lookup_unqualified_type(self.module, &name)
+            && found == def
+        {
             return Some(name);
         }
         let home = self.ctx.def_module(def)?;

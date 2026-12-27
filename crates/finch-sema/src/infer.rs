@@ -13,8 +13,8 @@ use finch_syntax::ast::{
 
 use crate::assoc::WhereEnv;
 use crate::collect::{
-    ComputedPropInfo, ELEMENT_PARAM, FieldInfo, FuncSig, FunctionBodies, SemaContext, TypeParams,
-    TypeScope, VALUE_PARAM, generic_args, resolve_type_expr,
+    ComputedPropInfo, ELEMENT_PARAM, FieldInfo, FuncSig, FunctionBodies, Reported, SemaContext,
+    TypeLookup, TypeParams, TypeScope, VALUE_PARAM, generic_args, resolve_type_expr,
 };
 use crate::definite_init::check_function_definite_init;
 use crate::exhaustiveness::{check_irrefutable_pattern, check_match_exhaustiveness};
@@ -355,6 +355,37 @@ struct MemberCall<'a> {
     span: Span,
 }
 
+impl<'a> MemberCall<'a> {
+    /// The call once a form with these labels is chosen.
+    fn resolved(self, receiver: Option<HirExpr>, param_mapping: &'a [usize]) -> ResolvedCall<'a> {
+        ResolvedCall {
+            receiver,
+            type_args: self.type_args,
+            args: self.args,
+            param_mapping,
+            expected: CallContext::Direct(self.expected),
+            span: self.span,
+        }
+    }
+}
+
+/// A call whose declaration is known, with the parameter of each argument.
+struct ResolvedCall<'a> {
+    receiver: Option<HirExpr>,
+    type_args: &'a [Ty],
+    args: &'a [CallArg],
+    param_mapping: &'a [usize],
+    expected: CallContext<'a>,
+    span: Span,
+}
+
+impl<'a> ResolvedCall<'a> {
+    /// The same call as a link of an optional chain or as a whole.
+    fn within(self, expected: CallContext<'a>) -> Self {
+        Self { expected, ..self }
+    }
+}
+
 /// `Type`, `module.Type` or `Type<Int>` before a dot.
 struct TypeReceiver<'a> {
     /// Without type arguments.
@@ -366,61 +397,27 @@ struct TypeReceiver<'a> {
     visible: bool,
 }
 
-/// The user already knows why there is no result.
-struct Reported;
-
 /// Keep type-qualified integer bounds distinct from contextual integer literals.
 /// A local or module value called `Int` can still have an ordinary `max` field.
-fn integer_limit(
-    ctx: &mut SemaContext,
-    mid: ModuleId,
-    receiver: &Expr,
-    field: &ast::Ident,
-) -> Option<(IntKind, i128)> {
-    if !matches!(field.name.as_str(), "min" | "max") {
+fn bare_integer_type(ctx: &mut SemaContext, mid: ModuleId, receiver: &Expr) -> Option<IntKind> {
+    let ExprKind::Ident(ident) = &receiver.kind else {
+        return None;
+    };
+    let scope = ctx.modules.get(&mid)?;
+    let name = &ident.name;
+    if scope.values.contains_key(name) || scope.imported_names.contains_key(name) {
         return None;
     }
-    let scope = ctx.modules.get(&mid)?;
-    let kind = match &receiver.kind {
-        ExprKind::Ident(ident) => {
-            let name = &ident.name;
-            if scope.values.contains_key(name) || scope.imported_names.contains_key(name) {
-                return None;
-            }
-            if let Some(id) = scope.types.get(name) {
-                ctx.integer_alias(*id)?
-            } else if let Some(kind) = IntKind::from_name(name) {
-                kind
-            } else {
-                let id = ctx.lookup_imported_std_type(mid, name).ok()??;
-                let kind = ctx.integer_alias(id)?;
-                ctx.note_imported_type(mid, id, receiver.span);
-                kind
-            }
-        }
-        ExprKind::FieldAccess {
-            receiver: base,
-            field: alias,
-        } => {
-            let ExprKind::Ident(qualifier) = &base.kind else {
-                return None;
-            };
-            let module = *scope.imported_names.get(&qualifier.name)?;
-            let id = *ctx.modules.get(&module)?.types.get(&alias.name)?;
-            let kind = ctx.integer_alias(id)?;
-            if !ctx.type_aliases.get(&id)?.vis.is_pub() {
-                return None;
-            }
-            ctx.note_import(mid, module, base.span);
-            kind
-        }
-        _ => return None,
-    };
-    let (_, value) = kind
-        .limits()
-        .into_iter()
-        .find(|(name, _)| *name == field.name)?;
-    Some((kind, value))
+    if let Some(id) = scope.types.get(name) {
+        return ctx.integer_alias(*id);
+    }
+    if let Some(kind) = IntKind::from_name(name) {
+        return Some(kind);
+    }
+    let id = ctx.lookup_imported_std_type(mid, name).ok()??;
+    let kind = ctx.integer_alias(id)?;
+    ctx.note_imported_type(mid, id, receiver.span);
+    Some(kind)
 }
 
 struct FnChecker<'a> {

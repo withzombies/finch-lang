@@ -56,15 +56,15 @@ impl FnChecker<'_> {
             member: OptionalMember::Field(method_ident),
         } = &callee.kind
         {
-            return self.check_optional_chain_call(
-                receiver,
-                method_ident,
-                &explicit_type_args,
+            let call = MemberCall {
+                member: method_ident,
+                type_args: &explicit_type_args,
                 args,
-                &arg_labels,
+                labels: &arg_labels,
                 expected,
                 span,
-            );
+            };
+            return self.check_optional_chain_call(receiver, call);
         }
 
         // Case C: Member / qualified / static call `lhs.name(args)`!
@@ -78,29 +78,24 @@ impl FnChecker<'_> {
                 span,
             };
             // C1. Module-qualified call: `scores.readScore(for: 7)`, `geometry.Point(x: 3, y: 4)`, `json.encode(p)`!
+            // Check if `mod.Type(...)` constructor call!
+            if let Some(found) = self.qualified_type(callee) {
+                let Ok(tdef) = found else {
+                    return HirExpr::error(span);
+                };
+                return self.check_type_construction(
+                    tdef,
+                    &explicit_type_args,
+                    args,
+                    &arg_labels,
+                    expected,
+                    span,
+                );
+            }
             if let ExprKind::Ident(mod_ident) = &receiver.kind
                 && self.lookup_local(&mod_ident.name).is_none()
                 && let Some(target_mid) = self.imported_module(mod_ident)
             {
-                // Check if `mod.Type(...)` constructor call!
-                if let Some(&tdef) = self
-                    .ctx
-                    .modules
-                    .get(&target_mid)
-                    .and_then(|m| m.types.get(&field.name))
-                {
-                    if self.reject_private_type(target_mid, tdef, mod_ident, field) {
-                        return HirExpr::error(span);
-                    }
-                    return self.check_type_construction(
-                        tdef,
-                        &explicit_type_args,
-                        args,
-                        &arg_labels,
-                        expected,
-                        span,
-                    );
-                }
                 // Otherwise module-qualified free function call!
                 return match resolve_qualified_call(
                     self.ctx,
@@ -116,15 +111,7 @@ impl FnChecker<'_> {
                     FreeCallResolution::Resolved {
                         def_id,
                         param_mapping,
-                    } => self.check_resolved_fn_call(
-                        def_id,
-                        None,
-                        &explicit_type_args,
-                        args,
-                        &param_mapping,
-                        CallContext::Direct(expected),
-                        span,
-                    ),
+                    } => self.check_resolved_fn_call(def_id, call.resolved(None, &param_mapping)),
                     FreeCallResolution::Error => HirExpr::error(span),
                 };
             }
@@ -242,15 +229,7 @@ impl FnChecker<'_> {
 
             // C6. Instance method call `receiver.method(args)`!
             let hrec = self.check_expr(receiver, None);
-            return self.check_instance_method_call(
-                hrec,
-                field,
-                &explicit_type_args,
-                args,
-                &arg_labels,
-                CallContext::Direct(expected),
-                span,
-            );
+            return self.check_instance_method_call(hrec, call, CallContext::Direct(expected));
         }
 
         // Case D: Unqualified identifier call `foo(args)` — could be:
@@ -303,12 +282,14 @@ impl FnChecker<'_> {
                     param_mapping,
                 } => self.check_resolved_fn_call(
                     def_id,
-                    None,
-                    &explicit_type_args,
-                    args,
-                    &param_mapping,
-                    CallContext::Direct(expected),
-                    span,
+                    ResolvedCall {
+                        receiver: None,
+                        type_args: &explicit_type_args,
+                        args,
+                        param_mapping: &param_mapping,
+                        expected: CallContext::Direct(expected),
+                        span,
+                    },
                 ),
                 FreeCallResolution::Error => HirExpr::error(span),
             };
@@ -407,6 +388,20 @@ impl FnChecker<'_> {
     /// The type that `module.Type` names, or an error after reporting that it
     /// is private. Other expressions have no result.
     pub(super) fn qualified_type(&mut self, expr: &Expr) -> Option<Result<DefId, Reported>> {
+        let (module, field, def, visible) = self.module_type(expr)?;
+        if !visible {
+            self.report_private_type(&format!("{}.{}", module.name, field.name), field.span);
+            return Some(Err(Reported));
+        }
+        Some(Ok(def))
+    }
+
+    /// The type that `module.Type` names, with both names and whether this
+    /// module may name it. A local before the dot is a value.
+    pub(super) fn module_type<'e>(
+        &mut self,
+        expr: &'e Expr,
+    ) -> Option<(&'e ast::Ident, &'e ast::Ident, DefId, bool)> {
         let ExprKind::FieldAccess { receiver, field } = &expr.kind else {
             return None;
         };
@@ -418,29 +413,37 @@ impl FnChecker<'_> {
         }
         let id = self.imported_module(module)?;
         let def = *self.ctx.modules.get(&id)?.types.get(&field.name)?;
-        let private = self.reject_private_type(id, def, module, field);
-        Some(if private { Err(Reported) } else { Ok(def) })
+        let visible = id == self.module_id || self.ctx.defs[&def].vis.is_pub();
+        Some((module, field, def, visible))
     }
 
-    pub(super) fn reject_private_type(
-        &mut self,
-        module: ModuleId,
-        def: DefId,
-        qualifier: &ast::Ident,
-        name: &ast::Ident,
-    ) -> bool {
-        let private = module != self.module_id && !self.ctx.defs[&def].vis.is_pub();
-        if private {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "type `{}.{}` is private",
-                    qualifier.name, name.name
-                ))
+    /// The first of `forms` that takes these labels, with the parameter of
+    /// each argument.
+    pub(super) fn first_form(
+        &self,
+        forms: &[DefId],
+        labels: &[Option<String>],
+        args: &[CallArg],
+    ) -> Option<(DefId, Vec<usize>)> {
+        forms.iter().find_map(|&form| {
+            let mapping = match_call_arguments(&self.ctx.funcs[&form], labels, args)?;
+            Some((form, mapping))
+        })
+    }
+
+    /// A call names the type as `module.Type`, a member access as `Type`.
+    pub(super) fn report_private_type(&mut self, shown: &str, span: Span) {
+        self.bag.emit(
+            Diagnostic::error(format!("type `{shown}` is private"))
                 .with_code("E0216")
-                .with_primary_label(name.span, "private type"),
-            );
-        }
-        private
+                .with_primary_label(span, "private type"),
+        );
+    }
+
+    /// The nominal type behind `def`, which can be an alias of one.
+    pub(super) fn resolve_alias_def(&self, def: DefId) -> Option<DefId> {
+        let alias = self.ctx.type_aliases.get(&def);
+        alias.map_or(Some(def), |alias| alias.target.nominal_def())
     }
 
     /// Callers have already ruled out a shadowing local binding.
@@ -457,111 +460,64 @@ impl FnChecker<'_> {
 
     pub(super) fn lookup_type_def_unqualified(&mut self, ident: &ast::Ident) -> Option<DefId> {
         let name = ident.name.as_str();
-        if let Some(&id) = self
-            .ctx
-            .modules
-            .get(&self.module_id)
-            .and_then(|m| m.types.get(name))
-        {
-            return Some(id);
-        }
-        if let Some(&id) = self
-            .ctx
-            .modules
-            .get(&ModuleId::PRELUDE)
-            .and_then(|m| m.types.get(name))
-        {
-            if let Some(m) = self.ctx.modules.get_mut(&self.module_id) {
-                m.consulted_prelude.insert(name.to_string());
+        match self.ctx.lookup_unqualified_type(self.module_id, name) {
+            TypeLookup::Module(id) => Some(id),
+            TypeLookup::Prelude(id) => {
+                if let Some(m) = self.ctx.modules.get_mut(&self.module_id) {
+                    m.consulted_prelude.insert(name.to_string());
+                }
+                Some(id)
             }
-            return Some(id);
+            TypeLookup::StdImport(id) => {
+                self.ctx.note_imported_type(self.module_id, id, ident.span);
+                Some(id)
+            }
+            TypeLookup::Ambiguous(_) | TypeLookup::None => None,
         }
-        if let Ok(Some(id)) = self.ctx.lookup_imported_std_type(self.module_id, name) {
-            self.ctx.note_imported_type(self.module_id, id, ident.span);
-            return Some(id);
-        }
-        None
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_resolved_fn_call(
         &mut self,
         fdef: DefId,
-        hrec: Option<HirExpr>,
-        type_args: &[Ty],
-        args: &[CallArg],
-        param_mapping: &[usize],
-        expected: CallContext<'_>,
-        span: Span,
+        call: ResolvedCall<'_>,
     ) -> HirExpr {
+        let (hrec, span) = (call.receiver.as_ref(), call.span);
         let sig = self.ctx.funcs[&fdef].clone();
         // An inherent extension may come from an import even when the
         // receiver itself is always available (for example Socket.use).
         let receiver_module = hrec
-            .as_ref()
             .and_then(|r| r.ty.nominal_def())
             .and_then(|def| self.ctx.def_module(def));
         if sig.module_id != self.module_id && receiver_module != Some(sig.module_id) {
             self.ctx.note_import(self.module_id, sig.module_id, span);
         }
         let mut subst: HashMap<TypeParamId, Ty> = HashMap::new();
-        let rec_ty = hrec
-            .as_ref()
-            .map(|r| self.where_env.normalize(self.ctx, &r.ty));
+        let rec_ty = hrec.map(|r| self.where_env.normalize(self.ctx, &r.ty));
 
         // Seed owner type generic params from receiver!
         if let Some(rty) = &rec_ty {
-            if let Ty::Struct { def, args }
-            | Ty::Class { def, args }
-            | Ty::Enum { def, args }
-            | Ty::Opaque { def, args } = rty
-            {
-                subst.extend(bind_generics(self.ctx.nominal_generics(*def), args));
+            if let Some((def, args)) = rty.nominal() {
+                subst.extend(bind_generics(self.ctx.nominal_generics(def), &args));
             }
             if let Some(ot) = &sig.owner_ty {
                 self.unify_into_subst(ot, rty, &mut subst);
             }
         }
 
-        let target = if sig.is_external_ffi {
-            CallTarget::ExternalFfi {
-                module_id: sig.module_id,
-                c_symbol: sig.ffi_c_symbol.clone().unwrap_or_default(),
-                is_blocking: sig.ffi_is_blocking,
-            }
-        } else {
-            CallTarget::direct(fdef, vec![])
-        };
-
-        self.check_call_with_sig(
-            sig,
-            hrec,
-            rec_ty.as_ref(),
-            target,
-            subst,
-            type_args,
-            args,
-            param_mapping,
-            expected,
-            span,
-        )
+        let target = CallTarget::for_sig(&sig, fdef);
+        self.check_call_with_sig(sig, rec_ty.as_ref(), target, subst, call)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// A call of the method `hit` that a trait gives to `rec_ty`. Without a
+    /// receiver the call is static.
     pub(super) fn check_trait_method_call(
         &mut self,
-        hrec: Option<HirExpr>,
         rec_ty: &Ty,
-        conf_id: Option<crate::ids::ConformanceId>,
-        trait_def: DefId,
-        mdef: DefId,
-        type_args: &[Ty],
-        args: &[CallArg],
-        param_mapping: &[usize],
-        expected: CallContext<'_>,
+        hit: &TraitMethod,
         is_existential: bool,
-        span: Span,
+        call: ResolvedCall<'_>,
     ) -> HirExpr {
+        let (conf_id, trait_def, mdef) = (hit.conformance, hit.trait_def, hit.method);
         let sig = self.ctx.funcs[&mdef].clone();
         // A trait implementation can introduce its own type parameter IDs.
         // Bind them from the concrete receiver before checking the method's
@@ -571,7 +527,7 @@ impl FnChecker<'_> {
             self.unify_into_subst(owner, rec_ty, &mut subst);
         }
         let conf_id = conf_id.filter(|_| mdef != WellKnown::IterableWithCursorMethod.def_id());
-        let static_receiver = hrec.is_none().then(|| Box::new(rec_ty.clone()));
+        let static_receiver = (call.receiver.is_none()).then(|| Box::new(rec_ty.clone()));
         let target = if is_existential {
             CallTarget::ExistentialWitness {
                 trait_def,
@@ -593,18 +549,7 @@ impl FnChecker<'_> {
                 type_args: vec![],
             }
         };
-        self.check_call_with_sig(
-            sig,
-            hrec,
-            Some(rec_ty),
-            target,
-            subst,
-            type_args,
-            args,
-            param_mapping,
-            expected,
-            span,
-        )
+        self.check_call_with_sig(sig, Some(rec_ty), target, subst, call)
     }
 
     /// Both regular calls and generated initializers can learn a closure's
@@ -671,20 +616,22 @@ impl FnChecker<'_> {
         checked
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_call_with_sig(
         &mut self,
         sig: FuncSig,
-        hrec: Option<HirExpr>,
         self_ty: Option<&Ty>,
         mut target: CallTarget,
         mut subst: HashMap<TypeParamId, Ty>,
-        explicit_type_args: &[Ty],
-        args: &[CallArg],
-        param_mapping: &[usize],
-        expected: CallContext<'_>,
-        span: Span,
+        call: ResolvedCall<'_>,
     ) -> HirExpr {
+        let ResolvedCall {
+            receiver: hrec,
+            type_args: explicit_type_args,
+            args,
+            param_mapping,
+            expected,
+            span,
+        } = call;
         crate::process_text::check_interpolation(&sig, args, param_mapping, self.bag);
 
         // 1. Seed explicit generic arguments.
@@ -950,16 +897,9 @@ impl FnChecker<'_> {
                 );
             }
         }
-        if let Some(def) = owner.nominal_def() {
+        if let Some((def, args)) = owner.nominal() {
             let params = self.ctx.nominal_generics(def).to_vec();
-            let args = match owner {
-                Ty::Struct { args, .. }
-                | Ty::Class { args, .. }
-                | Ty::Enum { args, .. }
-                | Ty::Opaque { args, .. } => args,
-                _ => return,
-            };
-            self.check_generic_param_bounds(&self.ctx.def_name(def), &params, args, span);
+            self.check_generic_param_bounds(&self.ctx.def_name(def), &params, &args, span);
         }
     }
 

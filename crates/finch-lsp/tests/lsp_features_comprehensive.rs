@@ -1718,6 +1718,53 @@ func main() {
     assert!(client_hl.len() >= 2);
 }
 
+/// A bare type name means what it means to the compiler: a type of the
+/// module, of the prelude or of an imported standard module. A public type
+/// of another imported module needs its module name.
+#[test]
+fn a_bare_type_of_an_imported_module_resolves_only_from_the_standard_library() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("src/net")).unwrap();
+    fs::write(
+        tmp.path().join("finch.toml"),
+        "[package]\nname = \"myapp\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let client_src = "pub struct Endpoint {\n    pub let port: Int\n}\n";
+    fs::write(tmp.path().join("src/net/client.finch"), client_src).unwrap();
+
+    let main_path = tmp.path().join("src/main.finch");
+    let main_src = r#"import myapp.net
+import time
+
+func port(_ known: net.Endpoint, _ bare: Endpoint, _ limit: Duration) -> Int {
+    return known.port
+}
+"#;
+    fs::write(&main_path, main_src).unwrap();
+    let main_uri = path_to_file_uri(&main_path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let reported = h.open(&main_uri, main_src);
+    let codes: Vec<_> = (reported.iter().flat_map(|d| &d.diagnostics))
+        .map(|d| format!("{:?}", d.code))
+        .collect();
+    assert_eq!(codes.len(), 1, "only the bare `Endpoint`: {codes:?}");
+
+    let qualified = h.definition(&main_uri, find_pos(main_src, "Endpoint, _ bare"));
+    let qualified = qualified.expect("a type after its module name");
+    assert!(qualified.uri.ends_with("src/net/client.finch"));
+    assert!(
+        h.definition(&main_uri, find_pos(main_src, "Endpoint, _ limit"))
+            .is_none(),
+        "the compiler does not find a bare `Endpoint` either"
+    );
+    assert!(
+        h.hover(&main_uri, find_pos(main_src, "Duration"))
+            .is_some_and(|hover| hover.contents.value.contains("Duration")),
+        "a type of an imported standard module needs no module name"
+    );
+}
+
 #[test]
 fn goto_and_refs_local_path_dependency_package() {
     let tmp = TempDir::new().unwrap();

@@ -284,18 +284,17 @@ impl FnChecker<'_> {
         info.cases.iter().find(|c| c.tag == tag).cloned()
     }
 
-    pub(super) fn nominal_parts(ty: Ty) -> Option<(DefId, Vec<Ty>)> {
-        let def = ty.nominal_def()?;
-        let args = match ty {
-            Ty::Struct { args, .. }
-            | Ty::Class { args, .. }
-            | Ty::Enum { args, .. }
-            | Ty::Opaque { args, .. } => args,
-            Ty::Optional(value) => vec![*value],
-            Ty::Result { ok, err } => vec![*ok, *err],
-            _ => Vec::new(),
-        };
-        Some((def, args))
+    /// Report a type of another module that only the standard library may
+    /// construct or call.
+    pub(super) fn reject_private_stdlib_type(&mut self, tdef: DefId, span: Span) -> bool {
+        let def = self.ctx.defs.get(&tdef);
+        let private = def.is_some_and(|d| d.module_id != self.module_id && !d.vis.is_pub())
+            && !self.ctx.is_trusted_stdlib_module(self.module_id);
+        if private {
+            let name = self.ctx.def_name(tdef);
+            self.bag.emit(hints::private_stdlib_type(&name, span));
+        }
+        private
     }
 
     pub(super) fn check_type_construction(
@@ -319,7 +318,7 @@ impl FnChecker<'_> {
                     span,
                 };
             }
-            if let Some(owner) = Self::nominal_parts(expanded) {
+            if let Some(owner) = expanded.nominal() {
                 (tdef, targs) = owner;
             }
         }
@@ -334,15 +333,7 @@ impl FnChecker<'_> {
             targs.clone_from(args);
         }
 
-        if self
-            .ctx
-            .defs
-            .get(&tdef)
-            .is_some_and(|d| d.module_id != self.module_id && !d.vis.is_pub())
-            && !self.ctx.is_trusted_stdlib_module(self.module_id)
-        {
-            let name = self.ctx.def_name(tdef);
-            self.bag.emit(hints::private_stdlib_type(&name, span));
+        if self.reject_private_stdlib_type(tdef, span) {
             return HirExpr::error(span);
         }
 
@@ -357,54 +348,45 @@ impl FnChecker<'_> {
         if let Some(inits) = self.ctx.explicit_inits.get(&tdef).cloned()
             && !inits.is_empty()
         {
-            for idef in &inits {
-                let sig = self.ctx.funcs[idef].clone();
-                if let Some(mapping) = match_call_arguments(&sig, arg_labels, args) {
-                    if sig.module_id != self.module_id && !sig.vis.is_pub() {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "initializer `{}` of `{}` is private",
-                                sig.callable_key,
-                                self.ctx.def_name(tdef)
-                            ))
-                            .with_code("E0364")
-                            .with_primary_label(
-                                span,
-                                "initializer is private to its defining module",
-                            )
-                            .with_secondary_label(sig.span, "declared private here"),
-                        );
-                        return HirExpr::error(span);
-                    }
-                    // An explicit initializer owns no method generics. Its
-                    // arguments belong to the nominal type and the enclosing
-                    // impl. Seed those before checking nil and enum literals,
-                    // then validate both explicit and inferred arguments.
-                    let name = self.ctx.def_name(tdef);
-                    let generics = self.ctx.nominal_generics(tdef).to_vec();
-                    if !self.check_explicit_type_arg_arity(&name, generics.len(), targs.len(), span)
-                    {
-                        return HirExpr::error(span);
-                    }
-                    let (receiver, subst) = self.bind_static_receiver(tdef, &sig, &targs, span);
-                    let target = CallTarget::direct(*idef, vec![]);
-                    let call = self.check_call_with_sig(
-                        sig,
-                        None,
-                        receiver.as_ref(),
-                        target,
-                        subst,
-                        &[],
-                        args,
-                        &mapping,
-                        CallContext::Direct(None),
-                        span,
+            if let Some((idef, mapping)) = self.first_form(&inits, arg_labels, args) {
+                let sig = self.ctx.funcs[&idef].clone();
+                if sig.module_id != self.module_id && !sig.vis.is_pub() {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "initializer `{}` of `{}` is private",
+                            sig.callable_key,
+                            self.ctx.def_name(tdef)
+                        ))
+                        .with_code("E0364")
+                        .with_primary_label(span, "initializer is private to its defining module")
+                        .with_secondary_label(sig.span, "declared private here"),
                     );
-                    if let Ty::Class { args, .. } | Ty::Struct { args, .. } = &call.ty {
-                        self.check_generic_param_bounds(&name, &generics, args, span);
-                    }
-                    return call;
+                    return HirExpr::error(span);
                 }
+                // An explicit initializer owns no method generics. Its
+                // arguments belong to the nominal type and the enclosing
+                // impl. Seed those before checking nil and enum literals,
+                // then validate both explicit and inferred arguments.
+                let name = self.ctx.def_name(tdef);
+                let generics = self.ctx.nominal_generics(tdef).to_vec();
+                if !self.check_explicit_type_arg_arity(&name, generics.len(), targs.len(), span) {
+                    return HirExpr::error(span);
+                }
+                let (receiver, subst) = self.bind_static_receiver(tdef, &sig, &targs, span);
+                let target = CallTarget::direct(idef, vec![]);
+                let call = ResolvedCall {
+                    receiver: None,
+                    type_args: &[],
+                    args,
+                    param_mapping: &mapping,
+                    expected: CallContext::Direct(None),
+                    span,
+                };
+                let call = self.check_call_with_sig(sig, receiver.as_ref(), target, subst, call);
+                if let Ty::Class { args, .. } | Ty::Struct { args, .. } = &call.ty {
+                    self.check_generic_param_bounds(&name, &generics, args, span);
+                }
+                return call;
             }
             emit_label_mismatch(
                 self.ctx,

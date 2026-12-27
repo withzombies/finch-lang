@@ -13,7 +13,7 @@ pub mod signature;
 pub mod symbols;
 
 use finch_diagnostics::{BytePos, FileId, SourceFile, Span};
-use finch_sema::collect::{FieldInfo, FuncSig, SemaContext, StructInfo};
+use finch_sema::collect::{FieldInfo, FuncSig, SemaContext, StructInfo, TypeLookup};
 pub use finch_sema::presentation::{
     builtin_properties_for_ty, format_func_sig, format_param_sig, native_doc_for_def,
     native_doc_for_enum_case,
@@ -531,30 +531,16 @@ pub fn resolve_visible_type(
     name: &str,
     in_test: bool,
 ) -> Option<DefId> {
-    if let Some(scope) = ctx.modules.get(&module_id) {
-        let names = scope.names(in_test);
-        if let Some(&def_id) = names.types.get(name) {
-            return Some(def_id);
+    let names = ctx.modules.get(&module_id)?.names(in_test);
+    match ctx.lookup_unqualified_type_among(module_id, names, name) {
+        TypeLookup::Module(def_id) | TypeLookup::StdImport(def_id) => Some(def_id),
+        TypeLookup::Prelude(def_id) => {
+            let visible = ctx.defs.get(&def_id).is_some_and(|d| d.vis.is_pub())
+                || ctx.is_trusted_stdlib_module(module_id);
+            visible.then_some(def_id)
         }
-        for &imp in &names.imports {
-            if let Some(imp_scope) = ctx.modules.get(&imp)
-                && let Some(&def_id) = imp_scope.types.get(name)
-            {
-                let is_pub = ctx.defs.get(&def_id).is_some_and(|d| d.vis.is_pub());
-                if is_pub {
-                    return Some(def_id);
-                }
-            }
-        }
+        TypeLookup::Ambiguous(_) | TypeLookup::None => None,
     }
-    if let Some(prelude) = ctx.modules.get(&ModuleId::PRELUDE)
-        && let Some(&def_id) = prelude.types.get(name)
-        && (ctx.defs.get(&def_id).is_some_and(|d| d.vis.is_pub())
-            || ctx.is_trusted_stdlib_module(module_id))
-    {
-        return Some(def_id);
-    }
-    None
 }
 
 /// Resolves a `module.Item` qualified type or value reference from `module_id`.

@@ -120,8 +120,56 @@ pub fn resolve_type_path_def(
     }
 }
 
-/// The lookup has said why the name gives no type.
-struct Reported;
+/// The user already knows why there is no result.
+pub(crate) struct Reported;
+
+/// Where a bare type name was found. The caller decides what to record and
+/// what to report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeLookup {
+    /// Declared in the module itself.
+    Module(DefId),
+    /// Declared in the prelude, where every type is public.
+    Prelude(DefId),
+    /// Public in exactly one imported standard module.
+    StdImport(DefId),
+    /// Public in several imported standard modules, with their names.
+    Ambiguous(Vec<(String, DefId)>),
+    None,
+}
+
+impl SemaContext {
+    /// The type that a bare `name` means in `mid`: one of the module, of the
+    /// prelude or of an imported standard module, in that order.
+    pub fn lookup_unqualified_type(&self, mid: ModuleId, name: &str) -> TypeLookup {
+        match self.modules.get(&mid) {
+            Some(scope) => self.lookup_unqualified_type_among(mid, scope, name),
+            None => TypeLookup::None,
+        }
+    }
+
+    /// The same lookup over one view of the names of `mid`, which an editor
+    /// narrows to the names that ordinary code can see.
+    pub fn lookup_unqualified_type_among(
+        &self,
+        mid: ModuleId,
+        names: &ModuleNames,
+        name: &str,
+    ) -> TypeLookup {
+        if let Some(&id) = names.types.get(name) {
+            return TypeLookup::Module(id);
+        }
+        let prelude = self.modules.get(&ModuleId::PRELUDE);
+        if let Some(&id) = prelude.and_then(|m| m.types.get(name)) {
+            return TypeLookup::Prelude(id);
+        }
+        match self.imported_std_type(mid, &names.imports, name) {
+            Ok(Some(id)) => TypeLookup::StdImport(id),
+            Ok(None) => TypeLookup::None,
+            Err(matches) => TypeLookup::Ambiguous(matches),
+        }
+    }
+}
 
 /// The type that a bare `name` means in `mid`: one of the module, of the
 /// prelude or of an imported standard module. Errors point `at` the name.
@@ -134,28 +182,20 @@ fn lookup_bare_type(
     used: Span,
     bag: &mut DiagnosticBag,
 ) -> Result<Option<DefId>, Reported> {
-    if let Some(&id) = ctx.modules.get(&mid).and_then(|m| m.types.get(name)) {
-        return Ok(Some(id));
-    }
-    if let Some(&id) = ctx
-        .modules
-        .get(&ModuleId::PRELUDE)
-        .and_then(|m| m.types.get(name))
-    {
-        // Every type of the prelude is public.
-        if let Some(m) = ctx.modules.get_mut(&mid) {
-            m.consulted_prelude.insert(name.to_owned());
-        }
-        return Ok(Some(id));
-    }
-    match ctx.lookup_imported_std_type(mid, name) {
-        Ok(found) => {
-            if let Some(id) = found {
-                ctx.note_imported_type(mid, id, used);
+    match ctx.lookup_unqualified_type(mid, name) {
+        TypeLookup::Module(id) => Ok(Some(id)),
+        TypeLookup::Prelude(id) => {
+            if let Some(m) = ctx.modules.get_mut(&mid) {
+                m.consulted_prelude.insert(name.to_owned());
             }
-            Ok(found)
+            Ok(Some(id))
         }
-        Err(matches) => {
+        TypeLookup::StdImport(id) => {
+            ctx.note_imported_type(mid, id, used);
+            Ok(Some(id))
+        }
+        TypeLookup::None => Ok(None),
+        TypeLookup::Ambiguous(matches) => {
             let quals: Vec<String> = matches
                 .iter()
                 .map(|(m, _)| format!("`{m}.{name}`"))

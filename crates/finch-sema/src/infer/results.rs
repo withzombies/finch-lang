@@ -219,10 +219,7 @@ impl FnChecker<'_> {
     /// The type arguments that the context gives to a case of `def`.
     pub(super) fn expected_arguments(&self, def: DefId, expected: Option<&Ty>) -> Option<Vec<Ty>> {
         let expected = self.concrete_hint(expected)?;
-        if expected.nominal_def() != Some(def) {
-            return None;
-        }
-        Self::nominal_parts(expected.clone()).map(|(_, args)| args)
+        (expected.nominal_def() == Some(def)).then(|| expected.nominal_args())
     }
 
     /// `Result.ok(1)` alone does not say which error type it has. Report the

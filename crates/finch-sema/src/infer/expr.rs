@@ -303,29 +303,7 @@ impl FnChecker<'_> {
                     return self.function_reference(fdef, None, expected, span);
                 }
                 // Fall back to a unique public function from an imported standard library module.
-                let std_fn_refs: Vec<DefId> = self
-                    .ctx
-                    .modules
-                    .get(&self.module_id)
-                    .map(|m| m.imports.clone())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|&imp_mid| imp_mid != self.module_id && imp_mid != ModuleId::PRELUDE)
-                    .flat_map(|imp_mid| {
-                        self.ctx
-                            .modules
-                            .get(&imp_mid)
-                            .filter(|s| s.package_id == PackageId::STD)
-                            .and_then(|s| s.funcs_by_base.get(&ident.name))
-                            .into_iter()
-                            .flatten()
-                            .copied()
-                            .filter(|d| self.ctx.funcs.get(d).is_some_and(|f| f.vis.is_pub()))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect();
-                if std_fn_refs.len() == 1 {
-                    let fdef = std_fn_refs[0];
+                if let [fdef] = self.imported_std_functions(&ident.name)[..] {
                     return self.function_reference(fdef, None, expected, span);
                 }
                 let error = self
@@ -1047,27 +1025,13 @@ impl FnChecker<'_> {
             ExprKind::Ident(name) if self.lookup_local(&name.name).is_none() => {
                 (self.lookup_type_def_unqualified(name)?, true)
             }
-            ExprKind::FieldAccess { receiver, field } => {
-                let ExprKind::Ident(name) = &receiver.kind else {
-                    return None;
-                };
-                if self.lookup_local(&name.name).is_some() {
-                    return None;
-                }
-                let module = self.imported_module(name)?;
-                let id = *self.ctx.modules.get(&module)?.types.get(&field.name)?;
-                (
-                    id,
-                    module == self.module_id || self.ctx.defs[&id].vis.is_pub(),
-                )
+            ExprKind::FieldAccess { .. } => {
+                let (_, _, id, visible) = self.module_type(base)?;
+                (id, visible)
             }
             _ => return None,
         };
-        let def = self
-            .ctx
-            .type_aliases
-            .get(&requested)
-            .map_or(Some(requested), |alias| alias.target.nominal_def())?;
+        let def = self.resolve_alias_def(requested)?;
         Some(TypeReceiver {
             base,
             type_args,
@@ -1079,14 +1043,8 @@ impl FnChecker<'_> {
 
     pub(super) fn reject_private_receiver(&mut self, receiver: &TypeReceiver<'_>) -> bool {
         if !receiver.visible {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "type `{}` is private",
-                    self.ctx.def_name(receiver.requested)
-                ))
-                .with_code("E0216")
-                .with_primary_label(receiver.base.span, "private type"),
-            );
+            let name = self.ctx.def_name(receiver.requested);
+            self.report_private_type(&name, receiver.base.span);
         }
         !receiver.visible
     }
@@ -1121,15 +1079,18 @@ impl FnChecker<'_> {
         self.check_enum_unit(&case, span);
         let mut args = self.resolve_types(type_args);
         if let Some(target) = self.call_alias_target(requested, &args, span) {
-            let Some((_, fixed)) = Self::nominal_parts(target) else {
+            let Some((_, fixed)) = target.nominal() else {
                 return Some(HirExpr::error(span));
             };
             args = fixed;
         }
         if matches!(base.kind, ExprKind::SelfType) {
             // `Self` has the arguments of the `impl`.
-            let own = self.self_ty.clone().and_then(Self::nominal_parts);
-            args = own.map(|(_, args)| args).unwrap_or_default();
+            args = self
+                .self_ty
+                .as_ref()
+                .map(Ty::nominal_args)
+                .unwrap_or_default();
         }
         let name = self.ctx.def_name(def);
         let params = self.ctx.nominal_generics(def).to_vec();
@@ -1168,7 +1129,16 @@ impl FnChecker<'_> {
         {
             return None;
         }
-        integer_limit(self.ctx, self.module_id, receiver, field)
+        if !matches!(field.name.as_str(), "min" | "max") {
+            return None;
+        }
+        let kind = match self.module_type(receiver) {
+            Some((_, _, id, visible)) => self.ctx.integer_alias(id).filter(|_| visible)?,
+            None => bare_integer_type(self.ctx, self.module_id, receiver)?,
+        };
+        let mut limits = kind.limits().into_iter();
+        let (_, value) = limits.find(|(name, _)| *name == field.name)?;
+        Some((kind, value))
     }
 
     pub(super) fn check_field_access(

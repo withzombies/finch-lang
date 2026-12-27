@@ -1,7 +1,7 @@
 //! Resolve a property once, whether it follows `.` or `?.`. Only the
 //! optional receiver and the type of the overall expression differ.
 
-use super::{CallContext, FnChecker, OptionalMember, ast};
+use super::{CallContext, FnChecker, OptionalMember, ResolvedCall, ast};
 use crate::collect::{FuncSig, SemaContext};
 use crate::hints::{self, WithHint};
 use crate::hir::{HirExpr, HirExprKind, bind_generics};
@@ -507,19 +507,15 @@ impl FnChecker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
-        self.check_trait_method_call(
-            Some(rec),
-            ty,
-            hit.conformance,
-            hit.trait_def,
-            hit.method,
-            &[],
-            &[],
-            &hit.mapping,
-            CallContext::Direct(expected),
-            is_erased(hit, ty),
+        let call = ResolvedCall {
+            receiver: Some(rec),
+            type_args: &[],
+            args: &[],
+            param_mapping: &hit.mapping,
+            expected: CallContext::Direct(expected),
             span,
-        )
+        };
+        self.check_trait_method_call(ty, hit, is_erased(hit, ty), call)
     }
 
     pub(super) fn check_property(

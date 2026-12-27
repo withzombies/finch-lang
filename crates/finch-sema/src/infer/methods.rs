@@ -4,34 +4,21 @@ use super::properties::BuiltinProperty;
 use super::*;
 
 impl FnChecker<'_> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_optional_chain_call(
         &mut self,
         receiver: &Expr,
-        method: &ast::Ident,
-        type_args: &[Ty],
-        args: &[CallArg],
-        arg_labels: &[Option<String>],
-        expected: Option<&Ty>,
-        span: Span,
+        call: MemberCall<'_>,
     ) -> HirExpr {
+        let span = call.span;
         let hrec = self.check_expr(receiver, None);
-        let Some(inner_ty) = self.optional_receiver(&hrec, &method.name, span) else {
+        let Some(inner_ty) = self.optional_receiver(&hrec, &call.member.name, span) else {
             return HirExpr::error(span);
         };
         // Resolve the method in the present branch. The resulting call
         // can use the bound value as self, as the first argument to a free
         // function, or as the owner of a function-valued property.
         self.conditional_member(hrec, inner_ty, span, |this, inner| {
-            this.check_instance_method_call(
-                inner,
-                method,
-                type_args,
-                args,
-                arg_labels,
-                CallContext::Chained(expected),
-                span,
-            )
+            this.check_instance_method_call(inner, call, CallContext::Chained(call.expected))
         })
     }
 
@@ -93,17 +80,21 @@ impl FnChecker<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// `expected` says whether the call is a link of an optional chain.
     pub(super) fn check_instance_method_call(
         &mut self,
         hrec: HirExpr,
-        method: &ast::Ident,
-        type_args: &[Ty],
-        args: &[CallArg],
-        arg_labels: &[Option<String>],
+        call: MemberCall<'_>,
         expected: CallContext<'_>,
-        span: Span,
     ) -> HirExpr {
+        let MemberCall {
+            member: method,
+            type_args,
+            args,
+            labels: arg_labels,
+            span,
+            ..
+        } = call;
         let rec_ty = self.where_env.normalize(self.ctx, &hrec.ty);
         if rec_ty.is_error() {
             return HirExpr::error(span);
@@ -172,13 +163,9 @@ impl FnChecker<'_> {
                 .into_iter()
                 .filter(|&m| self.ctx.funcs[&m].name == method.name)
                 .collect();
-            for &mdef in &matching_base {
-                let sig = self.ctx.funcs[&mdef].clone();
-                if let Some(mapping) = match_call_arguments(&sig, arg_labels, args) {
-                    return self.check_builtin_method_call(
-                        hrec, &rec_ty, mdef, type_args, args, &mapping, expected, span,
-                    );
-                }
+            if let Some((mdef, mapping)) = self.first_form(&matching_base, arg_labels, args) {
+                let call = call.resolved(Some(hrec), &mapping).within(expected);
+                return self.check_builtin_method_call(&rec_ty, mdef, call);
             }
             if !(method.name == "cursor" && arg_labels.is_empty()) {
                 wrong_labels = matching_base;
@@ -205,58 +192,49 @@ impl FnChecker<'_> {
                                 }))
                     })
                     .collect();
-            for &mdef in &matching_base {
+            if let Some((mdef, mapping)) = self.first_form(&matching_base, arg_labels, args) {
                 let sig = &self.ctx.funcs[&mdef];
-                if let Some(mapping) = match_call_arguments(sig, arg_labels, args) {
-                    if sig.module_id != self.module_id && !sig.vis.is_pub() {
+                if sig.module_id != self.module_id && !sig.vis.is_pub() {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "method `{}` on `{}` is private",
+                            sig.callable_key,
+                            self.ctx.def_name(nom)
+                        ))
+                        .with_code("E0234")
+                        .with_primary_label(span, "private method"),
+                    );
+                    return HirExpr::error(span);
+                }
+                if matches!(
+                    WellKnown::from_def_id(mdef),
+                    Some(
+                        WellKnown::StreamTryMapMethod
+                            | WellKnown::StreamTryParMapMethod
+                            | WellKnown::StreamTryParMapOrderedMethod
+                    )
+                ) {
+                    let is_result_stream = matches!(
+                        &rec_ty,
+                        Ty::Opaque { def, args }
+                            if *def == WellKnown::Stream.def_id()
+                                && matches!(args.first(), Some(Ty::Result { .. }))
+                    );
+                    if !is_result_stream {
                         self.bag.emit(
                             Diagnostic::error(format!(
-                                "method `{}` on `{}` is private",
-                                sig.callable_key,
-                                self.ctx.def_name(nom)
+                                "method `{}` requires a receiver of type `Stream<Result<T, E>>`, found `{}`",
+                                method.name,
+                                self.ctx.display_ty(&rec_ty)
                             ))
-                            .with_code("E0234")
-                            .with_primary_label(span, "private method"),
+                            .with_code("E0371")
+                            .with_primary_label(span, "expected `Stream<Result<T, E>>` receiver"),
                         );
                         return HirExpr::error(span);
                     }
-                    if matches!(
-                        WellKnown::from_def_id(mdef),
-                        Some(
-                            WellKnown::StreamTryMapMethod
-                                | WellKnown::StreamTryParMapMethod
-                                | WellKnown::StreamTryParMapOrderedMethod
-                        )
-                    ) {
-                        let is_result_stream = matches!(
-                            &rec_ty,
-                            Ty::Opaque { def, args }
-                                if *def == WellKnown::Stream.def_id()
-                                    && matches!(args.first(), Some(Ty::Result { .. }))
-                        );
-                        if !is_result_stream {
-                            self.bag.emit(
-                                Diagnostic::error(format!(
-                                    "method `{}` requires a receiver of type `Stream<Result<T, E>>`, found `{}`",
-                                    method.name,
-                                    self.ctx.display_ty(&rec_ty)
-                                ))
-                                .with_code("E0371")
-                                .with_primary_label(span, "expected `Stream<Result<T, E>>` receiver"),
-                            );
-                            return HirExpr::error(span);
-                        }
-                    }
-                    return self.check_resolved_fn_call(
-                        mdef,
-                        Some(hrec),
-                        type_args,
-                        args,
-                        &mapping,
-                        expected,
-                        span,
-                    );
                 }
+                let call = call.resolved(Some(hrec), &mapping).within(expected);
+                return self.check_resolved_fn_call(mdef, call);
             }
             wrong_labels.extend(matching_base);
         }
@@ -277,33 +255,14 @@ impl FnChecker<'_> {
                 {
                     return HirExpr::error(span);
                 }
-                return self.check_trait_method_call(
-                    Some(hrec),
-                    &rec_ty,
-                    hit.conformance,
-                    hit.trait_def,
-                    hit.method,
-                    type_args,
-                    args,
-                    &hit.mapping,
-                    expected,
-                    is_existential,
-                    span,
-                );
+                let call = call.resolved(Some(hrec), &hit.mapping).within(expected);
+                return self.check_trait_method_call(&rec_ty, &hit, is_existential, call);
             }
             Err(()) => {
                 return HirExpr::error(span);
             }
             Ok(None) if !wrong_labels.is_empty() => {
-                self.report_other_forms(
-                    &rec_ty,
-                    wrong_labels,
-                    false,
-                    method,
-                    arg_labels,
-                    args,
-                    span,
-                );
+                self.report_other_forms(&rec_ty, wrong_labels, false, call);
                 return HirExpr::error(span);
             }
             Ok(None) => {}
@@ -335,18 +294,9 @@ impl FnChecker<'_> {
                     hrec.span,
                     "range source",
                 );
-                let mut call = self.check_call_with_sig(
-                    sig,
-                    None,
-                    None,
-                    CallTarget::direct(def_id, vec![]),
-                    subst,
-                    type_args,
-                    args,
-                    &mapping,
-                    expected,
-                    span,
-                );
+                let target = CallTarget::direct(def_id, vec![]);
+                let call = call.resolved(None, &mapping).within(expected);
+                let mut call = self.check_call_with_sig(sig, None, target, subst, call);
                 if let HirExprKind::Call { args, .. } = &mut call.kind {
                     args.insert(0, hrec);
                 }
@@ -479,21 +429,16 @@ impl FnChecker<'_> {
         if let Some((trait_wk, method_wk)) = builtin_trait_method
             && satisfies_trait(self.ctx, &rec_ty, trait_wk.def_id(), &self.where_env)
         {
-            let sig = self.ctx.funcs[&method_wk.def_id()].clone();
-            if let Some(mapping) = match_call_arguments(&sig, arg_labels, args) {
-                return self.check_trait_method_call(
-                    Some(hrec),
-                    &rec_ty,
-                    None,
-                    trait_wk.def_id(),
-                    method_wk.def_id(),
-                    type_args,
-                    args,
-                    &mapping,
-                    expected,
-                    false,
-                    span,
-                );
+            let sig = &self.ctx.funcs[&method_wk.def_id()];
+            if let Some(mapping) = match_call_arguments(sig, arg_labels, args) {
+                let hit = TraitMethod {
+                    conformance: None,
+                    trait_def: trait_wk.def_id(),
+                    method: method_wk.def_id(),
+                    mapping,
+                };
+                let call = call.resolved(Some(hrec), &hit.mapping).within(expected);
+                return self.check_trait_method_call(&rec_ty, &hit, false, call);
             }
         }
 
@@ -562,7 +507,7 @@ impl FnChecker<'_> {
         }
 
         // A trait can have the method with other labels.
-        if self.report_other_forms(&rec_ty, vec![], false, method, arg_labels, args, span) {
+        if self.report_other_forms(&rec_ty, vec![], false, call) {
             return HirExpr::error(span);
         }
 
@@ -703,18 +648,15 @@ impl FnChecker<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// `call` has the receiver, whose normalized type is `rec_ty`.
     pub(super) fn check_builtin_method_call(
         &mut self,
-        hrec: HirExpr,
         rec_ty: &Ty,
         mdef: DefId,
-        type_args: &[Ty],
-        args: &[CallArg],
-        param_mapping: &[usize],
-        expected: CallContext<'_>,
-        span: Span,
+        call: ResolvedCall<'_>,
     ) -> HirExpr {
+        let span = call.span;
+        let receiver_span = call.receiver.as_ref().map_or(span, |r| r.span);
         let sig = self.ctx.funcs[&mdef].clone();
         if matches!(rec_ty, Ty::Int(kind) if !kind.is_signed())
             && matches!(
@@ -725,7 +667,7 @@ impl FnChecker<'_> {
             self.bag.emit(
                 Diagnostic::error(format!("`{}` requires a signed integer receiver", sig.name))
                     .with_code("E0354")
-                    .with_primary_label(hrec.span, "this integer is unsigned"),
+                    .with_primary_label(receiver_span, "this integer is unsigned"),
             );
             return HirExpr::error(span);
         }
@@ -743,7 +685,7 @@ impl FnChecker<'_> {
                     self.ctx.display_ty(elem)
                 ))
                 .with_code("E0371")
-                .with_primary_label(hrec.span, lacks)
+                .with_primary_label(receiver_span, lacks)
                 .with_help(help),
             );
         }
@@ -775,7 +717,7 @@ impl FnChecker<'_> {
                     sig.callable_key, self.ctx.display_ty(elem)
                 ))
                 .with_code("E0371")
-                .with_primary_label(hrec.span, "these elements cannot be compared for equality")
+                .with_primary_label(receiver_span, "these elements cannot be compared for equality")
                 .with_help("supply an Equatable conformance or use a predicate search such as `firstIndex(where:)`"),
             );
         }
@@ -797,18 +739,8 @@ impl FnChecker<'_> {
             _ => {}
         }
 
-        self.check_call_with_sig(
-            sig,
-            Some(hrec),
-            Some(rec_ty),
-            CallTarget::direct(mdef, vec![]),
-            subst,
-            type_args,
-            args,
-            param_mapping,
-            expected,
-            span,
-        )
+        let target = CallTarget::direct(mdef, vec![]);
+        self.check_call_with_sig(sig, Some(rec_ty), target, subst, call)
     }
 }
 

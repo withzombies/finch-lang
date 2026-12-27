@@ -14,27 +14,38 @@ impl FnChecker<'_> {
     /// Every function that the plain name can mean in this module.
     pub(super) fn functions_named(&self, name: &str) -> Vec<DefId> {
         let modules = &self.ctx.modules;
-        let Some(own) = modules.get(&self.module_id) else {
-            return Vec::new();
-        };
-        let named = |module: &ModuleId| {
-            let scope = modules.get(module)?;
-            Some((scope, scope.funcs_by_base.get(name)?))
-        };
         let mut found = Vec::new();
         for module in [self.module_id, ModuleId::PRELUDE] {
-            found.extend(named(&module).into_iter().flat_map(|(_, defs)| defs));
+            let named = modules.get(&module).and_then(|m| m.funcs_by_base.get(name));
+            found.extend(named.into_iter().flatten());
         }
-        for module in &own.imports {
+        for def in self.imported_std_functions(name) {
+            if !found.contains(&def) {
+                found.push(def);
+            }
+        }
+        found
+    }
+
+    /// The public functions with this plain name in the imported modules of
+    /// the standard library.
+    pub(super) fn imported_std_functions(&self, name: &str) -> Vec<DefId> {
+        let modules = &self.ctx.modules;
+        let imports = modules.get(&self.module_id).map(|own| &own.imports);
+        let mut found = Vec::new();
+        for module in imports.into_iter().flatten() {
             if *module == self.module_id || *module == ModuleId::PRELUDE {
                 continue;
             }
-            let Some((scope, defs)) = named(module) else {
-                continue;
-            };
-            for def in defs {
-                let public = self.ctx.funcs.get(def).is_some_and(|f| f.vis.is_pub());
-                if scope.package_id == PackageId::STD && public && !found.contains(def) {
+            let std = modules
+                .get(module)
+                .filter(|scope| scope.package_id == PackageId::STD);
+            for def in std
+                .and_then(|scope| scope.funcs_by_base.get(name))
+                .into_iter()
+                .flatten()
+            {
+                if self.ctx.funcs.get(def).is_some_and(|f| f.vis.is_pub()) {
                     found.push(*def);
                 }
             }
@@ -169,9 +180,7 @@ impl FnChecker<'_> {
             return Some(Ok(Qualifier::Module(module)));
         }
         let def = self.lookup_type_def_unqualified(name)?;
-        let target = self.ctx.type_aliases.get(&def);
-        let def = target.map_or(Some(def), |alias| alias.target.nominal_def())?;
-        Some(Ok(Qualifier::Type(def)))
+        Some(Ok(Qualifier::Type(self.resolve_alias_def(def)?)))
     }
 
     fn source_name(&self, receiver: &Expr) -> Option<String> {

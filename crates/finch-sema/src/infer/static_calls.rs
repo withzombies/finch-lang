@@ -22,27 +22,14 @@ impl FnChecker<'_> {
                     self.ctx.funcs[&m].is_static && self.ctx.funcs[&m].name == call.member.name
                 })
                 .collect();
-            for &mdef in &static_cands {
+            if let Some((mdef, mapping)) = self.first_form(&static_cands, call.labels, call.args) {
                 let sig = self.ctx.funcs[&mdef].clone();
-                if let Some(mapping) = match_call_arguments(&sig, call.labels, call.args) {
-                    let explicit = if call.type_args.is_empty() && !recv_targs.is_empty() {
-                        recv_targs
-                    } else {
-                        call.type_args
-                    };
-                    return Some(self.check_call_with_sig(
-                        sig,
-                        None,
-                        None,
-                        CallTarget::direct(mdef, vec![]),
-                        HashMap::new(),
-                        explicit,
-                        call.args,
-                        &mapping,
-                        CallContext::Direct(call.expected),
-                        call.span,
-                    ));
+                let mut resolved = call.resolved(None, &mapping);
+                if call.type_args.is_empty() && !recv_targs.is_empty() {
+                    resolved.type_args = recv_targs;
                 }
+                let target = CallTarget::direct(mdef, vec![]);
+                return Some(self.check_call_with_sig(sig, None, target, HashMap::new(), resolved));
             }
             if !static_cands.is_empty() {
                 if let Some(owner) = self.builtin_type(builtin, recv_targs, call.expected)
@@ -106,18 +93,8 @@ impl FnChecker<'_> {
         self.ctx
             .note_import(self.module_id, sig.module_id, call.member.span);
         let target = CallTarget::direct(sig.def_id, vec![]);
-        Some(self.check_call_with_sig(
-            sig,
-            None,
-            None,
-            target,
-            HashMap::new(),
-            call.type_args,
-            call.args,
-            &mapping,
-            CallContext::Direct(call.expected),
-            call.span,
-        ))
+        let call = call.resolved(None, &mapping);
+        Some(self.check_call_with_sig(sig, None, target, HashMap::new(), call))
     }
 
     /// `Int.zero()` for a trait that the program implements for `Int`.
@@ -154,21 +131,16 @@ impl FnChecker<'_> {
         if let Some((required, method)) = found
             && satisfies_trait(self.ctx, &target_ty, required.def_id(), &self.where_env)
         {
-            let sig = self.ctx.funcs[&method.def_id()].clone();
-            if let Some(mapping) = match_call_arguments(&sig, call.labels, call.args) {
-                return Some(self.check_trait_method_call(
-                    None,
-                    &target_ty,
-                    None,
-                    required.def_id(),
-                    method.def_id(),
-                    call.type_args,
-                    call.args,
-                    &mapping,
-                    CallContext::Direct(call.expected),
-                    false,
-                    call.span,
-                ));
+            let sig = &self.ctx.funcs[&method.def_id()];
+            if let Some(mapping) = match_call_arguments(sig, call.labels, call.args) {
+                let hit = TraitMethod {
+                    conformance: None,
+                    trait_def: required.def_id(),
+                    method: method.def_id(),
+                    mapping,
+                };
+                let call = call.resolved(None, &hit.mapping);
+                return Some(self.check_trait_method_call(&target_ty, &hit, false, call));
             }
         }
 
@@ -289,7 +261,7 @@ impl FnChecker<'_> {
             );
             return HirExpr::error(call.span);
         };
-        if let Some((def, targs)) = Self::nominal_parts(owner.clone()) {
+        if let Some((def, targs)) = owner.nominal() {
             return self.check_static_or_enum_call(def, &targs, call);
         }
         if let Some(call) = self.try_static_trait_call(&owner, call) {
@@ -315,22 +287,14 @@ impl FnChecker<'_> {
         recv_targs: &[Ty],
         call: MemberCall<'_>,
     ) -> HirExpr {
-        if self
-            .ctx
-            .defs
-            .get(&tdef)
-            .is_some_and(|d| d.module_id != self.module_id && !d.vis.is_pub())
-            && !self.ctx.is_trusted_stdlib_module(self.module_id)
-        {
-            let name = self.ctx.def_name(tdef);
-            self.bag.emit(hints::private_stdlib_type(&name, call.span));
+        if self.reject_private_stdlib_type(tdef, call.span) {
             return HirExpr::error(call.span);
         }
         let expanded = self.call_alias_target(tdef, recv_targs, call.span);
         if expanded.as_ref().is_some_and(Ty::is_error) {
             return HirExpr::error(call.span);
         }
-        let owner = expanded.and_then(Self::nominal_parts);
+        let owner = expanded.as_ref().and_then(Ty::nominal);
         let (tdef, recv_targs) = owner
             .as_ref()
             .map_or((tdef, recv_targs), |(def, args)| (*def, args.as_slice()));
@@ -370,54 +334,34 @@ impl FnChecker<'_> {
                     self.ctx.funcs[&m].is_static && self.ctx.funcs[&m].name == call.member.name
                 })
                 .collect();
-            for &mdef in &static_cands {
+            if let Some((mdef, mapping)) = self.first_form(&static_cands, call.labels, call.args) {
                 let sig = self.ctx.funcs[&mdef].clone();
-                if let Some(mapping) = match_call_arguments(&sig, call.labels, call.args) {
-                    if sig.module_id != self.module_id && !sig.vis.is_pub() {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "static method `{}.{}` is private",
-                                self.ctx.def_name(tdef),
-                                sig.callable_key
-                            ))
-                            .with_code("E0234")
-                            .with_primary_label(call.span, "private static method"),
-                        );
-                        return HirExpr::error(call.span);
-                    }
-                    let nominal = self.ctx.nominal_generics(tdef);
-                    if !self.check_explicit_type_arg_arity(
-                        &self.ctx.def_name(tdef),
-                        nominal.len(),
-                        recv_targs.len(),
-                        call.span,
-                    ) {
-                        return HirExpr::error(call.span);
-                    }
-                    let (receiver, subst) =
-                        self.bind_static_receiver(tdef, &sig, recv_targs, call.span);
-                    let target = if sig.is_external_ffi {
-                        CallTarget::ExternalFfi {
-                            module_id: sig.module_id,
-                            c_symbol: sig.ffi_c_symbol.clone().unwrap_or_default(),
-                            is_blocking: sig.ffi_is_blocking,
-                        }
-                    } else {
-                        CallTarget::direct(mdef, vec![])
-                    };
-                    return self.check_call_with_sig(
-                        sig,
-                        None,
-                        receiver.as_ref(),
-                        target,
-                        subst,
-                        call.type_args,
-                        call.args,
-                        &mapping,
-                        CallContext::Direct(call.expected),
-                        call.span,
+                if sig.module_id != self.module_id && !sig.vis.is_pub() {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "static method `{}.{}` is private",
+                            self.ctx.def_name(tdef),
+                            sig.callable_key
+                        ))
+                        .with_code("E0234")
+                        .with_primary_label(call.span, "private static method"),
                     );
+                    return HirExpr::error(call.span);
                 }
+                let nominal = self.ctx.nominal_generics(tdef);
+                if !self.check_explicit_type_arg_arity(
+                    &self.ctx.def_name(tdef),
+                    nominal.len(),
+                    recv_targs.len(),
+                    call.span,
+                ) {
+                    return HirExpr::error(call.span);
+                }
+                let (receiver, subst) =
+                    self.bind_static_receiver(tdef, &sig, recv_targs, call.span);
+                let target = CallTarget::for_sig(&sig, mdef);
+                let call = call.resolved(None, &mapping);
+                return self.check_call_with_sig(sig, receiver.as_ref(), target, subst, call);
             }
             other_forms = static_cands;
         }
@@ -585,17 +529,14 @@ impl FnChecker<'_> {
     /// No form of `method` takes these labels. Report the forms that do
     /// exist: `forms` of the type itself and those of its traits. Return
     /// whether there is one.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn report_other_forms(
         &mut self,
         receiver: &Ty,
         mut forms: Vec<DefId>,
         is_static: bool,
-        method: &ast::Ident,
-        labels: &[Option<String>],
-        args: &[CallArg],
-        span: Span,
+        call: MemberCall<'_>,
     ) -> bool {
+        let method = call.member;
         let inherited = lookup_trait_method_on_ty(
             self.ctx,
             receiver,
@@ -610,7 +551,15 @@ impl FnChecker<'_> {
         if forms.is_empty() {
             return false;
         }
-        emit_label_mismatch(self.ctx, &method.name, labels, span, args, &forms, self.bag);
+        emit_label_mismatch(
+            self.ctx,
+            &method.name,
+            call.labels,
+            call.span,
+            call.args,
+            &forms,
+            self.bag,
+        );
         true
     }
 
@@ -620,15 +569,7 @@ impl FnChecker<'_> {
         forms: Vec<DefId>,
         call: MemberCall<'_>,
     ) -> bool {
-        self.report_other_forms(
-            receiver,
-            forms,
-            true,
-            call.member,
-            call.labels,
-            call.args,
-            call.span,
-        )
+        self.report_other_forms(receiver, forms, true, call)
     }
 
     fn try_static_trait_call(&mut self, receiver: &Ty, call: MemberCall<'_>) -> Option<HirExpr> {
@@ -640,19 +581,10 @@ impl FnChecker<'_> {
             true,
             call.span,
         ) {
-            Ok(Some(hit)) => Some(self.check_trait_method_call(
-                None,
-                receiver,
-                hit.conformance,
-                hit.trait_def,
-                hit.method,
-                call.type_args,
-                call.args,
-                &hit.mapping,
-                CallContext::Direct(call.expected),
-                false,
-                call.span,
-            )),
+            Ok(Some(hit)) => {
+                let call = call.resolved(None, &hit.mapping);
+                Some(self.check_trait_method_call(receiver, &hit, false, call))
+            }
             Ok(None) => None,
             Err(()) => Some(HirExpr::error(call.span)),
         }

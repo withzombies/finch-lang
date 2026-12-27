@@ -1094,8 +1094,17 @@ impl SemaContext {
         let Some(scope) = self.modules.get(&mid) else {
             return Ok(None);
         };
+        self.imported_std_type(mid, &scope.imports, name)
+    }
+
+    fn imported_std_type(
+        &self,
+        mid: ModuleId,
+        imports: &[ModuleId],
+        name: &str,
+    ) -> Result<Option<DefId>, Vec<(String, DefId)>> {
         let mut found: Vec<(String, DefId)> = Vec::new();
-        for &imp_mid in &scope.imports {
+        for &imp_mid in imports {
             if imp_mid == mid {
                 continue;
             }
@@ -1174,7 +1183,8 @@ use decls::*;
 use memberwise::*;
 pub(crate) use type_resolve::*;
 pub use type_resolve::{
-    instantiate_nominal, resolve_generic_params, resolve_trait_path, resolve_type_path_def,
+    TypeLookup, instantiate_nominal, resolve_generic_params, resolve_trait_path,
+    resolve_type_path_def,
 };
 pub(crate) use visibility::check_ty_not_private;
 use visibility::check_visibility_leaks;

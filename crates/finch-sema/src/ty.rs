@@ -621,6 +621,11 @@ impl Ty {
         }
     }
 
+    /// The declaration of a nominal type together with its arguments.
+    pub fn nominal(&self) -> Option<(DefId, Vec<Self>)> {
+        Some((self.nominal_def()?, self.nominal_args()))
+    }
+
     /// Search the type expression, without expanding nominal declarations.
     /// Every type query follows the same children and stops at its first hit.
     pub(crate) fn find_component(&self, mut matches: impl FnMut(&Ty) -> bool) -> Option<&Ty> {
