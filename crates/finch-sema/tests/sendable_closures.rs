@@ -525,3 +525,87 @@ fn a_plain_part_of_a_pattern_is_refused_by_its_type() {
     );
     assert_eq!(at, "item");
 }
+
+/// `par let` reads a name that a pattern or a parameter gave. E0421 says why
+/// its type stays in one task, whether the class or a struct around it is read.
+#[test]
+fn a_shared_name_of_a_pattern_says_what_keeps_it_in_one_task() {
+    let decls = "struct Job { let box: Box }
+         func show(_ box: Box) -> Int { box.n }
+         func show(job: Job) -> Int { job.box.n }
+         func load() -> Result<Box, String> { .ok(Box(n: 0)) }
+         func find() -> Box? { .some(Box(n: 0)) }
+         func findJob() -> Job? { .some(Job(box: Box(n: 0))) }";
+    let read = "{ par let r = show(item)\n print(r) }";
+    let field = "class `Box` has mutable field `n`";
+    for (function, ty, note) in [
+        (
+            format!("func use() {{ if let item = find() {read} }}"),
+            "Box",
+            field.to_owned(),
+        ),
+        (
+            format!("func use() {{ if case .ok(let item) = load() {read} }}"),
+            "Box",
+            field.to_owned(),
+        ),
+        (
+            format!(
+                "func use() {{ match load() {{ case .ok(let item) => {read}\n case .err(_) => print(0) }} }}"
+            ),
+            "Box",
+            field.to_owned(),
+        ),
+        (
+            format!("func use(_ item: Box) {read}"),
+            "Box",
+            field.to_owned(),
+        ),
+        (
+            format!("func use() {{ if let item = findJob() {read} }}")
+                .replace("show(item)", "show(job: item)"),
+            "Job",
+            format!("field `Job.box`: {field}"),
+        ),
+    ] {
+        let body = format!("{decls}\n{function}");
+        let (message, at, notes, helps) = error_with(&body, "E0421");
+        assert_eq!(
+            message,
+            format!("cannot share task-local `item` (`{ty}`) across tasks"),
+            "{body}"
+        );
+        assert_eq!(at, "item", "{body}");
+        assert_eq!(notes, [note], "{body}");
+        assert_eq!(helps.len(), 2, "{body}\n{helps:#?}");
+        assert!(helps[0].starts_with("use `move`"), "{body}\n{helps:#?}");
+        assert!(
+            helps[1].starts_with("declare the field with `let`"),
+            "{body}\n{helps:#?}"
+        );
+
+        let output = check(&body);
+        let source = format!("{HOOK}{body}\n");
+        let error = output
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .find(|d| d.code.is_some_and(|c| c.as_str() == "E0421"))
+            .expect("the error");
+        assert_eq!(
+            error.primary_span().map(|s| s.start.0 as usize),
+            source.rfind("item)"),
+            "{body}"
+        );
+        let label = error
+            .labels
+            .iter()
+            .find(|l| l.message.as_deref() == Some("this field keeps it in one task"))
+            .expect("a label on the field");
+        assert_eq!(
+            label.span.start.0 as usize,
+            source.find("var n: Int }").expect("the field"),
+            "{body}"
+        );
+    }
+}

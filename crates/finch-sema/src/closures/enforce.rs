@@ -565,17 +565,18 @@ impl ClosureEnforcer<'_> {
                     } else if !is_ty_send(self.ctx, &expr.ty, &self.where_env)
                         && !expr.ty.is_scope()
                     {
-                        self.report_unshareable(
-                            Diagnostic::error(format!(
-                                "cannot share task-local `{}` (`{}`) across tasks",
-                                self.locals[loc.index()].name,
-                                self.ctx.display_ty(&expr.ty)
-                            ))
-                            .with_primary_label(span, "the parent still has access to this value")
-                            .with_help(
-                                "use `move` on the whole local name to hand it to one child",
-                            ),
-                        );
+                        let error = Diagnostic::error(format!(
+                            "cannot share task-local `{}` (`{}`) across tasks",
+                            self.locals[loc.index()].name,
+                            self.ctx.display_ty(&expr.ty)
+                        ))
+                        .with_primary_label(span, "the parent still has access to this value")
+                        .with_help("use `move` on the whole local name to hand it to one child");
+                        self.report_unshareable(self.ctx.explain_missing_send(
+                            error,
+                            &expr.ty,
+                            &self.where_env,
+                        ));
                     }
                 }
                 self.value_share
