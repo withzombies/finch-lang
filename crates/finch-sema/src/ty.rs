@@ -671,6 +671,36 @@ impl Ty {
         }
     }
 
+    /// Rebuild this type with `map` applied to every definition it names, at
+    /// any depth. `map` meets them in a fixed order, which a caller that
+    /// allocates on a miss relies on: the head of a nominal type before its
+    /// arguments, the base of a projection before its trait and the traits of
+    /// an existential from left to right.
+    pub fn map_defs(&self, map: &mut impl FnMut(DefId) -> DefId) -> Ty {
+        let head = match self {
+            Self::Struct { def, .. }
+            | Self::Class { def, .. }
+            | Self::Enum { def, .. }
+            | Self::Opaque { def, .. } => Some(map(*def)),
+            _ => None,
+        };
+        let mut mapped = self.map_children(|child| child.map_defs(map));
+        match &mut mapped {
+            Self::Struct { def, .. }
+            | Self::Class { def, .. }
+            | Self::Enum { def, .. }
+            | Self::Opaque { def, .. } => *def = head.unwrap_or(*def),
+            Self::AssocProj { trait_def, .. } => *trait_def = map(*trait_def),
+            Self::Existential { traits, .. } => {
+                for trait_def in traits {
+                    *trait_def = map(*trait_def);
+                }
+            }
+            _ => {}
+        }
+        mapped
+    }
+
     /// Formats this type for a reader, with the names that `names` knows.
     pub fn display_with(&self, names: &impl TypeNames) -> String {
         match self {

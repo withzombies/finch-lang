@@ -301,84 +301,40 @@ pub(super) fn remap_external_ty(ty: &Ty, def_remap: &HashMap<DefId, DefId>) -> T
     if def_remap.is_empty() {
         return ty.clone();
     }
-    match ty {
-        Ty::Opaque { def, args } => Ty::Opaque {
-            def: def_remap.get(def).copied().unwrap_or(*def),
-            args: args
-                .iter()
-                .map(|a| remap_external_ty(a, def_remap))
-                .collect(),
-        },
-        Ty::Struct { def, args } => Ty::Struct {
-            def: def_remap.get(def).copied().unwrap_or(*def),
-            args: args
-                .iter()
-                .map(|a| remap_external_ty(a, def_remap))
-                .collect(),
-        },
-        Ty::Class { def, args } => Ty::Class {
-            def: def_remap.get(def).copied().unwrap_or(*def),
-            args: args
-                .iter()
-                .map(|a| remap_external_ty(a, def_remap))
-                .collect(),
-        },
-        Ty::Enum { def, args } => Ty::Enum {
-            def: def_remap.get(def).copied().unwrap_or(*def),
-            args: args
-                .iter()
-                .map(|a| remap_external_ty(a, def_remap))
-                .collect(),
-        },
-        Ty::Array(inner) => Ty::Array(Box::new(remap_external_ty(inner, def_remap))),
-        Ty::Dict(k, v) => Ty::Dict(
-            Box::new(remap_external_ty(k, def_remap)),
-            Box::new(remap_external_ty(v, def_remap)),
-        ),
-        Ty::Set(inner) => Ty::Set(Box::new(remap_external_ty(inner, def_remap))),
-        Ty::Optional(inner) => Ty::Optional(Box::new(remap_external_ty(inner, def_remap))),
-        Ty::Result { ok, err } => Ty::Result {
-            ok: Box::new(remap_external_ty(ok, def_remap)),
-            err: Box::new(remap_external_ty(err, def_remap)),
-        },
-        Ty::Tuple(fields) => Ty::Tuple(
-            fields
-                .iter()
-                .map(|f| TupleFieldTy {
-                    label: f.label.clone(),
-                    ty: remap_external_ty(&f.ty, def_remap),
-                })
-                .collect(),
-        ),
-        Ty::AssocProj {
-            base,
-            trait_def,
-            assoc_name,
-        } => Ty::AssocProj {
-            base: Box::new(remap_external_ty(base, def_remap)),
-            trait_def: def_remap.get(trait_def).copied().unwrap_or(*trait_def),
-            assoc_name: assoc_name.clone(),
-        },
-        Ty::Fn {
-            params,
-            ret,
-            is_send,
-        } => Ty::Fn {
-            params: params
-                .iter()
-                .map(|p| remap_external_ty(p, def_remap))
-                .collect(),
-            ret: Box::new(remap_external_ty(ret, def_remap)),
-            is_send: *is_send,
-        },
-        Ty::Existential { traits, is_send } => Ty::Existential {
-            traits: traits
-                .iter()
-                .map(|t| def_remap.get(t).copied().unwrap_or(*t))
-                .collect(),
-            is_send: *is_send,
-        },
-        other => other.clone(),
+    ty.map_defs(&mut |def| def_remap.get(&def).copied().unwrap_or(def))
+}
+
+/// The defs of one `.meta` summary as this context knows them. A def the
+/// summary names without declaring it gets a hidden opaque type the first
+/// time a declaration names it.
+struct MetaRemap {
+    module: ModuleId,
+    package: PackageId,
+    defs: HashMap<DefId, DefId>,
+}
+
+/// The type parameters one declaration of a summary can name, by the id and
+/// by the name the summary wrote.
+#[derive(Clone, Default)]
+struct MetaParams {
+    ids: HashMap<TypeParamId, TypeParamId>,
+    names: HashMap<String, TypeParamId>,
+}
+
+impl MetaParams {
+    fn rename(&self, ty: &Ty) -> Ty {
+        match ty {
+            Ty::Param { id, name } => Ty::Param {
+                id: self
+                    .ids
+                    .get(id)
+                    .or_else(|| self.names.get(name))
+                    .copied()
+                    .unwrap_or(*id),
+                name: name.clone(),
+            },
+            _ => ty.map_children(|child| self.rename(child)),
+        }
     }
 }
 
@@ -399,17 +355,11 @@ impl SemaContext {
         None
     }
 
-    fn remap_meta_def(
-        &mut self,
-        mid: ModuleId,
-        pkg_id: PackageId,
-        def: DefId,
-        def_remap: &mut HashMap<DefId, DefId>,
-    ) -> DefId {
+    fn remap_meta_def(&mut self, remap: &mut MetaRemap, def: DefId) -> DefId {
         if def.raw() < WellKnown::FIRST_USER_DEF {
             return def;
         }
-        if let Some(&mapped) = def_remap.get(&def) {
+        if let Some(&mapped) = remap.defs.get(&def) {
             return mapped;
         }
         if self.defs.contains_key(&def) {
@@ -419,8 +369,8 @@ impl SemaContext {
         let hidden_name = format!("__private_{}", fresh.raw());
         self.register_def(
             fresh,
-            mid,
-            pkg_id,
+            remap.module,
+            remap.package,
             &hidden_name,
             Vis::Private,
             DefKind::Opaque,
@@ -430,8 +380,8 @@ impl SemaContext {
             fresh,
             OpaqueInfo {
                 def_id: fresh,
-                module_id: mid,
-                package_id: pkg_id,
+                module_id: remap.module,
+                package_id: remap.package,
                 name: hidden_name,
                 vis: Vis::Private,
                 generics: Vec::new(),
@@ -439,29 +389,26 @@ impl SemaContext {
                 span: Span::DUMMY,
             },
         );
-        def_remap.insert(def, fresh);
+        remap.defs.insert(def, fresh);
         fresh
     }
 
     fn remap_meta_generics(
         &mut self,
-        mid: ModuleId,
-        pkg_id: PackageId,
+        remap: &mut MetaRemap,
+        params: &mut MetaParams,
         generics: &[HirGenericParam],
-        def_remap: &mut HashMap<DefId, DefId>,
-        param_remap: &mut HashMap<TypeParamId, TypeParamId>,
-        name_remap: &mut HashMap<String, TypeParamId>,
     ) -> Vec<HirGenericParam> {
         generics
             .iter()
             .map(|g| {
                 let id = self.alloc_type_param();
-                param_remap.insert(g.id, id);
-                name_remap.insert(g.name.clone(), id);
+                params.ids.insert(g.id, id);
+                params.names.insert(g.name.clone(), id);
                 let bounds = g
                     .bounds
                     .iter()
-                    .map(|&b| self.remap_meta_def(mid, pkg_id, b, def_remap))
+                    .map(|&b| self.remap_meta_def(remap, b))
                     .collect();
                 HirGenericParam {
                     id,
@@ -472,182 +419,28 @@ impl SemaContext {
             .collect()
     }
 
-    fn remap_meta_ty(
-        &mut self,
-        mid: ModuleId,
-        pkg_id: PackageId,
-        ty: &Ty,
-        def_remap: &mut HashMap<DefId, DefId>,
-        param_remap: &HashMap<TypeParamId, TypeParamId>,
-        name_remap: &HashMap<String, TypeParamId>,
-    ) -> Ty {
-        match ty {
-            Ty::Param { id, name } => {
-                let mapped = param_remap
-                    .get(id)
-                    .or_else(|| name_remap.get(name))
-                    .copied()
-                    .unwrap_or(*id);
-                Ty::Param {
-                    id: mapped,
-                    name: name.clone(),
-                }
-            }
-            Ty::Opaque { def, args } => Ty::Opaque {
-                def: self.remap_meta_def(mid, pkg_id, *def, def_remap),
-                args: args
-                    .iter()
-                    .map(|a| self.remap_meta_ty(mid, pkg_id, a, def_remap, param_remap, name_remap))
-                    .collect(),
-            },
-            Ty::Struct { def, args } => Ty::Struct {
-                def: self.remap_meta_def(mid, pkg_id, *def, def_remap),
-                args: args
-                    .iter()
-                    .map(|a| self.remap_meta_ty(mid, pkg_id, a, def_remap, param_remap, name_remap))
-                    .collect(),
-            },
-            Ty::Class { def, args } => Ty::Class {
-                def: self.remap_meta_def(mid, pkg_id, *def, def_remap),
-                args: args
-                    .iter()
-                    .map(|a| self.remap_meta_ty(mid, pkg_id, a, def_remap, param_remap, name_remap))
-                    .collect(),
-            },
-            Ty::Enum { def, args } => Ty::Enum {
-                def: self.remap_meta_def(mid, pkg_id, *def, def_remap),
-                args: args
-                    .iter()
-                    .map(|a| self.remap_meta_ty(mid, pkg_id, a, def_remap, param_remap, name_remap))
-                    .collect(),
-            },
-            Ty::Array(inner) => Ty::Array(Box::new(self.remap_meta_ty(
-                mid,
-                pkg_id,
-                inner,
-                def_remap,
-                param_remap,
-                name_remap,
-            ))),
-            Ty::Dict(k, v) => Ty::Dict(
-                Box::new(self.remap_meta_ty(mid, pkg_id, k, def_remap, param_remap, name_remap)),
-                Box::new(self.remap_meta_ty(mid, pkg_id, v, def_remap, param_remap, name_remap)),
-            ),
-            Ty::Set(inner) => Ty::Set(Box::new(self.remap_meta_ty(
-                mid,
-                pkg_id,
-                inner,
-                def_remap,
-                param_remap,
-                name_remap,
-            ))),
-            Ty::Optional(inner) => Ty::Optional(Box::new(self.remap_meta_ty(
-                mid,
-                pkg_id,
-                inner,
-                def_remap,
-                param_remap,
-                name_remap,
-            ))),
-            Ty::Result { ok, err } => Ty::Result {
-                ok: Box::new(self.remap_meta_ty(
-                    mid,
-                    pkg_id,
-                    ok,
-                    def_remap,
-                    param_remap,
-                    name_remap,
-                )),
-                err: Box::new(self.remap_meta_ty(
-                    mid,
-                    pkg_id,
-                    err,
-                    def_remap,
-                    param_remap,
-                    name_remap,
-                )),
-            },
-            Ty::Tuple(fields) => Ty::Tuple(
-                fields
-                    .iter()
-                    .map(|f| TupleFieldTy {
-                        label: f.label.clone(),
-                        ty: self.remap_meta_ty(
-                            mid,
-                            pkg_id,
-                            &f.ty,
-                            def_remap,
-                            param_remap,
-                            name_remap,
-                        ),
-                    })
-                    .collect(),
-            ),
-            Ty::AssocProj {
-                base,
-                trait_def,
-                assoc_name,
-            } => Ty::AssocProj {
-                base: Box::new(self.remap_meta_ty(
-                    mid,
-                    pkg_id,
-                    base,
-                    def_remap,
-                    param_remap,
-                    name_remap,
-                )),
-                trait_def: self.remap_meta_def(mid, pkg_id, *trait_def, def_remap),
-                assoc_name: assoc_name.clone(),
-            },
-            Ty::Fn {
-                params,
-                ret,
-                is_send,
-            } => Ty::Fn {
-                params: params
-                    .iter()
-                    .map(|p| self.remap_meta_ty(mid, pkg_id, p, def_remap, param_remap, name_remap))
-                    .collect(),
-                ret: Box::new(self.remap_meta_ty(
-                    mid,
-                    pkg_id,
-                    ret,
-                    def_remap,
-                    param_remap,
-                    name_remap,
-                )),
-                is_send: *is_send,
-            },
-            Ty::Existential { traits, is_send } => Ty::Existential {
-                traits: traits
-                    .iter()
-                    .map(|&t| self.remap_meta_def(mid, pkg_id, t, def_remap))
-                    .collect(),
-                is_send: *is_send,
-            },
-            other => other.clone(),
-        }
+    /// `Ty::map_defs` fixes the order in which the defs of `ty` are met, and
+    /// with it the numbers of the hidden ones.
+    fn remap_meta_ty(&mut self, remap: &mut MetaRemap, params: &MetaParams, ty: &Ty) -> Ty {
+        params.rename(&ty.map_defs(&mut |def| self.remap_meta_def(remap, def)))
     }
 
     fn remap_meta_where(
         &mut self,
-        mid: ModuleId,
-        pkg_id: PackageId,
+        remap: &mut MetaRemap,
+        params: &MetaParams,
         preds: &[HirWherePredicate],
-        def_remap: &mut HashMap<DefId, DefId>,
-        param_remap: &HashMap<TypeParamId, TypeParamId>,
-        name_remap: &HashMap<String, TypeParamId>,
     ) -> Vec<HirWherePredicate> {
         preds
             .iter()
             .map(|p| match p {
                 HirWherePredicate::Bound { ty, trait_def } => HirWherePredicate::Bound {
-                    ty: self.remap_meta_ty(mid, pkg_id, ty, def_remap, param_remap, name_remap),
-                    trait_def: self.remap_meta_def(mid, pkg_id, *trait_def, def_remap),
+                    ty: self.remap_meta_ty(remap, params, ty),
+                    trait_def: self.remap_meta_def(remap, *trait_def),
                 },
                 HirWherePredicate::Equal { lhs, rhs } => HirWherePredicate::Equal {
-                    lhs: self.remap_meta_ty(mid, pkg_id, lhs, def_remap, param_remap, name_remap),
-                    rhs: self.remap_meta_ty(mid, pkg_id, rhs, def_remap, param_remap, name_remap),
+                    lhs: self.remap_meta_ty(remap, params, lhs),
+                    rhs: self.remap_meta_ty(remap, params, rhs),
                 },
             })
             .collect()
@@ -655,28 +448,21 @@ impl SemaContext {
 
     fn remap_meta_const(
         &mut self,
-        mid: ModuleId,
-        pkg_id: PackageId,
+        remap: &mut MetaRemap,
+        params: &MetaParams,
         cv: &ConstValue,
-        def_remap: &mut HashMap<DefId, DefId>,
-        param_remap: &HashMap<TypeParamId, TypeParamId>,
-        name_remap: &HashMap<String, TypeParamId>,
     ) -> ConstValue {
         match cv {
             ConstValue::Tuple(items) => ConstValue::Tuple(
                 items
                     .iter()
-                    .map(|i| {
-                        self.remap_meta_const(mid, pkg_id, i, def_remap, param_remap, name_remap)
-                    })
+                    .map(|i| self.remap_meta_const(remap, params, i))
                     .collect(),
             ),
             ConstValue::Array(items) => ConstValue::Array(
                 items
                     .iter()
-                    .map(|i| {
-                        self.remap_meta_const(mid, pkg_id, i, def_remap, param_remap, name_remap)
-                    })
+                    .map(|i| self.remap_meta_const(remap, params, i))
                     .collect(),
             ),
             ConstValue::Dict(entries) => ConstValue::Dict(
@@ -684,34 +470,19 @@ impl SemaContext {
                     .iter()
                     .map(|(k, v)| {
                         (
-                            self.remap_meta_const(
-                                mid,
-                                pkg_id,
-                                k,
-                                def_remap,
-                                param_remap,
-                                name_remap,
-                            ),
-                            self.remap_meta_const(
-                                mid,
-                                pkg_id,
-                                v,
-                                def_remap,
-                                param_remap,
-                                name_remap,
-                            ),
+                            self.remap_meta_const(remap, params, k),
+                            self.remap_meta_const(remap, params, v),
                         )
                     })
                     .collect(),
             ),
             ConstValue::Struct { struct_def, parts } => {
-                let struct_def = self.remap_meta_def(mid, pkg_id, *struct_def, def_remap);
-                let parts =
-                    self.remap_meta_parts(mid, pkg_id, parts, def_remap, param_remap, name_remap);
+                let struct_def = self.remap_meta_def(remap, *struct_def);
+                let parts = self.remap_meta_parts(remap, params, parts);
                 ConstValue::Struct { struct_def, parts }
             }
             ConstValue::EnumUnit { enum_def, tag } => ConstValue::EnumUnit {
-                enum_def: self.remap_meta_def(mid, pkg_id, *enum_def, def_remap),
+                enum_def: self.remap_meta_def(remap, *enum_def),
                 tag: *tag,
             },
             ConstValue::EnumCase {
@@ -719,9 +490,8 @@ impl SemaContext {
                 tag,
                 parts,
             } => {
-                let enum_def = self.remap_meta_def(mid, pkg_id, *enum_def, def_remap);
-                let parts =
-                    self.remap_meta_parts(mid, pkg_id, parts, def_remap, param_remap, name_remap);
+                let enum_def = self.remap_meta_def(remap, *enum_def);
+                let parts = self.remap_meta_parts(remap, params, parts);
                 ConstValue::EnumCase {
                     enum_def,
                     tag: *tag,
@@ -729,41 +499,32 @@ impl SemaContext {
                 }
             }
             ConstValue::ModuleService { state_ty } => ConstValue::ModuleService {
-                state_ty: self.remap_meta_ty(
-                    mid,
-                    pkg_id,
-                    state_ty,
-                    def_remap,
-                    param_remap,
-                    name_remap,
-                ),
+                state_ty: self.remap_meta_ty(remap, params, state_ty),
             },
-            ConstValue::OptionalSome(inner) => ConstValue::OptionalSome(Box::new(
-                self.remap_meta_const(mid, pkg_id, inner, def_remap, param_remap, name_remap),
-            )),
+            ConstValue::OptionalSome(inner) => {
+                ConstValue::OptionalSome(Box::new(self.remap_meta_const(remap, params, inner)))
+            }
             other => other.clone(),
         }
     }
 
     fn remap_meta_parts(
         &mut self,
-        mid: ModuleId,
-        pkg_id: PackageId,
+        remap: &mut MetaRemap,
+        params: &MetaParams,
         parts: &crate::hir::ConstParts,
-        def_remap: &mut HashMap<DefId, DefId>,
-        param_remap: &HashMap<TypeParamId, TypeParamId>,
-        name_remap: &HashMap<String, TypeParamId>,
     ) -> crate::hir::ConstParts {
-        let mut local_params = param_remap.clone();
-        let params: Vec<TypeParamId> = parts
+        // The parameters of the parts are in scope of their values alone.
+        let mut local = params.clone();
+        let own: Vec<TypeParamId> = parts
             .params
             .iter()
             .map(|&pid| {
-                if let Some(&existing) = local_params.get(&pid) {
+                if let Some(&existing) = local.ids.get(&pid) {
                     existing
                 } else {
                     let fresh = self.alloc_type_param();
-                    local_params.insert(pid, fresh);
+                    local.ids.insert(pid, fresh);
                     fresh
                 }
             })
@@ -773,12 +534,15 @@ impl SemaContext {
             .iter()
             .map(|(ty, val)| {
                 (
-                    self.remap_meta_ty(mid, pkg_id, ty, def_remap, &local_params, name_remap),
-                    self.remap_meta_const(mid, pkg_id, val, def_remap, &local_params, name_remap),
+                    self.remap_meta_ty(remap, &local, ty),
+                    self.remap_meta_const(remap, &local, val),
                 )
             })
             .collect();
-        crate::hir::ConstParts { params, values }
+        crate::hir::ConstParts {
+            params: own,
+            values,
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -799,7 +563,11 @@ impl SemaContext {
 
         let mut type_defs: HashMap<String, DefId> = HashMap::new();
         let mut trait_defs: HashMap<String, DefId> = HashMap::new();
-        let mut def_remap: HashMap<DefId, DefId> = HashMap::new();
+        let mut remap = MetaRemap {
+            module: mid,
+            package: pkg_id,
+            defs: HashMap::new(),
+        };
 
         // 1. Pre-allocate nominal type and trait DefIds so mutual references remap cleanly.
         for t in &meta.types {
@@ -808,7 +576,7 @@ impl SemaContext {
             } else {
                 self.def_gen.next_id()
             };
-            def_remap.insert(t.source_def_id, def_id);
+            remap.defs.insert(t.source_def_id, def_id);
             let kind = match t.kind {
                 MetaTypeKind::Struct => DefKind::Struct,
                 MetaTypeKind::Class | MetaTypeKind::Actor => DefKind::Class,
@@ -838,16 +606,7 @@ impl SemaContext {
         }
 
         // 2. Populate nominal type declarations (structs, classes/actors, enums, aliases).
-        #[allow(clippy::type_complexity)]
-        let mut owner_envs: HashMap<
-            DefId,
-            (
-                Ty,
-                DefId,
-                HashMap<TypeParamId, TypeParamId>,
-                HashMap<String, TypeParamId>,
-            ),
-        > = HashMap::new();
+        let mut owner_envs: HashMap<DefId, (Ty, DefId, MetaParams)> = HashMap::new();
 
         let dummy_expr = || Expr {
             id: ast::NodeId::DUMMY,
@@ -857,24 +616,9 @@ impl SemaContext {
 
         for t in &meta.types {
             let def_id = type_defs[&t.name];
-            let mut param_remap = HashMap::new();
-            let mut name_remap = HashMap::new();
-            let generics = self.remap_meta_generics(
-                mid,
-                pkg_id,
-                &t.generics,
-                &mut def_remap,
-                &mut param_remap,
-                &mut name_remap,
-            );
-            let where_predicates = self.remap_meta_where(
-                mid,
-                pkg_id,
-                &t.where_predicates,
-                &mut def_remap,
-                &param_remap,
-                &name_remap,
-            );
+            let mut params = MetaParams::default();
+            let generics = self.remap_meta_generics(&mut remap, &mut params, &t.generics);
+            let where_predicates = self.remap_meta_where(&mut remap, &params, &t.where_predicates);
             let args = generic_args(&generics);
             let fields: Vec<FieldInfo> = t
                 .fields
@@ -886,25 +630,12 @@ impl SemaContext {
                     vis: if f.is_pub { Vis::Pub } else { Vis::Private },
                     is_var: f.is_var,
                     is_weak: f.is_weak,
-                    ty: self.remap_meta_ty(
-                        mid,
-                        pkg_id,
-                        &f.ty,
-                        &mut def_remap,
-                        &param_remap,
-                        &name_remap,
-                    ),
+                    ty: self.remap_meta_ty(&mut remap, &params, &f.ty),
                     default_expr: None,
-                    default_const: f.default_const.as_ref().map(|cv| {
-                        self.remap_meta_const(
-                            mid,
-                            pkg_id,
-                            cv,
-                            &mut def_remap,
-                            &param_remap,
-                            &name_remap,
-                        )
-                    }),
+                    default_const: f
+                        .default_const
+                        .as_ref()
+                        .map(|cv| self.remap_meta_const(&mut remap, &params, cv)),
                     span: Span::DUMMY,
                 })
                 .collect();
@@ -965,16 +696,7 @@ impl SemaContext {
                             payload: c
                                 .payload
                                 .iter()
-                                .map(|p| {
-                                    self.remap_meta_ty(
-                                        mid,
-                                        pkg_id,
-                                        p,
-                                        &mut def_remap,
-                                        &param_remap,
-                                        &name_remap,
-                                    )
-                                })
+                                .map(|p| self.remap_meta_ty(&mut remap, &params, p))
                                 .collect(),
                             defaults: c
                                 .defaults
@@ -982,14 +704,7 @@ impl SemaContext {
                                 .map(|d| {
                                     d.as_ref().map(|cv| PayloadDefault {
                                         expr: dummy_expr(),
-                                        value: Some(self.remap_meta_const(
-                                            mid,
-                                            pkg_id,
-                                            cv,
-                                            &mut def_remap,
-                                            &param_remap,
-                                            &name_remap,
-                                        )),
+                                        value: Some(self.remap_meta_const(&mut remap, &params, cv)),
                                     })
                                 })
                                 .collect(),
@@ -1015,14 +730,7 @@ impl SemaContext {
                 }
                 MetaTypeKind::TypeAlias => {
                     let target = t.alias_target.as_ref().map_or(Ty::Error, |target| {
-                        self.remap_meta_ty(
-                            mid,
-                            pkg_id,
-                            target,
-                            &mut def_remap,
-                            &param_remap,
-                            &name_remap,
-                        )
+                        self.remap_meta_ty(&mut remap, &params, target)
                     });
                     self.type_aliases.insert(
                         def_id,
@@ -1061,7 +769,7 @@ impl SemaContext {
                         span: Span::DUMMY,
                     },
                 );
-                owner_envs.insert(def_id, (self_ty, impl_id, param_remap, name_remap));
+                owner_envs.insert(def_id, (self_ty, impl_id, params));
             }
         }
 
@@ -1104,24 +812,10 @@ impl SemaContext {
                     DefKind::TraitMethod,
                     Span::DUMMY,
                 );
-                let mut param_remap = HashMap::new();
-                let mut name_remap = HashMap::new();
-                let generics = self.remap_meta_generics(
-                    mid,
-                    pkg_id,
-                    &m.generics,
-                    &mut def_remap,
-                    &mut param_remap,
-                    &mut name_remap,
-                );
-                let where_predicates = self.remap_meta_where(
-                    mid,
-                    pkg_id,
-                    &m.where_predicates,
-                    &mut def_remap,
-                    &param_remap,
-                    &name_remap,
-                );
+                let mut scope_params = MetaParams::default();
+                let generics = self.remap_meta_generics(&mut remap, &mut scope_params, &m.generics);
+                let where_predicates =
+                    self.remap_meta_where(&mut remap, &scope_params, &m.where_predicates);
                 let params = m
                     .params
                     .iter()
@@ -1131,40 +825,17 @@ impl SemaContext {
                         default_const: p
                             .default_const
                             .as_ref()
-                            .map(|cv| {
-                                self.remap_meta_const(
-                                    mid,
-                                    pkg_id,
-                                    cv,
-                                    &mut def_remap,
-                                    &param_remap,
-                                    &name_remap,
-                                )
-                            })
+                            .map(|cv| self.remap_meta_const(&mut remap, &scope_params, cv))
                             .or_else(|| p.has_default.then_some(ConstValue::Void)),
                         ..ParamSig::new(
                             p.ext_label.clone(),
                             p.int_name.clone(),
-                            self.remap_meta_ty(
-                                mid,
-                                pkg_id,
-                                &p.ty,
-                                &mut def_remap,
-                                &param_remap,
-                                &name_remap,
-                            ),
+                            self.remap_meta_ty(&mut remap, &scope_params, &p.ty),
                             Span::DUMMY,
                         )
                     })
                     .collect();
-                let ret_ty = self.remap_meta_ty(
-                    mid,
-                    pkg_id,
-                    &m.ret_ty,
-                    &mut def_remap,
-                    &param_remap,
-                    &name_remap,
-                );
+                let ret_ty = self.remap_meta_ty(&mut remap, &scope_params, &m.ret_ty);
                 self.funcs.insert(
                     mdef,
                     FuncSig {
@@ -1231,28 +902,15 @@ impl SemaContext {
             };
             self.register_def(fdef, mid, pkg_id, &ef.name, Vis::Pub, def_kind, Span::DUMMY);
 
-            let (owner_ty, impl_id, mut param_remap, mut name_remap) = owner_def
+            let (owner_ty, impl_id, mut scope_params) = owner_def
                 .and_then(|odef| owner_envs.get(&odef).cloned())
                 .map_or_else(
-                    || (None, None, HashMap::new(), HashMap::new()),
-                    |(ty, imp, pm, nm)| (Some(ty), Some(imp), pm, nm),
+                    || (None, None, MetaParams::default()),
+                    |(ty, imp, own)| (Some(ty), Some(imp), own),
                 );
-            let generics = self.remap_meta_generics(
-                mid,
-                pkg_id,
-                &ef.generics,
-                &mut def_remap,
-                &mut param_remap,
-                &mut name_remap,
-            );
-            let where_predicates = self.remap_meta_where(
-                mid,
-                pkg_id,
-                &ef.where_predicates,
-                &mut def_remap,
-                &param_remap,
-                &name_remap,
-            );
+            let generics = self.remap_meta_generics(&mut remap, &mut scope_params, &ef.generics);
+            let where_predicates =
+                self.remap_meta_where(&mut remap, &scope_params, &ef.where_predicates);
             let params = ef
                 .params
                 .iter()
@@ -1262,40 +920,17 @@ impl SemaContext {
                     default_const: p
                         .default_const
                         .as_ref()
-                        .map(|cv| {
-                            self.remap_meta_const(
-                                mid,
-                                pkg_id,
-                                cv,
-                                &mut def_remap,
-                                &param_remap,
-                                &name_remap,
-                            )
-                        })
+                        .map(|cv| self.remap_meta_const(&mut remap, &scope_params, cv))
                         .or_else(|| p.has_default.then_some(ConstValue::Void)),
                     ..ParamSig::new(
                         p.ext_label.clone(),
                         p.int_name.clone(),
-                        self.remap_meta_ty(
-                            mid,
-                            pkg_id,
-                            &p.ty,
-                            &mut def_remap,
-                            &param_remap,
-                            &name_remap,
-                        ),
+                        self.remap_meta_ty(&mut remap, &scope_params, &p.ty),
                         Span::DUMMY,
                     )
                 })
                 .collect();
-            let ret_ty = self.remap_meta_ty(
-                mid,
-                pkg_id,
-                &ef.ret_ty,
-                &mut def_remap,
-                &param_remap,
-                &name_remap,
-            );
+            let ret_ty = self.remap_meta_ty(&mut remap, &scope_params, &ef.ret_ty);
             let key = ef.callable_key.clone();
             self.funcs.insert(
                 fdef,
@@ -1375,31 +1010,24 @@ impl SemaContext {
                 .as_deref()
                 .map(|o| o.split('<').next().unwrap_or(o))
                 .and_then(|base| type_defs.get(base).copied());
-            let (owner, param_remap, name_remap) = if let Some(odef) = owner_def
-                && let Some((_, impl_id, pm, nm)) = owner_envs.get(&odef)
+            let (owner, params) = if let Some(odef) = owner_def
+                && let Some((_, impl_id, own)) = owner_envs.get(&odef)
             {
                 (
                     Some(ConstantOwner {
                         nominal: odef,
                         impl_id: *impl_id,
                     }),
-                    pm.clone(),
-                    nm.clone(),
+                    own.clone(),
                 )
             } else {
-                (None, HashMap::new(), HashMap::new())
+                (None, MetaParams::default())
             };
-            let ty = self.remap_meta_ty(
-                mid,
-                pkg_id,
-                &c.ty,
-                &mut def_remap,
-                &param_remap,
-                &name_remap,
-            );
-            let const_val = c.value.as_ref().map(|cv| {
-                self.remap_meta_const(mid, pkg_id, cv, &mut def_remap, &param_remap, &name_remap)
-            });
+            let ty = self.remap_meta_ty(&mut remap, &params, &c.ty);
+            let const_val = c
+                .value
+                .as_ref()
+                .map(|cv| self.remap_meta_const(&mut remap, &params, cv));
             self.module_lets.insert(
                 cdef,
                 ModuleLetInfo {
@@ -1431,57 +1059,23 @@ impl SemaContext {
             else {
                 continue;
             };
-            let mut param_remap = HashMap::new();
-            let mut name_remap = HashMap::new();
+            let mut params = MetaParams::default();
             if let Some(odef) = conf
                 .target_ty
                 .nominal_def()
-                .map(|d| self.remap_meta_def(mid, pkg_id, d, &mut def_remap))
-                && let Some((_, _, pm, nm)) = owner_envs.get(&odef)
+                .map(|d| self.remap_meta_def(&mut remap, d))
+                && let Some((_, _, own)) = owner_envs.get(&odef)
             {
-                param_remap.clone_from(pm);
-                name_remap.clone_from(nm);
+                params.clone_from(own);
             }
-            let generics = self.remap_meta_generics(
-                mid,
-                pkg_id,
-                &conf.generics,
-                &mut def_remap,
-                &mut param_remap,
-                &mut name_remap,
-            );
-            let target_ty = self.remap_meta_ty(
-                mid,
-                pkg_id,
-                &conf.target_ty,
-                &mut def_remap,
-                &param_remap,
-                &name_remap,
-            );
-            let where_predicates = self.remap_meta_where(
-                mid,
-                pkg_id,
-                &conf.where_predicates,
-                &mut def_remap,
-                &param_remap,
-                &name_remap,
-            );
+            let generics = self.remap_meta_generics(&mut remap, &mut params, &conf.generics);
+            let target_ty = self.remap_meta_ty(&mut remap, &params, &conf.target_ty);
+            let where_predicates =
+                self.remap_meta_where(&mut remap, &params, &conf.where_predicates);
             let assoc_bindings = conf
                 .assoc_bindings
                 .iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        self.remap_meta_ty(
-                            mid,
-                            pkg_id,
-                            v,
-                            &mut def_remap,
-                            &param_remap,
-                            &name_remap,
-                        ),
-                    )
-                })
+                .map(|(k, v)| (k.clone(), self.remap_meta_ty(&mut remap, &params, v)))
                 .collect();
             self.register_conformance(HirConformance {
                 id: crate::ids::ConformanceId::new(0),
@@ -1499,5 +1093,334 @@ impl SemaContext {
         }
 
         self.modules.insert(mid, scope);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meta::{
+        COMPILER_VERSION, META_FORMAT_VERSION, MetaFuncEntry, MetaIdentity, MetaParamEntry,
+        MetaTypeEntry, MetaTypeKind, ModuleSummary,
+    };
+    use crate::module_loader::{PackageInput, load_package};
+
+    /// Ids no context holds, so that each one needs an answer from the remap.
+    const FOREIGN: u32 = 4_000_000_000;
+    /// The one type the summary declares.
+    const SHELF: u32 = 100;
+    /// How many defs the summary names without declaring them.
+    const HIDDEN: u32 = 16;
+
+    struct Probe {
+        bound: DefId,
+        conditions: Vec<HirWherePredicate>,
+        default: ConstValue,
+        params: Vec<Ty>,
+        ret: Ty,
+    }
+
+    /// A signature with every kind of type. `def` numbers the defs in the
+    /// order a remap meets them: the head of a nominal type before its
+    /// arguments, the base of a projection before its trait, the traits of an
+    /// existential from left to right.
+    fn probe(def: impl Fn(u32) -> DefId, param: impl Fn(u32) -> TypeParamId) -> Probe {
+        let nominal = |n: u32| Ty::Opaque {
+            def: def(n),
+            args: Vec::new(),
+        };
+        let item = |id: u32, name: &str| Ty::Param {
+            id: param(id),
+            name: name.to_string(),
+        };
+        let conditions = vec![
+            HirWherePredicate::Bound {
+                ty: item(71, "U"),
+                trait_def: def(1),
+            },
+            HirWherePredicate::Equal {
+                lhs: Ty::AssocProj {
+                    base: Box::new(item(71, "U")),
+                    trait_def: def(1),
+                    assoc_name: "Item".to_string(),
+                },
+                rhs: nominal(2),
+            },
+        ];
+        let default = ConstValue::EnumCase {
+            enum_def: def(3),
+            tag: 1,
+            parts: crate::hir::ConstParts {
+                params: vec![param(80)],
+                values: vec![
+                    (
+                        item(80, "V"),
+                        ConstValue::Struct {
+                            struct_def: def(4),
+                            parts: crate::hir::ConstParts {
+                                params: Vec::new(),
+                                values: Vec::new(),
+                            },
+                        },
+                    ),
+                    (
+                        Ty::Enum {
+                            def: def(5),
+                            args: Vec::new(),
+                        },
+                        ConstValue::EnumUnit {
+                            enum_def: def(5),
+                            tag: 0,
+                        },
+                    ),
+                ],
+            },
+        };
+        let params = vec![
+            Ty::Struct {
+                def: def(SHELF),
+                args: vec![
+                    item(71, "U"),
+                    Ty::Opaque {
+                        def: def(6),
+                        args: vec![Ty::Class {
+                            def: def(7),
+                            args: Vec::new(),
+                        }],
+                    },
+                ],
+            },
+            Ty::AssocProj {
+                base: Box::new(Ty::Enum {
+                    def: def(8),
+                    args: Vec::new(),
+                }),
+                trait_def: def(9),
+                assoc_name: "Out".to_string(),
+            },
+            Ty::Existential {
+                traits: vec![def(10), WellKnown::Send.def_id(), def(11)],
+                is_send: true,
+            },
+            Ty::Fn {
+                // The second is known by its name alone, the third not at all.
+                params: vec![nominal(12), item(999, "U"), item(998, "Z")],
+                ret: Box::new(Ty::Tuple(vec![
+                    TupleFieldTy {
+                        label: Some("first".to_string()),
+                        ty: nominal(13),
+                    },
+                    TupleFieldTy {
+                        label: None,
+                        ty: Ty::Array(Box::new(Ty::Optional(Box::new(Ty::Result {
+                            ok: Box::new(Ty::Dict(
+                                Box::new(Ty::Set(Box::new(Ty::Class {
+                                    def: def(14),
+                                    args: Vec::new(),
+                                }))),
+                                Box::new(nominal(6)),
+                            )),
+                            err: Box::new(Ty::Struct {
+                                def: def(15),
+                                args: Vec::new(),
+                            }),
+                        })))),
+                    },
+                ])),
+                is_send: true,
+            },
+        ];
+        let ret = Ty::Struct {
+            def: def(SHELF),
+            args: vec![Ty::int(), nominal(2), Ty::SelfTy],
+        };
+        Probe {
+            bound: def(0),
+            conditions,
+            default,
+            params,
+            ret,
+        }
+    }
+
+    fn summary() -> ModuleSummary {
+        let written = probe(|n| DefId::new(FOREIGN + n), TypeParamId::new);
+        let param = |ty: &Ty, default_const: Option<ConstValue>| MetaParamEntry {
+            ext_label: None,
+            int_name: "value".to_string(),
+            ty: ty.clone(),
+            is_sending: false,
+            is_variadic: false,
+            has_default: default_const.is_some(),
+            default_const,
+        };
+        let mut params = Vec::new();
+        for (index, ty) in written.params.iter().enumerate() {
+            let default = (index == 0).then(|| written.default.clone());
+            params.push(param(ty, default));
+        }
+        ModuleSummary {
+            identity: MetaIdentity {
+                format_version: META_FORMAT_VERSION,
+                compiler_version: COMPILER_VERSION.to_string(),
+                abi_version: 0,
+                package_name: "shelves".to_string(),
+                module_name: "shelves".to_string(),
+                target: String::new(),
+                fingerprint: 0,
+                dependency_fingerprints: BTreeMap::new(),
+                consulted_prelude_names: Vec::new(),
+            },
+            types: vec![MetaTypeEntry {
+                source_def_id: DefId::new(FOREIGN + SHELF),
+                name: "Shelf".to_string(),
+                kind: MetaTypeKind::Struct,
+                generics: vec![
+                    HirGenericParam {
+                        id: TypeParamId::new(70),
+                        name: "A".to_string(),
+                        bounds: Vec::new(),
+                    },
+                    HirGenericParam {
+                        id: TypeParamId::new(72),
+                        name: "B".to_string(),
+                        bounds: Vec::new(),
+                    },
+                    HirGenericParam {
+                        id: TypeParamId::new(73),
+                        name: "C".to_string(),
+                        bounds: Vec::new(),
+                    },
+                ],
+                where_predicates: Vec::new(),
+                fields: Vec::new(),
+                cases: Vec::new(),
+                alias_target: None,
+                synthesized_init_pub: false,
+                synthesized_copy_pub: false,
+                facts: TypeFacts::default(),
+            }],
+            traits: Vec::new(),
+            functions: vec![MetaFuncEntry {
+                name: "probe".to_string(),
+                callable_key: CallableKey::new("probe", vec![None; params.len()]),
+                owner_type: None,
+                is_static: false,
+                generics: vec![HirGenericParam {
+                    id: TypeParamId::new(71),
+                    name: "U".to_string(),
+                    bounds: vec![written.bound],
+                }],
+                where_predicates: written.conditions,
+                params,
+                ret_ty: written.ret,
+                callback_summaries: Vec::new(),
+                ownership_summary: None,
+                exit_summary: ExitEffectSummary::default(),
+                symbol: "probe".to_string(),
+            }],
+            constants: Vec::new(),
+            conformances: Vec::new(),
+            templates: Vec::new(),
+        }
+    }
+
+    fn context() -> SemaContext {
+        let input = PackageInput::single_file("main.finch", "func main() {}\n");
+        let mut bag = DiagnosticBag::new();
+        let target = finch_syntax::TargetEnv {
+            os: "macOS",
+            arch: "arm64",
+        };
+        SemaContext::new(&load_package(&input, target, &mut bag))
+    }
+
+    /// A summary names the defs of its own compilation. Each one becomes a
+    /// def of this context, and one the summary does not declare becomes a
+    /// hidden opaque type, numbered in the order the signature names them.
+    #[test]
+    fn a_summary_gets_new_defs_in_the_order_its_types_name_them() {
+        let mut ctx = context();
+        let module = ModuleId::new(4_000);
+        let package = ctx.package_id;
+        ctx.seed_finch_meta_module(module, package, &summary());
+
+        let shelf = ctx.modules.get(&module).and_then(|m| m.types.get("Shelf"));
+        let shelf = shelf.copied().unwrap_or(DefId::new(0));
+        let found: Vec<&FuncSig> = ctx.funcs.values().filter(|f| f.name == "probe").collect();
+        assert_eq!(found.len(), 1);
+        for sig in found {
+            // The function takes the next id, and the hidden defs follow it.
+            let first = sig.def_id.raw() + 1;
+            assert_eq!(sig.generics.len(), 1);
+            let own = sig.generics.first().map_or(0, |g| g.id.raw());
+            let wanted = probe(
+                |n| match n {
+                    SHELF => shelf,
+                    n => DefId::new(first + n),
+                },
+                |id| match id {
+                    71 | 999 => TypeParamId::new(own),
+                    // The parameter of the constant's parts is new as well.
+                    80 => TypeParamId::new(own + 1),
+                    id => TypeParamId::new(id),
+                },
+            );
+            let bounds: Vec<_> = sig.generics.iter().map(|g| g.bounds.clone()).collect();
+            assert_eq!(bounds, [vec![wanted.bound]]);
+            assert_eq!(sig.where_predicates, wanted.conditions);
+            let params: Vec<Ty> = sig.params.iter().map(|p| p.ty.clone()).collect();
+            assert_eq!(params, wanted.params);
+            let default = sig.params.first().and_then(|p| p.default_const.clone());
+            assert_eq!(default, Some(wanted.default));
+            assert_eq!(sig.ret_ty, wanted.ret);
+
+            let mut hidden: Vec<(u32, &str)> = ctx
+                .opaques
+                .values()
+                .filter(|o| o.module_id == module)
+                .map(|o| (o.def_id.raw(), o.name.as_str()))
+                .collect();
+            hidden.sort_unstable();
+            let names: Vec<String> = (first..first + HIDDEN)
+                .map(|raw| format!("__private_{raw}"))
+                .collect();
+            let wanted: Vec<(u32, &str)> =
+                (first..).zip(names.iter().map(String::as_str)).collect();
+            assert_eq!(hidden, wanted);
+        }
+    }
+
+    /// A Rust binding maps the defs it lists and keeps every other one.
+    #[test]
+    fn a_binding_maps_the_defs_it_lists_wherever_a_type_names_them() {
+        let source = |n: u32| DefId::new(FOREIGN + n);
+        let moved = |n: u32| {
+            if n.is_multiple_of(2) {
+                DefId::new(50_000 + n)
+            } else {
+                source(n)
+            }
+        };
+        let listed: HashMap<DefId, DefId> = (0..=SHELF)
+            .filter(|n| n.is_multiple_of(2))
+            .map(|n| (source(n), moved(n)))
+            .collect();
+        let written = probe(source, TypeParamId::new);
+        let wanted = probe(moved, TypeParamId::new);
+        let remapped: Vec<Ty> = written
+            .params
+            .iter()
+            .chain([&written.ret])
+            .map(|ty| remap_external_ty(ty, &listed))
+            .collect();
+        let wanted: Vec<Ty> = wanted.params.into_iter().chain([wanted.ret]).collect();
+        assert_eq!(remapped, wanted);
+        let kept: Vec<Ty> = written
+            .params
+            .iter()
+            .map(|ty| remap_external_ty(ty, &HashMap::new()))
+            .collect();
+        assert_eq!(kept, written.params);
     }
 }
