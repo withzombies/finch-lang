@@ -710,7 +710,23 @@ When you only want a shorter synonym for an existing type (without creating a ne
 pub typealias ScoreTable = Dictionary<String, Int>
 ```
 
-The standard library uses `pub typealias Map<K, V> = Dictionary<K, V>` in exactly this way.
+`Map<K, V>` is another name for `Dictionary<K, V>` in the same way.
+
+**Reject** a declaration with the name of a built-in type. In a written type
+these names always mean the built-in type, so nothing could use yours. The
+names are `Bool`, `String`, `Float64`, `Int`, `UInt` and the sized integers,
+`Array`, `Dictionary`, `Map`, `Set`, `Optional`, `Result`, `Void` and `Never`.
+Finch reports `E0209` at the name, for a struct, class, actor, enum, trait or
+alias:
+
+```finch,compile_fail
+import collections
+
+typealias Map<K: Hashable, V> = collections.OrderedDict<K, V>
+```
+
+Choose another name, such as `Table`. The other names of the standard library
+are free. A module can declare its own `Range` or `Stream`.
 
 Aliases can refer to later declarations in the module. Every alias
 must expand to a complete type. For example, both names below expand

@@ -200,6 +200,8 @@ Details that commonly cost a compile:
   `if`, `guard`, `while`, `for` or `match` header, bind a call with a
   trailing closure first. Otherwise you may see a false error about a
   missing method or wrong labels.
+- No own type, trait or alias can have the name of a built-in type, such as `Map`,
+  `Set`, `Result` or `Int` (E0209).
 - Arithmetic traps on overflow. Use `&+`, `&-` and `&*` to wrap. Convert
   number types explicitly with `Int(x)`.
 - A struct gets `+`, `-`, `*`, `/`, `%` from `Addable`, `Additive`,
