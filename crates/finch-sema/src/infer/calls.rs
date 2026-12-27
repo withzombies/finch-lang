@@ -597,8 +597,28 @@ impl FnChecker<'_> {
                 continue;
             }
             let expected = pattern.substitute(subst, self_ty);
+            // `Self.Value` of a known type is a type that a literal can take.
+            let expected = self.where_env.normalize(self.ctx, &expected);
             let hint = (self.has_hint(&expected) && !mentions_unbound_param(&expected, generics))
                 .then_some(&expected);
+            // `f([1])` says what `T` is for a parameter `Ring<T>` too.
+            if hint.is_none_or(Ty::contains_infer)
+                && let Some((form, native)) = self.literal_pattern(&arg.value, pattern)
+            {
+                let known = native.substitute(subst, self_ty);
+                let known = hint.is_some().then_some(&known);
+                let literal = self.check_call_arg(arg, known);
+                self.unify_into_subst(&native, &literal.ty, subst);
+                let wanted = pattern.substitute(subst, self_ty);
+                let is_known =
+                    !wanted.contains_infer() && !mentions_unbound_param(&wanted, generics);
+                checked.push(Some(if is_known || literal.ty.contains_error() {
+                    self.make_from_literal(form, &wanted, literal)
+                } else {
+                    literal
+                }));
+                continue;
+            }
             let value = self.check_call_arg(arg, hint);
             self.unify_into_subst(pattern, &value.ty, subst);
             checked.push(Some(value));

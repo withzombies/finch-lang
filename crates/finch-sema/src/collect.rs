@@ -495,6 +495,8 @@ pub struct SemaContext {
     pub enums: HashMap<DefId, EnumInfo>,
     pub opaques: HashMap<DefId, OpaqueInfo>,
     pub traits: HashMap<DefId, TraitInfo>,
+    /// See [`crate::language_forms`].
+    pub(crate) form_traits: Vec<(DefId, crate::language_forms::FormTrait)>,
     pub type_aliases: HashMap<DefId, TypeAliasInfo>,
     // Available before field collection, including references to later declarations.
     /// The names of the type parameters that a use of the type has to fill.
@@ -778,6 +780,7 @@ impl SemaContext {
             enums: HashMap::new(),
             opaques: HashMap::new(),
             traits: HashMap::new(),
+            form_traits: Vec::new(),
             type_aliases: HashMap::new(),
             type_params: HashMap::new(),
             funcs: HashMap::new(),
@@ -1175,6 +1178,8 @@ pub fn collect_package<'src>(
         // The module `time`, also when its own files are being tested.
         let declares_time =
             mid == ModuleId::STD_TIME || lm.trusted_toolchain.contains(&ModuleId::STD_TIME);
+        let declares_forms = mid == ModuleId::STD_COLLECTIONS
+            || lm.trusted_toolchain.contains(&ModuleId::STD_COLLECTIONS);
         for file in &lm.files {
             for decl in &file.decls {
                 let (name, vis, kind, params) = match &decl.kind {
@@ -1197,6 +1202,9 @@ pub fn collect_package<'src>(
                     declares_time,
                     bag,
                 );
+                if declares_forms && kind == DefKind::Trait {
+                    ctx.note_form_trait(mid, &name.name);
+                }
             }
         }
     }

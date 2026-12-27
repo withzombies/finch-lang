@@ -11,6 +11,7 @@ use crate::hir::{
     NumericConversion, UnaryOp,
 };
 use crate::ids::{DefId, WellKnown};
+use crate::language_forms::FormTrait;
 use crate::ty::{IntKind, Ty};
 
 /// A constant that uses another one twice, and so on, would grow without end.
@@ -357,6 +358,22 @@ impl Evaluator<'_> {
 
     /// Say which code the call would run.
     fn function(&self, id: DefId, call: &HirExpr) -> Evaluated {
+        if let HirExprKind::Call {
+            target: CallTarget::TraitConformance { trait_def, .. },
+            ..
+        } = &call.kind
+            && let Some(FormTrait::ListLiteral | FormTrait::KeyedLiteral) =
+                self.ctx.form_trait(*trait_def)
+        {
+            return refuse(
+                call.span,
+                format!(
+                    "a literal of `{}` runs the function `{}` of the type, and a constant cannot run code",
+                    self.ctx.display_ty(&call.ty),
+                    self.ctx.def_name(id)
+                ),
+            );
+        }
         let is_init = self
             .ctx
             .funcs

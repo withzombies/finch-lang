@@ -570,6 +570,36 @@ func main() {
     assert_eq!(refs[0].range.start, arg);
 }
 
+/// The compiler makes a call from the assignment. Each name keeps its place.
+#[test]
+fn names_in_an_assignment_through_a_library_type_have_references() {
+    let src = r#"import collections
+struct Table { let map: [String: [Int]] = [:] }
+impl Keyed for Table {
+    func get(_ key: String) -> [Int]? { self.map[key] }
+    func updating(_ key: String, _ change: ([Int]?) -> [Int]) -> Table {
+        self.copy(map: self.map.updating(key, change))
+    }
+    func removing(_ key: String) -> Table { self }
+}
+func main() {
+    var rooms = Table()
+    let name = "hall"
+    rooms[name] = (rooms[name] ?? []) + [1]
+    print((rooms[name] ?? []).count)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    for (word, count) in [("rooms", 3), ("name", 3)] {
+        let declaration = find_pos(src, &format!("{word} = "));
+        let refs = h.references(&uri, declaration, false);
+        assert_eq!(refs.len(), count, "{word}: {refs:#?}");
+        let last = find_nth_pos(src, &format!("{word}]").replace("rooms]", "rooms[name]"), 1);
+        let hover = h.hover(&uri, last).unwrap();
+        assert!(hover.contents.value.contains(word), "{hover:#?}");
+    }
+}
+
 #[test]
 fn inferred_move_hint_names_the_argument_and_the_operation() {
     let src = r#"class Batch { var size: Int }

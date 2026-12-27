@@ -1,0 +1,235 @@
+//! Subscripts and literals through the traits of `collections`.
+
+#![allow(clippy::expect_used)]
+
+use finch_diagnostics::render_plain;
+use finch_sema::check_source;
+
+const TYPES: &str = "import collections
+struct Plain { let n: Int }
+struct Fixed { let map: [String: Int] = [:] }
+impl Lookup for Fixed { func get(_ key: String) -> Int? { self.map[key] } }
+struct Table { let map: [String: Int] = [:] }
+impl Keyed for Table {
+    func get(_ key: String) -> Int? { self.map[key] }
+    func updating(_ key: String, _ change: (Int?) -> Int) -> Table {
+        self.copy(map: self.map.updating(key, change))
+    }
+    func removing(_ key: String) -> Table { self.copy(map: self.map.removing(key)) }
+}
+impl KeyedLiteral for Table {
+    static func from(entries: [(String, Int)]) -> Table { Table() }
+}
+struct Bag<T> { let items: [T] = [] }
+impl<T> ListLiteral for Bag<T> { static func from(items: [T]) -> Bag<T> { Bag(items: items) } }
+";
+
+fn errors(source: &str) -> Vec<String> {
+    let checked = check_source("traits.finch", format!("{TYPES}{source}"));
+    let found = checked.diagnostics.diagnostics().iter();
+    found
+        .map(|error| render_plain(&checked.source_map, error))
+        .collect()
+}
+
+fn accepted(source: &str) {
+    assert_eq!(errors(source), [] as [&str; 0], "{source}");
+}
+
+/// The statement gives one error with all of these parts. The caret line
+/// starts below `at`.
+fn refused(statement: &str, at: &str, parts: &[&str]) {
+    let found = errors(&format!(
+        "func test(_ x: Plain, _ list: [Int]) {{\n{statement}\n}}\n"
+    ));
+    assert_eq!(found.len(), 1, "{statement}\n{found:#?}");
+    refused_with(&found[0], parts);
+    let line = TYPES.lines().count() + 2;
+    let column = statement.find(at).expect("the place is in the statement") + 1;
+    let place = format!("traits.finch:{line}:{column}");
+    assert!(
+        found[0].contains(&place),
+        "`{place}` is missing:\n{}",
+        found[0]
+    );
+}
+
+fn refused_with(error: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(error.contains(part), "`{part}` is missing:\n{error}");
+    }
+}
+
+#[test]
+fn a_subscript_needs_a_trait() {
+    refused(
+        "_ = x[0]",
+        "x[0]",
+        &["E0342", "type `Plain`", "`Lookup`", "`Indexed`"],
+    );
+    refused(
+        "var y = x; y[0] = 1",
+        "y[0]",
+        &["E0342", "type `Plain`", "`Keyed`", "`Indexed`"],
+    );
+    let found = errors("func first<T>(_ item: T) -> Int { item[0] }\n");
+    refused_with(&found[0], &["E0342", "the bounds of `T`"]);
+}
+
+#[test]
+fn a_type_that_is_only_read_by_key_refuses_an_assignment() {
+    accepted("func test(_ x: Fixed) -> Int { x[\"a\"] ?? 0 }\n");
+    refused(
+        "var y = Fixed(); y[\"a\"] = 1",
+        "y[\"a\"]",
+        &["E0342", "`Fixed` cannot be replaced", "`Keyed` adds"],
+    );
+}
+
+#[test]
+fn keys_and_values_have_the_types_of_the_implementation() {
+    accepted("func test() { var y: Table = [\"a\": 1]; y[\"a\"] = (y[\"a\"] ?? 0) + 1 }\n");
+    refused("_ = Table()[1]", "1]", &["E0371", "expected `String`"]);
+    refused(
+        "var y = Table(); y[\"a\"] = \"b\"",
+        "\"b\"",
+        &["E0371", "expected `Int`, found `String`"],
+    );
+    refused("var y = Table(); y[\"a\"] += 1", "y[\"a\"]", &["E0331"]);
+    refused("let y = Table(); y[\"a\"] = 1", "y[\"a\"]", &["E0340"]);
+}
+
+#[test]
+fn a_literal_takes_a_library_type_only_where_one_is_written() {
+    accepted(
+        "struct Shelf { let bag: Bag<Int>; let table: Table = Table() }
+func bag() -> Bag<String> { [\"a\"] }
+func empty() -> Table { [:] }
+func count<T>(_ bag: Bag<T>) -> Int { bag.items.count }
+func test() -> Int {
+    let native = [1, 2]
+    let list: [Int] = native
+    let shelf = Shelf(bag: [1, 2], table: [\"a\": 1])
+    let numbers: Set<Int> = [1, 2]
+    let nested: Bag<Bag<Int>> = [[1], []]
+    let maybe: Bag<Int>? = .some([1])
+    _ = (nested, maybe)
+    return count([1, 2]) + count([\"a\"]) + shelf.bag.items.count + list.count + numbers.count
+}
+",
+    );
+    refused(
+        "let y: Bag<Int> = [1, \"b\"]; _ = y",
+        "\"b\"",
+        &["E0371", "expected `Int`, found `String`"],
+    );
+    refused(
+        "let y: Table = [\"a\": 1, \"b\": \"c\"]; _ = y",
+        "\"c\"",
+        &["E0371", "dictionary value"],
+    );
+    refused(
+        "let y: Table = [1: 1]; _ = y",
+        "1:",
+        &["E0371", "dictionary key"],
+    );
+    refused(
+        "let y: Plain = [1]; _ = y",
+        "[1]",
+        &["E0371", "expected `Plain`"],
+    );
+    refused(
+        "let y: Bag<Int> = list; _ = y",
+        "list;",
+        &["E0371", "expected `Bag<Int>`, found `[Int]`"],
+    );
+}
+
+/// A default is a constant, and the library makes the value with a function.
+#[test]
+fn a_default_cannot_run_the_function_of_a_literal() {
+    accepted("class Room { var table: Table = [\"a\": 1] }\n");
+    let found = errors("struct Room { let bag: Bag<Int> = [1] }\n");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    refused_with(
+        &found[0],
+        &["E0301", "a literal of `Bag<Int>` runs the function `from`"],
+    );
+}
+
+#[test]
+fn a_class_cannot_be_replaced_by_an_assignment() {
+    let found = errors(
+        "class Store { let map: [String: Int] = [:] }
+impl Keyed for Store {
+    func get(_ key: String) -> Int? { self.map[key] }
+    func updating(_ key: String, _ change: (Int?) -> Int) -> Store { self }
+    func removing(_ key: String) -> Store { self }
+}
+",
+    );
+    assert_eq!(found.len(), 1, "{found:#?}");
+    refused_with(&found[0], &["E0280", "`Keyed`", "the class `Store`"]);
+    accepted(
+        "class Store { let map: [String: Int] = [:] }
+impl Lookup for Store { func get(_ key: String) -> Int? { self.map[key] } }
+func test(_ store: Store) -> Int { store[\"a\"] ?? 0 }
+",
+    );
+}
+
+#[test]
+fn brackets_have_one_meaning() {
+    let found = errors(
+        "class Steps { let end: Int }
+impl Cursor for Steps { func next() -> Int? { nil } }
+struct Both { let items: [Int] = [] }
+impl Lookup for Both { func get(_ key: Int) -> Int? { self.items.get(key) } }
+impl Sequence for Both { func iter() -> Steps { Steps(end: 0) } }
+impl Container for Both { var count: Int { self.items.count } }
+impl Indexed for Both {
+    func item(at index: Int) -> Int { self.items[index] }
+    func updating(at index: Int, _ change: (Int) -> Int) -> Both { self }
+}
+",
+    );
+    assert_eq!(found.len(), 1, "{found:#?}");
+    refused_with(
+        &found[0],
+        &["E0282", "both `Lookup` and `Indexed`", "taken here"],
+    );
+}
+
+/// A trait with the same name in a program gives no brackets.
+#[test]
+fn only_the_traits_of_the_module_count() {
+    let checked = check_source(
+        "own.finch",
+        "trait Lookup { func get(_ key: Int) -> Int? }
+struct Mine { let n: Int }
+impl Lookup for Mine { func get(_ key: Int) -> Int? { nil } }
+func test(_ mine: Mine) -> Int { mine[0] ?? 1 }
+",
+    );
+    let found = checked.diagnostics.diagnostics();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code.as_ref().map(|code| code.0), Some("E0342"));
+}
+
+/// `Self.Item` of an array is known to be its item type in every signature.
+#[test]
+fn a_trait_of_a_program_reaches_the_items_of_an_array() {
+    accepted(
+        "trait Growing: Sequence {
+    func adding(last item: Self.Item) -> Self
+    func changing(_ change: (Self.Item) -> Self.Item) -> [Self.Item]
+}
+impl<T> Growing for [T] {
+    func adding(last item: T) -> [T] { self.appending(item) }
+    func changing(_ change: (T) -> T) -> [T] { self.map { item in change(item) } }
+}
+func twice<G: Growing>(_ items: G, _ item: G.Item) -> G { items.adding(last: item).adding(last: item) }
+func test() -> Int { twice([1], 2).count }
+",
+    );
+}

@@ -2,7 +2,7 @@
 //! checking, and HIR construction (`guide/src/basics.md`, `guide/src/enums-and-matching.md`, `guide/src/error-handling.md`,
 //! `guide/src/structs-and-classes.md`, `guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`, `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, TextEdit};
 use finch_syntax::ast::{
@@ -39,6 +39,7 @@ use crate::traits::{
 };
 use crate::ty::{IntKind, TupleFieldTy, Ty};
 use crate::type_bounds::Unmet;
+use crate::visit::mutable::{visit_block, visit_expr};
 
 mod checks;
 mod conditions;
@@ -50,6 +51,8 @@ pub(crate) mod properties;
 mod results;
 mod static_calls;
 mod static_constants;
+mod subscripts;
+mod updating;
 mod wrapping;
 
 use constants::integer_literal;
@@ -441,6 +444,10 @@ struct FnChecker<'a> {
     closure_params: String,
     /// Nothing reads the value of the next block or expression.
     discards: bool,
+    /// The body has a subscript of a library type, see [`updating`].
+    has_library_subscripts: bool,
+    /// Variables of an outer frame that a closure assigns.
+    written_in_closures: HashSet<LocalId>,
     bag: &'a mut DiagnosticBag,
 }
 
@@ -617,6 +624,7 @@ fn check_callable(
     }
 
     // Check body if present.
+    let mut written = None;
     let body = bodies.get(sig.def_id).map(|blk| {
         let expected_ret = if sig.kind == FuncKind::Init || sig.ret_ty == Ty::Void {
             checker.discards = true;
@@ -624,7 +632,7 @@ fn check_callable(
         } else {
             Some(sig.ret_ty.clone())
         };
-        let checked = checker.check_block(blk, expected_ret.as_ref());
+        let mut checked = checker.check_block(blk, expected_ret.as_ref());
         // The final expression supplies the return value on fallthrough.
         if let Some(tail) = &checked.tail_expr
             && sig.kind != FuncKind::Init
@@ -635,6 +643,10 @@ fn check_callable(
         {
             checker.check_body_fits(&sig.ret_ty, &checked);
         }
+        checker.expand_subscripts(|expand| {
+            written = Some(checked.clone());
+            visit_block(&mut checked, expand);
+        });
         checked
     });
 
@@ -655,6 +667,7 @@ fn check_callable(
         ret_ty: sig.ret_ty,
         locals: checker.locals,
         body,
+        written,
         span: sig.span,
     };
 
@@ -685,16 +698,19 @@ impl<'a> FnChecker<'a> {
             in_loop: false,
             closure_params: String::new(),
             discards: false,
+            has_library_subscripts: false,
+            written_in_closures: HashSet::new(),
             bag,
         }
     }
 
     fn standalone(mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
         let value = self.check_expr(expr, expected);
-        let value = self.convert_function(value, expected);
+        let mut value = self.convert_function(value, expected);
         if let Some(ty) = expected {
             self.check_fits(ty, &value, expr.span, "initializer");
         }
+        self.expand_subscripts(|expand| visit_expr(&mut value, expand));
         value
     }
 
@@ -800,6 +816,9 @@ impl<'a> FnChecker<'a> {
         let local_info = self.locals[loc.index()].clone();
         for (start_idx, captures) in &mut self.closure_capture_frames {
             if loc.index() < *start_idx {
+                if is_mutated {
+                    self.written_in_closures.insert(loc);
+                }
                 if let Some(existing) = captures.iter_mut().find(|c| c.local == loc) {
                     existing.is_mutated |= is_mutated;
                     existing.is_consumed |= is_consumed;

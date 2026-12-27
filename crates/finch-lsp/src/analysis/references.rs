@@ -60,7 +60,7 @@ pub(super) fn occurrences(
     for module in snap.hir_modules.values() {
         for func in module.callables() {
             if only_in.is_none_or(|id| id == func.def_id)
-                && let Some(body) = &func.body
+                && let Some(body) = func.written_body()
             {
                 visit::visit_block(body, &mut uses);
             }

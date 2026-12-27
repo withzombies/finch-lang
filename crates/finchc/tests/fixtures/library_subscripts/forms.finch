@@ -1,0 +1,101 @@
+class Item { let n: Int }
+struct Point { var x: Int; var tags: [Int] }
+func say(_ s: String, _ n: Int) -> Int { print(f"  say {s}"); return n }
+func twice(_ xs: [Int]?) -> [Int] { print("  twice"); return (xs ?? []) + (xs ?? []) }
+func fail(_ n: Int?) -> Result<Int, String> { if (n ?? 0) > 1 { .err("too big") } else { .ok((n ?? 0) + 1) } }
+struct Shop { var rooms: Map<String, [Int]> }
+class Desk { var rooms: Map<String, [Int]> = [:]; var n: Int = 0 }
+impl Desk {
+    func note(_ k: String) -> Int { self.n += 1; self.rooms["noted"] = [self.n]; return self.n }
+    func run() {
+        self.rooms["a"] = (self.rooms["a"] ?? []) + [1]
+        self.rooms["a"] = (self.rooms["a"] ?? []) + [self.note("a")]
+        self.rooms["b"] = [self.note("b")] + (self.rooms["b"] ?? [])
+    }
+}
+func early() -> Result<Int, String> {
+    var counts: Map<String, Int> = ["a": 1]
+    counts["a"] = fail(counts["a"])?
+    print(f"early {counts["a"]!r}")
+    counts["a"] = fail(counts["a"])?
+    return .ok(0)
+}
+func total<X: Indexed>(_ x: X) -> Int where X.Item == Int { var y = x; y[0] = y[0] + 1; y[0] += 10; return y[0] + y.count }
+func grow<D: Keyed>(_ d: D, _ k: D.Key) -> D where D.Value == [Int] { var e = d; e[k] = (e[k] ?? []) + [9]; return e }
+func size(_ m: Map<String, [Int]>) -> Int { m.count }
+func make() -> Map<String, [Int]> { ["made": [1, 2]] }
+func wide<T>(_ r: List<T>) -> Int { r.count }
+
+func main() {
+    var rooms: Map<String, [Int]> = ["hall": [1]]
+    rooms["hall"] = (rooms["hall"] ?? []) + [2]
+    rooms["new"] = [say("v", 5)]
+    rooms["hall"] = twice(rooms["hall"]) + [say("late", 3)]
+    let k = "x"
+    var n = 7
+    rooms[k] = (rooms[k] ?? [n]) + [rooms.count, n]
+    n += 1
+    rooms[f"{k}y"] = (rooms[f"{k}y"] ?? [n]) + [n]
+    rooms["hall"] = if let r = rooms["hall"] { r.appending(n) } else { [] }
+    rooms["hall"] = match rooms["hall"] { case .some(let r) => r.dropLast(1); case nil => [say("never", 1)] }
+    for key in ["hall", "new", "x", "xy", "none"] { print(f"{key} {rooms[key]!r}") }
+    print(f"{rooms.count} {rooms.containsKey("x")} {rooms.get("none", default: [0])!r} {size([:])} {size(["q": []])} {make()["made"]!r}")
+
+    var row: List<Int> = [1, 2, 3]
+    row[0] = 9
+    row[1] += 5
+    row[2] = row[2] * row[2] + row[1]
+    row[say("i", 0)] += say("v", 1)
+    row += [4]
+    row = row + [row.count]
+    print(f"{row[0]} {row[1]} {row[2]} {row[3]} {row[4]} {row.count} {row.first!r} {row.last!r}")
+    var points: List<Point> = [Point(x: 1, tags: [1]), Point(x: 2, tags: [])]
+    points[1].x += 3
+    points[1].tags = points[1].tags + [points[0].x]
+    points[0].tags[0] = points[0].tags[0] + points[1].x
+    print(f"{points[1].x} {points[1].tags!r} {points[0].tags!r}")
+    var grid: List<List<Int>> = [[1, 2], [3, 4]]
+    grid[1][0] = grid[1][0] + grid[0][1]
+    grid[0][say("inner", 1)] += 1
+    print(f"{grid[1][0]} {grid[0][1]} {grid[1][1]}")
+    var mixed: [List<Int>] = [[1], [2]]
+    mixed[say("mixed", 1)][0] += 40
+    print(f"{mixed[1][0]} {mixed[0][0]}")
+    var pair: (Int, List<Int>) = (1, [2])
+    pair.1[0] = 3
+    print(f"{pair.0} {pair.1[0]}")
+    var a: List<Int> = [0]
+    var b = 0
+    (a[0], b) = (say("tuple", 5), 6)
+    print(f"{a[0]} {b}")
+    var items: Map<Int, [Item]> = [1: [Item(n: 1)]]
+    items[1] = (items[1] ?? []) + [Item(n: say("item", 2))]
+    print(f"{(items[1] ?? []).map { i in i.n }!r}")
+    var maybe: Map<String, Int?> = ["a": nil]
+    maybe["b"] = .some(1)
+    maybe["b"] = (maybe["b"] ?? nil).map { v in v + n }
+    print(f"{maybe["a"]!r} {maybe["b"]!r} {maybe["c"]!r}")
+    var shop = Shop(rooms: ["s": [1]])
+    shop.rooms["s"] = (shop.rooms["s"] ?? []) + [2]
+    print(f"{shop.rooms["s"]!r}")
+    let desk = Desk()
+    desk.run()
+    desk.rooms["b"] = (desk.rooms["b"] ?? []) + [desk.rooms.count]
+    print(f"{desk.rooms["a"]!r} {desk.rooms["b"]!r} {desk.rooms["noted"]!r}")
+    print(f"{early()!r}")
+    var cap: Map<String, Int> = ["a": 1]
+    let poke = { cap["a"] = 100; cap["z"] = 26; print("  poke"); 1 }
+    cap["a"] = (cap["a"] ?? 0) + poke()
+    print(f"{cap["a"]!r} {cap["z"]!r}")
+    let old = rooms
+    rooms["hall"] = (rooms["hall"] ?? []) + [77]
+    print(f"{old["hall"]!r} {rooms["hall"]!r}")
+    print(f"{total(row)} {grow(rooms, "hall")["hall"]!r}")
+    let word = { (s: String) -> String in f"{s}!" }
+    var texts: Map<String, String> = ["t": "a"]
+    texts["t"] = (texts["t"] ?? "") + "b"
+    texts["t"] = word(texts["t"] ?? "?")
+    texts["t"] = f"{texts["t"] ?? ""}{texts.count}"
+    print(f"{texts["t"]!r}")
+    print(wide([1, 2, 3]))
+}

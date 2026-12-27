@@ -419,6 +419,11 @@ impl FnChecker<'_> {
                     span,
                 }
             }
+            ExprKind::ArrayLit(_) | ExprKind::DictLit(_)
+                if let Some(value) = self.library_literal(expr, expected) =>
+            {
+                value
+            }
             ExprKind::ArrayLit(elems) => {
                 let exp_elem = match expected {
                     Some(Ty::Array(inner)) => Some(inner.as_ref()),
@@ -1319,17 +1324,7 @@ impl FnChecker<'_> {
                 HirExpr::error(span)
             }
             Ty::Error => HirExpr::error(span),
-            other => {
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "type `{}` does not support subscript indexing",
-                        self.ctx.display_ty(&other)
-                    ))
-                    .with_code("E0342")
-                    .with_primary_label(span, "cannot index this type"),
-                );
-                HirExpr::error(span)
-            }
+            other => self.check_library_index(rec, &other, index, span),
         }
     }
 

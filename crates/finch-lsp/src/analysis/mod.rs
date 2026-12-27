@@ -415,7 +415,7 @@ pub fn find_innermost_expr(
         best: None,
         best_locals: None,
     };
-    visit::visit_block(func.body.as_ref()?, &mut search);
+    visit::visit_block(func.written_body()?, &mut search);
     let (expr, _) = search.best?;
     let locals = search.best_locals.unwrap_or(search.locals);
     Some((expr, locals))
@@ -503,7 +503,7 @@ pub fn find_declared_local<'a>(
 ) -> Option<&'a HirLocal> {
     let mut found = func.locals.iter().find(|local| wanted(local));
     if found.is_none()
-        && let Some(body) = &func.body
+        && let Some(body) = func.written_body()
     {
         visit::visit_block(body, &mut |expr: &'a HirExpr| {
             if found.is_none()
@@ -542,7 +542,7 @@ pub fn find_pattern_at_offset(
         offset,
         found: None,
     };
-    visit::visit_block(func.body.as_ref()?, &mut search);
+    visit::visit_block(func.written_body()?, &mut search);
     search.found
 }
 

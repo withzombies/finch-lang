@@ -732,17 +732,7 @@ impl FnChecker<'_> {
                         (HirAssignTarget::Wildcard, Ty::Error)
                     }
                     Ty::Error => (HirAssignTarget::Wildcard, Ty::Error),
-                    other => {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "type `{}` does not support subscript assignment",
-                                self.ctx.display_ty(&other)
-                            ))
-                            .with_code("E0342")
-                            .with_primary_label(expr.span, "cannot subscript-assign"),
-                        );
-                        (HirAssignTarget::Wildcard, Ty::Error)
-                    }
+                    other => self.check_library_target(rec_hir, &other, index, expr.span),
                 }
             }
             _ => {

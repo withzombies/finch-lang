@@ -19,6 +19,7 @@ pub mod hir;
 pub mod ids;
 pub mod infer;
 pub mod isolation;
+pub mod language_forms;
 pub mod meta;
 pub mod module_loader;
 mod noncopyable;

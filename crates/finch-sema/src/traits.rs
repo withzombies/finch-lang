@@ -12,6 +12,7 @@ use crate::collect::{FuncSig, ImplInfo, SemaContext};
 use crate::hir::HirConformance;
 use crate::ids::{ConformanceId, DefId, PackageId, TypeParamId, WellKnown};
 use crate::isolation::StoredFields;
+use crate::language_forms::FormTrait;
 use crate::ty::{TupleFieldTy, Ty};
 
 mod explain;
@@ -85,6 +86,27 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                     imp.span,
                     "an operator takes two values and gives a new one. Give this type a named method instead",
                 ),
+            );
+            continue;
+        }
+
+        // `x[k] = v` replaces `x`. Whoever else holds an object would not see it.
+        if ctx
+            .form_trait(trait_def)
+            .is_some_and(FormTrait::replaces_the_value)
+            && matches!(imp.target_ty, Ty::Class { .. })
+        {
+            bag.emit(
+                Diagnostic::error(format!(
+                    "only a value type can implement `{trait_name}`, found the class `{}`",
+                    ctx.display_ty(&imp.target_ty)
+                ))
+                .with_code("E0280")
+                .with_primary_label(
+                    imp.span,
+                    "an assignment such as `x[k] = v` gives `x` a new value and leaves the old one as it was",
+                )
+                .with_help("make this type a `struct`, or implement only `Lookup` and give the class a method that writes"),
             );
             continue;
         }
@@ -200,6 +222,20 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             }
         }
         if overlapped {
+            continue;
+        }
+
+        if let Some(other) = both_subscripts(ctx, imp, trait_def) {
+            bag.emit(
+                Diagnostic::error(format!(
+                    "`{}` cannot implement both `Lookup` and `Indexed`",
+                    ctx.display_ty(&imp.target_ty)
+                ))
+                .with_code("E0282")
+                .with_primary_label(imp.span, "`x[...]` would have two meanings")
+                .with_secondary_label(other, "the brackets are taken here")
+                .with_help("keep one, and give the other a method with a name of its own"),
+            );
             continue;
         }
 
@@ -372,6 +408,21 @@ fn check_iteration_conflicts(ctx: &SemaContext, bag: &mut DiagnosticBag) {
             }
         }
     }
+}
+
+/// `x[k]` reads by key or by index, never both. The place of the other one.
+fn both_subscripts(ctx: &SemaContext, imp: &ImplInfo, trait_def: DefId) -> Option<Span> {
+    let other = match ctx.form_trait(trait_def)? {
+        FormTrait::Lookup => FormTrait::Indexed,
+        FormTrait::Indexed => FormTrait::Lookup,
+        _ => return None,
+    };
+    let others = ctx.form_traits.iter().filter(|(_, of)| *of == other);
+    others
+        .flat_map(|&(def, _)| ctx.conformances_for_trait(def))
+        .filter_map(|&id| ctx.conformance(id))
+        .find(|found| conformances_overlap(&found.target_ty, &imp.target_ty))
+        .map(|found| found.span)
 }
 
 fn conformances_overlap(a: &Ty, b: &Ty) -> bool {

@@ -131,7 +131,7 @@ pub fn resolve_symbol_at(
         }
 
         // Check assignment targets (`x = ...`, `obj.field = ...`).
-        if let Some(body) = &func.body {
+        if let Some(body) = func.written_body() {
             let mut search = AssignedAt {
                 snap,
                 file,

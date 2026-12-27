@@ -831,7 +831,17 @@ pub struct HirFunction {
     pub ret_ty: Ty,
     pub locals: Vec<HirLocal>,
     pub body: Option<HirBlock>,
+    /// The body before an assignment through a library type became a call. It
+    /// has each name where the program has it, so an editor reads this one.
+    pub written: Option<HirBlock>,
     pub span: Span,
+}
+
+impl HirFunction {
+    /// The body as it stands in the program.
+    pub fn written_body(&self) -> Option<&HirBlock> {
+        self.written.as_ref().or(self.body.as_ref())
+    }
 }
 
 /// Typed block `{ stmts... }`.

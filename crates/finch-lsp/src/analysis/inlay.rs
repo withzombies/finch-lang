@@ -143,7 +143,7 @@ pub fn type_hints(snap: &AnalysisSnapshot, uri: &str, range: Range) -> Vec<Inlay
             continue;
         }
         locals(&func.locals);
-        if let Some(body) = &func.body {
+        if let Some(body) = func.written_body() {
             visit::visit_block(body, &mut |expr: &HirExpr| {
                 if let HirExprKind::Closure { locals: nested, .. } = &expr.kind {
                     locals(nested);
