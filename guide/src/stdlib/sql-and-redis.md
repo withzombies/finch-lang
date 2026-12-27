@@ -922,6 +922,8 @@ can leave the outcome unknown. Check the stored result before retrying.
 An unknown outcome is always `.connection`, and the text ends with "the work may or may not be
 stored". `attempts:` never repeats that. SQLite has it only if the disk fails while the write is
 stored. A write that SQLite reports as `interrupted` is certainly not stored.
+The same holds for a write with `RETURNING` if SQLite cannot return one of its rows. Inside a
+transaction that write stays part of it, and the end of the transaction decides.
 A timeout of your own says less. `tasks.withTimeout` can return `.expired` just after the
 database has stored the write.
 

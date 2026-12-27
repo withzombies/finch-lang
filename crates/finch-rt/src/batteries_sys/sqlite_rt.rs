@@ -433,14 +433,18 @@ mod os_impl {
     thread_local! {
         /// Whether the statement on this thread has begun to store its changes.
         static COMMITS: Cell<bool> = const { Cell::new(false) };
+        /// Whether the statement on this thread must not store its changes, because
+        /// its caller gets an error. `StatementBudget` takes this back at its end.
+        static REFUSES: Cell<bool> = const { Cell::new(false) };
     }
 
     /// SQLite calls this on the thread of the statement before it commits a
     /// transaction with changes, in whichever of its databases they are. In an
-    /// open transaction that is not before `COMMIT`. Zero lets it go on.
+    /// open transaction that is not before `COMMIT`. Zero lets it go on, and
+    /// anything else turns the commit into a rollback.
     extern "C" fn note_commit(_: *mut c_void) -> c_int {
         COMMITS.set(true);
-        0
+        c_int::from(REFUSES.get())
     }
 
     /// A statement can wait in preparation or execution. Scope every
@@ -605,6 +609,8 @@ mod os_impl {
 
     impl Drop for StatementBudget {
         fn drop(&mut self) {
+            // The statement was declared later, so it has ended already.
+            REFUSES.set(false);
             // SAFETY: The connection is exclusively locked until after this
             // guard is dropped. No callback outlives the request.
             // KANI: proof_sqlite_wait_budget
@@ -1185,7 +1191,7 @@ mod os_impl {
             let mut rows: Vec<Vec<SqlValue>> = Vec::new();
             loop {
                 // A write that has begun must not end between two rows, because
-                // SQLite then stores it. Only `check_progress` undoes it.
+                // SQLite then stores it. Only `check_progress` and `REFUSES` undo it.
                 if !writes || cols.is_none() {
                     budget.refresh()?;
                 }
@@ -1206,7 +1212,10 @@ mod os_impl {
                 }
                 // SAFETY: The step returned a row, and these are its columns.
                 // KANI: proof_sqlite_block_copies
-                rows.push(unsafe { read_row::<System>(stmt, cols) }?);
+                let row = unsafe { read_row::<System>(stmt, cols) };
+                // SQLite has made all changes before the first row. The caller drops
+                // the statement after an error, and that would store them.
+                rows.push(row.inspect_err(|_| REFUSES.set(true))?);
             }
             // `changes` keeps the count of an earlier INSERT, UPDATE or DELETE
             // after any other statement. The total tells whether this one counts.
@@ -1830,6 +1839,57 @@ mod os_impl {
                 assert_eq!(count, want, "{:?}", answer.map(|_| ()));
             }
             close_db(db)
+        }
+
+        /// The driver finds out that it cannot return a row only after SQLite has made
+        /// the changes.
+        #[test]
+        fn a_write_whose_rows_cannot_be_returned_is_undone() -> Result<(), (u8, String)> {
+            let bad = "CAST(x'ff' AS TEXT)";
+            let cases = [
+                (format!("INSERT INTO t VALUES (99) RETURNING {bad}"), 252),
+                (
+                    format!("INSERT INTO t VALUES (99), (98) RETURNING iif(n = 98, {bad}, n)"),
+                    252,
+                ),
+                (format!("UPDATE t SET n = 99 RETURNING {bad}"), 252),
+                (format!("DELETE FROM t WHERE n = 1 RETURNING {bad}"), 252),
+                (
+                    format!("INSERT INTO other.t VALUES (99) RETURNING {bad}"),
+                    252,
+                ),
+                (format!("INSERT INTO w VALUES (99) RETURNING {bad}"), 252),
+                // Larger than SQLite allows. It finds that out itself.
+                (
+                    "INSERT INTO t VALUES (99) RETURNING zeroblob(2147483647)".to_owned(),
+                    18,
+                ),
+            ];
+            let one = SqlBindings {
+                place: Some(0),
+                lists: vec![vec![]],
+            };
+            let check = "SELECT (SELECT sum(n) FROM t) + (SELECT count(*) FROM w)
+                + (SELECT count(*) FROM other.t)";
+            for (write, want) in &cases {
+                for bindings in [Some(&one), None] {
+                    let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
+                    query_db(db, SETUP, None, true)?;
+                    let code = query_db(db, write, bindings, true).err().map(|e| e.0);
+                    assert_eq!(code, Some(*want), "{write}");
+                    assert_eq!(number(db, check)?, 10, "{write} is stored");
+                    // In a transaction only its end decides.
+                    query_db(db, "BEGIN; INSERT INTO t VALUES (5)", None, true)?;
+                    let code = query_db(db, write, bindings, true).err().map(|e| e.0);
+                    assert_eq!(code, Some(*want), "{write}");
+                    assert_eq!(in_transaction(db), Some(true));
+                    query_db(db, "DELETE FROM t WHERE n = 5; COMMIT", None, true)?;
+                    query_db(db, "DELETE FROM t; INSERT INTO t VALUES (7)", None, true)?;
+                    assert_eq!(number(db, "SELECT sum(n) FROM t")?, 7, "after {write}");
+                    close_db(db)?;
+                }
+            }
+            Ok(())
         }
 
         /// These can take long too, and the first question already stops them.

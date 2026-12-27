@@ -186,3 +186,22 @@ func sqliteAStatementWithReturningLeavesTheFileFree() -> Result<Void, sql.SqlErr
         return .ok(())
     }
 }
+
+// SQLite has made the changes when the driver finds out that it cannot return a row.
+@Test
+func sqliteAWriteWhoseRowsCannotBeReadIsNotStored() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let db = open(f"{folder}/a.db")?
+        let other = open(f"{folder}/a.db")?
+        _ = db.execBatch("PRAGMA journal_mode = WAL; CREATE TABLE t (n INT)")?
+        let bad = "INSERT INTO t VALUES (1), (2) RETURNING iif(n = 2, CAST(x'ff' AS TEXT), n) AS name"
+        let wanted: sql.SqlError? = .some(.decode("column 'name' holds text that is not UTF-8"))
+        #expect(db.executeReturning(bad, params: []).err() == wanted && db.execute(bad, params: []).err() == wanted)
+        #expect(db.execBatch(bad).err() == wanted)
+        #expect(cellsOf(other, "SELECT count(*) FROM t") == .ok([[.int(0)]]))
+        // Nothing of it holds up the next write, here or on another connection.
+        #expect(other.execute("INSERT INTO t VALUES (3)", params: []).isOk && db.execute("INSERT INTO t VALUES (4)", params: []).isOk)
+        #expect(cellsOf(other, "SELECT n FROM t") == .ok([[.int(3)], [.int(4)]]))
+        return .ok(())
+    }
+}
