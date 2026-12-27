@@ -54,6 +54,9 @@ impl PostgresWire {
 
         var finished = false
         var answered = false
+        var listens = false
+        // Whether the text holds another statement than `LISTEN`.
+        var isMixed = false
         var done = false
         var batch: [(UInt8, [UInt8])] = []
         var next = 0
@@ -131,6 +134,7 @@ impl PostgresWire {
                 }
                 rowsAffected = parseCommandCompleteRows(tagStr)
                 finished = true
+                if self.isListen(tagStr) { listens = true } else { isMixed = true }
             } else if tag == 69 {
                 // 'E' ErrorResponse (keep draining until ReadyForQuery 'Z'!)
                 firstError = .some(self.refusal(payload))
@@ -148,6 +152,7 @@ impl PostgresWire {
         if let err = firstError {
             return .ok(.refused(if isUnread { self.unread(err) } else { err }))
         }
+        if listens { return .ok(.refused(if isMixed { self.unread(pgNoListen) } else { pgNoListen })) }
         return .ok(.answer(sql.QueryResult(columns: cols, rows: rows, rowsAffected: rowsAffected, lastInsertId: nil)))
     }
 }

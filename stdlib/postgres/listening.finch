@@ -1,0 +1,149 @@
+// Ask PostgreSQL for the messages of a channel, understand what it sends, and send messages.
+// A pool listens with `pubsub.MessageSource`.
+//
+// ```finch
+// import postgres
+// import sql
+//
+// // The message goes out with the commit. After a rollback nobody hears it.
+// func report(_ db: postgres.PostgresPool, _ bird: String) -> Result<Void, sql.SqlError> {
+//     sql.withTransaction(db) { tx in
+//         tx.execute("INSERT INTO sightings (bird) VALUES ($1)", params: [.text(bird)])?
+//         return postgres.notify(tx, channel: "sightings", bird)
+//     }
+// }
+// ```
+
+import pubsub
+
+/// Sends `message` to everyone who listens to `channel` in this database, in any program. Inside
+/// a transaction it goes out with the commit, and there the same message twice arrives once.
+///
+/// PostgreSQL takes at most 7,999 bytes, so send the id of a row and not the row. The name has 1
+/// to 63 bytes and counts exactly, also its case. Anything else is a `.syntax` error, and so is a
+/// database that is not PostgreSQL.
+pub func notify<D: sql.SqlExecutor>(_ db: D, channel: String, _ message: String) -> Result<Void, sql.SqlError> {
+    if db.dialect() != .postgres { return .err(.syntax("postgres.notify needs a PostgreSQL database")) }
+    if let problem = channelProblem(channel) { return .err(.syntax(problem)) }
+    refuseNul(message, "message")?
+    if message.utf8.count > pgLongestMessage {
+        return .err(.syntax(f"a PostgreSQL message is limited to {pgLongestMessage} bytes, not {message.utf8.count}"))
+    }
+    return db.executeReturning("SELECT pg_notify($1, $2)", params: [.text(channel), .text(message)]).map { _ in () }
+}
+
+/// Lets a `PostgresPool` listen. It logs in as for every other connection.
+impl pubsub.ChannelServer for PostgresServer {
+    func openForMessages() -> Result<connections.WireStream, pubsub.PubSubError> {
+        let connection = PostgresConn.connect(self.config).mapError(listeningError)?
+        let asked = connection.simple("SELECT pg_backend_pid()", mayWrite: false)
+        if asked.isErr { connection.close() }
+        // Behind a pooler the login has another process than the statements.
+        let cells = (asked.mapError(listeningError)?).rows.first?.values ?? []
+        if cells != [.int(connection.wire.state.process)] {
+            connection.close()
+            return .err(.unsupported(pgPooler))
+        }
+        return .ok(connection.wire.stream)
+    }
+
+    func problem(withChannel channel: String) -> pubsub.PubSubError? {
+        channelProblem(channel).map { problem in .refused(problem) }
+    }
+
+    func listenRequest(_ channel: String) -> [UInt8] { textRequest(f"LISTEN {quotedName(channel)}") }
+
+    func stopRequest(_ channel: String) -> [UInt8] { textRequest(f"UNLISTEN {quotedName(channel)}") }
+
+    func signRequest() -> [UInt8] { textRequest("SELECT 1") }
+
+    func messageParser() -> ([UInt8], Int) -> pubsub.Arrived {
+        // An error comes before the end of the answer that it belongs to.
+        var refusal: pubsub.PubSubError? = nil
+        return { data, start in
+            if start + 5 > data.count { return .incomplete }
+            let size = pgMessageSize(data, start)
+            if let error = badMessageSize(size, limit: PG_LOGIN_LIMIT) { return .invalid(f"{error}") }
+            let end = start + 1 + size
+            if end > data.count { return .incomplete }
+            let payload = data.slice((start + 5)..<end)
+            match data[start] {
+                case 65 => { return notification(payload, end) }
+                case 69 => { refusal = .some(.refused(f"{parseErrorResponse(payload)}")) }
+                case 90 => {
+                    let answer = refusal
+                    refusal = nil
+                    return .answer(answer, end)
+                }
+                case _ => {}
+            }
+            return .other(end)
+        }
+    }
+}
+
+// Private helpers
+
+let pgLongestMessage: Int = 7_999
+
+let pgPooler: String = "a pooler is between this program and PostgreSQL, and most of them lose notifications. Give the direct address with listening(with:)"
+
+// The messages would arrive on a connection where nobody looks for them.
+let pgNoListen: sql.SqlError = .syntax("LISTEN has no effect on this connection, because nobody would read its messages. Call withMessages on a PostgresPool")
+
+impl PostgresWire {
+    // The server names each statement that it has carried out, whatever its text looked like. It
+    // cannot name one that ran inside a function.
+    func isListen(_ command: String) -> Bool {
+        if command != "LISTEN" { return false }
+        _ = self.state.listens.add(1)
+        return true
+    }
+
+    // Undoes a `LISTEN` before the next task has the connection. A failed transaction undoes it
+    // itself, but the text can have ended another one before.
+    func stopListening() -> Result<Void, sql.SqlError> {
+        if self.state.listens.read() == 0 || self.state.txStatus.read() == 69 { return .ok(()) }
+        match self.exchangeText("UNLISTEN *")? {
+            case .answer(_) => { _ = self.state.listens.add(0 - self.state.listens.read()) }
+            case let .refused(error) => { return .err(error) }
+        }
+        return .ok(())
+    }
+}
+
+// 'A' NotificationResponse: a process, the channel and the text, which both end with a NUL.
+func notification(_ payload: [UInt8], _ end: Int) -> pubsub.Arrived {
+    guard payload.count > 4, let split = payload.slice(4..<payload.count)
+        .firstIndex(of: 0), payload[payload.count - 1] == 0,
+    5 + split < payload.count else { return .invalid("a notification without its channel or its text") }
+    return .message(
+        channel: String.fromUtf8Lossy(payload.slice(4..<4 + split)),
+        text: String.fromUtf8(payload.slice((5 + split)..<(payload.count - 1))), end)
+}
+
+func textRequest(_ statement: String) -> [UInt8] {
+    let text = bytes.ByteWriter.empty()
+    writeCString(text, statement)
+    return writeFramed(81, text.toBytes())
+}
+
+func quotedName(_ name: String) -> String { "\"" + name.replacing("\"", with: "\"\"") + "\"" }
+
+// The server would cut a longer name and only warn.
+func channelProblem(_ channel: String) -> String? {
+    let size = channel.utf8.count
+    if size < 1 || size > 63 { return .some(f"a PostgreSQL channel name has 1 to 63 bytes, not {size}") }
+    return if channel.contains("\u{0}") {
+        .some("a PostgreSQL channel name cannot contain a NUL character")
+    } else {
+        nil
+    }
+}
+
+func listeningError(_ error: sql.SqlError) -> pubsub.PubSubError {
+    match error {
+        case .auth(_) => .refused(f"{error}")
+        case _ => .connection(f"{error}")
+    }
+}

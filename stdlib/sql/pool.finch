@@ -14,6 +14,8 @@
 // precondition(pool.execute("SELECT 1") == .err(.closed))
 // ```
 
+import pubsub
+
 /// What a `SqlPool` needs to know about one kind of server, besides how to connect.
 pub trait SqlDriver: connections.Driver {
     /// The settings of every connection.
@@ -46,13 +48,18 @@ pub struct SqlPool<D: SqlDriver & Send> where D.Connection: SqlReader, D.Failure
     pub let config: D.Config
     let pool: connections.Pool<D>
     let depth: Int = 0
+    let channels: pubsub.Channels
+    // For the connection that listens, if it has settings of its own.
+    let listener: D? = nil
 }
 
 impl<D: SqlDriver & Send> SqlPool<D> where D.Connection: SqlReader, D.Failure == SqlError {
     /// Creates an empty pool of at most `maxConnections` connections. It opens them when
     /// they are needed.
     pub static func create(_ config: D.Config, maxConnections: Int) -> SqlPool<D> {
-        SqlPool(config: config, pool: connections.Pool.of(D.create(config, readOnly: false), limit: maxConnections))
+        SqlPool(
+            config: config, pool: connections.Pool.of(D.create(config, readOnly: false), limit: maxConnections),
+            channels: pubsub.Channels.create())
     }
 
     /// The same pool with another limit for the wait until a connection is free. Without
@@ -86,8 +93,35 @@ impl<D: SqlDriver & Send> SqlPool<D> where D.Connection: SqlReader, D.Failure ==
     pub func peakInUse() -> Int { self.pool.peakInUse() }
 
     /// Closes the free connections and refuses new calls with `.closed`. A connection in use
-    /// closes when its statement or transaction ends.
-    pub func close() { self.pool.close() }
+    /// closes when its statement or transaction ends. A loop over messages ends with `.closed`.
+    ///
+    /// The pool that a transaction received does nothing here, because it is not the block's to close.
+    pub func close() {
+        if !self.pool.isLending() { self.channels.close() }
+        self.pool.close()
+    }
+}
+
+// Only for a server whose connections can listen, such as PostgreSQL.
+impl<D: SqlDriver & pubsub.ChannelServer & Send> SqlPool<D> where D.Connection: SqlReader, D.Failure == SqlError {
+    /// The same pool, but it listens over a connection with these settings. Use it if the pool
+    /// reaches the server through a pooler such as PgBouncer, and give the direct address here.
+    ///
+    /// Call this once, next to `create`. Each call makes a connection of its own for listening.
+    pub func listening(with direct: D.Config) -> SqlPool<D> {
+        self.copy(channels: self.channels.apart(), listener: .some(D.create(direct, readOnly: false)))
+    }
+}
+
+/// Listens over one connection, which is not one of `maxConnections`. It opens for the first
+/// subscriber and closes after the last. Inside a transaction this returns `.unsupported`.
+impl<D: SqlDriver & pubsub.ChannelServer & Send> pubsub.MessageSource for SqlPool<D> where D.Connection: SqlReader, D.Failure == SqlError {
+    func withMessages<T, E>(
+        from channel: String, mapError: ((pubsub.PubSubError) -> E) & Send, _ body: (pubsub.Messages<E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        self.channels.withMessages(
+            from: channel, of: self.listener ?? self.pool.driver(), beside: self.pool, mapError: mapError, body)
+    }
 }
 
 impl<D: SqlDriver & connections.PingingDriver & Send> SqlPool<D> where D.Connection: SqlReader, D.Failure == SqlError {

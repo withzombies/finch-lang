@@ -41,6 +41,7 @@ impl PostgresConn {
 
         var paramsMap: [String: String] = [:]
         var readyStatus = 73
+        var process = 0
         var ready = false
         // Who skips this step has not shown that it knows the password.
         var accepted = false
@@ -83,8 +84,11 @@ impl PostgresConn {
                 let (name, value) = parseParameter(payload)?
                 if name == "client_encoding" { needUtf8(value)? }
                 paramsMap[name] = value
-            } else if tag == 75 || tag == 78 {
-                // 'K' BackendKeyData, 'N' NoticeResponse
+            } else if tag == 75 {
+                // 'K' BackendKeyData, the process and a key
+                process = Int(bytes.ByteReader.fromBytes(payload).readI32BE().unwrapOr(0))
+            } else if tag == 78 {
+                // 'N' NoticeResponse
             } else if tag == 90 {
                 // 'Z' ReadyForQuery
                 if !accepted { return .err(.protocolError("ReadyForQuery before AuthenticationOk")) }
@@ -100,7 +104,7 @@ impl PostgresConn {
             }
         }
 
-        let db = PostgresConn.over(stream, PostgresState(serverParams: Mutex(paramsMap), txStatus: Atomic(readyStatus)))
+        let db = PostgresConn.over(stream, PostgresState(serverParams: Mutex(paramsMap), txStatus: Atomic(readyStatus), process: process))
         db.noticeWhenWeLeave()?
         return .ok(db)
     }

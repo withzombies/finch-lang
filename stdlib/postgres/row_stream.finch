@@ -24,6 +24,8 @@ class PostgresRows {
     let isComplete: Atomic<Int> = Atomic(0)
     // The text of an ErrorResponse. ReadyForQuery still follows.
     let failure: Mutex<[UInt8]?> = Mutex(nil)
+    // Above 0 if the statement was a `LISTEN`.
+    let listens: Atomic<Int> = Atomic(0)
 }
 
 // What `PostgresRows` found at the front of the bytes that have arrived.
@@ -110,7 +112,10 @@ impl sql.RowReply for PostgresRows {
             _ = self.failure.update { _ in nil }
             return .err(error)
         }
-        return .ok(nil)
+        // Only the first call says it, as for the error above.
+        let listens = self.listens.read()
+        _ = self.listens.add(0 - listens)
+        return if listens > 0 { .err(pgNoListen) } else { .ok(nil) }
     }
 
     func finish() -> Result<Void, sql.SqlError> {
@@ -118,6 +123,8 @@ impl sql.RowReply for PostgresRows {
         if self.isComplete.read() == 0 {
             self.wire.stream.close()
         } else if self.session == .once && self.wire.inTransaction() && self.wire.exchangeText("ROLLBACK").isErr {
+            self.wire.stream.close()
+        } else if self.wire.stopListening().isErr {
             self.wire.stream.close()
         }
         return rest.map { _ in () }
@@ -166,8 +173,11 @@ impl PostgresRows {
         } else if tag == 83 {
             // 'S' ParameterStatus
             return self.wire.rememberSetting(payload)
-        } else if !(tag == 67 || tag == 73 || tag == 49 || tag == 50 || tag == 78 || tag == 65) {
-            // 'C' CommandComplete, 'I' EmptyQueryResponse, and '1' and '2' for the COMMIT
+        } else if tag == 67 {
+            // 'C' CommandComplete
+            if self.wire.isListen((readNullTermString(payload, at: 0)?).0) { _ = self.listens.add(1) }
+        } else if !(tag == 73 || tag == 49 || tag == 50 || tag == 78 || tag == 65) {
+            // 'I' EmptyQueryResponse, and '1' and '2' for the COMMIT
             return .err(pgUnexpected(tag))
         }
         return .ok(())

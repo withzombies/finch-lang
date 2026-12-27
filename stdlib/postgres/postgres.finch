@@ -136,6 +136,10 @@ class PostgresState {
     let txStatus: Atomic<Int>
     // Above 0 if the server has hung up because this session was idle.
     let wasIdle: Atomic<Int> = Atomic(0)
+    // The process of the server, as it said at login.
+    let process: Int = 0
+    // How many `LISTEN` statements the server has carried out since the last `UNLISTEN *`.
+    let listens: Atomic<Int> = Atomic(0)
     let watch: sql.TransactionWatch = sql.TransactionWatch.create()
     let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
 }
@@ -260,6 +264,7 @@ impl PostgresConn {
         self.link.withTurn { stream in
             if let refusal = self.starts(sqlText) { return .ok(.refused(refusal)) }
             let reply = work(self.wire.copy(stream: stream, mayStore: mayWrite && self.depth == 0))?
+            self.wire.copy(stream: stream).stopListening()?
             self.wire.ends(match reply { case .answer(_) => nil case let .refused(error) => .some(error) })
             return .ok(reply)
         }
@@ -331,6 +336,7 @@ impl PostgresWire {
         self.state.watch.isOver()
         if !self.inTransaction() { return .ok(nil) }
         _ = self.exchangeText("ROLLBACK")?
+        self.stopListening()?
         return .ok(.some("a transaction"))
     }
 

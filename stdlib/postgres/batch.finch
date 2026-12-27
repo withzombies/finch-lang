@@ -87,6 +87,7 @@ impl PostgresWire {
         var total = 0
         var hasRows = false
         var answered = false
+        var listens = false
         var failure: sql.SqlError? = nil
         while true {
             let arrived = readBackendMessages(self.stream)
@@ -98,6 +99,7 @@ impl PostgresWire {
                         // 'C' CommandComplete
                         let text = readNullTermString(payload, at: 0).map { pair in pair.0 }.unwrapOr("")
                         total += parseCommandCompleteRows(text)
+                        if self.isListen(text) { listens = true }
                         answered = true
                     }
                     case 69 => { if failure.isNone { failure = .some(self.refusal(payload)) } }
@@ -111,6 +113,7 @@ impl PostgresWire {
                         // 'Z' ReadyForQuery
                         if !answered && failure.isNone { return .err(.protocolError("ReadyForQuery before the end of a statement")) }
                         self.rememberStatus(payload)
+                        if listens && failure.isNone { failure = .some(pgNoListen) }
                         return .ok(if let error = failure { .refused(error) } else { .answer((total, hasRows)) })
                     }
                     // The same messages without a result as in `readQueryCycle`, and rows.

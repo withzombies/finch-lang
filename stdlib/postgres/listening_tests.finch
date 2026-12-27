@@ -1,0 +1,258 @@
+// A scripted server for `LISTEN`: what the pool sends, and what an ordinary connection refuses.
+
+import tasks
+
+// Carries out `LISTEN` and `UNLISTEN`, and answers everything else with one number.
+class PgTalker {
+    let network: connections.MemoryNetwork = connections.MemoryNetwork.create()
+    // The process that each login names. The statements run in process 7.
+    let process: Int = 7
+    let log: Mutex<[String]> = Mutex([])
+    let clients: Mutex<[connections.WireStream]> = Mutex([])
+}
+
+impl PgTalker {
+    func config() -> PostgresConfig {
+        PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
+            .withDialer(connections.WireDialer.memory(self.network))
+    }
+
+    func run(_ listener: connections.MemoryListener) {
+        withScope { scope in
+            while let stream = listener.accept().ok() {
+                self.clients.withLock { all in (all.appending(stream), ()) }
+                scope.spawn {
+                    _ = self.answer(stream)
+                    stream.close()
+                }
+            }
+        }
+    }
+
+    func answer(_ stream: connections.WireStream) -> Result<Void, sql.SqlError> {
+        // The first message has no tag. A size is followed by the rest.
+        let size = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
+        _ = stream.readExact(Int(size[2]) * 256 + Int(size[3]) - 4)
+        let key: [UInt8] = [0, 0, 0, UInt8(self.process), 1, 2, 3, 4]
+        _ = stream.writeAll(writeFramed(82, [0, 0, 0, 0]).appending(contentsOf: writeFramed(75, key)))
+        pgSendReady(stream, status: 73)
+        var status: UInt8 = 73
+        var parsed: [String] = []
+        while true {
+            let (tag, body) = readBackendMessage(stream)?
+            if tag == 80 { parsed = parsed.appending((readNullTermString(body, at: 1)?).0) }
+            if tag == 83 { _ = stream.writeAll(writeFramed(49, []).appending(contentsOf: writeFramed(50, [])).appending(contentsOf: writeFramed(110, []))) }
+            if tag != 81 && tag != 83 { continue }
+            let text = if tag == 81 {
+                (readNullTermString(body, at: 0)?).0
+            } else {
+                parsed.join("; ")
+            }
+            parsed = []
+            self.log.withLock { log in (log.appending(text), ()) }
+            for one in text.split(separator: "; ") {
+                let word = one.split(separator: " ").first ?? ""
+                match word {
+                    case "BEGIN" => { status = 84 }
+                    case "COMMIT" | "ROLLBACK" => { status = 73 }
+                    case "FAIL" => {
+                        pgSendError(stream, code: "42601", msg: "no")
+                        if status == 84 { status = 69 }
+                    }
+                    case "SELECT" => {
+                        pgSendRowDesc(stream, cols: [("n", PG_OID_INT4)])
+                        pgSendDataRow(stream, cells: [.some("7")])
+                    }
+                    case _ => {}
+                }
+                if word == "FAIL" { break }
+                if one.contains("secret") {
+                    pgSendError(stream, code: "42501", msg: "no\u{1B}t yours")
+                } else {
+                    pgSendCmdComplete(stream, word)
+                }
+            }
+            pgSendReady(stream, status: status)
+        }
+        return .ok(())
+    }
+
+    func notify(_ channel: String, _ text: [UInt8]) {
+        let body = f"\0\0\0\u{1}{channel}\0".utf8.toArray()
+            .appending(contentsOf: text)
+            .appending(0)
+        for client in self.clients.read() { _ = client.writeAll(writeFramed(65, body)) }
+    }
+}
+
+func withTalker(_ talker: PgTalker, _ body: ((PgTalker, PostgresPool) -> Void) & Send) {
+    talker.network.listen("pg:5432").use { listener in
+        withScope { scope in
+            scope.spawn { talker.run(listener) }
+            let pool = PostgresPool.create(talker.config(), maxConnections: 1)
+            body(talker, pool)
+            pool.close()
+            listener.close()
+        }
+    }
+}
+
+func isRefused(_ result: Result<Int, pubsub.PubSubError>) -> Bool { match result { case .err(.refused(_)) => true case _ => false } }
+
+func isUnsupported(_ result: Result<Int, pubsub.PubSubError>) -> Bool { match result { case .err(.unsupported(_)) => true case _ => false } }
+
+@Test
+func aPostgresPoolListensNextToItsConnections() {
+    withTalker(PgTalker()) { talker, pool in
+        let seen = pool.withMessages(from: "a \"b\"") { events in
+            var seen: [pubsub.Event] = []
+            for event in events {
+                seen = seen.appending(event?)
+                if seen.count == 1 {
+                    talker.notify("a \"b\"", "wren".utf8.toArray())
+                    talker.notify("other", "eel".utf8.toArray())
+                    talker.notify("a \"b\"", [255])
+                    talker.notify("a \"b\"", [])
+                }
+                if seen.count == 4 { break }
+            }
+            // The only place of the pool is free.
+            #expect(pool.query("SELECT 1", params: []).isOk && pool.openedCount() == 1)
+            return .ok(seen)
+        }
+        #expect(seen == .ok([.refresh(.started), .message("wren"), .refresh(.notText), .message("")]))
+        #expect(talker.log.read().prefix(2) == ["SELECT pg_backend_pid()", "LISTEN \"a \"\"b\"\"\""])
+    }
+}
+
+@Test
+func aRefusalOfPostgresIsForItsChannel() {
+    withTalker(PgTalker()) { _, pool in
+        let result = pool.withMessages(from: "birds") { events in
+            #expect(pool.withMessages(from: "secret") { _ in .ok(1) } == .err(.refused("server error: no\\x1Bt yours (SQLSTATE 42501)")))
+            for event in events { return event }
+            return .err(.closed)
+        }
+        #expect(result == .ok(.refresh(.started)))
+    }
+}
+
+@Test
+func aPoolerIsRefusedAndADirectAddressHelps() {
+    let direct = PgTalker()
+    withTalker(PgTalker(process: 8)) { _, pooled in
+        #expect(pooled.withMessages(from: "birds") { _ in .ok(1) } == .err(.unsupported(pgPooler)))
+        withTalker(direct) { direct, _ in
+            let pool = pooled.listening(with: direct.config())
+            #expect(pool.withMessages(from: "birds") { events in for event in events { return event }; return .err(.closed) } == .ok(.refresh(.started)))
+            #expect(pool.query("SELECT 1", params: []).isOk)
+            #expect(direct.log.read() == ["SELECT pg_backend_pid()", "LISTEN \"birds\""])
+        }
+    }
+}
+
+@Test
+func nobodyListensInsideATransaction() {
+    withTalker(PgTalker()) { talker, pool in
+        let result: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
+            let inside: [Result<Int, pubsub.PubSubError>] = [
+                tx.withMessages(from: "birds") { _ in .ok(1) }, pool.withMessages(from: "birds") { _ in .ok(1) }]
+            for one in inside { #expect(isUnsupported(one)) }
+            // The block does not own the pool.
+            tx.close()
+            return .ok(1)
+        }
+        #expect(result == .ok(1))
+        #expect(!talker.log.read().contains("LISTEN \"birds\""))
+        #expect(pool.withMessages(from: "birds") { _ in .ok(1) } == .ok(1))
+        pool.close()
+        #expect(pool.withMessages(from: "birds") { _ in .ok(1) } == .err(.closed))
+    }
+}
+
+@Test
+func channelNamesAndMessagesAreCheckedFirst() {
+    withTalker(PgTalker()) { talker, pool in
+        for name in ["", strings.repeatString("x", count: 64), strings.repeatString("é", count: 32), "a\u{0}b"] {
+            #expect(isRefused(pool.withMessages(from: name) { _ in .ok(1) }))
+            #expect(match notify(pool, channel: name, "m") { case .err(.syntax(_)) => true case _ => false })
+        }
+        for message in ["a\u{0}b", strings.repeatString("x", count: 8000)] {
+            #expect(match notify(pool, channel: "birds", message) { case .err(.syntax(_)) => true case _ => false })
+        }
+        #expect(talker.log.read().isEmpty)
+        #expect(notify(pool, channel: strings.repeatString("x", count: 63), strings.repeatString("x", count: 7999)) == .ok(()))
+        #expect(talker.log.read() == ["SELECT pg_notify($1, $2)"])
+    }
+}
+
+// Whichever call it takes, and however it is written.
+@Test
+func listenOnAnOrdinaryConnectionIsAnErrorAndIsUndone() {
+    let calls: [((PostgresConn) -> Result<Void, sql.SqlError>) & Send] = [
+        { db in db.execute("LISTEN birds").map { _ in () } },
+        { db in db.simpleQuery("LISTEN birds").map { _ in () } },
+        { db in db.query("LISTEN birds", params: []).map { _ in () } },
+        { db in db.executeEach("LISTEN birds", batch: [[]]).map { _ in () } },
+        { db in db.withRows("LISTEN birds", params: []) { _ in .ok(()) } },
+        { db in db.pinned { held in held.execute("LISTEN birds").map { _ in () } } },
+    ]
+    for call in calls {
+        withTalker(PgTalker()) { talker, _ in
+            let db = #require(PostgresConn.connect(talker.config()))
+            #expect(call(db) == .err(pgNoListen))
+            #expect(talker.log.read() == ["LISTEN birds", "UNLISTEN *"])
+            #expect(db.query("SELECT 1", params: []).isOk)
+            #expect(talker.log.read().count == 3)
+            db.close()
+        }
+    }
+    withTalker(PgTalker()) { talker, pool in
+        #expect(pool.execute("LISTEN birds").map { _ in () } == .err(pgNoListen))
+        #expect(pool.withRows("LISTEN birds", params: []) { _ in .ok(()) } == .err(pgNoListen))
+        #expect(pool.query("SELECT 1", params: []).isOk && pool.openedCount() == 1)
+        #expect(talker.log.read().filter { text in text == "UNLISTEN *" }.count == 2)
+    }
+}
+
+@Test
+func listenAmongOtherStatementsSaysWhatIsStored() {
+    withTalker(PgTalker()) { talker, _ in
+        let db = #require(PostgresConn.connect(talker.config()))
+        #expect(match db.simpleQuery("INSERT x; LISTEN birds") { case .err(.stored(_)) => true case _ => false })
+        // A failed transaction takes no statement, so `UNLISTEN` waits for its end.
+        let before = talker.log.read().count
+        #expect(db.simpleQuery("BEGIN; LISTEN birds; FAIL").isErr)
+        #expect(talker.log.read().slice(before + 1..<before + 3) == ["ROLLBACK", "UNLISTEN *"])
+        #expect(db.simpleQuery("INSERT listen").isOk)
+        db.close()
+    }
+}
+
+@Test
+func postgresMessagesAreFoundInEveryPiece() {
+    let sent = writeFramed(83, "a\0b\0".utf8.toArray())
+        .appending(contentsOf: writeFramed(65, "\0\0\0\u{1}birds\0wren\0".utf8.toArray()))
+        .appending(contentsOf: writeFramed(67, "LISTEN\0".utf8.toArray()))
+        .appending(contentsOf: writeFramed(90, [73]))
+    let want: [pubsub.Arrived] = [.other(9), .message(channel: "birds", text: .some("wren"), 29), .other(41), .answer(nil, 47)]
+    let server = PostgresServer(config: PgTalker().config())
+    for cut in 0..<sent.count {
+        let parse = server.messageParser()
+        var at = 0
+        var seen: [pubsub.Arrived] = []
+        for part in [sent.prefix(cut), sent] {
+            while at < part.count {
+                let one = parse(part, at)
+                if one == .incomplete { break }
+                seen = seen.appending(one)
+                at = match one { case let .message(_, _, end) => end case let .answer(_, end) | let .other(end) => end case _ => part.count }
+            }
+        }
+        #expect(seen == want)
+    }
+    for bad in [writeFramed(65, []), writeFramed(65, "\0\0\0\u{1}birds\0".utf8.toArray()), writeFramed(65, "\0\0\0\u{1}birds".utf8.toArray()),
+        [65, 0, 0, 0, 3], [65, 127, 0, 0, 0]] {
+        #expect(match server.messageParser()(bad, 0) { case .invalid(_) => true case _ => false })
+    }
+}
