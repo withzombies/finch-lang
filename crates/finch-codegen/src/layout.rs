@@ -8,7 +8,9 @@ use std::collections::HashMap;
 
 use cranelift_codegen::ir::types;
 use finch_abi::{ExistentialBox, MUTEX_VALUE_OFFSET, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE};
-use finch_mir::{ClassId, ClassKind, EnumId, MirModule, MirType, StructId};
+use finch_mir::{
+    ClassId, ClassKind, EnumId, MirModule, MirType, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG, StructId,
+};
 
 /// Round a known layout up to a power of two. Use `checked_align_up`
 /// when the offset or alignment can still be invalid.
@@ -99,6 +101,26 @@ impl EnumLayout {
     pub fn variant_by_tag(&self, tag: u32) -> Option<&EnumVariantLayout> {
         self.variants.iter().find(|v| v.tag == tag)
     }
+}
+
+/// Where an `Optional` keeps its tag and what `.some` holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionalLayout {
+    /// Byte offset of the `u32` tag.
+    pub tag_offset: usize,
+    /// The payload of `.some`, whose tag is [`OPT_SOME_TAG`].
+    pub some: FieldLayout,
+}
+
+/// Where a `Result` keeps its tag and what `.ok` and `.err` hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultLayout {
+    /// Byte offset of the `u32` tag.
+    pub tag_offset: usize,
+    /// The payload of `.ok`, whose tag is [`RES_OK_TAG`].
+    pub ok: FieldLayout,
+    /// The payload of `.err`, whose tag is [`RES_ERR_TAG`].
+    pub err: FieldLayout,
 }
 
 /// Concrete heap allocation layout for a reference-counted `class`.
@@ -341,6 +363,44 @@ impl LayoutCache {
             self.structs.insert(id, layout);
         }
         &self.structs[&id]
+    }
+
+    /// The layout of `ty` if lowering recorded it as an `Optional`. The names
+    /// and the number of the cases of another enum do not make it one.
+    pub fn optional_layout(&mut self, module: &MirModule, ty: &MirType) -> Option<OptionalLayout> {
+        let MirType::Enum(id) = ty else {
+            return None;
+        };
+        module.optional_payload(*id)?;
+        let tag_offset = self.enum_layout(module, *id).tag_offset;
+        let some = self.payload(module, *id, OPT_SOME_TAG)?;
+        Some(OptionalLayout { tag_offset, some })
+    }
+
+    /// The layout of `ty` if lowering recorded it as a `Result`.
+    pub fn result_layout(&mut self, module: &MirModule, ty: &MirType) -> Option<ResultLayout> {
+        let MirType::Enum(id) = ty else {
+            return None;
+        };
+        module.result_parts(*id)?;
+        Some(ResultLayout {
+            tag_offset: self.enum_layout(module, *id).tag_offset,
+            ok: self.payload(module, *id, RES_OK_TAG)?,
+            err: self.payload(module, *id, RES_ERR_TAG)?,
+        })
+    }
+
+    /// The one payload of the case with this tag.
+    fn payload(&mut self, module: &MirModule, id: EnumId, tag: u32) -> Option<FieldLayout> {
+        match self
+            .enum_layout(module, id)
+            .variant_by_tag(tag)?
+            .fields
+            .as_slice()
+        {
+            [payload] => Some(payload.clone()),
+            _ => None,
+        }
     }
 
     /// Computes and caches the layout of `EnumId`.

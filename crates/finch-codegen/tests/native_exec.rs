@@ -25,8 +25,8 @@ use finch_codegen::{
 };
 use finch_diagnostics::Span;
 use finch_mir::{
-    AggregateKind, BinaryOp, ClassKind, EnumVariantDef, FieldDef, FuncId, LocalId, MirBuilder,
-    MirCallee, MirConst, MirModule, MirType, Operand, Place, Rvalue, TraitId, UnaryOp,
+    AggregateKind, BinaryOp, ClassKind, EnumShape, EnumVariantDef, FieldDef, FuncId, LocalId,
+    MirBuilder, MirCallee, MirConst, MirModule, MirType, Operand, Place, Rvalue, TraitId, UnaryOp,
 };
 use tempfile::TempDir;
 
@@ -1516,6 +1516,7 @@ fn native_enum_discriminant_and_struct_sret() {
         false,
         Span::DUMMY,
     );
+    m.set_enum_shape(opt_id, EnumShape::Optional);
 
     // make_some(v: Int) -> Optional<Int> (Direct with sret!)
     let mut b_make = MirBuilder::new_function(
@@ -1918,6 +1919,7 @@ fn native_weak_is_unique_box_existential_and_multi_way_switch() {
         false,
         Span::DUMMY,
     );
+    m.set_enum_shape(opt_item, EnumShape::Optional);
     let holder_cid = m.add_class(
         "WeakHolder",
         vec![FieldDef::weak("ref_item", MirType::Enum(opt_item))],
@@ -2145,6 +2147,7 @@ fn native_alloc_class_initializes_optional_weak_var_from_some() {
         false,
         Span::DUMMY,
     );
+    m.set_enum_shape(opt_target, EnumShape::Optional);
     let holder_cid = m.add_class(
         "Holder",
         vec![FieldDef::weak("weak_ref", MirType::Enum(opt_target))],

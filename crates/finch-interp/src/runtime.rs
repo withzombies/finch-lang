@@ -510,7 +510,7 @@ fn optional(heap: &Heap<'_>, dest: Option<&MirType>, value: Option<Value>) -> Ev
         // releases any owned allocation just as it would for the enum.
         return Ok(value.unwrap_or(Value::Void));
     };
-    heap.variant(ty, u32::from(value.is_some()), value.into_iter().collect())
+    heap.optional(ty, value)
 }
 
 /// Native code gives its claim on the first operand to an operation that may

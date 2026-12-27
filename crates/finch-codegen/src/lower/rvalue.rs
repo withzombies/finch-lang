@@ -8,7 +8,10 @@ use cranelift_codegen::ir::{InstBuilder, MemFlagsData, TrapCode, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, ObjHeader, symbols};
 use finch_diagnostics::Span;
-use finch_mir::{AggregateKind, BinaryOp, MirConst, MirType, Operand, Place, Rvalue, UnaryOp};
+use finch_mir::{
+    AggregateKind, BinaryOp, MirConst, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand, Place, Rvalue,
+    UnaryOp,
+};
 
 use crate::error::CodegenError;
 use crate::layout::{ClassLayout, FieldLayout, PTR_CLIF_TYPE, PTR_SIZE};
@@ -215,23 +218,20 @@ pub fn lower_assign_rvalue(
             let slot = fl.place_addr(fb, place, span)?;
             let object = fl.runtime_value(fb, symbols::RT_WEAK_LOAD, &[slot])?;
             // The result is a handle that may be null or an optional class.
-            let Some(MirType::Enum(id)) = fl.cg.mir.place_ty(fl.mir_fn, dest) else {
+            let Some(ty @ MirType::Enum(_)) = fl.cg.mir.place_ty(fl.mir_fn, dest) else {
                 return fl.write_place(fb, dest, LoweredValue::Scalar(object), span);
             };
-            let layout = fl.cg.layouts.enum_layout(fl.cg.mir, id).clone();
+            let Some(optional) = fl.cg.layouts.optional_layout(fl.cg.mir, &ty) else {
+                let message = format!("weak load into {ty:?}, which is not an optional");
+                return Err(fl.invalid(message, span));
+            };
             let addr = fl.place_addr(fb, dest, span)?;
-            let case = |fields| layout.variants.iter().find(|v| v.fields.len() == fields);
-            let some = case(1);
             let present = fb.ins().icmp_imm_s(IntCC::NotEqual, object, 0);
-            let some_tag = some.map_or(1, |v| i64::from(v.tag));
-            let some_tag = fb.ins().iconst(types::I32, some_tag);
-            let none_tag = case(0).map_or(0, |v| i64::from(v.tag));
-            let none_tag = fb.ins().iconst(types::I32, none_tag);
+            let some_tag = fb.ins().iconst(types::I32, i64::from(OPT_SOME_TAG));
+            let none_tag = fb.ins().iconst(types::I32, i64::from(OPT_NONE_TAG));
             let tag = fb.ins().select(present, some_tag, none_tag);
-            store(fb, tag, addr, layout.tag_offset);
-            if let Some(some) = some {
-                store(fb, object, addr, some.fields[0].offset);
-            }
+            store(fb, tag, addr, optional.tag_offset);
+            store(fb, object, addr, optional.some.offset);
             Ok(())
         }
     }

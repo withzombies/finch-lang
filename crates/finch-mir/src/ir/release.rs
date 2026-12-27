@@ -123,15 +123,10 @@ impl VisibleReleases {
 fn class_of(module: &MirModule, ty: &MirType) -> Option<ClassId> {
     match ty {
         MirType::Class(id) => Some(*id),
-        MirType::Enum(id) => module
-            .enum_def(*id)?
-            .variants
-            .iter()
-            .flat_map(|variant| &variant.fields)
-            .find_map(|field| match field {
-                MirType::Class(id) => Some(*id),
-                _ => None,
-            }),
+        MirType::Enum(id) => match module.optional_payload(*id)? {
+            MirType::Class(id) => Some(*id),
+            _ => None,
+        },
         _ => None,
     }
 }

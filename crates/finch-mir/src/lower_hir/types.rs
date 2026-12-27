@@ -7,20 +7,17 @@ use finch_diagnostics::Span;
 use finch_sema::{DefId, HirField, IntKind, Ty, TypeFacts, TypeParamId, WellKnown};
 
 use crate::ir::{
-    ClassId, ClassKind, EnumId, EnumVariantDef, FieldDef, MirConst, MirType, OpaqueId, Operand,
-    StructId, TraitId,
+    ClassId, ClassKind, EnumId, EnumShape, EnumVariantDef, FieldDef, MirConst, MirType, OpaqueId,
+    Operand, StructId, TraitId,
 };
 
 use super::{LowerCtx, codec_errors};
 
 /// Canonical discriminant tags for built-in enums.
-pub const OPT_NONE_TAG: u32 = 0;
-pub const OPT_SOME_TAG: u32 = 1;
-pub const RES_OK_TAG: u32 = 0;
-pub const RES_ERR_TAG: u32 = 1;
-pub const ORDER_LESS_TAG: u32 = 0;
-pub const ORDER_EQUAL_TAG: u32 = 1;
-pub const ORDER_GREATER_TAG: u32 = 2;
+pub use crate::ir::{
+    OPT_NONE_TAG, OPT_SOME_TAG, ORDER_EQUAL_TAG, ORDER_GREATER_TAG, ORDER_LESS_TAG, RES_ERR_TAG,
+    RES_OK_TAG,
+};
 
 /// Converts a `finch_sema::IntKind` to its concrete `MirType::Int`.
 pub const fn int_kind_to_mir(kind: IntKind) -> MirType {
@@ -534,6 +531,7 @@ impl<'pkg> LowerCtx<'pkg> {
             ty.reaches_cycle(&self.module),
             Span::DUMMY,
         );
+        self.module.set_enum_shape(id, EnumShape::Optional);
         self.optional_mir.insert(ty.clone(), id);
         id
     }
@@ -653,6 +651,12 @@ impl<'pkg> LowerCtx<'pkg> {
             facts.reaches_cycle,
             span,
         );
+        let shape = match WellKnown::from_def_id(def) {
+            Some(WellKnown::Optional) => EnumShape::Optional,
+            Some(WellKnown::Result) => EnumShape::Result,
+            _ => EnumShape::Other,
+        };
+        self.module.set_enum_shape(eid, shape);
         // A payload can refer back to this specialization through a collection.
         let arity = key.1.len();
         self.enum_cache.insert(key, eid);
@@ -870,6 +874,9 @@ impl<'pkg> LowerCtx<'pkg> {
         );
         self.module.opaques[oid.index()].rust_descriptor = rust_descriptor.cloned();
         self.module.opaques[oid.index()].is_storage = def == WellKnown::Atomic.def_id();
+        if def == WellKnown::Scope.def_id() {
+            self.module.scope_handle = Some(oid);
+        }
         self.opaque_cache.insert(key, oid);
         oid
     }

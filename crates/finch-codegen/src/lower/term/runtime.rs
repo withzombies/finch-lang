@@ -10,7 +10,10 @@ use cranelift_frontend::FunctionBuilder;
 use finch_abi::BufferHeader;
 use finch_abi::status::{CHECKED_CALL_CANCELLED, CHECKED_CALL_OK, CODEC_PARSE_DUPLICATE_KEY};
 use finch_abi::symbols::*;
-use finch_mir::{FuncId, MirConst, MirModule, MirType, Operand};
+use finch_mir::{
+    FuncId, MirConst, MirModule, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand, RES_ERR_TAG,
+    RES_OK_TAG,
+};
 
 use super::{Call, boundary, callbacks, dispatch_status, service, tasks, unless_cancelled};
 use crate::error::CodegenError;
@@ -625,10 +628,9 @@ fn valid_factory(module: &MirModule, call: &Call<'_>) -> bool {
     let MirType::Enum(id) = **item else {
         return false;
     };
-    let some = module.enum_def(id).and_then(|def| def.variants.get(1));
     open.len() == 1
         && step.as_slice() == std::slice::from_ref(&**cursor)
-        && some.is_some_and(|some| some.fields.first() == Some(&**expected))
+        && module.optional_payload(id) == Some(&**expected)
 }
 
 /// The value that the runtime writes: the result itself or what `.some` or
@@ -637,20 +639,15 @@ struct Target(Option<TypeLayout>);
 
 impl Target {
     fn of(fl: &mut FuncLowering<'_, '_, '_>, reply: Reply, call: &Call<'_>) -> Self {
-        let tag = match reply {
-            Reply::Optional | Reply::Next => 1,
-            Reply::Checked(_) => 0,
+        let (layouts, mir) = (&mut fl.cg.layouts, fl.cg.mir);
+        let field = match reply {
+            Reply::Optional | Reply::Next => layouts.optional_layout(mir, &call.ty).map(|o| o.some),
+            Reply::Checked(_) => layouts.result_layout(mir, &call.ty).map(|r| r.ok),
             Reply::Value | Reply::Filled | Reply::Status => {
                 return Self(Some(call.layout.clone()));
             }
         };
-        let MirType::Enum(id) = call.ty else {
-            return Self(None);
-        };
-        let layout = fl.cg.layouts.enum_layout(fl.cg.mir, id);
-        let field = layout.variant_by_tag(tag).and_then(|v| v.fields.first());
-        let ty = field.map(|field| field.ty.clone());
-        Self(ty.map(|ty| fl.type_layout(&ty)))
+        Self(field.map(|field| fl.type_layout(&field.ty)))
     }
 
     /// Memory for the value. The first word is zero, because the runtime
@@ -698,17 +695,17 @@ fn write_optional(
     found: Value,
     payload: Value,
 ) -> Result<(), CodegenError> {
-    let (MirType::Enum(id), Some(value)) = (&call.ty, &target.0) else {
+    let optional = fl.cg.layouts.optional_layout(fl.cg.mir, &call.ty);
+    let (Some(optional), Some(value)) = (optional, &target.0) else {
         let message = format!("expected an optional destination, got {:?}", call.ty);
         return Err(fl.invalid(message, call.span));
     };
-    let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
-    let (tag_offset, payload_offset) = (layout.tag_offset, layout.payload_offset);
     let result = fl.call_result_word_slot(fb, &call.layout);
-    // The tags are 0 for `nil` and 1 for `.some`.
+    // What the runtime found is the tag: 0 for `nil` and 1 for `.some`.
+    const _: () = assert!(OPT_NONE_TAG == 0 && OPT_SOME_TAG == 1);
     let tag = fb.ins().uextend(types::I32, found);
-    store(fb, tag, result, tag_offset);
-    let item = fb.ins().iadd_imm_s(result, payload_offset as i64);
+    store(fb, tag, result, optional.tag_offset);
+    let item = fb.ins().iadd_imm_s(result, optional.some.offset as i64);
     emit_memcpy(fb, item, payload, value.size, value.align);
     call.finish_from(fl, fb, result)
 }
@@ -735,8 +732,11 @@ fn write_checked(
     let MirType::Enum(id) = call.ty else {
         return call.finish(fl, fb, LoweredValue::ZeroSized);
     };
+    let Some(parts) = fl.cg.layouts.result_layout(fl.cg.mir, &call.ty) else {
+        let message = format!("expected a Result destination, got {:?}", call.ty);
+        return Err(fl.invalid(message, call.span));
+    };
     let layout = fl.cg.layouts.enum_layout(fl.cg.mir, id).clone();
-    let field = |tag| layout.variant_by_tag(tag).and_then(|v| v.fields.first());
     let result = fl.call_result_zeroed_slot(fb, call.layout.size);
     let payload = fb.ins().iadd_imm_s(result, layout.payload_offset as i64);
 
@@ -746,14 +746,22 @@ fn write_checked(
     fb.ins().brif(succeeded, ok, &[], err, &[]);
 
     fb.switch_to_block(ok);
-    if let (Some(out), Some(value)) = (out, field(0)) {
-        emit_memcpy(fb, payload, out, value.size, value.align);
+    // The zeroed slot already holds the tag of `.ok`.
+    const _: () = assert!(RES_OK_TAG == 0);
+    if let Some(out) = out {
+        emit_memcpy(fb, payload, out, parts.ok.size, parts.ok.align);
     }
     fb.ins().jump(write, &[]);
 
     fb.switch_to_block(err);
-    store_const(fb, types::I32, 1, result, layout.tag_offset);
-    if let (Some(message), Some(MirType::Enum(error))) = (message, field(1).map(|f| &f.ty)) {
+    store_const(
+        fb,
+        types::I32,
+        i64::from(RES_ERR_TAG),
+        result,
+        layout.tag_offset,
+    );
+    if let (Some(message), MirType::Enum(error)) = (message, &parts.err.ty) {
         let case = |names: &[&str]| {
             let cases = &fl.cg.mir.enum_def(*error)?.variants;
             let case = cases.iter().find(|v| names.contains(&v.name.as_str()))?;

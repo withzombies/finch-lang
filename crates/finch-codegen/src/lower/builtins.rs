@@ -76,32 +76,29 @@ fn slots(
             }
             return Some(());
         }
-        (Type::Optional(inner) | Type::Fallible(inner), MirType::Enum(id)) => {
-            let def = fl.cg.mir.enum_def(*id)?;
-            let [first, second] = def.variants.as_slice() else {
-                return None;
-            };
-            let optional = matches!(expected, Type::Optional(_));
-            if (first.tag, second.tag) != (0, 1)
-                || if optional {
-                    first.name != "none" || second.name != "some" || !first.fields.is_empty()
-                } else {
-                    first.name != "ok" || second.name != "err" || second.fields != [MirType::i64()]
-                }
-            {
-                return None;
-            }
-            let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
+        (Type::Optional(inner), MirType::Enum(_)) => {
+            let layout = fl.cg.layouts.optional_layout(fl.cg.mir, actual)?;
+            let tag = offset + layout.tag_offset;
             result.push(Slot {
-                offset: offset + layout.tag_offset,
+                offset: tag,
                 tag: true,
             });
-            let payload = layout.variant_by_tag(u32::from(optional))?;
-            let [field] = payload.fields.as_slice() else {
+            let some = layout.some;
+            return slots(fl, *inner, &some.ty, offset + some.offset, result);
+        }
+        (Type::Fallible(inner), MirType::Enum(_)) => {
+            let layout = fl.cg.layouts.result_layout(fl.cg.mir, actual)?;
+            // The runtime reports a failure as a code.
+            if layout.err.ty != MirType::i64() {
                 return None;
-            };
-            let (ty, at) = (field.ty.clone(), offset + field.offset);
-            return slots(fl, *inner, &ty, at, result);
+            }
+            let tag = offset + layout.tag_offset;
+            result.push(Slot {
+                offset: tag,
+                tag: true,
+            });
+            let ok = layout.ok;
+            return slots(fl, *inner, &ok.ty, offset + ok.offset, result);
         }
         _ => return None,
     }

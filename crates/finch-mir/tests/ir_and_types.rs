@@ -1,8 +1,8 @@
 use finch_abi::TypeFlags;
 use finch_diagnostics::Span;
 use finch_mir::{
-    BinaryOp, ClassKind, EnumVariantDef, FieldDef, FuncId, LocalId, MirFunction, MirModule,
-    MirType, Place, TraitId,
+    BinaryOp, ClassKind, EnumShape, EnumVariantDef, FieldDef, FuncId, LocalId, MirFunction,
+    MirModule, MirType, Place, TraitId,
 };
 
 #[test]
@@ -84,6 +84,7 @@ fn mir_type_ownership_queries_cover_all_variants() {
         false,
         Span::DUMMY,
     );
+    m.set_enum_shape(result_str_id, EnumShape::Result);
 
     // Opaque Send ARC handle (e.g. Socket)
     let socket_id = m.add_opaque("Socket", true, true, false, false, true);
@@ -257,6 +258,7 @@ fn place_projection_types_and_weak_detection() {
         false,
         Span::DUMMY,
     );
+    m.set_enum_shape(opt_screen_id, EnumShape::Optional);
     let token_id = m.add_class(
         "Token",
         vec![FieldDef::weak("screen", MirType::Enum(opt_screen_id))],
@@ -318,5 +320,83 @@ fn binary_op_distinguishes_checked_and_wrapping_arithmetic() {
     ] {
         assert!(op.is_comparison());
         assert!(!op.is_checked());
+    }
+}
+
+/// Lowering knows `Optional` and `Result` by their declarations. An enum with
+/// the same case names stays an enum of its own.
+#[test]
+fn lowering_records_optional_result_and_the_scope_handle_by_identity() {
+    let source = r#"
+enum Maybe { case none; case some(Int) }
+enum Outcome { case ok(Int); case err(String) }
+func maybe(_ n: Int) -> Maybe { if n > 0 { return .some(n) }; return .none }
+func outcome(_ n: Int) -> Outcome { if n > 0 { return .ok(n) }; return .err("low") }
+func optional(_ n: Int) -> Int? { if n > 0 { return .some(n) }; return nil }
+func result(_ n: Int) -> Result<Int, String> { if n > 0 { return .ok(n) }; return .err("low") }
+func main() {
+    let total: Int = withScope { scope in
+        scope.spawn { print(1) }
+        return 2
+    }
+    if case .some(let n) = maybe(total) { print(n) }
+    if case .ok(let n) = outcome(total) { print(n) }
+    if let n = optional(total) { print(n) }
+    if case .ok(let n) = result(total) { print(n) }
+}
+"#;
+    let sema = finch_sema::check_source("test.finch", source);
+    assert!(sema.is_ok(), "{:?}", sema.diagnostics.diagnostics());
+    let module = finch_mir::lower_typed_package(&sema.package, &finch_mir::LowerOptions::default())
+        .unwrap_or_else(|bag| panic!("lowering failed: {:?}", bag.diagnostics()))
+        .into_module();
+
+    let named = |name: &str| {
+        let found = module.enums.iter().find(|def| def.name == name);
+        found.unwrap_or_else(|| panic!("no enum {name}"))
+    };
+    let int = MirType::i64();
+    for (name, shape, optional, result) in [
+        ("Maybe", EnumShape::Other, None, None),
+        ("Outcome", EnumShape::Other, None, None),
+        ("Optional<Int>", EnumShape::Optional, Some(&int), None),
+        (
+            "Result<Int, String>",
+            EnumShape::Result,
+            None,
+            Some((&int, &MirType::String)),
+        ),
+    ] {
+        let def = named(name);
+        assert_eq!(def.shape, shape, "{name}");
+        assert_eq!(module.optional_payload(def.id), optional, "{name}");
+        assert_eq!(module.result_parts(def.id), result, "{name}");
+    }
+
+    let scope = module.scope_handle.and_then(|id| module.opaque_def(id));
+    assert_eq!(scope.map(|def| def.name.as_str()), Some("Scope"));
+}
+
+/// The shape alone does not make a payload: the cases must fit it too.
+#[test]
+fn a_shape_whose_cases_do_not_fit_has_no_payload() {
+    let mut m = MirModule::new("shapes");
+    let two = vec![MirType::i64(), MirType::i64()];
+    let wide = m.add_enum(
+        "Wide",
+        vec![
+            EnumVariantDef::new(0, "none", vec![]),
+            EnumVariantDef::new(1, "some", two),
+        ],
+        true,
+        false,
+        false,
+        Span::DUMMY,
+    );
+    assert_eq!(m.enums[wide.index()].shape, EnumShape::Other);
+    for shape in [EnumShape::Optional, EnumShape::Result] {
+        m.set_enum_shape(wide, shape);
+        assert_eq!(m.optional_payload(wide), None);
+        assert_eq!(m.result_parts(wide), None);
     }
 }

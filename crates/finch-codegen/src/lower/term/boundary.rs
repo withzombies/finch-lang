@@ -13,18 +13,19 @@ use finch_abi::{
     symbols,
 };
 use finch_diagnostics::Span;
-use finch_mir::{ClosureAbi, MirType};
+use finch_mir::{ClosureAbi, MirType, RES_ERR_TAG, RES_OK_TAG};
 
 use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr, stack_outcome};
 use crate::abi::outcome_layout;
 use crate::error::CodegenError;
-use crate::layout::{FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE};
+use crate::layout::{FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, ResultLayout};
 use crate::lower::emit::{load, load_ptr, store, store_const};
 use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
 use crate::lower::stmt::RELEASE;
 
-/// Resolve case names from the semantic enum and offsets from its concrete
-/// layout. A missing or malformed case cannot safely be written by codegen.
+/// Resolve a case of the error of a boundary by its name in the semantic enum
+/// and its offsets from the concrete layout. A missing or malformed case
+/// cannot safely be written by codegen.
 fn case<const N: usize>(
     fl: &mut FuncLowering<'_, '_, '_>,
     ty: &MirType,
@@ -51,6 +52,16 @@ fn case<const N: usize>(
         let message = format!("expected case .{name} with {N} fields in task boundary {ty:?}");
         fl.invalid(message, span)
     })
+}
+
+/// The layout of a `Result` at a task boundary.
+fn result(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    ty: &MirType,
+    span: Span,
+) -> Result<ResultLayout, CodegenError> {
+    let found = fl.cg.layouts.result_layout(fl.cg.mir, ty);
+    found.ok_or_else(|| fl.invalid(format!("expected a Result in task boundary {ty:?}"), span))
 }
 
 pub(super) fn store_tag(fb: &mut FunctionBuilder<'_>, slot: Value, tag: u32) {
@@ -162,10 +173,16 @@ pub(super) fn lower(
     }
     let timeout = name == symbols::RT_SCOPE_WITH_TIMEOUT;
     let local_case = if timeout { "expired" } else { "cancelled" };
-    let (inner_ok, [success]) = case(fl, ret, "ok", span)?;
-    let (inner_err, [failure]) = case(fl, ret, "err", span)?;
-    let (outer_ok, [value]) = case(fl, &call.ty, "ok", span)?;
-    let (outer_err, [wrapper]) = case(fl, &call.ty, "err", span)?;
+    let ResultLayout {
+        ok: success,
+        err: failure,
+        ..
+    } = result(fl, ret, span)?;
+    let ResultLayout {
+        ok: value,
+        err: wrapper,
+        ..
+    } = result(fl, &call.ty, span)?;
     let (local, []) = case(fl, &wrapper.ty, local_case, span)?;
     let (operation, [error]) = case(fl, &wrapper.ty, "operation", span)?;
     if value.ty != success.ty || failure.ty != error.ty {
@@ -201,7 +218,7 @@ pub(super) fn lower(
     fb.ins().brif(ancestor, cancel, &[], local_error, &[]);
 
     fb.switch_to_block(local_error);
-    store_tag(fb, result, outer_err);
+    store_tag(fb, result, RES_ERR_TAG);
     store_tag(fb, wrapped, local);
     fb.ins().jump(write, &[]);
 
@@ -223,12 +240,12 @@ pub(super) fn lower(
     fb.switch_to_block(inspect);
     let tag = load(fb, types::I32, payload, 0);
     let mut select = Switch::new();
-    select.set_entry(u128::from(inner_ok), success_case);
-    select.set_entry(u128::from(inner_err), failure_case);
+    select.set_entry(u128::from(RES_OK_TAG), success_case);
+    select.set_entry(u128::from(RES_ERR_TAG), failure_case);
     select.emit(fb, tag, trap);
 
     fb.switch_to_block(success_case);
-    store_tag(fb, result, outer_ok);
+    store_tag(fb, result, RES_OK_TAG);
     let src = fb.ins().iadd_imm_s(payload, success.offset as i64);
     let dst = fb.ins().iadd_imm_s(result, value.offset as i64);
     emit_memcpy(fb, dst, src, success.size, success.align);
@@ -238,7 +255,7 @@ pub(super) fn lower(
     let src = fb.ins().iadd_imm_s(payload, failure.offset as i64);
     fb.ins().jump(operation_case, &[src.into()]);
     fb.switch_to_block(operation_case);
-    store_tag(fb, result, outer_err);
+    store_tag(fb, result, RES_ERR_TAG);
     store_tag(fb, wrapped, operation);
     let src = fb.block_params(operation_case)[0];
     let dst = fb.ins().iadd_imm_s(wrapped, error.offset as i64);

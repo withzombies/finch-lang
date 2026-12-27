@@ -1,9 +1,9 @@
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_mir::{
-    AggregateKind, BinaryOp, ClassKind, EnumVariantDef, FieldDef, FuncId, HandoffArg, HandoffMeta,
-    HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue,
-    format_function, run_arc_elaboration, run_cursor_sroa, run_function_pipeline,
+    AggregateKind, BinaryOp, ClassKind, EnumShape, EnumVariantDef, FieldDef, FuncId, HandoffArg,
+    HandoffMeta, HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place,
+    Rvalue, format_function, run_arc_elaboration, run_cursor_sroa, run_function_pipeline,
     run_handoff_lowering, run_module_pipeline, verify_function, verify_module,
 };
 
@@ -824,6 +824,7 @@ fn arc_elaborate_enforces_strict_replacement_ordering_for_screen_token_example()
         false,
         Span::DUMMY,
     );
+    m.set_enum_shape(opt_token_eid, EnumShape::Optional);
     let state_sid = m.add_struct(
         "ScreenState",
         vec![

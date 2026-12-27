@@ -14,7 +14,7 @@
 use finch_abi::symbols;
 use finch_diagnostics::{DiagnosticBag, Span};
 use finch_mir::{
-    AggregateKind, ClassKind, EnumVariantDef, FieldDef, FuncId, HandoffArg, HandoffMeta,
+    AggregateKind, ClassKind, EnumShape, EnumVariantDef, FieldDef, FuncId, HandoffArg, HandoffMeta,
     HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue,
     ScopeId, VerifyErrorKind, verify_function, verify_function_diagnostics, verify_module,
 };
@@ -525,6 +525,7 @@ fn reject_displaced_rc_dec_before_destination_write_completes() {
         false,
         Span::DUMMY,
     );
+    m.set_enum_shape(opt_tok, EnumShape::Optional);
     let state_sid = m.add_struct(
         "ScreenState",
         vec![

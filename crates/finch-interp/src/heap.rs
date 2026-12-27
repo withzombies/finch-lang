@@ -7,7 +7,8 @@ mod keys;
 pub(crate) use keys::{Lookup, LookupStep, Probe};
 
 use finch_mir::{
-    ClassId, ClassKind, FuncId, MirModule, MirType, OpaqueId, WitnessTableId, format_type,
+    ClassId, ClassKind, FuncId, MirModule, MirType, OPT_NONE_TAG, OPT_SOME_TAG, OpaqueId,
+    WitnessTableId, format_type,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -266,12 +267,15 @@ impl<'m> Heap<'m> {
     }
 
     pub fn downgrade(&self, value: &Value) -> Eval<Value> {
-        let Value::Enum(_, tag, fields) = value else {
+        let Value::Enum(id, tag, fields) = value else {
             return Err(invalid("expected optional reference"));
         };
-        match (tag, fields.as_slice()) {
-            (0, []) => Ok(Value::Weak(None)),
-            (1, [Value::Ref(id)]) if matches!(self.data(*id)?, Data::Class(..)) => {
+        if self.module.optional_payload(*id).is_none() {
+            return Err(invalid("expected optional reference"));
+        }
+        match (*tag, fields.as_slice()) {
+            (OPT_NONE_TAG, []) => Ok(Value::Weak(None)),
+            (OPT_SOME_TAG, [Value::Ref(id)]) if matches!(self.data(*id)?, Data::Class(..)) => {
                 Ok(Value::Weak(Some(*id)))
             }
             _ => Err(invalid("invalid weak reference payload")),
@@ -491,10 +495,7 @@ impl<'m> Heap<'m> {
             | (T::Bool, V::Bool(_))
             | (T::Float64, V::Float(_))
             | (T::RawPtr, V::Null | V::Bytes(_) | V::Scope(_) | V::Function(_)) => true,
-            (T::OpaqueHandle(handle), V::Scope(_)) => self
-                .module
-                .opaque_def(*handle)
-                .is_some_and(|d| d.name == "Scope"),
+            (T::OpaqueHandle(handle), V::Scope(_)) => self.module.scope_handle == Some(*handle),
             (T::Int { bits, signed }, V::Int(i)) => *bits == i.bits && *signed == i.signed,
             (T::Tuple(types), V::Tuple(fields)) => {
                 self.expect_fields(types, fields)?;
@@ -576,5 +577,15 @@ impl<'m> Heap<'m> {
             .ok_or_else(|| invalid(format!("invalid variant #{tag} of {id}")))?;
         self.expect_fields(&variant.fields, &fields)?;
         Ok(Value::Enum(*id, tag, fields))
+    }
+
+    /// `.some(value)` or `nil` of the optional type `ty`.
+    pub fn optional(&self, ty: &MirType, value: Option<Value>) -> Eval<Value> {
+        let tag = if value.is_some() {
+            OPT_SOME_TAG
+        } else {
+            OPT_NONE_TAG
+        };
+        self.variant(ty, tag, value.into_iter().collect())
     }
 }

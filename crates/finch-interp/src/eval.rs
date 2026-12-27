@@ -142,7 +142,7 @@ impl<'m> Heap<'m> {
                 let ty = frame.ty(self, p)?;
                 let weak = frame.read(self, p)?.clone();
                 let strong = self.upgrade(&weak)?;
-                self.variant(&ty, strong.is_some().into(), strong.into_iter().collect())
+                self.optional(&ty, strong)
             }
         }
     }

@@ -135,6 +135,30 @@ impl EnumVariantDef {
     }
 }
 
+/// The tags of the cases of the enums that the compiler itself reads and
+/// writes. They follow the order of the declarations in the prelude.
+pub const OPT_NONE_TAG: u32 = 0;
+pub const OPT_SOME_TAG: u32 = 1;
+pub const RES_OK_TAG: u32 = 0;
+pub const RES_ERR_TAG: u32 = 1;
+pub const ORDER_LESS_TAG: u32 = 0;
+pub const ORDER_EQUAL_TAG: u32 = 1;
+pub const ORDER_GREATER_TAG: u32 = 2;
+
+/// Whether an enum is the `Optional` or the `Result` of the prelude. Lowering
+/// records it by the identity of the declaration, so that a later stage does
+/// not judge by the names or the number of the cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnumShape {
+    /// `.none` with [`OPT_NONE_TAG`] and `.some(T)` with [`OPT_SOME_TAG`].
+    Optional,
+    /// `.ok(T)` with [`RES_OK_TAG`] and `.err(E)` with [`RES_ERR_TAG`].
+    Result,
+    /// Any other enum.
+    #[default]
+    Other,
+}
+
 /// Concrete monomorphized tagged `enum` layout definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDef {
@@ -144,6 +168,8 @@ pub struct EnumDef {
     pub name: String,
     /// Variants ordered by declaration/tag. Empty for `Never`.
     pub variants: Vec<EnumVariantDef>,
+    /// Whether this is an `Optional`, a `Result` or another enum.
+    pub shape: EnumShape,
     /// Whether all payloads conform to `Send`.
     pub is_send: bool,
     /// Always `false` for value-semantics enums unless explicitly marked.
@@ -163,6 +189,32 @@ impl EnumDef {
     /// Looks up a variant by discriminant tag.
     pub fn variant_by_tag(&self, tag: u32) -> Option<&EnumVariantDef> {
         self.variants.iter().find(|v| v.tag == tag)
+    }
+
+    /// The one payload of the case with this tag.
+    fn payload(&self, tag: u32) -> Option<&MirType> {
+        match self.variant_by_tag(tag)?.fields.as_slice() {
+            [payload] => Some(payload),
+            _ => None,
+        }
+    }
+
+    /// What `.some` holds, if this is an `Optional`.
+    pub fn optional_payload(&self) -> Option<&MirType> {
+        let none = self.variant_by_tag(OPT_NONE_TAG)?;
+        if self.shape != EnumShape::Optional || self.variants.len() != 2 || !none.fields.is_empty()
+        {
+            return None;
+        }
+        self.payload(OPT_SOME_TAG)
+    }
+
+    /// What `.ok` and `.err` hold, if this is a `Result`.
+    pub fn result_parts(&self) -> Option<(&MirType, &MirType)> {
+        if self.shape != EnumShape::Result || self.variants.len() != 2 {
+            return None;
+        }
+        Some((self.payload(RES_OK_TAG)?, self.payload(RES_ERR_TAG)?))
     }
 
     /// Computes [`TypeFlags`] for descriptor emission.

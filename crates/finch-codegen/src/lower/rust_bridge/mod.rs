@@ -150,26 +150,18 @@ fn leaf_type(fl: &mut FuncLowering<'_, '_, '_>, ty: &MirType) -> Result<Type, Co
     Err(invalid(ty))
 }
 
-/// Return the layout and whether the enum represents Optional (as opposed
-/// to Result). The only empty variant is Optional.none.
+/// Return the layout and whether the enum is an `Optional` (as opposed to a
+/// `Result`). Lowering recorded which of the two it is. No other enum crosses.
 fn tagged_layout(
     fl: &mut FuncLowering<'_, '_, '_>,
     ty: &MirType,
 ) -> Result<(EnumLayout, bool), CodegenError> {
-    let MirType::Enum(id) = ty else {
-        return Err(invalid(ty));
-    };
-    let def = fl.cg.mir.enum_def(*id).ok_or_else(|| invalid(ty))?;
-    let [first, second] = def.variants.as_slice() else {
-        return Err(invalid(ty));
-    };
-    let optional = match (first.name.as_str(), second.name.as_str()) {
-        ("none", "some") if first.fields.is_empty() => true,
-        ("ok", "err") if first.fields.len() == 1 => false,
-        _ => return Err(invalid(ty)),
-    };
-    if (first.tag, second.tag) != (0, 1) || second.fields.len() != 1 {
-        return Err(invalid(ty));
+    let (layouts, mir) = (&mut fl.cg.layouts, fl.cg.mir);
+    let optional = layouts.optional_layout(mir, ty).is_some();
+    match ty {
+        MirType::Enum(id) if optional || layouts.result_layout(mir, ty).is_some() => {
+            Ok((layouts.enum_layout(mir, *id).clone(), optional))
+        }
+        _ => Err(invalid(ty)),
     }
-    Ok((fl.cg.layouts.enum_layout(fl.cg.mir, *id).clone(), optional))
 }

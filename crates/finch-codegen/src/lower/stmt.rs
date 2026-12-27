@@ -6,7 +6,7 @@ use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_mir::{MirType, Operand, Place, Statement, StatementKind};
+use finch_mir::{OPT_SOME_TAG, Operand, Place, Statement, StatementKind};
 
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE;
@@ -137,20 +137,16 @@ pub(super) fn store_weak(
     span: Span,
 ) -> Result<(), CodegenError> {
     let (target, ty) = fl.eval_operand(fb, value, span)?;
-    let target = match (target, &ty) {
+    let optional = fl.cg.layouts.optional_layout(fl.cg.mir, &ty);
+    let target = match (target, optional) {
         (LoweredValue::Scalar(target), _) => target,
-        (LoweredValue::Addr { addr, .. }, MirType::Enum(id)) => {
-            let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
+        (LoweredValue::Addr { addr, .. }, Some(optional)) => {
             let null = fb.ins().iconst(PTR_CLIF_TYPE, 0);
-            match layout.variants.iter().find(|v| v.fields.len() == 1) {
-                Some(some) => {
-                    let tag = load(fb, types::I32, addr, layout.tag_offset);
-                    let present = fb.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(some.tag));
-                    let target = load_ptr(fb, addr, some.fields[0].offset);
-                    fb.ins().select(present, target, null)
-                }
-                None => null,
-            }
+            let tag = load(fb, types::I32, addr, optional.tag_offset);
+            let some = i64::from(OPT_SOME_TAG);
+            let present = fb.ins().icmp_imm_s(IntCC::Equal, tag, some);
+            let target = load_ptr(fb, addr, optional.some.offset);
+            fb.ins().select(present, target, null)
         }
         _ => return Err(fl.invalid(format!("unsupported weak reference {ty:?}"), span)),
     };

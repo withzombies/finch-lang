@@ -282,6 +282,44 @@ fn reading_an_inactive_but_well_typed_payload_fails() {
     );
 }
 
+/// The module records which handle is the scope of a task. A handle that is
+/// only named `Scope` holds no scope.
+#[test]
+fn only_the_recorded_scope_handle_holds_a_scope() {
+    use finch_abi::symbols::{RT_SCOPE_BEGIN, RT_SCOPE_DRAIN, RT_SCOPE_END};
+
+    for recorded in [true, false] {
+        let mut m = MirModule::new("scope");
+        let handle = m.add_opaque("Scope", false, false, false, false, false);
+        m.scope_handle = recorded.then_some(handle);
+        let mut b = start();
+        let scope = b.new_temp(MirType::OpaqueHandle(handle), None, S);
+        let null = Operand::Const(MirConst::NullPtr);
+        let calls = [
+            (RT_SCOPE_BEGIN, null, Some(Place::local(scope))),
+            (RT_SCOPE_DRAIN, Operand::copy_local(scope), None),
+            (RT_SCOPE_END, Operand::copy_local(scope), None),
+        ];
+        for (name, arg, dest) in calls {
+            let next = b.new_block();
+            let callee = MirCallee::runtime(name);
+            b.call(callee, vec![arg], dest, next, None, None, false, S);
+            b.switch_to_block(next);
+        }
+        b.ret(S);
+        let execution = enter(m, b, Options::default());
+        if recorded {
+            assert_eq!(execution.status, Ok(0));
+        } else {
+            rejects(
+                execution,
+                FailureKind::InvalidMir,
+                "expected Scope, got Scope(",
+            );
+        }
+    }
+}
+
 #[test]
 fn error_and_cancellation_take_their_own_edges_without_setting_the_result() {
     for (path, expected) in [(0, 7), (1, 11), (2, 13)] {

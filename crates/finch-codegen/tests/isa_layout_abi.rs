@@ -9,8 +9,8 @@ use finch_codegen::{
 };
 use finch_diagnostics::{Span, codes};
 use finch_mir::{
-    ClassKind, EnumVariantDef, FieldDef, FuncId, LocalId, MirBuilder, MirCallee, MirModule,
-    MirType, Operand, Place, Rvalue,
+    ClassKind, EnumShape, EnumVariantDef, FieldDef, FuncId, LocalId, MirBuilder, MirCallee,
+    MirModule, MirType, Operand, Place, Rvalue,
 };
 use object::{Object, ObjectSymbol};
 
@@ -169,6 +169,7 @@ fn concrete_machine_layouts_for_structs_enums_classes_closures_and_existentials(
         false,
         Span::DUMMY,
     );
+    m.set_enum_shape(opt_id, EnumShape::Optional);
 
     // Empty enum `Never` -> size 0, align 1, has_tag = false.
     let never_id = m.add_enum("Never", vec![], true, false, false, Span::DUMMY);
@@ -345,6 +346,80 @@ fn builtin_codegen_rejects_stale_forged_and_incompatible_calls() {
         MirCallee::Builtin(BuiltinId::rt_math_pow),
     ] {
         assert!(emit(callee, MirType::Float64, MirType::Float64).is_err());
+    }
+}
+
+/// A builtin and a Rust wrapper take an `Optional` that lowering recorded.
+/// An enum of the program with the same cases, names and tags is refused.
+#[test]
+fn only_a_recorded_optional_crosses_to_a_builtin_or_to_rust() {
+    use finch_abi::builtins::BuiltinId;
+    use finch_mir::ir::{RustFunctionAbi, RustSlot};
+
+    let emit = |shape, rust: bool| {
+        let mut module = MirModule::new("shapes");
+        let maybe = module.add_enum(
+            "Maybe",
+            vec![
+                EnumVariantDef::new(0, "none", vec![]),
+                EnumVariantDef::new(1, "some", vec![MirType::Float64]),
+            ],
+            true,
+            false,
+            false,
+            Span::DUMMY,
+        );
+        module.set_enum_shape(maybe, shape);
+        let callee = if rust {
+            // The text as a pointer and a length, then where to write `.some`.
+            let abi = RustFunctionAbi {
+                params: vec![RustSlot::Pointer, RustSlot::U64, RustSlot::Pointer],
+                result: Some(RustSlot::I8),
+                ..RustFunctionAbi::default()
+            };
+            module.rust_functions.insert("parse".into(), abi);
+            MirCallee::foreign("parse")
+        } else {
+            MirCallee::Builtin(BuiltinId::rt_text_parse_float64)
+        };
+        let mut b = MirBuilder::new_function(
+            FuncId::new(0),
+            "call",
+            vec![(Some("text".into()), MirType::String, Span::DUMMY)],
+            MirType::Enum(maybe),
+            Span::DUMMY,
+        );
+        b.func_mut().is_cancellable = false;
+        let after = b.new_block();
+        b.call(
+            callee,
+            vec![Operand::copy_local(LocalId::new(1))],
+            Some(Place::local(LocalId::RETURN_PLACE)),
+            after,
+            None,
+            None,
+            false,
+            Span::DUMMY,
+        );
+        b.switch_to_block(after);
+        b.rc_dec(LocalId::new(1), false, Span::DUMMY);
+        b.ret(Span::DUMMY);
+        module.add_function(b.finish());
+        let opts = CodegenOptions::for_target(SupportedTarget::host().unwrap())
+            .with_entry_mode(EntryMode::Library);
+        compile_module(&module, &opts).map(|_| ())
+    };
+    for rust in [false, true] {
+        emit(EnumShape::Optional, rust).unwrap();
+        let reason = if rust {
+            "unsupported Rust wrapper layout"
+        } else {
+            "private call does not match the declaration of rt_text_parse_float64"
+        };
+        for shape in [EnumShape::Other, EnumShape::Result] {
+            let refused = emit(shape, rust).unwrap_err();
+            assert!(format!("{refused:?}").contains(reason), "{refused:?}");
+        }
     }
 }
 

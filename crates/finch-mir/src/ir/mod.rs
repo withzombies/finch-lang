@@ -15,7 +15,9 @@ pub use func::{
     MirFunction, ScopeData,
 };
 pub use layout::{
-    ClassDef, ClassKind, EnumDef, EnumVariantDef, FieldDef, OpaqueDef, StructDef, WitnessTableDef,
+    ClassDef, ClassKind, EnumDef, EnumShape, EnumVariantDef, FieldDef, OPT_NONE_TAG, OPT_SOME_TAG,
+    ORDER_EQUAL_TAG, ORDER_GREATER_TAG, ORDER_LESS_TAG, OpaqueDef, RES_ERR_TAG, RES_OK_TAG,
+    StructDef, WitnessTableDef,
 };
 pub use module::MirModule;
 pub use place::{MirConst, Operand, Place, Projection};

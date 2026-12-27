@@ -6,7 +6,7 @@ use cranelift_frontend::FunctionBuilder;
 use finch_abi::status::SERVICE_FACTORY_ERROR;
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_mir::{MirModule, MirType};
+use finch_mir::{MirModule, MirType, RES_ERR_TAG, RES_OK_TAG};
 
 use super::boundary::store_tag;
 use super::{Call, Exits, callbacks, dispatch_status};
@@ -15,6 +15,7 @@ use crate::layout::FieldLayout;
 use crate::lower::emit::{load, store};
 use crate::lower::func::FuncLowering;
 
+/// The payloads of the two cases of a service error.
 fn fields(
     fl: &mut FuncLowering<'_, '_, '_>,
     ty: &MirType,
@@ -33,8 +34,24 @@ fn fields(
     };
     let found = find();
     found.ok_or_else(|| {
-        let message = format!("expected two single-payload cases in service result, got {ty:?}");
+        let message = format!("expected two single-payload cases in service error, got {ty:?}");
         fl.invalid(message, span)
+    })
+}
+
+/// What `.ok` and `.err` of a `Result` hold.
+fn result_fields(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    ty: &MirType,
+    span: Span,
+) -> Result<[FieldLayout; 2], CodegenError> {
+    let found = fl.cg.layouts.result_layout(fl.cg.mir, ty);
+    let found = found.map(|layout| [layout.ok, layout.err]);
+    found.ok_or_else(|| {
+        fl.invalid(
+            format!("expected a Result in service call, got {ty:?}"),
+            span,
+        )
     })
 }
 
@@ -86,7 +103,7 @@ pub(super) fn lower(
         return Err(invalid(fl));
     };
     let client = fl.expect_scalar(client.0, "service handle", span)?;
-    let [reply, error] = fields(fl, &call.ty, span)?;
+    let [reply, error] = result_fields(fl, &call.ty, span)?;
     let callback = callbacks::transfer(fl, fb, callback.0, &callback.1, span)?;
     let (thunk, env) = (callback.function, callback.environment);
     let return_ops = fl.elem_ops(fb, returned, span)?;
@@ -96,7 +113,7 @@ pub(super) fn lower(
 
     let (status, startup) = if let Some(scope) = scope {
         let scope = fl.expect_scalar(scope.0, "service scope", span)?;
-        let [state, failure] = fields(fl, ret, span)?;
+        let [state, failure] = result_fields(fl, ret, span)?;
         let [service, initialization] = fields(fl, &error.ty, span)?;
         // The tables follow the cases in the order of their tags.
         let [state_ty, failure_ty] = payloads else {
@@ -136,11 +153,11 @@ pub(super) fn lower(
     dispatch_status(fl, fb, status, exits)?;
 
     fb.switch_to_block(success);
-    store_tag(fb, result, 0);
+    store_tag(fb, result, RES_OK_TAG);
     fb.ins().jump(write, &[]);
 
     fb.switch_to_block(failure);
-    store_tag(fb, result, 1);
+    store_tag(fb, result, RES_ERR_TAG);
     let code = load(fb, types::I8, kind, 0);
     let service_error = if let Some(offset) = startup {
         let init_failed = fb

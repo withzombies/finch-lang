@@ -6,7 +6,8 @@ use finch_diagnostics::Span;
 
 use crate::ir::func::MirFunction;
 use crate::ir::layout::{
-    ClassDef, ClassKind, EnumDef, EnumVariantDef, FieldDef, OpaqueDef, StructDef, WitnessTableDef,
+    ClassDef, ClassKind, EnumDef, EnumShape, EnumVariantDef, FieldDef, OpaqueDef, StructDef,
+    WitnessTableDef,
 };
 use crate::ir::place::{Operand, Place, Projection};
 use crate::ir::release::VisibleReleases;
@@ -65,6 +66,8 @@ pub struct MirModule {
     pub kept_values: Vec<crate::passes::KeptValue>,
     /// Where each function stands in the source, in a test program only.
     pub declared: DeclaredFunctions,
+    /// The handle of a task scope, once a function names one.
+    pub scope_handle: Option<OpaqueId>,
 }
 
 /// The names of the functions in the source, for the way to a failed check. One
@@ -145,6 +148,7 @@ impl MirModule {
             id,
             name: name.into(),
             variants,
+            shape: EnumShape::Other,
             is_send,
             can_cycle,
             reaches_cycle,
@@ -153,6 +157,24 @@ impl MirModule {
             span,
         });
         id
+    }
+
+    /// Records that an enum is the `Optional` or the `Result` of the prelude.
+    /// [`Self::add_enum`] makes an enum of another shape.
+    pub fn set_enum_shape(&mut self, id: EnumId, shape: EnumShape) {
+        if let Some(def) = self.enums.get_mut(id.index()) {
+            def.shape = shape;
+        }
+    }
+
+    /// What `.some` holds, if the enum is an `Optional`.
+    pub fn optional_payload(&self, id: EnumId) -> Option<&MirType> {
+        self.enum_def(id)?.optional_payload()
+    }
+
+    /// What `.ok` and `.err` hold, if the enum is a `Result`.
+    pub fn result_parts(&self, id: EnumId) -> Option<(&MirType, &MirType)> {
+        self.enum_def(id)?.result_parts()
     }
 
     /// Registers a concrete `class` definition and returns its [`ClassId`].

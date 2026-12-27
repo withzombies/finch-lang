@@ -1,9 +1,9 @@
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_mir::{
-    AcquireSpec, BinaryOp, EnumVariantDef, FuncId, LocalId, MirBuilder, MirCallee, MirModule,
-    MirType, Operand, ParLetPropagateErr, ParLetSpec, Place, Rvalue, ScopedSpec, StatementKind,
-    format_function, verify_function, verify_module,
+    AcquireSpec, BinaryOp, EnumShape, EnumVariantDef, FuncId, LocalId, MirBuilder, MirCallee,
+    MirModule, MirType, Operand, ParLetPropagateErr, ParLetSpec, Place, Rvalue, ScopedSpec,
+    StatementKind, format_function, verify_function, verify_module,
 };
 
 #[test]
@@ -168,6 +168,7 @@ fn par_let_propagating_and_plain_lower_distinct_child_thunks_and_verify() {
         false,
         Span::DUMMY,
     );
+    m.set_enum_shape(res_int, EnumShape::Result);
 
     // Reserve func#0 for parent, thunks will be added to module as func#1, func#2.
     let parent_stub = finch_mir::MirFunction::new(
