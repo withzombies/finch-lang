@@ -1,0 +1,174 @@
+// `insertRows` with `COPY ... FROM STDIN`. The server reads the rows as text while they arrive,
+// and stores them only after the last one.
+// ```finch
+// import postgres
+// import sql
+//
+// // The text of a date needs no cast, unlike in `INSERT`.
+// func plant(_ db: postgres.PostgresPool, _ trees: [(String, String)]) -> Result<Int, sql.SqlError> {
+//     db.insertRows(trees, into: "trees", columns: ["name", "planted"]) { tree in .ok([.text(tree.0), .text(tree.1)]) }
+// }
+// ```
+
+import encoding
+
+// The rows travel in messages of about this size. A larger row has one of its own.
+let pgCopyBytes: Int = 65_536
+
+// What the task that sends and the one that reads tell each other.
+class CopyProgress {
+    // Above 0 if the server wants no more rows, or is gone.
+    let stopped: Atomic<Int> = Atomic(0)
+    // Above 0 from the moment when the end of the rows is on its way.
+    let ending: Atomic<Int> = Atomic(0)
+}
+
+impl PostgresConn {
+    func copyRows<S: Iterable & Send, E>(
+        _ items: S, _ target: sql.InsertTarget, mapError: ((sql.SqlError) -> E) & Send, _ row: (S.Item) -> Result<[sql.SqlValue], E>
+    ) -> Result<Int, E> {
+        let text = f"COPY {target.text(for: .postgres)} FROM STDIN"
+        var own: E? = nil
+        let result = self.statement(text, mayWrite: true, refusing: .some(sql.stillStoring())) { wire in
+            let wire = wire.copy(isCopying: true)
+            if let refused = wire.startCopy(text)? { return .ok(.refused(refused)) }
+            return wire.sendRows(items, target) { item in
+                row(item).mapError { error -> sql.SqlError in
+                    own = .some(error)
+                    return .closed
+                }
+            }
+        }
+        return sql.blockResult(result, error: own, mapError)
+    }
+}
+
+impl PostgresWire {
+    // Waits until the server is ready for the rows. Returns its error if it knows no such table.
+    func startCopy(_ text: String) -> Result<sql.SqlError?, sql.SqlError> {
+        self.stream.writeAll(textRequest(text)).mapError { e in sql.sqlErrorFromIO(e) }?
+        var failure: sql.SqlError? = nil
+        while true {
+            let arrived = readBackendMessage(self.stream)
+            // A server that ends the session says why before it hangs up.
+            if arrived.isErr, let reason = failure { return .err(reason) }
+            let (tag, payload) = arrived?
+            match tag {
+                // 'G' CopyInResponse
+                case 71 if failure.isNone => { return .ok(nil) }
+                case 69 => { failure = .some(self.refusal(payload)) }
+                case 83 => { self.rememberSetting(payload)? }
+                case 90 => {
+                    guard let failure = failure else { return .err(.protocolError("ReadyForQuery before the rows of a COPY")) }
+                    self.rememberStatus(payload)
+                    return .ok(.some(failure))
+                }
+                case 65 | 78 => {}
+                case _ => { return .err(pgUnexpected(tag)) }
+            }
+        }
+        return .err(.closed)
+    }
+
+    // Only the message at the end makes the server store anything. Every other way out of here
+    // sends CopyFail or closes the connection.
+    func sendRows<S: Iterable & Send>(
+        _ items: S, _ target: sql.InsertTarget, _ row: (S.Item) -> Result<[sql.SqlValue], sql.SqlError>
+    ) -> Result<connections.Reply<Int, sql.SqlError>, sql.SqlError> {
+        let progress = CopyProgress()
+        // Reads all the time. A trigger can send a notice for each row, and if nobody read them, both
+        // sides would wait for each other.
+        par let answer = self.readCopied(progress)
+        let out = bytes.ByteWriter.empty()
+        var number = 0
+        var problem: sql.SqlError? = nil
+        var isLost = false
+        for item in items {
+            if progress.stopped.read() > 0 { break }
+            number += 1
+            problem = match row(item) {
+                case let .ok(values) => {
+                    let wrong = target.problem(with: values, row: number)
+                    if wrong.isSome { wrong } else { addCopyLine(out, values, row: number) }
+                }
+                case let .err(error) => .some(error)
+            }
+            if problem.isSome { break }
+            if out.count() >= pgCopyBytes {
+                let rows = writeFramed(100, out.toBytes())
+                out.clear()
+                isLost = self.stream.writeAll(rows).isErr
+                if isLost { break }
+            }
+        }
+        var wasSent = false
+        if problem.isSome {
+            // CopyFail ('f'). The server undoes the rows and answers with an error.
+            _ = self.stream.writeAll(writeFramed(102, "the client had an error\0".utf8.toArray()))
+        } else if !isLost && progress.stopped.read() == 0 {
+            // CopyDone ('c')
+            _ = progress.ending.add(1)
+            let end = writeFramed(99, [])
+            wasSent = self.stream.writeAll(if out.isEmpty() { end } else { writeFramed(100, out.toBytes()).appending(contentsOf: end) }).isOk
+        }
+        // After a failed write the server's last words can still be there to read.
+        let reply = answer
+        if let problem = problem { return if reply.isOk { .ok(.refused(problem)) } else { .err(problem) } }
+        return reply.mapError { error in if wasSent { self.lost(error) } else { error } }
+    }
+
+    func readCopied(_ progress: CopyProgress) -> Result<connections.Reply<Int, sql.SqlError>, sql.SqlError> {
+        let reply = self.readCounts { _ = progress.stopped.add(1) }
+        _ = progress.stopped.add(1)
+        if case .ok(.answer(_)) = reply, progress.ending.read() == 0 { return .err(.protocolError("the end of a COPY before its last row")) }
+        return .ok(match reply? {
+            case let .answer((count, _)) => .answer(count)
+            case let .refused(error) => .refused(error)
+        })
+    }
+}
+
+// A longer name would be cut, and could then be another table.
+func pgTarget(_ table: String, schema: String, columns: [String]) -> Result<sql.InsertTarget, sql.SqlError> {
+    let target = sql.InsertTarget.of(table, schema: schema, columns: columns)?
+    var names = columns.map { name in (name, "column") }.appending((table, "table"))
+    if !schema.isEmpty { names = names.appending((schema, "schema")) }
+    for (name, what) in names { if let problem = pgNameProblem(name, what) { return .err(.syntax(problem)) } }
+    return .ok(target)
+}
+
+// Adds one row in the text form of COPY. A tab ends a value and a line end the row, so inside a
+// value both are written with a backslash. Returns an error if the row is too long for a message.
+func addCopyLine(_ out: bytes.ByteWriter, _ values: [sql.SqlValue], row: Int) -> sql.SqlError? {
+    var isFirst = true
+    for value in values {
+        if !isFirst { out.writeU8(9) }
+        isFirst = false
+        match value {
+            // Hexadecimal after \\x, whose backslash is itself written with one.
+            case let .blob(raw) => {
+                out.writeBytes([92, 92, 120])
+                out.writeBytes(encoding.encodeHex(raw).utf8.toArray())
+            }
+            case let .text(text) => writeEscaped(out, text.utf8.toArray())
+            // NULL is \N. An empty text has no bytes.
+            case _ => out.writeBytes(pgEncodeParam(value) ?? [92, 78])
+        }
+    }
+    out.writeU8(10)
+    if out.count() <= PG_MAX_MESSAGE { return nil }
+    return .some(.syntax(f"row {row} is too long, because PostgreSQL takes at most 1 GiB at once and bytes count twice"))
+}
+
+func writeEscaped(_ out: bytes.ByteWriter, _ raw: [UInt8]) {
+    var start = 0
+    for at in 0..<raw.count {
+        // \\, \t, \n and \r
+        let letter: UInt8 = match raw[at] { case 92 => 92 case 9 => 116 case 10 => 110 case 13 => 114 case _ => 0 }
+        if letter == 0 { continue }
+        out.writeBytes(raw.slice(start..<at))
+        out.writeBytes([92, letter])
+        start = at + 1
+    }
+    out.writeBytes(if start == 0 { raw } else { raw.slice(start..<raw.count) })
+}

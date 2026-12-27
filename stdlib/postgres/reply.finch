@@ -38,7 +38,7 @@ impl PostgresWire {
     func refusal(_ payload: [UInt8]) -> sql.SqlError {
         let fields = pgErrorFields(payload)
         if pgIdleCodes.contains(fields[67] ?? "") { _ = self.state.wasIdle.add(1) }
-        return pgErrorOf(fields)
+        return pgErrorOf(fields, withPlace: self.isCopying)
     }
 
     // ReadyForQuery ends every reply, so only that returns `.ok`.

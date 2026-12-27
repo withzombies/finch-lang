@@ -130,15 +130,13 @@ func textRequest(_ statement: String) -> [UInt8] {
 
 func quotedName(_ name: String) -> String { "\"" + name.replacing("\"", with: "\"\"") + "\"" }
 
+func channelProblem(_ channel: String) -> String? { pgNameProblem(channel, "channel") }
+
 // The server would cut a longer name and only warn.
-func channelProblem(_ channel: String) -> String? {
-    let size = channel.utf8.count
-    if size < 1 || size > 63 { return .some(f"a PostgreSQL channel name has 1 to 63 bytes, not {size}") }
-    return if channel.contains("\u{0}") {
-        .some("a PostgreSQL channel name cannot contain a NUL character")
-    } else {
-        nil
-    }
+func pgNameProblem(_ name: String, _ what: String) -> String? {
+    let size = name.utf8.count
+    if size < 1 || size > 63 { return .some(f"a PostgreSQL {what} name has 1 to 63 bytes, not {size}") }
+    return if name.contains("\u{0}") { .some(f"a PostgreSQL {what} name cannot contain a NUL character") } else { nil }
 }
 
 func listeningError(_ error: sql.SqlError) -> pubsub.PubSubError {

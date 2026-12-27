@@ -83,7 +83,10 @@ impl PostgresWire {
 
     // Reads up to the end of the reply. Returns the affected rows of all statements in it, and
     // whether the server described rows.
-    func readCounts() -> Result<connections.Reply<(Int, Bool), sql.SqlError>, sql.SqlError> {
+    func readCounts() -> Result<connections.Reply<(Int, Bool), sql.SqlError>, sql.SqlError> { self.readCounts {} }
+
+    // The same. `atError` runs as soon as the server refuses something.
+    func readCounts(_ atError: () -> Void) -> Result<connections.Reply<(Int, Bool), sql.SqlError>, sql.SqlError> {
         var total = 0
         var hasRows = false
         var answered = false
@@ -102,7 +105,10 @@ impl PostgresWire {
                         if self.isListen(text) { listens = true }
                         answered = true
                     }
-                    case 69 => { if failure.isNone { failure = .some(self.refusal(payload)) } }
+                    case 69 => {
+                        if failure.isNone { failure = .some(self.refusal(payload)) }
+                        atError()
+                    }
                     case 71 | 72 => {
                         let refusal = self.refuseCopy(tag, extended: true)?
                         if failure.isNone { failure = .some(refusal) }

@@ -1,0 +1,158 @@
+// What `insertRows` does only on PostgreSQL, where it is `COPY`.
+
+import postgres
+
+func checkPostgresCopy(_ report: Report, _ s: Settings) {
+    let kit = PgKit(settings: s)
+    report.check("insertRows types without a cast") { pgCopyTypes(pgAdmin(s)?) }
+    report.check("insertRows names the row of an error") { pgCopyPlaces(pgAdmin(s)?) }
+    report.check("insertRows with triggers") { pgCopyTriggers(pgAdmin(s)?) }
+    report.check("insertRows of 60 MB in one value") { pgCopyLarge(pgAdmin(s)?) }
+    report.check("insertRows over several connections") { pgCopyTogether(kit) }
+    report.check("insertRows leaves nothing running") { pgCopyLeavesNothing(kit) }
+    report.check("insertRows in a session that ends") { pgCopyEnded(kit) }
+    if s.prepared != "yes" { return }
+    report.check("insertRows over TLS") {
+        let policy = connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(trusting(s)?))
+        let db = done(postgres.PostgresConn.connect(pgConfig(s).withTls(policy)), "connect")?
+        same(one(db, "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")?, .bool(true), "ssl")?
+        pgCopyTriggers(db)?
+        return pgCopyLarge(db)
+    }
+    report.check("insertRows and row-level security") { pgCopyPolicies(pgAdmin(s)?) }
+}
+
+func pgCopyTypes(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, "CREATE TYPE pg_temp.mood AS ENUM ('calm', 'loud')")?
+    _ = run(db, "CREATE TEMP TABLE kinds (d date, t timestamptz, n numeric, u uuid, j jsonb, a text[], m pg_temp.mood, f float4, i int2, b bool)")?
+    let texts = [
+        "2026-12-27", "2026-12-27 10:00:00+00", "12345678901234567890.123", "6f1c2a34-0000-4000-8000-000000000001", "{\"a\": \"x\\ty\\\\\"}",
+        "{\"one\\\\two\",\"a\tb\",NULL}", "loud",
+    ]
+    let line = texts.map { text in sql.SqlValue.text(text) }.appending(contentsOf: [.float(1.5), .int(-7), .bool(false)])
+    let columns = ["d", "t", "n", "u", "j", "a", "m", "f", "i", "b"]
+    same(db.insertRows([line], into: "kinds", columns: columns) { line in .ok(line) }, .ok(1), "count")?
+    _ = run(db, "SET TIME ZONE 'UTC'")?
+    let back = done(db.query("SELECT d::text, t::text, n::text, u::text, j ->> 'a', a[1], a[2], a[3], m::text, f, i, b FROM kinds", params: none), "read back")?
+    return same(back.rows[0].values, [
+        .text(texts[0]), .text("2026-12-27 10:00:00+00"), .text(texts[2]), .text(texts[3]), .text("x\ty\\"), .text("one\\two"), .text("a\tb"), .nullValue,
+        .text("loud"), .float(1.5), .int(-7), .bool(false),
+    ], "values")
+}
+
+func pgCopyPlaces(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, "CREATE TEMP TABLE places (id int PRIMARY KEY, weight float8 CHECK (weight > 0))")?
+    let add = { (weight: sql.SqlValue) -> Result<Int, sql.SqlError> in
+        db.insertRows(1...60_000, into: "places", columns: ["id", "weight"]) { n in .ok([.int(n), if n == 50_000 { weight } else { .float(9.5) }]) }
+    }
+    let text = fails(add(.text("heavy")), "server", "a text")?
+    that(text.contains("COPY places, line 50000, column weight: \"heavy\"") && text.contains("22P02"), text)?
+    guard case let .err(.constraint(violation)) = add(.int(-1)) else { return .err("a negative weight") }
+    that(violation.sort == .check && violation.name == .some("places_weight_check") && violation.text.contains("line 50000"), f"{violation!r}")?
+    // The note belongs to COPY. Other statements keep their text.
+    let other = fails(db.execute("INSERT INTO places VALUES (1, 'heavy')"), "server", "INSERT")?
+    that(!other.contains("["), other)?
+    return same(one(db, "SELECT count(*) FROM places")?, .int(0), "rows")
+}
+
+/// 60 MB of notices, a trigger that leaves rows out, and one that fails.
+func pgCopyTriggers(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, "CREATE TEMP TABLE loud (id int)")?
+    _ = run(db, """
+        CREATE FUNCTION pg_temp.shout() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.id = -1 THEN RAISE EXCEPTION 'not this one'; END IF;
+        RAISE NOTICE '%', repeat('n', 2000); IF NEW.id % 3 = 0 THEN RETURN NULL; END IF; RETURN NEW; END $$
+        """)?
+    _ = run(db, "CREATE TRIGGER shouts BEFORE INSERT ON loud FOR EACH ROW EXECUTE FUNCTION pg_temp.shout()")?
+    same(db.insertRows(0..<30_000, into: "loud", columns: ["id"]) { n in .ok([.int(n)]) }, .ok(20_000), "stored rows")?
+    let failed = db.insertRows(0..<30_000, into: "loud", columns: ["id"]) { n in .ok([.int(if n == 7000 { -1 } else { n })]) }
+    that(failed.isErr, f"{failed!r}")?
+    same(one(db, "SELECT count(*) FROM loud")?, .int(20_000), "rows")?
+    return run(db, "DROP TABLE loud").map { _ in () }
+}
+
+func pgCopyLarge(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, "CREATE TEMP TABLE big (id int, photo bytea, words text)")?
+    let raw = "0123456789\n\\".repeating(5_000_000).utf8.toArray()
+    same(db.insertRows([1, 2], into: "big", columns: ["id", "photo"]) { n in .ok([.int(n), .blob(raw)]) }, .ok(2), "rows")?
+    same(one(db, "SELECT count(*) FROM big WHERE photo = convert_to(repeat(E'0123456789\\n\\\\', 5000000), 'UTF8')")?, .int(2), "equal values")?
+    return run(db, "DROP TABLE big").map { _ in () }
+}
+
+/// Each import has a connection of its own, so they run at the same time.
+func pgCopyTogether(_ kit: PgKit) -> Result<Void, String> {
+    let pool = kit.make(8)
+    _ = run(pool, "DROP TABLE IF EXISTS finch_together")?
+    _ = run(pool, "CREATE TABLE finch_together (id int PRIMARY KEY, name text)")?
+    let results = upTo(8).parMapOrdered(limit: 8) { part in
+        pool.insertRows((part * 20_000)..<(part * 20_000 + 20_000), into: "finch_together", columns: ["id", "name"]) { n in .ok([.int(n), .text(f"bird {n}")]) }
+    }
+    for result in results { same(result, .ok(20_000), "one part")? }
+    same(one(pool, "SELECT count(*) FROM finch_together WHERE name = 'bird ' || id")?, .int(160_000), "rows")?
+    that(pool.peakInUse() > 1, "the imports took turns")?
+    // More tasks than connections. Everybody gets a turn.
+    let more = upTo(100).parMapOrdered(limit: 100) { n in pool.insertRows([n], into: "finch_together", columns: ["id"]) { n in .ok([.int(n + 200_000)]) } }
+    for result in more { same(result, .ok(1), "a small part")? }
+    _ = run(pool, "DROP TABLE finch_together")?
+    pool.close()
+    return .ok(())
+}
+
+func pgCopyLeavesNothing(_ kit: PgKit) -> Result<Void, String> {
+    let pool = kit.make(1)
+    let watcher = done(kit.connect(), "watcher")?
+    _ = run(watcher, "DROP TABLE IF EXISTS finch_left")?
+    _ = run(watcher, "CREATE TABLE finch_left (id int)")?
+    for wait in [1, 5, 25, 100] {
+        let result = tasks.withTimeout(time.Duration.milliseconds(wait)) {
+            pool.insertRows(0..<Int.max, into: "finch_left", columns: ["id"]) { n in .ok([.int(n % 1000)]) }
+        }
+        that(result.isErr, f"{result!r}")?
+        rdUntil(f"the end of the COPY after {wait} ms") {
+            let left = one(watcher, "SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'COPY \"finch_left%' AND state = 'active'")?
+            return .ok(left == .int(0))
+        }?
+        same(pool.insertRows(0..<10, into: "finch_left", columns: ["id"]) { n in .ok([.int(n)]) }, .ok(10), "the next import")?
+        _ = run(pool, "TRUNCATE finch_left")?
+    }
+    _ = run(watcher, "DROP TABLE finch_left")?
+    pool.close()
+    return .ok(())
+}
+
+/// Somebody ends the session while the source still has rows.
+func pgCopyEnded(_ kit: PgKit) -> Result<Void, String> {
+    let watcher = done(kit.connect(), "watcher")?
+    _ = run(watcher, "DROP TABLE IF EXISTS finch_ended")?
+    _ = run(watcher, "CREATE TABLE finch_ended (id int)")?
+    let pool = kit.make(1)
+    let session = one(pool, "SELECT pg_backend_pid()")?
+    let result = pool.insertRows(0..<Int.max, into: "finch_ended", columns: ["id"]) { n in
+        if n == 50_000 { _ = watcher.query(f"SELECT pg_terminate_backend({session})", params: []) }
+        return .ok([.int(n)])
+    }
+    // The source never ends, so the end of the rows was not sent.
+    that((fails(result, "connection", "a session that ends")?).contains("57P01"), f"{result!r}")?
+    same(one(watcher, "SELECT count(*) FROM finch_ended")?, .int(0), "rows")?
+    same(pool.insertRows([1], into: "finch_ended", columns: ["id"]) { n in .ok([.int(n)]) }, .ok(1), "the next import")?
+    _ = run(watcher, "DROP TABLE finch_ended")?
+    pool.close()
+    return .ok(())
+}
+
+/// The server refuses, and `INSERT` works. The driver does not change from one to the other.
+func pgCopyPolicies(_ db: postgres.PostgresConn) -> Result<Void, String> {
+    _ = run(db, "DROP TABLE IF EXISTS finch_policies")?
+    _ = run(db, "CREATE TABLE finch_policies (id int)")?
+    _ = run(db, "ALTER TABLE finch_policies ENABLE ROW LEVEL SECURITY")?
+    _ = run(db, "CREATE POLICY small ON finch_policies USING (true) WITH CHECK (id < 10)")?
+    _ = run(db, "GRANT ALL ON finch_policies TO plain_user")?
+    _ = run(db, "SET ROLE plain_user")?
+    let refused = db.insertRows([1], into: "finch_policies", columns: ["id"]) { n in .ok([.int(n)]) }
+    let error = refused.err() ?? .closed
+    that(f"{error}".contains("row-level security"), f"{refused!r}")?
+    same(sql.execBatchTransactional(db, "INSERT INTO finch_policies (id) VALUES ($1)", batch: [[.int(1)], [.int(2)]]), .ok(2), "INSERT")?
+    _ = run(db, "RESET ROLE")?
+    same(one(db, "SELECT count(*) FROM finch_policies")?, .int(2), "rows")?
+    return run(db, "DROP TABLE finch_policies").map { _ in () }
+}

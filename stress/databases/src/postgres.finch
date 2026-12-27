@@ -94,6 +94,7 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("stored writes: a broken answer to a pool") { pgBrokenPool(s) }
     checkPostgresValues(report, s)
     checkPostgresSession(report, s)
+    checkPostgresCopy(report, s)
     checkPostgresListening(report, s)
     if s.prepared.isEmpty {
         report.skip("logins and TLS", because: "needs the accounts of a prepared server")

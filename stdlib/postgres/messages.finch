@@ -31,7 +31,7 @@ import strings
 // The server closes the connection after a longer message, and builds none itself.
 let PG_MAX_MESSAGE: Int = 1_073_741_000
 
-let pgNoCopy: String = "COPY FROM STDIN and COPY TO STDOUT are not supported, but the server runs the query inside the second. Use executeEach or withRows"
+let pgNoCopy: String = "COPY FROM STDIN and COPY TO STDOUT are not supported, but the server runs the query inside the second. Use insertRows or withRows"
 
 func writeCString(_ w: bytes.ByteWriter, _ text: String) {
     w.writeBytes(text.utf8.toArray())
@@ -212,9 +212,12 @@ func pgErrorFields(_ body: [UInt8]) -> [UInt8: String] {
     return fields
 }
 
-func pgErrorOf(_ fields: [UInt8: String]) -> sql.SqlError {
+// With `withPlace` the error has the server's note about where it happened, such as the row.
+func pgErrorOf(_ fields: [UInt8: String], withPlace: Bool = false) -> sql.SqlError {
     let message = fields[77] ?? "" // 'M'
-    let text = if message.isEmpty { "postgres server error" } else { strings.escapeControls(message) }
+    let what = if message.isEmpty { "postgres server error" } else { strings.escapeControls(message) }
+    let place = fields[87] ?? "" // 'W'
+    let text = if withPlace && !place.isEmpty { f"{what} [{strings.escapeControls(place)}]" } else { what }
     let severity = fields[86] ?? "" // 'V' is never translated, unlike 'S'.
     return classifySqlState(
         fields[67] ?? "", text, fatal: severity == "FATAL" || severity == "PANIC", named: fields) // 'C'

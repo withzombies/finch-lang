@@ -1,0 +1,271 @@
+// `insertRows` against a server that a test controls. It can hang up at any byte, talk without
+// end or say that it is ready too early.
+
+import tasks
+import time
+
+class CopyServer {
+    // The text after `COPY` and the rows, as they arrived.
+    let statement: Mutex<String> = Mutex("")
+    let data: Mutex<[UInt8]> = Mutex([])
+    let ends: Mutex<[Int]> = Mutex([])
+    // What it says when it is ready for the rows, and after the last one.
+    let head: [UInt8]
+    let tail: [UInt8]
+    // Hangs up after its answer to this message.
+    let leavesAfter: UInt8 = 0
+}
+
+let copyReady: [UInt8] = [71, 0, 0, 0, 7, 0, 0, 0]
+
+func copyDone(_ count: Int) -> [UInt8] {
+    pgRecorded { s in
+        pgSendCmdComplete(s, f"COPY {count}")
+        pgSendReady(s, status: pgIdle)
+    }
+}
+
+func copyRefused(_ fields: String) -> [UInt8] {
+    pgRecorded { s in
+        _ = s.writeAll(writeFramed(69, fields.utf8.toArray()))
+        pgSendReady(s, status: pgIdle)
+    }
+}
+
+impl CopyServer {
+    func serve(_ s: connections.WireStream) {
+        while case let .ok((tag, payload)) = readBackendMessage(s) {
+            match tag {
+                case 81 => {
+                    _ = self.statement.update { _ in String.fromUtf8Lossy(payload.slice(0..<(payload.count - 1))) }
+                    _ = s.writeAll(self.head)
+                }
+                case 100 => { _ = self.data.update { old in old.appending(contentsOf: payload) } }
+                case 99 => {
+                    _ = self.ends.update { old in old.appending(99) }
+                    _ = s.writeAll(self.tail)
+                }
+                case 102 => {
+                    _ = self.ends.update { old in old.appending(102) }
+                    _ = s.writeAll(copyRefused("SERROR\0VERROR\0C57014\0MCOPY from stdin failed\0\0"))
+                }
+                case _ => {}
+            }
+            if tag == self.leavesAfter { break }
+        }
+        s.close()
+    }
+
+    // Runs `body` on a connection to this server. Returns whether it was closed at the end.
+    func run<T>(_ body: (PostgresConn) -> T) -> (T, Bool) {
+        let (client, peer) = connections.WireStream.memoryPair()
+        let db = sharedPgConn(client)
+        return withScope { scope in
+            scope.spawn { self.serve(peer) }
+            let result = body(db)
+            let isClosed = db.isClosed()
+            db.close()
+            return (result, isClosed)
+        }
+    }
+}
+
+func copied<S: Iterable & Send>(_ db: PostgresConn, _ items: S, _ row: (S.Item) -> [sql.SqlValue]) -> Result<Int, sql.SqlError> {
+    db.insertRows(items, into: "birds", columns: ["id", "name"]) { item in .ok(row(item)) }
+}
+
+func numbered(_ n: Int) -> [sql.SqlValue] { [.int(n), .text(f"bird {n}")] }
+
+// https://github.com/jackc/pgx/blob/f983d5bc589a32568a647b1360d92a338dfceb82/copy_from_test.go
+// https://github.com/psycopg/psycopg/blob/master/tests/test_copy.py
+@Test
+func pgCopyWritesTheTextOfEachValue() {
+    let lines: [([sql.SqlValue], String)] = [
+        ([.nullValue, .text("")], "\\N\t\n"),
+        ([.int(Int.min), .text("\\N")], f"{Int.min}\t\\\\N\n"),
+        ([.bool(true), .text("a\tb\nc\rd\\")], "t\ta\\tb\\nc\\rd\\\\\n"),
+        ([.float(-0.5), .text("\\.")], "-0.5\t\\\\.\n"),
+        ([.blob([0, 255, 92]), .text("é'\"")], "\\\\x00ff5c\té'\"\n"),
+        ([.blob([]), .text("\n")], "\\\\x\t\\n\n"),
+    ]
+    let server = CopyServer(head: copyReady, tail: copyDone(6))
+    let (result, isClosed) = server.run { db in copied(db, lines) { line in line.0 } }
+    #expect(result == .ok(6) && !isClosed)
+    #expect(server.statement.read() == "COPY \"birds\" (\"id\", \"name\") FROM STDIN")
+    #expect(String.fromUtf8(server.data.read()) == .some(lines.map { line in line.1 }.join("")))
+    #expect(server.ends.read() == [99])
+    // The number comes from the server, because a trigger can leave rows out.
+    #expect(CopyServer(head: copyReady, tail: copyDone(2)).run { db in copied(db, 0..<9, numbered) }.0 == .ok(2))
+}
+
+/// A server that is gone before the last answer never means success, wherever the answer ends.
+@Test
+func pgCopyAnswerCutAtAnyByteIsAnError() {
+    let notice = writeFramed(78, "SNOTICE\0Mhello\0\0".utf8.toArray())
+    let head = notice.appending(contentsOf: copyReady)
+    for cut in 0..<head.count {
+        let (result, isClosed) = CopyServer(head: head.slice(0..<cut), tail: [], leavesAfter: 81).run { db in copied(db, 0..<3, numbered) }
+        guard case .err(.connection(_)) = result else {
+            #expect(pgNamed(f"head {cut}: {result!r}", false))
+            continue
+        }
+        #expect(isClosed)
+    }
+    let tail = notice.appending(contentsOf: copyDone(3))
+    for cut in 0..<tail.count {
+        let (result, isClosed) = CopyServer(head: head, tail: tail.slice(0..<cut), leavesAfter: 99).run { db in copied(db, 0..<3, numbered) }
+        guard case .err(.mayBeStored(_)) = result else {
+            #expect(pgNamed(f"tail {cut}: {result!r}", false))
+            continue
+        }
+        #expect(isClosed)
+    }
+    #expect(CopyServer(head: head, tail: tail).run { db in copied(db, 0..<3, numbered) }.0 == .ok(3))
+}
+
+/// The other direction. The server gets a part of what the client sends, up to each byte.
+@Test
+func pgCopyCutBeforeAndInsideEachMessageIsAnError() {
+    let statement = textRequest("COPY \"birds\" (\"id\", \"name\") FROM STDIN").count
+    // 9 rows with 2 of them to a message would need a smaller group, so the rows are large.
+    let row = { (n: Int) -> [sql.SqlValue] in [.int(n), .text("x".repeating(40_000))] }
+    // Two messages with two rows, one with the last row, and CopyDone.
+    let line = 40_003
+    let whole = statement + 2 * (5 + 2 * line) + 5 + line + 5
+    var cuts: [Int] = []
+    for edge in [0, statement, statement + 5 + 2 * line, statement + 2 * (5 + 2 * line), whole - 5, whole] {
+        for near in [-6, -5, -4, -1, 0, 1, 4, 5, 6, 700] { if edge + near >= 0 && edge + near <= whole { cuts = cuts.appending(edge + near) } }
+    }
+    for cut in cuts {
+        let (client, peer) = connections.WireStream.memoryPair()
+        let db = sharedPgConn(client)
+        let result = withScope { scope in
+            scope.spawn {
+                var left = cut
+                if cut >= statement {
+                    _ = peer.readExact(statement)
+                    _ = peer.writeAll(copyReady)
+                    left -= statement
+                }
+                _ = peer.readExact(left)
+                peer.close()
+            }
+            let result = copied(db, 0..<5, row)
+            #expect(pgNamed(f"cut {cut} leaves the connection open", db.isClosed()))
+            db.close()
+            return result
+        }
+        let isRight = match result {
+            // The end of the rows can be on its way before the client notices.
+            case .err(.mayBeStored(_)) => cut >= statement
+            case .err(.connection(_)) => cut < whole
+            case _ => false
+        }
+        #expect(pgNamed(f"cut {cut} of {whole}: {result!r}", isRight))
+    }
+}
+
+/// Some proxies send too much. Rows after the end of the reply would answer the next statement.
+@Test
+func pgCopyThatEndsBeforeItsLastRowIsAnError() {
+    let server = CopyServer(head: copyReady.appending(contentsOf: copyDone(2)), tail: [])
+    let (result, isClosed) = server.run { db in
+        copied(db, 0..<3) { n in
+            tasks.sleep(time.Duration.milliseconds(20))
+            return numbered(n)
+        }
+    }
+    guard case let .err(.protocolError(text)) = result else {
+        #expect(pgNamed(f"{result!r}", false))
+        return
+    }
+    #expect(isClosed && text.contains("before its last row") && server.ends.read().isEmpty)
+    // Without a CopyInResponse no row is sent.
+    let silent = CopyServer(head: copyDone(0), tail: [])
+    let (early, earlyClosed) = silent.run { db in copied(db, 0..<3, numbered) }
+    #expect(early.isErr && earlyClosed && silent.data.read().isEmpty)
+}
+
+@Test
+func pgCopyStopsSoonAfterAnError() {
+    let fields = "SERROR\0VERROR\0C22P02\0Minvalid number: \"x\"\0WCOPY birds, line 2, column id: \"x\"\0\0"
+    // The error comes while the source would go on for ever.
+    let server = CopyServer(head: copyReady.appending(contentsOf: copyRefused(fields)), tail: [])
+    let (result, isClosed) = server.run { db in copied(db, 0..<Int.max, numbered) }
+    #expect(result == .err(.server("invalid number: \"x\" [COPY birds, line 2, column id: \"x\"] (SQLSTATE 22P02)")))
+    #expect(!isClosed && !server.ends.read().contains(99))
+    // A server that shuts down says why. The end of the rows was not sent, so nothing is stored.
+    let leaving = writeFramed(69, "SFATAL\0VFATAL\0C57P01\0Mgoing down\0\0".utf8.toArray())
+    let down = CopyServer(head: copyReady.appending(contentsOf: leaving), tail: [], leavesAfter: 81)
+    let (lost, lostClosed) = down.run { db in copied(db, 0..<Int.max, numbered) }
+    #expect(lost == .err(.connection("going down (SQLSTATE 57P01)")) && lostClosed)
+    // A table that does not exist. No row is asked for.
+    let missing = CopyServer(head: copyRefused("SERROR\0VERROR\0C42P01\0Mno such table\0\0"), tail: [])
+    var asked = 0
+    let (unknown, unknownClosed) = missing.run { db in
+        copied(db, 0..<9) { n in
+            asked += 1
+            return numbered(n)
+        }
+    }
+    #expect(unknown == .err(.syntax("no such table (SQLSTATE 42P01)")) && !unknownClosed && asked == 0)
+}
+
+@Test
+func pgCopyFailsForAnErrorOfTheClient() {
+    for at in [0, 1, 5000] {
+        let server = CopyServer(head: copyReady, tail: copyDone(0))
+        let (result, isClosed) = server.run { db in
+            let own = db.insertRows(0..<9000, into: "birds", columns: ["id"]) { n in if n == at { .err(.decode("mine")) } else { .ok([.int(n)]) } }
+            #expect(own == .err(.decode("mine")))
+            return copied(db, 0..<9000) { n in if n == at { [.int(n)] } else { numbered(n) } }
+        }
+        #expect(result == .err(.syntax(f"row {at + 1} has 1 values for 2 columns")) && !isClosed)
+        #expect(server.ends.read() == [102, 102])
+    }
+}
+
+/// The server writes 20 MB before it reads a row, and the client sends more than fits between them.
+// https://github.com/postgres/postgres/blob/0e333aa01722b1e77bf269987410cbe20076dd74/src/interfaces/libpq/fe-exec.c#L2724
+@Test
+func pgCopyReadsNoticesWhileItSends() {
+    let notice = writeFramed(78, ("SNOTICE\0M" + "n".repeating(20_000) + "\0\0").utf8.toArray())
+    var head = copyReady
+    for _ in 0..<1000 { head = head.appending(contentsOf: notice) }
+    let server = CopyServer(head: head, tail: copyDone(300))
+    let (result, _) = server.run { db in copied(db, 0..<300) { n in [.int(n), .text("x".repeating(30_000))] } }
+    #expect(result == .ok(300) && server.data.read().count > 9_000_000)
+}
+
+@Test
+func pgCopyRefusesNamesThatTheServerWouldCut() {
+    let long = "é".repeating(32)
+    let fits = "é".repeating(31)
+    let server = CopyServer(head: copyReady, tail: copyDone(0))
+    let into = { (db: PostgresConn, table: String, schema: String, column: String) -> Result<Int, sql.SqlError> in
+        db.insertRows([1], into: table, schema: schema, columns: [column]) { n in .ok([.int(n)]) }
+    }
+    _ = server.run { db in
+        #expect(into(db, long, "", "id") == .err(.syntax("a PostgreSQL table name has 1 to 63 bytes, not 64")))
+        #expect(into(db, "birds", long, "id") == .err(.syntax("a PostgreSQL schema name has 1 to 63 bytes, not 64")))
+        #expect(into(db, "birds", "", long) == .err(.syntax("a PostgreSQL column name has 1 to 63 bytes, not 64")))
+        #expect(into(db, "bi\0rds", "", "id") == .err(.syntax("a PostgreSQL table name cannot contain a NUL character")))
+        #expect(server.statement.read().isEmpty)
+        #expect(into(db, fits, "a\"b", "id") == .ok(0))
+        #expect(server.statement.read() == f"COPY \"a\"\"b\".\"{fits}\" (\"id\") FROM STDIN")
+    }
+}
+
+@Test
+func pgCopyIsBusyForACallFromItsBlock() {
+    let server = CopyServer(head: copyReady, tail: copyDone(1))
+    var inside: sql.SqlError? = nil
+    let (result, _) = server.run { db in
+        copied(db, [1]) { n in
+            inside = db.execute("SELECT 1").err()
+            return numbered(n)
+        }
+    }
+    #expect(result == .ok(1))
+    #expect(inside == .some(.busy("this task is still storing rows over this connection. Read what the rows need first")))
+}
