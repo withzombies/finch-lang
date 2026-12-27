@@ -1,6 +1,6 @@
 # RFC 0049: Storing many rows at once
 
-**Status:** Proposed, not implemented. *Today* describes the library at `a8846e37` (December 2026). Examples marked `ignore` show the proposal and do not compile.
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. Being built. *Today* describes the library at `a8846e37` (December 2026). Examples marked `ignore` show the proposal and do not compile.
 
 ## Summary
 
@@ -326,11 +326,11 @@ Step 1 is useful alone. On PostgreSQL its `INSERT` would still need casts for da
 
 ## Unresolved questions
 
-- **200. Should `insertRows` be a method of `SqlExecutor` for all databases, where PostgreSQL uses `COPY`?** I recommend yes. It is the main decision here. The other choice is `postgres` only.
-- **201. Should the call take any items and a block that makes the row, as its only form?** I recommend yes.
-- **202. Should values travel as text and not in binary?** I recommend yes.
-- **203. Should reading stay with `withRows`, without a `COPY TO STDOUT`?** I recommend yes, until somebody needs CSV from the server.
-- **204. Should an import into a table with row-level security return the server's error, and not change to `INSERT` silently?** I recommend yes.
+- **200. Should `insertRows` be a method of `SqlExecutor` for all databases, where PostgreSQL uses `COPY`?** **Answered** on 27 December 2026: yes. It is the main decision here. The other choice is `postgres` only.
+- **201. Should the call take any items and a block that makes the row, as its only form?** **Answered** on 27 December 2026: yes.
+- **202. Should values travel as text and not in binary?** **Answered** on 27 December 2026: yes.
+- **203. Should reading stay with `withRows`, without a `COPY TO STDOUT`?** **Answered** on 27 December 2026: yes. This holds until somebody needs CSV from the server.
+- **204. Should an import into a table with row-level security return the server's error, and not change to `INSERT` silently?** **Answered** on 27 December 2026: yes.
 
 ## Future possibilities
 
