@@ -60,6 +60,9 @@ pub struct MirModule {
     /// The types whose last release a program can see, once the module is
     /// complete. Ask with [`Self::release_is_visible`].
     pub visible_releases: Option<VisibleReleases>,
+    /// Each assignment to storage in an object that copies, because something
+    /// can look at the storage during the call that makes the new value.
+    pub kept_values: Vec<crate::passes::KeptValue>,
 }
 
 impl MirModule {

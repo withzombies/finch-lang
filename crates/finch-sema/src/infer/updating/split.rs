@@ -8,7 +8,7 @@
 //! collection, which has given the value away by then.
 
 use super::places::{is_native, is_plain, replace_reads, same_place};
-use super::{Expander, LibraryStep};
+use super::{Expander, LibraryStep, Reach};
 use crate::hir::{
     BinaryOp, FuncKind, HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind, UnaryOp,
 };
@@ -28,6 +28,7 @@ pub(super) struct Split<'s, 'c, 'a> {
     /// Only statements of this function can change the collection. Otherwise
     /// any call of the program could.
     is_private: bool,
+    reach: Reach,
     before: Vec<HirStmt>,
     /// The old value was read.
     has_read: bool,
@@ -44,6 +45,7 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
         step: &'s LibraryStep,
         old: &'s HirExpr,
         value: &HirExpr,
+        reach: Reach,
     ) -> Option<(Vec<HirStmt>, HirExpr)> {
         let mut value = value.clone();
         expander.name_reads(step, &mut value);
@@ -59,6 +61,7 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
             old,
             root,
             is_private,
+            reach,
             before: Vec::new(),
             has_read: false,
             has_stepped: false,
@@ -162,7 +165,12 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
     /// The old value was used in a way that the program can observe.
     fn steps(&mut self, runs_program: bool) -> Option<()> {
         self.has_stepped = true;
-        (self.is_private || !runs_program).then_some(())
+        (self.can_run() || !runs_program).then_some(())
+    }
+
+    /// Whether a function of the program can run inside of the update.
+    fn can_run(&self) -> bool {
+        self.is_private || self.reach == Reach::Quiet
     }
 
     /// An operand that does not read the old value.
@@ -182,7 +190,9 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
             return self.in_place(expr);
         }
         if !self.is_private && self.has_read && runs_program(&expr) {
-            return None;
+            // It could change the collection, and then the old value is not
+            // the one that was read before.
+            return self.in_place(expr);
         }
         (!expr.ty.is_never()).then(|| self.before(expr))
     }
@@ -201,7 +211,11 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
 
     /// Leave an expression where it is, in the function of the update.
     fn in_place(&mut self, mut expr: HirExpr) -> Option<HirExpr> {
-        if leaves(&expr) || (!self.is_private && runs_program(&expr)) {
+        if leaves(&expr) || (!self.can_run() && runs_program(&expr)) {
+            return None;
+        }
+        // Nothing tells that the update calls its function only once.
+        if any(&expr, |part| matches!(part.kind, HirExprKind::Move { .. })) {
             return None;
         }
         self.has_stepped |= !self.expander.is_settled(&expr);

@@ -390,7 +390,7 @@ pub fn format_const(module: &MirModule, c: &MirConst) -> String {
         MirConst::NullPtr => "const null".to_owned(),
         MirConst::Made(by, _) => format!("const made by {by}"),
         MirConst::IsMade(by) => format!("const is made by {by}"),
-        MirConst::Returns(func) => format!("const {func} returns"),
+        MirConst::IsQuiet(question) => format!("const is_quiet {question}"),
         MirConst::PackedFiles(symbol) => format!("const files {symbol}"),
         MirConst::FnPtr(fid) => {
             if let Some(f) = module.function(*fid) {

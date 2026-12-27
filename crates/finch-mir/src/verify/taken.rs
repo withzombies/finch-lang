@@ -7,11 +7,14 @@
 //! of later reads. This check goes forward and shares no code with it.
 //!
 //! [`StatementKind::Vacated`] says the same of storage whose value goes to the
-//! next call. The value in a mutex is not gone with the function, so no path
-//! may leave before the closure returns a new one.
+//! next call. Storage in an object is not gone with the function. Others can
+//! look at it, so until it has a new value no path may leave, a cancellation
+//! has to wait, and [`super::quiet`] checks everything that runs. The value in
+//! a mutex is stored by the caller of the closure that returns it.
 
 use std::collections::{BTreeSet, VecDeque};
 
+use super::quiet::{self, Event, Field, fields};
 use super::{Reporter, VerifyErrorKind};
 use crate::ir::{
     BasicBlock, BlockId, LocalId, MirCallee, MirFunction, MirModule, MirType, Operand, Place,
@@ -23,20 +26,10 @@ use crate::pretty::format_place;
 struct State {
     /// The parts that are empty on some path. None of them contains another.
     empty: BTreeSet<Place>,
+    /// Storage in objects that is empty on some path.
+    objects: BTreeSet<Place>,
     /// On all paths a cancellation from outside waits.
     held: bool,
-}
-
-impl State {
-    /// The storage of a mutex that is empty.
-    fn mutex(&self) -> Option<&Place> {
-        self.empty.iter().find(|place| in_object(place))
-    }
-}
-
-pub(super) fn in_object(place: &Place) -> bool {
-    let crosses = |step: &Projection| matches!(step, Projection::ClassField(_));
-    place.projections.iter().any(crosses)
 }
 
 pub(super) fn check(module: &MirModule, func: &MirFunction, report: &mut Reporter<'_>) {
@@ -79,6 +72,9 @@ pub(super) fn check(module: &MirModule, func: &MirFunction, report: &mut Reporte
     }
 }
 
+/// The function gives back its result.
+const RETURNS: &str = "the function returns";
+
 fn takes(block: &BasicBlock) -> bool {
     block.statements.iter().any(|stmt| {
         matches!(
@@ -98,6 +94,9 @@ fn join(entry: &mut State, incoming: &State) -> bool {
     entry.held &= incoming.held;
     for place in &incoming.empty {
         changed |= mark(&mut entry.empty, place.clone());
+    }
+    for place in &incoming.objects {
+        changed |= entry.objects.insert(place.clone());
     }
     changed
 }
@@ -130,6 +129,23 @@ impl Checker<'_, '_, '_> {
         let Some(report) = &mut self.report else {
             return;
         };
+        let named: Vec<_> = fields(self.module, self.func, place).collect();
+        let same = |empty: &&Place| {
+            let field = fields(self.module, self.func, empty).last();
+            field.is_some_and(|field| named.contains(&field))
+        };
+        if let Some(empty) = self.state.objects.iter().find(same) {
+            report.error(
+                VerifyErrorKind::ReadAfterTake {
+                    place: empty.clone(),
+                },
+                format!(
+                    "`{}` is read after the field gave up its value in `{}`",
+                    format_place(place),
+                    format_place(empty)
+                ),
+            );
+        }
         let part = place.inline_part();
         let overlaps = |empty: &&Place| empty.is_prefix_of(&part) || part.is_prefix_of(empty);
         if let Some(empty) = self.state.empty.iter().find(overlaps) {
@@ -148,7 +164,11 @@ impl Checker<'_, '_, '_> {
 
     fn write(&mut self, dest: &Place) {
         if !dest.is_inline() {
-            self.read(dest);
+            let before = self.state.objects.len();
+            self.state.objects.retain(|empty| !dest.is_prefix_of(empty));
+            if self.state.objects.len() == before {
+                self.read(dest);
+            }
             return;
         }
         let empty = &mut self.state.empty;
@@ -178,15 +198,43 @@ impl Checker<'_, '_, '_> {
         }
     }
 
-    /// The local ends. A mutex that it names does not.
+    /// The local ends. An object that it names does not.
     fn forget(&mut self, local: LocalId) {
-        let stays = |empty: &Place| empty.local != local || in_object(empty);
-        self.state.empty.retain(stays);
+        self.state.empty.retain(|empty| empty.local != local);
     }
 
-    /// Other tasks go on with a mutex after this function has left.
-    fn leaves_mutex(&mut self, how: &str) {
-        if let Some(empty) = self.state.mutex()
+    /// Check what runs while storage in an object is empty.
+    fn runs(&mut self, event: &Event<'_>) {
+        let Some(empty) = self.state.objects.first() else {
+            return;
+        };
+        let Some(report) = &mut self.report else {
+            return;
+        };
+        let empties = self.state.objects.iter();
+        let asked: BTreeSet<Field> = empties
+            .filter_map(|place| fields(self.module, self.func, place).last())
+            .collect();
+        if let Err(reason) = quiet::check(self.module, self.func, event, asked) {
+            report.error(
+                VerifyErrorKind::ReadAfterTake {
+                    place: empty.clone(),
+                },
+                format!("`{}` has no value while this {reason}", format_place(empty)),
+            );
+        }
+    }
+
+    /// Others go on with an object after this function has left.
+    fn leaves_object(&mut self, how: &str) {
+        let mut objects = self.state.objects.iter();
+        // The caller of a closure under a lock stores what it returns.
+        let is_locked = |place: &Place| {
+            let mutex = self.func.local_decl(place.local);
+            mutex.is_some_and(|decl| decl.ty.is_storage(self.module))
+        };
+        let left = objects.find(|place| how != RETURNS || !is_locked(place));
+        if let Some(empty) = left
             && let Some(report) = &mut self.report
         {
             let place = format_place(empty);
@@ -228,6 +276,7 @@ impl Checker<'_, '_, '_> {
         match &term.kind {
             TerminatorKind::Call {
                 callee,
+                args,
                 dest,
                 ok,
                 err,
@@ -241,8 +290,9 @@ impl Checker<'_, '_, '_> {
                     !matches!(callee, MirCallee::Runtime(_)) || callee.may_block_or_suspend()
                 };
                 if !self.state.held && stops(callee) {
-                    self.leaves_mutex("a cancellation stops this call");
+                    self.leaves_object("a cancellation stops this call");
                 }
+                self.runs(&Event::Call(callee, args));
                 // Only the ordinary exit brings a value.
                 for next in err.iter().chain(cancel) {
                     leave(*next, &self.state);
@@ -252,9 +302,12 @@ impl Checker<'_, '_, '_> {
                 }
                 leave(*ok, &self.state);
             }
-            TerminatorKind::Return => self.read(&Place::local(LocalId::RETURN_PLACE)),
+            TerminatorKind::Return => {
+                self.read(&Place::local(LocalId::RETURN_PLACE));
+                self.leaves_object(RETURNS);
+            }
             TerminatorKind::PropagateError { .. } | TerminatorKind::PropagateCancel => {
-                self.leaves_mutex("the function leaves here");
+                self.leaves_object("the function leaves here");
             }
             other => {
                 for next in other.successors() {
@@ -265,6 +318,9 @@ impl Checker<'_, '_, '_> {
     }
 
     fn statement(&mut self, stmt: &StatementKind) {
+        if let StatementKind::RcDec { place, .. } = stmt {
+            self.runs(&Event::End(place));
+        }
         match stmt {
             StatementKind::Assign { dest, value } => self.assign(dest, value),
             // The empty part holds no reference, so there is nothing to count.
@@ -280,6 +336,9 @@ impl Checker<'_, '_, '_> {
             },
             StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {
                 self.forget(*local);
+            }
+            StatementKind::Vacated(place) if place.is_in_object() => {
+                self.state.objects.insert(place.clone());
             }
             StatementKind::Vacated(place) => {
                 mark(&mut self.state.empty, place.clone());
@@ -317,6 +376,23 @@ impl Checker<'_, '_, '_> {
             if matches!(value, Rvalue::Take(_)) {
                 mark(&mut self.state.empty, from.clone());
             }
+            return;
+        }
+        // A store first saves what it replaces and releases that afterwards.
+        // The saved value is as empty as the storage, so only a release may
+        // look at it.
+        if let Rvalue::Use(Operand::Copy(from)) = value
+            && dest.is_local()
+            && let Some(rest) = self.state.objects.iter().find_map(|empty| {
+                let rest = empty.projections.get(from.projections.len()..)?;
+                from.is_prefix_of(empty).then(|| rest.to_vec())
+            })
+            && rest.iter().all(|step| matches!(step, Projection::Field(_)))
+        {
+            self.write(dest);
+            let mut place = dest.clone();
+            place.projections = rest;
+            mark(&mut self.state.empty, place);
             return;
         }
         value.for_each_place(|place| self.read(place));

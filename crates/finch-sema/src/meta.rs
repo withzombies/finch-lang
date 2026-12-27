@@ -1197,6 +1197,7 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
             2u8.hash(h);
             b.hash(h);
         }
+        HirExprKind::IsQuiet(_) => 32u8.hash(h),
         HirExprKind::NilLit => 3u8.hash(h),
         HirExprKind::Constant(value) => {
             31u8.hash(h);

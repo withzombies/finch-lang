@@ -189,13 +189,13 @@ a failure after the change: 6 ended, 786532
 17 17
 17 16 17
 arguments: 5 ended, 172421
-  in the method: 0 ended, 0
+  in the method: 1 ended, 1
 [2, 3]
 [3]
-captured: 3 ended, 123
-  in the method: 0 ended, 0
+captured: 2 ended, 23
+  in the method: 1 ended, 1
 [2, 3] 2
-cleanup: 3 ended, 132
+cleanup: 2 ended, 32
 [2, 3, 4] [2, 3, 4]
 [4] [2, 3, 4]
 rounds: 4 ended, 1324

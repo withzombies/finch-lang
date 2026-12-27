@@ -11,6 +11,7 @@ use finch_sema::{HirExpr, LocalId as SemaLocalId};
 
 use super::fn_lower::FnLowerer;
 use super::inline::Inlined;
+use crate::ir::MirType;
 
 /// Calls to look into for one expression. Their depth does not bound their
 /// number, because each body can contain several more. Any further ones are
@@ -22,6 +23,9 @@ pub(super) struct Step<'e> {
     pub expr: &'e HirExpr,
     /// Where each update that can reuse storage starts.
     pub origins: Vec<Origin>,
+    /// The result contains what a function of the program made of a collection.
+    /// That function has no update here that the caller could apply itself.
+    pub passes_on: bool,
     pub work: Work<'e>,
 }
 
@@ -101,16 +105,17 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
     where
         'pkg: 'e,
     {
-        let step = |origins, work| Step {
+        let step = |origins, passes_on, work| Step {
             expr,
             origins,
+            passes_on,
             work,
         };
         if let Some(update) = update(expr) {
             let collection = self.resolve_ty(&update.receiver.ty);
             match keeps_old(update.kind, &collection, &*self.ctx) {
                 Some(KeepsOld::Key(_)) if limits.keys_are_apart => {}
-                Some(_) => return step(Vec::new(), Work::Value),
+                Some(_) => return step(Vec::new(), false, Work::Value),
                 None => {}
             }
             let old = self.step(update.receiver, limits);
@@ -119,7 +124,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             } else {
                 old.origins.clone()
             };
-            return step(origins, Work::Update(update, Box::new(old)));
+            return step(origins, old.passes_on, Work::Update(update, Box::new(old)));
         }
         if let Some(whole) = rebuild(expr) {
             let base = whole.base.map(|base| Box::new(self.step(base, limits)));
@@ -128,9 +133,10 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                 .iter()
                 .map(|(_, part)| self.step(part, limits))
                 .collect();
-            let all = base.as_deref().into_iter().chain(&parts);
-            let origins = all.flat_map(|part| &part.origins).copied().collect();
-            return step(origins, Work::Parts { whole, base, parts });
+            let all = || base.as_deref().into_iter().chain(&parts);
+            let origins = all().flat_map(|part| &part.origins).copied().collect();
+            let passes_on = all().any(|part| part.passes_on);
+            return step(origins, passes_on, Work::Parts { whole, base, parts });
         }
         if let Some((inlined, body)) = self.step_into(expr, limits) {
             // Name the caller's variables instead of the parameters.
@@ -145,9 +151,44 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                 }
             };
             let origins = body.origins.iter().map(origin).collect();
-            return step(origins, Work::Call(inlined, Box::new(body)));
+            return step(origins, body.passes_on, Work::Call(inlined, Box::new(body)));
         }
-        step(Vec::new(), Work::Value)
+        step(Vec::new(), self.passes_on(expr), Work::Value)
+    }
+
+    /// Whether this gives a collection from a variable to a function of the
+    /// program, which returns one.
+    fn passes_on(&mut self, call: &HirExpr) -> bool {
+        let Some((inputs, true)) = self.operands(call) else {
+            return false;
+        };
+        self.has_collection(call)
+            && inputs
+                .iter()
+                .any(|input| source(input).is_some() && self.has_collection(input))
+    }
+
+    fn has_collection(&mut self, expr: &HirExpr) -> bool {
+        let ty = self.lower_ty(&expr.ty);
+        self.contains_collection(&ty)
+    }
+
+    /// Text is a value of its own, and usually short.
+    fn contains_collection(&self, ty: &MirType) -> bool {
+        match ty {
+            MirType::Array(_) | MirType::Dict(..) | MirType::Set(_) => true,
+            MirType::Struct(id) => {
+                let fields = self.ctx.module.struct_def(*id).map(|def| &def.fields);
+                let mut fields = fields.into_iter().flatten();
+                fields.any(|field| self.contains_collection(&field.ty))
+            }
+            MirType::Tuple(items) => items.iter().any(|item| self.contains_collection(item)),
+            MirType::Enum(_) => {
+                let item = self.payload_of_optional(ty);
+                item.is_some_and(|item| self.contains_collection(item))
+            }
+            _ => false,
+        }
     }
 
     /// The body of a call, if it contains an update that can reuse storage.

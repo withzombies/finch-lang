@@ -1270,6 +1270,10 @@ pub enum HirExprKind {
     },
     FloatLit(f64),
     BoolLit(bool),
+    /// Whether the assignment with this span can run inside of an update, only
+    /// written by the compiler. In `self.pages[k] = change(self.pages[k])` the
+    /// function can change `self.pages`. The finished module tells if it does.
+    IsQuiet(Span),
     NilLit,
     StringLit(String),
     /// A list or dictionary that the program makes once, see [`HirExpr::from_const`].

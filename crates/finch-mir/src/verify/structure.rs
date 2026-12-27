@@ -431,18 +431,24 @@ fn check_statement(
     }
 }
 
-/// A value that only this function can read: a part of a local, or what a mutex
-/// holds that the caller locked.
+/// A part of a local, a field of an object, or what a mutex holds that the
+/// caller locked.
 fn can_vacate(module: &MirModule, func: &MirFunction, place: &Place) -> bool {
     let root = Place::local(place.local);
     match place.projections.as_slice() {
-        [Projection::ClassField(0)] => {
+        [Projection::ClassField(0)]
+            if module
+                .place_ty_ref(func, &root)
+                .is_some_and(|ty| ty.is_storage(module)) =>
+        {
             func.params.contains(&place.local)
-                && module
-                    .place_ty_ref(func, &root)
-                    .is_some_and(|ty| ty.is_storage(module))
         }
-        _ => place.is_inline() && func.local_decl(place.local).is_some(),
+        steps => {
+            let is_plain = |step: &Projection| {
+                matches!(step, Projection::Field(_) | Projection::ClassField(_))
+            };
+            steps.iter().all(is_plain) && module.place_ty_ref(func, place).is_some()
+        }
     }
 }
 

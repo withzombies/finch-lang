@@ -46,6 +46,7 @@ impl FnLowerer<'_, '_> {
             _ => "res_comb",
         };
         let out = self.b.new_temp(out_ty.clone(), Some(name.into()), span);
+        let hand = self.hand_for_closure(ret_ty, span);
         let blocks = self.b.branch_on_tag(source, tag, span);
         if let (OptionalUnwrapOrMethod | ResultUnwrapOrMethod, Some(fallback)) = (wk, argument) {
             let fallback = Rvalue::Use(Operand::copy_local(fallback));
@@ -82,7 +83,9 @@ impl FnLowerer<'_, '_> {
         self.b.goto(done, span);
 
         self.b.switch_to_block(blocks.0);
-        self.hand_to_closure(source, ret_ty, span);
+        if let Some(hand) = &hand {
+            self.hand_to_closure(hand, source, span);
+        }
         let input = self.b.save(payload, payload_ty, span);
         // The closure is the only one that needs the payload now.
         self.b.storage_dead(source, span);

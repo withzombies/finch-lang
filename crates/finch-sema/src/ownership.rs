@@ -407,6 +407,8 @@ struct Checker<'a> {
     effects: OwnershipSummary,
     pass: Pass<'a>,
     reported: HashSet<(Span, &'static str)>,
+    /// This code is there a second time, which gets the reports.
+    is_silent: bool,
     child: Option<LocalId>,
     shared_classes: Roots,
     in_closure: bool,
@@ -454,6 +456,7 @@ fn analyze(
         pass,
         effects: OwnershipSummary::empty(func.params.len()),
         reported: HashSet::new(),
+        is_silent: false,
         child: None,
         shared_classes: Roots::new(),
         in_closure: false,

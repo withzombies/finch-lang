@@ -2,8 +2,8 @@
 //!
 //! Check borrowed storage and publish actor fields before the ownership passes.
 //! First, [`tail_loop`] turns calls into loops and [`recursion`] prepares the
-//! functions that still call themselves to stop at their start. [`returns`]
-//! answers which functions come back whatever happens.
+//! functions that still call themselves to stop at their start. [`quiet`]
+//! answers whether anything can look at storage while it has no value.
 //! 1. [`cursor_sroa::run_cursor_sroa`] — scalar replacement of non-escaping
 //!    `Range` and `Array` cursors (before ARC expansion).
 //! 2. [`take`] — the last read of a field moves its collection out, so that
@@ -20,8 +20,8 @@ pub mod borrow;
 pub mod cursor_sroa;
 pub mod handoff;
 mod last_use;
+mod quiet;
 pub mod recursion;
-mod returns;
 pub mod tail_loop;
 mod take;
 
@@ -29,6 +29,7 @@ pub use arc_elaborate::{ArcElaborateStats, run_arc_elaboration};
 pub use borrow::BorrowStats;
 pub use cursor_sroa::{CursorSroaStats, run_cursor_sroa};
 pub use handoff::{HandoffStats, run_handoff_lowering};
+pub use quiet::{KeptValue, Noise};
 
 use crate::ir::{MirFunction, MirModule, VisibleReleases};
 use crate::verify::{VerifyError, check_storage_borrows, verify_function, verify_module};
@@ -148,7 +149,7 @@ pub fn run_module_passes(
     module.functions = functions;
     // Only calls that are still calls can make a function recursive.
     recursion::run_recursion_stops(module);
-    returns::run(module);
+    quiet::run(module);
     let mut functions = std::mem::take(&mut module.functions);
     for func in &mut functions {
         stats.add(PipelineStats {

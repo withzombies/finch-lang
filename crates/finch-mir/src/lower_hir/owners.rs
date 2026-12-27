@@ -82,13 +82,13 @@ impl Owner {
         }
     }
 
-    /// The place to clear, or the part of a local around an element or an entry.
+    /// The place to clear, or the storage around an element or an entry.
     pub(super) fn storage(&self) -> Option<Place> {
         self.place().or_else(|| match &self.target {
             Target::Store(around)
             | Target::Dictionary {
                 container: around, ..
-            } => Some(around.inline_part()),
+            } => Some(around.before_element()),
             _ => None,
         })
     }

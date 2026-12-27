@@ -14,6 +14,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn emit(&mut self, span: Span, code: &'static str, diagnostic: Diagnostic) {
         if let Pass::Diagnose(bag, _) = &mut self.pass
+            && !self.is_silent
             && self.reported.insert((span, code))
         {
             bag.emit(diagnostic.with_code(code));

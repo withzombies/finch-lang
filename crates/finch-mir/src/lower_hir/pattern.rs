@@ -5,7 +5,7 @@
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::hir::{HirCondition, HirPatLiteral};
-use finch_sema::{HirPattern, HirPatternKind, Ty};
+use finch_sema::{HirExpr, HirExprKind, HirPattern, HirPatternKind, Ty};
 
 use crate::ir::{BinaryOp, BlockId, MirConst, MirType, Operand, Place, Rvalue};
 
@@ -225,6 +225,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b.new_block()
             };
             match cond {
+                HirCondition::Expr(HirExpr {
+                    kind: HirExprKind::IsQuiet(assignment),
+                    ..
+                }) => self.ask_ahead(*assignment, next_bb, on_fail),
                 HirCondition::Expr(e) => {
                     let val = self.lower_expr(e);
                     if self.is_live() {

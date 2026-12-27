@@ -92,6 +92,7 @@ fn expr(value: &HirExpr, child: SemaLocalId) -> Next {
         | HirExprKind::IntLit { .. }
         | HirExprKind::FloatLit(_)
         | HirExprKind::BoolLit(_)
+        | HirExprKind::IsQuiet(_)
         | HirExprKind::NilLit
         | HirExprKind::StringLit(_)
         | HirExprKind::Constant(_)

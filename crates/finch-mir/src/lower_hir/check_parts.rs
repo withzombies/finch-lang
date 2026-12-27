@@ -130,6 +130,7 @@ fn is_literal(expr: &HirExpr) -> bool {
         HirExprKind::IntLit { .. }
         | HirExprKind::FloatLit(_)
         | HirExprKind::BoolLit(_)
+        | HirExprKind::IsQuiet(_)
         | HirExprKind::NilLit
         | HirExprKind::StringLit(_)
         | HirExprKind::Constant(_)

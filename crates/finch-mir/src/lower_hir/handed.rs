@@ -6,26 +6,36 @@
 //! the variable gives up each collection that an argument holds too.
 //!
 //! Nobody else can read a plain local, and every way out of the function that
-//! does not store a new value leaves the variable unread. The storage of a
-//! mutex is different: after a cancellation other tasks go on with it. There
-//! the function has to come back, which [`crate::passes`] finds out for the
-//! finished module, and a cancellation from outside waits until it has.
+//! does not store a new value leaves the variable unread. Storage in an object
+//! is different. Others can look at a field of a class or an actor, at a
+//! variable that a closure changes, and after a cancellation at what a mutex
+//! holds. Such storage gives up its value only if everything that runs until
+//! the new one is stored is quiet: it comes back and does not look there. Only
+//! the finished module can tell. So the code asks with [`MirConst::IsQuiet`],
+//! and [`crate::passes`] answers. A cancellation from outside waits meanwhile.
 //!
 //! [`StatementKind::Vacated`] tells the verifier what gave up its value. It
 //! checks on all paths that nobody reads it.
 
+use std::collections::BTreeSet;
+
 use finch_diagnostics::Span;
-use finch_sema::hir::{CallTarget, HirAssignTarget, UnaryOp};
-use finch_sema::operators;
+use finch_sema::hir::{CallTarget, HirAssignTarget};
 use finch_sema::updates::assigns_locals;
-use finch_sema::visit::visit_expr;
-use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId, Ty, WellKnown};
+use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId, Ty};
 
 use super::assignment::Target;
 use super::fn_lower::{FnLowerer, LocalBinding};
 use super::owners::{Owner, Shared, extend};
 use super::types::OPT_SOME_TAG;
-use crate::ir::{LocalId, MirCallee, MirConst, MirType, Operand, Place, Projection, StatementKind};
+use crate::ir::{
+    BlockId, LocalId, MirCallee, MirConst, MirType, Operand, Place, Projection, StatementKind,
+};
+
+mod parts;
+
+pub(super) use parts::Root;
+use parts::maps_optional;
 
 /// Each collection costs a comparison before the call. A value that holds more
 /// of them directly is copied. The guide promises this number.
@@ -40,14 +50,18 @@ pub(super) struct Hand {
     ty: MirType,
     /// The way to each collection inside it.
     collections: Vec<Vec<Projection>>,
+    /// The number of the question whether everything until the new value is
+    /// stored is quiet. Storage that nobody else can reach needs no answer.
+    question: Option<u32>,
 }
 
-impl Hand {
-    /// Whether other tasks go on with the storage if this one ends.
-    fn is_locked(&self) -> bool {
-        let mut places = self.owners.iter().filter_map(Owner::place);
-        places.any(|place| in_object(&place))
-    }
+/// The questions of a function whose storage has no new value yet.
+#[derive(Default)]
+pub(super) struct Questions {
+    asked: u32,
+    open: Vec<u32>,
+    /// The next question, asked before the assignment with this span.
+    given: Option<(Span, u32)>,
 }
 
 impl FnLowerer<'_, '_> {
@@ -59,12 +73,12 @@ impl FnLowerer<'_, '_> {
         value: &HirExpr,
     ) -> Option<Hand> {
         let (root, ty) = self.last_owner(target, place, value, 0)?;
-        let call = self.last_reader(value, root, &ty)?;
-        let once = mentions(value, root) == 1 && !maps_optional(call);
+        let call = self.last_reader(value, &root, &ty)?;
+        let once = root.mentions(value) == 1 && !maps_optional(call);
         if once && self.last_use_moves(place, &ty) {
             return None;
         }
-        self.hand(&call.ty, vec![Owner::new(place.clone())], ty)
+        self.hand((&call.ty, value.span), vec![Owner::new(place.clone())], ty)
     }
 
     /// The operator in `target += value`, if it is a call that can take over
@@ -77,10 +91,10 @@ impl FnLowerer<'_, '_> {
         value: &HirExpr,
     ) -> Option<Hand> {
         let (root, ty) = self.last_owner(target, place, value, 1)?;
-        if mentions(value, root) == 0 && self.last_use_moves(place, &ty) {
+        if root.mentions(value) == 0 && self.last_use_moves(place, &ty) {
             return None;
         }
-        self.hand(&value.ty, vec![Owner::new(place.clone())], ty)
+        self.hand((&value.ty, value.span), vec![Owner::new(place.clone())], ty)
     }
 
     /// Whether a variable that is read once gives its value away without this,
@@ -90,16 +104,16 @@ impl FnLowerer<'_, '_> {
             && !ty.release_is_observable(&self.ctx.module)
     }
 
-    /// The variable around `target` and the type of what it holds there, if
-    /// the variable can give that up. The assignment reads the variable `more`
-    /// times beside `value`.
-    fn last_owner(
+    /// The variable or the field around `target` and the type of what it holds
+    /// there, if it can give that up. The assignment reads it `more` times
+    /// beside `value`.
+    fn last_owner<'e>(
         &mut self,
-        target: &HirAssignTarget,
+        target: &'e HirAssignTarget,
         place: &Target,
         value: &HirExpr,
         more: usize,
-    ) -> Option<(SemaLocalId, MirType)> {
+    ) -> Option<(Root<'e>, MirType)> {
         let (Target::Store(storage)
         | Target::Dictionary {
             container: storage, ..
@@ -107,16 +121,20 @@ impl FnLowerer<'_, '_> {
         else {
             return None;
         };
-        let root = root(target)?;
-        let direct = matches!(self.locals.get(&root), Some(LocalBinding::Direct(slot)) if *slot == storage.local);
-        if !direct || in_object(storage) || assigns_locals(value) {
-            return None;
+        let root = Root::of(target)?;
+        if !storage.is_in_object() {
+            // A field in an initializer has its own slot, which can be empty.
+            let Root::Local(id) = root else { return None };
+            let direct = matches!(self.locals.get(&id), Some(LocalBinding::Direct(slot)) if *slot == storage.local);
+            let whole = storage.is_local() && matches!(place, Target::Store(_));
+            if !direct
+                || assigns_locals(value)
+                || whole && more == 0 && !self.is_initialized(id, value)
+            {
+                return None;
+            }
         }
         let mut ty = self.ctx.module.place_ty(self.b.func(), storage)?;
-        let whole = storage.is_local() && matches!(place, Target::Store(_));
-        if whole && more == 0 && !self.is_initialized(root, value) {
-            return None;
-        }
         if let Target::Dictionary { .. } = place {
             let MirType::Dict(_, value) = ty else {
                 return None;
@@ -139,17 +157,22 @@ impl FnLowerer<'_, '_> {
                 .collect();
             call = &parts[last];
         }
-        let (args, _) = self.operands(call)?;
         let ty = self.lower_ty(&call.ty);
-        if !args.iter().any(|arg| self.carries(arg, &ty)) {
-            return None;
-        }
+        let held = |id: &&SemaLocalId| {
+            let binding = self.locals.get(id);
+            matches!(binding, Some(LocalBinding::Direct(slot)) if self.held_values.contains(slot))
+        };
+        let held: BTreeSet<_> = self.locals.keys().filter(held).copied().collect();
+        // In a chain, the first call gets the value.
+        let mut readers = held.into_iter().map(Root::Local);
+        call = readers.find_map(|root| self.last_reader(call, &root, &ty))?;
         owners.retain(|owner| {
             let place = owner.place();
             let held = place.and_then(|place| self.ctx.module.place_ty(self.b.func(), &place));
             held.as_ref() == Some(&ty)
         });
-        self.hand(&call.ty, owners, ty).filter(Hand::is_locked)
+        self.hand((&call.ty, call.span), owners, ty)
+            .filter(|hand| hand.question.is_some())
     }
 
     /// Whether evaluating this runs no code of the program, always succeeds
@@ -172,24 +195,31 @@ impl FnLowerer<'_, '_> {
         }
     }
 
-    fn hand(&self, call: &Ty, owners: Vec<Owner>, ty: MirType) -> Option<Hand> {
+    fn hand(&mut self, (call, span): (&Ty, Span), owners: Vec<Owner>, ty: MirType) -> Option<Hand> {
         let mut collections = Vec::new();
         self.collections(&ty, &mut Vec::new(), &mut collections);
-        (1..=MAX_COLLECTIONS)
-            .contains(&collections.len())
-            .then_some(Hand {
-                call: std::ptr::from_ref(call),
-                owners,
-                ty,
-                collections,
-            })
+        if !(1..=MAX_COLLECTIONS).contains(&collections.len()) {
+            return None;
+        }
+        let mut storage = owners.iter().filter_map(Owner::storage);
+        let question = storage.any(|place| place.is_in_object()).then(|| {
+            let given = self.questions.given.take_if(|given| given.0 == span);
+            given.map_or_else(|| self.new_question(), |given| given.1)
+        });
+        Some(Hand {
+            call: std::ptr::from_ref(call),
+            owners,
+            ty,
+            collections,
+            question,
+        })
     }
 
     /// The call that gets the value of `root` when nothing reads `root` later.
     fn last_reader<'e>(
         &mut self,
         value: &'e HirExpr,
-        root: SemaLocalId,
+        root: &Root<'_>,
         ty: &MirType,
     ) -> Option<&'e HirExpr> {
         if let HirExprKind::Propagate(inner) | HirExprKind::ForceUnwrap(inner) = &value.kind {
@@ -206,7 +236,7 @@ impl FnLowerer<'_, '_> {
             return self.last_reader(inner, root, ty);
         }
         let (args, takes) = self.operands(value)?;
-        let mut readers = args.iter().filter(|arg| mentions(arg, root) > 0);
+        let mut readers = args.iter().filter(|arg| root.mentions(arg) > 0);
         let first = readers.next()?;
         // In `x.first().second(1)` only the first call reads `x`.
         if readers.next().is_none()
@@ -214,7 +244,7 @@ impl FnLowerer<'_, '_> {
         {
             return Some(inner);
         }
-        let mut readers = args.iter().filter(|arg| mentions(arg, root) > 0);
+        let mut readers = args.iter().filter(|arg| root.mentions(arg) > 0);
         (takes && readers.any(|arg| self.carries(arg, ty))).then_some(value)
     }
 
@@ -240,6 +270,7 @@ impl FnLowerer<'_, '_> {
         let targets = hand.owners.iter().filter(|owner| owner.place().is_none());
         let around: Vec<_> = targets.filter_map(Owner::storage).collect();
         let outer = self.hand.replace(hand);
+        let questions = self.open_questions();
         let new = make(self);
         // The call is not reached if an argument leaves the function.
         self.hand = outer;
@@ -247,6 +278,8 @@ impl FnLowerer<'_, '_> {
             for place in around {
                 self.b.emit(StatementKind::Filled(place), span);
             }
+        } else {
+            self.questions.open.truncate(questions);
         }
         new
     }
@@ -273,38 +306,81 @@ impl FnLowerer<'_, '_> {
             };
             saved.push(self.save_operand(arg, ty, span));
         }
-        let args = |saved: &[LocalId]| saved.iter().copied().map(Operand::move_local).collect();
-        if !hand.is_locked() {
-            self.vacate(&hand, &saved, span);
-            return self.call_with_cleanup(callee, args(&saved), dest, span);
+        match hand.question {
+            None => self.vacate(&hand, &saved, span),
+            Some(question) => {
+                self.questions.open.push(question);
+                self.if_quiet(question, span, |this| {
+                    this.b.set_key_callback(true, span);
+                    this.vacate(&hand, &saved, span);
+                });
+            }
         }
-        let MirCallee::Direct(function) = callee else {
-            return self.call_with_cleanup(callee, args(&saved), dest, span);
-        };
-        let (returns, leaves, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
-        let test = Operand::Const(MirConst::Returns(function));
-        self.b.switch_int(test, vec![(1, returns)], leaves, span);
-        self.b.switch_to_block(leaves);
-        self.call_with_cleanup(callee.clone(), args(&saved), dest, span);
-        self.b.goto(done, span);
-        self.b.switch_to_block(returns);
-        self.b.set_key_callback(true, span);
-        self.vacate(&hand, &saved, span);
-        self.call_into(callee, args(&saved), dest, |_, _| None, span);
-        self.b.set_key_callback(false, span);
-        self.b.goto(done, span);
-        self.b.switch_to_block(done);
-        Operand::result(dest)
+        let args = saved.into_iter().map(Operand::move_local).collect();
+        self.call_with_cleanup(callee, args, dest, span)
     }
 
     /// The same for `map` and `andThen` of an optional, which call the closure
-    /// themselves. `held` is the optional. A closure may never come back, so
-    /// under a lock the storage keeps its value.
-    pub(super) fn hand_to_closure(&mut self, held: LocalId, ret_ty: &Ty, span: Span) {
-        let hand = self.hand.take_if(|hand| std::ptr::eq(hand.call, ret_ty));
-        if let Some(hand) = hand.filter(|hand| !hand.is_locked()) {
-            self.vacate(&hand, &[held], span);
+    /// themselves. Ask before they look at the optional, since the storage
+    /// gets a new value in either case.
+    pub(super) fn hand_for_closure(&mut self, ret_ty: &Ty, span: Span) -> Option<Hand> {
+        let hand = self.hand.take_if(|hand| std::ptr::eq(hand.call, ret_ty))?;
+        if let Some(question) = hand.question {
+            self.questions.open.push(question);
+            self.if_quiet(question, span, |this| this.b.set_key_callback(true, span));
         }
+        Some(hand)
+    }
+
+    /// Right before the closure gets what is inside the optional in `held`.
+    pub(super) fn hand_to_closure(&mut self, hand: &Hand, held: LocalId, span: Span) {
+        match hand.question {
+            None => self.vacate(hand, &[held], span),
+            Some(question) => {
+                self.if_quiet(question, span, |this| this.vacate(hand, &[held], span));
+            }
+        }
+    }
+
+    fn new_question(&mut self) -> u32 {
+        self.questions.asked += 1;
+        self.questions.asked
+    }
+
+    /// Go on at `quiet` if the assignment with this span, which follows there,
+    /// can give up its storage. The answer is no if it does not ask itself.
+    pub(super) fn ask_ahead(&mut self, assignment: Span, quiet: BlockId, other: BlockId) {
+        let question = self.new_question();
+        self.questions.given = Some((assignment, question));
+        let asks = Operand::Const(MirConst::IsQuiet(question));
+        self.b.switch_int(asks, vec![(1, quiet)], other, assignment);
+    }
+
+    /// How many questions are open. Pass it to [`Self::end_quiet`].
+    pub(super) fn open_questions(&self) -> usize {
+        self.questions.open.len()
+    }
+
+    /// The storage of all hands since there were `before` has its new value.
+    pub(super) fn end_quiet(&mut self, before: usize, span: Span) {
+        for question in self.questions.open.split_off(before).into_iter().rev() {
+            if self.is_live() {
+                self.if_quiet(question, span, |this| {
+                    this.b.set_key_callback(false, span);
+                });
+            }
+        }
+    }
+
+    /// Emit code that only runs if the answer to `question` is yes.
+    fn if_quiet(&mut self, question: u32, span: Span, emit: impl FnOnce(&mut Self)) {
+        let (quiet, next) = (self.b.new_block(), self.b.new_block());
+        let asks = Operand::Const(MirConst::IsQuiet(question));
+        self.b.switch_int(asks, vec![(1, quiet)], next, span);
+        self.b.switch_to_block(quiet);
+        emit(self);
+        self.b.goto(next, span);
+        self.b.switch_to_block(next);
     }
 
     fn call_with_cleanup(
@@ -343,155 +419,4 @@ impl FnLowerer<'_, '_> {
             self.b.emit(StatementKind::Vacated(place), span);
         }
     }
-
-    fn payload_of_optional(&self, ty: &MirType) -> Option<&MirType> {
-        let MirType::Enum(id) = ty else { return None };
-        match self.ctx.module.enum_def(*id)?.variants.as_slice() {
-            [none, some] if none.fields.is_empty() && some.tag == OPT_SOME_TAG => {
-                some.fields.first()
-            }
-            _ => None,
-        }
-    }
-
-    /// The way to every collection and text inside a value, without objects.
-    fn collections(
-        &self,
-        ty: &MirType,
-        path: &mut Vec<Projection>,
-        out: &mut Vec<Vec<Projection>>,
-    ) {
-        // One more than the limit is enough to know.
-        if out.len() > MAX_COLLECTIONS {
-            return;
-        }
-        let mut visit = |step, ty: &MirType| {
-            path.push(step);
-            self.collections(ty, path, out);
-            path.pop();
-        };
-        match ty {
-            MirType::String | MirType::Array(_) | MirType::Dict(..) | MirType::Set(_) => {
-                out.push(path.clone());
-            }
-            MirType::Struct(id) => {
-                let fields = self.ctx.module.struct_def(*id).map(|def| &def.fields);
-                for (index, field) in fields.into_iter().flatten().enumerate() {
-                    visit(Projection::Field(index), &field.ty);
-                }
-            }
-            MirType::Tuple(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    visit(Projection::Field(index), item);
-                }
-            }
-            MirType::Enum(_) => {
-                if let Some(item) = self.payload_of_optional(ty) {
-                    let step = Projection::VariantPayload {
-                        tag: OPT_SOME_TAG,
-                        field: 0,
-                    };
-                    visit(step, item);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// What a call or an operator evaluates before it runs, in order, and
-    /// whether it calls a function of the program that can take over a value.
-    fn operands<'e>(&self, expr: &'e HirExpr) -> Option<(Vec<&'e HirExpr>, bool)> {
-        // An operator on a type of a program is a call of a trait method.
-        let calls =
-            |required, side: &HirExpr| !operators::builtin(required, &self.resolve_ty(&side.ty));
-        match &expr.kind {
-            HirExprKind::Binary { op, lhs, rhs } => {
-                let (required, _) = operators::binary(*op)?;
-                return calls(required, lhs).then(|| (vec![&**lhs, &**rhs], true));
-            }
-            HirExprKind::Unary {
-                op: UnaryOp::Neg,
-                operand,
-            } => {
-                return calls(operators::NEGATION.0, operand).then(|| (vec![&**operand], true));
-            }
-            _ => {}
-        }
-        let HirExprKind::Call {
-            callee,
-            receiver,
-            target,
-            args,
-        } = &expr.kind
-        else {
-            return None;
-        };
-        let takes = match target {
-            CallTarget::Direct { def_id, .. } => {
-                WellKnown::from_def_id(*def_id).is_none() || maps_optional(expr)
-            }
-            CallTarget::TraitConformance { .. }
-            | CallTarget::GenericTrait { .. }
-            | CallTarget::Indirect => true,
-            // Each part of a new value has its own storage.
-            CallTarget::StructInit { .. }
-            | CallTarget::StructCopy { .. }
-            | CallTarget::EnumVariant { .. }
-            | CallTarget::ClassInit { .. } => return None,
-            _ => false,
-        };
-        let first = callee.as_deref().into_iter().chain(receiver.as_deref());
-        Some((first.chain(args).collect(), takes))
-    }
-}
-
-/// Whether this is `map` or `andThen` of an optional. They look at the
-/// optional first and then call the closure with what is inside.
-fn maps_optional(call: &HirExpr) -> bool {
-    let HirExprKind::Call {
-        target: CallTarget::Direct { def_id, .. },
-        ..
-    } = &call.kind
-    else {
-        return false;
-    };
-    matches!(
-        WellKnown::from_def_id(*def_id),
-        Some(WellKnown::OptionalMapMethod | WellKnown::OptionalAndThenMethod)
-    )
-}
-
-fn in_object(place: &Place) -> bool {
-    let crosses = |step: &Projection| matches!(step, Projection::ClassField(_));
-    place.projections.iter().any(crosses)
-}
-
-/// The variable that an assignment changes, wholly or in part.
-fn root(target: &HirAssignTarget) -> Option<SemaLocalId> {
-    let mut at = match target {
-        HirAssignTarget::Local(id) => return Some(*id),
-        HirAssignTarget::Field { receiver, .. } | HirAssignTarget::Index { receiver, .. } => {
-            receiver.as_ref()
-        }
-        HirAssignTarget::Tuple(_) | HirAssignTarget::Wildcard => return None,
-    };
-    loop {
-        at = match &at.kind {
-            HirExprKind::Local(id) => return Some(*id),
-            HirExprKind::FieldAccess { receiver, .. }
-            | HirExprKind::TupleIndex { receiver, .. }
-            | HirExprKind::Index { receiver, .. } => receiver,
-            _ => return None,
-        };
-    }
-}
-
-/// How often the text of `expr` names a variable.
-pub(super) fn mentions(expr: &HirExpr, local: SemaLocalId) -> usize {
-    let mut count = 0;
-    visit_expr(expr, &mut |expr: &HirExpr| {
-        count += usize::from(matches!(expr.kind, HirExprKind::Local(id) if id == local));
-        true
-    });
-    count
 }

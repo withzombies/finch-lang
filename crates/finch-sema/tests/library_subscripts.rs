@@ -459,3 +459,33 @@ func test(_ line: Deque<Int>, _ table: OrderedDict<String, Int>, _ set: Set<Int>
         &["E0371", "expected `[Int]`, found `Deque<Int>`"],
     );
 }
+
+/// The change of an entry in a field is checked in two versions. An error in
+/// one of them is an error in both, and is reported once.
+#[test]
+fn an_entry_of_a_field_gives_each_ownership_error_once() {
+    let program = |count: &str| {
+        format!(
+            "class Item {{ var n: Int }}
+actor Helper {{ var last: Int = 0 }}
+impl Helper {{ func take(_ item: Item) {{ self.last = item.n }} }}
+func consume(_ helper: Helper, _ item: Item) -> Int {{ let n = item.n; helper.take(move item); return n }}
+func more(_ old: Int, _ n: Int) -> Int {{ old + n }}
+func number(_ item: Item) -> Int {{ item.n += 1; return item.n }}
+class Shop {{ var table: Table = Table() }}
+func test(_ shop: Shop, _ helper: Helper) {{
+    let item = Item(n: 1)
+    {count}
+}}
+"
+        )
+    };
+    accepted(&program(
+        "shop.table[\"a\"] = more(shop.table[\"a\"] ?? 0, consume(helper, move item))",
+    ));
+    let twice = "_ = consume(helper, move item)
+    shop.table[\"a\"] = more(shop.table[\"a\"] ?? 0, number(item))";
+    let found = errors(&program(twice));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("error[E0410]"), "{found:#?}");
+}

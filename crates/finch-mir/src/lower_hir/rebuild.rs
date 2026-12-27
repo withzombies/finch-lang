@@ -24,7 +24,7 @@ use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId, Ty};
 use super::assignment::Target;
 use super::branches::Use;
 use super::fn_lower::{FnLowerer, LocalBinding};
-use super::handed::mentions;
+use super::handed::Root;
 use super::inline::Inlined;
 use super::owners::{Owner, extend};
 use super::steps::{Origin, Step, Work};
@@ -125,7 +125,12 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         let step = self.steps(value);
         // An update that starts at a variable is applied after everything else.
         // Any other value comes from a call, which can take the old one over.
-        if step.origins.iter().all(|origin| origin.local.is_none())
+        // Storage in an object gives it up only if the call is quiet. If all
+        // updates are known here, they need no call.
+        let in_object = matches!(place, Target::Store(at) | Target::Dictionary { container: at, .. } if at.is_in_object());
+        let is_known = in_object && !step.origins.is_empty() && !step.passes_on;
+        if !is_known
+            && step.origins.iter().all(|origin| origin.local.is_none())
             && let Some(hand) = self.hand_for(target, place, value)
         {
             let new = self.lower_handing(hand, value);
@@ -182,7 +187,10 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                 return self.lower_steps(&step, &owners, self.held_values.clone());
             }
             if let Some(hand) = self.hand_under_lock(expr) {
-                return self.lower_handing(hand, expr);
+                let before = self.open_questions();
+                let result = self.lower_handing(hand, expr);
+                self.end_quiet(before, expr.span);
+                return result;
             }
         }
         self.lower_expr(expr)
@@ -233,7 +241,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                 let moves = !ty.release_is_observable(&self.ctx.module)
                     && (origins.iter().all(|origin| origin.local == Some(id))
                         || (origins.iter().all(|origin| origin.local.is_none())
-                            && mentions(value, id) == 1))
+                            && Root::Local(id).mentions(value) == 1))
                     && !assigns_locals(value);
                 !moves && self.is_initialized(id, value)
             }

@@ -55,6 +55,7 @@ impl FnLowerer<'_, '_> {
             return;
         };
         if let Some(binary) = op.binary() {
+            let before = self.open_questions();
             let mut retired = Retired::default();
             let Some(new) =
                 self.lower_compound(binary, (target, &place), value, &mut retired, span)
@@ -62,6 +63,7 @@ impl FnLowerer<'_, '_> {
                 return;
             };
             self.store_target(place, new, span);
+            self.end_quiet(before, span);
             self.release_retired(retired, span);
         } else {
             let store = Store {
@@ -87,10 +89,12 @@ impl FnLowerer<'_, '_> {
             self.lower_branches(value, Use::Store(store));
             return;
         }
+        let before = self.open_questions();
         let mut retired = Retired::default();
         let new = self.lower_replacement(store.target, store.place, value, &mut retired);
         if let Some(new) = new {
             self.store_target(store.place.clone(), new, store.span);
+            self.end_quiet(before, store.span);
             self.release_retired(retired, store.span);
         }
     }

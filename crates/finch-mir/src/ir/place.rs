@@ -86,6 +86,22 @@ impl Place {
         }
     }
 
+    /// The part up to the first element of an array, or all of it.
+    pub fn before_element(&self) -> Self {
+        let steps = self.projections.iter();
+        let around = steps.take_while(|step| !matches!(step, Projection::Index(_)));
+        Self {
+            local: self.local,
+            projections: around.copied().collect(),
+        }
+    }
+
+    /// Whether an object holds this place. Others can have the object too.
+    pub fn is_in_object(&self) -> bool {
+        let crosses = |step: &Projection| matches!(step, Projection::ClassField(_));
+        self.projections.iter().any(crosses)
+    }
+
     /// Appends a `Struct` / `Tuple` field projection.
     pub fn field(mut self, index: usize) -> Self {
         self.projections.push(Projection::Field(index));
@@ -163,10 +179,10 @@ pub enum MirConst {
     Made(FuncId, MirType),
     /// Whether the constant that this function makes exists.
     IsMade(FuncId),
-    /// Whether this function comes back to its caller without waiting, however
-    /// its task is cancelled. Only the finished module can tell, so
-    /// `passes::returns` replaces the branch that asks.
-    Returns(FuncId),
+    /// Whether everything between the branches of this function that ask with
+    /// this number is quiet, see `lower_hir::handed`. Only the finished module
+    /// can tell, so `passes::quiet` replaces the branches.
+    IsQuiet(u32),
     /// Null raw pointer / empty handle sentinel.
     NullPtr,
     /// Address of a direct MIR function.
@@ -205,7 +221,7 @@ impl MirConst {
     pub fn ty(&self) -> MirType {
         match self {
             Self::Void => MirType::Void,
-            Self::Bool(_) | Self::IsMade(_) | Self::Returns(_) => MirType::Bool,
+            Self::Bool(_) | Self::IsMade(_) | Self::IsQuiet(_) => MirType::Bool,
             Self::Int { bits, signed, .. } => MirType::Int {
                 bits: *bits,
                 signed: *signed,

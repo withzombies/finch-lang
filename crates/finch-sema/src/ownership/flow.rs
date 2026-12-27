@@ -764,7 +764,16 @@ impl<'a> Checker<'a> {
                 else_branch,
             } => {
                 let mut failure = self.conditions(conditions, state);
+                // The other branch evaluates the same expression as it stands
+                // in the program, and reports what is wrong with it.
+                let is_repeated = matches!(
+                    conditions.as_slice(),
+                    [HirCondition::Expr(asks)] if matches!(asks.kind, HirExprKind::IsQuiet(_))
+                );
+                let silent = self.is_silent;
+                self.is_silent |= is_repeated;
                 let mut roots = self.block(then_branch, state);
+                self.is_silent = silent;
                 if let Some(eb) = else_branch {
                     roots.extend(self.expr(eb, &mut failure));
                 }
@@ -797,6 +806,7 @@ impl<'a> Checker<'a> {
             HirExprKind::IntLit { .. }
             | HirExprKind::FloatLit(_)
             | HirExprKind::BoolLit(_)
+            | HirExprKind::IsQuiet(_)
             | HirExprKind::NilLit
             | HirExprKind::StringLit(_)
             | HirExprKind::Constant(_)

@@ -19,7 +19,7 @@ impl<'m> Heap<'m> {
             } => Value::Int(Integer::literal(*value, *bits, *signed)?),
             MirConst::Float64(bits) => Value::Float(f64::from_bits(*bits)),
             MirConst::String(s) => self.literal(s)?,
-            MirConst::Returns(_) => Value::Bool(false),
+            MirConst::IsQuiet(_) => Value::Bool(false),
             MirConst::IsMade(maker) => Value::Bool(self.constant_made_by(*maker).is_some()),
             MirConst::Made(maker, _) => self
                 .constant_made_by(*maker)

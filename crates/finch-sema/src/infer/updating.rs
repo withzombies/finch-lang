@@ -20,8 +20,8 @@ use finch_diagnostics::Span;
 
 use super::FnChecker;
 use crate::hir::{
-    AssignOp, CaptureMode, HirAssignTarget, HirBlock, HirClosureCapture, HirExpr, HirExprKind,
-    HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
+    AssignOp, CaptureMode, HirAssignTarget, HirBlock, HirClosureCapture, HirCondition, HirExpr,
+    HirExprKind, HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
 };
 use crate::ids::{ClosureId, LocalId};
 use crate::language_forms::Form;
@@ -47,6 +47,17 @@ impl FnChecker<'_> {
             run(&mut Expander(self));
         }
     }
+}
+
+/// What a function of the program can do inside of an update.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// It cannot reach the collection. Without that knowledge none runs there.
+    Known,
+    /// The finished module says that none reaches the collection.
+    Quiet,
+    /// It can do anything, so the right side is evaluated as it stands.
+    Any,
 }
 
 pub(super) struct Expander<'c, 'a>(&'c mut FnChecker<'a>);
@@ -81,6 +92,7 @@ impl Visitor for Expander<'_, '_> {
 }
 
 /// `place[index]` of a library type inside a longer target.
+#[derive(Clone)]
 struct LibraryStep {
     place: HirExpr,
     index: HirExpr,
@@ -205,7 +217,7 @@ impl Expander<'_, '_> {
                 None => value,
             };
             if let Some(step) = self.library_step(&place) {
-                self.change(step, target, value, &mut out, span);
+                out.extend(self.change(&step, &target, &value, span));
             }
         }
         let block = HirBlock {
@@ -222,35 +234,90 @@ impl Expander<'_, '_> {
     }
 
     /// `place = place.updating(index) { old in ... }`
+    ///
+    /// In a field of an object, a function of the program in `value` could
+    /// change the field itself. Only the finished module can tell, so there are
+    /// two versions then, and it takes one.
     fn change(
         &mut self,
-        step: LibraryStep,
-        target: HirAssignTarget,
-        value: HirExpr,
-        out: &mut Vec<HirStmt>,
+        step: &LibraryStep,
+        target: &HirAssignTarget,
+        value: &HirExpr,
         span: Span,
-    ) {
+    ) -> Vec<HirStmt> {
+        if let Some(sure) = self.update(step, target, value, Reach::Known, span) {
+            return sure;
+        }
+        let quiet = self.update(step, target, value, Reach::Quiet, span);
+        let general = self.update(step, target, value, Reach::Any, span);
+        let (Some(quiet), Some(general)) = (quiet, general.clone()) else {
+            return general.unwrap_or_default();
+        };
+        let block = |stmts| HirBlock {
+            stmts,
+            tail_expr: None,
+            ty: Ty::Void,
+            span,
+        };
+        let mut quiet = block(quiet);
+        // Each closure of the program is there twice now.
+        visit_block(&mut quiet, &mut |expr: &mut HirExpr| {
+            if let HirExprKind::Closure { id, .. } = &mut expr.kind {
+                *id = ClosureId::new(self.0.next_closure);
+                self.0.next_closure += 1;
+            }
+            true
+        });
+        let asks = HirExpr {
+            kind: HirExprKind::IsQuiet(span),
+            ty: Ty::Bool,
+            span,
+        };
+        let either = HirExprKind::If {
+            conditions: vec![HirCondition::Expr(asks)],
+            then_branch: quiet,
+            else_branch: Some(Box::new(HirExpr {
+                kind: HirExprKind::Block(block(general)),
+                ty: Ty::Void,
+                span,
+            })),
+        };
+        let ty = Ty::Void;
+        let either = HirExpr {
+            kind: either,
+            ty,
+            span,
+        };
+        vec![statement(HirStmtKind::Expr(either), span)]
+    }
+
+    /// The update, if what runs inside of it is as `reach` tells.
+    fn update(
+        &mut self,
+        step: &LibraryStep,
+        target: &HirAssignTarget,
+        value: &HirExpr,
+        reach: Reach,
+        span: Span,
+    ) -> Option<Vec<HirStmt>> {
+        let mut out = Vec::new();
         let form = if step.by_key {
             Form::ChangeKey
         } else {
             Form::ChangeIndex
         };
         let owner = self.0.where_env.normalize(self.0.ctx, &step.place.ty);
-        let Some(method) = self.0.form_method(form, &owner) else {
-            return;
-        };
+        let method = self.0.form_method(form, &owner)?;
         let Some(Ty::Fn { params, ret, .. }) = method.params.get(1).cloned() else {
-            return;
+            return None;
         };
-        let Some(old_ty) = params.into_iter().next() else {
-            return;
-        };
+        let old_ty = params.into_iter().next()?;
         let start = self.0.locals.len();
         let old = self.temporary("_old", old_ty.clone(), step.read.span);
         self.0.locals[old.index()].is_param = true;
         let mut old_value = local(old, old_ty.clone(), step.read.span);
         // The target itself, or a part of the item there.
-        let is_whole = matches!(&target, HirAssignTarget::Index { receiver, .. } if same_place(receiver, &step.place));
+        let is_whole = matches!(target, HirAssignTarget::Index { receiver, .. } if same_place(receiver, &step.place));
         let mut body = Vec::new();
         if !is_whole {
             let changed = self.temporary("_item", old_ty.clone(), step.read.span);
@@ -266,18 +333,18 @@ impl Expander<'_, '_> {
         }
         let own: Vec<_> = self.0.locals[start..].to_vec();
 
-        let split = Split::run(self, &step, &old_value, &value);
-        let changed = match split {
-            Some((before, changed)) => {
+        let changed = match reach {
+            Reach::Any => self.keep(value.clone(), &mut out),
+            _ => {
+                let (before, changed) = Split::run(self, step, &old_value, value, reach)?;
                 out.extend(before);
                 changed
             }
-            None => self.keep(value, out),
         };
         let tail = if is_whole {
             changed
         } else {
-            let mut target = target;
+            let mut target = target.clone();
             replace_in_target(&mut target, &step.read, &old_value);
             body.push(assign(target, changed, span));
             old_value
@@ -288,12 +355,13 @@ impl Expander<'_, '_> {
                 callee: None,
                 receiver: Some(Box::new(step.place.clone())),
                 target: method.target,
-                args: vec![step.index, closure],
+                args: vec![step.index.clone(), closure],
             },
             ty: method.ret,
             span,
         };
-        out.extend(store(step.place, call, span));
+        out.extend(store(step.place.clone(), call, span));
+        Some(out)
     }
 
     fn closure(

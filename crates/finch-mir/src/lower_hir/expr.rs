@@ -63,6 +63,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             HirExprKind::BoolLit(b) => Operand::const_bool(*b),
 
+            // Only a condition asks. No is always right.
+            HirExprKind::IsQuiet(_) => Operand::const_bool(false),
             HirExprKind::NilLit => self.lower_nil(&expr.ty, span),
 
             HirExprKind::StringLit(s) => Operand::const_str(s.clone()),
