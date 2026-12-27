@@ -11,7 +11,7 @@ use finch_sema::{
     DefId, HirConformance, HirModule, ModuleId, PackageAnalysis, PackageInput, SemaConfig,
     analyze_loaded_package, module_loader, target_env_for,
 };
-use finch_syntax::ast::{self, ClassDecl, DeclKind, ImplItem, StructDecl};
+use finch_syntax::ast::{self, DeclKind};
 
 use super::canonical_or_normalized;
 use super::loader::{PackageLoadExtras, toolchain_path};
@@ -461,65 +461,8 @@ fn collect_doc_comments_from_ast(
                 out.insert(name, shared);
             }
         };
-        match &decl.kind {
-            DeclKind::Func(f) => insert_pair(f.doc.as_ref(), true, f.span, f.name.span),
-            DeclKind::Struct(StructDecl {
-                doc,
-                span,
-                name,
-                fields,
-                computed_props,
-                ..
-            })
-            | DeclKind::Class(ClassDecl {
-                doc,
-                span,
-                name,
-                fields,
-                computed_props,
-                ..
-            }) => {
-                insert_pair(doc.as_ref(), true, *span, name.span);
-                for field in fields {
-                    insert_pair(field.doc.as_ref(), false, field.span, field.name.span);
-                }
-                for prop in computed_props {
-                    insert_pair(prop.doc.as_ref(), false, prop.span, prop.name.span);
-                }
-            }
-            DeclKind::Enum(e) => {
-                insert_pair(e.doc.as_ref(), true, e.span, e.name.span);
-                for case in &e.cases {
-                    insert_pair(case.doc.as_ref(), false, case.span, case.name.span);
-                }
-            }
-            DeclKind::Trait(t) => {
-                insert_pair(t.doc.as_ref(), true, t.span, t.name.span);
-                for assoc in &t.assoc_types {
-                    insert_pair(assoc.doc.as_ref(), false, assoc.span, assoc.name.span);
-                }
-                for m in &t.methods {
-                    insert_pair(m.doc.as_ref(), false, m.span, m.name.span);
-                }
-            }
-            DeclKind::Impl(imp) => {
-                for item in &imp.items {
-                    match item {
-                        ImplItem::Init(init) => {
-                            insert_pair(init.doc.as_ref(), false, init.span, init.span);
-                        }
-                        ImplItem::Method(m) => {
-                            insert_pair(m.doc.as_ref(), false, m.span, m.name.span);
-                        }
-                        ImplItem::Constant(c) => {
-                            insert_pair(c.doc.as_ref(), false, c.span, c.name.span);
-                        }
-                    }
-                }
-            }
-            DeclKind::TypeAlias(ta) => insert_pair(ta.doc.as_ref(), true, ta.span, ta.name.span),
-            DeclKind::ModuleLet(ml) => insert_pair(ml.doc.as_ref(), true, ml.span, ml.name.span),
-            DeclKind::Import(_) | DeclKind::Error => {}
+        for item in decl.named_items() {
+            insert_pair(item.doc, !item.is_member(), item.span, item.name_span());
         }
     }
 }

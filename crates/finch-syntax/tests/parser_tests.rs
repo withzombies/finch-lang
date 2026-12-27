@@ -1902,3 +1902,110 @@ fn a_type_can_touch_the_equals_sign_of_its_default() {
     parse_ok("func f() -> Bool { a <= b && b >= a }");
     parse_err("func f() { a <== b }");
 }
+
+#[test]
+fn named_items_list_a_declaration_and_every_member_once() {
+    let ast = parse_ok(
+        r#"import io
+pub struct Crate<T> {
+    let width: T
+    var size: Int { 1 }
+}
+actor Counter { var hits: Int }
+enum Side {
+    case left
+    case right(Int)
+}
+pub trait Shelf {
+    associatedtype Volume
+    func first() -> Self.Volume
+}
+impl Crate {
+    init() { self.width = 1 }
+    func grow() {}
+    static let limit = 4
+}
+typealias Width = Int
+let depth = 2
+func main() {}
+"#,
+    );
+    let listed: Vec<Vec<(String, usize, String)>> = ast
+        .decls
+        .iter()
+        .map(|decl| {
+            let items = decl.named_items();
+            if let Some(first) = items.first().filter(|item| !item.is_member()) {
+                assert_eq!(first.span, decl.span);
+            }
+            items
+                .iter()
+                .map(|item| {
+                    let name = item.name.map_or("init", |name| name.name.as_str());
+                    assert_eq!(item.name_span(), item.name.map_or(item.span, |n| n.span));
+                    let parent = match item.parent {
+                        ItemParent::Module => String::new(),
+                        ItemParent::Type(owner) => owner.name.clone(),
+                        ItemParent::Impl(_) => "impl".to_string(),
+                    };
+                    (name.to_string(), item.index, parent)
+                })
+                .collect()
+        })
+        .collect();
+    let row =
+        |name: &str, index: usize, parent: &str| (name.to_string(), index, parent.to_string());
+    assert_eq!(
+        listed,
+        [
+            vec![],
+            vec![
+                row("Crate", 0, ""),
+                row("width", 0, "Crate"),
+                row("size", 0, "Crate")
+            ],
+            vec![row("Counter", 0, ""), row("hits", 0, "Counter")],
+            vec![
+                row("Side", 0, ""),
+                row("left", 0, "Side"),
+                row("right", 1, "Side")
+            ],
+            vec![
+                row("Shelf", 0, ""),
+                row("Volume", 0, "Shelf"),
+                row("first", 0, "Shelf")
+            ],
+            vec![
+                row("init", 0, "impl"),
+                row("grow", 1, "impl"),
+                row("limit", 2, "impl")
+            ],
+            vec![row("Width", 0, "")],
+            vec![row("depth", 0, "")],
+            vec![row("main", 0, "")],
+        ]
+    );
+
+    let headers: Vec<Option<(&str, bool, usize)>> = ast
+        .decls
+        .iter()
+        .map(|decl| {
+            let (name, vis, generics) = decl.kind.type_header()?;
+            Some((name.name.as_str(), vis.is_pub(), generics.len()))
+        })
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            None,
+            Some(("Crate", true, 1)),
+            Some(("Counter", false, 0)),
+            Some(("Side", false, 0)),
+            Some(("Shelf", true, 0)),
+            None,
+            Some(("Width", false, 0)),
+            None,
+            None,
+        ]
+    );
+}

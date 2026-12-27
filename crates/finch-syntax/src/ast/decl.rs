@@ -43,6 +43,189 @@ impl DeclKind {
             Self::Import(_) | Self::Impl(_) | Self::ModuleLet(_) | Self::Error => None,
         }
     }
+
+    /// The name, visibility and generic parameters of a type declaration.
+    pub fn type_header(&self) -> Option<(&Ident, Visibility, &[GenericParam])> {
+        match self {
+            Self::Struct(d) => Some((&d.name, d.vis, &d.generics)),
+            Self::Class(d) => Some((&d.name, d.vis, &d.generics)),
+            Self::Enum(d) => Some((&d.name, d.vis, &d.generics)),
+            Self::Trait(d) => Some((&d.name, d.vis, &d.generics)),
+            Self::TypeAlias(d) => Some((&d.name, d.vis, &d.generics)),
+            Self::Import(_) | Self::Func(_) | Self::Impl(_) | Self::ModuleLet(_) | Self::Error => {
+                None
+            }
+        }
+    }
+}
+
+/// What a [`NamedItem`] is. The first seven are declarations of a module and
+/// the others are members of one.
+#[derive(Debug, Clone, Copy)]
+pub enum NamedItemKind<'a> {
+    Func(&'a FuncDecl),
+    Struct(&'a StructDecl),
+    Class(&'a ClassDecl),
+    Enum(&'a EnumDecl),
+    Trait(&'a TraitDecl),
+    TypeAlias(&'a TypeAliasDecl),
+    ModuleLet(&'a ModuleLetDecl),
+    Field(&'a FieldDecl),
+    ComputedProp(&'a ComputedPropDecl),
+    Case(&'a EnumCaseDecl),
+    AssocType(&'a AssocTypeDecl),
+    TraitMethod(&'a FuncDecl),
+    Method(&'a FuncDecl),
+    Init(&'a InitDecl),
+    Constant(&'a ModuleLetDecl),
+}
+
+/// Where a [`NamedItem`] is declared.
+#[derive(Debug, Clone, Copy)]
+pub enum ItemParent<'a> {
+    /// The item is the declaration itself.
+    Module,
+    /// A member of the struct, class, enum or trait with this name.
+    Type(&'a Ident),
+    /// A member of an `impl` block, which has no name of its own.
+    Impl(&'a ImplDecl),
+}
+
+/// A declaration or one of its members, as [`Decl::named_items`] lists them.
+#[derive(Debug, Clone, Copy)]
+pub struct NamedItem<'a> {
+    pub kind: NamedItemKind<'a>,
+    /// `None` for an initializer.
+    pub name: Option<&'a Ident>,
+    /// The item's own span. The parser gives a declaration the span of the
+    /// item it holds, so for the first item this is [`Decl::span`].
+    pub span: Span,
+    pub doc: Option<&'a String>,
+    /// The position among the members of the same kind: the index of a field,
+    /// the tag of a case, the position of an item in its `impl` block.
+    pub index: usize,
+    pub parent: ItemParent<'a>,
+}
+
+impl NamedItem<'_> {
+    /// The span of the name, or of the whole item when it has none.
+    pub fn name_span(&self) -> Span {
+        self.name.map_or(self.span, |name| name.span)
+    }
+
+    /// Whether the item is declared inside a type or an `impl` block.
+    pub const fn is_member(&self) -> bool {
+        !matches!(self.parent, ItemParent::Module)
+    }
+}
+
+impl Decl {
+    /// The declaration, if it has a name, followed by its members: fields,
+    /// computed properties, cases, associated types, trait methods and the
+    /// items of an `impl` block. A new kind of member is listed here once
+    /// for every tool that walks declarations.
+    pub fn named_items(&self) -> Vec<NamedItem<'_>> {
+        use NamedItemKind as K;
+        let top = ItemParent::Module;
+        let own = match &self.kind {
+            DeclKind::Func(d) => Some(item(top, 0, K::Func(d), Some(&d.name), d.span, &d.doc)),
+            DeclKind::Struct(d) => Some(item(top, 0, K::Struct(d), Some(&d.name), d.span, &d.doc)),
+            DeclKind::Class(d) => Some(item(top, 0, K::Class(d), Some(&d.name), d.span, &d.doc)),
+            DeclKind::Enum(d) => Some(item(top, 0, K::Enum(d), Some(&d.name), d.span, &d.doc)),
+            DeclKind::Trait(d) => Some(item(top, 0, K::Trait(d), Some(&d.name), d.span, &d.doc)),
+            DeclKind::TypeAlias(d) => {
+                Some(item(top, 0, K::TypeAlias(d), Some(&d.name), d.span, &d.doc))
+            }
+            DeclKind::ModuleLet(d) => {
+                Some(item(top, 0, K::ModuleLet(d), Some(&d.name), d.span, &d.doc))
+            }
+            DeclKind::Impl(_) | DeclKind::Import(_) | DeclKind::Error => None,
+        };
+        let mut items: Vec<NamedItem<'_>> = own.into_iter().collect();
+        match &self.kind {
+            DeclKind::Struct(StructDecl {
+                name,
+                fields,
+                computed_props,
+                ..
+            })
+            | DeclKind::Class(ClassDecl {
+                name,
+                fields,
+                computed_props,
+                ..
+            }) => {
+                let owner = ItemParent::Type(name);
+                items.extend(
+                    fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| item(owner, i, K::Field(f), Some(&f.name), f.span, &f.doc)),
+                );
+                items.extend(computed_props.iter().enumerate().map(|(i, p)| {
+                    item(owner, i, K::ComputedProp(p), Some(&p.name), p.span, &p.doc)
+                }));
+            }
+            DeclKind::Enum(d) => {
+                let owner = ItemParent::Type(&d.name);
+                items.extend(
+                    d.cases
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| item(owner, i, K::Case(c), Some(&c.name), c.span, &c.doc)),
+                );
+            }
+            DeclKind::Trait(d) => {
+                let owner = ItemParent::Type(&d.name);
+                items.extend(
+                    d.assoc_types.iter().enumerate().map(|(i, a)| {
+                        item(owner, i, K::AssocType(a), Some(&a.name), a.span, &a.doc)
+                    }),
+                );
+                items.extend(d.methods.iter().enumerate().map(|(i, m)| {
+                    item(owner, i, K::TraitMethod(m), Some(&m.name), m.span, &m.doc)
+                }));
+            }
+            DeclKind::Impl(d) => {
+                let owner = ItemParent::Impl(d);
+                items.extend(d.items.iter().enumerate().map(|(i, member)| match member {
+                    ImplItem::Init(init) => {
+                        item(owner, i, K::Init(init), None, init.span, &init.doc)
+                    }
+                    ImplItem::Method(m) => {
+                        item(owner, i, K::Method(m), Some(&m.name), m.span, &m.doc)
+                    }
+                    ImplItem::Constant(c) => {
+                        item(owner, i, K::Constant(c), Some(&c.name), c.span, &c.doc)
+                    }
+                }));
+            }
+            DeclKind::Func(_)
+            | DeclKind::TypeAlias(_)
+            | DeclKind::ModuleLet(_)
+            | DeclKind::Import(_)
+            | DeclKind::Error => {}
+        }
+        items
+    }
+}
+
+fn item<'a>(
+    parent: ItemParent<'a>,
+    index: usize,
+    kind: NamedItemKind<'a>,
+    name: Option<&'a Ident>,
+    span: Span,
+    doc: &'a Option<String>,
+) -> NamedItem<'a> {
+    NamedItem {
+        kind,
+        name,
+        span,
+        doc: doc.as_ref(),
+        index,
+        parent,
+    }
 }
 
 /// Module import declaration (`import scores`, `@Test import a.b`).

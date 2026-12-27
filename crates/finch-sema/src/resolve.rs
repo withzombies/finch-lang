@@ -16,7 +16,7 @@ use finch_syntax::ast::{CallArg, DeclKind, TypeKind, Visibility};
 use crate::collect::{FuncSig, SemaContext};
 use crate::hints::{self, WithHint};
 use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
-use crate::module_loader::{STDLIB_MODULES, embedded_stdlib_sources};
+use crate::module_loader::{STDLIB_MODULES, embedded_stdlib_sources, is_test_file};
 
 #[derive(Default)]
 struct StdlibExports {
@@ -36,14 +36,14 @@ fn stdlib_exports() -> &'static StdlibExports {
                 continue;
             };
             for &(path, src) in files {
-                if path.ends_with("_tests.finch") {
+                if is_test_file(path) {
                     continue;
                 }
                 let mut bag = DiagnosticBag::new();
                 let sf = finch_syntax::parse_with_target(FileId::DUMMY, src, target, &mut bag);
                 for decl in &sf.decls {
-                    match &decl.kind {
-                        DeclKind::Func(f) if matches!(f.vis, Visibility::Pub(_)) && !f.is_test => {
+                    if let DeclKind::Func(f) = &decl.kind {
+                        if f.vis.is_pub() && !f.is_test {
                             index.funcs.entry(f.name.name.clone()).or_insert(mod_name);
                             index
                                 .module_funcs
@@ -51,57 +51,26 @@ fn stdlib_exports() -> &'static StdlibExports {
                                 .or_default()
                                 .insert(f.name.name.clone());
                         }
-                        DeclKind::Struct(s) if matches!(s.vis, Visibility::Pub(_)) => {
-                            index.types.entry(s.name.name.clone()).or_insert(mod_name);
-                            index
-                                .module_types
-                                .entry(mod_name)
-                                .or_default()
-                                .insert(s.name.name.clone());
-                        }
-                        DeclKind::Class(c) if matches!(c.vis, Visibility::Pub(_)) => {
-                            index.types.entry(c.name.name.clone()).or_insert(mod_name);
-                            index
-                                .module_types
-                                .entry(mod_name)
-                                .or_default()
-                                .insert(c.name.name.clone());
-                        }
-                        DeclKind::Enum(e) if matches!(e.vis, Visibility::Pub(_)) => {
-                            index.types.entry(e.name.name.clone()).or_insert(mod_name);
-                            index
-                                .module_types
-                                .entry(mod_name)
-                                .or_default()
-                                .insert(e.name.name.clone());
-                        }
-                        DeclKind::Trait(t) if matches!(t.vis, Visibility::Pub(_)) => {
-                            index.types.entry(t.name.name.clone()).or_insert(mod_name);
-                            index
-                                .module_types
-                                .entry(mod_name)
-                                .or_default()
-                                .insert(t.name.name.clone());
-                        }
-                        DeclKind::TypeAlias(ta) if matches!(ta.vis, Visibility::Pub(_)) => {
-                            index
-                                .module_types
-                                .entry(mod_name)
-                                .or_default()
-                                .insert(ta.name.name.clone());
-                            // Prefer canonical modules over cross-module re-export aliases
-                            // (such as `pub typealias WriteMode = fs.WriteMode`).
-                            let is_reexport = matches!(
+                    } else if let Some((name, Visibility::Pub(_), _)) = decl.kind.type_header() {
+                        index
+                            .module_types
+                            .entry(mod_name)
+                            .or_default()
+                            .insert(name.name.clone());
+                        // Prefer canonical modules over cross-module re-export aliases
+                        // (such as `pub typealias WriteMode = fs.WriteMode`).
+                        let is_reexport = matches!(
+                            &decl.kind,
+                            DeclKind::TypeAlias(ta) if matches!(
                                 &ta.target.kind,
                                 TypeKind::Path { segments }
                                     if segments.len() == 2
-                                        && segments[1].name.name == ta.name.name
-                            );
-                            if !is_reexport {
-                                index.types.entry(ta.name.name.clone()).or_insert(mod_name);
-                            }
+                                        && segments[1].name.name == name.name
+                            )
+                        );
+                        if !is_reexport {
+                            index.types.entry(name.name.clone()).or_insert(mod_name);
                         }
-                        _ => {}
                     }
                 }
             }

@@ -2036,6 +2036,23 @@ func readTimeout() -> Millis {
 }
 
 #[test]
+fn goto_definition_on_an_associated_type_name() {
+    let src = r#"trait Shelf {
+    associatedtype Volume
+    func first() -> Self.Volume
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let at = find_pos(src, "Volume\n");
+    let def = h
+        .definition(&uri, at)
+        .expect("definition of associatedtype Volume");
+    assert_eq!((def.range.start, def.range.end.line), (at, 1));
+    assert_eq!(def.range.end.character, at.character + 6);
+}
+
+#[test]
 fn references_include_declaration_false_excludes_decl_location() {
     let src = r#"struct Boxed {
     pub let val: Int
@@ -3210,6 +3227,41 @@ let DELTA: Int = 2
             "empty workspace/symbol query missing `{expected}` in {names:?}"
         );
     }
+}
+
+#[test]
+fn workspace_symbols_include_computed_properties_and_associated_types() {
+    let src = r#"struct Crate {
+    pub let width: Int
+    var doubled: Int { self.width * 2 }
+}
+trait Shelf {
+    associatedtype Volume
+    func first() -> Self.Volume
+}
+"#;
+    let (_tmp, mut h, _uri) = make_single_file_session(src);
+
+    let found = |hits: Vec<SymbolInformation>| -> Vec<(String, u8, Option<String>, u32)> {
+        hits.into_iter()
+            .map(|s| {
+                (
+                    s.name,
+                    s.kind,
+                    s.container_name,
+                    s.location.range.start.line,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        found(h.workspace_symbols("doubled")),
+        [("doubled".to_string(), 7, Some("Crate".to_string()), 2)]
+    );
+    assert_eq!(
+        found(h.workspace_symbols("volume")),
+        [("Volume".to_string(), 26, Some("Shelf".to_string()), 5)]
+    );
 }
 
 #[test]

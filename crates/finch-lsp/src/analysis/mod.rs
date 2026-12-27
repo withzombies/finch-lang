@@ -682,92 +682,11 @@ pub fn resolve_call_target_def(snap: &AnalysisSnapshot, target: &CallTarget) -> 
 /// Finds the AST `name.span` corresponding to a declaration span in `ast_files`.
 pub fn ast_name_span_for_decl(snap: &AnalysisSnapshot, decl_span: Span) -> Option<Span> {
     let sf = snap.ast_files.get(&decl_span.file)?;
-    for decl in &sf.decls {
-        match &decl.kind {
-            ast::DeclKind::Func(f) if f.span == decl_span || decl.span == decl_span => {
-                return Some(f.name.span);
-            }
-            ast::DeclKind::Struct(s) => {
-                if s.span == decl_span || decl.span == decl_span {
-                    return Some(s.name.span);
-                }
-                for field in &s.fields {
-                    if field.span == decl_span {
-                        return Some(field.name.span);
-                    }
-                }
-                for prop in &s.computed_props {
-                    if prop.span == decl_span {
-                        return Some(prop.name.span);
-                    }
-                }
-            }
-            ast::DeclKind::Class(c) => {
-                if c.span == decl_span || decl.span == decl_span {
-                    return Some(c.name.span);
-                }
-                for field in &c.fields {
-                    if field.span == decl_span {
-                        return Some(field.name.span);
-                    }
-                }
-                for prop in &c.computed_props {
-                    if prop.span == decl_span {
-                        return Some(prop.name.span);
-                    }
-                }
-            }
-            ast::DeclKind::Enum(e) => {
-                if e.span == decl_span || decl.span == decl_span {
-                    return Some(e.name.span);
-                }
-                for case in &e.cases {
-                    if case.span == decl_span {
-                        return Some(case.name.span);
-                    }
-                }
-            }
-            ast::DeclKind::Trait(t) => {
-                if t.span == decl_span || decl.span == decl_span {
-                    return Some(t.name.span);
-                }
-                for assoc in &t.assoc_types {
-                    if assoc.span == decl_span {
-                        return Some(assoc.name.span);
-                    }
-                }
-                for m in &t.methods {
-                    if m.span == decl_span {
-                        return Some(m.name.span);
-                    }
-                }
-            }
-            ast::DeclKind::Impl(imp) => {
-                for item in &imp.items {
-                    match item {
-                        ast::ImplItem::Method(m) if m.span == decl_span => {
-                            return Some(m.name.span);
-                        }
-                        ast::ImplItem::Init(init) if init.span == decl_span => {
-                            return Some(init.span);
-                        }
-                        ast::ImplItem::Constant(c) if c.span == decl_span => {
-                            return Some(c.name.span);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            ast::DeclKind::TypeAlias(ta) if ta.span == decl_span || decl.span == decl_span => {
-                return Some(ta.name.span);
-            }
-            ast::DeclKind::ModuleLet(ml) if ml.span == decl_span || decl.span == decl_span => {
-                return Some(ml.name.span);
-            }
-            _ => {}
-        }
-    }
-    None
+    sf.decls
+        .iter()
+        .flat_map(ast::Decl::named_items)
+        .find(|item| item.span == decl_span)
+        .map(|item| item.name_span())
 }
 
 /// Helper to check whether a declaration is publicly visible or defined in `from_module`.

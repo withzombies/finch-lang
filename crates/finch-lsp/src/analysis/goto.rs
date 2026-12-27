@@ -12,7 +12,7 @@ use finch_sema::{
     HirStmtKind, LocalId, ModuleId,
 };
 use finch_syntax::ast::visit::Visitor as _;
-use finch_syntax::ast::{ComputedPropDecl, DeclKind, FieldDecl, Ident, ImplItem};
+use finch_syntax::ast::{DeclKind, Ident, NamedItem, NamedItemKind};
 
 use crate::analysis::references::{TypeNames, occurrences, resolve_type_name};
 use crate::analysis::{
@@ -377,94 +377,68 @@ fn resolve_on_ast_decl_name(
     offset: BytePos,
 ) -> Option<(SymbolTarget, Span)> {
     for decl in &snap.ast_files.get(&file_id)?.decls {
-        let hit = match &decl.kind {
-            DeclKind::Struct(s) => resolve_on_type_name(
-                snap,
-                (&s.name, [s.span, decl.span], DefKind::Struct),
-                (&s.fields, &s.computed_props),
-                offset,
-            ),
-            DeclKind::Class(c) => resolve_on_type_name(
-                snap,
-                (&c.name, [c.span, decl.span], DefKind::Class),
-                (&c.fields, &c.computed_props),
-                offset,
-            ),
-            DeclKind::Enum(e) => {
-                let owner = (&e.name, [e.span, decl.span], DefKind::Enum);
-                resolve_on_type_name(snap, owner, (&[], &[]), offset).or_else(|| {
-                    let (tag, case) = e
-                        .cases
-                        .iter()
-                        .enumerate()
-                        .find(|(_, case)| span_contains_inclusive(case.name.span, offset))?;
-                    let enum_def = find_def(snap, owner.1, |kind| kind == DefKind::Enum)?;
-                    Some((
-                        SymbolTarget::EnumCase {
-                            enum_def,
-                            tag: tag as u32,
-                            case_name: case.name.name.clone(),
-                        },
-                        case.name.span,
-                    ))
-                })
-            }
-            DeclKind::Trait(t) => {
-                let owner = (&t.name, [t.span, decl.span], DefKind::Trait);
-                resolve_on_type_name(snap, owner, (&[], &[]), offset).or_else(|| {
-                    t.methods.iter().find_map(|m| {
-                        let kind = |kind| kind == DefKind::TraitMethod;
-                        resolve_on_name(snap, &m.name, [m.span; 2], kind, offset)
-                    })
-                })
-            }
-            DeclKind::Impl(imp) => imp.items.iter().find_map(|item| match item {
-                ImplItem::Method(m) => {
-                    resolve_on_name(snap, &m.name, [m.span; 2], is_function, offset)
-                }
-                ImplItem::Constant(c) => {
-                    let kind = |kind| kind == DefKind::ModuleLet;
-                    resolve_on_name(snap, &c.name, [c.span; 2], kind, offset)
-                }
-                ImplItem::Init(_) => None,
-            }),
-            DeclKind::Func(f) => {
-                resolve_on_name(snap, &f.name, [f.span, decl.span], is_function, offset)
-            }
-            DeclKind::TypeAlias(ta) => {
-                let kind = |kind| kind == DefKind::TypeAlias;
-                resolve_on_name(snap, &ta.name, [ta.span, decl.span], kind, offset)
-            }
-            DeclKind::ModuleLet(ml) => {
-                let kind = |kind| kind == DefKind::ModuleLet;
-                resolve_on_name(snap, &ml.name, [ml.span, decl.span], kind, offset)
-            }
-            DeclKind::Import(imp) if span_contains_inclusive(imp.path.span, offset) => {
+        if let DeclKind::Import(imp) = &decl.kind
+            && span_contains_inclusive(imp.path.span, offset)
+            && let Some(module) =
                 resolve_module_qualifier(&snap.ctx, mod_id, &imp.path.dotted(), imp.is_test)
-                    .map(|module| (SymbolTarget::Module(module), imp.path.span))
-            }
-            DeclKind::Import(_) | DeclKind::Error => None,
-        };
-        if hit.is_some() {
-            return hit;
+        {
+            return Some((SymbolTarget::Module(module), imp.path.span));
+        }
+        let items = decl.named_items();
+        let on_name = items.iter().find_map(|item| {
+            let name = item.name?;
+            span_contains_inclusive(name.span, offset).then_some((item, name))
+        });
+        if let Some((item, name)) = on_name
+            && let Some(target) = declared_target(snap, items.first(), item, name)
+        {
+            return Some((target, name.span));
         }
     }
     None
 }
 
-/// The name of a declaration recorded with one of the two `spans`.
-fn resolve_on_name(
+/// What the name of `item` declares. A field and a case are addressed
+/// through the type that owns them, the first item of their declaration.
+fn declared_target(
     snap: &AnalysisSnapshot,
+    owner: Option<&NamedItem<'_>>,
+    item: &NamedItem<'_>,
     name: &Ident,
-    spans: [Span; 2],
-    kind: impl Fn(DefKind) -> bool,
-    offset: BytePos,
-) -> Option<(SymbolTarget, Span)> {
-    if !span_contains_inclusive(name.span, offset) {
-        return None;
-    }
-    let def_id = find_def(snap, spans, kind)?;
-    Some((SymbolTarget::Def(def_id), name.span))
+) -> Option<SymbolTarget> {
+    let def = |item: &NamedItem<'_>| find_def(snap, [item.span; 2], recorded_kind(item.kind)?);
+    Some(match item.kind {
+        NamedItemKind::Field(_) => SymbolTarget::Field {
+            owner_def: def(owner?)?,
+            field_index: item.index,
+            field_name: name.name.clone(),
+        },
+        NamedItemKind::Case(_) => SymbolTarget::EnumCase {
+            enum_def: def(owner?)?,
+            tag: item.index as u32,
+            case_name: name.name.clone(),
+        },
+        _ => SymbolTarget::Def(def(item)?),
+    })
+}
+
+/// The kinds of definition that sema records at the span of an item. A field,
+/// a case and an initializer have no definition of their own.
+fn recorded_kind(item: NamedItemKind<'_>) -> Option<fn(DefKind) -> bool> {
+    use NamedItemKind as K;
+    Some(match item {
+        K::Func(_) | K::Method(_) => is_function,
+        K::Struct(_) => |kind| kind == DefKind::Struct,
+        K::Class(_) => |kind| kind == DefKind::Class,
+        K::Enum(_) => |kind| kind == DefKind::Enum,
+        K::Trait(_) => |kind| kind == DefKind::Trait,
+        K::TypeAlias(_) => |kind| kind == DefKind::TypeAlias,
+        K::ModuleLet(_) | K::Constant(_) => |kind| kind == DefKind::ModuleLet,
+        K::ComputedProp(_) => |kind| kind == DefKind::ComputedProp,
+        K::AssocType(_) => |kind| kind == DefKind::AssocType,
+        K::TraitMethod(_) => |kind| kind == DefKind::TraitMethod,
+        K::Field(_) | K::Case(_) | K::Init(_) => return None,
+    })
 }
 
 fn enum_case(snap: &AnalysisSnapshot, enum_def: DefId, tag: u32) -> SymbolTarget {
@@ -475,37 +449,6 @@ fn enum_case(snap: &AnalysisSnapshot, enum_def: DefId, tag: u32) -> SymbolTarget
         tag,
         case_name: case.map(|c| c.name.clone()).unwrap_or_default(),
     }
-}
-
-/// The name of a type, or of one of its fields or computed properties.
-fn resolve_on_type_name(
-    snap: &AnalysisSnapshot,
-    (name, spans, kind): (&Ident, [Span; 2], DefKind),
-    (fields, properties): (&[FieldDecl], &[ComputedPropDecl]),
-    offset: BytePos,
-) -> Option<(SymbolTarget, Span)> {
-    let own = |found| found == kind;
-    if let Some(hit) = resolve_on_name(snap, name, spans, own, offset) {
-        return Some(hit);
-    }
-    for (field_index, field) in fields.iter().enumerate() {
-        if span_contains_inclusive(field.name.span, offset)
-            && let Some(owner_def) = find_def(snap, spans, own)
-        {
-            return Some((
-                SymbolTarget::Field {
-                    owner_def,
-                    field_index,
-                    field_name: field.name.name.clone(),
-                },
-                field.name.span,
-            ));
-        }
-    }
-    properties.iter().find_map(|prop| {
-        let kind = |kind| kind == DefKind::ComputedProp;
-        resolve_on_name(snap, &prop.name, [prop.span; 2], kind, offset)
-    })
 }
 
 fn resolve_in_hir_expr(

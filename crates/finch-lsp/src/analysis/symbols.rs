@@ -1,7 +1,7 @@
 //! Hierarchical `textDocument/documentSymbol` and `workspace/symbol` providers.
 
 use finch_diagnostics::{SourceFile, Span};
-use finch_syntax::ast::{self, DeclKind, ImplItem, TypeKind};
+use finch_syntax::ast::{self, DeclKind, ItemParent, NamedItem, NamedItemKind, TypeKind};
 
 use crate::analysis::clamp_selection_range;
 use crate::position::span_to_range;
@@ -87,171 +87,98 @@ fn symbol(source: &SourceFile, kind: SymbolKind, whole: Span, name: Span) -> Doc
     }
 }
 
-fn member_symbols(
-    source: &SourceFile,
-    fields: &[ast::FieldDecl],
-    properties: &[ast::ComputedPropDecl],
-) -> Vec<DocumentSymbol> {
-    let fields = fields.iter().map(|f| DocumentSymbol {
-        name: f.name.name.clone(),
-        detail: Some(render_type_expr(&f.ty)),
-        ..symbol(source, SymbolKind::Field, f.span, f.name.span)
-    });
-    let properties = properties.iter().map(|p| DocumentSymbol {
-        name: p.name.name.clone(),
-        detail: Some(render_type_expr(&p.ty)),
-        ..symbol(source, SymbolKind::Property, p.span, p.name.span)
-    });
-    fields.chain(properties).collect()
-}
-
 fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<DocumentSymbol> {
-    match &decl.kind {
-        DeclKind::Struct(s) => {
-            let children = member_symbols(src_file, &s.fields, &s.computed_props);
-            Some(DocumentSymbol {
-                name: s.name.name.clone(),
-                detail: Some("struct".to_string()),
-                children: (!children.is_empty()).then_some(children),
-                ..symbol(src_file, SymbolKind::Struct, decl.span, s.name.span)
-            })
+    let mut items = decl.named_items().into_iter();
+    let mut root = if let DeclKind::Impl(imp) = &decl.kind {
+        let target_str = render_type_expr(&imp.target_ty);
+        let name = match &imp.trait_ref {
+            Some(tr) => format!("impl {} for {target_str}", tr.path.dotted()),
+            None => format!("impl {target_str}"),
+        };
+        DocumentSymbol {
+            name,
+            ..symbol(src_file, SymbolKind::Object, decl.span, imp.target_ty.span)
         }
-        DeclKind::Class(c) => {
-            let children = member_symbols(src_file, &c.fields, &c.computed_props);
-            Some(DocumentSymbol {
-                name: c.name.name.clone(),
-                detail: Some(if c.is_actor { "actor" } else { "class" }.to_string()),
-                children: (!children.is_empty()).then_some(children),
-                ..symbol(src_file, SymbolKind::Class, decl.span, c.name.span)
-            })
-        }
-        DeclKind::Enum(e) => {
-            let mut children = Vec::new();
-            for case in &e.cases {
-                let detail = if case.payload.is_empty() {
-                    None
-                } else {
-                    let tys: Vec<String> = case
-                        .payload
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| {
-                            let mut ty = render_type_expr(t);
-                            if case.defaults.get(i).is_some_and(Option::is_some) {
-                                ty.push_str(" = ...");
-                            }
-                            match case.labels.get(i).and_then(Option::as_ref) {
-                                Some(label) => format!("{}: {ty}", label.name),
-                                None => ty,
-                            }
-                        })
-                        .collect();
-                    Some(format!("({})", tys.join(", ")))
-                };
-                children.push(DocumentSymbol {
-                    name: case.name.name.clone(),
-                    detail,
-                    ..symbol(src_file, SymbolKind::EnumMember, case.span, case.name.span)
-                });
-            }
-            Some(DocumentSymbol {
-                name: e.name.name.clone(),
-                detail: Some("enum".to_string()),
-                children: (!children.is_empty()).then_some(children),
-                ..symbol(src_file, SymbolKind::Enum, decl.span, e.name.span)
-            })
-        }
-        DeclKind::Trait(t) => {
-            let mut children = Vec::new();
-            for assoc in &t.assoc_types {
-                children.push(DocumentSymbol {
-                    name: assoc.name.name.clone(),
-                    detail: Some("associatedtype".to_string()),
-                    ..symbol(
-                        src_file,
-                        SymbolKind::TypeParameter,
-                        assoc.span,
-                        assoc.name.span,
-                    )
-                });
-            }
-            for m in &t.methods {
-                children.push(func_to_document_symbol(src_file, m, member_kind(m)));
-            }
-            Some(DocumentSymbol {
-                name: t.name.name.clone(),
-                detail: Some("trait".to_string()),
-                children: (!children.is_empty()).then_some(children),
-                ..symbol(src_file, SymbolKind::Interface, decl.span, t.name.span)
-            })
-        }
-        DeclKind::Impl(imp) => {
-            let target_str = render_type_expr(&imp.target_ty);
-            let name = match &imp.trait_ref {
-                Some(tr) => format!("impl {} for {target_str}", tr.path.dotted()),
-                None => format!("impl {target_str}"),
-            };
-            let mut children = Vec::new();
-            for item in &imp.items {
-                match item {
-                    ImplItem::Init(init) => {
-                        let label = render_param_list_brief(&init.params);
-                        children.push(DocumentSymbol {
-                            name: format!("init{label}"),
-                            ..symbol(src_file, SymbolKind::Constructor, init.span, init.span)
-                        });
-                    }
-                    ImplItem::Method(m) => {
-                        children.push(func_to_document_symbol(src_file, m, member_kind(m)));
-                    }
-                    ImplItem::Constant(c) => {
-                        children.push(constant_symbol(src_file, c, c.span));
-                    }
-                }
-            }
-            Some(DocumentSymbol {
-                name,
-                children: (!children.is_empty()).then_some(children),
-                ..symbol(src_file, SymbolKind::Object, decl.span, imp.target_ty.span)
-            })
-        }
-        DeclKind::Func(f) => Some(func_to_document_symbol(src_file, f, SymbolKind::Function)),
-        DeclKind::ModuleLet(ml) => Some(constant_symbol(src_file, ml, decl.span)),
-        DeclKind::TypeAlias(ta) => Some(DocumentSymbol {
-            name: ta.name.name.clone(),
-            detail: Some(format!("= {}", render_type_expr(&ta.target))),
-            ..symbol(src_file, SymbolKind::Interface, decl.span, ta.name.span)
-        }),
-        DeclKind::Import(_) | DeclKind::Error => None,
-    }
-}
-
-fn constant_symbol(
-    src_file: &SourceFile,
-    binding: &ast::ModuleLetDecl,
-    span: Span,
-) -> DocumentSymbol {
-    DocumentSymbol {
-        name: binding.name.name.clone(),
-        detail: binding.ty.as_ref().map(render_type_expr),
-        ..symbol(src_file, SymbolKind::Constant, span, binding.name.span)
-    }
-}
-
-/// A trait and its implementations keep properties beside their methods.
-fn member_kind(member: &ast::FuncDecl) -> SymbolKind {
-    if member.is_property {
-        SymbolKind::Property
     } else {
-        SymbolKind::Method
+        item_symbol(src_file, &items.next()?)
+    };
+    let children: Vec<DocumentSymbol> = items.map(|item| item_symbol(src_file, &item)).collect();
+    root.children = (!children.is_empty()).then_some(children);
+    Some(root)
+}
+
+/// One declaration or member, without its children.
+fn item_symbol(src_file: &SourceFile, item: &NamedItem<'_>) -> DocumentSymbol {
+    use NamedItemKind as K;
+    let detail = match item.kind {
+        K::Struct(_) => Some("struct".to_string()),
+        K::Class(c) => Some(if c.is_actor { "actor" } else { "class" }.to_string()),
+        K::Enum(_) => Some("enum".to_string()),
+        K::Trait(_) => Some("trait".to_string()),
+        K::AssocType(_) => Some("associatedtype".to_string()),
+        K::TypeAlias(alias) => Some(format!("= {}", render_type_expr(&alias.target))),
+        K::ModuleLet(c) | K::Constant(c) => c.ty.as_ref().map(render_type_expr),
+        K::Field(f) => Some(render_type_expr(&f.ty)),
+        K::ComputedProp(p) => Some(render_type_expr(&p.ty)),
+        K::Case(case) => case_detail(case),
+        K::Func(f) | K::TraitMethod(f) | K::Method(f) => Some(func_detail(f)),
+        K::Init(_) => None,
+    };
+    let name = match (item.kind, item.name) {
+        (K::Init(init), _) => format!("init{}", render_param_list_brief(&init.params)),
+        (_, name) => name.map(|name| name.name.clone()).unwrap_or_default(),
+    };
+    let kind = symbol_kind(item.kind);
+    DocumentSymbol {
+        name,
+        detail,
+        ..symbol(src_file, kind, item.span, item.name_span())
     }
 }
 
-fn func_to_document_symbol(
-    src_file: &SourceFile,
-    f: &ast::FuncDecl,
-    kind: SymbolKind,
-) -> DocumentSymbol {
+fn symbol_kind(item: NamedItemKind<'_>) -> SymbolKind {
+    use NamedItemKind as K;
+    match item {
+        K::Func(_) => SymbolKind::Function,
+        K::Struct(_) => SymbolKind::Struct,
+        K::Class(_) => SymbolKind::Class,
+        K::Enum(_) => SymbolKind::Enum,
+        K::Trait(_) | K::TypeAlias(_) => SymbolKind::Interface,
+        K::ModuleLet(_) | K::Constant(_) => SymbolKind::Constant,
+        K::Field(_) => SymbolKind::Field,
+        K::ComputedProp(_) => SymbolKind::Property,
+        K::Case(_) => SymbolKind::EnumMember,
+        K::AssocType(_) => SymbolKind::TypeParameter,
+        // A trait and its implementations keep properties beside their methods.
+        K::TraitMethod(m) | K::Method(m) if m.is_property => SymbolKind::Property,
+        K::TraitMethod(_) | K::Method(_) => SymbolKind::Method,
+        K::Init(_) => SymbolKind::Constructor,
+    }
+}
+
+fn case_detail(case: &ast::EnumCaseDecl) -> Option<String> {
+    if case.payload.is_empty() {
+        return None;
+    }
+    let tys: Vec<String> = case
+        .payload
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut ty = render_type_expr(t);
+            if case.defaults.get(i).is_some_and(Option::is_some) {
+                ty.push_str(" = ...");
+            }
+            match case.labels.get(i).and_then(Option::as_ref) {
+                Some(label) => format!("{}: {ty}", label.name),
+                None => ty,
+            }
+        })
+        .collect();
+    Some(format!("({})", tys.join(", ")))
+}
+
+fn func_detail(f: &ast::FuncDecl) -> String {
     let mut detail = String::new();
     if !f.is_property {
         detail = render_param_list_brief(&f.params);
@@ -265,11 +192,7 @@ fn func_to_document_symbol(
     if f.is_test {
         detail = format!("@Test {detail}");
     }
-    DocumentSymbol {
-        name: f.name.name.clone(),
-        detail: Some(detail),
-        ..symbol(src_file, kind, f.span, f.name.span)
-    }
+    detail
 }
 
 fn collect_workspace_symbols_from_decl(
@@ -281,97 +204,31 @@ fn collect_workspace_symbols_from_decl(
     seen: &mut std::collections::HashSet<(String, String, u32)>,
     out: &mut Vec<SymbolInformation>,
 ) {
-    let mut push_if_match =
-        |name: &str, kind: SymbolKind, span: finch_diagnostics::Span, parent: Option<&str>| {
-            if !needle.is_empty() && !name.to_ascii_lowercase().contains(needle) {
-                return;
-            }
-            let range = span_to_range(src_file, span);
-            if !seen.insert((uri.to_string(), name.to_string(), range.start.line)) {
-                return;
-            }
-            out.push(SymbolInformation {
-                name: name.to_string(),
-                kind: kind as u8,
-                location: Location {
-                    uri: uri.to_string(),
-                    range,
-                },
-                container_name: parent.map(ToString::to_string),
-            });
+    for item in decl.named_items() {
+        let Some(name) = item.name else {
+            continue;
         };
-
-    match &decl.kind {
-        DeclKind::Struct(s) => {
-            push_if_match(&s.name.name, SymbolKind::Struct, s.name.span, container);
-            for field in &s.fields {
-                push_if_match(
-                    &field.name.name,
-                    SymbolKind::Field,
-                    field.name.span,
-                    Some(&s.name.name),
-                );
-            }
+        if !needle.is_empty() && !name.name.to_ascii_lowercase().contains(needle) {
+            continue;
         }
-        DeclKind::Class(c) => {
-            push_if_match(&c.name.name, SymbolKind::Class, c.name.span, container);
-            for field in &c.fields {
-                push_if_match(
-                    &field.name.name,
-                    SymbolKind::Field,
-                    field.name.span,
-                    Some(&c.name.name),
-                );
-            }
+        let range = span_to_range(src_file, name.span);
+        if !seen.insert((uri.to_string(), name.name.clone(), range.start.line)) {
+            continue;
         }
-        DeclKind::Enum(e) => {
-            push_if_match(&e.name.name, SymbolKind::Enum, e.name.span, container);
-            for case in &e.cases {
-                push_if_match(
-                    &case.name.name,
-                    SymbolKind::EnumMember,
-                    case.name.span,
-                    Some(&e.name.name),
-                );
-            }
-        }
-        DeclKind::Trait(t) => {
-            push_if_match(&t.name.name, SymbolKind::Interface, t.name.span, container);
-            for m in &t.methods {
-                push_if_match(
-                    &m.name.name,
-                    member_kind(m),
-                    m.name.span,
-                    Some(&t.name.name),
-                );
-            }
-        }
-        DeclKind::Impl(imp) => {
-            let target_name = render_type_expr(&imp.target_ty);
-            for item in &imp.items {
-                let (name, kind) = match item {
-                    ImplItem::Method(m) => (&m.name, member_kind(m)),
-                    ImplItem::Constant(c) => (&c.name, SymbolKind::Constant),
-                    ImplItem::Init(_) => continue,
-                };
-                push_if_match(&name.name, kind, name.span, Some(&target_name));
-            }
-        }
-        DeclKind::Func(f) => {
-            push_if_match(&f.name.name, SymbolKind::Function, f.name.span, container);
-        }
-        DeclKind::ModuleLet(ml) => {
-            push_if_match(&ml.name.name, SymbolKind::Constant, ml.name.span, container);
-        }
-        DeclKind::TypeAlias(ta) => {
-            push_if_match(
-                &ta.name.name,
-                SymbolKind::Interface,
-                ta.name.span,
-                container,
-            );
-        }
-        DeclKind::Import(_) | DeclKind::Error => {}
+        let container_name = match item.parent {
+            ItemParent::Module => container.map(ToString::to_string),
+            ItemParent::Type(owner) => Some(owner.name.clone()),
+            ItemParent::Impl(imp) => Some(render_type_expr(&imp.target_ty)),
+        };
+        out.push(SymbolInformation {
+            name: name.name.clone(),
+            kind: symbol_kind(item.kind) as u8,
+            location: Location {
+                uri: uri.to_string(),
+                range,
+            },
+            container_name,
+        });
     }
 }
 
