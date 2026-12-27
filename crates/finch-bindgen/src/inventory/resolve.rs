@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{BindgenError, UnsupportedItemInfo};
-use crate::manifest::{AsyncRuntime, ExportPolicy, RustPackageConfig};
+use finch_project::{AsyncRuntime, ExportPolicy, RustPackageConfig};
 
 use super::types::{CrateInventory, OpaqueTypeKind, RustFunctionItem, RustTypeItem};
 

@@ -17,7 +17,7 @@ use crate::workspace::{
     PackageInfo, PackageTargets, ResolvedDepEdge, WorkspaceError, compute_topo_order,
     source_defines_top_level_main,
 };
-use finch_bindgen::{DependencySpec, DetailedDependency};
+use finch_project::{DependencySpec, DetailedDependency};
 
 #[cfg(not(kani))]
 use core::cell::{Cell, RefCell};

@@ -13,7 +13,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use finch_bindgen::sources::{LOCK_FILE_NAME, Lock, VENDOR_DIR, store};
+use finch_project::sources::{LOCK_FILE_NAME, Lock, VENDOR_DIR, store};
 use sha2::{Digest, Sha256};
 
 use crate::AppError;

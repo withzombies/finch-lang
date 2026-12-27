@@ -16,10 +16,11 @@ use std::process::Command;
 use finch_abi::ABI_VERSION;
 use finch_bindgen::{
     BindgenError, BindingPackageSummary, ExecutionMode, ExportedFunctionSummary, ExtractContext,
-    FinchManifest, FinchType, GeneratedPackageBinding, ShimGenOptions, extract_crate_inventory,
+    FinchType, GeneratedPackageBinding, ShimGenOptions, extract_crate_inventory,
     generate_package_binding_from_dir, generate_package_binding_from_inventory, parse_rust_source,
     resolve_exports,
 };
+use finch_project::FinchManifest;
 use tempfile::TempDir;
 
 /// Bind `[rust.<package>]` of the manifest the way a build does.
@@ -663,7 +664,10 @@ exports = "*"
 
     let unsupported = FinchManifest::parse_str(toml_src, Some("x86_64-pc-windows-msvc"))
         .expect_err("unsupported target must be rejected by the manifest");
-    assert!(matches!(unsupported, BindgenError::UnsupportedTarget(_)));
+    assert!(matches!(
+        unsupported,
+        finch_project::Error::UnsupportedTarget(_)
+    ));
 }
 
 #[test]

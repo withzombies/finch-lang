@@ -630,9 +630,9 @@ version = "0.1.0"
 dependencies = [
  "finch-abi",
  "finch-diagnostics",
+ "finch-project",
  "finch-sema",
  "finch-syntax",
- "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -701,6 +701,7 @@ dependencies = [
  "finch-bindgen",
  "finch-diagnostics",
  "finch-lint",
+ "finch-project",
  "finch-sema",
  "finch-syntax",
  "serde",
@@ -728,6 +729,7 @@ dependencies = [
  "finch-diagnostics",
  "finch-fmt",
  "finch-lint",
+ "finch-project",
  "finch-sema",
  "finch-syntax",
  "finchc",
@@ -739,6 +741,18 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "finch-project"
+version = "0.1.0"
+dependencies = [
+ "finch-abi",
+ "finch-sema",
+ "semver",
+ "serde",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -835,6 +849,7 @@ dependencies = [
  "finch-interp",
  "finch-lint",
  "finch-mir",
+ "finch-project",
  "finch-sema",
  "finch-stamp",
  "finch-syntax",

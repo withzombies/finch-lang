@@ -26,6 +26,7 @@ finch-syntax.workspace = true
 finch-sema.workspace = true
 finch-codegen.workspace = true
 finch-bindgen.workspace = true
+finch-project.workspace = true
 finchc = { path = "../finchc" }
 finch-fmt = { path = "../finch-fmt" }
 finch-lint.workspace = true

@@ -3,8 +3,9 @@
 
 use std::path::Path;
 
-use finch_bindgen::FinchManifest;
+use finch_bindgen::BindgenError;
 use finch_pkg::parse_manifest;
+use finch_project::FinchManifest;
 
 const TABLE: &str = "expected a table such as `{ path = \"../name\" }` or `{ from = \"source\" }`";
 
@@ -14,7 +15,10 @@ fn both(tables: &str) -> (Result<(), String>, Result<(), String>) {
     let finchc = FinchManifest::parse_str(&source, Some("aarch64-apple-darwin"));
     (
         finch.map(drop).map_err(|error| error.to_string()),
-        finchc.map(drop).map_err(|error| error.to_string()),
+        // `finchc` prints the failure as the binding generator words it.
+        finchc
+            .map(drop)
+            .map_err(|error| BindgenError::from(error).to_string()),
     )
 }
 

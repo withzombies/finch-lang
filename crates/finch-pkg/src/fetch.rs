@@ -11,8 +11,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 
-use finch_bindgen::sources::{Asked, SourceSpec, short_rev, store};
-use finch_bindgen::version::Version;
+use finch_project::sources::{Asked, SourceSpec, short_rev, store};
+use finch_project::version::Version;
 use sha2::{Digest, Sha256};
 
 use crate::vendor::{HASH_START, Recorded, hash_head, record_path, record_text};

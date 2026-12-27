@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use finch_bindgen::{
+use finch_project::{
     FinchManifest, MANIFEST_FILE_NAME, WorkspaceSection, is_workspace_only_manifest,
 };
 use finch_sema::collect::DefKind;

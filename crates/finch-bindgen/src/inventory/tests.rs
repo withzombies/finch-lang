@@ -3,7 +3,7 @@ use finch_abi::SupportedTarget;
 use super::explicit::ExplicitInventory;
 use super::*;
 use crate::error::BindgenError;
-use crate::manifest::FinchManifest;
+use finch_project::FinchManifest;
 
 const SAMPLE_RUST_CRATE: &str = r#"
 mod internal {

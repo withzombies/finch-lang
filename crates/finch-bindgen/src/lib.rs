@@ -1,25 +1,23 @@
-//! `finch.toml` Rust crate binding configuration parser, Rust public-API
-//! inventory extractor, Finch naming/label mapper, C-ABI `staticlib` shim
+//! Rust public-API inventory extractor for the `[rust.*]` sections of
+//! `finch.toml` (the schema is in `finch-project`), Finch naming/label mapper, C-ABI `staticlib` shim
 //! generator, and fingerprinted binding summary builder (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 use std::collections::BTreeMap;
 
+use finch_project::{RustPackageConfig, validate_rust_package_config};
+
 mod call_abi;
 pub mod error;
-pub mod files;
 pub mod inventory;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;
-pub mod manifest;
 pub mod naming;
 mod registry;
 mod rust_dep;
 pub mod rust_lock;
 pub mod sema_bridge;
 pub mod shim_gen;
-pub mod sources;
 pub mod summary;
-pub mod version;
 
 pub use error::{BindgenError, UnsupportedItemInfo};
 pub use finch_abi::{ABI_VERSION, SupportedTarget};
@@ -27,12 +25,6 @@ pub use inventory::{
     CrateInventory, ExtractContext, FinchType, OpaqueTypeKind, ReceiverKind, ResolvedExports,
     RustFunctionItem, RustItemSource, RustParam, RustType, RustTypeItem, extract_crate_inventory,
     parse_rust_source, resolve_exports,
-};
-pub use manifest::{
-    AsyncRuntime, CACHE_DIR_NAME, DependencySpec, DetailedDependency, ExportPolicy, FinchManifest,
-    MANIFEST_FILE_NAME, Manifest, ManifestFault, PackageSection, RustPackageConfig,
-    WorkspaceSection, is_valid_package_name, is_workspace_only_manifest,
-    read_workspace_section_from_path, validate_rust_package_config, validate_target,
 };
 pub use naming::{
     MappedFunction, MappedPackage, MappedParam, MappedType, MappedUnselectedItem, is_finch_keyword,

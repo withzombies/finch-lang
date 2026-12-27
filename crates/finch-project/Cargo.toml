@@ -1,0 +1,20 @@
+[package]
+name = "finch-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The project model of Finch: finch.toml, sources and finch.lock, packed files and versions."
+
+[dependencies]
+semver.workspace = true
+finch-abi.workspace = true
+finch-sema.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

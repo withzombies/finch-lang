@@ -13,8 +13,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use finch_bindgen::MANIFEST_FILE_NAME;
-use finch_bindgen::sources::store;
+use finch_project::MANIFEST_FILE_NAME;
+use finch_project::sources::store;
 
 use crate::fetch::{Fetched, LeftOut, Written};
 use crate::vendor::{Recorded, hash_of, record_path, record_text};

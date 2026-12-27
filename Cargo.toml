@@ -10,6 +10,7 @@ members = [
     "crates/finch-mir",
     "crates/finch-interp",
     "crates/finch-codegen",
+    "crates/finch-project",
     "crates/finch-bindgen",
     "crates/finch-rt",
     "crates/finch-runtime",
@@ -50,6 +51,7 @@ finch-sema = { path = "crates/finch-sema" }
 finch-mir = { path = "crates/finch-mir" }
 finch-interp = { path = "crates/finch-interp" }
 finch-codegen = { path = "crates/finch-codegen" }
+finch-project = { path = "crates/finch-project" }
 finch-bindgen = { path = "crates/finch-bindgen" }
 finch-rt = { path = "crates/finch-rt" }
 finch-lint = { path = "crates/finch-lint" }

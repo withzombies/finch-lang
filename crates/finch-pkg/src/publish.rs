@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use finch_bindgen::sources::{Asked, LOCK_FILE_NAME, Lock, inside, repository_version};
-use finch_bindgen::version::Version;
+use finch_project::sources::{Asked, LOCK_FILE_NAME, Lock, inside, repository_version};
+use finch_project::version::Version;
 
 use crate::AppError;
 use crate::api_check;
@@ -251,7 +251,7 @@ pub(crate) fn publish(cwd: &Path, args: &PublishArgs) -> Result<(), AppError> {
         if !status.success() {
             return Err(failed(format!(
                 "`finch {command}` fails for the files of the commit, as a user gets them\n  = note: they were checked in an empty folder, without the files that git ignores and without {}",
-                finch_bindgen::sources::LOCAL_FILE_NAME
+                finch_project::sources::LOCAL_FILE_NAME
             )));
         }
     }

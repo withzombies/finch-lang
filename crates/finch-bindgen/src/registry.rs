@@ -8,7 +8,8 @@ use serde::Deserialize;
 
 use crate::rust_lock::metadata;
 use crate::shim_gen::{TARGET_IDENT, dependency_fields};
-use crate::{BindgenError, RustPackageConfig, ShimGenOptions, SupportedTarget};
+use crate::{BindgenError, ShimGenOptions, SupportedTarget};
+use finch_project::RustPackageConfig;
 
 pub(crate) struct ResolvedCrate {
     pub directory: PathBuf,

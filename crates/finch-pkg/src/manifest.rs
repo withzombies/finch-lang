@@ -6,14 +6,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
-pub use finch_bindgen::MANIFEST_FILE_NAME;
-use finch_bindgen::sources::repository_of;
-use finch_bindgen::{BindgenError, ManifestFault, PackageSection, validate_target};
+use finch_bindgen::BindgenError;
+pub use finch_project::MANIFEST_FILE_NAME;
+use finch_project::sources::repository_of;
+use finch_project::{ManifestFault, PackageSection, validate_target};
 pub use finchc::scaffold::is_valid_package_name;
 
 /// A parsed `finch.toml`, which may define `[workspace]`, `[package]`, or both.
 /// The schema and its rules are those of `finch-bindgen`.
-pub type RawManifest = finch_bindgen::Manifest<Option<PackageSection>>;
+pub type RawManifest = finch_project::Manifest<Option<PackageSection>>;
 
 /// Errors produced when discovering, parsing, or validating `finch.toml`.
 #[derive(Debug)]
@@ -57,9 +58,9 @@ pub enum ManifestError {
     },
 }
 
-impl From<BindgenError> for ManifestError {
-    fn from(err: BindgenError) -> Self {
-        Self::Target(err)
+impl From<finch_project::Error> for ManifestError {
+    fn from(err: finch_project::Error) -> Self {
+        Self::Target(err.into())
     }
 }
 
@@ -174,7 +175,7 @@ impl ManifestError {
         match fault {
             ManifestFault::NoPackageOrWorkspace => Self::MissingPackageOrWorkspace { path },
             ManifestFault::PackageName(name) => Self::InvalidPackageName { path, name },
-            ManifestFault::Target(error) => Self::Target(error),
+            ManifestFault::Target(error) => error.into(),
             ManifestFault::Version(reason) => Self::InvalidVersion { path, reason },
             ManifestFault::Source(reason) => Self::InvalidSource { path, reason },
             ManifestFault::Files(reason) => Self::InvalidFiles { path, reason },

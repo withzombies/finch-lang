@@ -8,8 +8,8 @@ use finch_syntax::lexer::token::Keyword;
 
 use crate::error::BindgenError;
 use crate::inventory::{ResolvedExports, RustFunctionItem, RustTypeItem};
-use crate::manifest::{RustPackageConfig, is_valid_finch_ident};
 use crate::summary::ExecutionMode;
+use finch_project::{RustPackageConfig, is_valid_finch_ident};
 
 /// Returns `true` if the Finch lexer reads `ident` as a reserved keyword, so
 /// that it cannot be a bare function, type or parameter name.
@@ -251,8 +251,8 @@ pub fn map_package_names(
 
         let execution = if func.is_async {
             match config.runtime {
-                crate::manifest::AsyncRuntime::Finch => ExecutionMode::Async,
-                crate::manifest::AsyncRuntime::Tokio => ExecutionMode::Tokio,
+                finch_project::AsyncRuntime::Finch => ExecutionMode::Async,
+                finch_project::AsyncRuntime::Tokio => ExecutionMode::Tokio,
             }
         } else if config.blocking.contains(&func.rust_path) {
             ExecutionMode::Blocking
@@ -345,7 +345,7 @@ mod tests {
 
     use super::*;
     use crate::inventory::{ExtractContext, parse_rust_source, resolve_exports};
-    use crate::manifest::FinchManifest;
+    use finch_project::FinchManifest;
 
     #[test]
     fn snake_to_camel_conversions() {

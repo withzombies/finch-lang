@@ -14,10 +14,10 @@ use finch_sema::{
 
 use crate::error::BindgenError;
 use crate::inventory::FinchType;
-use crate::manifest::RustPackageConfig;
 use crate::shim_gen::ShimGenOptions;
 use crate::summary::{BindingPackageSummary, ExecutionMode, ParamOwnership};
 use crate::{CargoPolicy, GeneratedPackageBinding, generate_package_binding_from_dir};
+use finch_project::RustPackageConfig;
 
 /// Converts a [`BindingPackageSummary`] produced by `finch-bindgen` into a
 /// [`finch_sema::ExternalModuleSummary`] ready for direct registration in
@@ -249,7 +249,7 @@ mod tests {
     use std::path::PathBuf;
     use tempfile::TempDir;
 
-    use crate::manifest::ExportPolicy;
+    use finch_project::ExportPolicy;
 
     fn write_two_fn_rust_crate(dir: &Path) {
         fs::create_dir_all(dir.join("src")).expect("create src");

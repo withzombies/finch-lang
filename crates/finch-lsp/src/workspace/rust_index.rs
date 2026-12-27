@@ -114,9 +114,10 @@ mod tests {
     use std::fs;
 
     use finch_bindgen::{
-        ExtractContext, FinchManifest, ShimGenOptions, extract_crate_inventory,
+        ExtractContext, ShimGenOptions, extract_crate_inventory,
         generate_package_binding_from_inventory,
     };
+    use finch_project::FinchManifest;
 
     use super::index_rust_binding_locations;
 

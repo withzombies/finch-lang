@@ -106,6 +106,7 @@ pub enum DriverError {
 crate::wrap_errors!(DriverError {
     Cli(CliError),
     Bindgen(BindgenError),
+    Bindgen(finch_project::Error),
     Codegen(CodegenError),
     Link(LinkError),
     Runtime(RuntimeLocateError),

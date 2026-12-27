@@ -4,9 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use finch_bindgen::{
-    ExtractContext, FinchManifest, ShimGenOptions, generate_package_binding_from_inventory,
-    parse_rust_source,
+    ExtractContext, ShimGenOptions, generate_package_binding_from_inventory, parse_rust_source,
 };
+use finch_project::FinchManifest;
 use std::{fs, path::PathBuf};
 
 const TARGET: &str = include_str!("fixtures/audit_target.rs");

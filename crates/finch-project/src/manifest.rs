@@ -12,7 +12,7 @@ use finch_abi::SupportedTarget;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::error::BindgenError;
+use crate::error::Error;
 use crate::files::{FileTable, validate_files};
 use crate::sources::{SourceTable, validate_sources};
 
@@ -213,7 +213,7 @@ pub enum ManifestFault {
     /// `[package].name` is not a package name. Holds the name.
     PackageName(String),
     /// `[package].target` is not a supported target.
-    Target(BindgenError),
+    Target(Error),
     /// A `version` or an entry of `[release]` is not a version.
     Version(String),
     /// An entry of `[sources]` is wrong.
@@ -236,7 +236,7 @@ pub enum ManifestFault {
     },
 }
 
-impl From<ManifestFault> for BindgenError {
+impl From<ManifestFault> for Error {
     fn from(fault: ManifestFault) -> Self {
         let message = match fault {
             ManifestFault::Target(error) => return error,
@@ -263,7 +263,7 @@ impl From<ManifestFault> for BindgenError {
                 dependency, reason, ..
             } => format!("invalid dependency `{dependency}`: {reason}"),
         };
-        Self::ManifestValidation {
+        Self::Validation {
             package: None,
             message,
         }
@@ -399,10 +399,10 @@ impl RustPackageConfig {
 /// Validates a target triple upfront (or detects the current host target when
 /// `target_triple` is `None`), rejecting unsupported OS/arch pairs before
 /// selecting an ISA or loading any Rust wrapper (historical design archive: `book/plan.md`).
-pub fn validate_target(target_triple: Option<&str>) -> Result<SupportedTarget, BindgenError> {
+pub fn validate_target(target_triple: Option<&str>) -> Result<SupportedTarget, Error> {
     match target_triple {
-        Some(triple) => SupportedTarget::parse_triple(triple).map_err(BindgenError::from),
-        None => SupportedTarget::host().map_err(BindgenError::from),
+        Some(triple) => SupportedTarget::parse_triple(triple).map_err(Error::from),
+        None => SupportedTarget::host().map_err(Error::from),
     }
 }
 
@@ -492,17 +492,16 @@ impl FinchManifest {
     pub fn parse_str(
         toml_src: &str,
         explicit_target: Option<&str>,
-    ) -> Result<(Self, SupportedTarget), BindgenError> {
+    ) -> Result<(Self, SupportedTarget), Error> {
         // If caller provided an explicit target triple, reject unsupported targets immediately.
         let prevalidated_target = match explicit_target {
             Some(triple) => Some(validate_target(Some(triple))?),
             None => None,
         };
 
-        let manifest: Self =
-            toml::from_str(toml_src).map_err(|err| BindgenError::ManifestParse {
-                message: err.to_string(),
-            })?;
+        let manifest: Self = toml::from_str(toml_src).map_err(|err| Error::Parse {
+            message: err.to_string(),
+        })?;
 
         let target = match prevalidated_target {
             Some(t) => t,
@@ -517,12 +516,12 @@ impl FinchManifest {
     pub fn from_path(
         path: &Path,
         explicit_target: Option<&str>,
-    ) -> Result<(Self, SupportedTarget), BindgenError> {
+    ) -> Result<(Self, SupportedTarget), Error> {
         // Validate explicit target upfront before touching the filesystem for Rust crates.
         if let Some(triple) = explicit_target {
             let _ = validate_target(Some(triple))?;
         }
-        let content = fs::read_to_string(path).map_err(|err| BindgenError::Io {
+        let content = fs::read_to_string(path).map_err(|err| Error::Io {
             path: path.to_path_buf(),
             message: err.to_string(),
         })?;
@@ -530,7 +529,7 @@ impl FinchManifest {
     }
 
     /// Validates the shared rules of the schema and the `[rust.*]` sections.
-    pub fn validate(&self) -> Result<(), BindgenError> {
+    pub fn validate(&self) -> Result<(), Error> {
         self.check(false)?;
         for (pkg_name, cfg) in &self.rust {
             validate_rust_package_config(pkg_name, cfg)?;
@@ -566,12 +565,9 @@ pub fn read_workspace_section_from_path(path: &Path) -> Option<WorkspaceSection>
 }
 
 /// Validates a single `[rust.<pkg_name>]` declaration.
-pub fn validate_rust_package_config(
-    pkg_name: &str,
-    cfg: &RustPackageConfig,
-) -> Result<(), BindgenError> {
+pub fn validate_rust_package_config(pkg_name: &str, cfg: &RustPackageConfig) -> Result<(), Error> {
     let invalid = |message: String| {
-        Err(BindgenError::ManifestValidation {
+        Err(Error::Validation {
             package: Some(pkg_name.to_string()),
             message,
         })
@@ -620,7 +616,7 @@ pub fn validate_rust_package_config(
             return invalid(format!("invalid Rust path `{rust_path}` in `renames`"));
         }
         if !is_valid_finch_ident(finch_name) {
-            return Err(BindgenError::InvalidRename {
+            return Err(Error::InvalidRename {
                 package: pkg_name.to_string(),
                 rust_path: rust_path.clone(),
                 target_name: finch_name.clone(),
@@ -675,7 +671,7 @@ pub fn is_valid_package_name(name: &str) -> bool {
 }
 
 /// Checks whether `name` is a valid Finch identifier.
-pub(crate) fn is_valid_finch_ident(name: &str) -> bool {
+pub fn is_valid_finch_ident(name: &str) -> bool {
     name != "_" && is_ascii_ident(name, |_| false)
 }
 
@@ -756,11 +752,11 @@ blocking = ["slow_query"]
     fn rejects_unsupported_target_upfront() {
         let err = FinchManifest::parse_str(SAMPLE_MANIFEST, Some("x86_64-pc-windows-msvc"))
             .expect_err("Windows target must be rejected upfront");
-        assert!(matches!(err, BindgenError::UnsupportedTarget(_)));
+        assert!(matches!(err, Error::UnsupportedTarget(_)));
 
         let intel_mac = FinchManifest::parse_str(SAMPLE_MANIFEST, Some("x86_64-apple-darwin"))
             .expect_err("macOS x64 must be rejected upfront");
-        assert!(matches!(intel_mac, BindgenError::UnsupportedTarget(_)));
+        assert!(matches!(intel_mac, Error::UnsupportedTarget(_)));
     }
 
     #[test]
@@ -773,7 +769,7 @@ target = "wasm32-unknown-unknown"
 "#;
         let err = FinchManifest::parse_str(bad_target_toml, None)
             .expect_err("unsupported manifest target must fail");
-        assert!(matches!(err, BindgenError::UnsupportedTarget(_)));
+        assert!(matches!(err, Error::UnsupportedTarget(_)));
 
         let good_linux_toml = r#"
 [package]
@@ -799,7 +795,7 @@ exports = "all"
 "#;
         assert!(matches!(
             FinchManifest::parse_str(bad_exports, Some("aarch64-apple-darwin")),
-            Err(BindgenError::ManifestParse { .. })
+            Err(Error::Parse { .. })
         ));
 
         let empty_exports = r#"
@@ -813,7 +809,7 @@ exports = []
 "#;
         assert!(matches!(
             FinchManifest::parse_str(empty_exports, Some("aarch64-apple-darwin")),
-            Err(BindgenError::ManifestValidation { .. })
+            Err(Error::Validation { .. })
         ));
 
         let duplicate_exports = r#"
@@ -827,7 +823,7 @@ exports = ["add", "add"]
 "#;
         assert!(matches!(
             FinchManifest::parse_str(duplicate_exports, Some("aarch64-apple-darwin")),
-            Err(BindgenError::ManifestValidation { .. })
+            Err(Error::Validation { .. })
         ));
 
         let missing_source = r#"
@@ -840,7 +836,7 @@ exports = "*"
 "#;
         assert!(matches!(
             FinchManifest::parse_str(missing_source, Some("aarch64-apple-darwin")),
-            Err(BindgenError::ManifestValidation { .. })
+            Err(Error::Validation { .. })
         ));
     }
 

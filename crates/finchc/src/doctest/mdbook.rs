@@ -5,8 +5,8 @@ use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 
 use finch_abi::SupportedTarget;
-use finch_bindgen::validate_target;
 use finch_diagnostics::ColorMode;
+use finch_project::validate_target;
 use serde_json::Value as JsonValue;
 
 use super::extract::chapter_doctests;

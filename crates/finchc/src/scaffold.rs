@@ -8,8 +8,8 @@ use core::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use finch_bindgen::MANIFEST_FILE_NAME;
-pub use finch_bindgen::is_valid_package_name;
+use finch_project::MANIFEST_FILE_NAME;
+pub use finch_project::is_valid_package_name;
 
 /// Summary of files created by `finchc new` or `finchc init`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,7 +209,7 @@ pub fn package_name_for(path: &Path, keep_dashes: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use finch_bindgen::FinchManifest;
+    use finch_project::FinchManifest;
     use tempfile::TempDir;
 
     #[test]

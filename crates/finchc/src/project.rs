@@ -8,9 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_abi::{SupportedTarget, TargetError};
-use finch_bindgen::{
-    BindgenError, CACHE_DIR_NAME, CargoPolicy, DependencySpec, FinchManifest, MANIFEST_FILE_NAME,
-    ResolvedRustDep, RustImport, validate_target,
+use finch_bindgen::{BindgenError, CargoPolicy, ResolvedRustDep, RustImport};
+use finch_project::{
+    CACHE_DIR_NAME, DependencySpec, FinchManifest, MANIFEST_FILE_NAME, validate_target,
 };
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, PackageInput, load_directory_input,
@@ -125,6 +125,7 @@ pub enum ProjectError {
 crate::wrap_errors!(ProjectError {
     Target(TargetError),
     Bindgen(BindgenError),
+    Bindgen(finch_project::Error),
 });
 
 impl ProjectError {

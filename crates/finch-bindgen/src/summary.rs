@@ -7,8 +7,8 @@ use finch_abi::{ABI_VERSION, SupportedTarget};
 
 use crate::error::BindgenError;
 use crate::inventory::{FinchType, ReceiverKind, ResolvedExports, RustType};
-use crate::manifest::ExportPolicy;
 use crate::naming::{MappedFunction, MappedPackage};
+use finch_project::ExportPolicy;
 
 pub use finch_sema::module_loader::RustExecution as ExecutionMode;
 
@@ -550,8 +550,8 @@ impl Fnv1a64 {
 mod tests {
     use super::*;
     use crate::inventory::{ExtractContext, parse_rust_source, resolve_exports};
-    use crate::manifest::FinchManifest;
     use crate::naming::map_package_names;
+    use finch_project::FinchManifest;
 
     #[test]
     fn builds_fingerprinted_summary_with_unselected_hints() {

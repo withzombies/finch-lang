@@ -11,7 +11,9 @@ finch test --manifest-path examples/rust_interop_demo/finch.toml
 
 Follow `weighted_sum` from [the Rust source](../../examples/rust_interop_demo/rust_stats/src/lib.rs)
 to `stats.weightedSum` in [the Finch client](../../examples/rust_interop_demo/src/main.finch).
-The manifest names the exported items. The [inventory](src/inventory.rs)
+The manifest names the exported items. Its `[rust.*]` schema and rules
+are in [`finch-project`](../finch-project/src/manifest.rs), and this crate
+only generates wrappers from them. The [inventory](src/inventory.rs)
 collects candidates, [naming](src/naming.rs) maps them to Finch, and
 [the summary](src/summary.rs) records signatures for the compiler and
 editor. [Shim generation](src/shim_gen.rs) emits the Rust adapter crate.

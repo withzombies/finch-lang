@@ -9,12 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use finch_abi::SupportedTarget;
-use finch_bindgen::files::{FileTable, packed_modules};
-use finch_bindgen::sources::{SourceTable, inside, repository_of};
-use finch_bindgen::{
-    BindgenError, CargoPolicy, DependencySpec, RustPackageConfig, validate_target,
-};
+use finch_bindgen::{BindgenError, CargoPolicy};
 use finch_diagnostics::{DiagnosticBag, FileId};
+use finch_project::files::{FileTable, packed_modules};
+use finch_project::sources::{SourceTable, inside, repository_of};
+use finch_project::{DependencySpec, RustPackageConfig, validate_target};
 use finch_sema::{
     ModuleInput, PackedModule, child_module_name, include_source_dir, source_root_of,
 };
@@ -29,7 +28,7 @@ use crate::manifest::{
 
 use crate::sources::{ProjectSources, SourceAccess, SourceError};
 
-pub use finch_bindgen::CACHE_DIR_NAME;
+pub use finch_project::CACHE_DIR_NAME;
 
 /// A library target discovered inside a package (`src/lib.finch` or library `src/`).
 #[derive(Debug, Clone)]
@@ -237,6 +236,7 @@ pub enum WorkspaceError {
 finchc::wrap_errors!(WorkspaceError {
     Manifest(ManifestError),
     Bindgen(BindgenError),
+    Bindgen(finch_project::Error),
     Source(SourceError),
 });
 

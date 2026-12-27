@@ -16,12 +16,12 @@ mod __finch_future_slot;
 use finch_abi::{ABI_VERSION, SupportedTarget};
 
 use crate::inventory::{ExtractContext, parse_rust_source, resolve_exports};
-use crate::manifest::{ExportPolicy, RustPackageConfig, is_valid_finch_ident};
 use crate::naming::{map_package_names, snake_to_camel};
 use crate::shim_gen::{
     FfiSliceDecision, FreeBufDecision, classify_ffi_slice_parts, classify_free_buf_args,
 };
 use crate::summary::{BindingPackageSummary, sanitize_symbol_segment};
+use finch_project::{ExportPolicy, RustPackageConfig, is_valid_finch_ident};
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 mod kani {

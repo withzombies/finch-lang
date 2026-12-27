@@ -11,8 +11,8 @@ use finch_abi::SupportedTarget;
 use finch_sema::ExternalModuleSummary;
 
 use crate::error::BindgenError;
-use crate::manifest::RustPackageConfig;
 use crate::{CargoPolicy, GeneratedPackageBinding, generate_rust_external_module};
+use finch_project::RustPackageConfig;
 
 /// One `[rust.<alias>]` section and the folder of its manifest.
 #[derive(Clone, Copy)]

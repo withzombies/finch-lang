@@ -128,6 +128,31 @@ impl From<TargetError> for BindgenError {
     }
 }
 
+/// A failure of the manifest is the case of the same name here, so the table
+/// below stays the one place for its code and wording.
+impl From<finch_project::Error> for BindgenError {
+    fn from(err: finch_project::Error) -> Self {
+        use finch_project::Error;
+        match err {
+            Error::UnsupportedTarget(err) => Self::UnsupportedTarget(err),
+            Error::Io { path, message } => Self::Io { path, message },
+            Error::Parse { message } => Self::ManifestParse { message },
+            Error::Validation { package, message } => Self::ManifestValidation { package, message },
+            Error::InvalidRename {
+                package,
+                rust_path,
+                target_name,
+                reason,
+            } => Self::InvalidRename {
+                package,
+                rust_path,
+                target_name,
+                reason,
+            },
+        }
+    }
+}
+
 /// What one [`BindgenError`] says: the only table of codes and wording.
 struct Parts {
     code: &'static str,

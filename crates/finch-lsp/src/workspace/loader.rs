@@ -9,16 +9,17 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use finch_abi::SupportedTarget;
-use finch_bindgen::files::packed_modules;
 use finch_bindgen::rust_lock::{CargoPolicy, RUST_LOCK_FILE_NAME};
-use finch_bindgen::sources::{
+use finch_bindgen::{BindgenError, ResolvedRustDep, RustImport};
+use finch_diagnostics::Diagnostic;
+use finch_project::files::packed_modules;
+use finch_project::sources::{
     SourceSpec, StoredSources, inside, read_local, read_sources, repository_of,
 };
-use finch_bindgen::{
-    BindgenError, DependencySpec, FinchManifest, MANIFEST_FILE_NAME, ResolvedRustDep, RustImport,
-    RustPackageConfig, WorkspaceSection, read_workspace_section_from_path,
+use finch_project::{
+    DependencySpec, FinchManifest, MANIFEST_FILE_NAME, RustPackageConfig, WorkspaceSection,
+    read_workspace_section_from_path,
 };
-use finch_diagnostics::Diagnostic;
 use finch_sema::{
     ExternalModuleSummary, ModuleInput, PackageInput, PackedModule, child_module_name,
     include_source_dir, module_loader, source_root_of,

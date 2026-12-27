@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use finch_bindgen::{MANIFEST_FILE_NAME, is_workspace_only_manifest};
 use finch_diagnostics::{DiagnosticBag, FileId};
+use finch_project::{MANIFEST_FILE_NAME, is_workspace_only_manifest};
 use finch_sema::{module_loader, source_root_of, target_env_for};
 use finch_syntax::TargetEnv;
 use finch_syntax::ast::DeclKind;

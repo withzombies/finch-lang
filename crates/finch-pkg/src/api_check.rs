@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use finch_bindgen::version::Version;
+use finch_project::version::Version;
 use finch_sema::api::Listing;
 
 use crate::manifest::{MANIFEST_FILE_NAME, read_manifest};

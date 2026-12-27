@@ -7,10 +7,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::SupportedTarget;
-use finch_bindgen::{CACHE_DIR_NAME, validate_target};
 use finch_codegen::{LinkOptions, compile_verified};
 use finch_diagnostics::{ColorMode, DiagnosticEmitter};
 use finch_lint::LintConfig;
+use finch_project::{CACHE_DIR_NAME, validate_target};
 use finch_sema::{PackageInput, SemaConfig, check_package};
 
 use super::extract::chapter_doctests;

@@ -35,6 +35,8 @@ DIRECT = {
     "finch-mir": {"verify::slot_contracts::proof_mir_slot_join_contract": "crate::verify::SlotState::join"},
     # Its directory rule and the contract of it are in finch-sema.
     "finch-pkg": {},
+    # Reads manifests and lock files, with no unsafe code.
+    "finch-project": {},
     "finch-rt": {
         "kani_proofs::task_contracts::proof_first_dispatch_contract": "crate::sched::task::fill_once",
         "kani_proofs::task_contracts::proof_new_task_worker_contract": "crate::sched::worker::spread::may_start",

@@ -28,7 +28,7 @@ DOCTEST = "doctest::tests::doctest_run_mode_executes_wrapped_and_main_blocks"
 COMPILER = (
     "finch-diagnostics", "finch-text", "finch-syntax", "finch-sema",
     "finch-mir", "finch-interp", "finch-codegen", "finch-lint", "finch-fmt",
-    "finch-bindgen",
+    "finch-bindgen", "finch-project",
 )
 
 

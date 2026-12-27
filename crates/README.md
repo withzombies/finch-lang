@@ -32,6 +32,9 @@ defines the shared binary contracts. [`finch-text`](finch-text/README.md)
 renders f-string fields for both the interpreter and native runtime.
 [`finch-stamp`](finch-stamp/README.md) identifies the runtime's sources, so
 that the compiler never links a runtime built from others.
+[`finch-project`](finch-project/README.md) reads `finch.toml`, `[sources]`
+and `finch.lock` for the compiler, the build tool, the editor and the
+binding generator.
 
 ## Calling Rust
 

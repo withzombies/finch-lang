@@ -10,12 +10,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use finch_bindgen::rust_lock::RUST_LOCK_FILE_NAME;
-use finch_bindgen::sources::{
+use finch_project::sources::{
     Asked, LOCAL_FILE_NAME, LOCK_FILE_NAME, Lock, LockedSource, SourceSpec, SourceTable,
     find_package, read_local, repository_version, short_rev, stored,
 };
 
-use finch_bindgen::version::Version;
+use finch_project::version::Version;
 
 use crate::fetch::{LeftOut, Refs, fetch};
 

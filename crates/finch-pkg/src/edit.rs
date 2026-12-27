@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use finch_bindgen::sources::{
+use finch_project::sources::{
     Asked, LOCK_FILE_NAME, Lock, SourceSpec, SourceTable, short_rev, validate_sources,
 };
 use finchc::scaffold::package_name_for;

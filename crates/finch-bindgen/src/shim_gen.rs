@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use crate::call_abi::{CType, WrapperParams};
 use crate::error::BindgenError;
 use crate::inventory::{ReceiverKind, RustFunctionItem, RustType, read_cargo_package_metadata};
-use crate::manifest::RustPackageConfig;
 use crate::naming::MappedPackage;
 use crate::rust_lock::CargoPolicy;
 use crate::summary::{
     BindingPackageSummary, ExecutionMode, ExportedFunctionSummary, sanitize_symbol_segment,
 };
+use finch_project::RustPackageConfig;
 
 mod free_guard;
 mod slice_guard;
@@ -1054,8 +1054,8 @@ mod tests {
 
     use super::*;
     use crate::inventory::{ExtractContext, parse_rust_source, resolve_exports};
-    use crate::manifest::FinchManifest;
     use crate::naming::map_package_names;
+    use finch_project::FinchManifest;
 
     #[test]
     fn emits_catch_unwind_empty_span_drop_typedesc_and_conditional_send_sync() {
