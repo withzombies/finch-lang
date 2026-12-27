@@ -210,6 +210,14 @@ pub enum WorkspaceError {
     AmbiguousBinary {
         available: Vec<String>,
     },
+    /// `finch interpret` has no `-p` and no `--bin`: it takes a path.
+    AmbiguousInterpretTarget {
+        available: Vec<String>,
+        /// A path that names one of them.
+        example: PathBuf,
+        /// The path is a package, not the file of one binary.
+        whole_package: bool,
+    },
     NoBinaryTarget {
         package: String,
     },
@@ -343,6 +351,24 @@ impl fmt::Display for WorkspaceError {
                 "multiple binary targets found ({}); specify `-p <pkg>` or `--bin <name>`",
                 available.join(", ")
             ),
+            Self::AmbiguousInterpretTarget {
+                available,
+                example,
+                whole_package,
+            } => {
+                write!(
+                    f,
+                    "multiple binary targets found ({}); pass one, as in `finch interpret {}`",
+                    available.join(", "),
+                    example.display()
+                )?;
+                if !whole_package {
+                    f.write_str(
+                        " (a file runs without the library and dependencies of its package)",
+                    )?;
+                }
+                Ok(())
+            }
             Self::NoBinaryTarget { package } => write!(
                 f,
                 "package `{package}` has no binary target (`src/main.finch` or `src/bin/*.finch`)"

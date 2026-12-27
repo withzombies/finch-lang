@@ -942,6 +942,86 @@ fn interpret_runs_the_tests_of_a_library_and_a_file_without_a_manifest() {
     }
 }
 
+/// `finch interpret` has no `--bin` and no `-p`, so with several binaries it
+/// names a path to pass. The tests of the library need no such choice.
+#[test]
+fn interpret_names_a_path_when_a_package_has_several_binaries() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    write_sample_package(
+        root,
+        "lib.finch",
+        "pub func two() -> Int { 2 }\n@Test\nfunc counts() { #expect(two() == 2) }\n",
+    );
+    fs::create_dir(root.join("src/bin")).expect("bin");
+    fs::write(root.join("src/bin/a.finch"), "func main() { print(1) }\n").expect("a");
+    fs::write(root.join("src/bin/b.finch"), "func main() { print(2) }\n").expect("b");
+
+    let program = run_finch(root, &["interpret"]);
+    assert_eq!(program.status.code(), Some(1), "{program:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&program.stderr),
+        "error: multiple binary targets found (a, b); pass one, as in `finch interpret src/bin/a.finch` \
+         (a file runs without the library and dependencies of its package)\n"
+    );
+    let one = run_finch(root, &["interpret", "src/bin/a.finch"]);
+    assert_ok(&one, "interpret the file that the error names");
+    assert_eq!(one.stdout, b"1\n");
+
+    let tests = run_finch(root, &["interpret", "--test"]);
+    assert_ok(
+        &tests,
+        "interpret the tests of a library beside two binaries",
+    );
+    assert!(String::from_utf8_lossy(&tests.stdout).contains("test counts ..."));
+
+    // Without a library there is nothing to test but the binaries.
+    fs::remove_file(root.join("src/lib.finch")).expect("remove the library");
+    let tests = run_finch(root, &["interpret", "--test"]);
+    assert_eq!(tests.status.code(), Some(1), "{tests:?}");
+    let stderr = String::from_utf8_lossy(&tests.stderr);
+    assert!(
+        stderr.contains("`finch interpret src/bin/a.finch`"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("--bin"), "{stderr}");
+}
+
+/// At the root of a workspace the path to pass is a package.
+#[test]
+fn interpret_names_a_package_when_a_workspace_has_several_programs() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    fs::write(
+        root.join("finch.toml"),
+        "[workspace]\nmembers = [\"one\", \"two\"]\n",
+    )
+    .expect("workspace");
+    for (name, number) in [("one", 1), ("two", 2)] {
+        let member = root.join(name);
+        fs::create_dir_all(member.join("src")).expect("member");
+        fs::write(
+            member.join("finch.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        )
+        .expect("manifest");
+        fs::write(
+            member.join("src/main.finch"),
+            format!("func main() {{ print({number}) }}\n"),
+        )
+        .expect("source");
+    }
+    let program = run_finch(root, &["interpret"]);
+    assert_eq!(program.status.code(), Some(1), "{program:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&program.stderr),
+        "error: multiple binary targets found (one (one), two (two)); pass one, as in `finch interpret one`\n"
+    );
+    let one = run_finch(root, &["interpret", "one"]);
+    assert_ok(&one, "interpret the package that the error names");
+    assert_eq!(one.stdout, b"1\n");
+}
+
 #[test]
 fn checking_an_edit_preserves_metadata_for_the_built_archive() {
     let tmp = TempDir::new().expect("tempdir");

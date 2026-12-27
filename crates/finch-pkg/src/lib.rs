@@ -138,6 +138,7 @@ fn manifest_of(path: &Path) -> Option<PathBuf> {
 /// that `finch build` and `finch test` resolve: paths, the workspace's and
 /// those from a repository.
 fn interpret_package(
+    cwd: &Path,
     manifest: &Path,
     args: &finchc::interpret::InterpretArgs,
     color: ColorMode,
@@ -158,12 +159,48 @@ fn interpret_package(
             let pkg = ws.package(&package)?;
             assemble_library_package_input(&ws, pkg, &mut rust_cache, graph)?
         }
+        // The tests of a library need no choice between the binaries.
+        Err(WorkspaceError::AmbiguousBinary { available }) => {
+            let current = ws.current_package.as_deref();
+            match current.map(|name| ws.package(name)).transpose()? {
+                Some(pkg) if args.test && pkg.targets.lib.is_some() => {
+                    assemble_library_package_input(&ws, pkg, &mut rust_cache, graph)?
+                }
+                current => return Err(interpret_one_of(&ws, current, available, cwd).into()),
+            }
+        }
         Err(error) => return Err(error.into()),
     };
     let name = input.package_name.clone();
     Ok(finchc::interpret::execute_loaded(
         &input, ws.target, name, args, color,
     )?)
+}
+
+/// `finch run` asks for `-p` or `--bin` here. `finch interpret` takes a
+/// path: the file of one binary of `current`, or one package of the workspace.
+fn interpret_one_of(
+    ws: &Workspace,
+    current: Option<&PackageInfo>,
+    available: Vec<String>,
+    cwd: &Path,
+) -> WorkspaceError {
+    let runnable = |pkg: &&PackageInfo| !pkg.targets.bins.is_empty();
+    let example = match current {
+        Some(pkg) => pkg.targets.bins.first().map(|bin| bin.path.as_path()),
+        None => {
+            let mut members = ws.members.iter().filter_map(|name| ws.packages.get(name));
+            members.find(runnable).map(|pkg| pkg.manifest_dir.as_path())
+        }
+    };
+    let Some(example) = example else {
+        return WorkspaceError::AmbiguousBinary { available };
+    };
+    WorkspaceError::AmbiguousInterpretTarget {
+        available,
+        example: example.strip_prefix(cwd).unwrap_or(example).to_path_buf(),
+        whole_package: current.is_none(),
+    }
 }
 
 fn online(offline: bool) -> SourceAccess {
@@ -353,7 +390,7 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                     .unwrap_or_else(|| MANIFEST_FILE_NAME.into()),
             );
             match manifest_of(&path) {
-                Some(manifest) => interpret_package(&manifest, &args, color),
+                Some(manifest) => interpret_package(cwd, &manifest, &args, color),
                 // A single file, or a directory of sources without a manifest.
                 None => {
                     args.path = Some(path);
