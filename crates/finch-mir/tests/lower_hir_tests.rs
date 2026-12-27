@@ -3437,3 +3437,105 @@ func main() { _ = read() + plain() }
         "{dump}"
     );
 }
+
+/// Sema counts every type argument of a field as an edge, so it puts `A` and
+/// `B` in a cycle through `Tag`, which stores neither. The finished layouts
+/// have no cycle. A snapshot release once took sema's early answer here and
+/// called the cycle collector's release; it now agrees with every other
+/// release of an `A`.
+#[test]
+fn a_snapshot_release_ignores_a_cycle_through_an_argument_that_is_not_stored() {
+    let (module, dump) = lower_ok(
+        r#"
+struct Tag<T> { let id: Int }
+class A { let tag: Tag<B>; let number: Int = 1 }
+class B { let tag: Tag<A> }
+func make() -> A { A(tag: Tag<B>(id: 1)) }
+func read() -> Int { make().number }
+func main() { _ = read() }
+"#,
+    );
+    let a = module.classes.iter().find(|c| c.name == "A");
+    assert!(
+        a.is_some_and(|c| !c.can_cycle && !c.reaches_cycle),
+        "{dump}"
+    );
+    let read = function_text(&dump, "read$");
+    assert_eq!(read.matches("RcDec(").count(), 1, "{dump}");
+    assert!(read.contains("RcDec(_2, cyclic=false);"), "{dump}");
+}
+
+/// OPEN GAP, pinned as it is today. `retire_aliases` asks whether a retired
+/// binding reaches a cycle while it lowers the move, which is before
+/// `cycles::specialize` has set the flags of `Cell<Link>`. The answer is
+/// "no", so lowering adds no `FlushSuspects` after the release of `other`,
+/// although that release is the collector's (`cyclic=true`, set later by ARC
+/// elaboration). `Node` is in a cycle without substitution and gets the drain.
+///
+/// A handoff to another task is covered all the same: the handoff pass runs
+/// with the final flags and drains before the spawn. What is missing is only
+/// the drain that lowering itself adds at a move that stays on this task or
+/// goes into a closure. When this is fixed, the two `Cell<Link>` assertions
+/// below turn into the ones for `Node`.
+#[test]
+fn a_move_with_a_second_owner_drains_suspects_only_for_an_early_cycle() {
+    let program = |ty: &str, rest: &str| {
+        let source = format!(
+            r#"
+class Cell<T> {{
+    var value: T? = nil
+    let number: Int = 1
+}}
+class Link {{ let cell: Cell<Link> }}
+class Node {{
+    var next: Node? = nil
+    let number: Int = 1
+}}
+func take(_ value: {ty}) -> Int {{ value.number }}
+func main() {{
+    let first = {ty}()
+    var other = {ty}()
+    other = first
+    {rest}
+}}
+"#
+        );
+        let (_, dump) = lower_ok(&source);
+        function_text(&dump, "finch_main()").to_owned()
+    };
+    // The second binding owns a claim, and the move releases it.
+    let retired = |main: &str| {
+        let other = main.lines().find(|line| line.ends_with("; // other"));
+        let slot = other.and_then(|line| line.trim().strip_prefix("var ")?.split(':').next());
+        let slot = slot.expect(main);
+        format!("RcDec({slot}, cyclic=true);\n      StorageDead({slot});")
+    };
+
+    for rest in [
+        "print(take(move first))",
+        "let open = { take(move first) }\n    print(open())",
+    ] {
+        let early = program("Node", rest);
+        let (_, after) = early.split_once(&retired(&early)).expect(&early);
+        assert!(after.trim_start().starts_with("FlushSuspects;"), "{early}");
+
+        let late = program("Cell<Link>", rest);
+        assert!(late.contains(&retired(&late)), "{late}");
+        assert!(
+            !late.contains("FlushSuspects"),
+            "the gap is closed:\n{late}"
+        );
+    }
+
+    for ty in ["Node", "Cell<Link>"] {
+        let sent = program(ty, "par let number = take(move first)\n    print(number)");
+        let (_, after) = sent.split_once(&retired(&sent)).expect(&sent);
+        let (before_spawn, _) = after.split_once("rt_scope_spawn").expect(&sent);
+        assert!(before_spawn.contains("FlushSuspects;"), "{sent}");
+    }
+}
+
+fn function_text<'a>(dump: &'a str, name: &str) -> &'a str {
+    let (_, body) = dump.split_once(&format!("fn {name}")).expect("function");
+    body.split_once("\n  fn ").map_or(body, |(body, _)| body)
+}
