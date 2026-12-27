@@ -203,6 +203,11 @@ pub enum WorkspaceError {
     CyclicDependency {
         chain: Vec<String>,
     },
+    /// `tests/support/` and a package want to be the same module.
+    TestSupportNameTaken {
+        manifest_path: PathBuf,
+        folder: PathBuf,
+    },
     UnknownPackage {
         name: String,
         available: Vec<String>,
@@ -282,6 +287,15 @@ impl fmt::Display for WorkspaceError {
             } => write!(
                 f,
                 "dependency `{dependency}` in `{package}` specifies `workspace = true`, but `{dependency}` is not defined in `[workspace.dependencies]`"
+            ),
+            Self::TestSupportNameTaken {
+                manifest_path,
+                folder,
+            } => write!(
+                f,
+                "{}: the name `support` is taken by the shared helpers of the tests in {}\n  = help: import the package under another name, or move the helpers",
+                manifest_path.display(),
+                folder.display()
             ),
             Self::WorkspaceDependencyOutsideWorkspace {
                 package,
@@ -1247,6 +1261,17 @@ pub fn load_pure_main_modules(pkg: &PackageInfo) -> Result<Vec<ModuleInput>, Wor
             source_root,
         });
     }
+    Ok(modules)
+}
+
+/// The modules of a folder that is no source folder of a package.
+pub(crate) fn load_module_folder(
+    dir: &Path,
+    module: &str,
+    package: &str,
+) -> Result<Vec<ModuleInput>, WorkspaceError> {
+    let mut modules = Vec::new();
+    collect_module_tree(dir, module, package, false, false, &mut modules)?;
     Ok(modules)
 }
 

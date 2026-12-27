@@ -570,6 +570,9 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   its own and 60 seconds. `@Test(limit: .minutes(5))` gives it more, and
   `@Test(alone: true)` is for a case that measures real time. `finch test --jobs 1`
   runs one after the other, and `--repeat 50 name` looks for a race.
+- Files directly in `tests/` are separate programs. Put what they share into
+  `tests/support/` as `pub` functions and write `import support`. No `@Test`
+  there.
 - A helper may hold the checks. A failure shows how the test called it.
 - For files, use `tempfile.withTempDir { dir in ... }`.
 - For a server, bind port 0, read `localPort()`, talk to it and wrap the

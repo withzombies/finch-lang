@@ -1,6 +1,6 @@
 # RFC 0047: Shorter tests that say what went wrong
 
-**Status:** Accepted by Ryan on 26 December 2026. Steps 1 to 5 of the [plan](#plan) are implemented. *Today* describes the compiler at `c31e12ac` (26 December 2026). Examples marked `ignore` show the proposed syntax and do not compile. It builds on [RFC 0045 on smaller traits](0045-smaller-traits.md), which brings `datetime.ManualClock`.
+**Status:** Accepted by Ryan on 26 December 2026. Steps 1 to 6 of the [plan](#plan) are implemented. *Today* describes the compiler at `c31e12ac` (26 December 2026). Examples marked `ignore` show the proposed syntax and do not compile. It builds on [RFC 0045 on smaller traits](0045-smaller-traits.md), which brings `datetime.ManualClock`.
 
 ## Summary
 
@@ -466,7 +466,7 @@ Ordered by how much it removes from real tests. Each step can land alone.
 | 3 | *Done.* `testing.skip`, `--deny-skips`, failures repeated at the end | 23 tests that lie |
 | 4 | *Done.* A process for each case by default, its own `TMPDIR`, the limit, `--repeat` | Hanging runs and shared state. First mark the cases that need to be `alone` |
 | 5 | *Done.* The way to the test | Repeated context in about 190 helpers |
-| 6 | `tests/support/` | Eleven copies of `port`, six of `onPostgres` |
+| 6 | *Done.* `tests/support/` | Eleven copies of `port`, six of `onPostgres` |
 | 7 | `sync.Gate`, `testing.eventually`, `testing.afterwards`, `http.withServer` | 47 loops without an end, three versions of `eventually` |
 | 8 | `testing.Answers`, and the four doubles of the library on top of it | Three ways to queue an answer. About 40 counters |
 | 9 | *Moved* to [RFC 0050](0050-generated-tests.md), which has a parameter `testing.Draw` in place of `forAll`. Ranges in `@Test(arguments:)`, then `testing.forAll` | Lists of seeds, five hand-written dice |

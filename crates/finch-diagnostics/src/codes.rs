@@ -115,6 +115,7 @@ codes! {
     E0235, "A Rust dependency does not export this function or method.";
     E0236, "The arguments or their labels do not fit the callee.";
     E0238, "A test has parameters without arguments or a wrong return type.";
+    E0239, "A test is among the shared helpers in `tests/support/`.";
     E0240, "An associated type name is provided by several traits.";
     E0241, "A type has no associated type of this name.";
     E0242, "A direct bound is in a `where` clause instead of on the parameter.";

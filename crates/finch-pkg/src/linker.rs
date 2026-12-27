@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::packed::{self, PackedFolder, Record};
 use crate::sources::{SourceError, write_lock_file};
+use crate::test_support;
 use crate::workspace::{
     BinTarget, IntegrationTestTarget, PackageInfo, Workspace, WorkspaceError, load_library_modules,
     load_pure_main_modules,
@@ -741,7 +742,8 @@ pub(crate) fn assemble_integration_test_input(
     let root = format!("__test_{}", suite.name);
     let package = format!("__test_{}_{}", pkg.name, suite.name);
     let source = read_source(&suite.path, "read integration test file")?;
-    let modules = modules_beside_library(pkg, root.clone(), &package, &suite.path, source)?;
+    let mut modules = modules_beside_library(pkg, root.clone(), &package, &suite.path, source)?;
+    modules.extend(test_support::modules(pkg, &package)?);
     let (mut input, bindings) =
         assemble_package_input(ws, pkg, root, modules, rust_cache, ImportGraph::Tests)?;
     input.package_name = package;

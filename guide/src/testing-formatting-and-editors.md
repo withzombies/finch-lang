@@ -390,6 +390,40 @@ func clampsNegativeSamples() {
 Run `finch test --test metrics_api` from the package root. The package
 tool builds the library and makes `import metrics` available to the test.
 
+### Helpers for several integration tests
+
+Each file directly in `tests/` is a program of its own and cannot see the next
+one. Put what they share into the folder `tests/support/`. It is the module
+`support` in all of them:
+
+```text
+tests/
+  metrics_api.finch       import support
+  metrics_cli.finch       import support, import support.readings
+  support/
+    checks.finch          pub func checkClamped(_ value: Int)
+    readings/
+      samples.finch       a folder below it is a module of its own
+```
+
+```finch,ignore
+// tests/support/checks.finch
+import metrics
+
+pub func checkClamped(_ value: Int) {
+    #expect(metrics.makeSample(name: "latency", value: value).value >= 0)
+}
+```
+
+The helpers use the `pub` functions of the package and its
+`[dev-dependencies]`, as the tests do. Only what is `pub` is visible in the
+tests. `src/` cannot import the folder, and a build does not read it. Several
+packages share helpers through a package in `[dev-dependencies]`.
+
+**Reject** a `@Test` in `tests/support/` (`E0239`), since every file in `tests/` would run
+it again. Move it to a file directly in `tests/`. A dependency with the name
+`support` is refused too as long as the folder exists.
+
 ### Test files
 
 Put a few short tests beside the code that they check. For more, make a file

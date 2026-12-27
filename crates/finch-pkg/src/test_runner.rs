@@ -20,6 +20,7 @@ use crate::linker::{
     run_sema_reporting,
 };
 use crate::packed::{self, PackedFolder};
+use crate::test_support;
 use crate::workspace::{BinTarget, IntegrationTestTarget, PackageInfo, Workspace, WorkspaceError};
 
 /// Options controlling `finch test` execution.
@@ -189,6 +190,9 @@ impl TestSession<'_> {
         };
 
         let mut sema = run_sema_reporting(&input, ws.target, graph)?;
+        if matches!(suite, Suite::Integration(_)) {
+            test_support::refuse_tests(&sema)?;
+        }
         sema.package.filter_tests(&self.options.name_filters);
         let tests = sema.package.test_cases();
         let object = if tests.is_empty() {

@@ -436,6 +436,19 @@ impl Workspace {
             &mut extras,
         );
 
+        // The files in `tests/` share the module `support`.
+        let tests = canonical_or_normalized(manifest_dir).join("tests");
+        if canonical_file.starts_with(&tests) {
+            let folder = tests.join("support");
+            let mut shared = load_bounded_directory_input(&folder, "support", false);
+            apply_overlays_to_package(&folder, "support", false, &mut shared, overlays);
+            input.modules.extend(shared.modules);
+            if canonical_file.starts_with(&folder) {
+                input.root_module_name = "support".to_string();
+                return (input, extras);
+            }
+        }
+
         // Add the standalone target file itself as the isolated root module.
         input.modules.push(ModuleInput {
             name: standalone_mod_name,

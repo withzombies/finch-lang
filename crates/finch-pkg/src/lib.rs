@@ -16,6 +16,7 @@ pub mod publish;
 pub mod scaffold;
 pub mod sources;
 pub mod test_runner;
+mod test_support;
 pub mod tree;
 pub mod vendor;
 pub mod workspace;
