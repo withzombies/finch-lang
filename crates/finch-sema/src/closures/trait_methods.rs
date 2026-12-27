@@ -4,9 +4,10 @@
 //! more of its callers is refused, so a new one never breaks a distant call.
 
 use super::{
-    ClosureEnforcer, ValueShareProof,
+    ValueShareProof,
     calls::{checked_at_call, needs_contract},
     dispatchers::is_trait_method,
+    enforce::ClosureEnforcer,
     summaries::Summary,
 };
 use crate::assoc::WhereEnv;
