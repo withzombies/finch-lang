@@ -26,8 +26,8 @@ use crate::test_support;
 use crate::workspace::{PackageInfo, Workspace};
 
 /// The most suites that are built at the same time. A small one takes 200 MB of
-/// memory and one with 500 tests 650 MB. More than this gains nothing, because
-/// the largest suite of a package takes most of the time.
+/// memory and one with 500 tests 650 MB. Four were hardly faster than two in
+/// a package where the largest suite takes most of the time.
 const MOST_BUILDS: usize = 4;
 
 /// A suite before it is built.
