@@ -13,6 +13,7 @@ use common::{check_all, check_both};
 const TYPES: &str = include_str!("fixtures/library_subscripts/types.finch");
 const FORMS: &str = include_str!("fixtures/library_subscripts/forms.finch");
 const LITERALS: &str = include_str!("fixtures/library_subscripts/literals.finch");
+const WAITS: &str = include_str!("fixtures/library_subscripts/waits.finch");
 const NATIVE: &str = "typealias Map<K: Hashable, V> = [K: V]\ntypealias List<T> = [T]\n";
 const LIBRARY: &str = "typealias Map<K: Hashable, V> = MyPersonalOrderedDefaultingDict<K, V>
 typealias List<T> = Row<T>\n";
@@ -76,6 +77,17 @@ fn a_literal_becomes_the_type_that_is_written() {
     for types in [NATIVE.to_owned(), format!("{TYPES}{LIBRARY}")] {
         let source = format!("import collections\n{types}{LITERALS}");
         check_both("literals", &source, printed);
+    }
+}
+
+/// The right side waits, locks a mutex, joins a task, reads the collection in a
+/// closure, or stands in an initializer that has not set each field.
+#[test]
+fn the_right_side_can_do_what_it_does_with_a_native_dictionary() {
+    let printed = "some(17) some(90) some(94) some(11) 0\n2\n6\n2\n";
+    for types in [NATIVE.to_owned(), format!("{TYPES}{LIBRARY}")] {
+        let imports = "import collections\nimport sync\nimport tasks\nimport time\n";
+        check_both("waits", &format!("{imports}{types}{WAITS}"), printed);
     }
 }
 

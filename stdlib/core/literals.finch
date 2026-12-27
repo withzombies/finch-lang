@@ -18,6 +18,7 @@
 /// The type of the items has a name of its own, because the type can also be a `Sequence`
 /// with an `Item`.
 pub trait ListLiteral {
+    /// The type of each item in the literal.
     associatedtype LiteralItem
     /// The value with these items, in the order of the program.
     static func from(items: [Self.LiteralItem]) -> Self
@@ -27,7 +28,9 @@ pub trait ListLiteral {
 ///
 /// Key and value have names of their own, because the type can also be a `Lookup`.
 pub trait KeyedLiteral {
+    /// The type of each key in the literal.
     associatedtype LiteralKey
+    /// The type of each value in the literal.
     associatedtype LiteralValue
     /// The value with these entries, in the order of the program. If a key stands there
     /// twice, the last value counts, as in a dictionary.

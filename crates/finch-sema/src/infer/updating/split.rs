@@ -9,7 +9,9 @@
 
 use super::places::{is_native, is_plain, replace_reads, same_place};
 use super::{Expander, LibraryStep};
-use crate::hir::{BinaryOp, HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind, UnaryOp};
+use crate::hir::{
+    BinaryOp, FuncKind, HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind, UnaryOp,
+};
 use crate::ids::LocalId;
 use crate::infer::subscripts::KeyRead;
 use crate::ty::Ty;
@@ -212,10 +214,16 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
         let own = Names::of(self.old).used;
         for id in names.used {
             let info = &self.expander.0.locals[id.index()];
-            if names.declared.contains(&id)
-                || own.contains(&id)
-                || !(info.is_var || info.is_par_let)
-            {
+            if names.declared.contains(&id) || own.contains(&id) {
+                continue;
+            }
+            // A closure cannot hold a local `Mutex`, nor an object that its
+            // initializer has not finished.
+            let is_unfinished = info.is_self && self.expander.0.func_kind == FuncKind::Init;
+            if info.ty.is_noncopyable() || is_unfinished {
+                return None;
+            }
+            if !(info.is_var || info.is_par_let) {
                 continue;
             }
             // Its value here is the one there, unless a call can change it.

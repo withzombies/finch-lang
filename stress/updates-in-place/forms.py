@@ -1,6 +1,7 @@
 # The same random program twice: once with native collections, once with types
 # written in Finch. Both must print the same, whatever the right side of an
-# assignment does. The native collections are the expected output.
+# assignment does. The native collections are the expected output. Every other
+# program is compiled for release.
 #
 #   python3 forms.py FINCHC RUNTIME FIRST COUNT [WORKERS]
 import random, re, subprocess, sys, tempfile, os
@@ -241,19 +242,20 @@ def library(text):
     return 'import collections\n' + TYPES + text.replace('MAP<', 'Table<').replace('LIST<', 'Row<')
 
 
-def output(folder, name, text, compiler, runtime):
+def output(folder, name, text, compiler, runtime, profile):
     path = os.path.join(folder, name + '.finch')
     with open(path, 'w') as file: file.write(text)
-    done = subprocess.run([compiler, 'run', path, '--no-cache', '--runtime-lib', runtime], capture_output=True, text=True, timeout=300)
+    done = subprocess.run([compiler, 'run', path, '--no-cache', '--runtime-lib', runtime, *profile], capture_output=True, text=True, timeout=300)
     return done.returncode, done.stdout, done.stderr
 
 
 def check(seed, compiler, runtime):
     text = Program(seed).text()
+    profile = ['--release'] if seed % 2 else []
     with tempfile.TemporaryDirectory() as folder:
-        want = output(folder, 'native', native(text), compiler, runtime)
+        want = output(folder, 'native', native(text), compiler, runtime, profile)
         if want[0] != 0: return seed, 'skipped', want[2][:600]
-        got = output(folder, 'library', library(text), compiler, runtime)
+        got = output(folder, 'library', library(text), compiler, runtime, profile)
     if got[0] != 0: return seed, 'failed', got[2][:900]
     if want[1] == got[1]: return seed, 'same', ''
     pairs = zip(want[1].splitlines(), got[1].splitlines())

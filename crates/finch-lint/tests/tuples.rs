@@ -102,3 +102,29 @@ func main() {
 }"#;
     assert_eq!(lint(named).0, 0);
 }
+
+/// The compiler binds the parts by name when one goes through brackets of a
+/// library type, so no tuple of its own is reported.
+#[test]
+fn an_assignment_through_a_library_type_is_not_a_positional_read() {
+    let source = r#"import collections
+struct Table { let map: [String: Int] = [:] }
+impl Keyed for Table {
+    func get(_ key: String) -> Int? { self.map[key] }
+    func updating(_ key: String, _ change: (Int?) -> Int) -> Table {
+        self.copy(map: self.map.updating(key, change))
+    }
+    func removing(_ key: String) -> Table { self.copy(map: self.map.removing(key)) }
+}
+func pair() -> (Int, Int) { (1, 2) }
+func main() {
+    var table = Table()
+    var other = 0
+    (table["a"], other) = pair()
+    print((table["a"] ?? 0) + other)
+}
+"#;
+    let report = lint_source("table.finch", source, &LintConfig::new());
+    let output = report.render(ColorMode::Plain);
+    assert!(report.diagnostics.diagnostics().is_empty(), "{output}");
+}

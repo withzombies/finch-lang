@@ -27,7 +27,9 @@
 
 /// Something that is read by key: `x[key]` is `x.get(key)`.
 pub trait Lookup {
+    /// What stands in the brackets.
     associatedtype Key
+    /// What is found there.
     associatedtype Value
 
     /// The value for `key`, or `nil` without one. It changes nothing.

@@ -21,7 +21,7 @@ use finch_diagnostics::Span;
 use super::FnChecker;
 use crate::hir::{
     AssignOp, CaptureMode, HirAssignTarget, HirBlock, HirClosureCapture, HirExpr, HirExprKind,
-    HirParam, HirStmt, HirStmtKind,
+    HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
 };
 use crate::ids::{ClosureId, LocalId};
 use crate::language_forms::Form;
@@ -178,16 +178,26 @@ impl Expander<'_, '_> {
                 Ty::Tuple(fields) => fields.iter().map(|field| field.ty.clone()).collect(),
                 _ => Vec::new(),
             };
-            let whole = self.keep(value, &mut out);
-            for ((index, target), ty) in (0..).zip(parts).zip(types) {
-                let receiver = Box::new(whole.clone());
-                let value = HirExpr {
-                    kind: HirExprKind::TupleIndex { receiver, index },
-                    ty,
-                    span,
-                };
-                out.push(assign(target, value, span));
-            }
+            let names: Vec<_> = types
+                .into_iter()
+                .map(|ty: Ty| binding(self.temporary("_value", ty.clone(), span), ty, span))
+                .collect();
+            let values = names.iter().filter_map(|name| match name.kind {
+                HirPatternKind::Binding(id) => Some(local(id, name.ty.clone(), span)),
+                _ => None,
+            });
+            let stores = parts.into_iter().zip(values);
+            let stores: Vec<_> = stores
+                .map(|(part, value)| assign(part, value, span))
+                .collect();
+            let pattern = HirPattern {
+                kind: HirPatternKind::Tuple(names),
+                ty: value.ty.clone(),
+                span,
+            };
+            let init = Some(value);
+            out.push(statement(HirStmtKind::Let { pattern, init }, span));
+            out.extend(stores);
         } else {
             let place = read(&target, &value.ty, span);
             let value = match op.binary() {
