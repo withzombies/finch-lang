@@ -147,6 +147,10 @@ its types, logins, TLS and errors, and compares values with `psql`, `mysql` or
 `redis-cli` in the container. After fixing a driver, also add a fast test with
 the captured bytes to the module's own `*_tests.finch`.
 
+For channel binding, `scripts/postgres_tls_proxy.py` stands between the driver and PostgreSQL and ends TLS
+itself. With the certificate of the server it reads which login the server accepts. With another
+one that the driver trusts, or if it hides the offer of the server, the login must fail.
+
 ### Speed of the database drivers
 
 `stress/drivers/run.py` does the same database work with Finch, Rust and Node and

@@ -1,0 +1,101 @@
+// Channel binding of PostgreSQL: certificates with other signatures, and proxies that end TLS
+// themselves. `scripts/postgres_tls_proxy.py` writes down what each proxy saw.
+
+import fs
+import uri
+
+func pgChannelBinding(_ s: Settings) -> Result<Void, String> {
+    let admin = pgAdmin(s)?
+    let roots = s.certificate("ca.crt")? + s.certificate("server-ecdsa.crt")? + s.certificate("server-ed25519.crt")?
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(roots)
+    let named = { (host: String, binding: postgres.ChannelBinding) -> postgres.PostgresConfig in
+        pgConfig(s).withTls(connections.WireTlsPolicy.verified(serverName: host, config: .some(trust))).withChannelBinding(binding)
+    }
+    let config = { (binding: postgres.ChannelBinding) -> postgres.PostgresConfig in named("localhost", binding) }
+    let checked = { () -> Result<Void, String> in
+        for name in ["server-sha384", "server-pss", "server-ecdsa"] {
+            pgUseCertificate(admin, name, config(.require))?
+            for binding in [postgres.ChannelBinding.prefer, postgres.ChannelBinding.disable] {
+                alive(done(postgres.PostgresConn.connect(config(binding)), f"{name}, {binding!r}")?, name)?
+            }
+        }
+        pgUseCertificate(admin, "server-ed25519", named("db.example", .disable))?
+        for binding in [postgres.ChannelBinding.prefer, postgres.ChannelBinding.require] {
+            let why = fails(postgres.PostgresConn.connect(named("db.example", binding)), "auth", f"Ed25519, {binding!r}")?
+            that(why.contains("does not name one hash function"), why)?
+        }
+        // The client of PostgreSQL itself does not log in either.
+        for (binding, works) in [("disable", true), ("prefer", false)] {
+            let target = f"host=127.0.0.1 user={s.user} dbname={s.name} sslmode=require channel_binding={binding}"
+            let asked = process.runChecked(s.docker, args: ["exec", "-e", f"PGPASSWORD={s.password}", s.container, "psql", target, "-c", "SELECT 1"])
+            that(asked.isOk == works, f"psql with {binding}: {asked.err()!r}")?
+            if let error = asked.err() { that(f"{error}".contains("could not find digest"), f"{error}")? }
+        }
+        return .ok(())
+    }()
+    pgUseCertificate(admin, "server", config(.disable))?
+    return checked
+}
+
+// A new connection with this setting began after the server had read its settings again.
+func pgUseCertificate(_ admin: postgres.PostgresConn, _ name: String, _ config: postgres.PostgresConfig) -> Result<Void, String> {
+    _ = run(admin, f"ALTER SYSTEM SET ssl_cert_file = '/finch/{name}.crt'")?
+    _ = run(admin, f"ALTER SYSTEM SET ssl_key_file = '/finch/{name}.key'")?
+    _ = run(admin, "SELECT pg_reload_conf()")?
+    var last = "no connection"
+    for _ in 0..<200 {
+        match postgres.PostgresConn.connect(config) {
+            case let .ok(db) => {
+                let used = one(db, "SHOW ssl_cert_file")?
+                db.close()
+                if used == .text(f"/finch/{name}.crt") { return .ok(()) }
+                last = f"{used!r}"
+            }
+            case let .err(e) => { last = f"{e}" }
+        }
+        tasks.sleep(time.Duration.milliseconds(20))
+    }
+    return .err(f"the server does not use {name}: {last}")
+}
+
+func pgProxies(_ s: Settings) -> Result<Void, String> {
+    let trust = connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(trusting(s)?))
+    let record = s.certs + "/proxies.txt"
+    let through = { (proxy: String, binding: String) -> Result<(Result<postgres.PostgresConn, sql.SqlError>, String), String> in
+        let port = process.envVar("FINCH_DB_PROXY_" + proxy) ?? ""
+        let before = fs.readString(record).unwrapOr("").utf8.count
+        // As the URL of a hosting service, except for the authority.
+        let login = f"{uri.percentEncode(s.user)}:{uri.percentEncode(s.password)}"
+        let url = f"postgresql://{login}@localhost:{port}/{s.name}?sslmode=require&channel_binding={binding}"
+        let config = done(postgres.PostgresConfig.parse(url), "parse")?
+        let opened = postgres.PostgresConn.connect(config.withTls(trust))
+        let seen = fs.readString(record).unwrapOr("")
+        return .ok((opened, (seen.slice(utf8: before..<seen.utf8.count) ?? "").trimmed()))
+    }
+    // This proxy has the certificate of the server, so it reads what the server accepts.
+    for (binding, want) in [
+        ("require", "OWN SCRAM-SHA-256-PLUS p=tls-server-end-point,, accepted"),
+        ("prefer", "OWN SCRAM-SHA-256-PLUS p=tls-server-end-point,, accepted"),
+        ("disable", "OWN SCRAM-SHA-256 n,, accepted"),
+    ] {
+        let (opened, seen) = through("OWN", binding)?
+        alive(done(opened, binding)?, binding)?
+        same(seen, want, binding)?
+    }
+    // These have another one, which the client trusts too.
+    for (proxy, binding, why, want) in [
+        ("OTHER", "require", "SCRAM channel binding check failed", "OTHER SCRAM-SHA-256-PLUS p=tls-server-end-point,, refused"),
+        ("OTHER", "prefer", "SCRAM channel binding check failed", "OTHER SCRAM-SHA-256-PLUS p=tls-server-end-point,, refused"),
+        ("STRIP", "prefer", "SCRAM channel binding negotiation error", "STRIP SCRAM-SHA-256 y,, refused"),
+        ("STRIP", "require", "does not offer SCRAM-SHA-256-PLUS", ""),
+    ] {
+        let (opened, seen) = through(proxy, binding)?
+        let refused = fails(opened, "auth", f"{proxy}, {binding}")?
+        that(refused.contains(why), refused)?
+        same(seen, want, f"{proxy}, {binding}")?
+    }
+    // Only without channel binding does the attack work.
+    let (opened, seen) = through("OTHER", "disable")?
+    alive(done(opened, "disable")?, "a login that somebody passed on")?
+    return same(seen, "OTHER SCRAM-SHA-256 n,, accepted", "disable")
+}

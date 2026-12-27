@@ -38,6 +38,9 @@ import threading
 import time
 from urllib.parse import unquote, urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from postgres_tls_proxy import Proxy  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "stress/databases"
 SKIPPED = 77
@@ -60,8 +63,10 @@ host    all all           all    scram-sha-256
 """
 
 PG_INIT = f"""\
--- A flag on the command line could not be switched off again.
+-- A flag on the command line could not be changed again.
 ALTER SYSTEM SET ssl = on;
+ALTER SYSTEM SET ssl_cert_file = '/finch/server.crt';
+ALTER SYSTEM SET ssl_key_file = '/finch/server.key';
 CREATE ROLE trust_user LOGIN;
 CREATE ROLE clear_user LOGIN PASSWORD '{PASSWORD}';
 CREATE ROLE tls_user LOGIN PASSWORD '{PASSWORD}';
@@ -112,8 +117,7 @@ class Server:
 def postgres(version):
     return Server(
         "postgres", f"postgres:{version}-alpine", 5432, uid=70, user="postgres", database="app",
-        args=["-c", "ssl_cert_file=/finch/server.crt", "-c", "ssl_key_file=/finch/server.key",
-              "-c", "ssl_ca_file=/finch/ca.crt", "-c", "hba_file=/finch/pg_hba.conf",
+        args=["-c", "ssl_ca_file=/finch/ca.crt", "-c", "hba_file=/finch/pg_hba.conf",
               "-c", "max_connections=40", "-c", "fsync=off"],
         env={"POSTGRES_PASSWORD": PASSWORD, "POSTGRES_DB": "app"},
         files={"/finch/pg_hba.conf": PG_HBA, "/docker-entrypoint-initdb.d/finch.sql": PG_INIT},
@@ -161,6 +165,24 @@ SERVERS = {
     "valkey-9.2": redis("valkey/valkey:9.2.2-alpine", "valkey"),
 }
 
+# For db.example, and only for these checks. The openssl of macOS cannot make one.
+ED25519_CRT = """\
+-----BEGIN CERTIFICATE-----
+MIIBMzCB5qADAgECAhQHWuLoZJb0smCU0P3nYoZZuHgv2jAFBgMrZXAwFTETMBEG
+A1UEAwwKZGIuZXhhbXBsZTAgFw0yNjEyMjcxMzQ4MDdaGA8yMTI2MTIwMzEzNDgw
+N1owFTETMBEGA1UEAwwKZGIuZXhhbXBsZTAqMAUGAytlcAMhAPvPtg70yvA0baOV
++TFTFYpmzhpKbPRY5ysuf9Y3tuZFo0YwRDAdBgNVHQ4EFgQUb0ypELRrbe2Ja739
+h+VHZZ6E7FkwDAYDVR0TAQH/BAIwADAVBgNVHREEDjAMggpkYi5leGFtcGxlMAUG
+AytlcANBAGxXzGYWyPrlqe2UGqpAXv7YOXcuSi3f/+P4FL3FsSGBCCR0Pn+Y3nS+
+4TSCu7oyq80bV3NKUZQd3NtpEgp8lQ0=
+-----END CERTIFICATE-----
+"""
+ED25519_KEY = """\
+-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIA2O6XNLa2iGJ49Vc/34Qk7tBR9NR5+2eDb8hVsZEL+r
+-----END PRIVATE KEY-----
+"""
+
 say_lock = threading.Lock()
 
 
@@ -190,6 +212,20 @@ def make_certificates(folder):
                 "-keyout", f"{name}.key", "-out", f"{name}.csr")
         openssl("x509", "-req", "-in", f"{name}.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial",
                 "-days", "3", "-extfile", "leaf.ext", "-out", f"{name}.crt")
+    # Certificates of the server whose signatures name other hashes, or none.
+    leaf = ("-days", "3", "-extfile", "server.ext")
+    (folder / "server.ext").write_text(
+        "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n")
+    pss = ("-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:-1")
+    for name, signature in (("server-sha384", ("-sha384",)), ("server-pss", ("-sha256", *pss)), ("proxy", ())):
+        shutil.copy(folder / "server.key", folder / f"{name}.key")
+        openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial",
+                *leaf, *signature, "-out", f"{name}.crt")
+    openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", "server-ecdsa.key")
+    openssl("req", "-new", "-key", "server-ecdsa.key", "-subj", "/CN=localhost", "-out", "server-ecdsa.csr")
+    openssl("x509", "-req", "-in", "server-ecdsa.csr", "-signkey", "server-ecdsa.key", *leaf, "-sha256", "-out", "server-ecdsa.crt")
+    (folder / "server-ed25519.crt").write_text(ED25519_CRT)
+    (folder / "server-ed25519.key").write_text(ED25519_KEY)
 
 
 def free_port():
@@ -237,8 +273,8 @@ class Containers:
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w") as tar:
             files = {path: text.encode() for path, text in server.files.items()}
-            for name in ("ca.crt", "server.crt", "server.key"):
-                files[f"/finch/{name}"] = (certs / name).read_bytes()
+            for path in [certs / "ca.crt", *certs.glob("server*.crt"), *certs.glob("server*.key")]:
+                files[f"/finch/{path.name}"] = path.read_bytes()
             folder = tarfile.TarInfo("finch")
             folder.type, folder.mode = tarfile.DIRTYPE, 0o755
             tar.addfile(folder)
@@ -406,7 +442,26 @@ def main():
                 "DOCKER": options.docker, "CONTAINER": container,
                 "CLIENT": "\n".join(server.client),
             }
-            return test(binary, name, settings, processes)
+            if server.kind != "postgres":
+                return test(binary, name, settings, processes)
+            own = certs / name
+            own.mkdir()
+            for path in certs.glob("*.crt"):
+                shutil.copy(path, own)
+            shutil.copy(certs / "client.key", own)
+            settings["CERTS"] = own
+            port, record = ports[server.port], own / "proxies.txt"
+            proxies = [
+                Proxy("OWN", certs / "server.crt", certs / "server.key", port, record),
+                Proxy("OTHER", certs / "proxy.crt", certs / "proxy.key", port, record),
+                Proxy("STRIP", certs / "proxy.crt", certs / "proxy.key", port, record, strips=True),
+            ]
+            settings.update({f"PROXY_{proxy.name}": proxy.address for proxy in proxies})
+            try:
+                return test(binary, name, settings, processes)
+            finally:
+                for proxy in proxies:
+                    proxy.close()
 
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
