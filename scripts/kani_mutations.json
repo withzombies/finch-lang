@@ -373,16 +373,16 @@
   {
     "id": "narrow-int32",
     "path": "crates/finch-sema/src/ty.rs",
-    "before": "Self::Int32 | Self::UInt32 => 32,",
-    "after": "Self::Int32 | Self::UInt32 => 16,",
+    "before": "Self::Int32 => IntRange::I32,",
+    "after": "Self::Int32 => IntRange::I16,",
     "harness": "kani_proofs::proof_int_kind_width_signedness_bounds_invariants",
     "expect": "integer width must agree with its declared type"
   },
   {
     "id": "cap-uint64-at-signed-max",
     "path": "crates/finch-sema/src/ty.rs",
-    "before": "Self::UInt | Self::UInt64 => u64::MAX as i128,",
-    "after": "Self::UInt | Self::UInt64 => i64::MAX as i128,",
+    "before": "Self::UInt | Self::UInt64 => IntRange::U64,",
+    "after": "Self::UInt | Self::UInt64 => IntRange::I64,",
     "harness": "kani_proofs::proof_int_literal_magnitude_and_sign",
     "expect": "literal acceptance must agree with the declared integer range"
   },
