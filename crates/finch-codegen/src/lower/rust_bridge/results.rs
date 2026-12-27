@@ -7,13 +7,11 @@ use cranelift_module::{Linkage, Module};
 use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, symbols};
 use finch_mir::MirType;
 
-use super::{call, invalid, leaf_type, tagged_layout};
+use super::{OWNED_BUF_FIELDS, OWNED_BUF_SIZE, WORD, call, invalid, leaf_type, tagged_layout};
 use crate::error::CodegenError;
 use crate::layout::{PTR_CLIF_TYPE, align_up};
 use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::term::TRAP_INVALID_CALL_STATUS;
-
-const WORD: usize = size_of::<usize>();
 
 pub(super) enum Output {
     Unit,
@@ -79,8 +77,8 @@ impl Output {
         }
         let repr = leaf_type(fl, ty)?;
         let out = if matches!(ty, MirType::String | MirType::Array(_)) {
-            // FinchOwnedBuf { ptr, len, cap }, including for a direct return.
-            Some(slot(3 * WORD, WORD))
+            // Including for a direct return.
+            Some(slot(OWNED_BUF_SIZE, WORD))
         } else if nested {
             let layout = fl.type_layout(ty);
             Some(slot(layout.size, layout.align))
@@ -216,7 +214,7 @@ fn copy_buffer(
     record: Value,
     free: &str,
 ) -> Result<Value, CodegenError> {
-    let [ptr, len, cap] = [0, WORD, 2 * WORD].map(|offset| {
+    let [ptr, len, cap] = OWNED_BUF_FIELDS.map(|offset| {
         fb.ins().load(
             PTR_CLIF_TYPE,
             MemFlagsData::trusted(),

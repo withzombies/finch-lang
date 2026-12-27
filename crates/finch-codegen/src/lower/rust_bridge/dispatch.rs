@@ -9,7 +9,7 @@ use cranelift_module::FuncId;
 use finch_abi::symbols;
 use finch_mir::ir::{RustExecution, RustFunctionAbi};
 
-use super::parameter;
+use super::{WORD, parameter};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::PTR_CLIF_TYPE;
@@ -17,8 +17,6 @@ use crate::lower::ModuleCodegen;
 use crate::lower::emit::{ClifOutput, build_local, call, load, load_ptr, signature, store};
 use crate::lower::func::FuncLowering;
 use crate::lower::term::TRAP_INVALID_CALL_STATUS;
-
-const WORD: usize = 8;
 
 pub(super) fn invoke(
     fl: &mut FuncLowering<'_, '_, '_>,
