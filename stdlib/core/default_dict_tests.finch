@@ -1,0 +1,117 @@
+// The dictionary with a default against a plain dictionary that says the default at each
+// place.
+
+import json
+import testing
+
+func checkDefaultDict<T: Equatable & Debug>(_ seed: Int, _ fallback: T, _ make: (Int) -> T) {
+    let dice = Dice(state: seed)
+    var counts = DefaultDict<String, T>(fallback: fallback)
+    var plain: [String: T] = [:]
+    var earlier: [(DefaultDict<String, T>, [String: T])] = []
+    for round in 0..<400 {
+        if round % 9 == 0 { earlier = earlier.appending((counts, plain)) }
+        let key = textOf(dice.roll(30))
+        let value = make(dice.roll(50))
+        match dice.roll(6) {
+            case 0 | 1 => {
+                counts = counts.inserting(value, forKey: key)
+                plain[key] = value
+            }
+            case 2 => {
+                counts = counts.removing(key)
+                plain = plain.removing(key)
+            }
+            case 3 => {
+                counts = counts.merging(["bird 1": value, key: value])
+                plain = plain.merging(["bird 1": value, key: value])
+            }
+            case _ => {
+                var seen: [T] = []
+                counts = counts.updating(key) { old in
+                    seen = seen.appending(old)
+                    return value
+                }
+                #require(seen == [plain[key] ?? fallback])
+                plain[key] = value
+            }
+        }
+        let other = textOf(dice.roll(30))
+        #require(counts.entries() == plain && counts.count == plain.count)
+        #require(counts.value(for: other) == plain[other] ?? fallback)
+        #require(counts.get(other) == plain[other] && counts.get(other, default: value) == plain[other] ?? value)
+        #require(counts.containsKey(other) == plain.containsKey(other))
+        // Reading has stored nothing.
+        #require(counts.count == plain.count)
+    }
+    for (counts, plain) in earlier { #require(counts.entries() == plain) }
+}
+
+@Test(arguments: [1, 2, 3])
+func aDefaultDictAgreesWithAPlainOne(_ seed: Int) {
+    checkDefaultDict(seed, 0, numberOf)
+    checkDefaultDict(seed, "", textOf)
+    checkDefaultDict(seed, Bird(id: -1), birdOf)
+    let nothing: Int? = nil
+    checkDefaultDict(seed, nothing, optionalOf)
+}
+
+@Test
+func whatADictionaryHasTheOneWithADefaultHasToo() {
+    let counts = DefaultDict<String, Int>(fallback: 10).merging(["a": 1, "b": 2])
+    let doubled = counts.mapValues { n in n * 2 }
+    #expect(doubled.entries() == ["a": 2, "b": 4] && doubled.value(for: "c") == 20)
+    #expect(counts.filter { key, n in key == "a" || n > 5 }.entries() == ["a": 1])
+    #expect(counts.filter { _, _ in false }.value(for: "a") == 10)
+    #expect(counts.keys().sorted() == ["a", "b"] && counts.values().sorted() == [1, 2])
+    let more = counts.merging(counts.inserting(7, forKey: "c")) { old, new in old * 100 + new }
+    #expect(more.entries() == ["a": 101, "b": 202, "c": 7] && more.fallback == 10)
+    var total = 0
+    for (_, n) in counts { total += n }
+    #expect(total == 3)
+}
+
+@Test
+func theDefaultCountsForEquality() {
+    let counts = DefaultDict<String, Int>(fallback: 0).inserting(1, forKey: "a")
+    #expect(counts == DefaultDict<String, Int>(fallback: 0).inserting(1, forKey: "a"))
+    #expect(counts != DefaultDict<String, Int>(fallback: 1).inserting(1, forKey: "a"))
+    #expect(counts != counts.inserting(0, forKey: "b"))
+    #expect(f"{counts!r}" == #"["a": 1]"#)
+    #expect(json.encode(counts.entries()) == .ok(#"{"a":1}"#))
+}
+
+@Test
+func partsOfAParallelCountAreMerged() {
+    let words = listOf(1_000) { n in textOf(n % 7) }
+    let counts = words.parReduce(
+        identity: { DefaultDict<String, Int>(fallback: 0) },
+        fold: { counts, word in counts.updating(word) { n in n + 1 } },
+        merge: { a, b in a.merging(b) { old, new in old + new } })
+    #expect(counts.count == 7 && counts.values().sum() == 1_000 && counts.value(for: "bird 6") == 142)
+}
+
+@Test
+func changesOfADefaultDictStayInPlace() {
+    testing.expectInPlace {
+        var rooms = DefaultDict<String, [Int]>(fallback: [])
+        for n in 0..<60 { rooms = rooms.inserting(listOf(40, numberOf), forKey: textOf(n)) }
+        rooms = rooms.updating("bird 3") { list in list + [1] }
+        rooms = rooms.updating("bird 3") { list in list + [2] }
+        rooms = rooms.removing("bird 4").inserting([5], forKey: "bird 5")
+        rooms = rooms.merging(["bird 6": [1, 2], "bird 90": [3]])
+        rooms = rooms.merging(["bird 7": [1]]) { old, new in old + new }
+        #expect(rooms.value(for: "bird 3").count == 42 && rooms.count == 60)
+    }
+}
+
+@Test
+func eachTokenOfADefaultDictEndsOnce() {
+    let ended = Ended()
+    var tokens = DefaultDict<Int, Token>(fallback: Token(id: -1, ended: ended))
+    for n in 0..<100 { tokens = tokens.inserting(Token(id: n, ended: ended), forKey: n % 40) }
+    #expect(ended.count.read() == 60)
+    tokens = tokens.updating(3) { old in Token(id: old.id + 1, ended: ended) }
+    for n in 0..<40 { tokens = tokens.removing(n) }
+    #expect(ended.count.read() == 101 && tokens.value(for: 3).id == -1)
+}

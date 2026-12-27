@@ -101,6 +101,8 @@ standard_modules! {
         "core/container",
         "core/container_tests",
         "core/cursors",
+        "core/default_dict",
+        "core/default_dict_tests",
         "core/numbers_tests",
         "core/order_tests",
         "core/queues",

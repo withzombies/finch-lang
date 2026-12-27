@@ -1,0 +1,128 @@
+// A dictionary that answers for every key. A counter starts at 0 and a group with an
+// empty list, and that is said once.
+//
+// ```finch
+// import collections
+// func main() {
+//     var seen = collections.DefaultDict<String, Int>(fallback: 0)
+//     for bird in ["wren", "owl", "wren"] {
+//         seen = seen.updating(bird) { n in n + 1 }
+//     }
+//     precondition(seen.value(for: "wren") == 2)
+//     precondition(seen.value(for: "finch") == 0)
+//     precondition(seen.count == 2 && seen.get("finch") == nil)
+// }
+// ```
+
+/// A dictionary with a value for the keys that it does not hold.
+///
+/// Reading never adds an entry. `value(for:)` gives the default for a missing key, and
+/// everything else shows only what is stored.
+///
+/// The default is one value and not a function. If it is an object, every missing key
+/// gives that same object. Store a new one instead, as in
+/// `rooms.inserting(Room(), forKey: name)`.
+pub struct DefaultDict<K: Hashable, V> {
+    /// The value for a key that is not stored.
+    pub let fallback: V
+    let stored: [K: V] = [:]
+
+    /// The number of stored entries.
+    pub var count: Int { self.stored.count }
+}
+
+impl<K: Hashable, V> DefaultDict<K, V> {
+    /// The value for `key`, or the default. It stores nothing.
+    pub func value(for key: K) -> V { self.stored[key] ?? self.fallback }
+
+    /// The stored value for `key`, or `nil`. It does not give the default.
+    pub func get(_ key: K) -> V? { self.stored[key] }
+
+    /// The stored value for `key`, or `fallback` in place of the default.
+    pub func get(_ key: K, default fallback: V) -> V { self.stored[key] ?? fallback }
+
+    /// Whether a value is stored for `key`.
+    pub func containsKey(_ key: K) -> Bool { self.stored.containsKey(key) }
+
+    /// Calls `change` once with the value for `key`, or with the default, and stores what
+    /// it returns. This is the way to let a list under a key grow without a copy.
+    pub func updating(_ key: K, _ change: (V) -> V) -> DefaultDict<K, V> {
+        var stored = self.stored
+        stored[key] = change(stored[key] ?? self.fallback)
+        return self.copy(stored: stored)
+    }
+
+    /// Stores `value` for `key`.
+    pub func inserting(_ value: V, forKey key: K) -> DefaultDict<K, V> {
+        let stored = self.stored.inserting(value, forKey: key)
+        return self.copy(stored: stored)
+    }
+
+    /// Forgets the value for `key`, which then has the default again.
+    pub func removing(_ key: K) -> DefaultDict<K, V> {
+        let stored = self.stored.removing(key)
+        return self.copy(stored: stored)
+    }
+
+    /// Adds the entries of `other`, which win for a key in both. The default stays.
+    pub func merging<S: Iterable>(_ other: S) -> DefaultDict<K, V> where S.Item == (K, V) {
+        var stored = self.stored
+        for (key, value) in other { stored[key] = value }
+        return self.copy(stored: stored)
+    }
+
+    /// Adds the entries of `other`. For a key in both, `combine` gets the value from here
+    /// first and then the other one. The default takes no part.
+    pub func merging<S: Iterable>(_ other: S, _ combine: (V, V) -> V) -> DefaultDict<K, V>
+        where S.Item == (K, V) {
+        var stored = self.stored
+        for (key, value) in other { stored[key] = combined(stored[key], value, combine) }
+        return self.copy(stored: stored)
+    }
+
+    /// Changes each value and the default. So `transform` is called once more than there
+    /// are entries, and `value(for:)` gives the changed value for every key.
+    pub func mapValues<U>(_ transform: (V) -> U) -> DefaultDict<K, U> {
+        DefaultDict<K, U>(fallback: transform(self.fallback), stored: self.stored.mapValues(transform))
+    }
+
+    /// The entries for which `keep` is true, with the same default.
+    pub func filter(_ keep: (K, V) -> Bool) -> DefaultDict<K, V> {
+        self.copy(stored: self.stored.filter(keep))
+    }
+
+    /// The stored keys, in no fixed order.
+    pub func keys() -> [K] { self.stored.keys() }
+
+    /// The stored values, in no fixed order.
+    pub func values() -> [V] { self.stored.values() }
+
+    /// The stored entries as a plain dictionary, for example for JSON.
+    pub func entries() -> [K: V] { self.stored }
+}
+
+impl<K: Hashable, V> Sequence for DefaultDict<K, V> {
+    func iter() -> ListCursor<(K, V)> { ListCursor(items: self.stored.toArray()) }
+}
+
+impl<K: Hashable, V> Container for DefaultDict<K, V> {}
+
+/// Two are equal if they hold the same entries and have the same default.
+impl<K: Hashable, V: Equatable> Equatable for DefaultDict<K, V> {
+    func equals(_ other: DefaultDict<K, V>) -> Bool {
+        self.fallback == other.fallback && self.stored == other.stored
+    }
+}
+
+/// Shows the stored entries like those of a dictionary.
+impl<K: Hashable & Debug, V: Debug> Debug for DefaultDict<K, V> {
+    func debugDescription() -> String { f"{self.stored!r}" }
+}
+
+// Private helpers
+
+// A function of its own takes the old value out of the dictionary. A closure in the
+// assignment would leave a second owner there, and a list under the key would be copied.
+func combined<V>(_ old: V?, _ new: V, _ combine: (V, V) -> V) -> V {
+    old.map { old in combine(old, new) } ?? new
+}

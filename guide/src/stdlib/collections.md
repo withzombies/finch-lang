@@ -338,9 +338,76 @@ open = open.removingLast()
 assert(open == ["outer"])
 ```
 
+## Which collection
+
+Start with `[T]`, `[K: V]` and `Set<T>`. The types below are for what those do
+badly. All of them are structs. A copy is independent, and it costs nothing
+until one of the two changes.
+
+| You need | Use |
+| :--- | :--- |
+| Items by position | `[T]` |
+| To add at the end and take from the end, as a stack | `[T]` with `appending`, `last` and `removingLast` |
+| Values by key | `[K: V]` |
+| A value for a key that is missing, as in a counter or a group | [`DefaultDict<K, V>`](#defaultdict) |
+
+A change such as `line = line.appending(x)` updates the storage in place if
+`line` is a local variable, an array element or a dictionary entry. If it is a
+field of a class or an actor, **each change copies the whole collection**. This
+holds for the types below and not for the native ones. Take the value out of
+the field first, as [What still copies](../strings-and-collections.md#what-still-copies)
+shows, or keep it in a `Mutex` and change it in `withLock`. Under a lock the
+methods with a closure, such as `updating`, copy too. Use `inserting` or
+`replacing` there, as in `seen.inserting(seen.value(for: bird) + 1, forKey: bird)`.
+
+### DefaultDict
+
+A dictionary with a value for every key that is missing. A counter starts at 0
+and a group with an empty list. You say so once.
+
+```finch
+import collections
+
+func main() {
+    var seen = collections.DefaultDict<String, Int>(fallback: 0)
+    for bird in ["wren", "owl", "wren"] {
+        seen = seen.updating(bird) { n in n + 1 }
+    }
+    precondition(seen.value(for: "wren") == 2)
+    precondition(seen.value(for: "finch") == 0)
+    precondition(seen.count == 2)
+
+    var rooms = collections.DefaultDict<String, [Int]>(fallback: [])
+    rooms = rooms.updating("hall") { guests in guests + [7] }
+    precondition(rooms.entries() == ["hall": [7]])
+}
+```
+
+**Reading never adds an entry.** `value(for:)` gives the default and leaves the
+dictionary alone. `get(_:)` gives `nil` for a missing key, and `containsKey`
+tells whether it is there. Loops, `count` and `entries()` have only the stored
+entries. `entries()` is a plain dictionary, for example for JSON.
+
+The default is one value and not a function. With a class instance as the
+default, every missing key gives the same object. Use
+`inserting(Room(), forKey: name)` for those.
+
+Two are equal if their entries and their defaults are equal. `mapValues`
+changes the default too. `merging` keeps the default of the receiver.
+
+**Reject** a default of another type:
+
+```finch,compile_fail
+import collections
+
+func main() {
+    let seen = collections.DefaultDict<String, Int>(fallback: "none")
+}
+```
+
 ### What every collection can do
 
-`Container` is the trait for `[T]`, `[K: V]` and
+`Container` is the trait for all of these types and for `[T]`, `[K: V]` and
 `Set<T>`. A type writes `iter()` and `count`, and gets `isEmpty`, `toArray`,
 `contains`, `first(where:)`, `allSatisfy`, `forEach`, `map`, `filter`,
 `compactMap` and `reduce`.

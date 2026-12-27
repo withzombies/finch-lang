@@ -416,6 +416,7 @@ For `S: Iterable`, `S.Item` names the item type `S.Iter.Item`.
 | `Utf8View` (`s.utf8`) | `UInt8` | Raw UTF-8 bytes |
 | `ScalarView` (`s.scalars`) | `UnicodeScalar` | Unicode scalar values |
 | `Range<T>` / `ClosedRange<T>` of an integer type `T` | `T` | Ascending |
+| `collections.DefaultDict<K, V>` | `(K, V)` | Unordered |
 | `Queue<T>`, `RingBuffer<T>` | `T` | First in, first out |
 | `Stream<T>` | `T` | Stage-defined (see [`streams`](streams.md)) |
 

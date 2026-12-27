@@ -118,6 +118,7 @@ func checkContainers<T: Hashable & Comparable>(_ count: Int, _ make: (Int) -> T)
     var plain: [T: T] = [:]
     for item in items { plain[item] = item }
     checkUnordered(plain, pairs, noPair)
+    checkUnordered(DefaultDict<T, T>(fallback: missing).merging(pairs), pairs, noPair)
 }
 
 @Test(arguments: [0, 1, 2, 7, 40])
