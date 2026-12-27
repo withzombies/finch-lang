@@ -109,24 +109,10 @@ impl LowerCtx<'_> {
                 if let Some(equals) = self.witness(method, ty, &[]) {
                     let args = vec![Operand::Copy(lhs), Operand::Copy(rhs)];
                     b.call_finch(equals, args, Some(out.into()), on_cancel, span);
-                } else if matches!(
-                    ty,
-                    Ty::Optional(_)
-                        | Ty::Result { .. }
-                        | Ty::Array(_)
-                        | Ty::Tuple(_)
-                        | Ty::Set(_)
-                        | Ty::Dict(_, _)
-                ) {
+                } else if self.lowers_in_place(method.0, ty) {
                     self.compare_values(b, lhs, rhs, ty, on_cancel, out, span);
                 } else {
-                    self.emit_internal_error(
-                        format!(
-                            "missing Equatable implementation for {}",
-                            self.package.display_ty(ty)
-                        ),
-                        span,
-                    );
+                    self.missing_implementation(method.0, ty, span);
                 }
             }
         }
@@ -174,12 +160,7 @@ impl LowerCtx<'_> {
                 }
             }
             Ty::Struct { .. } | Ty::Tuple(_) => {
-                let fields: Vec<_> = match ty {
-                    Ty::Tuple(fields) => fields.iter().map(|field| field.ty.clone()).collect(),
-                    _ => (self.record_fields(ty, span).into_iter())
-                        .map(|(_, field)| field)
-                        .collect(),
-                };
+                let fields = self.field_types(ty, span);
                 for (index, field) in fields.iter().enumerate() {
                     let (left, right) = (lhs.clone().field(index), rhs.clone().field(index));
                     let equal = self.emit_value_equals(b, left, right, field, cancel, span);

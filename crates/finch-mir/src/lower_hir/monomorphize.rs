@@ -14,6 +14,7 @@ use crate::builder::MirBuilder;
 use crate::ir::{ClassKind, FuncId, LocalId, MirCallee, MirFunction, MirType, Operand, Place};
 
 use super::LowerCtx;
+use super::builtin_traits::Strategy;
 use super::closures::ClosureEntry;
 use super::codec_methods;
 use super::types::{RES_ERR_TAG, RES_OK_TAG};
@@ -527,26 +528,14 @@ impl<'pkg> LowerCtx<'pkg> {
         // Types of the prelude and the runtime have these implementations
         // without a declaration.
         let built_in = match WellKnown::from_def_id(trait_def) {
-            Some(WellKnown::Equatable) => {
-                method_def == WellKnown::EquatableEqualsMethod.def_id()
-                    && concrete_self.is_prelude_enum()
-            }
-            Some(WellKnown::Display) => concrete_self.is_prelude_error(),
-            Some(WellKnown::Debug) => concrete_self.is_prelude_enum() || concrete_self.is_range(),
             Some(WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder) => {
                 matches!(concrete_self, Ty::Opaque { def, .. } if *def == trait_def)
             }
-            Some(WellKnown::Encode | WellKnown::Decode) => matches!(
-                concrete_self,
-                Ty::Int(_)
-                    | Ty::Bool
-                    | Ty::String
-                    | Ty::Float64
-                    | Ty::Optional(_)
-                    | Ty::Array(_)
-                    | Ty::Dict(_, _)
-            ),
-            _ => false,
+            // Callers write the code of the other strategies in place.
+            Some(known) => {
+                self.builtin_lowering(known, concrete_self) == Some(Strategy::Synthesized)
+            }
+            None => false,
         };
         if built_in {
             return Some(self.request_synthesized_trait_method(

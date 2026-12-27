@@ -137,6 +137,11 @@ func main() {
     check(present)
     check(())
     check(Set.from([3, 2, 1]))
+    check((1, "a"))
+    check((Custom(value: 1), missing, (true, 2)))
+    check(1.5)
+    precondition(erased((1, "a")) != erased((2, "a")))
+    precondition(erased(0.0) == erased(-0.0))
     precondition(erased(1) != erased(2))
     precondition(erased(Custom(value: 2)) == direct(3))
     both(42)
@@ -144,5 +149,27 @@ func main() {
 }
 "#,
         b"hash ok\n",
+    );
+}
+
+#[test]
+fn values_that_hold_boxed_text_print_the_boxed_value() {
+    run_profiles(
+        "boxed_text",
+        r#"
+func show(_ value: any Debug) -> String { value.debugDescription() }
+func main() {
+    let debug: any Debug = "x"
+    let late: TimeoutError<any Debug> = .operation(debug)
+    print(f"{late!r}")
+    print(show(late))
+    print(show([debug]))
+    print(show(["k": debug]))
+    let display: any Display = "y"
+    let shown: TimeoutError<any Display> = .operation(display)
+    print(f"{shown}")
+}
+"#,
+        b"TimeoutError.operation(\"x\")\nTimeoutError.operation(\"x\")\n[\"x\"]\n[\"k\": \"x\"]\ny\n",
     );
 }

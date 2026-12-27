@@ -18,6 +18,7 @@ use crate::ir::{
 };
 
 use super::LowerCtx;
+use super::builtin_traits::Strategy;
 use super::check_parts::Watched;
 use super::owners::{Held, Owner};
 use super::tail::TailCall;
@@ -465,8 +466,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// call cancellation edge through `make_cancel_block` so active child scopes,
     /// `par let` scopes, stream cursors, and ambient pools are drained cleanly.
     pub fn emit_to_string(&mut self, op: Operand, ty: &Ty, span: Span) -> LocalId {
-        let calls = !matches!(ty, Ty::String | Ty::Int(_) | Ty::Bool);
-        let cancel = calls.then(|| self.cleanup_edge(span)).flatten();
+        let inline = self.ctx.builtin_lowering(WellKnown::Display, ty) == Some(Strategy::Inline);
+        let cancel = if inline {
+            None
+        } else {
+            self.cleanup_edge(span)
+        };
         self.ctx
             .emit_to_string_with_cancel(&mut self.b, op, ty, cancel, span)
     }

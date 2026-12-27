@@ -410,16 +410,7 @@ impl FnLowerer<'_, '_> {
         let wk_trait = WellKnown::from_def_id(trait_def)?;
         match wk_trait {
             WellKnown::Display => {
-                if matches!(
-                    concrete_self,
-                    Ty::Never
-                        | Ty::Int(_)
-                        | Ty::Bool
-                        | Ty::String
-                        | Ty::Float64
-                        | Ty::Opaque { .. }
-                ) && (concrete_self.is_unicode_scalar()
-                    || !matches!(concrete_self, Ty::Opaque { .. }))
+                if self.ctx.lowers_in_place(wk_trait, concrete_self)
                     && let Some(arg0) = call_args.first()
                 {
                     let s = self.emit_to_string(arg0.clone(), concrete_self, span);
@@ -437,20 +428,7 @@ impl FnLowerer<'_, '_> {
             }
             WellKnown::Equatable if method_def == WellKnown::EquatableEqualsMethod.def_id() => {
                 let [lhs, rhs] = call_args else { return None };
-                if !concrete_self.has_scalar_equality()
-                    && !matches!(
-                        concrete_self,
-                        Ty::String
-                            | Ty::Void
-                            | Ty::Never
-                            | Ty::Optional(_)
-                            | Ty::Result { .. }
-                            | Ty::Array(_)
-                            | Ty::Set(_)
-                            | Ty::Dict(_, _)
-                            | Ty::Tuple(_)
-                    )
-                {
+                if !self.ctx.lowers_in_place(wk_trait, concrete_self) {
                     return None;
                 }
                 Some(Operand::move_local(self.lower_value_equality(
@@ -499,30 +477,14 @@ impl FnLowerer<'_, '_> {
                     .map(Operand::move_local)
             }
             WellKnown::Hashable => {
-                if call_args.len() >= 2
-                    && matches!(
-                        concrete_self,
-                        Ty::Int(_)
-                            | Ty::Bool
-                            | Ty::String
-                            | Ty::Float64
-                            | Ty::Void
-                            | Ty::Never
-                            | Ty::Tuple(_)
-                            | Ty::Array(_)
-                            | Ty::Set(_)
-                            | Ty::Optional(_)
-                    )
-                {
-                    self.hash_into(
-                        call_args[1].clone(),
-                        call_args[0].clone(),
-                        concrete_self,
-                        span,
-                    );
-                    return Some(Operand::const_void());
+                let [value, hasher] = call_args else {
+                    return None;
+                };
+                if !self.ctx.lowers_in_place(wk_trait, concrete_self) {
+                    return None;
                 }
-                None
+                self.hash_into(hasher.clone(), value.clone(), concrete_self, span);
+                Some(Operand::const_void())
             }
             WellKnown::Sequence | WellKnown::Iterable | WellKnown::Cursor => self
                 .lower_iteration_call(wk_trait, method_def, concrete_self, call_args, ret_ty, span),

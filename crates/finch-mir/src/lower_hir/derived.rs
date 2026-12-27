@@ -71,6 +71,16 @@ impl<'pkg> LowerCtx<'pkg> {
             .collect()
     }
 
+    /// The types of the fields of a struct or a tuple.
+    pub(super) fn field_types(&mut self, ty: &Ty, span: Span) -> Vec<Ty> {
+        match ty {
+            Ty::Tuple(fields) => fields.iter().map(|field| field.ty.clone()).collect(),
+            _ => (self.record_fields(ty, span).into_iter())
+                .map(|(_, field)| field)
+                .collect(),
+        }
+    }
+
     /// Create one block per declared case, with the concrete payload types
     /// visible in that block. The two built-in shorthands use the same cases.
     pub(super) fn case_arms(
@@ -101,58 +111,6 @@ impl<'pkg> LowerCtx<'pkg> {
         let (value, hasher) = (LocalId::new(1), LocalId::new(2));
         self.emit_hash_fields(b, &hasher_state(hasher), value.into(), ty, span);
         b.return_value(Operand::const_void(), span);
-    }
-
-    /// Hash a struct or an enum, field by field, into `state`.
-    pub(super) fn emit_hash_fields(
-        &mut self,
-        b: &mut MirBuilder,
-        state: &Place,
-        value: Place,
-        ty: &Ty,
-        span: Span,
-    ) {
-        match ty {
-            // A boxed built-in must hash identically to a direct call.
-            Ty::Void
-            | Ty::Never
-            | Ty::Bool
-            | Ty::Int(_)
-            | Ty::String
-            | Ty::Array(_)
-            | Ty::Set(_)
-            | Ty::Optional(_) => {
-                self.emit_hash_value(b, state, Operand::Copy(value), ty, None, span);
-            }
-            Ty::Struct { .. } => {
-                for (index, (_, field)) in self.record_fields(ty, span).into_iter().enumerate() {
-                    self.emit_hash_value(
-                        b,
-                        state,
-                        Operand::Copy(value.clone().field(index)),
-                        &field,
-                        None,
-                        span,
-                    );
-                }
-            }
-            Ty::Enum { .. } => {
-                let tag = b.tag(value.clone(), span);
-                let done = b.new_block();
-                for arm in self.case_arms(b, ty, tag, span) {
-                    b.switch_to_block(arm.block);
-                    let tag = Operand::const_u64(u64::from(arm.case.tag));
-                    self.hash_word(b, state, tag, span);
-                    for (index, field) in arm.payload.iter().enumerate() {
-                        let payload = value.clone().variant_payload(arm.case.tag, index);
-                        self.emit_hash_value(b, state, Operand::Copy(payload), field, None, span);
-                    }
-                    b.goto(done, span);
-                }
-                b.switch_to_block(done);
-            }
-            _ => self.emit_internal_error("unsupported type for Hashable synthesis", span),
-        }
     }
 
     pub(super) fn emit_synth_debug(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {

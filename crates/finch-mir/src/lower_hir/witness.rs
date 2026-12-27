@@ -148,19 +148,16 @@ impl LowerCtx<'_> {
                 let fid = self
                     .resolve_trait_method_func(bound, requirement, concrete, &[])
                     .or_else(|| {
-                        (!matches!(concrete, Ty::Existential { .. })
-                            && matches!(
-                                WellKnown::from_def_id(bound),
-                                Some(WellKnown::Display | WellKnown::Debug | WellKnown::Hashable)
-                            ))
-                        .then(|| {
-                            self.request_synthesized_trait_method(
-                                bound,
-                                concrete.clone(),
-                                requirement,
-                                vec![],
-                            )
-                        })
+                        WellKnown::from_def_id(bound)
+                            .is_some_and(|known| self.builtin_lowering(known, concrete).is_some())
+                            .then(|| {
+                                self.request_synthesized_trait_method(
+                                    bound,
+                                    concrete.clone(),
+                                    requirement,
+                                    vec![],
+                                )
+                            })
                     })?;
                 methods.push(fid);
             }

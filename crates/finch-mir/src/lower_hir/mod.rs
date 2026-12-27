@@ -7,6 +7,7 @@
 mod actors;
 mod assignment;
 mod branches;
+mod builtin_traits;
 pub(crate) mod builtins;
 mod check_parts;
 mod checks;

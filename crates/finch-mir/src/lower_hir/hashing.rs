@@ -13,7 +13,6 @@ use finch_sema::{Ty, WellKnown};
 
 use super::LowerCtx;
 use super::floats;
-use super::types::OPT_SOME_TAG;
 use crate::builder::MirBuilder;
 use crate::ir::{BinaryOp, BlockId, FuncId, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
 
@@ -89,31 +88,16 @@ impl LowerCtx<'_> {
                 let args = vec![value, key, Operand::const_u64(GOLDEN_GAMMA)];
                 b.runtime_value(symbols::RT_STRING_HASH, args, MirType::u64(), span)
             }
-            Ty::Tuple(fields) => {
+            Ty::Tuple(_) => {
                 let tuple = b.save(value, self.lower_ty(ty), span);
-                for (index, field) in fields.iter().enumerate() {
-                    let value = Operand::field(tuple, index);
-                    self.emit_hash_value(b, state, value, &field.ty, cancel, span);
-                }
-                return;
+                return self.hash_fields(b, state, &tuple.into(), ty, cancel, span);
             }
             Ty::Array(element) | Ty::Set(element) => {
                 return self.hash_elements(b, state, value, ty, element, cancel, span);
             }
-            Ty::Optional(some) => {
+            Ty::Optional(_) => {
                 let optional = b.save(value, self.lower_ty(ty), span);
-                let (present, absent) = b.branch_on_tag(optional, OPT_SOME_TAG, span);
-                let done = b.new_block();
-                b.switch_to_block(present);
-                self.hash_word(b, state, Operand::const_u64(1), span);
-                let value = Operand::payload(optional, OPT_SOME_TAG);
-                self.emit_hash_value(b, state, value, some, cancel, span);
-                b.goto(done, span);
-                b.switch_to_block(absent);
-                self.hash_word(b, state, Operand::const_u64(0), span);
-                b.goto(done, span);
-                b.switch_to_block(done);
-                return;
+                return self.hash_cases(b, state, &optional.into(), ty, cancel, span);
             }
             _ => {
                 if let Some(step) = self.hash_step(ty) {
@@ -128,6 +112,69 @@ impl LowerCtx<'_> {
         self.hash_word(b, state, Operand::move_local(word), span);
     }
 
+    /// The body of a `hash(into:)` that the compiler writes. A struct or an
+    /// enum hashes its parts. A boxed value of another type must hash
+    /// identically to a direct call.
+    pub(super) fn emit_hash_fields(
+        &mut self,
+        b: &mut MirBuilder,
+        state: &Place,
+        value: Place,
+        ty: &Ty,
+        span: Span,
+    ) {
+        match ty {
+            Ty::Struct { .. } => self.hash_fields(b, state, &value, ty, None, span),
+            Ty::Enum { .. } => self.hash_cases(b, state, &value, ty, None, span),
+            _ if self.lowers_in_place(WellKnown::Hashable, ty) => {
+                self.emit_hash_value(b, state, Operand::Copy(value), ty, None, span);
+            }
+            _ => self.emit_internal_error("unsupported type for Hashable synthesis", span),
+        }
+    }
+
+    /// The fields of a struct or a tuple, in order.
+    fn hash_fields(
+        &mut self,
+        b: &mut MirBuilder,
+        state: &Place,
+        value: &Place,
+        ty: &Ty,
+        cancel: Option<BlockId>,
+        span: Span,
+    ) {
+        for (index, field) in self.field_types(ty, span).iter().enumerate() {
+            let part = Operand::Copy(value.clone().field(index));
+            self.emit_hash_value(b, state, part, field, cancel, span);
+        }
+    }
+
+    /// The tag of the active case and then its payload. An `Optional` is 0,
+    /// or 1 and its value.
+    fn hash_cases(
+        &mut self,
+        b: &mut MirBuilder,
+        state: &Place,
+        value: &Place,
+        ty: &Ty,
+        cancel: Option<BlockId>,
+        span: Span,
+    ) {
+        let tag = b.tag(value.clone(), span);
+        let done = b.new_block();
+        for arm in self.case_arms(b, ty, tag, span) {
+            b.switch_to_block(arm.block);
+            let tag = arm.case.tag;
+            self.hash_word(b, state, Operand::const_u64(tag.into()), span);
+            for (index, field) in arm.payload.iter().enumerate() {
+                let part = Operand::Copy(value.clone().variant_payload(tag, index));
+                self.emit_hash_value(b, state, part, field, cancel, span);
+            }
+            b.goto(done, span);
+        }
+        b.switch_to_block(done);
+    }
+
     /// Call the `hash(into:)` that a program wrote, which takes a `Hasher`.
     fn call_hash_method(
         &mut self,
@@ -140,6 +187,7 @@ impl LowerCtx<'_> {
     ) {
         let method = (WellKnown::Hashable, WellKnown::HashableHashMethod);
         let Some(hash) = self.witness(method, ty, &[]) else {
+            self.missing_implementation(method.0, ty, span);
             return;
         };
         let class_id = self.ensure_hasher_class();

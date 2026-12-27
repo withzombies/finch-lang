@@ -25,20 +25,6 @@ struct Exits {
     greater: BlockId,
 }
 
-/// Whether the compiler supplies `compare(to:)` for this type.
-fn has_builtin_order(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::Bool
-            | Ty::Int(_)
-            | Ty::Float64
-            | Ty::String
-            | Ty::Optional(_)
-            | Ty::Array(_)
-            | Ty::Tuple(_)
-    )
-}
-
 impl FnLowerer<'_, '_> {
     /// A sign that stands for `compare(to:)`, as it does wherever the type is
     /// a parameter, and in every sort and search.
@@ -79,13 +65,8 @@ impl FnLowerer<'_, '_> {
                     ty,
                     &[],
                 ) else {
-                    self.emit_internal_error(
-                        format!(
-                            "missing Comparable implementation for {}",
-                            self.ctx.package.display_ty(ty)
-                        ),
-                        span,
-                    );
+                    self.ctx
+                        .missing_implementation(WellKnown::Comparable, ty, span);
                     return self.b.new_temp(MirType::Bool, None, span);
                 };
                 let id = self.ctx.ensure_enum(WellKnown::Ordering.def_id(), &[]);
@@ -127,7 +108,7 @@ impl FnLowerer<'_, '_> {
         rhs: &Operand,
         span: Span,
     ) -> Option<LocalId> {
-        if !has_builtin_order(ty) {
+        if !self.ctx.lowers_in_place(WellKnown::Comparable, ty) {
             return None;
         }
         let exits = Exits {
@@ -294,13 +275,7 @@ impl LowerCtx<'_> {
             _ => {
                 let method = (WellKnown::Comparable, WellKnown::ComparableCompareMethod);
                 let Some(compare) = self.witness(method, ty, &[]) else {
-                    self.emit_internal_error(
-                        format!(
-                            "missing Comparable implementation for {}",
-                            self.package.display_ty(ty)
-                        ),
-                        span,
-                    );
+                    self.missing_implementation(WellKnown::Comparable, ty, span);
                     return;
                 };
                 let id = self.ensure_enum(WellKnown::Ordering.def_id(), &[]);
