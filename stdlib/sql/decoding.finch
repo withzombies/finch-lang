@@ -148,6 +148,9 @@ impl RecordDecoder for SqlRowRecordDecoder {
             case let .err(error) => .err(error)
         }
     }
+
+    // Two columns of a query can have the same name.
+    func keys() -> [String] { self.row.columns }
 }
 
 // SQLite and MySQL store a Bool as 0 or 1. Any other number is a mistake in the data or in

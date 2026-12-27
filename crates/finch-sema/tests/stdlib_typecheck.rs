@@ -562,6 +562,7 @@ impl Decode for BadPort {
 class Rec {}
 impl RecordDecoder for Rec {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> { .ok(.missing) }
+    func keys() -> [String] { [] }
 }
 class BadDec {}
 impl Decoder for BadDec {
@@ -571,6 +572,17 @@ impl Decoder for BadDec {
 }
 "#,
         "missing required method `optional()`",
+    );
+
+    // No default could know the names in the source.
+    assert_reject(
+        r#"
+class Rec {}
+impl RecordDecoder for Rec {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> { .ok(.missing) }
+}
+"#,
+        "missing required method `keys()`",
     );
 }
 

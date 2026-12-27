@@ -1,5 +1,7 @@
 // Check tag encodings, length boundaries, malformed input and typed records.
 
+import collections
+
 struct SubjectInfo: Equatable, Debug, Encode, Decode {
     let commonName: String
     let org: String
@@ -410,4 +412,12 @@ func asn1TagConstantsAndDebugDescriptions() {
     #expect(!Asn1Tag.integer.constructed)
     #expect(Asn1Value.nullValue.debugDescription() == "Asn1Value.nullValue")
     #expect(Asn1Value.oid(ObjectIdentifier.commonName()).debugDescription().contains("2.5.4.3"))
+}
+
+@Test
+func anOrderedDictKeepsTheOrderOfTheFields() {
+    let fields = collections.OrderedDict<String, Int>.from(entries: [("z", 1), ("a", 2), ("m", 3)])
+    let bytes = #require(encodeRecordDer(fields))
+    let back: Result<collections.OrderedDict<String, Int>, CodecError> = decodeRecordDer(bytes)
+    #expect(back == .ok(fields))
 }

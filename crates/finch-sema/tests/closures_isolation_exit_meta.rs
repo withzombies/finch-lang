@@ -2233,6 +2233,7 @@ impl Decoder for Format {
 }
 impl RecordDecoder for Format {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> { READ return .ok(.missing) }
+    func keys() -> [String] { [] }
 }
 impl FieldVisitor for Format {
     func field<T: Decode>(_ name: String, hasDefault: Bool) { VISIT }

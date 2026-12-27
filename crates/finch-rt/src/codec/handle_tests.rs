@@ -29,6 +29,14 @@ fn borrowed_children_survive_growth_aliases_and_root_cleanup() {
             rt_codec_dec_record(root, EMPTY_BUFFER_HANDLE, &raw mut record, null_mut()),
             DEC_OK
         );
+        let keys = rt_codec_rec_keys(record);
+        assert_eq!(crate::collections::array::rt_array_len(keys), 2);
+        rt_rc_dec(keys.cast());
+        // Asking for the keys reads none of them.
+        assert_eq!(
+            rt_codec_dec_check_unknown(root, null_mut()),
+            DEC_ERR_UNKNOWN_KEY
+        );
         let early = rt_codec_rec_field_decoder(record, key);
         assert!(!early.is_null());
         let value = rt_codec_dec_map_val(early, 0);

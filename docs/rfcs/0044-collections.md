@@ -180,7 +180,7 @@ Rules:
 1. **The default is a value and not a function.** A class instance as the default would be one object for every missing key. The documentation says so, and advises `inserting(Room(), forKey: name)`. A function would make the type impossible to compare and hard to share.
 2. **If the closure of `updating` stops the task,** nothing is stored.
 3. **Two are equal** if they hold the same items. How a deque or queue arranges them does not count. For `DefaultDict` the default counts too, and for the ordered types the order.
-4. **They are `Send`** if their items are. `Debug` prints the items. `OrderedSet` has `Encode` and `Decode`, and `OrderedDict` with text keys has `Encode`. They keep their order. `Decode` for `OrderedDict` needs a decoder that lists the keys of a record. `RecordDecoder` cannot, so no library type can have it today. The others have not: `entries()` and `toArray()` say what goes on the wire.
+4. **They are `Send`** if their items are. `Debug` prints the items. `OrderedSet` has `Encode` and `Decode`, and so has `OrderedDict` with text keys. They keep their order. For this a `RecordDecoder` lists the names of its fields with `keys()`. The others have not: `entries()` and `toArray()` say what goes on the wire.
 
 ### Why separate types keep the native ones fast
 
@@ -285,7 +285,7 @@ waiting[0] = 9
 
 | Native | Variant | Added | Different on purpose |
 | --- | --- | --- | --- |
-| `[K: V]` | `OrderedDict<K, V>` | `first`, `last` | Order. Two are equal only in the same order. No `Decode` yet |
+| `[K: V]` | `OrderedDict<K, V>` | `first`, `last` | Order. Two are equal only in the same order |
 | `Set<T>` | `OrderedSet<T>` | `first`, `last` | The same |
 | `[T]` | `Deque<T>` | `prepending`, and a fast `removingFirst` | One more step to read an item by its index |
 | `[K: V]` | `DefaultDict<K, V>` | `value(for:)`, `updating` | It has a default, so it starts with `DefaultDict(fallback:)` and not with a literal |

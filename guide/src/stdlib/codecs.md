@@ -218,6 +218,7 @@ pub trait Decoder {
 pub trait RecordDecoder {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError>
     func required<T: Decode>(_ name: String) -> Result<T, DecodeError>  // default provided
+    func keys() -> [String]
 }
 ```
 
@@ -227,6 +228,14 @@ The default `RecordDecoder.required(_:)` calls `field(_:)` once. It
 returns the field's value, propagates a decoding error, or reports
 `.missingKey(name)` if the key is absent. A key can be required even
 when its value is optional.
+
+`keys()` lists the names of the fields in the order of the source. A type that
+does not know its names in advance, such as
+[`OrderedDict`](collections.md#ordereddict-and-orderedset), reads its fields with
+it. It has no default, because only the reader knows its source. List a name
+twice if it is there twice. A `CodecValue.record` is a dictionary, so its keys
+come in no fixed order. Listing a key does not read its field, so the check for
+unknown keys still reports it.
 
 ```finch
 import json

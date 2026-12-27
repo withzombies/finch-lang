@@ -445,6 +445,9 @@ func main() {
     fields = fields.inserting(5, forKey: "wren")
     precondition(fields.keys() == ["wren", "owl"])
     precondition(json.encode(fields) == .ok(#"{"wren":5,"owl":1}"#))
+    let read: Result<collections.OrderedDict<String, Int>, JsonError> =
+        json.decode(#"{"wren":5,"owl":1}"#)
+    precondition(read == .ok(fields))
 
     let seen = collections.OrderedSet<String>.from(["owl", "wren", "owl"])
     precondition(seen.toArray() == ["owl", "wren"])
@@ -460,8 +463,9 @@ func main() {
   result.
 - Every operation on one key takes the same time on average, however many
   there are. A removal too.
-- `OrderedSet` can be read from JSON, and refuses an item that comes twice.
-  `OrderedDict` can only be written.
+- Both can be read as well as written. `OrderedDict` needs text keys for that, and
+  gets the entries in the order of the text. A key or an item that comes twice
+  is an error.
 
 ### PriorityQueue
 

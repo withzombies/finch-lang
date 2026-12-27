@@ -954,6 +954,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             finch_rt::codec::rt_codec_rec_field_decoder as *const () as usize,
         ),
         (
+            symbols::RT_CODEC_REC_KEYS,
+            finch_rt::codec::rt_codec_rec_keys as *const () as usize,
+        ),
+        (
             symbols::RT_CODEC_DEC_LIST_ELEM,
             finch_rt::codec::rt_codec_dec_list_elem as *const () as usize,
         ),

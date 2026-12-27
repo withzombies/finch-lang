@@ -230,6 +230,8 @@ impl RecordDecoder for StrictReader {
     func required<T: Decode>(_ name: String) -> Result<T, DecodeError> {
         .err(.unknownKey(name))
     }
+
+    func keys() -> [String] { [] }
 }
 
 @Test
@@ -251,6 +253,8 @@ impl RecordDecoder for CancellingReader {
             self.exits += 1
         }
     }
+
+    func keys() -> [String] { [] }
 }
 
 @Test

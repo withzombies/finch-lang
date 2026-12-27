@@ -86,6 +86,7 @@ REQUIRED = {
         "kani_proofs::codec_handles::outputs::proof_codec_missing_field": 1,
         "kani_proofs::codec_handles::outputs::proof_codec_map_output": 1,
         "kani_proofs::codec_handles::outputs::proof_codec_map_key": 1,
+        "kani_proofs::codec_handles::outputs::proof_codec_record_keys": 1,
         "kani_proofs::codec_handles::outputs::proof_codec_map_child": 1,
         "kani_proofs::codec_handles::outputs::proof_codec_list_output": 1,
         "kani_proofs::codec_handles::outputs::proof_codec_list_child": 1,

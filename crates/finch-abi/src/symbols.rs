@@ -356,6 +356,7 @@ runtime_symbols! {
     RT_CODEC_DEC_UNKNOWN_PATH(Ptr) -> Ptr = "rt_codec_dec_unknown_path";
     RT_CODEC_JSON_DUPLICATE_PATH(Ptr) -> Ptr = "rt_codec_json_duplicate_path";
     RT_CODEC_REC_FIELD_DECODER(Ptr, Ptr) -> Ptr = "rt_codec_rec_field_decoder";
+    RT_CODEC_REC_KEYS(Ptr) -> Ptr = "rt_codec_rec_keys";
     RT_CODEC_DEC_LIST_ELEM(Ptr, I64) -> Ptr = "rt_codec_dec_list_elem";
     RT_CODEC_DEC_MAP_KEY(Ptr, I64) -> Ptr = "rt_codec_dec_map_key";
     RT_CODEC_DEC_MAP_VAL(Ptr, I64) -> Ptr = "rt_codec_dec_map_val";

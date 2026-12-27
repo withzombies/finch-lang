@@ -631,6 +631,7 @@ well_known! {
     FieldVisitor = 514,
     FieldVisitorFieldMethod = 515,
     DecodeVisitFieldsMethod = 516,
+    RecordDecoderKeysMethod = 517,
 
     // ---- Arithmetic operators through traits (`guide/src/traits-and-generics.md#arithmetic-operators`) ----
     Additive = 520,

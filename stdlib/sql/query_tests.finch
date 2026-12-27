@@ -1,6 +1,8 @@
 // Check result cardinality, transactions and record decoding with deterministic
 // replies.
 
+import collections
+
 struct TestAccount: Equatable, Debug {
     let id: Int
     let owner: String
@@ -538,4 +540,16 @@ func aStatementWithoutParametersNeedsNoEmptyList() {
     let done = twice(db)
     #expect(done[0] == .ok(ExecOutcome(rowsAffected: 3, lastInsertId: nil)) && done[0] == done[1])
     #expect(db.executedSql() == ["DELETE FROM birds", "DELETE FROM birds"])
+}
+
+@Test
+func anOrderedDictKeepsTheOrderOfTheColumns() {
+    let row = SqlRow(columns: ["name", "Age", "id"], values: [.text("Ada"), .nullValue, .text("7")])
+    let read: Result<collections.OrderedDict<String, String?>, SqlError> = decodeRow(row)
+    let cells = #require(read)
+    #expect(cells.keys() == ["name", "Age", "id"])
+    #expect(cells.values() == [.some("Ada"), nil, .some("7")])
+    let joined = SqlRow(columns: ["id", "id"], values: [.text("1"), .text("2")])
+    let twice: Result<collections.OrderedDict<String, String>, SqlError> = decodeRow(joined)
+    #expect(twice == .err(.decode("duplicate column 'id'")))
 }

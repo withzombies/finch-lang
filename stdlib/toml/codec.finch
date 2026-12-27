@@ -36,6 +36,8 @@ pub class TomlRecordDecoder {
     // This record and those around it.
     let depth: Int
     var consumed: [String]
+    // Where the last field was found, plus one. Most are read in the order of the table.
+    var next: Int = 0
     let tracker: TomlDecodeTracker
 }
 
@@ -131,20 +133,18 @@ impl Encoder for TomlEncoder {
 impl RecordDecoder for TomlRecordDecoder {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
         self.consumed = self.consumed.appending(name)
-        var found: TomlValue? = nil
-        for entry in self.entries {
-            if entry.0 == name {
-                found = .some(entry.1)
-                break
-            }
+        let isNext = self.next < self.entries.count && self.entries[self.next].0 == name
+        let found: Int? = if isNext { .some(self.next) } else {
+            self.entries.firstIndex { entry in entry.0 == name }
         }
-        guard let raw = found else {
-            return .ok(.missing)
-        }
-        let child = TomlDecoder(value: raw, depth: self.depth, tracker: self.tracker)
+        guard let at = found else { return .ok(.missing) }
+        self.next = at + 1
+        let child = TomlDecoder(value: self.entries[at].1, depth: self.depth, tracker: self.tracker)
         let decoded: T = T.decode(from: child)?
         return .ok(.present(decoded))
     }
+
+    func keys() -> [String] { self.entries.map { entry in entry.0 } }
 }
 
 impl Decoder for TomlDecoder {

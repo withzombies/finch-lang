@@ -1,6 +1,8 @@
 // Verify parsing, serialization and typed round trips, including duplicate and
 // conflicting keys.
 
+import collections
+
 struct ServerConfig: Equatable, Debug, Encode, Decode {
     let host: String
     let port: Int
@@ -407,4 +409,22 @@ func recordsInsideEachOtherHaveALimit() {
     #expect(encode(tomlChain(1000)).isOk)
     #expect(encode(tomlChain(1001)) == .err(.failed(refused)))
     #expect(encode(tomlChain(1001), maxDepth: 1001).isOk)
+}
+
+@Test
+func anOrderedDictKeepsTheOrderOfTheTables() {
+    let fields = collections.OrderedDict<String, Int>.from(entries: [("z", 1), ("a", 2), ("m", 3)])
+    let text = #require(encode(fields))
+    #expect(text == "z = 1\na = 2\nm = 3\n")
+    let back: Result<collections.OrderedDict<String, Int>, CodecError> = decode(text)
+    #expect(back == .ok(fields))
+    let tables = "[owl]\nnight = true\nday = false\n\n[ant]\n"
+    let read: Result<collections.OrderedDict<String, collections.OrderedDict<String, Bool>>, CodecError> = decode(tables)
+    let animals = #require(read)
+    #expect(animals.keys() == ["owl", "ant"])
+    #expect(animals.get("owl").map { owl in owl.keys() } == .some(["night", "day"]))
+    let twice: Result<collections.OrderedDict<String, Int>, CodecError> = decode("a = 1\nb = 2\na = 3")
+    #expect(twice.isErr)
+    let wrong: Result<collections.OrderedDict<String, Int>, CodecError> = decode("a = 1\nb = true")
+    #expect(wrong == .err(.invalidValue("Int")))
 }

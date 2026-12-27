@@ -159,6 +159,63 @@ func jsonKeepsTheOrder() {
 }
 
 @Test
+func anOrderedDictIsReadInTheOrderOfTheText() {
+    var text = ""
+    var names: [String] = []
+    for n in 0..<200 {
+        let name = f"{(n * 37) % 200} é"
+        names = names.appending(name)
+        text += f"{if n > 0 { "," } else { "" }}{name!r}:{n}"
+    }
+    let read: Result<OrderedDict<String, Int>, JsonError> = json.decode("{" + text + "}")
+    let fields = #require(read)
+    #expect(fields.keys() == names && fields.values() == listOf(200, numberOf))
+    #expect(json.encode(fields) == .ok("{" + text + "}"))
+    let nested: Result<OrderedDict<String, OrderedDict<String, [Int]>>, JsonError> = json.decode(
+        #"{"b":{"y":[1],"x":[]},"a":{}}"#
+    )
+    #expect(nested.andThen { all in json.encode(all) } == .ok(#"{"b":{"y":[1],"x":[]},"a":{}}"#))
+}
+
+func problem(_ text: String) -> JsonError? {
+    let read: Result<OrderedDict<String, Int?>, JsonError> = json.decode(text)
+    let same: Result<[String: Int?], JsonError> = json.decode(text)
+    #expect(read.err() == same.err())
+    return read.err()
+}
+
+@Test
+func anOrderedDictRefusesWhatADictionaryRefuses() {
+    #expect(problem("{}") == nil && problem(#"{"b":null,"a":1}"#) == nil)
+    #expect(problem(#"{"b":1,"a":2,"b":3}"#) != nil)
+    #expect(problem(#"{"b":1,"a":"x"}"#) != nil)
+    #expect(problem("[1]") != nil)
+    #expect(problem("null") != nil)
+}
+
+// A source that lets a name stand there twice.
+struct TwiceReader {}
+impl RecordDecoder for TwiceReader {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        let value: T = T.decode(from: self)?
+        return .ok(.present(value))
+    }
+    func keys() -> [String] { ["a", "b", "a"] }
+}
+impl Decoder for TwiceReader {
+    func record(_ name: String) -> Result<TwiceReader, DecodeError> { .ok(self) }
+    func integer() -> Result<Int, DecodeError> { .ok(1) }
+    func string() -> Result<String, DecodeError> { .ok("") }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
+}
+
+@Test
+func aRepeatedKeyIsAnError() {
+    let read = OrderedDict<String, Int>.decode(from: TwiceReader())
+    #expect(read == .err(.duplicateKey("a")))
+}
+
+@Test
 func changesOfTheOrderedTypesStayInPlace() {
     testing.expectInPlace {
         var rooms = OrderedDict<String, [Int]>()

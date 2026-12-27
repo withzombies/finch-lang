@@ -15,7 +15,7 @@ use finch_abi::{
     BufferHeader, CHECKED_CALL_OK, CODEC_MAX_DEPTH, CODEC_PARSE_DUPLICATE_KEY, EMPTY_BUFFER_HANDLE,
 };
 
-use crate::collections::string::string_from_str as alloc_finch_str;
+use crate::collections::string::{string_array, string_from_str as alloc_finch_str};
 use crate::ffi::{borrow_finch_string, output_slot, write_out_slot, write_out_slot_with};
 
 /// Inspect the bytes before the encoder transfers them to a Finch string.
@@ -1207,6 +1207,25 @@ pub unsafe extern "C" fn rt_codec_rec_field_decoder(
         };
         arena.value(&doc, child)
     })
+}
+
+/// Returns the keys of `rec` as a new Finch `[String]`, in the order of the
+/// text. This does not mark them as visited.
+///
+/// # Safety
+/// `rec` must be null or a live record decoder returned by `rt_codec_dec_record`.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_record_keys
+pub unsafe extern "C" fn rt_codec_rec_keys(rec: *mut RtCodecHandle) -> *mut BufferHeader {
+    // SAFETY: The caller keeps this record's root live for the read.
+    // KANI: proof_codec_record_keys
+    let Some((doc, record)) = (unsafe { decoder(&rec) }) else {
+        return EMPTY_BUFFER_HANDLE;
+    };
+    let node = doc.with_arena(|arena| arena.opened_records.get(record).map(|open| open.node_idx));
+    let fields = node.and_then(|node| doc.tree.object(node));
+    let fields = fields.unwrap_or_default().iter();
+    string_array(fields.map(|field| doc.tree.text(field.key)))
 }
 
 /// Verifies that every key in every opened record under `root_dec` was visited.

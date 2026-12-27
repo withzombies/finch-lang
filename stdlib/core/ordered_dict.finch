@@ -158,6 +158,21 @@ impl<V: Encode> Encode for OrderedDict<String, V> {
     }
 }
 
+/// Reads the entries in the order in which the decoder lists them, which for JSON and
+/// TOML is the order of the text. A key that stands there twice is an error.
+impl<V: Decode> Decode for OrderedDict<String, V> {
+    static func decode<D: Decoder>(from decoder: D) -> Result<OrderedDict<String, V>, DecodeError> {
+        let record = decoder.record("Dictionary")?
+        var all = OrderedDict<String, V>()
+        for key in record.keys() {
+            if all.containsKey(key) { return .err(.duplicateKey(key)) }
+            let value: V = record.required(key)?
+            all = all.inserting(value, forKey: key)
+        }
+        return .ok(all)
+    }
+}
+
 // Private helpers
 
 // A function of its own takes the old value out of the array. `.some(change(values[at]))`

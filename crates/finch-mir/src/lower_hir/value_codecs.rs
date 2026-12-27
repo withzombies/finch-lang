@@ -340,6 +340,7 @@ impl LowerCtx<'_> {
             (Some(DecoderStringMethod), _) => RT_CODEC_DEC_STRING,
             (Some(DecoderFloatMethod), _) => RT_CODEC_DEC_FLOAT,
             (Some(DecoderBooleanMethod), _) => RT_CODEC_DEC_BOOLEAN,
+            (Some(RecordDecoderKeysMethod), _) => RT_CODEC_REC_KEYS,
             (Some(EncoderFieldMethod), [ty]) => return self.encode_field(b, ty, span),
             (Some(DecoderOptionalMethod), [ty]) => return self.decode_optional(b, ty, span),
             (Some(RecordDecoderRequiredMethod), [ty]) => {

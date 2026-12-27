@@ -126,6 +126,8 @@ impl RecordDecoder for Asn1RecordDecoder {
         let decoded: T = T.decode(from: child)?
         return .ok(.present(decoded))
     }
+
+    func keys() -> [String] { self.entries.map { entry in entry.key } }
 }
 
 impl Decoder for Asn1Decoder {

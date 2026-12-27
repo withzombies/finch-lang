@@ -185,6 +185,9 @@ impl RecordDecoder for MemoryRecordReader {
         let decoded: T = T.decode(from: child)?
         return .ok(.present(decoded))
     }
+
+    // A `CodecValue.record` is a dictionary, so there is no order to keep.
+    func keys() -> [String] { self.fields.keys() }
 }
 
 class MemoryReader {

@@ -219,6 +219,7 @@ Reader.readBytes	Reads up to the byte limit and advances this reader's position.
 Reader.readLine	Reads a line at this reader's position. A blank line and end of file can both return `.ok("")`. A line over 1 MiB returns `.limitExceeded`. The next read still gets the bytes of such a line, or of one that a time limit interrupts.
 RecordDecoder	Reads named fields while keeping a missing key distinct from an explicit null.
 RecordDecoder.field	Returns `.missing` for an absent key or `.present(value)` after decoding a present field.
+RecordDecoder.keys	Returns the names of all fields in the order of the source. A source that can repeat a name lists it each time. Reading the keys does not count as reading the fields.
 RecordDecoder.required	Decodes a named field, reporting a missing-key error when absent even if the value type is optional.
 Remainder	Gives a struct `%` and `%=`. Both sides have the same type.
 Remainder.remainder	Returns what is left after the division, which `%` calls.

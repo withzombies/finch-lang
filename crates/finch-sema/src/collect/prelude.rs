@@ -142,6 +142,7 @@ impl SemaContext {
         declare! { self, Owner::Requirement(RecordDecoder);
             RecordDecoderFieldMethod "field"(arg("name", Ty::String))
                 -> decoded(Ty::well_known_enum(Field, vec![field.ty()])), generic([field]);
+            RecordDecoderKeysMethod "keys"() -> Ty::array(Ty::String);
         }
         declare! { self, Owner::DefaultMethod(RecordDecoder);
             RecordDecoderRequiredMethod "required"(arg("name", Ty::String))

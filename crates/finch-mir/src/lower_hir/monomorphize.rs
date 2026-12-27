@@ -124,6 +124,9 @@ fn synthesized_signature(
             Some(DecoderOptionalMethod) => decoded(Ty::Optional(Box::new(type_arg()))),
             _ => Ty::Void,
         },
+        Some(RecordDecoder) if method == RecordDecoderKeysMethod.def_id() => {
+            Ty::Array(Box::new(Ty::String))
+        }
         Some(RecordDecoder) => {
             params.push(("name", Ty::String));
             if method == RecordDecoderRequiredMethod.def_id() {

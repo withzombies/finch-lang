@@ -5,10 +5,11 @@ use crate::codec::tree::{Field, Span, Visited, visit_field};
 use crate::codec::{
     CodecNode, RtCodecHandle, Tree, rt_codec_dec_boolean, rt_codec_dec_float, rt_codec_dec_free,
     rt_codec_dec_list_elem, rt_codec_dec_list_len, rt_codec_dec_map_key, rt_codec_dec_map_len,
-    rt_codec_dec_map_val, rt_codec_dec_record, rt_codec_dec_string,
+    rt_codec_dec_map_val, rt_codec_dec_record, rt_codec_dec_string, rt_codec_rec_keys,
 };
+use crate::collections::array::{array_free_storage_only, rt_array_data_ptr, rt_array_len};
 use core::ptr::null_mut;
-use finch_abi::EMPTY_BUFFER_HANDLE;
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
 
 // These replacements only reject impossible paths. A mistakenly reached
 // allocation or error is a counterexample, never a simulated success.
@@ -327,6 +328,37 @@ fn proof_codec_map_key() {
     }
 }
 
+// The index of a record is a place in the arena and not in the tree. Here
+// they differ, so the wrong one finds no object. The native arena tests
+// read the keys of several records.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+fn proof_codec_record_keys() {
+    let mut owner = object_with_key("x");
+    let mut record = null_mut();
+    // SAFETY: The root is live during both reads. The returned array is owned
+    // and must be usable after the entire document has been released.
+    unsafe {
+        let status = rt_codec_dec_record(
+            &raw mut owner,
+            EMPTY_BUFFER_HANDLE,
+            &raw mut record,
+            null_mut(),
+        );
+        assert!(status == -1 && !record.is_null());
+        let keys = rt_codec_rec_keys(record);
+        drop(owner);
+        #[cfg(kani)]
+        kani::cover!(!keys.is_null(), "keys survive root teardown");
+        assert!(rt_array_len(keys) == 1, "the text has one key");
+        // The array owns the only claim on its string. Take it over before
+        // the storage goes.
+        let key = rt_array_data_ptr(keys).cast::<*mut BufferHeader>().read();
+        super::check_text(key, "x");
+        array_free_storage_only(keys.cast());
+    }
+}
+
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(kani, kani::stub(crate::codec::DecoderArena::value, unexpected_value))]
@@ -498,6 +530,7 @@ pub(super) fn smoke() {
     proof_codec_list_child();
     proof_codec_map_output();
     proof_codec_map_key();
+    proof_codec_record_keys();
     proof_codec_map_child();
     proof_codec_record_output();
     proof_codec_unknown_field();

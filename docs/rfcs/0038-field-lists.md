@@ -54,6 +54,7 @@ impl RecordDecoder for Lister {
         let value: Result<T, DecodeError> = T.decode(from: Lister(names: Names()))
         return value.map { v in Field.present(v) }
     }
+    func keys() -> [String] { self.names.all }
 }
 
 func fieldsOf<T: Decode>(_ sample: (T) -> Void) -> [String] {
