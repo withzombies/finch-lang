@@ -13,7 +13,6 @@ use super::runtime::spill;
 use super::status::{branch_on, dispatch_status, status_word, stop_at_held_cancel};
 use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr};
 use crate::abi::{FuncAbiMode, outcome_layout};
-use crate::descriptors::emit_walk_arc_value;
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE, TypeLayout, align_up};
@@ -24,6 +23,7 @@ use crate::lower::emit::{
 };
 use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::rvalue::store_value_at;
+use crate::lower::walk::emit_walk_arc_value;
 
 /// The functions and layout that one kind of `par let` child needs.
 #[derive(Debug, Clone)]

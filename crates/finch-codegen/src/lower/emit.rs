@@ -13,7 +13,9 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
-use finch_abi::{BufferHeader, ObjHeader, UNCOUNTED, symbols};
+use finch_abi::{
+    BufferHeader, OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET, ObjHeader, UNCOUNTED, symbols,
+};
 
 use super::code_module::CodeModule;
 use super::report::Report;
@@ -283,6 +285,17 @@ pub(crate) fn store_const(
 ) {
     let value = fb.ins().iconst(ty, value);
     store(fb, value, addr, offset);
+}
+
+/// Start the record at `addr` before a call: an empty header that names
+/// the capacity of the payload.
+pub(crate) fn init_outcome(fb: &mut FunctionBuilder<'_>, addr: Value, capacity: usize) {
+    let zero = fb.ins().iconst(types::I64, 0);
+    for offset in (0..OUTCOME_HEADER_SIZE).step_by(PTR_SIZE) {
+        store(fb, zero, addr, offset);
+    }
+    let capacity = capacity as i64;
+    store_const(fb, types::I32, capacity, addr, OUTCOME_PAYLOAD_SIZE_OFFSET);
 }
 
 /// The code and the environment of the closure at `addr`.

@@ -1,6 +1,10 @@
 //! Static runtime descriptor emission: 8-byte-aligned `finch_abi::TypeDesc`,
 //! `finch_abi::WitnessTable`, `ElemOps`, `DictOps` and `SetOps`, with the
 //! generated functions that they name.
+//!
+//! The hooks are built with the helpers of `lower::emit` and the walk over
+//! references in `lower::walk`. A witness thunk also reads its receiver as a
+//! `lower::func::LoweredValue`. Nothing else here depends on lowering.
 
 mod hooks;
 #[cfg(test)]
@@ -21,7 +25,6 @@ use finch_mir::{
 };
 
 use self::hooks::Action;
-pub(crate) use self::hooks::emit_walk_arc_value;
 use crate::abi::{FuncAbi, FuncAbiMode};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;

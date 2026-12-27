@@ -18,7 +18,6 @@ use finch_diagnostics::Span;
 use finch_mir::{BlockId, MirFunction, MirType};
 
 use crate::abi::{FuncAbi, FuncAbiMode};
-use crate::descriptors::emit_walk_arc_value;
 use crate::error::CodegenError;
 use crate::layout::{PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout};
 use crate::lower::emit::{
@@ -26,6 +25,7 @@ use crate::lower::emit::{
 };
 use crate::lower::report::{Report, Written};
 use crate::lower::stack::Body;
+use crate::lower::walk::emit_walk_arc_value;
 use crate::lower::{ModuleCodegen, ModuleSlot, stmt, term};
 
 /// Active lowering context for a single [`MirFunction`].

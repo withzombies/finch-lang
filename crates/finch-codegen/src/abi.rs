@@ -1,11 +1,9 @@
-//! Calling conventions, Cranelift signature construction, runtime import
-//! prototypes, and process entry-point (`main`) emission.
+//! Calling conventions, Cranelift signature construction and runtime import
+//! prototypes.
 
 use core::ops::Range;
-use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, Value, types};
+use cranelift_codegen::ir::{AbiParam, Signature, types};
 use cranelift_codegen::isa::CallConv;
-use cranelift_frontend::FunctionBuilder;
-use cranelift_module::{FuncId as ClifFuncId, Linkage, Module};
 use finch_abi::builtins::Scalar;
 use finch_abi::{
     OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_SCOPE_ID_OFFSET,
@@ -13,13 +11,8 @@ use finch_abi::{
 };
 use finch_mir::{MirFunction, MirModule, MirType};
 
-use crate::error::CodegenError;
 use crate::isa::default_call_conv;
-use crate::layout::{LayoutCache, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout, align_up};
-use crate::lower::code_module::CodeModule;
-use crate::lower::emit::{
-    ClifOutput, alloc_temp_slot, build, build_local, call, load, signature, store, store_const,
-};
+use crate::layout::{LayoutCache, PTR_CLIF_TYPE, StorageRepr, TypeLayout, align_up};
 
 /// How a compiled [`MirFunction`] communicates return values, errors, and cancellation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,17 +86,6 @@ pub(crate) fn outcome_layout(ok_size: usize, err_size: usize) -> (usize, usize) 
 
 /// The alignment of an outcome record, which a caller keeps in a stack slot.
 pub(crate) const OUTCOME_ALIGN: usize = STACK_ALIGNMENT_BYTES;
-
-/// Start the record at `addr` before a call: an empty header that names
-/// the capacity of the payload.
-pub(crate) fn init_outcome(fb: &mut FunctionBuilder<'_>, addr: Value, capacity: usize) {
-    let zero = fb.ins().iconst(types::I64, 0);
-    for offset in (0..OUTCOME_HEADER_SIZE).step_by(PTR_SIZE) {
-        store(fb, zero, addr, offset);
-    }
-    let capacity = capacity as i64;
-    store_const(fb, types::I32, capacity, addr, OUTCOME_PAYLOAD_SIZE_OFFSET);
-}
 
 /// What comes before the parameters: for a direct call the result, in a
 /// register or through a pointer, and for three exits the outcome and the
@@ -262,104 +244,6 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
     }
     let (params, results) = finch_abi::lookup_runtime_symbol(name)?.signature?;
     Some(make(params, results))
-}
-
-/// How `main` starts the runtime.
-#[derive(Clone, Copy)]
-pub(crate) struct RuntimeStart {
-    /// `rt_runtime_main`.
-    pub main: ClifFuncId,
-    /// See [`crate::CodegenOptions::hash_seed`].
-    pub hash_seed: Option<u64>,
-}
-
-/// Emits the C process entry point `main(argc: i32, argv: *const *const u8) -> i32`
-/// and internal `__finch_entry_trampoline() -> i32` calling `entry_func_id`.
-/// The runtime function starts the scheduler. Without it, `main` calls the
-/// trampoline itself.
-pub(crate) fn emit_entry(
-    object_module: &mut CodeModule<'_>,
-    target: SupportedTarget,
-    entry_func_id: ClifFuncId,
-    entry_abi: &FuncAbi,
-    entry_ret_ty: &MirType,
-    runtime: Option<RuntimeStart>,
-    output: &mut ClifOutput<'_>,
-) -> Result<(), CodegenError> {
-    let conv = default_call_conv(target);
-    let sig = signature(conv, &[], &[types::I32]);
-    let name = "__finch_entry_trampoline";
-    let trampoline = build_local(object_module, name, sig, output, |module, fb, _| {
-        let code = match entry_abi.mode {
-            FuncAbiMode::Direct => {
-                let buffer = entry_abi
-                    .has_sret
-                    .then(|| alloc_temp_slot(fb, entry_abi.ret_size.max(8), 8).1);
-                let args: Vec<_> = buffer.into_iter().collect();
-                let inst = call(module, fb, entry_func_id, &args);
-                // If entry returns Void (standard `func main()`), exit 0.
-                // If entry returns an integer in a test fixture, return it as exit code.
-                match entry_ret_ty {
-                    MirType::Int { bits: 32, .. } => fb.inst_results(inst)[0],
-                    MirType::Int { bits: 64, .. } => {
-                        let code = fb.inst_results(inst)[0];
-                        fb.ins().ireduce(types::I32, code)
-                    }
-                    _ => fb.ins().iconst(types::I32, 0),
-                }
-            }
-            FuncAbiMode::ThreeExit => {
-                let size = entry_abi.outcome_total_size.max(OUTCOME_HEADER_SIZE);
-                let (_, outcome) = alloc_temp_slot(fb, size, OUTCOME_ALIGN);
-                init_outcome(fb, outcome, entry_abi.outcome_payload_size);
-                let inst = call(module, fb, entry_func_id, &[outcome]);
-                let status = fb.inst_results(inst)[0];
-                let code = fb.ins().uextend(types::I32, status);
-                if matches!(entry_ret_ty, MirType::Int { bits: 32 | 64, .. }) {
-                    // After success, the integer is the exit code.
-                    let (ok, other) = (fb.create_block(), fb.create_block());
-                    fb.ins().brif(status, other, &[], ok, &[]);
-                    fb.switch_to_block(ok);
-                    let value = load(fb, types::I32, outcome, OUTCOME_HEADER_SIZE);
-                    fb.ins().return_(&[value]);
-                    fb.switch_to_block(other);
-                }
-                code
-            }
-        };
-        fb.ins().return_(&[code]);
-        Ok(())
-    })?;
-
-    let sig = signature(conv, &[types::I32, PTR_CLIF_TYPE], &[types::I32]);
-    let id = object_module.declare_function("main", Linkage::Export, &sig)?;
-    build(
-        object_module,
-        id,
-        "main",
-        sig,
-        output,
-        |module, fb, args| {
-            let inst = match runtime {
-                Some(start) => {
-                    let entry = module.declare_func_in_func(trampoline, fb.func);
-                    let entry = fb.ins().func_addr(PTR_CLIF_TYPE, entry);
-                    let has_seed = fb
-                        .ins()
-                        .iconst(types::I8, i64::from(start.hash_seed.is_some()));
-                    let seed = start.hash_seed.unwrap_or(0).cast_signed();
-                    let seed = fb.ins().iconst(types::I64, seed);
-                    let args = [args[0], args[1], entry, has_seed, seed];
-                    call(module, fb, start.main, &args)
-                }
-                None => call(module, fb, trampoline, &[]),
-            };
-            let code = fb.inst_results(inst)[0];
-            fb.ins().return_(&[code]);
-            Ok(())
-        },
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

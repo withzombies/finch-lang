@@ -10,14 +10,13 @@ use finch_mir::{MirCallee, MirType};
 use super::status::dispatch_outcome;
 use super::{Call, externs, runtime};
 use crate::abi::{
-    FuncAbi, FuncAbiMode, OUTCOME_ALIGN, call_mode, compute_indirect_sig, init_outcome,
-    outcome_layout,
+    FuncAbi, FuncAbiMode, OUTCOME_ALIGN, call_mode, compute_indirect_sig, outcome_layout,
 };
 use crate::descriptors::{WITNESS_METHOD_COUNT_OFFSET, WITNESS_METHODS_OFFSET};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{PTR_SIZE, TypeLayout};
-use crate::lower::emit::{emit_memcpy, load_closure, load_ptr, signature};
+use crate::lower::emit::{emit_memcpy, init_outcome, load_closure, load_ptr, signature};
 use crate::lower::func::{FuncLowering, LoweredValue};
 
 /// The code of a Finch function.

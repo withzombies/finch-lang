@@ -17,6 +17,7 @@ pub(crate) mod code_module;
 mod debug;
 mod elements;
 pub(crate) mod emit;
+mod entry;
 pub(crate) mod func;
 mod imports;
 mod report;
@@ -27,6 +28,7 @@ mod stmt;
 mod strings;
 mod term;
 mod traps;
+pub(crate) mod walk;
 mod workers;
 
 use std::collections::{HashMap, HashSet};
@@ -40,7 +42,8 @@ use finch_mir::{
     TerminatorKind,
 };
 
-use crate::abi::{EntryMode, FuncAbi, RuntimeStart, compute_func_abi, emit_entry};
+use self::entry::{RuntimeStart, emit_entry};
+use crate::abi::{EntryMode, FuncAbi, compute_func_abi};
 use crate::descriptors::{DescriptorTable, Emitter};
 use crate::error::CodegenError;
 use crate::isa::{OptLevel, build_isa, default_call_conv, object_module};
