@@ -154,28 +154,13 @@ pub fn run_recursion_stops(module: &mut MirModule) -> usize {
 }
 
 fn stop_function(func: &MirFunction) -> MirFunction {
-    let params = func
-        .params
-        .iter()
-        .map(|&param| {
-            let local = &func.locals[param.index()];
-            (local.name.clone(), local.ty.clone(), local.span)
-        })
-        .collect();
-    let mut stop = MirFunction::new(
-        FuncId::new(0),
-        format!("{}$stop", func.symbol),
-        params,
-        func.return_ty.clone(),
-        func.span,
-    );
+    let mut stop = func.with_params_of(FuncId::new(0), format!("{}$stop", func.symbol));
     stop.borrowed_params = func
         .borrowed_params
         .iter()
         .filter_map(|borrowed| func.params.iter().position(|param| param == borrowed))
         .map(|position| LocalId::new(position as u32 + 1))
         .collect();
-    stop.error_ty.clone_from(&func.error_ty);
     stop.blocks[BlockId::ENTRY.index()].terminator =
         Some(Terminator::new(TerminatorKind::PropagateCancel, func.span));
     stop

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::BorrowStats;
 use crate::ir::{
-    BlockId, FuncId, LocalDecl, LocalId, MirCallee, MirFunction, MirModule, Operand, TerminatorKind,
+    BlockId, FuncId, LocalId, MirCallee, MirFunction, MirModule, Operand, TerminatorKind,
 };
 
 /// Is a parameter lent to a function that is called through a trait table or
@@ -60,14 +60,9 @@ pub(super) fn add_entries(
 /// `fn(a, b) { return method(a, b) }`
 fn adapting_entry(method: &MirFunction, id: FuncId) -> MirFunction {
     let span = method.span;
-    let decl = |&param: &LocalId| {
-        let LocalDecl { name, ty, span, .. } = &method.locals[param.index()];
-        (name.clone(), ty.clone(), *span)
-    };
-    let params = method.params.iter().map(decl).collect();
-    let symbol = format!("{}$entry", method.symbol);
-    let mut entry = MirFunction::new(id, symbol, params, method.return_ty.clone(), span);
-    entry.error_ty.clone_from(&method.error_ty);
+    let mut entry = method.with_params_of(id, format!("{}$entry", method.symbol));
+    // A table calls the entry, so it owns what it receives: `borrowed_params`
+    // stays empty.
     entry.is_cancellable = method.is_cancellable;
     entry.is_exit_action = method.is_exit_action;
     let mut leave = |kind| {

@@ -218,10 +218,8 @@ pub(crate) fn takes_claim(callee: &MirCallee, arg_idx: usize) -> bool {
         // The unboxing thunk borrows the box and retains its payload
         // for the method. Extra arguments pass through as owned values.
         MirCallee::DynamicWitness { .. } => arg_idx != 0,
-        MirCallee::Foreign(_) => false,
-        MirCallee::Builtin(id) => id.declaration().params.get(arg_idx).is_some_and(|param| {
-            param.ty.input_ownership() == finch_abi::builtins::Ownership::Owned
-        }),
+        // A typed builtin borrows each input or takes it as a scalar.
+        MirCallee::Foreign(_) | MirCallee::Builtin(_) => false,
         // The other task owns a claim, even if the sender keeps a copy.
         MirCallee::Runtime(name) => callee.publication().map_or_else(
             || symbols::takes_argument(name, arg_idx),

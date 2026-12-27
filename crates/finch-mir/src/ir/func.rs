@@ -267,6 +267,20 @@ pub struct MirFunction {
 }
 
 impl MirFunction {
+    /// An empty function that takes and returns what this one does: the same
+    /// parameter declarations, return type, error type and span. Every other
+    /// flag has its default, for the caller to decide.
+    pub(crate) fn with_params_of(&self, id: FuncId, symbol: String) -> Self {
+        let decl = |&param: &LocalId| {
+            let LocalDecl { name, ty, span, .. } = &self.locals[param.index()];
+            (name.clone(), ty.clone(), *span)
+        };
+        let params = self.params.iter().map(decl).collect();
+        let mut like = Self::new(id, symbol, params, self.return_ty.clone(), self.span);
+        like.error_ty.clone_from(&self.error_ty);
+        like
+    }
+
     /// Creates a new `MirFunction` with `_0` return slot, parameter locals `_1..=N`,
     /// root scope `scope#0`, and empty entry block `bb0`.
     pub fn new(

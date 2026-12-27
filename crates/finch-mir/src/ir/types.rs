@@ -216,8 +216,13 @@ fn strong_fields(fields: &[FieldDef]) -> impl Iterator<Item = &MirType> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArcQuery {
+    /// Does the value own a counted reference?
     Managed,
+    /// Can a weak reference see the value end?
     ObservableRelease,
+    /// Can the last release run a `drop` method? A handle counts even
+    /// without one, because the runtime ends it.
+    RunsMethod,
 }
 
 impl MirType {
@@ -322,52 +327,14 @@ impl MirType {
     /// Returns `true` if values of this type own one or more ARC heap claims
     /// that must be retained on copy and released on overwrite/scope exit.
     pub fn needs_arc(&self, module: &MirModule) -> bool {
-        self.contains_claim(
-            module,
-            ArcQuery::Managed,
-            &mut HashSet::new(),
-            &mut HashSet::new(),
-        )
+        self.contains_claim(module, ArcQuery::Managed, &mut HashSet::new())
     }
 
     /// Whether the last release can run a `drop` method of the program or of
     /// the library. An object without one ends unseen, except by a weak
     /// reference. A closure, trait object, stream or handle can hide any type.
     pub(crate) fn release_runs_a_method(&self, module: &MirModule) -> bool {
-        let mut open = vec![self];
-        let mut seen = HashSet::new();
-        while let Some(ty) = open.pop() {
-            match ty {
-                Self::Void
-                | Self::Bool
-                | Self::Int { .. }
-                | Self::Float64
-                | Self::FnPtr { .. }
-                | Self::RawPtr
-                | Self::String => {}
-                Self::Array(element) | Self::Set(element) => open.push(element),
-                Self::Dict(key, value) => open.extend([&**key, &**value]),
-                Self::Tuple(elements) => open.extend(elements),
-                Self::Struct(_) | Self::Enum(_) | Self::Class(_) if !seen.insert(ty) => {}
-                Self::Struct(id) => match module.struct_def(*id) {
-                    Some(def) => open.extend(strong_fields(&def.fields)),
-                    None => return true,
-                },
-                Self::Enum(id) => match module.enum_def(*id) {
-                    Some(def) => open.extend(def.variants.iter().flat_map(|v| &v.fields)),
-                    None => return true,
-                },
-                Self::Class(id) => match module.class_def(*id) {
-                    Some(def) if !def.has_drop => open.extend(strong_fields(&def.fields)),
-                    _ => return true,
-                },
-                Self::Closure { .. }
-                | Self::Existential { .. }
-                | Self::Stream(_)
-                | Self::OpaqueHandle(_) => return true,
-            }
-        }
-        false
+        self.contains_claim(module, ArcQuery::RunsMethod, &mut HashSet::new())
     }
 
     /// A weak observer can see the end of a class lifetime even without
@@ -375,21 +342,18 @@ impl MirType {
     /// stream can hide such an owner. Plain string and number buffers have
     /// no such observer and remain eligible for last-use moves.
     pub(crate) fn release_is_observable(&self, module: &MirModule) -> bool {
-        self.contains_claim(
-            module,
-            ArcQuery::ObservableRelease,
-            &mut HashSet::new(),
-            &mut HashSet::new(),
-        )
+        self.contains_claim(module, ArcQuery::ObservableRelease, &mut HashSet::new())
     }
 
-    fn contains_claim(
-        &self,
-        module: &MirModule,
+    /// One walk answers every [`ArcQuery`]. `seen` holds the declared types
+    /// that the walk has entered, so a type that contains itself ends it.
+    fn contains_claim<'a>(
+        &'a self,
+        module: &'a MirModule,
         query: ArcQuery,
-        structs: &mut HashSet<StructId>,
-        enums: &mut HashSet<EnumId>,
+        seen: &mut HashSet<&'a Self>,
     ) -> bool {
+        let runs_method = query == ArcQuery::RunsMethod;
         match self {
             Self::Void
             | Self::Bool
@@ -397,40 +361,49 @@ impl MirType {
             | Self::Float64
             | Self::FnPtr { .. }
             | Self::RawPtr => false,
-            Self::Class(_) | Self::Closure { .. } | Self::Existential { .. } | Self::Stream(_) => {
-                true
+            Self::Closure { .. } | Self::Existential { .. } | Self::Stream(_) => true,
+            // An object without `drop` ends unseen and then releases its fields.
+            Self::Class(id) => {
+                !runs_method
+                    || seen.insert(self)
+                        && module.class_def(*id).is_none_or(|def| {
+                            def.has_drop
+                                || strong_fields(&def.fields)
+                                    .any(|ty| ty.contains_claim(module, query, seen))
+                        })
             }
             Self::String => query == ArcQuery::Managed,
             Self::Array(elem) | Self::Set(elem) => {
-                query == ArcQuery::Managed || elem.contains_claim(module, query, structs, enums)
+                query == ArcQuery::Managed || elem.contains_claim(module, query, seen)
             }
             Self::Dict(key, value) => {
                 query == ArcQuery::Managed
-                    || key.contains_claim(module, query, structs, enums)
-                    || value.contains_claim(module, query, structs, enums)
+                    || key.contains_claim(module, query, seen)
+                    || value.contains_claim(module, query, seen)
             }
             Self::OpaqueHandle(id) => module.opaque_def(*id).is_none_or(|def| match query {
                 ArcQuery::Managed => def.needs_arc,
                 ArcQuery::ObservableRelease => def.has_drop,
+                ArcQuery::RunsMethod => true,
             }),
             Self::Tuple(elems) => elems
                 .iter()
-                .any(|ty| ty.contains_claim(module, query, structs, enums)),
+                .any(|ty| ty.contains_claim(module, query, seen)),
+            // Only the question about methods assumes the worst of a
+            // declaration that the module does not have.
             Self::Struct(id) => {
-                structs.insert(*id)
-                    && module.struct_def(*id).is_some_and(|def| {
-                        def.fields.iter().any(|field| {
-                            !field.is_weak && field.ty.contains_claim(module, query, structs, enums)
-                        })
+                seen.insert(self)
+                    && module.struct_def(*id).map_or(runs_method, |def| {
+                        strong_fields(&def.fields).any(|ty| ty.contains_claim(module, query, seen))
                     })
             }
             Self::Enum(id) => {
-                enums.insert(*id)
-                    && module.enum_def(*id).is_some_and(|def| {
+                seen.insert(self)
+                    && module.enum_def(*id).map_or(runs_method, |def| {
                         def.variants
                             .iter()
                             .flat_map(|v| &v.fields)
-                            .any(|ty| ty.contains_claim(module, query, structs, enums))
+                            .any(|ty| ty.contains_claim(module, query, seen))
                     })
             }
         }
@@ -568,6 +541,83 @@ impl MirType {
                 .is_some_and(|d| matches!(d.kind, crate::ir::ClassKind::MutexStorage)),
             Self::OpaqueHandle(id) => module.opaque_def(*id).is_some_and(|d| d.is_storage),
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use finch_diagnostics::Span;
+
+    use super::MirType;
+    use crate::ir::{ClassKind, FieldDef, MirModule};
+
+    /// The three questions about a release differ for an object without
+    /// `drop`, for a handle without a hook and for a string.
+    #[test]
+    fn one_walk_keeps_the_three_answers_apart() {
+        let mut m = MirModule::new("release");
+        let class = |m: &mut MirModule, name, fields, has_drop| {
+            let kind = ClassKind::User;
+            m.add_class(
+                name,
+                fields,
+                has_drop,
+                false,
+                false,
+                false,
+                kind,
+                Span::DUMMY,
+            )
+        };
+        let plain = MirType::Class(class(&mut m, "Plain", vec![], false));
+        let hooked = MirType::Class(class(&mut m, "Hooked", vec![], true));
+        let inner = vec![FieldDef::immutable("inner", hooked.clone())];
+        let owner = MirType::Class(class(&mut m, "Owner", inner, false));
+        let mut weak = FieldDef::immutable("inner", hooked.clone());
+        weak.is_weak = true;
+        let watcher = MirType::Class(class(&mut m, "Watcher", vec![weak], false));
+        // An object that holds itself ends the walk.
+        let ring_id = class(&mut m, "Ring", vec![], false);
+        let ring = MirType::Class(ring_id);
+        m.classes[ring_id.index()]
+            .fields
+            .push(FieldDef::immutable("next", ring.clone()));
+        let semaphore =
+            MirType::OpaqueHandle(m.add_opaque("Semaphore", true, true, false, false, false));
+        let scope = MirType::OpaqueHandle(m.add_opaque("Scope", false, false, false, false, false));
+        let file = MirType::OpaqueHandle(m.add_opaque("File", true, false, false, false, true));
+
+        // (type, counted, a weak reference sees the end, the end runs a method)
+        let cases = [
+            (MirType::i64(), false, false, false),
+            (MirType::String, true, false, false),
+            (MirType::array(MirType::i64()), true, false, false),
+            (plain.clone(), true, true, false),
+            (MirType::array(plain), true, true, false),
+            (hooked.clone(), true, true, true),
+            (owner, true, true, true),
+            (watcher, true, true, false),
+            (ring, true, true, false),
+            (
+                MirType::Tuple(vec![MirType::i64(), hooked]),
+                true,
+                true,
+                true,
+            ),
+            (semaphore, true, false, true),
+            (scope, false, false, true),
+            (file, true, true, true),
+            (MirType::stream(MirType::i64()), true, true, true),
+        ];
+        for (ty, counted, observable, runs_method) in cases {
+            assert_eq!(ty.needs_arc(&m), counted, "counted: {ty:?}");
+            assert_eq!(
+                ty.release_is_observable(&m),
+                observable,
+                "observable: {ty:?}"
+            );
+            assert_eq!(ty.release_runs_a_method(&m), runs_method, "method: {ty:?}");
         }
     }
 }

@@ -833,34 +833,27 @@ impl<'pkg> LowerCtx<'pkg> {
             args: args.to_vec(),
         });
 
-        // Runtime handles: `Scope` is stack/region-scoped (not ARC-managed by user code;
-        // managed explicitly by `rt_scope_begin`/`rt_scope_end`); `Atomic`/`Mutex`/`Semaphore`/
-        // `Service`/`Socket`/`File`/`Reader`/`Channel`/`Cancellation` are heap handles.
-        let (needs_arc, is_send, has_drop) = match WellKnown::from_def_id(def) {
-            Some(WellKnown::Scope) => (false, false, false),
+        // Sema decides `Send` and `Drop` for every handle. Lowering adds only
+        // whether the handle is reference counted. The runtime ends a `Scope`
+        // with `rt_scope_end` and owns a `Channel` itself.
+        let needs_arc = matches!(
+            WellKnown::from_def_id(def),
             Some(
                 WellKnown::Atomic
-                | WellKnown::Semaphore
-                | WellKnown::Service
-                | WellKnown::Cancellation
-                | WellKnown::Pool,
-            ) => (true, true, false),
-            Some(WellKnown::Mutex) => (false, true, false),
-            Some(WellKnown::Channel) => (false, true, false),
-            Some(WellKnown::Feeder) => {
-                let elem_send = args.first().is_none_or(|t| self.is_ty_send(t));
-                (true, elem_send, false)
-            }
-            Some(
-                WellKnown::Socket
-                | WellKnown::Listener
-                | WellKnown::UdpSocket
-                | WellKnown::SharedFile,
-            ) => (true, true, true),
-            Some(WellKnown::File | WellKnown::Reader) => (true, false, true),
-            Some(WellKnown::Hasher) => (false, false, false),
-            _ => (false, facts.is_send, facts.has_drop),
-        };
+                    | WellKnown::Semaphore
+                    | WellKnown::Service
+                    | WellKnown::Cancellation
+                    | WellKnown::Pool
+                    | WellKnown::Feeder
+                    | WellKnown::Socket
+                    | WellKnown::Listener
+                    | WellKnown::UdpSocket
+                    | WellKnown::SharedFile
+                    | WellKnown::File
+                    | WellKnown::Reader
+            )
+        );
+        let is_send = self.arguments_are_send(&facts, args);
 
         let rust_descriptor = self.package.rust_descriptors.get(&def);
         let oid = self.module.add_opaque(
@@ -869,7 +862,7 @@ impl<'pkg> LowerCtx<'pkg> {
             is_send,
             facts.can_cycle,
             facts.reaches_cycle,
-            has_drop,
+            facts.has_drop,
         );
         self.module.opaques[oid.index()].rust_descriptor = rust_descriptor.cloned();
         self.module.opaques[oid.index()].is_storage = def == WellKnown::Atomic.def_id();
