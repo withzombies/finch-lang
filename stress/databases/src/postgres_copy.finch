@@ -55,17 +55,22 @@ func pgCopyPlaces(_ db: postgres.PostgresConn) -> Result<Void, String> {
     return same(one(db, "SELECT count(*) FROM places")?, .int(0), "rows")
 }
 
-/// 60 MB of notices, a trigger that leaves rows out, and one that fails.
+/// 60 MB of notices against 60 MB of rows, more than fits between the two in both directions. If
+/// nobody read the notices, both sides would wait for ever. The trigger also leaves rows out, and fails.
 func pgCopyTriggers(_ db: postgres.PostgresConn) -> Result<Void, String> {
-    _ = run(db, "CREATE TEMP TABLE loud (id int)")?
+    _ = run(db, "CREATE TEMP TABLE loud (id int, words text)")?
     _ = run(db, """
         CREATE FUNCTION pg_temp.shout() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
         IF NEW.id = -1 THEN RAISE EXCEPTION 'not this one'; END IF;
         RAISE NOTICE '%', repeat('n', 2000); IF NEW.id % 3 = 0 THEN RETURN NULL; END IF; RETURN NEW; END $$
         """)?
     _ = run(db, "CREATE TRIGGER shouts BEFORE INSERT ON loud FOR EACH ROW EXECUTE FUNCTION pg_temp.shout()")?
-    same(db.insertRows(0..<30_000, into: "loud", columns: ["id"]) { n in .ok([.int(n)]) }, .ok(20_000), "stored rows")?
-    let failed = db.insertRows(0..<30_000, into: "loud", columns: ["id"]) { n in .ok([.int(if n == 7000 { -1 } else { n })]) }
+    let words = "w".repeating(2000)
+    let add = { (bad: Int) -> Result<Int, sql.SqlError> in
+        db.insertRows(0..<30_000, into: "loud", columns: ["id", "words"]) { n in .ok([.int(if n == bad { -1 } else { n }), .text(words)]) }
+    }
+    same(add(-1), .ok(20_000), "stored rows")?
+    let failed = add(7000)
     that(failed.isErr, f"{failed!r}")?
     same(one(db, "SELECT count(*) FROM loud")?, .int(20_000), "rows")?
     return run(db, "DROP TABLE loud").map { _ in () }

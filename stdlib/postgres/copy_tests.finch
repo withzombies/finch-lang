@@ -77,7 +77,7 @@ func copied<S: Iterable & Send>(_ db: PostgresConn, _ items: S, _ row: (S.Item) 
 func numbered(_ n: Int) -> [sql.SqlValue] { [.int(n), .text(f"bird {n}")] }
 
 // https://github.com/jackc/pgx/blob/f983d5bc589a32568a647b1360d92a338dfceb82/copy_from_test.go
-// https://github.com/psycopg/psycopg/blob/master/tests/test_copy.py
+// https://github.com/psycopg/psycopg/blob/0717fedfbcfe4b5dafa49ebab1a7669e583a1163/tests/test_copy.py
 @Test
 func pgCopyWritesTheTextOfEachValue() {
     let lines: [([sql.SqlValue], String)] = [
@@ -127,7 +127,7 @@ func pgCopyAnswerCutAtAnyByteIsAnError() {
 @Test
 func pgCopyCutBeforeAndInsideEachMessageIsAnError() {
     let statement = textRequest("COPY \"birds\" (\"id\", \"name\") FROM STDIN").count
-    // 9 rows with 2 of them to a message would need a smaller group, so the rows are large.
+    // Two rows fill a message.
     let row = { (n: Int) -> [sql.SqlValue] in [.int(n), .text("x".repeating(40_000))] }
     // Two messages with two rows, one with the last row, and CopyDone.
     let line = 40_003
@@ -225,16 +225,14 @@ func pgCopyFailsForAnErrorOfTheClient() {
     }
 }
 
-/// The server writes 20 MB before it reads a row, and the client sends more than fits between them.
-// https://github.com/postgres/postgres/blob/0e333aa01722b1e77bf269987410cbe20076dd74/src/interfaces/libpq/fe-exec.c#L2724
+/// A trigger can send a notice for each row. The transport of this test never fills up, so only the
+/// check with a real server in `stress/databases` shows that nobody waits for ever.
 @Test
-func pgCopyReadsNoticesWhileItSends() {
-    let notice = writeFramed(78, ("SNOTICE\0M" + "n".repeating(20_000) + "\0\0").utf8.toArray())
-    var head = copyReady
-    for _ in 0..<1000 { head = head.appending(contentsOf: notice) }
-    let server = CopyServer(head: head, tail: copyDone(300))
-    let (result, _) = server.run { db in copied(db, 0..<300) { n in [.int(n), .text("x".repeating(30_000))] } }
-    #expect(result == .ok(300) && server.data.read().count > 9_000_000)
+func pgCopyPassesOverNotices() {
+    let notice = writeFramed(78, "SNOTICE\0Mhello\0\0".utf8.toArray())
+    let server = CopyServer(head: copyReady.appending(contentsOf: notice).appending(contentsOf: notice), tail: notice.appending(contentsOf: copyDone(3)))
+    let (result, isClosed) = server.run { db in copied(db, 0..<3, numbered) }
+    #expect(result == .ok(3) && !isClosed)
 }
 
 @Test
