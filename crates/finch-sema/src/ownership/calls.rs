@@ -1,6 +1,7 @@
 //! Call-site argument, receiver, callback, and destination ownership checking.
 
 use super::*;
+use crate::isolation::can_transfer;
 
 impl<'a> Checker<'a> {
     /// Whether every block that `callee` can hold was checked where it was made

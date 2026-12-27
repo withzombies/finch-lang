@@ -11,6 +11,7 @@ mod calls;
 mod flow;
 #[cfg(any(kani, test))]
 mod forwarding;
+mod loans;
 mod references;
 mod retire;
 mod rust_calls;
@@ -21,21 +22,12 @@ mod summary;
 mod transfer;
 
 pub(crate) use single_use::holds_callback;
-pub(crate) use summary::can_transfer;
 pub use summary::check_region_isolation;
-use summary::{
-    carries_response_body, may_hold_borrow, response_body_loan_params, takes_response_body_callback,
-};
-#[cfg(test)]
-use summary::{infer_summaries, trait_witnesses};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::AssignOp;
-use references::References;
-use retire::Retirements;
-use scope_loans::ScopeLoan;
 use serde::{Deserialize, Serialize};
 
 use crate::assoc::WhereEnv;
@@ -46,9 +38,17 @@ use crate::hir::{
     HirStmtKind, MaxInvocations, Vis,
 };
 use crate::ids::{ClosureId, DefId, LocalId, ModuleId, WellKnown};
-use crate::isolation::{StoredFields, deciding_args};
+use crate::isolation::StoredFields;
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
+use loans::{
+    carries_response_body, may_hold_borrow, response_body_loan_params, takes_response_body_callback,
+};
+use references::References;
+use retire::Retirements;
+use scope_loans::ScopeLoan;
+#[cfg(test)]
+use summary::{infer_summaries, trait_witnesses};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Origin {

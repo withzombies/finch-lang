@@ -305,7 +305,7 @@ fn analyze(loaded: &module_loader::LoadedPackage, bag: &mut DiagnosticBag) -> Pa
     }
     isolation::derive_type_facts_and_check_module_state(&mut ctx, &modules, bag);
     closures::analyze_closures_and_callbacks(&mut ctx, &mut modules, bag);
-    isolation::check_region_isolation(&mut ctx, &mut modules, bag);
+    ownership::check_region_isolation(&mut ctx, &mut modules, bag);
     first_stores::check(&modules, bag);
     exit_check::verify_exit_actions_and_drops(&mut ctx, &modules, bag);
 
