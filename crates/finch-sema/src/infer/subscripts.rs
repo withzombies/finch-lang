@@ -5,6 +5,7 @@
 //! an assignment can still see where it reads the old value. When the whole
 //! function is checked, [`super::updating`] turns each into calls.
 
+use super::making::is_made_empty;
 use super::*;
 use crate::ids::CallableKey;
 use crate::language_forms::Form;
@@ -338,6 +339,18 @@ impl FnChecker<'_> {
         let Some(method) = self.form_method(form, wanted) else {
             return literal;
         };
+        if self.is_default
+            && is_empty_literal(&literal)
+            && let Ty::Struct { def, args } = &method.ret
+            && is_made_empty(self.ctx, self.module_id, *def)
+        {
+            let target = CallTarget::StructInit {
+                struct_def: *def,
+                type_args: args.clone(),
+                supplied_fields: Vec::new(),
+            };
+            return HirExpr::call(target, Vec::new(), method.ret, span);
+        }
         let input = match (literal.kind, method.params.into_iter().next()) {
             (HirExprKind::DictLit(entries), Some(ty @ Ty::Array(_))) => {
                 let Ty::Array(entry) = &ty else {
@@ -361,6 +374,14 @@ impl FnChecker<'_> {
             },
         };
         HirExpr::call(method.target, vec![input], method.ret, span)
+    }
+}
+
+fn is_empty_literal(literal: &HirExpr) -> bool {
+    match &literal.kind {
+        HirExprKind::ArrayLit(items) => items.is_empty(),
+        HirExprKind::DictLit(entries) => entries.is_empty(),
+        _ => false,
     }
 }
 

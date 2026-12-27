@@ -20,6 +20,7 @@ impl FnChecker<'_> {
 
         let saved_in_loop = self.in_loop;
         self.in_loop = false;
+        let is_default = std::mem::replace(&mut self.is_default, false);
 
         let capture_start = self.locals.len();
         self.closure_capture_frames
@@ -81,6 +82,7 @@ impl FnChecker<'_> {
         let outer_params = std::mem::replace(&mut self.closure_params, header);
         let (hbody, inferred_ret) = self.check_closure_body(body, explicit_ret, exp_ret);
         self.closure_params = outer_params;
+        self.is_default = is_default;
 
         self.scopes.pop();
         let (_, captures) = self

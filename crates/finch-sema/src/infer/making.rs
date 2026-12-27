@@ -40,6 +40,16 @@ pub(super) fn required_arguments(
     })
 }
 
+/// `T()` is a constant: a struct without a handwritten `init` of which each
+/// field has a default. In a default and in a module constant an empty
+/// literal is this value. It is the only literal there that runs no function.
+pub(super) fn is_made_empty(ctx: &SemaContext, module: ModuleId, def: DefId) -> bool {
+    ctx.structs
+        .get(&def)
+        .is_some_and(|info| !info.has_explicit_init)
+        && required_arguments(ctx, module, def).is_some_and(|needed| needed.is_empty())
+}
+
 /// `Deque<Int>` or `shop.Shelf<model.Item>`, as `module` can write it.
 pub(super) fn path_in(ctx: &SemaContext, module: ModuleId, ty: &Ty) -> Option<String> {
     ty.nominal_def()?;

@@ -209,7 +209,8 @@ Details that commonly cost a compile:
 - After `import collections`, a struct gets `x[key]` from `Lookup`, `x[key] = v`
   from `Keyed` (write `get`, `updating(_:_:)`, `removing`), `x[i]` and `x[i] = v`
   from `Indexed` (write `item(at:)`, `updating(at:_:)`), and literals from
-  `ListLiteral` or `KeyedLiteral` where its type is written. In `updating`, write
+  `ListLiteral` or `KeyedLiteral` where its type is written. As a default or a
+  module constant only `[]` and `[:]` work, and mean `T()`. In `updating`, write
   `map[key] = change(map[key])`, or the old value is copied.
 - NaN is last and equal to itself in `sorted`, `max`, keys and generic code.
   `<` and `==` on two `Float64` follow IEEE 754.

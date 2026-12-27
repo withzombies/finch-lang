@@ -1,5 +1,13 @@
 struct Line: Equatable, Hashable, Debug, Encode, Decode { let items: List<Int> }
 class Room { var items: List<Int> = [1, 2] }
+struct Plan { let steps: List<Int> = []; let more: [List<Int>] = [[], []] }
+struct Page<T> { let items: List<T> = [] }
+class Hall { var items: List<Int> = []; let plan: Plan = Plan() }
+actor Desk { var items: List<Int> = [] }
+impl Desk { func add(_ n: Int) -> Int { self.items += [n]; self.items.sum() } }
+enum Job { case run(List<Int> = [], times: Int = 2) }
+let NOTHING: List<Int> = []
+func after(_ n: Int, _ list: List<Int> = []) -> List<Int> { list.appending(n) }
 
 func text(_ list: List<Int>) -> String { list.map { n in f"{n}" }.join(" ") }
 func size<C: Container>(_ items: C) -> Int { items.count }
@@ -127,7 +135,20 @@ func values() {
     print(locked.withLock { items in (items, items.sum()) })
 }
 
+func defaults() {
+    let plan = Plan()
+    print(f"{plan.steps.count} {plan.more.count} {text(plan.copy(steps: [1]).steps)} {Page<String>().items.isEmpty}")
+    let hall = Hall()
+    hall.items += [4]
+    print(f"{text(hall.items)} {Hall().items.count} {hall.plan.more.count} {Desk().add(3)}")
+    if case let .run(list, times) = Job.run() { print(f"{list.count} {times}") }
+    var list = NOTHING
+    list += [6]
+    print(f"{text(list)} {NOTHING.count} {NOTHING == []} {text(after(1))} {text(after(1, [5]))}")
+}
+
 func main() {
+    defaults()
     brackets()
     methods()
     parallel()

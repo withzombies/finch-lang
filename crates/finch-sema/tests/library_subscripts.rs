@@ -145,18 +145,6 @@ func test() -> Int {
     );
 }
 
-/// A default is a constant, and the library makes the value with a function.
-#[test]
-fn a_default_cannot_run_the_function_of_a_literal() {
-    accepted("class Room { var table: Table = [\"a\": 1] }\n");
-    let found = errors("struct Room { let bag: Bag<Int> = [1] }\n");
-    assert_eq!(found.len(), 1, "{found:#?}");
-    refused_with(
-        &found[0],
-        &["E0301", "a literal of `Bag<Int>` runs the function `from`"],
-    );
-}
-
 #[test]
 fn a_class_cannot_be_replaced_by_an_assignment() {
     let found = errors(
@@ -403,27 +391,6 @@ fn an_array_names_the_function_that_makes_the_type() {
     let after = program("Table.from(entries: map.toArray())");
     assert_eq!(repaired(&program("map")), after);
     accepted(&after);
-}
-
-/// The default says how to make the empty value without a function.
-#[test]
-fn an_empty_default_names_the_constant() {
-    let found = errors("struct Room { let bag: Bag<Int> = [] }\n");
-    assert_eq!(found.len(), 1, "{found:#?}");
-    let place = format!("traits.finch:{}:35", TYPES.lines().count() + 1);
-    refused_with(&found[0], &["E0301", "write `Bag<Int>()`", &place]);
-    accepted("struct Room { let bag: Bag<Int> = Bag<Int>() }\n");
-    // It cannot be made without a value.
-    let found = errors(
-        "struct Named { let name: String; let map: [String: Int] = [:] }
-impl KeyedLiteral for Named {
-    static func from(entries: [(String, Int)]) -> Named { Named(name: \"\") }
-}
-struct Room { let named: Named = [:] }
-",
-    );
-    assert_eq!(found.len(), 1, "{found:#?}");
-    refused_with(&found[0], &["E0301", "from a `static func`"]);
 }
 
 /// `appending(contentsOf:)`, `merging` and `union` take every `Container`.

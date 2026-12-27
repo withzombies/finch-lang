@@ -449,6 +449,9 @@ struct FnChecker<'a> {
     has_library_subscripts: bool,
     /// Variables of an outer frame that a closure assigns.
     written_in_closures: HashSet<LocalId>,
+    /// The expression is a default or a constant and no part of a closure, so
+    /// an empty literal is a value and no call, see [`making`].
+    is_default: bool,
     bag: &'a mut DiagnosticBag,
 }
 
@@ -498,8 +501,9 @@ fn check_binding(
     checker.standalone(init, expected)
 }
 
-/// The default of a field can rely on the bounds of its type.
-fn check_field_default(
+/// A default can rely on the bounds of the type or function that has it.
+/// Another pass reports bounds that contradict each other.
+fn check_default(
     ctx: &mut SemaContext,
     module: ModuleId,
     (generics, conditions): (&[HirGenericParam], &[HirWherePredicate]),
@@ -507,7 +511,8 @@ fn check_field_default(
     bag: &mut DiagnosticBag,
 ) -> HirExpr {
     ctx.look_from(default.span, false);
-    let bounds = WhereEnv::build(ctx, generics, conditions, default.span, bag);
+    let mut reported = DiagnosticBag::new();
+    let bounds = WhereEnv::build(ctx, generics, conditions, default.span, &mut reported);
     let mut checker = FnChecker::new(ctx, module, bag);
     checker.where_env = bounds;
     checker.type_params = generics.iter().collect();
@@ -529,7 +534,7 @@ fn check_class_fields(
             let default_expr = f
                 .default_expr
                 .as_ref()
-                .map(|e| check_field_default(ctx, mid, bounds, (e, &f.ty), bag));
+                .map(|e| check_default(ctx, mid, bounds, (e, &f.ty), bag));
             if f.ty.is_noncopyable()
                 && let Some(default) = &default_expr
                 && !crate::noncopyable::fresh_storage(default)
@@ -712,11 +717,13 @@ impl<'a> FnChecker<'a> {
             discards: false,
             has_library_subscripts: false,
             written_in_closures: HashSet::new(),
+            is_default: false,
             bag,
         }
     }
 
     fn standalone(mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
+        self.is_default = true;
         let value = self.check_expr(expr, expected);
         let mut value = self.convert_function(value, expected);
         if let Some(ty) = expected {

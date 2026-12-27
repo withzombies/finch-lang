@@ -1218,9 +1218,42 @@ variable, a parameter, a field or a result. `let list = [1, 2]` is an array.
 Nothing is converted, so a variable that holds an array does not become your
 type. The error names the function that makes one. For a parameter that takes any sequence with known items, such as
 `merging(_:)`, a literal is an array or a dictionary with those items. So
-`rooms.merging(["attic": []])` needs no annotation. The default of a struct field or a parameter is
-[a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold) and cannot
-call `from`. Build an empty value there, such as `OrderedDefaults()`.
+`rooms.merging(["attic": []])` needs no annotation.
+
+An empty literal can also be a default or a module constant. There `[]` and
+`[:]` are the value `T()`, and `from` does not run:
+
+```finch
+import collections
+
+struct Room {
+    let seats: collections.OrderedDict<String, Int> = [:]
+    let waiting: collections.Deque<String> = []
+}
+
+let NOBODY: collections.Deque<String> = []
+
+func main() {
+    precondition(Room().seats.isEmpty && Room().waiting == NOBODY)
+}
+```
+
+This holds for fields, values of enum cases, parameters and constants, if the
+type is a struct without its own `init` and each of its fields has a default.
+Everywhere else `[]` calls `from(items: [])`. So let `from` return `T()` for no
+items. If yours returns something else, `T()` counts in a default and `from`
+counts in the code of a function or closure.
+
+**Reject** a literal with items as [a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold),
+because `from` would have to run. Finch reports `E0301` for a default and
+`E0405` for a module constant. The default of a class or actor field runs for
+each object, so it can have items.
+
+```finch,compile_fail
+import collections
+
+struct Room { let waiting: collections.Deque<String> = ["Ada"] }
+```
 
 The rules that the compiler checks:
 

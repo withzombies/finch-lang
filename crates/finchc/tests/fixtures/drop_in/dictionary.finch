@@ -1,6 +1,15 @@
 struct Shelf: Equatable, Debug, Encode, Decode { let name: String; let books: Table<String, Int> }
 class Room { var seats: Table<String, Int> = ["a": 1]; let rows: Table<Int, [Int]> = [:] }
 
+struct Plan { let seats: Table<String, Int> = [:] }
+struct Page<K: Hashable, V> { let rows: Table<K, V> = [:] }
+class Hall { var seats: Table<String, Int> = [:] }
+actor Desk { var seats: Table<String, Int> = [:] }
+impl Desk { func add(_ name: String) -> Int { self.seats[name] = 5; self.seats.count } }
+enum Job { case run(Table<String, Int> = [:]) }
+let NOTHING: Table<String, Int> = [:]
+func after(_ name: String, _ map: Table<String, Int> = [:]) -> Table<String, Int> { map.inserting(1, forKey: name) }
+
 func text(_ map: Table<String, Int>) -> String {
     map.keys().sorted().map { key in f"{key}={map[key] ?? -1}" }.join(" ")
 }
@@ -130,7 +139,19 @@ func shared() {
     print(left + right)
 }
 
+func defaults() {
+    print(f"{Plan().seats.count} {text(Plan(seats: ["a": 1]).seats)} {Page<Int, String>().rows.isEmpty}")
+    let hall = Hall()
+    hall.seats["x"] = 4
+    print(f"{text(hall.seats)} {Hall().seats.count} {Desk().add("k")}")
+    if case let .run(map) = Job.run() { print(map.count) }
+    var map = NOTHING
+    map["y"] = 6
+    print(f"{text(map)} {NOTHING.count} {NOTHING == [:]} {text(after("a"))} {text(after("a", ["b": 2]))}")
+}
+
 func main() {
+    defaults()
     brackets()
     methods()
     values()

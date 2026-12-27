@@ -4,6 +4,7 @@
 
 use finch_diagnostics::Span;
 
+use super::super::making::is_made_empty;
 use super::{equality, is_missing};
 use crate::collect::SemaContext;
 use crate::hir::{
@@ -367,13 +368,23 @@ impl Evaluator<'_> {
                 .form_trait(*trait_def)
                 .is_some_and(FormTrait::is_literal)
         {
+            let (ty, from) = (self.ctx.display_ty(&call.ty), self.ctx.def_name(id));
+            // An empty literal would not be a call here.
+            let has_items = call.ty.nominal_def().is_some_and(|def| {
+                let home = self.ctx.def_module(def);
+                home.is_some_and(|home| is_made_empty(self.ctx, home, def))
+            });
             return refuse(
                 call.span,
-                format!(
-                    "a literal of `{}` runs the function `{}` of the type, and a constant cannot run code",
-                    self.ctx.display_ty(&call.ty),
-                    self.ctx.def_name(id)
-                ),
+                if has_items {
+                    format!(
+                        "only the empty literal of `{ty}` is a constant, and one with items runs the function `{from}` of the type"
+                    )
+                } else {
+                    format!(
+                        "a literal of `{ty}` runs the function `{from}` of the type, and a constant cannot run code"
+                    )
+                },
             );
         }
         let is_init = self

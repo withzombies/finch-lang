@@ -319,7 +319,7 @@ impl<K: Hashable, V> KeyedLiteral for MyPersonalOrderedDefaultingDict<K, V> {
 
 | Form | What happens |
 | --- | --- |
-| `[]` or `[:]` as the default of a struct field or a parameter, or as a constant of a module | `E0301`, `E0405`. Write `Deque()` |
+| A literal with items as the default of a struct field or a parameter, or as a constant of a module | `E0301`, `E0405`. The empty literal works and means `T()` |
 | `Bag<String>.from(...)` with `typealias Bag<T: Hashable> = Set<T>` | `E0358`. The native type has no static methods under another name. The variant has them |
 | A change to a field of an object, or to a variable that a closure changes | In place since step 5 of RFC 0046, if the change is [quiet](../../guide/src/strings-and-collections.md#when-a-field-keeps-its-value) |
 

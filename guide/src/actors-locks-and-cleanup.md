@@ -651,6 +651,7 @@ parts are:
 - a list and a dictionary
 - an enum case with its values
 - a struct with its generated initializer, including the defaults of omitted fields
+- `[]` or `[:]` for [a type with literals](traits-and-generics.md#brackets-and-literals), if `T()` is a constant
 
 The same rule applies to module constants, to
 [constants of a type](structs-and-classes.md#constants-of-a-type-with-static-let) and to the defaults of

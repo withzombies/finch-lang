@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
-use super::{check_field_default, check_standalone_expr};
+use super::check_default;
 use crate::collect::SemaContext;
 use crate::hir::{CallTarget, FuncKind, HirExpr, HirExprKind, HirModuleLet};
 use crate::ids::{DefId, ModuleId, WellKnown};
@@ -98,13 +98,20 @@ fn check_payloads(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Vec<(Node, 
         if ctx.external_module_ids.contains(&e.module_id) {
             continue;
         }
+        let bounds = (e.generics.clone(), e.where_predicates.clone());
         for case in &e.cases {
             for (i, ty) in case.payload.iter().enumerate() {
                 if let Some(default) = case.default_at(i)
                     && default.value.is_none()
                 {
                     let node = Node::Payload(e.def_id, case.tag, i);
-                    found.push((node, e.module_id, default.expr.clone(), ty.clone()));
+                    found.push((
+                        node,
+                        e.module_id,
+                        bounds.clone(),
+                        default.expr.clone(),
+                        ty.clone(),
+                    ));
                 }
             }
         }
@@ -112,8 +119,9 @@ fn check_payloads(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Vec<(Node, 
     found.sort_unstable_by_key(|(node, ..)| *node);
     found
         .into_iter()
-        .map(|(node, module, default, ty)| {
-            let value = check_standalone_expr(ctx, module, &default, Some(&ty), bag);
+        .map(|(node, module, (generics, conditions), default, ty)| {
+            let bounds = (&generics[..], &conditions[..]);
+            let value = check_default(ctx, module, bounds, (&default, &ty), bag);
             (node, value)
         })
         .collect()
@@ -139,13 +147,7 @@ fn check_fields(
         let defaults = fields.into_iter().map(|(default, ty)| {
             let default = default?;
             let bounds = (&generics[..], &conditions[..]);
-            Some(check_field_default(
-                ctx,
-                module,
-                bounds,
-                (&default, &ty),
-                bag,
-            ))
+            Some(check_default(ctx, module, bounds, (&default, &ty), bag))
         });
         checked.insert(id, defaults.collect());
     }
@@ -171,11 +173,17 @@ fn evaluate_parameters(ctx: &mut SemaContext, bag: &mut DiagnosticBag) {
         .collect();
     for id in ids {
         let sig = ctx.funcs[&id].clone();
+        let (mut generics, mut conditions) = (sig.generics, sig.where_predicates);
+        if let Some(owner) = sig.impl_id.and_then(|owner| ctx.impls.get(&owner)) {
+            generics.extend(owner.generics.iter().cloned());
+            conditions.extend(owner.where_predicates.iter().cloned());
+        }
         for (index, param) in sig.params.iter().enumerate() {
             let Some(default) = &param.default_expr else {
                 continue;
             };
-            let checked = check_standalone_expr(ctx, sig.module_id, default, Some(&param.ty), bag);
+            let bounds = (&generics[..], &conditions[..]);
+            let checked = check_default(ctx, sig.module_id, bounds, (default, &param.ty), bag);
             let value = match evaluate(ctx, &checked) {
                 Ok(value) => Some(value),
                 Err(fault) => {
