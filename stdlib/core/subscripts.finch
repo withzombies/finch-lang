@@ -1,0 +1,121 @@
+// The traits behind `x[key]` and `x[index]`. A type that implements them is read and
+// changed with brackets, as a dictionary or an array is.
+//
+// ```finch
+// import collections
+// struct Scores { let points: [String: Int] = [:] }
+// impl Keyed for Scores {
+//     func get(_ name: String) -> Int? { self.points[name.lowercased()] }
+//     func updating(_ name: String, _ change: (Int?) -> Int) -> Scores {
+//         var points = self.points
+//         let key = name.lowercased()
+//         points[key] = change(points[key])
+//         return self.copy(points: points)
+//     }
+//     func removing(_ name: String) -> Scores {
+//         self.copy(points: self.points.removing(name.lowercased()))
+//     }
+// }
+// func main() {
+//     var scores = Scores()
+//     scores["Ada"] = 3
+//     scores["ADA"] = (scores["ada"] ?? 0) + 1
+//     precondition(scores["Ada"] == .some(4))
+//     precondition(!scores.removing("ada").containsKey("Ada"))
+// }
+// ```
+
+/// Something that is read by key: `x[key]` is `x.get(key)`.
+pub trait Lookup {
+    associatedtype Key
+    associatedtype Value
+
+    /// The value for `key`, or `nil` without one. It changes nothing.
+    func get(_ key: Self.Key) -> Self.Value?
+
+    /// Whether there is a value for `key`. A type whose `get` answers for a missing key,
+    /// with a default for example, has to say here which keys it holds.
+    func containsKey(_ key: Self.Key) -> Bool { self.get(key).isSome }
+
+    /// The value for `key`, or `fallback` without one.
+    func get(_ key: Self.Key, default fallback: Self.Value) -> Self.Value { self.get(key) ?? fallback }
+}
+
+/// A `Lookup` with entries that can be replaced: `x[key] = v` changes the variable `x`.
+///
+/// `updating` is the one way to change an entry, because it lets go of the old value
+/// before the new one is made. So a list under a key can grow without a copy.
+pub trait Keyed: Lookup {
+    /// A copy in which `change` has made the value for `key` from the old one, or from
+    /// `nil` for a new key. Call `change` once. Pass it the value in the collection that
+    /// holds it, as in `entries[key] = change(entries[key])`, and nothing is copied.
+    func updating(_ key: Self.Key, _ change: (Self.Value?) -> Self.Value) -> Self
+
+    /// A copy without `key`. It is equal to this value if there is no such key.
+    func removing(_ key: Self.Key) -> Self
+
+    /// A copy with `value` for `key`.
+    func inserting(_ value: Self.Value, forKey key: Self.Key) -> Self { self.updating(key) { _ in value } }
+
+    /// A copy with the entries of `other` too. They win where both have the key.
+    func merging<S: Iterable>(_ other: S) -> Self where S.Item == (Self.Key, Self.Value) {
+        var all = self
+        for (key, value) in other { all = all.inserting(value, forKey: key) }
+        return all
+    }
+
+    /// A copy with the entries of `other` too. For a key in both, `combine` gets the value
+    /// from here first and then the other one.
+    func merging<S: Iterable>(_ other: S, _ combine: (Self.Value, Self.Value) -> Self.Value) -> Self
+        where S.Item == (Self.Key, Self.Value) {
+        var all = self
+        for (key, value) in other {
+            all = all.updating(key) { old in if let old { combine(old, value) } else { value } }
+        }
+        return all
+    }
+}
+
+/// A container with places from 0 to `count - 1`: `x[i]` is `x.item(at: i)`, and
+/// `x[i] = v` changes the variable `x`. A type has either this or `Lookup`.
+pub trait Indexed: Container {
+    /// The item at `index`. A place outside the container is a mistake of the program and traps.
+    func item(at index: Int) -> Self.Item
+
+    /// A copy in which `change` has made the item at `index` from the old one. Call it
+    /// once, and pass it the item in the collection that holds it, as for `Keyed.updating`.
+    func updating(at index: Int, _ change: (Self.Item) -> Self.Item) -> Self
+
+    /// A copy with `value` at `index`.
+    func replacing(at index: Int, with value: Self.Item) -> Self { self.updating(at: index) { _ in value } }
+
+    /// The item at `index`, or `nil` outside the container.
+    func get(_ index: Int) -> Self.Item? {
+        if index >= 0 && index < self.count { .some(self.item(at: index)) } else { nil }
+    }
+
+    /// The first item, or `nil` if there is none.
+    var first: Self.Item? { self.get(0) }
+
+    /// The last item, or `nil` if there is none.
+    var last: Self.Item? { self.get(self.count - 1) }
+}
+
+impl<K: Hashable, V> Keyed for [K: V] {
+    func get(_ key: K) -> V? { self[key] }
+    func updating(_ key: K, _ change: (V?) -> V) -> [K: V] {
+        var entries = self
+        entries[key] = change(entries[key])
+        return entries
+    }
+    func removing(_ key: K) -> [K: V] { self.removing(key) }
+}
+
+impl<T> Indexed for [T] {
+    func item(at index: Int) -> T { self[index] }
+    func updating(at index: Int, _ change: (T) -> T) -> [T] {
+        var items = self
+        items[index] = change(items[index])
+        return items
+    }
+}

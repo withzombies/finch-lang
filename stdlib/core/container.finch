@@ -1,0 +1,24 @@
+// What every container can do. It holds a known number of items and can be read again.
+//
+// ```finch
+// import collections
+// func describe<C: Container>(_ items: C) -> String {
+//     if items.isEmpty { "nothing" } else { f"{items.count} items" }
+// }
+// func main() {
+//     precondition(describe([3, 1]) == "2 items")
+//     precondition(describe(["owl": 2]) == "1 items")
+// }
+// ```
+
+/// A sequence that knows how many items it has. A loop can go over it more than once.
+pub trait Container: Sequence {
+    /// The number of items.
+    var count: Int
+    /// Whether there are no items.
+    var isEmpty: Bool { self.count == 0 }
+}
+
+impl<T> Container for [T] {}
+impl<K: Hashable, V> Container for [K: V] {}
+impl<T: Hashable> Container for Set<T> {}

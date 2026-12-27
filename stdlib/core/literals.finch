@@ -1,0 +1,51 @@
+// The traits behind `[1, 2]` and `["a": 1]` for a type of a library. The literal makes
+// such a type only where the program names it. Everywhere else it stays native.
+//
+// ```finch
+// import collections
+// struct Trail: Equatable { let stops: [String] }
+// impl ListLiteral for Trail { static func from(items: [String]) -> Trail { Trail(stops: items) } }
+// func length(_ trail: Trail) -> Int { trail.stops.count }
+// func main() {
+//     let walk: Trail = ["lake", "hut"]
+//     precondition(walk == Trail(stops: ["lake", "hut"]))
+//     precondition(length([]) == 0)
+// }
+// ```
+
+/// A type that `[1, 2]` and `[]` can make where the program names it.
+///
+/// The type of the items has a name of its own, because the type can also be a `Sequence`
+/// with an `Item`.
+pub trait ListLiteral {
+    associatedtype LiteralItem
+    /// The value with these items, in the order of the program.
+    static func from(items: [Self.LiteralItem]) -> Self
+}
+
+/// A type that `["a": 1]` and `[:]` can make where the program names it.
+///
+/// Key and value have names of their own, because the type can also be a `Lookup`.
+pub trait KeyedLiteral {
+    associatedtype LiteralKey
+    associatedtype LiteralValue
+    /// The value with these entries, in the order of the program. If a key stands there
+    /// twice, the last value counts, as in a dictionary.
+    static func from(entries: [(Self.LiteralKey, Self.LiteralValue)]) -> Self
+}
+
+impl<T> ListLiteral for [T] {
+    static func from(items: [T]) -> [T] { items }
+}
+
+impl<T: Hashable> ListLiteral for Set<T> {
+    static func from(items: [T]) -> Set<T> { Set.from(items) }
+}
+
+impl<K: Hashable, V> KeyedLiteral for [K: V] {
+    static func from(entries: [(K, V)]) -> [K: V] {
+        var all: [K: V] = [:]
+        for (key, value) in entries { all[key] = value }
+        return all
+    }
+}

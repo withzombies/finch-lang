@@ -1,0 +1,33 @@
+// The rules of the subscript and literal traits, on native types and on types of a program.
+func added<D: Keyed>(_ more: Int, to key: D.Key, in all: D) -> D where D.Value == Int {
+    all.updating(key) { old in (old ?? 0) + more }
+}
+
+func ends<X: Indexed>(_ items: X) -> [X.Item?] { [items.first, items.last, items.get(1), items.get(-1)] }
+
+func listed<L: ListLiteral>(_ items: [L.LiteralItem]) -> L { L.from(items: items) }
+
+func joined<D: Keyed & Sequence>(_ a: D, _ b: D) -> D where D.Item == (D.Key, D.Value), D.Value == Int {
+    a.merging(b) { old, new in old * 10 + new }
+}
+
+@Test func genericCodeTakesNativeDictionaries() {
+    #expect(added(2, to: "a", in: ["a": 1]) == ["a": 3])
+    #expect(added(2, to: "b", in: ["a": 1]) == ["a": 1, "b": 2])
+    #expect(joined([1: 1, 2: 2], [2: 3, 4: 4]) == [1: 1, 2: 23, 4: 4])
+    #expect(["a": 1].get("a") == .some(1))
+}
+
+@Test func genericCodeTakesNativeArrays() {
+    #expect(ends([1, 2, 3]) == [.some(1), .some(3), .some(2), nil])
+    let none: [Int] = []
+    #expect(ends(none) == [nil, nil, nil, nil])
+    #expect([1, 2].updating(at: 1, { old in old + 5 }) == [1, 7])
+}
+
+@Test func genericCodeMakesNativeValues() {
+    let list: [Int] = listed([1, 2])
+    let unique: Set<Int> = listed([1, 1])
+    #expect(list == [1, 2])
+    #expect(unique.count == 1)
+}
