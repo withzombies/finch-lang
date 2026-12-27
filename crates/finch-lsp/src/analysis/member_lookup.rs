@@ -5,11 +5,11 @@ use std::collections::HashSet;
 
 use finch_diagnostics::{BytePos, FileId};
 use finch_sema::collect::{EnumCaseInfo, EnumInfo, FuncSig, SemaContext, StructInfo};
-use finch_sema::{DefId, IntKind, ModuleId, Ty, WellKnown};
+use finch_sema::{BuiltinOwner, DefId, ModuleId, Ty, WellKnown};
 
 use crate::analysis::{
-    builtin_method_key, hir_ty_at_offset, is_visible_from, lookup_ident_ty, receiver_end,
-    resolve_module_qualifier, resolve_qualified_def, resolve_visible_type,
+    hir_ty_at_offset, is_visible_from, lookup_ident_ty, receiver_end, resolve_module_qualifier,
+    resolve_qualified_def, resolve_visible_type,
 };
 use crate::workspace::{AnalysisSnapshot, Workspace};
 
@@ -76,7 +76,7 @@ pub(crate) fn dot_receiver_candidates<'a>(
     let module = resolve_module_qualifier(ctx, mod_id, name, in_test);
     let visible = resolve_visible_type(ctx, mod_id, name, in_test);
     // A local or a module binding hides the built-in type of the same name.
-    let primitive = (primitive_method_bucket(name).is_some()
+    let primitive = (BuiltinOwner::named(name).is_some()
         && !names_a_value(snap, file_id, mod_id, name, dot_offset))
     .then_some(DotReceiver::Primitive(name));
     let qualified = qualified.map(DotReceiver::Type);
@@ -319,8 +319,8 @@ pub(crate) fn instance_methods_on_ty<'a>(
         }
     }
 
-    if let Some(key) = builtin_method_key(receiver_ty)
-        && let Some(methods) = ctx.builtin_methods.get(key)
+    if let Some(owner) = BuiltinOwner::of(receiver_ty)
+        && let Some(methods) = ctx.builtin_methods.get(&owner)
     {
         for &m_id in methods {
             if let Some(sig) = ctx.funcs.get(&m_id)
@@ -370,8 +370,8 @@ pub(crate) fn static_primitive_methods<'a>(
     ident: &str,
 ) -> Vec<&'a FuncSig> {
     let mut out = Vec::new();
-    if let Some(key) = primitive_method_bucket(ident)
-        && let Some(methods) = snap.ctx.builtin_methods.get(key)
+    if let Some(owner) = BuiltinOwner::named(ident)
+        && let Some(methods) = snap.ctx.builtin_methods.get(&owner)
     {
         for &m_id in methods {
             if let Some(sig) = snap.ctx.funcs.get(&m_id)
@@ -382,14 +382,4 @@ pub(crate) fn static_primitive_methods<'a>(
         }
     }
     out
-}
-
-/// The key in `SemaContext::builtin_methods` for the name of a built-in type.
-fn primitive_method_bucket(name: &str) -> Option<&str> {
-    match name {
-        "Dictionary" | "Map" => Some("Dict"),
-        "String" | "Float64" | "Set" | "Array" => Some(name),
-        _ if IntKind::from_name(name).is_some() => Some("Int"),
-        _ => None,
-    }
 }

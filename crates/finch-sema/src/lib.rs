@@ -69,7 +69,7 @@ pub use module_loader::{
     ExternalTypeSummary, ExternalUnselectedHint, ImportGraph, ModuleInput, PackageInput,
     PackedModule, child_module_name, include_source_dir, load_directory_input, source_root_of,
 };
-pub use ty::{IntKind, TupleFieldTy, Ty};
+pub use ty::{BuiltinOwner, IntKind, TupleFieldTy, Ty};
 
 /// Configuration for running semantic analysis.
 #[derive(Debug, Clone, Copy)]

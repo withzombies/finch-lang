@@ -141,16 +141,6 @@ pub(super) fn page_name(ty: &Ty) -> Option<&'static str> {
     })
 }
 
-/// The page for the name that owns a method. The checker files the methods
-/// of a dictionary under `Dict`. Every other owner has the name of its page.
-pub(super) fn bucket_page(owner: &str) -> &str {
-    if owner == "Dict" {
-        page_name(&Ty::Dict(param("K"), param("V"))).unwrap_or(owner)
-    } else {
-        owner
-    }
-}
-
 /// The types without a declaration that have a page, with how the page
 /// writes each of them.
 pub(super) fn primitive_types() -> [(&'static str, Ty); 7] {

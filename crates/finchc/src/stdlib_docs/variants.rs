@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use finch_sema::{
-    CallableKey, DefId, Ty,
+    BuiltinOwner, CallableKey, DefId, Ty,
     assoc::WhereEnv,
     collect::{FuncSig, SemaContext},
     presentation::builtin_properties_for_ty,
@@ -20,7 +20,7 @@ struct Pair {
     variant: &'static str,
     native: Ty,
     /// The key of the native methods in the tables of the compiler.
-    methods: &'static str,
+    methods: BuiltinOwner,
     /// What the variant does not have, with the reason.
     missing: &'static [(&'static str, &'static str)],
 }
@@ -30,19 +30,19 @@ fn pairs() -> [Pair; 3] {
         Pair {
             variant: "collections.OrderedDict",
             native: Ty::dict(Ty::String, Ty::int()),
-            methods: "Dict",
+            methods: BuiltinOwner::Dict,
             missing: &[],
         },
         Pair {
             variant: "collections.OrderedSet",
             native: Ty::set(Ty::String),
-            methods: "Set",
+            methods: BuiltinOwner::Set,
             missing: &[],
         },
         Pair {
             variant: "collections.Deque",
             native: Ty::array(Ty::String),
-            methods: "Array",
+            methods: BuiltinOwner::Array,
             missing: &[],
         },
     ]
@@ -90,7 +90,7 @@ fn traits(ctx: &SemaContext, ty: &Ty, members: &mut BTreeSet<String>) {
 }
 
 fn native_members(ctx: &SemaContext, pair: &Pair) -> BTreeSet<String> {
-    let mut members: BTreeSet<_> = ctx.builtin_methods[pair.methods]
+    let mut members: BTreeSet<_> = ctx.builtin_methods[&pair.methods]
         .iter()
         .flat_map(|id| method(ctx, &ctx.funcs[id]))
         .collect();

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use finch_sema::{
-    DefId, DiagnosticBag, ImportGraph, PackageAnalysis, PackageInput, SourceMap, SupportedTarget,
-    WellKnown, analyze_loaded_package,
+    BuiltinOwner, DefId, DiagnosticBag, ImportGraph, PackageAnalysis, PackageInput, SourceMap,
+    SupportedTarget, WellKnown, analyze_loaded_package,
     collect::{DefInfo, DefKind, SemaContext},
     module_loader::{LoadedPackage, STDLIB_MODULES, embedded_stdlib_sources, load_package_for},
     presentation::format_func_sig,
@@ -87,7 +87,7 @@ struct Catalog<'a> {
     ctx: &'a SemaContext,
     map: &'a SourceMap,
     docs: native::Docs,
-    builtins: HashMap<DefId, &'static str>,
+    builtins: HashMap<DefId, BuiltinOwner>,
 }
 
 impl Catalog<'_> {
@@ -269,17 +269,21 @@ impl Catalog<'_> {
             if nominal.is_some_and(|t| !t.vis.is_pub()) {
                 continue;
             }
-            let owner = self
-                .builtins
-                .get(&def.id)
-                .copied()
-                .or_else(|| nominal.map(|d| d.name.as_str()));
+            let builtin = self.builtins.get(&def.id);
+            let named = |name: fn(BuiltinOwner) -> &'static str| {
+                let builtin = builtin.map(|&owner| name(owner));
+                builtin.or_else(|| nominal.map(|d| d.name.as_str()))
+            };
             let module_name = self.module(nominal.unwrap_or(def));
             let Some(module) = modules.get_mut(module_name) else {
                 continue;
             };
             let mut item = if def.span.is_dummy() {
-                let key = format!("{}.{}", owner.unwrap_or(module_name), def.name);
+                let key = format!(
+                    "{}.{}",
+                    named(BuiltinOwner::key).unwrap_or(module_name),
+                    def.name
+                );
                 let note = self.note(&key)?;
                 Item::new(kind, &def.name, native::signature(self.ctx, sig), note)
             } else if matches!(
@@ -309,8 +313,7 @@ impl Catalog<'_> {
                 )
             };
             item.selector = Some(sig.callable_key.selector_string());
-            if let Some(name) = owner {
-                let name = native::bucket_page(name);
+            if let Some(name) = named(BuiltinOwner::type_name) {
                 let ty = module
                     .owner(name)
                     .ok_or_else(|| format!("missing type {module_name}.{name} for {}", def.name))?;

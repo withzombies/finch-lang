@@ -20,7 +20,7 @@ use crate::hir::{
 };
 use crate::ids::{CallableKey, DefId, DefIdGen, ModuleId, PackageId, TypeParamId, WellKnown};
 use crate::module_loader::{ExternalModuleSummary, ExternalUnselectedHint, LoadedPackage};
-use crate::ty::{IntKind, TupleFieldTy, Ty};
+use crate::ty::{BuiltinOwner, IntKind, TupleFieldTy, Ty};
 
 mod aliases;
 mod blocks;
@@ -36,6 +36,7 @@ mod values;
 
 pub use test_files::ModuleNames;
 
+pub(crate) use builtin::{ELEMENT_PARAM, VALUE_PARAM};
 use builtin::{
     Owner, arg, declare, duration, func, handle, io_result, labeled, named, placeholder,
     plain_enum, projection, scope, signature, stream,
@@ -521,8 +522,8 @@ pub struct SemaContext {
     pub inherent_methods: HashMap<DefId, Vec<DefId>>,
     /// Explicit initializers indexed by nominal owner [`DefId`].
     pub explicit_inits: HashMap<DefId, Vec<DefId>>,
-    /// Built-in methods on primitive/container types (`"String"`, `"Array"`, `"Dict"`, `"Set"`, `"Int"`, `"Result"`, `"Optional"`).
-    pub builtin_methods: HashMap<&'static str, Vec<DefId>>,
+    /// Built-in methods of the types that have no declaration, by owner.
+    pub builtin_methods: HashMap<BuiltinOwner, Vec<DefId>>,
 
     /// Resolved trait conformances (populated by `traits.rs` & `derive.rs`).
     pub conformances: Vec<HirConformance>,

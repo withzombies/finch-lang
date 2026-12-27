@@ -2,7 +2,8 @@
 //! Positions stay in the receiver's original units, even on a bounded scan.
 
 use super::{
-    Owner, SemaContext, Ty, WellKnown, arg, declare, func, handle, labeled, named, signature,
+    BuiltinOwner, Owner, SemaContext, Ty, WellKnown, arg, declare, func, handle, labeled, named,
+    signature,
 };
 
 impl SemaContext {
@@ -49,7 +50,7 @@ impl SemaContext {
                     let owner = if view {
                         Owner::Method(Utf8View)
                     } else {
-                        Owner::Primitive("Array")
+                        Owner::Primitive(BuiltinOwner::Array)
                     };
                     self.register_builtin(
                         owner,
@@ -63,7 +64,7 @@ impl SemaContext {
         let items = || Ty::array(element.clone());
         let count = || arg("count", Ty::int());
         let halves = || Ty::optional(Ty::tuple([items(), items()]));
-        declare! { self, Owner::Primitive("Array");
+        declare! { self, Owner::Primitive(BuiltinOwner::Array);
             ArrayFirstWhereMethod "first"(test()) -> Ty::optional(element.clone());
             ArrayLastWhereMethod "last"(test()) -> Ty::optional(element.clone());
             ArrayPrefixMethod "prefix"(count()) -> items();
@@ -80,7 +81,7 @@ impl SemaContext {
         let offset = || Ty::optional(Ty::int());
         let substring = || labeled("of", "substring", Ty::String);
         let within = || labeled("in", "range", range.clone());
-        declare! { self, Owner::Primitive("String");
+        declare! { self, Owner::Primitive(BuiltinOwner::String);
             StringFirstWhereMethod "first"(text_test()) -> Ty::optional(Ty::String);
             StringLastWhereMethod "last"(text_test()) -> Ty::optional(Ty::String);
             StringByteOffsetOfInMethod "byteOffset"(substring(), within()) -> offset();

@@ -1,8 +1,9 @@
 //! Primitive and container methods. Receiver parameters are bound by the checker.
 
 use super::{
-    IntKind, Owner, ParamSummary, SemaContext, Ty, WellKnown, arg, declare, func, handle, labeled,
-    named, placeholder, plain_enum, projection, scope, signature, stream,
+    BuiltinOwner, ELEMENT_PARAM, IntKind, Owner, ParamSummary, SemaContext, Ty, VALUE_PARAM,
+    WellKnown, arg, declare, func, handle, labeled, named, placeholder, plain_enum, projection,
+    scope, signature, stream,
 };
 
 impl SemaContext {
@@ -18,8 +19,8 @@ impl SemaContext {
 
     fn seed_array_methods(&mut self) {
         use WellKnown::{Comparable, Send};
-        let array = Owner::Primitive("Array");
-        let item = placeholder(0, "Element");
+        let array = Owner::Primitive(BuiltinOwner::Array);
+        let item = placeholder(ELEMENT_PARAM, "Element");
         let items = || Ty::array(item.ty());
         let limit = || named("limit", Ty::int()).default_int(0);
 
@@ -150,7 +151,7 @@ impl SemaContext {
         let value = self.enums[&WellKnown::Optional.def_id()].generics[0].clone();
         let mapped = self.type_parameter("U", &[]);
         let next = self.type_parameter("U", &[]);
-        declare! { self, Owner::Primitive("Optional");
+        declare! { self, Owner::Primitive(BuiltinOwner::Optional);
             OptionalMapMethod "map"(
                 arg("transform", func([value.ty()], mapped.ty())).at_most_once(),
             ) -> Ty::optional(mapped.ty()), generic([mapped]);
@@ -167,7 +168,7 @@ impl SemaContext {
         let mapped = self.type_parameter("U", &[]);
         let replaced = self.type_parameter("F", &[]);
         let next = self.type_parameter("U", &[]);
-        declare! { self, Owner::Primitive("Result");
+        declare! { self, Owner::Primitive(BuiltinOwner::Result);
             ResultMapMethod "map"(
                 arg("transform", func([value.ty()], mapped.ty())).at_most_once(),
             ) -> Ty::result(mapped.ty(), error.ty()), generic([mapped]);
@@ -187,13 +188,13 @@ impl SemaContext {
         let count = || arg("count", Ty::int());
         let bytes = || Ty::array(Ty::u8());
         let scalar = || handle(WellKnown::UnicodeScalar, []);
-        declare! { self, Owner::StaticPrimitive("String");
+        declare! { self, Owner::StaticPrimitive(BuiltinOwner::String);
             StringFromUtf8Method "fromUtf8"(arg("bytes", bytes())) -> Ty::optional(Ty::String);
             StringFromUtf8LossyMethod "fromUtf8Lossy"(arg("bytes", bytes())) -> Ty::String;
             StringFromScalarsMethod "fromScalars"(arg("scalars", Ty::array(scalar())))
                 -> Ty::String;
         }
-        declare! { self, Owner::Primitive("String");
+        declare! { self, Owner::Primitive(BuiltinOwner::String);
             StringNormalizedMethod "normalized"(
                 arg("form", plain_enum(WellKnown::NormalizationForm)),
             ) -> Ty::String;
@@ -224,11 +225,11 @@ impl SemaContext {
     }
 
     fn seed_dictionary_methods(&mut self) {
-        let key = placeholder(0, "K");
-        let value = placeholder(u32::MAX - 1, "V");
+        let key = placeholder(ELEMENT_PARAM, "K");
+        let value = placeholder(VALUE_PARAM, "V");
         let same = || Ty::dict(key.ty(), value.ty());
         let mapped = self.type_parameter("U", &[]);
-        declare! { self, Owner::Primitive("Dict");
+        declare! { self, Owner::Primitive(BuiltinOwner::Dict);
             DictRemovingMethod "removing"(arg("key", key.ty())) -> same();
             DictContainsKeyMethod "containsKey"(arg("key", key.ty())) -> Ty::Bool;
             DictGetDefaultMethod "get"(
@@ -255,13 +256,13 @@ impl SemaContext {
 
     fn seed_set_methods(&mut self) {
         let from_item = self.type_parameter("Element", &[]);
-        declare! { self, Owner::StaticPrimitive("Set");
+        declare! { self, Owner::StaticPrimitive(BuiltinOwner::Set);
             SetFromMethod "from"(arg("values", Ty::array(from_item.ty())))
                 -> Ty::set(from_item.ty()), generic([from_item]);
         }
-        let item = placeholder(0, "Element");
+        let item = placeholder(ELEMENT_PARAM, "Element");
         let same = || Ty::set(item.ty());
-        declare! { self, Owner::Primitive("Set");
+        declare! { self, Owner::Primitive(BuiltinOwner::Set);
             SetContainsMethod "contains"(arg("value", item.ty())) -> Ty::Bool;
             SetInsertingMethod "inserting"(arg("value", item.ty())) -> same();
             SetRemovingMethod "removing"(arg("value", item.ty())) -> same();
@@ -281,7 +282,7 @@ impl SemaContext {
     fn seed_number_methods(&mut self) {
         let other = || arg("other", Ty::SelfTy);
         let checked = || Ty::optional(Ty::SelfTy);
-        declare! { self, Owner::Primitive("Int");
+        declare! { self, Owner::Primitive(BuiltinOwner::Int);
             IntCheckedAddMethod "checkedAdd"(other()) -> checked(), exit_safe();
             IntCheckedSubMethod "checkedSubtract"(other()) -> checked(), exit_safe();
             IntCheckedMulMethod "checkedMultiply"(other()) -> checked(), exit_safe();
@@ -301,11 +302,11 @@ impl SemaContext {
                 labeled("to", "range", handle(WellKnown::ClosedRange, [Ty::SelfTy])),
             ) -> Ty::SelfTy, exit_safe();
         }
-        declare! { self, Owner::StaticPrimitive("Float64");
+        declare! { self, Owner::StaticPrimitive(BuiltinOwner::Float64);
             Float64FromBitsMethod "fromBits"(arg("bits", Ty::Int(IntKind::UInt64))) -> Ty::Float64,
                 exit_safe();
         }
-        declare! { self, Owner::Primitive("Float64");
+        declare! { self, Owner::Primitive(BuiltinOwner::Float64);
             Float64ToBitsMethod "toBits"() -> Ty::Int(IntKind::UInt64), exit_safe();
         }
     }

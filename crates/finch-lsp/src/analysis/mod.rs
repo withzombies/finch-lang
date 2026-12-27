@@ -319,21 +319,6 @@ pub fn range_methods(
         .collect()
 }
 
-/// Maps a semantic [`Ty`] to its key in `SemaContext::builtin_methods`, if any.
-pub fn builtin_method_key(ty: &Ty) -> Option<&'static str> {
-    match ty {
-        Ty::String => Some("String"),
-        Ty::Array(_) => Some("Array"),
-        Ty::Dict(_, _) => Some("Dict"),
-        Ty::Set(_) => Some("Set"),
-        Ty::Int(_) => Some("Int"),
-        Ty::Float64 => Some("Float64"),
-        Ty::Result { .. } => Some("Result"),
-        Ty::Optional(_) => Some("Optional"),
-        _ => None,
-    }
-}
-
 /// Finds the [`HirFunction`] enclosing `(file_id, offset)` in `snap`.
 pub fn find_enclosing_function(
     snap: &AnalysisSnapshot,

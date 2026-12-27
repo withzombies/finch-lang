@@ -2,8 +2,8 @@
 use finch_sema::collect::SemaContext;
 use finch_sema::module_loader::load_package;
 use finch_sema::{
-    CallableKey, DefId, DiagnosticBag, FuncKind, MaxInvocations, PackageInput, SemaConfig,
-    WellKnown, target_env_for,
+    BuiltinOwner, CallableKey, DefId, DiagnosticBag, FuncKind, MaxInvocations, PackageInput,
+    SemaConfig, WellKnown, target_env_for,
 };
 
 fn builtins() -> SemaContext {
@@ -60,6 +60,25 @@ fn every_builtin_is_reachable_by_its_declared_owner_and_labels() {
             assert_eq!(entries.filter(|&&item| item == id).count(), 1, "{id:?}");
         }
     }
+}
+
+#[test]
+fn every_builtin_owner_has_methods_and_is_found_by_its_name() {
+    let ctx = builtins();
+    for owner in BuiltinOwner::ALL {
+        let methods = ctx.builtin_methods.get(&owner);
+        assert!(methods.is_some_and(|m| !m.is_empty()), "{owner:?}");
+        // Optional and Result are declared enums. A name finds their static
+        // members through the declaration.
+        let by_name =
+            (!matches!(owner, BuiltinOwner::Optional | BuiltinOwner::Result)).then_some(owner);
+        assert_eq!(BuiltinOwner::named(owner.type_name()), by_name);
+    }
+    assert_eq!(ctx.builtin_methods.len(), BuiltinOwner::ALL.len());
+    assert_eq!(BuiltinOwner::named("Map"), Some(BuiltinOwner::Dict));
+    assert_eq!(BuiltinOwner::named("UInt8"), Some(BuiltinOwner::Int));
+    assert_eq!(BuiltinOwner::named("Dict"), None);
+    assert_eq!(BuiltinOwner::Dict.key(), "Dict");
 }
 
 #[test]

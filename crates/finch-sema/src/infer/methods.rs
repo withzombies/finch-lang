@@ -165,19 +165,8 @@ impl FnChecker<'_> {
 
         let mut wrong_labels = Vec::new();
         // 2. Built-in methods on `Array`, `Result`, `Optional`, `String`, `Dict`, `Set`, `Int`, `Float64`
-        let builtin_bucket: Option<&'static str> = match &rec_ty {
-            Ty::Array(_) => Some("Array"),
-            Ty::Result { .. } => Some("Result"),
-            Ty::Optional(_) => Some("Optional"),
-            Ty::String => Some("String"),
-            Ty::Dict(_, _) => Some("Dict"),
-            Ty::Set(_) => Some("Set"),
-            Ty::Int(_) => Some("Int"),
-            Ty::Float64 => Some("Float64"),
-            _ => None,
-        };
-        if let Some(bucket) = builtin_bucket
-            && let Some(methods) = self.ctx.builtin_methods.get(bucket).cloned()
+        if let Some(owner) = BuiltinOwner::of(&rec_ty)
+            && let Some(methods) = self.ctx.builtin_methods.get(&owner).cloned()
         {
             let matching_base: Vec<DefId> = methods
                 .into_iter()
@@ -793,20 +782,17 @@ impl FnChecker<'_> {
         // Bind receiver container type parameters
         match rec_ty {
             Ty::Array(elem) | Ty::Set(elem) => {
-                subst.insert(TypeParamId::new(0), (**elem).clone());
+                subst.insert(ELEMENT_PARAM, (**elem).clone());
             }
             Ty::Dict(k, v) => {
-                subst.insert(TypeParamId::new(0), (**k).clone());
-                subst.insert(TypeParamId::new(u32::MAX - 1), (**v).clone());
+                subst.insert(ELEMENT_PARAM, (**k).clone());
+                subst.insert(VALUE_PARAM, (**v).clone());
             }
-            Ty::Result { ok, err } => {
-                let res_info = &self.ctx.enums[&WellKnown::Result.def_id()];
-                subst.insert(res_info.generics[0].id, (**ok).clone());
-                subst.insert(res_info.generics[1].id, (**err).clone());
-            }
-            Ty::Optional(inner) => {
-                let opt_info = &self.ctx.enums[&WellKnown::Optional.def_id()];
-                subst.insert(opt_info.generics[0].id, (**inner).clone());
+            Ty::Result { .. } | Ty::Optional(_) => {
+                if let Some(def) = rec_ty.nominal_def() {
+                    let generics = self.ctx.nominal_generics(def);
+                    subst.extend(bind_generics(generics, &rec_ty.nominal_args()));
+                }
             }
             _ => {}
         }

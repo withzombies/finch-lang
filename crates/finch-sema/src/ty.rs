@@ -8,6 +8,85 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{DefId, TypeParamId, WellKnown};
 
+/// A type without a declaration whose methods the compiler registers. It is
+/// the key of [`SemaContext::builtin_methods`](crate::collect::SemaContext::builtin_methods).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BuiltinOwner {
+    Array,
+    Dict,
+    Set,
+    String,
+    /// Every integer width shares one set of methods.
+    Int,
+    Float64,
+    Optional,
+    Result,
+}
+
+impl BuiltinOwner {
+    pub const ALL: [Self; 8] = [
+        Self::Array,
+        Self::Dict,
+        Self::Set,
+        Self::String,
+        Self::Int,
+        Self::Float64,
+        Self::Optional,
+        Self::Result,
+    ];
+
+    /// The owner of the built-in methods of a receiver of type `ty`.
+    pub fn of(ty: &Ty) -> Option<Self> {
+        match ty {
+            Ty::Array(_) => Some(Self::Array),
+            Ty::Dict(..) => Some(Self::Dict),
+            Ty::Set(_) => Some(Self::Set),
+            Ty::String => Some(Self::String),
+            Ty::Int(_) => Some(Self::Int),
+            Ty::Float64 => Some(Self::Float64),
+            Ty::Optional(_) => Some(Self::Optional),
+            Ty::Result { .. } => Some(Self::Result),
+            _ => None,
+        }
+    }
+
+    /// The owner of the static built-in methods of a type named in source.
+    /// `Optional` and `Result` are declared enums and are not found by name.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "Array" => Some(Self::Array),
+            "Dictionary" | "Map" => Some(Self::Dict),
+            "Set" => Some(Self::Set),
+            "String" => Some(Self::String),
+            "Float64" => Some(Self::Float64),
+            _ => IntKind::from_name(name).map(|_| Self::Int),
+        }
+    }
+
+    /// The first part of a method's key in `stdlib/native-docs.tsv`.
+    /// A dictionary's rows start with `Dict.`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Dict => "Dict",
+            other => other.type_name(),
+        }
+    }
+
+    /// The name of the type in source and in the documentation.
+    pub const fn type_name(self) -> &'static str {
+        match self {
+            Self::Array => "Array",
+            Self::Dict => "Dictionary",
+            Self::Set => "Set",
+            Self::String => "String",
+            Self::Int => "Int",
+            Self::Float64 => "Float64",
+            Self::Optional => "Optional",
+            Self::Result => "Result",
+        }
+    }
+}
+
 /// Fixed-width integer type variants in Finch (`guide/src/basics.md#checked-vs-wrapping-arithmetic`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum IntKind {

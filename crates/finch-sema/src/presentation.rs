@@ -86,7 +86,7 @@ pub fn native_doc_key_for_def(ctx: &SemaContext, def_id: DefId) -> Option<String
                 .or_else(|| {
                     ctx.builtin_methods
                         .iter()
-                        .find_map(|(&bucket, ids)| ids.contains(&def_id).then_some(bucket))
+                        .find_map(|(owner, ids)| ids.contains(&def_id).then_some(owner.key()))
                 })
                 .or_else(|| ctx.modules.get(&def.module_id).map(|m| m.name.as_str()))?;
             Some(format!("{owner}.{}", def.name))

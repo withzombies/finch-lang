@@ -3,9 +3,10 @@
 //! declaration adds or reorders a parameter.
 
 use super::{
-    ConstValue, DefId, DefKind, ExitEffectSummary, ExitViolationKind, ExitViolationReason,
-    FuncKind, FuncSig, HirGenericParam, HirWherePredicate, IntKind, MaxInvocations, ModuleId,
-    PackageId, ParamSig, ParamSummary, SemaContext, Span, Ty, TypeParamId, Vis, WellKnown,
+    BuiltinOwner, ConstValue, DefId, DefKind, ExitEffectSummary, ExitViolationKind,
+    ExitViolationReason, FuncKind, FuncSig, HirGenericParam, HirWherePredicate, IntKind,
+    MaxInvocations, ModuleId, PackageId, ParamSig, ParamSummary, SemaContext, Span, Ty,
+    TypeParamId, Vis, WellKnown,
 };
 
 /// Registers callables of one owner. A row reads like a declaration, and
@@ -31,8 +32,8 @@ pub(super) enum Owner {
     Private(ModuleId),
     Method(WellKnown),
     Static(WellKnown),
-    Primitive(&'static str),
-    StaticPrimitive(&'static str),
+    Primitive(BuiltinOwner),
+    StaticPrimitive(BuiltinOwner),
     Requirement(WellKnown),
     StaticRequirement(WellKnown),
     DefaultMethod(WellKnown),
@@ -297,10 +298,16 @@ pub(super) fn projection(base: Ty, trait_id: WellKnown, name: &str) -> Ty {
     }
 }
 
+/// The element of an array or a set, and the key of a dictionary, in the
+/// signatures of their methods. Allocated parameters start at 1.
+pub(crate) const ELEMENT_PARAM: TypeParamId = TypeParamId::new(0);
+/// The value of a dictionary in the signatures of its methods.
+pub(crate) const VALUE_PARAM: TypeParamId = TypeParamId::new(u32::MAX - 1);
+
 /// A receiver's parameter that the checker binds before it uses a signature.
-pub(super) fn placeholder(id: u32, name: &str) -> HirGenericParam {
+pub(super) fn placeholder(id: TypeParamId, name: &str) -> HirGenericParam {
     HirGenericParam {
-        id: TypeParamId::new(id),
+        id,
         name: name.to_owned(),
         bounds: Vec::new(),
     }
@@ -319,7 +326,7 @@ impl SemaContext {
     /// The parameter of a generic opaque type, under its documented name.
     pub(super) fn opaque_parameter(&self, owner: WellKnown, name: &str) -> HirGenericParam {
         let id = self.opaques[&owner.def_id()].generics[0].id;
-        placeholder(id.raw(), name)
+        placeholder(id, name)
     }
 
     pub(super) fn register_builtin(&mut self, owner: Owner, decl: Builtin<'_>) {
@@ -460,7 +467,7 @@ mod tests {
 
     #[test]
     fn a_declaration_that_starts_a_task_states_what_may_cross() {
-        let item = placeholder(0, "T");
+        let item = placeholder(ELEMENT_PARAM, "T");
         assert_eq!(starts_task(&item).unchecked_crossing(), Some(item.ty()));
         let bounded = starts_task(&item).bound(item.ty(), WellKnown::Send);
         assert_eq!(bounded.unchecked_crossing(), None);
@@ -472,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_callback_on_a_child_task_counts_even_without_a_spawn_effect() {
-        let item = placeholder(0, "T");
+        let item = placeholder(ELEMENT_PARAM, "T");
         let call = |work: Parameter| {
             signature(
                 WellKnown::ServiceCallMethod.def_id(),
@@ -491,7 +498,10 @@ mod tests {
 
     #[test]
     fn an_associated_type_needs_its_own_bound_or_an_equal_type_with_one() {
-        let [a, b] = [placeholder(0, "A"), placeholder(1, "B")];
+        let [a, b] = [
+            placeholder(ELEMENT_PARAM, "A"),
+            placeholder(TypeParamId::new(1), "B"),
+        ];
         let item = |p: &HirGenericParam| projection(p.ty(), WellKnown::Cursor, "Item");
         let merge = || {
             signature(

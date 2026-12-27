@@ -13,8 +13,8 @@ use finch_syntax::ast::{
 
 use crate::assoc::WhereEnv;
 use crate::collect::{
-    ComputedPropInfo, FieldInfo, FuncSig, FunctionBodies, SemaContext, TypeParams, TypeScope,
-    generic_args, resolve_type_expr,
+    ComputedPropInfo, ELEMENT_PARAM, FieldInfo, FuncSig, FunctionBodies, SemaContext, TypeParams,
+    TypeScope, VALUE_PARAM, generic_args, resolve_type_expr,
 };
 use crate::definite_init::{check_function_definite_init, statement_diverges};
 use crate::exhaustiveness::{check_irrefutable_pattern, check_match_exhaustiveness};
@@ -38,7 +38,7 @@ use crate::traits::{
     TraitMethod, builtin_iterable_item, check_existential_object_safety, find_conformance,
     lookup_trait_method_on_ty, satisfies_trait,
 };
-use crate::ty::{IntKind, TupleFieldTy, Ty};
+use crate::ty::{BuiltinOwner, IntKind, TupleFieldTy, Ty};
 use crate::type_bounds::Unmet;
 use crate::visit::mutable::{visit_block, visit_expr};
 

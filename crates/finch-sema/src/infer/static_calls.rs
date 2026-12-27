@@ -12,14 +12,8 @@ impl FnChecker<'_> {
     ) -> Option<HirExpr> {
         // 1. Registered static methods on primitive/container types (`Set.from`, `Float64.fromBits`,
         //    `String.fromUtf8`, `String.fromUtf8Lossy`, `String.fromScalars`).
-        let bucket = match type_name {
-            "Dictionary" | "Map" => Some("Dict"),
-            "String" | "Float64" | "Set" | "Array" => Some(type_name),
-            _ if IntKind::from_name(type_name).is_some() => Some("Int"),
-            _ => None,
-        };
-        if let Some(key) = bucket
-            && let Some(methods) = self.ctx.builtin_methods.get(key).cloned()
+        if let Some(owner) = BuiltinOwner::named(type_name)
+            && let Some(methods) = self.ctx.builtin_methods.get(&owner).cloned()
         {
             let static_cands: Vec<DefId> = methods
                 .into_iter()
