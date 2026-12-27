@@ -494,3 +494,62 @@ func size(_ value: Int) -> Int {
         )]
     );
 }
+
+/// A contextual case leaves the bounds of its enum to the place that names
+/// the type: the annotation, or the call whose result the case completes.
+/// Each of those reports once, and the case adds nothing.
+#[test]
+fn a_contextual_case_leaves_bounds_to_its_context() {
+    const WRAP: &str = r#"
+struct NoHash { let n: Int }
+enum Wrap<T: Hashable> { case item(T) }
+func pick<A: Hashable>(_ body: () -> Wrap<A>) -> Wrap<A> { body() }
+func relay<T>(_ body: () -> T) -> T { body() }
+func maybe<T>(_ body: () -> T?) -> T? { body() }
+"#;
+    let found = |body: &str| -> Vec<(String, String)> {
+        reports(&format!("{WRAP}{body}"))
+            .into_iter()
+            .map(|(code, _, place, _)| (code, place))
+            .collect()
+    };
+    let pairs = |expected: &[(&str, &str)]| -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|(code, place)| (code.to_string(), place.to_string()))
+            .collect()
+    };
+    // The context gives the whole type.
+    assert_eq!(
+        found("func f(_ n: NoHash) { let w: Wrap<NoHash> = .item(n) }"),
+        pairs(&[("E0368", "w")])
+    );
+    // The context leaves the argument open: the call that fixes it reports.
+    assert_eq!(
+        found("func f(_ n: NoHash) { _ = pick { .item(n) } }"),
+        pairs(&[
+            ("E0368", "pick { .item(n) }"),
+            ("E0368", "pick { .item(n) }")
+        ])
+    );
+    assert_eq!(found("func f() { _ = pick { .item(1) } }"), pairs(&[]));
+    // A noncopyable payload in an open `Result` or optional.
+    assert_eq!(
+        found(
+            "func f() -> Result<Int, String> { let v = relay { .ok(Mutex(0)) }?\n return .ok(1) }"
+        ),
+        pairs(&[
+            ("E0440", "relay { .ok(Mutex(0)) }"),
+            ("E0442", "relay { .ok(Mutex(0)) }?"),
+            ("E0440", ".ok(Mutex(0))"),
+        ])
+    );
+    assert_eq!(
+        found("func f() { let v = maybe { .some(Mutex(0)) } }"),
+        pairs(&[
+            ("E0440", "maybe { .some(Mutex(0)) }"),
+            ("E0441", "maybe { .some(Mutex(0)) }"),
+            ("E0440", ".some(Mutex(0))"),
+        ])
+    );
+}

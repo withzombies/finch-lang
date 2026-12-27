@@ -229,7 +229,7 @@ impl FnChecker<'_> {
     }
 
     /// `.case(...)` infers the type arguments that the context leaves open
-    /// from its payload, as the qualified form does.
+    /// from its payload, as the qualified form does. It reports no bound.
     pub(super) fn check_contextual_enum_call(
         &mut self,
         member: &ast::Ident,
@@ -254,18 +254,9 @@ impl FnChecker<'_> {
         };
         let mapping = self.match_enum_arguments(case, args, span);
         let subst = bind_generics(&info.generics, &types);
-        let value = self.enum_arguments(&info, case, subst, args, &mapping, span);
-        // A type that the context gave whole was checked where it was written.
-        let inferred = value.ty.nominal_args();
-        let open = info
-            .generics
-            .iter()
-            .zip(&inferred)
-            .zip(&types)
-            .filter_map(|(binding, given)| given.contains_infer().then_some(binding));
-        self.ctx
-            .check_type_arguments(&info.name, open, &self.where_env, span, self.bag);
-        value
+        // The context names the type, so the context checks its bounds: the
+        // annotation, or the call whose result this case completes.
+        self.enum_arguments(&info, case, subst, args, &mapping, span)
     }
 
     /// Constructor and static lookups use the declared owner, but keep
