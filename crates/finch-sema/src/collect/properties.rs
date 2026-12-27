@@ -1,8 +1,16 @@
 //! A trait can require a property. A type that has one of that name satisfies
 //! it, whether the property is stored, computed or native.
 
-use super::*;
+use std::borrow::Cow;
+
+use finch_diagnostics::Span;
+use finch_syntax::ast::{self, Block, Expr};
+
+use super::{FuncSig, FunctionBodies, SemaContext};
+use crate::hir::{FuncKind, Vis};
+use crate::ids::DefId;
 use crate::infer::properties::own_property;
+use crate::ty::Ty;
 
 /// Gives each implementation in `parts` the properties that its trait declares
 /// and its type already has, as if the block said `var count: Int { self.count }`.

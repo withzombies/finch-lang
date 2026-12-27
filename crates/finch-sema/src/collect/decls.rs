@@ -1,6 +1,26 @@
 //! Top-level declaration collection for types, traits, functions, `impl`s, and constants.
 
-use super::*;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
+
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
+use finch_syntax::ast::{
+    self, Block, EnumDecl, Expr, FuncDecl, ImplDecl, ImplItem, InitDecl, ModuleLetDecl, Param,
+    TraitDecl, TypeAliasDecl, TypeDecl, TypeDeclKind,
+};
+
+use super::type_resolve::{
+    TypeParams, TypeScope, refuse_builtin_name, resolve_generic_params, resolve_trait_path,
+    resolve_type_expr, resolve_where_clause,
+};
+use super::{
+    ComputedPropInfo, ConstantOwner, DefKind, EnumCaseInfo, EnumInfo, FieldInfo, FuncSig,
+    FunctionBodies, ImplInfo, ModuleLetInfo, ParamSig, RecordInfo, SemaContext, TraitInfo,
+    TypeAliasInfo, blocks, properties, record_ty, to_vis,
+};
+use crate::hir::{FuncKind, HirGenericParam, PayloadDefault, Vis};
+use crate::ids::{DefId, ModuleId, PackageId, WellKnown};
+use crate::ty::Ty;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn register_type_stub(

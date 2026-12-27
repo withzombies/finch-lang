@@ -2,7 +2,13 @@
 //! It is divided into one implementation for each trait, so that every later
 //! pass sees what separate blocks would give.
 
-use super::*;
+use std::collections::BTreeMap;
+
+use finch_diagnostics::{Diagnostic, DiagnosticBag};
+
+use super::{FuncSig, SemaContext};
+use crate::hir::Vis;
+use crate::ids::{DefId, WellKnown};
 
 /// Moves each method that a supertrait declares into an implementation of that
 /// supertrait, with the parameters and conditions of the block. A method that

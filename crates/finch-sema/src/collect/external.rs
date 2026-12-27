@@ -1,6 +1,24 @@
 //! External module seeding (`.meta` summaries and Rust FFI bindings).
 
-use super::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use finch_diagnostics::Span;
+use finch_syntax::ast::{self, Expr, TypeDeclKind};
+
+use super::decls::generic_args;
+use super::{
+    ConstantOwner, DefKind, EnumCaseInfo, EnumInfo, FieldInfo, FuncSig, ImplInfo, ModuleLetInfo,
+    ModuleScope, OpaqueInfo, ParamSig, RecordInfo, SemaContext, TraitInfo, TypeAliasInfo,
+    record_ty,
+};
+use crate::hir::{
+    ConstValue, ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind,
+    HirConformance, HirGenericParam, HirWherePredicate, ParamSummary, PayloadDefault, TypeFacts,
+    Vis,
+};
+use crate::ids::{DefId, ModuleId, PackageId, TypeParamId, WellKnown};
+use crate::module_loader::{ExternalModuleSummary, ExternalOrigin};
+use crate::ty::Ty;
 
 impl SemaContext {
     pub(super) fn seed_external_module(
@@ -977,11 +995,14 @@ impl SemaContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::CallableKey;
     use crate::meta::{
         COMPILER_VERSION, META_FORMAT_VERSION, MetaFuncEntry, MetaIdentity, MetaParamEntry,
         MetaTypeEntry, MetaTypeKind, ModuleSummary,
     };
     use crate::module_loader::{PackageInput, load_package};
+    use crate::ty::TupleFieldTy;
+    use finch_diagnostics::DiagnosticBag;
 
     /// Ids no context holds, so that each one needs an answer from the remap.
     const FOREIGN: u32 = 4_000_000_000;

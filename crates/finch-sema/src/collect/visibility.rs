@@ -1,6 +1,11 @@
 //! Visibility leak checks across public declarations.
 
-use super::*;
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+
+use super::SemaContext;
+use crate::hir::{FuncKind, Vis};
+use crate::ids::{DefId, ModuleId, WellKnown};
+use crate::ty::Ty;
 
 /// Whether the program declares `def_id` and other modules can name it. The
 /// standard library and other packages are checked where they are built.

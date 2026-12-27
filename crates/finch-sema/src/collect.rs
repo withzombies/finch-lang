@@ -6,24 +6,24 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
-use finch_syntax::ast::{
-    self, Block, DeclKind, EnumDecl, Expr, FuncDecl, GenericParam, ImplDecl, ImplItem, InitDecl,
-    ModuleLetDecl, Param, Path, TraitDecl, TypeAliasDecl, TypeDecl, TypeDeclKind, TypeExpr,
-    TypeKind, WhereClause, WherePredicate,
-};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_syntax::ast::{self, Block, DeclKind, Expr, Path, TypeDeclKind};
 
-use crate::hints;
 use crate::hir::{
     ConstValue, ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind,
     HirConformance, HirEnum, HirGenericParam, HirWherePredicate, Implicit, MaxInvocations,
-    Memberwise, ParamSummary, PayloadDefault, SemaMetrics, TypeFacts, Vis,
+    Memberwise, ParamSummary, SemaMetrics, TypeFacts, Vis,
 };
 use crate::ids::{CallableKey, DefId, DefIdGen, ModuleId, PackageId, TypeParamId, WellKnown};
-use crate::module_loader::{
-    ExternalModuleSummary, ExternalOrigin, ExternalUnselectedHint, LoadedPackage,
+use crate::module_loader::{ExternalUnselectedHint, LoadedPackage};
+use crate::ty::{BuiltinOwner, IntKind, Ty};
+use builtin::{
+    Owner, arg, bytes, declare, duration, func, handle, in_flight, io_result, labeled, limit,
+    named, placeholder, plain_enum, projection, scope, signature, stream,
 };
-use crate::ty::{BuiltinOwner, IntKind, TupleFieldTy, Ty};
+use decls::*;
+use memberwise::*;
+use visibility::check_visibility_leaks;
 
 mod aliases;
 mod blocks;
@@ -40,10 +40,6 @@ mod values;
 pub use test_files::ModuleNames;
 
 pub(crate) use builtin::{ELEMENT_PARAM, VALUE_PARAM};
-use builtin::{
-    Owner, arg, bytes, declare, duration, func, handle, in_flight, io_result, labeled, limit,
-    named, placeholder, plain_enum, projection, scope, signature, stream,
-};
 
 /// Classification of a collected declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1428,15 +1424,12 @@ mod type_resolve;
 mod visibility;
 
 pub(crate) use decls::generic_args;
-use decls::*;
-use memberwise::*;
 pub(crate) use type_resolve::*;
 pub use type_resolve::{
     TypeLookup, instantiate_nominal, resolve_generic_params, resolve_trait_path,
     resolve_type_path_def,
 };
 pub(crate) use visibility::check_ty_not_private;
-use visibility::check_visibility_leaks;
 
 /// Converts AST visibility to semantic [`Vis`].
 pub fn to_vis(v: ast::Visibility) -> Vis {

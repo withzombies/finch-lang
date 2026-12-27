@@ -1,8 +1,18 @@
 //! Type expression, path, generic parameter, and `where`-clause resolution.
 
-use super::*;
-use crate::hir::bind_generics;
-use crate::ty::{BuiltinType, TypeNames};
+use std::collections::HashMap;
+
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
+use finch_syntax::ast::{
+    self, GenericParam, Path, TypeExpr, TypeKind, WhereClause, WherePredicate,
+};
+
+use super::test_files::ModuleNames;
+use super::{DefKind, SemaContext};
+use crate::hints;
+use crate::hir::{HirGenericParam, HirWherePredicate, bind_generics};
+use crate::ids::{DefId, ModuleId, TypeParamId, WellKnown};
+use crate::ty::{BuiltinType, TupleFieldTy, Ty, TypeNames};
 
 /// Generic parameters that a declaration can name, with their inline bounds.
 #[derive(Debug, Default, Clone)]

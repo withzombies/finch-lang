@@ -1,7 +1,13 @@
 //! Synthesized memberwise `init` and `copy` operations for structs and classes.
 
-use super::*;
+use finch_diagnostics::Span;
+use finch_syntax::ast::TypeDeclKind;
+
+use super::{DefKind, FieldInfo, FuncSig, ParamSig, SemaContext};
 use crate::derive::declared;
+use crate::hir::{ConstValue, FuncKind, Memberwise, Vis};
+use crate::ids::{DefId, ModuleId, PackageId};
+use crate::ty::Ty;
 
 /// Computes the generated memberwise `init` and `copy` of structs and the
 /// module-private memberwise `init` of classes and actors, following
@@ -93,7 +99,10 @@ impl Synthesized<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collect::collect_package;
     use crate::module_loader::{PackageInput, load_package};
+    use finch_diagnostics::DiagnosticBag;
+    use std::collections::BTreeMap;
 
     /// The tables of records have no fixed order. The ids must not depend on it.
     #[test]
