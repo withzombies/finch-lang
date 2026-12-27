@@ -5,14 +5,14 @@
 use finch_abi::prelude_cases::OrderingCase;
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::{Ty, WellKnown};
+use finch_sema::{IntKind, Ty, WellKnown};
 
 use super::LowerCtx;
 use super::floats;
 use super::fn_lower::FnLowerer;
-use super::types::OPT_SOME_TAG;
+use super::types::{OPT_SOME_TAG, int_const};
 use crate::builder::MirBuilder;
-use crate::ir::{BinaryOp, BlockId, LocalId, MirConst, MirType, Operand, Place};
+use crate::ir::{BinaryOp, BlockId, LocalId, MirType, Operand, Place};
 
 const ORDER_LESS_TAG: u32 = OrderingCase::Less.tag();
 const ORDER_EQUAL_TAG: u32 = OrderingCase::Equal.tag();
@@ -174,14 +174,7 @@ impl FnLowerer<'_, '_> {
 /// The two numbers whose order is that of the bytes of two strings.
 fn string_order(b: &mut MirBuilder, lhs: Operand, rhs: Operand, span: Span) -> (Operand, Operand) {
     let order = b.runtime_value(symbols::RT_STRING_CMP, vec![lhs, rhs], MirType::i32(), span);
-    (
-        Operand::copy_local(order),
-        Operand::Const(MirConst::Int {
-            value: 0,
-            bits: 32,
-            signed: true,
-        }),
-    )
+    (Operand::copy_local(order), int_const(IntKind::Int32, 0))
 }
 
 fn order_scalars(b: &mut MirBuilder, left: Operand, right: Operand, exits: Exits, span: Span) {

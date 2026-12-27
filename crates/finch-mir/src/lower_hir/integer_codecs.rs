@@ -11,10 +11,33 @@ use super::LowerCtx;
 use super::codec_methods::call;
 use super::numeric::checked_integer_bits;
 use super::types::RES_OK_TAG;
+use super::value_codecs::is_handle;
 use crate::builder::MirBuilder;
 use crate::ir::{EnumId, LocalId, MirCallee, MirType, Operand};
 
 impl LowerCtx<'_> {
+    /// The word a writer or reader exchanges for an integer of `kind`, and
+    /// the function that does it. Only the runtime's own handle has an
+    /// `unsigned` entry. Every other format goes through its `integer`.
+    fn integer_callee(
+        &mut self,
+        (handle, method): (WellKnown, WellKnown),
+        unsigned: &'static str,
+        kind: IntKind,
+        format: &Ty,
+        span: Span,
+    ) -> Option<(IntKind, MirCallee)> {
+        if is_handle(format, handle) && !kind.is_signed() {
+            return Some((IntKind::UInt, MirCallee::runtime(unsigned)));
+        }
+        let found = self.resolve_trait_method_func(handle.def_id(), method.def_id(), format, &[]);
+        let Some(id) = found else {
+            self.emit_internal_error(format!("missing {handle:?}.integer implementation"), span);
+            return None;
+        };
+        Some((IntKind::Int, MirCallee::Direct(id)))
+    }
+
     pub(super) fn emit_integer_encode(
         &mut self,
         b: &mut MirBuilder,
@@ -22,24 +45,10 @@ impl LowerCtx<'_> {
         enc_ty: &Ty,
         span: Span,
     ) {
-        let runtime =
-            matches!(enc_ty, Ty::Opaque { def, .. } if *def == WellKnown::Encoder.def_id());
-        let (word, callee) = if runtime && !kind.is_signed() {
-            (
-                IntKind::UInt,
-                MirCallee::runtime(symbols::RT_CODEC_ENC_UNSIGNED),
-            )
-        } else {
-            let Some(id) = self.resolve_trait_method_func(
-                WellKnown::Encoder.def_id(),
-                WellKnown::EncoderIntegerMethod.def_id(),
-                enc_ty,
-                &[],
-            ) else {
-                self.emit_internal_error("missing Encoder.integer implementation", span);
-                return;
-            };
-            (IntKind::Int, MirCallee::Direct(id))
+        let method = (WellKnown::Encoder, WellKnown::EncoderIntegerMethod);
+        let unsigned = symbols::RT_CODEC_ENC_UNSIGNED;
+        let Some((word, callee)) = self.integer_callee(method, unsigned, kind, enc_ty, span) else {
+            return;
         };
         let (value, failure) =
             checked_integer_bits(b, Operand::copy_local(LocalId::new(1)), kind, word, span);
@@ -66,24 +75,10 @@ impl LowerCtx<'_> {
         result: EnumId,
         span: Span,
     ) {
-        let runtime =
-            matches!(dec_ty, Ty::Opaque { def, .. } if *def == WellKnown::Decoder.def_id());
-        let (word, callee) = if runtime && !kind.is_signed() {
-            (
-                IntKind::UInt,
-                MirCallee::runtime(symbols::RT_CODEC_DEC_UNSIGNED),
-            )
-        } else {
-            let Some(id) = self.resolve_trait_method_func(
-                WellKnown::Decoder.def_id(),
-                WellKnown::DecoderIntegerMethod.def_id(),
-                dec_ty,
-                &[],
-            ) else {
-                self.emit_internal_error("missing Decoder.integer implementation", span);
-                return;
-            };
-            (IntKind::Int, MirCallee::Direct(id))
+        let method = (WellKnown::Decoder, WellKnown::DecoderIntegerMethod);
+        let unsigned = symbols::RT_CODEC_DEC_UNSIGNED;
+        let Some((word, callee)) = self.integer_callee(method, unsigned, kind, dec_ty, span) else {
+            return;
         };
         let args = vec![Operand::copy_local(LocalId::new(1))];
         if kind == word {

@@ -82,12 +82,13 @@ impl LowerCtx<'_> {
         self.codec_error(b, EncodeErrorCase::Failed, detail, span);
     }
 
-    /// Return `.err` of a case of `EncodeError` or `DecodeError`.
+    /// Return `.err` of a case of `EncodeError` or `DecodeError`, with the
+    /// detail of a case that carries one.
     pub(super) fn codec_error(
         &mut self,
         b: &mut MirBuilder,
         case: impl PreludeCase,
-        detail: Operand,
+        detail: impl Into<Option<Operand>>,
         span: Span,
     ) {
         let MirType::Enum(result) = b.func().return_ty else {
@@ -95,7 +96,8 @@ impl LowerCtx<'_> {
             return;
         };
         let error = self.prelude_case(case);
-        b.return_nested((result, RES_ERR_TAG), error, vec![detail], span);
+        let detail = detail.into().into_iter().collect();
+        b.return_nested((result, RES_ERR_TAG), error, detail, span);
     }
 
     /// `required<T>(name)` calls `field<T>(name)?` once. Only `.missing`

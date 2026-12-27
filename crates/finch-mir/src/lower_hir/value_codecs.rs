@@ -18,7 +18,7 @@ fn error_ty(error: WellKnown) -> Ty {
     Ty::well_known_enum(error, vec![])
 }
 
-fn is_handle(ty: &Ty, handle: WellKnown) -> bool {
+pub(super) fn is_handle(ty: &Ty, handle: WellKnown) -> bool {
     matches!(ty, Ty::Opaque { def, .. } if *def == handle.def_id())
 }
 
@@ -201,9 +201,7 @@ impl LowerCtx<'_> {
         if let Ty::Optional(leaf) = some {
             let (ambiguous, present) = b.branch_on_tag(value, OPT_NONE_TAG, span);
             b.switch_to_block(ambiguous);
-            let result = self.ensure_result_enum(&Ty::Void, &error_ty(WellKnown::EncodeError));
-            let error = self.prelude_case(EncodeErrorCase::AmbiguousNull);
-            b.return_nested((result, RES_ERR_TAG), error, Vec::new(), span);
+            self.codec_error(b, EncodeErrorCase::AmbiguousNull, None, span);
             b.switch_to_block(present);
             let inner = Operand::payload(value, OPT_SOME_TAG);
             value = b.save(inner, self.lower_ty(leaf), span);
@@ -305,7 +303,7 @@ impl LowerCtx<'_> {
         let child = b.runtime_value(child, position, self.lower_ty(decoder_ty), span);
         let value = self.decode_child(b, child, element, result, span);
         let value = b.save(value, self.lower_ty(element), span);
-        args.extend([Operand::move_local(value), Operand::NULL]);
+        args.push(Operand::move_local(value));
         let next = b.runtime_value(insert, args, out_ty, span);
         b.set(out, Operand::move_local(next), span);
         b.advance(&scan, span);
@@ -323,6 +321,7 @@ impl LowerCtx<'_> {
         span: Span,
     ) {
         use WellKnown::*;
+        let def = method;
         let method = WellKnown::from_def_id(method);
         let symbol = match (method, type_args) {
             (Some(EncoderBeginRecordMethod), _) => RT_CODEC_ENC_BEGIN_RECORD,
@@ -340,11 +339,11 @@ impl LowerCtx<'_> {
             (Some(RecordDecoderKeysMethod), _) => RT_CODEC_REC_KEYS,
             (Some(EncoderFieldMethod), [ty]) => return self.encode_field(b, ty, span),
             (Some(DecoderOptionalMethod), [ty]) => return self.decode_optional(b, ty, span),
-            (Some(RecordDecoderRequiredMethod), [ty]) => {
-                return self.decode_field(b, ty, true, span);
-            }
-            (Some(RecordDecoderFieldMethod), [ty]) => {
-                return self.decode_field(b, ty, false, span);
+            (Some(RecordDecoderFieldMethod), [ty]) => return self.decode_field(b, ty, span),
+            // The runtime's record reads a required field as any reader does.
+            (Some(RecordDecoderRequiredMethod), [_]) => {
+                let reader = Ty::well_known_opaque(RecordDecoder, vec![]);
+                return self.emit_codec_default(b, &reader, def, type_args, span);
             }
             _ => {
                 self.emit_internal_error(format!("no runtime codec method {method:?}"), span);
@@ -392,13 +391,13 @@ impl LowerCtx<'_> {
         b.return_nested(ok, (optional, OPT_SOME_TAG), vec![value], span);
     }
 
-    /// `required<T>(name)` or `field<T>(name)` of a record.
-    fn decode_field(&mut self, b: &mut MirBuilder, ty: &Ty, required: bool, span: Span) {
+    /// `field<T>(name)` of a record.
+    fn decode_field(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
         let [record, name] = [1, 2].map(|arg| Operand::copy_local(LocalId::new(arg)));
         let decoder_ty = Ty::well_known_opaque(WellKnown::Decoder, vec![]);
         let child = b.runtime_value(
             RT_CODEC_REC_FIELD_DECODER,
-            vec![record, name.clone()],
+            vec![record, name],
             self.lower_ty(&decoder_ty),
             span,
         );
@@ -409,15 +408,6 @@ impl LowerCtx<'_> {
             span,
         );
         let (absent, present) = b.fork(absent, span);
-        if required {
-            b.switch_to_block(absent);
-            self.codec_error(b, DecodeErrorCase::MissingKey, name, span);
-            b.switch_to_block(present);
-            let result = self.ensure_result_enum(ty, &error_ty(WellKnown::DecodeError));
-            let value = self.decode_child(b, child, ty, result, span);
-            b.return_variant(result, RES_OK_TAG, vec![value], span);
-            return;
-        }
         let field_ty = Ty::well_known_enum(WellKnown::Field, vec![ty.clone()]);
         let field = self.ensure_enum(WellKnown::Field.def_id(), std::slice::from_ref(ty));
         let result = self.ensure_result_enum(&field_ty, &error_ty(WellKnown::DecodeError));

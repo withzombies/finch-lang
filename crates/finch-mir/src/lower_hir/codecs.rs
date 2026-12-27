@@ -204,9 +204,12 @@ impl FnLowerer<'_, '_> {
         self.b.switch_to_block(ready);
 
         let handle_ty = self.ctx.lower_ty(&reader);
-        let handle = self
-            .b
-            .save_as("root_dec", payload(parsed, RES_OK_TAG), handle_ty, span);
+        let handle = self.b.save_as(
+            "root_dec",
+            Operand::payload(parsed, RES_OK_TAG),
+            handle_ty,
+            span,
+        );
 
         let error = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
         let result = self.ctx.ensure_result_enum(target, &error);
@@ -237,7 +240,7 @@ impl FnLowerer<'_, '_> {
         self.b.branch(ignore_unknown, accept, strict, span);
         self.b.switch_to_block(accept);
         self.free_codec_handle(FREE_DECODER, handle, span);
-        self.finish_json(out, RES_OK_TAG, payload(decoded, RES_OK_TAG), span);
+        self.finish_json(out, RES_OK_TAG, Operand::payload(decoded, RES_OK_TAG), span);
         self.b.switch_to_block(strict);
         let check_ty = self.ctx.ensure_result_enum(&Ty::Void, &err);
         let checked = self.b.runtime_value(
@@ -262,7 +265,7 @@ impl FnLowerer<'_, '_> {
         self.b.goto(out.join, span);
         self.b.switch_to_block(known);
         self.free_codec_handle(FREE_DECODER, handle, span);
-        self.finish_json(out, RES_OK_TAG, payload(decoded, RES_OK_TAG), span);
+        self.finish_json(out, RES_OK_TAG, Operand::payload(decoded, RES_OK_TAG), span);
         self.b.switch_to_block(out.join);
         Operand::move_local(out.slot)
     }
@@ -304,7 +307,7 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) {
         let (id, tag) = self.ctx.prelude_case(case);
-        let error = payload(result, RES_ERR_TAG);
+        let error = Operand::payload(result, RES_ERR_TAG);
         let error = self.b.save(error, MirType::Enum(id), span);
         let (found, other) = self.b.branch_on_tag(error, tag, span);
         self.b.switch_to_block(found);
@@ -334,9 +337,11 @@ impl FnLowerer<'_, '_> {
             self.emit_internal_error("incompatible JSON error variants", span);
             return Operand::const_void();
         };
-        let error = self
-            .b
-            .save(payload(result, RES_ERR_TAG), MirType::Enum(src_id), span);
+        let error = self.b.save(
+            Operand::payload(result, RES_ERR_TAG),
+            MirType::Enum(src_id),
+            span,
+        );
         let discr = Operand::move_local(self.b.tag(error, span));
         let mapped = self.b.new_temp(MirType::Enum(dst_id), None, span);
         let tags = cases.iter().map(|(src_tag, ..)| *src_tag);
@@ -403,8 +408,4 @@ impl JsonCase for DecodeErrorCase {
             Self::InvalidValue => JsonErrorCase::InvalidValue,
         }
     }
-}
-
-fn payload(result: LocalId, tag: u32) -> Operand {
-    Operand::payload(result, tag)
 }

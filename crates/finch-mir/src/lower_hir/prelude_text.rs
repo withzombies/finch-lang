@@ -79,8 +79,7 @@ impl LowerCtx<'_> {
     pub(super) fn emit_error_description(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
         let error = ty.nominal_def().and_then(WellKnown::from_def_id);
         let value = Place::local(LocalId::new(1));
-        let tag = b.new_temp(MirType::i64(), None, span);
-        b.assign(tag, Rvalue::Discriminant(value.clone()), span);
+        let tag = b.tag(value.clone(), span);
         let out = b.new_local(MirType::String, true, Some("text".into()), span);
         for arm in self.case_arms(b, ty, tag, span) {
             b.switch_to_block(arm.block);
