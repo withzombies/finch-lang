@@ -564,6 +564,12 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   `#require(rows.count == 2)` before you read `rows[1]`. A helper that finds
   nothing calls `testing.fail("why")`. Never write
   `guard let row = ... else { #expect(false); return }`.
+- Wait for another task with `let ready = sync.Gate()`, `ready.open()` and
+  `#require(ready.wait(within: time.Duration.seconds(10)))`. Only if nothing can
+  tell you, ask again with `#require(testing.eventually { fs.exists(path) })`.
+  Never write `while !done { tasks.yieldNow() }`.
+- A value with a `Drop`, such as `tempfile.TempDir`, cleans up on its own, also after
+  `#require`. For cleanup that has to wait: `testing.afterwards { ... }`.
 - A test that needs a server or a tool calls `testing.skip("set BIRDS_PORT")`
   where it is missing, and never returns silently. `--deny-skips` refuses that.
 - Each case runs in a process of its own, several at a time, with a `TMPDIR` of
@@ -575,10 +581,10 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   there.
 - A helper may hold the checks. A failure shows how the test called it.
 - For files, use `tempfile.withTempDir { dir in ... }`.
-- For a server, bind port 0, read `localPort()`, talk to it and wrap the
-  exchange in `tasks.withTimeout`. Never sleep to wait for readiness.
-- For an HTTP client, use `http.mockClient`. For a route, call
-  `router.handle(request)` without a socket.
+- For a route, call `router.handle(request)` without a socket. For a real connection,
+  use `http.withServer(router) { address in http.get(address + "/") }`. Another kind of
+  server binds port 0. Read `localPort()`, and never sleep to wait for readiness.
+- For an HTTP client, use `http.mockClient`.
 
 ## Read next
 

@@ -279,7 +279,7 @@ codecs are separate from connection negotiation.
 | `HttpTransport: Send` | Pluggable transport trait implemented by `NativeHttpTransport` (`libcurl` HTTPS/H1.1/H2/H3), `GreenHttp1Transport` (pure-Finch H1.1 with chunked transfer, automatic `compress.gunzip`, redirects, SOCKS5 & HTTP `CONNECT` proxies), and `MockHttpTransport`. |
 | `Client<T>` & top-level helpers | `defaultClient()`, `resilientClient(...)`, `bearerClient(token:...)`, `mockClient(...)`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
 | Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withDefaultHeader(_:from:)`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
-| Server | `Router`, `HttpHandler`, `Intake`, `Answer`, [`BodyWriter`](#sending-a-reply-in-pieces), [`EventWriter`](#sending-events-as-they-happen), `Refusal`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
+| Server | `Router`, `HttpHandler`, `Intake`, `Answer`, [`BodyWriter`](#sending-a-reply-in-pieces), [`EventWriter`](#sending-events-as-they-happen), `Refusal`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)`, `withServer` for the time of a block and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
 | Files as replies | [`Answer.file`](#sending-a-file) with ranges and `ETag`. |
 | Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
 | Files | `uploadFile`, `MultipartForm`, `UploadRequest`, `UploadProgress`, `UploadTransport` and `download`. |
@@ -1328,6 +1328,32 @@ have `grace` to finish, by default 5 seconds. The server then cancels
 remaining work and waits for all its tasks. A handler that waits for a request
 of its own stops too. An unexpected listener failure
 reaches the caller after cleanup. A server can start only once.
+
+`http.withServer` does all of this for the time of a block, for example in a test. It
+picks a free port and gives the address to the block:
+
+```finch
+import http
+
+func router() -> Result<http.Router, http.HttpError> {
+    http.Router.builder().get("/health") { _ in http.Response.ok("ready") }.build()
+}
+
+@Test
+func isHealthy() {
+    let reply = http.withServer(#require(router())) { address in
+        http.get(address + "/health")
+    }
+    #expect(#require(#require(reply)).status == 200)
+}
+```
+
+The outer `Result` tells whether the server ran, and the inner one is the value of the
+block. The server stops when the block ends, also after `#require` or a cancellation.
+For other limits or HTTPS pass a server of your own, as in
+`http.withServer(router, on: server) { address in ... }`. The address then begins with
+`https` if the server has a certificate. Many tests need no server at all:
+`router.handle(request)` answers without a connection.
 
 A client has `readTimeout` to send its headers, by default 30 seconds. With
 HTTPS, the handshake has to fit in as well. This limit does not apply to the

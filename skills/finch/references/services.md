@@ -52,6 +52,12 @@ func countsVisits() {
     let router = #require(routes())
     #expect(router.handle(http.Request.post("/visits/home")).status == 200)
 }
+
+@Test
+func answersOverAConnection() {
+    let reply = http.withServer(#require(routes())) { address in http.get(address + "/health") }
+    #expect(#require(#require(reply)).status == 200)
+}
 ```
 
 - In a real program, stop on a signal with

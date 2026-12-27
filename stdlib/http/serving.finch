@@ -1,0 +1,38 @@
+// Run a server for the time of a block, for example to test a handler over a real
+// connection.
+//
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let router = http.Router.builder().get("/bird") { _ in http.Response.ok("wren") }.build()?
+//     let page = http.withServer(router) { address in http.get(address + "/bird") }?
+//     precondition(page.map { reply in reply.body.count } == .ok(4))
+//     return .ok(())
+// }
+// ```
+
+/// Serve `handler` on a free port of this machine while `body` runs. The argument of
+/// `body` is the address, such as `http://127.0.0.1:49152`, without a slash at the end.
+///
+/// The server answers from the first line of `body`, so nothing has to wait for it. It
+/// stops when `body` returns or is cancelled. Requests that are still running get the
+/// grace period of the server to finish. Returns the value of `body`, or the error of a
+/// server that could not start or ended by itself.
+///
+/// For other limits, HTTPS or a fixed port, bind a `Server` and pass it as `on:`.
+pub func withServer<H: HttpHandler, T>(_ handler: H, _ body: (String) -> T) -> Result<T, HttpError> {
+    withServer(handler, on: Server.bind("127.0.0.1:0", maxInFlight: 64)?, body)
+}
+
+/// Serve `handler` on `server` while `body` runs, and close it afterwards. The address
+/// begins with `https` if the server has an identity, and it is that of this machine.
+pub func withServer<H: HttpHandler, T>(
+    _ handler: H, on server: Server, _ body: (String) -> T
+) -> Result<T, HttpError> {
+    let scheme = if server.identity.isSome { "https" } else { "http" }
+    let stop = tasks.Cancellation()
+    par let running = server.serve(handler, until: stop)
+    let value = scoped { body(f"{scheme}://127.0.0.1:{server.localPort()}") } onExit: { stop.cancel() }
+    running?
+    return .ok(value)
+}

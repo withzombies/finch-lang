@@ -437,15 +437,10 @@ func runMicroserviceShowcase() -> Result<Void, IOError> {
     let router = telemetryRoutes(store).mapError { e in IOError.other(e.description()) }?
     let server = Server.bind("127.0.0.1:0", maxInFlight: 4)
         .mapError { e in IOError.other(e.description()) }?
-    let stop = tasks.Cancellation()
-    // serve owns the listener. Signal it even if a client failed, then
-    // wait for its handlers to finish before inspecting the store.
-    let port = server.localPort()
-    assert(port > 0)
-    par let serving = server.serve(router, until: stop)
-    let clients = runAllClients(port: port)
-    stop.cancel()
-    serving.mapError { e in IOError.other(e.description()) }?
+    // The server stops when the block ends, also if a client failed. Its handlers have
+    // then finished, so the store is complete.
+    let clients = http.withServer(router, on: server) { _ in runAllClients(port: server.localPort()) }
+        .mapError { e in IOError.other(e.description()) }?
     let report = clients?
     let handled = store.totalRequests.read()
     let stats = report.stats

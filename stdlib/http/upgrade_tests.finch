@@ -56,14 +56,11 @@ func upgradeExchange(_ port: Int, _ first: String, then second: String = "") -> 
 }
 
 func withUpgradeServer<H: HttpHandler>(_ handler: H, _ body: (Int) -> [String]) -> [String] {
-    guard let server = Server.bind("127.0.0.1:0", maxInFlight: 4).ok() else { return [] }
-    let stop = tasks.Cancellation()
-    let port = server.localPort()
-    par let serving = server.serve(handler, until: stop)
-    let replies = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<[String], Never> in .ok(body(port)) }
-    stop.cancel()
-    if serving.isErr { return [] }
-    return replies.unwrapOr([])
+    let server = #require(Server.bind("127.0.0.1:0", maxInFlight: 4))
+    let replies = withServer(handler, on: server) { _ in
+        tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<[String], Never> in .ok(body(server.localPort())) }
+    }
+    return #require(#require(replies))
 }
 
 @Test

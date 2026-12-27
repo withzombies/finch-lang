@@ -1,0 +1,56 @@
+import sync
+
+func birdRouter() -> Router {
+    #require(Router.builder()
+        .get("/bird") { _ in Response.ok("wren") }
+        .get("/slow") { _ in tasks.sleep(time.Duration.minutes(1)); return Response.ok("late") }
+        .build())
+}
+
+@Test
+func aServerAnswersWhileTheBlockRuns() {
+    let port = Mutex("")
+    let page = withServer(birdRouter()) { address in
+        _ = port.update { _ in address }
+        return #require(get(address + "/bird"))
+    }
+    #expect(#require(page).text() == .ok("wren"))
+    #expect(get(port.read() + "/bird").isErr)
+}
+
+@Test
+func manyTasksCanAskTheSameServer() {
+    let answered = Atomic(0)
+    #require(withServer(birdRouter()) { address in
+        withScope { scope in
+            for _ in 0..<64 { scope.spawn { if get(address + "/bird").isOk { _ = answered.add(1) } } }
+        }
+    })
+    #expect(answered.read() == 64)
+}
+
+@Test
+func aServerThatRanBeforeIsAnError() {
+    let server = #require(Server.bind("127.0.0.1:0", maxInFlight: 2, grace: time.Duration.zero()))
+    #expect(withServer(birdRouter(), on: server) { _ in 1 } == .ok(1))
+    #expect(withServer(birdRouter(), on: server) { _ in 2 }.isErr)
+}
+
+// The block is cancelled while a handler works. Both end, and the port is closed.
+@Test
+func aCancelledBlockStopsTheServer() {
+    let server = #require(Server.bind("127.0.0.1:0", maxInFlight: 2, grace: time.Duration.milliseconds(50)))
+    let isAsking = sync.Gate()
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn {
+            #require(isAsking.wait(within: time.Duration.seconds(10)))
+            stop.cancel()
+        }
+        let cut = tasks.withCancellation(stop) {
+            withServer(birdRouter(), on: server) { address in isAsking.open(); return get(address + "/slow").isOk }
+        }
+        #expect(cut == .err(.cancelled))
+    }
+    #expect(Socket.connect(f"127.0.0.1:{server.localPort()}").isErr)
+}

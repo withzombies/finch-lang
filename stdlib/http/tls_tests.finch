@@ -6,24 +6,22 @@ struct SecureSite {
     let certPem: String
 }
 
-func withSecureServer<T: Send>(readTimeout: time.Duration = time.Duration.seconds(5), _ body: (SecureSite) -> T) -> T? {
-    guard let id = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok() else { return nil }
+func withSecureServer<T: Send>(readTimeout: time.Duration = time.Duration.seconds(5), _ body: (SecureSite) -> T) -> T {
+    let id = #require(tls.SelfSignedIdentity.generate(["127.0.0.1"]))
     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
-    let router = Router.builder()
+    let router = #require(Router.builder()
         .get("/big") { _ in Response.ok("b".repeating(300_000)) }
         .post("/size") { route in Response.ok(f"{route.request.body.count}") }
-        .build()
-    guard let site = router.ok(),
-    let server = Server.bind("127.0.0.1:0", maxInFlight: 2, grace: time.Duration.milliseconds(500), readTimeout: .some(readTimeout),
-        tls: .some(tls.TlsServerConfig.fromIdentity(id))).ok() else { return nil }
-    let stop = tasks.Cancellation()
-    let port = server.localPort()
-    par let serving = server.serve(site, until: stop)
-    let result = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<T, Never> in
-        .ok(body(SecureSite(port: port, trust: trust, certPem: id.certPem)))
+        .build())
+    let server = #require(Server.bind("127.0.0.1:0", maxInFlight: 2, grace: time.Duration.milliseconds(500), readTimeout: .some(readTimeout),
+        tls: .some(tls.TlsServerConfig.fromIdentity(id))))
+    let result = withServer(router, on: server) { address in
+        #expect(address == f"https://127.0.0.1:{server.localPort()}")
+        return tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<T, Never> in
+            .ok(body(SecureSite(port: server.localPort(), trust: trust, certPem: id.certPem)))
+        }
     }
-    stop.cancel()
-    return if serving.isOk { result.ok() } else { nil }
+    return #require(#require(result))
 }
 
 @Test
@@ -42,7 +40,7 @@ func secureServerAnswersOnlyVerifiedTls() {
         #expect(clientWithTransport(green).get(f"http://127.0.0.1:{site.port}/big").isErr)
         return true
     }
-    #expect(passed == .some(true))
+    #expect(passed)
 }
 
 @Test
@@ -57,7 +55,7 @@ func stalledHandshakeGivesUpItsWorker() {
         second.close()
         return served
     }
-    #expect(passed == .some(true))
+    #expect(passed)
 }
 
 @Test

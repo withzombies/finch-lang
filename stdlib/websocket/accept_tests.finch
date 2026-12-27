@@ -342,22 +342,15 @@ func secureServerAcceptsAWebSocket() {
     let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
         accept(r.request) { channel in echo(channel) }
     }
-    guard let id = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok(),
-    let router = http.Router.builder().upgrade("/live", handler: route).build().ok(),
-    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 2, tls: .some(tls.TlsServerConfig.fromIdentity(id)))
-        .ok() else {
-        #expect(false)
-        return
-    }
+    let id = #require(tls.SelfSignedIdentity.generate(["127.0.0.1"]))
+    let router = #require(http.Router.builder().upgrade("/live", handler: route).build())
+    let server = #require(http.Server.bind("127.0.0.1:0", maxInFlight: 2, tls: .some(tls.TlsServerConfig.fromIdentity(id))))
     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
-    let stop = tasks.Cancellation()
-    let port = server.localPort()
-    par let serving = server.serve(router, until: stop)
-    let passed = tasks.withTimeout(time.Duration.seconds(8)) { () -> Result<Bool, WebSocketError> in
-        let peer = connect(f"wss://127.0.0.1:{port}/live", options: Options(tlsConfig: .some(trust)))?
-        return peer.use { channel in shareSecureSender(channel) }
+    let passed = http.withServer(router, on: server) { _ in
+        tasks.withTimeout(time.Duration.seconds(8)) { () -> Result<Bool, WebSocketError> in
+            let peer = connect(f"wss://127.0.0.1:{server.localPort()}/live", options: Options(tlsConfig: .some(trust)))?
+            return peer.use { channel in shareSecureSender(channel) }
+        }
     }
-    stop.cancel()
-    #expect(passed == .ok(true))
-    #expect(serving.isOk)
+    #expect(#require(passed) == .ok(true))
 }
