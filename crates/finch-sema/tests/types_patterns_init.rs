@@ -1140,13 +1140,15 @@ fn only_error(source: &str) -> (String, String) {
     let out = check_source("builtin.finch", source);
     let diagnostics = out.diagnostics.diagnostics();
     assert_eq!(out.diagnostics.error_count(), 1, "{diagnostics:?}");
-    let error = diagnostics
-        .iter()
-        .find(|d| d.is_error())
-        .expect("one error");
-    let code = error.code.map(|c| c.to_string()).unwrap_or_default();
-    let marked = error.primary_span().and_then(|s| source.get(s.range()));
-    (code, marked.unwrap_or_default().to_string())
+    let error = diagnostics.iter().find(|d| d.is_error());
+    let code = error.and_then(|d| d.code).map(|c| c.to_string());
+    let marked = error
+        .and_then(|d| d.primary_span())
+        .and_then(|s| source.get(s.range()));
+    (
+        code.unwrap_or_default(),
+        marked.unwrap_or_default().to_string(),
+    )
 }
 
 #[test]
