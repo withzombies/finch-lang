@@ -258,18 +258,17 @@ impl Call<'_> {
             return Err(format!("`{}` is not a closure", self.name(ty)));
         };
         let of = |of: Of| of.ty(|index| self.args.get(index).map(|ty| &**ty), self.dest);
-        // A value looks the same with and without its `& Send` promise.
-        let same = |expected: Option<&MirType>, ty: &MirType| {
-            expected.is_some_and(|expected| {
-                compatible_value(expected, ty) || compatible_value(ty, expected)
-            })
-        };
-        let is = |passed: Passed, ty: &MirType| match passed {
-            Passed::Value(value) => same(of(value), ty),
+        // Nothing boxes a value again on the way. So what the runtime passes
+        // has to fit the parameter, and the result has to fit the table.
+        type Fits = fn(&MirType, &MirType) -> bool;
+        let is = |passed: Passed, ty: &MirType, fits: Fits| match passed {
+            Passed::Value(value) => of(value).is_some_and(|value| fits(value, ty)),
             Passed::Optional(value) => match ty {
                 MirType::Enum(id) => {
                     let payload = self.module.optional_payload(*id);
-                    payload.is_some_and(|payload| same(of(value), payload))
+                    of(value)
+                        .zip(payload)
+                        .is_some_and(|(value, payload)| fits(value, payload))
                 }
                 _ => false,
             },
@@ -277,8 +276,9 @@ impl Call<'_> {
             Passed::Nothing => ty.is_void(),
         };
         if params.len() == takes.len()
-            && (takes.iter().zip(params)).all(|(passed, ty)| is(*passed, ty))
-            && is(gives, ret)
+            && (takes.iter().zip(params))
+                .all(|(passed, ty)| is(*passed, ty, |value, param| compatible_value(param, value)))
+            && is(gives, ret, compatible_value)
         {
             return Ok(());
         }

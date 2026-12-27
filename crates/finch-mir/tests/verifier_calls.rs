@@ -8,7 +8,7 @@ use finch_abi::symbols::*;
 use finch_diagnostics::{FileId, Span};
 use finch_mir::{
     ClassId, EnumShape, EnumVariantDef, FuncId, LocalId, MirBuilder, MirCallee, MirModule, MirType,
-    Operand, Place, VerifyErrorKind, verify_function,
+    Operand, Place, TraitId, VerifyErrorKind, verify_function,
 };
 
 const HERE: Span = Span::from_offsets(FileId::new(0), 3, 9);
@@ -295,6 +295,50 @@ fn a_callback_has_the_types_that_the_runtime_makes_room_for() {
     let test = |ret| call(closure(&[int()], ret));
     assert_accepted(keep.clone(), &test(MirType::Bool), ints());
     assert!(refusal(&MirModule::default(), keep, &test(int()), ints()).is_some());
+}
+
+/// The runtime passes a value on without boxing it again. So a callback can
+/// ignore a trait of what it takes and promise more for what it returns. The
+/// other way round it would call a method that the box does not have, or a
+/// private object would reach another task.
+#[test]
+fn a_callback_asks_for_no_more_and_promises_no_less() {
+    let boxed = |traits: &[u32], is_send| MirType::Existential {
+        traits: traits.iter().map(|id| TraitId::new(*id)).collect(),
+        is_send,
+    };
+    let call = |is_send| {
+        let mut call = closure(&[], MirType::Void);
+        if let MirType::Closure { is_send: mark, .. } = &mut call {
+            *mark = is_send;
+        }
+        call
+    };
+    for (more, less) in [
+        (boxed(&[1, 2], false), boxed(&[1], false)),
+        (boxed(&[1], true), boxed(&[1], false)),
+        (call(true), call(false)),
+    ] {
+        let map = |item: &MirType, takes: &MirType, gives: &MirType, out: &MirType| {
+            let f = closure(std::slice::from_ref(takes), gives.clone());
+            let args = [stream(item.clone()), f];
+            let callee = MirCallee::runtime(RT_STREAM_MAP);
+            refusal(
+                &MirModule::default(),
+                callee,
+                &args,
+                Some(stream(out.clone())),
+            )
+        };
+        assert_eq!(map(&more, &less, &more, &less), None);
+        for found in [
+            map(&less, &more, &more, &less),
+            map(&more, &less, &less, &more),
+        ] {
+            let found = found.expect("the callback asks for more or promises less");
+            assert!(found.contains("the callback `"), "{found}");
+        }
+    }
 }
 
 /// An array and a stream are both objects with items. The runtime reads the
