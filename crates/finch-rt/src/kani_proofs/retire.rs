@@ -551,6 +551,8 @@ fn check_steps(pinned: bool) {
 }
 
 #[cfg_attr(kani, kani::proof)]
+// 6 GB of memory, and 17 with the usual solver.
+#[cfg_attr(kani, kani::solver(minisat))]
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, invalidate))]
 #[cfg_attr(kani, kani::stub(crate::arc::header::dealloc_raw_storage_only, free))]

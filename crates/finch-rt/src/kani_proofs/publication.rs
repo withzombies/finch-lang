@@ -483,7 +483,9 @@ fn keep_constant(part_is_kept: bool, overtaken: bool) {
 }
 
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(4))]
+// Two objects, so each walk ends in its third round. One round more takes
+// 27 GB of memory instead of 6, which the machines of CI do not have.
+#[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
     kani::stub(crate::arc::destroy::destroy_object_iterative, end_on_stack)

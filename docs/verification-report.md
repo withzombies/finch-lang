@@ -517,6 +517,14 @@ the x64 package checks with Docker, run [the x64 script](../scripts/test-linux-x
 It builds with `--platform linux/amd64`, checks the release archive and
 exercises it offline. The hosted x64 runner also tests on native hardware.
 
+A machine of CI has 15 GB of memory, and GitHub stops a job that wants more
+without naming the proof. Its log then ends with "The runner has received a
+shutdown signal". The last `Checking harness` line above names the proof. Give
+its loops the exact `kani::unwind` limit first, because one round more took 27 GB
+instead of 6 in `proof_constant_publication`. If that is not enough, measure
+`#[kani::solver(minisat)]`. It halved the memory of some proofs and made others
+slower.
+
 ### Cancellation during a join
 
 The [coverage map](../stress/README.md#structured-concurrency-and-cancellation)

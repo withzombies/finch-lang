@@ -136,6 +136,7 @@ fn integer(signed: bool) {
 }
 
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::solver(minisat))]
 #[cfg_attr(kani, kani::unwind(12))]
 fn proof_codec_integer_text() {
     #[cfg(kani)]

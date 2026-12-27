@@ -151,6 +151,7 @@ pub(in crate::kani_proofs) fn proof_array_enlarge_large() {
 /// array. Growth can move that slot and a shared array lends it, so both need a
 /// copy of it before they give up the old address.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::solver(minisat))]
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
@@ -355,6 +356,7 @@ fn check_direct_edit(push: bool, value: u8) {
 /// claim. A unique array keeps its storage or is enlarged once. Otherwise the
 /// old elements are copied too, also if both operands are the same array.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::solver(minisat))]
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
