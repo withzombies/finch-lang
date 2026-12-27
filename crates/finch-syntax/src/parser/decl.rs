@@ -4,9 +4,10 @@
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::ast::{
-    AssocTypeDecl, ClassDecl, ComputedPropDecl, Decl, DeclKind, EnumCaseDecl, EnumDecl, ExprKind,
-    FieldDecl, FuncDecl, Ident, ImplDecl, ImplItem, ImportDecl, InitDecl, ModuleLetDecl, Param,
-    ParamLabel, Path, StructDecl, TestCase, TestOptions, TraitDecl, TypeAliasDecl, Visibility,
+    AssocTypeDecl, ComputedPropDecl, Decl, DeclKind, EnumCaseDecl, EnumDecl, EnumPayloadElem,
+    ExprKind, FieldDecl, FuncDecl, Ident, ImplDecl, ImplItem, ImportDecl, InitDecl, ModuleLetDecl,
+    Param, ParamLabel, Path, TestCase, TestOptions, TraitDecl, TypeAliasDecl, TypeDecl,
+    TypeDeclKind, Visibility,
 };
 use crate::lexer::token::{Keyword, TokenKind};
 
@@ -68,8 +69,6 @@ impl<'src> Parser<'src> {
             );
             let _ = self.parse_init_decl(doc, vis, start, bag);
             return Decl {
-                id: self.next_id(),
-                doc: None,
                 kind: DeclKind::Error,
                 span: start.merge_or_self(init_span),
             };
@@ -99,7 +98,7 @@ impl<'src> Parser<'src> {
             );
         }
 
-        match self.cur_kind() {
+        let (kind, span) = match self.cur_kind() {
             TokenKind::Kw(Keyword::Import) => {
                 if written.is_some() {
                     bag.emit(
@@ -117,23 +116,11 @@ impl<'src> Parser<'src> {
                 }
                 let imp = self.parse_import_decl(test_attr_span, bag);
                 let span = start.merge_or_self(imp.span);
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::Import(imp),
-                    span,
-                }
+                (DeclKind::Import(imp), span)
             }
             TokenKind::Kw(Keyword::Func) => {
-                let mut func = self.parse_func_decl(
-                    doc.clone(),
-                    test_attr_span,
-                    vis,
-                    is_static,
-                    false,
-                    start,
-                    bag,
-                );
+                let mut func =
+                    self.parse_func_decl(doc, test_attr_span, vis, is_static, false, start, bag);
                 let written = written.unwrap_or_default();
                 func.test_options = written.options;
                 func.test_cases = written
@@ -157,52 +144,26 @@ impl<'src> Parser<'src> {
                     })
                     .collect();
                 let span = func.span;
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::Func(func),
-                    span,
-                }
+                (DeclKind::Func(func), span)
             }
             TokenKind::Kw(Keyword::Struct) => {
-                let s = self.parse_struct_decl(doc.clone(), vis, start, bag);
-                let span = s.span;
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::Struct(s),
-                    span,
-                }
+                self.parse_type_decl(TypeDeclKind::Struct, doc, vis, start, bag)
             }
-            _ if self.at_kw(Keyword::Class) || self.at_actor_decl() => {
-                let c = self.parse_class_decl(doc.clone(), vis, start, bag);
-                let span = c.span;
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::Class(c),
-                    span,
-                }
+            TokenKind::Kw(Keyword::Class) => {
+                self.parse_type_decl(TypeDeclKind::Class, doc, vis, start, bag)
+            }
+            _ if self.at_actor_decl() => {
+                self.parse_type_decl(TypeDeclKind::Actor, doc, vis, start, bag)
             }
             TokenKind::Kw(Keyword::Enum) => {
-                let e = self.parse_enum_decl(doc.clone(), vis, start, bag);
+                let e = self.parse_enum_decl(doc, vis, start, bag);
                 let span = e.span;
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::Enum(e),
-                    span,
-                }
+                (DeclKind::Enum(e), span)
             }
             TokenKind::Kw(Keyword::Trait) => {
-                let t = self.parse_trait_decl(doc.clone(), vis, start, bag);
+                let t = self.parse_trait_decl(doc, vis, start, bag);
                 let span = t.span;
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::Trait(t),
-                    span,
-                }
+                (DeclKind::Trait(t), span)
             }
             TokenKind::Kw(Keyword::Impl) => {
                 if vis.is_pub() {
@@ -215,34 +176,19 @@ impl<'src> Parser<'src> {
                             ),
                     );
                 }
-                let imp = self.parse_impl_decl(doc.clone(), start, bag);
+                let imp = self.parse_impl_decl(doc, start, bag);
                 let span = imp.span;
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::Impl(imp),
-                    span,
-                }
+                (DeclKind::Impl(imp), span)
             }
             TokenKind::Kw(Keyword::Typealias) => {
-                let ta = self.parse_typealias_decl(doc.clone(), vis, start, bag);
+                let ta = self.parse_typealias_decl(doc, vis, start, bag);
                 let span = ta.span;
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::TypeAlias(ta),
-                    span,
-                }
+                (DeclKind::TypeAlias(ta), span)
             }
             TokenKind::Kw(Keyword::Let) | TokenKind::Kw(Keyword::Var) => {
-                let ml = self.parse_module_let_decl(doc.clone(), vis, start, bag);
+                let ml = self.parse_module_let_decl(doc, vis, start, bag);
                 let span = ml.span;
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::ModuleLet(ml),
-                    span,
-                }
+                (DeclKind::ModuleLet(ml), span)
             }
             other => {
                 let hint = match other {
@@ -262,14 +208,10 @@ impl<'src> Parser<'src> {
                 bag.emit(diagnostic);
                 self.bump();
                 self.sync_to_next_decl();
-                Decl {
-                    id: self.next_id(),
-                    doc,
-                    kind: DeclKind::Error,
-                    span: start.merge_or_self(err_span),
-                }
+                (DeclKind::Error, start.merge_or_self(err_span))
             }
-        }
+        };
+        Decl { kind, span }
     }
 
     fn parse_optional_test_attr(&mut self, bag: &mut DiagnosticBag) -> Option<Span> {
@@ -626,62 +568,38 @@ impl<'src> Parser<'src> {
         traits
     }
 
-    fn parse_struct_decl(
+    /// Parses a `struct`, `class` or `actor`, which differ in the keyword and
+    /// in whether a field may be `weak`.
+    fn parse_type_decl(
         &mut self,
+        kind: TypeDeclKind,
         doc: Option<String>,
         vis: Visibility,
         start: Span,
         bag: &mut DiagnosticBag,
-    ) -> StructDecl {
-        self.bump(); // 'struct'
+    ) -> (DeclKind, Span) {
+        self.bump(); // the keyword
         let name = self.expect_name(bag);
         let generics = self.parse_optional_generics(bag);
         let synthesized_traits = self.parse_synthesized_traits(bag);
         let where_clause = self.parse_optional_where_clause(bag);
-        let (fields, computed_props, end) = self.parse_type_member_body(false, bag);
-
-        StructDecl {
+        let allows_weak = kind == TypeDeclKind::Class;
+        let (fields, computed_props, end) = self.parse_type_member_body(allows_weak, bag);
+        let span = start.merge_or_self(end);
+        let decl = TypeDecl {
             id: self.next_id(),
             doc,
             vis,
+            kind,
             name,
             generics,
             synthesized_traits,
             where_clause,
             fields,
             computed_props,
-            span: start.merge_or_self(end),
-        }
-    }
-
-    fn parse_class_decl(
-        &mut self,
-        doc: Option<String>,
-        vis: Visibility,
-        start: Span,
-        bag: &mut DiagnosticBag,
-    ) -> ClassDecl {
-        let is_actor = self.at_actor_decl();
-        self.bump(); // 'class' or contextual 'actor'
-        let name = self.expect_name(bag);
-        let generics = self.parse_optional_generics(bag);
-        let synthesized_traits = self.parse_synthesized_traits(bag);
-        let where_clause = self.parse_optional_where_clause(bag);
-        let (fields, computed_props, end) = self.parse_type_member_body(!is_actor, bag);
-
-        ClassDecl {
-            id: self.next_id(),
-            doc,
-            vis,
-            is_actor,
-            name,
-            generics,
-            synthesized_traits,
-            where_clause,
-            fields,
-            computed_props,
-            span: start.merge_or_self(end),
-        }
+            span,
+        };
+        (DeclKind::Type(decl), span)
     }
 
     fn parse_type_member_body(
@@ -816,22 +734,14 @@ impl<'src> Parser<'src> {
             };
 
             let mut payload = Vec::new();
-            let mut labels = Vec::new();
-            let mut defaults = Vec::new();
             let mut case_end = case_name.span;
             if this.eat(&TokenKind::LParen).is_some() {
-                let (values, end) = this.finish_list(&TokenKind::RParen, bag, |this, bag| {
+                (payload, case_end) = this.finish_list(&TokenKind::RParen, bag, |this, bag| {
                     let label = this.eat_label_colon();
                     let ty = this.parse_type(bag);
                     let default = this.eat(&TokenKind::Eq).map(|_| this.parse_expr(bag));
-                    (label, ty, default)
+                    EnumPayloadElem { label, ty, default }
                 });
-                for (label, ty, default) in values {
-                    labels.push(label);
-                    payload.push(ty);
-                    defaults.push(default);
-                }
-                case_end = end;
             }
 
             this.eat(&TokenKind::Semi);
@@ -839,9 +749,7 @@ impl<'src> Parser<'src> {
                 id: this.next_id(),
                 doc: case_doc,
                 name: case_name,
-                labels,
                 payload,
-                defaults,
                 span: case_start.merge_or_self(case_end),
             });
         });

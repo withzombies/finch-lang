@@ -449,21 +449,12 @@ fn collect_doc_comments_from_ast(
     };
 
     for decl in &sf.decls {
-        let outer: Option<Arc<str>> = resolve_doc(decl.doc.as_ref(), decl.span);
-        if let Some(doc) = &outer {
-            out.insert(decl.span, Arc::clone(doc));
-        }
-        // Both the whole declaration and its name share one `Arc<str>` allocation.
-        let mut insert_pair = |doc: Option<&String>, use_outer: bool, span: Span, name: Span| {
-            let shared =
-                resolve_doc(doc, span).or_else(|| if use_outer { outer.clone() } else { None });
-            if let Some(shared) = shared {
-                out.insert(span, Arc::clone(&shared));
-                out.insert(name, shared);
-            }
-        };
         for item in decl.named_items() {
-            insert_pair(item.doc, !item.is_member(), item.span, item.name_span());
+            // Both the whole item and its name share one `Arc<str>` allocation.
+            if let Some(shared) = resolve_doc(item.doc, item.span) {
+                out.insert(item.span, Arc::clone(&shared));
+                out.insert(item.name_span(), shared);
+            }
         }
     }
 }

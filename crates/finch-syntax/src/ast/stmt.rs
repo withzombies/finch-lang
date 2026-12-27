@@ -69,11 +69,9 @@ pub enum StmtKind {
     ParLet {
         name: Ident,
         ty: Option<TypeExpr>,
-        /// Child expression (with outer `?` stripped when `propagates` is `true`).
+        /// Child expression, without the outer `?`.
         init: Expr,
-        /// `true` when declared with trailing `?` for immediate scope error signalling.
-        propagates: bool,
-        /// Span of the trailing `?` when `propagates` is `true`.
+        /// The trailing `?`, which signals an error to the scope at once.
         propagate_span: Option<Span>,
     },
     /// Assignment or compound assignment (`x = y`, `x += 1`, `(a, b) = (b, a)`, `_ = f()`).

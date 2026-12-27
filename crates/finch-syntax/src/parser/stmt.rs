@@ -189,8 +189,8 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Parses `par let name [: Ty] = call()[?]`, recording `propagates: true` when
-    /// the initializer ends with postfix `?`.
+    /// Parses `par let name [: Ty] = call()[?]`, recording the span of
+    /// a postfix `?` that ends the initializer.
     fn parse_par_let_stmt(&mut self, bag: &mut DiagnosticBag) -> Stmt {
         let start = self.bump().span; // 'par'
         if self.expect_kw(Keyword::Let, bag).is_none() {
@@ -217,12 +217,12 @@ impl<'src> Parser<'src> {
         let raw_init = self.parse_expr(bag);
         let full_end = raw_init.span;
 
-        let (init, propagates, propagate_span) = match raw_init.kind {
+        let (init, propagate_span) = match raw_init.kind {
             ExprKind::Propagate(inner) => {
                 let q_span = Span::new(raw_init.span.file, inner.span.end, raw_init.span.end);
-                (*inner, true, Some(q_span))
+                (*inner, Some(q_span))
             }
-            _ => (raw_init, false, None),
+            _ => (raw_init, None),
         };
 
         self.eat(&TokenKind::Semi);
@@ -232,7 +232,6 @@ impl<'src> Parser<'src> {
                 name,
                 ty,
                 init,
-                propagates,
                 propagate_span,
             },
             span: start.merge_or_self(full_end),

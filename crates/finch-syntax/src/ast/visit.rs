@@ -1,9 +1,9 @@
 //! Immutable AST visitor trait and default recursive traversal walkers.
 
 use super::{
-    AssignTarget, Block, ClassDecl, Decl, DeclKind, Expr, ExprKind, FuncDecl, GenericParam,
-    IfCondition, ImplItem, ModuleLetDecl, Param, Path, Pattern, PatternKind, SourceFile, Stmt,
-    StmtKind, StructDecl, TraitBound, TypeExpr, TypeKind, WhereClause, WherePredicate,
+    AssignTarget, Block, Decl, DeclKind, Expr, ExprKind, FuncDecl, GenericParam, IfCondition,
+    ImplItem, ModuleLetDecl, Param, Path, Pattern, PatternKind, SourceFile, Stmt, StmtKind,
+    TraitBound, TypeExpr, TypeKind, WhereClause, WherePredicate,
 };
 
 /// Immutable AST visitor with default recursive traversal via `walk_*` functions.
@@ -58,30 +58,20 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
     match &decl.kind {
         DeclKind::Import(_) | DeclKind::Error => {}
         DeclKind::Func(f) => v.visit_func_decl(f),
-        DeclKind::Struct(StructDecl {
-            generics,
-            synthesized_traits,
-            where_clause,
-            fields,
-            computed_props,
-            ..
-        })
-        | DeclKind::Class(ClassDecl {
-            generics,
-            synthesized_traits,
-            where_clause,
-            fields,
-            computed_props,
-            ..
-        }) => {
-            walk_type_header(v, generics, synthesized_traits, where_clause.as_ref());
-            for f in fields {
+        DeclKind::Type(t) => {
+            walk_type_header(
+                v,
+                &t.generics,
+                &t.synthesized_traits,
+                t.where_clause.as_ref(),
+            );
+            for f in &t.fields {
                 v.visit_type(&f.ty);
                 if let Some(d) = &f.default {
                     v.visit_expr(d);
                 }
             }
-            for p in computed_props {
+            for p in &t.computed_props {
                 v.visit_type(&p.ty);
                 v.visit_block(&p.body);
             }
@@ -94,11 +84,11 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
                 e.where_clause.as_ref(),
             );
             for case in &e.cases {
-                for ty in &case.payload {
-                    v.visit_type(ty);
-                }
-                for default in case.defaults.iter().flatten() {
-                    v.visit_expr(default);
+                for elem in &case.payload {
+                    v.visit_type(&elem.ty);
+                    if let Some(default) = &elem.default {
+                        v.visit_expr(default);
+                    }
                 }
             }
         }
@@ -164,9 +154,8 @@ pub fn walk_bodies<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
     };
     match &decl.kind {
         DeclKind::Func(func) => function(v, func),
-        DeclKind::Struct(StructDecl { computed_props, .. })
-        | DeclKind::Class(ClassDecl { computed_props, .. }) => {
-            for property in computed_props {
+        DeclKind::Type(t) => {
+            for property in &t.computed_props {
                 v.visit_block(&property.body);
             }
         }

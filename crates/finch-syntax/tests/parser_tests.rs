@@ -185,14 +185,14 @@ func send(actor: Job, move: Job) {
 }
 "#;
     let ast = parse_ok(src);
-    let DeclKind::Class(queue) = &ast.decls[0].kind else {
+    let DeclKind::Type(queue) = &ast.decls[0].kind else {
         panic!("expected actor");
     };
-    assert!(queue.is_actor && queue.vis.is_pub());
+    assert!(queue.kind == TypeDeclKind::Actor && queue.vis.is_pub());
     assert_eq!(queue.fields[0].name.name, "actor");
     assert_eq!(queue.generics.len(), 1);
     assert_eq!(queue.doc.as_deref(), Some("State owned by one actor."));
-    assert!(matches!(&ast.decls[1].kind, DeclKind::Class(c) if !c.is_actor));
+    assert!(matches!(&ast.decls[1].kind, DeclKind::Type(c) if c.kind == TypeDeclKind::Class));
     let DeclKind::Func(send) = &ast.decls[3].kind else {
         panic!("expected function");
     };
@@ -252,9 +252,10 @@ pub struct Ticket: Encode, Debug {
 }
 "#,
     );
-    let DeclKind::Struct(s) = &ast.decls[0].kind else {
+    let DeclKind::Type(s) = &ast.decls[0].kind else {
         panic!("expected Struct");
     };
+    assert_eq!(s.kind, TypeDeclKind::Struct);
     assert!(s.vis.is_pub());
     assert_eq!(s.synthesized_traits.len(), 2);
     assert_eq!(s.synthesized_traits[0].as_single(), Some("Encode"));
@@ -279,9 +280,10 @@ class Node {
 }
 "#,
     );
-    let DeclKind::Class(c) = &ast.decls[0].kind else {
+    let DeclKind::Type(c) = &ast.decls[0].kind else {
         panic!("expected Class");
     };
+    assert_eq!(c.kind, TypeDeclKind::Class);
     assert_eq!(c.fields.len(), 3);
     assert!(!c.fields[0].is_weak);
     assert!(c.fields[1].is_var && !c.fields[1].is_weak);
@@ -993,12 +995,10 @@ func checkout() -> Result<Order, CheckoutError> {
         StmtKind::ParLet {
             name,
             init,
-            propagates,
             propagate_span,
             ..
         } => {
             assert_eq!(name.name, "user");
-            assert!(*propagates);
             assert!(propagate_span.is_some());
             assert!(matches!(init.kind, ExprKind::Call { .. }));
         }
@@ -1006,10 +1006,12 @@ func checkout() -> Result<Order, CheckoutError> {
     }
     match &stmts[1].kind {
         StmtKind::ParLet {
-            name, propagates, ..
+            name,
+            propagate_span,
+            ..
         } => {
             assert_eq!(name.name, "cart");
-            assert!(!*propagates);
+            assert!(propagate_span.is_none());
         }
         other => panic!("expected ParLet, got {other:?}"),
     }
@@ -1881,8 +1883,11 @@ pub func double(_ x: Int) -> Int { x * 2 }
 "#,
     );
     assert_eq!(ast.decls.len(), 2);
+    let DeclKind::Func(double) = &ast.decls[1].kind else {
+        panic!("expected func");
+    };
     assert_eq!(
-        ast.decls[1].doc.as_deref(),
+        double.doc.as_deref(),
         Some("Doubles an integer.\nPreserves multiline docs.")
     );
 }

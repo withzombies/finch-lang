@@ -210,47 +210,26 @@ pub(crate) fn generic_args(generics: &[HirGenericParam]) -> Vec<Ty> {
     generics.iter().map(HirGenericParam::ty).collect()
 }
 
-pub(super) enum PropertyOwner<'src> {
-    Struct(&'src StructDecl),
-    Class(&'src ClassDecl),
-}
-
 /// Resolve fields and accessors in their owner's generic environment.
 pub(super) fn collect_properties<'src>(
     ctx: &mut SemaContext,
     mid: ModuleId,
     pkg_id: PackageId,
-    owner: PropertyOwner<'src>,
+    owner: &'src TypeDecl,
     bodies: &mut FunctionBodies<'src>,
     bag: &mut DiagnosticBag,
 ) {
-    let (kind, name, params, conditions, stored, computed) = match owner {
-        PropertyOwner::Struct(s) => (
-            "struct",
-            &s.name.name,
-            &s.generics,
-            &s.where_clause,
-            &s.fields,
-            &s.computed_props,
-        ),
-        PropertyOwner::Class(c) => (
-            if c.is_actor { "actor" } else { "class" },
-            &c.name.name,
-            &c.generics,
-            &c.where_clause,
-            &c.fields,
-            &c.computed_props,
-        ),
-    };
+    let kind = owner.kind.keyword();
+    let name = &owner.name.name;
     let Some(&def_id) = ctx.modules.get(&mid).and_then(|m| m.types.get(name)) else {
         return;
     };
-    let generics = resolve_generic_params(ctx, mid, params, bag);
+    let generics = resolve_generic_params(ctx, mid, &owner.generics, bag);
     let type_params = generics.iter().collect();
     let args = generic_args(&generics);
-    let self_ty = match owner {
-        PropertyOwner::Struct(_) => Ty::Struct { def: def_id, args },
-        PropertyOwner::Class(_) => Ty::Class { def: def_id, args },
+    let self_ty = match owner.kind {
+        TypeDeclKind::Struct => Ty::Struct { def: def_id, args },
+        TypeDeclKind::Class | TypeDeclKind::Actor => Ty::Class { def: def_id, args },
     };
 
     let scope = TypeScope {
@@ -259,10 +238,10 @@ pub(super) fn collect_properties<'src>(
         self_ty: Some(&self_ty),
         in_trait: None,
     };
-    let where_predicates = resolve_where_clause(ctx, scope, conditions.as_ref(), bag);
-    let mut fields = Vec::with_capacity(stored.len());
+    let where_predicates = resolve_where_clause(ctx, scope, owner.where_clause.as_ref(), bag);
+    let mut fields = Vec::with_capacity(owner.fields.len());
     let mut seen_names = HashSet::new();
-    for (idx, f) in stored.iter().enumerate() {
+    for (idx, f) in owner.fields.iter().enumerate() {
         if !seen_names.insert(&f.name.name) {
             bag.emit(
                 Diagnostic::error(format!(
@@ -278,10 +257,10 @@ pub(super) fn collect_properties<'src>(
         let ty = resolve_type_expr(ctx, scope, &f.ty, bag);
 
         if ty.is_noncopyable() {
-            let invalid_storage = match owner {
-                PropertyOwner::Struct(_) => Some("a struct field"),
-                PropertyOwner::Class(_) if f.is_var => Some("a replaceable `var` field"),
-                PropertyOwner::Class(_) => None,
+            let invalid_storage = match owner.kind {
+                TypeDeclKind::Struct => Some("a struct field"),
+                _ if f.is_var => Some("a replaceable `var` field"),
+                TypeDeclKind::Class | TypeDeclKind::Actor => None,
             };
             if let Some(reason) = invalid_storage {
                 bag.emit(crate::noncopyable::storage_error(ctx, &ty, f.span, reason));
@@ -300,8 +279,8 @@ pub(super) fn collect_properties<'src>(
         });
     }
 
-    let mut computed_props = Vec::with_capacity(computed.len());
-    for cp in computed {
+    let mut computed_props = Vec::with_capacity(owner.computed_props.len());
+    for cp in &owner.computed_props {
         if !seen_names.insert(&cp.name.name) {
             bag.emit(
                 Diagnostic::error(format!(
@@ -333,45 +312,45 @@ pub(super) fn collect_properties<'src>(
         });
     }
 
-    match owner {
-        PropertyOwner::Struct(s) => {
+    match owner.kind {
+        TypeDeclKind::Struct => {
             ctx.structs.insert(
                 def_id,
                 StructInfo {
                     def_id,
                     module_id: mid,
                     package_id: pkg_id,
-                    name: s.name.name.clone(),
-                    vis: to_vis(s.vis),
+                    name: owner.name.name.clone(),
+                    vis: to_vis(owner.vis),
                     generics,
                     where_predicates,
                     fields,
                     computed_props,
-                    synthesized_trait_paths: s.synthesized_traits.clone(),
+                    synthesized_trait_paths: owner.synthesized_traits.clone(),
                     synthesized_ops: None,
                     has_explicit_init: false,
-                    span: s.span,
+                    span: owner.span,
                 },
             );
         }
-        PropertyOwner::Class(c) => {
+        TypeDeclKind::Class | TypeDeclKind::Actor => {
             ctx.classes.insert(
                 def_id,
                 ClassInfo {
                     def_id,
-                    is_actor: c.is_actor,
+                    is_actor: owner.kind == TypeDeclKind::Actor,
                     module_id: mid,
                     package_id: pkg_id,
-                    name: c.name.name.clone(),
-                    vis: to_vis(c.vis),
+                    name: owner.name.name.clone(),
+                    vis: to_vis(owner.vis),
                     generics,
                     where_predicates,
                     fields,
                     computed_props,
-                    synthesized_trait_paths: c.synthesized_traits.clone(),
+                    synthesized_trait_paths: owner.synthesized_traits.clone(),
                     synthesized_init: None,
                     has_explicit_init: false,
-                    span: c.span,
+                    span: owner.span,
                 },
             );
         }
@@ -422,7 +401,7 @@ pub(super) fn collect_enum(
         let payload = c
             .payload
             .iter()
-            .map(|p| resolve_type_expr(ctx, scope, p, bag))
+            .map(|p| resolve_type_expr(ctx, scope, &p.ty, bag))
             .collect();
         for ty in &payload {
             if Ty::is_noncopyable(ty) {
@@ -436,24 +415,23 @@ pub(super) fn collect_enum(
         }
         let mut keys = HashSet::new();
         let labels = c
-            .labels
+            .payload
             .iter()
             .enumerate()
-            .map(|(i, label)| {
-                let key = label
-                    .as_ref()
-                    .map_or_else(|| format!("_{i}"), |l| l.name.clone());
+            .map(|(i, p)| {
+                let label = p.label.as_ref();
+                let key = label.map_or_else(|| format!("_{i}"), |l| l.name.clone());
                 if !keys.insert(key.clone()) {
                     bag.emit(
                         Diagnostic::error(format!("duplicate enum payload key `{key}`"))
                             .with_code(codes::E0221)
                             .with_primary_label(
-                                label.as_ref().map_or(c.span, |l| l.span),
+                                label.map_or(c.span, |l| l.span),
                                 "each payload needs a distinct key",
                             ),
                     );
                 }
-                label.as_ref().map(|l| l.name.clone())
+                label.map(|l| l.name.clone())
             })
             .collect();
         cases.push(EnumCaseInfo {
@@ -463,9 +441,13 @@ pub(super) fn collect_enum(
             name: c.name.name.clone(),
             payload,
             defaults: c
-                .defaults
+                .payload
                 .iter()
-                .map(|d| d.clone().map(|expr| PayloadDefault { expr, value: None }))
+                .map(|p| {
+                    p.default
+                        .clone()
+                        .map(|expr| PayloadDefault { expr, value: None })
+                })
                 .collect(),
             span: c.span,
         });

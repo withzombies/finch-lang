@@ -6,11 +6,10 @@ use super::{
     Block, Expr, GenericParam, Ident, NodeId, Path, TraitBound, TypeExpr, Visibility, WhereClause,
 };
 
-/// A spanned declaration with optional attached `///` doc comment.
+/// A spanned declaration. Its `///` doc comment and identifier are on the node
+/// that `kind` holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decl {
-    pub id: NodeId,
-    pub doc: Option<String>,
     pub kind: DeclKind,
     pub span: Span,
 }
@@ -20,8 +19,7 @@ pub struct Decl {
 pub enum DeclKind {
     Import(ImportDecl),
     Func(FuncDecl),
-    Struct(StructDecl),
-    Class(ClassDecl),
+    Type(TypeDecl),
     Enum(EnumDecl),
     Trait(TraitDecl),
     Impl(ImplDecl),
@@ -35,8 +33,7 @@ impl DeclKind {
     pub fn name(&self) -> Option<&Ident> {
         match self {
             Self::Func(d) => Some(&d.name),
-            Self::Struct(d) => Some(&d.name),
-            Self::Class(d) => Some(&d.name),
+            Self::Type(d) => Some(&d.name),
             Self::Enum(d) => Some(&d.name),
             Self::Trait(d) => Some(&d.name),
             Self::TypeAlias(d) => Some(&d.name),
@@ -47,8 +44,7 @@ impl DeclKind {
     /// The name, visibility and generic parameters of a type declaration.
     pub fn type_header(&self) -> Option<(&Ident, Visibility, &[GenericParam])> {
         match self {
-            Self::Struct(d) => Some((&d.name, d.vis, &d.generics)),
-            Self::Class(d) => Some((&d.name, d.vis, &d.generics)),
+            Self::Type(d) => Some((&d.name, d.vis, &d.generics)),
             Self::Enum(d) => Some((&d.name, d.vis, &d.generics)),
             Self::Trait(d) => Some((&d.name, d.vis, &d.generics)),
             Self::TypeAlias(d) => Some((&d.name, d.vis, &d.generics)),
@@ -59,13 +55,12 @@ impl DeclKind {
     }
 }
 
-/// What a [`NamedItem`] is. The first seven are declarations of a module and
+/// What a [`NamedItem`] is. The first six are declarations of a module and
 /// the others are members of one.
 #[derive(Debug, Clone, Copy)]
 pub enum NamedItemKind<'a> {
     Func(&'a FuncDecl),
-    Struct(&'a StructDecl),
-    Class(&'a ClassDecl),
+    Type(&'a TypeDecl),
     Enum(&'a EnumDecl),
     Trait(&'a TraitDecl),
     TypeAlias(&'a TypeAliasDecl),
@@ -129,8 +124,7 @@ impl Decl {
         let top = ItemParent::Module;
         let own = match &self.kind {
             DeclKind::Func(d) => Some(item(top, 0, K::Func(d), Some(&d.name), d.span, &d.doc)),
-            DeclKind::Struct(d) => Some(item(top, 0, K::Struct(d), Some(&d.name), d.span, &d.doc)),
-            DeclKind::Class(d) => Some(item(top, 0, K::Class(d), Some(&d.name), d.span, &d.doc)),
+            DeclKind::Type(d) => Some(item(top, 0, K::Type(d), Some(&d.name), d.span, &d.doc)),
             DeclKind::Enum(d) => Some(item(top, 0, K::Enum(d), Some(&d.name), d.span, &d.doc)),
             DeclKind::Trait(d) => Some(item(top, 0, K::Trait(d), Some(&d.name), d.span, &d.doc)),
             DeclKind::TypeAlias(d) => {
@@ -143,26 +137,15 @@ impl Decl {
         };
         let mut items: Vec<NamedItem<'_>> = own.into_iter().collect();
         match &self.kind {
-            DeclKind::Struct(StructDecl {
-                name,
-                fields,
-                computed_props,
-                ..
-            })
-            | DeclKind::Class(ClassDecl {
-                name,
-                fields,
-                computed_props,
-                ..
-            }) => {
-                let owner = ItemParent::Type(name);
+            DeclKind::Type(d) => {
+                let owner = ItemParent::Type(&d.name);
                 items.extend(
-                    fields
+                    d.fields
                         .iter()
                         .enumerate()
                         .map(|(i, f)| item(owner, i, K::Field(f), Some(&f.name), f.span, &f.doc)),
                 );
-                items.extend(computed_props.iter().enumerate().map(|(i, p)| {
+                items.extend(d.computed_props.iter().enumerate().map(|(i, p)| {
                     item(owner, i, K::ComputedProp(p), Some(&p.name), p.span, &p.doc)
                 }));
             }
@@ -370,12 +353,35 @@ pub struct ComputedPropDecl {
     pub span: Span,
 }
 
-/// Value-type `struct` declaration.
+/// Which keyword introduced a [`TypeDecl`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeDeclKind {
+    /// A value that is copied.
+    Struct,
+    /// A reference-counted object with identity.
+    Class,
+    /// A class that isolates its stored state behind a shareable handle.
+    Actor,
+}
+
+impl TypeDeclKind {
+    /// The keyword, which is also the noun for messages.
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Struct => "struct",
+            Self::Class => "class",
+            Self::Actor => "actor",
+        }
+    }
+}
+
+/// Declaration of a type with stored fields (`struct`, `class` or `actor`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StructDecl {
+pub struct TypeDecl {
     pub id: NodeId,
     pub doc: Option<String>,
     pub vis: Visibility,
+    pub kind: TypeDeclKind,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub synthesized_traits: Vec<Path>,
@@ -385,21 +391,12 @@ pub struct StructDecl {
     pub span: Span,
 }
 
-/// Reference-counted identity declaration (`class` or `actor`).
+/// One payload value of an enum case (`[label:] Type [= default]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClassDecl {
-    pub id: NodeId,
-    pub doc: Option<String>,
-    pub vis: Visibility,
-    /// Actors isolate their stored state behind a shareable handle.
-    pub is_actor: bool,
-    pub name: Ident,
-    pub generics: Vec<GenericParam>,
-    pub synthesized_traits: Vec<Path>,
-    pub where_clause: Option<WhereClause>,
-    pub fields: Vec<FieldDecl>,
-    pub computed_props: Vec<ComputedPropDecl>,
-    pub span: Span,
+pub struct EnumPayloadElem {
+    pub label: Option<Ident>,
+    pub ty: TypeExpr,
+    pub default: Option<Expr>,
 }
 
 /// Single variant of an `enum` declaration.
@@ -408,10 +405,7 @@ pub struct EnumCaseDecl {
     pub id: NodeId,
     pub doc: Option<String>,
     pub name: Ident,
-    pub labels: Vec<Option<Ident>>,
-    pub payload: Vec<TypeExpr>,
-    /// `= value` after a payload type, one entry for each of them.
-    pub defaults: Vec<Option<Expr>>,
+    pub payload: Vec<EnumPayloadElem>,
     pub span: Span,
 }
 

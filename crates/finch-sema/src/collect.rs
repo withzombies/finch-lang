@@ -8,9 +8,9 @@ use std::sync::OnceLock;
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 use finch_syntax::ast::{
-    self, Block, ClassDecl, DeclKind, EnumDecl, Expr, FuncDecl, GenericParam, ImplDecl, ImplItem,
-    InitDecl, ModuleLetDecl, Param, Path, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeKind,
-    WhereClause, WherePredicate,
+    self, Block, DeclKind, EnumDecl, Expr, FuncDecl, GenericParam, ImplDecl, ImplItem, InitDecl,
+    ModuleLetDecl, Param, Path, TraitDecl, TypeAliasDecl, TypeDecl, TypeDeclKind, TypeExpr,
+    TypeKind, WhereClause, WherePredicate,
 };
 
 use crate::hints;
@@ -1423,8 +1423,13 @@ pub fn collect_package<'src>(
         for file in &lm.files {
             for decl in &file.decls {
                 let (name, vis, kind, params) = match &decl.kind {
-                    DeclKind::Struct(s) => (&s.name, s.vis, DefKind::Struct, &s.generics),
-                    DeclKind::Class(c) => (&c.name, c.vis, DefKind::Class, &c.generics),
+                    DeclKind::Type(t) => {
+                        let kind = match t.kind {
+                            TypeDeclKind::Struct => DefKind::Struct,
+                            TypeDeclKind::Class | TypeDeclKind::Actor => DefKind::Class,
+                        };
+                        (&t.name, t.vis, kind, &t.generics)
+                    }
                     DeclKind::Enum(e) => (&e.name, e.vis, DefKind::Enum, &e.generics),
                     DeclKind::Trait(t) => (&t.name, t.vis, DefKind::Trait, &t.generics),
                     DeclKind::TypeAlias(t) => (&t.name, t.vis, DefKind::TypeAlias, &t.generics),
@@ -1509,22 +1514,9 @@ pub fn collect_package<'src>(
                 let is_test = matches!(&decl.kind, DeclKind::Func(f) if f.is_test);
                 ctx.look_from(decl.span, is_test);
                 match &decl.kind {
-                    DeclKind::Struct(s) => collect_properties(
-                        ctx,
-                        mid,
-                        lm.package_id,
-                        PropertyOwner::Struct(s),
-                        &mut bodies,
-                        bag,
-                    ),
-                    DeclKind::Class(c) => collect_properties(
-                        ctx,
-                        mid,
-                        lm.package_id,
-                        PropertyOwner::Class(c),
-                        &mut bodies,
-                        bag,
-                    ),
+                    DeclKind::Type(t) => {
+                        collect_properties(ctx, mid, lm.package_id, t, &mut bodies, bag)
+                    }
                     DeclKind::Enum(e) => collect_enum(ctx, mid, lm.package_id, e, bag),
                     DeclKind::Trait(t) => {
                         collect_trait_methods(ctx, mid, lm.package_id, t, &mut bodies, bag)

@@ -29,9 +29,7 @@ impl Parser<'_> {
     fn local_decl_error(&self, decl: &Decl, start: Span) -> Option<Diagnostic> {
         let what = match &decl.kind {
             DeclKind::Func(_) => "function",
-            DeclKind::Struct(_) => "struct",
-            DeclKind::Class(d) if d.is_actor => "actor",
-            DeclKind::Class(_) => "class",
+            DeclKind::Type(d) => d.kind.keyword(),
             DeclKind::Enum(_) => "enum",
             DeclKind::Trait(_) => "trait",
             DeclKind::TypeAlias(_) => "type alias",

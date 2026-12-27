@@ -292,9 +292,8 @@ impl<'ast> Visitor<'ast> for SpanCollector<'_> {
         self.0.push(decl.span);
         match &decl.kind {
             DeclKind::Func(f) => self.0.push(f.span),
-            DeclKind::Struct(ast::StructDecl { computed_props, .. })
-            | DeclKind::Class(ast::ClassDecl { computed_props, .. }) => {
-                for prop in computed_props {
+            DeclKind::Type(t) => {
+                for prop in &t.computed_props {
                     self.0.push(prop.span);
                 }
             }

@@ -1,7 +1,9 @@
 //! Hierarchical `textDocument/documentSymbol` and `workspace/symbol` providers.
 
 use finch_diagnostics::{SourceFile, Span};
-use finch_syntax::ast::{self, DeclKind, ItemParent, NamedItem, NamedItemKind, TypeKind};
+use finch_syntax::ast::{
+    self, DeclKind, ItemParent, NamedItem, NamedItemKind, TypeDeclKind, TypeKind,
+};
 
 use crate::analysis::clamp_selection_range;
 use crate::position::span_to_range;
@@ -111,8 +113,7 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
 fn item_symbol(src_file: &SourceFile, item: &NamedItem<'_>) -> DocumentSymbol {
     use NamedItemKind as K;
     let detail = match item.kind {
-        K::Struct(_) => Some("struct".to_string()),
-        K::Class(c) => Some(if c.is_actor { "actor" } else { "class" }.to_string()),
+        K::Type(d) => Some(d.kind.keyword().to_string()),
         K::Enum(_) => Some("enum".to_string()),
         K::Trait(_) => Some("trait".to_string()),
         K::AssocType(_) => Some("associatedtype".to_string()),
@@ -140,8 +141,10 @@ fn symbol_kind(item: NamedItemKind<'_>) -> SymbolKind {
     use NamedItemKind as K;
     match item {
         K::Func(_) => SymbolKind::Function,
-        K::Struct(_) => SymbolKind::Struct,
-        K::Class(_) => SymbolKind::Class,
+        K::Type(d) => match d.kind {
+            TypeDeclKind::Struct => SymbolKind::Struct,
+            TypeDeclKind::Class | TypeDeclKind::Actor => SymbolKind::Class,
+        },
         K::Enum(_) => SymbolKind::Enum,
         K::Trait(_) | K::TypeAlias(_) => SymbolKind::Interface,
         K::ModuleLet(_) | K::Constant(_) => SymbolKind::Constant,
@@ -163,13 +166,12 @@ fn case_detail(case: &ast::EnumCaseDecl) -> Option<String> {
     let tys: Vec<String> = case
         .payload
         .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let mut ty = render_type_expr(t);
-            if case.defaults.get(i).is_some_and(Option::is_some) {
+        .map(|elem| {
+            let mut ty = render_type_expr(&elem.ty);
+            if elem.default.is_some() {
                 ty.push_str(" = ...");
             }
-            match case.labels.get(i).and_then(Option::as_ref) {
+            match &elem.label {
                 Some(label) => format!("{}: {ty}", label.name),
                 None => ty,
             }

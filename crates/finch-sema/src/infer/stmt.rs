@@ -72,11 +72,11 @@ impl FnChecker<'_> {
                 name,
                 ty,
                 init,
-                propagates,
                 propagate_span,
             } => {
+                let propagates = propagate_span.is_some();
                 let ann_ty = ty.as_ref().map(|te| self.resolve_type(te));
-                let expected_init = if *propagates {
+                let expected_init = if propagates {
                     let enclosing_err = self.propagation_error().unwrap_or(Ty::Error);
                     ann_ty
                         .as_ref()
@@ -93,8 +93,8 @@ impl FnChecker<'_> {
                 };
 
                 let hir_init = self.check_value(init, expected_init.as_ref());
-                let bind_ty = if *propagates {
-                    self.check_propagate_result(&hir_init.ty, propagate_span.unwrap_or(stmt.span))
+                let bind_ty = if let Some(span) = *propagate_span {
+                    self.check_propagate_result(&hir_init.ty, span)
                 } else {
                     hir_init.ty.clone()
                 };
@@ -105,12 +105,12 @@ impl FnChecker<'_> {
                 let final_ty = ann_ty.unwrap_or(bind_ty);
                 let local = self.declare(&name.name, final_ty, name.span);
                 local.is_par_let = true;
-                local.par_let_propagates = *propagates;
+                local.par_let_propagates = propagates;
                 let loc = local.id;
                 HirStmtKind::ParLet {
                     local: loc,
                     init: hir_init,
-                    propagates: *propagates,
+                    propagates,
                     propagate_span: *propagate_span,
                 }
             }

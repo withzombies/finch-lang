@@ -12,7 +12,7 @@ use finch_sema::{
     HirStmt, HirStmtKind, LocalId, ModuleId,
 };
 use finch_syntax::ast::visit::Visitor as _;
-use finch_syntax::ast::{DeclKind, Ident, NamedItem, NamedItemKind};
+use finch_syntax::ast::{DeclKind, Ident, NamedItem, NamedItemKind, TypeDeclKind};
 
 use crate::analysis::cursor_tokens::{CursorTokens, colon_follows};
 use crate::analysis::member_lookup::{DotReceiver, dot_receiver_candidates};
@@ -429,8 +429,10 @@ fn recorded_kind(item: NamedItemKind<'_>) -> Option<fn(DefKind) -> bool> {
     use NamedItemKind as K;
     Some(match item {
         K::Func(_) | K::Method(_) => is_function,
-        K::Struct(_) => |kind| kind == DefKind::Struct,
-        K::Class(_) => |kind| kind == DefKind::Class,
+        K::Type(d) => match d.kind {
+            TypeDeclKind::Struct => |kind| kind == DefKind::Struct,
+            TypeDeclKind::Class | TypeDeclKind::Actor => |kind| kind == DefKind::Class,
+        },
         K::Enum(_) => |kind| kind == DefKind::Enum,
         K::Trait(_) => |kind| kind == DefKind::Trait,
         K::TypeAlias(_) => |kind| kind == DefKind::TypeAlias,

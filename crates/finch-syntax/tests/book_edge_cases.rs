@@ -354,9 +354,10 @@ enum Color {
 "#,
     );
     assert_eq!(ast.decls.len(), 3);
-    let DeclKind::Struct(s) = &ast.decls[0].kind else {
+    let DeclKind::Type(s) = &ast.decls[0].kind else {
         panic!("expected Struct");
     };
+    assert_eq!(s.kind, TypeDeclKind::Struct);
     assert_eq!(s.doc.as_deref(), Some("Module-level struct doc"));
     assert_eq!(s.fields[0].doc.as_deref(), Some("X coordinate"));
 
