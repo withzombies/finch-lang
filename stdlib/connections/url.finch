@@ -1,0 +1,179 @@
+// Read the URL of a server, such as `postgres://ada:pw@db.example.com/birds`. A driver says
+// which schemes and parameters it knows, and this module refuses everything else.
+// ```finch
+// import connections
+// func main() -> Result<Void, String> {
+//     let text = "notes://ada:p%40ss@[::1]/work?color=blue"
+//     let url = connections.ServerUrl.parse(text, schemes: ["notes"], port: 7070, parameters: ["color"])?
+//     precondition(url.user == .some("ada") && url.password == .some("p@ss"))
+//     precondition(url.host == "::1" && url.port == 7070 && url.name == "work")
+//     precondition(url.parameter("color") == .some("blue"))
+//     // The password stays out of the text.
+//     precondition(!f"{url!r}".contains("p@ss"))
+//     return .ok(())
+// }
+// ```
+
+import strings
+import uri
+
+/// The parts of a server's URL, decoded. Read one with `ServerUrl.parse`.
+pub struct ServerUrl {
+    /// Which of the allowed schemes the URL has, in lowercase.
+    pub let scheme: String
+    /// The name before the `@`, or `nil` without a login. It can be empty, as in `:password@`.
+    pub let user: String?
+    /// The text after the first `:` of the login, or `nil` if there is no `:`.
+    pub let password: String?
+    /// A host name or an IP address, without the brackets of IPv6.
+    pub let host: String
+    /// The port, or the default of the driver.
+    pub let port: Int
+    /// The path without its slash, such as the name of a database. Without a path it is empty.
+    pub let name: String
+    let parameters: [String: String]
+}
+
+impl Debug for ServerUrl {
+    func debugDescription() -> String {
+        let password = if self.password.isSome { "[REDACTED]" } else { "nil" }
+        let login = f"user: {self.user!r}, password: {password}"
+        return f"ServerUrl(scheme: {self.scheme!r}, {login}, host: {self.host!r}, port: {self.port}, name: {self.name!r})"
+    }
+}
+
+// This does not implement `FromText`. Code for any `FromText`, such as `cli.parseOption`, may
+// print a text that it could not read.
+impl ServerUrl {
+    /// Reads `text`. The error says which part is wrong, in words that follow "the URL is not
+    /// usable: ". It never quotes a login, a host or a path, because a malformed URL can have a
+    /// piece of the password there.
+    ///
+    /// The name, the password and the path are percent-decoded, and `+` stays `+`. `port` is the
+    /// default. A parameter that is not in `parameters`, or appears twice, is an error.
+    pub static func parse(_ text: String, schemes: [String], port: Int, parameters: [String]) -> Result<ServerUrl, String> {
+        guard let (head, rest) = strings.splitOnce(text, separator: "://"), schemes.contains(head.lowercased()) else {
+            return .err(f"it must start with {schemes.map { name in name + "://" }.join(" or ")}")
+        }
+        checkCharacters(rest)?
+        let parts = uri.parse(text).mapError(urlProblem)?
+        let host = urlHost(parts.host)?
+        let number = parts.port ?? port
+        if number == 0 { return .err(badPort) }
+        if io.HostPort.of(host, port: number).isErr { return .err("the host is not a valid name or address") }
+        var user: String? = nil
+        var password: String? = nil
+        if let login = parts.userinfo {
+            if login.isEmpty || login == ":" { return .err("the login before @ is empty") }
+            if let (name, secret) = strings.splitOnce(login, separator: ":") {
+                user = .some(urlDecoded(name, "the user name")?)
+                password = .some(urlDecoded(secret, "the password")?)
+            } else {
+                user = .some(urlDecoded(login, "the user name")?)
+            }
+        }
+        let path = strings.trimPrefix(parts.path, prefix: "/")
+        if path.contains("/") { return .err("its path has more than one part. Write a / in a name as %2F") }
+        return .ok(ServerUrl(
+            scheme: parts.scheme, user: user, password: password, host: host, port: number,
+            name: urlDecoded(path, "the path")?, parameters: urlParameters(parts.query ?? "", known: parameters, hasLogin: parts.userinfo.isSome)?
+        ))
+    }
+
+    /// The decoded value of a parameter, or `nil` if the URL does not have it.
+    pub func parameter(_ name: String) -> String? { self.parameters[name] }
+
+    /// Reads a parameter that asks for TLS, such as `sslmode`. Without it there is no TLS, as in
+    /// the configuration of a driver. Upper and lower case are the same.
+    ///
+    /// `checked` are the values that require TLS. **All of them check the certificate and the
+    /// name of the server**, also those that check less in other programs. `mayBePlain` are
+    /// values that can go on without encryption. They are refused, because nobody would notice.
+    pub func tls(_ parameter: String, off: String, mayBePlain: [String], checked: [String]) -> Result<WireTlsPolicy, String> {
+        guard let given = self.parameters[parameter] else { return .ok(WireTlsPolicy.disabled()) }
+        let value = given.lowercased()
+        if value == off.lowercased() { return .ok(WireTlsPolicy.disabled()) }
+        if checked.contains(where: { word in word.lowercased() == value }) { return .ok(WireTlsPolicy.verified(serverName: self.host)) }
+        if let word = mayBePlain.first(where: { word in word.lowercased() == value }) {
+            let choice = f"Write {parameter}={checked[0]} for TLS, or {parameter}={off} for none"
+            return .err(f"{parameter}={word} is not supported, because it can connect without encryption. {choice}")
+        }
+        return .err(f"{parameter} has an unknown value. Known are {[off].appending(contentsOf: checked).join(", ")}")
+    }
+}
+
+// Private helpers
+
+let badPort: String = "the port is not a number from 1 to 65535"
+
+// Finds what would move the borders between the parts. An unescaped / ? or # in a password ends
+// the login too early, and the rest of the password would then be a path or a parameter.
+func checkCharacters(_ rest: String) -> Result<Void, String> {
+    if rest.utf8.firstIndex(where: { byte in byte <= 32 || byte == 127 }).isSome {
+        return .err("it has a space, a line break or a control character. Write a space as %20")
+    }
+    let end = rest.utf8.firstIndex(where: { byte in byte == 47 || byte == 63 || byte == 35 }) ?? rest.utf8.count
+    let authority = rest.slice(utf8: 0..<end) ?? ""
+    let after = rest.slice(utf8: end..<rest.utf8.count) ?? ""
+    if after.contains("@") || authority.split(separator: "@").count > 2 {
+        return .err("a name or password has one of / ? # @ in it. Write them as %2F %3F %23 %40")
+    }
+    if after.contains("#") { return .err("it has a #. Write that as %23") }
+    let host = if let (_, host) = strings.splitOnce(authority, separator: "@") {
+        host
+    } else {
+        authority
+    }
+    if host.contains(",") { return .err("it names several hosts, and only one is supported") }
+    if host.isEmpty || host.hasPrefix(":") { return .err("it names no host. A Unix socket is not supported") }
+    if host.contains("%") && !host.hasPrefix("[") {
+        return .err("the host has a percent escape. Host names have none, and a Unix socket is not supported")
+    }
+    return .ok(())
+}
+
+// The errors of `uri` quote the text, so none of them may leave this module.
+func urlProblem(_ error: uri.UriError) -> String {
+    match error {
+        case .invalidPort(_) => badPort
+        case _ => "the host is not a valid name or address"
+    }
+}
+
+func urlHost(_ host: String) -> Result<String, String> {
+    if !host.hasPrefix("[") { return .ok(host) }
+    let address = strings.trimSuffix(strings.trimPrefix(host, prefix: "["), suffix: "]")
+    if !address.contains(":") { return .err("the host in brackets is no IPv6 address") }
+    return urlDecoded(address, "the host")
+}
+
+func urlDecoded(_ raw: String, _ what: String) -> Result<String, String> {
+    let wrong = f"{what} has a wrong percent escape. Write a % as %25"
+    let text = uri.percentDecode(raw).mapError { _ in wrong }?
+    // It would end the text early in the protocol of a server.
+    return if text.contains("\0") { .err(f"{what} has a zero byte") } else { .ok(text) }
+}
+
+// Only an @ shows where the login ends. Without one, the name of a parameter can be a piece of a
+// damaged login.
+func urlParameters(_ query: String, known: [String], hasLogin: Bool) -> Result<[String: String], String> {
+    var found: [String: String] = [:]
+    var unknown: [String] = []
+    if query.isEmpty { return .ok(found) }
+    for entry in query.split(separator: "&") {
+        guard let (rawName, rawValue) = strings.splitOnce(entry, separator: "="), !rawName.isEmpty, !rawValue.contains("=") else {
+            return .err("a parameter does not have the form name=value")
+        }
+        let name = urlDecoded(rawName, "a parameter")?
+        if !known.contains(name) {
+            unknown = unknown.appending(f"{name!r}")
+            continue
+        }
+        if found[name].isSome { return .err(f"the parameter {name} appears twice") }
+        found[name] = urlDecoded(rawValue, f"the parameter {name}")?
+    }
+    if unknown.isEmpty { return .ok(found) }
+    let names = if known.isEmpty { "None are known" } else { f"Known are {known.join(", ")}" }
+    if !hasLogin { return .err(f"it has an unknown parameter, which is not shown because the URL has no @. {names}") }
+    return .err(f"it has unknown parameters: {unknown.join(", ")}. {names}")
+}

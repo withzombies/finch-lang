@@ -426,6 +426,7 @@ standard_modules! {
         "connections/transport",
         "connections/network",
         "connections/dialer",
+        "connections/url",
         "connections/proxy",
         "connections/kit",
         "connections/interruptions",
@@ -438,6 +439,7 @@ standard_modules! {
         "connections/wire_tests",
         "connections/transport_tests",
         "connections/tls_tests",
+        "connections/url_tests",
     ],
     "sql" => STD_SQL [
         "sql/sql",

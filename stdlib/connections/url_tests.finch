@@ -1,0 +1,149 @@
+// The URL of a server: its parts, and errors that never show a piece of the password.
+
+import random
+import uri
+
+func readNotes(_ text: String) -> Result<ServerUrl, String> {
+    ServerUrl.parse(text, schemes: ["notes", "notess"], port: 7070, parameters: ["color", "size", "tls"])
+}
+
+func partsOf(_ text: String) -> (String?, String?, String, Int, String)? {
+    readNotes(text).map { u in (u.user, u.password, u.host, u.port, u.name) }.ok()
+}
+
+// https://github.com/postgres/postgres/blob/f67393857971a74cdbf3335e8231ee9c2a973598/src/interfaces/libpq/t/001_uri.pl#L15
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg-connection-string/test/parse.ts#L88
+@Test
+func aUrlGivesItsDecodedParts() {
+    let cases: [(String, (String?, String?, String, Int, String))] = [
+        ("notes://host", (nil, nil, "host", 7070, "")),
+        ("notes://host/", (nil, nil, "host", 7070, "")),
+        ("notes://host:/", (nil, nil, "host", 7070, "")),
+        ("notes://host?", (nil, nil, "host", 7070, "")),
+        ("NOTES://host:1/a", (nil, nil, "host", 1, "a")),
+        ("notess://ada@host:65535/a", (.some("ada"), nil, "host", 65535, "a")),
+        ("notes://ada:@host", (.some("ada"), .some(""), "host", 7070, "")),
+        ("notes://:pw@host", (.some(""), .some("pw"), "host", 7070, "")),
+        ("notes://ada:p:w:@host", (.some("ada"), .some("p:w:"), "host", 7070, "")),
+        ("notes://a%40b:%2Fp%2f%2B%20%25%3a@host/x%2Fy%3F", (.some("a@b"), .some("/p/+ %:"), "host", 7070, "x/y?")),
+        ("notes://ada:a+b%2520<>é@host", (.some("ada"), .some("a+b%20<>é"), "host", 7070, "")),
+        ("notes://[::1]", (nil, nil, "::1", 7070, "")),
+        ("notes://ada:pw@[2001:db8::1]:80/a", (.some("ada"), .some("pw"), "2001:db8::1", 80, "a")),
+        ("notes://127.0.0.1:80", (nil, nil, "127.0.0.1", 80, "")),
+    ]
+    for (text, want) in cases { #expect(partsOf(text) == .some(want)) }
+    let url = #require(readNotes("notess://host?si%7Ae=a%26b%3Dc+d&color="))
+    #expect(url.scheme == "notess" && url.parameter("size") == .some("a&b=c+d"))
+    #expect(url.parameter("color") == .some("") && url.parameter("tls") == nil)
+}
+
+/// The word `secret` stands where a password can end up. No error may show it.
+// https://github.com/postgres/postgres/blob/f67393857971a74cdbf3335e8231ee9c2a973598/src/interfaces/libpq/t/001_uri.pl#L149
+// https://github.com/jackc/pgx/blob/f983d5bc589a32568a647b1360d92a338dfceb82/pgconn/config_test.go
+@Test
+func aMalformedUrlSaysWhatIsWrongAndNothingElse() {
+    let cases: [(String, String)] = [
+        ("", "must start with notes:// or notess://"),
+        ("ada:secret@host", "must start"),
+        ("notes:ada:secret@host", "must start"),
+        ("secret://host", "must start"),
+        ("notes://", "no host"),
+        ("notes:///secret", "no host"),
+        ("notes://ada:secret@", "no host"),
+        ("notes://ada:secret@/db", "no host"),
+        ("notes://ada:secret@:80", "no host"),
+        ("notes://?color=secret", "no host"),
+        ("notes://ada:secret@a,b", "several hosts"),
+        ("notes://ada:secret@a:1,b:2/db", "several hosts"),
+        ("notes://%2Fsecret/db", "Unix socket"),
+        ("notes://ada:secret@h%6fst", "percent escape"),
+        ("notes://ada:sec/ret@host", "%2F"),
+        ("notes://ada:sec?ret@host", "%3F"),
+        ("notes://ada:sec#ret@host", "%23"),
+        ("notes://ada:sec@ret@host", "%40"),
+        ("notes://host/a#secret", "#"),
+        ("notes://ada:sec ret@host", "%20"),
+        ("notes://host\n", "line break"),
+        ("notes://ada:secret%@host", "the password has a wrong percent escape"),
+        ("notes://ada:%zzsecret@host", "the password has a wrong percent escape"),
+        ("notes://ada:secret%ff@host", "the password has a wrong percent escape"),
+        ("notes://ada:secret%00@host", "zero byte"),
+        ("notes://a%00:secret@host", "the user name has a zero byte"),
+        ("notes://@host", "login before @ is empty"),
+        ("notes://:@host", "login before @ is empty"),
+        ("notes://ada:secret", "port"),
+        ("notes://host:0", "port"),
+        ("notes://host:65536", "port"),
+        ("notes://host:99999999999999999999999", "port"),
+        ("notes://host:-1", "port"),
+        ("notes://::1", "host"),
+        ("notes://[::1", "host"),
+        ("notes://[]", "host"),
+        ("notes://[secret]", "host"),
+        ("notes://[::1]secret", "host"),
+        ("notes://[200z:db8::1234]", "host"),
+        ("notes://host/secret/b", "more than one part"),
+        ("notes://host/%zz", "the path has a wrong percent escape"),
+        ("notes://host?secret", "name=value"),
+        ("notes://host?=secret", "name=value"),
+        ("notes://host?color=a=secret", "name=value"),
+        ("notes://host?color=a&", "name=value"),
+        ("notes://host?&color=a", "name=value"),
+        ("notes://host?color=%secret", "the parameter color has a wrong percent escape"),
+        ("notes://host?color=secret&size=1&c%6Flor=b", "the parameter color appears twice"),
+        ("notes://a?b:secret:host=a", "an unknown parameter, which is not shown"),
+        ("notes://ada?secret=host", "an unknown parameter, which is not shown because the URL has no @. Known are color, size, tls"),
+        ("notes://ada:secret@host?hue=secret&color=a&user=b", "\"hue\", \"user\". Known are color, size, tls"),
+    ]
+    for (text, want) in cases {
+        guard case let .err(why) = readNotes(text) else {
+            #expect(text == "")
+            continue
+        }
+        #expect(why.contains(want))
+        #expect(!why.contains("secret") && !why.contains("ret@") && !why.contains("ada"))
+    }
+}
+
+@Test
+func aUrlWithAPasswordHidesItInDebug() {
+    let shown = f"{#require(readNotes("notes://ada:secret@host/a?color=secret"))!r}"
+    #expect(shown.contains("password: [REDACTED], host: \"host\", port: 7070, name: \"a\"") && !shown.contains("secret"))
+    #expect(f"{#require(readNotes("notes://ada@host"))!r}".contains("password: nil"))
+}
+
+@Test
+func everyValueThatRequiresTlsChecksTheServer() {
+    let ask = { (query: String) -> Result<(WireTlsMode, String), String> in
+        (readNotes("notes://[::1]" + query)?).tls("tls", off: "no", mayBePlain: ["maybe"], checked: ["full", "some"])
+            .map { policy in (policy.mode, policy.serverName) }
+    }
+    for query in ["", "?tls=no", "?tls=NO"] { #expect(ask(query) == .ok((.disable, ""))) }
+    for query in ["?tls=full", "?tls=some", "?tls=Full"] { #expect(ask(query) == .ok((.require, "::1"))) }
+    #expect(ask("?tls=maybe").err() == .some("tls=maybe is not supported, because it can connect without encryption. Write tls=full for TLS, or tls=no for none"))
+    for query in ["?tls=", "?tls=secret", "?tls=full%20"] {
+        #expect(ask(query).err() == .some("tls has an unknown value. Known are no, full, some"))
+    }
+}
+
+/// Any text, and any damage to a good one, gives an answer. A password that is encoded comes back.
+@Test
+func noTextStopsTheReader() {
+    let source = random.SplitMix64.seeded(20261227)
+    let pick = { (count: Int) -> Int in Int(source.nextU64() >> 33) % count }
+    let pieces = ["notes", "://", ":", "/", "?", "#", "@", "%", "%2", "%00", "%ff", "%40", "[", "]", "::1", "host", ",", "&", "=", "color", "tls", "é", "🐦", " ", "\0", "0", "65536", "+"]
+    for _ in 0..<3000 {
+        var text = if pick(4) == 0 { "" } else { "notes://" }
+        for _ in 0..<pick(12) { text = text + pieces[pick(pieces.count)] }
+        if case let .ok(url) = readNotes(text) {
+            _ = url.tls("tls", off: "no", mayBePlain: [], checked: ["yes"])
+            #expect(!url.host.isEmpty && url.port > 0 && url.port < 65536)
+        }
+        var secret = ""
+        for _ in 0..<pick(9) { secret = secret + pieces[pick(pieces.count)] }
+        if secret.contains("\0") { continue }
+        let good = f"notes://ada:{uri.percentEncode(secret)}@host/{uri.percentEncode(secret)}?color={uri.percentEncode(secret)}"
+        let url = #require(readNotes(good))
+        #expect(url.password == .some(secret) && url.name == secret && url.parameter("color") == .some(secret))
+    }
+}
