@@ -1155,6 +1155,10 @@ func mixed(_ n: Int) {
 "#,
     )
     .unwrap();
+    // Only the first run compiles, and says so.
+    let first = run_finch(root, &["test"]);
+    let compiling = "   Compiling mixed (unittests src/lib.finch)\n";
+    assert!(first.stderr.starts_with(compiling.as_bytes()));
     let one = run_finch(root, &["test", "--jobs", "1"]);
     let many = run_finch(root, &["test"]);
     assert_eq!((&one.stdout, &one.stderr), (&many.stdout, &many.stderr));
