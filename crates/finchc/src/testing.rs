@@ -13,6 +13,8 @@ use finch_abi::test_case::{RecordKind, split_record};
 use finch_mir::lower_hir::serial_test_selector;
 use tempfile::NamedTempFile;
 
+use crate::project::parent_or_dot;
+
 /// The package runner retains output for SuiteResult. The single-file CLI
 /// inherits all three standard streams in serial mode, including terminal state.
 #[derive(Clone, Copy)]
@@ -136,7 +138,7 @@ pub fn run_cases(
     // Keep control data off both standard streams. Children append to the
     // same private file. The parent reads only the new records after each
     // process exits, then removes the file even if the harness failed.
-    let mut progress = NamedTempFile::new_in(directory(binary))?;
+    let mut progress = NamedTempFile::new_in(parent_or_dot(binary))?;
     let mut first = 0;
     while first < count {
         let mut cmd = Command::new(binary);
@@ -163,10 +165,6 @@ pub fn run_cases(
         first += ran;
     }
     Ok(())
-}
-
-fn directory(binary: &Path) -> &Path {
-    binary.parent().unwrap_or(Path::new("."))
 }
 
 /// The most that one process can tell its runner. Each case notes at most a
@@ -245,7 +243,7 @@ fn read_outcomes(cases: &Range<usize>, mut log: &[u8], status: ExitStatus) -> Op
 
 /// Run a single case in a process of its own.
 fn run_case(binary: &Path, index: usize) -> io::Result<(Output, Vec<Outcome>)> {
-    let mut progress = NamedTempFile::new_in(directory(binary))?;
+    let mut progress = NamedTempFile::new_in(parent_or_dot(binary))?;
     let output = Command::new(binary)
         .env(TEST_CASE_INDEX_ENV, (index + 1).to_string())
         .env(TEST_CASE_PROGRESS_ENV, progress.path())
