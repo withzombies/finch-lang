@@ -454,35 +454,9 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         &mut self,
         fb: &mut FunctionBuilder<'_>,
         ty: &MirType,
-        span: Span,
     ) -> Result<Value, CodegenError> {
-        let id = self.cg.descriptors.array_elem_ops.get(ty).copied();
-        self.descriptor(fb, id, "ElemOps", ty, span)
-    }
-
-    /// The runtime's table for a set whose members have type `ty`.
-    pub fn set_ops(
-        &mut self,
-        fb: &mut FunctionBuilder<'_>,
-        ty: &MirType,
-        span: Span,
-    ) -> Result<Value, CodegenError> {
-        let id = self.cg.descriptors.set_ops.get(ty).copied();
-        self.descriptor(fb, id, "SetOps", ty, span)
-    }
-
-    fn descriptor(
-        &mut self,
-        fb: &mut FunctionBuilder<'_>,
-        id: Option<DataId>,
-        kind: &str,
-        ty: &MirType,
-        span: Span,
-    ) -> Result<Value, CodegenError> {
-        match id {
-            Some(id) => Ok(self.data_addr(fb, id)),
-            None => Err(self.invalid(format!("missing {kind} descriptor for {ty:?}"), span)),
-        }
+        let id = self.cg.elem_ops(ty)?;
+        Ok(self.data_addr(fb, id))
     }
 
     /// Reports MIR that the verifier should have rejected.

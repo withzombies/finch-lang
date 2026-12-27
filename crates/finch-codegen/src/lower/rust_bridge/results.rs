@@ -246,14 +246,7 @@ fn copy_bytes(
     ptr: Value,
     len: Value,
 ) -> Result<Value, CodegenError> {
-    let ops = fl
-        .cg
-        .descriptors
-        .array_elem_ops
-        .get(&MirType::u8())
-        .ok_or_else(|| CodegenError::Module("missing UInt8 element descriptor".into()))?;
-    let gv = fl.cg.object_module.declare_data_in_func(*ops, fb.func);
-    let ops_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, gv);
+    let ops_ptr = fl.elem_ops(fb, &MirType::u8())?;
     let alloc = fl.runtime_func_ref(fb, symbols::RT_ARRAY_NEW)?;
     let inst = fb.ins().call(alloc, &[len, ops_ptr]);
     let handle = fb.inst_results(inst)[0];

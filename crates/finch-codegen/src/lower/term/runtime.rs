@@ -37,7 +37,7 @@ pub(crate) enum Of {
 }
 
 impl Of {
-    pub(crate) fn ty(
+    fn ty(
         self,
         arg: impl Fn(usize) -> Option<MirType>,
         result: Option<&MirType>,
@@ -159,7 +159,7 @@ impl CodecTags {
 }
 
 /// How to make a call with this many MIR arguments, for one that needs it.
-pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
+fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
     use Arg::*;
     use Of::{Item, ResultItem, Returned};
     use Reply::*;
@@ -551,20 +551,18 @@ fn planned(
             }
             Arg::Elems(of) => {
                 let ty = known(fl, of)?;
-                fl.elem_ops(fb, &ty, span)?
+                fl.elem_ops(fb, &ty)?
             }
             Arg::Members(of) => {
                 let ty = known(fl, of)?;
-                fl.set_ops(fb, &ty, span)?
+                let table = fl.cg.set_ops(&ty)?;
+                fl.data_addr(fb, table)
             }
             Arg::Entries(of) => {
-                let table = match known(fl, of)? {
-                    MirType::Dict(key, value) => fl.cg.descriptors.dict_ops.get(&(*key, *value)),
-                    _ => None,
+                let MirType::Dict(key, value) = known(fl, of)? else {
+                    return Err(fl.invalid(format!("{name} needs a dictionary"), span));
                 };
-                let Some(&table) = table else {
-                    return Err(fl.invalid(format!("missing DictOps descriptor for {name}"), span));
-                };
+                let table = fl.cg.dict_ops(&key, &value)?;
                 fl.data_addr(fb, table)
             }
             Arg::Cyclic(of) => {

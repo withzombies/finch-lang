@@ -58,8 +58,8 @@ fn result_fields(
 /// The types whose tables a service call passes to the runtime: the result
 /// of the callback, because every reply crosses a typed slot, and for a
 /// factory the payload of each case of that result, because the runtime
-/// moves the active one into its own slot. The descriptor table emits these.
-pub(crate) fn element_types(module: &MirModule, name: &str, callback: &MirType) -> Vec<MirType> {
+/// moves the active one into its own slot.
+fn element_types(module: &MirModule, name: &str, callback: &MirType) -> Vec<MirType> {
     let MirType::Closure { ret, .. } = callback else {
         return Vec::new();
     };
@@ -106,7 +106,7 @@ pub(super) fn lower(
     let [reply, error] = result_fields(fl, &call.ty, span)?;
     let callback = callbacks::transfer(fl, fb, callback.0, &callback.1, span)?;
     let (thunk, env) = (callback.function, callback.environment);
-    let return_ops = fl.elem_ops(fb, returned, span)?;
+    let return_ops = fl.elem_ops(fb, returned)?;
     let (_, result) = FuncLowering::alloc_temp_slot(fb, call.layout.size, call.layout.align);
     let (_, kind) = FuncLowering::alloc_temp_slot(fb, 1, 1);
     let error_ptr = fb.ins().iadd_imm_s(result, error.offset as i64);
@@ -127,8 +127,8 @@ pub(super) fn lower(
             return Err(fl.invalid(message, span));
         }
         let offset = fb.ins().iconst(types::I64, state.offset as i64);
-        let state_ops = fl.elem_ops(fb, state_ty, span)?;
-        let error_ops = fl.elem_ops(fb, failure_ty, span)?;
+        let state_ops = fl.elem_ops(fb, state_ty)?;
+        let error_ops = fl.elem_ops(fb, failure_ty)?;
         let payload = fb.ins().iadd_imm_s(error_ptr, initialization.offset as i64);
         let args = [
             client, scope, thunk, env, return_ops, offset, state_ops, error_ops, kind, payload,

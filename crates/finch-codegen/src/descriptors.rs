@@ -5,7 +5,6 @@
 mod hooks;
 #[cfg(test)]
 mod tests;
-mod types;
 
 use core::mem::{align_of, offset_of, size_of};
 use std::collections::HashMap;
@@ -23,7 +22,6 @@ use finch_mir::{
 
 use self::hooks::Action;
 pub(crate) use self::hooks::emit_walk_arc_value;
-use self::types::{Collections, Unique};
 use crate::abi::{FuncAbi, FuncAbiMode, known_runtime_signature};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
@@ -73,24 +71,23 @@ pub struct DescriptorTable {
     closure_env_descs: HashMap<(ClassId, bool), DataId>,
     /// What a new task captures itself.
     captured: TaskCaptures,
-    /// Static `ElemOps` data symbol keyed by array element type.
-    pub array_elem_ops: HashMap<MirType, DataId>,
-    /// Static `DictOps` data symbol keyed by `(key_ty, val_ty)`.
-    pub dict_ops: HashMap<(MirType, MirType), DataId>,
-    /// Static `SetOps` data symbol keyed by element `key_ty`.
-    pub set_ops: HashMap<MirType, DataId>,
+    /// The tables that lowering has asked for so far. Each is made at the
+    /// first request, which also numbers its symbol: `ElemOps` by the type
+    /// of the value in a slot, `DictOps` by key and value, `SetOps` by member.
+    elem_ops: HashMap<MirType, DataId>,
+    dict_ops: HashMap<(MirType, MirType), DataId>,
+    set_ops: HashMap<MirType, DataId>,
 }
 
 /// Everything that the descriptors of a module are made from.
-struct Emitter<'a, 'm, 'o> {
-    module: &'a mut CodeModule<'m>,
-    mir: &'a MirModule,
-    layouts: &'a mut LayoutCache,
-    func_ids: &'a HashMap<FuncId, ClifFuncId>,
-    func_abis: &'a HashMap<FuncId, FuncAbi>,
-    conv: CallConv,
-    captured: TaskCaptures,
-    output: &'a mut ClifOutput<'o>,
+pub(crate) struct Emitter<'a, 'm, 'o> {
+    pub(crate) module: &'a mut CodeModule<'m>,
+    pub(crate) mir: &'a MirModule,
+    pub(crate) layouts: &'a mut LayoutCache,
+    pub(crate) func_ids: &'a HashMap<FuncId, ClifFuncId>,
+    pub(crate) func_abis: &'a HashMap<FuncId, FuncAbi>,
+    pub(crate) conv: CallConv,
+    pub(crate) output: &'a mut ClifOutput<'o>,
 }
 
 /// Offsets of functions in a descriptor.
@@ -114,7 +111,10 @@ impl DescriptorTable {
         target: SupportedTarget,
         output: &mut ClifOutput<'_>,
     ) -> Result<Self, CodegenError> {
-        let mut table = Self::default();
+        let mut table = Self {
+            captured: TaskCaptures::of(mir_module),
+            ..Self::default()
+        };
         let mut emitter = Emitter {
             module: object_module,
             mir: mir_module,
@@ -122,55 +122,85 @@ impl DescriptorTable {
             func_ids,
             func_abis,
             conv: default_call_conv(target),
-            captured: TaskCaptures::of(mir_module),
             output,
         };
         for class in &mir_module.classes {
-            let id = emitter.class(class)?;
+            let captured = table.captured.classes.contains(&class.id);
+            let id = emitter.class(class, captured)?;
             table.class_descs.insert(class.id, id);
         }
         emitter.closures(&mut table)?;
         for witness in &mir_module.witness_tables {
             emitter.witness(witness, &mut table)?;
         }
-
-        let types = Collections::of(mir_module);
-        for (index, ty) in types.elements.order.into_iter().enumerate() {
-            let symbol = format!("__finch_elem_ops_{index}");
-            let mut bytes = vec![0; size_of::<ElemOps>()];
-            let hooks = emitter.slot(&symbol, &mut bytes, 0, &ty)?;
-            let align = align_of::<ElemOps>();
-            let id = constant(emitter.module, Some(&symbol), align, bytes, &hooks, &[])?;
-            table.array_elem_ops.insert(ty, id);
-        }
-        for (index, (key, value)) in types.entries.order.into_iter().enumerate() {
-            let symbol = format!("__finch_dict_ops_{index}");
-            let mut bytes = vec![0; size_of::<DictOps>()];
-            let at = offset_of!(DictOps, key);
-            let mut hooks = emitter.slot(&format!("{symbol}__key"), &mut bytes, at, &key)?;
-            let at = offset_of!(DictOps, val);
-            hooks.extend(emitter.slot(&format!("{symbol}__value"), &mut bytes, at, &value)?);
-            let [hash, eq] = emitter.key_functions(&key)?;
-            hooks.push((offset_of!(DictOps, hash), hash));
-            hooks.push((offset_of!(DictOps, eq), eq));
-            let align = align_of::<DictOps>();
-            let id = constant(emitter.module, Some(&symbol), align, bytes, &hooks, &[])?;
-            table.dict_ops.insert((key, value), id);
-        }
-        for (index, key) in types.members.order.into_iter().enumerate() {
-            let symbol = format!("__finch_set_ops_{index}");
-            let mut bytes = vec![0; size_of::<SetOps>()];
-            let at = offset_of!(SetOps, key);
-            let mut hooks = emitter.slot(&format!("{symbol}__key"), &mut bytes, at, &key)?;
-            let [hash, eq] = emitter.key_functions(&key)?;
-            hooks.push((offset_of!(SetOps, hash), hash));
-            hooks.push((offset_of!(SetOps, eq), eq));
-            let align = align_of::<SetOps>();
-            let id = constant(emitter.module, Some(&symbol), align, bytes, &hooks, &[])?;
-            table.set_ops.insert(key, id);
-        }
-        table.captured = emitter.captured;
         Ok(table)
+    }
+
+    /// The runtime's table for storing values of type `ty` in the slots of
+    /// an array or a stream, or as the result of a task or a service.
+    pub(crate) fn elem_ops(
+        &mut self,
+        emitter: &mut Emitter<'_, '_, '_>,
+        ty: &MirType,
+    ) -> Result<DataId, CodegenError> {
+        if let Some(&id) = self.elem_ops.get(ty) {
+            return Ok(id);
+        }
+        let symbol = format!("__finch_elem_ops_{}", self.elem_ops.len());
+        let mut bytes = vec![0; size_of::<ElemOps>()];
+        let hooks = emitter.slot(&symbol, &mut bytes, 0, ty)?;
+        let align = align_of::<ElemOps>();
+        let id = constant(emitter.module, Some(&symbol), align, bytes, &hooks, &[])?;
+        self.elem_ops.insert(ty.clone(), id);
+        Ok(id)
+    }
+
+    /// The runtime's table for a dictionary from `key` to `value`.
+    pub(crate) fn dict_ops(
+        &mut self,
+        emitter: &mut Emitter<'_, '_, '_>,
+        key: &MirType,
+        value: &MirType,
+    ) -> Result<DataId, CodegenError> {
+        let types = (key.clone(), value.clone());
+        if let Some(&id) = self.dict_ops.get(&types) {
+            return Ok(id);
+        }
+        let symbol = format!("__finch_dict_ops_{}", self.dict_ops.len());
+        let mut bytes = vec![0; size_of::<DictOps>()];
+        let at = offset_of!(DictOps, key);
+        let mut hooks = emitter.slot(&format!("{symbol}__key"), &mut bytes, at, key)?;
+        let at = offset_of!(DictOps, val);
+        hooks.extend(emitter.slot(&format!("{symbol}__value"), &mut bytes, at, value)?);
+        let [hash, eq] = emitter.key_functions(key)?;
+        hooks.push((offset_of!(DictOps, hash), hash));
+        hooks.push((offset_of!(DictOps, eq), eq));
+        let align = align_of::<DictOps>();
+        let id = constant(emitter.module, Some(&symbol), align, bytes, &hooks, &[])?;
+        self.dict_ops.insert(types, id);
+        Ok(id)
+    }
+
+    /// The runtime's table for a set whose members have type `key`.
+    pub(crate) fn set_ops(
+        &mut self,
+        emitter: &mut Emitter<'_, '_, '_>,
+        key: &MirType,
+    ) -> Result<DataId, CodegenError> {
+        if let Some(&id) = self.set_ops.get(key) {
+            return Ok(id);
+        }
+        let symbol = format!("__finch_set_ops_{}", self.set_ops.len());
+        let mut bytes = vec![0; size_of::<SetOps>()];
+        let at = offset_of!(SetOps, key);
+        let mut hooks = emitter.slot(&format!("{symbol}__key"), &mut bytes, at, key)?;
+        let [hash, eq] = emitter.key_functions(key)?;
+        hooks.push((offset_of!(SetOps, hash), hash));
+        hooks.push((offset_of!(SetOps, eq), eq));
+        let align = align_of::<SetOps>();
+        let id = constant(emitter.module, Some(&symbol), align, bytes, &hooks, &[])?;
+        self.set_ops.insert(key.clone(), id);
+        Ok(id)
     }
 
     /// The class and the description of what the closure literal `func`
@@ -228,9 +258,10 @@ impl Emitter<'_, '_, '_> {
         Ok(self.module.declare_function(name, Linkage::Import, &sig)?)
     }
 
-    fn class(&mut self, class: &ClassDef) -> Result<DataId, CodegenError> {
+    /// A class that a new task captures itself gets its own cache lines.
+    fn class(&mut self, class: &ClassDef, captured: bool) -> Result<DataId, CodegenError> {
         let mut layout = self.layouts.class_layout(self.mir, class.id).clone();
-        if self.captured.classes.contains(&class.id) {
+        if captured {
             layout = own_lines(layout);
         }
         let id = class.id.raw();
@@ -255,20 +286,19 @@ impl Emitter<'_, '_, '_> {
     /// The environments of closures, by their classes. A closure that a task
     /// captures gets a description of its own, with its own cache lines.
     fn closures(&mut self, table: &mut DescriptorTable) -> Result<(), CodegenError> {
-        let mut environments = Unique::<(ClassId, bool)>::default();
         for function in &self.mir.functions {
-            if function.is_closure_entry()
-                && let Some(class) = environment_class(self.mir, function)
-            {
-                environments.add(&(class.id, self.captured.closures.contains(&function.id)));
+            if !function.is_closure_entry() {
+                continue;
             }
-        }
-        for (id, captured) in environments.order {
-            let Some(class) = self.mir.class_def(id) else {
+            let Some(class) = environment_class(self.mir, function) else {
                 continue;
             };
-            let mut layout = self.layouts.class_layout(self.mir, id).clone();
-            let mut symbol = format!("__finch_closure_env_{}", id.raw());
+            let captured = table.captured.closures.contains(&function.id);
+            if table.closure_env_descs.contains_key(&(class.id, captured)) {
+                continue;
+            }
+            let mut layout = self.layouts.class_layout(self.mir, class.id).clone();
+            let mut symbol = format!("__finch_closure_env_{}", class.id.raw());
             if captured {
                 layout = own_lines(layout);
                 symbol.push_str("_captured");
@@ -296,7 +326,7 @@ impl Emitter<'_, '_, '_> {
             None => {
                 let ty = &witness.concrete_ty;
                 let mut layout = self.layouts.boxed_value_layout(self.mir, ty);
-                if self.captured.boxes.contains(&witness.id) {
+                if table.captured.boxes.contains(&witness.id) {
                     layout = own_lines(layout);
                 }
                 let symbol = format!("__finch_wt_box_{name}");
@@ -317,7 +347,12 @@ impl Emitter<'_, '_, '_> {
                 return Err(invalid(message));
             };
             let symbol = format!("__finch_wt_thunk_{name}_s{slot}");
-            let thunk = self.witness_thunk(&symbol, &witness.concrete_ty, *id, function)?;
+            let thunk = self.witness_thunk(
+                &symbol,
+                &witness.concrete_ty,
+                *id,
+                function,
+            )?;
             methods.push((slot * PTR_SIZE, function));
             methods.push(((count + slot) * PTR_SIZE, thunk));
         }

@@ -836,6 +836,154 @@ fn native_loop_array_sum_and_diamond_cfg() {
     assert_eq!(stdout, "42\n");
 }
 
+/// A table of the runtime is made when a call first passes it. Nothing in
+/// this module holds a `[UInt8]` or an `[Int]` before a push asks for the
+/// table of its element, and both functions ask for the same two tables.
+#[test]
+fn native_tables_are_made_for_the_calls_that_pass_them() {
+    let rt_dir = TempDir::new().unwrap();
+    let mock_rt = build_mock_runtime_archive(rt_dir.path());
+    let mut m = MirModule::new("tables_exec");
+
+    // Appends `values` to an empty array of `item` and prints the count and
+    // the last element.
+    let mut pushes = |name: &str, item: MirType, bits: u8, values: [i64; 2]| {
+        let id = m.next_func_id();
+        let mut b = MirBuilder::new_function(id, name, vec![], MirType::Void, Span::DUMMY);
+        b.func_mut().is_cancellable = false;
+        let array = MirType::array(item.clone());
+        let mut items = b.new_local(array.clone(), true, Some("items".into()), Span::DUMMY);
+        b.assign(
+            items,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Array(item.clone()),
+                operands: vec![],
+            },
+            Span::DUMMY,
+        );
+        for value in values {
+            let element = b.new_temp(item.clone(), None, Span::DUMMY);
+            let cast = Rvalue::int_cast(bits, bits == 64, Operand::const_i64(value));
+            b.assign(element, cast, Span::DUMMY);
+            let longer = b.new_temp(array.clone(), None, Span::DUMMY);
+            let next = b.new_block();
+            b.call(
+                MirCallee::runtime(symbols::RT_ARRAY_PUSH),
+                vec![
+                    Operand::move_local(items),
+                    Operand::move_local(element),
+                    Operand::NULL,
+                ],
+                Some(Place::local(longer)),
+                next,
+                None,
+                None,
+                false,
+                Span::DUMMY,
+            );
+            b.switch_to_block(next);
+            items = longer;
+        }
+        let count = b.new_temp(MirType::i64(), None, Span::DUMMY);
+        let last = b.new_temp(MirType::i64(), None, Span::DUMMY);
+        let element = b.new_temp(item, None, Span::DUMMY);
+        let wide = b.new_temp(MirType::i64(), None, Span::DUMMY);
+        let print = |b: &mut MirBuilder, value: LocalId| {
+            let next = b.new_block();
+            b.call(
+                MirCallee::runtime(symbols::RT_PRINT_I64),
+                vec![Operand::copy_local(value)],
+                None,
+                next,
+                None,
+                None,
+                false,
+                Span::DUMMY,
+            );
+            b.switch_to_block(next);
+        };
+        let counted = b.new_block();
+        b.call(
+            MirCallee::runtime(symbols::RT_ARRAY_LEN),
+            vec![Operand::copy_local(items)],
+            Some(Place::local(count)),
+            counted,
+            None,
+            None,
+            false,
+            Span::DUMMY,
+        );
+        b.switch_to_block(counted);
+        print(&mut b, count);
+        b.assign(last, Rvalue::Use(Operand::const_i64(1)), Span::DUMMY);
+        b.assign(
+            element,
+            Rvalue::Use(Operand::Copy(Place::local(items).index(last))),
+            Span::DUMMY,
+        );
+        let cast = Rvalue::int_cast(64, true, Operand::move_local(element));
+        b.assign(wide, cast, Span::DUMMY);
+        print(&mut b, wide);
+        b.rc_dec(items, false, Span::DUMMY);
+        b.ret(Span::DUMMY);
+        m.add_function(b.finish())
+    };
+    let bytes = pushes("bytes", MirType::u8(), 8, [7, 200]);
+    let words = pushes("words", MirType::i64(), 64, [1 << 40, -5]);
+    let again = pushes("again", MirType::u8(), 8, [1, 2]);
+
+    let id = m.next_func_id();
+    let mut b = MirBuilder::new_function(id, "finch_main", vec![], MirType::Void, Span::DUMMY);
+    b.func_mut().is_cancellable = false;
+    for callee in [bytes, words, again] {
+        let next = b.new_block();
+        b.call(
+            MirCallee::Direct(callee),
+            vec![],
+            None,
+            next,
+            None,
+            None,
+            false,
+            Span::DUMMY,
+        );
+        b.switch_to_block(next);
+    }
+    let done = b.new_block();
+    b.call(
+        MirCallee::foreign("rt_print_live_allocs"),
+        vec![],
+        None,
+        done,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(done);
+    b.ret(Span::DUMMY);
+    m.entry_fn = Some(m.add_function(b.finish()));
+
+    let options = CodegenOptions::host()
+        .unwrap()
+        .with_entry_mode(EntryMode::RuntimeMain);
+    // One table for each element type, numbered by the first request.
+    use object::{Object, ObjectSymbol};
+    let compiled = finch_codegen::compile_module(&m, &options).expect("native compilation");
+    let file = object::File::parse(compiled.object_bytes.as_slice()).expect("object file");
+    let mut tables: Vec<_> = file
+        .symbols()
+        .filter_map(|symbol| symbol.name().ok()?.split_once("__finch_elem_ops_"))
+        .map(|(_, number)| number.to_owned())
+        .collect();
+    tables.sort();
+    assert_eq!(tables, ["0", "1"]);
+
+    let (code, stdout, stderr) = compile_link_and_run(&m, options, &mock_rt);
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert_eq!(stdout, "2\n200\n2\n-5\n2\n2\nlive=0\n");
+}
+
 #[test]
 fn native_closure_capture_and_witness_table_dispatch() {
     let rt_dir = TempDir::new().unwrap();

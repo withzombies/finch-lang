@@ -43,7 +43,7 @@ use crate::abi::{
     EntryMode, FuncAbi, OutcomeAllocation, RuntimeStart, compute_func_abi, emit_entry,
     known_runtime_signature,
 };
-use crate::descriptors::DescriptorTable;
+use crate::descriptors::{DescriptorTable, Emitter};
 use crate::error::CodegenError;
 use crate::isa::{OptLevel, build_isa, default_call_conv, object_module};
 use crate::layout::{LayoutCache, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr};
@@ -185,6 +185,9 @@ pub struct ModuleCodegen<'a> {
     /// One fixed-signature native trampoline per imported Rust symbol.
     rust_thunks: HashMap<String, ClifFuncId>,
     pub descriptors: DescriptorTable,
+    /// Whether the functions of a table that lowering asks for are recorded
+    /// in `clif_dumps`, from where the dump of the module collects them.
+    capture_clif: bool,
     pub string_literals: HashMap<String, DataId>,
     par_thunk_entries: HashMap<FuncId, term::ParThunkEntry>,
     /// What the runtime's calls into Finch closures share: the descriptor of
@@ -194,6 +197,8 @@ pub struct ModuleCodegen<'a> {
     body_thunk: Option<ClifFuncId>,
     environment_thunk: Option<ClifFuncId>,
     accept_thunk: Option<ClifFuncId>,
+    /// The functions of tables made since the last function of the program.
+    clif_dumps: Vec<(String, String)>,
 }
 
 /// Native code knows one convention for a closure: the caller lends the
@@ -288,6 +293,7 @@ impl<'a> ModuleCodegen<'a> {
             drop_fns: mir.classes.iter().filter_map(|c| c.drop_fn).collect(),
             rust_thunks: HashMap::new(),
             descriptors: DescriptorTable::default(),
+            capture_clif: options.capture_clif,
             string_literals: HashMap::new(),
             par_thunk_entries: HashMap::new(),
             callback_desc: None,
@@ -295,6 +301,7 @@ impl<'a> ModuleCodegen<'a> {
             body_thunk: None,
             environment_thunk: None,
             accept_thunk: None,
+            clif_dumps: Vec::new(),
         }
     }
 
@@ -368,8 +375,9 @@ impl<'a> ModuleCodegen<'a> {
         self.declare_string_literals()?;
         self.declare_referenced_externs(options.entry_mode)?;
 
-        // Phase 3: Emit all static `TypeDesc`s, `WitnessTable`s, closure env descriptors,
-        //          array `ElemOps`, and generated ARC/drop hooks.
+        // Phase 3: Emit all static `TypeDesc`s, `WitnessTable`s, closure env descriptors
+        //          and generated ARC/drop hooks. The tables of collections follow in
+        //          phase 4, each where a function first asks for it.
         self.descriptors = DescriptorTable::emit(
             &mut self.object_module,
             self.mir,
@@ -383,6 +391,9 @@ impl<'a> ModuleCodegen<'a> {
         // Phase 4: Lower, verify, and define every MIR function body.
         for index in stack::callee_first(self.mir) {
             func::emit_function(self, &self.mir.functions[index], output)?;
+            if let ClifOutput::Named(dumps) = output {
+                dumps.append(&mut self.clif_dumps);
+            }
         }
 
         // Phase 5: Emit C process entry point (`main` + `__finch_entry_trampoline`) when requested.
@@ -471,6 +482,48 @@ impl<'a> ModuleCodegen<'a> {
         self.object_module.define_data(cell, &data)?;
         self.module_slots.insert(slot, cell);
         Ok(cell)
+    }
+
+    /// The runtime's table for storing values of type `ty` in slots. A table
+    /// and its functions are made at the first request, while the function
+    /// that asks is still open, and shared by every later one.
+    pub(crate) fn elem_ops(&mut self, ty: &MirType) -> Result<DataId, CodegenError> {
+        self.table(|tables, emitter| tables.elem_ops(emitter, ty))
+    }
+
+    /// The runtime's table for a set whose members have type `ty`.
+    pub(crate) fn set_ops(&mut self, ty: &MirType) -> Result<DataId, CodegenError> {
+        self.table(|tables, emitter| tables.set_ops(emitter, ty))
+    }
+
+    /// The runtime's table for a dictionary from `key` to `value`.
+    pub(crate) fn dict_ops(
+        &mut self,
+        key: &MirType,
+        value: &MirType,
+    ) -> Result<DataId, CodegenError> {
+        self.table(|tables, emitter| tables.dict_ops(emitter, key, value))
+    }
+
+    fn table(
+        &mut self,
+        find: impl FnOnce(&mut DescriptorTable, &mut Emitter<'_, '_, '_>) -> Result<DataId, CodegenError>,
+    ) -> Result<DataId, CodegenError> {
+        let mut output = if self.capture_clif {
+            ClifOutput::Named(&mut self.clif_dumps)
+        } else {
+            ClifOutput::Skip
+        };
+        let mut emitter = Emitter {
+            module: &mut self.object_module,
+            mir: self.mir,
+            layouts: &mut self.layouts,
+            func_ids: &self.func_ids,
+            func_abis: &self.func_abis,
+            conv: default_call_conv(self.target),
+            output: &mut output,
+        };
+        find(&mut self.descriptors, &mut emitter)
     }
 
     fn declare_string_literals(&mut self) -> Result<(), CodegenError> {

@@ -35,7 +35,6 @@ mod runtime;
 pub(crate) mod service;
 mod tasks;
 
-pub(crate) use runtime::{Arg, plan};
 pub(super) use tasks::ParThunkEntry;
 
 /// A reason of the trap table as the code of a Cranelift trap. The codes

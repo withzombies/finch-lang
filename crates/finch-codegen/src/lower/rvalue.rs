@@ -557,7 +557,7 @@ fn lower_array(
         return fl.write_place(fb, dest, LoweredValue::Scalar(empty), span);
     }
     let layout = fl.type_layout(elem_ty);
-    let ops = fl.elem_ops(fb, elem_ty, span)?;
+    let ops = fl.elem_ops(fb, elem_ty)?;
     let capacity = fb.ins().iconst(types::I64, operands.len() as i64);
     let array = fl.runtime_value(fb, symbols::RT_ARRAY_NEW, &[capacity, ops])?;
     // Nobody else knows the new array. MIR aggregate operands are owned, so
