@@ -21,6 +21,7 @@ impl SemaContext {
             ..ModuleScope::default()
         };
 
+        let home = (mid, pkg_id);
         let rust = ext.rust_abi.as_deref().filter(|_| ext.is_rust_binding);
         if let Some(abi) = rust {
             self.rust_functions.extend(abi.functions.clone());
@@ -42,7 +43,7 @@ impl SemaContext {
             } else {
                 DefKind::Struct
             };
-            self.register_def(def_id, mid, pkg_id, &et.name, Vis::Pub, kind, Span::DUMMY);
+            self.register_def(def_id, (mid, pkg_id), &et.name, Vis::Pub, kind, Span::DUMMY);
             let generics: Vec<HirGenericParam> = et
                 .generic_params
                 .iter()
@@ -74,66 +75,29 @@ impl SemaContext {
             let def_id = self.def_gen.next_id();
             self.register_def(
                 def_id,
-                mid,
-                pkg_id,
+                (mid, pkg_id),
                 &etr.name,
                 Vis::Pub,
                 DefKind::Trait,
                 Span::DUMMY,
             );
-            let mut assoc_types = Vec::new();
-            for aname in &etr.assoc_types {
-                let aid = self.def_gen.next_id();
-                self.register_def(
-                    aid,
-                    mid,
-                    pkg_id,
-                    aname,
-                    Vis::Pub,
-                    DefKind::AssocType,
-                    Span::DUMMY,
-                );
-                assoc_types.push(AssocTypeInfo {
-                    def_id: aid,
-                    name: aname.clone(),
-                    bounds: vec![],
-                    span: Span::DUMMY,
-                });
-            }
+            let assoc_types = (etr.assoc_types.iter())
+                .map(|name| self.add_assoc_type(home, name, Vis::Pub, vec![], Span::DUMMY))
+                .collect();
             let mut method_ids = Vec::new();
             for em in &etr.methods {
                 let mdef = self.def_gen.next_id();
-                self.register_def(
-                    mdef,
-                    mid,
-                    pkg_id,
-                    &em.name,
-                    Vis::Pub,
-                    DefKind::TraitMethod,
-                    Span::DUMMY,
-                );
                 let params = external_params(&em.params, &def_remap);
                 let ret_ty = remap_external_ty(&em.ret_ty, &def_remap);
                 let kind = FuncKind::TraitRequirement;
-                self.funcs.insert(
-                    mdef,
-                    FuncSig {
-                        vis: Vis::Pub,
-                        is_static: em.is_static,
-                        owner_def: Some(def_id),
-                        owner_ty: Some(Ty::SelfTy),
-                        trait_def: Some(def_id),
-                        ..FuncSig::new(
-                            mdef,
-                            (mid, pkg_id),
-                            kind,
-                            &em.name,
-                            params,
-                            ret_ty,
-                            Span::DUMMY,
-                        )
-                    },
-                );
+                self.add_external_func(FuncSig {
+                    vis: Vis::Pub,
+                    is_static: em.is_static,
+                    owner_def: Some(def_id),
+                    owner_ty: Some(Ty::SelfTy),
+                    trait_def: Some(def_id),
+                    ..FuncSig::new(mdef, home, kind, &em.name, params, ret_ty, Span::DUMMY)
+                });
                 if let Some(effects) = &em.ownership_summary {
                     self.ownership_summaries.insert(mdef, effects.clone());
                 }
@@ -146,16 +110,9 @@ impl SemaContext {
             self.traits.insert(
                 def_id,
                 TraitInfo {
-                    def_id,
-                    module_id: mid,
-                    package_id: pkg_id,
-                    name: etr.name.clone(),
-                    vis: Vis::Pub,
-                    generics: vec![],
-                    supertraits: vec![],
                     assoc_types,
                     methods: method_ids,
-                    span: Span::DUMMY,
+                    ..TraitInfo::new(def_id, home, &etr.name, Vis::Pub, Span::DUMMY)
                 },
             );
             scope.types.insert(etr.name.clone(), def_id);
@@ -168,35 +125,23 @@ impl SemaContext {
                 .owner_type
                 .as_ref()
                 .and_then(|o| type_defs.get(o).copied());
-            let (def_kind, kind) = match (owner_def, ef.is_static) {
-                (None, _) => (DefKind::ExternalFunc, FuncKind::Free),
-                (Some(_), true) => (DefKind::StaticMethod, FuncKind::StaticMethod),
-                (Some(_), false) => (DefKind::ExternalMethod, FuncKind::InherentMethod),
+            let kind = match (owner_def, ef.is_static) {
+                (None, _) => FuncKind::Free,
+                (Some(_), true) => FuncKind::StaticMethod,
+                (Some(_), false) => FuncKind::InherentMethod,
             };
-            self.register_def(fdef, mid, pkg_id, &ef.name, Vis::Pub, def_kind, Span::DUMMY);
             let params = external_params(&ef.params, &def_remap);
             let ret_ty = remap_external_ty(&ef.ret_ty, &def_remap);
-            self.funcs.insert(
-                fdef,
-                FuncSig {
-                    vis: Vis::Pub,
-                    is_static: ef.is_static,
-                    owner_def,
-                    owner_ty: owner_def.map(|def| Ty::Opaque { def, args: vec![] }),
-                    is_external_ffi: ext.is_rust_binding,
-                    ffi_c_symbol: ef.c_symbol.clone(),
-                    ffi_is_blocking: ef.is_blocking,
-                    ..FuncSig::new(
-                        fdef,
-                        (mid, pkg_id),
-                        kind,
-                        &ef.name,
-                        params,
-                        ret_ty,
-                        Span::DUMMY,
-                    )
-                },
-            );
+            self.add_external_func(FuncSig {
+                vis: Vis::Pub,
+                is_static: ef.is_static,
+                owner_def,
+                owner_ty: owner_def.map(|def| Ty::Opaque { def, args: vec![] }),
+                is_external_ffi: ext.is_rust_binding,
+                ffi_c_symbol: ef.c_symbol.clone(),
+                ffi_is_blocking: ef.is_blocking,
+                ..FuncSig::new(fdef, home, kind, &ef.name, params, ret_ty, Span::DUMMY)
+            });
             if let Some(effects) = &ef.ownership_summary {
                 self.ownership_summaries.insert(fdef, effects.clone());
             } else if !ext.is_rust_binding {
@@ -262,12 +207,7 @@ impl SemaContext {
             if let Some(odef) = owner_def {
                 self.inherent_methods.entry(odef).or_default().push(fdef);
             } else {
-                scope.funcs.entry(key).or_default().push(fdef);
-                scope
-                    .funcs_by_base
-                    .entry(ef.name.clone())
-                    .or_default()
-                    .push(fdef);
+                scope.add_func(key, &ef.name, fdef);
             }
         }
 
@@ -308,8 +248,7 @@ pub(super) fn remap_external_ty(ty: &Ty, def_remap: &HashMap<DefId, DefId>) -> T
 /// summary names without declaring it gets a hidden opaque type the first
 /// time a declaration names it.
 struct MetaRemap {
-    module: ModuleId,
-    package: PackageId,
+    home: (ModuleId, PackageId),
     defs: HashMap<DefId, DefId>,
 }
 
@@ -367,10 +306,10 @@ impl SemaContext {
         }
         let fresh = self.def_gen.next_id();
         let hidden_name = format!("__private_{}", fresh.raw());
+        let (module_id, package_id) = remap.home;
         self.register_def(
             fresh,
-            remap.module,
-            remap.package,
+            remap.home,
             &hidden_name,
             Vis::Private,
             DefKind::Opaque,
@@ -380,8 +319,8 @@ impl SemaContext {
             fresh,
             OpaqueInfo {
                 def_id: fresh,
-                module_id: remap.module,
-                package_id: remap.package,
+                module_id,
+                package_id,
                 name: hidden_name,
                 vis: Vis::Private,
                 generics: Vec::new(),
@@ -508,6 +447,33 @@ impl SemaContext {
         }
     }
 
+    /// The parameters of a function or requirement of a compiled module.
+    fn meta_params(
+        &mut self,
+        remap: &mut MetaRemap,
+        scope: &MetaParams,
+        params: &[crate::meta::MetaParamEntry],
+    ) -> Vec<ParamSig> {
+        params
+            .iter()
+            .map(|p| ParamSig {
+                is_sending: p.is_sending,
+                is_variadic: p.is_variadic,
+                default_const: p
+                    .default_const
+                    .as_ref()
+                    .map(|cv| self.remap_meta_const(remap, scope, cv))
+                    .or_else(|| p.has_default.then_some(ConstValue::Void)),
+                ..ParamSig::new(
+                    p.ext_label.clone(),
+                    p.int_name.clone(),
+                    self.remap_meta_ty(remap, scope, &p.ty),
+                    Span::DUMMY,
+                )
+            })
+            .collect()
+    }
+
     fn remap_meta_parts(
         &mut self,
         remap: &mut MetaRemap,
@@ -563,9 +529,9 @@ impl SemaContext {
 
         let mut type_defs: HashMap<String, DefId> = HashMap::new();
         let mut trait_defs: HashMap<String, DefId> = HashMap::new();
+        let home = (mid, pkg_id);
         let mut remap = MetaRemap {
-            module: mid,
-            package: pkg_id,
+            home,
             defs: HashMap::new(),
         };
 
@@ -583,7 +549,7 @@ impl SemaContext {
                 MetaTypeKind::Enum => DefKind::Enum,
                 MetaTypeKind::TypeAlias => DefKind::TypeAlias,
             };
-            self.register_def(def_id, mid, pkg_id, &t.name, Vis::Pub, kind, Span::DUMMY);
+            self.register_def(def_id, (mid, pkg_id), &t.name, Vis::Pub, kind, Span::DUMMY);
             self.type_params
                 .insert(def_id, t.generics.iter().map(|g| g.name.clone()).collect());
             scope.types.insert(t.name.clone(), def_id);
@@ -594,8 +560,7 @@ impl SemaContext {
             let def_id = self.def_gen.next_id();
             self.register_def(
                 def_id,
-                mid,
-                pkg_id,
+                (mid, pkg_id),
                 &tr.name,
                 Vis::Pub,
                 DefKind::Trait,
@@ -781,60 +746,28 @@ impl SemaContext {
                 .iter()
                 .filter_map(|s| self.lookup_known_trait_by_name(s, &trait_defs))
                 .collect();
-            let mut assoc_types = Vec::new();
-            for aname in &tr.assoc_types {
-                let aid = self.def_gen.next_id();
-                self.register_def(
-                    aid,
-                    mid,
-                    pkg_id,
-                    aname,
-                    Vis::Pub,
-                    DefKind::AssocType,
-                    Span::DUMMY,
-                );
-                assoc_types.push(AssocTypeInfo {
-                    def_id: aid,
-                    name: aname.clone(),
-                    bounds: Vec::new(),
-                    span: Span::DUMMY,
-                });
-            }
+            let assoc_types = (tr.assoc_types.iter())
+                .map(|name| self.add_assoc_type(home, name, Vis::Pub, vec![], Span::DUMMY))
+                .collect();
             let mut method_ids = Vec::new();
             for m in &tr.methods {
                 let mdef = self.def_gen.next_id();
+                let kind = FuncKind::TraitRequirement;
+                // Remapping asks `defs` which ids are taken, so the method
+                // is registered before its signature is read.
                 self.register_def(
                     mdef,
-                    mid,
-                    pkg_id,
+                    home,
                     &m.name,
                     Vis::Pub,
-                    DefKind::TraitMethod,
+                    kind.def_kind(true),
                     Span::DUMMY,
                 );
                 let mut scope_params = MetaParams::default();
                 let generics = self.remap_meta_generics(&mut remap, &mut scope_params, &m.generics);
                 let where_predicates =
                     self.remap_meta_where(&mut remap, &scope_params, &m.where_predicates);
-                let params = m
-                    .params
-                    .iter()
-                    .map(|p| ParamSig {
-                        is_sending: p.is_sending,
-                        is_variadic: p.is_variadic,
-                        default_const: p
-                            .default_const
-                            .as_ref()
-                            .map(|cv| self.remap_meta_const(&mut remap, &scope_params, cv))
-                            .or_else(|| p.has_default.then_some(ConstValue::Void)),
-                        ..ParamSig::new(
-                            p.ext_label.clone(),
-                            p.int_name.clone(),
-                            self.remap_meta_ty(&mut remap, &scope_params, &p.ty),
-                            Span::DUMMY,
-                        )
-                    })
-                    .collect();
+                let params = self.meta_params(&mut remap, &scope_params, &m.params);
                 let ret_ty = self.remap_meta_ty(&mut remap, &scope_params, &m.ret_ty);
                 self.funcs.insert(
                     mdef,
@@ -847,15 +780,7 @@ impl SemaContext {
                         trait_def: Some(def_id),
                         generics,
                         where_predicates,
-                        ..FuncSig::new(
-                            mdef,
-                            (mid, pkg_id),
-                            FuncKind::TraitRequirement,
-                            &m.name,
-                            params,
-                            ret_ty,
-                            Span::DUMMY,
-                        )
+                        ..FuncSig::new(mdef, home, kind, &m.name, params, ret_ty, Span::DUMMY)
                     },
                 );
                 if let Some(effects) = &m.ownership_summary {
@@ -871,16 +796,10 @@ impl SemaContext {
             self.traits.insert(
                 def_id,
                 TraitInfo {
-                    def_id,
-                    module_id: mid,
-                    package_id: pkg_id,
-                    name: tr.name.clone(),
-                    vis: Vis::Pub,
-                    generics: Vec::new(),
                     supertraits,
                     assoc_types,
                     methods: method_ids,
-                    span: Span::DUMMY,
+                    ..TraitInfo::new(def_id, home, &tr.name, Vis::Pub, Span::DUMMY)
                 },
             );
         }
@@ -894,13 +813,21 @@ impl SemaContext {
                 .map(|o| o.split('<').next().unwrap_or(o))
                 .and_then(|base| type_defs.get(base).copied());
             let is_init = owner_def.is_some() && ef.is_static && ef.name == "init";
-            let (def_kind, kind) = match (owner_def, ef.is_static) {
-                (None, _) => (DefKind::ExternalFunc, FuncKind::Free),
-                (Some(_), true) if is_init => (DefKind::Init, FuncKind::Init),
-                (Some(_), true) => (DefKind::StaticMethod, FuncKind::StaticMethod),
-                (Some(_), false) => (DefKind::ExternalMethod, FuncKind::InherentMethod),
+            let kind = match (owner_def, ef.is_static) {
+                (None, _) => FuncKind::Free,
+                (Some(_), true) if is_init => FuncKind::Init,
+                (Some(_), true) => FuncKind::StaticMethod,
+                (Some(_), false) => FuncKind::InherentMethod,
             };
-            self.register_def(fdef, mid, pkg_id, &ef.name, Vis::Pub, def_kind, Span::DUMMY);
+            // As for a trait method: registered before its signature is read.
+            self.register_def(
+                fdef,
+                home,
+                &ef.name,
+                Vis::Pub,
+                kind.def_kind(true),
+                Span::DUMMY,
+            );
 
             let (owner_ty, impl_id, mut scope_params) = owner_def
                 .and_then(|odef| owner_envs.get(&odef).cloned())
@@ -911,25 +838,7 @@ impl SemaContext {
             let generics = self.remap_meta_generics(&mut remap, &mut scope_params, &ef.generics);
             let where_predicates =
                 self.remap_meta_where(&mut remap, &scope_params, &ef.where_predicates);
-            let params = ef
-                .params
-                .iter()
-                .map(|p| ParamSig {
-                    is_sending: p.is_sending,
-                    is_variadic: p.is_variadic,
-                    default_const: p
-                        .default_const
-                        .as_ref()
-                        .map(|cv| self.remap_meta_const(&mut remap, &scope_params, cv))
-                        .or_else(|| p.has_default.then_some(ConstValue::Void)),
-                    ..ParamSig::new(
-                        p.ext_label.clone(),
-                        p.int_name.clone(),
-                        self.remap_meta_ty(&mut remap, &scope_params, &p.ty),
-                        Span::DUMMY,
-                    )
-                })
-                .collect();
+            let params = self.meta_params(&mut remap, &scope_params, &ef.params);
             let ret_ty = self.remap_meta_ty(&mut remap, &scope_params, &ef.ret_ty);
             let key = ef.callable_key.clone();
             self.funcs.insert(
@@ -944,15 +853,7 @@ impl SemaContext {
                     generics,
                     where_predicates,
                     ffi_c_symbol: Some(ef.symbol.clone()),
-                    ..FuncSig::new(
-                        fdef,
-                        (mid, pkg_id),
-                        kind,
-                        &ef.name,
-                        params,
-                        ret_ty,
-                        Span::DUMMY,
-                    )
+                    ..FuncSig::new(fdef, home, kind, &ef.name, params, ret_ty, Span::DUMMY)
                 },
             );
             if let Some(effects) = &ef.ownership_summary {
@@ -979,12 +880,7 @@ impl SemaContext {
                     self.inherent_methods.entry(odef).or_default().push(fdef);
                 }
             } else {
-                scope.funcs.entry(key).or_default().push(fdef);
-                scope
-                    .funcs_by_base
-                    .entry(ef.name.clone())
-                    .or_default()
-                    .push(fdef);
+                scope.add_func(key, &ef.name, fdef);
             }
         }
 
@@ -993,8 +889,7 @@ impl SemaContext {
             let cdef = self.def_gen.next_id();
             self.register_def(
                 cdef,
-                mid,
-                pkg_id,
+                (mid, pkg_id),
                 &c.name,
                 Vis::Pub,
                 DefKind::ModuleLet,

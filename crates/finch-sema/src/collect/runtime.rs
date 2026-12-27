@@ -6,10 +6,46 @@ use super::{
     prelude::Sharing, scope, signature, stream,
 };
 
+/// The private declarations that the source of one standard module sees.
+/// `io` has two more, listed in [`SemaContext::seed_private_declarations`].
+const PRIVATE_SEEDS: &[(ModuleId, fn(&mut SemaContext, ModuleId))] = &[
+    (ModuleId::STD_FS, SemaContext::seed_shared_file),
+    (ModuleId::STD_JSON, SemaContext::seed_json_error_place),
+    (ModuleId::STD_PROCESS, SemaContext::seed_signal_registration),
+    (ModuleId::STD_TASKS, SemaContext::seed_scoped_slots),
+    (ModuleId::STD_TESTING, SemaContext::seed_test_cleanup),
+    (ModuleId::STD_RANGES, SemaContext::seed_range_positions),
+    (ModuleId::STD_ITER, SemaContext::seed_pull_stream_factory),
+];
+
 impl SemaContext {
+    /// Give the toolchain source `module` of the standard modules `owners`
+    /// the declarations that only this source can name.
+    pub(super) fn seed_private_declarations(&mut self, owners: &[ModuleId], module: ModuleId) {
+        // These two go to files that are source of `io` and of nothing
+        // else. The rows below also reach a directory that modules share.
+        // `io` has its own directory, so the rules agree today.
+        if owners == [ModuleId::STD_IO] {
+            self.seed_udp_operations(module);
+            self.seed_shared_file_operations(module);
+        }
+        for &(owner, seed) in PRIVATE_SEEDS {
+            let is_source = self
+                .modules
+                .get(&module)
+                .is_some_and(|scope| scope.is_toolchain_source_of(owner));
+            if is_source {
+                seed(self, module);
+            }
+        }
+        if module.raw() >= ModuleId::FIRST_USER && !owners.is_empty() {
+            self.seed_runtime_builtins(owners, module);
+        }
+    }
+
     /// The trusted io module defines the public surface in Finch. Only its
     /// own source can see the primitive operations and the raw endpoint pair.
-    pub(super) fn seed_udp_operations(&mut self, module: ModuleId) {
+    fn seed_udp_operations(&mut self, module: ModuleId) {
         let id = WellKnown::UdpSocket;
         self.seed_opaque(
             id,
@@ -62,7 +98,7 @@ impl SemaContext {
     /// A `SharedFile` is the open file behind a `File`. Only operations that
     /// leave its position alone exist for it, so several tasks can use it.
     /// `fs` owns the type and opens files.
-    pub(super) fn seed_shared_file(&mut self, module: ModuleId) {
+    fn seed_shared_file(&mut self, module: ModuleId) {
         let id = WellKnown::SharedFile;
         self.seed_opaque(
             id,
@@ -86,7 +122,7 @@ impl SemaContext {
     }
 
     /// `io` reads it.
-    pub(super) fn seed_shared_file_operations(&mut self, module: ModuleId) {
+    fn seed_shared_file_operations(&mut self, module: ModuleId) {
         let receiver = || arg("file", handle(WellKnown::SharedFile, []));
         let refused = "file I/O can suspend the task";
         declare! { self, Owner::Private(module);
@@ -98,7 +134,7 @@ impl SemaContext {
         }
     }
 
-    pub(super) fn seed_signal_registration(&mut self, module: ModuleId) {
+    fn seed_signal_registration(&mut self, module: ModuleId) {
         declare! { self, Owner::Private(module);
             SignalRegister "registerSignalCancel"(
                 arg("mask", Ty::int()),
@@ -109,7 +145,7 @@ impl SemaContext {
 
     /// The path in an error as text. `json.finch` offers it as
     /// `JsonError.path()`.
-    pub(super) fn seed_json_error_place(&mut self, module: ModuleId) {
+    fn seed_json_error_place(&mut self, module: ModuleId) {
         let error = Ty::well_known_enum(WellKnown::JsonError, vec![]);
         declare! { self, Owner::Private(module);
             JsonErrorPlace "errorPlace"(arg("error", error)) -> Ty::String;
@@ -118,7 +154,7 @@ impl SemaContext {
 
     /// `ranges` walks every integer type through `Int` positions in the
     /// same order. The callers require a range that is a `Sequence`.
-    pub(super) fn seed_range_positions(&mut self, module: ModuleId) {
+    fn seed_range_positions(&mut self, module: ModuleId) {
         let from = self.type_parameter("T", &[]);
         let to = self.type_parameter("T", &[]);
         declare! { self, Owner::Private(module);
@@ -131,7 +167,7 @@ impl SemaContext {
 
     /// A scoped task key has exactly one payload type. The trusted tasks
     /// implementation never exposes these key-based operations to callers.
-    pub(super) fn seed_scoped_slots(&mut self, module: ModuleId) {
+    fn seed_scoped_slots(&mut self, module: ModuleId) {
         let bound = self.type_parameter("T", &[WellKnown::Send]);
         let read = self.type_parameter("T", &[WellKnown::Send]);
         declare! { self, Owner::Private(module);
@@ -143,7 +179,7 @@ impl SemaContext {
     }
 
     /// `testing.afterwards` gives its action to the running case.
-    pub(super) fn seed_test_cleanup(&mut self, module: ModuleId) {
+    fn seed_test_cleanup(&mut self, module: ModuleId) {
         declare! { self, Owner::Private(module);
             TestAfterwards "runAfterTest"(
                 arg("action", func([], Ty::Void)).retained().at_most_once()
@@ -155,7 +191,7 @@ impl SemaContext {
 
     /// Expose the scoped factory only to the verified iterator library.
     /// Both callbacks use normal closure ABI and their precise generic types.
-    pub(super) fn seed_pull_stream_factory(&mut self, module: ModuleId) {
+    fn seed_pull_stream_factory(&mut self, module: ModuleId) {
         let cursor = self.type_parameter("C", &[WellKnown::Cursor]);
         let item = self.type_parameter("T", &[]);
         declare! { self, Owner::Private(module);
@@ -244,7 +280,48 @@ impl SemaContext {
     }
 }
 
-pub(super) fn runtime_type(ty: &finch_abi::builtins::Type) -> Ty {
+/// Attach a runtime operation to the public function that the source of a
+/// standard module declares with the same name, labels and types.
+pub(super) fn attach_source_builtins(ctx: &mut SemaContext, loaded: &super::LoadedPackage) {
+    // A source-backed optimization is attached only after the ordinary
+    // declaration and its labels have been resolved in the trusted module.
+    for (&mid, module) in &loaded.modules {
+        let &[source] = module.trusted_toolchain.as_slice() else {
+            continue;
+        };
+        let Some((owner, _)) = crate::module_loader::embedded_stdlib_sources(source) else {
+            continue;
+        };
+        for decl in finch_abi::builtins::ALL {
+            if decl.lowering.is_declared() || !decl.modules.contains(&owner) {
+                continue;
+            }
+            let Some(ids) = ctx.modules[&mid].funcs_by_base.get(decl.symbol) else {
+                continue;
+            };
+            for &id in ids {
+                let sig = &ctx.funcs[&id];
+                if sig.has_body
+                    && sig.vis.is_pub()
+                    && !sig.is_external_ffi
+                    && sig.generics.is_empty()
+                    && sig.ret_ty == runtime_type(&decl.result)
+                    && sig.params.len() == decl.params.len()
+                    && sig.params.iter().zip(decl.params).all(|(p, expected)| {
+                        p.ext_label.as_deref() == expected.label
+                            && p.ty == runtime_type(&expected.ty)
+                            && !p.is_variadic
+                            && !p.is_sending
+                    })
+                {
+                    ctx.runtime_builtins.insert(id, decl.id);
+                }
+            }
+        }
+    }
+}
+
+fn runtime_type(ty: &finch_abi::builtins::Type) -> Ty {
     use finch_abi::builtins::Type;
     match ty {
         Type::Bool => Ty::Bool,

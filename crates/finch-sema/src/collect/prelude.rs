@@ -1,10 +1,10 @@
 //! Prelude traits, standard types and the five unqualified functions.
 
 use super::{
-    AssocTypeInfo, DefId, DefKind, EnumCaseInfo, EnumInfo, ExitEffectSummary, HirGenericParam,
-    MaxInvocations, ModuleId, ModuleScope, OpaqueInfo, Owner, PackageId, ParamSummary, SemaContext,
-    Span, TraitInfo, Ty, TypeAliasInfo, TypeFacts, Vis, WellKnown, arg, declare, func, handle,
-    labeled, named, plain_enum, projection, scope, signature,
+    DefId, DefKind, EnumCaseInfo, EnumInfo, ExitEffectSummary, HirGenericParam, MaxInvocations,
+    ModuleId, ModuleScope, OpaqueInfo, Owner, PackageId, ParamSummary, SemaContext, Span,
+    TraitInfo, Ty, TypeAliasInfo, TypeFacts, Vis, WellKnown, arg, declare, func, handle, labeled,
+    named, plain_enum, projection, scope, signature,
 };
 
 /// Whether tasks can share an opaque value.
@@ -210,8 +210,7 @@ impl SemaContext {
         let map_def = WellKnown::MapAlias.def_id();
         self.register_def(
             map_def,
-            ModuleId::PRELUDE,
-            PackageId::STD,
+            (ModuleId::PRELUDE, PackageId::STD),
             "Map",
             Vis::Pub,
             DefKind::TypeAlias,
@@ -490,8 +489,7 @@ impl SemaContext {
         }
         self.register_def(
             PoolCtor.def_id(),
-            tasks,
-            PackageId::STD,
+            (tasks, PackageId::STD),
             "Pool",
             Vis::Pub,
             DefKind::FreeFunc,
@@ -553,47 +551,20 @@ impl SemaContext {
     ) {
         let ids = |bounds: &[WellKnown]| bounds.iter().map(|bound| bound.def_id()).collect();
         let def_id = wk.def_id();
-        self.register_def(
-            def_id,
-            ModuleId::PRELUDE,
-            PackageId::STD,
-            name,
-            Vis::Pub,
-            DefKind::Trait,
-            Span::DUMMY,
-        );
-        let mut assoc_types = Vec::new();
-        for (aname, bounds) in assocs {
-            let aid = self.def_gen.next_id();
-            self.register_def(
-                aid,
-                ModuleId::PRELUDE,
-                PackageId::STD,
-                *aname,
-                Vis::Pub,
-                DefKind::AssocType,
-                Span::DUMMY,
-            );
-            assoc_types.push(AssocTypeInfo {
-                def_id: aid,
-                name: (*aname).to_string(),
-                bounds: ids(bounds),
-                span: Span::DUMMY,
-            });
-        }
+        let home = (ModuleId::PRELUDE, PackageId::STD);
+        self.register_def(def_id, home, name, Vis::Pub, DefKind::Trait, Span::DUMMY);
+        let assoc_types = assocs
+            .iter()
+            .map(|(aname, bounds)| {
+                self.add_assoc_type(home, aname, Vis::Pub, ids(bounds), Span::DUMMY)
+            })
+            .collect();
         self.traits.insert(
             def_id,
             TraitInfo {
-                def_id,
-                module_id: ModuleId::PRELUDE,
-                package_id: PackageId::STD,
-                name: name.to_string(),
-                vis: Vis::Pub,
-                generics: vec![],
                 supertraits: ids(supertraits),
                 assoc_types,
-                methods: vec![],
-                span: Span::DUMMY,
+                ..TraitInfo::new(def_id, home, name, Vis::Pub, Span::DUMMY)
             },
         );
         self.expose_type(ModuleId::PRELUDE, name, def_id);
@@ -610,8 +581,7 @@ impl SemaContext {
         let def_id = wk.def_id();
         self.register_def(
             def_id,
-            ModuleId::PRELUDE,
-            PackageId::STD,
+            (ModuleId::PRELUDE, PackageId::STD),
             name,
             Vis::Pub,
             DefKind::Enum,
@@ -663,8 +633,7 @@ impl SemaContext {
         let def_id = wk.def_id();
         self.register_def(
             def_id,
-            module_id,
-            PackageId::STD,
+            (module_id, PackageId::STD),
             name,
             vis,
             DefKind::Opaque,

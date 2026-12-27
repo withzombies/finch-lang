@@ -144,8 +144,7 @@ fn synthesize(
         }
         insert_synthesized_impl(
             ctx,
-            owner.module,
-            owner.package,
+            (owner.module, owner.package),
             owner.def,
             owner.ty.clone(),
             (owner.generics.clone(), owner.where_predicates.clone()),
@@ -276,8 +275,7 @@ fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, s
             let name = format!("{}${}", e.name, case.name);
             ctx.register_def(
                 def,
-                e.module_id,
-                e.package_id,
+                (e.module_id, e.package_id),
                 &name,
                 Vis::Private,
                 DefKind::Struct,
@@ -330,8 +328,7 @@ fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, s
         };
         insert_synthesized_impl(
             ctx,
-            e.module_id,
-            e.package_id,
+            (e.module_id, e.package_id),
             def,
             target,
             (e.generics.clone(), e.where_predicates.clone()),
@@ -341,17 +338,16 @@ fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, s
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn insert_synthesized_impl(
     ctx: &mut SemaContext,
-    mid: ModuleId,
-    pkg_id: PackageId,
+    home: (ModuleId, PackageId),
     owner_def: DefId,
     target_ty: Ty,
     (generics, where_predicates): (Vec<HirGenericParam>, Vec<HirWherePredicate>),
     wk: WellKnown,
     span: Span,
 ) {
+    let (mid, pkg_id) = home;
     let trait_def = wk.def_id();
     let impl_def = ctx.def_gen.next_id();
     let mut methods = Vec::new();
@@ -365,15 +361,6 @@ fn insert_synthesized_impl(
     for req_id in trait_method_ids {
         let req = ctx.funcs[&req_id].clone();
         let mdef = ctx.def_gen.next_id();
-        ctx.register_def(
-            mdef,
-            mid,
-            pkg_id,
-            &req.name,
-            Vis::Pub,
-            DefKind::TraitImplMethod,
-            span,
-        );
         let subst = HashMap::new();
         let params: Vec<ParamSig> = req
             .params
@@ -388,20 +375,17 @@ fn insert_synthesized_impl(
             .collect();
         let ret_ty = req.ret_ty.substitute(&subst, Some(&target_ty));
         let kind = FuncKind::SynthesizedTraitMethod;
-        ctx.funcs.insert(
-            mdef,
-            FuncSig {
-                vis: Vis::Pub,
-                is_static: req.is_static,
-                owner_def: Some(owner_def),
-                owner_ty: Some(target_ty.clone()),
-                trait_def: Some(trait_def),
-                impl_id: Some(impl_def),
-                generics: req.generics,
-                has_body: true,
-                ..FuncSig::new(mdef, (mid, pkg_id), kind, &req.name, params, ret_ty, span)
-            },
-        );
+        ctx.add_func(FuncSig {
+            vis: Vis::Pub,
+            is_static: req.is_static,
+            owner_def: Some(owner_def),
+            owner_ty: Some(target_ty.clone()),
+            trait_def: Some(trait_def),
+            impl_id: Some(impl_def),
+            generics: req.generics,
+            has_body: true,
+            ..FuncSig::new(mdef, home, kind, &req.name, params, ret_ty, span)
+        });
         methods.push(mdef);
     }
 

@@ -58,7 +58,7 @@ pub(crate) fn report_walk(
 
 fn ranges_owner(ctx: &SemaContext, caller: ModuleId, names: &ModuleNames) -> Option<ModuleId> {
     let home = ctx.modules.get(&caller)?;
-    if caller == ModuleId::STD_RANGES || home.trusted_toolchain.contains(&ModuleId::STD_RANGES) {
+    if caller == ModuleId::STD_RANGES || home.is_toolchain_source_of(ModuleId::STD_RANGES) {
         return Some(caller);
     }
     names

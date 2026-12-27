@@ -3,10 +3,9 @@
 //! declaration adds or reorders a parameter.
 
 use super::{
-    BuiltinOwner, ConstValue, DefId, DefKind, ExitEffectSummary, ExitViolationKind,
-    ExitViolationReason, FuncKind, FuncSig, HirGenericParam, HirWherePredicate, IntKind,
-    MaxInvocations, ModuleId, PackageId, ParamSig, ParamSummary, SemaContext, Span, Ty,
-    TypeParamId, Vis, WellKnown,
+    BuiltinOwner, ConstValue, DefId, ExitEffectSummary, ExitViolationKind, ExitViolationReason,
+    FuncKind, FuncSig, HirGenericParam, HirWherePredicate, IntKind, MaxInvocations, ModuleId,
+    PackageId, ParamSig, ParamSummary, SemaContext, Span, Ty, TypeParamId, Vis, WellKnown,
 };
 
 /// Registers callables of one owner. A row reads like a declaration, and
@@ -347,41 +346,20 @@ impl SemaContext {
             .modules
             .get(&module_id)
             .map_or(PackageId::STD, |module| module.package_id);
-        let (kind, definition, owner_def) = match owner {
-            Free(_) | Private(_) => (FuncKind::Free, DefKind::FreeFunc, None),
-            Primitive(_) => (FuncKind::InherentMethod, DefKind::InherentMethod, None),
-            StaticPrimitive(_) => (FuncKind::StaticMethod, DefKind::StaticMethod, None),
-            Method(id) => (
-                FuncKind::InherentMethod,
-                DefKind::InherentMethod,
-                Some(id.def_id()),
-            ),
-            Static(id) => (
-                FuncKind::StaticMethod,
-                DefKind::StaticMethod,
-                Some(id.def_id()),
-            ),
-            Requirement(id) | StaticRequirement(id) => (
-                FuncKind::TraitRequirement,
-                DefKind::TraitMethod,
-                Some(id.def_id()),
-            ),
-            DefaultMethod(id) | StaticDefaultMethod(id) => (
-                FuncKind::TraitDefault,
-                DefKind::TraitMethod,
-                Some(id.def_id()),
-            ),
+        let (kind, owner_def) = match owner {
+            Free(_) | Private(_) => (FuncKind::Free, None),
+            Primitive(_) => (FuncKind::InherentMethod, None),
+            StaticPrimitive(_) => (FuncKind::StaticMethod, None),
+            Method(id) => (FuncKind::InherentMethod, Some(id.def_id())),
+            Static(id) => (FuncKind::StaticMethod, Some(id.def_id())),
+            Requirement(id) | StaticRequirement(id) => {
+                (FuncKind::TraitRequirement, Some(id.def_id()))
+            }
+            DefaultMethod(id) | StaticDefaultMethod(id) => {
+                (FuncKind::TraitDefault, Some(id.def_id()))
+            }
         };
-        let is_trait = definition == DefKind::TraitMethod;
-        self.register_def(
-            def_id,
-            module_id,
-            package_id,
-            decl.name,
-            vis,
-            definition,
-            Span::DUMMY,
-        );
+        let is_trait = matches!(kind, FuncKind::TraitRequirement | FuncKind::TraitDefault);
         let (params, usage): (Vec<_>, Vec<_>) = decl
             .params
             .into_iter()
@@ -412,16 +390,7 @@ impl SemaContext {
         match owner {
             Free(_) | Private(_) => {
                 if let Some(module) = self.modules.get_mut(&module_id) {
-                    module
-                        .funcs
-                        .entry(sig.callable_key.clone())
-                        .or_default()
-                        .push(def_id);
-                    module
-                        .funcs_by_base
-                        .entry(decl.name.to_owned())
-                        .or_default()
-                        .push(def_id);
+                    module.add_func(sig.callable_key.clone(), decl.name, def_id);
                 }
             }
             Primitive(bucket) | StaticPrimitive(bucket) => {
@@ -441,7 +410,7 @@ impl SemaContext {
                 }
             }
         }
-        self.funcs.insert(def_id, sig);
+        self.add_func(sig);
         // A trait method takes its effects from the selected witness, unless
         // its declaration states them.
         if !is_trait || decl.effects != ExitEffectSummary::default() {

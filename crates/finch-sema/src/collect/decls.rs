@@ -5,8 +5,7 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn register_type_stub(
     ctx: &mut SemaContext,
-    mid: ModuleId,
-    pkg_id: PackageId,
+    home: (ModuleId, PackageId),
     ident: &ast::Ident,
     vis: Vis,
     kind: DefKind,
@@ -16,6 +15,7 @@ pub(super) fn register_type_stub(
     bag: &mut DiagnosticBag,
 ) {
     refuse_builtin_name(ident, bag);
+    let (mid, _) = home;
     if let Some(&prev_id) = ctx.modules.get(&mid).and_then(|m| m.types.get(&ident.name)) {
         let prev_span = ctx.defs[&prev_id].span;
         bag.emit(
@@ -38,7 +38,7 @@ pub(super) fn register_type_stub(
     };
     let params = params.iter().map(|p| p.name.name.clone()).collect();
     ctx.type_params.insert(id, params);
-    ctx.register_def(id, mid, pkg_id, &ident.name, vis, kind, span);
+    ctx.register_def(id, home, &ident.name, vis, kind, span);
     if let Some(m) = ctx.modules.get_mut(&mid) {
         m.types.insert(ident.name.clone(), id);
     }
@@ -331,8 +331,7 @@ pub(super) fn collect_properties<'src>(
         let pdef = ctx.def_gen.next_id();
         ctx.register_def(
             pdef,
-            mid,
-            pkg_id,
+            (mid, pkg_id),
             &cp.name.name,
             to_vis(cp.vis),
             DefKind::ComputedProp,
@@ -546,37 +545,17 @@ pub(super) fn collect_trait_head(
                 bounds.push(bdef);
             }
         }
-        let aid = ctx.def_gen.next_id();
-        ctx.register_def(
-            aid,
-            mid,
-            pkg_id,
-            &at.name.name,
-            to_vis(t.vis),
-            DefKind::AssocType,
-            at.span,
-        );
-        assoc_types.push(AssocTypeInfo {
-            def_id: aid,
-            name: at.name.name.clone(),
-            bounds,
-            span: at.span,
-        });
+        let vis = to_vis(t.vis);
+        assoc_types.push(ctx.add_assoc_type((mid, pkg_id), &at.name.name, vis, bounds, at.span));
     }
 
     ctx.traits.insert(
         def_id,
         TraitInfo {
-            def_id,
-            module_id: mid,
-            package_id: pkg_id,
-            name: t.name.name.clone(),
-            vis: to_vis(t.vis),
             generics,
             supertraits,
             assoc_types,
-            methods: vec![],
-            span: t.span,
+            ..TraitInfo::new(def_id, (mid, pkg_id), &t.name.name, to_vis(t.vis), t.span)
         },
     );
 }
@@ -602,8 +581,7 @@ pub(super) fn collect_trait_methods<'src>(
     for m in &t.methods {
         let mdef = collect_func_sig(
             ctx,
-            mid,
-            pkg_id,
+            (mid, pkg_id),
             m,
             if m.body.is_some() {
                 FuncKind::TraitDefault
@@ -646,8 +624,7 @@ pub(super) fn collect_free_func<'src>(
     refuse_builtin_name(&f.name, bag);
     let fdef = collect_func_sig(
         ctx,
-        mid,
-        pkg_id,
+        (mid, pkg_id),
         f,
         FuncKind::Free,
         to_vis(f.vis),
@@ -662,11 +639,7 @@ pub(super) fn collect_free_func<'src>(
     let key = ctx.funcs[&fdef].callable_key.clone();
     ctx.show_tests();
     if let Some(m) = ctx.modules.get_mut(&mid) {
-        m.funcs.entry(key).or_default().push(fdef);
-        m.funcs_by_base
-            .entry(f.name.name.clone())
-            .or_default()
-            .push(fdef);
+        m.add_func(key, &f.name.name, fdef);
     }
     if f.is_test {
         collect_test_cases(ctx, mid, pkg_id, f, fdef, bodies, bag);
@@ -862,8 +835,7 @@ pub(super) fn collect_test_cases(
         };
         let def = collect_func_sig(
             ctx,
-            mid,
-            pkg_id,
+            (mid, pkg_id),
             &wrapper,
             FuncKind::Free,
             Vis::Private,
@@ -893,8 +865,7 @@ pub(super) fn collect_module_let(
     let def_id = ctx.def_gen.next_id();
     ctx.register_def(
         def_id,
-        mid,
-        pkg_id,
+        (mid, pkg_id),
         &ml.name.name,
         to_vis(ml.vis),
         DefKind::ModuleLet,
@@ -930,8 +901,7 @@ pub(super) fn collect_static_let(
     let def_id = ctx.def_gen.next_id();
     ctx.register_def(
         def_id,
-        scope.module,
-        pkg_id,
+        (scope.module, pkg_id),
         &binding.name.name,
         to_vis(binding.vis),
         DefKind::ModuleLet,
@@ -1002,11 +972,13 @@ pub(super) fn owns_seeded_type(ctx: &SemaContext, module: ModuleId, nominal: Def
         }
         Some(WellKnown::JsonError) => ModuleId::STD_JSON,
         Some(WellKnown::TimeoutError) => ModuleId::STD_TASKS,
+        // `streams` exposes the name, and the adapters on `Stream` are
+        // inherent methods written in stdlib/ranges.
         Some(WellKnown::Stream) => ModuleId::STD_RANGES,
         _ => return false,
     };
     let module = ctx.modules.get(&module);
-    module.is_some_and(|m| m.trusted_toolchain.as_slice() == [owner])
+    module.is_some_and(|m| m.is_toolchain_source_of(owner))
 }
 
 /// Registers what an `impl` block is for, before any signature is resolved.
@@ -1143,8 +1115,7 @@ pub(super) fn collect_impl<'src>(
                 }
                 let idef = collect_init_sig(
                     ctx,
-                    mid,
-                    pkg_id,
+                    (mid, pkg_id),
                     init,
                     target_nominal,
                     &target_ty,
@@ -1175,8 +1146,7 @@ pub(super) fn collect_impl<'src>(
                 };
                 let mdef = collect_func_sig(
                     ctx,
-                    mid,
-                    pkg_id,
+                    (mid, pkg_id),
                     m,
                     kind,
                     vis,
@@ -1242,8 +1212,7 @@ pub(super) fn collect_impl<'src>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_func_sig(
     ctx: &mut SemaContext,
-    mid: ModuleId,
-    pkg_id: PackageId,
+    home: (ModuleId, PackageId),
     f: &FuncDecl,
     kind: FuncKind,
     vis: Vis,
@@ -1254,19 +1223,8 @@ pub(super) fn collect_func_sig(
     outer: &TypeParams,
     bag: &mut DiagnosticBag,
 ) -> DefId {
+    let (mid, _) = home;
     let def_id = ctx.def_gen.next_id();
-    let dkind = match kind {
-        FuncKind::Free => DefKind::FreeFunc,
-        FuncKind::InherentMethod => DefKind::InherentMethod,
-        FuncKind::StaticMethod => DefKind::StaticMethod,
-        FuncKind::Init => DefKind::Init,
-        FuncKind::TraitRequirement | FuncKind::TraitDefault => DefKind::TraitMethod,
-        FuncKind::TraitImplMethod | FuncKind::SynthesizedTraitMethod => DefKind::TraitImplMethod,
-        FuncKind::SynthesizedInit => DefKind::SynthesizedInit,
-        FuncKind::SynthesizedCopy => DefKind::SynthesizedCopy,
-    };
-    ctx.register_def(def_id, mid, pkg_id, &f.name.name, vis, dkind, f.span);
-
     let generics = resolve_generic_params(ctx, mid, &f.generics, bag);
     let mut type_params = outer.clone();
     type_params.extend(&generics);
@@ -1282,43 +1240,29 @@ pub(super) fn collect_func_sig(
         None => Ty::Void,
     };
     let where_predicates = resolve_where_clause(ctx, scope, f.where_clause.as_ref(), bag);
-    let mut callable = FuncSig::new(
-        def_id,
-        (mid, pkg_id),
-        kind,
-        &f.name.name,
-        params,
-        ret_ty,
-        f.span,
-    );
+    let mut callable = FuncSig::new(def_id, home, kind, &f.name.name, params, ret_ty, f.span);
     callable.callable_key.is_property = f.is_property;
 
-    ctx.funcs.insert(
-        def_id,
-        FuncSig {
-            vis,
-            is_test: f.is_test,
-            test_options: f.test_options.clone(),
-            is_static: f.is_static,
-            owner_def,
-            owner_ty,
-            trait_def,
-            impl_id,
-            generics,
-            where_predicates,
-            has_body: f.body.is_some(),
-            ..callable
-        },
-    );
-
-    def_id
+    ctx.add_func(FuncSig {
+        vis,
+        is_test: f.is_test,
+        test_options: f.test_options.clone(),
+        is_static: f.is_static,
+        owner_def,
+        owner_ty,
+        trait_def,
+        impl_id,
+        generics,
+        where_predicates,
+        has_body: f.body.is_some(),
+        ..callable
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_init_sig(
     ctx: &mut SemaContext,
-    mid: ModuleId,
-    pkg_id: PackageId,
+    home: (ModuleId, PackageId),
     init: &InitDecl,
     owner_def: Option<DefId>,
     owner_ty: &Ty,
@@ -1326,9 +1270,8 @@ pub(super) fn collect_init_sig(
     outer: &TypeParams,
     bag: &mut DiagnosticBag,
 ) -> DefId {
+    let (mid, _) = home;
     let def_id = ctx.def_gen.next_id();
-    let vis = to_vis(init.vis);
-    ctx.register_def(def_id, mid, pkg_id, "init", vis, DefKind::Init, init.span);
     let scope = TypeScope {
         module: mid,
         params: outer,
@@ -1338,28 +1281,24 @@ pub(super) fn collect_init_sig(
     let params = collect_params(ctx, scope, &init.params, bag);
     let where_predicates = resolve_where_clause(ctx, scope, init.where_clause.as_ref(), bag);
     let ret_ty = owner_ty.clone();
-    ctx.funcs.insert(
-        def_id,
-        FuncSig {
-            vis,
-            is_static: true,
-            owner_def,
-            owner_ty: Some(owner_ty.clone()),
-            impl_id: Some(impl_id),
-            where_predicates,
-            has_body: true,
-            ..FuncSig::new(
-                def_id,
-                (mid, pkg_id),
-                FuncKind::Init,
-                "init",
-                params,
-                ret_ty,
-                init.span,
-            )
-        },
-    );
-    def_id
+    ctx.add_func(FuncSig {
+        vis: to_vis(init.vis),
+        is_static: true,
+        owner_def,
+        owner_ty: Some(owner_ty.clone()),
+        impl_id: Some(impl_id),
+        where_predicates,
+        has_body: true,
+        ..FuncSig::new(
+            def_id,
+            home,
+            FuncKind::Init,
+            "init",
+            params,
+            ret_ty,
+            init.span,
+        )
+    })
 }
 
 pub(super) fn collect_params(

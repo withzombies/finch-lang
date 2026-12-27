@@ -243,14 +243,14 @@ pub(super) fn is_std_http_class(ctx: &SemaContext, ty: &Ty, expected_name: &str)
                 && ctx
                     .modules
                     .get(&class.module_id)
-                    .is_some_and(|m| m.trusted_toolchain.as_slice() == [ModuleId::STD_HTTP])
+                    .is_some_and(|m| m.is_toolchain_source_of(ModuleId::STD_HTTP))
         }),
         Ty::Opaque { def, .. } => ctx.opaques.get(def).is_some_and(|opaque| {
             opaque.name == expected_name
                 && ctx
                     .modules
                     .get(&opaque.module_id)
-                    .is_some_and(|m| m.trusted_toolchain.as_slice() == [ModuleId::STD_HTTP])
+                    .is_some_and(|m| m.is_toolchain_source_of(ModuleId::STD_HTTP))
         }),
         _ => false,
     }

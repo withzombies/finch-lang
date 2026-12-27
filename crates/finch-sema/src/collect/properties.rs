@@ -57,8 +57,6 @@ fn add_reader(
     let (owner_def, trait_def) = (info.target_nominal, info.trait_def);
     let owner_ty = Some(info.target_ty.clone());
     let def_id = ctx.def_gen.next_id();
-    let kind = DefKind::TraitImplMethod;
-    ctx.register_def(def_id, scope.0, scope.1, &name, vis, kind, target);
     let mut callable = FuncSig::new(
         def_id,
         scope,
@@ -78,7 +76,7 @@ fn add_reader(
         has_body: true,
         ..callable
     };
-    ctx.funcs.insert(def_id, reader);
+    ctx.add_func(reader);
 
     // An error in this body points at the start of the type. The span is empty,
     // because the text there is not the expression.

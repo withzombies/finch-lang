@@ -106,8 +106,6 @@ impl Synthesized<'_> {
             ("copy", FuncKind::SynthesizedCopy)
         };
         let id = ctx.def_gen.next_id();
-        let (module, package) = self.scope;
-        ctx.register_def(id, module, package, name, self.vis, operation, self.span);
         let params = self
             .fields
             .iter()
@@ -122,16 +120,12 @@ impl Synthesized<'_> {
             })
             .collect();
         let ret_ty = self.ty.clone();
-        ctx.funcs.insert(
-            id,
-            FuncSig {
-                vis: self.vis,
-                is_static: is_init,
-                owner_def: Some(self.def),
-                owner_ty: Some(self.ty.clone()),
-                ..FuncSig::new(id, self.scope, kind, name, params, ret_ty, self.span)
-            },
-        );
-        id
+        ctx.add_func(FuncSig {
+            vis: self.vis,
+            is_static: is_init,
+            owner_def: Some(self.def),
+            owner_ty: Some(self.ty.clone()),
+            ..FuncSig::new(id, self.scope, kind, name, params, ret_ty, self.span)
+        })
     }
 }

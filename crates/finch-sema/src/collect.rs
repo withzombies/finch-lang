@@ -67,6 +67,25 @@ pub enum DefKind {
     ExternalMethod,
 }
 
+impl FuncKind {
+    /// The classification of the declaration behind a callable of this kind.
+    /// A function or method of an external module keeps its own kind.
+    pub(crate) fn def_kind(self, external: bool) -> DefKind {
+        match self {
+            Self::Free if external => DefKind::ExternalFunc,
+            Self::Free => DefKind::FreeFunc,
+            Self::InherentMethod if external => DefKind::ExternalMethod,
+            Self::InherentMethod => DefKind::InherentMethod,
+            Self::StaticMethod => DefKind::StaticMethod,
+            Self::Init => DefKind::Init,
+            Self::TraitRequirement | Self::TraitDefault => DefKind::TraitMethod,
+            Self::TraitImplMethod | Self::SynthesizedTraitMethod => DefKind::TraitImplMethod,
+            Self::SynthesizedInit => DefKind::SynthesizedInit,
+            Self::SynthesizedCopy => DefKind::SynthesizedCopy,
+        }
+    }
+}
+
 /// Core metadata about any declaration in [`SemaContext`].
 #[derive(Debug, Clone)]
 pub struct DefInfo {
@@ -401,6 +420,30 @@ pub struct TraitInfo {
     pub span: Span,
 }
 
+impl TraitInfo {
+    /// A trait without type parameters, supertraits or members.
+    pub(crate) fn new(
+        def_id: DefId,
+        (module_id, package_id): (ModuleId, PackageId),
+        name: &str,
+        vis: Vis,
+        span: Span,
+    ) -> Self {
+        Self {
+            def_id,
+            module_id,
+            package_id,
+            name: name.to_owned(),
+            vis,
+            generics: vec![],
+            supertraits: vec![],
+            assoc_types: vec![],
+            methods: vec![],
+            span,
+        }
+    }
+}
+
 /// Collected `typealias` metadata.
 #[derive(Debug, Clone)]
 pub struct TypeAliasInfo {
@@ -521,8 +564,6 @@ pub struct SemaContext {
     pub defs: HashMap<DefId, DefInfo>,
     pub modules: BTreeMap<ModuleId, ModuleScope>,
     pub module_by_name: HashMap<String, ModuleId>,
-    /// The module `testing` of the library, under each id that it has here.
-    testing_modules: HashSet<ModuleId>,
 
     pub structs: HashMap<DefId, StructInfo>,
     pub classes: HashMap<DefId, ClassInfo>,
@@ -654,6 +695,22 @@ impl ConformanceIndex {
 }
 
 impl ModuleScope {
+    /// Index a free function under its full key and under its base name.
+    pub(crate) fn add_func(&mut self, key: CallableKey, name: &str, id: DefId) {
+        self.funcs.entry(key).or_default().push(id);
+        self.funcs_by_base
+            .entry(name.to_owned())
+            .or_default()
+            .push(id);
+    }
+
+    /// Whether these files are toolchain source of the standard module
+    /// `owner`, as when `finchc test stdlib/io` checks the directory itself.
+    /// A directory shared by several modules is source of each of them.
+    pub(crate) fn is_toolchain_source_of(&self, owner: ModuleId) -> bool {
+        self.trusted_toolchain.contains(&owner)
+    }
+
     pub(crate) fn import_references(&self) -> BTreeMap<String, Vec<Span>> {
         self.imported_names
             .iter()
@@ -812,7 +869,6 @@ impl SemaContext {
             defs: HashMap::new(),
             modules: BTreeMap::new(),
             module_by_name: loaded.module_by_name.clone(),
-            testing_modules: HashSet::new(),
             structs: HashMap::new(),
             classes: HashMap::new(),
             enums: HashMap::new(),
@@ -929,35 +985,7 @@ impl SemaContext {
             }
 
             ctx.add_test_files(lm.test_files.iter().copied());
-            if lm.trusted_toolchain.as_slice() == [ModuleId::STD_IO] {
-                ctx.seed_udp_operations(mid);
-                ctx.seed_shared_file_operations(mid);
-            }
-            if lm.trusted_toolchain.contains(&ModuleId::STD_FS) {
-                ctx.seed_shared_file(mid);
-            }
-            if lm.trusted_toolchain.contains(&ModuleId::STD_JSON) {
-                ctx.seed_json_error_place(mid);
-            }
-            if lm.trusted_toolchain.contains(&ModuleId::STD_PROCESS) {
-                ctx.seed_signal_registration(mid);
-            }
-            if lm.trusted_toolchain.contains(&ModuleId::STD_TASKS) {
-                ctx.seed_scoped_slots(mid);
-            }
-            if lm.trusted_toolchain.contains(&ModuleId::STD_TESTING) {
-                ctx.seed_test_cleanup(mid);
-                ctx.testing_modules.insert(mid);
-            }
-            if lm.trusted_toolchain.contains(&ModuleId::STD_RANGES) {
-                ctx.seed_range_positions(mid);
-            }
-            if lm.trusted_toolchain.contains(&ModuleId::STD_ITER) {
-                ctx.seed_pull_stream_factory(mid);
-            }
-            if mid.raw() >= ModuleId::FIRST_USER && !lm.trusted_toolchain.is_empty() {
-                ctx.seed_runtime_builtins(&lm.trusted_toolchain, mid);
-            }
+            ctx.seed_private_declarations(&lm.trusted_toolchain, mid);
         }
 
         ctx
@@ -973,7 +1001,9 @@ impl SemaContext {
     /// Whether this is `testing.Draw`, which only a test can take.
     pub(crate) fn is_draw(&self, ty: &Ty) -> bool {
         let def = ty.nominal_def().and_then(|id| self.defs.get(&id));
-        def.is_some_and(|def| def.name == "Draw" && self.testing_modules.contains(&def.module_id))
+        let module = def.and_then(|def| self.modules.get(&def.module_id));
+        def.is_some_and(|def| def.name == "Draw")
+            && module.is_some_and(|module| module.is_toolchain_source_of(ModuleId::STD_TESTING))
     }
 
     /// Human-readable name of a [`DefId`].
@@ -1232,12 +1262,10 @@ impl SemaContext {
         id
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn register_def(
         &mut self,
         id: DefId,
-        module_id: ModuleId,
-        package_id: PackageId,
+        (module_id, package_id): (ModuleId, PackageId),
         name: impl Into<String>,
         vis: Vis,
         kind: DefKind,
@@ -1255,6 +1283,50 @@ impl SemaContext {
                 span,
             },
         );
+    }
+
+    /// Record a callable and the declaration behind it. The caller indexes
+    /// it under its module, type or trait.
+    pub(crate) fn add_func(&mut self, sig: FuncSig) -> DefId {
+        self.add_func_as(sig, false)
+    }
+
+    /// As [`Self::add_func`], for a module that was compiled elsewhere.
+    pub(crate) fn add_external_func(&mut self, sig: FuncSig) -> DefId {
+        self.add_func_as(sig, true)
+    }
+
+    fn add_func_as(&mut self, sig: FuncSig, external: bool) -> DefId {
+        let id = sig.def_id;
+        self.register_def(
+            id,
+            (sig.module_id, sig.package_id),
+            &sig.name,
+            sig.vis,
+            sig.kind.def_kind(external),
+            sig.span,
+        );
+        self.funcs.insert(id, sig);
+        id
+    }
+
+    /// Allocate and record one associated type of a trait.
+    pub(crate) fn add_assoc_type(
+        &mut self,
+        scope: (ModuleId, PackageId),
+        name: &str,
+        vis: Vis,
+        bounds: Vec<DefId>,
+        span: Span,
+    ) -> AssocTypeInfo {
+        let def_id = self.def_gen.next_id();
+        self.register_def(def_id, scope, name, vis, DefKind::AssocType, span);
+        AssocTypeInfo {
+            def_id,
+            name: name.to_owned(),
+            bounds,
+            span,
+        }
     }
 }
 
@@ -1307,11 +1379,12 @@ pub fn collect_package<'src>(
         let Some(lm) = loaded.modules.get(&mid) else {
             continue;
         };
+        let scope = ctx.modules.get(&mid);
+        let is_source_of = |owner| scope.is_some_and(|m| m.is_toolchain_source_of(owner));
         // The module `time`, also when its own files are being tested.
-        let declares_time =
-            mid == ModuleId::STD_TIME || lm.trusted_toolchain.contains(&ModuleId::STD_TIME);
-        let declares_forms = mid == ModuleId::STD_COLLECTIONS
-            || lm.trusted_toolchain.contains(&ModuleId::STD_COLLECTIONS);
+        let declares_time = mid == ModuleId::STD_TIME || is_source_of(ModuleId::STD_TIME);
+        let declares_forms =
+            mid == ModuleId::STD_COLLECTIONS || is_source_of(ModuleId::STD_COLLECTIONS);
         for file in &lm.files {
             for decl in &file.decls {
                 let (name, vis, kind, params) = match &decl.kind {
@@ -1331,8 +1404,7 @@ pub fn collect_package<'src>(
                 };
                 register_type_stub(
                     ctx,
-                    mid,
-                    lm.package_id,
+                    (mid, lm.package_id),
                     name,
                     to_vis(vis),
                     kind,
@@ -1471,41 +1543,6 @@ pub fn collect_package<'src>(
     crate::resolve::check_callable_overlaps(ctx, bag);
     crate::constant_names::check(ctx, bag);
 
-    // A source-backed optimization is attached only after the ordinary
-    // declaration and its labels have been resolved in the trusted module.
-    for (&mid, module) in &loaded.modules {
-        let &[source] = module.trusted_toolchain.as_slice() else {
-            continue;
-        };
-        let Some((owner, _)) = crate::module_loader::embedded_stdlib_sources(source) else {
-            continue;
-        };
-        for decl in finch_abi::builtins::ALL {
-            if decl.lowering.is_declared() || !decl.modules.contains(&owner) {
-                continue;
-            }
-            let Some(ids) = ctx.modules[&mid].funcs_by_base.get(decl.symbol) else {
-                continue;
-            };
-            for &id in ids {
-                let sig = &ctx.funcs[&id];
-                if sig.has_body
-                    && sig.vis.is_pub()
-                    && !sig.is_external_ffi
-                    && sig.generics.is_empty()
-                    && sig.ret_ty == runtime::runtime_type(&decl.result)
-                    && sig.params.len() == decl.params.len()
-                    && sig.params.iter().zip(decl.params).all(|(p, expected)| {
-                        p.ext_label.as_deref() == expected.label
-                            && p.ty == runtime::runtime_type(&expected.ty)
-                            && !p.is_variadic
-                            && !p.is_sending
-                    })
-                {
-                    ctx.runtime_builtins.insert(id, decl.id);
-                }
-            }
-        }
-    }
+    runtime::attach_source_builtins(ctx, loaded);
     bodies
 }
