@@ -34,7 +34,8 @@ func renameAndMetadataEventsKeepDistinctKindsAndFlags() {
 func boundedPollsLeaveLaterBatchesQueued() {
     let update = watch.WatchEvent(kind: .modified, path: "assets/one", rawFlags: 1)
     let watcher = watch.MockWatcher.fromBatches([[update], [], [update], [update]])
-    let first = watch.eventStream(watcher, pollInterval: time.Duration.zero(), maxPolls: 3).toArray()
+    let first = watch.eventStream(watcher, pollInterval: time.Duration.zero(), maxPolls: 3)
+        .toArray()
     // A bounded poll keeps the empty interval in the sequence.
     #expect(first == [[update], [], [update]])
     #expect(watcher.polls() == 3 && watcher.remainingBatches() == 1)
