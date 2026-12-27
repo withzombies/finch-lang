@@ -8,19 +8,21 @@
 //! - Handwritten hashing or equality of a key can read the variable.
 //! - Merging a dictionary can release any number of class instances, and a
 //!   `drop` can read the variable.
-//! - A call that its caller cannot evaluate itself runs while a field of an
-//!   object still holds the collection. A local variable gives it up.
+//!
+//! A field of an object can also keep its value during a call. See
+//! [`super::field_copies`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use finch_sema::hir::{
-    HirAssignTarget, HirClass, HirConformance, HirEnum, HirStmt, HirStmtKind, HirStruct,
+    HirAssignTarget, HirBlock, HirClass, HirConformance, HirEnum, HirPatternKind, HirStmt,
+    HirStmtKind, HirStruct,
 };
 use finch_sema::updates::{
     Declarations, KeepsOld, Shape, Source, UpdateKind, call_inputs, expansion, input_names,
-    keeps_old, place, rebuild, single_expression, update,
+    keeps_old, place, rebuild, update,
 };
-use finch_sema::visit::{self};
+use finch_sema::visit::{self, Visitor};
 use finch_sema::{
     CallTarget, CallableKey, DefId, HirExpr, HirExprKind, HirFunction, LocalId, Ty, WellKnown,
 };
@@ -64,8 +66,6 @@ impl Declarations for Program<'_> {
 enum Copies<'a> {
     Key(&'a str),
     Values,
-    /// This function runs while the old value is still stored.
-    Function(&'a HirFunction),
 }
 
 /// What keeps the old value while the next one is evaluated.
@@ -191,18 +191,12 @@ impl<'a> Program<'a> {
         let (param, _) = input_names(function)
             .zip(call_inputs(value))
             .find(|(_, input)| input.ty == value.ty && place(input).as_ref() == Some(target))?;
-        let passes_unchanged = |wanted: &Ty, arg: &HirExpr| {
-            !wanted.is_noncopyable() && (wanted.mentions_param() || *wanted == arg.ty)
-        };
-        if let Some(inner) = expansion(value, function, depth, self, passes_unchanged) {
-            return self.copies(&Source::local(param), holder, inner.body, depth + 1);
-        }
-        (holder == Holder::Object && self.updates_part(function, param, &mut BTreeSet::new()))
-            .then_some(Copies::Function(function))
+        let body = self.expanded(value, depth)?;
+        self.copies(&Source::local(param), holder, body, depth + 1)
     }
 
     /// The function that a call always reaches.
-    fn called(&self, call: &HirExpr) -> Option<&'a HirFunction> {
+    pub(super) fn called(&self, call: &HirExpr) -> Option<&'a HirFunction> {
         let HirExprKind::Call {
             receiver, target, ..
         } = &call.kind
@@ -236,6 +230,90 @@ impl<'a> Program<'a> {
             input.ty == call.ty && self.updates_part(function, *param, &mut BTreeSet::new())
         });
         found.map(|(_, input)| input)
+    }
+
+    pub(super) fn function(&self, def: DefId) -> Option<&'a HirFunction> {
+        self.functions.get(&def).copied()
+    }
+
+    pub(super) fn function_name(&self, def: DefId) -> &'a str {
+        self.function(def).map_or("", |found| &found.name)
+    }
+
+    pub(super) fn is_actor(&self, ty: &Ty) -> bool {
+        let class = ty.nominal_def().and_then(|def| self.classes.get(&def));
+        class.is_some_and(|class| class.is_actor)
+    }
+
+    /// The method with which a type implements a trait of the language.
+    pub(super) fn witness(
+        &self,
+        conformance: WellKnown,
+        name: &str,
+        ty: &Ty,
+    ) -> Option<&'a HirFunction> {
+        let owner = (conformance.def_id(), ty.nominal_def()?);
+        let mut methods = self.methods.iter();
+        let found = methods.find(|((conformance, target, key), _)| {
+            (*conformance, *target) == owner && key.base_name == name
+        });
+        found.map(|(_, method)| *method)
+    }
+
+    /// The `drop` methods of the objects that a value of this type can own.
+    pub(super) fn drops(&self, ty: &Ty) -> Vec<&'a HirFunction> {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![ty];
+        let mut found = Vec::new();
+        while let Some(ty) = pending.pop() {
+            match ty {
+                Ty::Array(item) | Ty::Set(item) | Ty::Optional(item) => pending.push(item),
+                Ty::Dict(left, right)
+                | Ty::Result {
+                    ok: left,
+                    err: right,
+                } => pending.extend([&**left, &**right]),
+                Ty::Tuple(items) => pending.extend(items.iter().map(|item| &item.ty)),
+                Ty::Struct { args, .. } | Ty::Class { args, .. } | Ty::Enum { args, .. } => {
+                    pending.extend(args);
+                }
+                _ => {}
+            }
+            let Some(def) = ty.nominal_def().filter(|def| seen.insert(*def)) else {
+                continue;
+            };
+            found.extend(self.witness(WellKnown::Drop, "drop", ty));
+            let structs = self.structs.get(&def).map(|found| &found.fields);
+            let classes = self.classes.get(&def).map(|found| &found.fields);
+            let fields = structs.or(classes).into_iter().flatten();
+            pending.extend(fields.filter(|field| !field.is_weak).map(|field| &field.ty));
+            let cases = self
+                .enums
+                .get(&def)
+                .into_iter()
+                .flat_map(|found| &found.cases);
+            pending.extend(cases.flat_map(|case| &case.payload));
+        }
+        found
+    }
+
+    /// The body of a call that the caller evaluates itself.
+    pub(super) fn expanded(&self, call: &HirExpr, depth: usize) -> Option<&'a HirExpr> {
+        let function = self.called(call)?;
+        let passes_unchanged = |wanted: &Ty, arg: &HirExpr| {
+            !wanted.is_noncopyable() && (wanted.mentions_param() || *wanted == arg.ty)
+        };
+        expansion(call, function, depth, self, passes_unchanged).map(|found| found.body)
+    }
+
+    /// Like [`Self::updates_part`], and also through variables: `var all =
+    /// self.all`, and then `all[key] = value`.
+    pub(super) fn changes_part(&self, function: &HirFunction, param: LocalId) -> bool {
+        self.updates_part(function, param, &mut BTreeSet::new())
+            || function
+                .body
+                .as_ref()
+                .is_some_and(|body| changes_variable(body, param))
     }
 
     pub(crate) fn field_count(&self, ty: &Ty) -> Option<usize> {
@@ -277,9 +355,51 @@ impl<'a> Program<'a> {
     }
 }
 
-/// Whether the caller could apply the update if the body only returned it.
-fn can_be_expression(function: &HirFunction) -> bool {
-    function.trait_def.is_none() && single_expression(function).is_none()
+/// Whether a variable that begins as a part of `param` is changed later.
+fn changes_variable(body: &HirBlock, param: LocalId) -> bool {
+    struct Variables {
+        parts: BTreeSet<LocalId>,
+        is_changed: bool,
+    }
+    impl Variables {
+        fn holds(&self, expr: &HirExpr) -> bool {
+            place(expr).is_some_and(|found| !found.in_class && self.parts.contains(&found.local))
+        }
+    }
+    impl Visitor<'_> for Variables {
+        fn statement(&mut self, statement: &HirStmt) {
+            match &statement.kind {
+                HirStmtKind::Let {
+                    pattern,
+                    init: Some(init),
+                }
+                | HirStmtKind::Var {
+                    pattern,
+                    init: Some(init),
+                } if self.holds(init) => {
+                    if let HirPatternKind::Binding(local) = pattern.kind {
+                        self.parts.insert(local);
+                    }
+                }
+                HirStmtKind::Assign {
+                    target: HirAssignTarget::Index { receiver, .. },
+                    ..
+                } => self.is_changed |= self.holds(receiver),
+                _ => {}
+            }
+        }
+        fn expression(&mut self, expr: &HirExpr) -> bool {
+            let update = update(expr).filter(|found| found.kind != UpdateKind::StringJoin);
+            self.is_changed |= update.is_some_and(|found| self.holds(found.receiver));
+            true
+        }
+    }
+    let mut variables = Variables {
+        parts: [param].into(),
+        is_changed: false,
+    };
+    visit::visit_block(body, &mut variables);
+    variables.is_changed
 }
 
 pub(crate) fn check_loop_statement(
@@ -335,20 +455,6 @@ pub(crate) fn check_loop_statement(
             "assign each entry with a subscript, or build the dictionary in a local variable and store it after the loop"
                 .to_owned(),
         ),
-        Some(Copies::Function(function)) => {
-            let name = &function.name;
-            let store = "update a local variable and store it after the loop";
-            (
-                format!(
-                    "`{name}` copies the whole collection on every iteration, because the old value is still stored while it runs"
-                ),
-                if can_be_expression(function) {
-                    format!("make the updated value the whole body of `{name}`, or {store}")
-                } else {
-                    store.to_owned()
-                },
-            )
-        }
     };
     ctx.emit_warning(
         LintCode::L0029,

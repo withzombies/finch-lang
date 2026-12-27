@@ -1,0 +1,103 @@
+import collections
+import tasks
+
+struct Bag { let items: [Int] = [] }
+impl Bag {
+    func adding(_ n: Int) -> Bag { let items = self.items.appending(n); return self.copy(items: items) }
+    func logged(_ n: Int) -> Bag { note("adding"); return self.adding(n) }
+    func with(_ make: () -> Int) -> Bag { let n = make(); return self.adding(n) }
+    func seeing(_ s: Shop) -> Bag { let n = s.look(); return self.adding(n) }
+    func shown(_ thing: any Display) -> Bag { let text = thing.description(); return self.adding(text.count) }
+    func failing(_ n: Int) -> Result<Bag, String> { let bag = self.adding(n); return .ok(bag) }
+    func cleaned(_ n: Int) -> Bag { return scoped { self.adding(n) } onExit: {} }
+    func printed(_ n: Int) -> Bag { print("adding"); return self.adding(n) }
+    func size(_ n: Int) -> Bag { note("only a look"); return self }
+    func short(_ n: Int) -> Bag { self.copy(items: self.items.appending(count(n))) }
+}
+func note(_ text: String) {
+    tasks.yieldNow()
+}
+func count(_ n: Int) -> Int { note("counting"); return n }
+class Shop {
+    var bag: Bag = Bag()
+    var rows: [Bag] = [Bag()]
+    var bags: [String: Bag] = [:]
+    var ordered: collections.OrderedDict<String, Bag> = [:]
+    var counts: collections.OrderedDict<String, Int> = [:]
+    var crew: Crew = Crew()
+    var n: Int = 0
+}
+class Spy { weak var shop: Shop? = nil }
+impl Drop for Spy { func drop() { if let shop = self.shop { shop.n = shop.crew.spies.count } } }
+struct Crew { let spies: [Spy] = [] }
+impl Crew { func leaving() -> Crew { let spies = self.spies.removingFirst(); return Crew(spies: spies.appending(Spy())) } }
+impl Addable for Crew { func adding(_ other: Crew) -> Crew { let spies = self.spies.appending(contentsOf: other.spies); return Crew(spies: spies) } }
+impl Addable for Bag { func adding(_ other: Bag) -> Bag { let items = self.items.appending(contentsOf: other.items); return Bag(items: items) } }
+actor Desk { var bag: Bag = Bag(); let other: Shelf = Shelf() }
+actor Shelf { var n: Int = 0 }
+impl Shelf { func next() -> Int { self.n += 1; return self.n } }
+impl Desk {
+    func ask() { self.bag = self.bag.with { self.other.next() } } // copies
+    func add() { self.bag = self.bag.with { self.bag.items.count } } // copies
+    func fine() { self.bag = self.bag.adding(self.other.next()) }
+}
+impl Shop {
+    func look() -> Int { self.bag.items.count }
+    func quiet(_ given: (Int) -> Int) {
+        self.bag = self.bag.adding(self.look())
+        self.bag = self.bag.adding(1).adding(given(2)) // copies
+        self.bag = self.bag.with { self.n + 1 }
+        let make = { self.rows.count }
+        self.bag = self.bag.with(make)
+        self.bag = self.bag.size(1) // keeps its value, and nothing is copied
+        self.bag = self.bag.printed(1)
+        self.rows = self.rows.map { row in note("one"); return row }
+        self.rows = self.rows.filter { row in count(1) > 0 }
+        self.bag = self.bag + self.rows[0]
+        self.bag += Bag()
+        self.bag = self.bag.short(1)
+        self.rows[0] = self.rows[0].adding(1)
+        self.bags["a"] = (self.bags["a"] ?? Bag()).adding(1)
+        self.ordered["a"] = (self.ordered["a"] ?? Bag()).adding(1)
+        self.counts = self.counts.updating("a") { n in (n ?? 0) + 1 }
+    }
+    func loud(_ given: () -> Int, _ change: (Int?) -> Int) -> Result<Int, String> {
+        self.bag = self.bag.logged(1) // copies
+        self.bag = self.bag.adding(1).logged(2) // copies
+        self.bag = self.bag.with(given) // copies
+        self.bag = self.bag.with { given() + 1 } // copies
+        self.bag = self.bag.seeing(self) // copies
+        self.bag = self.bag.shown(3) // copies
+        self.bag = self.bag.cleaned(3) // copies
+        self.bag = self.bag.failing(3)? // copies
+        self.crew = self.crew + Crew() // copies
+        self.crew += Crew() // copies
+        self.rows[0] = self.rows[0].logged(1) // copies
+        self.bags["a"] = (self.bags["a"] ?? Bag()).logged(1) // copies
+        self.ordered["a"] = (self.ordered["a"] ?? Bag()).logged(1) // copies
+        self.counts = self.counts.updating("a", change) // copies
+        self.crew = self.crew.leaving() // copies
+        return .ok(1)
+    }
+}
+func locks(_ lock: Mutex<Bag>, _ given: () -> Int) {
+    lock.withLock { bag in (bag.adding(1), ()) }
+    lock.withLock { bag in (bag.with { 1 }, ()) }
+    lock.withLock { bag in (bag.with(given), ()) } // copies
+    lock.update { bag in bag.logged(1) } // copies
+}
+func local(_ given: () -> Int) -> Bag {
+    var bag = Bag()
+    bag = bag.with(given).logged(1)
+    return bag
+}
+func main() {
+    let shop = Shop()
+    shop.quiet { n in n }
+    print(f"{shop.loud({ 1 }, { n in (n ?? 0) + 1 })!r} {local { 1 }.items.count}")
+    let desk = Desk()
+    desk.ask()
+    desk.add()
+    desk.fine()
+    locks(Mutex(Bag())) { 2 }
+}

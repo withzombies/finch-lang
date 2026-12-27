@@ -4,6 +4,7 @@ pub(crate) mod boolean_status;
 pub(crate) mod booleans;
 pub(crate) mod collection_copies;
 pub(crate) mod control_flow;
+mod field_copies;
 pub(crate) mod file_length;
 pub(crate) mod imports;
 pub(crate) mod later_reads;
@@ -13,6 +14,7 @@ pub(crate) mod mutability;
 pub(crate) mod nesting;
 pub(crate) mod operators;
 pub(crate) mod perf_and_concurrency;
+mod quiet;
 pub(crate) mod recursion;
 pub(crate) mod signatures;
 pub(crate) mod statements;
@@ -64,7 +66,8 @@ impl<'a> LintContext<'a> {
         }
     }
 
-    /// Apply a typed rule once per user-written function, method or getter.
+    /// Apply a typed rule once per user-written function, method or getter,
+    /// to the body as it stands in the program.
     fn for_each_body(
         &mut self,
         modules: &CheckedModules,
@@ -80,7 +83,7 @@ impl<'a> LintContext<'a> {
             ) {
                 continue;
             }
-            if let Some(body) = &func.body
+            if let Some(body) = func.written_body()
                 && self.should_lint_file(func.span.file)
             {
                 check(func, body, self);
@@ -242,12 +245,19 @@ pub(crate) fn run_hir_body_passes(
     let check_l29 = ctx.config.is_enabled(LintCode::L0029);
     let check_l32 = ctx.config.is_enabled(LintCode::L0032);
     let check_l33 = ctx.config.is_enabled(LintCode::L0033);
-    let program = (check_l29 || check_l32 || check_l33)
+    let check_l34 = ctx.config.is_enabled(LintCode::L0034);
+    let program = (check_l29 || check_l32 || check_l33 || check_l34)
         .then(|| collection_copies::Program::new(modules, conformances));
 
     ctx.for_each_body(modules, |func, body, ctx| {
-        if check_l33 && let Some(program) = &program {
-            later_reads::check_body(program, func, body, ctx);
+        // These two follow what runs.
+        if let (Some(program), Some(body)) = (&program, &func.body) {
+            if check_l33 {
+                later_reads::check_body(program, func, body, ctx);
+            }
+            if check_l34 {
+                field_copies::check_body(program, exit_summaries, body, ctx);
+            }
         }
         let mut mutability = check_l1.then(|| mutability::MutabilityCollector::new(&func.locals));
         let mut tuples = check_l16.then(|| tuples::TupleUses::new(&func.locals));

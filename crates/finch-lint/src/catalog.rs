@@ -103,6 +103,8 @@ define_lints! {
         "Use `#require` instead of a guard or an arm that only fails the test.";
     L0033, "collection-read-after-change", false,
         "A collection is changed while its old value is needed later, which copies it.";
+    L0034, "field-copied-by-call", false,
+        "A method copies the collection in a field, because something it runs could look at the field or wait.";
 }
 
 impl LintCode {

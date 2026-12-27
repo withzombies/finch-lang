@@ -790,6 +790,7 @@ Run `finch test` after editing.
 | `L0031` | `operator-not-arithmetic` | The method behind `+`, `-`, `*`, `/` or `%` joins what both sides hold in a type with more signs than `+`, never reads its other side or always stops the program. See [arithmetic operators](traits-and-generics.md#arithmetic-operators). |
 | `L0032` | `guard-that-fails-a-test` | A `guard` whose `else` only has `#expect(false)` and leaves, or a `match` with such an arm. [`#require`](#a-step-that-has-to-work) says what was missing. |
 | `L0033` | `collection-read-after-change` | A collection is changed while its old value is needed later, which [copies it](strings-and-collections.md#updating-a-collection-in-place). Checked in loops and in methods that return their own type. |
+| `L0034` | `field-copied-by-call` | A method copies the collection in a field of a class or an actor, or the value under a lock, because [something that it runs](strings-and-collections.md#when-a-field-keeps-its-value) could look at the field or wait. The warning names that call and its line. |
 
 ### Adding a missing `.some`
 

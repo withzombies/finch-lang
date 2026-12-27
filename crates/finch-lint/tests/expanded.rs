@@ -285,7 +285,8 @@ fn endless_recursion_needs_every_path_to_call_again() {
 
 #[test]
 fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
-    let types = "struct Own { let n: Int }
+    let types = "import tasks
+        struct Own { let n: Int }
         impl Equatable for Own { func equals(_ other: Own) -> Bool { self.n == other.n } }
         impl Hashable for Own { func hash(into hasher: Hasher) { hasher.combine(self.n) } }
         struct Key: Equatable, Hashable { let n: Int }
@@ -293,11 +294,11 @@ fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
         impl Order {
             func adding(_ x: Int) -> Order { self.copy(items: self.items.appending(x)) }
             func owning(_ x: Int) -> Order { self.copy(own: self.own.inserting(x, forKey: Own(n: x))) }
-            func logged(_ x: Int) -> Order { print(x)  return self.copy(items: self.items.appending(x)) }
+            func logged(_ x: Int) -> Order { tasks.yieldNow()  return self.copy(items: self.items.appending(x)) }
             func shown(_ x: Int) -> Order { print(self.items.count)  return self }
         }
         func pushed(_ items: [Int], _ x: Int) -> [Int] { items.appending(x) }
-        func counted(_ items: [Int], _ x: Int) -> [Int] { print(x)  return items.appending(x) }
+        func counted(_ items: [Int], _ x: Int) -> [Int] { tasks.yieldNow()  return items.appending(x) }
         func owned(_ own: Set<Own>, _ x: Int) -> Set<Own> { own.inserting(Own(n: x)) }
         class Item { let id: Int }
         class Shop { var order: Order  var own: Set<Own>  var map: [Own: Int]  var keys: [Key: Int]
@@ -325,10 +326,8 @@ fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
     for copied in [
         "func f(_ shop: Shop) { for i in 0..<9 { shop.own = shop.own.inserting(Own(n: i)) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.map[Own(n: i)] = i } }",
-        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.logged(i) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.owning(i) } }",
         "func f(_ start: Order) -> Order { var order = start  for i in 0..<9 { order = order.copy(own: order.own.removing(Own(n: i))) }  return order }",
-        "func f(_ shop: Shop) { for i in 0..<9 { shop.items = counted(shop.items, i) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.own = owned(shop.own, i) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.byId = shop.byId.merging([i: Item(id: i)]) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.pair = (i, shop.pair.1.inserting(Own(n: i))) } }",
@@ -336,14 +335,22 @@ fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
         "func f(_ shop: Shop) { for i in 0..<9 { shop.nested = shop.nested.inserting(Outer(own: Own(n: i))) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.boxes = shop.boxes.merging([i: Box(item: Item(id: i))]) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.lists = shop.lists.merging([i: [Item(id: i)]]) } }",
-        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.grown(i) } }",
-        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.four(i) } }",
         "func f(_ shop: Shop) { var i = 0  while i < 9 { if i > 2 { shop.own = shop.own.removing(Own(n: i)) }  i += 1 } }",
     ] {
         let source = format!("{types}{copied}");
         assert_eq!(codes(&source), ["L0029"], "{copied}");
     }
+    // These wait, and then the field must not be empty.
+    for copied in [
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.logged(i) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.items = counted(shop.items, i) } }",
+    ] {
+        let source = format!("{types}{copied}");
+        assert_eq!(codes(&source), ["L0034"], "{copied}");
+    }
     for reused in [
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.grown(i) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.four(i) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.adding(i) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.three(i) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.order = Order.more(shop.order, i) } }",

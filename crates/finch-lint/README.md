@@ -150,6 +150,7 @@ source and its uses determine whether an edit is available.
 | `L0031` | `operator-not-arithmetic` | Default | No | The method behind an arithmetic operator joins its sides, ignores one or always stops. |
 | `L0032` | `guard-that-fails-a-test` | Default | Yes | Use `#require` instead of a guard or an arm that only fails the test. |
 | `L0033` | `collection-read-after-change` | Default | No | A collection is changed while its old value is needed later, which copies it. |
+| `L0034` | `field-copied-by-call` | Default | No | A method copies the collection in a field, because something it runs could look at the field or wait. |
 
 ## Suppress a deliberate choice
 
