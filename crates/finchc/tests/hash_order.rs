@@ -22,7 +22,11 @@ struct Seat: Equatable, Hashable, Debug {
     let place: Int
 }
 
-let known = ["one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7]
+let known = [
+    "a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8, "i": 9,
+    "j": 10, "k": 11, "l": 12, "m": 13, "n": 14, "o": 15, "p": 16, "q": 17, "r": 18,
+    "s": 19, "t": 20, "u": 21, "v": 22, "w": 23, "x": 24, "y": 25, "z": 26,
+]
 
 func main() {
     let numbers = Set.from((0..<40).stream().toArray())
@@ -57,7 +61,7 @@ fn shown(program: &Path, seed: Option<&str>) -> Vec<String> {
 }
 
 /// Every line shows an order, and with this many entries no two orders of
-/// different seeds agree by chance.
+/// different seeds agree by chance. Seven entries did, once in 300 runs.
 fn assert_all_differ(left: &[String], right: &[String]) {
     for (left, right) in left.iter().zip(right) {
         assert_ne!(left, right);
