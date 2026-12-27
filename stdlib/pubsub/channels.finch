@@ -8,7 +8,7 @@
 // // A pool for a server of your own keeps one `Channels` and calls it.
 // struct Birds<D: connections.Driver & pubsub.ChannelServer> {
 //     let pool: connections.Pool<D>
-//     let channels: pubsub.Channels = pubsub.Channels.create()
+//     let channels: pubsub.Channels
 // }
 //
 // impl<D: connections.Driver & pubsub.ChannelServer> pubsub.MessageSource for Birds<D> {

@@ -143,3 +143,31 @@ func theTableChangesInPlace() {
     }
     #expect(sent.count == 200)
 }
+
+@Test
+func tasksCanShareOneLoop() {
+    let inbox = Inbox()
+    let all = Messages<PubSubError>(inbox: inbox, mapError: { e in e })
+    let seen: Mutex<[Event]> = Mutex([])
+    let ended: Atomic<Int> = Atomic(0)
+    withScope { scope in
+        for _ in 0..<4 {
+            scope.spawn {
+                for event in all {
+                    match event {
+                        case let .ok(event) => { seen.withLock { seen in (seen.appending(event), ()) } }
+                        case .err(_) => { _ = ended.add(1) }
+                    }
+                }
+            }
+        }
+        for event in texts(100) {
+            inbox.put(event)
+            tasks.yieldNow()
+        }
+        inbox.fail(.closed)
+    }
+    let numbers = seen.read().map { event in event.debugDescription() }
+    #expect(numbers.count == 100 && Set.from(numbers).count == 100)
+    #expect(ended.read() == 4)
+}

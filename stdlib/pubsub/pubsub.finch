@@ -99,16 +99,19 @@ pub trait MessageSource: Send {
     ) -> Result<T, PubSubError> { self.withMessages(from: channel, mapError: { e in e }, body) }
 }
 
-/// The events of one subscription. A `for` loop waits for the next one.
+/// The events of one subscription. A `for` loop waits for the next one. If several tasks loop
+/// over it, each event goes to one of them.
 pub class Messages<E> {
     let inbox: Inbox
     let mapError: ((PubSubError) -> E) & Send
 }
 
-/// The position in `Messages`.
+/// The position in `Messages`. It is task-local, because every step moves it. Start a `for`
+/// over the `Messages` in each task.
 pub class MessageCursor<E> {
     let inbox: Inbox
     let mapError: ((PubSubError) -> E) & Send
+    // After the error, which is the last item.
     var isOver: Bool = false
 }
 

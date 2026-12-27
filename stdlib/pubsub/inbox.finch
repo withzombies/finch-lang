@@ -67,6 +67,8 @@ impl Waiting {
 class Inbox {
     let waiting: Mutex<Waiting> = Mutex(Waiting())
     let bell: Bell = Bell()
+    // Several tasks can share a loop, and the bell wakes one.
+    let turn: Semaphore = Semaphore(1)
     let begun: Atomic<Int> = Atomic(0)
     // Above 0 once the subscriber is gone. Cleanup may not wait, so it only does this.
     let gone: Atomic<Int> = Atomic(0)
@@ -104,7 +106,9 @@ impl Inbox {
         return nil
     }
 
-    func next() -> Result<Event, PubSubError> {
+    func next() -> Result<Event, PubSubError> { self.turn.withPermit { self.waitForNext() } }
+
+    func waitForNext() -> Result<Event, PubSubError> {
         while true {
             let found: Result<Event, PubSubError>? = self.waiting.withLock { waiting in
                 let first: Result<Event, PubSubError>? = waiting.events.first.map { event in .ok(event) }
