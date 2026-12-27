@@ -405,6 +405,13 @@ registry! {
     rt_test_comparison ["testing"] (Text, Text, Text, Text, Bool) -> Text, Allocate;
     rt_test_fail ["testing"] (Text) -> Int, Suspend;
     rt_test_skip ["testing"] (Text) -> Int, Suspend;
+    rt_draw_int ["testing"] (Int, Int, Bool) -> Int, Allocate;
+    rt_draw_float ["testing"] (Float64, Float64, Bool) -> Float64, Allocate;
+    rt_draw_text ["testing"] (Int) -> Text, Allocate;
+    rt_draw_bytes ["testing"] (Int) -> Bytes, Allocate;
+    rt_draw_more ["testing"] (Int, Int) -> Bool, Allocate;
+    rt_draw_shown ["testing"] () -> Int, Pure;
+    rt_draw_show ["testing"] (Int, Text) -> Int, Allocate;
     rt_signal_unregister ["process"] (Int) -> Bool, Cleanup;
     rt_monotonic_micros ["connections", "http", "log", "sqlite", "time", "trace"] () -> Int, Cleanup;
     rt_time_below_zero ["time"] (Int) -> Int, Cleanup;

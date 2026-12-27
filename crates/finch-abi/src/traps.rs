@@ -76,7 +76,7 @@ pub const fn is_call(reason: u32) -> bool {
 /// Where the standard library lives in the names of its source files.
 pub const LIBRARY_DIR: &str = "stdlib/";
 /// Library files whose callers list their return addresses: the turns of a
-/// key, `Combinable`, the factories of `Duration`, the end of a test and an
+/// key, `Combinable`, the factories of `Duration`, the module `testing` and an
 /// index of a collection written in Finch.
 pub const NAMES_PROGRAM: [&str; 5] = [
     "stdlib/core/deque.finch",
@@ -93,7 +93,7 @@ pub const KEY_FILES: [&str; 2] = ["stdlib/sync/cache.finch", "stdlib/sync/concur
 /// Runtime functions that name their caller's line in a message. The last
 /// three can warn about endlessly nested tasks. The others stop the program or
 /// the test.
-pub const CALLS: [&str; 17] = [
+pub const CALLS: [&str; 18] = [
     crate::symbols::RT_ARRAY_GET,
     crate::symbols::RT_ARRAY_SET,
     crate::symbols::RT_SEMAPHORE_NEW,
@@ -107,6 +107,7 @@ pub const CALLS: [&str; 17] = [
     "rt_time_below_zero",
     "rt_test_fail",
     "rt_test_skip",
+    "rt_draw_show",
     "rt_test_afterwards_closure",
     "rt_scope_spawn_closure_void",
     "rt_scope_claim_next",

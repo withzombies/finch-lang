@@ -66,6 +66,10 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
         deadline::rt_task_remaining_ms,
     };
     use finch_rt::test_case::{rt_test_comparison, rt_test_fail, rt_test_skip};
+    use finch_rt::test_draws::calls::{
+        rt_draw_bytes, rt_draw_float, rt_draw_int, rt_draw_more, rt_draw_show, rt_draw_shown,
+        rt_draw_text,
+    };
     let mut checked = HashSet::new();
     macro_rules! check {
         (($($arg:ident),*) -> $result:ident, $name:ident) => {{
@@ -115,6 +119,12 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, i64, BufferOut, IntOut, IntOut) -> Void; rt_text_encode);
     verify!((Borrow) -> Owned; rt_text_from_scalars, rt_text_utf16_units);
     verify!((Borrow, Borrow, Borrow, Borrow, u8) -> Owned; rt_test_comparison);
+    verify!((i64, i64, u8) -> i64; rt_draw_int);
+    verify!((f64, f64, u8) -> f64; rt_draw_float);
+    verify!((i64) -> Owned; rt_draw_text, rt_draw_bytes);
+    verify!((i64, i64) -> u8; rt_draw_more);
+    verify!(() -> i64; rt_draw_shown);
+    verify!((i64, Borrow) -> i64; rt_draw_show);
     verify!((Borrow) -> i64; rt_test_fail, rt_test_skip, rt_text_utf16_count);
     verify!((f64, i64, Borrow, i64, i64) -> Owned; rt_format_float);
     verify!((Borrow, i64, Borrow, i64, i64) -> Owned; rt_format_text);

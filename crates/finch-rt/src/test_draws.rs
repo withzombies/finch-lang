@@ -2,6 +2,7 @@
 //! several tries of its test, as a [`Plan`] of the runner says. Each try
 //! draws by chance or repeats a list of choices.
 
+pub mod calls;
 mod dice;
 
 use std::collections::VecDeque;
@@ -30,7 +31,10 @@ impl Source {
     /// The next value of a list, unless an item or an end comes first. After a
     /// change of the list, this lets the items begin where they belong.
     fn value(list: &mut VecDeque<Choice>) -> Option<Choice> {
-        list.pop_front_if(|next| !matches!(next, Choice::Item { .. } | Choice::End { .. }))
+        match list.front()? {
+            Choice::Item { .. } | Choice::End { .. } => None,
+            _ => list.pop_front(),
+        }
     }
 
     /// Whether the list has another item. Values that nobody wanted are gone.
@@ -333,7 +337,7 @@ mod tests {
     #[test]
     fn a_list_gives_the_same_values_and_what_does_not_fit_becomes_the_simplest() {
         let mut current = repeating(vec![int(7), int(8), int(9), int(1)]);
-        let no_dice = |_: &mut Dice| unreachable!();
+        let no_dice = |_: &mut Dice| i64::MIN;
         assert_eq!(current.int(0, 9, no_dice), 7);
         assert_eq!(current.int(2, 5, no_dice), 2);
         assert_eq!(current.text(4), "");
@@ -349,7 +353,7 @@ mod tests {
         // second one more.
         let list = vec![item.clone(), int(1), int(2), item, int(3), end, int(4)];
         let mut current = repeating(list);
-        let no_dice = |_: &mut Dice| unreachable!();
+        let no_dice = |_: &mut Dice| i64::MIN;
         assert!(current.more(0, 5));
         assert_eq!(current.int(0, 9, no_dice), 1);
         assert!(current.more(0, 4));
