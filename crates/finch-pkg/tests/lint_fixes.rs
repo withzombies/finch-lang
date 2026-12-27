@@ -123,3 +123,67 @@ fn extended_status_lint_is_opt_in_suppressible_and_never_changes_an_api() {
         ],
     ));
 }
+
+/// The edit names every type as the file has to write it.
+#[test]
+fn a_made_collection_names_the_modules_of_its_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let manifest = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n";
+    write("finch.toml", manifest);
+    write("src/model/model.finch", "pub struct Saved {}\n");
+    write(
+        "src/lib.finch",
+        "import collections
+import shop.model
+pub func saved() -> [model.Saved] { [] }
+pub func queue() -> collections.Deque<model.Saved> { collections.Deque<model.Saved>() }
+",
+    );
+    let program = |value: &str| {
+        format!(
+            "import collections
+import shop.model
+
+func rest(_ list: [(Int, [model.Saved?])]) -> collections.Deque<(Int, [model.Saved?])> {{
+    {value}
+}}
+func main() {{ print(rest([]).count) }}
+"
+        )
+    };
+    write("src/main.finch", &program("list"));
+    success(&lint(root, &["--fix"]));
+    let after = fs::read_to_string(root.join("src/main.finch")).unwrap();
+    let value = "Deque<(Int, [model.Saved?])>.from(items: list)";
+    assert_eq!(after, program(value));
+    success(&lint(root, &["--deny-warnings"]));
+
+    // This file does not import the module of the items, so it has no name
+    // for them and gets no edit.
+    let source = "import collections
+import shop
+
+func main() {
+    var kept = shop.queue()
+    kept = shop.saved()
+    print(kept.count)
+}
+";
+    write("src/main.finch", source);
+    let refused = lint(root, &["--fix"]);
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        message.contains("write `Deque<Saved>.from(items: ...)`\n"),
+        "{message}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("src/main.finch")).unwrap(),
+        source
+    );
+}

@@ -5,6 +5,7 @@
 use super::*;
 use crate::hir::Vis;
 use crate::language_forms::Form;
+use crate::ty::TypeNames;
 
 /// The labels that a value of `def` needs at least, as in `(name: ...)`, if
 /// `module` can make one.
@@ -39,30 +40,55 @@ pub(super) fn required_arguments(
     })
 }
 
-/// `Deque<Int>` or `shop.Shelf<Int>`, as `module` can write it.
+/// `Deque<Int>` or `shop.Shelf<model.Item>`, as `module` can write it.
 pub(super) fn path_in(ctx: &SemaContext, module: ModuleId, ty: &Ty) -> Option<String> {
-    let own = ty.nominal_def()?;
-    let scope = ctx.modules.get(&module)?;
-    let is_plain = |def: DefId| {
-        let name = ctx.def_name(def);
-        let near = [Some(scope), ctx.modules.get(&ModuleId::PRELUDE)];
-        let mut near = near.into_iter().flatten();
-        let near = near.find_map(|module| module.types.get(&name).copied());
-        let imported = || ctx.lookup_imported_std_type(module, &name);
-        near.or_else(|| imported().ok().flatten()) == Some(def)
+    ty.nominal_def()?;
+    let names = NamesIn { ctx, module };
+    let is_out_of_reach = |part: &Ty| {
+        part.nominal_def()
+            .is_some_and(|def| names.path(def).is_none())
     };
-    let is_hidden = |part: &Ty| part != ty && part.nominal_def().is_some_and(|def| !is_plain(def));
-    if ty.find_component(is_hidden).is_some() {
+    if ty.find_component(is_out_of_reach).is_some() {
         return None;
     }
-    let shown = ctx.display_ty(ty);
-    if is_plain(own) {
-        return Some(shown);
+    Some(ty.display_with(&names))
+}
+
+/// The names of types in one module, with a qualifier where it needs one.
+struct NamesIn<'a> {
+    ctx: &'a SemaContext,
+    module: ModuleId,
+}
+
+impl NamesIn<'_> {
+    /// No name if the module does not import the type's module.
+    fn path(&self, def: DefId) -> Option<String> {
+        let scope = self.ctx.modules.get(&self.module)?;
+        let name = self.ctx.def_name(def);
+        let near = [Some(scope), self.ctx.modules.get(&ModuleId::PRELUDE)];
+        let mut near = near.into_iter().flatten();
+        let near = near.find_map(|module| module.types.get(&name).copied());
+        let imported = || self.ctx.lookup_imported_std_type(self.module, &name);
+        if near.or_else(|| imported().ok().flatten()) == Some(def) {
+            return Some(name);
+        }
+        let home = self.ctx.def_module(def)?;
+        // `import folio.model` is in the table as `model` too, which is how
+        // the program writes it.
+        let names = scope.imported_names.iter().filter(|&(_, &id)| id == home);
+        let (module, _) = names.min_by_key(|(name, _)| (name.matches('.').count(), *name))?;
+        Some(format!("{module}.{name}"))
     }
-    let home = ctx.def_module(own)?;
-    let mut names = scope.imported_names.iter();
-    let (module, _) = names.find(|&(_, &id)| id == home)?;
-    Some(format!("{module}.{shown}"))
+}
+
+impl TypeNames for NamesIn<'_> {
+    fn name_of(&self, def: DefId) -> String {
+        self.path(def).unwrap_or_else(|| self.ctx.def_name(def))
+    }
+
+    fn implies_send(&self, traits: &[DefId]) -> bool {
+        self.ctx.implies_send(traits)
+    }
 }
 
 /// `[]` or `[:]` as the program writes it.
