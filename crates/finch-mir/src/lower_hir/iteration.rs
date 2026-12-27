@@ -46,8 +46,44 @@ fn is_stream(ty: &Ty) -> bool {
     matches!(ty, Ty::Opaque { def, .. } if *def == WellKnown::Stream.def_id())
 }
 
-fn is_utf8_view(ty: &Ty) -> bool {
-    matches!(ty, Ty::Opaque { def, .. } if *def == WellKnown::Utf8View.def_id())
+fn is_view(ty: &Ty, view: WellKnown) -> bool {
+    matches!(ty, Ty::Opaque { def, .. } if *def == view.def_id())
+}
+
+/// How a built-in cursor finds its next value. A set and the views of a
+/// string other than its bytes are walked as arrays.
+#[derive(Clone, Copy)]
+pub(super) enum CursorKind {
+    Range { inclusive: bool, kind: IntKind },
+    Stream,
+    Dictionary,
+    Clusters,
+    Bytes,
+    Array,
+}
+
+impl CursorKind {
+    pub(super) fn of(source: &Ty) -> Self {
+        match source {
+            _ if is_stream(source) => Self::Stream,
+            Ty::Dict(..) => Self::Dictionary,
+            Ty::String => Self::Clusters,
+            _ if is_view(source, WellKnown::Utf8View) => Self::Bytes,
+            _ => match walked_range(source) {
+                Some((inclusive, kind)) => Self::Range { inclusive, kind },
+                None => Self::Array,
+            },
+        }
+    }
+
+    /// The runtime function that measures what the cursor walks, in the
+    /// unit of its offsets.
+    pub(super) fn length_symbol(self) -> &'static str {
+        match self {
+            Self::Clusters | Self::Bytes => symbols::RT_STRING_BYTE_LEN,
+            _ => symbols::RT_ARRAY_LEN,
+        }
+    }
 }
 
 /// Whether a range that can be walked includes its upper bound, and its
@@ -69,33 +105,33 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn builtin_cursor_layout(&mut self, source: &Ty) -> MirType {
-        if let Some((inclusive, kind)) = walked_range(source) {
-            let element = int_kind_to_mir(kind);
-            return MirType::Class(self.ensure_range_cursor_class(inclusive, element));
-        }
-        if is_stream(source) {
-            return MirType::OpaqueHandle(self.ensure_stream_cursor_opaque());
-        }
         if let Some(cid) = self.snapshot_cursor_class.get(source) {
             return MirType::Class(*cid);
         }
-        let (name, kind, first, values) = match source {
-            Ty::Dict(k, v) => (
+        let (name, class, first, values) = match (CursorKind::of(source), source) {
+            (CursorKind::Range { inclusive, kind }, _) => {
+                let element = int_kind_to_mir(kind);
+                return MirType::Class(self.ensure_range_cursor_class(inclusive, element));
+            }
+            (CursorKind::Stream, _) => {
+                return MirType::OpaqueHandle(self.ensure_stream_cursor_opaque());
+            }
+            (CursorKind::Dictionary, Ty::Dict(k, v)) => (
                 "DictionaryCursor",
                 ClassKind::User,
                 MirType::array(self.lower_ty(k)),
                 Some(MirType::array(self.lower_ty(v))),
             ),
-            Ty::String => (
+            (CursorKind::Clusters, _) => (
                 "StringCursor",
                 ClassKind::StringCursor,
                 MirType::String,
                 None,
             ),
-            view if is_utf8_view(view) => {
+            (CursorKind::Bytes, _) => {
                 ("Utf8Cursor", ClassKind::StringCursor, MirType::String, None)
             }
-            _ => {
+            (CursorKind::Array | CursorKind::Dictionary, _) => {
                 let Some(item) = builtin_iterable_item(source) else {
                     return MirType::Void;
                 };
@@ -111,7 +147,7 @@ impl LowerCtx<'_> {
         if let Some(values) = values {
             fields.push(FieldDef::immutable("values", values));
         }
-        let cid = self.add_own_class(name, fields, false, false, kind);
+        let cid = self.add_own_class(name, fields, false, false, class);
         self.snapshot_cursor_class.insert(source.clone(), cid);
         MirType::Class(cid)
     }
@@ -212,7 +248,8 @@ impl FnLowerer<'_, '_> {
 
     fn snapshot_fields(&mut self, ty: &Ty, source: Operand, span: Span) -> Vec<Operand> {
         let src = self.cursor_temp(ty, source, span);
-        if let Some((inclusive, _)) = walked_range(ty) {
+        let kind = CursorKind::of(ty);
+        if let CursorKind::Range { inclusive, .. } = kind {
             let lo = Operand::field(src, 0);
             let hi = Operand::field(src, 1);
             let available = self.b.test(
@@ -230,7 +267,7 @@ impl FnLowerer<'_, '_> {
         let (items, values) = self.ctx.snapshot(&mut self.b, src.into(), ty, span);
         let snapshot = match ty {
             Ty::Dict(..) | Ty::Set(_) => items.local,
-            Ty::Opaque { def, .. } if *def == WellKnown::Utf16View.def_id() => {
+            _ if is_view(ty, WellKnown::Utf16View) => {
                 let ty = MirType::array(MirType::u16());
                 let units = self.unicode_call(
                     finch_abi::builtins::BuiltinId::rt_text_utf16_units,
@@ -243,24 +280,20 @@ impl FnLowerer<'_, '_> {
             }
             // A UTF-8 view already owns the immutable string that contains its
             // bytes. Preserve that snapshot even when the original is reassigned.
-            view if is_utf8_view(view) => {
+            _ if is_view(ty, WellKnown::Utf8View) => {
                 self.read_projected_place(Place::local(src).field(0), MirType::String, None, span)
             }
-            Ty::Opaque { .. } => self.cursor_call(
-                symbols::RT_STRING_SCALARS_TO_ARRAY,
-                vec![Operand::field(src, 0)],
-                MirType::array(MirType::u32()),
-                span,
-            ),
+            _ if is_view(ty, WellKnown::ScalarView) || is_view(ty, WellKnown::Utf32View) => self
+                .cursor_call(
+                    symbols::RT_STRING_SCALARS_TO_ARRAY,
+                    vec![Operand::field(src, 0)],
+                    MirType::array(MirType::u32()),
+                    span,
+                ),
             _ => src,
         };
-        let len_fn = if *ty == Ty::String || is_utf8_view(ty) {
-            symbols::RT_STRING_BYTE_LEN
-        } else {
-            symbols::RT_ARRAY_LEN
-        };
         let len = self.cursor_call(
-            len_fn,
+            kind.length_symbol(),
             vec![Operand::copy_local(snapshot)],
             MirType::i64(),
             span,
@@ -400,8 +433,8 @@ impl FnLowerer<'_, '_> {
         let field = |n| Place::local(cur).class_field(n);
         let some = self.b.new_block();
         let none = self.b.new_block();
-        let range = walked_range(source);
-        let available = if range.is_some() {
+        let kind = CursorKind::of(source);
+        let available = if matches!(kind, CursorKind::Range { .. }) {
             Operand::Copy(field(2))
         } else {
             let check = self.b.test(
@@ -416,7 +449,7 @@ impl FnLowerer<'_, '_> {
         self.b.switch_to_block(some);
         let item_mty = self.ctx.lower_ty(item);
         let value = self.b.new_temp(item_mty, Some("next_value".into()), span);
-        if let Some((inclusive, kind)) = range {
+        if let CursorKind::Range { inclusive, kind } = kind {
             self.b.set(value, Operand::Copy(field(0)), span);
             let next = self.b.compute(
                 int_kind_to_mir(kind),
@@ -439,61 +472,51 @@ impl FnLowerer<'_, '_> {
                 span,
             );
             self.b.set(field(0), Operand::move_local(next), span);
-        } else {
-            let index = self.b.save(Operand::Copy(field(1)), MirType::i64(), span);
-            let step = match source {
-                Ty::Dict(..) => {
-                    self.b.assign(
-                        value,
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Tuple,
-                            operands: vec![
-                                Operand::Copy(field(0).index(index)),
-                                Operand::Copy(field(3).index(index)),
-                            ],
-                        },
-                        span,
-                    );
-                    Operand::const_i64(1)
-                }
-                Ty::String => {
-                    self.emit_runtime_call(
-                        symbols::RT_STRING_CLUSTER_AT,
-                        vec![Operand::Copy(field(0)), Operand::copy_local(index)],
-                        Some(Place::local(value)),
-                        span,
-                    );
-                    let len = self.cursor_call(
-                        symbols::RT_STRING_BYTE_LEN,
-                        vec![Operand::copy_local(value)],
-                        MirType::i64(),
-                        span,
-                    );
-                    Operand::move_local(len)
-                }
-                view if is_utf8_view(view) => {
-                    self.emit_runtime_call(
-                        symbols::RT_STRING_BYTE_AT,
-                        vec![Operand::Copy(field(0)), Operand::copy_local(index)],
-                        Some(Place::local(value)),
-                        span,
-                    );
-                    Operand::const_i64(1)
-                }
-                _ => {
-                    self.b
-                        .set(value, Operand::Copy(field(0).index(index)), span);
-                    Operand::const_i64(1)
-                }
-            };
-            // The test above found this position below the length of the
-            // collection, and an element ends at most there.
-            self.b.assign(
-                field(1),
-                Rvalue::binary(BinaryOp::WrapAdd, Operand::move_local(index), step),
-                span,
-            );
+            return (value, none);
         }
+        let index = self.b.save(Operand::Copy(field(1)), MirType::i64(), span);
+        let read = |f: &mut Self, symbol| {
+            let args = vec![Operand::Copy(field(0)), Operand::copy_local(index)];
+            f.emit_runtime_call(symbol, args, Some(Place::local(value)), span);
+        };
+        let step = match kind {
+            CursorKind::Dictionary => {
+                let operands = vec![
+                    Operand::Copy(field(0).index(index)),
+                    Operand::Copy(field(3).index(index)),
+                ];
+                let kind = AggregateKind::Tuple;
+                self.b
+                    .assign(value, Rvalue::Aggregate { kind, operands }, span);
+                Operand::const_i64(1)
+            }
+            CursorKind::Clusters => {
+                read(self, symbols::RT_STRING_CLUSTER_AT);
+                let len = self.cursor_call(
+                    symbols::RT_STRING_BYTE_LEN,
+                    vec![Operand::copy_local(value)],
+                    MirType::i64(),
+                    span,
+                );
+                Operand::move_local(len)
+            }
+            CursorKind::Bytes => {
+                read(self, symbols::RT_STRING_BYTE_AT);
+                Operand::const_i64(1)
+            }
+            CursorKind::Array | CursorKind::Range { .. } | CursorKind::Stream => {
+                self.b
+                    .set(value, Operand::Copy(field(0).index(index)), span);
+                Operand::const_i64(1)
+            }
+        };
+        // The test above found this position below the length of the
+        // collection, and an element ends at most there.
+        self.b.assign(
+            field(1),
+            Rvalue::binary(BinaryOp::WrapAdd, Operand::move_local(index), step),
+            span,
+        );
         (value, none)
     }
 

@@ -8,6 +8,7 @@ use finch_sema::{HirExpr, Ty, WellKnown};
 
 use super::builtins::Order;
 use super::fn_lower::FnLowerer;
+use super::iteration::CursorKind;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 use crate::ir::{
     AggregateKind, BinaryOp, BlockId, EnumId, LocalId, MirCallee, MirType, Operand, Place, Rvalue,
@@ -162,13 +163,8 @@ impl FnLowerer<'_, '_> {
             inputs.push(local);
         }
         let length = self.b.new_temp(MirType::i64(), None, span);
-        let symbol = if units == Units::Array {
-            symbols::RT_ARRAY_LEN
-        } else {
-            symbols::RT_STRING_BYTE_LEN
-        };
         self.emit_runtime_call(
-            symbol,
+            CursorKind::of(&ty).length_symbol(),
             vec![Operand::copy_local(buffer)],
             Some(Place::local(length)),
             span,
