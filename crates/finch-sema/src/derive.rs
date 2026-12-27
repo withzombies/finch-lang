@@ -156,9 +156,9 @@ fn synthesize(
     }
 }
 
-/// Derived declarations take the next free IDs, so visit the owners in a fixed
+/// Generated declarations take the next free IDs, so visit the owners in a fixed
 /// order. The editor and the compiler then agree on every ID.
-fn declared<T>(owners: &HashMap<DefId, T>) -> Vec<DefId> {
+pub(crate) fn declared<T>(owners: &HashMap<DefId, T>) -> Vec<DefId> {
     let mut ids: Vec<DefId> = owners.keys().copied().collect();
     ids.sort_unstable();
     ids

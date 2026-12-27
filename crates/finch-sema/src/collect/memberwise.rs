@@ -1,18 +1,14 @@
 //! Synthesized memberwise `init` and `copy` operations for structs and classes.
 
 use super::*;
+use crate::derive::declared;
 
 /// Computes the generated memberwise `init` and `copy` of structs and the
 /// module-private memberwise `init` of classes and actors, following
 /// `guide/src/structs-and-classes.md`. The ids are sorted because each
 /// operation takes the next free id, which has to be the same in every run.
 pub(super) fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
-    let sorted = |records: &HashMap<DefId, RecordInfo>| {
-        let mut ids: Vec<DefId> = records.keys().copied().collect();
-        ids.sort_unstable();
-        ids
-    };
-    let ids = [sorted(&ctx.structs), sorted(&ctx.classes)].concat();
+    let ids = [declared(&ctx.structs), declared(&ctx.classes)].concat();
     for id in ids {
         let Some(record) = ctx.record(id).filter(|r| !r.has_explicit_init).cloned() else {
             continue;
@@ -101,6 +97,7 @@ mod tests {
 
     /// The tables of records have no fixed order. The ids must not depend on it.
     #[test]
+    #[cfg_attr(miri, ignore = "loading a package looks its paths up on disk")]
     fn generated_operations_take_their_ids_in_declaration_order() {
         let source: String = (0..12)
             .map(|n| format!("struct S{n} {{ let a: Int }}\nclass C{n} {{ let a: Int }}\n"))
