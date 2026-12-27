@@ -17,6 +17,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use tempfile::TempDir;
@@ -146,22 +148,33 @@ fn run_native_suite(file: &Path, expected: usize) {
     );
 }
 
+const SUITES_AT_ONCE: usize = 4;
+
 #[test]
 fn all_stdlib_finch_suites_execute_natively_and_pass() {
     let root = workspace_root();
     // Type-check coverage verifies the manifest includes each source exactly
     // once. One entry loads all its siblings, including every test fixture.
-    for &(_, owner) in STDLIB_MODULES {
-        let Some((_, files)) = embedded_stdlib_sources(owner) else {
-            continue;
-        };
-        let file = root.join(files.first().expect("module entry").0);
-        let expected = files
-            .iter()
-            .map(|(_, text)| expected_tests(text))
-            .sum::<usize>();
-        run_native_suite(&file, expected);
-    }
+    let suites: Vec<_> = STDLIB_MODULES
+        .iter()
+        .filter_map(|&(_, owner)| embedded_stdlib_sources(owner))
+        .map(|(_, files)| {
+            let expected = files.iter().map(|(_, text)| expected_tests(text)).sum();
+            (root.join(files.first().expect("module entry").0), expected)
+        })
+        .collect();
+    // Compiling takes one core for each module. The cases of a module already use the others.
+    let next = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for _ in 0..SUITES_AT_ONCE {
+            scope.spawn(|| {
+                while let Some((file, expected)) = suites.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    run_native_suite(file, *expected);
+                }
+            });
+        }
+    });
 }
 
 // Count projects, not links. Three cases in one upstream file give one
