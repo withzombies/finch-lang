@@ -151,6 +151,7 @@ codes! {
     E0278, "A call to a static trait method does not name one implementing type.";
     E0279, "A type has two iteration methods of the same name.";
     E0280, "A type that is not a struct implements a struct-only trait.";
+    E0281, "A trait declares a method or property that a supertrait already has.";
 
     // Constants, flow, expressions and types.
     E0301, "A value that must be a compile-time constant is not one.";
@@ -216,6 +217,7 @@ codes! {
     E0377, "An expanded type is too complex.";
     E0378, "Recursive specialization of a generic keeps growing.";
     E0379, "An executable has no `func main()` in its root module.";
+    E0380, "`#require` is given a value that is not an optional, a `Result` or a `Bool`.";
     E0381, "A variable shared by a closure has no initial value.";
     E0398, "An f-string field or its format does not fit the value.";
 
