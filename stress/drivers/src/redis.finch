@@ -1,15 +1,12 @@
 // The work for Redis. The driver `finch` has a pool, and `finch-one` shares one connection
 // between all callers.
 
-import connections
 import redis
 
 func benchRedis(_ s: Settings) -> Result<Void, String> {
-    let address = f"{s.host}:{s.port}"
-    let options = redis.RedisOptions.resp3().withPassword(s.password)
-    let dialer = connections.WireDialer.tcp()
+    let config = redis.RedisConfig.connect(host: s.host, port: s.port).withProtocolVersion(3).withPassword(s.password)
     let connect = { () -> Result<redis.RedisConn, String> in
-        redis.RedisConn.connect(address, options: options, dialer: dialer).mapError(refused)
+        redis.RedisConn.connect(config).mapError(refused)
     }
     if s.work == "connect" {
         return measure(s) { _ in
@@ -22,7 +19,7 @@ func benchRedis(_ s: Settings) -> Result<Void, String> {
         let connection = connect()?
         return benchStore(connection, s) { commands in connection.pipeline(commands) }
     }
-    let pool = redis.RedisPool.create(address, options: options, dialer: dialer, maxConnections: s.pool)
+    let pool = redis.RedisPool.create(config, maxConnections: s.pool)
     return benchStore(pool, s) { commands in pool.pipeline(commands) }
 }
 

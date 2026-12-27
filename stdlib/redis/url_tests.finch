@@ -1,28 +1,29 @@
 // The URL of a Redis server, as services hand it out.
 
-func rdRead(_ text: String) -> (String, RedisOptions)? {
-    RedisServer.parse(text).map { server in (server.address, server.options) }.ok()
+func rdSeen(_ c: RedisConfig) -> (String, String, String, Int, Int, String) {
+    (c.endpoint(), c.user, c.password, c.database, c.protocolVersion, if c.tls.mode == .require { c.tls.serverName } else { "" })
 }
 
 // https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/options_test.go#L186
 // https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_connection_pool.py#L2206
 @Test
-func rdUrlBecomesAServer() {
-    let plain = RedisOptions()
-    let cases: [(String, (String, RedisOptions))] = [
-        ("redis://localhost", ("localhost:6379", plain)),
-        ("redis://localhost:123/1", ("localhost:123", plain.withDatabase(1))),
-        ("redis://localhost/", ("localhost:6379", plain)),
-        ("redis://localhost/0", ("localhost:6379", plain)),
-        ("redis://localhost/?db=2&protocol=3", ("localhost:6379", plain.withDatabase(2).withProtocolVersion(3))),
-        ("redis://[2001:db8::1]/2", ("[2001:db8::1]:6379", plain.withDatabase(2))),
-        ("redis://:password@host/2", ("host:6379", plain.withPassword("password").withDatabase(2))),
-        ("rediss://ada:%2Fmypass%2F%2B%20word%3D%24+@host", ("host:6379", plain.withAuth(username: "ada", password: "/mypass/+ word=$+"))),
+func rdUrlBecomesAConfiguration() {
+    let cases: [(String, (String, String, String, Int, Int, String))] = [
+        ("redis://localhost", ("localhost:6379", "", "", 0, 2, "")),
+        ("redis://localhost:123/1", ("localhost:123", "", "", 1, 2, "")),
+        ("redis://localhost/", ("localhost:6379", "", "", 0, 2, "")),
+        ("redis://localhost/0", ("localhost:6379", "", "", 0, 2, "")),
+        ("redis://localhost/?db=2&protocol=3", ("localhost:6379", "", "", 2, 3, "")),
+        ("rediss://[2001:db8::1]/2", ("[2001:db8::1]:6379", "", "", 2, 2, "2001:db8::1")),
+        ("redis://:password@host/2", ("host:6379", "", "password", 2, 2, "")),
+        ("rediss://ada:%2Fmypass%2F%2B%20word%3D%24+@host", ("host:6379", "ada", "/mypass/+ word=$+", 0, 2, "host")),
         // An account can have an empty password, and then it still needs a login.
-        ("redis://ada:@host?protocol=2", ("host:6379", plain.withAuth(username: "ada", password: ""))),
+        ("redis://ada:@host?protocol=2", ("host:6379", "ada", "", 0, 2, "")),
     ]
-    for (text, want) in cases { #expect(rdRead(text) == .some(want)) }
-    #expect(!f"{RedisServer.parse("redis://ada:secret@host")!r}".contains("secret"))
+    for (text, want) in cases { #expect(RedisConfig.parse(text).map(rdSeen) == .ok(want)) }
+    let config = #require(RedisConfig.parse("rediss://ada:secret@host"))
+    #expect(!f"{config!r}".contains("secret"))
+    #expect(config.withDialer(connections.WireDialer.tcp()).tls.mode == .require)
 }
 
 @Test
@@ -45,7 +46,7 @@ func rdUrlThatCannotBeKeptIsRefused() {
         ("redis://ada:@host?password=secret", "\"password\""),
     ]
     for (text, want) in cases {
-        let why = match RedisServer.parse(text) { case let .err(.connection(why)) => why; case _ => "" }
+        let why = match RedisConfig.parse(text) { case let .err(.connection(why)) => why; case _ => "" }
         #expect(why.contains(want) && why.hasPrefix("the Redis URL is not usable: ") && !why.contains("secret"))
     }
 }
@@ -56,9 +57,9 @@ func rdSchemeDecidesAboutTls() {
     let listener = #require(io.Listener.bind("127.0.0.1:0"))
     let port = listener.localPort()
     for (scheme, first) in [("redis", UInt8(42)), ("rediss", UInt8(22))] {
-        let server = #require(RedisServer.parse(f"{scheme}://:pw@127.0.0.1:{port}"))
+        let config = #require(RedisConfig.parse(f"{scheme}://:pw@127.0.0.1:{port}"))
         let seen = withScope { scope in
-            scope.spawn { _ = RedisConn.connect(server.address, options: server.options, dialer: server.dialer) }
+            scope.spawn { _ = RedisConn.connect(config) }
             let socket = #require(listener.accept())
             let stream = connections.WireStream.tcp(socket)
             let byte = stream.readByte()

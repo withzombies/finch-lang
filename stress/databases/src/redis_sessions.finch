@@ -229,10 +229,10 @@ func rdFieldSets(_ s: Settings, _ version: Int) -> Result<Void, String> {
 func rdAccounts(_ s: Settings, _ version: Int) -> Result<Void, String> {
     let admin = done(rdConnect(s, version), "connect")?
     let user = f"finch{version}"
-    let plain = redis.RedisOptions.resp2().withProtocolVersion(version)
+    let plain = rdConfig(s, version)
     let rules = { (words: [String]) -> Result<Void, String> in done(admin.command(["ACL", "SETUSER", user].appending(contentsOf: words)), "ACL SETUSER").map { _ in () } }
     let login = { (password: String) -> redis.RedisPool in
-        redis.RedisPool.create(f"{s.host}:{s.port}", options: plain.withAuth(username: user, password: password), dialer: connections.WireDialer.tcp(), maxConnections: 1)
+        redis.RedisPool.create(plain.withAuth(user: user, password: password), maxConnections: 1)
     }
     let who = { (pool: redis.RedisPool) -> Result<redis.RespValue, redis.RedisError> in pool.command(["ACL", "WHOAMI"]) }
     rules(["reset", "on", "nopass", "~*", "+@all"])?
@@ -276,14 +276,12 @@ func rdCertificate(_ s: Settings) -> Result<Void, String> {
     let admin = done(rdConnect(s, 3), "connect")?
     let trust = trusting(s)?
     let identity = trust.withClientIdentity(certPem: s.certificate("client.crt")?, keyPem: s.certificate("client.key")?)
-    let pool = { (config: tls.TlsClientConfig, options: redis.RedisOptions) -> redis.RedisPool in
-        redis.RedisPool.create(f"{s.host}:{s.tlsPort}", options: options, dialer: connections.WireDialer.tcp().withTls(serverName: "localhost", config: .some(config)), maxConnections: 1)
-    }
+    let pool = { (config: tls.TlsClientConfig) -> redis.RedisPool in redis.RedisPool.create(rdSecure(s, 3, config), maxConnections: 1) }
     _ = done(admin.command(["CONFIG", "SET", "tls-auth-clients", "yes"]), "CONFIG SET")?
     let result = { () -> Result<Void, String> in
-        let stranger = pool(trust, rdOptions(s, 3)).ping()
+        let stranger = pool(trust).ping()
         that(match stranger { case .err(.connection(_)) | .err(.closed) => true case _ => false }, f"no certificate: {stranger!r}")?
-        let known = pool(identity, rdOptions(s, 3))
+        let known = pool(identity)
         for _ in 0..<3 {
             let id = (done(known.command(["CLIENT", "ID"]), "CLIENT ID")?).asInt() ?? 0
             same(admin.command(["CLIENT", "KILL", "ID", f"{id}"]), .ok(.integer(1)), "CLIENT KILL")?
@@ -292,8 +290,8 @@ func rdCertificate(_ s: Settings) -> Result<Void, String> {
         }
         same(known.openedCount(), 4, "opened connections")?
         // An idle stream learns that the server closed it.
-        let stream = done(connections.WireDialer.tcp().withTls(serverName: "localhost", config: .some(identity)).dial(f"{s.host}:{s.tlsPort}"), "dial")?
-        _ = done(redis.redisHandshake(stream, options: rdOptions(s, 3)), "handshake")?
+        let config = rdSecure(s, 3, identity)
+        let stream = done(redis.redisHandshake(done(config.dialer.dial(config.endpoint()), "dial")?, config: config), "handshake")?
         that(stream.isQuiet(), "a new stream")?
         same(admin.command(["CLIENT", "KILL", "TYPE", "normal"]).isOk, true, "CLIENT KILL")?
         rdUntil("the end of an idle stream") { .ok(!stream.isQuiet()) }?

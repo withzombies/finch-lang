@@ -7,38 +7,27 @@
 // let (client, server) = connections.WireStream.memoryPair()
 // // Script the server's acknowledgement of SELECT 2.
 // precondition(server.writeAll("+OK\r\n".utf8.toArray()).isOk)
-// let options = redis.RedisOptions.resp2().withDatabase(2)
-// precondition(redis.redisHandshake(client, options: options).isOk)
+// let config = redis.RedisConfig.connect(host: "cache", port: 6379).withDatabase(2)
+// precondition(redis.redisHandshake(client, config: config).isOk)
 // let select = redis.encodeCommand(["SELECT", "2"])
 // precondition(server.readExact(select.count) == .ok(select))
 // ```
 
-/// Runs the connection handshake (`HELLO 3`, `AUTH`, `SELECT`) on a fresh stream.
-pub func redisHandshake(_ stream: connections.WireStream, options: RedisOptions) -> Result<Void, RedisError> {
-    let user = options.username ?? "default"
-    if options.protocolVersion >= 3 {
-        var hello = ["HELLO", "3"]
-        if let pass = options.password {
-            hello = hello.appending(contentsOf: ["AUTH", user, pass])
+/// Starts TLS if `config` asks for it, and sends `HELLO 3`, `AUTH` and `SELECT` as needed. Use only
+/// the stream that it returns. On failure it closes the stream.
+pub func redisHandshake(_ stream: connections.WireStream, config: RedisConfig) -> Result<connections.WireStream, RedisError> {
+    let ready = match secureRedis(stream, config) {
+        case let .ok(ready) => ready
+        case let .err(e) => {
+            stream.close()
+            return .err(e)
         }
-        let reply = runCommand(stream, hello)?
-        let isMap = match reply {
-            case .map(_) => true
-            case _ => false
-        }
-        if !isMap {
-            return .err(.protocolError("HELLO 3 did not return a map"))
-        }
-    } else if let pass = options.password {
-        let args = if options.username == nil { ["AUTH", pass] } else { ["AUTH", user, pass] }
-        let reply = runCommand(stream, args)?
-        expectOkReply(reply, "AUTH")?
     }
-    if options.database != 0 {
-        let reply = runCommand(stream, ["SELECT", f"{options.database}"])?
-        expectOkReply(reply, "SELECT")?
+    if case let .err(e) = logIn(ready, config) {
+        ready.close()
+        return .err(e)
     }
-    return .ok(())
+    return .ok(ready)
 }
 
 /// Reads one whole value that the server sends, such as the next message of a subscription.
@@ -64,6 +53,36 @@ pub func readValue(from stream: connections.WireStream) -> Result<RespValue, Red
 }
 
 // Private helpers
+
+// A Redis server cannot decline TLS, so every policy but `disable` requires it.
+func secureRedis(_ stream: connections.WireStream, _ config: RedisConfig) -> Result<connections.WireStream, RedisError> {
+    if config.tls.mode == .disable { return .ok(stream) }
+    return config.tls.apply(stream).mapError { e in RedisError.connection(f"TLS with {config.endpoint()}: {e}") }
+}
+
+func logIn(_ stream: connections.WireStream, _ config: RedisConfig) -> Result<Void, RedisError> {
+    // A user without a password still logs in. Going on as `default` would be a surprise.
+    let hasLogin = !config.user.isEmpty || !config.password.isEmpty
+    if config.protocolVersion >= 3 {
+        let user = if config.user.isEmpty { "default" } else { config.user }
+        let hello = ["HELLO", "3"].appending(contentsOf: if hasLogin { ["AUTH", user, config.password] } else { [] })
+        let reply = runCommand(stream, hello)?
+        let isMap = match reply {
+            case .map(_) => true
+            case _ => false
+        }
+        if !isMap { return .err(.protocolError("HELLO 3 did not return a map")) }
+    } else if hasLogin {
+        let account = if config.user.isEmpty { [config.password] } else { [config.user, config.password] }
+        let reply = runCommand(stream, ["AUTH"].appending(contentsOf: account))?
+        expectOkReply(reply, "AUTH")?
+    }
+    if config.database != 0 {
+        let reply = runCommand(stream, ["SELECT", f"{config.database}"])?
+        expectOkReply(reply, "SELECT")?
+    }
+    return .ok(())
+}
 
 // Bound partial replies from peers independently of the in-memory parser.
 let RESP_STREAM_MAX_DEPTH = 64

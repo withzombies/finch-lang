@@ -154,7 +154,7 @@ func testPushMessagesBeforeAReplyAreSkipped() {
             let pushWire = ">2\r\n$10\r\ninvalidate\r\n$2\r\nk1\r\n+PONG\r\n".utf8.toArray()
             _ = server.writeAll(pushWire)
         }
-        let conn = RedisConn.over(client, options: RedisOptions.resp3())
+        let conn = RedisConn.over(client)
         #expect(conn.ping() == .ok("PONG"))
         conn.close()
     }
@@ -201,21 +201,21 @@ func testGenericKvStoreSuiteOnInMemory() {
 @Test
 func testGenericKvStoreSuiteOnLoopbackTcpResp2() {
     let listener = #require(io.Listener.bind("127.0.0.1:0"))
-    let addr = f"127.0.0.1:{listener.localPort()}"
+    let local = RedisConfig.connect(host: "127.0.0.1", port: listener.localPort())
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
             runTcpRedisAcceptLoop(listener, engine, nil)
         }
         scoped {
-            match RedisConn.connect(addr, options: RedisOptions(), dialer: connections.WireDialer.tcp()) {
+            match RedisConn.connect(local) {
                 case let .ok(conn) => {
                     #expect(runKvStoreSuite(conn, prefix: "conn2").isOk)
                     conn.close()
                 }
                 case .err(_) => #expect(false)
             }
-            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: connections.WireDialer.tcp(), maxConnections: 2)
+            let pool = RedisPool.create(local, maxConnections: 2)
             #expect(runKvStoreSuite(pool, prefix: "pool2").isOk)
             #expect(pool.openedCount() == 1)
             #expect(pool.idleCount() == 1)
@@ -229,15 +229,15 @@ func testGenericKvStoreSuiteOnLoopbackTcpResp2() {
 @Test
 func testGenericKvStoreSuiteOnLoopbackTcpResp3() {
     let listener = #require(io.Listener.bind("127.0.0.1:0"))
-    let addr = f"127.0.0.1:{listener.localPort()}"
+    let local = RedisConfig.connect(host: "127.0.0.1", port: listener.localPort())
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
             runTcpRedisAcceptLoop(listener, engine, nil)
         }
         scoped {
-            let opts = RedisOptions.resp3()
-            let pool = RedisPool.create(addr, options: opts, dialer: connections.WireDialer.tcp(), maxConnections: 2)
+            let opts = local.withProtocolVersion(3)
+            let pool = RedisPool.create(opts, maxConnections: 2)
             #expect(runKvStoreSuite(pool, prefix: "pool3").isOk)
             // Verify HGETALL actually returns a native RESP3 map over the wire!
             let rawMap = pool.command(["HGETALL", "pool3:hash"])

@@ -77,7 +77,7 @@ impl connections.TestedDriver for MyTested {
     }
 }
 
-struct RdTested { let server: redis.RedisServer }
+struct RdTested { let server: redis.RedisConfig }
 
 impl connections.Driver for RdTested {
     func open() -> Result<redis.RedisConn, redis.RedisError> { self.server.open() }
@@ -113,7 +113,7 @@ impl connections.TestedDriver for RdTested {
         })
     }
     func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> RdTested? {
-        .some(RdTested(server: self.server.copy(dialer: change(self.server.dialer))))
+        .some(RdTested(server: self.server.withDialer(change(self.server.dialer))))
     }
 }
 

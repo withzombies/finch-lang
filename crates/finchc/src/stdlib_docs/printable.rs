@@ -218,7 +218,7 @@ fn types_that_hold_a_secret_write_their_own_debug() {
         "crypto.X25519SecretKey",
         "mysql.MySqlConfig",
         "postgres.PostgresConfig",
-        "redis.RedisOptions",
+        "redis.RedisConfig",
         "tls.SelfSignedIdentity",
         "tls.TlsClientConfig",
         "tls.TlsServerConfig",

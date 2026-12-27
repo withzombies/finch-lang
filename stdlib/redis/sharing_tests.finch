@@ -20,7 +20,7 @@ func echoed(_ db: RedisConn, _ text: String) -> Result<String?, RedisError> {
 @Test
 func redisTasksSharingAConnectionGetTheirOwnAnswers() {
     let (client, server) = connections.WireStream.memoryPair()
-    let db = #require(RedisConn.open(client, options: RedisOptions.resp2()))
+    let db = #require(RedisConn.open(client, config: dbConfig()))
     let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh"]
     withScope { scope in
         scope.spawn { echoCommands(server, pause: { tasks.sleep(time.Duration.milliseconds(1)) }) }
@@ -40,7 +40,7 @@ func redisTasksSharingAConnectionGetTheirOwnAnswers() {
 @Test
 func redisCancelledCommandClosesTheConnectionAndAWaiterDoesNot() {
     let (client, server) = connections.WireStream.memoryPair()
-    let db = #require(RedisConn.open(client, options: RedisOptions.resp2()))
+    let db = #require(RedisConn.open(client, config: dbConfig()))
     withScope { scope in
         scope.spawn { echoCommands(server, pause: { tasks.sleep(time.Duration.milliseconds(200)) }) }
         par let first = echoed(db, "first")
@@ -58,7 +58,7 @@ func redisCancelledCommandClosesTheConnectionAndAWaiterDoesNot() {
 @Test
 func redisInvalidReplyClosesTheConnection() {
     let (client, server) = connections.WireStream.memoryPair()
-    let db = #require(RedisConn.open(client, options: RedisOptions.resp2()))
+    let db = #require(RedisConn.open(client, config: dbConfig()))
     #expect(server.writeAll("?\r\n+late\r\n".utf8.toArray()).isOk)
     #expect(match db.ping() { case .err(.protocolError(_)) => true case _ => false })
     #expect(db.ping() == .err(.closed))
@@ -96,8 +96,8 @@ func isUnsupported<T>(_ result: Result<T, RedisError>) -> Bool {
 @Test
 func redisPoolRefusesCommandsThatChangeItsConnections() {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
-    let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+    let hub = net.listen("db:6379")
+    let pool = RedisPool.create(dbOver(net), maxConnections: 1)
     for command in [["MULTI"], ["EXEC"], ["WATCH", "k"], ["SELECT", "3"], ["AUTH", "x"], ["HELLO", "3"], ["SUBSCRIBE", "c"], ["CLIENT", "REPLY", "OFF"], []] {
         #expect(isUnsupported(pool.command(command)))
     }
@@ -112,11 +112,11 @@ func redisPoolRefusesCommandsThatChangeItsConnections() {
 @Test
 func redisPoolClosesAConnectionThatACallerChanged() {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
+    let hub = net.listen("db:6379")
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn { runHubRedisAcceptLoop(hub, engine, nil) }
-        let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        let pool = RedisPool.create(dbOver(net), maxConnections: 1)
         let moved: Result<RespValue, RedisError> = pool.withConnection { db in
             _ = db.command(["SELECT", "3"])?
             return db.command(["SET", "k", "three"])
@@ -133,7 +133,7 @@ func redisPoolClosesAConnectionThatACallerChanged() {
 @Test
 func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
+    let hub = net.listen("db:6379")
     let restart = Atomic(0)
     withScope { scope in
         scope.spawn {
@@ -151,7 +151,7 @@ func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
                 first = false
             }
         }
-        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        let pool = RedisPool.create(dbOver(net), maxConnections: 1)
         #expect(pool.ping() == .ok("PONG") && pool.idleCount() == 1)
         _ = restart.add(1)
         while restart.read() < 2 { tasks.sleep(time.Duration.milliseconds(1)) }
@@ -165,8 +165,8 @@ func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
 @Test
 func redisBusyErrorNamesTheHolders() {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
-    let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 2)
+    let hub = net.listen("db:6379")
+    let pool = RedisPool.create(dbOver(net), maxConnections: 2)
         .waitingAtMost(time.Duration.milliseconds(30))
     withScope { scope in
         // This server never answers.
@@ -196,10 +196,10 @@ func redisBusyErrorNamesTheHolders() {
 @Test
 func redisPoolRefusesToWorkInsideItsOwnBlock() {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
+    let hub = net.listen("db:6379")
     withScope { scope in
         scope.spawn { runHubRedisAcceptLoop(hub, KvEngine.create(), nil) }
-        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        let pool = RedisPool.create(dbOver(net), maxConnections: 1)
         let outer = pool.withConnection { db in
             // This used to wait for itself until the limit.
             #expect(isUnsupported(pool.ping()))
@@ -243,12 +243,12 @@ func serveTransactions(_ server: connections.WireStream) {
 @Test
 func redisConnectionKeptAfterItsLoanCannotJoinTheTransactionOfAnother() {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
+    let hub = net.listen("db:6379")
     withScope { scope in
         scope.spawn {
             withScope { clients in while case let .ok(server) = hub.accept() { clients.spawn { serveTransactions(server) } } }
         }
-        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        let pool = RedisPool.create(dbOver(net), maxConnections: 1)
         let kept: Mutex<RedisConn?> = Mutex(nil)
         let first = pool.withConnection { db in
             _ = kept.update { _ in .some(db) }
@@ -271,7 +271,7 @@ func redisConnectionKeptAfterItsLoanCannotJoinTheTransactionOfAnother() {
 
 func withTransactionServer(_ body: (connections.MemoryNetwork) -> Void) {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
+    let hub = net.listen("db:6379")
     withScope { scope in
         scope.spawn {
             withScope { clients in while case let .ok(server) = hub.accept() { clients.spawn { serveTransactions(server) } } }
@@ -284,7 +284,7 @@ func withTransactionServer(_ body: (connections.MemoryNetwork) -> Void) {
 @Test
 func redisTransactionLeftOpenInAPoolIsAnErrorAndClosesTheConnection() {
     withTransactionServer { net in
-        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        let pool = RedisPool.create(dbOver(net), maxConnections: 1)
         let left = pool.withConnection { db in db.command(["MULTI"]) }
         #expect(match left { case .err(.transaction(_)) => true case _ => false })
         #expect(pool.evictedCount() == 1)
@@ -304,7 +304,7 @@ func redisTransactionLeftOpenInAPoolIsAnErrorAndClosesTheConnection() {
 @Test
 func redisSharedConnectionKeepsTransactionsWhole() {
     withTransactionServer { net in
-        let db = #require(RedisConn.connect("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net)))
+        let db = #require(RedisConn.connect(dbOver(net)))
         // Other tasks would join these. Nothing is sent.
         for command in [["MULTI"], ["WATCH", "k"]] { #expect(isUnsupported(db.command(command))) }
         #expect(isUnsupported(db.pipeline([["MULTI"], ["ECHO", "a"]])))
@@ -333,7 +333,7 @@ func redisSharedConnectionKeepsTransactionsWhole() {
 func redisExtraReplyClosesTheConnectionAndAPushDoesNot() {
     for (extra, stays) in [("+late\r\n", false), (">1\r\n+news\r\n", true), (">1\r\n+ne", true)] {
         let (client, server) = connections.WireStream.memoryPair()
-        let db = RedisConn.over(client, options: RedisOptions.resp3())
+        let db = RedisConn.over(client)
         #expect(server.writeText("+PONG\r\n" + extra).isOk)
         #expect(db.ping() == .ok("PONG"))
         #expect(client.isClosed() == !stays)

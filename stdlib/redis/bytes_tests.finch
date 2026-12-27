@@ -58,7 +58,7 @@ func aCommandWithBytesHasTheSameFormAsOneWithText() {
 func aValueThatIsNotTextKeepsTheConnection(_ version: Int) {
     let (client, server) = connections.WireStream.memoryPair()
     // The login is not a part of this.
-    let db = RedisConn.over(client, options: RedisOptions(protocolVersion: version))
+    let db = RedisConn.over(client)
     let answer = { (raw: [UInt8]) -> Void in _ = server.writeAll(raw) }
     answer(bulkOf(oddBytes))
     #expect(isMismatch(db.get("k")))
@@ -90,7 +90,7 @@ func aValueThatIsNotTextKeepsTheConnection(_ version: Int) {
 @Test
 func anErrorAboutAValueDoesNotRepeatIt() {
     let (client, server) = connections.WireStream.memoryPair()
-    let db = #require(RedisConn.open(client, options: RedisOptions.resp2()))
+    let db = #require(RedisConn.open(client, config: dbConfig()))
     #expect(server.writeAll(bulkOf(joined([[255], wireOf("A".repeating(100_000))]))).isOk)
     guard case let .err(error) = db.get("k") else { #expect(false); return }
     #expect(error.description().utf8.count < 200 && error.description().contains("100001 bytes"))
@@ -100,15 +100,15 @@ func anErrorAboutAValueDoesNotRepeatIt() {
 @Test
 func tasksShareAConnectionWithValuesOfAnyBytes() {
     let network = connections.MemoryNetwork.create()
-    let listener = network.listen("db")
+    let listener = network.listen("db:6379")
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
             withScope { clients in while case let .ok(raw) = listener.accept() { clients.spawn { serveRedisSession(raw, engine: engine, password: nil) } } }
         }
-        let server = RedisServer(address: "db", options: RedisOptions.resp3(), dialer: connections.WireDialer.memory(network))
+        let server = dbOver(network).withProtocolVersion(3)
         let db = #require(server.open())
-        let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: server.dialer, maxConnections: 3)
+        let pool = RedisPool.create(dbOver(network), maxConnections: 3)
         let odd = (0..<60).stream().toArray().parMap(limit: 12) { n in
             let raw: [UInt8] = if n % 2 == 0 { [255, UInt8(n)] } else { [65, UInt8(n)] }
             let key = f"k{n}"
@@ -153,7 +153,7 @@ func theStoreInMemoryTakesAnyBytes() {
 @Test
 func bytesFollowTheRulesOfThePool() {
     let network = connections.MemoryNetwork.create()
-    let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: connections.WireDialer.memory(network), maxConnections: 1)
+    let pool = RedisPool.create(dbOver(network), maxConnections: 1)
     #expect(isUnsupported(pool.command(arguments: [.bytes(wireOf("multi"))])) && isUnsupported(pool.command(arguments: [])))
     #expect(pool.openedCount() == 0)
 }

@@ -13,9 +13,13 @@ struct Listener {
 
 impl Listener {
     static func open(_ s: Settings, _ version: Int) -> Result<Listener, String> {
-        let stream = done(connections.WireDialer.tcp().dial(f"{s.host}:{s.port}"), "dial")?
-        _ = done(redis.redisHandshake(stream, options: rdOptions(s, version)), "handshake")?
-        return .ok(Listener(stream: stream, version: version))
+        return Listener.of(rdConfig(s, version))
+    }
+
+    static func of(_ config: redis.RedisConfig) -> Result<Listener, String> {
+        let raw = done(config.dialer.dial(config.endpoint()), "dial")?
+        let stream = done(redis.redisHandshake(raw, config: config), "handshake")?
+        return .ok(Listener(stream: stream, version: config.protocolVersion))
     }
 
     func send(_ line: String) -> Result<Void, String> { done(self.stream.writeAll(redis.encodeCommand(line.split(separator: " "))), line) }
@@ -93,11 +97,9 @@ func rdChannels(_ s: Settings, _ version: Int) -> Result<Void, String> {
     ear.answers("PING", "+PONG")?
     ear.stream.close()
     // This account may read keys and hear no channel.
-    let stream = done(connections.WireDialer.tcp().dial(f"{s.host}:{s.port}"), "dial")?
-    let options = redis.RedisOptions.resp2().withProtocolVersion(version).withAuth(username: "reader", password: s.password)
+    let config = rdConfig(s, version).withAuth(user: "reader", password: s.password)
     if s.prepared.isEmpty { return .ok(()) }
-    _ = done(redis.redisHandshake(stream, options: options), "reader")?
-    let reader = Listener(stream: stream, version: version)
+    let reader = Listener.of(config)?
     reader.answers("SUBSCRIBE finch:a", "-NOPERM")?
     return reader.answers("GET r:none", "nil")
 }

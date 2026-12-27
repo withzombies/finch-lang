@@ -547,9 +547,8 @@ func runRedisShowcase() -> Int {
     let hub = net.listen("redis:6379")
     let engine = redis.KvEngine.create()
     let pool = redis.RedisPool.create(
-        "redis:6379",
-        options: redis.RedisOptions.resp3(),
-        dialer: connections.WireDialer.memory(net),
+        redis.RedisConfig.connect(host: "redis", port: 6379)
+            .withProtocolVersion(3).withDialer(connections.WireDialer.memory(net)),
         maxConnections: 4
     )
     return withScope { scope in

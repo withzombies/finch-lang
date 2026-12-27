@@ -76,11 +76,8 @@ func myUrls(_ s: Settings) -> Result<Void, String> {
 }
 
 func rdUrls(_ s: Settings) -> Result<Void, String> {
-    let read = { (text: String) -> Result<redis.RedisServer, String> in done(redis.RedisServer.parse(text), "parse") }
-    let connect = { (text: String) -> Result<redis.RedisConn, String> in
-        let server = read(text)?
-        return done(redis.RedisConn.connect(server.address, options: server.options, dialer: server.dialer), "connect")
-    }
+    let read = { (text: String) -> Result<redis.RedisConfig, String> in done(redis.RedisConfig.parse(text), "parse") }
+    let connect = { (text: String) -> Result<redis.RedisConn, String> in done(redis.RedisConn.connect(read(text)?), "connect") }
     let at = f"{s.host}:{s.port}"
     let secret = if s.password.isEmpty { "" } else { f":{uri.percentEncode(s.password)}@" }
     let admin = connect(f"redis://{secret}{at}")?
@@ -88,7 +85,7 @@ func rdUrls(_ s: Settings) -> Result<Void, String> {
         let db = connect(f"redis://{secret}{at}{tail}")?
         let info = (done(db.command(["CLIENT", "INFO"]), "CLIENT INFO")?).asText() ?? ""
         that(info.contains(f" db={number} "), info)?
-        same(db.connectionOptions().protocolVersion, if number == 6 { 3 } else { 2 }, "protocol")?
+        that(info.contains(if number == 6 { " resp=3" } else { " resp=2" }), info)?
         db.close()
     }
     _ = done(admin.command(["ACL", "SETUSER", "finch@url", "reset", "on", ">" + oddPassword, "+@all"]), "ACL SETUSER")?
@@ -101,10 +98,10 @@ func rdUrls(_ s: Settings) -> Result<Void, String> {
     empty.close()
     _ = done(admin.command(["ACL", "DELUSER", "finch@url"]), "ACL DELUSER")?
     // No public authority knows the certificate of this server.
-    let server = read(f"rediss://{secret}{s.host}:{s.tlsPort}")?
-    let refused = redis.RedisConn.connect(server.address, options: server.options, dialer: server.dialer)
+    let config = read(f"rediss://{secret}{s.host}:{s.tlsPort}")?
+    let refused = redis.RedisConn.connect(config)
     that(match refused { case let .err(.connection(why)) => why.contains("certificate"); case _ => false }, f"{refused.err()!r}")?
-    let own = connections.WireDialer.tcp().withTls(serverName: s.host, config: .some(trusting(s)?))
-    let secured = done(redis.RedisConn.connect(server.address, options: server.options, dialer: own), "an authority of my own")?
+    let own = connections.WireTlsPolicy.verified(serverName: config.host, config: .some(trusting(s)?))
+    let secured = done(redis.RedisConn.connect(config.withTls(own)), "an authority of my own")?
     return same(secured.ping(), .ok("PONG"), "over TLS")
 }

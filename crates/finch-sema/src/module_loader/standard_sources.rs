@@ -371,6 +371,7 @@ standard_modules! {
     ],
     "redis" => STD_REDIS [
         "redis/redis",
+        "redis/config",
         "redis/pool",
         "redis/store",
         "redis/session",

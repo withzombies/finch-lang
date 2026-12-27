@@ -4,7 +4,8 @@
 // import connections
 // import redis
 // let dialer = connections.WireDialer.memory(connections.MemoryNetwork.create())
-// let pool = redis.RedisPool.create("local", options: redis.RedisOptions.resp3(), dialer: dialer, maxConnections: 1)
+// let config = redis.RedisConfig.connect(host: "local", port: 6379).withDialer(dialer)
+// let pool = redis.RedisPool.create(config, maxConnections: 1)
 // // Another command could use another connection. The pool refuses without dialing.
 // let moved = pool.command(["SELECT", "2"])
 // precondition(match moved { case .err(.unsupported(_)) => true case _ => false })
@@ -140,7 +141,7 @@ func checkPooled(_ args: [String]) -> Result<Void, RedisError> {
         case .nothing | .otherReplies => { return .ok(()) }
         case .beginsTransaction | .endsTransaction => "send the whole transaction with pipeline, or use withConnection"
         case .watches | .unwatches => "use withConnection for WATCH and its transaction"
-        case .changesSettings => "use withConnection, or set the user, database and protocol in RedisOptions"
+        case .changesSettings => "use withConnection, or set the user, database and protocol in RedisConfig"
     }
     return .err(.unsupported(f"{args[0].uppercased()} changes one connection of the pool; {advice}"))
 }

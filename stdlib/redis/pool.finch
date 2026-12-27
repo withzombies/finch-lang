@@ -5,9 +5,8 @@
 // import redis
 // import time
 // let network = connections.MemoryNetwork.create()
-// let pool = redis.RedisPool.create(
-//     "cache:6379", options: redis.RedisOptions.resp3(), dialer: connections.WireDialer.memory(network), maxConnections: 8
-// ).waitingAtMost(time.Duration.seconds(5))
+// let config = redis.RedisConfig.connect(host: "cache", port: 6379).withDialer(connections.WireDialer.memory(network))
+// let pool = redis.RedisPool.create(config, maxConnections: 8).waitingAtMost(time.Duration.seconds(5))
 // // No server listens on this private network.
 // precondition(pool.get("visits").isErr)
 // pool.close()
@@ -17,45 +16,14 @@
 /// Lends connections to commands. Tasks can share it, and copies are the same pool. It
 /// replaces a connection that the server closed or that a borrower changed.
 pub struct RedisPool {
-    let pool: connections.Pool<RedisServer>
-}
-
-/// Opens and checks Redis connections. With it, `connections.Pool.of` makes a pool that
-/// lends the connections themselves.
-pub struct RedisServer {
-    /// The host and port, for example `localhost:6379`.
-    pub let address: String
-    /// The settings of every connection.
-    pub let options: RedisOptions
-    /// How to reach the address.
-    pub let dialer: connections.WireDialer
-}
-
-impl Debug for RedisServer {
-    func debugDescription() -> String { f"RedisServer(address: {self.address!r}, options: {self.options!r})" }
-}
-
-impl RedisServer {
-    /// Reads a URL such as `rediss://ada:pw@cache.example.com/2`. `rediss` uses TLS and **checks the
-    /// certificate and the host name**, and `redis` does not use TLS. The port is 6379 if there is
-    /// none. The database is the path or the parameter `db`, and otherwise 0.
-    ///
-    /// Write `:pw@` for a password without a user name. Clients disagree about a single word
-    /// before the `@`, so that is an error. The parameter `protocol` is 2 or 3. Anything else in the
-    /// URL is a `.connection` error, which never shows the URL.
-    pub static func parse(_ url: String) -> Result<RedisServer, RedisError> {
-        readRedisUrl(url).mapError { why in .connection(f"the Redis URL is not usable: {why}") }
-    }
+    let pool: connections.Pool<RedisConfig>
 }
 
 impl RedisPool {
-    /// Creates an empty pool of at most `maxConnections` connections to `address`. It opens
-    /// them when they are needed.
-    pub static func create(
-        _ address: String, options: RedisOptions, dialer: connections.WireDialer, maxConnections: Int
-    ) -> RedisPool {
-        let server = RedisServer(address: address, options: options, dialer: dialer)
-        return RedisPool(pool: connections.Pool.of(server, limit: maxConnections))
+    /// Creates an empty pool of at most `maxConnections` connections to the server of
+    /// `config`. It opens them when they are needed.
+    pub static func create(_ config: RedisConfig, maxConnections: Int) -> RedisPool {
+        RedisPool(pool: connections.Pool.of(config, limit: maxConnections))
     }
 
     /// The same pool with another limit for the wait until a connection is free. Without
@@ -135,57 +103,4 @@ impl KvStore for RedisPool {
     func command(arguments: [RedisArgument]) -> Result<RespValue, RedisError> {
         self.send(nameOf(arguments)) { encodeCommand(arguments: arguments) }
     }
-}
-
-impl connections.Driver for RedisServer {
-    func open() -> Result<RedisConn, RedisError> {
-        RedisConn.connect(self.address, options: self.options, dialer: self.dialer)
-    }
-
-    func close(_ connection: RedisConn) { connection.close() }
-
-    func readiness(_ connection: RedisConn) -> connections.Readiness {
-        if connection.left.isClean() { connection.link.readiness() } else { .unusable }
-    }
-
-    func lend<T>(
-        _ connection: RedisConn, _ body: (RedisConn) -> Result<T, RedisError>
-    ) -> Result<T, RedisError> {
-        connection.link.lend { link in body(connection.over(link, isHeld: connection.isHeld)) }
-    }
-}
-
-impl connections.PingingDriver for RedisServer {
-    func ping(_ connection: RedisConn) -> Result<Void, RedisError> { connection.ping().map { _ in () } }
-}
-
-// https://www.iana.org/assignments/uri-schemes/prov/redis
-func readRedisUrl(_ text: String) -> Result<RedisServer, String> {
-    let url = connections.ServerUrl.parse(text, schemes: ["redis", "rediss"], port: 6379, parameters: ["db", "protocol"])?
-    var options = RedisOptions()
-    if let user = url.user {
-        // redis-cli takes a single word for the password, and go-redis for the user name.
-        guard let password = url.password else {
-            return .err("the login has no :. Write user:password@, or :password@ for a password alone")
-        }
-        options = if user.isEmpty { options.withPassword(password) } else { options.withAuth(username: user, password: password) }
-    }
-    let inQuery = url.parameter("db")
-    if inQuery.isSome && !url.name.isEmpty { return .err("it names a database in its path and in db") }
-    let digits = inQuery ?? url.name
-    if inQuery.isSome || !digits.isEmpty {
-        guard strings.isAsciiDigits(digits), digits == "0" || !digits.hasPrefix("0"), let number = Int.parse(digits).ok() else {
-            return .err("the database is not a number")
-        }
-        options = options.withDatabase(number)
-    }
-    match url.parameter("protocol") {
-        case nil | .some("2") => {}
-        case .some("3") => { options = options.withProtocolVersion(3) }
-        case _ => { return .err("protocol is not 2 or 3") }
-    }
-    let endpoint = io.HostPort.of(url.host, port: url.port).mapError { _ in "the host is not valid" }?
-    let tcp = connections.WireDialer.tcp()
-    let dialer = if url.scheme == "rediss" { tcp.withTls(serverName: url.host) } else { tcp }
-    return .ok(RedisServer(address: endpoint.format(), options: options, dialer: dialer))
 }

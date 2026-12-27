@@ -3,10 +3,14 @@
 import io
 import tasks
 
+func dbConfig() -> RedisConfig { RedisConfig.connect(host: "db", port: 6379) }
+
+func dbOver(_ network: connections.MemoryNetwork) -> RedisConfig { dbConfig().withDialer(connections.WireDialer.memory(network)) }
+
 @Test
 func testLoopbackAuthAndSelectIsolation() {
     let listener = #require(io.Listener.bind("127.0.0.1:0"))
-    let addr = f"127.0.0.1:{listener.localPort()}"
+    let local = RedisConfig.connect(host: "127.0.0.1", port: listener.localPort())
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
@@ -14,8 +18,8 @@ func testLoopbackAuthAndSelectIsolation() {
         }
         scoped {
             // Wrong password in RESP2 fails with .auth
-            let badOpts = RedisOptions.resp2().withPassword("wrong")
-            let badConn = RedisConn.connect(addr, options: badOpts, dialer: connections.WireDialer.tcp())
+            let badOpts = local.withPassword("wrong")
+            let badConn = RedisConn.connect(badOpts)
             let isAuthErr = match badConn {
                 case .err(.auth(_)) => true
                 case _ => false
@@ -23,7 +27,7 @@ func testLoopbackAuthAndSelectIsolation() {
             #expect(isAuthErr)
 
             // No password fails on first command with NOAUTH -> .auth
-            match RedisConn.connect(addr, options: RedisOptions.resp2(), dialer: connections.WireDialer.tcp()) {
+            match RedisConn.connect(local) {
                 case let .ok(unauthed) => {
                     let denied = unauthed.ping()
                     let gotNoAuth = match denied {
@@ -37,14 +41,14 @@ func testLoopbackAuthAndSelectIsolation() {
             }
 
             // DB 0 with RESP2 AUTH
-            let db0Opts = RedisOptions.resp2()
+            let db0Opts = local
                 .withPassword("s3cr3t")
                 .withDatabase(0)
             // DB 1 with RESP3 HELLO 3 AUTH + SELECT 1
-            let db1Opts = RedisOptions.resp3()
+            let db1Opts = local.withProtocolVersion(3)
                 .withPassword("s3cr3t")
                 .withDatabase(1)
-            match RedisConn.connect(addr, options: db0Opts, dialer: connections.WireDialer.tcp()) {
+            match RedisConn.connect(db0Opts) {
                 case let .ok(c0) => {
                     #expect(c0.set("shared", value: "from-db0").isOk)
                     #expect(c0.get("shared") == .ok(.some("from-db0")))
@@ -52,7 +56,7 @@ func testLoopbackAuthAndSelectIsolation() {
                 }
                 case .err(_) => #expect(false)
             }
-            match RedisConn.connect(addr, options: db1Opts, dialer: connections.WireDialer.tcp()) {
+            match RedisConn.connect(db1Opts) {
                 case let .ok(c1) => {
                     #expect(c1.get("shared") == .ok(nil))
                     #expect(c1.set("shared", value: "from-db1").isOk)
@@ -61,7 +65,7 @@ func testLoopbackAuthAndSelectIsolation() {
                 }
                 case .err(_) => #expect(false)
             }
-            let c0Again = #require(RedisConn.connect(addr, options: db0Opts, dialer: connections.WireDialer.tcp()))
+            let c0Again = #require(RedisConn.connect(db0Opts))
             #expect(c0Again.get("shared") == .ok(.some("from-db0")))
             c0Again.close()
         } onExit: {
@@ -81,7 +85,7 @@ func testPipeline10CommandsSingleRoundTrip() {
         scope.spawn {
             serveRedisSession(serverStream, engine: engine, password: nil)
         }
-        let conn = RedisConn.over(clientStream, options: RedisOptions())
+        let conn = RedisConn.over(clientStream)
         let batch: [[String]] = [
             ["PING"],
             ["SET", "p1", "one"],
@@ -118,14 +122,14 @@ func testPipeline10CommandsSingleRoundTrip() {
 
     // Also run the 10-command pipeline over loopback TCP through RedisPool.
     let listener = #require(io.Listener.bind("127.0.0.1:0"))
-    let addr = f"127.0.0.1:{listener.localPort()}"
+    let local = RedisConfig.connect(host: "127.0.0.1", port: listener.localPort())
     let tcpEngine = KvEngine.create()
     withScope { scope in
         scope.spawn {
             runTcpRedisAcceptLoop(listener, tcpEngine, nil)
         }
         scoped {
-            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: connections.WireDialer.tcp(), maxConnections: 2)
+            let pool = RedisPool.create(local, maxConnections: 2)
             let batch: [[String]] = [
                 ["SET", "k0", "0"],
                 ["SET", "k1", "1"],
@@ -152,14 +156,14 @@ func testPipeline10CommandsSingleRoundTrip() {
 @Test
 func testRedisPool12ConcurrentGreenThreadsLoopbackTcp() {
     let listener = #require(io.Listener.bind("127.0.0.1:0"))
-    let addr = f"127.0.0.1:{listener.localPort()}"
+    let local = RedisConfig.connect(host: "127.0.0.1", port: listener.localPort())
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
             runTcpRedisAcceptLoop(listener, engine, nil)
         }
         scoped {
-            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: connections.WireDialer.tcp(), maxConnections: 4)
+            let pool = RedisPool.create(local, maxConnections: 4)
             let completed = Atomic(0)
             withScope { workers in
                 var i = 0
@@ -198,7 +202,7 @@ func testRedisPool12ConcurrentGreenThreadsLoopbackTcp() {
 @Test
 func testRedisPoolEvictsBrokenLinksAndRecovers() {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
+    let hub = net.listen("db:6379")
     let engine = KvEngine.create()
     let accepted = Atomic(0)
     withScope { scope in
@@ -229,7 +233,7 @@ func testRedisPoolEvictsBrokenLinksAndRecovers() {
             }
         }
         hub.use { _ in
-            let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 2)
+            let pool = RedisPool.create(dbOver(net), maxConnections: 2)
             #expect(pool.ping() == .ok("PONG"))
             #expect(pool.openedCount() == 1)
             #expect(pool.idleCount() == 1)
@@ -257,14 +261,14 @@ func testRedisPoolEvictsBrokenLinksAndRecovers() {
 @Test
 func testRedisPoolCloseRejectsCheckouts() {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
+    let hub = net.listen("db:6379")
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
             runHubRedisAcceptLoop(hub, engine, nil)
         }
         hub.use { _ in
-            let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 2)
+            let pool = RedisPool.create(dbOver(net), maxConnections: 2)
             #expect(pool.ping() == .ok("PONG"))
             #expect(pool.idleCount() == 1)
             pool.close()
@@ -278,7 +282,7 @@ func testRedisPoolCloseRejectsCheckouts() {
 func redisOwnedConnectionClosesTheWireOnErrorOrCancellation() {
     for cancel in [false, true] {
         let (client, server) = connections.WireStream.memoryPair()
-        let conn = #require(RedisConn.open(client, options: RedisOptions.resp2()))
+        let conn = #require(RedisConn.open(client, config: dbConfig()))
         let result = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, RedisError> in
             return conn.use { _ in
                 if cancel { tasks.sleep(time.Duration.seconds(5)) }
@@ -296,8 +300,8 @@ func redisOwnedConnectionClosesTheWireOnErrorOrCancellation() {
 @Test
 func redisCancelledLeaseIsDiscardedAndItsPermitIsReused() {
     let net = connections.MemoryNetwork.create()
-    let hub = net.listen("db")
-    let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+    let hub = net.listen("db:6379")
+    let pool = RedisPool.create(dbOver(net), maxConnections: 1)
     let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, RedisError> in
         return pool.withConnection { _ in
             tasks.sleep(time.Duration.seconds(5))

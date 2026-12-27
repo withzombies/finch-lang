@@ -30,24 +30,62 @@ func redisPoolRequiresAVerifiedServer() {
         scope.spawn { _ = connections.runHttpConnectProxy(.memory(web), upstream: plain, count: 1) }
         scope.spawn { _ = connections.runSocks5Proxy(.memory(socks), upstream: plain, count: 1) }
         redis.use { _ in
-            let options = RedisOptions().withPassword("s3cret")
+            let config = RedisConfig.connect(host: "cache.example", port: 6380).withPassword("s3cret").withDialer(plain)
+            let verified = connections.WireTlsPolicy.verified(serverName: "cache.example", config: .some(trust))
             let tunnel = connections.WireDialer.socks5(
                 proxyAddr: "bastion:1080", inner: connections.WireDialer.httpConnect(proxyAddr: "proxy:3128", inner: plain)
             )
             for way in [plain, tunnel] {
-                let dialer = way.withTls(serverName: "cache.example", config: .some(trust))
-                let pool = RedisPool.create(address, options: options, dialer: dialer, maxConnections: 2)
+                // The order does not matter. Another dialer never takes the TLS away.
+                let pool = RedisPool.create(config.withTls(verified).withDialer(way), maxConnections: 2)
                 #expect(pool.set("bird", value: "wren").isOk)
                 #expect(pool.get("bird") == .ok(.some("wren")))
                 #expect(pool.openedCount() == 1)
                 pool.close()
             }
-            for bad in [plain.withTls(serverName: "other.example", config: .some(trust)), plain.withTls(serverName: "cache.example")] {
-                let refused = RedisConn.connect(address, options: options, dialer: bad)
+            for bad in [connections.WireTlsPolicy.verified(serverName: "other.example", config: .some(trust)), connections.WireTlsPolicy.verified(serverName: "cache.example")] {
+                let refused = RedisConn.connect(config.withTls(bad))
                 #expect(match refused { case let .err(.connection(why)) => why.contains(address) case _ => false })
             }
         }
         web.close()
         socks.close()
+    }
+}
+
+/// TLS and the login belong to the configuration, so a stream that is open already gets both. A
+/// server that does not speak TLS never sees the password.
+@Test
+func anOpenStreamKeepsTheTlsOfTheConfiguration() {
+    let id = #require(tls.SelfSignedIdentity.generate(["cache.example"]).ok())
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    let upgrader = connections.TlsWireUpgrader(config: trust)
+    let config = dbConfig().withPassword("s3cret")
+    for policy in [
+        connections.WireTlsPolicy.verified(serverName: "cache.example", config: .some(trust)),
+        connections.WireTlsPolicy.prefer(upgrader, serverName: "cache.example"),
+    ] {
+        let (client, raw) = connections.WireStream.memoryPair()
+        withScope { scope in
+            scope.spawn {
+                let secure = #require(tls.TlsConnection.server(over: raw, config: tls.TlsServerConfig.fromIdentity(id)).ok())
+                serveRedisSession(connections.WireStream.wrap(secure), engine: KvEngine.create(), password: .some("s3cret"))
+            }
+            let db = #require(RedisConn.open(client, config: config.withTls(policy)))
+            #expect(db.set("bird", value: "wren") == .ok(()))
+            db.close()
+        }
+        let (other, plain) = connections.WireStream.memoryPair()
+        withScope { scope in
+            scope.spawn {
+                // 22 is the first byte of a TLS handshake.
+                #expect(plain.readByte() == .ok(22))
+                _ = plain.writeAll("-ERR not a command\r\n".utf8.toArray())
+                plain.close()
+            }
+            let refused = redisHandshake(other, config: config.withTls(policy))
+            #expect(match refused { case let .err(.connection(why)) => why.contains("db:6379"); case _ => false })
+            #expect(other.isClosed())
+        }
     }
 }

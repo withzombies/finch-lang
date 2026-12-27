@@ -2,7 +2,7 @@
 // `SLOW n`, `MULTI`, `DISCARD` and `BYE`.
 
 // A type of its own, so that these questions do not become part of the public driver.
-struct RedisTested { let server: RedisServer }
+struct RedisTested { let server: RedisConfig }
 
 impl connections.Driver for RedisTested {
     func open() -> Result<RedisConn, RedisError> { self.server.open() }
@@ -53,10 +53,8 @@ func redisKitServe(_ stream: connections.WireStream, pause: () -> Void) {
 @Test(arguments: [2, 3])
 func redisDriverPassesTheKit(_ version: Int) {
     let network = connections.MemoryNetwork.create()
-    let listener = network.listen("db")
-    let server = RedisServer(
-        address: "db", options: RedisOptions().withProtocolVersion(version), dialer: connections.WireDialer.memory(network)
-    )
+    let listener = network.listen("db:6379")
+    let server = dbOver(network).withProtocolVersion(version)
     withScope { scope in
         scope.spawn {
             withScope { clients in while case let .ok(raw) = listener.accept() { clients.spawn { redisKitServe(raw) { tasks.sleep(time.Duration.milliseconds(2)) } } } }

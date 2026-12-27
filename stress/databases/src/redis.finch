@@ -2,18 +2,23 @@
 
 import connections
 import redis
+import tls
 
-func rdOptions(_ s: Settings, _ version: Int) -> redis.RedisOptions {
-    let plain = redis.RedisOptions.resp2().withProtocolVersion(version)
-    return if s.password.isEmpty { plain } else { plain.withPassword(s.password) }
+func rdConfig(_ s: Settings, _ version: Int) -> redis.RedisConfig {
+    redis.RedisConfig.connect(host: s.host, port: s.port).withProtocolVersion(version).withPassword(s.password)
+}
+
+// The port for TLS, checked against the authority of the tests.
+func rdSecure(_ s: Settings, _ version: Int, _ config: tls.TlsClientConfig, name: String = "localhost") -> redis.RedisConfig {
+    rdConfig(s, version).copy(port: s.tlsPort).withTls(connections.WireTlsPolicy.verified(serverName: name, config: .some(config)))
 }
 
 func rdConnect(_ s: Settings, _ version: Int) -> Result<redis.RedisConn, redis.RedisError> {
-    redis.RedisConn.connect(f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: connections.WireDialer.tcp())
+    redis.RedisConn.connect(rdConfig(s, version))
 }
 
 func rdPool(_ s: Settings, _ version: Int, _ size: Int) -> redis.RedisPool {
-    redis.RedisPool.create(f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: connections.WireDialer.tcp(), maxConnections: size)
+    redis.RedisPool.create(rdConfig(s, version), maxConnections: size)
 }
 
 func checkRedis(_ report: Report, _ s: Settings) {
@@ -25,7 +30,8 @@ func checkRedis(_ report: Report, _ s: Settings) {
             for line in info.split(separator: "\r\n") {
                 if line.hasPrefix("redis_version:") || line.hasPrefix("valkey_version:") { print("server " + line) }
             }
-            return same(db.connectionOptions(), rdOptions(s, version), "options")
+            let client = (done(db.command(["CLIENT", "INFO"]), "CLIENT INFO")?).asText() ?? ""
+            return that(client.contains(f" resp={version}"), client)
         }
         report.check(label + " commands on a connection") { rdStore(done(rdConnect(s, version), "connect")?, label) }
         report.check(label + " commands on a pool") {
@@ -46,8 +52,7 @@ func checkRedis(_ report: Report, _ s: Settings) {
         report.check(label + " killed session") { rdKilled(s, version) }
         report.check(label + " subscriptions") { rdSubscribe(s, version) }
         report.check(label + " driver kit") {
-            let server = redis.RedisServer(address: f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: connections.WireDialer.tcp())
-            return kitPassed(connections.checkDriver(RdTested(server: server)))
+            return kitPassed(connections.checkDriver(RdTested(server: rdConfig(s, version))))
         }
         report.check(label + " ping while idle") {
             let pool = rdPool(s, version, 1).pingingAfterIdle(time.Duration.milliseconds(20))
@@ -394,14 +399,13 @@ func rdPoolState(_ s: Settings, _ version: Int) -> Result<Void, String> {
 }
 
 func rdDatabases(_ s: Settings) -> Result<Void, String> {
-    let address = f"{s.host}:{s.port}"
-    let options = rdOptions(s, 3)
-    let third = done(redis.RedisConn.connect(address, options: options.withDatabase(3), dialer: connections.WireDialer.tcp()), "connect")?
-    let first = done(redis.RedisConn.connect(address, options: options, dialer: connections.WireDialer.tcp()), "connect")?
+    let config = rdConfig(s, 3)
+    let third = done(redis.RedisConn.connect(config.withDatabase(3)), "connect")?
+    let first = done(redis.RedisConn.connect(config), "connect")?
     same(third.set("finch:where", value: "3"), .ok(()), "SET")?
     same(first.get("finch:where"), .ok(nil), "another database")?
     same(third.del(["finch:where"]), .ok(1), "DEL")?
-    let bad = redis.RedisConn.connect(address, options: options.withDatabase(99), dialer: connections.WireDialer.tcp())
+    let bad = redis.RedisConn.connect(config.withDatabase(99))
     return that(match bad { case .err(.server(_)) => true case _ => false }, f"database 99: {bad.err()!r}")
 }
 
@@ -418,13 +422,9 @@ func rdMatchesClient(_ s: Settings) -> Result<Void, String> {
 }
 
 func rdLogins(_ s: Settings) -> Result<Void, String> {
-    let address = f"{s.host}:{s.port}"
-    let connect = { (options: redis.RedisOptions) -> Result<redis.RedisConn, redis.RedisError> in
-        redis.RedisConn.connect(address, options: options, dialer: connections.WireDialer.tcp())
-    }
     for version in [2, 3] {
-        let plain = redis.RedisOptions.resp2().withProtocolVersion(version)
-        let reader = done(connect(plain.withAuth(username: "reader", password: s.password)), "reader")?
+        let plain = rdConfig(s, version).withPassword("")
+        let reader = done(redis.RedisConn.connect(plain.withAuth(user: "reader", password: s.password)), "reader")?
         same(reader.command(["ACL", "WHOAMI"]).isOk, version == 9, "ACL WHOAMI is not allowed for this user")?
         same(reader.get("r:none"), .ok(nil), "an allowed key")?
         for refused in [reader.command(["GET", "other"]), reader.command(["SET", "r:x", "1"])] {
@@ -433,12 +433,13 @@ func rdLogins(_ s: Settings) -> Result<Void, String> {
                 case let other => { return .err(f"a refused command: {other!r}") }
             }
         }
-        for options in [plain.withPassword("wrong"), plain.withAuth(username: "nobody", password: s.password), plain] {
-            match connect(options) {
+        for config in [plain.withPassword("wrong"), plain.withAuth(user: "nobody", password: s.password), plain.copy(user: "reader"), plain] {
+            match redis.RedisConn.connect(config) {
                 case let .err(.auth(why)) => that(!why.contains(s.password), "the error shows the password")?
                 case let .err(e) => { return .err(f"RESP{version} wrong login: {e!r}") }
                 case let .ok(db) => {
-                    // RESP2 without a password sends nothing at first.
+                    // RESP2 without a login sends nothing at first.
+                    same(config.user, "", "the user of a refused login")?
                     match db.ping() {
                         case .err(.auth(_)) => {}
                         case let other => { return .err(f"RESP{version} without a login: {other!r}") }
@@ -452,10 +453,8 @@ func rdLogins(_ s: Settings) -> Result<Void, String> {
 
 func rdTls(_ s: Settings) -> Result<Void, String> {
     let trust = trusting(s)?
-    let address = f"{s.host}:{s.tlsPort}"
     for version in [2, 3] {
-        let dialer = connections.WireDialer.tcp().withTls(serverName: "localhost", config: .some(trust))
-        let pool = redis.RedisPool.create(address, options: rdOptions(s, version), dialer: dialer, maxConnections: 2)
+        let pool = redis.RedisPool.create(rdSecure(s, version, trust), maxConnections: 2)
         let text = "x".repeating(3_000_000)
         that(pool.command(["ECHO", text]) == .ok(.bulkString(text)), "3 MB over TLS")?
         let answers = upTo(50).parMapOrdered(limit: 10) { n in pool.command(["ECHO", f"{n}"]) }
@@ -464,11 +463,11 @@ func rdTls(_ s: Settings) -> Result<Void, String> {
     }
     let wrong = [("db.invalid", trust), ("localhost", trusting(s, "other-ca.crt")?)]
     for (name, config) in wrong {
-        let result = redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: connections.WireDialer.tcp().withTls(serverName: name, config: .some(config)))
+        let result = redis.RedisConn.connect(rdSecure(s, 3, config, name: name))
         that(match result { case .err(.connection(_)) => true case _ => false }, f"a bad certificate: {result.err()!r}")?
     }
     let plain = tasks.withTimeout(time.Duration.seconds(5)) {
-        redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: connections.WireDialer.tcp())
+        redis.RedisConn.connect(rdConfig(s, 3).copy(port: s.tlsPort))
     }
     return that(plain.isErr, "plain text on the TLS port")
 }

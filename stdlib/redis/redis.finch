@@ -1,15 +1,15 @@
 // Tasks take turns on a `RedisConn`. For concurrent commands share a bounded `RedisPool`. Both implement
 // `KvStore`, so the same application code can use the in-memory store in tests.
 // ```finch
+// import connections
 // import redis
-// let defaults = redis.RedisOptions.resp2()
-// let options = defaults.withProtocolVersion(3).withDatabase(2)
-// precondition(options.database == 2 && options.protocolVersion == 3)
-// precondition(defaults.database == 0 && defaults.protocolVersion == 2)
+// let network = connections.MemoryNetwork.create()
+// let config = redis.RedisConfig.connect(host: "cache", port: 6379).withDialer(connections.WireDialer.memory(network))
+// // No server listens on this private network.
+// precondition(redis.RedisConn.connect(config).isErr)
 // ```
 
 import connections
-import io
 import time
 
 /// One Redis connection. Tasks can share it and take turns, so each gets its own reply. A
@@ -19,7 +19,6 @@ import time
 /// `SELECT` and other settings apply to every task that shares the connection. Send a
 /// transaction with one `pipeline`, or use `hold`.
 pub class RedisConn {
-    let options: RedisOptions
     let link: connections.Link<RedisError>
     let left: LeftBehind
     // Whether a block has the connection to itself.
@@ -27,37 +26,31 @@ pub class RedisConn {
 }
 
 impl RedisConn {
-    /// Dials `address` with `dialer` and runs the handshake.
-    pub static func connect(
-        _ address: String, options: RedisOptions, dialer: connections.WireDialer
-    ) -> Result<RedisConn, RedisError> {
-        let stream = dialer.dial(address).mapError { e in RedisError.connection(f"connect {address}: {e}") }?
-        return RedisConn.open(stream, options: options)
+    /// Dials the server of `config`, starts TLS if it asks for that, and logs in.
+    pub static func connect(_ config: RedisConfig) -> Result<RedisConn, RedisError> {
+        let endpoint = config.endpoint()
+        let stream = config.dialer.dial(endpoint).mapError { e in RedisError.connection(f"connect {endpoint}: {e}") }?
+        return RedisConn.open(stream, config: config)
     }
 
-    /// Runs the handshake over an already-open stream (closing it on failure). Use the
-    /// stream only through the connection from now on.
-    pub static func open(_ stream: connections.WireStream, options: RedisOptions) -> Result<RedisConn, RedisError> {
-        match redisHandshake(stream, options: options) {
-            case let .err(e) => {
-                stream.close()
-                return .err(e)
-            }
-            case .ok(_) => { return .ok(RedisConn.over(stream, options: options)) }
-        }
+    /// Does the same over a stream that is open already, and closes it on failure. TLS and the login
+    /// are those of `config`, and only its dialer stays unused. Use the stream only through the
+    /// connection from now on.
+    pub static func open(_ stream: connections.WireStream, config: RedisConfig) -> Result<RedisConn, RedisError> {
+        redisHandshake(stream, config: config).map { ready in RedisConn.over(ready) }
     }
 
     // The stream is logged in.
-    static func over(_ stream: connections.WireStream, options: RedisOptions) -> RedisConn {
+    static func over(_ stream: connections.WireStream) -> RedisConn {
         let left = LeftBehind()
         // RESP3 allows a push message after a reply. `closeUnlessDone` looks for anything else.
         let link = connections.Link<RedisError>.over(stream, serverSendsNotices: true, undo: { stream in left.undo(stream) })
-        return RedisConn(options: options, link: link, left: left, isHeld: false)
+        return RedisConn(link: link, left: left, isHeld: false)
     }
 
     // The same connection for a loan or a block.
     func over(_ link: connections.Link<RedisError>, isHeld: Bool) -> RedisConn {
-        RedisConn(options: self.options, link: link, left: self.left, isHeld: isHeld)
+        RedisConn(link: link, left: self.left, isHeld: isHeld)
     }
 
     /// Sends every command in one write and reads one reply per command, in order.
@@ -116,11 +109,6 @@ impl RedisConn {
         self.link.hold { link in body(self.over(link, isHeld: true)) }
     }
 
-    /// The negotiated options.
-    pub func connectionOptions() -> RedisOptions {
-        self.options
-    }
-
     /// Close this owned connection after the block, including early errors
     /// and cancellation. Pool borrowers use `pool.withConnection` instead.
     pub func use<T>(_ body: (RedisConn) -> T) -> T {
@@ -130,78 +118,6 @@ impl RedisConn {
     /// Closes the connection for everybody who shares it.
     pub func close() {
         self.link.close()
-    }
-}
-
-/// Connection settings applied on every new connection.
-pub struct RedisOptions: Equatable {
-    /// ACL user name (`nil` = `default`).
-    pub let username: String? = nil
-    /// Password for `AUTH` / `HELLO ... AUTH` (`nil` = no authentication).
-    pub let password: String? = nil
-    /// Logical database selected with `SELECT` when non-zero.
-    pub let database: Int = 0
-    /// 2 for RESP2, 3 to negotiate RESP3 with `HELLO 3`.
-    pub let protocolVersion: Int = 2
-}
-
-impl Debug for RedisOptions {
-    func debugDescription() -> String {
-        // Say whether a password is set without showing it.
-        let password = if self.password == nil { "nil" } else { "[REDACTED]" }
-        return f"RedisOptions(username: {self.username!r}, password: {password}, database: {self.database}, protocolVersion: {self.protocolVersion})"
-    }
-}
-
-impl RedisOptions {
-    /// Default RESP2 options (no auth, database 0).
-    pub static func resp2() -> RedisOptions {
-        RedisOptions(username: nil, password: nil, database: 0, protocolVersion: 2)
-    }
-
-    /// Default RESP3 options (no auth, database 0, negotiates `HELLO 3`).
-    pub static func resp3() -> RedisOptions {
-        RedisOptions(username: nil, password: nil, database: 0, protocolVersion: 3)
-    }
-
-    /// Returns a copy configured with a password for the default ACL user.
-    pub func withPassword(_ password: String) -> RedisOptions {
-        RedisOptions(
-            username: self.username,
-            password: .some(password),
-            database: self.database,
-            protocolVersion: self.protocolVersion
-        )
-    }
-
-    /// Returns a copy configured with an ACL username and password.
-    pub func withAuth(username: String, password: String) -> RedisOptions {
-        RedisOptions(
-            username: .some(username),
-            password: .some(password),
-            database: self.database,
-            protocolVersion: self.protocolVersion
-        )
-    }
-
-    /// Returns a copy configured to `SELECT` logical database `database`.
-    pub func withDatabase(_ database: Int) -> RedisOptions {
-        RedisOptions(
-            username: self.username,
-            password: self.password,
-            database: database,
-            protocolVersion: self.protocolVersion
-        )
-    }
-
-    /// Returns a copy configured with protocol version `2` (RESP2) or `3` (RESP3).
-    pub func withProtocolVersion(_ version: Int) -> RedisOptions {
-        RedisOptions(
-            username: self.username,
-            password: self.password,
-            database: self.database,
-            protocolVersion: version
-        )
     }
 }
 

@@ -305,9 +305,9 @@ func hidden(_ text: String) {
 }
 
 func main() {
-    let options = redis.RedisOptions.resp2().withPassword("hunter2")
-    hidden(f"{options!r}")
-    precondition(f"{redis.RedisOptions.resp2()!r}".contains("password: nil"))
+    let cache = redis.RedisConfig.connect(host: "db", port: 6379)
+    hidden(f"{cache.withPassword("hunter2")!r}")
+    precondition(f"{cache!r}".contains("password: \"\""))
 
     let server = tls.TlsServerConfig.fromPem(certPem: "C", keyPem: "hunter2")
     let client = tls.TlsClientConfig.defaultWebpki().withClientIdentity(certPem: "C", keyPem: "hunter2")
