@@ -97,6 +97,72 @@ pub fn check_match_exhaustiveness(
     }
 }
 
+/// Checks that the pattern of a `let`, `var` or `for` matches every value of
+/// `ty`. These statements bind without a test and have no other branch to
+/// take, so a pattern that can fail is refused here. `keyword` names the
+/// statement in the message.
+pub fn check_irrefutable_pattern(
+    ctx: &SemaContext,
+    ty: &Ty,
+    pattern: &HirPattern,
+    keyword: &str,
+    bag: &mut DiagnosticBag,
+) {
+    let Some(unmatched) = unmatched_value(ctx, ty, pattern) else {
+        return;
+    };
+    // An open type such as `Int` has no case to name, and neither has a
+    // tuple of them: `(_, _)` would read as a pattern that matches.
+    let names_a_case = unmatched.chars().any(|c| !"(_, )".contains(c));
+    let (message, label) = if !names_a_case {
+        (
+            format!(
+                "`{keyword}` pattern does not match every `{}`",
+                ctx.display_ty(ty)
+            ),
+            "this pattern can fail".to_string(),
+        )
+    } else {
+        (
+            format!("`{keyword}` pattern does not match `{unmatched}`"),
+            format!("missing case `{unmatched}`"),
+        )
+    };
+    let help = if keyword == "for" {
+        "`for` binds every item without a test. Name the item and test it in the body \
+         with `guard let`, `if case let` or `match`"
+            .to_string()
+    } else {
+        format!(
+            "`{keyword}` binds without a test. Use `guard let` or `if let` for an optional, \
+             `guard case let` for one case, or `match`"
+        )
+    };
+    bag.emit(
+        Diagnostic::error(message)
+            .with_code("E0312")
+            .with_primary_label(pattern.span, label)
+            .with_help(help),
+    );
+}
+
+/// A value of `ty` that `pattern` does not match, written as a pattern, or
+/// `None` if the pattern matches every value. A pattern or type that already
+/// has an error gives `None`.
+pub fn unmatched_value(ctx: &SemaContext, ty: &Ty, pattern: &HirPattern) -> Option<String> {
+    if ty.is_error() {
+        return None;
+    }
+    let mut matrix = Vec::new();
+    push_expanded_rows(&mut matrix, vec![lower_pat(pattern, ty, ctx)?]);
+    let witness = find_witness(ctx, &matrix, &[Pat::Wild], std::slice::from_ref(ty))?;
+    Some(
+        witness
+            .first()
+            .map_or_else(|| "_".to_string(), render_witness),
+    )
+}
+
 /// Patterns with arity errors still have HIR so the arm body can be
 /// checked. They cannot be compared for coverage: specializing a row must
 /// produce exactly one type for every subpattern, including nested ones.

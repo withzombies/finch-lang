@@ -297,3 +297,56 @@ func main() {}
         "{stderr}"
     );
 }
+
+/// `let`, `var` and `for` take a pattern that covers its type: one case, a
+/// `Result` that cannot fail, alternatives that name every case, and these
+/// inside tuples.
+#[test]
+fn a_statement_binds_through_a_pattern_that_cannot_fail() {
+    let source = r#"
+enum Wrapper { case value(Int, String) }
+enum Light {
+    case red
+    case amber
+    case green
+}
+enum Shape {
+    case circle(Int)
+    case square(Int)
+}
+func certain(_ n: Int) -> Result<Int, Never> { .ok(n) }
+func name(_ light: Light) -> String {
+    let .red | .amber | .green = light
+    let (.red | .amber | .green, text) = (light, "light")
+    return text
+}
+func size(_ shape: Shape) -> Int {
+    let .circle(side) | .square(side) = shape
+    return side
+}
+func main() {
+    let (a, (b, _)) = (1, (2, 3))
+    let .value(n, s) = Wrapper.value(4, "four")
+    var .value(m, _) = Wrapper.value(5, "five")
+    m += 1
+    let .ok(v) = certain(7)
+    let (.value(p, word), q) = (Wrapper.value(10, "ten"), 11)
+    let true | false = a == 1
+    print(f"{a} {b} {n} {s} {m} {v} {p} {word} {q}")
+    print(f"{name(.amber)} {size(.circle(8))} {size(.square(9))}")
+    var total = 0
+    for (i, .value(w, label)) in [(1, Wrapper.value(20, "x")), (2, Wrapper.value(30, "y"))] {
+        total += i * w
+        print(label)
+    }
+    for .ok(c) in [certain(3), certain(4)] { total += c }
+    for .circle(k) | .square(k) in [Shape.circle(100), Shape.square(200)] { total += k }
+    print(f"{total}")
+}
+"#;
+    compare(
+        "total_patterns",
+        source,
+        "1 2 4 four 6 7 10 ten 11\nlight 8 9\nx\ny\n387\n",
+    );
+}

@@ -525,6 +525,100 @@ match outcome {
 # }
 ```
 
+### Patterns in `let`, `var` and `for`
+
+A `let`, a `var` and a `for` bind names without a test, and have no other
+branch to take. Their pattern must therefore match every value of its type.
+A tuple does, and so does an enum with one case, `.ok` of a
+`Result<T, Never>` and a list of alternatives that names every case:
+
+```finch
+enum Reading { case value(Int, String) }
+
+enum Shape {
+    case circle(Int)
+    case square(Int)
+}
+
+func certain() -> Result<Int, Never> { .ok(7) }
+
+func size(_ shape: Shape) -> Int {
+    let .circle(side) | .square(side) = shape
+    return side
+}
+
+func main() {
+    let .value(degrees, unit) = Reading.value(21, "C")
+    let .ok(count) = certain()
+    var total = count
+    for (index, .value(n, _)) in [(1, Reading.value(2, "a")), (2, Reading.value(3, "b"))] {
+        total += index * n
+    }
+    print(f"{degrees}{unit} {size(.square(4))} {total}")    // 21C 4 15
+}
+```
+
+**Reject** a pattern that can fail. Finch reports `E0312` at the pattern and
+names a case that it does not match, here `.err(_)`:
+
+```finch,compile_fail
+func first(_ result: Result<Int, String>) -> Int {
+    let .ok(value) = result
+    return value
+}
+```
+
+```text
+error[E0312]: `let` pattern does not match `.err(_)`
+  |
+2 |     let .ok(value) = result
+  |         ^^^^^^^^^^ missing case `.err(_)`
+  |
+  = help: `let` binds without a test. Use `guard let` or `if let` for an optional, `guard case let` for one case, or `match`
+```
+
+Say what happens in the other case: `guard let` or `if let` opens an optional,
+`guard case let` and `if case let` test one case, and `match` handles all of them.
+
+```finch
+func first(_ result: Result<Int, String>) -> Int {
+    guard case let .ok(value) = result else { return 0 }
+    return value
+}
+
+func main() {
+    print(f"{first(.ok(3))} {first(.err("bad"))}")    // 3 0
+}
+```
+
+The same holds for a literal, as in `let 1 = n`, for a case inside a tuple,
+as in `let (.some(a), b) = pair`, and for the items of a loop:
+
+```finch,compile_fail
+func sum(_ results: [Result<Int, String>]) -> Int {
+    var total = 0
+    for .ok(value) in results { total += value }
+    return total
+}
+```
+
+Name the item and test it in the body:
+
+```finch
+func sum(_ results: [Result<Int, String>]) -> Int {
+    var total = 0
+    for result in results {
+        guard case let .ok(value) = result else { continue }
+        total += value
+    }
+    return total
+}
+
+func main() {
+    print(f"{sum([.ok(1), .err("bad"), .ok(2)])}")    // 3
+}
+```
+
 ## Optionals (`T?`)
 
 Finch has no null references for ordinary types. A value that might be absent is written `T?` (shorthand for `Optional<T>`), which is an enum with two cases: `.some(T)` and `.none` (also written `nil`):

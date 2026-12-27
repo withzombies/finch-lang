@@ -224,6 +224,7 @@ impl FnChecker<'_> {
                     self.resolve_for_iterable(&hir_iter.ty, iterable.span);
                 self.scopes.push(HashMap::new());
                 let hir_pat = self.check_pattern(pattern, &item_ty, false);
+                self.check_always_matches(&hir_pat, &item_ty, "for");
                 let prev_loop = self.in_loop;
                 self.in_loop = true;
                 let hir_body = self.check_discarded_block(body);
@@ -421,7 +422,17 @@ impl FnChecker<'_> {
             );
             Ty::Error
         });
-        (self.check_pattern(pattern, &ty, keyword == "var"), init)
+        let pattern = self.check_pattern(pattern, &ty, keyword == "var");
+        self.check_always_matches(&pattern, &ty, keyword);
+        (pattern, init)
+    }
+
+    /// Refuse a `let`, `var` or `for` pattern that can fail. These bind
+    /// without a test, so MIR would read a payload that is not there.
+    fn check_always_matches(&mut self, pattern: &HirPattern, ty: &Ty, keyword: &str) {
+        // Use the same concrete subject as check_subpattern, as `match` does.
+        let ty = self.where_env.normalize(self.ctx, ty);
+        check_irrefutable_pattern(self.ctx, &ty, pattern, keyword, self.bag);
     }
 
     pub(super) fn check_conditions(&mut self, conditions: &[IfCondition]) -> Vec<HirCondition> {

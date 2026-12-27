@@ -596,6 +596,80 @@ func bad(_ flag: Bool) -> Int {
     );
 }
 
+/// These three compiled before. The first two read a payload that was not
+/// there (a pointer printed as an `Int`, and 0) and the third trapped.
+#[test]
+fn reject_let_pattern_that_can_fail() {
+    assert_compile_fails(
+        "let_ok_of_result",
+        r#"
+func main() {
+    let r: Result<Int, String> = .err("bad")
+    let .ok(v) = r
+    print(f"{v}")
+}
+"#,
+        &[
+            "error[E0312]: `let` pattern does not match `.err(_)`",
+            "let_ok_of_result.finch:4:9",
+            "missing case `.err(_)`",
+            "`guard case let`",
+            "`match`",
+        ],
+    );
+    assert_compile_fails(
+        "var_some_of_optional",
+        r#"
+func main() {
+    let opt: Int? = nil
+    var .some(x) = opt
+    x += 1
+    print(f"{x}")
+}
+"#,
+        &[
+            "error[E0312]: `var` pattern does not match `.none`",
+            "var_some_of_optional.finch:4:9",
+            "`guard let`",
+        ],
+    );
+    assert_compile_fails(
+        "let_literal",
+        r#"
+func main() {
+    let n = 2
+    let 1 = n
+    print("after")
+}
+"#,
+        &[
+            "error[E0312]: `let` pattern does not match every `Int`",
+            "let_literal.finch:4:9",
+            "this pattern can fail",
+        ],
+    );
+}
+
+#[test]
+fn reject_for_pattern_that_can_fail() {
+    assert_compile_fails(
+        "for_ok_of_result",
+        r#"
+func main() {
+    let results: [Result<Int, String>] = [.ok(1), .err("bad")]
+    for .ok(item) in results {
+        print(f"{item}")
+    }
+}
+"#,
+        &[
+            "error[E0312]: `for` pattern does not match `.err(_)`",
+            "for_ok_of_result.finch:4:9",
+            "`if case let`",
+        ],
+    );
+}
+
 #[test]
 fn reject_guard_let_else_falling_through() {
     assert_compile_fails(

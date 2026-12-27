@@ -39,7 +39,7 @@ Ryan answered these on 26 December 2026.
 - **192.** `E0421` and `E0423` both stay, each with one headline. `E0423` always says "cannot capture non-`Send` variable". Not built yet.
 - **193.** Yes: `E0421` explains from the structure of the type why it is not `Send`, as `E0368`, `E0266` and `E0267` do. The reasons of library handles and Rust types stay. Not built yet.
 - **194.** The MIR verifier keeps its own walk for functions entered by pointer or through a table. Only `MirModule::lends_unnamed` is shared. Not built yet.
-- **195.** Yes: a pattern that can fail is an error in `let`, `var` and `for`, with a hint to use `guard let` or `match`. Tuples, enums of one case and `Result<T, Never>` stay accepted. It is built first, because it closes a hole in memory safety. Not built yet.
+- **195.** Yes: a pattern that can fail is an error in `let`, `var` and `for`, with a hint to use `guard let` or `match`. Tuples, enums of one case and `Result<T, Never>` stay accepted. It closes a hole in memory safety. Built: the error is `E0312`.
 - **196.** Yes: the exception to privacy for packed files goes. The `fs` entry points that the generated `[files]` module needs become `pub`. Not built yet.
 
 Questions 144 to 153 of [RFC 0045](0045-smaller-traits.md#unresolved-questions) were answered on 26 December 2026.

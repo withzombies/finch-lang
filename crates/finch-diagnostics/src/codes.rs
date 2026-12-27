@@ -158,6 +158,7 @@ codes! {
     E0302, "Module bindings or field defaults need each other to start.";
     E0310, "A match arm can never be reached.";
     E0311, "A `match` does not cover every value.";
+    E0312, "A `let`, `var` or `for` pattern can fail to match.";
     E0320, "A function returning `Never` can finish normally.";
     E0321, "A path through a function returns no value.";
     E0322, "A `guard` body falls through.";

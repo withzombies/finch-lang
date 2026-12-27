@@ -17,7 +17,7 @@ use crate::collect::{
     generic_args, resolve_type_expr,
 };
 use crate::definite_init::{check_function_definite_init, statement_diverges};
-use crate::exhaustiveness::check_match_exhaustiveness;
+use crate::exhaustiveness::{check_irrefutable_pattern, check_match_exhaustiveness};
 use crate::hints::{self, WithHint};
 use crate::hir::{
     CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClass, HirClosureCapture,
