@@ -44,7 +44,6 @@ pub use passes::{
     run_module_passes, run_module_pipeline,
 };
 pub use pretty::{
-    format_const, format_function, format_module, format_operand, format_place, format_rvalue,
-    format_statement, format_terminator, format_type,
+    format_function, format_module, format_place, format_statement, format_terminator, format_type,
 };
 pub use verify::{VerifyError, VerifyErrorKind, compatible_value, verify_function, verify_module};
