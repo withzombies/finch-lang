@@ -1,0 +1,206 @@
+// The ordered dictionary against an array of its entries, and the ordered set against an
+// array without equal items.
+
+import json
+import testing
+
+// A plain list of entries with the rules of an ordered dictionary, one after the other.
+func placed<K: Equatable, V>(_ entries: [(K, V)], _ key: K, _ value: V) -> [(K, V)] {
+    guard let at = entries.firstIndex(where: { entry in entry.0 == key }) else {
+        return entries.appending((key, value))
+    }
+    return entries.replacing(at: at, with: (entries[at].0, value))
+}
+
+func without<K: Equatable, V>(_ entries: [(K, V)], _ key: K) -> [(K, V)] {
+    entries.filter { entry in entry.0 != key }
+}
+
+func checkOrderedDict<T: Hashable & Debug>(_ seed: Int, _ make: (Int) -> T) {
+    let dice = Dice(state: seed)
+    var dict = OrderedDict<T, T>()
+    var entries: [(T, T)] = []
+    var earlier: [(OrderedDict<T, T>, [(T, T)])] = []
+    for round in 0..<600 {
+        if round % 9 == 0 { earlier = earlier.appending((dict, entries)) }
+        // It grows first and shrinks later, so that it is packed at some point.
+        let shrinks = round % 300 > 150
+        let key = make(dice.roll(60))
+        let value = make(dice.roll(50))
+        let old = entries.first(where: { entry in entry.0 == key }).map { entry in entry.1 }
+        match dice.roll(8) {
+            case 0 | 1 | 2 if shrinks => {
+                dict = dict.removing(key)
+                entries = without(entries, key)
+            }
+            case 3 if shrinks => {
+                if let first = dict.first { dict = dict.removing(first.0) }
+                entries = entries.dropFirst()
+            }
+            case 4 if shrinks => {
+                if let last = dict.last { dict = dict.removing(last.0) }
+                entries = entries.dropLast()
+            }
+            case 5 => {
+                var seen: [T?] = []
+                dict = dict.updating(key) { old in
+                    seen = seen.appending(old)
+                    return value
+                }
+                #require(seen == [old])
+                entries = placed(entries, key, value)
+            }
+            case 6 => {
+                dict = dict.merging([(key, value), (value, key)])
+                entries = placed(placed(entries, key, value), value, key)
+            }
+            case _ => {
+                dict = dict.inserting(value, forKey: key)
+                entries = placed(entries, key, value)
+            }
+        }
+        #require(dict.toArray() == entries && dict.count == entries.count)
+        #require(dict.first == entries.first && dict.last == entries.last)
+        let other = make(dice.roll(60))
+        let found = entries.first(where: { entry in entry.0 == other }).map { entry in entry.1 }
+        #require(dict.get(other) == found && dict.containsKey(other) == found.isSome)
+        #require(dict.get(other, default: value) == found ?? value)
+        #require(dict == OrderedDict<T, T>.from(entries: entries))
+    }
+    for (dict, entries) in earlier { #require(dict.toArray() == entries) }
+}
+
+func checkOrderedSet<T: Hashable & Debug>(_ seed: Int, _ make: (Int) -> T) {
+    let dice = Dice(state: seed)
+    var set = OrderedSet<T>()
+    var items: [T] = []
+    var earlier: [(OrderedSet<T>, [T])] = []
+    for round in 0..<300 {
+        if round % 9 == 0 { earlier = earlier.appending((set, items)) }
+        let item = make(dice.roll(30))
+        if dice.roll(2) == 0 {
+            set = set.removing(item)
+            items = items.filter { other in other != item }
+        } else {
+            set = set.inserting(item)
+            if !items.contains(item) { items = items.appending(item) }
+        }
+        #require(set.toArray() == items && set.count == items.count)
+        #require(set.first == items.first && set.last == items.last && f"{set!r}" == f"{items!r}")
+        let other = make(dice.roll(30))
+        #require(set.contains(other) == items.contains(other))
+        #require(set == OrderedSet<T>.from(items) && set == OrderedSet<T>.from(items: items + items))
+        guard let (then, before) = earlier.get(dice.roll(earlier.count)) else { continue }
+        let common = { (item: T) in before.contains(item) }
+        let both = items.filter(common)
+        let rest = items.filter { item in !common(item) }
+        let added = before.filter { item in !items.contains(item) }
+        #require(set.union(then).toArray() == items + added)
+        #require(set.intersection(then).toArray() == both)
+        #require(set.subtracting(then).toArray() == rest)
+        #require(set.symmetricDifference(then).toArray() == rest + added)
+        #require(set.isSubset(of: then) == rest.isEmpty && then.isSuperset(of: set) == rest.isEmpty)
+        #require(set.isDisjoint(with: then) == both.isEmpty)
+    }
+    for (set, items) in earlier { #require(set.toArray() == items) }
+}
+
+@Test(arguments: [1, 2, 3])
+func anOrderedDictAgreesWithAListOfItsEntries(_ seed: Int) {
+    checkOrderedDict(seed, numberOf)
+    checkOrderedDict(seed, textOf)
+    checkOrderedDict(seed, birdOf)
+    checkOrderedDict(seed, optionalOf)
+}
+
+@Test(arguments: [1, 2])
+func anOrderedSetAgreesWithAListOfItsItems(_ seed: Int) {
+    checkOrderedSet(seed, numberOf)
+    checkOrderedSet(seed, textOf)
+    checkOrderedSet(seed, birdOf)
+    checkOrderedSet(seed, optionalOf)
+}
+
+@Test
+func whatADictionaryHasTheOrderedOneHasToo() {
+    let fields = OrderedDict<String, Int>.from(entries: [("z", 1), ("b", 2), ("z", 3), ("k", 4)])
+    #expect(fields.keys() == ["z", "b", "k"] && fields.values() == [3, 2, 4])
+    let doubled = fields.mapValues { n in n * 2 }.removing("b")
+    #expect(doubled.toArray() == [("z", 6), ("k", 8)])
+    #expect(fields.removing("z").mapValues { n in f"{n}" }.first == .some(("b", "2")))
+    #expect(fields.filter { key, n in key != "b" && n > 0 }.keys() == ["z", "k"])
+    let more = fields.merging([("a", 1), ("k", 5)]) { old, new in old * 10 + new }
+    #expect(more.toArray() == [("z", 3), ("b", 2), ("k", 45), ("a", 1)])
+    #expect(f"{more!r}" == #"["z": 3, "b": 2, "k": 45, "a": 1]"#)
+    #expect(f"{OrderedDict<String, Int>()!r}" == "[:]")
+}
+
+@Test
+func theOrderCountsForEquality() {
+    let left = OrderedDict<String, Int>.from(entries: [("a", 1), ("b", 2)])
+    let right = OrderedDict<String, Int>.from(entries: [("b", 2), ("a", 1)])
+    #expect(left != right && left == right.removing("b").inserting(2, forKey: "b"))
+    #expect(Set.from([left, right, left]).count == 2)
+    #expect(OrderedSet<Int>.from([1, 2]) != OrderedSet<Int>.from([2, 1]))
+    #expect(OrderedSet<Int>.from([1, 2]).isSubset(of: OrderedSet<Int>.from([2, 1])))
+}
+
+@Test
+func jsonKeepsTheOrder() {
+    let fields = OrderedDict<String, [Int]>.from(entries: [("z", [1]), ("a", [])])
+    #expect(json.encode(fields) == .ok(#"{"z":[1],"a":[]}"#))
+    #expect(json.encode([OrderedDict<String, Int>()]) == .ok("[{}]"))
+    let set = OrderedSet<String>.from(["z", "a"])
+    #expect(json.encode(set) == .ok(#"["z","a"]"#))
+    let back: Result<OrderedSet<String>, JsonError> = json.decode(#"["z","a"]"#)
+    #expect(back == .ok(set))
+    let twice: Result<OrderedSet<Int>, JsonError> = json.decode("[1,2,1]")
+    #expect(twice == .err(.invalidValue("a set with each item once")))
+}
+
+@Test
+func changesOfTheOrderedTypesStayInPlace() {
+    testing.expectInPlace {
+        var rooms = OrderedDict<String, [Int]>()
+        for n in 0..<60 { rooms = rooms.inserting(listOf(40, numberOf), forKey: textOf(n)) }
+        #expect(rooms.count == 60)
+    }
+    testing.expectInPlace {
+        var rooms = OrderedDict<String, [Int]>()
+        for n in 0..<60 { rooms = rooms.inserting(listOf(40, numberOf), forKey: textOf(n)) }
+        rooms = rooms.updating("bird 3") { list in (list ?? []) + [1] }
+        rooms = rooms.updating("bird 99") { list in (list ?? []) + [2] }
+        rooms = rooms.removing("bird 4").inserting([5], forKey: "bird 5")
+        rooms = rooms.merging([("bird 6", [1, 2]), ("bird 90", [3])])
+        rooms = rooms.merging([("bird 7", [1])]) { old, new in old + new }
+        #expect(rooms.get("bird 3").map { list in list.count } == .some(41) && rooms.count == 61)
+    }
+    testing.expectInPlace {
+        var names = OrderedSet<String>.from(listOf(60, textOf))
+        names = names.inserting("bird 80")
+            .removing("bird 0")
+            .removing("bird 30")
+        #expect(names.count == 59 && names.first == .some("bird 1"))
+    }
+}
+
+@Test
+func eachTokenOfAnOrderedDictEndsOnce() {
+    let ended = Ended()
+    var tokens = OrderedDict<Int, Token>()
+    var set = OrderedSet<Token>()
+    for n in 0..<100 {
+        tokens = tokens.inserting(Token(id: n, ended: ended), forKey: n % 60)
+        set = set.inserting(Token(id: n % 60, ended: ended))
+    }
+    #expect(ended.count.read() == 80)
+    tokens = tokens.updating(3) { _ in Token(id: 0, ended: ended) }
+    for n in 0..<50 {
+        tokens = tokens.removing(n)
+        set = set.removing(Token(id: 59 - n, ended: ended))
+    }
+    #expect(ended.count.read() == 81 + 150 && tokens.count == 10 && set.count == 10)
+    tokens = OrderedDict<Int, Token>()
+    set = OrderedSet<Token>()
+    #expect(ended.count.read() == 251)
+}

@@ -1,0 +1,201 @@
+// A dictionary that keeps its keys in the order in which they were added. The order is
+// the same in every build, also in JSON.
+//
+// ```finch
+// import collections
+// import json
+// func main() {
+//     var fields = collections.OrderedDict<String, Int>()
+//     fields = fields.inserting(3, forKey: "wren").inserting(1, forKey: "owl")
+//     fields = fields.inserting(5, forKey: "wren")
+//     precondition(fields.keys() == ["wren", "owl"])
+//     precondition(json.encode(fields) == .ok(#"{"wren":5,"owl":1}"#))
+// }
+// ```
+
+/// A dictionary with an order. A new key goes to the end, and a known one keeps its place
+/// when its value changes. Removing a key keeps the order of the others.
+///
+/// It has what `[K: V]` has, and `first` and `last`. Two are equal only if the order is
+/// the same too.
+pub struct OrderedDict<K: Hashable, V> {
+    // The entry of a key is in `slots` and `values` at the place that `places` names.
+    // A removed entry leaves `nil` in both. The entries at `start` and at the end are
+    // never removed ones, so that both ends are found at once.
+    let places: [K: Int] = [:]
+    let slots: [K?] = []
+    let values: [V?] = []
+    let start: Int = 0
+
+    /// The number of entries.
+    pub var count: Int { self.places.count }
+
+    /// The entry that was added first, or `nil` if there is none.
+    pub var first: (K, V)? { self.entry(at: self.start) }
+
+    /// The entry that was added last, or `nil` if there is none.
+    pub var last: (K, V)? { self.entry(at: self.slots.count - 1) }
+}
+
+impl<K: Hashable, V> OrderedDict<K, V> {
+    /// The entries in this order. If a key stands there twice, the last value counts and
+    /// the first place.
+    pub static func from(entries: [(K, V)]) -> OrderedDict<K, V> {
+        OrderedDict<K, V>().merging(entries)
+    }
+
+    /// The value for `key`, or `nil`.
+    pub func get(_ key: K) -> V? {
+        guard let at = self.places[key] else { return nil }
+        return self.values[at]
+    }
+
+    /// The value for `key`, or `fallback` if there is no such key.
+    pub func get(_ key: K, default fallback: V) -> V { self.get(key) ?? fallback }
+
+    /// Whether there is an entry for `key`.
+    pub func containsKey(_ key: K) -> Bool { self.places.containsKey(key) }
+
+    /// Calls `change` once with the value for `key`, or with `nil` for a new key, and
+    /// stores what it returns. This lets a list under a key grow without a copy.
+    pub func updating(_ key: K, _ change: (V?) -> V) -> OrderedDict<K, V> {
+        guard let at = self.places[key] else { return self.adding(key, change(nil)) }
+        var values = self.values
+        values[at] = changed(values[at], change)
+        return self.copy(values: values)
+    }
+
+    /// Stores `value` for `key`.
+    pub func inserting(_ value: V, forKey key: K) -> OrderedDict<K, V> {
+        guard let at = self.places[key] else { return self.adding(key, value) }
+        return self.copy(values: self.values.replacing(at: at, with: .some(value)))
+    }
+
+    /// Removes the entry of `key`. The others keep their order.
+    pub func removing(_ key: K) -> OrderedDict<K, V> {
+        guard let at = self.places[key] else { return self }
+        if self.count == 1 { return OrderedDict<K, V>() }
+        let emptied = self.emptying(key, at: at)
+        return if emptied.isSparse() { emptied.packed() } else { emptied }
+    }
+
+    /// Adds the entries of `other`, which win for a key in both. New keys go to the end,
+    /// in the order of `other`.
+    pub func merging<S: Iterable>(_ other: S) -> OrderedDict<K, V> where S.Item == (K, V) {
+        var all = self
+        for (key, value) in other { all = all.inserting(value, forKey: key) }
+        return all
+    }
+
+    /// Adds the entries of `other`. For a key in both, `combine` gets the value from here
+    /// first and then the other one.
+    pub func merging<S: Iterable>(_ other: S, _ combine: (V, V) -> V) -> OrderedDict<K, V>
+        where S.Item == (K, V) {
+        var all = self
+        for (key, value) in other {
+            all = all.updating(key) { old in combined(old, value, combine) }
+        }
+        return all
+    }
+
+    /// Changes each value, in order. The keys stay.
+    pub func mapValues<U>(_ transform: (V) -> U) -> OrderedDict<K, U> {
+        OrderedDict<K, U>(
+            places: self.places,
+            slots: self.slots,
+            values: self.values.map { value in value.map(transform) },
+            start: self.start)
+    }
+
+    /// The entries for which `keep` is true, in the same order.
+    pub func filter(_ keep: (K, V) -> Bool) -> OrderedDict<K, V> {
+        OrderedDict<K, V>.from(entries: self.toArray().filter { entry in keep(entry.0, entry.1) })
+    }
+
+    /// The keys in order.
+    pub func keys() -> [K] { self.slots.compactMap { key in key } }
+
+    /// The values in the order of their keys.
+    pub func values() -> [V] { self.values.compactMap { value in value } }
+}
+
+impl<K: Hashable, V> Sequence for OrderedDict<K, V> {
+    func iter() -> EntryCursor<K, V> {
+        EntryCursor(
+            keys: SlotCursor(slots: self.slots, at: self.start, left: self.count),
+            values: SlotCursor(slots: self.values, at: self.start, left: self.count))
+    }
+}
+
+impl<K: Hashable, V> Container for OrderedDict<K, V> {}
+
+/// Two are equal if they have the same entries in the same order.
+impl<K: Hashable, V: Equatable> Equatable for OrderedDict<K, V> {
+    func equals(_ other: OrderedDict<K, V>) -> Bool {
+        self.count == other.count && self.toArray() == other.toArray()
+    }
+}
+
+/// The order counts, as it does for `==`.
+impl<K: Hashable, V: Hashable> Hashable for OrderedDict<K, V> {
+    func hash(into hasher: Hasher) { self.toArray().hash(into: hasher) }
+}
+
+/// Shows the entries like those of a dictionary, in order.
+impl<K: Hashable & Debug, V: Debug> Debug for OrderedDict<K, V> {
+    func debugDescription() -> String {
+        if self.isEmpty { return "[:]" }
+        return "[" + self.map { entry in f"{entry.0!r}: {entry.1!r}" }.join(", ") + "]"
+    }
+}
+
+/// Writes the entries in order.
+impl<V: Encode> Encode for OrderedDict<String, V> {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("OrderedDict")?
+        for (key, value) in self { encoder.field(key, value: value)? }
+        return encoder.endRecord()
+    }
+}
+
+// Private helpers
+
+// A function of its own takes the old value out of the array. `.some(change(values[at]))`
+// in the assignment would leave a second owner there and copy it.
+func changed<V>(_ old: V?, _ change: (V?) -> V) -> V? { .some(change(old)) }
+
+// Lists shorter than this are not packed.
+let FEWEST_SLOTS = 16
+
+impl<K: Hashable, V> OrderedDict<K, V> {
+    func entry(at place: Int) -> (K, V)? {
+        guard let key = self.slots.get(place) ?? nil, let value = self.values[place] else { return nil }
+        return .some((key, value))
+    }
+
+    // Adds an entry with a new key at the end.
+    func adding(_ key: K, _ value: V) -> OrderedDict<K, V> {
+        let places = self.places.inserting(self.slots.count, forKey: key)
+        let slots = self.slots.appending(.some(key))
+        let values = self.values.appending(.some(value))
+        return self.copy(places: places, slots: slots, values: values)
+    }
+
+    // Empties one of several entries. Each empty place is passed only once by `start` or
+    // by the end, so a removal takes the same time on average for any number of entries.
+    func emptying(_ key: K, at place: Int) -> OrderedDict<K, V> {
+        var slots = self.slots.replacing(at: place, with: nil)
+        var values = self.values.replacing(at: place, with: nil)
+        var start = self.start
+        while slots[start].isNone { start += 1 }
+        while slots[slots.count - 1].isNone {
+            slots = slots.removingLast()
+            values = values.removingLast()
+        }
+        return self.copy(places: self.places.removing(key), slots: slots, values: values, start: start)
+    }
+
+    func isSparse() -> Bool { self.slots.count > FEWEST_SLOTS && self.slots.count > 2 * self.count }
+
+    func packed() -> OrderedDict<K, V> { OrderedDict<K, V>.from(entries: self.toArray()) }
+}

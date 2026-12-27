@@ -18,6 +18,7 @@ Finch makes collection ordering explicit:
 | `Dictionary<K, V>` (`[K: V]`) | **Unordered** | The order [changes from build to build](../strings-and-collections.md#make-ordering-explicit). |
 | `Set<T>` | **Unordered** | The same. Sort with `.toArray().sorted()` when the order counts. |
 | `Deque<T>` | Front to back | |
+| `OrderedDict<K, V>`, `OrderedSet<T>` | The order in which the keys were added | A known key keeps its place. |
 | `Array.parMap` | **Completion order** | Workers deliver results as they finish; pass `limit:` to bound concurrency. |
 | `Array.parMapOrdered` | Index order (`0..<count`) | Workers run concurrently while preserving exact input index order. |
 
@@ -333,6 +334,8 @@ until one of the two changes.
 | To take from the front, as a queue, or to keep the last few items | [`Deque<T>`](#deque) |
 | Values by key | `[K: V]` |
 | A value for a key that is missing, as in a counter or a group | [`DefaultDict<K, V>`](#defaultdict) |
+| Keys in the order in which you added them | [`OrderedDict<K, V>`](#ordereddict-and-orderedset) |
+| Each item once | `Set<T>`, or [`OrderedSet<T>`](#ordereddict-and-orderedset) to keep the order |
 
 A change such as `line = line.appending(x)` updates the storage in place if
 `line` is a local variable, an array element or a dictionary entry. If it is a
@@ -424,6 +427,39 @@ func main() {
     let seen = collections.DefaultDict<String, Int>(fallback: "none")
 }
 ```
+
+### OrderedDict and OrderedSet
+
+They have the methods of `[K: V]` and `Set<T>`, and `first` and `last`. They
+keep the order in which you added the keys, in every build and in JSON.
+
+```finch
+import collections
+import json
+
+func main() {
+    var fields = collections.OrderedDict<String, Int>()
+    fields = fields.inserting(3, forKey: "wren").inserting(1, forKey: "owl")
+    fields = fields.inserting(5, forKey: "wren")
+    precondition(fields.keys() == ["wren", "owl"])
+    precondition(json.encode(fields) == .ok(#"{"wren":5,"owl":1}"#))
+
+    let seen = collections.OrderedSet<String>.from(["owl", "wren", "owl"])
+    precondition(seen.toArray() == ["owl", "wren"])
+}
+```
+
+- A new key goes to the end. A known one keeps its place. Remove it and insert
+  it again to move it to the end.
+- Two are equal only if the order is the same too.
+- `union` and `merging` have the items of the first one and then the new ones of
+  the second.
+- `updating(key) { old in ... }` gets the old value or `nil`, and stores the
+  result.
+- Every operation on one key takes the same time on average, however many
+  there are. A removal too.
+- `OrderedSet` can be read from JSON, and refuses an item that comes twice.
+  `OrderedDict` can only be written.
 
 ### What every collection can do
 

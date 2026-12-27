@@ -365,6 +365,9 @@ update. That happens in these cases:
 - The update is an argument of another update, as in
   `map = map.inserting(map.get("a", default: []).appending(1), forKey: "a")`.
   Assign the entry with a subscript, `map["a"] = …`.
+- `+` between two values of your own type copies the left one if it is an
+  element, an entry or a field. Use the method instead, as in
+  `rows[i] = rows[i].adding(more)`.
 - The keys of a dictionary or set in a field, element or entry have a
   handwritten `Hashable` or `Equatable`. Keys that request both in their
   header, as in `struct Key: Equatable, Hashable`, avoid the copy.
@@ -718,6 +721,9 @@ func main() {
 }
 ```
 
+To keep the order in which you added the keys, use
+[`collections.OrderedDict` or `OrderedSet`](stdlib/collections.md#ordereddict-and-orderedset).
+
 The values of a dictionary are also released in that order. If the `drop()` of
 one must run before that of another, remove them in turn or keep them in an array.
 
@@ -737,6 +743,6 @@ Compare sorted arrays, or compare the dictionaries themselves, since `==`
 ignores the order. Do not set the variable for a server, because its seed is
 then no longer a secret.
 
-For complete method tables, integer parsing and text utilities (`import strings`), and additional algorithms and a queue (`import collections`), see [UTF-8 Strings & Text](stdlib/strings.md) and [Collections & Containers](stdlib/collections.md).
+For complete method tables, integer parsing and text utilities (`import strings`), and further algorithms and collections for special needs (`import collections`), see [UTF-8 Strings & Text](stdlib/strings.md) and [Collections & Containers](stdlib/collections.md).
 
 Next, learn how to write reusable abstractions over types in [Traits, Generics, and Existentials](traits-and-generics.md).

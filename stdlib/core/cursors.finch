@@ -57,3 +57,16 @@ impl<T> Cursor for SlotCursor<T> {
         return nil
     }
 }
+
+/// A position in the entries of an `OrderedDict`. Task-local, because every step moves it.
+pub class EntryCursor<K, V> {
+    let keys: SlotCursor<K>
+    let values: SlotCursor<V>
+}
+
+impl<K, V> Cursor for EntryCursor<K, V> {
+    func next() -> (K, V)? {
+        guard let key = self.keys.next(), let value = self.values.next() else { return nil }
+        return .some((key, value))
+    }
+}
