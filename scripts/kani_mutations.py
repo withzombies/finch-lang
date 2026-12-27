@@ -332,7 +332,8 @@ def main():
     mode.add_argument("--list", action="store_true", help="validate the catalog without running Kani")
     mode.add_argument("--output", type=Path, help="new directory for logs and results")
     mode.add_argument("--replay", type=Path, help="check saved results and logs against this checkout")
-    parser.add_argument("--timeout", type=int, default=300, help="seconds per harness")
+    # As long as verify-kani.sh allows. proof_constant_publication needs more than four minutes.
+    parser.add_argument("--timeout", type=int, default=600, help="seconds per harness")
     args = parser.parse_args()
     selected = cases()
     if args.case:
