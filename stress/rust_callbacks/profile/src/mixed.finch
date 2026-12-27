@@ -77,7 +77,9 @@ func mixedCancellation() {
 // sleep never consumes stdin. One operation fills its input pipe, the
 // other waits for an entire captured command with no output.
 func blockOnProcess(_ writing: Bool, _ counts: Counts) -> Result<Void, process.ProcessError> {
-    let cmd = process.Command.new("sleep").arg("15").timeout(time.Duration.seconds(10))
+    let cmd = process.Command.new("sleep")
+        .arg("15")
+        .timeout(time.Duration.seconds(10))
     if writing {
         let bytes = "x".repeating(16_384).utf8.toArray()
         return process.withChild(cmd) { child in

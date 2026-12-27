@@ -54,6 +54,13 @@ impl SharedLookups {
         if is_prompt { &self.prompt } else { &self.any }
     }
 
+    /// How many tasks wait for the lookup of `host`.
+    #[cfg(test)]
+    pub(crate) fn callers(&self, host: &str) -> usize {
+        let names = lock(&self.names);
+        names.running.get(host).map_or(0, |all| all.callers.len())
+    }
+
     pub(crate) fn resolve(
         &self,
         host: &str,

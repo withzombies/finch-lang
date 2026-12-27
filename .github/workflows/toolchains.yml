@@ -191,7 +191,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Mutations run serially between clean and restored proof batches, so
     # three jobs share the cases. Together they run every case.
-    # Each individual harness still has the same five-minute deadline.
+    # Each individual harness has ten minutes, as in verify-kani.sh.
     timeout-minutes: ${{ startsWith(matrix.check, 'mutations') && 180 || 120 }}
     env:
       FINCH_MIRI_TOOLCHAIN: nightly-2025-06-30

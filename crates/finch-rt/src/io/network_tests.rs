@@ -183,11 +183,12 @@ fn callers_share_a_lookup_and_slow_names_leave_a_thread_for_a_prompt_one() {
     assert_eq!(lookups.any.active_jobs(), 1);
     let joined = [launch("slow1.test", 4_000), launch("slow1.test", 4_000)];
     let other = launch("slow2.test", 4_000);
-    wait(|| lookups.any.active_jobs() == 2);
+    wait(|| lookups.any.active_jobs() == 2 && lookups.callers("slow1.test") == 2);
     // Every ordinary thread is stuck now. A name that was prompt still answers.
     assert_eq!(launch("prompt.test", 4_000).1.recv().unwrap(), Ok(1));
     let queued = [launch("new.test", 4_000), launch("new.test", 4_000)];
-    wait(|| lookups.any.queued_jobs() == 1);
+    // Without a second caller the lookup would end with the first.
+    wait(|| lookups.any.queued_jobs() == 1 && lookups.callers("new.test") == 2);
     runtime.cancel(&queued[0].0, 5);
     assert_eq!(queued[0].1.recv().unwrap(), Err(ResolveError::Cancelled));
     assert_eq!(lookups.any.queued_jobs(), 1);
