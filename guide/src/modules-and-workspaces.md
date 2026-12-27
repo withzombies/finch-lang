@@ -17,7 +17,9 @@ names are different:
 Every other directory with `.finch` files is a module, `vendor` and
 `node_modules` too. A file in `target` or in `.cache` belongs to no module, so
 `import target` is the error `E0203`, "unknown module `target`". `finch`,
-`finchc`, `finch fmt` and the editor take this rule from one place.
+`finchc`, `finch fmt` and the editor take this rule from one place. Only
+`finch` and the editor know the other programs of a package: `finchc` builds
+one program, and for it `src/bin` is the module `bin`.
 
 Declarations are **module-private by default**. Mark types, fields, functions, methods, traits, and type aliases with `pub` to export them to other modules or downstream packages.
 

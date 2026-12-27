@@ -245,6 +245,37 @@ mod tests {
     use super::*;
     use crate::stdlib_docs::Origins;
 
+    /// Decision 191: `node_modules` is a directory as any other, so its
+    /// Markdown files are read. Build output, git metadata and the cache
+    /// directory are not.
+    #[test]
+    #[cfg_attr(miri, ignore = "reads and writes files")]
+    fn the_markdown_walk_enters_node_modules_and_skips_build_output() {
+        let dir = tempfile::tempdir().unwrap();
+        for (folder, file) in [
+            ("node_modules", "a.md"),
+            ("target", "b.md"),
+            (".git", "c.md"),
+            (finch_project::CACHE_DIR_NAME, "d.md"),
+            ("docs", "e.md"),
+        ] {
+            fs::create_dir(dir.path().join(folder)).unwrap();
+            fs::write(dir.path().join(folder).join(file), "# Notes\n").unwrap();
+        }
+        let found: Vec<std::path::PathBuf> = discover_markdown_files(Some(dir.path()))
+            .unwrap()
+            .into_iter()
+            .map(|path| path.strip_prefix(dir.path()).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(
+            found,
+            [
+                std::path::PathBuf::from("docs/e.md"),
+                std::path::PathBuf::from("node_modules/a.md")
+            ]
+        );
+    }
+
     #[test]
     fn parses_fence_info_modes_accurately() {
         assert_eq!(parse_fence_info("finch"), Some(DoctestMode::Check));

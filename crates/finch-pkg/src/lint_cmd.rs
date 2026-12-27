@@ -125,7 +125,16 @@ pub fn run_lint(
         if !resolved.exists() {
             return Err(LintCmdError::PathNotFound { path: resolved });
         }
-        let manifest = resolved.join(MANIFEST_FILE_NAME);
+        // A package is linted as a package, whether the path names its
+        // directory or its manifest: its own files, without the files of its
+        // dependencies, and with the binaries of `src/bin` as programs.
+        let manifest = if resolved.is_file()
+            && resolved.file_name().and_then(|name| name.to_str()) == Some(MANIFEST_FILE_NAME)
+        {
+            resolved.clone()
+        } else {
+            resolved.join(MANIFEST_FILE_NAME)
+        };
         if manifest.is_file() {
             return lint_workspace(cwd, Some(&manifest), options, &mut config, color);
         }
@@ -365,10 +374,115 @@ mod tests {
             outcome.rendered
         );
 
-        // The package is `bird_notes`, as under `finchc`.
-        let loaded =
-            finchc::project::load_project_for(Some(&project), None, finch_sema::ImportGraph::Tests)
-                .unwrap();
-        assert_eq!(loaded.package_input.package_name, "bird_notes");
+        // The package is `bird_notes`, as under `finchc`: a module below it
+        // is `bird_notes.sub`, which no import could name under `bird-notes`.
+        fs::create_dir_all(project.join("src/sub")).unwrap();
+        fs::write(
+            project.join("src/sub/sub.finch"),
+            "pub func three() -> Int { 3 }\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("src/main.finch"),
+            "import bird_notes.sub\n\nfunc main() {\n    var count = sub.three()\n    print(count)\n}\n",
+        )
+        .unwrap();
+        let outcome = super::run_lint(dir.path(), &options, ColorMode::Plain).unwrap();
+        assert_eq!(outcome.files_linted, 2);
+        assert_eq!(outcome.warning_count, 1);
+        assert!(
+            outcome.rendered.contains("bird-notes/src/main.finch:4:"),
+            "{}",
+            outcome.rendered
+        );
+    }
+
+    /// A path that is neither a source file, a manifest nor a directory with
+    /// sources is refused, with one `error:` in front of the reason.
+    #[test]
+    #[cfg_attr(miri, ignore = "reads and writes files")]
+    fn a_path_without_sources_is_refused_with_one_error() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("notes.txt"), "func main() {}\n").unwrap();
+        fs::create_dir(dir.path().join("emptydir")).unwrap();
+
+        let lint = |target: &str| {
+            let options = super::LintOptions {
+                target_path: Some(target.into()),
+                ..Default::default()
+            };
+            super::run_lint(dir.path(), &options, ColorMode::Plain)
+                .unwrap_err()
+                .render(ColorMode::Plain)
+        };
+        assert_eq!(
+            lint("notes.txt"),
+            format!(
+                "error: expected a `.finch` source file, `finch.toml`, or directory, found `{}`\n",
+                dir.path().join("notes.txt").display()
+            )
+        );
+        assert_eq!(
+            lint("emptydir"),
+            format!(
+                "error: no `.finch` source files found under `{}`\n",
+                dir.path().join("emptydir").display()
+            )
+        );
+    }
+
+    /// `finch lint pkg/finch.toml` lints the package as `finch lint pkg`
+    /// does: the files of a path dependency are not in the set (so `--fix`
+    /// cannot rewrite them), and a file of `src/bin` is a program of its own
+    /// and no module `app.bin`.
+    #[test]
+    #[cfg_attr(miri, ignore = "reads and writes files")]
+    fn a_manifest_path_lints_the_package_and_not_its_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let birds = dir.path().join("birds");
+        fs::create_dir_all(app.join("src/bin")).unwrap();
+        fs::create_dir_all(birds.join("src")).unwrap();
+        fs::write(
+            app.join("finch.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nbirds = { path = \"../birds\" }\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.finch"),
+            "import birds\n\nfunc main() {\n    print(birds.count())\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/bin/tool.finch"),
+            "func main() {\n    print(1)\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            birds.join("finch.toml"),
+            "[package]\nname = \"birds\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        // The dependency has a finding of its own (L0001), which is not the
+        // business of a lint of `app`.
+        fs::write(
+            birds.join("src/lib.finch"),
+            "pub func count() -> Int {\n    var count = 3\n    return count\n}\n",
+        )
+        .unwrap();
+
+        let lint = |target: &str| {
+            let options = super::LintOptions {
+                target_path: Some(target.into()),
+                ..Default::default()
+            };
+            super::run_lint(dir.path(), &options, ColorMode::Plain).unwrap()
+        };
+        let by_manifest = lint("app/finch.toml");
+        assert_eq!(by_manifest.files_linted, 2, "{}", by_manifest.rendered);
+        assert_eq!(by_manifest.warning_count, 0, "{}", by_manifest.rendered);
+        let by_directory = lint("app");
+        assert_eq!(by_directory.files_linted, by_manifest.files_linted);
+        assert_eq!(by_directory.rendered, by_manifest.rendered);
     }
 }
