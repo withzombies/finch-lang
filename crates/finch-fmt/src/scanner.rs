@@ -7,15 +7,15 @@
 //! directives, strings (including multiline, raw strings and f-strings),
 //! and numeric literals completely intact.
 
-#[cfg(any(kani, test))]
-mod contracts;
-
-use finch_syntax::FileId;
 use finch_syntax::lexer::cursor::Cursor;
-use finch_syntax::lexer::strings::has_hashes;
+use finch_syntax::lexer::numbers::lex_number;
+use finch_syntax::lexer::strings::lex_string;
 use finch_syntax::lexer::token::Keyword;
 pub use finch_syntax::lexer::token::PunctKind;
-use finch_syntax::lexer::{count_raw_string_hashes, is_ident_continue, is_ident_start};
+use finch_syntax::lexer::{
+    count_raw_string_hashes, is_ident_continue, is_ident_start, skip_block_comment,
+};
+use finch_syntax::{DiagnosticBag, FileId};
 
 /// Kind of a lossless scanned item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +118,7 @@ fn scan_item(cursor: &mut Cursor<'_>, ch: char) -> ItemKind {
     }
 
     if ch.is_ascii_digit() {
-        skip_number(cursor);
+        lex_number(cursor, &mut DiagnosticBag::new());
         return ItemKind::Number;
     }
 
@@ -137,202 +137,25 @@ fn scan_item(cursor: &mut Cursor<'_>, ch: char) -> ItemKind {
     ItemKind::Other
 }
 
-/// Skip a string of any form, if one starts here.
+/// Skip a string of any form, if one starts here. The lexer reads it, so
+/// that the two cannot disagree on where it ends.
 fn skip_any_string(cursor: &mut Cursor<'_>, ch: char) -> bool {
     let hash_count = count_raw_string_hashes(cursor);
     let found = hash_count > 0 || ch == '"' || cursor.starts_with("f\"");
     if found {
-        skip_string_literal(cursor, hash_count);
+        let (mut tokens, mut bag) = (Vec::new(), DiagnosticBag::new());
+        lex_string(cursor, hash_count, false, false, &mut tokens, &mut bag);
     }
     found
 }
 
-#[cfg_attr(kani, kani::ensures(|result: &bool| *result == contracts::closing_suffix(cursor, quote_bytes, hash_count)))]
-fn has_closing_hashes(cursor: &Cursor<'_>, quote_bytes: usize, hash_count: usize) -> bool {
-    for i in 0..hash_count {
-        if cursor.peek_byte_at(quote_bytes.saturating_add(i)) != Some(b'#') {
-            return false;
-        }
-    }
-    true
-}
-
-fn skip_block_comment(cursor: &mut Cursor<'_>) {
-    if !cursor.eat_str("/*") {
-        return;
-    }
-    let mut depth: usize = 1;
-    while depth > 0 && !cursor.is_eof() {
-        if cursor.eat_str("/*") {
-            depth = depth.saturating_add(1);
-        } else if cursor.eat_str("*/") {
-            depth = depth.saturating_sub(1);
-        } else {
-            let _ = cursor.bump();
-        }
-    }
-}
-
-fn skip_string_literal(cursor: &mut Cursor<'_>, hash_count: usize) {
-    if cursor.starts_with("f\"") {
-        // Delegate nested Finch expressions and specs to the real lexer.
-        // The original byte slice, including debug labels, stays intact.
-        let mut input = Cursor::new(FileId::new(0), cursor.rest());
-        finch_syntax::lexer::strings::lex_string(
-            &mut input,
-            0,
-            false,
-            false,
-            &mut Vec::new(),
-            &mut finch_syntax::DiagnosticBag::new(),
-        );
-        let _ = cursor.eat_str(input.slice_from(0));
-        return;
-    }
-    for _ in 0..hash_count {
-        let _ = cursor.bump();
-    }
-    if cursor.eat_str("\"\"\"") {
-        skip_multiline_string_body(cursor, hash_count);
-    } else if cursor.eat('"') {
-        skip_singleline_string_body(cursor, hash_count);
-    }
-}
-
-fn skip_singleline_string_body(cursor: &mut Cursor<'_>, hash_count: usize) {
-    while let Some(ch) = cursor.peek() {
-        if ch == '"' && has_closing_hashes(cursor, 1, hash_count) {
-            let _ = cursor.bump();
-            for _ in 0..hash_count {
-                let _ = cursor.bump();
-            }
-            return;
-        }
-        if ch == '\n' || ch == '\r' {
-            return;
-        }
-        if ch == '\\' && has_hashes(cursor, 1, hash_count) {
-            let _ = cursor.bump();
-            for _ in 0..hash_count {
-                let _ = cursor.bump();
-            }
-            skip_escape_tail(cursor);
-            continue;
-        }
-        let _ = cursor.bump();
-    }
-}
-
-fn skip_multiline_string_body(cursor: &mut Cursor<'_>, hash_count: usize) {
-    // Opening `"""` is followed by optional horizontal whitespace and a newline.
-    cursor.eat_while(|c| c == ' ' || c == '\t');
-    if !cursor.eat_str("\r\n") {
-        let _ = cursor.eat('\n');
-    }
-
-    let mut starts_at_newline = true;
-    let mut has_content = false;
-
-    while !cursor.is_eof() {
-        if starts_at_newline
-            && !has_content
-            && cursor.starts_with("\"\"\"")
-            && has_closing_hashes(cursor, 3, hash_count)
-        {
-            let _ = cursor.eat_str("\"\"\"");
-            for _ in 0..hash_count {
-                let _ = cursor.bump();
-            }
-            return;
-        }
-
-        let Some(ch) = cursor.peek() else {
-            return;
-        };
-
-        if ch == '\n' || ch == '\r' {
-            if ch == '\r' {
-                let _ = cursor.bump();
-                let _ = cursor.eat('\n');
-            } else {
-                let _ = cursor.bump();
-            }
-            starts_at_newline = true;
-            has_content = false;
-            continue;
-        }
-
-        if ch == '\\' && has_hashes(cursor, 1, hash_count) {
-            let _ = cursor.bump();
-            for _ in 0..hash_count {
-                let _ = cursor.bump();
-            }
-
-            // Line continuation: `\` + hashes + optional spaces/tabs + newline
-            let saved = cursor.clone();
-            cursor.eat_while(|c| c == ' ' || c == '\t');
-            if cursor.eat_str("\r\n") || cursor.eat('\n') {
-                starts_at_newline = true;
-                has_content = false;
-                continue;
-            }
-            *cursor = saved;
-
-            has_content = true;
-            skip_escape_tail(cursor);
-            continue;
-        }
-
-        let _ = cursor.bump();
-        if !has_content && (ch == ' ' || ch == '\t') {
-            // Still in leading indentation of this multiline string line.
-        } else {
-            has_content = true;
-        }
-    }
-}
-
-fn skip_escape_tail(cursor: &mut Cursor<'_>) {
-    if let Some(esc) = cursor.bump()
-        && esc == 'u'
-        && cursor.eat('{')
-    {
-        cursor.eat_while(|c| c != '}' && c != '\n' && c != '\r');
-        let _ = cursor.eat('}');
-    }
-}
-
-fn skip_number(cursor: &mut Cursor<'_>) {
-    if cursor.peek() == Some('0')
-        && matches!(
-            cursor.peek_second(),
-            Some('x' | 'X' | 'b' | 'B' | 'o' | 'O')
-        )
-    {
-        let _ = cursor.bump();
-        let _ = cursor.bump();
-        cursor.eat_while(|c| c.is_ascii_alphanumeric() || c == '_');
-        return;
-    }
-
-    cursor.eat_while(|c| c.is_ascii_digit() || c == '_');
-
-    if cursor.peek() == Some('.') && cursor.peek_second().is_some_and(|c| c.is_ascii_digit()) {
-        let _ = cursor.bump();
-        cursor.eat_while(|c| c.is_ascii_digit() || c == '_');
-    }
-
-    if matches!(cursor.peek(), Some('e' | 'E')) {
-        let _ = cursor.bump();
-        if matches!(cursor.peek(), Some('+' | '-')) {
-            let _ = cursor.bump();
-        }
-        cursor.eat_while(|c| c.is_ascii_digit() || c == '_');
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use finch_syntax::FileId;
+    use finch_syntax::lexer::count_raw_string_hashes;
+    use finch_syntax::lexer::cursor::Cursor;
+    use finch_syntax::lexer::strings::lex_string;
+
     use super::{ItemKind, scan};
 
     #[test]
@@ -341,6 +164,40 @@ mod tests {
         let items = scan(sample);
         let reconstructed: String = items.iter().map(|i| i.text).collect();
         assert_eq!(reconstructed, sample);
+    }
+
+    /// The formatter scans only text that lexed cleanly, but the two must
+    /// still agree on where a malformed string ends.
+    #[test]
+    fn a_malformed_string_ends_where_the_lexer_ends_it() {
+        let cases = [
+            // Unterminated: up to the newline, or to the end for `"""`.
+            ("\"abc\nx", "\"abc"),
+            ("#\"abc\nx", "#\"abc"),
+            ("##\"a\"#\nx", "##\"a\"#"),
+            ("\"\"\"\nabc\nx", "\"\"\"\nabc\nx"),
+            ("#\"\"\"\nabc\n\"\"\"\nx", "#\"\"\"\nabc\n\"\"\"\nx"),
+            // The former `\(`: the expression is read to its parenthesis.
+            ("\"a \\(\"b\") c\" d", "\"a \\(\"b\") c\""),
+            ("\"a \\(b\" c", "\"a \\(b\""),
+            // A bad `\u{` ends after its hexadecimal digits.
+            ("\"\\u{12\"34\"", "\"\\u{12\""),
+            ("\"\\u{zz}\" x", "\"\\u{zz}\""),
+        ];
+        for (source, expected) in cases {
+            let mut cursor = Cursor::new(FileId::new(0), source);
+            let hashes = count_raw_string_hashes(&cursor);
+            let (mut tokens, mut bag) = (Vec::new(), finch_syntax::DiagnosticBag::new());
+            lex_string(&mut cursor, hashes, false, false, &mut tokens, &mut bag);
+            assert_eq!(cursor.slice_from(0), expected, "lexer on {source:?}");
+            assert!(bag.has_errors(), "{source:?} is malformed");
+            let items = scan(source);
+            assert_eq!(items.first().map(|item| item.text), Some(expected));
+            assert_eq!(
+                items.first().map(|item| item.kind),
+                Some(ItemKind::StringLit)
+            );
+        }
     }
 
     #[test]

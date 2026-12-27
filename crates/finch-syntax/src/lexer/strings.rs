@@ -399,9 +399,16 @@ fn eat_hashes(cursor: &mut Cursor<'_>, count: usize) {
     }
 }
 
-/// True if `count` hashes follow the next `offset` bytes.
-pub fn has_hashes(cursor: &Cursor<'_>, offset: usize, count: usize) -> bool {
-    (0..count).all(|i| cursor.peek_byte_at(offset + i) == Some(b'#'))
+/// True if `count` hashes follow the next `offset` bytes. An offset past
+/// the end of the address space is past the end of the input.
+#[cfg_attr(kani, kani::ensures(|result: &bool| *result == super::contracts::hashes_follow(cursor, offset, count)))]
+pub(super) fn has_hashes(cursor: &Cursor<'_>, offset: usize, count: usize) -> bool {
+    for i in 0..count {
+        if cursor.peek_byte_at(offset.saturating_add(i)) != Some(b'#') {
+            return false;
+        }
+    }
+    true
 }
 
 pub(super) fn parse_escape_body(

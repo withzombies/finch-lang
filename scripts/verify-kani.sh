@@ -97,7 +97,6 @@ if [[ "$group" == all || "$group" == compiler ]]; then
     verify_selected finch-pkg
     verify_selected finch-lint
     verify_selected finch-lsp
-    verify_selected finch-fmt
     verify_selected finch-syntax
     verify_selected finch-text
     verify_selected finch-sema

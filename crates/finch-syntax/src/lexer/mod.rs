@@ -5,7 +5,7 @@ mod contracts;
 pub mod cursor;
 mod fields;
 pub mod newlines;
-mod numbers;
+pub mod numbers;
 mod parenthesized;
 pub mod strings;
 pub mod token;
@@ -252,23 +252,9 @@ fn skip_whitespace_and_comments(
             Some('/') if cursor.peek_second() == Some('*') => {
                 has_ws = true;
                 let comment_start = cursor.pos();
-                cursor.eat_str("/*");
-                let mut depth: usize = 1;
-                while depth > 0 && !cursor.is_eof() {
-                    if cursor.starts_with("/*") {
-                        cursor.eat_str("/*");
-                        depth += 1;
-                    } else if cursor.starts_with("*/") {
-                        cursor.eat_str("*/");
-                        depth -= 1;
-                    } else {
-                        let c = cursor.bump();
-                        if matches!(c, Some('\n' | '\r')) {
-                            has_nl = true;
-                        }
-                    }
-                }
-                if depth > 0 {
+                let (closed, saw_newline) = skip_block_comment(cursor);
+                has_nl |= saw_newline;
+                if !closed {
                     bag.emit(
                         Diagnostic::error("unterminated block comment")
                             .with_code("E0007")
@@ -284,6 +270,24 @@ fn skip_whitespace_and_comments(
     }
 
     (has_ws, has_nl)
+}
+
+/// Skips the block comment whose `/*` is next, with the comments nested in
+/// it. Returns whether its `*/` was found and whether it held a newline.
+pub fn skip_block_comment(cursor: &mut Cursor<'_>) -> (bool, bool) {
+    cursor.eat_str("/*");
+    let mut depth: usize = 1;
+    let mut saw_newline = false;
+    while depth > 0 && !cursor.is_eof() {
+        if cursor.eat_str("/*") {
+            depth = depth.saturating_add(1);
+        } else if cursor.eat_str("*/") {
+            depth -= 1;
+        } else if matches!(cursor.bump(), Some('\n' | '\r')) {
+            saw_newline = true;
+        }
+    }
+    (depth == 0, saw_newline)
 }
 
 /// If the cursor is positioned at one or more `#` followed immediately by `"`,

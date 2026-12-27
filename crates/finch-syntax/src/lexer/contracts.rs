@@ -1,6 +1,10 @@
 //! Lookahead is relative to the byte position. It may inspect a UTF-8
 //! continuation byte but must not wrap around to an earlier token.
 
+//! The closing delimiter of a string is its quotes and then exactly the
+//! hashes of its opening one. With fewer the quote is part of the text.
+
+use super::strings::has_hashes;
 use super::{Cursor, FileId, count_raw_string_hashes};
 
 pub(super) fn byte_matches(cursor: &Cursor<'_>, offset: usize, value: Option<u8>) -> bool {
@@ -87,5 +91,88 @@ fn proof_raw_string_opener() {
                 "no quote before end of input"
             );
         }
+    }
+}
+
+// Check the whole suffix as a slice, independently of the lexer's
+// byte-by-byte loop and saturating offset arithmetic.
+pub(super) fn hashes_follow(cursor: &Cursor<'_>, offset: usize, count: usize) -> bool {
+    count == 0
+        || cursor
+            .rest()
+            .as_bytes()
+            .get(offset..)
+            .and_then(|rest| rest.get(..count))
+            .is_some_and(|suffix| suffix.iter().all(|&byte| byte == b'#'))
+}
+
+#[cfg_attr(kani, kani::proof_for_contract(super::strings::has_hashes))]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(not(kani), test)]
+fn proof_closing_hashes() {
+    #[cfg(kani)]
+    {
+        // Exercise every truncation of both delimiter forms after a
+        // multibyte character.
+        let triple: bool = kani::any();
+        let source = if !triple { "é\"##x\n" } else { "é\"\"\"##" };
+        let end = 2 + usize::from(kani::any::<u8>() % 6);
+        let mut cursor = Cursor::new(FileId::new(0), &source[..end]);
+        cursor.bump();
+        let quote = match kani::any::<u8>() {
+            0 => 1,
+            1 => 3,
+            _ => usize::MAX,
+        };
+        let count: usize = kani::any();
+        let closes = has_hashes(&cursor, quote, count);
+        kani::cover!(
+            triple && quote == 3 && count == 2 && closes,
+            "two hashes after a triple quote"
+        );
+        kani::cover!(
+            !triple && end == 4 && quote == 1 && count == 2 && !closes,
+            "incomplete closing delimiter"
+        );
+        kani::cover!(count == 0 && closes, "ordinary string");
+        kani::cover!(
+            quote == usize::MAX && count > 0 && !closes,
+            "overflow is not a hash"
+        );
+    }
+    #[cfg(not(kani))]
+    for source in ["", "\"", "\"#", "\"##x", "\"#é", "\"\"\"##"] {
+        let cursor = Cursor::new(FileId::new(0), source);
+        for quote in [1, 3, usize::MAX] {
+            for count in [0, 1, 2, usize::MAX] {
+                assert_eq!(
+                    has_hashes(&cursor, quote, count),
+                    hashes_follow(&cursor, quote, count)
+                );
+            }
+        }
+    }
+}
+
+/// Where the single-line string loop stops for each number of hashes. This
+/// reads a whole literal, which allocates its text and tokens, so it runs as
+/// a test and not under Kani.
+#[cfg(test)]
+#[test]
+fn smoke_raw_body_boundary() {
+    for (source, expected) in [
+        ("\"é\"##x\n", "\"é\""),
+        ("#\"é\"##x\n", "#\"é\"#"),
+        ("##\"é\"##x\n", "##\"é\"##"),
+        // An incomplete terminator leaves the quote in the text, and the
+        // string ends before the newline.
+        ("###\"é\"##x\n", "###\"é\"##x"),
+    ] {
+        let mut cursor = Cursor::new(FileId::new(0), source);
+        let hashes = count_raw_string_hashes(&cursor);
+        let mut bag = finch_diagnostics::DiagnosticBag::new();
+        super::strings::lex_string(&mut cursor, hashes, false, false, &mut Vec::new(), &mut bag);
+        assert_eq!(cursor.slice_from(0), expected);
+        assert_eq!(bag.has_errors(), hashes == 3, "{source:?}");
     }
 }

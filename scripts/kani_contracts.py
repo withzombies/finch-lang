@@ -26,7 +26,8 @@ DIRECT = {
         "kani_proofs::proof_forwarded_outcome_contract": "crate::abi::forwarded_ranges",
     },
     "finch-diagnostics": {"kani_proofs::proof_span_construction": "Span::new"},
-    "finch-fmt": {"scanner::contracts::proof_closing_hashes": "super::has_closing_hashes"},
+    # Scans with the lexer of finch-syntax, where the contracts are.
+    "finch-fmt": {},
     "finch-interp": {
         "heap::budget::proofs::proof_interp_charge_contract": "crate::heap::budget::charged",
     },
@@ -73,7 +74,10 @@ DIRECT = {
         "ownership::single_use::contracts::proof_callback_invocation_limit_contract":
             "crate::ownership::single_use::limit",
     },
-    "finch-syntax": {"lexer::contracts::proof_cursor_byte_offset": "super::cursor::Cursor::peek_byte_at"},
+    "finch-syntax": {
+        "lexer::contracts::proof_cursor_byte_offset": "super::cursor::Cursor::peek_byte_at",
+        "lexer::contracts::proof_closing_hashes": "super::strings::has_hashes",
+    },
     # Runs only in build scripts, has no unsafe code and is tested in full.
     "finch-stamp": {},
     "finch-text": {"contracts::proof_grouped_len": "super::grouped_len"},

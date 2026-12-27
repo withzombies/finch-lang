@@ -2143,20 +2143,12 @@
     "expect": "only consecutive hashes followed by a quote open a raw string"
   },
   {
-    "id": "fmt-miss-first-hash",
-    "path": "crates/finch-fmt/src/scanner.rs",
-    "before": "cursor.peek_byte_at(quote_bytes.saturating_add(i))",
-    "after": "cursor.peek_byte_at(quote_bytes.saturating_add(i).saturating_add(1))",
-    "harness": "scanner::contracts::proof_closing_hashes",
-    "expect": "|result: &bool| *result == contracts::closing_suffix(cursor, quote_bytes, hash_count)"
-  },
-  {
-    "id": "fmt-require-one-extra-hash",
-    "path": "crates/finch-fmt/src/scanner.rs",
-    "before": "has_closing_hashes(cursor, 1, hash_count)",
-    "after": "has_closing_hashes(cursor, 1, hash_count.saturating_add(1))",
-    "harness": "scanner::contracts::proof_raw_body_boundary",
-    "expect": "stop after a complete terminator or before the newline"
+    "id": "syntax-miss-first-hash",
+    "path": "crates/finch-syntax/src/lexer/strings.rs",
+    "before": "cursor.peek_byte_at(offset.saturating_add(i))",
+    "after": "cursor.peek_byte_at(offset.saturating_add(i).saturating_add(1))",
+    "harness": "lexer::contracts::proof_closing_hashes",
+    "expect": "|result: &bool| *result == super::contracts::hashes_follow(cursor, offset, count)"
   },
   {
     "id": "text-leading-group-separator",

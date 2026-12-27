@@ -28,13 +28,10 @@ REQUIRED = {
         "contracts::proof_incremental_edit_coordinates": 4,
         "contracts::proof_line_column_contract": 5,
     },
-    "finch-fmt": {
-        "scanner::contracts::proof_raw_body_boundary": 3,
-        "scanner::contracts::proof_closing_hashes": 4,
-    },
     "finch-syntax": {
         "lexer::contracts::proof_raw_string_opener": 3,
         "lexer::contracts::proof_cursor_byte_offset": 4,
+        "lexer::contracts::proof_closing_hashes": 4,
     },
     "finch-text": {
         "contracts::proof_grouped_padding": 3,
