@@ -346,7 +346,7 @@ impl Transform for Border {
 
 ```finch,ignore
 let small = a < b        // becomes: pick(17, a < b, a <= b)
-log.flush()              // becomes: if keeps(18) { log.flush() }
+cache.clear()            // becomes: if keeps(18) { cache.clear() }
 ```
 
 `pick` gives the first result, unless the runner chose number 17 for this process.
