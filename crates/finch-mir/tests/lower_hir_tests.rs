@@ -4013,7 +4013,9 @@ impl FieldVisitor for Count {
         (ComparableCompareMethod, "print(1.compare(to: 2) == .less)"),
         (
             IterableCursorMethod,
-            "withScope { scope in print([1].cursor(in: scope).next() == .some(1)) }",
+            // An array has a `cursor(in:)` of its own, which wins. A range
+            // has only the one of `Iterable`.
+            "withScope { scope in print((1...3).cursor(in: scope).next() == .some(1)) }",
         ),
         (SequenceIterMethod, "let it = [1].iter()\nlet _ = it"),
         (
@@ -4041,11 +4043,43 @@ impl FieldVisitor for Count {
         (SignedNegatedMethod, "print(1.negated())"),
     ];
     let mut lowered = 0;
-    for (_, method) in finch_sema::traits::intrinsic_methods() {
+    for (required, method) in finch_sema::traits::intrinsic_methods() {
         let (_, call) = calls.iter().find(|(m, _)| *m == method).unwrap_or_else(|| {
             panic!("{method:?} has no call here. Add one, and an arm in lower_hir/builtins.rs")
         });
-        lower_ok(&format!("{CODECS}func main() {{\n{call}\n}}\n"));
+        let source = format!("{CODECS}func main() {{\n{call}\n}}\n");
+        // A method of the type itself would win over the trait's, and the
+        // program would lower without ever reaching the pair.
+        let sema = check_source("test.finch", &source);
+        let main = sema
+            .package
+            .modules
+            .values()
+            .flat_map(|module| &module.functions)
+            .find(|function| function.name == "main")
+            .and_then(|function| function.body.as_ref())
+            .unwrap_or_else(|| panic!("no checked `main` for {method:?}"));
+        let mut reached = false;
+        finch_sema::visit::visit_block(main, &mut |expr: &finch_sema::HirExpr| {
+            if let finch_sema::HirExprKind::Call {
+                target:
+                    finch_sema::CallTarget::GenericTrait {
+                        trait_def,
+                        method_def,
+                        ..
+                    },
+                ..
+            } = &expr.kind
+            {
+                reached |= *trait_def == required.def_id() && *method_def == method.def_id();
+            }
+            true
+        });
+        assert!(
+            reached,
+            "`{call}` is not a call of {required:?}.{method:?} without a conformance"
+        );
+        lower_ok(&source);
         lowered += 1;
     }
     assert_eq!(
