@@ -425,6 +425,97 @@ dialers use the same [host and port rules](ip-and-dns.md) for direct
 connections and proxies. A SOCKS5 proxy receives an IP literal as
 address bytes and a host name as text for remote resolution.
 
+### Connect with a URL
+
+A hosting service often gives you one URL. `parse` turns it into the usual configuration, which the
+`with...` methods can still change:
+
+```finch
+import postgres
+import process
+import sql
+
+func openDatabase() -> Result<postgres.PostgresPool, sql.SqlError> {
+    guard let url = process.envVar("DATABASE_URL") else { return .err(.connection("DATABASE_URL is not set")) }
+    return .ok(postgres.PostgresPool.create(postgres.PostgresConfig.parse(url)?, maxConnections: 8))
+}
+```
+
+| | URL | Parameters |
+| --- | --- | --- |
+| `postgres.PostgresConfig.parse` | `postgres://ada:pw@db.example.com:5432/birds`, also `postgresql://` | `sslmode`, `channel_binding` |
+| `mysql.MySqlConfig.parse` | `mysql://ada:pw@db.example.com:3306/birds`, also for MariaDB | `ssl-mode` |
+| `redis.RedisServer.parse` | `redis://ada:pw@cache.example.com:6379/2`, or `rediss://` for TLS | `db`, `protocol` |
+
+You can leave out the port and the path. PostgreSQL then uses the database with the name of the
+user, MySQL selects none and Redis uses number 0. The two SQL drivers need a user name.
+
+Write these characters in a name or password with a percent escape: `/` as `%2F`, `?` as `%3F`,
+`#` as `%23`, `@` as `%40`, `%` as `%25` and a space as `%20`. `uri.percentEncode` does that.
+
+**A URL never connects with less protection than it asks for.** What a program cannot have is an
+error:
+
+| PostgreSQL | MySQL | What happens |
+| --- | --- | --- |
+| no `sslmode` | no `ssl-mode` | no TLS, as in the rest of the driver |
+| `disable` | `DISABLED` | no TLS |
+| `verify-full` | `VERIFY_IDENTITY` | TLS, and the certificate and the host name are checked |
+| `require`, `verify-ca` | `REQUIRED`, `VERIFY_CA` | **the same full check**, which is stricter than in `psql` and `mysql` |
+| `allow`, `prefer` | `PREFERRED` | an error, because these can connect without TLS |
+
+Many services write `sslmode=require` and sign their certificate themselves. The connection then
+fails with an error about the certificate. Download the authority's certificate from the service and
+add it:
+
+```finch
+import connections
+import postgres
+import sql
+import tls
+
+func settings(url: String, serviceCa: String) -> Result<postgres.PostgresConfig, sql.SqlError> {
+    let config = postgres.PostgresConfig.parse(url)?
+    let trust = tls.TlsClientConfig.defaultWebpki().withRootCaPem(serviceCa)
+    return .ok(config.withTls(connections.WireTlsPolicy.verified(serverName: config.host, config: .some(trust))))
+}
+```
+
+`rediss://` also makes the full check. A Redis pool takes the three parts of the server:
+
+```finch
+import redis
+
+func openCache(url: String) -> Result<redis.RedisPool, redis.RedisError> {
+    let server = redis.RedisServer.parse(url)?
+    return .ok(redis.RedisPool.create(server.address, options: server.options, dialer: server.dialer, maxConnections: 8))
+}
+```
+
+Pass `server.dialer` on. It holds the TLS that `rediss://` asks for, and another dialer would not have
+it.
+
+`channel_binding=require`, which some PostgreSQL services add, is an error, because the driver has no channel
+binding. Remove it from the URL and write `sslmode=verify-full`.
+
+**Reject** `redis://word@host`. `redis-cli` reads the word as the password, and other clients as the
+user name. Write `redis://:password@host` or `redis://user:password@host`. A user with an empty password is
+`redis://user:@host`.
+
+Unknown parameters, a parameter that appears twice, several hosts and Unix sockets are errors too. The
+error says which part is wrong. It never shows the URL, because the password is in there. For the same reason it names an unknown parameter only
+if the URL has an `@`, which ends the login:
+
+```finch
+import postgres
+
+func main() {
+    let url = "postgres://ada:s3/cret@db.example.com/birds"
+    let why = "the PostgreSQL URL is not usable: a name or password has one of / ? # @ in it. Write them as %2F %3F %23 %40"
+    precondition(postgres.PostgresConfig.parse(url).err() == .some(.connection(why)))
+}
+```
+
 ### Connecting over TLS
 
 Connections are plaintext unless you ask for TLS. Across a network, use

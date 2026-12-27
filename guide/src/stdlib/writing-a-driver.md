@@ -481,6 +481,29 @@ func main() {
 }
 ```
 
+## Read a URL
+
+If people get the address of your server as a URL, read it with `connections.ServerUrl.parse`. Say which
+schemes and parameters you know, and everything else becomes an error. The errors never quote the URL, so
+the password stays out of logs. `url.tls` turns a parameter such as `sslmode` into a `WireTlsPolicy`.
+
+```finch
+import connections
+
+struct NotesConfig { let host: String; let port: Int; let password: String }
+
+// This is no `FromText`, because `cli` shows a text that it cannot read.
+func readNotesUrl(_ text: String) -> Result<NotesConfig, String> {
+    let url = connections.ServerUrl.parse(text, schemes: ["notes"], port: 7070, parameters: [])?
+    return .ok(NotesConfig(host: url.host, port: url.port, password: url.password ?? ""))
+}
+
+func main() {
+    precondition(readNotesUrl("notes://:a%2Fb@db.example.com").map { c in c.password } == .ok("a/b"))
+    precondition(readNotesUrl("notes://:pw@db.example.com?color=blue").err() == .some("it has unknown parameters: \"color\". None are known"))
+}
+```
+
 ## Drivers for SQL
 
 If your server speaks SQL, implement `sql.SqlReader` and `sql.SqlExecutor` for the connection,
