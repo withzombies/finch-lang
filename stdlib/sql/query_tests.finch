@@ -61,7 +61,7 @@ func sqlErrorDisplayAndBrokenClassification() {
     #expect(SqlError.unexpectedRowCount(3).description() == "expected exactly one row, got 3")
     #expect(isConnectionBroken(.connection("reset")))
     #expect(isConnectionBroken(.protocolError("bad tag")))
-    #expect(isConnectionBroken(.closed))
+    #expect(isConnectionBroken(.closed) && isConnectionBroken(.mayBeStored("reset")))
     #expect(!isConnectionBroken(.constraint(Violation(sort: .unique, text: "dup"))))
     #expect(sqlErrorFromIO(.closed) == .connection("connection closed by peer"))
 }

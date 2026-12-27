@@ -3,81 +3,112 @@
 
 import connections
 
+enum Place: Equatable, Debug {
+    case alone
+    case block
+    // The program sends BEGIN itself, which only `pinned` allows.
+    case ownTransaction
+}
+
 // Breaks the connection after each byte of the answer. `connect` returns a connection or a pool
-// with this fault, and `watcher` has none.
+// with this fault, and `watcher` has none. The names in the table must decide nothing.
 func brokenAnswers<DB: sql.SqlExecutor & Send>(
-    _ watcher: DB, table: String, returning: Bool, _ connect: (connections.Interruption) -> Result<DB, sql.SqlError>
+    _ watcher: DB, table: String, returning: Bool,
+    _ connect: (connections.Interruption) -> Result<DB, sql.SqlError>
 ) -> Result<Void, String> {
     _ = run(watcher, f"DROP TABLE IF EXISTS {table}")?
-    _ = run(watcher, f"CREATE TABLE {table} (id INT)")?
-    let count = { (id: Int) -> Result<sql.SqlValue, String> in one(watcher, f"SELECT count(*) FROM {table} WHERE id = {id}") }
+    _ = run(watcher, f"CREATE TABLE {table} (commit_id INT, end_day INT DEFAULT 1, rollback_note INT DEFAULT 2)")?
+    let count = { (id: Int) -> Result<sql.SqlValue, String> in one(watcher, f"SELECT count(*) FROM {table} WHERE commit_id = {id}") }
+    let insert = f"INSERT INTO {table} (commit_id, end_day, rollback_note) VALUES"
     let calls: [(String, (DB, Int) -> Result<Void, sql.SqlError>)] = [
-        ("execute", { db, id in db.execute(f"INSERT INTO {table} VALUES ({id})").map { _ in () } }),
-        ("execute with a value", { db, id in db.execute(f"INSERT INTO {table} VALUES ($1)", params: [.int(id)]).map { _ in () } }),
-        ("executeEach", { db, id in db.executeEach(f"INSERT INTO {table} VALUES ($1)", batch: [[.int(id)]]).map { _ in () } }),
+        ("execute", { db, id in db.execute(f"{insert} ({id}, 3, 4)").map { _ in () } }),
+        ("execute with a value", { db, id in db.execute(f"{insert} ($1, 3, 4)", params: [.int(id)]).map { _ in () } }),
+        ("executeEach", { db, id in db.executeEach(f"{insert} ($1, 3, 4)", batch: [[.int(id)]]).map { _ in () } }),
         ("executeReturning", { db, id in
-            db.executeReturning(f"INSERT INTO {table} VALUES ($1){if returning { " RETURNING id" } else { "" }}", params: [.int(id)]).map { _ in () }
+            db.executeReturning(f"{insert} ($1, 3, 4){if returning { " RETURNING commit_id" } else { "" }}", params: [.int(id)]).map { _ in () }
         }),
     ]
     var id = 0
     var lost = 0
     for (name, call) in calls {
-        for isInTransaction in [false, true] {
+        for place in [Place.alone, .block, .ownTransaction] {
             var open = 0
             for cut in 0..<1000 {
                 id += 1
+                let what = f"{name} at byte {cut}, {place!r}"
                 let fault = connections.Interruption.create()
                 let db = done(connect(fault), "connect")?
-                let result = if isInTransaction {
-                    sql.withTransaction(db) { tx in
-                        call(tx, -1)?
-                        fault.set(.hangUp(after: cut))
-                        let result = call(tx, id)
-                        fault.set(.none)
-                        return result
-                    }
-                } else {
-                    if let error = call(db, -1).err() { return .err(f"{name}: {error}") }
+                let send = { (db: DB) -> Result<Void, sql.SqlError> in
+                    call(db, -1)?
                     fault.set(.hangUp(after: cut))
-                    call(db, id)
+                    let result = call(db, id)
+                    fault.set(.none)
+                    return result
                 }
-                fault.set(.none)
-                if result.isOk {
-                    same(count(id)?, .int(1), f"{name}, whole answer")?
-                    that(isInTransaction || open > 5, f"{name}: only {open} answers were in doubt")?
+                let result = match place {
+                    case .alone => send(db)
+                    case .block => sql.withTransaction(db) { tx in send(tx) }
+                    case .ownTransaction => db.pinned { conn in
+                        _ = conn.execute("BEGIN")?
+                        send(conn)?
+                        return conn.execute("COMMIT").map { _ in () }
+                    }
+                }
+                guard let error = result.err() else {
+                    same(count(id)?, .int(1), what)?
+                    that(place == .block || open > 5, f"{what}: only {open} answers were in doubt")?
                     break
                 }
-                let text = fails(result, "connection", f"{name} at byte {cut}")?
-                let isOpen = text.hasSuffix("the work may or may not be stored")
                 // MySQL prepares a statement before it runs. A break in that answer stores nothing.
-                if isOpen {
-                    that(!isInTransaction, f"{name} at byte {cut} of a transaction: {text}")?
+                if place != .block && kind(error) == "mayBeStored" {
                     open += 1
                 } else {
-                    same(count(id)?, .int(0), f"{name} at byte {cut}: {text}")?
+                    _ = fails(result, "connection", what)?
+                    same(count(id)?, .int(0), f"{what}: {error}")?
                 }
+                if place != .alone { same(count(id)?, .int(0), what)? }
                 lost += 1
                 that(cut < 999, f"{name} never succeeds")?
             }
         }
     }
     that(lost > 60, f"only {lost} answers were lost")?
+    // A lost answer to COMMIT.
+    for cut in 0..<1000 {
+        id += 1
+        let fault = connections.Interruption.create()
+        let db = done(connect(fault), "connect")?
+        let result = sql.withTransaction(db) { tx in
+            _ = tx.execute(f"{insert} ({id}, 3, 4)")?
+            fault.set(.hangUp(after: cut))
+            return .ok(())
+        }
+        fault.set(.none)
+        if result.isOk {
+            same(count(id)?, .int(1), "COMMIT")?
+            that(cut > 5, f"only {cut} commits were lost")?
+            break
+        }
+        that((fails(result, "mayBeStored", f"COMMIT at byte {cut}")?).contains("COMMIT failed"), "COMMIT is not named")?
+        that(cut < 999, "COMMIT never succeeds")?
+    }
     // Nothing ran twice.
-    same(one(watcher, f"SELECT count(*) FROM (SELECT id FROM {table} WHERE id > 0 GROUP BY id HAVING count(*) > 1) AS twice")?, .int(0), "rows stored twice")?
+    let twice = f"SELECT count(*) FROM (SELECT commit_id FROM {table} WHERE commit_id > 0 GROUP BY commit_id HAVING count(*) > 1) AS twice"
+    same(one(watcher, twice)?, .int(0), "rows stored twice")?
     print(f"{lost} lost answers")
     _ = run(watcher, f"DROP TABLE {table}")?
     return .ok(())
 }
 
 func pgBrokenAnswers(_ s: Settings) -> Result<Void, String> {
-    brokenAnswers(done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?, table: "finch_lost", returning: true) { fault in
+    brokenAnswers(done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?, table: "finch_commit_end", returning: true) { fault in
         let config = pgConfig(s)
         return postgres.PostgresConn.connect(config.withDialer(fault.around(config.dialer)))
     }
 }
 
 func pgBrokenPool(_ s: Settings) -> Result<Void, String> {
-    brokenAnswers(postgres.PostgresPool.create(pgConfig(s), maxConnections: 1), table: "finch_lost_pool", returning: true) { fault in
+    brokenAnswers(postgres.PostgresPool.create(pgConfig(s), maxConnections: 1), table: "finch_rollback_pool", returning: true) { fault in
         let config = pgConfig(s)
         return .ok(postgres.PostgresPool.create(config.withDialer(fault.around(config.dialer)), maxConnections: 1))
     }
@@ -87,7 +118,7 @@ func myReturns(_ version: String) -> Bool { version.contains("MariaDB") }
 
 func myBrokenAnswers(_ s: Settings) -> Result<Void, String> {
     let watcher = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
-    return brokenAnswers(watcher, table: "finch_lost", returning: myReturns(watcher.serverVersion)) { fault in
+    return brokenAnswers(watcher, table: "finch_commit_end", returning: myReturns(watcher.serverVersion)) { fault in
         let config = myConfig(s)
         return mysql.MySqlConn.connect(config.withDialer(fault.around(config.dialer)))
     }
@@ -95,7 +126,7 @@ func myBrokenAnswers(_ s: Settings) -> Result<Void, String> {
 
 func myBrokenPool(_ s: Settings) -> Result<Void, String> {
     let version = (done(mysql.MySqlConn.connect(myConfig(s)), "connect")?).serverVersion
-    return brokenAnswers(mysql.MySqlPool.create(myConfig(s), maxConnections: 1), table: "finch_lost_pool", returning: myReturns(version)) { fault in
+    return brokenAnswers(mysql.MySqlPool.create(myConfig(s), maxConnections: 1), table: "finch_rollback_pool", returning: myReturns(version)) { fault in
         let config = myConfig(s)
         return .ok(mysql.MySqlPool.create(config.withDialer(fault.around(config.dialer)), maxConnections: 1))
     }

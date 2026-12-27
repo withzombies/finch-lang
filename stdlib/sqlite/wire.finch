@@ -49,7 +49,7 @@ func classifySqliteError(_ code: Int, _ text: String) -> sql.SqlError {
     return match code {
         case 199 => .tryAgain(f"{text} (SQLite error 517)")
         case 5 | 6 => .lockTimeout(msg)
-        case 248 => sql.mayBeStored(text)
+        case 248 => .mayBeStored(text)
         case 250 => sql.onlyReads()
         case 252 => .decode(text)
         case 253 => .protocolError(text)

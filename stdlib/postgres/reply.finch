@@ -6,33 +6,39 @@
 // // An error that is neither of these means that nothing is stored.
 // func isInDoubt(_ db: postgres.PostgresPool) -> Bool {
 //     match db.execute("UPDATE birds SET seen = seen + 1") {
-//         case .err(.stored(_)) | .err(.connection(_)) => true
+//         case .err(.stored(_)) | .err(.mayBeStored(_)) => true
 //         case _ => false
 //     }
 // }
 // ```
 
 impl PostgresWire {
-    // The error of a request that the server has received whole. It commits a transaction only if
-    // the text says so. An idle server that hangs up has not read the request.
+    // The error of a request that the server has received whole. In a transaction that the program
+    // began itself in `pinned`, the request can be its commit. A server that hangs up because the session was
+    // idle has not read the request.
     func lost(_ error: sql.SqlError) -> sql.SqlError {
-        guard let text = self.change else { return error }
-        if case let .connection(why) = error, why.contains("SQLSTATE 57P05") { return error }
-        return if self.inTransaction() && !pgMayCommit(text) {
-            error
-        } else {
+        if self.mayStore && self.state.wasIdle.read() == 0 {
             sql.mayBeStored(after: error)
+        } else {
+            error
         }
     }
 
     // The error for rows that cannot be read. ReadyForQuery has come, so the end of the statement
     // is known.
     func unread(_ error: sql.SqlError) -> sql.SqlError {
-        if self.change.isNone || self.inTransaction() {
-            error
-        } else {
+        if self.mayStore && !self.inTransaction() {
             .stored(f"{error}")
+        } else {
+            error
         }
+    }
+
+    // The error in an ErrorResponse.
+    func refusal(_ payload: [UInt8]) -> sql.SqlError {
+        let fields = pgErrorFields(payload)
+        if pgIdleCodes.contains(fields[67] ?? "") { _ = self.state.wasIdle.add(1) }
+        return pgErrorOf(fields)
     }
 
     // ReadyForQuery ends every reply, so only that returns `.ok`.
@@ -127,7 +133,7 @@ impl PostgresWire {
                 finished = true
             } else if tag == 69 {
                 // 'E' ErrorResponse (keep draining until ReadyForQuery 'Z'!)
-                firstError = .some(parseErrorResponse(payload))
+                firstError = .some(self.refusal(payload))
             } else if tag == 90 {
                 // 'Z' ReadyForQuery
                 // One that comes too early belongs to another reply, and all later ones would move.
@@ -146,10 +152,6 @@ impl PostgresWire {
     }
 }
 
-// Whether a text can store something although it starts in a transaction. Several statements can
-// be in it, and those after a ROLLBACK are on their own. A word anywhere is enough for doubt.
-func pgMayCommit(_ sqlText: String) -> Bool {
-    let text = sqlText.lowercased().trimmed()
-    if text.contains("commit") || text.contains("prepare transaction") || text.hasPrefix("end") { return true }
-    return text.contains(";") && (text.contains("end") || text.contains("rollback") || text.contains("abort"))
-}
+// idle_session_timeout and idle_in_transaction_session_timeout. They only run while the server
+// waits for a request.
+let pgIdleCodes: [String] = ["57P05", "25P03"]

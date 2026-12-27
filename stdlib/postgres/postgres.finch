@@ -92,14 +92,17 @@ pub class PostgresConn {
 struct PostgresWire {
     let stream: connections.WireStream
     let state: PostgresState
-    // The statement of this turn if it may write, and nil for a call that only reads.
-    let change: String? = nil
+    // Whether this turn can store something. A call that only reads cannot, and neither can one
+    // inside a block of `sql.withTransaction`, which the end of the block commits.
+    let mayStore: Bool = false
 }
 
 // Shared by a connection and those that its blocks receive.
 class PostgresState {
     let serverParams: Mutex<[String: String]>
     let txStatus: Atomic<Int>
+    // Above 0 if the server has hung up because this session was idle.
+    let wasIdle: Atomic<Int> = Atomic(0)
     let watch: sql.TransactionWatch = sql.TransactionWatch.create()
     let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
 }
@@ -223,7 +226,7 @@ impl PostgresConn {
     ) -> Result<T, sql.SqlError> {
         self.link.withTurn { stream in
             if let refusal = self.starts(sqlText) { return .ok(.refused(refusal)) }
-            let reply = work(self.wire.copy(stream: stream, change: if mayWrite { .some(sqlText) } else { nil }))?
+            let reply = work(self.wire.copy(stream: stream, mayStore: mayWrite && self.depth == 0))?
             self.wire.ends(match reply { case .answer(_) => nil case let .refused(error) => .some(error) })
             return .ok(reply)
         }
@@ -267,17 +270,17 @@ impl PostgresConn {
     }
 
     // For a statement that needs a transaction in which nothing has failed.
-    func keeping(_ sqlText: String, mayWrite: Bool = false) -> Result<Void, sql.SqlError> {
+    func keeping(_ sqlText: String, isCommit: Bool = false) -> Result<Void, sql.SqlError> {
         let watch = self.wire.state.watch
-        return self.control(sqlText, mayWrite: mayWrite) { status in if status == 84 { nil } else { .some(watch.refusal()) } }
+        return self.control(sqlText, isCommit: isCommit) { status in if status == 84 { nil } else { .some(watch.refusal()) } }
     }
 
     // Check the state and send the statement in one turn, so that no other
     // task can change the state in between.
-    func control(_ sqlText: String, mayWrite: Bool = false, refuse: (Int) -> sql.SqlError?) -> Result<Void, sql.SqlError> {
+    func control(_ sqlText: String, isCommit: Bool = false, refuse: (Int) -> sql.SqlError?) -> Result<Void, sql.SqlError> {
         self.link.withTurn { stream in
             if let refusal = refuse(self.wire.state.txStatus.read()) { return .ok(.refused(refusal)) }
-            let wire = self.wire.copy(stream: stream, change: if mayWrite { .some(sqlText) } else { nil })
+            let wire = self.wire.copy(stream: stream, mayStore: isCommit)
             return .ok(match wire.exchangeText(sqlText)? {
                 case .answer(_) => .answer(())
                 case let .refused(error) => .refused(error)
@@ -396,6 +399,6 @@ impl sql.SqlExecutor for PostgresConn {
     // After a failed statement the server would answer COMMIT with ROLLBACK
     // and no error, although it stored nothing. Without a transaction it only warns.
     func commitTransaction() -> Result<Void, sql.SqlError> {
-        self.keeping(sql.commitStatement(at: self.depth), mayWrite: self.depth == 0)
+        self.keeping(sql.commitStatement(at: self.depth), isCommit: self.depth == 0)
     }
 }

@@ -6,7 +6,7 @@
 // // An error that is neither of these means that nothing is stored.
 // func isInDoubt(_ db: mysql.MySqlPool) -> Bool {
 //     match db.execute("UPDATE birds SET seen = seen + 1") {
-//         case .err(.stored(_)) | .err(.connection(_)) => true
+//         case .err(.stored(_)) | .err(.mayBeStored(_)) => true
 //         case _ => false
 //     }
 // }
@@ -25,12 +25,11 @@ enum MySqlRowFormat {
 }
 
 impl MySqlWire {
-    // The error of a request that the server has received whole. What is not committed ends with
-    // the connection. A server that hangs up for inactivity has not read the request.
+    // The error of a request that the server has received whole. In a transaction that the program
+    // began itself in `pinned`, the request can be its commit. A server that hangs up because the session was
+    // idle has not read the request.
     func lost(_ error: sql.SqlError) -> sql.SqlError {
-        guard let text = self.change else { return error }
-        if self.state.lastError.read() == MYSQL_WAS_IDLE { return error }
-        return if self.commitsAtOnce() || text.lowercased().contains("commit") {
+        if self.mayStore && self.state.lastError.read() != MYSQL_WAS_IDLE {
             sql.mayBeStored(after: error)
         } else {
             error
@@ -117,7 +116,7 @@ impl MySqlWire {
             }
         }
         // The packet after the last row says that the statement succeeded.
-        if let error = rowError { return .ok(.refused(if self.change.isSome && self.commitsAtOnce() { .stored(f"{error}") } else { error })) }
+        if let error = rowError { return .ok(.refused(if self.mayStore && self.commitsAtOnce() { .stored(f"{error}") } else { error })) }
         return .ok(.answer(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil)))
     }
 }

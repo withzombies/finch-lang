@@ -150,7 +150,7 @@ func pgConnectionThatBreaksDuringCommitSaysSo() {
         let lost = sql.withTransaction(db) { _ in .ok(1) }
         // A repeat could store everything twice.
         #expect(match lost {
-            case let .err(.connection(why)) => why.hasPrefix("COMMIT failed: ") && why.hasSuffix("; the work may or may not be stored")
+            case let .err(.mayBeStored(why)) => why.hasPrefix("COMMIT failed: ")
             case _ => false
         })
     }

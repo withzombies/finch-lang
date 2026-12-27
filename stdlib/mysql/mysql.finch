@@ -39,8 +39,9 @@ struct MySqlWire {
     let state: MySqlState
     // The other connections of the pool, during a loan.
     let neighbours: MyNeighbours? = nil
-    // The statement of this turn if it may write, and nil for a call that only reads.
-    let change: String? = nil
+    // Whether this turn can store something. A call that only reads cannot, and neither can one
+    // inside a block of `sql.withTransaction`, which the end of the block commits.
+    let mayStore: Bool = false
 }
 
 // Shared by a connection and those that its blocks receive.
@@ -196,7 +197,7 @@ impl MySqlConn {
         _ sqlText: String, mayWrite: Bool, _ work: (MySqlWire) -> Result<connections.Reply<T, sql.SqlError>, sql.SqlError>
     ) -> Result<T, sql.SqlError> {
         self.link.withTurn { stream in
-            let wire = self.wire.copy(stream: stream, change: if mayWrite { .some(sqlText) } else { nil })
+            let wire = self.wire.copy(stream: stream, mayStore: mayWrite && self.depth == 0)
             if let refusal = self.starts(sqlText, on: wire)? { return .ok(.refused(refusal)) }
             wire.forgetAfterChange(sqlText)?
             let reply = work(wire)?
@@ -429,10 +430,9 @@ impl sql.SqlExecutor for MySqlConn {
     // The server accepts COMMIT without a transaction, also after it has rolled one back.
     func commitTransaction() -> Result<Void, sql.SqlError> {
         self.link.withTurn { stream in
-            let text = sql.commitStatement(at: self.depth)
-            let wire = self.wire.copy(stream: stream, change: if self.depth == 0 { .some(text) } else { nil })
+            let wire = self.wire.copy(stream: stream, mayStore: self.depth == 0)
             if wire.confirmTransaction()? {
-                if case let .refused(error) = wire.exchangeText(text)? { return .ok(.refused(error)) }
+                if case let .refused(error) = wire.exchangeText(sql.commitStatement(at: self.depth))? { return .ok(.refused(error)) }
             } else if !wire.state.watch.lastSucceeded() {
                 return .ok(.refused(wire.state.watch.refusal()))
             }

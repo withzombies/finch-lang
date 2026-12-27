@@ -26,25 +26,29 @@ func pgEach(_ text: String) -> PgAsk {
     PgAsk(name: "executeEach", isSimple: false, run: { db in db.executeEach(text, batch: [[]]).map { _ in () } })
 }
 
-// Asks on a connection that is in a transaction.
-func pgInside(_ ask: PgAsk) -> (Result<Void, sql.SqlError>, Bool) {
-    pgHangsUpAfter([], simple: ask.isSimple) { db in
+// Asks in a transaction that the program began itself, or in a block of `sql.withTransaction`.
+func pgInside(_ ask: PgAsk, block: Bool, _ reply: [UInt8] = []) -> Result<Void, sql.SqlError> {
+    let (result, _) = pgHangsUpAfter(reply, simple: ask.isSimple) { db in
         _ = db.wire.state.txStatus.add(84 - db.wire.state.txStatus.read())
-        return ask.run(db)
+        return ask.run(PostgresConn(wire: db.wire, link: db.link, depth: if block { 1 } else { 0 }))
     }
+    return result
 }
 
+// Names decide nothing.
+let pgNames: String = "INSERT INTO commit_log (commit_hash, end_day, rollback_note) VALUES (1, 2, 3)"
+
 func pgSaysMaybe(_ result: Result<Void, sql.SqlError>) -> Bool {
-    if case let .err(.connection(text)) = result {
-        text.hasSuffix("; the work may or may not be stored")
+    if case .err(.mayBeStored(_)) = result {
+        true
     } else {
         false
     }
 }
 
 func pgSaysNothing(_ result: Result<Void, sql.SqlError>) -> Bool {
-    if case let .err(.connection(text)) = result {
-        !text.contains("stored")
+    if case .err(.connection(_)) = result {
+        true
     } else {
         false
     }
@@ -104,7 +108,7 @@ func pgALostAnswerLeavesOpenWhetherTheWriteIsStored() {
         pgSendCmdComplete(s, "INSERT 0 1")
         pgSendReady(s, status: pgIdle)
     }
-    let asks = pgChanges("INSERT").appending(pgEach("INSERT"))
+    let asks = pgChanges(pgNames).appending(pgEach(pgNames))
     for cut in 0..<reply.count {
         let part = reply.slice(0..<cut)
         for ask in asks {
@@ -120,13 +124,45 @@ func pgALostAnswerLeavesOpenWhetherTheWriteIsStored() {
     }
 }
 
-/// The transaction ends with its connection, unless the lost request was its commit.
+/// Only the end of a block commits. In a transaction that the program began itself, the driver
+/// does not know which statement ends it.
 @Test
-func pgALostAnswerInATransactionStoresNothing() {
-    for ask in pgChanges("INSERT").appending(pgEach("INSERT")) { #expect(pgNamed(ask.name, pgSaysNothing(pgInside(ask).0))) }
-    for text in ["COMMIT", "INSERT; commit", " END", "INSERT; END", "ROLLBACK; INSERT", "PREPARE TRANSACTION 'a'"] { #expect(pgNamed(text, pgSaysMaybe(pgInside(pgChanges(text)[0]).0))) }
+func pgALostAnswerInATransactionDependsOnWhoEndsIt() {
+    for text in ["INSERT", pgNames, "COMMIT"] {
+        for ask in pgChanges(text).appending(pgEach(text)) {
+            #expect(pgNamed(ask.name, pgSaysNothing(pgInside(ask, block: true))))
+            #expect(pgNamed(ask.name, pgSaysMaybe(pgInside(ask, block: false))))
+        }
+    }
     let commit = PgAsk(name: "commit", isSimple: true, run: { db in db.commitTransaction() })
-    #expect(pgSaysMaybe(pgInside(commit).0))
+    #expect(pgSaysMaybe(pgInside(commit, block: false)))
+    // This releases a savepoint.
+    #expect(pgSaysNothing(pgInside(commit, block: true)))
+    // The server hung up before it read the COMMIT.
+    let idle = writeFramed(69, "SFATAL\0VFATAL\0C25P03\0Midle\0\0".utf8.toArray())
+    #expect(pgInside(commit, block: false, idle) == .err(.connection("idle (SQLSTATE 25P03)")))
+    // Only the code counts, not the text of the message.
+    let quotes = writeFramed(69, "SFATAL\0VFATAL\0C57P01\0Mnot SQLSTATE 57P05\0\0".utf8.toArray())
+    #expect(pgSaysMaybe(pgInside(commit, block: false, quotes)))
+}
+
+/// The connection is gone before COMMIT, so the server never has the whole request.
+@Test
+func pgACommitThatIsNotSentStoresNothing() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    par let isRead = { () -> Bool in
+        let request = readBackendMessage(server)
+        pgSendCmdComplete(server, "BEGIN")
+        pgSendReady(server, status: 84)
+        return request.isOk
+    }()
+    let result = sql.withTransaction(db) { _ in
+        server.close()
+        return .ok(1)
+    }
+    #expect(match result { case let .err(.connection(why)) => why.hasPrefix("COMMIT failed: "); case _ => false })
+    #expect(isRead)
 }
 
 /// The server refused it, or never read it.

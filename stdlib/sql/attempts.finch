@@ -19,7 +19,7 @@ import time
 ///
 /// There are at most `attempts` runs in all, and a value below 1 counts as 1. A short random
 /// pause comes before each repeat. No other error leads to one. After `.lockTimeout` somebody
-/// may still have the lock, and after `.connection` the work can be stored already.
+/// may still have the lock, and after `.mayBeStored` the work can be stored already.
 ///
 /// The transaction is always the outermost, because a database can only repeat all of it.
 /// Inside another one this returns `.transaction` and does not run `body`.

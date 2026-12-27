@@ -16,11 +16,14 @@ func myChanges(_ text: String) -> [MyAsk] {
     ]
 }
 
+// Names decide nothing.
+let myNames: String = "INSERT INTO commit_log (commit_hash, end_day, rollback_note) VALUES (1, 2, 3)"
+
 func myReading() -> MyAsk { MyAsk(name: "query", isPrepared: false, run: { db in db.query("SELECT", params: []).map { _ in () } }) }
 
 // Asks a server that answers the statement with these bytes and hangs up. It has prepared the
 // statement before, if there is something to prepare.
-func myHangsUpAfter(_ reply: [UInt8], status: Int = myIdle, _ ask: MyAsk) -> (Result<Void, sql.SqlError>, Bool) {
+func myHangsUpAfter(_ reply: [UInt8], status: Int = myIdle, block: Bool = false, _ ask: MyAsk) -> (Result<Void, sql.SqlError>, Bool) {
     let (client, server) = connections.WireStream.memoryPair()
     par let commands = { () -> Int in
         let count = myPeer(server, if ask.isPrepared { [myPrepared(), reply] } else { [reply] }).count
@@ -29,23 +32,23 @@ func myHangsUpAfter(_ reply: [UInt8], status: Int = myIdle, _ ask: MyAsk) -> (Re
     }()
     let db = sharedMyConn(client)
     db.wire.state.keep(status)
-    let result = (ask.run(db), db.isClosed())
+    let result = (ask.run(db.over(db.link, depth: if block { 1 } else { 0 })), db.isClosed())
     db.close()
     #expect(commands == if ask.isPrepared { 2 } else { 1 })
     return result
 }
 
 func mySaysMaybe(_ result: Result<Void, sql.SqlError>) -> Bool {
-    if case let .err(.connection(text)) = result {
-        text.hasSuffix("; the work may or may not be stored")
+    if case .err(.mayBeStored(_)) = result {
+        true
     } else {
         false
     }
 }
 
 func mySaysNothing(_ result: Result<Void, sql.SqlError>) -> Bool {
-    if case let .err(.connection(text)) = result {
-        !text.contains("stored")
+    if case .err(.connection(_)) = result {
+        true
     } else {
         false
     }
@@ -82,21 +85,39 @@ func myAWriteWithARowThatCannotBeReadIsStored() {
 func myALostAnswerLeavesOpenWhetherTheWriteIsStored() {
     let row = myPacket(3, [0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
     for (reply, isPrepared) in [(myOk(myIdle), false), (myOk(myIdle), true), (myJoined([myHead(), row, myEnd(myIdle)]), true)] {
-        let asks = myChanges("INSERT").filter { ask in ask.isPrepared == isPrepared }
+        let asks = myChanges(myNames).filter { ask in ask.isPrepared == isPrepared }
         for cut in 0..<reply.count {
             let part = reply.prefix(cut)
             for ask in asks {
                 let (got, isClosed) = myHangsUpAfter(part, ask)
                 #expect(myIsRight(f"{ask.name} at {cut}: {got!r}", mySaysMaybe(got) && isClosed))
-                // Such a transaction ends with its connection.
-                for status in [myOpen, 0] { #expect(mySaysNothing(myHangsUpAfter(part, status: status, ask).0)) }
+                // Only the end of a block commits. In a transaction that the program began itself,
+                // the driver does not know which statement ends it.
+                #expect(mySaysNothing(myHangsUpAfter(part, status: myOpen, block: true, ask).0))
+                for status in [myOpen, 0] { #expect(mySaysMaybe(myHangsUpAfter(part, status: status, ask).0)) }
             }
             if !isPrepared { #expect(mySaysNothing(myHangsUpAfter(part, myReading()).0)) }
         }
         for ask in asks { #expect(myHangsUpAfter(reply, ask).0 == .ok(())) }
     }
-    let commits = [myChanges("commit")[0], myChanges("/* a */ COMMIT")[0], MyAsk(name: "commit", isPrepared: false, run: { db in db.commitTransaction() })]
-    for ask in commits { #expect(mySaysMaybe(myHangsUpAfter([], status: myOpen, ask).0)) }
+    let commit = MyAsk(name: "commit", isPrepared: false, run: { db in db.commitTransaction() })
+    #expect(mySaysMaybe(myHangsUpAfter([], status: myOpen, commit).0))
+    // This releases a savepoint.
+    #expect(mySaysNothing(myHangsUpAfter([], status: myOpen, block: true, commit).0))
+}
+
+/// The connection is gone before COMMIT, so the server never has the whole request.
+@Test
+func myACommitThatIsNotSentStoresNothing() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    par let commands = myPeer(server, [myOk(myOpen)]).count
+    let result = sql.withTransaction(db) { _ in
+        server.close()
+        return .ok(1)
+    }
+    #expect(match result { case let .err(.connection(why)) => why.hasPrefix("COMMIT failed: "); case _ => false })
+    #expect(commands == 1)
 }
 
 /// A server may not send a second result, because the driver never offers to read one. The first
@@ -104,8 +125,8 @@ func myALostAnswerLeavesOpenWhetherTheWriteIsStored() {
 @Test
 func myASecondResultLeavesOpenWhetherTheWriteIsStored() {
     let (got, isClosed) = myHangsUpAfter(myOk(myIdle + 8), myChanges("CALL two()")[0])
-    let want = "protocol error: mysql server announced a second result, which this driver did not ask for; the work may or may not be stored"
-    #expect(got == .err(.connection(want)) && isClosed)
+    let want = "protocol error: mysql server announced a second result, which this driver did not ask for"
+    #expect(got == .err(.mayBeStored(want)) && isClosed)
 }
 
 /// The server refused it, or never read it.

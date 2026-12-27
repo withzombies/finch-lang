@@ -21,7 +21,7 @@ func onlyAConflictRunsTheBlockAgain() {
         let once = MockSqlDb.create()
         #expect(updates(once, [.some(conflict), nil], attempts: attempts) == .err(conflict) && runs(once) == 1)
     }
-    for other in [SqlError.lockTimeout("wait"), .connection("gone"), .transaction("over"), .busy("full"), .server("no")] {
+    for other in [SqlError.lockTimeout("wait"), .connection("gone"), .mayBeStored("gone"), .transaction("over"), .busy("full"), .server("no")] {
         let once = MockSqlDb.create()
         #expect(updates(once, [.some(other), nil], attempts: 5) == .err(other) && runs(once) == 1)
     }

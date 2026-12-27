@@ -100,7 +100,7 @@ impl PostgresWire {
                         total += parseCommandCompleteRows(text)
                         answered = true
                     }
-                    case 69 => { if failure.isNone { failure = .some(parseErrorResponse(payload)) } }
+                    case 69 => { if failure.isNone { failure = .some(self.refusal(payload)) } }
                     case 71 | 72 => {
                         let refusal = self.refuseCopy(tag, extended: true)?
                         if failure.isNone { failure = .some(refusal) }

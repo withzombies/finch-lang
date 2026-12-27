@@ -283,8 +283,6 @@ func cancelledTransactionsStoreAllOrNothingInMemory() {
 // nothing about its end, and it reads like that of a lost COMMIT.
 @Test
 func aWriteWithAnUnknownEndSaysSo() {
-    let want: sql.SqlError = .connection("disk I/O error; the work may or may not be stored")
-    #expect(classifySqliteError(248, "disk I/O error") == want && want == sql.mayBeStored("disk I/O error"))
-    #expect(sql.mayBeStored("disk I/O error; the work may or may not be stored") == want)
+    #expect(classifySqliteError(248, "disk I/O error") == .mayBeStored("disk I/O error"))
     #expect(classifySqliteError(10, "disk I/O error") == .server("disk I/O error (SQLite error 10)"))
 }

@@ -188,7 +188,9 @@ func violationSort(_ code: String) -> sql.ViolationSort {
     }
 }
 
-func parseErrorResponse(_ body: [UInt8]) -> sql.SqlError {
+func parseErrorResponse(_ body: [UInt8]) -> sql.SqlError { pgErrorOf(pgErrorFields(body)) }
+
+func pgErrorFields(_ body: [UInt8]) -> [UInt8: String] {
     var fields: [UInt8: String] = [:]
     var i = 0
     while i < body.count {
@@ -207,6 +209,10 @@ func parseErrorResponse(_ body: [UInt8]) -> sql.SqlError {
             }
         }
     }
+    return fields
+}
+
+func pgErrorOf(_ fields: [UInt8: String]) -> sql.SqlError {
     let message = fields[77] ?? "" // 'M'
     let text = if message.isEmpty { "postgres server error" } else { strings.escapeControls(message) }
     let severity = fields[86] ?? "" // 'V' is never translated, unlike 'S'.

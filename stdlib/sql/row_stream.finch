@@ -276,23 +276,16 @@ pub func onlyReads() -> SqlError {
     .transaction("query and withRows only read. Use execute or executeReturning for a statement that writes")
 }
 
-/// The error of a write or a commit whose answer is lost, so that nobody knows whether the
-/// database has stored it. Look at the database before you repeat the work.
-pub func mayBeStored(_ text: String) -> SqlError {
-    let unknown = "; the work may or may not be stored"
-    return .connection(if text.hasSuffix(unknown) { text } else { text + unknown })
-}
-
 /// The error of a request that the server received whole, if `error` is why its answer is lost.
 /// For an error that leaves the connection usable this is `error`, because the server answered.
 ///
-/// A driver calls this for `SqlExecutor.execute` and its relatives, but not if the request could
-/// not be sent, and not in a transaction, which ends with its connection.
+/// A driver calls this for a commit, and for `SqlExecutor.execute` and its relatives. It does not
+/// if the request could not be sent, or if a block of `withTransaction` has yet to commit.
 pub func mayBeStored(after error: SqlError) -> SqlError {
     match error {
-        case let .connection(text) => mayBeStored(text)
-        case let .protocolError(text) => mayBeStored(f"protocol error: {text}")
-        case .closed => mayBeStored("the connection was closed")
+        case let .connection(text) => .mayBeStored(text)
+        case let .protocolError(text) => .mayBeStored(f"protocol error: {text}")
+        case .closed => .mayBeStored("the connection was closed")
         case _ => error
     }
 }

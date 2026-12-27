@@ -58,7 +58,7 @@ pub trait SqlExecutor: SqlReader {
     /// Runs a statement that does not return rows.
     ///
     /// Outside a transaction an error of this function, `executeReturning` and `executeEach` says
-    /// whether the work is stored. After `.stored` it is, after `mayBeStored` nobody knows, and
+    /// whether the work is stored. After `.stored` it is, after `.mayBeStored` nobody knows, and
     /// after any other error it is not.
     func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError>
     /// Runs a statement that has no parameters and does not return rows.
@@ -241,11 +241,10 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
 // Says which statement failed, and keeps the case of the cause.
 func failed(_ what: String, _ error: SqlError) -> SqlError {
     let named = { (text: String) -> String in f"{what} failed: {text}" }
-    // The answer is lost, and with it whether the database has stored the work.
-    let lost = { (error: SqlError) -> SqlError in if what == "COMMIT" { mayBeStored(after: error) } else { error } }
     return match error {
-        case let .connection(text) => lost(.connection(named(text)))
-        case let .protocolError(text) => lost(.connection(named(f"protocol error: {text}")))
+        case let .connection(text) => .connection(named(text))
+        case let .protocolError(text) => .connection(named(f"protocol error: {text}"))
+        case let .mayBeStored(text) => .mayBeStored(named(text))
         case let .transaction(text) => .transaction(named(text))
         case let .tryAgain(text) => .tryAgain(named(text))
         case let .lockTimeout(text) => .lockTimeout(named(text))
@@ -271,7 +270,8 @@ impl connections.ConnectionError for SqlError {
 
 /// Failure categories reported by every SQL driver.
 pub enum SqlError: Equatable, Debug {
-    /// The connection could not be established or broke mid-request.
+    /// The connection could not be established, or it broke. A write that returns this is not
+    /// stored.
     case connection(String)
     /// The server rejected the supplied credentials.
     case auth(String)
@@ -306,6 +306,9 @@ pub enum SqlError: Equatable, Debug {
     /// could not be read, and the text says why. Do not repeat it. A call that only reads, such as
     /// `query`, returns `.decode` or `.protocolError` instead.
     case stored(String)
+    /// The database has received a write or a commit, but its answer is lost. Nobody knows whether
+    /// the work is stored. Look at the database before you repeat it. The text says what broke.
+    case mayBeStored(String)
     /// Every connection of the pool stayed in use for the whole wait, and the text says
     /// what each of them is used for. Or the block around the call still reads rows from
     /// this connection. Nothing was sent.
@@ -318,6 +321,7 @@ pub enum SqlError: Equatable, Debug {
 pub func isConnectionBroken(_ error: SqlError) -> Bool {
     match error {
         case .connection(_) => true
+        case .mayBeStored(_) => true
         case .protocolError(_) => true
         case .closed => true
         case _ => false
@@ -352,6 +356,7 @@ impl Display for SqlError {
             case let .protocolError(msg) => f"protocol error: {msg}"
             case let .decode(msg) => f"decode error: {msg}"
             case let .stored(msg) => f"the work is stored, but its rows could not be read: {msg}"
+            case let .mayBeStored(msg) => f"the work may or may not be stored: {msg}"
             case let .busy(msg) => f"connection is busy: {msg}"
             case .closed => "connection closed"
         }
