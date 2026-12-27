@@ -221,3 +221,19 @@ func relativeLinksRoundTripWithDirectoriesAndEmptySegments() {
     #expect(relativePath(from: "/docs/v1/page", to: "/docs/index/") == "../index/")
     #expect(relativePath(from: "docs/index.html", to: "docs/images/") == "images/")
 }
+
+@Test
+func relativeLinksLeadToTheTargetFromPathsWithDots() {
+    let pieces = ["", "a", "b", ".", "..", "c:d"]
+    let short = pieces.flatMap { one in pieces.map { two in f"/{one}/{two}" } }
+    let paths = short.appending(contentsOf: short.map { path in path + "/.." }).appending(contentsOf: ["/a/b/../c", "/a/./b/.", "//../a"])
+    for source in paths {
+        let base = #require(parse("https://example.com" + source))
+        for target in paths {
+            let link = relativePath(from: source, to: target)
+            #expect(base.resolve(link).map { u in u.path } == .ok(normalizePath(target)))
+        }
+    }
+    // The directory of a page is where its path stops, before any dots count.
+    #expect(relativePath(from: "/a/b/..", to: "/a/c") == "../c")
+}

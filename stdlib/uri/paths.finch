@@ -66,7 +66,10 @@ pub func fileExtension(_ path: String) -> String? {
 /// Compute a link from the source file's directory to a target path.
 /// A trailing slash marks a directory, including an empty final segment.
 pub func relativePath(from fromFile: String, to toFile: String) -> String {
-    let source = pathSegments(fromFile).removingLast()
+    // A resolver takes the file name away before it looks at any dots. So the
+    // directory of /a/b/.. is /a/b/, although the path leads to /a/.
+    let directory = fromFile.lastByteOffset(of: "/").andThen { at in fromFile.slice(utf8: 0..<at + 1) } ?? ""
+    let source = pathSegments(directory).removingLast()
     let target = pathSegments(toFile)
     // Only directories can be shared. In /a/b -> /a, the target is the
     // file "a", so the link is "../a". In /a/b -> /a/, it is ".".
