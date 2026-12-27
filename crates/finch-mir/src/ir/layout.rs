@@ -2,6 +2,7 @@
 //! on [`MirModule`](crate::ir::MirModule).
 
 use finch_abi::TypeFlags;
+use finch_abi::prelude_cases::PreludeEnum;
 use finch_diagnostics::Span;
 
 use crate::ir::types::{
@@ -118,25 +119,25 @@ impl EnumVariantDef {
     }
 }
 
-/// The tags of the cases of the enums that the compiler itself reads and
-/// writes. They follow the order of the declarations in the prelude.
+/// The tags of the cases of `Optional` and `Result`. They follow the order
+/// of the declarations in the prelude. `finch_abi::prelude_cases` has the
+/// cases of the other enums that the compiler itself reads and writes.
 pub const OPT_NONE_TAG: u32 = 0;
 pub const OPT_SOME_TAG: u32 = 1;
 pub const RES_OK_TAG: u32 = 0;
 pub const RES_ERR_TAG: u32 = 1;
-pub const ORDER_LESS_TAG: u32 = 0;
-pub const ORDER_EQUAL_TAG: u32 = 1;
-pub const ORDER_GREATER_TAG: u32 = 2;
 
-/// Whether an enum is the `Optional` or the `Result` of the prelude. Lowering
-/// records it by the identity of the declaration, so that a later stage does
-/// not judge by the names or the number of the cases.
+/// Which enum of the prelude an enum is, if a later stage has to know.
+/// Lowering records it by the identity of the declaration, so that a later
+/// stage does not judge by the names or the number of the cases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EnumShape {
     /// `.none` with [`OPT_NONE_TAG`] and `.some(T)` with [`OPT_SOME_TAG`].
     Optional,
     /// `.ok(T)` with [`RES_OK_TAG`] and `.err(E)` with [`RES_ERR_TAG`].
     Result,
+    /// An enum whose cases and tags `finch_abi::prelude_cases` lists.
+    Prelude(PreludeEnum),
     /// Any other enum.
     #[default]
     Other,

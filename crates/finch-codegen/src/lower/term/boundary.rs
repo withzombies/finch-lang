@@ -5,6 +5,7 @@
 
 use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::{FunctionBuilder, Switch};
+use finch_abi::prelude_cases::{CancellationErrorCase, PreludeCase, TimeoutErrorCase};
 use finch_abi::tbb::with_cancellation_status::{
     ANCESTOR_INTERRUPTED, CANCELLED_BY_HANDLE as LOCAL_INTERRUPTION, COMPLETED,
 };
@@ -13,7 +14,7 @@ use finch_abi::{
     symbols,
 };
 use finch_diagnostics::Span;
-use finch_mir::{ClosureAbi, MirType, RES_ERR_TAG, RES_OK_TAG};
+use finch_mir::{ClosureAbi, EnumShape, MirType, RES_ERR_TAG, RES_OK_TAG};
 
 use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr, stack_outcome};
 use crate::abi::outcome_layout;
@@ -23,34 +24,39 @@ use crate::lower::emit::{load, load_ptr, store, store_const};
 use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
 use crate::lower::stmt::RELEASE;
 
-/// Resolve a case of the error of a boundary by its name in the semantic enum
-/// and its offsets from the concrete layout. A missing or malformed case
-/// cannot safely be written by codegen.
-fn case<const N: usize>(
+/// Resolve a case of a prelude enum: its tag from the table, and its offsets
+/// from the concrete layout. The enum has to be the one that declares the
+/// case, by the identity that lowering recorded. Codegen cannot safely write
+/// a case of another enum, or a malformed one.
+pub(super) fn case<C: PreludeCase, const N: usize>(
     fl: &mut FuncLowering<'_, '_, '_>,
     ty: &MirType,
-    name: &str,
+    case: C,
     span: Span,
 ) -> Result<(u32, [FieldLayout; N]), CodegenError> {
     let mut find = || {
         let MirType::Enum(id) = ty else {
             return None;
         };
-        let cases = &fl.cg.mir.enum_def(*id)?.variants;
-        let tag = cases.iter().find(|case| case.name == name)?.tag;
+        if fl.cg.mir.enum_def(*id)?.shape != EnumShape::Prelude(C::OWNER) {
+            return None;
+        }
         let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
         let fields: &[FieldLayout; N] = layout
-            .variant_by_tag(tag)?
+            .variant_by_tag(case.tag())?
             .fields
             .as_slice()
             .try_into()
             .ok()?;
-        Some((tag, fields.clone()))
+        Some((case.tag(), fields.clone()))
     };
     let found = find();
     found.ok_or_else(|| {
-        let message = format!("expected case .{name} with {N} fields in task boundary {ty:?}");
-        fl.invalid(message, span)
+        let (owner, name) = (C::OWNER.name(), case.name());
+        fl.invalid(
+            format!("expected case {owner}.{name} with {N} fields in {ty:?}"),
+            span,
+        )
     })
 }
 
@@ -172,7 +178,6 @@ pub(super) fn lower(
         return Err(invalid(fl));
     }
     let timeout = name == symbols::RT_SCOPE_WITH_TIMEOUT;
-    let local_case = if timeout { "expired" } else { "cancelled" };
     let ResultLayout {
         ok: success,
         err: failure,
@@ -183,8 +188,17 @@ pub(super) fn lower(
         err: wrapper,
         ..
     } = result(fl, &call.ty, span)?;
-    let (local, []) = case(fl, &wrapper.ty, local_case, span)?;
-    let (operation, [error]) = case(fl, &wrapper.ty, "operation", span)?;
+    let ty = &wrapper.ty;
+    let ((local, []), (operation, [error])) = if timeout {
+        let expired = case(fl, ty, TimeoutErrorCase::Expired, span)?;
+        (expired, case(fl, ty, TimeoutErrorCase::Operation, span)?)
+    } else {
+        let cancelled = case(fl, ty, CancellationErrorCase::Cancelled, span)?;
+        (
+            cancelled,
+            case(fl, ty, CancellationErrorCase::Operation, span)?,
+        )
+    };
     if value.ty != success.ty || failure.ty != error.ty {
         return Err(invalid(fl));
     }

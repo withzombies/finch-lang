@@ -2,6 +2,10 @@
 //! program that never imports a module, so its wording lives here and not in
 //! a library file.
 
+use finch_abi::prelude_cases::{
+    CancellationErrorCase, DecodeErrorCase, EncodeErrorCase, IOErrorCase, PreludeCase,
+    SendErrorCase, ServiceErrorCase, StartupErrorCase, TimeoutErrorCase,
+};
 use finch_diagnostics::Span;
 use finch_sema::{Ty, WellKnown};
 
@@ -19,35 +23,54 @@ enum Text {
     Quoted(&'static str),
 }
 
-fn case_text(error: WellKnown, case: &str) -> Option<Text> {
+/// The text of the case with this tag. Each enum has one match over all of
+/// its cases, so a new case needs its text before the compiler builds.
+fn case_text(error: WellKnown, tag: u32) -> Option<Text> {
     use Text::{Fixed, Quoted, Then};
-    Some(match (error, case) {
-        (WellKnown::IOError, "closed") => Fixed("stream closed"),
-        (WellKnown::IOError, "unsupported") => Fixed("unsupported I/O operation"),
-        (WellKnown::IOError, "limitExceeded") => Fixed("byte limit exceeded"),
-        (WellKnown::IOError, "notFound") => Fixed("not found"),
-        (WellKnown::IOError, "other") => Then(""),
-        (WellKnown::EncodeError, "failed") => Then("encoding failed: "),
-        (WellKnown::EncodeError, "ambiguousNull") => {
-            Fixed("nested optional has no unambiguous encoded form")
-        }
-        (WellKnown::EncodeError, "unsupportedName") => Quoted("unsupported name "),
-        (WellKnown::DecodeError, "missingKey") => Quoted("missing key "),
-        (WellKnown::DecodeError, "unknownKey") => Quoted("unknown key "),
-        (WellKnown::DecodeError, "duplicateKey") => Quoted("duplicate key "),
-        (WellKnown::DecodeError, "invalidValue") => Then("invalid value: "),
-        (WellKnown::SendError, "closed") => Fixed("receiver is closed"),
-        (WellKnown::SendError, "full") => Fixed("buffer is full"),
-        (WellKnown::ServiceError, "unavailable") => Fixed("service is not running"),
-        (WellKnown::ServiceError, "closed") => Fixed("service is closed"),
-        (WellKnown::ServiceError, "outcomeUnknown") => {
-            Fixed("service stopped before it replied, so the request may have run")
-        }
-        (WellKnown::StartupError, "service") => Then("service did not start: "),
-        (WellKnown::StartupError, "initialization") => Then("service initialization failed: "),
-        (WellKnown::TimeoutError, "expired") => Fixed("timed out"),
-        (WellKnown::CancellationError, "cancelled") => Fixed("cancelled"),
-        (WellKnown::TimeoutError | WellKnown::CancellationError, "operation") => Then(""),
+    Some(match error {
+        WellKnown::IOError => match IOErrorCase::from_tag(tag)? {
+            IOErrorCase::Closed => Fixed("stream closed"),
+            IOErrorCase::Unsupported => Fixed("unsupported I/O operation"),
+            IOErrorCase::NotFound => Fixed("not found"),
+            IOErrorCase::Other => Then(""),
+            IOErrorCase::LimitExceeded => Fixed("byte limit exceeded"),
+        },
+        WellKnown::EncodeError => match EncodeErrorCase::from_tag(tag)? {
+            EncodeErrorCase::Failed => Then("encoding failed: "),
+            EncodeErrorCase::AmbiguousNull => {
+                Fixed("nested optional has no unambiguous encoded form")
+            }
+            EncodeErrorCase::UnsupportedName => Quoted("unsupported name "),
+        },
+        WellKnown::DecodeError => match DecodeErrorCase::from_tag(tag)? {
+            DecodeErrorCase::MissingKey => Quoted("missing key "),
+            DecodeErrorCase::UnknownKey => Quoted("unknown key "),
+            DecodeErrorCase::DuplicateKey => Quoted("duplicate key "),
+            DecodeErrorCase::InvalidValue => Then("invalid value: "),
+        },
+        WellKnown::SendError => match SendErrorCase::from_tag(tag)? {
+            SendErrorCase::Closed => Fixed("receiver is closed"),
+            SendErrorCase::Full => Fixed("buffer is full"),
+        },
+        WellKnown::ServiceError => match ServiceErrorCase::from_tag(tag)? {
+            ServiceErrorCase::Unavailable => Fixed("service is not running"),
+            ServiceErrorCase::Closed => Fixed("service is closed"),
+            ServiceErrorCase::OutcomeUnknown => {
+                Fixed("service stopped before it replied, so the request may have run")
+            }
+        },
+        WellKnown::StartupError => match StartupErrorCase::from_tag(tag)? {
+            StartupErrorCase::Service => Then("service did not start: "),
+            StartupErrorCase::Initialization => Then("service initialization failed: "),
+        },
+        WellKnown::TimeoutError => match TimeoutErrorCase::from_tag(tag)? {
+            TimeoutErrorCase::Expired => Fixed("timed out"),
+            TimeoutErrorCase::Operation => Then(""),
+        },
+        WellKnown::CancellationError => match CancellationErrorCase::from_tag(tag)? {
+            CancellationErrorCase::Cancelled => Fixed("cancelled"),
+            CancellationErrorCase::Operation => Then(""),
+        },
         _ => return None,
     })
 }
@@ -61,7 +84,7 @@ impl LowerCtx<'_> {
         let out = b.new_local(MirType::String, true, Some("text".into()), span);
         for arm in self.case_arms(b, ty, tag, span) {
             b.switch_to_block(arm.block);
-            let Some(text) = error.and_then(|error| case_text(error, &arm.case.name)) else {
+            let Some(text) = error.and_then(|error| case_text(error, arm.case.tag)) else {
                 self.emit_internal_error("missing text for a prelude error case", span);
                 continue;
             };

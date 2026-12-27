@@ -2,6 +2,7 @@
 //! The runtime also accepts an unsigned word, so JSON can preserve every
 //! `UInt64` without converting through a floating-point number.
 
+use finch_abi::prelude_cases::{DecodeErrorCase, EncodeErrorCase};
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{IntKind, Ty, WellKnown};
@@ -52,13 +53,8 @@ impl LowerCtx<'_> {
         b.ret(span);
         if let Some(bad) = failure {
             b.switch_to_block(bad);
-            self.codec_error(
-                b,
-                WellKnown::EncodeError,
-                "failed",
-                Operand::const_str("integer outside Int range"),
-                span,
-            );
+            let detail = Operand::const_str("integer outside Int range");
+            self.codec_error(b, EncodeErrorCase::Failed, detail, span);
         }
     }
 
@@ -106,13 +102,8 @@ impl LowerCtx<'_> {
         b.return_variant(result, RES_OK_TAG, vec![value], span);
         if let Some(bad) = failure {
             b.switch_to_block(bad);
-            self.codec_error(
-                b,
-                WellKnown::DecodeError,
-                "invalidValue",
-                Operand::const_str(kind.as_str()),
-                span,
-            );
+            let detail = Operand::const_str(kind.as_str());
+            self.codec_error(b, DecodeErrorCase::InvalidValue, detail, span);
         }
     }
 }

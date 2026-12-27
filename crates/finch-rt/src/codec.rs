@@ -106,7 +106,7 @@ pub unsafe extern "C" fn rt_codec_json_quote(s: *const BufferHeader) -> *mut Buf
 // ---------------------------------------------------------------------------
 
 const ENC_OK: i32 = CHECKED_CALL_OK;
-const ENC_ERR_FAILED: i32 = 0;
+const ENC_ERR_FAILED: i32 = finch_abi::status::CODEC_ENCODE_FAILED;
 
 /// Mutable runtime encoder backing `Json.encode`.
 pub struct RtCodecEncoder {
@@ -516,12 +516,12 @@ pub unsafe extern "C" fn rt_codec_enc_free(enc: *mut RtCodecEncoder) {
 // ---------------------------------------------------------------------------
 
 const PARSE_OK: i32 = CHECKED_CALL_OK;
-const PARSE_ERR_SYNTAX: i32 = 0;
+const PARSE_ERR_SYNTAX: i32 = finch_abi::status::CODEC_PARSE_SYNTAX;
 const PARSE_ERR_DUPLICATE_KEY: i32 = CODEC_PARSE_DUPLICATE_KEY;
 
 const DEC_OK: i32 = CHECKED_CALL_OK;
-const DEC_ERR_UNKNOWN_KEY: i32 = 1;
-const DEC_ERR_INVALID_VALUE: i32 = 3;
+const DEC_ERR_UNKNOWN_KEY: i32 = finch_abi::status::CODEC_DECODE_UNKNOWN_KEY;
+const DEC_ERR_INVALID_VALUE: i32 = finch_abi::status::CODEC_DECODE_INVALID_VALUE;
 
 // The standard hash tables and equality checks stay intact. In bounded
 // proofs, seed the hasher deterministically instead of asking the OS.

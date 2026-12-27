@@ -10,6 +10,10 @@
 
 use core::mem::{align_of, offset_of, size_of};
 
+use crate::prelude_cases::{
+    DecodeErrorCase, EncodeErrorCase, IOErrorCase, JsonErrorCase, NormalizationFormCase,
+};
+
 /// Keep cached metadata and the native entry symbol on one ABI version.
 /// `export_name` needs a string literal, so expand the version at both sites.
 #[macro_export]
@@ -43,6 +47,36 @@ pub const CHECKED_CALL_CANCELLED: i32 = -2;
 
 /// Return code of `rt_codec_parse_json` when an object repeats a key.
 pub const CODEC_PARSE_DUPLICATE_KEY: i32 = 3;
+
+/// Return code of `rt_codec_parse_json` for a text that is not JSON.
+pub const CODEC_PARSE_SYNTAX: i32 = code(JsonErrorCase::InvalidSyntax.tag());
+
+/// Return code of an encoder call (`rt_codec_enc_*`) that failed.
+pub const CODEC_ENCODE_FAILED: i32 = code(EncodeErrorCase::Failed.tag());
+
+/// Return codes of a decoder call (`rt_codec_dec_*`) that failed.
+pub const CODEC_DECODE_UNKNOWN_KEY: i32 = code(DecodeErrorCase::UnknownKey.tag());
+pub const CODEC_DECODE_INVALID_VALUE: i32 = code(DecodeErrorCase::InvalidValue.tag());
+
+/// Return codes of a checked I/O call (`rt_finch_*`) that failed. Generated
+/// code stores the code as the tag of the `IOError`.
+pub const IO_ERROR_CLOSED: i32 = code(IOErrorCase::Closed.tag());
+pub const IO_ERROR_UNSUPPORTED: i32 = code(IOErrorCase::Unsupported.tag());
+pub const IO_ERROR_NOT_FOUND: i32 = code(IOErrorCase::NotFound.tag());
+pub const IO_ERROR_OTHER: i32 = code(IOErrorCase::Other.tag());
+pub const IO_ERROR_LIMIT_EXCEEDED: i32 = code(IOErrorCase::LimitExceeded.tag());
+
+/// The form that `rt_string_normalize` receives: the tag of the
+/// `NormalizationForm`.
+pub const NORMALIZATION_NFC: u8 = NormalizationFormCase::Nfc.tag() as u8;
+pub const NORMALIZATION_NFD: u8 = NormalizationFormCase::Nfd.tag() as u8;
+pub const NORMALIZATION_NFKC: u8 = NormalizationFormCase::Nfkc.tag() as u8;
+pub const NORMALIZATION_NFKD: u8 = NormalizationFormCase::Nfkd.tag() as u8;
+
+/// The tag of an error case as the status of a checked call.
+const fn code(tag: u32) -> i32 {
+    tag as i32
+}
 
 /// Maximum payload size (in bytes) returned directly in registers alongside
 /// `CallStatus` before spilling to a heap/caller outcome record.

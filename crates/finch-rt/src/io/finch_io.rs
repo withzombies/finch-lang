@@ -60,11 +60,11 @@ fn with_reader<T>(
 
 pub(crate) const STATUS_OK: i32 = finch_abi::CHECKED_CALL_OK;
 pub(crate) const STATUS_CANCEL: i32 = finch_abi::CHECKED_CALL_CANCELLED;
-pub(crate) const IOERR_CLOSED: i32 = 0;
-pub(crate) const IOERR_UNSUPPORTED: i32 = 1;
-pub(crate) const IOERR_NOT_FOUND: i32 = 2;
-pub(crate) const IOERR_OTHER: i32 = 3;
-pub(crate) const IOERR_LIMIT_EXCEEDED: i32 = 4;
+pub(crate) use finch_abi::status::{
+    IO_ERROR_CLOSED as IOERR_CLOSED, IO_ERROR_LIMIT_EXCEEDED as IOERR_LIMIT_EXCEEDED,
+    IO_ERROR_NOT_FOUND as IOERR_NOT_FOUND, IO_ERROR_OTHER as IOERR_OTHER,
+    IO_ERROR_UNSUPPORTED as IOERR_UNSUPPORTED,
+};
 
 /// Status code returned by the Finch I/O entry points.
 pub(crate) const fn io_error_status_code(err: IoError) -> i32 {

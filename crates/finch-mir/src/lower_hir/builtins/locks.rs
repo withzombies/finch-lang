@@ -1,5 +1,6 @@
 //! Work that runs while the task holds a mutex or a permit.
 
+use finch_abi::prelude_cases::PermitAttemptCase;
 use finch_abi::symbols::*;
 use finch_diagnostics::Span;
 use finch_sema::{CallTarget, HirExpr, HirExprKind, HirParam, Ty, WellKnown};
@@ -461,8 +462,8 @@ impl FnLowerer<'_, '_> {
             self.emit_internal_error("expected an enum for the outcome", span);
             return None;
         };
-        let yes = self.ctx.required_tag(id, "granted", span)?;
-        let no = self.ctx.required_tag(id, "busy", span)?;
+        let (yes, no) = (PermitAttemptCase::Granted, PermitAttemptCase::Busy);
+        let (yes, no) = (yes.tag(), no.tag());
         let out = self.b.new_temp(ty, None, span);
         let blocks = self.b.fork(granted, span);
         let outcome = |tag| Rvalue::variant(id, tag, Vec::new());

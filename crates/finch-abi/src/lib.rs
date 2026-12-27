@@ -26,6 +26,7 @@ pub mod header;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;
 pub mod packed;
+pub mod prelude_cases;
 pub mod shim_desc;
 pub mod status;
 pub mod symbols;

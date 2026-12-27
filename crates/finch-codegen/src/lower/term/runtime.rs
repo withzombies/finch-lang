@@ -8,11 +8,12 @@ use std::mem::offset_of;
 use cranelift_codegen::ir::{BlockArg, InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::BufferHeader;
+use finch_abi::prelude_cases::PreludeEnum;
 use finch_abi::status::{CHECKED_CALL_CANCELLED, CHECKED_CALL_OK, CODEC_PARSE_DUPLICATE_KEY};
 use finch_abi::symbols::*;
 use finch_mir::{
-    FuncId, MirConst, MirModule, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand, RES_ERR_TAG,
-    RES_OK_TAG,
+    EnumDef, EnumShape, FuncId, MirConst, MirModule, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand,
+    RES_ERR_TAG, RES_OK_TAG,
 };
 
 use super::{Call, boundary, callbacks, dispatch_status, service, tasks, unless_cancelled};
@@ -106,7 +107,16 @@ pub(crate) enum Reply {
     /// It returns how the call ended and writes whether there is an item.
     Next,
     /// It returns -1 for `.ok` or the case of an error.
-    Checked(Failure),
+    Checked(Failure, Width),
+}
+
+/// How much the runtime writes for `.ok` of a checked call.
+#[derive(Clone, Copy)]
+pub(crate) enum Width {
+    /// One word at most.
+    One,
+    /// Two words. Only datagrams have them, for their bytes and their senders.
+    Two,
 }
 
 /// How the code of a failure becomes a case of the error enum.
@@ -115,8 +125,37 @@ pub(crate) enum Failure {
     /// The code is the tag. -2 stands for cancellation.
     Io,
     Tag,
+    /// The case for an unknown key, or for a repeated key or bad syntax, of
+    /// the `JsonError` or `DecodeError` that the call returns.
     UnknownKey,
     Syntax,
+}
+
+/// The tags that a failure of the JSON parser or of the check for unknown
+/// keys selects. Bad syntax is an invalid value where there is no document.
+struct CodecTags {
+    syntax: u32,
+    unknown_key: u32,
+    duplicate_key: u32,
+}
+
+impl CodecTags {
+    fn of(error: &EnumDef) -> Option<Self> {
+        use finch_abi::prelude_cases::{DecodeErrorCase as Decode, JsonErrorCase as Json};
+        match error.shape {
+            EnumShape::Prelude(PreludeEnum::JsonError) => Some(Self {
+                syntax: Json::InvalidSyntax.tag(),
+                unknown_key: Json::UnknownKey.tag(),
+                duplicate_key: Json::DuplicateKey.tag(),
+            }),
+            EnumShape::Prelude(PreludeEnum::DecodeError) => Some(Self {
+                syntax: Decode::InvalidValue.tag(),
+                unknown_key: Decode::UnknownKey.tag(),
+                duplicate_key: Decode::DuplicateKey.tag(),
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// How to make a call with this many MIR arguments, for one that needs it.
@@ -124,6 +163,7 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
     use Arg::*;
     use Of::{Item, ResultItem, Returned};
     use Reply::*;
+    use Width::{One, Two};
     let spelled: (&'static [Arg], Reply) = match name {
         RT_ARRAY_NEW => (&[Word(0), Elems(ResultItem)], Value),
         RT_SET_NEW => (&[Word(0), Members(ResultItem)], Value),
@@ -265,8 +305,6 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_FINCH_UDP_PEER
         | RT_FINCH_UDP_SEND
         | RT_FINCH_UDP_SEND_TO
-        | RT_FINCH_UDP_RECEIVE
-        | RT_FINCH_UDP_RECEIVE_MANY
         | RT_FINCH_UDP_SET_BUFFER
         | RT_FINCH_UDP_BUFFER
         | RT_FINCH_UDP_DROPPED
@@ -291,7 +329,10 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_FINCH_FILE_FROM_INPUT
         | RT_FINCH_FILE_METADATA
         | RT_FINCH_READER_READ_LINE
-        | RT_FINCH_READER_READ_BYTES => (&[Words, Out, Message], Checked(Failure::Io)),
+        | RT_FINCH_READER_READ_BYTES => (&[Words, Out, Message], Checked(Failure::Io, One)),
+        RT_FINCH_UDP_RECEIVE | RT_FINCH_UDP_RECEIVE_MANY => {
+            (&[Words, Out, Message], Checked(Failure::Io, Two))
+        }
         RT_CODEC_ENC_BEGIN_RECORD
         | RT_CODEC_ENC_FIELD_KEY
         | RT_CODEC_ENC_END_RECORD
@@ -302,9 +343,9 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_CODEC_ENC_FLOAT
         | RT_CODEC_ENC_STRING
         | RT_CODEC_ENC_BOOLEAN
-        | RT_CODEC_ENC_NULL => (&[Words, Message], Checked(Failure::Tag)),
-        RT_CODEC_DEC_CHECK_UNKNOWN => (&[Words, Message], Checked(Failure::UnknownKey)),
-        RT_CODEC_PARSE_JSON => (&[Words, Out, Message], Checked(Failure::Syntax)),
+        | RT_CODEC_ENC_NULL => (&[Words, Message], Checked(Failure::Tag, One)),
+        RT_CODEC_DEC_CHECK_UNKNOWN => (&[Words, Message], Checked(Failure::UnknownKey, One)),
+        RT_CODEC_PARSE_JSON => (&[Words, Out, Message], Checked(Failure::Syntax, One)),
         RT_CODEC_DEC_RECORD
         | RT_CODEC_DEC_INTEGER
         | RT_CODEC_DEC_UNSIGNED
@@ -312,7 +353,7 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_CODEC_DEC_STRING
         | RT_CODEC_DEC_BOOLEAN
         | RT_CODEC_DEC_LIST_LEN
-        | RT_CODEC_DEC_MAP_LEN => (&[Words, Out, Message], Checked(Failure::Tag)),
+        | RT_CODEC_DEC_MAP_LEN => (&[Words, Out, Message], Checked(Failure::Tag, One)),
         _ => return None,
     };
     Some(spelled)
@@ -473,11 +514,12 @@ fn planned(
         .ok_or_else(|| fl.invalid(format!("{name} has no element type"), span))
     };
     let target = Target::of(fl, reply, call);
-    if let (Reply::Checked(_), Some(value)) = (reply, &target.0) {
-        // Only datagrams have two words, for their bytes and their senders.
-        let datagram = matches!(name, RT_FINCH_UDP_RECEIVE | RT_FINCH_UDP_RECEIVE_MANY);
-        let words = PTR_SIZE * (1 + usize::from(datagram));
-        if value.size > words || (datagram && value.size != words) {
+    if let (Reply::Checked(_, width), Some(value)) = (reply, &target.0) {
+        let fits = match width {
+            Width::One => value.size <= PTR_SIZE,
+            Width::Two => value.size == 2 * PTR_SIZE,
+        };
+        if !fits {
             let message = format!("{name} cannot return {} bytes", value.size);
             return Err(fl.invalid(message, span));
         }
@@ -591,7 +633,7 @@ fn planned(
             let found = found.unwrap_or(status);
             write_optional(fl, fb, call, &target, found, out)
         }
-        (Reply::Checked(failure), Some(status), _) => {
+        (Reply::Checked(failure, _), Some(status), _) => {
             write_checked(fl, fb, call, failure, status, out, message)
         }
         _ => Err(fl.invalid(format!("{name} has no result to read"), span)),
@@ -642,7 +684,7 @@ impl Target {
         let (layouts, mir) = (&mut fl.cg.layouts, fl.cg.mir);
         let field = match reply {
             Reply::Optional | Reply::Next => layouts.optional_layout(mir, &call.ty).map(|o| o.some),
-            Reply::Checked(_) => layouts.result_layout(mir, &call.ty).map(|r| r.ok),
+            Reply::Checked(..) => layouts.result_layout(mir, &call.ty).map(|r| r.ok),
             Reply::Value | Reply::Filled | Reply::Status => {
                 return Self(Some(call.layout.clone()));
             }
@@ -762,24 +804,26 @@ fn write_checked(
         layout.tag_offset,
     );
     if let (Some(message), MirType::Enum(error)) = (message, &parts.err.ty) {
-        let case = |names: &[&str]| {
-            let cases = &fl.cg.mir.enum_def(*error)?.variants;
-            let case = cases.iter().find(|v| names.contains(&v.name.as_str()))?;
-            Some(i64::from(case.tag))
+        // Guessing a tag for another enum could write the wrong case.
+        let tags = |fl: &FuncLowering<'_, '_, '_>| {
+            let tags = fl.cg.mir.enum_def(*error).and_then(CodecTags::of);
+            tags.ok_or_else(|| {
+                let message = format!("expected a JsonError or a DecodeError, got {error:?}");
+                fl.invalid(message, call.span)
+            })
         };
         let tag = match failure {
             Failure::Io | Failure::Tag => status,
             Failure::UnknownKey => {
-                let tag = case(&["unknownKey"]).unwrap_or(1);
-                fb.ins().iconst(types::I32, tag)
+                let tag = tags(fl)?.unknown_key;
+                fb.ins().iconst(types::I32, i64::from(tag))
             }
             Failure::Syntax => {
-                let syntax = case(&["invalidSyntax", "invalidValue"]).unwrap_or(0);
-                let duplicate = case(&["duplicateKey"]).unwrap_or(syntax);
+                let tags = tags(fl)?;
                 let duplicated = i64::from(CODEC_PARSE_DUPLICATE_KEY);
                 let is_duplicate = fb.ins().icmp_imm_s(IntCC::Equal, status, duplicated);
-                let syntax = fb.ins().iconst(types::I32, syntax);
-                let duplicate = fb.ins().iconst(types::I32, duplicate);
+                let syntax = fb.ins().iconst(types::I32, i64::from(tags.syntax));
+                let duplicate = fb.ins().iconst(types::I32, i64::from(tags.duplicate_key));
                 fb.ins().select(is_duplicate, duplicate, syntax)
             }
         };

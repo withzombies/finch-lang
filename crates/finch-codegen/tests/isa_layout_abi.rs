@@ -421,6 +421,80 @@ fn only_a_recorded_optional_crosses_to_a_builtin_or_to_rust() {
     }
 }
 
+/// The check for unknown keys returns only a status. Which tag stands for an
+/// unknown key depends on the error enum, so codegen writes one only for an
+/// enum that lowering recorded as `JsonError` or `DecodeError`. An enum with
+/// the same case names is refused, where a guessed tag was once written.
+#[test]
+fn a_checked_call_writes_an_error_case_only_by_the_identity_of_the_enum() {
+    use finch_abi::prelude_cases::PreludeEnum;
+    use finch_abi::symbols::RT_CODEC_DEC_CHECK_UNKNOWN;
+
+    let span = Span::from_offsets(finch_diagnostics::FileId::new(1), 20, 31);
+    let emit = |shape| {
+        let mut module = MirModule::new("checked");
+        let cases = PreludeEnum::JsonError.case_names().iter().zip(0..);
+        let cases = cases.map(|(name, tag)| EnumVariantDef::new(tag, *name, vec![MirType::String]));
+        let error = module.add_enum("Problem", cases.collect(), true, false, false, span);
+        module.set_enum_shape(error, shape);
+        let result = module.add_enum(
+            "Result<Void, Problem>",
+            vec![
+                EnumVariantDef::new(0, "ok", vec![MirType::Void]),
+                EnumVariantDef::new(1, "err", vec![MirType::Enum(error)]),
+            ],
+            true,
+            false,
+            false,
+            span,
+        );
+        module.set_enum_shape(result, EnumShape::Result);
+        let mut b = MirBuilder::new_function(
+            FuncId::new(0),
+            "check",
+            vec![(Some("decoder".into()), MirType::RawPtr, span)],
+            MirType::Enum(result),
+            span,
+        );
+        b.func_mut().is_cancellable = false;
+        let after = b.new_block();
+        b.call(
+            MirCallee::runtime(RT_CODEC_DEC_CHECK_UNKNOWN),
+            vec![Operand::copy_local(LocalId::new(1))],
+            Some(Place::local(LocalId::RETURN_PLACE)),
+            after,
+            None,
+            None,
+            false,
+            span,
+        );
+        b.switch_to_block(after);
+        b.ret(span);
+        module.add_function(b.finish());
+        let opts = CodegenOptions::for_target(SupportedTarget::host().unwrap())
+            .with_entry_mode(EntryMode::Library);
+        compile_module(&module, &opts).map(|_| ())
+    };
+    emit(EnumShape::Prelude(PreludeEnum::JsonError)).unwrap();
+    emit(EnumShape::Prelude(PreludeEnum::DecodeError)).unwrap();
+    for shape in [EnumShape::Other, EnumShape::Prelude(PreludeEnum::IOError)] {
+        let CodegenError::InvalidMir {
+            function,
+            message,
+            span,
+        } = emit(shape).unwrap_err()
+        else {
+            panic!("expected invalid MIR for {shape:?}");
+        };
+        assert_eq!(function, "check");
+        assert_eq!(span.range(), 20..31);
+        assert!(
+            message.contains("expected a JsonError or a DecodeError"),
+            "{message}"
+        );
+    }
+}
+
 fn emit_imports(
     calls: impl IntoIterator<Item = (MirCallee, Vec<Operand>)>,
 ) -> Result<CompiledObject, CodegenError> {

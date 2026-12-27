@@ -2,6 +2,7 @@
 //! number, `false` before `true` and `nil` before any value. Tuples compare
 //! field by field and arrays element by element, a shorter one first.
 
+use finch_abi::prelude_cases::OrderingCase;
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{Ty, WellKnown};
@@ -9,9 +10,13 @@ use finch_sema::{Ty, WellKnown};
 use super::LowerCtx;
 use super::floats;
 use super::fn_lower::FnLowerer;
-use super::types::{OPT_SOME_TAG, ORDER_EQUAL_TAG, ORDER_GREATER_TAG, ORDER_LESS_TAG};
+use super::types::OPT_SOME_TAG;
 use crate::builder::MirBuilder;
 use crate::ir::{BinaryOp, BlockId, LocalId, MirConst, MirType, Operand, Place};
+
+const ORDER_LESS_TAG: u32 = OrderingCase::Less.tag();
+const ORDER_EQUAL_TAG: u32 = OrderingCase::Equal.tag();
+const ORDER_GREATER_TAG: u32 = OrderingCase::Greater.tag();
 
 /// Where a comparison goes once it is decided. Equal values carry on.
 #[derive(Clone, Copy)]

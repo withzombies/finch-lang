@@ -7,6 +7,7 @@
 //! It fits beside the tag, so every `Result` stays as small as without it.
 //! `json.decode` turns it into a path before it frees the document.
 
+use finch_abi::prelude_cases::{JsonErrorCase, PreludeCase};
 use finch_abi::symbols::RT_CODEC_DEC_PLACE;
 use finch_diagnostics::Span;
 use finch_sema::{DefId, Ty, WellKnown};
@@ -23,13 +24,17 @@ use crate::ir::{
 /// The payload field after the declared one.
 pub(super) const PLACE: usize = 1;
 
-pub(super) fn place(def: DefId, case: &str) -> Option<MirType> {
+pub(super) fn place(def: DefId, tag: u32) -> Option<MirType> {
     match WellKnown::from_def_id(def)? {
         WellKnown::DecodeError => Some(MirType::u32()),
-        // Neither a syntax error nor an ambiguous null belongs to a value.
-        WellKnown::JsonError if !matches!(case, "invalidSyntax" | "ambiguousNull") => {
-            Some(MirType::String)
-        }
+        WellKnown::JsonError => match JsonErrorCase::from_tag(tag)? {
+            // Neither a syntax error nor an ambiguous null belongs to a value.
+            JsonErrorCase::InvalidSyntax | JsonErrorCase::AmbiguousNull => None,
+            JsonErrorCase::MissingKey
+            | JsonErrorCase::UnknownKey
+            | JsonErrorCase::DuplicateKey
+            | JsonErrorCase::InvalidValue => Some(MirType::String),
+        },
         _ => None,
     }
 }

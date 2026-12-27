@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use finch_abi::prelude_cases::{PreludeCase, PreludeEnum};
 use finch_diagnostics::Span;
 use finch_sema::{DefId, HirField, IntKind, Ty, TypeFacts, TypeParamId, WellKnown};
 
@@ -14,10 +15,32 @@ use crate::ir::{
 use super::{LowerCtx, codec_errors};
 
 /// Canonical discriminant tags for built-in enums.
-pub use crate::ir::{
-    OPT_NONE_TAG, OPT_SOME_TAG, ORDER_EQUAL_TAG, ORDER_GREATER_TAG, ORDER_LESS_TAG, RES_ERR_TAG,
-    RES_OK_TAG,
-};
+pub use crate::ir::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
+
+/// The declaration of an enum whose cases `finch_abi::prelude_cases` lists.
+pub(super) const fn well_known(of: PreludeEnum) -> WellKnown {
+    match of {
+        PreludeEnum::Field => WellKnown::Field,
+        PreludeEnum::NormalizationForm => WellKnown::NormalizationForm,
+        PreludeEnum::Ordering => WellKnown::Ordering,
+        PreludeEnum::EncodeError => WellKnown::EncodeError,
+        PreludeEnum::DecodeError => WellKnown::DecodeError,
+        PreludeEnum::JsonError => WellKnown::JsonError,
+        PreludeEnum::IOError => WellKnown::IOError,
+        PreludeEnum::SendError => WellKnown::SendError,
+        PreludeEnum::ServiceError => WellKnown::ServiceError,
+        PreludeEnum::StartupError => WellKnown::StartupError,
+        PreludeEnum::TimeoutError => WellKnown::TimeoutError,
+        PreludeEnum::CancellationError => WellKnown::CancellationError,
+        PreludeEnum::PermitAttempt => WellKnown::PermitAttempt,
+    }
+}
+
+/// Which listed enum a declaration is.
+pub(super) fn prelude_enum(def: DefId) -> Option<PreludeEnum> {
+    let listed = |of: &&PreludeEnum| well_known(**of).def_id() == def;
+    PreludeEnum::ALL.iter().find(listed).copied()
+}
 
 /// Converts a `finch_sema::IntKind` to its concrete `MirType::Int`.
 pub const fn int_kind_to_mir(kind: IntKind) -> MirType {
@@ -654,7 +677,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let shape = match WellKnown::from_def_id(def) {
             Some(WellKnown::Optional) => EnumShape::Optional,
             Some(WellKnown::Result) => EnumShape::Result,
-            _ => EnumShape::Other,
+            _ => prelude_enum(def).map_or(EnumShape::Other, EnumShape::Prelude),
         };
         self.module.set_enum_shape(eid, shape);
         // A payload can refer back to this specialization through a collection.
@@ -682,6 +705,23 @@ impl<'pkg> LowerCtx<'pkg> {
             return eid;
         }
 
+        // Guessing a tag when a required case is missing can construct the
+        // wrong payload layout. Fail lowering instead.
+        if let EnumShape::Prelude(of) = shape {
+            let names = of.case_names();
+            let differs = |(at, name): &(usize, &&str)| {
+                let case = decl.cases.get(*at);
+                !case.is_some_and(|case| case.name == **name && case.tag as usize == *at)
+            };
+            if let Some((_, name)) = names.iter().enumerate().find(differs) {
+                let message = format!("missing required case `{}.{name}`", decl.name);
+                self.emit_internal_error(message, span);
+            } else if decl.cases.len() != names.len() {
+                let message = format!("`{}` has a case that the compiler does not know", decl.name);
+                self.emit_internal_error(message, span);
+            }
+        }
+
         let subst = self.build_owner_subst(&ty);
         let variants: Vec<_> = decl
             .cases
@@ -691,7 +731,7 @@ impl<'pkg> LowerCtx<'pkg> {
                     .payload
                     .iter()
                     .map(|field| self.lower_field_ty(field, &ty, &subst, case.span))
-                    .chain(codec_errors::place(def, &case.name))
+                    .chain(codec_errors::place(def, case.tag))
                     .collect();
                 EnumVariantDef {
                     tag: case.tag,
@@ -714,16 +754,11 @@ impl<'pkg> LowerCtx<'pkg> {
         eid
     }
 
-    /// Guessing a tag when a required case is missing can construct the wrong
-    /// payload layout. Fail lowering at the call instead.
-    pub(super) fn required_tag(&mut self, id: EnumId, case: &str, span: Span) -> Option<u32> {
-        let decl = self.module.enum_def(id);
-        if let Some(variant) = decl.and_then(|e| e.variants.iter().find(|v| v.name == case)) {
-            return Some(variant.tag);
-        }
-        let name = decl.map_or("enum", |e| e.name.as_str());
-        self.emit_internal_error(format!("missing required case `{name}.{case}`"), span);
-        None
+    /// The enum of a case that has no type arguments, and the tag of the
+    /// case. [`Self::specialize_enum`] compares the declaration with the table.
+    pub(super) fn prelude_case<C: PreludeCase>(&mut self, case: C) -> (EnumId, u32) {
+        let id = self.ensure_enum(well_known(C::OWNER).def_id(), &[]);
+        (id, case.tag())
     }
 
     /// No source call selects a destructor. Check its applicability once

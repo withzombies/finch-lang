@@ -1,6 +1,7 @@
 //! Codecs for built-in types and the methods of the runtime's own encoder and
 //! decoder. Records and enums have theirs in `records`.
 
+use finch_abi::prelude_cases::{DecodeErrorCase, EncodeErrorCase, FieldCase};
 use finch_abi::symbols::*;
 use finch_diagnostics::Span;
 use finch_sema::{DefId, Ty, WellKnown};
@@ -201,11 +202,8 @@ impl LowerCtx<'_> {
             let (ambiguous, present) = b.branch_on_tag(value, OPT_NONE_TAG, span);
             b.switch_to_block(ambiguous);
             let result = self.ensure_result_enum(&Ty::Void, &error_ty(WellKnown::EncodeError));
-            let error = self.ensure_enum(WellKnown::EncodeError.def_id(), &[]);
-            let Some(tag) = self.required_tag(error, "ambiguousNull", span) else {
-                return;
-            };
-            b.return_nested((result, RES_ERR_TAG), (error, tag), Vec::new(), span);
+            let error = self.prelude_case(EncodeErrorCase::AmbiguousNull);
+            b.return_nested((result, RES_ERR_TAG), error, Vec::new(), span);
             b.switch_to_block(present);
             let inner = Operand::payload(value, OPT_SOME_TAG);
             value = b.save(inner, self.lower_ty(leaf), span);
@@ -242,8 +240,7 @@ impl LowerCtx<'_> {
             }
             _ => {
                 let detail = Operand::const_str("cannot decode value");
-                let error = WellKnown::DecodeError;
-                return self.codec_error(b, error, "invalidValue", detail, span);
+                return self.codec_error(b, DecodeErrorCase::InvalidValue, detail, span);
             }
         };
         let args = vec![Operand::copy_local(LocalId::new(1))];
@@ -414,7 +411,7 @@ impl LowerCtx<'_> {
         let (absent, present) = b.fork(absent, span);
         if required {
             b.switch_to_block(absent);
-            self.codec_error(b, WellKnown::DecodeError, "missingKey", name, span);
+            self.codec_error(b, DecodeErrorCase::MissingKey, name, span);
             b.switch_to_block(present);
             let result = self.ensure_result_enum(ty, &error_ty(WellKnown::DecodeError));
             let value = self.decode_child(b, child, ty, result, span);
@@ -425,16 +422,12 @@ impl LowerCtx<'_> {
         let field = self.ensure_enum(WellKnown::Field.def_id(), std::slice::from_ref(ty));
         let result = self.ensure_result_enum(&field_ty, &error_ty(WellKnown::DecodeError));
         let ok = (result, RES_OK_TAG);
-        let (Some(missing_tag), Some(present_tag)) = (
-            self.required_tag(field, "missing", span),
-            self.required_tag(field, "present", span),
-        ) else {
-            return;
-        };
         b.switch_to_block(absent);
-        b.return_nested(ok, (field, missing_tag), Vec::new(), span);
+        let missing = (field, FieldCase::Missing.tag());
+        b.return_nested(ok, missing, Vec::new(), span);
         b.switch_to_block(present);
         let value = self.decode_child(b, child, ty, result, span);
-        b.return_nested(ok, (field, present_tag), vec![value], span);
+        let present = (field, FieldCase::Present.tag());
+        b.return_nested(ok, present, vec![value], span);
     }
 }

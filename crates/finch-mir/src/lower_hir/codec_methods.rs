@@ -2,6 +2,7 @@
 //! writer inherits typed defaults for the prelude's optional methods. The
 //! runtime implements its methods separately on its opaque handles.
 
+use finch_abi::prelude_cases::{DecodeErrorCase, EncodeErrorCase, FieldCase, PreludeCase};
 use finch_diagnostics::Span;
 use finch_sema::{DefId, Ty, WellKnown};
 
@@ -62,13 +63,8 @@ impl LowerCtx<'_> {
                 self.reject_encoding(b, kind, span);
             }
             (Some(DefaultMethod::UnsupportedDecoding(kind)), []) => {
-                self.codec_error(
-                    b,
-                    WellKnown::DecodeError,
-                    "invalidValue",
-                    Operand::const_str(kind),
-                    span,
-                );
+                let detail = Operand::const_str(kind);
+                self.codec_error(b, DecodeErrorCase::InvalidValue, detail, span);
             }
             (Some(DefaultMethod::RequiredField), [inner]) => {
                 self.emit_required_field(b, target, inner, span);
@@ -82,20 +78,15 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn reject_encoding(&mut self, b: &mut MirBuilder, kind: &str, span: Span) {
-        self.codec_error(
-            b,
-            WellKnown::EncodeError,
-            "failed",
-            Operand::const_str(format!("encoder does not support {kind}")),
-            span,
-        );
+        let detail = Operand::const_str(format!("encoder does not support {kind}"));
+        self.codec_error(b, EncodeErrorCase::Failed, detail, span);
     }
 
+    /// Return `.err` of a case of `EncodeError` or `DecodeError`.
     pub(super) fn codec_error(
         &mut self,
         b: &mut MirBuilder,
-        error: WellKnown,
-        case: &str,
+        case: impl PreludeCase,
         detail: Operand,
         span: Span,
     ) {
@@ -103,11 +94,8 @@ impl LowerCtx<'_> {
             self.emit_internal_error("codec method must return a Result", span);
             return;
         };
-        let id = self.ensure_enum(error.def_id(), &[]);
-        let Some(tag) = self.required_tag(id, case, span) else {
-            return;
-        };
-        b.return_nested((result, RES_ERR_TAG), (id, tag), vec![detail], span);
+        let error = self.prelude_case(case);
+        b.return_nested((result, RES_ERR_TAG), error, vec![detail], span);
     }
 
     /// `required<T>(name)` calls `field<T>(name)?` once. Only `.missing`
@@ -123,10 +111,7 @@ impl LowerCtx<'_> {
             self.emit_internal_error("missing RecordDecoder.field implementation", span);
             return;
         };
-        let field_id = self.ensure_enum(WellKnown::Field.def_id(), args);
-        let Some(present) = self.required_tag(field_id, "present", span) else {
-            return;
-        };
+        let present = FieldCase::Present.tag();
         let field = Ty::well_known_enum(WellKnown::Field, vec![inner.clone()]);
         let error = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
         let source = self.ensure_result_enum(&field, &error);
@@ -156,13 +141,8 @@ impl LowerCtx<'_> {
             span,
         );
         b.switch_to_block(missing);
-        self.codec_error(
-            b,
-            WellKnown::DecodeError,
-            "missingKey",
-            Operand::copy_local(name),
-            span,
-        );
+        let name = Operand::copy_local(name);
+        self.codec_error(b, DecodeErrorCase::MissingKey, name, span);
         b.switch_to_block(found);
         let value = Operand::Copy(value.variant_payload(present, 0));
         b.return_variant(result, RES_OK_TAG, vec![value], span);

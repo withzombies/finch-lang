@@ -2,6 +2,7 @@
 //! contributes its fields in declaration order. An enum contributes a case
 //! name followed by the active payload only. Numeric tags stay inside MIR.
 
+use finch_abi::prelude_cases::{DecodeErrorCase, FieldCase};
 use finch_diagnostics::Span;
 use finch_sema::hir::{ConstParts, ConstValue, HirField, HirPatLiteral, Vis};
 use finch_sema::{DefId, Ty, WellKnown};
@@ -229,7 +230,7 @@ impl FnLowerer<'_, '_> {
                     self.return_record(MirType::Enum(enum_id), kind, operands, case.span);
                     self.b.switch_to_block(next);
                 }
-                self.record_error("invalidValue", CASE, record.span);
+                self.record_error(DecodeErrorCase::InvalidValue, CASE, record.span);
             }
             _ => self.emit_internal_error("expected a record type for Decode", span),
         }
@@ -361,10 +362,13 @@ impl FnLowerer<'_, '_> {
         let missing = self.b.new_block();
         let present = self.b.new_block();
         let done = self.b.new_block();
-        self.b.switch_on_tag(result, 0, missing, present, span);
+        let missing_tag = FieldCase::Missing.tag();
+        self.b
+            .switch_on_tag(result, missing_tag, missing, present, span);
 
         self.b.switch_to_block(present);
-        self.b.set(out, Operand::payload(result, 1), span);
+        let value = Operand::payload(result, FieldCase::Present.tag());
+        self.b.set(out, value, span);
         self.b.goto(done, span);
 
         self.b.switch_to_block(missing);
@@ -374,17 +378,14 @@ impl FnLowerer<'_, '_> {
                 self.b.goto(done, span);
             }
         } else {
-            self.record_error("missingKey", key, span);
+            self.record_error(DecodeErrorCase::MissingKey, key, span);
         }
         self.b.switch_to_block(done);
         out
     }
 
-    fn record_error(&mut self, reason: &str, key: &str, span: Span) {
-        let enum_id = self.ctx.ensure_enum(WellKnown::DecodeError.def_id(), &[]);
-        let Some(tag) = self.ctx.required_tag(enum_id, reason, span) else {
-            return;
-        };
+    fn record_error(&mut self, reason: DecodeErrorCase, key: &str, span: Span) {
+        let (enum_id, tag) = self.ctx.prelude_case(reason);
         let name = self.codec_string(key, span);
         let error = self.b.compute(
             MirType::Enum(enum_id),

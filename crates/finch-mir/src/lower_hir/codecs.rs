@@ -1,6 +1,7 @@
 //! JSON entry points. A user codec can return an error or be cancelled.
 //! Its borrowed runtime handle belongs to the root operation in either case.
 
+use finch_abi::prelude_cases::{DecodeErrorCase, EncodeErrorCase, JsonErrorCase, PreludeCase};
 use finch_abi::{CODEC_MAX_DEPTH, symbols};
 use finch_diagnostics::Span;
 use finch_sema::{HirExpr, HirExprKind, Ty, WellKnown};
@@ -8,7 +9,7 @@ use finch_sema::{HirExpr, HirExprKind, Ty, WellKnown};
 use crate::ir::{BlockId, EnumId, LocalId, MirType, Operand, Place, Rvalue};
 
 use super::fn_lower::{CleanupFrame, FnLowerer};
-use super::types::{RES_ERR_TAG, RES_OK_TAG};
+use super::types::{RES_ERR_TAG, RES_OK_TAG, well_known};
 
 /// All paths assign the same result slot and continue at the same block.
 #[derive(Clone, Copy)]
@@ -116,7 +117,7 @@ impl FnLowerer<'_, '_> {
         let (ok, failed) = self.branch_on_result(step, span);
         self.b.switch_to_block(failed);
         self.free_codec_handle(FREE_ENCODER, handle, span);
-        let error = self.map_codec_error(step, WellKnown::EncodeError, None, span);
+        let error = self.map_codec_error(step, EncodeErrorCase::ALL, None, span);
         self.finish_json(out, RES_ERR_TAG, error, span);
 
         // Finishing consumes the handle even for an empty string.
@@ -199,7 +200,7 @@ impl FnLowerer<'_, '_> {
         let (ready, failed) = self.branch_on_result(parsed, span);
         self.b.switch_to_block(failed);
         let duplicate = (symbols::RT_CODEC_JSON_DUPLICATE_PATH, text);
-        self.finish_with_path(out, parsed, "duplicateKey", duplicate, span);
+        self.finish_with_path(out, parsed, JsonErrorCase::DuplicateKey, duplicate, span);
         self.b.switch_to_block(ready);
 
         let handle_ty = self.ctx.lower_ty(&reader);
@@ -224,7 +225,7 @@ impl FnLowerer<'_, '_> {
 
         let (ok, failed) = self.branch_on_result(decoded, span);
         self.b.switch_to_block(failed);
-        let error = self.map_codec_error(decoded, WellKnown::DecodeError, Some(handle), span);
+        let error = self.map_codec_error(decoded, DecodeErrorCase::ALL, Some(handle), span);
         self.free_codec_handle(FREE_DECODER, handle, span);
         self.finish_json(out, RES_ERR_TAG, error, span);
 
@@ -254,7 +255,7 @@ impl FnLowerer<'_, '_> {
             join: self.b.new_block(),
         };
         let unknown = (symbols::RT_CODEC_DEC_UNKNOWN_PATH, handle);
-        self.finish_with_path(step, checked, "unknownKey", unknown, span);
+        self.finish_with_path(step, checked, JsonErrorCase::UnknownKey, unknown, span);
         self.b.switch_to_block(step.join);
         self.free_codec_handle(FREE_DECODER, handle, span);
         self.b.set(out.slot, Operand::move_local(error), span);
@@ -298,14 +299,11 @@ impl FnLowerer<'_, '_> {
         &mut self,
         out: JsonResult,
         result: LocalId,
-        case: &str,
+        case: JsonErrorCase,
         (path, source): (&str, LocalId),
         span: Span,
     ) {
-        let id = self.ctx.ensure_enum(WellKnown::JsonError.def_id(), &[]);
-        let Some(tag) = self.ctx.required_tag(id, case, span) else {
-            return;
-        };
+        let (id, tag) = self.ctx.prelude_case(case);
         let error = payload(result, RES_ERR_TAG);
         let error = self.b.save(error, MirType::Enum(id), span);
         let (found, other) = self.b.branch_on_tag(error, tag, span);
@@ -320,19 +318,19 @@ impl FnLowerer<'_, '_> {
         self.finish_json(out, RES_ERR_TAG, Operand::move_local(error), span);
     }
 
-    /// Map by declared variant and payload type. A changed tag order is
-    /// harmless. A new error without a matching representation is diagnosed.
-    /// With a decoder, turn the place of the error into a path.
-    fn map_codec_error(
+    /// Map by case and payload type. A new error without a matching
+    /// representation is diagnosed. With a decoder, turn the place of the
+    /// error into a path.
+    fn map_codec_error<C: JsonCase>(
         &mut self,
         result: LocalId,
-        source: WellKnown,
+        source: &[C],
         decoder: Option<LocalId>,
         span: Span,
     ) -> Operand {
-        let src_id = self.ctx.ensure_enum(source.def_id(), &[]);
+        let src_id = self.ctx.ensure_enum(well_known(C::OWNER).def_id(), &[]);
         let dst_id = self.ctx.ensure_enum(WellKnown::JsonError.def_id(), &[]);
-        let Some(cases) = self.codec_error_cases(src_id, dst_id) else {
+        let Some(cases) = self.codec_error_cases(source, src_id, dst_id) else {
             self.emit_internal_error("incompatible JSON error variants", span);
             return Operand::const_void();
         };
@@ -362,23 +360,48 @@ impl FnLowerer<'_, '_> {
     }
 
     /// Match the declared payloads, of which a case has at most one.
-    fn codec_error_cases(&self, src: EnumId, dst: EnumId) -> Option<Vec<(u32, u32, usize)>> {
+    fn codec_error_cases<C: JsonCase>(
+        &self,
+        source: &[C],
+        src: EnumId,
+        dst: EnumId,
+    ) -> Option<Vec<(u32, u32, usize)>> {
         let src = self.ctx.module.enum_def(src)?;
         let dst = self.ctx.module.enum_def(dst)?;
-        src.variants
-            .iter()
-            .map(|case| {
-                let name = match case.name.as_str() {
-                    "failed" | "unsupportedName" => "invalidValue",
-                    other => other,
-                };
-                let target = dst
-                    .variants
-                    .iter()
-                    .find(|v| v.name == name && v.fields.first() == case.fields.first())?;
-                Some((case.tag, target.tag, case.fields.len().min(1)))
-            })
-            .collect()
+        let mapped = source.iter().map(|case| {
+            let from = src.variant_by_tag(case.tag())?;
+            let to = dst.variant_by_tag(case.in_json().tag())?;
+            let same = to.fields.first() == from.fields.first();
+            same.then(|| (from.tag, to.tag, from.fields.len().min(1)))
+        });
+        mapped.collect()
+    }
+}
+
+/// A case of a codec error that `json.encode` or `json.decode` reports as a
+/// case of `JsonError`.
+trait JsonCase: PreludeCase {
+    fn in_json(self) -> JsonErrorCase;
+}
+
+impl JsonCase for EncodeErrorCase {
+    fn in_json(self) -> JsonErrorCase {
+        match self {
+            // JSON has no case of its own for either.
+            Self::Failed | Self::UnsupportedName => JsonErrorCase::InvalidValue,
+            Self::AmbiguousNull => JsonErrorCase::AmbiguousNull,
+        }
+    }
+}
+
+impl JsonCase for DecodeErrorCase {
+    fn in_json(self) -> JsonErrorCase {
+        match self {
+            Self::MissingKey => JsonErrorCase::MissingKey,
+            Self::UnknownKey => JsonErrorCase::UnknownKey,
+            Self::DuplicateKey => JsonErrorCase::DuplicateKey,
+            Self::InvalidValue => JsonErrorCase::InvalidValue,
+        }
     }
 }
 

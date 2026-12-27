@@ -22,7 +22,7 @@ use std::str::Utf8Error;
 
 use finch_abi::{
     BUFFER_HEADER_SIZE, BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc, TypeFlags,
-    buffer_data_ptr, buffer_len,
+    buffer_data_ptr, buffer_len, status,
 };
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
@@ -43,23 +43,23 @@ pub const STRING_TYPE_ID: u64 = 0x4649_4E43_485F_5354; // "FINCH_ST"
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NormalizationForm {
     /// Canonical Decomposition, followed by Canonical Composition (NFC).
-    Nfc = 0,
+    Nfc = status::NORMALIZATION_NFC,
     /// Canonical Decomposition (NFD).
-    Nfd = 1,
+    Nfd = status::NORMALIZATION_NFD,
     /// Compatibility Decomposition, followed by Canonical Composition (NFKC).
-    Nfkc = 2,
+    Nfkc = status::NORMALIZATION_NFKC,
     /// Compatibility Decomposition (NFKD).
-    Nfkd = 3,
+    Nfkd = status::NORMALIZATION_NFKD,
 }
 
 impl NormalizationForm {
     /// Decodes a raw `u8` tag into a `NormalizationForm`.
     pub const fn from_u8(raw: u8) -> Option<Self> {
         match raw {
-            0 => Some(Self::Nfc),
-            1 => Some(Self::Nfd),
-            2 => Some(Self::Nfkc),
-            3 => Some(Self::Nfkd),
+            status::NORMALIZATION_NFC => Some(Self::Nfc),
+            status::NORMALIZATION_NFD => Some(Self::Nfd),
+            status::NORMALIZATION_NFKC => Some(Self::Nfkc),
+            status::NORMALIZATION_NFKD => Some(Self::Nfkd),
             _ => None,
         }
     }

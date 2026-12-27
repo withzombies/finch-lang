@@ -2,6 +2,7 @@
 //! Unknown calls are never dispatched to the host, including on failure.
 mod endian;
 
+use finch_abi::prelude_cases::{NormalizationFormCase, PreludeCase};
 use finch_abi::{builtins::BuiltinId, symbols::*, test_case::Verdict};
 use finch_mir::{FuncId, MirType};
 use finch_text::Field;
@@ -326,12 +327,13 @@ impl<'a> Runtime<'a> {
             (RT_STRING_CONTAINS, [s, n]) => Ok(Bool(heap.string(s)?.contains(heap.string(n)?))),
             (RT_STRING_NORMALIZE, [s, form]) => {
                 let text = heap.string(s)?;
-                heap.text(match form.integer()? {
-                    0 => text.nfc().collect(),
-                    1 => text.nfd().collect(),
-                    2 => text.nfkc().collect(),
-                    3 => text.nfkd().collect(),
-                    _ => return Err(invalid("unknown Unicode normalization form")),
+                let form = u32::try_from(form.integer()?).ok();
+                heap.text(match form.and_then(NormalizationFormCase::from_tag) {
+                    Some(NormalizationFormCase::Nfc) => text.nfc().collect(),
+                    Some(NormalizationFormCase::Nfd) => text.nfd().collect(),
+                    Some(NormalizationFormCase::Nfkc) => text.nfkc().collect(),
+                    Some(NormalizationFormCase::Nfkd) => text.nfkd().collect(),
+                    None => return Err(invalid("unknown Unicode normalization form")),
                 })
             }
             (RT_STRING_UTF8_TO_ARRAY, [s]) => {
