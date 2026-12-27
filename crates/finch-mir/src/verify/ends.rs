@@ -107,26 +107,10 @@ struct Rest<'a> {
 
 impl<'a> Rest<'a> {
     fn of(func: &'a MirFunction) -> Self {
-        let succs = func
-            .blocks
-            .iter()
-            .map(|b| {
-                b.terminator
-                    .as_ref()
-                    .map(|term| {
-                        term.kind
-                            .successors()
-                            .into_iter()
-                            .map(|id| id.index())
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            })
-            .collect();
         Self {
             func,
             work_after: func.work_after(),
-            succs,
+            succs: func.successor_indices(),
         }
     }
 

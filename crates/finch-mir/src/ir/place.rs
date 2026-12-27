@@ -47,6 +47,16 @@ impl Place {
         matches!(self.projections.last(), Some(Projection::Index(_)))
     }
 
+    /// Every local that a read of this place reads: the base, then the index
+    /// of each array element on the way.
+    pub fn locals(&self) -> impl Iterator<Item = LocalId> + '_ {
+        let indices = self.projections.iter().filter_map(|step| match step {
+            Projection::Index(index) => Some(*index),
+            _ => None,
+        });
+        std::iter::once(self.local).chain(indices)
+    }
+
     /// The local, if this place is all of it.
     pub fn whole(&self) -> Option<LocalId> {
         self.is_local().then_some(self.local)

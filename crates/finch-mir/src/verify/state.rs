@@ -1,8 +1,8 @@
 //! What is known at one point of a function, and where it came from.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ir::{BlockId, LocalId, MirFunction, Operand, Place};
+use crate::ir::{LocalId, MirFunction, Operand, Place};
 
 use super::{SlotState, grants, join_slots};
 
@@ -192,42 +192,5 @@ impl BlockState {
         }
 
         changed
-    }
-}
-
-/// Each pending block reads the latest merged input when popped. A second
-/// change while it is queued needs no additional visit.
-pub(super) struct Dataflow {
-    pub(super) entries: Vec<Option<BlockState>>,
-    pub(super) queued: Vec<bool>,
-    pub(super) worklist: VecDeque<BlockId>,
-}
-
-impl Dataflow {
-    pub(super) fn new(func: &MirFunction) -> Self {
-        let mut entries = vec![None; func.blocks.len()];
-        let mut queued = vec![false; func.blocks.len()];
-        entries[BlockId::ENTRY.index()] = Some(BlockState::entry(func));
-        queued[BlockId::ENTRY.index()] = true;
-        Self {
-            entries,
-            queued,
-            worklist: VecDeque::from([BlockId::ENTRY]),
-        }
-    }
-
-    pub(super) fn propagate(&mut self, target: BlockId, state: &BlockState) {
-        let idx = target.index();
-        let changed = match &mut self.entries[idx] {
-            Some(entry) => entry.join_from(state),
-            slot @ None => {
-                *slot = Some(state.clone());
-                true
-            }
-        };
-        if changed && !self.queued[idx] {
-            self.queued[idx] = true;
-            self.worklist.push_back(target);
-        }
     }
 }

@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::{
-    LocalId, LocalKind, MirCallee, MirFunction, MirModule, Operand, Place, Projection, Rvalue,
-    StatementKind, TerminatorKind,
+    LocalId, LocalKind, MirCallee, MirFunction, MirModule, Operand, Place, Rvalue, StatementKind,
+    TerminatorKind,
 };
 
 use super::arc_elaborate::{CallConventions, InitState, apply_statement, compute_init_states};
@@ -485,10 +485,5 @@ pub(super) fn transfer_terminator(kind: &TerminatorKind, live: &mut BTreeSet<Loc
 }
 
 fn add_place_uses(place: &Place, live: &mut BTreeSet<LocalId>) {
-    live.insert(place.local);
-    for proj in &place.projections {
-        if let Projection::Index(idx) = proj {
-            live.insert(*idx);
-        }
-    }
+    live.extend(place.locals());
 }

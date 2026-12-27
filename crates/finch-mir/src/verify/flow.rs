@@ -8,16 +8,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 
+use crate::ir::dataflow::Forward;
 use crate::ir::{
     BasicBlock, BlockId, ExitActionId, HandoffMeta, LocalId, LocalKind, MirCallee, MirConst,
-    MirFunction, MirModule, Operand, Place, Projection, Rvalue, Statement, StatementKind,
-    Terminator, TerminatorKind,
+    MirFunction, MirModule, Operand, Place, Rvalue, Statement, StatementKind, Terminator,
+    TerminatorKind,
 };
 use crate::passes::handoff::{Promotion, promotion_for};
 use crate::pretty::format_place;
 
-use super::state::{ArmState, BlockState, Dataflow, Flags, FlushState};
+use super::state::{ArmState, BlockState, Flags, FlushState};
 use super::{Reporter, SlotState, VerifyErrorKind, promotion, valid_promotion};
+
+/// The queue is shared with the passes. The states and their join are not.
+type Dataflow = Forward<BlockState>;
 
 /// Report every violation on a path that can run.
 pub(super) fn check(module: &MirModule, func: &MirFunction, report: &mut Reporter<'_>) {
@@ -35,19 +39,16 @@ pub(super) fn check(module: &MirModule, func: &MirFunction, report: &mut Reporte
         state: BlockState::entry(func),
         report: None,
     };
-    let mut flow = Dataflow::new(func);
-    while let Some(bb) = flow.worklist.pop_front() {
-        flow.queued[bb.index()] = false;
-        if let Some(state) = &flow.entries[bb.index()] {
-            checker.state = state.clone();
-            checker.block(&func.blocks[bb.index()], Some(&mut flow));
-        }
+    let mut flow = Dataflow::new(func, BlockState::entry(func));
+    while let Some((bb, state)) = flow.pop() {
+        checker.state = state;
+        checker.block(&func.blocks[bb.index()], Some(&mut flow));
     }
 
     // Report in source block order, even when loops needed repeated visits.
     // The fixed point is final. Consume each input and skip all edge updates.
     checker.report = Some(report);
-    for (block, entry) in func.blocks.iter().zip(flow.entries) {
+    for (block, entry) in func.blocks.iter().zip(flow.into_entries()) {
         if let Some(state) = entry {
             checker.state = state;
             checker.block(block, None);
@@ -121,11 +122,7 @@ impl Checker<'_, '_, '_> {
         if self.report.is_none() {
             return;
         }
-        let indices = place.projections.iter().filter_map(|step| match step {
-            Projection::Index(index) => Some(*index),
-            _ => None,
-        });
-        for local in std::iter::once(place.local).chain(indices) {
+        for local in place.locals() {
             if !self.func.local_decl(local).is_some_and(|d| d.ty.is_void()) {
                 self.initialized(local);
             }
@@ -393,7 +390,7 @@ impl Checker<'_, '_, '_> {
         match &term.kind {
             TerminatorKind::Goto(target) => {
                 if let Some(flow) = flow {
-                    flow.propagate(*target, &self.state);
+                    flow.propagate(*target, &self.state, BlockState::join_from);
                 }
             }
             TerminatorKind::SwitchInt {
@@ -460,7 +457,7 @@ impl Checker<'_, '_, '_> {
                     _ => old,
                 };
             }
-            flow.propagate(target, &self.state);
+            flow.propagate(target, &self.state, BlockState::join_from);
         }
         if let Some((at, old, on_false)) = refinement {
             self.state.slots[at] = match (has_true_arm, has_false_arm) {
@@ -469,7 +466,7 @@ impl Checker<'_, '_, '_> {
                 _ => old,
             };
         }
-        flow.propagate(otherwise, &self.state);
+        flow.propagate(otherwise, &self.state, BlockState::join_from);
     }
 
     fn call(&mut self, block: &BasicBlock, term: &TerminatorKind, flow: Option<&mut Dataflow>) {
@@ -545,10 +542,10 @@ impl Checker<'_, '_, '_> {
             let grants = &mut self.state.pending_grants;
             grants.commit(block.id, runtime, args, dest.as_ref());
         }
-        flow.propagate(*ok, &self.state);
+        flow.propagate(*ok, &self.state, BlockState::join_from);
         if let Some(failure) = failure {
             for target in err.iter().chain(cancel) {
-                flow.propagate(*target, &failure);
+                flow.propagate(*target, &failure, BlockState::join_from);
             }
         }
     }

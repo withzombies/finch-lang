@@ -4,16 +4,18 @@
 //! A holder is a local whose value cannot change while the borrower reads it,
 //! or a borrowed parameter, which the caller holds. Every release and move is
 //! an instruction here, so this does not depend on how
-//! [`crate::passes::borrow`] came to its decisions.
+//! [`crate::passes::borrow`] came to its decisions. The two share the queue
+//! of blocks to visit, [`Forward`], and nothing of what a visit does: the
+//! reading of each instruction and the `join` here are this check's own.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::structure::known_callee;
 use super::{Reporter, VerifyErrorKind};
+use crate::ir::dataflow::Forward;
 use crate::ir::{
-    AggregateKind, BasicBlock, BlockId, FuncId, LocalId, LocalKind, MirCallee, MirConst,
-    MirFunction, MirModule, MirType, Operand, Place, Projection, Rvalue, StatementKind,
-    TerminatorKind,
+    AggregateKind, BasicBlock, FuncId, LocalId, LocalKind, MirCallee, MirConst, MirFunction,
+    MirModule, MirType, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind,
 };
 use crate::passes::arc_elaborate::takes_claim;
 use crate::passes::borrow::{changes_borrowed, changes_local};
@@ -128,35 +130,17 @@ pub(super) fn check(module: &MirModule, func: &MirFunction, report: &mut Reporte
     }
     let report = checker.report.take();
 
-    let mut entries: Vec<Option<State>> = vec![None; func.blocks.len()];
-    entries[BlockId::ENTRY.index()] = Some(State::new());
-    let mut queued = vec![false; func.blocks.len()];
-    queued[BlockId::ENTRY.index()] = true;
-    let mut pending = VecDeque::from([BlockId::ENTRY]);
-    while let Some(bb) = pending.pop_front() {
-        queued[bb.index()] = false;
-        let Some(state) = &entries[bb.index()] else {
-            continue;
-        };
-        checker.state = state.clone();
+    let mut flow = Forward::new(func, State::new());
+    while let Some((bb, state)) = flow.pop() {
+        checker.state = state;
         let block = &func.blocks[bb.index()];
         checker.block(block);
         for next in block.terminator.iter().flat_map(|t| t.kind.successors()) {
-            let changed = match &mut entries[next.index()] {
-                slot @ None => {
-                    *slot = Some(checker.state.clone());
-                    true
-                }
-                Some(entry) => join(entry, &checker.state),
-            };
-            if changed && !queued[next.index()] {
-                queued[next.index()] = true;
-                pending.push_back(next);
-            }
+            flow.propagate(next, &checker.state, join);
         }
     }
     checker.report = report;
-    for (block, entry) in func.blocks.iter().zip(entries) {
+    for (block, entry) in func.blocks.iter().zip(flow.into_entries()) {
         if let Some(state) = entry {
             checker.state = state;
             checker.block(block);

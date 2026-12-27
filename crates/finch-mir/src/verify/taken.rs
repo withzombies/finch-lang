@@ -4,7 +4,8 @@
 //! of such a part, or of a value around it, would find an empty array where
 //! the program wrote a full one, and nothing else would notice. Only a
 //! release may look at it. The pass that empties parts uses its own analysis
-//! of later reads. This check goes forward and shares no code with it.
+//! of later reads. This check goes forward and shares no code with it, apart
+//! from the queue of blocks to visit.
 //!
 //! [`StatementKind::Vacated`] says the same of storage whose value goes to the
 //! next call. Storage in an object is not gone with the function. Others can
@@ -12,10 +13,11 @@
 //! has to wait, and [`super::quiet`] checks everything that runs. The value in
 //! a mutex is stored by the caller of the closure that returns it.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
 use super::quiet::{self, Event, Field, fields};
 use super::{Reporter, VerifyErrorKind};
+use crate::ir::dataflow::Forward;
 use crate::ir::{
     BasicBlock, BlockId, LocalId, MirCallee, MirFunction, MirModule, MirType, Operand, Place,
     Projection, Rvalue, StatementKind, TerminatorKind,
@@ -42,29 +44,14 @@ pub(super) fn check(module: &MirModule, func: &MirFunction, report: &mut Reporte
         state: State::default(),
         report: None,
     };
-    let mut entries: Vec<Option<State>> = vec![None; func.blocks.len()];
-    entries[BlockId::ENTRY.index()] = Some(State::default());
-    let mut pending = VecDeque::from([BlockId::ENTRY]);
-    while let Some(bb) = pending.pop_front() {
-        let Some(state) = &entries[bb.index()] else {
-            continue;
-        };
-        checker.state = state.clone();
-        checker.block(&func.blocks[bb.index()], |next, state| {
-            let changed = match &mut entries[next.index()] {
-                slot @ None => {
-                    *slot = Some(state.clone());
-                    true
-                }
-                Some(entry) => join(entry, state),
-            };
-            if changed && !pending.contains(&next) {
-                pending.push_back(next);
-            }
-        });
+    let mut flow = Forward::new(func, State::default());
+    while let Some((bb, state)) = flow.pop() {
+        checker.state = state;
+        let block = &func.blocks[bb.index()];
+        checker.block(block, |next, state| flow.propagate(next, state, join));
     }
     checker.report = Some(report);
-    for (block, entry) in func.blocks.iter().zip(entries) {
+    for (block, entry) in func.blocks.iter().zip(flow.into_entries()) {
         if let Some(state) = entry {
             checker.state = state;
             checker.block(block, |_, _| {});

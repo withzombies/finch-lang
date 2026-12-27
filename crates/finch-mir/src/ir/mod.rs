@@ -1,5 +1,6 @@
 //! Core Mid-Level IR (MIR) data structures for Finch.
 
+pub(crate) mod dataflow;
 pub mod func;
 pub mod layout;
 pub mod module;

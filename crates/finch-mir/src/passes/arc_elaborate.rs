@@ -14,12 +14,13 @@
 //! 5. Emitting reverse-order scope/exit `RcDec` + `StorageDead` before `Return`,
 //!    `PropagateError`, and `PropagateCancel`.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 
 use super::last_use;
+use crate::ir::dataflow::Forward;
 use crate::ir::{
     BlockId, FuncId, HandoffMeta, HandoffMode, LocalDecl, LocalId, LocalKind, MirCallee,
     MirFunction, MirModule, MirType, Operand, Place, Rvalue, ScopeId, Statement, StatementKind,
@@ -852,17 +853,8 @@ pub(super) fn compute_init_states(
     for &param in &func.params {
         entry[param.index()] = InitState::Init;
     }
-    let mut init_in: Vec<Option<Vec<InitState>>> = vec![None; func.blocks.len()];
-    init_in[BlockId::ENTRY.index()] = Some(entry);
-    let mut queued = vec![false; func.blocks.len()];
-    queued[BlockId::ENTRY.index()] = true;
-    let mut worklist = VecDeque::from([BlockId::ENTRY]);
-
-    while let Some(bb) = worklist.pop_front() {
-        queued[bb.index()] = false;
-        let Some(mut state) = init_in[bb.index()].clone() else {
-            continue;
-        };
+    let mut flow = Forward::new(func, entry);
+    while let Some((bb, mut state)) = flow.pop() {
         let block = &func.blocks[bb.index()];
         for stmt in &block.statements {
             apply_statement(&claims, &stmt.kind, &mut state);
@@ -879,34 +871,28 @@ pub(super) fn compute_init_states(
             success = dest.as_ref().and_then(Place::whole);
         }
         for (index, successor) in term.kind.successors().into_iter().enumerate() {
-            let mut state = state.clone();
+            let join = |entry: &mut Vec<_>, incoming: &Vec<_>| join_init(entry, incoming);
             if index == 0
                 && let Some(dest) = success
             {
+                let mut state = state.clone();
                 state[dest.index()] = InitState::Init;
-            }
-            let changed = match &mut init_in[successor.index()] {
-                slot @ None => {
-                    *slot = Some(state);
-                    true
-                }
-                Some(existing) => {
-                    let mut changed = false;
-                    for (slot, incoming) in existing.iter_mut().zip(state) {
-                        let joined = slot.join(incoming);
-                        if joined != *slot {
-                            *slot = joined;
-                            changed = true;
-                        }
-                    }
-                    changed
-                }
-            };
-            if changed && !queued[successor.index()] {
-                queued[successor.index()] = true;
-                worklist.push_back(successor);
+                flow.propagate(successor, &state, join);
+            } else {
+                flow.propagate(successor, &state, join);
             }
         }
     }
-    init_in
+    flow.into_entries()
+}
+
+/// A local holds a value for certain only if it does on every path.
+fn join_init(entry: &mut [InitState], incoming: &[InitState]) -> bool {
+    let mut changed = false;
+    for (slot, &incoming) in entry.iter_mut().zip(incoming) {
+        let joined = slot.join(incoming);
+        changed |= joined != *slot;
+        *slot = joined;
+    }
+    changed
 }

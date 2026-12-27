@@ -492,7 +492,8 @@ impl MirFunction {
         (0..works.len()).map(|at| follows(&works, at)).collect()
     }
 
-    fn successor_indices(&self) -> Vec<Vec<usize>> {
+    /// The blocks that each block can go to, by index.
+    pub(crate) fn successor_indices(&self) -> Vec<Vec<usize>> {
         self.blocks
             .iter()
             .map(|b| {

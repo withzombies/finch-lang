@@ -1,11 +1,12 @@
 //! Which variables read through another local.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{changes_borrowed, changes_local};
+use crate::ir::dataflow::Forward;
 use crate::ir::{
-    AggregateKind, BasicBlock, BlockId, LocalId, LocalKind, MirCallee, MirConst, MirFunction,
-    MirModule, Operand, Place, Rvalue, StatementKind, Terminator, TerminatorKind,
+    AggregateKind, BasicBlock, LocalId, LocalKind, MirCallee, MirConst, MirFunction, MirModule,
+    Operand, Place, Rvalue, StatementKind, Terminator, TerminatorKind,
 };
 
 /// Let variables of `func` read without a claim where a holder is certain.
@@ -222,31 +223,12 @@ type State = BTreeMap<LocalId, Reading>;
 impl Holders<'_> {
     fn run(&mut self) {
         let func = self.func;
-        let mut entries: Vec<Option<State>> = vec![None; func.blocks.len()];
-        entries[BlockId::ENTRY.index()] = Some(State::new());
-        let mut queued = vec![false; func.blocks.len()];
-        queued[BlockId::ENTRY.index()] = true;
-        let mut pending = VecDeque::from([BlockId::ENTRY]);
-        while let Some(bb) = pending.pop_front() {
-            queued[bb.index()] = false;
-            let Some(mut state) = entries[bb.index()].clone() else {
-                continue;
-            };
+        let mut flow = Forward::new(func, State::new());
+        while let Some((bb, mut state)) = flow.pop() {
             let block = &func.blocks[bb.index()];
             self.block(block, &mut state);
-            let successors = block.terminator.iter().flat_map(|t| t.kind.successors());
-            for next in successors {
-                let changed = match &mut entries[next.index()] {
-                    slot @ None => {
-                        *slot = Some(state.clone());
-                        true
-                    }
-                    Some(entry) => join(entry, &state),
-                };
-                if changed && !queued[next.index()] {
-                    queued[next.index()] = true;
-                    pending.push_back(next);
-                }
+            for next in block.terminator.iter().flat_map(|t| t.kind.successors()) {
+                flow.propagate(next, &state, join);
             }
         }
     }
