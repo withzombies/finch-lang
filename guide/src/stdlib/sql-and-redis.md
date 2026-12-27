@@ -495,7 +495,7 @@ tells you what to do next. `.constraint`, `.syntax`, `.transaction`, `.tryAgain`
 `.lockTimeout` and `.server` leave the connection usable. `.server`
 covers everything without a case of its own, such as a division by zero, a
 missing permission or a statement timeout. After `.connection`,
-`.protocolError` or `.closed` the session is gone. A pool opens a new one for
+`.mayBeStored`, `.protocolError` or `.closed` the session is gone. A pool opens a new one for
 the next caller.
 
 `.constraint` holds a `Violation` that says which rule refused the row. Decide
@@ -902,7 +902,7 @@ func names<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
 
 Neither `.tryAgain` nor `.lockTimeout` says whether the transaction is still open. `sql.withTransaction` finds that out and
 rolls back what is left. `BEGIN` and `COMMIT` keep the case of their cause and name the statement
-in the text. A connection that breaks during `COMMIT` is `.connection`, and the
+in the text. If the answer to `COMMIT` is lost, the error is `.mayBeStored`, because the
 [outcome is unknown](#is-the-write-stored).
 
 A lock timeout in MySQL (error 1205) ends only the statement, unless the server has
@@ -929,7 +929,7 @@ that. The rule is the same for every driver:
 | Error | Is the write stored? |
 | --- | --- |
 | `.stored(why)` | Yes. But a row that it returned could not be read. |
-| `.connection(why)`, and `why` ends with "the work may or may not be stored" | Nobody knows. The connection broke after the request was sent and before the whole answer came. |
+| `.mayBeStored(why)` | Nobody knows. The connection broke after the request was sent and before the whole answer came. |
 | Any other | No. |
 
 ```finch
@@ -944,8 +944,7 @@ enum Added: Equatable, Debug {
 func add<DB: sql.SqlExecutor>(_ db: DB, _ name: String) -> Added {
     match db.executeReturning("INSERT INTO birds (name) VALUES (?) RETURNING note", params: [.text(name)]) {
         case .ok(_) | .err(.stored(_)) => .yes
-        // Any broken connection. Only the text says whether the request was sent.
-        case let .err(.connection(why)) => .unknown(.connection(why))
+        case let .err(.mayBeStored(why)) => .unknown(.mayBeStored(why))
         case let .err(error) => .no(error)
     }
 }
@@ -953,10 +952,10 @@ func add<DB: sql.SqlExecutor>(_ db: DB, _ name: String) -> Added {
 func main() {
     let db = sql.MockSqlDb.create()
     db.expectError("INSERT", error: .stored("column 'note' holds text that is not UTF-8"))
-    db.expectError("INSERT", error: sql.mayBeStored("connection closed by peer"))
+    db.expectError("INSERT", error: .mayBeStored("connection closed by peer"))
     db.expectError("INSERT", error: .syntax("no such table: birds"))
     precondition(add(db, "Pip") == .yes)
-    precondition(add(db, "Wren") == .unknown(sql.mayBeStored("connection closed by peer")))
+    precondition(add(db, "Wren") == .unknown(.mayBeStored("connection closed by peer")))
     precondition(add(db, "Robin") == .no(.syntax("no such table: birds")))
 }
 ```
@@ -968,9 +967,13 @@ runs a block again only after `.tryAgain`, and a pool never sends a statement tw
   `SELECT` through `executeReturning` can return these errors too. `query` and `withRows` are for reading,
   and their errors say nothing about writes.
 - In `executeEach` the error is about one list of values. Those before it are stored.
-- Inside a transaction no error says that anything is stored, because the end of the transaction decides. If the
-  answer to `COMMIT` is lost, the outcome is unknown. In MySQL, `CREATE TABLE` and similar statements commit
-  too, and an error does not mention that.
+- Inside a block of `sql.withTransaction` an error means that the statement is not stored, because only the end of the
+  block commits. If the answer to that `COMMIT` is lost, `sql.withTransaction` returns `.mayBeStored`. If the
+  `COMMIT` could not be sent, it returns `.connection`, and nothing is stored.
+- If a block itself sends `COMMIT` as text, or a statement that commits in MySQL such as `CREATE TABLE`, its errors do not
+  tell reliably what is stored.
+- In a transaction that you begin with `BEGIN` as text inside `pinned`, a lost answer is always `.mayBeStored`. The driver does not know
+  which of your statements ends it.
 - A text or a procedure can commit in its middle and fail later. The error is then that of the later part, and what
   was committed before stays. The same holds for MySQL tables without transactions, such as MyISAM.
 - SQLite never returns `.stored`. If it cannot return a row, it undoes the write. An

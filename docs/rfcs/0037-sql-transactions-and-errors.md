@@ -82,7 +82,7 @@ case lockTimeout(String)    // new: somebody else kept a lock for the whole wait
 
 **Neither case says whether the transaction is still open.** That differs: MySQL [undoes all of it after 1213 and only the statement after 1205](https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html), unless the server is set otherwise. So nobody concludes it from the error. The driver asks the connection, as `TransactionWatch` does: SQLite's library, PostgreSQL's status after each reply, MySQL's flags. If a transaction is open, `withTransaction` sends the `ROLLBACK`. If not, it sends nothing, and later statements are refused.
 
-`BEGIN failed:` and `COMMIT failed:` keep the case of their cause. In particular **a connection that breaks during `COMMIT` becomes `.connection`** with the text "the work may or may not be stored". It is never `.tryAgain`: repeating could do everything twice. `.busy`, no free connection in the pool, stays as it is and is not repeated either.
+`BEGIN failed:` and `COMMIT failed:` keep the case of their cause. In particular **a lost answer to `COMMIT` becomes `.mayBeStored`**. It is never `.tryAgain`: repeating could do everything twice. `.busy`, no free connection in the pool, stays as it is and is not repeated either.
 
 ```finch,ignore
 let left = sql.withTransaction(db, attempts: 3) { tx in take(tx, item) }?

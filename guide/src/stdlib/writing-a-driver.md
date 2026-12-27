@@ -498,15 +498,17 @@ refuse every change of this session, and return its error if it says no. Return
 `sql.onlyReads()` when the server then refuses a write.
 
 A program must be able to tell [whether a write is stored](sql-and-redis.md#is-the-write-stored). These rules
-are for `execute`, `executeReturning` and `executeEach` outside a transaction:
+are for `execute`, `executeReturning` and `executeEach` outside a block of `sql.withTransaction`, and for the
+`commitTransaction` that ends the outermost block:
 
 - If the server has the whole request and its answer is lost, return
   `sql.mayBeStored(after: error)`. It changes only an error that ends the connection.
-- If the server says that the statement succeeded, but you cannot read one of its rows, return
-  `.stored(why)`.
+- If the server says that the statement succeeded and that no transaction is open, but you cannot read one of its
+  rows, return `.stored(why)`.
 - If the request could not be sent, or the server refused it, return the error as it is.
 
-`sql.withTransaction` itself calls `sql.mayBeStored` for a `COMMIT` that ends with `.connection`.
+`sql.withTransaction` keeps the case of the error from `commitTransaction`. So `.connection` from there says that
+nothing is stored.
 
 [stdlib/postgres/pool.finch](https://github.com/withzombies/finch-lang/blob/main/stdlib/postgres/pool.finch)
 is the rest of that file. Use `sql.SqlError` as the error type.
