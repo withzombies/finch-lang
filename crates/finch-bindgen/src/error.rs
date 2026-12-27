@@ -18,16 +18,6 @@ pub struct UnsupportedItemInfo {
     pub suggestion: String,
 }
 
-impl fmt::Display for UnsupportedItemInfo {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "`{}`: {} ({})",
-            self.rust_path, self.reason, self.suggestion
-        )
-    }
-}
-
 /// Errors produced while parsing `finch.toml`, inspecting Rust crate public
 /// surfaces, resolving export policies, mapping Finch names, or generating C-ABI
 /// shims and `.meta` summaries.
