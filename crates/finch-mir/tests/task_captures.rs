@@ -289,6 +289,10 @@ fn a_child_first_read_after_a_lazy_operator_keeps_its_own_stack() {
     assert!(child_runs_on_the_parents_stack(
         "par let c = slow()\nreturn flag == c"
     ));
+    // A lazy operator that only reads two locals gives the parent no work.
+    assert!(child_runs_on_the_parents_stack(
+        "par let c = slow()\nreturn (flag || flag) == c"
+    ));
     // The right side of `&&`, `||` and `??` can be skipped. The parent then
     // goes on while the child still runs, so the child needs its own stack.
     assert!(!child_runs_on_the_parents_stack(

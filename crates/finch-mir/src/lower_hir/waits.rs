@@ -97,9 +97,15 @@ fn expr(value: &HirExpr, child: SemaLocalId) -> Next {
         HirExprKind::FieldAccess { receiver, .. } | HirExprKind::TupleIndex { receiver, .. } => {
             expr(receiver, child)
         }
-        // The right side of `&&`, `||` and `??` can be skipped, and the
-        // parent then goes on working while the child runs.
-        HirExprKind::Binary { op, lhs, .. } if op.is_lazy() => expr(lhs, child).before_work(),
+        // The right side of `&&`, `||` and `??` can be skipped. If it waits
+        // or works, the parent may go on working while the child runs. A
+        // right side that only reads leaves the parent nothing to do.
+        HirExprKind::Binary { op, lhs, rhs } if op.is_lazy() => {
+            expr(lhs, child).then(|| match expr(rhs, child) {
+                Next::Read => Next::Read,
+                Next::Waits | Next::Works => Next::Works,
+            })
+        }
         // Comparing or joining larger values can take real time.
         HirExprKind::Binary { lhs, rhs, .. } => {
             let operands = all([&**lhs, &**rhs], child);
