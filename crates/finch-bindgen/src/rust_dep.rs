@@ -89,9 +89,9 @@ impl ResolvedRustDep {
                 && *other.declared.as_ref().unwrap_or(&other.binding) == self.binding
         };
         if let Some(name) = bindings.iter().find(is_same).map(|d| &d.package_name)
-            && let Some(module) = modules
-                .iter_mut()
-                .find(|m| m.is_rust_binding && m.package_name == *name)
+            && let Some(module) = modules.iter_mut().find(|m| {
+                matches!(m.origin, finch_sema::ExternalOrigin::Rust(_)) && m.package_name == *name
+            })
         {
             module.declare_rust_import(importer);
             return Ok(name.clone());

@@ -16,7 +16,8 @@ use std::collections::BTreeMap;
 use crate::hir::{HirGenericParam, HirWherePredicate, TypedPackage};
 use crate::ids::CallableKey;
 use crate::meta::{
-    MetaFuncEntry, MetaParamEntry, MetaTraitEntry, MetaTypeEntry, MetaTypeKind, ModuleSummary,
+    MetaFuncEntry, MetaParamEntry, MetaTraitEntry, MetaTraitRef, MetaTypeEntry, MetaTypeKind,
+    ModuleSummary,
 };
 use crate::ty::Ty;
 
@@ -132,7 +133,7 @@ impl Printer<'_> {
             let mut text = format!(
                 "impl{} {} for {}{}",
                 self.generics(&entry.generics),
-                entry.trait_name,
+                self.trait_name(&entry.trait_def),
                 self.ty(&entry.target_ty),
                 self.wheres(&entry.where_predicates)
             );
@@ -227,11 +228,23 @@ impl Printer<'_> {
         }
     }
 
+    fn trait_name(&self, named: &MetaTraitRef) -> String {
+        match named {
+            MetaTraitRef::Local(def) => self.pkg.def_name(*def),
+            MetaTraitRef::Named { name, .. } => name.clone(),
+        }
+    }
+
     fn a_trait(&mut self, at: &str, entry: &MetaTraitEntry, defaults: &[&CallableKey]) {
         let name = format!("{at}.{}", entry.name);
         let mut text = format!("trait {}", entry.name);
         if !entry.supertraits.is_empty() {
-            text.push_str(&format!(": {}", entry.supertraits.join(" & ")));
+            let names: Vec<String> = entry
+                .supertraits
+                .iter()
+                .map(|t| self.trait_name(t))
+                .collect();
+            text.push_str(&format!(": {}", names.join(" & ")));
         }
         let mut body: Vec<String> = entry
             .assoc_types

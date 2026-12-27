@@ -9,10 +9,14 @@ impl SemaContext {
         pkg_id: PackageId,
         ext: &ExternalModuleSummary,
     ) {
-        if let Some(meta) = ext.finch_meta() {
-            self.seed_finch_meta_module(mid, pkg_id, meta);
-            return;
-        }
+        let rust = match &ext.origin {
+            ExternalOrigin::FinchMeta(meta) => {
+                self.seed_finch_meta_module(mid, pkg_id, meta);
+                return;
+            }
+            ExternalOrigin::Rust(abi) => Some(&**abi),
+            ExternalOrigin::Declared => None,
+        };
         let mut scope = ModuleScope {
             id: mid,
             package_id: pkg_id,
@@ -22,7 +26,6 @@ impl SemaContext {
         };
 
         let home = (mid, pkg_id);
-        let rust = ext.rust_abi.as_deref().filter(|_| ext.is_rust_binding);
         if let Some(abi) = rust {
             self.rust_functions.extend(abi.functions.clone());
         }
@@ -36,14 +39,14 @@ impl SemaContext {
             if let Some(src_def) = et.source_def_id {
                 def_remap.insert(src_def, def_id);
             }
-            let kind = if et.is_opaque {
-                DefKind::Opaque
-            } else if et.is_class {
-                DefKind::Class
-            } else {
-                DefKind::Struct
-            };
-            self.register_def(def_id, (mid, pkg_id), &et.name, Vis::Pub, kind, Span::DUMMY);
+            self.register_def(
+                def_id,
+                home,
+                &et.name,
+                Vis::Pub,
+                DefKind::Opaque,
+                Span::DUMMY,
+            );
             let generics: Vec<HirGenericParam> = et
                 .generic_params
                 .iter()
@@ -137,14 +140,14 @@ impl SemaContext {
                 is_static: ef.is_static,
                 owner_def,
                 owner_ty: owner_def.map(|def| Ty::Opaque { def, args: vec![] }),
-                is_external_ffi: ext.is_rust_binding,
+                is_external_ffi: rust.is_some(),
                 ffi_c_symbol: ef.c_symbol.clone(),
                 ffi_is_blocking: ef.is_blocking,
                 ..FuncSig::new(fdef, home, kind, &ef.name, params, ret_ty, Span::DUMMY)
             });
             if let Some(effects) = &ef.ownership_summary {
                 self.ownership_summaries.insert(fdef, effects.clone());
-            } else if !ext.is_rust_binding {
+            } else if rust.is_none() {
                 self.ownership_summaries.insert(
                     fdef,
                     crate::OwnershipSummary::unknown_external(ef.params.len()),
@@ -181,7 +184,7 @@ impl SemaContext {
                     }],
                     ..ExitEffectSummary::default()
                 }
-            } else if ext.is_rust_binding {
+            } else if rust.is_some() {
                 ExitEffectSummary {
                     can_block: ef.is_blocking,
                     unknown_call: !ef.is_audited_exit_safe,
@@ -278,20 +281,22 @@ impl MetaParams {
 }
 
 impl SemaContext {
-    fn lookup_known_trait_by_name(
-        &self,
-        name: &str,
-        local_traits: &HashMap<String, DefId>,
-    ) -> Option<DefId> {
-        if let Some(&id) = local_traits.get(name) {
-            return Some(id);
-        }
-        for (&tid, tr) in &self.traits {
-            if tr.name == name {
-                return Some(tid);
+    /// The trait a summary names: one of its own, a built-in one, or a public
+    /// trait of a module loaded before it. Any other has no answer here.
+    fn meta_trait(&self, remap: &MetaRemap, named: &crate::meta::MetaTraitRef) -> Option<DefId> {
+        use crate::meta::MetaTraitRef;
+        let def = match named {
+            MetaTraitRef::Local(def) => match remap.defs.get(def) {
+                Some(&own) => own,
+                None if def.raw() < WellKnown::FIRST_USER_DEF => *def,
+                None => return None,
+            },
+            MetaTraitRef::Named { module, name } => {
+                let module = self.module_by_name.get(module)?;
+                *self.modules.get(module)?.types.get(name)?
             }
-        }
-        None
+        };
+        self.traits.contains_key(&def).then_some(def)
     }
 
     fn remap_meta_def(&mut self, remap: &mut MetaRemap, def: DefId) -> DefId {
@@ -528,7 +533,6 @@ impl SemaContext {
         };
 
         let mut type_defs: HashMap<String, DefId> = HashMap::new();
-        let mut trait_defs: HashMap<String, DefId> = HashMap::new();
         let home = (mid, pkg_id);
         let mut remap = MetaRemap {
             home,
@@ -567,8 +571,15 @@ impl SemaContext {
                 Span::DUMMY,
             );
             scope.types.insert(tr.name.clone(), def_id);
-            trait_defs.insert(tr.name.clone(), def_id);
+            remap.defs.insert(tr.source_def_id, def_id);
         }
+
+        // A method or constant belongs to a type this summary declares.
+        let own_types: HashSet<DefId> = type_defs.values().copied().collect();
+        let own_type = |remap: &MetaRemap, owner: Option<DefId>| {
+            let own = remap.defs.get(&owner?).copied()?;
+            own_types.contains(&own).then_some(own)
+        };
 
         // 2. Populate nominal type declarations (structs, classes/actors, enums, aliases).
         let mut owner_envs: HashMap<DefId, (Ty, DefId, MetaParams)> = HashMap::new();
@@ -740,11 +751,13 @@ impl SemaContext {
 
         // 3. Populate traits and requirement signatures.
         for tr in &meta.traits {
-            let def_id = trait_defs[&tr.name];
+            let Some(&def_id) = remap.defs.get(&tr.source_def_id) else {
+                continue;
+            };
             let supertraits = tr
                 .supertraits
                 .iter()
-                .filter_map(|s| self.lookup_known_trait_by_name(s, &trait_defs))
+                .filter_map(|s| self.meta_trait(&remap, s))
                 .collect();
             let assoc_types = (tr.assoc_types.iter())
                 .map(|name| self.add_assoc_type(home, name, Vis::Pub, vec![], Span::DUMMY))
@@ -807,12 +820,8 @@ impl SemaContext {
         // 4. Populate free functions, inherent/static methods, and explicit `init`s.
         for ef in &meta.functions {
             let fdef = self.def_gen.next_id();
-            let owner_def = ef
-                .owner_type
-                .as_deref()
-                .map(|o| o.split('<').next().unwrap_or(o))
-                .and_then(|base| type_defs.get(base).copied());
-            let is_init = owner_def.is_some() && ef.is_static && ef.name == "init";
+            let owner_def = own_type(&remap, ef.owner);
+            let is_init = owner_def.is_some() && ef.is_init;
             let kind = match (owner_def, ef.is_static) {
                 (None, _) => FuncKind::Free,
                 (Some(_), true) if is_init => FuncKind::Init,
@@ -895,11 +904,7 @@ impl SemaContext {
                 DefKind::ModuleLet,
                 Span::DUMMY,
             );
-            let owner_def = c
-                .owner_type
-                .as_deref()
-                .map(|o| o.split('<').next().unwrap_or(o))
-                .and_then(|base| type_defs.get(base).copied());
+            let owner_def = own_type(&remap, c.owner);
             let (owner, params) = if let Some(odef) = owner_def
                 && let Some((_, impl_id, own)) = owner_envs.get(&odef)
             {
@@ -945,8 +950,7 @@ impl SemaContext {
 
         // 6. Populate exported trait conformances (including `is_synthesized` for constant `==` / dict keys).
         for conf in &meta.conformances {
-            let Some(trait_def) = self.lookup_known_trait_by_name(&conf.trait_name, &trait_defs)
-            else {
+            let Some(trait_def) = self.meta_trait(&remap, &conf.trait_def) else {
                 continue;
             };
             let mut params = MetaParams::default();
@@ -1195,6 +1199,8 @@ mod tests {
                 name: "probe".to_string(),
                 callable_key: CallableKey::new("probe", vec![None; params.len()]),
                 owner_type: None,
+                owner: None,
+                is_init: false,
                 is_static: false,
                 generics: vec![HirGenericParam {
                     id: TypeParamId::new(71),

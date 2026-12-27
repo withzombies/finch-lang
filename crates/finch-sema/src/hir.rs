@@ -120,9 +120,6 @@ impl ConstValue {
 /// Inferred sharing and cycle reachability facts for a nominal type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TypeFacts {
-    /// An actor handle stops traversal of the public sharing graph.
-    #[serde(default)]
-    pub is_actor: bool,
     /// An isolated value can change tasks under exclusive ownership.
     #[serde(default)]
     pub can_transfer: bool,
@@ -404,6 +401,9 @@ pub struct TypedPackage {
     pub builtin_signatures: HashMap<DefId, DeclaredSignature>,
     /// Canonical names of all definitions (user + well-known) for diagnostics and lowering.
     pub def_names: HashMap<DefId, String>,
+    /// The module that declares each trait, as an import names it. A summary
+    /// names the trait of another module by this and the trait's own name.
+    pub trait_modules: HashMap<DefId, String>,
     /// Trusted compiler-private declarations. Never inferred from a source spelling.
     pub runtime_builtins: HashMap<DefId, finch_abi::builtins::BuiltinId>,
     /// The bridge supplies these symbols independently of the source spelling.

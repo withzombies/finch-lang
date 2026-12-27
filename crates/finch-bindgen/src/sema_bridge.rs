@@ -61,11 +61,8 @@ pub fn binding_summary_to_external_module(
 
         types.push(ExternalTypeSummary {
             name: ty.finch_name.clone(),
-            is_class: true,
-            is_opaque: true,
             generic_params: Vec::new(),
             facts: TypeFacts {
-                is_actor: false,
                 can_transfer: ty.is_send,
                 is_send: non_send_reason.is_none(),
                 send_conditional_params: Vec::new(),
@@ -126,8 +123,7 @@ pub fn binding_summary_to_external_module(
     ExternalModuleSummary {
         package_name: summary.package_name.clone(),
         module_name: summary.package_name.clone(),
-        is_rust_binding: true,
-        rust_abi: Some(Box::new(rust_abi(summary))),
+        origin: finch_sema::ExternalOrigin::Rust(Box::new(rust_abi(summary))),
         types,
         traits: Vec::new(),
         functions,
@@ -294,7 +290,7 @@ pub fn multiply_ints(a: i64, b: i64) -> i64 {
         )
         .expect("should generate external module summary");
 
-        assert!(ext.is_rust_binding);
+        assert!(matches!(ext.origin, finch_sema::ExternalOrigin::Rust(_)));
         assert_eq!(ext.package_name, "math");
         assert_eq!(ext.module_name, "math");
         assert_eq!(ext.functions.len(), 1);
@@ -457,8 +453,6 @@ impl Compiled {
             .iter()
             .find(|t| t.name == "Compiled")
             .expect("Compiled type exported");
-        assert!(compiled_ty.is_opaque);
-        assert!(compiled_ty.is_class);
         assert!(compiled_ty.facts.is_send);
         assert!(compiled_ty.facts.has_drop);
 

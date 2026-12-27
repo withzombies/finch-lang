@@ -423,8 +423,7 @@ fn external_rust_summary_accepts_exported_and_rejects_unselected_with_hint() {
     let rust_mod = ExternalModuleSummary {
         package_name: "stats".to_string(),
         module_name: "stats".to_string(),
-        is_rust_binding: true,
-        rust_abi: None,
+        origin: finch_sema::ExternalOrigin::Rust(Box::default()),
         types: vec![],
         traits: vec![],
         functions: vec![ExternalFuncSummary {

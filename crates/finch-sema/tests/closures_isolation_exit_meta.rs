@@ -551,14 +551,14 @@ pub func foldJobs(
         .unwrap();
     let parsed = ModuleSummary::from_json(&metadata.to_json().unwrap()).unwrap();
     parsed.verify_compatibility(target).unwrap();
-    let mut external = parsed.to_external_module_summary();
-    external.module_name = "jobs".to_string();
-    let fold = external
+    let fold = parsed
         .functions
         .iter()
         .find(|f| f.name == "foldJobs")
         .unwrap();
     assert!(fold.callback_summaries[1].feeds_result_back);
+    let mut external = parsed.to_external_module_summary();
+    external.module_name = "jobs".to_string();
 
     let client = r#"
 import jobs
@@ -2460,4 +2460,122 @@ func run(_ k: Key) { scoped {} onExit: { Hasher().combine(k) } }
 "#,
         "without a proven bound",
     );
+}
+
+/// Compiles one module against the summaries of others and returns its own.
+fn summary_of(
+    name: &str,
+    source: &str,
+    external_modules: Vec<finch_sema::ExternalModuleSummary>,
+) -> finch_sema::ExternalModuleSummary {
+    let out = check_package(
+        &PackageInput {
+            package_name: name.to_string(),
+            root_module_name: name.to_string(),
+            modules: vec![ModuleInput {
+                name: name.to_string(),
+                package_name: Some(name.to_string()),
+                files: vec![(format!("{name}.finch"), source.to_string())],
+            }],
+            external_modules,
+            packed_modules: Vec::new(),
+        },
+        SemaConfig::default(),
+    );
+    assert!(out.is_ok(), "{:#?}", out.diagnostics.diagnostics());
+    let target = SupportedTarget::MacOsArm64;
+    let summary = out
+        .emit_module_summary(out.package.root_module, target)
+        .unwrap();
+    let parsed = ModuleSummary::from_json(&summary.to_json().unwrap()).unwrap();
+    parsed.verify_compatibility(target).unwrap();
+    parsed.to_external_module_summary()
+}
+
+/// Two loaded modules each declare a trait `Shape`. A third module's summary
+/// names the one it was compiled against, as a conformance and as a
+/// supertrait, whichever of the two the checker loads first.
+#[test]
+fn a_summary_names_the_trait_of_the_module_it_was_compiled_against() {
+    let alpha = summary_of(
+        "alpha",
+        "pub trait Shape { func sides() -> Int }\n",
+        Vec::new(),
+    );
+    let beta = summary_of(
+        "beta",
+        "pub trait Shape { func corners() -> Int }\n",
+        Vec::new(),
+    );
+    let gamma = summary_of(
+        "gamma",
+        r#"
+import alpha
+pub struct Tile { pub let edge: Int }
+impl alpha.Shape for Tile {
+    pub func sides() -> Int { return 4 }
+}
+pub trait Solid: alpha.Shape { func depth() -> Int }
+"#,
+        vec![alpha.clone()],
+    );
+    let check = |source: &str, externals: Vec<finch_sema::ExternalModuleSummary>| {
+        check_package(
+            &PackageInput {
+                package_name: "client_pkg".to_string(),
+                root_module_name: "client".to_string(),
+                modules: vec![ModuleInput {
+                    name: "client".to_string(),
+                    package_name: None,
+                    files: vec![("client.finch".to_string(), source.to_string())],
+                }],
+                external_modules: externals,
+                packed_modules: Vec::new(),
+            },
+            SemaConfig::default(),
+        )
+    };
+    let accepted = r#"
+import alpha
+import beta
+import gamma
+func sides<T: alpha.Shape>(_ shape: T) -> Int { return shape.sides() }
+func all<T: gamma.Solid>(_ solid: T) -> Int { return solid.sides() + solid.depth() }
+func main() { print(sides(gamma.Tile(edge: 1))) }
+"#;
+    let rejected = r#"
+import alpha
+import beta
+import gamma
+func corners<T: beta.Shape>(_ shape: T) -> Int { return shape.corners() }
+func main() { print(corners(gamma.Tile(edge: 1))) }
+"#;
+    for externals in [
+        vec![alpha.clone(), beta.clone(), gamma.clone()],
+        vec![beta, alpha, gamma],
+    ] {
+        let out = check(accepted, externals.clone());
+        assert!(out.is_ok(), "{:#?}", out.diagnostics.diagnostics());
+
+        let out = check(rejected, externals);
+        let found: Vec<_> =
+            out.diagnostics
+                .diagnostics()
+                .iter()
+                .map(|d| {
+                    let at = d.labels.first().map(|label| {
+                        &rejected[label.span.start.0 as usize..label.span.end.0 as usize]
+                    });
+                    (d.code.as_ref().map(|c| c.0), d.message.as_str(), at)
+                })
+                .collect();
+        assert_eq!(
+            found,
+            [(
+                Some("E0368"),
+                "type `Tile` does not satisfy required bound `Shape` for parameter `T` of `corners(_:)`",
+                Some("corners(gamma.Tile(edge: 1))")
+            )]
+        );
+    }
 }

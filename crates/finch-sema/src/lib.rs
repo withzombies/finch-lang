@@ -65,9 +65,10 @@ pub use ids::{
 pub use infer::properties::{BuiltinProperty, FloatTest};
 pub use meta::{MetaError, ModuleSummary};
 pub use module_loader::{
-    ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTraitSummary,
-    ExternalTypeSummary, ExternalUnselectedHint, ImportGraph, ModuleInput, PackageInput,
-    PackedModule, child_module_name, include_source_dir, load_directory_input, source_root_of,
+    ExternalFuncSummary, ExternalModuleSummary, ExternalOrigin, ExternalParamSummary,
+    ExternalTraitSummary, ExternalTypeSummary, ExternalUnselectedHint, ImportGraph, ModuleInput,
+    PackageInput, PackedModule, child_module_name, include_source_dir, load_directory_input,
+    source_root_of,
 };
 pub use ty::{BuiltinOwner, IntKind, TupleFieldTy, Ty};
 
@@ -211,6 +212,11 @@ impl PackageAnalysis {
             root_module: ctx.root_module,
             modules,
             prelude_enums,
+            trait_modules: ctx
+                .traits
+                .values()
+                .filter_map(|t| Some((t.def_id, ctx.modules.get(&t.module_id)?.name.clone())))
+                .collect(),
             def_names: ctx
                 .defs
                 .into_iter()

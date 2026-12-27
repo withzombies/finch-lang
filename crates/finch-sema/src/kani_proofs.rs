@@ -784,7 +784,6 @@ pub fn proof_type_facts_weak_edges_excluded_from_strong_cycles() {
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_type_facts_drop_acyclicity_invariant() {
     let facts = TypeFacts {
-        is_actor: false,
         can_transfer: any_bool(),
         is_send: any_bool(),
         send_conditional_params: Vec::new(),

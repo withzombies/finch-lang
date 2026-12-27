@@ -27,10 +27,10 @@ use crate::hir::{
     HirMatchArm, HirModule, HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
     HirWherePredicate, NumericConversion, ParamSummary, TypeFacts, TypedPackage, Vis,
 };
-use crate::ids::{CallableKey, DefId, ModuleId};
+use crate::ids::{CallableKey, DefId, ModuleId, WellKnown};
 use crate::module_loader::{
-    ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTraitSummary,
-    ExternalTypeSummary,
+    ExternalFuncSummary, ExternalModuleSummary, ExternalOrigin, ExternalParamSummary,
+    ExternalTraitSummary, ExternalTypeSummary,
 };
 use crate::ty::Ty;
 
@@ -40,7 +40,9 @@ use crate::ty::Ty;
 /// Version 6 numbers user declarations from 1024 instead of 512. An older
 /// summary could name a built-in declaration by mistake.
 /// Version 7 records labels and defaults of enum cases, and public constants.
-pub const META_FORMAT_VERSION: u32 = 9;
+/// Version 10 names the owner of a method or constant and each trait by
+/// declaration, where older summaries wrote the name alone.
+pub const META_FORMAT_VERSION: u32 = 10;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 
@@ -154,7 +156,11 @@ pub struct MetaParamEntry {
 pub struct MetaFuncEntry {
     pub name: String,
     pub callable_key: CallableKey,
+    /// The owner as the symbol and the templates spell it.
     pub owner_type: Option<String>,
+    /// The nominal type a method belongs to.
+    pub owner: Option<DefId>,
+    pub is_init: bool,
     pub is_static: bool,
     pub generics: Vec<HirGenericParam>,
     pub where_predicates: Vec<HirWherePredicate>,
@@ -173,16 +179,29 @@ pub struct MetaFuncEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetaConstantEntry {
     pub owner_type: Option<String>,
+    /// The type of a `static let`.
+    pub owner: Option<DefId>,
     pub name: String,
     pub ty: Ty,
     pub value: Option<ConstValue>,
 }
 
+/// A trait as a summary names it. The ids of another module differ from one
+/// compilation to the next, so its traits go by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MetaTraitRef {
+    /// A trait of this module by its `source_def_id`, or a built-in one.
+    Local(DefId),
+    /// A public trait of another module.
+    Named { module: String, name: String },
+}
+
 /// Section 3b: Exported trait definition in `.meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetaTraitEntry {
+    pub source_def_id: DefId,
     pub name: String,
-    pub supertraits: Vec<String>,
+    pub supertraits: Vec<MetaTraitRef>,
     pub assoc_types: Vec<String>,
     pub methods: Vec<MetaFuncEntry>,
 }
@@ -190,7 +209,7 @@ pub struct MetaTraitEntry {
 /// Section 3c: Exported trait conformance with associated-type bindings and witness slots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetaConformanceEntry {
-    pub trait_name: String,
+    pub trait_def: MetaTraitRef,
     pub target_ty: Ty,
     pub generics: Vec<HirGenericParam>,
     pub where_predicates: Vec<HirWherePredicate>,
@@ -317,12 +336,24 @@ impl ModuleSummary {
         types.sort_by(|a, b| a.name.cmp(&b.name));
 
         let is_public = |def| types.iter().any(|t| t.source_def_id == def);
+        let trait_ref = |def: DefId| {
+            if def.raw() < WellKnown::FIRST_USER_DEF || hmod.traits.iter().any(|t| t.def_id == def)
+            {
+                MetaTraitRef::Local(def)
+            } else {
+                MetaTraitRef::Named {
+                    module: pkg.trait_modules.get(&def).cloned().unwrap_or_default(),
+                    name: pkg.def_name(def),
+                }
+            }
+        };
         let mut constants: Vec<_> = hmod
             .module_lets
             .iter()
             .filter(|l| l.vis.is_pub() && l.owner.is_none_or(is_public))
             .map(|l| MetaConstantEntry {
                 owner_type: l.owner.map(|owner| pkg.def_name(owner)),
+                owner: l.owner,
                 name: l.name.clone(),
                 ty: l.ty.clone(),
                 value: l.const_val.clone(),
@@ -342,7 +373,7 @@ impl ModuleSummary {
                 .methods
                 .iter()
                 .map(|m| {
-                    let entry = build_func_entry(pkg, hmod, Some(&tr.name), m);
+                    let entry = build_func_entry(pkg, hmod, Some(&tr.name), None, m);
                     if m.body.is_some() {
                         templates.push(MetaTemplateEntry {
                             owner_type: Some(tr.name.clone()),
@@ -356,8 +387,9 @@ impl ModuleSummary {
                 })
                 .collect();
             traits.push(MetaTraitEntry {
+                source_def_id: tr.def_id,
                 name: tr.name.clone(),
-                supertraits: tr.supertraits.iter().map(|&d| pkg.def_name(d)).collect(),
+                supertraits: tr.supertraits.iter().map(|&d| trait_ref(d)).collect(),
                 assoc_types: tr.assoc_types.iter().map(|a| a.name.clone()).collect(),
                 methods,
             });
@@ -367,7 +399,7 @@ impl ModuleSummary {
         let mut functions = Vec::new();
         for f in &hmod.functions {
             if f.vis == Vis::Pub && !f.is_test {
-                let entry = build_func_entry(pkg, hmod, None, f);
+                let entry = build_func_entry(pkg, hmod, None, None, f);
                 if !f.generics.is_empty() {
                     templates.push(MetaTemplateEntry {
                         owner_type: None,
@@ -385,9 +417,10 @@ impl ModuleSummary {
                 continue;
             }
             let owner_name = pkg.display_ty(&imp.target_ty);
+            let owner = imp.target_ty.nominal_def();
             for m in &imp.methods {
                 if m.vis == Vis::Pub {
-                    let entry = build_func_entry(pkg, hmod, Some(&owner_name), m);
+                    let entry = build_func_entry(pkg, hmod, Some(&owner_name), owner, m);
                     if !imp.generics.is_empty() || !m.generics.is_empty() {
                         templates.push(MetaTemplateEntry {
                             owner_type: Some(owner_name.clone()),
@@ -416,7 +449,7 @@ impl ModuleSummary {
                 .map(|(k, &mdef)| (k.clone(), pkg.def_name(mdef)))
                 .collect();
             conformances.push(MetaConformanceEntry {
-                trait_name: pkg.def_name(conf.trait_def),
+                trait_def: trait_ref(conf.trait_def),
                 target_ty: conf.target_ty.clone(),
                 generics: conf.generics.clone(),
                 where_predicates: conf.where_predicates.clone(),
@@ -543,8 +576,6 @@ impl ModuleSummary {
             .iter()
             .map(|t| ExternalTypeSummary {
                 name: t.name.clone(),
-                is_class: matches!(t.kind, MetaTypeKind::Class | MetaTypeKind::Actor),
-                is_opaque: false,
                 generic_params: t.generics.iter().map(|g| g.name.clone()).collect(),
                 facts: t.facts.clone(),
                 source_def_id: Some(t.source_def_id),
@@ -563,11 +594,7 @@ impl ModuleSummary {
         ExternalModuleSummary {
             package_name: self.identity.package_name.clone(),
             module_name: self.identity.module_name.clone(),
-            is_rust_binding: false,
-            rust_abi: Some(Box::new(crate::module_loader::RustModuleAbi {
-                finch_meta: Some(Box::new(self.clone())),
-                ..Default::default()
-            })),
+            origin: ExternalOrigin::FinchMeta(Box::new(self.clone())),
             types,
             traits,
             functions,
@@ -607,6 +634,7 @@ fn build_func_entry(
     pkg: &TypedPackage,
     hmod: &HirModule,
     owner_type: Option<&str>,
+    owner: Option<DefId>,
     f: &crate::hir::HirFunction,
 ) -> MetaFuncEntry {
     let symbol = match owner_type {
@@ -620,6 +648,8 @@ fn build_func_entry(
         name: f.name.clone(),
         callable_key: f.callable_key.clone(),
         owner_type: owner_type.map(ToString::to_string),
+        owner,
+        is_init: f.kind == crate::hir::FuncKind::Init,
         is_static: f.is_static,
         generics: f.generics.clone(),
         where_predicates: f.where_predicates.clone(),

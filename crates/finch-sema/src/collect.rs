@@ -20,7 +20,9 @@ use crate::hir::{
     PayloadDefault, SemaMetrics, SynthesizedStructOps, TypeFacts, Vis,
 };
 use crate::ids::{CallableKey, DefId, DefIdGen, ModuleId, PackageId, TypeParamId, WellKnown};
-use crate::module_loader::{ExternalModuleSummary, ExternalUnselectedHint, LoadedPackage};
+use crate::module_loader::{
+    ExternalModuleSummary, ExternalOrigin, ExternalUnselectedHint, LoadedPackage,
+};
 use crate::ty::{BuiltinOwner, IntKind, TupleFieldTy, Ty};
 
 mod aliases;
@@ -1127,8 +1129,7 @@ impl SemaContext {
 
     /// An actor is a nominal reference with a turn boundary at instance calls.
     pub fn is_actor(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Class { def, .. } if self.classes.get(def).is_some_and(|c| c.is_actor)
-            || self.type_facts.get(def).is_some_and(|f| f.is_actor))
+        matches!(ty, Ty::Class { def, .. } if self.classes.get(def).is_some_and(|c| c.is_actor))
     }
 
     /// Returns the owning module of a nominal type.

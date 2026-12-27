@@ -246,9 +246,9 @@ mod toolchain;
 pub use directory::{child_module_name, include_source_dir, load_directory_input, source_root_of};
 pub use standard_sources::{STDLIB_MODULES, embedded_stdlib_sources, stdlib_module_id};
 pub use summary::{
-    ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTraitSummary,
-    ExternalTypeSummary, ExternalUnselectedHint, RustExecution, RustFunctionAbi, RustModuleAbi,
-    RustSlot,
+    ExternalFuncSummary, ExternalModuleSummary, ExternalOrigin, ExternalParamSummary,
+    ExternalTraitSummary, ExternalTypeSummary, ExternalUnselectedHint, RustExecution,
+    RustFunctionAbi, RustModuleAbi, RustSlot,
 };
 pub use toolchain::toolchain_manifest_member;
 pub(crate) use toolchain::{copied_stdlib_diagnostic, unlisted_toolchain_source};
@@ -459,13 +459,15 @@ fn load_package_input(
             };
             // The alias of a Rust part belongs to the package that declares it.
             let is_private = |id: &ModuleId| {
-                external_modules.get(id).is_some_and(|ext| {
-                    ext.is_rust_binding
-                        && ext.rust_abi.as_ref().is_some_and(|abi| {
+                external_modules
+                    .get(id)
+                    .is_some_and(|ext| match &ext.origin {
+                        ExternalOrigin::Rust(abi) => {
                             !abi.importers.is_empty()
                                 && !abi.importers.contains(&loaded.package_name)
-                        })
-                })
+                        }
+                        ExternalOrigin::FinchMeta(_) | ExternalOrigin::Declared => false,
+                    })
             };
             if target.is_some_and(|id| is_private(&id)) {
                 // A dependency's private Rust alias must not shadow the

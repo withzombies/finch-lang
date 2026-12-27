@@ -489,7 +489,7 @@ pub func dispatch(_ f: Flight) -> Int {
         summary
             .types
             .iter()
-            .any(|t| t.name == "Desk" && t.facts.is_actor)
+            .any(|t| t.name == "Desk" && t.kind == finch_sema::meta::MetaTypeKind::Actor)
     );
     assert!(
         summary

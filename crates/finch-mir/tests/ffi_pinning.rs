@@ -40,8 +40,7 @@ func main() {
     input.external_modules.push(ExternalModuleSummary {
         package_name: "stats".into(),
         module_name: "stats".into(),
-        is_rust_binding: true,
-        rust_abi: None,
+        origin: finch_sema::ExternalOrigin::Rust(Box::default()),
         functions: vec![ExternalFuncSummary {
             name: "measure".into(),
             owner_type: None,

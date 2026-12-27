@@ -224,7 +224,6 @@ pub fn derive_type_facts_and_check_module_state(
         ctx.type_facts.insert(
             u,
             TypeFacts {
-                is_actor: ctx.classes.get(&u).is_some_and(|c| c.is_actor),
                 can_transfer: can_transfer_map.get(&u).copied().unwrap_or(false),
                 is_send: is_send_map.get(&u).copied().unwrap_or(false),
                 send_conditional_params: send_cond_map.remove(&u).unwrap_or_default(),

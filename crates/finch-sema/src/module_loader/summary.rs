@@ -24,8 +24,6 @@ pub struct ExternalUnselectedHint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalTypeSummary {
     pub name: String,
-    pub is_class: bool,
-    pub is_opaque: bool,
     pub generic_params: Vec<String>,
     pub facts: TypeFacts,
     /// Optional source `DefId` used inside `ExternalFuncSummary` signatures so
@@ -104,10 +102,20 @@ pub struct RustModuleAbi {
     pub importers: std::collections::BTreeSet<String>,
     pub descriptors: BTreeMap<String, String>,
     pub functions: BTreeMap<String, RustFunctionAbi>,
-    /// Full `.meta` summary when this external module came from a precompiled
-    /// Finch `.meta` file (`is_rust_binding == false`).
-    #[serde(default)]
-    pub finch_meta: Option<Box<crate::meta::ModuleSummary>>,
+}
+
+/// Where an external module comes from. The checker seeds each origin its
+/// own way, so a summary has exactly one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ExternalOrigin {
+    /// A Rust crate bound by bindgen: foreign calls with this linkage.
+    Rust(Box<RustModuleAbi>),
+    /// A compiled Finch module. The checker reads this summary and not the
+    /// lists of [`ExternalModuleSummary`].
+    FinchMeta(Box<crate::meta::ModuleSummary>),
+    /// Declarations a host passes to the checker directly.
+    #[default]
+    Declared,
 }
 
 /// One machine argument or return register in a generated Rust wrapper.
@@ -176,9 +184,8 @@ pub struct RustFunctionAbi {
 pub struct ExternalModuleSummary {
     pub package_name: String,
     pub module_name: String,
-    pub is_rust_binding: bool,
     #[serde(default)]
-    pub rust_abi: Option<Box<RustModuleAbi>>,
+    pub origin: ExternalOrigin,
     pub types: Vec<ExternalTypeSummary>,
     pub traits: Vec<ExternalTraitSummary>,
     pub functions: Vec<ExternalFuncSummary>,
@@ -188,21 +195,8 @@ pub struct ExternalModuleSummary {
 impl ExternalModuleSummary {
     /// Record a direct Rust import independently of the transitive link.
     pub fn declare_rust_import(&mut self, package: &str) {
-        if self.is_rust_binding
-            && let Some(abi) = &mut self.rust_abi
-        {
+        if let ExternalOrigin::Rust(abi) = &mut self.origin {
             abi.importers.insert(package.to_owned());
         }
-    }
-
-    /// Returns the full Finch `.meta` summary if this external module came from
-    /// [`ModuleSummary::to_external_module_summary`](crate::meta::ModuleSummary::to_external_module_summary).
-    pub fn finch_meta(&self) -> Option<&crate::meta::ModuleSummary> {
-        if self.is_rust_binding {
-            return None;
-        }
-        self.rust_abi
-            .as_deref()
-            .and_then(|abi| abi.finch_meta.as_deref())
     }
 }

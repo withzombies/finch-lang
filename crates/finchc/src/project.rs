@@ -488,7 +488,8 @@ fn resolve_finch_dependencies(
             // The program links each wrapper once. These are this package's own.
             let own = external_modules.iter().filter(|m| {
                 let key = format!("rust:{}", m.package_name);
-                m.is_rust_binding && dep_rust_fingerprints.contains_key(&key)
+                matches!(m.origin, finch_sema::ExternalOrigin::Rust(_))
+                    && dep_rust_fingerprints.contains_key(&key)
             });
             dep_rust_externals.extend(own.cloned());
             resolve_finch_dependencies(

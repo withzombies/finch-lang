@@ -674,7 +674,6 @@ impl SemaContext {
 
 fn type_facts(is_send: bool, send_conditional_params: Vec<usize>) -> TypeFacts {
     TypeFacts {
-        is_actor: false,
         can_transfer: is_send,
         is_send,
         send_conditional_params,

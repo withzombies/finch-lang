@@ -2449,8 +2449,7 @@ func main() {
         external_modules: vec![ExternalModuleSummary {
             package_name: "stats".to_string(),
             module_name: "stats".to_string(),
-            is_rust_binding: true,
-            rust_abi: None,
+            origin: finch_sema::ExternalOrigin::Rust(Box::default()),
             types: Vec::new(),
             traits: Vec::new(),
             unselected_hints: Vec::new(),
