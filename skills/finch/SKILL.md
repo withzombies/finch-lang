@@ -225,6 +225,14 @@ Details that commonly cost a compile:
   release build with every start. Sort before you print, compare text or sign:
   `set.toArray().sorted()`, `dict.keys().sorted()`. If a test fails only
   sometimes, repeat it with the `FINCH_HASH_SEED=...` from its report.
+- `import collections` has a `Deque<T>` for a queue, `DefaultDict<K, V>(fallback: 0)`
+  for a counter with `seen = seen.updating(key) { n in n + 1 }` and
+  `seen.value(for: key)`, `OrderedDict` and `OrderedSet`, which keep the order, and
+  `PriorityQueue<T>` with the smallest item in `first`. All are values:
+  `line = line.appending(x)`. Keep one in a local variable or a `Mutex`, because
+  every change to a field of a class or actor copies it, and under a lock use
+  `inserting` instead of `updating`. A function for all
+  collections takes `<C: collections.Container>`.
 - Reading a dictionary gives an optional. An array index out of range traps.
   Use `first`, `last` or `slice` when unsure.
 - `range.lowerBound` and `range.upperBound` read the ends of `a...b` and `a..<b`.

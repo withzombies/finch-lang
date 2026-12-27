@@ -1,6 +1,6 @@
 # RFC 0044: Collections with a purpose, beside small native ones
 
-**Status:** Accepted by Ryan on 26 December 2026. Being built: step 2 is done on `wip/hash-order`. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
+**Status:** Accepted by Ryan on 26 December 2026. Built, except the traits behind `[]` and literals, which are on another branch (step 0). *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
 
 ## Summary
 
@@ -17,7 +17,7 @@ waiting = waiting.appending(job)
 waiting = waiting.removingFirst()
 ```
 
-**There are five:** `DefaultDict`, `Deque`, `PriorityQueue`, `OrderedDict` and `OrderedSet`. They replace `Queue`, `Stack`, `Counter` and `MultiMap`, which no program we know uses. A few new operations in the compiler or runtime do the work, because the same types written in plain Finch copy everything on each change. That was measured, and today's `Queue` has the fault.
+**There are five:** `DefaultDict`, `Deque`, `PriorityQueue`, `OrderedDict` and `OrderedSet`. They replace `Queue`, `Stack`, `Counter` and `MultiMap`, which no program we know uses. They are plain Finch, and a program can write the same ones. When this was proposed, such types copied everything on each change, and `Queue` had the fault. [RFC 0046](0046-library-updates-in-place.md) repaired that in the compiler.
 
 **The native dictionary and set stay unordered, and show it.** Their order changes from build to build, so that no program can come to rely on it. Who needs an order says so with an ordered type.
 
@@ -96,7 +96,7 @@ for bird in ["wren", "owl", "wren"] {
 }
 print(counts.value(for: "wren"))                 // 2
 print(counts.value(for: "finch"))                // 0
-print(counts.count())                            // 2
+print(counts.count)                              // 2
 ```
 
 **Reading never adds an entry.** In Python it does, so looking at a key changes the size. Here `value(for:)` gives the default and leaves the dictionary alone. `containsKey` tells the two cases apart, and `entries` gives the plain dictionary, for JSON or a loop.
@@ -116,7 +116,7 @@ The first line exists today. The help is new. `[]` on a plain dictionary gives a
 var recent = collections.Deque<String>()
 for line in lines {
     recent = recent.appending(line)
-    if recent.count() > 100 { recent = recent.removingFirst() }
+    if recent.count > 100 { recent = recent.removingFirst() }
 }
 ```
 
@@ -125,7 +125,7 @@ for line in lines {
 ```finch,ignore
 var due = collections.PriorityQueue<Reminder>()  // Reminder is Comparable by its time
 due = due.adding(reminder)
-if let next = due.first() { due = due.removingFirst() }
+if let next = due.first { due = due.removingFirst() }
 ```
 
 Items that compare as equal come out in no fixed order. Add a number to the type if they need one.
@@ -152,24 +152,26 @@ All are structs. Copies are cheap and independent, as for `[T]`.
 | `DefaultDict(fallback: V)` | Empty, with this default |
 | `value(for: K) -> V` | The value, or the default. Stores nothing |
 | `updating(_: K, _: (V) -> V)` | Calls the closure once with the value or the default, and stores what it returns |
-| `inserting(_: V, forKey: K)`, `removing(_: K)`, `containsKey(_: K)`, `keys()`, `values()`, `count()`, `isEmpty()` | As for a dictionary |
+| `inserting(_: V, forKey: K)`, `removing(_: K)`, `containsKey(_: K)`, `keys()`, `values()`, `merging`, `mapValues`, `filter`, `count`, `isEmpty` | As for a dictionary. `mapValues` changes the default too |
 | `entries() -> [K: V]` | The stored entries |
 
 | `Deque<T>` | |
 | --- | --- |
-| `Deque()`, `Deque(from: [T])` | |
+| `Deque()`, `Deque.from(items: [T])` | |
 | `appending(_:)`, `prepending(_:)` | |
-| `first()`, `last()` | `T?` |
+| `first`, `last` | `T?` |
 | `removingFirst()`, `removingLast()` | An empty deque stays empty, as an array does |
-| `count()`, `isEmpty()`, `toArray()`, `iter()` | |
+| `item(at:)`, `updating(at:_:)`, `count`, `isEmpty`, `toArray()`, `iter()` and the other methods of an array | |
 
 | `PriorityQueue<T: Comparable>` | |
 | --- | --- |
-| `PriorityQueue()`, `PriorityQueue(from: [T])` | The second takes linear time |
-| `adding(_:)`, `first()`, `removingFirst()` | `log n` steps for a change, one for a look |
-| `count()`, `isEmpty()`, `toSortedArray()` | |
+| `PriorityQueue()`, `PriorityQueue.from(items: [T])` | The second takes linear time |
+| `adding(_:)`, `first`, `removingFirst()` | `log n` steps for a change, one for a look |
+| `count`, `isEmpty`, `toSortedArray()` | |
 
-`OrderedDict<K, V>` has everything that `[K: V]` has, and `OrderedSet<T>` everything that `Set<T>` has, see [below](#a-variant-replaces-its-native-type-without-other-changes). They add `first` and `last`. A new key goes to the end and a known one keeps its place. Removing keeps the order of the rest, in time that grows with their number.
+`OrderedDict<K, V>` has everything that `[K: V]` has, and `OrderedSet<T>` everything that `Set<T>` has, see [below](#a-variant-replaces-its-native-type-without-other-changes). They add `first` and `last`. A new key goes to the end and a known one keeps its place. Removing keeps the order of the rest. It leaves an empty place, and the entries move together once most places are empty. So a removal takes constant time on average.
+
+The properties are not methods, and the function is `from(items:)`, because a struct with an `init` of its own loses the generated `copy`.
 
 A union has the items of the first set and then the new ones of the second.
 
@@ -178,7 +180,7 @@ Rules:
 1. **The default is a value and not a function.** A class instance as the default would be one object for every missing key. The documentation says so, and advises `inserting(Room(), forKey: name)`. A function would make the type impossible to compare and hard to share.
 2. **If the closure of `updating` stops the task,** nothing is stored.
 3. **Two are equal** if they hold the same items. How a deque or queue arranges them does not count. For `DefaultDict` the default counts too, and for the ordered types the order.
-4. **They are `Send`** if their items are. `Debug` prints the items. `OrderedDict` with text keys and `OrderedSet` have `Encode` and `Decode` and keep their order. The others have not: `entries()` and `toArray()` say what goes on the wire.
+4. **They are `Send`** if their items are. `Debug` prints the items. `OrderedSet` has `Encode` and `Decode`, and `OrderedDict` with text keys has `Encode`. They keep their order. `Decode` for `OrderedDict` needs a decoder that lists the keys of a record. `RecordDecoder` cannot, so no library type can have it today. The others have not: `entries()` and `toArray()` say what goes on the wire.
 
 ### Why separate types keep the native ones fast
 
@@ -198,14 +200,19 @@ A library method updates in place if it is one expression that ends in a built-i
 | Four statements | 29, 68, 146 |
 | Plain dictionary, by hand | 1, 1, 5 |
 
-But the one expression copies a *list* that is stored under the key, as `MultiMap` does. So no form in plain Finch is right for both. The types are therefore thin, one expression for each method, over these operations:
+But the one expression copies a *list* that is stored under the key, as `MultiMap` does. So no form in plain Finch was right for both. [RFC 0046](0046-library-updates-in-place.md) repaired that in the compiler, for the types of every program.
 
-1. **Change an entry,** `[K: V]` with a key, a default and a closure. It takes the value out, calls the closure and puts the result back. The compiler does this today for `d[k] = f(d[k] ?? x)`, and the first step is to use that. A runtime operation that looks the key up once instead of twice can follow, if it measures well.
-2. **A ring,** a new native buffer for `Deque`: a start, a length and elements that wrap around. It shares the code for elements, ownership and growth with arrays.
-3. **Move an element up or down a heap,** in an array that nobody else holds.
-4. **A dense table** for the ordered types: the entries stand in one array in order, and the hash table holds their positions. Python's dictionary has this form *(from memory)*.
+**So nothing is added.** All five types are plain Finch over the public methods of `[T]` and `[K: V]`, and a program can write the same ones:
 
-They are internal. A program sees only the five types.
+| Type | Made of |
+| --- | --- |
+| `DefaultDict` | A dictionary and the default |
+| `Deque` | A ring in a `[T?]`, with a start and a length |
+| `PriorityQueue` | A heap in a `[T]` |
+| `OrderedDict` | The place of each key in a `[K: Int]`, and the keys and values in two arrays |
+| `OrderedSet` | An `OrderedDict` without values |
+
+**There is no native ring, no heap operation and no dense table in the runtime.** An earlier version of this text planned them. Ryan decided against them on 26 December 2026: no native buffers for users, and no builtin that only the standard library could use, because a program could then not write the same type. If a type copies, the repair belongs in the compiler, where every type gains. A program that needs a native buffer [wraps a Rust crate](../../guide/src/rust-interop.md).
 
 ### The order of the native types
 
@@ -221,7 +228,7 @@ They are internal. A program sees only the five types.
 - **Parallel use.** They are values. Each task can have its own and combine them at the end, for example with `parReduce` and `merging`. To share one, an actor or a `Mutex` owns it. `sync.ConcurrentMap` stays the choice for many writers.
 - **Tasks that move.** Nothing is tied to a thread, and no operation waits.
 - **Memory.** A ring grows by doubling and does not shrink by itself, like an array. A deque does not limit itself. The example above shows the limit.
-- **The short call is the good one.** That is the reason for the native operations.
+- **The short call is the good one.** That is why each of them has to pass the growth test.
 
 ### One trait for all of them
 
@@ -229,19 +236,19 @@ Five new types would each need `isEmpty`, `toArray`, `map` and the rest. A trait
 
 ```finch
 trait Container: Sequence {
-    func count() -> Int
-    func isEmpty() -> Bool { self.count() == 0 }
+    var count: Int
+    var isEmpty: Bool { self.count == 0 }
     func toArray() -> [Self.Item] {
         var out: [Self.Item] = []
         for item in self { out = out.appending(item) }
         return out
     }
 }
-impl<T> Container for [T] { func count() -> Int { self.count } }
-impl<T: Hashable> Container for Set<T> { func count() -> Int { self.count } }
+impl<T> Container for [T] {}
+impl<T: Hashable> Container for Set<T> {}
 
 func describe<C: Container>(_ items: C) -> String where C.Item == Int {
-    if items.isEmpty() { "nothing" } else { f"{items.count()} items, {items.toArray().sorted()!r}" }
+    if items.isEmpty { "nothing" } else { f"{items.count} items, {items.toArray().sorted()!r}" }
 }
 
 func main() {
@@ -252,7 +259,7 @@ func main() {
 
 The rules:
 
-1. **A container implements two things:** `iter()` from `Sequence`, and `count()`. A prototype of the deque with only these had all the others.
+1. **A container implements two things:** `iter()` from `Sequence`, and the property `count`, which stands in its struct. A prototype of the deque with only these had all the others.
 2. **It gets** `isEmpty`, `toArray`, `contains`, `first(where:)`, `allSatisfy`, `forEach`, `map`, `filter`, `compactMap` and `reduce`. The three that give items return an array, as those of arrays do. A type can replace one by a faster version, as `OrderedSet` does with `contains`.
 3. **The new types, `[T]`, `Set<T>` and `[K: V]` implement it.** The native types keep their own methods and pay nothing. Items of a dictionary are pairs.
 4. **`Sequence` already gives** `for`, `streams.chain`, the functions of `ranges` and everything else that takes an `Iterable`. A parameter that is only read once should ask for `Iterable`, and for `Container` only if it needs the number of items or reads them twice.
@@ -278,7 +285,7 @@ waiting[0] = 9
 
 | Native | Variant | Added | Different on purpose |
 | --- | --- | --- | --- |
-| `[K: V]` | `OrderedDict<K, V>` | `first`, `last` | Order. Two are equal only in the same order. A removal takes longer |
+| `[K: V]` | `OrderedDict<K, V>` | `first`, `last` | Order. Two are equal only in the same order. No `Decode` yet |
 | `Set<T>` | `OrderedSet<T>` | `first`, `last` | The same |
 | `[T]` | `Deque<T>` | `prepending`, and a fast `removingFirst` | One more step to read an item by its index |
 | `[K: V]` | `DefaultDict<K, V>` | `value(for:)`, `updating` | It has a default, so it starts with `DefaultDict(fallback:)` and not with a literal |
@@ -369,7 +376,7 @@ A trait is split only if a real type has one half without the other. `Equatable`
 ## Drawbacks
 
 - **More to learn.** The table in the guide has to carry this.
-- **A new native buffer is unsafe code.** It needs proofs, Miri and mutations. This is the largest cost.
+- **Plain Finch takes more steps than a native buffer would.** Each slot of a deque is an optional, and an ordered dictionary holds each key twice. There is no unsafe code in return (decided on 26 December 2026).
 - **`counts.updating(bird) { n in n + 1 }` is longer** than Python's `counts[bird] += 1`.
 - **Code that uses the removed functions stops compiling.** We know of none.
 
@@ -385,7 +392,7 @@ A trait is split only if a real type has one half without the other. `Equatable`
 
 **`d[key, default: 0] += 1` on every dictionary,** as in Swift. Turned down by Ryan on 26 December 2026 in favor of a type. The default would stand at each place, and two places could differ.
 
-**An order for every dictionary,** as in Python. Each one would carry it, see the table above. Ryan decided for separate types. The TOML module keeps such a table itself and can use the new one.
+**An order for every dictionary,** as in Python. Each one would carry it, see the table above. Ryan decided for separate types. The TOML module keeps such a table itself. It stays, since the table is a field of a class, where a library type still copies on every change (step 5 of RFC 0046), and it reads entries by index.
 
 **A new order for each loop,** as in Go. The strongest sign, but a failure is hard to repeat, and a loop needs a random number.
 
@@ -417,21 +424,21 @@ A trait is split only if a real type has one half without the other. `Equatable`
 
 - **Results** against a simple model, with random operations: an array for the deque, a sorted array for the queue, a plain dictionary for the default. In debug and release, with numbers, texts, class instances and optionals.
 - **Copies:** after `b = a`, a change to `a` leaves `b` alone, for each operation.
-- **Growth:** every operation in a loop on a local variable, a field and an entry, at two sizes, for numbers **and class instances**. Twice the work may cost at most 2.5 times the instructions. **A type that fails this does not land.**
+- **Growth:** every operation in a loop on a local variable, a field and an entry, at two sizes, for numbers **and class instances**. Twice the work may cost at most 2.5 times the instructions. **A type that fails this does not land,** and it does not get native code either. Fields of objects are measured and do not block until step 5 of RFC 0046.
 - **`Container`:** one test runs the same checks on every type that implements it, against the array of its items.
 - **Order:** the program above gives different orders in debug, in release and after an edit, and the same order twice in one debug build. The same source gives the same debug binary twice. The tests of the standard library, the examples and `finch-wisps` pass with 20 different seeds. This will find tests that rely on the order today.
-- **Unsafe code:** proofs for the ring at the wrap and while it grows, with a mutation for each, and Miri with both borrow models.
+- **Unsafe code:** there is none, since the native ring, the heap operation and the dense table were dropped on 26 December 2026. A type that copies becomes a small program with its numbers in the report, and the compiler is repaired.
 - **Lost items:** objects with a `drop` method are each released once.
 
 ## Plan
 
-0. **Updates in place for library types,** and then the traits for `[]`, literals and `+`. *Done*, in the form of answer 156: `Keyed` asks for `updating(_:_:)` and `removing(_:)`, `Indexed` for `item(at:)` and `updating(at:_:)`. The [guide](../../guide/src/traits-and-generics.md#brackets-and-literals) has the rules. `keys` and `values` stay with each type, because a trait cannot ask for `Sequence` in one method. A type of a library still cannot be the default of a struct field or a parameter through a literal, because a constant runs no code. Collections in fields of objects are copied until step 5 of RFC 0046. Steps 3 to 6 wait for them, and what they say about native code is then looked at again.
+0. **Updates in place for library types,** and then the traits for `[]`, literals and `+`. *Done*, in the form of answer 156: `Keyed` asks for `updating(_:_:)` and `removing(_:)`, `Indexed` for `item(at:)` and `updating(at:_:)`. The [guide](../../guide/src/traits-and-generics.md#brackets-and-literals) has the rules. `keys` and `values` stay with each type, because a trait cannot ask for `Sequence` in one method. A type of a library still cannot be the default of a struct field or a parameter through a literal, because a constant runs no code. Collections in fields of objects are copied until step 5 of RFC 0046. The native code that steps 3 to 6 once planned was dropped on 26 December 2026, see [above](#what-the-compiler-and-runtime-add).
 1. **Small additions:** `merging` with a rule, `Set.filter`, `min` and `max`. Remove `Stack`, `Counter`, `MultiMap` and the doubled functions. *Done.*
 2. **The changing order.** Early, because every later test then runs with it. Repair the tests that it breaks. *Done.* The rules are in the [guide](../../guide/src/strings-and-collections.md#make-ordering-explicit). `Hasher()` starts with the seed too, and a hash of several words mixes each of them well enough that chosen keys do not collide.
-3. **`Container`** and **`DefaultDict`** over the existing update of an entry. Then look at the single lookup.
-4. **`Deque`** with its native ring. Remove `Queue` and `mem.RingBuffer`, and tell the authors of `finch-wisps` which places can use it.
-5. **`OrderedDict` and `OrderedSet`.** The TOML module uses the first.
-6. **`PriorityQueue`.** Last, because no program here needs one yet.
+3. **`Container`** and **`DefaultDict`** over the existing update of an entry. *Done.* `count` is a property that a type writes in its struct.
+4. **`Deque`,** a ring in an array. Remove `Queue` and `mem.RingBuffer`, and tell the authors of `finch-wisps` which places can use it. *Done,* without `+`: the compiler does not hand the left value of an operator to `adding`, so `a + b` copied an element or an entry each time. `appending(contentsOf:)` does not.
+5. **`OrderedDict` and `OrderedSet`.** *Done,* but the TOML module keeps its own table, see the alternative about an order for every dictionary.
+6. **`PriorityQueue`.** Last, because no program here needs one yet. *Done.*
 
 Each step can land alone and updates the guide, the reference and the skill for agents.
 
