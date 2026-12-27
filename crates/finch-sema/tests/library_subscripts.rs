@@ -258,3 +258,142 @@ func test() -> Int { twice([1], 2).count }
 ",
     );
 }
+
+/// One mistake gives one error. The type is written, and only its module is
+/// missing.
+#[test]
+fn an_unknown_type_does_not_ask_for_an_annotation() {
+    let checked = check_source(
+        "missing.finch",
+        "func test() {
+    var rounds: collections.OrderedDict<String, [Int]> = [:]
+    rounds[\"a\"] = (rounds[\"a\"] ?? []).appending(1)
+    rounds = [:]
+}
+",
+    );
+    let found = checked.diagnostics.diagnostics();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let error = render_plain(&checked.source_map, &found[0]);
+    refused_with(
+        &error,
+        &["E0214", "missing.finch:2:17", "add `import collections`"],
+    );
+    refused(
+        "let y = []; _ = y",
+        "[]",
+        &["E0353", "add a type annotation"],
+    );
+}
+
+/// The help comes from what the type has and lacks.
+#[test]
+fn an_empty_literal_says_what_the_type_needs() {
+    accepted(
+        "func test() -> [Int]? { let y: DefaultDict<String, [Int]> = DefaultDict(fallback: []); return y[\"a\"] }\n",
+    );
+    for (literal, name) in [("[:]", "KeyedLiteral"), ("[]", "ListLiteral")] {
+        refused(
+            &format!("let y: DefaultDict<String, [Int]> = {literal}; _ = y"),
+            literal,
+            &[
+                "E0371",
+                &format!("expected `DefaultDict<String, [Int]>`, found `{literal}`"),
+                &format!("is not `{name}`"),
+                "Write `DefaultDict(fallback: ...)`",
+            ],
+        );
+    }
+    refused(
+        "let y: Plain = [:]; _ = y",
+        "[:]",
+        &["E0371", "Write `Plain(n: ...)`"],
+    );
+    refused(
+        "let y: DefaultDict<String, Int> = [\"a\": 1]; _ = y",
+        "[\"a\"",
+        &["E0371", "Write `DefaultDict(fallback: ...)`"],
+    );
+    refused("let y: [Int] = [:]; _ = y", "[:]", &["E0371", "is `[]`"]);
+    refused(
+        "let y: [Int]? = []; _ = y",
+        "[]",
+        &["E0371", "`.some(value)`"],
+    );
+}
+
+/// The statement with the edits of its only error.
+fn repaired(source: &str) -> String {
+    let whole = format!("{TYPES}{source}");
+    let checked = check_source("traits.finch", whole.clone());
+    let found = checked.diagnostics.diagnostics();
+    assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+    let mut edits = found[0].safe_edits().unwrap_or_default().to_vec();
+    edits.sort_by_key(|edit| edit.span.start);
+    let mut text = whole;
+    for edit in edits.iter().rev() {
+        text.replace_range(edit.span.range(), &edit.text);
+    }
+    text[TYPES.len()..].to_string()
+}
+
+#[test]
+fn an_array_names_the_function_that_makes_the_type() {
+    refused(
+        "let y: Deque<Int> = list; _ = y",
+        "list",
+        &[
+            "E0371",
+            "expected `Deque<Int>`, found `[Int]`",
+            "write `Deque<Int>.from(items: ...)`",
+        ],
+    );
+    refused(
+        "let map = [\"a\": 1]; let y: Table = map; _ = y",
+        "map; _",
+        &["E0371", "write `Table.from(entries: value.toArray())`"],
+    );
+    // The items have another type.
+    let other = errors("func test(_ list: [Int]) -> Bag<String> { list }\n");
+    assert!(other.len() == 1 && !other[0].contains("help"), "{other:#?}");
+
+    for (before, after) in [
+        ("return list", "return Bag<Int>.from(items: list)"),
+        ("list + list", "Bag<Int>.from(items: list + list)"),
+        (
+            "[\"a\"].map { a in a.count }",
+            "Bag<Int>.from(items: [\"a\"].map { a in a.count })",
+        ),
+    ] {
+        let program = |body: &str| format!("func test(_ list: [Int]) -> Bag<Int> {{ {body} }}\n");
+        assert_eq!(repaired(&program(before)), program(after));
+        accepted(&program(after));
+    }
+    let program = |value: &str| {
+        format!("func test(_ map: [String: Int]) {{ let y: Table = {value}; _ = y }}\n")
+    };
+    let after = program("Table.from(entries: map.toArray())");
+    assert_eq!(repaired(&program("map")), after);
+    accepted(&after);
+}
+
+/// The default says how to make the empty value without a function.
+#[test]
+fn an_empty_default_names_the_constant() {
+    let found = errors("struct Room { let bag: Bag<Int> = [] }\n");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let place = format!("traits.finch:{}:35", TYPES.lines().count() + 1);
+    refused_with(&found[0], &["E0301", "write `Bag<Int>()`", &place]);
+    accepted("struct Room { let bag: Bag<Int> = Bag<Int>() }\n");
+    // It cannot be made without a value.
+    let found = errors(
+        "struct Named { let name: String; let map: [String: Int] = [:] }
+impl KeyedLiteral for Named {
+    static func from(entries: [(String, Int)]) -> Named { Named(name: \"\") }
+}
+struct Room { let named: Named = [:] }
+",
+    );
+    assert_eq!(found.len(), 1, "{found:#?}");
+    refused_with(&found[0], &["E0301", "from a `static func`"]);
+}

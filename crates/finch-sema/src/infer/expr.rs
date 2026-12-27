@@ -1,6 +1,7 @@
 //! Expression, operator, literal, field, index, and propagation type checking.
 
 use super::*;
+use crate::language_forms::Form;
 
 impl FnChecker<'_> {
     pub(super) fn check_value(&mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
@@ -430,22 +431,12 @@ impl FnChecker<'_> {
                     _ => None,
                 };
                 if elems.is_empty() {
-                    let elem_ty = match exp_elem {
-                        Some(t) => t.clone(),
-                        None => {
-                            self.bag.emit(
-                                Diagnostic::error(
-                                    "cannot infer element type of empty array literal `[]`",
-                                )
-                                .with_code("E0353")
-                                .with_primary_label(span, "add a type annotation such as `[Int]`"),
-                            );
-                            Ty::Error
-                        }
+                    let Some(item) = exp_elem else {
+                        return self.empty_literal(Form::List, expected, span);
                     };
                     return HirExpr {
                         kind: HirExprKind::ArrayLit(vec![]),
-                        ty: Ty::array(elem_ty),
+                        ty: Ty::array(item.clone()),
                         span,
                     };
                 }
@@ -479,18 +470,7 @@ impl FnChecker<'_> {
                             span,
                         };
                     }
-                    self.bag.emit(
-                        Diagnostic::error(
-                            "cannot infer key and value types of empty dictionary literal `[:]`",
-                        )
-                        .with_code("E0353")
-                        .with_primary_label(span, "add a type annotation such as `[String: Int]`"),
-                    );
-                    return HirExpr {
-                        kind: HirExprKind::DictLit(vec![]),
-                        ty: Ty::dict(Ty::Error, Ty::Error),
-                        span,
-                    };
+                    return self.empty_literal(Form::Entries, expected, span);
                 }
                 let mut h_pairs = Vec::with_capacity(pairs.len());
                 let mut k_ty = exp_k.cloned();

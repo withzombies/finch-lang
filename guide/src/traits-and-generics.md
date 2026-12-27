@@ -1216,7 +1216,7 @@ one. `x.get(k)` and `x.get(k, default: d)` count as reads of the entry too.
 A literal takes a library type only where the program writes one: for a
 variable, a parameter, a field or a result. `let list = [1, 2]` is an array.
 Nothing is converted, so a variable that holds an array does not become your
-type. For a parameter that takes any sequence with known items, such as
+type. The error names the function that makes one. For a parameter that takes any sequence with known items, such as
 `merging(_:)`, a literal is an array or a dictionary with those items. So
 `rooms.merging(["attic": []])` needs no annotation. The default of a struct field or a parameter is
 [a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold) and cannot
@@ -1266,6 +1266,31 @@ impl ListLiteral for Trail { static func from(items: [String]) -> Trail { Trail(
 func main() {
     let trail: Trail = ["lake", 3] // expected `String`, found `Int`
     print(trail.stops.count)
+}
+```
+
+**Reject** a variable that holds an array. The error `E0371` is at the
+variable, and `finch lint --fix` writes the call:
+
+```finch,compile_fail
+import collections
+
+func main() {
+    let stops = ["lake", "hut"]
+    let trail: collections.Deque<String> = stops // write `Deque<String>.from(items: ...)`
+    print(trail.count)
+}
+```
+
+**Reject** a literal for a type without the trait. The error `E0371` is at the
+literal and says what the type needs instead:
+
+```finch,compile_fail
+import collections
+
+func main() {
+    let sizes: collections.DefaultDict<String, Int> = [:] // write `DefaultDict(fallback: ...)`
+    print(sizes.count)
 }
 ```
 

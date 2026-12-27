@@ -23,7 +23,7 @@ impl FnChecker<'_> {
         if op != AssignOp::Assign && !is_place {
             ty = Ty::Error;
         }
-        let known = !matches!(ty, Ty::Error | Ty::Infer(_));
+        let known = !matches!(ty, Ty::Infer(_));
         let value_expr = self.check_value(value, known.then_some(&ty));
         if !ty.is_error() && !value_expr.ty.is_error() && !self.invalid_array_operands(&ty, before)
         {

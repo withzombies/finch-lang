@@ -1179,7 +1179,8 @@ impl FnChecker<'_> {
     ) {
         let ne = self.where_env.normalize(self.ctx, expected);
         let na = self.where_env.normalize(self.ctx, actual);
-        if self.is_assignable(&ne, &na) {
+        // Another diagnostic explains a type with an error.
+        if self.is_assignable(&ne, &na) || ne.contains_error() || na.contains_error() {
             return;
         }
         // Existential boxing coercion: concrete `T` -> `any Trait [& Send]`!
@@ -1248,13 +1249,7 @@ impl FnChecker<'_> {
             matches!(&ne, Ty::Optional(inner) if self.where_env.are_equal(self.ctx, inner, &na));
         let optional =
             matches!(&na, Ty::Optional(inner) if self.where_env.are_equal(self.ctx, inner, &ne));
-        let detail = format!(
-            "expected {part}`{}`, found `{}`",
-            self.ctx.display_ty(expected),
-            self.ctx.display_ty(actual)
-        );
-        let error =
-            Diagnostic::error(format!("type mismatch in {context}: {detail}")).with_code("E0371");
+        let (error, detail) = self.mismatch(expected, actual, part, context);
         let error = match &ne {
             Ty::Existential { traits, .. } => {
                 let env = &self.where_env;
@@ -1271,6 +1266,26 @@ impl FnChecker<'_> {
         let error = error.with_hint(hints::duration(expected, actual));
         self.bag
             .emit(wrapping::explain(error, &ne, payload, optional, edits));
+    }
+}
+
+impl FnChecker<'_> {
+    /// The error without a label, and the text for it.
+    pub(super) fn mismatch(
+        &self,
+        expected: &Ty,
+        actual: &Ty,
+        part: &str,
+        context: &str,
+    ) -> (Diagnostic, String) {
+        let detail = format!(
+            "expected {part}`{}`, found `{}`",
+            self.ctx.display_ty(expected),
+            self.ctx.display_ty(actual)
+        );
+        let error =
+            Diagnostic::error(format!("type mismatch in {context}: {detail}")).with_code("E0371");
+        (error, detail)
     }
 }
 

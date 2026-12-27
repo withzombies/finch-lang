@@ -28,9 +28,9 @@ impl LastLine {
     }
 }
 
-const INLINE: &str = ".some(";
+pub(super) const INLINE: &str = ".some(";
 
-fn around(span: Span, opening: &str) -> [TextEdit; 2] {
+pub(super) fn around(span: Span, opening: &str) -> [TextEdit; 2] {
     let insert = |start, end, text: &str| TextEdit {
         span: Span::new(span.file, start, end),
         text: text.to_string(),
@@ -59,6 +59,12 @@ fn wrapped_result(expected: &Ty, actual: &Ty) -> Option<Ty> {
 impl FnChecker<'_> {
     pub(super) fn check_fits(&mut self, expected: &Ty, value: &HirExpr, span: Span, context: &str) {
         if !self.is_assignable(expected, &value.ty) {
+            if let Some(repair) = self.made_from(expected, value) {
+                let (error, detail) = self.mismatch(expected, &value.ty, "", context);
+                let error = error.with_primary_label(span, detail);
+                self.bag.emit(error.with_suggestion(repair));
+                return;
+            }
             let edits = self.wrapping_edits(expected, value);
             self.check_assignable_or(expected, &value.ty, span, context, edits);
         }
@@ -69,6 +75,9 @@ impl FnChecker<'_> {
         if let Some(tail) = &body.tail_expr
             && !self.is_assignable(expected, &tail.ty)
         {
+            if self.made_from(expected, tail).is_some() {
+                return self.check_fits(expected, tail, tail.span, "return value");
+            }
             let expected = self.where_env.normalize(self.ctx, expected);
             let edits = match &expected {
                 Ty::Optional(payload) => self.complete_edits(payload, |this, edits| {

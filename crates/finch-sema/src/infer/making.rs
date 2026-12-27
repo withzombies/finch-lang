@@ -1,0 +1,213 @@
+//! A native collection where a type of a library stands, and the other way
+//! round. The traits of `collections` decide what fits. No type is known by
+//! its name.
+
+use super::*;
+use crate::hir::Vis;
+use crate::language_forms::Form;
+
+/// The labels that a value of `def` needs at least, as in `(name: ...)`, if
+/// `module` can make one.
+pub(super) fn required_arguments(
+    ctx: &SemaContext,
+    module: ModuleId,
+    def: DefId,
+) -> Option<Vec<Option<&str>>> {
+    let is_visible = |home: ModuleId, vis: Vis| home == module || vis.is_pub();
+    if let Some(inits) = ctx.explicit_inits.get(&def).filter(|i| !i.is_empty()) {
+        let inits = inits.iter().filter_map(|id| ctx.funcs.get(id));
+        let inits = inits.filter(|sig| is_visible(sig.module_id, sig.vis));
+        let needed = inits.map(|sig| {
+            let params = sig.params.iter();
+            let params = params.filter(|p| {
+                p.default_expr.is_none() && p.default_const.is_none() && !p.is_variadic
+            });
+            params.map(|p| p.ext_label.as_deref()).collect::<Vec<_>>()
+        });
+        return needed.min_by_key(Vec::len);
+    }
+    let (home, vis) = if let Some(info) = ctx.structs.get(&def) {
+        (info.module_id, info.synthesized_ops.as_ref()?.vis)
+    } else {
+        let info = ctx.classes.get(&def)?;
+        (info.module_id, Vis::Private)
+    };
+    is_visible(home, vis).then(|| {
+        let fields = ctx.stored_fields(def).iter();
+        let needed = fields.filter(|f| f.default_expr.is_none() && f.default_const.is_none());
+        needed.map(|f| Some(f.name.as_str())).collect()
+    })
+}
+
+/// `Deque<Int>` or `shop.Shelf<Int>`, as `module` can write it.
+pub(super) fn path_in(ctx: &SemaContext, module: ModuleId, ty: &Ty) -> Option<String> {
+    let own = ty.nominal_def()?;
+    let scope = ctx.modules.get(&module)?;
+    let is_plain = |def: DefId| {
+        let name = ctx.def_name(def);
+        let near = [Some(scope), ctx.modules.get(&ModuleId::PRELUDE)];
+        let mut near = near.into_iter().flatten();
+        let near = near.find_map(|module| module.types.get(&name).copied());
+        let imported = || ctx.lookup_imported_std_type(module, &name);
+        near.or_else(|| imported().ok().flatten()) == Some(def)
+    };
+    let is_hidden = |part: &Ty| part != ty && part.nominal_def().is_some_and(|def| !is_plain(def));
+    if ty.find_component(is_hidden).is_some() {
+        return None;
+    }
+    let shown = ctx.display_ty(ty);
+    if is_plain(own) {
+        return Some(shown);
+    }
+    let home = ctx.def_module(own)?;
+    let mut names = scope.imported_names.iter();
+    let (module, _) = names.find(|&(_, &id)| id == home)?;
+    Some(format!("{module}.{shown}"))
+}
+
+/// `[]` or `[:]` as the program writes it.
+const fn empty(form: Form) -> &'static str {
+    if form.is_list() { "[]" } else { "[:]" }
+}
+
+impl FnChecker<'_> {
+    /// `[]` or `[:]` that does not say what it holds.
+    pub(super) fn empty_literal(
+        &mut self,
+        form: Form,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> HirExpr {
+        let expected = expected.map(|ty| self.where_env.normalize(self.ctx, ty));
+        // Another diagnostic explains a type with an error.
+        if expected.as_ref().is_some_and(Ty::contains_error) {
+            return HirExpr::error(span);
+        }
+        let Some(wanted) = expected.filter(|ty| !ty.contains_infer()) else {
+            let (what, example) = if form.is_list() {
+                ("element type of empty array", "[Int]")
+            } else {
+                ("key and value types of empty dictionary", "[String: Int]")
+            };
+            self.bag.emit(
+                Diagnostic::error(format!("cannot infer {what} literal `{}`", empty(form)))
+                    .with_code("E0353")
+                    .with_primary_label(span, format!("add a type annotation such as `{example}`")),
+            );
+            return HirExpr::error(span);
+        };
+        let detail = format!(
+            "expected `{}`, found `{}`",
+            self.ctx.display_ty(&wanted),
+            empty(form)
+        );
+        let error = Diagnostic::error(format!("type mismatch in empty literal: {detail}"))
+            .with_code("E0371")
+            .with_primary_label(span, detail);
+        let error = match &wanted {
+            Ty::Array(_) => error.with_help("an empty array is `[]`"),
+            Ty::Dict(..) => error.with_help("an empty dictionary is `[:]`"),
+            Ty::Optional(payload) if self.takes_literal(form, payload) => {
+                error.with_suggestion(Suggestion::safe_fix(
+                    format!("{}. `finch lint --fix` can do it", hints::WRAP),
+                    wrapping::around(span, wrapping::INLINE).to_vec(),
+                ))
+            }
+            _ => error.with_hint(self.without_literal(form, &wanted).as_deref()),
+        };
+        self.bag.emit(error);
+        HirExpr::error(span)
+    }
+
+    fn takes_literal(&self, form: Form, wanted: &Ty) -> bool {
+        self.form_method(form, wanted).is_some()
+    }
+
+    /// Say how to make a type that no literal makes.
+    fn without_literal(&self, form: Form, wanted: &Ty) -> Option<String> {
+        if !matches!(wanted, Ty::Struct { .. } | Ty::Class { .. })
+            || self.takes_literal(form, wanted)
+        {
+            return None;
+        }
+        let def = wanted.nominal_def()?;
+        let needed = required_arguments(self.ctx, self.module_id, def)?;
+        let arguments = needed.into_iter().map(|label| match label {
+            Some(label) => format!("{label}: ..."),
+            None => "...".to_string(),
+        });
+        let arguments: Vec<_> = arguments.collect();
+        let shown = self.ctx.display_ty(wanted);
+        let path = path_in(self.ctx, self.module_id, wanted).unwrap_or_else(|| shown.clone());
+        // The place names the type, so that its arguments are known.
+        let path = path.split('<').next().unwrap_or(&path);
+        Some(format!(
+            "`{shown}` is not `{}`, so no literal makes one. Write `{path}({})`",
+            form.of().name(),
+            arguments.join(", ")
+        ))
+    }
+
+    /// What turns an array or a dictionary into the type that is `expected`.
+    pub(super) fn made_from(&self, expected: &Ty, value: &HirExpr) -> Option<Suggestion> {
+        let wanted = self.where_env.normalize(self.ctx, expected);
+        let found = self.where_env.normalize(self.ctx, &value.ty);
+        if !matches!(wanted, Ty::Struct { .. } | Ty::Class { .. }) || wanted.contains_error() {
+            return None;
+        }
+        let pairs = match &found {
+            Ty::Dict(key, value) => {
+                Some(Ty::array(Ty::tuple([(**key).clone(), (**value).clone()])))
+            }
+            Ty::Array(_) => None,
+            _ => return None,
+        };
+        let input = pairs.as_ref().unwrap_or(&found);
+        let fits = |form: Form| {
+            let method = self.form_method(form, &wanted)?;
+            let takes = method.params.first()?;
+            self.where_env
+                .are_equal(self.ctx, takes, input)
+                .then_some(form)
+        };
+        let list = if pairs.is_none() {
+            fits(Form::List)
+        } else {
+            None
+        };
+        let Some(form) = list.or_else(|| fits(Form::Entries)) else {
+            let form = match value.kind {
+                HirExprKind::ArrayLit(_) => Form::List,
+                HirExprKind::DictLit(_) => Form::Entries,
+                _ => return None,
+            };
+            return self.without_literal(form, &wanted).map(Suggestion::help);
+        };
+        let label = if form.is_list() { "items" } else { "entries" };
+        let path = path_in(self.ctx, self.module_id, &wanted);
+        let shown = path.clone().unwrap_or_else(|| self.ctx.display_ty(&wanted));
+        let (given, ending) = match pairs {
+            Some(_) => ("value.toArray()", ".toArray())"),
+            None => ("...", ")"),
+        };
+        let help = format!("write `{shown}.from({label}: {given})`");
+        // `.toArray()` would bind to the last operand of `a + b`.
+        let is_primary = pairs.is_none()
+            || matches!(
+                value.kind,
+                HirExprKind::Local(_) | HirExprKind::ModuleLet(_) | HirExprKind::FieldAccess { .. }
+            );
+        match path {
+            Some(path) if is_primary && !value.span.is_dummy() => {
+                let [opening, mut closing] =
+                    wrapping::around(value.span, &format!("{path}.from({label}: "));
+                closing.text = ending.to_string();
+                Some(Suggestion::safe_fix(
+                    format!("{help}. `finch lint --fix` can do it"),
+                    vec![opening, closing],
+                ))
+            }
+            _ => Some(Suggestion::help(help)),
+        }
+    }
+}

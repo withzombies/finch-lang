@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
+use super::super::making::{path_in, required_arguments};
 use super::bindings::{fail, report_cycle};
 use super::evaluate::{Fault, evaluate};
 use super::{is_missing, report};
@@ -158,11 +159,42 @@ fn evaluate_default(ctx: &mut SemaContext, node: Node, default: &HirExpr, bag: &
         Err(fault) => report(
             &format!("default value for {name}"),
             fault,
-            "remove the default and pass the value when you build it, for example from a `static func`",
+            &without_arguments(ctx, node, default).unwrap_or_else(|| {
+                "remove the default and pass the value when you build it, for example from a `static func`".to_string()
+            }),
             "remove the default and pass the object when you build the struct",
             bag,
         ),
     }
+}
+
+/// `Line<Int>()` for `[]`, if every field of the type has a default. That is a
+/// constant, and the function behind the literal is not.
+fn without_arguments(ctx: &SemaContext, node: Node, default: &HirExpr) -> Option<String> {
+    let HirExprKind::Call { target, args, .. } = &default.kind else {
+        return None;
+    };
+    let CallTarget::TraitConformance { trait_def, .. } = target else {
+        return None;
+    };
+    let is_empty = match &args.first()?.kind {
+        HirExprKind::ArrayLit(items) => items.is_empty(),
+        HirExprKind::DictLit(entries) => entries.is_empty(),
+        _ => false,
+    };
+    let (Node::Binding(owner) | Node::Field(owner, _) | Node::Payload(owner, ..)) = node;
+    let def = default.ty.nominal_def()?;
+    let module = ctx.def_module(owner)?;
+    if !is_empty
+        || !ctx.form_trait(*trait_def)?.is_literal()
+        || !ctx.structs.contains_key(&def)
+        || ctx.structs[&def].has_explicit_init
+        || !required_arguments(ctx, module, def)?.is_empty()
+    {
+        return None;
+    }
+    let ty = path_in(ctx, module, &default.ty)?;
+    Some(format!("write `{ty}()`, which runs no function"))
 }
 
 fn store(ctx: &mut SemaContext, node: Node, value: ConstValue) {

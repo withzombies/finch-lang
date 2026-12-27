@@ -10,7 +10,7 @@
 use crate::collect::SemaContext;
 use crate::ids::{CallableKey, DefId, ModuleId};
 
-/// A trait of `collections` that a form of the language stands for.
+/// A trait of `collections` that the compiler looks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormTrait {
     /// `x[key]`
@@ -44,6 +44,10 @@ impl FormTrait {
         }
     }
 
+    pub const fn is_literal(self) -> bool {
+        matches!(self, Self::ListLiteral | Self::KeyedLiteral)
+    }
+
     /// Whether an assignment replaces the value that has this trait. A class
     /// would change its object, or give the variable another one.
     pub const fn replaces_the_value(self) -> bool {
@@ -51,7 +55,7 @@ impl FormTrait {
     }
 }
 
-/// A form and the method that it calls.
+/// What the compiler asks such a trait for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
     ReadKey,
@@ -75,6 +79,10 @@ impl Form {
 
     pub const fn is_static(self) -> bool {
         matches!(self, Self::List | Self::Entries)
+    }
+
+    pub const fn is_list(self) -> bool {
+        matches!(self, Self::List)
     }
 
     pub fn method(self) -> CallableKey {

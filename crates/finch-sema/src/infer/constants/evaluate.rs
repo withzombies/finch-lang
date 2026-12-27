@@ -362,8 +362,10 @@ impl Evaluator<'_> {
             target: CallTarget::TraitConformance { trait_def, .. },
             ..
         } = &call.kind
-            && let Some(FormTrait::ListLiteral | FormTrait::KeyedLiteral) =
-                self.ctx.form_trait(*trait_def)
+            && self
+                .ctx
+                .form_trait(*trait_def)
+                .is_some_and(FormTrait::is_literal)
         {
             return refuse(
                 call.span,
