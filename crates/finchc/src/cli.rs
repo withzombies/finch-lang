@@ -498,6 +498,8 @@ Options:
   --filter <substring>      Select by function or indexed case name. Give it again to add more
   --jobs <count>, -j        Run at most this many cases at a time (default: one for each core)
   --repeat <count>          Run each case this often. It fails if one run does
+  --tries <count>           Make so many tries of each test that takes a `testing.Draw`
+  --seed <number>           Give these tests other values (default: 1)
   --deny-skips              Fail if a test skips itself
   --release                 Build test binary in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`

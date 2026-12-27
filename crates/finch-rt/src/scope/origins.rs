@@ -5,7 +5,8 @@
 //! read it. So a task of a test notes how it got to a line that starts a child.
 //! The note stands in the list of scoped values, see [`super::context`], which
 //! the child gets anyway. An ordinary program has no notes. It only looks at a
-//! flag that never changes.
+//! flag that never changes. A look at the stack costs more than the start of a
+//! small child, so a try whose report nobody reads notes only its case.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,10 +15,10 @@ use super::context::Snapshot;
 use crate::sched::callers::Walked;
 use crate::sched::worker::read_current_task;
 
-static IN_TEST: AtomicBool = AtomicBool::new(false);
+static KEEPS_WAYS: AtomicBool = AtomicBool::new(false);
 
-fn in_test() -> bool {
-    IN_TEST.load(Ordering::Relaxed)
+fn keeps_ways() -> bool {
+    KEEPS_WAYS.load(Ordering::Relaxed)
 }
 
 /// How the parent got to the start of a child, or the case itself.
@@ -75,9 +76,10 @@ fn pop() {
 }
 
 /// The current task runs the case `number` from now on. Other tasks belong to
-/// it if they or a task above them began inside.
-pub(crate) fn begin_case(number: u64) {
-    IN_TEST.store(true, Ordering::Relaxed);
+/// it if they or a task above them began inside. The flag cannot change inside a
+/// case, so each note that is pushed is popped.
+pub(crate) fn begin_case(number: u64, keeps_ways: bool) {
+    KEEPS_WAYS.store(keeps_ways, Ordering::Relaxed);
     push(Note::start(Arc::new(Origin {
         case: number,
         calls: Walked::default(),
@@ -117,7 +119,7 @@ fn look() -> Option<(Arc<Origin>, usize)> {
 /// and if no Finch code asked for the child. A task of the runtime that goes on
 /// in a new one is such a case, and there the note of the first one stays.
 pub(super) fn here() -> Option<Arc<Origin>> {
-    in_test().then(look).flatten().map(|(origin, _)| origin)
+    keeps_ways().then(look).flatten().map(|(origin, _)| origin)
 }
 
 /// The child that began at `origin` runs on this new task.
@@ -139,7 +141,7 @@ impl Drop for Inside {
 
 /// The current task calls Finch code through the runtime.
 pub(super) fn inside_call() -> Inside {
-    let is_noted = in_test();
+    let is_noted = keeps_ways();
     if is_noted {
         push_inline(None, false);
     }
@@ -149,13 +151,13 @@ pub(super) fn inside_call() -> Inside {
 /// A child runs on the stack of its parent, which called the runtime just now.
 /// Without `origin` it also began here.
 pub(crate) fn enter_inline(origin: Option<Arc<Origin>>) {
-    if in_test() {
+    if keeps_ways() {
         push_inline(origin, true);
     }
 }
 
 pub(crate) fn leave_inline() {
-    if in_test() {
+    if keeps_ways() {
         pop();
     }
 }

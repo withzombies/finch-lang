@@ -6,6 +6,8 @@ mod outcome;
 mod process;
 mod queue;
 mod report;
+mod smaller;
+mod tries;
 
 use std::io;
 use std::path::Path;
@@ -20,8 +22,9 @@ pub use outcome::Outcome;
 pub use report::Tally;
 
 use crate::live::{self, ScopedDir};
-use process::Finished;
+use process::{Case, Ended};
 use queue::Queue;
+use tries::{Search, Slots};
 
 /// What `finch test` and `finchc test` let the user choose about a run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,6 +35,30 @@ pub struct RunOptions {
     pub repeat: Option<usize>,
     /// A skipped test fails the run.
     pub deny_skips: bool,
+    /// Which values the tests with a `testing.Draw` get. The default is
+    /// [`finch_abi::draws::DEFAULT_SEED`].
+    pub seed: Option<u64>,
+    /// How many tries each of them makes, instead of its own number.
+    pub tries: Option<u64>,
+}
+
+/// What became of one run of a case.
+#[derive(PartialEq)]
+struct Finished {
+    outcome: Outcome,
+    output: String,
+    /// For a test that draws values, what follows after `FAILED`.
+    how: String,
+}
+
+impl From<Ended> for Finished {
+    fn from(ended: Ended) -> Self {
+        Self {
+            outcome: ended.outcome,
+            output: ended.output,
+            how: String::new(),
+        }
+    }
 }
 
 /// All runs of one case together.
@@ -40,6 +67,8 @@ pub struct CaseReport<'a> {
     pub outcome: Outcome,
     /// What the first run that failed printed.
     pub output: String,
+    /// How that run came to its failure, if the test draws values.
+    pub how: String,
     pub runs: usize,
     pub failed_runs: usize,
 }
@@ -73,43 +102,55 @@ pub fn run_cases(
             let name = case.options.sharing.as_deref().filter(|_| jobs > 1);
             std::iter::repeat_n((index, name), repeat)
         });
-        run_beside(
-            folder.path(),
-            Queue::new(runs),
-            jobs,
-            &mut results,
-            |index| process::run_case(program, index, &cases[index].options, folder.path()),
-        )?;
+        let run = |index: usize, slots: &Slots| {
+            let case = Case {
+                program,
+                index,
+                folder: folder.path(),
+            };
+            let limits = &cases[index].options;
+            // The groups of one test would meet at what it shares.
+            let none = Slots::new(0);
+            let slots = limits.sharing.as_ref().map_or(slots, |_| &none);
+            match limits.tries {
+                Some(tries) => Search::new(case, limits.limit_ms, tries, options, slots).run(),
+                None => case.run(limits.limit_ms).into(),
+            }
+        };
+        run_beside(folder.path(), Queue::new(runs), jobs, &mut results, run)?;
     }
     Ok(())
 }
 
-/// Call `run` for each case in `queue`, up to `jobs` at a time.
+/// Call `run` for each case in `queue`, up to `jobs` at a time. It gets the jobs
+/// that are free, since one case can use several.
 fn run_beside<R: FnMut(CaseReport<'_>) -> io::Result<()>>(
     folder: &Path,
     queue: Queue,
     jobs: usize,
     results: &mut Results<'_, R>,
-    run: impl Fn(usize) -> Finished + Sync,
+    run: impl Fn(usize, &Slots) -> Finished + Sync,
 ) -> io::Result<()> {
     let workers = jobs.min(queue.len());
+    let slots = Slots::new(jobs - workers);
     let queue = Mutex::new(queue);
     let queue = || queue.lock().unwrap_or_else(PoisonError::into_inner);
     let (send, receive) = mpsc::channel();
     thread::scope(|scope| {
         let work = || {
             let send = send.clone();
-            let (queue, run) = (&queue, &run);
+            let (queue, run, slots) = (&queue, &run, &slots);
             move || {
                 // In the head of the loop, the lock would be held through its body.
                 let next = |ended| queue().next(ended);
                 let mut turn = None;
                 while let Some(next) = next(turn) {
                     turn = next.turn;
-                    if send.send((next.case, run(next.case))).is_err() {
+                    if send.send((next.case, run(next.case, slots))).is_err() {
                         break;
                     }
                 }
+                slots.give_back();
             }
         };
         let mut done = Ok(());
@@ -146,6 +187,7 @@ struct Pending {
     failed: usize,
     outcome: Option<Outcome>,
     output: String,
+    how: String,
 }
 
 /// Results that wait for an earlier case. Only a failure keeps its output.
@@ -165,6 +207,7 @@ impl<R: FnMut(CaseReport<'_>) -> io::Result<()>> Results<'_, R> {
             pending.failed += 1;
             if pending.failed == 1 {
                 pending.output = finished.output;
+                pending.how = finished.how;
             }
         }
         pending.outcome = Some(match pending.outcome.take() {
@@ -181,6 +224,7 @@ impl<R: FnMut(CaseReport<'_>) -> io::Result<()>> Results<'_, R> {
                 name,
                 outcome,
                 output: std::mem::take(&mut pending.output),
+                how: std::mem::take(&mut pending.how),
                 runs: pending.runs,
                 failed_runs: pending.failed,
             })?;

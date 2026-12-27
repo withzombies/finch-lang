@@ -18,6 +18,7 @@ pub const CODEC_MAX_DEPTH: i64 = 1_000;
 pub mod builtins;
 pub mod collections;
 pub mod descriptor;
+pub mod draws;
 pub mod formatting;
 pub mod future;
 pub mod hash_seed;

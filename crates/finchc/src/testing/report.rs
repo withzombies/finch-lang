@@ -15,6 +15,8 @@ pub struct Tally {
 struct Failure {
     name: String,
     suite: Option<String>,
+    /// How a test that draws values came to its failure.
+    how: String,
     reasons: Vec<String>,
 }
 
@@ -38,7 +40,7 @@ impl Tally {
                     let (failed, runs) = (case.failed_runs, case.runs);
                     reasons.insert(0, format!("{failed} of {runs} runs failed. The first one:"));
                 }
-                writeln!(out, "test {name} ... FAILED")?;
+                writeln!(out, "test {name} ... FAILED{}", case.how)?;
                 out.flush()?;
                 let mut err = io::stderr().lock();
                 err.write_all(case.output.as_bytes())?;
@@ -48,6 +50,7 @@ impl Tally {
                 self.failures.push(Failure {
                     name: name.to_owned(),
                     suite: suite.map(str::to_owned),
+                    how: case.how,
                     reasons,
                 });
                 Ok(())
@@ -83,6 +86,7 @@ impl Tally {
                 out.push_str(", ");
                 out.push_str(suite);
             }
+            out.push_str(&failure.how);
             out.push('\n');
             for line in failure.reasons.iter().flat_map(|reason| reason.lines()) {
                 out.push_str("  ");

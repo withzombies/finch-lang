@@ -177,7 +177,8 @@ impl<'a> Runtime<'a> {
             (RT_TEST_CASE_INDEX, [Int(_)]) => Ok(Value::int(0)),
             // One task and no log. A failed check stops the whole program.
             (RT_TEST_CASE_PROGRESS, [Int(_)]) => Ok(Bool(true)),
-            (RT_TEST_CASE_BEGIN, [Int(_)]) => Ok(Void),
+            (RT_TEST_CASE_BEGIN, [Int(_), Int(tries)]) if tries.value == 0 => Ok(Void),
+            (RT_TEST_CASE_BEGIN, _) => Err(unsupported("a test that takes a `testing.Draw`")),
             (RT_TEST_CASE_END, [Bool(true)]) => Ok(Value::int(Verdict::Passed as i64)),
             (RT_TEST_NOTE | RT_TEST_REQUIRE, [text, ..]) => {
                 Err(trap(format!("assertion failed: {}", heap.string(text)?)))

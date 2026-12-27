@@ -5,6 +5,9 @@
 //! failure that ends the case cancels the boundary, so the case leaves on the
 //! path of any other cancellation, with every cleanup. Then the actions of
 //! `testing.afterwards` run, each in a boundary of its own.
+//!
+//! A test that draws values has many tries. Each one is a case of its own here,
+//! and [`crate::test_draws`] knows what it draws.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -20,7 +23,7 @@ use crate::scope::claim::{ClosureEntry, Compiled};
 use crate::scope::origins;
 use crate::scope::scope::Scope;
 use crate::sync::bridge::{Clock as _, Interruption, RuntimeClock, TimerHandle};
-use crate::test_log;
+use crate::{test_draws, test_log};
 
 struct Case {
     /// Unlike an index, no two cases of a process share it. Zero means none.
@@ -31,6 +34,8 @@ struct Case {
     failures: usize,
     failed: bool,
     skipped: bool,
+    /// It is a try whose values the test did not want.
+    left_out: bool,
     /// It has been cancelled.
     ending: bool,
     timer: Option<TimerHandle>,
@@ -57,13 +62,19 @@ impl Case {
         }
     }
 
-    /// Only the first reason counts.
-    fn skip(&mut self, why: &str) {
+    /// Only the first reason counts. `has_drawn` tells that other values can
+    /// give another answer, so only this try ends.
+    fn skip(&mut self, why: &str, has_drawn: bool) {
         if self.is_over {
             self.note(&format!("the test has already run: {why}"));
-        } else if !self.skipped {
-            self.skipped = true;
-            test_log::record(RecordKind::Skipped, why);
+        } else if !self.skipped && !self.left_out {
+            let (flag, kind) = if has_drawn {
+                (&mut self.left_out, RecordKind::LeftOut)
+            } else {
+                (&mut self.skipped, RecordKind::Skipped)
+            };
+            *flag = true;
+            test_log::record(kind, why);
         }
     }
 
@@ -101,31 +112,56 @@ pub(crate) fn is_ending() -> bool {
 
 /// End the case `number` if it still runs. A case that has ended already is
 /// stuck in its cleanup, and only the runner can stop that.
-fn expire(number: u64, limit_ms: u64) {
+fn expire(number: u64, limit: &Limit) {
     let boundary = {
         let mut cases = cases();
         let Some(case) = cases.current.as_mut().filter(|case| case.number == number) else {
             return;
         };
-        case.note(&format!(
-            "the test took longer than its limit of {}",
-            limit_text(limit_ms)
-        ));
+        test_log::record(RecordKind::Late, "");
+        let length = limit_text(limit.ms);
+        case.note(&if limit.is_each {
+            format!("one try took longer than {length}")
+        } else {
+            format!("the test took longer than its limit of {length}")
+        });
         case.end()
     };
     cancel(&boundary);
 }
 
-/// Call `expire` later. Zero means no limit.
-fn limit(number: u64, limit_ms: u64) -> Option<TimerHandle> {
-    let wait = limit_ms.checked_mul(1_000_000).filter(|wait| *wait > 0)?;
-    let at = RuntimeClock.now_ns().saturating_add(wait);
-    Some(RuntimeClock.schedule_timer(at, Box::new(move || expire(number, limit_ms))))
+/// How long a case may take.
+pub(crate) struct Limit {
+    /// What is left of it. Zero means no limit.
+    pub(crate) ns: u64,
+    /// All of it, for the message.
+    pub(crate) ms: u64,
+    /// It holds for this try alone and not for all tries together.
+    pub(crate) is_each: bool,
 }
 
-/// Start a case. The harness has recorded that it did.
+/// Call `expire` later.
+fn schedule(number: u64, limit: Limit) -> Option<TimerHandle> {
+    let wait = Some(limit.ns).filter(|wait| *wait > 0)?;
+    let at = RuntimeClock.now_ns().saturating_add(wait);
+    Some(RuntimeClock.schedule_timer(at, Box::new(move || expire(number, &limit))))
+}
+
+/// Start a case, or the next try of one that draws. The harness has recorded
+/// that the case began. `tries` is zero for a test that does not draw.
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_test_case_begin(limit_ms: i64) {
+pub extern "C" fn rt_test_case_begin(limit_ms: i64, tries: i64) {
+    let [limit_ms, tries] = [limit_ms, tries].map(|number| u64::try_from(number).unwrap_or(0));
+    let (limit, is_reported) = if tries > 0 {
+        test_draws::begin_try(tries, limit_ms)
+    } else {
+        let limit = Limit {
+            ns: limit_ms.saturating_mul(1_000_000),
+            ms: limit_ms,
+            is_each: false,
+        };
+        (limit, true)
+    };
     let boundary = Scope::begin(None);
     let mut cases = cases();
     cases.begun += 1;
@@ -136,14 +172,15 @@ pub extern "C" fn rt_test_case_begin(limit_ms: i64) {
         failures: 0,
         failed: false,
         skipped: false,
+        left_out: false,
         ending: false,
         timer: None,
         is_over: false,
         afterwards: Vec::new(),
     });
     drop(cases);
-    origins::begin_case(number);
-    let timer = limit(number, u64::try_from(limit_ms).unwrap_or(0));
+    origins::begin_case(number, is_reported);
+    let timer = schedule(number, limit);
     if let Some(case) = self::cases().current.as_mut() {
         case.timer = timer;
     }
@@ -160,7 +197,7 @@ pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
     // A child can still fail while the boundary drains.
     let mut outer = boundary.and_then(|boundary| boundary.finish_boundary());
     if let Some(case) = cases().current.as_mut() {
-        if completed == 0 && outer.is_none() && !case.failed && !case.skipped {
+        if completed == 0 && outer.is_none() && !case.failed && !case.skipped && !case.left_out {
             // No failure asked for this. Never report it as a success.
             case.note("the test was cancelled");
         }
@@ -183,7 +220,8 @@ pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
         Some(case) if case.skipped => Verdict::Skipped,
         _ => Verdict::Passed,
     };
-    verdict as i64
+    let goes_on = test_draws::goes_on(verdict != Verdict::Passed);
+    (if goes_on { Verdict::Again } else { verdict }) as i64
 }
 
 /// The last action that is left, with a new boundary that its failures end.
@@ -242,6 +280,14 @@ fn end_case(why: impl FnOnce(&mut Case)) -> Result<(), Elsewhere> {
     };
     cancel(&boundary);
     Ok(())
+}
+
+/// End the case with a failure from inside the runtime. The task goes on until
+/// it notices that.
+pub(crate) fn end_with_failure(text: &str) {
+    or_stop(end_case(|case| case.note(text)), || {
+        format!("finch runtime trap: {text}")
+    });
 }
 
 /// `testing.afterwards`. A cancelled task can still ask for its cleanup.
@@ -392,7 +438,8 @@ fn fail(why: Input<'_>) -> i64 {
 /// A failure of the case counts more, before or after this.
 fn skip(why: Input<'_>) -> i64 {
     let why = why.text().unwrap_or_default();
-    or_stop(end_case(|case| case.skip(why)), || {
+    let has_drawn = test_draws::has_drawn();
+    or_stop(end_case(|case| case.skip(why, has_drawn)), || {
         format!("finch runtime trap: {}", placed(why))
     });
     CANCELLED
@@ -443,7 +490,7 @@ mod tests {
     }
 
     fn cleanup_runs_backwards_and_owns_its_captures() {
-        rt_test_case_begin(0);
+        rt_test_case_begin(0, 0);
         cases().current.as_mut().unwrap().afterwards = vec![action(first), action(second)];
         assert_eq!(RELEASED.load(Ordering::Relaxed), 0);
         assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
@@ -462,7 +509,7 @@ mod tests {
         assert_eq!(note("no case"), Err(Elsewhere::Program));
 
         // This thread runs no Finch task, so nothing here belongs to a case.
-        rt_test_case_begin(0);
+        rt_test_case_begin(0, 0);
         assert_eq!(
             end_case(|case| case.note("from outside")),
             Err(Elsewhere::ForeignTask)
@@ -478,33 +525,38 @@ mod tests {
         assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
 
         // Zero means no limit here, since no scheduler could end the case.
-        rt_test_case_begin(0);
+        rt_test_case_begin(0, 0);
         assert!(!is_ending());
         assert_eq!(rt_test_case_end(1), Verdict::Passed as i64);
-        rt_test_case_begin(0);
+        rt_test_case_begin(0, 0);
         assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
         // A failure wins over a skip, and the first reason stays.
-        rt_test_case_begin(0);
+        rt_test_case_begin(0, 0);
         assert_eq!(
-            end_case(|case| case.skip("no server")),
+            end_case(|case| case.skip("no server", false)),
             Err(Elsewhere::ForeignTask)
         );
         assert_eq!(rt_test_case_end(0), Verdict::Skipped as i64);
-        rt_test_case_begin(0);
+        rt_test_case_begin(0, 0);
         assert_eq!(note("before"), Ok(()));
         assert_eq!(
-            end_case(|case| case.skip("no server")),
+            end_case(|case| case.skip("no server", false)),
             Err(Elsewhere::ForeignTask)
         );
         assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
         cleanup_runs_backwards_and_owns_its_captures();
         assert_eq!(note("after the last case"), Err(Elsewhere::Program));
 
-        rt_test_case_begin(0);
+        rt_test_case_begin(0, 0);
         let begun = cases().begun;
-        expire(begun - 1, 10);
+        let limit = Limit {
+            ns: 1,
+            ms: 10,
+            is_each: false,
+        };
+        expire(begun - 1, &limit);
         assert!(!is_ending(), "the limit of an earlier case");
-        expire(begun, 10);
+        expire(begun, &limit);
         assert!(is_ending());
         assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
     }

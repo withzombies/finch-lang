@@ -94,8 +94,9 @@ runtime_symbols! {
     RT_PRECONDITION_FAIL(Ptr, I64, Ptr, I64, I32) = "rt_precondition_fail";
     RT_TEST_CASE_INDEX(I64) -> I64 = "rt_test_case_index";
     RT_TEST_CASE_PROGRESS(I64) -> I8 = "rt_test_case_progress";
-    /// Start a case in a cancellation boundary of its own.
-    RT_TEST_CASE_BEGIN(I64) = "rt_test_case_begin";
+    /// Start a case, or its next try, in a cancellation boundary of its own. Takes
+    /// the limit in milliseconds and the number of tries of a test that draws.
+    RT_TEST_CASE_BEGIN(I64, I64) = "rt_test_case_begin";
     /// End its children and answer with a [`crate::test_case::Verdict`].
     RT_TEST_CASE_END(I8) -> I64 = "rt_test_case_end", parks;
     /// Fail the case and go on. Without a case the program stops.
@@ -451,6 +452,9 @@ pub const TEST_CASE_PROGRESS_ENV: &str = "FINCH_INTERNAL_TEST_CASE_PROGRESS";
 /// The number of the case that a test program runs, from one on. Without it the
 /// program runs all of them.
 pub const TEST_CASE_INDEX_ENV: &str = "FINCH_INTERNAL_TEST_CASE_INDEX";
+/// The file with the [`crate::draws::Plan`] of a test that draws values. Without
+/// it the program makes all tries with the usual seed.
+pub const TEST_DRAWS_ENV: &str = "FINCH_INTERNAL_TEST_DRAWS";
 
 /// The declaration of a runtime function or inline pseudo-operation.
 pub fn lookup_runtime_symbol(name: &str) -> Option<&'static RuntimeSymbol> {

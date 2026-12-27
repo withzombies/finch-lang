@@ -36,8 +36,12 @@ pub extern "C" fn rt_test_case_progress(index: i64) -> u8 {
 
 /// Tell the runner about the running case. A program without one has no log.
 pub(crate) fn record(kind: RecordKind, text: &str) {
+    record_bytes(kind, text.as_bytes());
+}
+
+pub(crate) fn record_bytes(kind: RecordKind, bytes: &[u8]) {
     if let Some(Ok(Some(file))) = LOG.get() {
-        let _ = append(file, kind, text.as_bytes());
+        let _ = append(file, kind, bytes);
     }
 }
 

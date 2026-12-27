@@ -333,7 +333,7 @@ impl DoctestProgram<'_> {
                 .stdin(Stdio::null())
                 .stdout(File::create(stdout)?)
                 .stderr(File::create(stderr)?);
-            live::run(self.folder.path(), Vec::new(), &mut command, None)
+            live::run(self.folder.path(), Vec::new(), &mut command, None, None)
         };
         let failed = |err| format!("failed to execute doctest binary: {err}");
         let status = run().map_err(failed)?.status;

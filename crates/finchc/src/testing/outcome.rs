@@ -2,6 +2,7 @@
 
 use std::process::ExitStatus;
 
+use finch_abi::draws::Choice;
 use finch_abi::test_case::{RecordKind, split_record};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +12,53 @@ pub enum Outcome {
     Skipped(String),
     /// Every failed check, and why the process stopped if it did.
     Failed(Vec<String>),
+}
+
+/// What the tries of a test that draws values left behind.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Tried {
+    /// The position in the plan of the last try that began.
+    pub last: usize,
+    /// How many tries before the last one the test left out.
+    left_out: usize,
+    is_last_left_out: bool,
+    /// Why it left out the latest of them.
+    pub why: Option<String>,
+    /// The limit ended the process.
+    pub is_late: bool,
+    /// What the last try drew, if the plan asked for that.
+    pub choices: Vec<Choice>,
+    /// The same for the report.
+    pub drawn: Vec<String>,
+}
+
+impl Tried {
+    /// How many tries before the last one had values that the test wanted.
+    pub(super) fn kept_before(&self) -> usize {
+        self.last - self.left_out.min(self.last)
+    }
+
+    /// The same with the last one, if the case passed.
+    pub(super) fn kept(&self) -> usize {
+        self.kept_before() + usize::from(!self.is_last_left_out)
+    }
+
+    fn begin(&mut self, position: usize) {
+        self.left_out += usize::from(self.is_last_left_out);
+        self.is_last_left_out = false;
+        self.last = position;
+        self.choices.clear();
+        self.drawn.clear();
+    }
+
+    /// A text takes the place of all earlier ones but the first `count`.
+    fn show(&mut self, record: &[u8]) -> Option<()> {
+        let (count, text) = record.split_first_chunk()?;
+        self.drawn
+            .truncate(usize::try_from(u64::from_le_bytes(*count)).ok()?);
+        self.drawn.push(String::from_utf8_lossy(text).into_owned());
+        Some(())
+    }
 }
 
 impl Outcome {
@@ -33,16 +81,25 @@ impl Outcome {
         log: &[u8],
         status: ExitStatus,
         stopped: Option<String>,
-    ) -> Self {
+    ) -> (Self, Tried) {
         // A process that is stopped can leave half of a record.
-        let Some(records) = Records::read(index, log) else {
-            return Self::Failed(vec![stopped.unwrap_or_else(|| {
+        let Some(mut records) = Records::read(index, log) else {
+            let why = stopped.unwrap_or_else(|| {
                 format!("the test program left damaged records and ended: {status}")
-            })]);
+            });
+            return (Self::Failed(vec![why]), Tried::default());
         };
+        let tried = std::mem::take(&mut records.tried);
+        (records.judge(status, stopped), tried)
+    }
+}
+
+impl Records {
+    fn judge(self, status: ExitStatus, stopped: Option<String>) -> Outcome {
+        let records = self;
         let mut reasons = records.reasons;
         if stopped.is_none() && status.success() && records.finished && reasons.is_empty() {
-            return records.skipped.map_or(Self::Passed, Self::Skipped);
+            return records.skipped.map_or(Outcome::Passed, Outcome::Skipped);
         }
         // A failed check says enough, but a signal comes on top of it.
         if let Some(why) = stopped {
@@ -57,7 +114,7 @@ impl Outcome {
         } else if status.code().is_none() {
             reasons.push(status.to_string());
         }
-        Self::Failed(reasons)
+        Outcome::Failed(reasons)
     }
 }
 
@@ -66,6 +123,7 @@ struct Records {
     finished: bool,
     skipped: Option<String>,
     reasons: Vec<String>,
+    tried: Tried,
 }
 
 impl Records {
@@ -77,6 +135,7 @@ impl Records {
             let (kind, text, rest) = split_record(log)?;
             log = rest;
             let reason = || String::from_utf8_lossy(text).into_owned();
+            let tried = &mut records.tried;
             match kind {
                 // One past the case says that it returned.
                 RecordKind::Started => {
@@ -90,6 +149,17 @@ impl Records {
                 _ if !started => return None,
                 RecordKind::Failed | RecordKind::Stopped => records.reasons.push(reason()),
                 RecordKind::Skipped => records.skipped = records.skipped.or_else(|| Some(reason())),
+                RecordKind::Late => tried.is_late = true,
+                RecordKind::Try => {
+                    let position = u64::from_le_bytes(text.try_into().ok()?);
+                    tried.begin(usize::try_from(position).ok()?);
+                }
+                RecordKind::LeftOut => {
+                    tried.is_last_left_out = true;
+                    tried.why = Some(reason());
+                }
+                RecordKind::Choice => tried.choices.push(Choice::read(text)?),
+                RecordKind::Drawn => tried.show(text)?,
             }
         }
         Some(records)
@@ -116,8 +186,9 @@ mod tests {
         use RecordKind::*;
         let [ok, failed, killed] = [0, 1 << 8, 9].map(ExitStatus::from_raw);
         let [begin, end, other] = [1_i64, 2, 3].map(i64::to_le_bytes);
-        let read =
-            |records: &[(RecordKind, &[u8])], status| Outcome::read(1, &log(records), status, None);
+        let read = |records: &[(RecordKind, &[u8])], status| {
+            Outcome::read(1, &log(records), status, None).0
+        };
         let reasons =
             |texts: &[&str]| Outcome::Failed(texts.iter().map(|text| (*text).to_owned()).collect());
         let ended = |when: &str, status: ExitStatus| {
@@ -160,13 +231,53 @@ mod tests {
         }
         let mut torn = log(&[begin, end]);
         torn.pop();
-        assert_eq!(Outcome::read(1, &torn, ok, None), damaged);
+        assert_eq!(Outcome::read(1, &torn, ok, None).0, damaged);
 
-        let late = |log: &[u8]| Outcome::read(1, log, killed, Some("late".into()));
+        let late = |log: &[u8]| Outcome::read(1, log, killed, Some("late".into())).0;
         assert_eq!(late(&torn), reasons(&["late"]));
         assert_eq!(late(&log(&[begin, end])), reasons(&["late"]));
         let noted = log(&[begin, (Failed, b"limit")]);
         assert_eq!(late(&noted), reasons(&["limit", "late"]));
+    }
+
+    #[test]
+    fn tries_are_counted_and_only_the_last_one_shows_its_values() {
+        use RecordKind::*;
+        let begin = 1_i64.to_le_bytes();
+        let [first, second, third] = [0_u64, 1, 2].map(u64::to_le_bytes);
+        let choice = |value| super::Choice::Int {
+            low: 0,
+            high: 9,
+            value,
+        };
+        let written = |value| {
+            let mut bytes = Vec::new();
+            choice(value).write(&mut bytes);
+            bytes
+        };
+        let shown = |count: u64, text: &str| [&count.to_le_bytes()[..], text.as_bytes()].concat();
+        let log = log(&[
+            (Started, &begin),
+            (Try, &first),
+            (Choice, &written(4)),
+            (LeftOut, b"too small"),
+            (Try, &second),
+            (Try, &third),
+            (Choice, &written(7)),
+            (Drawn, &shown(0, "a: 1")),
+            (Drawn, &shown(1, "a: 2")),
+            (Drawn, &shown(2, "a: 3")),
+            (Drawn, &shown(1, "b: [2, 3]")),
+            (Late, b""),
+            (Failed, b"late"),
+        ]);
+        let (outcome, tried) = Outcome::read(1, &log, ExitStatus::from_raw(1 << 8), None);
+        assert_eq!(outcome, Outcome::Failed(vec!["late".into()]));
+        assert_eq!([tried.last, tried.kept_before(), tried.kept()], [2, 1, 2]);
+        assert_eq!(tried.why.as_deref(), Some("too small"));
+        assert!(tried.is_late);
+        assert_eq!(tried.choices, [choice(7)]);
+        assert_eq!(tried.drawn, ["a: 1", "b: [2, 3]"]);
     }
 
     #[test]

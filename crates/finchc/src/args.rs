@@ -67,6 +67,12 @@ impl<'a> Args<'a> {
             run.jobs = Some(positive(&count, "--jobs expects a positive integer")?);
         } else if let Some(count) = self.value(&["--repeat"])? {
             run.repeat = Some(positive(&count, "--repeat expects a positive integer")?);
+        } else if let Some(count) = self.value(&["--tries"])? {
+            let tries = positive(&count, "--tries expects a positive integer")?;
+            run.tries = Some(tries as u64);
+        } else if let Some(seed) = self.value(&["--seed"])? {
+            let refused = |_| ArgError::Conflict("--seed expects an integer that is not negative");
+            run.seed = Some(seed.parse().map_err(refused)?);
         } else {
             return Ok(false);
         }

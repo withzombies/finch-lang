@@ -148,6 +148,7 @@ fn run_case(
     lost: BlockId,
 ) {
     let span = case.span;
+    let tries = case.options.tries.unwrap_or(0);
     // No case can run after losing the progress log. The parent sees a
     // successful exit without a final record and stops the suite.
     let begin = b.new_block();
@@ -167,7 +168,9 @@ fn run_case(
     b.switch_to_block(ready);
     b.call_next(
         MirCallee::runtime(symbols::RT_TEST_CASE_BEGIN),
-        vec![Operand::const_i64(case.options.limit_ms as i64)],
+        [case.options.limit_ms, tries]
+            .map(|number| Operand::const_i64(number as i64))
+            .into(),
         None,
         span,
     );
@@ -204,6 +207,8 @@ fn run_case(
             (Verdict::Passed as i128, exits.passed),
             (Verdict::Skipped as i128, exits.skipped),
             (Verdict::Interrupted as i128, interrupted),
+            // The next try of a test that draws values.
+            (Verdict::Again as i128, ready),
         ],
         exits.failed,
         span,

@@ -7,18 +7,29 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use finch_abi::symbols::{TEST_CASE_INDEX_ENV, TEST_CASE_PROGRESS_ENV};
+use finch_abi::draws::Plan;
+use finch_abi::symbols::{TEST_CASE_INDEX_ENV, TEST_CASE_PROGRESS_ENV, TEST_DRAWS_ENV};
 use finch_abi::test_case::limit_text;
-use finch_syntax::ast::TestOptions;
 
-use super::outcome::Outcome;
-use crate::live;
+use super::outcome::{Outcome, Tried};
+use crate::live::{self, Place};
 
-#[derive(PartialEq)]
-pub(super) struct Finished {
+/// One case of a linked test program.
+#[derive(Clone, Copy)]
+pub(super) struct Case<'a> {
+    pub program: &'a Path,
+    pub index: usize,
+    /// The folder of the whole run.
+    pub folder: &'a Path,
+}
+
+/// What a process of a case left behind.
+pub(super) struct Ended {
     pub outcome: Outcome,
-    /// Both standard streams, in the order in which they were written.
+    /// Both standard streams of a failure, in the order in which they were
+    /// written.
     pub output: String,
+    pub tried: Tried,
 }
 
 /// The program cancels its case at the limit. Then the case has this long for
@@ -30,21 +41,34 @@ const OUTPUT_LIMIT: u64 = 1 << 20;
 /// Each case notes a few short texts, so more than this is damaged.
 const LOG_LIMIT: u64 = 16 << 20;
 
-/// Run the case `index` of `program`. Its files stand in `folder` and are gone
-/// afterwards. A case that cannot even start has failed.
-pub(super) fn run_case(
-    program: &Path,
-    index: usize,
-    options: &TestOptions,
-    folder: &Path,
-) -> Finished {
-    let files = CaseFiles::new(folder);
-    files
-        .run(folder, program, index, options)
-        .unwrap_or_else(|error| Finished {
+impl Case<'_> {
+    /// Run the case once. Its files are gone afterwards. A case that cannot even
+    /// start has failed.
+    pub(super) fn run(self, limit_ms: u64) -> Ended {
+        self.start(limit_ms, Duration::from_millis(limit_ms), None, None)
+    }
+
+    /// Make the tries of `plan`, which take no longer than `time`.
+    pub(super) fn run_tries(self, plan: &Plan, time: Duration, place: Option<Place>) -> Ended {
+        self.start(plan.limit_ms, time, Some(plan), place)
+    }
+
+    /// `limit_ms` is only for the message.
+    fn start(
+        self,
+        limit_ms: u64,
+        time: Duration,
+        plan: Option<&Plan>,
+        place: Option<Place>,
+    ) -> Ended {
+        let files = CaseFiles::new(self.folder);
+        let ended = files.run(self, limit_ms, time, plan, place);
+        ended.unwrap_or_else(|error| Ended {
             outcome: Outcome::Failed(vec![format!("could not run the test: {error}")]),
             output: String::new(),
+            tried: Tried::default(),
         })
+    }
 }
 
 /// The names are short, because the path of a socket has little room.
@@ -54,6 +78,8 @@ struct CaseFiles {
     /// the test, so that the test finds it empty.
     log: PathBuf,
     output: PathBuf,
+    /// What a test that draws values should draw.
+    plan: PathBuf,
 }
 
 impl CaseFiles {
@@ -64,16 +90,18 @@ impl CaseFiles {
             temporary: folder.join(number.to_string()),
             log: folder.join(format!("{number}.log")),
             output: folder.join(format!("{number}.out")),
+            plan: folder.join(format!("{number}.in")),
         }
     }
 
     fn run(
         &self,
-        folder: &Path,
-        program: &Path,
-        index: usize,
-        options: &TestOptions,
-    ) -> io::Result<Finished> {
+        case: Case<'_>,
+        limit_ms: u64,
+        time: Duration,
+        plan: Option<&Plan>,
+        place: Option<Place>,
+    ) -> io::Result<Ended> {
         fs::create_dir(&self.temporary)?;
         File::create_new(&self.log)?;
         // One file for both streams keeps their order. It also cannot block
@@ -82,22 +110,25 @@ impl CaseFiles {
             .append(true)
             .create_new(true)
             .open(&self.output)?;
-        let limit = Duration::from_millis(options.limit_ms);
-        let mut command = Command::new(program);
+        let mut command = Command::new(case.program);
+        if let Some(plan) = plan {
+            fs::write(&self.plan, plan.to_bytes())?;
+            command.env(TEST_DRAWS_ENV, &self.plan);
+        }
         command
-            .env(TEST_CASE_INDEX_ENV, (index + 1).to_string())
+            .env(TEST_CASE_INDEX_ENV, (case.index + 1).to_string())
             .env(TEST_CASE_PROGRESS_ENV, &self.log)
             .env("TMPDIR", &self.temporary)
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .stderr(output);
         let files = vec![self.output.clone(), self.log.clone()];
-        let ended = live::run(folder, files, &mut command, Some(limit + GRACE))?;
+        let ended = live::run(case.folder, files, &mut command, Some(time + GRACE), place)?;
         let late = ended.was_late.then(|| {
             format!(
                 "the test did not end within {} seconds after its limit of {}, so its process was stopped",
                 GRACE.as_secs(),
-                limit_text(options.limit_ms)
+                limit_text(limit_ms)
             )
         });
         // Look at the size and not at who ended the process. A case that is done
@@ -110,14 +141,20 @@ impl CaseFiles {
                 format!("the test {what} more than {most} MiB, so its process was stopped")
             });
         let log = last_bytes(&self.log, LOG_LIMIT)?;
-        let outcome = Outcome::read(index, &log, ended.status, too_large.or(late));
+        let why = too_large.or(late);
+        let (outcome, mut tried) = Outcome::read(case.index, &log, ended.status, why);
+        tried.is_late |= ended.was_late;
         let output = match outcome {
             Outcome::Failed(_) => {
                 String::from_utf8_lossy(&last_bytes(&self.output, OUTPUT_LIMIT)?).into_owned()
             }
             Outcome::Passed | Outcome::Skipped(_) => String::new(),
         };
-        Ok(Finished { outcome, output })
+        Ok(Ended {
+            outcome,
+            output,
+            tried,
+        })
     }
 }
 
@@ -126,6 +163,7 @@ impl Drop for CaseFiles {
         // What cannot go now goes with the folder of the whole run.
         let _ = fs::remove_file(&self.log);
         let _ = fs::remove_file(&self.output);
+        let _ = fs::remove_file(&self.plan);
         let _ = fs::remove_dir_all(&self.temporary);
     }
 }

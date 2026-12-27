@@ -12,8 +12,8 @@ use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,22 @@ struct Started {
     was_late: bool,
     /// The files that must not get too large.
     files: Vec<PathBuf>,
+    place: Option<Place>,
+}
+
+/// The place of a process among several that answer one question together. An
+/// earlier answer makes the later ones useless.
+#[derive(Clone)]
+pub(crate) struct Place {
+    pub number: usize,
+    /// The first process that has an answer.
+    pub first: Arc<AtomicUsize>,
+}
+
+impl Place {
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.number <= self.first.load(Ordering::Relaxed)
+    }
 }
 
 /// A case that writes without end must not fill the disk. This is no limit of
@@ -82,10 +98,12 @@ impl Live {
         next
     }
 
-    /// Whoever reads the files later says why the case ended.
-    fn stop_large_cases(&self) {
+    /// Whoever reads the files later says why the case ended. Nobody reads those
+    /// of a case that is not wanted.
+    fn stop_large_and_unwanted_cases(&self) {
         for (&leader, case) in &self.cases {
-            if case.files.iter().any(|file| is_too_large(file)) {
+            let is_wanted = case.place.as_ref().is_none_or(Place::is_wanted);
+            if !is_wanted || case.files.iter().any(|file| is_too_large(file)) {
                 stop_group(leader);
             }
         }
@@ -114,6 +132,7 @@ pub(crate) fn run(
     files: Vec<PathBuf>,
     command: &mut Command,
     time: Option<Duration>,
+    place: Option<Place>,
 ) -> io::Result<Ended> {
     unless_ending(live()).starting += 1;
     let child = command.process_group(0).spawn();
@@ -126,6 +145,7 @@ pub(crate) fn run(
                 end: time.map(|time| Instant::now() + time),
                 was_late: false,
                 files,
+                place,
             };
             live.cases.insert(child.id(), started);
             if live.ending {
@@ -300,7 +320,7 @@ fn watch_over() {
             end_by(live, signal);
         }
         let next = live.stop_late_cases();
-        live.stop_large_cases();
+        live.stop_large_and_unwanted_cases();
         let wait = next.map_or(LOOK, |next| {
             next.saturating_duration_since(Instant::now()).min(LOOK)
         });

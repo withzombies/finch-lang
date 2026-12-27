@@ -10,6 +10,8 @@ pub enum Verdict {
     Interrupted = 2,
     /// It said why it could not run.
     Skipped = 3,
+    /// This was one try of a test that draws values, and there is another one.
+    Again = 4,
 }
 
 /// What the program writes to the file that its runner names in
@@ -26,6 +28,33 @@ pub enum RecordKind {
     Skipped = 3,
     /// Why the process stopped, if a trap could say so.
     Stopped = 4,
+    /// The case reached its limit. The text of the failure comes on its own.
+    Late = 5,
+    /// The position in the plan of the try that starts now, as eight
+    /// little-endian bytes.
+    Try = 6,
+    /// The reason why the test left out the current try.
+    LeftOut = 7,
+    /// The next [`crate::draws::Choice`] of the current try.
+    Choice = 8,
+    /// `file:line: value` of something that the current try drew. A count comes
+    /// first, as eight little-endian bytes: this text takes the place of all
+    /// earlier ones but the first `count`.
+    Drawn = 9,
+}
+
+impl RecordKind {
+    const ALL: [Self; 9] = [
+        Self::Started,
+        Self::Failed,
+        Self::Skipped,
+        Self::Stopped,
+        Self::Late,
+        Self::Try,
+        Self::LeftOut,
+        Self::Choice,
+        Self::Drawn,
+    ];
 }
 
 /// The limit of a test for a message, such as `5 minutes`.
@@ -50,13 +79,7 @@ pub const fn record_header(kind: RecordKind, len: u32) -> [u8; RECORD_HEADER] {
 /// Read the first record. `None` means that `log` is damaged or empty.
 pub fn split_record(log: &[u8]) -> Option<(RecordKind, &[u8], &[u8])> {
     let (&[kind, a, b, c, d], rest) = log.split_first_chunk::<RECORD_HEADER>()?;
-    let kind = match kind {
-        1 => RecordKind::Started,
-        2 => RecordKind::Failed,
-        3 => RecordKind::Skipped,
-        4 => RecordKind::Stopped,
-        _ => return None,
-    };
+    let kind = RecordKind::ALL.into_iter().find(|k| *k as u8 == kind)?;
     let len = usize::try_from(u32::from_le_bytes([a, b, c, d])).ok()?;
     let (text, rest) = rest.split_at_checked(len)?;
     Some((kind, text, rest))
@@ -86,7 +109,7 @@ fn records_read_back_and_damage_is_noticed() {
         split_record(rest),
         Some((RecordKind::Skipped, empty, empty))
     );
-    for damaged in [&log[..4], &log[..7], &[9, 0, 0, 0, 0], empty] {
+    for damaged in [&log[..4], &log[..7], &[10, 0, 0, 0, 0], empty] {
         assert_eq!(split_record(damaged), None);
     }
 }
