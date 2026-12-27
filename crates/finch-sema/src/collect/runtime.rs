@@ -6,9 +6,13 @@ use super::{
     prelude::Sharing, scope, signature, stream,
 };
 
+/// Declares in the given module what only the source of one standard module
+/// can name.
+type PrivateSeed = fn(&mut SemaContext, ModuleId);
+
 /// The private declarations that the source of one standard module sees.
 /// `io` has two more, listed in [`SemaContext::seed_private_declarations`].
-const PRIVATE_SEEDS: &[(ModuleId, fn(&mut SemaContext, ModuleId))] = &[
+const PRIVATE_SEEDS: &[(ModuleId, PrivateSeed)] = &[
     (ModuleId::STD_FS, SemaContext::seed_shared_file),
     (ModuleId::STD_JSON, SemaContext::seed_json_error_place),
     (ModuleId::STD_PROCESS, SemaContext::seed_signal_registration),
