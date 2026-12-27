@@ -97,9 +97,12 @@ pub fn build_isa(
             .set("preserve_frame_pointers", "true")
             .map_err(|e| CodegenError::IsaConfig(e.to_string()))?;
     }
-    // Keep verifier enabled during ISA compilation as an extra defense layer.
+    // Each generated function is verified once before it is compiled. This is
+    // for Cranelift's own passes: four or five more times for each function. It
+    // finds mistakes in Cranelift, so our tests do it and a user's build does not.
+    let verifies_passes = cfg!(debug_assertions);
     flag_builder
-        .set("enable_verifier", "true")
+        .set("enable_verifier", &verifies_passes.to_string())
         .map_err(|e| CodegenError::IsaConfig(e.to_string()))?;
     let flags = settings::Flags::new(flag_builder);
 
