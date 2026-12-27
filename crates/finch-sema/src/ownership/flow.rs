@@ -297,6 +297,204 @@ impl<'a> Checker<'a> {
         failure.unwrap_or_else(|| state.clone())
     }
 
+    /// What a closure keeps, and what its body does to the values around it.
+    fn closure(
+        &mut self,
+        expr: &HirExpr,
+        callback: CallbackUse,
+        element_inputs: &Roots,
+        state: &mut State,
+    ) -> Roots {
+        let HirExprKind::Closure {
+            id: closure_id,
+            params,
+            captures,
+            body,
+            escapes,
+            crosses_task,
+            ..
+        } = &expr.kind
+        else {
+            return Roots::new();
+        };
+        let mut roots = Roots::new();
+        let saved_captures = self.borrowed_captures.clone();
+        let saved_outer = self.outer_captures.clone();
+        let is_loan = |ty| callback != CallbackUse::EnumCase && carries_response_body(ty);
+        let lends_body = params.iter().any(|p| is_loan(&p.ty));
+        let lends = matches!(
+            callback,
+            CallbackUse::WithCursor | CallbackUse::WithResponseBody
+        ) || lends_body
+            || params.iter().any(|p| p.ty.is_scope());
+        if lends {
+            self.outer_captures.extend(captures.iter().map(|c| c.local));
+        }
+        for cap in captures {
+            self.check_read(cap.local, cap.span, state);
+            let captured = state.roots(cap.local);
+            if *crosses_task {
+                self.check_task_boundary(&captured, cap.span);
+            }
+            if cap.is_mutated
+                || self.local(cap.local).is_some_and(|l| l.is_var)
+                || self.concrete_private(&cap.ty)
+            {
+                roots.insert(Origin::LocalCapture(
+                    cap.span.start.raw(),
+                    cap.span.end.raw(),
+                ));
+            }
+            if cap.mode == CaptureMode::SharedMutableBox && self.references.carries(&cap.ty) {
+                roots.insert(Origin::MutableCell(cap.local));
+            }
+            roots.extend(captured);
+            if cap.ty.is_noncopyable() {
+                if !cap.is_consumed {
+                    self.borrowed_captures.insert(cap.local);
+                }
+                if matches!(callback, CallbackUse::Stored | CallbackUse::EnumCase)
+                    || (callback != CallbackUse::Spawn && *escapes)
+                {
+                    self.emit(
+                        cap.span,
+                        "E0443",
+                        Diagnostic::error(format!(
+                            "a stored or escaping closure cannot capture noncopyable `{}`",
+                            cap.name
+                        ))
+                        .with_primary_label(cap.span, "this borrow could outlive its owner")
+                        .with_help("capture a shareable owner reference or a snapshot"),
+                    );
+                }
+            }
+            if *crosses_task && cap.is_consumed {
+                self.check_destination(&cap.ty, cap.span, "child capture");
+            }
+        }
+        let immediate = matches!(
+            callback,
+            CallbackUse::Immediate | CallbackUse::WithCursor | CallbackUse::WithResponseBody
+        ) && !*escapes
+            && !*crosses_task;
+        let outer_turn = self.turn;
+        self.turn &= immediate;
+        let outer_closure = std::mem::replace(&mut self.in_closure, true);
+        let outer_returns = self.closure_returns.take();
+        let outer_returned_roots = std::mem::take(&mut self.closure_returned_roots);
+        let child = self.child.take();
+        let mut inner = state.clone();
+        if !immediate {
+            single_use::track_captured_calls(&roots, &mut inner);
+        }
+        // A later invocation can observe a different value in a
+        // captured var, even in a nonescaping synchronous callback.
+        for cap in captures {
+            if cap.is_mutated {
+                inner.turn_names.remove(&cap.local);
+                state.turn_names.remove(&cap.local);
+            }
+        }
+        for param in params {
+            let root = if callback == CallbackUse::WithCursor || is_loan(&param.ty) {
+                Origin::Borrow(BorrowKind::Traversal, param.local_id)
+            } else {
+                Origin::parameter(param.local_id, &param.ty)
+            };
+            let mut supplied = self.references.roots(&param.ty, root);
+            if !supplied.is_empty() {
+                supplied.extend(element_inputs);
+            }
+            inner.bind(param.local_id, supplied);
+        }
+        let saved_factory = self.factory_scope.take();
+        if callback == CallbackUse::CursorFactory {
+            self.factory_scope = params
+                .first()
+                .filter(|p| p.ty.is_scope())
+                .map(|p| p.local_id);
+        }
+        let output = self.block(body, &mut inner);
+        self.factory_scope = saved_factory;
+        if let Some(tail) = &body.tail_expr
+            && !inner.ended
+        {
+            self.closure_returned_roots.extend(&output);
+            self.owned_storage(tail, &output, &inner, true);
+            self.check_callback_escape(&output, tail.span);
+            if lends || *escapes {
+                self.check_borrow_escape(&output, tail.span);
+            }
+        }
+        let returned_from_closure =
+            std::mem::replace(&mut self.closure_returned_roots, outer_returned_roots);
+        self.borrowed_captures = saved_captures;
+        self.outer_captures = saved_outer;
+        self.child = child;
+        self.in_closure = outer_closure;
+        if let Some(early_exit) = self.closure_returns.take() {
+            inner = inner.join(early_exit);
+        }
+        self.closure_returns = outer_returns;
+        self.turn = outer_turn;
+        if !*escapes && !matches!(callback, CallbackUse::Stored | CallbackUse::EnumCase) {
+            roots.retain(|r| !matches!(r, Origin::Borrow(..)) || returned_from_closure.contains(r));
+        }
+        if !immediate && single_use::repeats_captured_call(&roots, &inner) {
+            single_use::mark_repeated(&mut roots, expr.span);
+        }
+        // A closure can mutate a field or collection through a
+        // captured let. Its aliases need the new edges as well.
+        for (id, value) in &mut state.values {
+            if let Some(after) = inner.values.get(id) {
+                value.extend(after);
+            }
+        }
+        // A move in a one-shot closure consumes its outer environment
+        // when the closure is formed, even if no invocation occurs.
+        for cap in captures {
+            if let Some(span) = inner
+                .moved
+                .get(&cap.local)
+                .copied()
+                .or_else(|| cap.is_consumed.then_some(cap.span))
+            {
+                if matches!(self.pass, Pass::Diagnose(..))
+                    && roots.insert(Origin::OneShot(*closure_id))
+                {
+                    self.begin_callback(*closure_id, state);
+                }
+                if self.identity(&cap.ty) {
+                    let region = self.owner_region(&cap.ty, &state.roots(cap.local));
+                    self.invalidate_aliases(cap.local, span, &region, Some(*closure_id), state);
+                } else if !cap.is_consumed
+                    && let Pass::Diagnose(_, sites) = &mut self.pass
+                {
+                    // A shareable aggregate may itself hold a moved
+                    // class. Evacuate just this invalidated capture.
+                    sites.captures.entry((*closure_id, cap.local)).or_default();
+                }
+                state.moved.insert(cap.local, span);
+            }
+            if cap.is_mutated {
+                let written = inner.roots(cap.local);
+                self.assign_cell(cap.local, &written, cap.span, state);
+                state.values.entry(cap.local).or_default().extend(written);
+            }
+        }
+        state.retained.extend(inner.retained);
+        state.published.extend(inner.published);
+        state.held_by.extend(inner.held_by);
+        merge_origins(&mut state.spawned, inner.spawned);
+        if callback != CallbackUse::Spawn && *escapes {
+            self.retain(&roots, expr.span, state);
+        }
+        if let Some(child) = child {
+            state.borrowed.entry(child).or_default().extend(&roots);
+        }
+        roots
+    }
+
     pub(super) fn expr(&mut self, expr: &HirExpr, state: &mut State) -> Roots {
         let callback = std::mem::take(&mut self.callback);
         let element_inputs = std::mem::take(&mut self.element_inputs);
@@ -428,203 +626,7 @@ impl<'a> Checker<'a> {
                 args,
                 state,
             ),
-            HirExprKind::Closure {
-                id: closure_id,
-                params,
-                captures,
-                body,
-                escapes,
-                crosses_task,
-                ..
-            } => {
-                let mut roots = Roots::new();
-                let saved_captures = self.borrowed_captures.clone();
-                let saved_outer = self.outer_captures.clone();
-                let is_loan = |ty| callback != CallbackUse::EnumCase && carries_response_body(ty);
-                let lends_body = params.iter().any(|p| is_loan(&p.ty));
-                let lends = matches!(
-                    callback,
-                    CallbackUse::WithCursor | CallbackUse::WithResponseBody
-                ) || lends_body
-                    || params.iter().any(|p| p.ty.is_scope());
-                if lends {
-                    self.outer_captures.extend(captures.iter().map(|c| c.local));
-                }
-                for cap in captures {
-                    self.check_read(cap.local, cap.span, state);
-                    let captured = state.roots(cap.local);
-                    if *crosses_task {
-                        self.check_task_boundary(&captured, cap.span);
-                    }
-                    if cap.is_mutated
-                        || self.local(cap.local).is_some_and(|l| l.is_var)
-                        || self.concrete_private(&cap.ty)
-                    {
-                        roots.insert(Origin::LocalCapture(
-                            cap.span.start.raw(),
-                            cap.span.end.raw(),
-                        ));
-                    }
-                    if cap.mode == CaptureMode::SharedMutableBox && self.references.carries(&cap.ty)
-                    {
-                        roots.insert(Origin::MutableCell(cap.local));
-                    }
-                    roots.extend(captured);
-                    if cap.ty.is_noncopyable() {
-                        if !cap.is_consumed {
-                            self.borrowed_captures.insert(cap.local);
-                        }
-                        if matches!(callback, CallbackUse::Stored | CallbackUse::EnumCase)
-                            || (callback != CallbackUse::Spawn && *escapes)
-                        {
-                            self.emit(
-                                cap.span,
-                                "E0443",
-                                Diagnostic::error(format!(
-                                    "a stored or escaping closure cannot capture noncopyable `{}`",
-                                    cap.name
-                                ))
-                                .with_primary_label(cap.span, "this borrow could outlive its owner")
-                                .with_help("capture a shareable owner reference or a snapshot"),
-                            );
-                        }
-                    }
-                    if *crosses_task && cap.is_consumed {
-                        self.check_destination(&cap.ty, cap.span, "child capture");
-                    }
-                }
-                let immediate = matches!(
-                    callback,
-                    CallbackUse::Immediate
-                        | CallbackUse::WithCursor
-                        | CallbackUse::WithResponseBody
-                ) && !*escapes
-                    && !*crosses_task;
-                let outer_turn = self.turn;
-                self.turn &= immediate;
-                let outer_closure = std::mem::replace(&mut self.in_closure, true);
-                let outer_returns = self.closure_returns.take();
-                let outer_returned_roots = std::mem::take(&mut self.closure_returned_roots);
-                let child = self.child.take();
-                let mut inner = state.clone();
-                if !immediate {
-                    single_use::track_captured_calls(&roots, &mut inner);
-                }
-                // A later invocation can observe a different value in a
-                // captured var, even in a nonescaping synchronous callback.
-                for cap in captures {
-                    if cap.is_mutated {
-                        inner.turn_names.remove(&cap.local);
-                        state.turn_names.remove(&cap.local);
-                    }
-                }
-                for param in params {
-                    let root = if callback == CallbackUse::WithCursor || is_loan(&param.ty) {
-                        Origin::Borrow(BorrowKind::Traversal, param.local_id)
-                    } else {
-                        Origin::parameter(param.local_id, &param.ty)
-                    };
-                    let mut supplied = self.references.roots(&param.ty, root);
-                    if !supplied.is_empty() {
-                        supplied.extend(&element_inputs);
-                    }
-                    inner.bind(param.local_id, supplied);
-                }
-                let saved_factory = self.factory_scope.take();
-                if callback == CallbackUse::CursorFactory {
-                    self.factory_scope = params
-                        .first()
-                        .filter(|p| p.ty.is_scope())
-                        .map(|p| p.local_id);
-                }
-                let output = self.block(body, &mut inner);
-                self.factory_scope = saved_factory;
-                if let Some(tail) = &body.tail_expr
-                    && !inner.ended
-                {
-                    self.closure_returned_roots.extend(&output);
-                    self.owned_storage(tail, &output, &inner, true);
-                    self.check_callback_escape(&output, tail.span);
-                    if lends || *escapes {
-                        self.check_borrow_escape(&output, tail.span);
-                    }
-                }
-                let returned_from_closure =
-                    std::mem::replace(&mut self.closure_returned_roots, outer_returned_roots);
-                self.borrowed_captures = saved_captures;
-                self.outer_captures = saved_outer;
-                self.child = child;
-                self.in_closure = outer_closure;
-                if let Some(early_exit) = self.closure_returns.take() {
-                    inner = inner.join(early_exit);
-                }
-                self.closure_returns = outer_returns;
-                self.turn = outer_turn;
-                if !*escapes && !matches!(callback, CallbackUse::Stored | CallbackUse::EnumCase) {
-                    roots.retain(|r| {
-                        !matches!(r, Origin::Borrow(..)) || returned_from_closure.contains(r)
-                    });
-                }
-                if !immediate && single_use::repeats_captured_call(&roots, &inner) {
-                    single_use::mark_repeated(&mut roots, expr.span);
-                }
-                // A closure can mutate a field or collection through a
-                // captured let. Its aliases need the new edges as well.
-                for (id, value) in &mut state.values {
-                    if let Some(after) = inner.values.get(id) {
-                        value.extend(after);
-                    }
-                }
-                // A move in a one-shot closure consumes its outer environment
-                // when the closure is formed, even if no invocation occurs.
-                for cap in captures {
-                    if let Some(span) = inner
-                        .moved
-                        .get(&cap.local)
-                        .copied()
-                        .or_else(|| cap.is_consumed.then_some(cap.span))
-                    {
-                        if matches!(self.pass, Pass::Diagnose(..))
-                            && roots.insert(Origin::OneShot(*closure_id))
-                        {
-                            self.begin_callback(*closure_id, state);
-                        }
-                        if self.identity(&cap.ty) {
-                            let region = self.owner_region(&cap.ty, &state.roots(cap.local));
-                            self.invalidate_aliases(
-                                cap.local,
-                                span,
-                                &region,
-                                Some(*closure_id),
-                                state,
-                            );
-                        } else if !cap.is_consumed
-                            && let Pass::Diagnose(_, sites) = &mut self.pass
-                        {
-                            // A shareable aggregate may itself hold a moved
-                            // class. Evacuate just this invalidated capture.
-                            sites.captures.entry((*closure_id, cap.local)).or_default();
-                        }
-                        state.moved.insert(cap.local, span);
-                    }
-                    if cap.is_mutated {
-                        let written = inner.roots(cap.local);
-                        self.assign_cell(cap.local, &written, cap.span, state);
-                        state.values.entry(cap.local).or_default().extend(written);
-                    }
-                }
-                state.retained.extend(inner.retained);
-                state.published.extend(inner.published);
-                state.held_by.extend(inner.held_by);
-                merge_origins(&mut state.spawned, inner.spawned);
-                if callback != CallbackUse::Spawn && *escapes {
-                    self.retain(&roots, expr.span, state);
-                }
-                if let Some(child) = child {
-                    state.borrowed.entry(child).or_default().extend(&roots);
-                }
-                roots
-            }
+            HirExprKind::Closure { .. } => self.closure(expr, callback, &element_inputs, state),
             HirExprKind::FieldAccess { receiver, .. } => {
                 let mut roots = self.expr(receiver, state);
                 self.check_actor_field(receiver, expr.span);
