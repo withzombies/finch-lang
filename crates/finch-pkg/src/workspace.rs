@@ -105,6 +105,15 @@ impl PackageInfo {
         packed_modules(&self.name, alias, &self.manifest_path, &self.files)
     }
 
+    /// The binary that runs when none is named: `src/main.finch`, or the
+    /// only binary of the package.
+    pub fn default_bin(&self) -> Option<&BinTarget> {
+        match self.targets.bins.as_slice() {
+            [only] => Some(only),
+            bins => bins.iter().find(|bin| bin.is_default_main),
+        }
+    }
+
     /// Returns the package's `src/` directory if it exists, otherwise the manifest directory.
     pub fn source_root(&self) -> PathBuf {
         source_root_of(&self.manifest_dir)
@@ -651,14 +660,12 @@ impl Workspace {
         let mut matches: Vec<(&PackageInfo, &BinTarget)> = Vec::new();
         for member_name in &self.members {
             let pkg = self.package(member_name)?;
-            for bin in &pkg.targets.bins {
-                if let Some(wanted) = bin_flag {
-                    if bin.name == wanted {
-                        matches.push((pkg, bin));
-                    }
-                } else if bin.is_default_main || pkg.targets.bins.len() == 1 {
-                    matches.push((pkg, bin));
+            match bin_flag {
+                Some(wanted) => {
+                    let named = pkg.targets.bins.iter().filter(|bin| bin.name == wanted);
+                    matches.extend(named.map(|bin| (pkg, bin)));
                 }
+                None => matches.extend(pkg.default_bin().map(|bin| (pkg, bin))),
             }
         }
 
@@ -717,13 +724,8 @@ fn select_package_bin<'a>(
             });
     }
 
-    if let Some(default_bin) = pkg.targets.bins.iter().find(|b| b.is_default_main) {
+    if let Some(default_bin) = pkg.default_bin() {
         return Ok(default_bin);
-    }
-    if pkg.targets.bins.len() == 1
-        && let Some(only) = pkg.targets.bins.first()
-    {
-        return Ok(only);
     }
     if pkg.targets.bins.is_empty() {
         return Err(WorkspaceError::NoBinaryTarget {

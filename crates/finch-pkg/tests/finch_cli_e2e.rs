@@ -1020,6 +1020,29 @@ fn interpret_names_a_package_when_a_workspace_has_several_programs() {
     let one = run_finch(root, &["interpret", "one"]);
     assert_ok(&one, "interpret the package that the error names");
     assert_eq!(one.stdout, b"1\n");
+
+    // A member with two binaries and no `src/main.finch` is not one of the
+    // programs in the list, so the error does not name it.
+    fs::write(
+        root.join("finch.toml"),
+        "[workspace]\nmembers = [\"zero\", \"one\", \"two\"]\n",
+    )
+    .expect("workspace");
+    let zero = root.join("zero");
+    fs::create_dir_all(zero.join("src/bin")).expect("member");
+    fs::write(
+        zero.join("finch.toml"),
+        "[package]\nname = \"zero\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    fs::write(zero.join("src/bin/a.finch"), "func main() { print(3) }\n").expect("a");
+    fs::write(zero.join("src/bin/b.finch"), "func main() { print(4) }\n").expect("b");
+    let program = run_finch(root, &["interpret"]);
+    assert_eq!(program.status.code(), Some(1), "{program:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&program.stderr),
+        "error: multiple binary targets found (one (one), two (two)); pass one, as in `finch interpret one`\n"
+    );
 }
 
 #[test]

@@ -1177,7 +1177,8 @@ numbers must stay the same.
 | Command or option | When to use it |
 | --- | --- |
 | `finch interpret` | Interpret the current package. You may also pass a package path or one `.finch` file. |
-| `--test --filter resume` | Run matching `@Test` functions and stop at the first failure. Omit the filter to run them all. |
+| `finch interpret src/bin/a.finch` | Choose one of several binaries in `src/bin`. There is no `--bin` here. The file runs alone, so it cannot import the library or the dependencies of its package. At a workspace root, pass a package path instead. |
+| `--test --filter resume` | Run matching `@Test` functions and stop at the first failure. Omit the filter to run them all. In a package with a library and several binaries, `--test` runs the tests of the library. |
 | `--release` | Run optimized MIR with debug assertions disabled. With `--compare`, both runs disable them. |
 | `--trace` | Show the last 32 MIR instructions from each run. |
 | `--steps 100000` | Stop each run after this many instructions. The default is 50 million. |

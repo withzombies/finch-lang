@@ -185,7 +185,8 @@ fn interpret_one_of(
     available: Vec<String>,
     cwd: &Path,
 ) -> WorkspaceError {
-    let runnable = |pkg: &&PackageInfo| !pkg.targets.bins.is_empty();
+    // The members that the search counted, so that the path can be interpreted.
+    let runnable = |pkg: &&PackageInfo| pkg.default_bin().is_some();
     let example = match current {
         Some(pkg) => pkg.targets.bins.first().map(|bin| bin.path.as_path()),
         None => {

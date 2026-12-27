@@ -13,7 +13,7 @@ use finch_project::{ManifestFault, PackageSection, validate_target};
 pub use finchc::scaffold::is_valid_package_name;
 
 /// A parsed `finch.toml`, which may define `[workspace]`, `[package]`, or both.
-/// The schema and its rules are those of `finch-bindgen`.
+/// The schema and its rules are those of `finch-project`.
 pub type RawManifest = finch_project::Manifest<Option<PackageSection>>;
 
 /// Errors produced when discovering, parsing, or validating `finch.toml`.
