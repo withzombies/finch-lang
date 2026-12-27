@@ -86,12 +86,7 @@ impl<'e> Root<'e> {
 impl FnLowerer<'_, '_> {
     pub(in super::super) fn payload_of_optional(&self, ty: &MirType) -> Option<&MirType> {
         let MirType::Enum(id) = ty else { return None };
-        match self.ctx.module.enum_def(*id)?.variants.as_slice() {
-            [none, some] if none.fields.is_empty() && some.tag == OPT_SOME_TAG => {
-                some.fields.first()
-            }
-            _ => None,
-        }
+        self.ctx.module.optional_payload(*id)
     }
 
     /// The way to every collection and text inside a value, without objects.
