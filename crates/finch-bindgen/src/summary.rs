@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use finch_abi::fnv::{FNV1A64_BASIS, fnv1a64};
 use finch_abi::{ABI_VERSION, SupportedTarget};
 
 use crate::error::BindgenError;
@@ -510,18 +511,12 @@ fn task_local_type(
 struct Fnv1a64(u64);
 
 impl Fnv1a64 {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-
     const fn new() -> Self {
-        Self(Self::OFFSET_BASIS)
+        Self(FNV1A64_BASIS)
     }
 
     fn write_bytes(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(Self::PRIME);
-        }
+        self.0 = fnv1a64(self.0, bytes);
     }
 
     fn write_u8(&mut self, v: u8) {
@@ -667,6 +662,12 @@ send_types = ["Regex"]
         let linux =
             BindingPackageSummary::build(&resolved, &mapped, SupportedTarget::LinuxArm64).unwrap();
         assert_ne!(summary.fingerprint, linux.fingerprint);
+        // The numbers are stored in generated code and compared across
+        // builds. These were recorded before the hash moved to
+        // `finch_abi::fnv`, and a change of the hash or its framing fails here.
+        assert_eq!(summary.fingerprint, 12_685_233_638_331_248_992);
+        assert_eq!(linux.fingerprint, 13_343_367_581_703_495_463);
+        assert_eq!(summary.types[0].type_id, 2_141_855_039_560_860_957);
     }
 
     #[test]

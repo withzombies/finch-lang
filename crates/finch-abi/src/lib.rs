@@ -19,6 +19,7 @@ pub mod builtins;
 pub mod collections;
 pub mod descriptor;
 pub mod draws;
+pub mod fnv;
 pub mod formatting;
 pub mod future;
 pub mod hash_seed;

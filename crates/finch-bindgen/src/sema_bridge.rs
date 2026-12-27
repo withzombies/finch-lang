@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use finch_abi::SupportedTarget;
+use finch_abi::fnv::{FNV1A64_BASIS, fnv1a64};
 use finch_sema::{
     DefId, ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTypeSummary,
     ExternalUnselectedHint, IntKind, Ty, TypeFacts,
@@ -194,10 +195,9 @@ pub fn finch_type_to_sema_ty(ty: &FinchType, opaque_def_ids: &BTreeMap<String, D
             finch_type_to_sema_ty(err, opaque_def_ids),
         ),
         FinchType::Opaque(name) => {
-            let def = opaque_def_ids
-                .get(name)
-                .copied()
-                .unwrap_or_else(|| synthetic_opaque_def_id(fnv1a64_str(name)));
+            let def = opaque_def_ids.get(name).copied().unwrap_or_else(|| {
+                synthetic_opaque_def_id(fnv1a64(FNV1A64_BASIS, name.as_bytes()))
+            });
             Ty::Opaque {
                 def,
                 args: Vec::new(),
@@ -229,15 +229,6 @@ pub fn generate_rust_external_module(
 fn synthetic_opaque_def_id(type_id: u64) -> DefId {
     let folded = ((type_id >> 32) ^ type_id) as u32;
     DefId::new(folded | 0x8000_0000)
-}
-
-fn fnv1a64_str(s: &str) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in s.as_bytes() {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
 }
 
 #[cfg(test)]
