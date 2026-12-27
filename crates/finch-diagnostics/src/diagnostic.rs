@@ -36,7 +36,8 @@ impl fmt::Display for Severity {
     }
 }
 
-/// Stable short diagnostic code (e.g. `E0102`, `W0004`).
+/// Stable short diagnostic code (e.g. `E0102`, `W0001`). The compiler's
+/// codes are listed once, each with a summary, in [`crate::codes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DiagnosticCode(pub &'static str);
 
@@ -94,30 +95,12 @@ impl Label {
         }
     }
 
-    /// Creates a primary label without an inline message.
-    pub const fn primary_plain(span: Span) -> Self {
-        Self {
-            style: LabelStyle::Primary,
-            span,
-            message: None,
-        }
-    }
-
     /// Creates a secondary label with an explanation message.
     pub fn secondary(span: Span, message: impl Into<String>) -> Self {
         Self {
             style: LabelStyle::Secondary,
             span,
             message: Some(message.into()),
-        }
-    }
-
-    /// Creates a secondary label without an inline message.
-    pub const fn secondary_plain(span: Span) -> Self {
-        Self {
-            style: LabelStyle::Secondary,
-            span,
-            message: None,
         }
     }
 }
@@ -212,16 +195,6 @@ impl Diagnostic {
     /// Creates a new [`Severity::Warning`] diagnostic.
     pub fn warning(message: impl Into<String>) -> Self {
         Self::new(Severity::Warning, message)
-    }
-
-    /// Creates a new [`Severity::Note`] diagnostic.
-    pub fn note(message: impl Into<String>) -> Self {
-        Self::new(Severity::Note, message)
-    }
-
-    /// Creates a new [`Severity::Help`] diagnostic.
-    pub fn help(message: impl Into<String>) -> Self {
-        Self::new(Severity::Help, message)
     }
 
     /// Attaches a diagnostic code.
@@ -322,20 +295,6 @@ impl DiagnosticBag {
     /// Appends a diagnostic to the bag.
     pub fn emit(&mut self, diagnostic: Diagnostic) {
         self.diagnostics.push(diagnostic);
-    }
-
-    /// Appends an error diagnostic and returns a mutable reference for chaining.
-    pub fn emit_error(&mut self, message: impl Into<String>) -> &mut Diagnostic {
-        let idx = self.diagnostics.len();
-        self.diagnostics.push(Diagnostic::error(message));
-        &mut self.diagnostics[idx]
-    }
-
-    /// Appends a warning diagnostic and returns a mutable reference for chaining.
-    pub fn emit_warning(&mut self, message: impl Into<String>) -> &mut Diagnostic {
-        let idx = self.diagnostics.len();
-        self.diagnostics.push(Diagnostic::warning(message));
-        &mut self.diagnostics[idx]
     }
 
     /// Returns `true` if at least one [`Severity::Error`] has been recorded.

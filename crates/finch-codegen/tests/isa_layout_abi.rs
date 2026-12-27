@@ -7,7 +7,7 @@ use finch_codegen::{
     StorageRepr, build_isa, compile_module, compute_func_abi, validate_os_arch,
     validate_target_triple,
 };
-use finch_diagnostics::Span;
+use finch_diagnostics::{Span, codes};
 use finch_mir::{
     ClassKind, EnumVariantDef, FieldDef, FuncId, LocalId, MirBuilder, MirCallee, MirModule,
     MirType, Operand, Place, Rvalue,
@@ -45,6 +45,8 @@ fn target_validation_accepts_three_supported_and_rejects_others_before_isa() {
         let err = validate_target_triple(bad).expect_err("unsupported target must fail");
         let diag = err.to_diagnostic();
         assert!(diag.message.contains("unsupported Finch target"));
+        // E9001 means an internal error of MIR lowering and nothing else.
+        assert_eq!(diag.code, Some(codes::E9008));
     }
 
     assert!(validate_os_arch("macOS", "x86_64").is_err());

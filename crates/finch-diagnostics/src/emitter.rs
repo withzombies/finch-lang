@@ -8,7 +8,6 @@ use core::fmt::Write as _;
 
 use crate::diagnostic::{Diagnostic, DiagnosticBag, Label, LabelStyle, Severity};
 use crate::source_map::{LineCol, SourceFile, SourceMap};
-use crate::span::Span;
 
 /// Output coloring mode for diagnostic rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,16 +29,6 @@ impl<'a> DiagnosticEmitter<'a> {
     /// Creates an emitter targeting `source_map` with the chosen [`ColorMode`].
     pub const fn new(source_map: &'a SourceMap, color: ColorMode) -> Self {
         Self { source_map, color }
-    }
-
-    /// Creates a deterministic plain-text emitter.
-    pub const fn plain(source_map: &'a SourceMap) -> Self {
-        Self::new(source_map, ColorMode::Plain)
-    }
-
-    /// Creates a colorized ANSI emitter.
-    pub const fn ansi(source_map: &'a SourceMap) -> Self {
-        Self::new(source_map, ColorMode::Ansi)
     }
 
     /// Renders a single [`Diagnostic`] to a `String`.
@@ -439,38 +428,19 @@ fn digit_count(mut n: usize) -> usize {
 
 /// Convenience helper: renders one diagnostic as deterministic plain text.
 pub fn render_plain(source_map: &SourceMap, diagnostic: &Diagnostic) -> String {
-    DiagnosticEmitter::plain(source_map).render(diagnostic)
-}
-
-/// Convenience helper: renders one diagnostic with ANSI colors.
-pub fn render_ansi(source_map: &SourceMap, diagnostic: &Diagnostic) -> String {
-    DiagnosticEmitter::ansi(source_map).render(diagnostic)
+    DiagnosticEmitter::new(source_map, ColorMode::Plain).render(diagnostic)
 }
 
 /// Convenience helper: renders all diagnostics in a bag as plain text.
 pub fn render_bag_plain(source_map: &SourceMap, bag: &DiagnosticBag) -> String {
-    DiagnosticEmitter::plain(source_map).render_bag(bag)
-}
-
-/// Convenience helper: renders all diagnostics in a bag with ANSI colors.
-pub fn render_bag_ansi(source_map: &SourceMap, bag: &DiagnosticBag) -> String {
-    DiagnosticEmitter::ansi(source_map).render_bag(bag)
-}
-
-/// Convenience helper: builds a single-span error diagnostic directly.
-pub fn simple_error(
-    span: Span,
-    message: impl Into<String>,
-    label_message: impl Into<String>,
-) -> Diagnostic {
-    Diagnostic::error(message).with_primary_label(span, label_message)
+    DiagnosticEmitter::new(source_map, ColorMode::Plain).render_bag(bag)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::diagnostic::Suggestion;
-    use crate::span::{BytePos, FileId};
+    use crate::span::{BytePos, FileId, Span};
 
     #[test]
     fn golden_plain_text_reject_rendering() {
@@ -550,9 +520,10 @@ error[E0102]: argument two needs `Int`, found `Void`
     fn ansi_renderer_emits_escapes_and_preserves_text() {
         let mut sm = SourceMap::new();
         let file = sm.add_file("a.finch", "let x = 1\n");
-        let diag = simple_error(Span::from_offsets(file, 4, 5), "bad name", "here");
+        let diag = Diagnostic::error("bad name")
+            .with_primary_label(Span::from_offsets(file, 4, 5), "here");
 
-        let ansi = render_ansi(&sm, &diag);
+        let ansi = DiagnosticEmitter::new(&sm, ColorMode::Ansi).render(&diag);
         assert!(ansi.contains("\x1b[1;31merror\x1b[0m"));
         assert!(ansi.contains("a.finch:1:5"));
         assert!(ansi.contains("here"));
@@ -602,9 +573,8 @@ error[E0102]: argument two needs `Int`, found `Void`
         let true_end = true_start + 4;
 
         let mut bag = DiagnosticBag::new();
-        bag.emit(simple_error(
+        bag.emit(Diagnostic::error("expected `Int`").with_primary_label(
             Span::from_offsets(file, true_start, true_end),
-            "expected `Int`",
             "found `Bool`",
         ));
         bag.emit(Diagnostic::warning("second diagnostic"));
@@ -701,24 +671,22 @@ error[E0102]: argument two needs `Int`, found `Void`
         };
 
         let mut bag = DiagnosticBag::new();
-        bag.emit_error("out of bounds span")
-            .labels
-            .push(Label::primary(
-                Span::from_offsets(f, 500, u32::MAX),
-                "past EOF",
-            ));
-        bag.emit_warning("mid-utf8 and inverted spans")
-            .labels
-            .extend([
-                Label::primary(
-                    Span::from_offsets(f, crab_offset + 1, crab_offset + 3),
-                    "mid-char",
-                ),
-                Label::secondary(inverted, "inverted"),
-                Label::secondary(Span::from_offsets(empty, 0, 999), "empty file oob"),
-                Label::secondary(Span::from_offsets(unknown, 0, 10), "missing file"),
-                Label::secondary(Span::DUMMY, "dummy span"),
-            ]);
+        bag.emit(
+            Diagnostic::error("out of bounds span")
+                .with_primary_label(Span::from_offsets(f, 500, u32::MAX), "past EOF"),
+        );
+        let mut odd = Diagnostic::warning("mid-utf8 and inverted spans");
+        odd.labels.extend([
+            Label::primary(
+                Span::from_offsets(f, crab_offset + 1, crab_offset + 3),
+                "mid-char",
+            ),
+            Label::secondary(inverted, "inverted"),
+            Label::secondary(Span::from_offsets(empty, 0, 999), "empty file oob"),
+            Label::secondary(Span::from_offsets(unknown, 0, 10), "missing file"),
+            Label::secondary(Span::DUMMY, "dummy span"),
+        ]);
+        bag.emit(odd);
 
         let plain = render_bag_plain(&sm, &bag);
         assert!(plain.contains("error: out of bounds span"));
@@ -726,7 +694,7 @@ error[E0102]: argument two needs `Int`, found `Void`
         assert!(plain.contains("past EOF"));
         assert!(plain.contains("mid-char"));
 
-        let ansi = render_bag_ansi(&sm, &bag);
+        let ansi = DiagnosticEmitter::new(&sm, ColorMode::Ansi).render_bag(&bag);
         assert!(ansi.contains("out of bounds span"));
     }
 }

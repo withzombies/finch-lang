@@ -485,14 +485,9 @@ impl LowerCtx<'_> {
                 if let Some(describe) = self.witness(display, ty, &[]) {
                     return Self::call_description(b, describe, op, cancel, span);
                 }
-                self.diagnostics.emit(
-                    finch_diagnostics::Diagnostic::error(format!(
-                        "`{}` has no text form",
-                        self.package.display_ty(ty)
-                    ))
-                    .with_code("E9001")
-                    .with_primary_label(span, "expected a `Display` implementation"),
-                );
+                // The type checker reports this as E0398 before lowering.
+                let shown = self.package.display_ty(ty);
+                self.emit_internal_error(format!("`{shown}` has no text form"), span);
                 b.new_temp(string, None, span)
             }
         }

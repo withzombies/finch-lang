@@ -10,7 +10,13 @@ label on the offending source and a secondary label when another site
 explains it. Add a note that helps the reader act. Collect results in a
 `DiagnosticBag` and sort them deterministically before display.
 
-[Terminal rendering](src/emitter.rs) handles plain and colored output.
+[The catalog](src/codes.rs) lists every code once with a constant and a
+summary. Add a new code there. Its test fails on a code that a crate
+writes and the catalog lacks, and on an entry that no crate writes. A code
+keeps its meaning: `E9001` is an internal error of MIR lowering only.
+
+[Terminal rendering](src/emitter.rs) handles plain and colored output
+through `DiagnosticEmitter::new(map, color)`.
 The [language server](../finch-lsp/src/position.rs) converts spans to UTF-16
 positions at the editor boundary. [Unified diffs](src/diff.rs) are shared by
 [`finch fmt --check`](../finch-fmt/README.md) and

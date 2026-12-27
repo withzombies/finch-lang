@@ -210,20 +210,6 @@ impl Span {
     pub const fn contains_span(self, other: Self) -> bool {
         self.file.0 == other.file.0 && self.start.0 <= other.start.0 && other.end.0 <= self.end.0
     }
-
-    /// Returns `true` if `self` and `other` share a file and overlap.
-    pub const fn overlaps(self, other: Self) -> bool {
-        if self.file.0 != other.file.0 {
-            return false;
-        }
-        if self.is_empty() {
-            return other.contains(self.start);
-        }
-        if other.is_empty() {
-            return self.contains(other.start);
-        }
-        self.start.0 < other.end.0 && other.start.0 < self.end.0
-    }
 }
 
 impl fmt::Display for Span {
@@ -261,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn span_merge_and_overlap() {
+    fn span_merge() {
         let f0 = FileId::new(0);
         let f1 = FileId::new(1);
 
@@ -269,16 +255,10 @@ mod tests {
         let b = Span::from_offsets(f0, 8, 15);
         assert_eq!(a.merge(b), Some(Span::from_offsets(f0, 2, 15)));
         assert_eq!(b.merge(a), Some(Span::from_offsets(f0, 2, 15)));
-        assert!(!a.overlaps(b));
-
-        let c = Span::from_offsets(f0, 5, 10);
-        assert!(a.overlaps(c));
-        assert!(c.overlaps(b));
 
         let other_file = Span::from_offsets(f1, 2, 6);
         assert_eq!(a.merge(other_file), None);
         assert_eq!(a.merge_or_self(other_file), a);
-        assert!(!a.overlaps(other_file));
 
         assert_eq!(Span::DUMMY.merge(a), Some(a));
         assert_eq!(a.merge(Span::DUMMY), Some(a));

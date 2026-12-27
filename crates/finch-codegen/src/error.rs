@@ -4,7 +4,7 @@ use core::fmt;
 use std::path::PathBuf;
 
 use finch_abi::TargetError;
-use finch_diagnostics::{Diagnostic, DiagnosticCode, Label, Span};
+use finch_diagnostics::{Diagnostic, Label, Span, codes};
 
 /// Error produced during target selection, layout calculation, MIR lowering,
 /// Cranelift verification, or object emission.
@@ -50,33 +50,33 @@ impl CodegenError {
     pub fn to_diagnostic(&self) -> Diagnostic {
         match self {
             Self::UnsupportedTarget(err) => {
-                Diagnostic::error(err.to_string()).with_code(DiagnosticCode::new("E9001"))
+                Diagnostic::error(err.to_string()).with_code(codes::E9008)
             }
             Self::IsaConfig(msg) => Diagnostic::error(format!("ISA configuration failed: {msg}"))
-                .with_code(DiagnosticCode::new("E9002")),
-            Self::Module(msg) => Diagnostic::error(format!("object emission failed: {msg}"))
-                .with_code(DiagnosticCode::new("E9003")),
+                .with_code(codes::E9002),
+            Self::Module(msg) => {
+                Diagnostic::error(format!("object emission failed: {msg}")).with_code(codes::E9003)
+            }
             Self::ClifVerify {
                 symbol, details, ..
             } => Diagnostic::error(format!(
                 "Cranelift IR verification failed for `{symbol}`: {details}"
             ))
-            .with_code(DiagnosticCode::new("E9004")),
+            .with_code(codes::E9004),
             Self::InvalidMir {
                 function,
                 message,
                 span,
             } => {
                 let mut diag = Diagnostic::error(format!("invalid MIR in `{function}`: {message}"))
-                    .with_code(DiagnosticCode::new("E9005"));
+                    .with_code(codes::E9005);
                 if !span.is_dummy() {
                     diag = diag.with_label(Label::primary(*span, message.clone()));
                 }
                 diag
             }
             Self::Unsupported { message, span } => {
-                let mut diag =
-                    Diagnostic::error(message.clone()).with_code(DiagnosticCode::new("E9006"));
+                let mut diag = Diagnostic::error(message.clone()).with_code(codes::E9006);
                 if !span.is_dummy() {
                     diag = diag.with_label(Label::primary(*span, message.clone()));
                 }
@@ -84,7 +84,7 @@ impl CodegenError {
             }
             Self::MirVerification(details) => {
                 Diagnostic::error(format!("MIR verification failed before codegen: {details}"))
-                    .with_code(DiagnosticCode::new("E9007"))
+                    .with_code(codes::E9007)
             }
         }
     }
@@ -179,22 +179,22 @@ impl LinkError {
                 "missing Finch runtime library `{}`: build `finch-rt` (`cargo build -p finch-rt`) or pass a valid runtime archive path",
                 path.display()
             ))
-            .with_code(DiagnosticCode::new("E9101")),
+            .with_code(codes::E9101),
             Self::MissingLibrary { path } => {
                 Diagnostic::error(format!("missing static library `{}`", path.display()))
-                    .with_code(DiagnosticCode::new("E9102"))
+                    .with_code(codes::E9102)
             }
             Self::NoObjects => Diagnostic::error("linker invoked with no input object files")
-                .with_code(DiagnosticCode::new("E9103")),
+                .with_code(codes::E9103),
             Self::Io {
                 action,
                 path,
                 source,
             } => Diagnostic::error(format!("failed to {action} `{}`: {source}", path.display()))
-                .with_code(DiagnosticCode::new("E9104")),
+                .with_code(codes::E9104),
             Self::SpawnDriver { driver, source } => {
                 Diagnostic::error(format!("failed to invoke linker driver `{driver}`: {source}"))
-                    .with_code(DiagnosticCode::new("E9105"))
+                    .with_code(codes::E9105)
             }
             Self::LinkerFailed {
                 driver,
@@ -211,7 +211,7 @@ impl LinkError {
                 } else {
                     format!("linker `{driver}` failed ({code_desc}):\n{trimmed}")
                 };
-                Diagnostic::error(msg).with_code(DiagnosticCode::new("E9106"))
+                Diagnostic::error(msg).with_code(codes::E9106)
             }
         }
     }
