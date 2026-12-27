@@ -561,6 +561,218 @@ func main() {
     assert!(!check_multi(vec![issues, bad_copy], vec![]).is_ok());
 }
 
+/// The code, the message and the source text under the primary label of
+/// the only error.
+fn only_error(out: &finch_sema::SemaOutput, src: &str) -> (String, String, String) {
+    let [d] = out.diagnostics.diagnostics() else {
+        panic!(
+            "expected one diagnostic, got:\n{:#?}",
+            out.diagnostics.diagnostics()
+        );
+    };
+    let primary = d
+        .labels
+        .iter()
+        .find(|l| l.style == finch_diagnostics::LabelStyle::Primary)
+        .expect("a primary label");
+    let at = &src[primary.span.start.to_usize()..primary.span.end.to_usize()];
+    let code = d.code.map_or("", |c| c.as_str());
+    (code.to_string(), d.message.clone(), at.to_string())
+}
+
+fn only_error_in(src: &str) -> (String, String, String) {
+    only_error(&check_source("test.finch", src), src)
+}
+
+fn error(code: &str, message: &str, at: &str) -> (String, String, String) {
+    (code.to_string(), message.to_string(), at.to_string())
+}
+
+#[test]
+fn generated_initializers_of_structs_and_classes_report_labels_alike() {
+    for kind in ["struct", "class"] {
+        let program = |call: &str| {
+            format!(
+                "{kind} Point {{\n    let x: Int\n    let scale: Int = 1\n    let y: Int\n}}\n\
+                 func main() {{\n    let p = {call}\n}}\n"
+            )
+        };
+        assert_ok(&program("Point(x: 1, y: 2)"));
+        assert_ok(&program("Point(x: 1, scale: 3, y: 2)"));
+        assert_eq!(
+            only_error_in(&program("Point(x: 1)")),
+            error(
+                "E0236",
+                "missing required argument `y:` in call to `Point`: \
+                 expected init(x:scale:y:), found `Point(x:)`",
+                "Point(x: 1)"
+            ),
+            "{kind}"
+        );
+        assert_eq!(
+            only_error_in(&program("Point(x: 1, z: 2)")),
+            error(
+                "E0236",
+                "incorrect argument labels in call to `Point`: \
+                 expected argument label `y:`, found `z:`",
+                "z: 2"
+            ),
+            "{kind}"
+        );
+        assert_eq!(
+            only_error_in(&program("Point(y: 2, x: 1)")),
+            error(
+                "E0236",
+                "incorrect argument labels in call to `Point`: \
+                 expected argument label `x:`, found `y:`",
+                "y: 2"
+            ),
+            "{kind}"
+        );
+        assert_eq!(
+            only_error_in(&program("Point(x: 1, y: 2, w: 3)")),
+            error(
+                "E0236",
+                "incorrect argument labels in call to `Point`: \
+                 expected init(x:scale:y:), found `Point(x:y:w:)`",
+                "Point(x: 1, y: 2, w: 3)"
+            ),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_function_reports_the_required_argument_that_a_call_leaves_out() {
+    let src = "func area(width: Int, scale: Int = 1, height: Int) -> Int { width * height * scale }\n\
+               func main() {\n    let a = area(width: 2)\n}\n";
+    assert_eq!(
+        only_error_in(src),
+        error(
+            "E0236",
+            "missing required argument `height:` in call to `area`: \
+             expected area(width:scale:height:), found `area(width:)`",
+            "area(width: 2)"
+        )
+    );
+}
+
+/// A struct requires the label of a function field. A class accepts the
+/// first closure after the parentheses without it.
+#[test]
+fn only_a_class_initializer_accepts_an_unlabeled_trailing_closure() {
+    let program = |kind: &str, call: &str| {
+        format!(
+            "{kind} Step {{\n    let name: String\n    let run: (Int) -> Int\n}}\n\
+             func main() {{\n    let s = {call}\n}}\n"
+        )
+    };
+    let labeled = "Step(name: \"double\", run: { n in n * 2 })";
+    let trailing = "Step(name: \"double\") { n in n * 2 }";
+    assert_ok(&program("struct", labeled));
+    assert_ok(&program("class", labeled));
+    assert_ok(&program("class", trailing));
+    assert_eq!(
+        only_error_in(&program("struct", trailing)),
+        error(
+            "E0236",
+            "incorrect argument labels in call to `Step`: missing argument label `run:`",
+            "{ n in n * 2 }"
+        )
+    );
+}
+
+#[test]
+fn a_label_mismatch_does_not_name_the_fields_an_importer_cannot_see() {
+    let issues = ModuleInput {
+        name: "issues".to_string(),
+        package_name: None,
+        files: vec![(
+            "issues/ticket.finch".to_string(),
+            "pub struct Ticket {\n    pub let title: String\n    let formatVersion: Int = 1\n    pub let owner: String\n}\n"
+                .to_string(),
+        )],
+    };
+    let client = |call: &str| {
+        let src = format!("import issues\nfunc main() {{\n    let t = {call}\n}}\n");
+        let main = ModuleInput {
+            name: "main".to_string(),
+            package_name: None,
+            files: vec![("main.finch".to_string(), src.clone())],
+        };
+        (check_multi(vec![issues.clone(), main], vec![]), src)
+    };
+
+    let (out, _) = client("issues.Ticket(title: \"x\", owner: \"y\")");
+    assert!(out.is_ok(), "{:#?}", out.diagnostics.diagnostics());
+
+    let (out, src) = client("issues.Ticket(title: \"x\", assignee: \"y\")");
+    assert_eq!(
+        only_error(&out, &src),
+        error(
+            "E0236",
+            "incorrect argument labels in call to `Ticket`: \
+             expected argument label `owner:`, found `assignee:`",
+            "assignee: \"y\""
+        )
+    );
+
+    let (out, src) = client("issues.Ticket(title: \"x\")");
+    assert_eq!(
+        only_error(&out, &src),
+        error(
+            "E0236",
+            "missing required argument `owner:` in call to `Ticket`: \
+             expected init(title:owner:), found `Ticket(title:)`",
+            "issues.Ticket(title: \"x\")"
+        )
+    );
+
+    let (out, src) = client("issues.Ticket(title: \"x\", formatVersion: 2, owner: \"y\")");
+    assert_eq!(
+        only_error(&out, &src),
+        error(
+            "E0365",
+            "argument label `formatVersion:` is private and omitted from `Ticket`'s public initializer",
+            "formatVersion: 2"
+        )
+    );
+}
+
+/// A type that the compiler knows by name is constructed by its kind of
+/// declaration: a handle by its own rule, anything else like a user's type.
+#[test]
+fn a_well_known_type_is_constructed_by_its_kind_of_declaration() {
+    assert_ok("func main() {\n    let lock = Mutex(1)\n}\n");
+    let src = "import time\nfunc main() {\n    let d = time.Duration(millis: 5)\n}\n";
+    assert_eq!(
+        only_error_in(src),
+        error(
+            "E0364",
+            "initializer `init(millis:)` of `Duration` is private",
+            "time.Duration(millis: 5)"
+        )
+    );
+    let src = "func main() {\n    let o = Ordering()\n}\n";
+    assert_eq!(
+        only_error_in(src),
+        error(
+            "E0364",
+            "`Ordering` cannot be constructed directly",
+            "Ordering()"
+        )
+    );
+    let src = "func main() {\n    let r = Range()\n}\n";
+    assert_eq!(
+        only_error_in(src),
+        error(
+            "E0236",
+            "this type cannot be constructed directly",
+            "Range()"
+        )
+    );
+}
+
 #[test]
 fn explicit_init_suppresses_synthesis_and_forbids_external_inherent_impl() {
     let geometry = ModuleInput {

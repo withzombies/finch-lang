@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 mod labels;
+use labels::first_label_fault;
 pub(crate) use labels::{LabelSlot, match_label_slots};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span};
@@ -701,6 +702,24 @@ pub fn resolve_qualified_call(
     FreeCallResolution::Error
 }
 
+/// One form that a call could have taken: its selector, its parameters and
+/// where it is declared.
+pub(crate) struct LabelForm<'a> {
+    pub(crate) key: CallableKey,
+    pub(crate) slots: Vec<LabelSlot<'a>>,
+    pub(crate) span: Span,
+}
+
+impl<'a> From<&'a FuncSig> for LabelForm<'a> {
+    fn from(sig: &'a FuncSig) -> Self {
+        Self {
+            key: sig.callable_key.clone(),
+            slots: sig.params.iter().map(LabelSlot::from).collect(),
+            span: sig.span,
+        }
+    }
+}
+
 /// Emits a precise label/arity mismatch diagnostic pointing at the offending argument
 /// and showing the candidate declaration(s) (`guide/src/functions-and-closures.md`).
 pub fn emit_label_mismatch(
@@ -712,23 +731,57 @@ pub fn emit_label_mismatch(
     candidates: &[DefId],
     bag: &mut DiagnosticBag,
 ) {
-    let actual_key = CallableKey::new(base_name, arg_labels.to_vec());
-    let cand_names: Vec<String> = candidates
+    let forms: Vec<_> = candidates
         .iter()
-        .map(|&d| ctx.funcs[&d].callable_key.selector_string())
+        .map(|d| LabelForm::from(&ctx.funcs[d]))
         .collect();
+    emit_label_form_mismatch(base_name, arg_labels, call_span, args, &forms, bag);
+}
 
-    // Find first mismatched argument position if there's a single candidate.
+/// The same report for forms that are not whole declarations, such as a
+/// generated initializer without the fields its caller cannot see.
+pub(crate) fn emit_label_form_mismatch(
+    base_name: &str,
+    arg_labels: &[Option<String>],
+    call_span: Span,
+    args: &[CallArg],
+    forms: &[LabelForm<'_>],
+    bag: &mut DiagnosticBag,
+) {
+    let declared = |diag: Diagnostic| match forms.first() {
+        Some(first) if !first.span.is_dummy() => {
+            diag.with_secondary_label(first.span, format!("declaration `{}` is here", first.key))
+        }
+        _ => diag,
+    };
+    let hint = hints::labels(base_name, arg_labels.len());
+
+    let actual_key = CallableKey::new(base_name, arg_labels.to_vec());
+    let cand_names: Vec<String> = forms.iter().map(|f| f.key.selector_string()).collect();
+
+    // With a single candidate, name the argument or the parameter at fault.
     let mut bad_span = call_span;
     let mut detail = format!("expected {}, found `{actual_key}`", cand_names.join(" or "));
-    if candidates.len() == 1 {
-        let sig = &ctx.funcs[&candidates[0]];
-        for (i, (got, p)) in arg_labels.iter().zip(sig.params.iter()).enumerate() {
-            if got != &p.ext_label {
+    if let [form] = forms
+        && let (i, Some(p)) = first_label_fault(&form.slots, arg_labels)
+    {
+        match (p.label, arg_labels.get(i)) {
+            (Some(label), None) => {
+                let diag = Diagnostic::error(format!(
+                    "missing required argument `{label}:` in call to `{base_name}`: {detail}"
+                ))
+                .with_code("E0236")
+                .with_primary_label(call_span, format!("missing `{label}:`"))
+                .with_hint(hint);
+                bag.emit(declared(diag));
+                return;
+            }
+            (None, None) => {}
+            (expected, Some(got)) => {
                 if let Some(arg) = args.get(i) {
                     bad_span = arg.span;
                 }
-                detail = match (&p.ext_label, got) {
+                detail = match (expected, got) {
                     (Some(exp), None) => format!("missing argument label `{exp}:`"),
                     (Some(exp), Some(act)) => {
                         format!("expected argument label `{exp}:`, found `{act}:`")
@@ -738,29 +791,17 @@ pub fn emit_label_mismatch(
                     }
                     (None, None) => detail,
                 };
-                break;
             }
         }
     }
 
-    let mut diag = Diagnostic::error(format!(
+    let diag = Diagnostic::error(format!(
         "incorrect argument labels in call to `{base_name}`: {detail}"
     ))
     .with_code("E0236")
     .with_primary_label(bad_span, detail)
-    .with_hint(hints::labels(base_name, arg_labels.len()));
-
-    if let Some(&first) = candidates.first() {
-        let sp = ctx.funcs[&first].span;
-        if !sp.is_dummy() {
-            diag = diag.with_secondary_label(
-                sp,
-                format!("declaration `{}` is here", ctx.funcs[&first].callable_key),
-            );
-        }
-    }
-
-    bag.emit(diag);
+    .with_hint(hint);
+    bag.emit(declared(diag));
 }
 
 /// Resolves a method/function selector (`scoped(_:onExit:)`, `cache.lookup(for:)`)

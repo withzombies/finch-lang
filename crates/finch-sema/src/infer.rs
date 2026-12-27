@@ -30,8 +30,9 @@ use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,
 };
 use crate::resolve::{
-    FreeCallResolution, LabelSlot, emit_label_mismatch, match_arguments, match_call_arguments,
-    resolve_qualified_call, resolve_selector_in_list, resolve_unqualified_call,
+    FreeCallResolution, LabelForm, LabelSlot, emit_label_form_mismatch, emit_label_mismatch,
+    match_arguments, match_call_arguments, resolve_qualified_call, resolve_selector_in_list,
+    resolve_unqualified_call,
 };
 use crate::traits::{
     TraitMethod, builtin_iterable_item, check_existential_object_safety, find_conformance,

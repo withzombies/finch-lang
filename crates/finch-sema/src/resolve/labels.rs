@@ -141,6 +141,23 @@ fn accepts_tail(tail: Option<LabelSlot<'_>>, args: &[Option<impl AsRef<str>>]) -
     tail.is_some_and(|p| p.matches(first)) && rest.iter().all(Option::is_none)
 }
 
+/// Where a call first departs from one declaration, for a diagnostic: the
+/// number of arguments that fit in order, skipping defaults, and the
+/// parameter that the next argument, or the end of the call, fails to supply.
+pub(crate) fn first_label_fault<'a>(
+    slots: &[LabelSlot<'a>],
+    args: &[Option<impl AsRef<str>>],
+) -> (usize, Option<LabelSlot<'a>>) {
+    let mut rest = slots.iter().copied();
+    for (i, arg) in args.iter().enumerate() {
+        match rest.find(|p| p.matches(arg) || !p.optional) {
+            Some(p) if p.matches(arg) => {}
+            fault => return (i, fault),
+        }
+    }
+    (args.len(), rest.find(|p| !(p.optional || p.variadic)))
+}
+
 /// Match a call without enumerating the subsets of omitted defaults.
 /// Keep the common fixed-arity and required-prefix cases allocation-free.
 pub(crate) fn match_label_slots<'a>(
@@ -259,7 +276,7 @@ mod tests;
 mod regression_tests {
     use std::cell::Cell;
 
-    use super::{LabelSlot, match_label_slots, overlap_groups, overlaps};
+    use super::{LabelSlot, first_label_fault, match_label_slots, overlap_groups, overlaps};
 
     fn required(label: &str) -> LabelSlot<'_> {
         LabelSlot {
@@ -267,6 +284,31 @@ mod regression_tests {
             optional: false,
             variadic: false,
         }
+    }
+
+    #[test]
+    fn a_fault_skips_defaults_and_never_requires_a_variadic() {
+        let default = LabelSlot {
+            optional: true,
+            ..required("scale")
+        };
+        let rest = LabelSlot {
+            variadic: true,
+            ..required("rest")
+        };
+        let slots = [required("x"), default, required("y"), rest];
+        let fault = |labels: &[&str]| {
+            let labels: Vec<_> = labels.iter().map(|&label| Some(label)).collect();
+            let (fitting, slot) = first_label_fault(&slots, &labels);
+            (fitting, slot.and_then(|slot| slot.label))
+        };
+        assert_eq!(fault(&["x"]), (1, Some("y")));
+        assert_eq!(fault(&["x", "z"]), (1, Some("y")));
+        assert_eq!(fault(&["z"]), (0, Some("x")));
+        assert_eq!(fault(&["x", "scale", "y"]), (3, None));
+        assert_eq!(fault(&["x", "y", "rest"]), (3, None));
+        assert_eq!(fault(&["x", "y", "z"]), (2, Some("rest")));
+        assert_eq!(fault(&["x", "y", "rest", "z"]), (3, None));
     }
 
     #[test]

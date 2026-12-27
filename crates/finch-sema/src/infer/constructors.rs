@@ -347,9 +347,9 @@ impl FnChecker<'_> {
             return HirExpr::error(span);
         }
 
-        // Built-in opaque runtime handle constructors. `Duration` is an ordinary struct.
+        // Built-in opaque runtime handle constructors.
         if let Some(wk) = WellKnown::from_def_id(tdef)
-            && wk != WellKnown::Duration
+            && self.ctx.opaques.contains_key(&tdef)
         {
             return self.check_builtin_opaque_ctor(wk, &targs, args, span);
         }
@@ -474,68 +474,14 @@ impl FnChecker<'_> {
                 }
             }
 
-            // Match ordered labels against `visible_fields` (allowing omission of defaulted fields).
-            let mut matched_fields = Vec::new();
-            let mut fi = 0usize;
-            for (ai, albl) in arg_labels.iter().enumerate() {
-                let mut found = None;
-                while fi < visible_fields.len() {
-                    let f = visible_fields[fi];
-                    if albl.as_deref() == Some(f.name.as_str()) {
-                        found = Some(f);
-                        fi += 1;
-                        break;
-                    } else if f.default_expr.is_some() || f.default_const.is_some() {
-                        fi += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if let Some(f) = found {
-                    matched_fields.push((ai, f));
-                } else {
-                    let expected_lbls: Vec<String> = visible_fields
-                        .iter()
-                        .map(|f| format!("{}:", f.name))
-                        .collect();
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "incorrect arguments for `{}` initializer: expected `{}({})`",
-                            s.name,
-                            s.name,
-                            expected_lbls.join("")
-                        ))
-                        .with_code("E0236")
-                        .with_primary_label(
-                            args[ai].span,
-                            "unexpected or out-of-order argument label",
-                        ),
-                    );
-                    return HirExpr::error(span);
-                }
-            }
-            // Remaining visible fields must have defaults!
-            while fi < visible_fields.len() {
-                let f = visible_fields[fi];
-                if f.default_expr.is_none() && f.default_const.is_none() {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "missing required argument `{}:` in call to `{}`",
-                            f.name, s.name
-                        ))
-                        .with_code("E0236")
-                        .with_primary_label(span, format!("missing `{}:`", f.name)),
-                    );
-                    return HirExpr::error(span);
-                }
-                fi += 1;
-            }
-
-            let Some((final_targs, hargs)) = self.check_memberwise_arguments(
-                &s.name,
-                &s.generics,
+            // A struct requires the label of a function field even for a
+            // closure after the parentheses.
+            let Some((final_targs, hargs, supplied_fields)) = self.check_memberwise_init(
+                (&s.name, &s.generics, s.span),
                 &targs,
-                matched_fields.iter().map(|(i, f)| (&args[*i], &f.ty)),
+                &visible_fields,
+                false,
+                (arg_labels, args),
                 span,
             ) else {
                 return HirExpr::error(span);
@@ -544,7 +490,7 @@ impl FnChecker<'_> {
                 CallTarget::StructInit {
                     struct_def: tdef,
                     type_args: final_targs.clone(),
-                    supplied_fields: matched_fields.iter().map(|(_, f)| f.index).collect(),
+                    supplied_fields,
                 },
                 hargs,
                 Ty::Struct {
@@ -568,47 +514,33 @@ impl FnChecker<'_> {
                 );
                 return HirExpr::error(span);
             }
-            let Some(init_def) = c.synthesized_init else {
+            if c.synthesized_init.is_none() {
+                return HirExpr::error(span);
+            }
+            let fields: Vec<_> = c.fields.iter().collect();
+            let Some((final_targs, hargs, supplied_fields)) = self.check_memberwise_init(
+                (&c.name, &c.generics, c.span),
+                &targs,
+                &fields,
+                true,
+                (arg_labels, args),
+                span,
+            ) else {
                 return HirExpr::error(span);
             };
-            let sig = self.ctx.funcs[&init_def].clone();
-            if let Some(mapping) = match_call_arguments(&sig, arg_labels, args) {
-                let Some((final_targs, hargs)) = self.check_memberwise_arguments(
-                    &c.name,
-                    &c.generics,
-                    &targs,
-                    mapping
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &pi)| (&args[i], &sig.params[pi].ty)),
-                    span,
-                ) else {
-                    return HirExpr::error(span);
-                };
-                return HirExpr::call(
-                    CallTarget::ClassInit {
-                        class_def: tdef,
-                        type_args: final_targs.clone(),
-                        supplied_fields: mapping,
-                    },
-                    hargs,
-                    Ty::Class {
-                        def: tdef,
-                        args: final_targs,
-                    },
-                    span,
-                );
-            }
-            emit_label_mismatch(
-                self.ctx,
-                &c.name,
-                arg_labels,
+            return HirExpr::call(
+                CallTarget::ClassInit {
+                    class_def: tdef,
+                    type_args: final_targs.clone(),
+                    supplied_fields,
+                },
+                hargs,
+                Ty::Class {
+                    def: tdef,
+                    args: final_targs,
+                },
                 span,
-                args,
-                &[init_def],
-                self.bag,
             );
-            return HirExpr::error(span);
         }
 
         self.bag.emit(
@@ -620,6 +552,56 @@ impl FnChecker<'_> {
             .with_primary_label(span, "not constructible"),
         );
         HirExpr::error(span)
+    }
+
+    /// Match a call of a generated initializer against the fields that its
+    /// caller can see, in order, and check the values. Returns the type
+    /// arguments, the values and the index of the field that each one sets.
+    fn check_memberwise_init(
+        &mut self,
+        (name, generics, declared): (&str, &[crate::hir::HirGenericParam], Span),
+        type_args: &[Ty],
+        fields: &[&crate::collect::FieldInfo],
+        unlabeled_trailing_closure: bool,
+        (arg_labels, args): (&[Option<String>], &[CallArg]),
+        span: Span,
+    ) -> Option<(Vec<Ty>, Vec<HirExpr>, Vec<usize>)> {
+        let slot = |i: usize| {
+            let field = fields[i];
+            LabelSlot {
+                label: Some(field.name.as_str()),
+                optional: field.default_expr.is_some() || field.default_const.is_some(),
+                variadic: false,
+            }
+        };
+        let Some(mapping) = match_arguments(
+            fields.len(),
+            slot,
+            |i| unlabeled_trailing_closure && matches!(fields[i].ty, Ty::Fn { .. }),
+            arg_labels,
+            args,
+        ) else {
+            let labels = fields.iter().map(|f| Some(f.name.clone())).collect();
+            let form = LabelForm {
+                key: CallableKey::new("init", labels),
+                slots: (0..fields.len()).map(slot).collect(),
+                span: declared,
+            };
+            emit_label_form_mismatch(name, arg_labels, span, args, &[form], self.bag);
+            return None;
+        };
+        let (final_targs, values) = self.check_memberwise_arguments(
+            name,
+            generics,
+            type_args,
+            mapping
+                .iter()
+                .enumerate()
+                .map(|(i, &fi)| (&args[i], &fields[fi].ty)),
+            span,
+        )?;
+        let supplied = mapping.iter().map(|&fi| fields[fi].index).collect();
+        Some((final_targs, values, supplied))
     }
 
     /// Match labels and visibility separately for structs and classes. Both
