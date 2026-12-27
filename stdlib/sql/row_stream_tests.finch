@@ -242,7 +242,7 @@ func rowsASlowReaderStopsTheServer() {
 
 class Calls {
     let inside: Atomic<Int> = Atomic(0)
-    let most: Atomic<Int> = Atomic(0)
+    let most: Mutex<Int> = Mutex(0)
 }
 
 @Test
@@ -252,7 +252,7 @@ func rowsRunTheirCallsTogether() {
         collections.collectResults(rows.tryParMap(limit: 8) { row in
             let now = calls.inside.add(1)
             tasks.sleep(time.Duration.milliseconds(5))
-            if now > calls.most.read() { _ = calls.most.add(now - calls.most.read()) }
+            calls.most.withLock { most in (if now > most { now } else { most }, ()) }
             _ = calls.inside.add(-1)
             return row.int("n")
         }.toArray())
