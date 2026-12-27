@@ -762,7 +762,7 @@ func main() {
 ### Preserve the owner of each traversal
 
 When lowering a loop, distinguish opening a producer from receiving
-an existing cursor. [Loop cleanup](../../crates/finch-mir/src/lower_hir/fn_lower.rs)
+an existing cursor. [Loop cleanup](../../crates/finch-mir/src/lower_hir/cleanup.rs)
 closes only the stream handle that traversal opened and drains only
 its scope. An inner loop over the caller’s cursor releases its local
 reference. Never mark that cursor exhausted on `break` or `return`.
