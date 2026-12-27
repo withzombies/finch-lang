@@ -302,6 +302,11 @@ impl FnChecker<'_> {
                     let ty = ty.substitute(subst, self_ty);
                     self.where_env.normalize(self.ctx, &ty)
                 };
+                // Such a literal says what `T` is, and not the other way round.
+                let open = |part: &Ty| matches!(part, Ty::Param { id, .. } if self.is_open(sig, *id, subst));
+                if rhs.find_component(open).is_some() {
+                    continue;
+                }
                 let item = known(rhs, subst);
                 if item.contains_infer() || mentions_unbound_param(&item, &sig.generics) {
                     continue;

@@ -71,6 +71,46 @@ const fn empty(form: Form) -> &'static str {
 }
 
 impl FnChecker<'_> {
+    /// Whether the call still has to find out the type parameter. A static method
+    /// also asks for those of its type.
+    pub(super) fn is_open(
+        &self,
+        sig: &FuncSig,
+        id: TypeParamId,
+        subst: &HashMap<TypeParamId, Ty>,
+    ) -> bool {
+        let outer = sig.outer_generics(self.ctx).iter();
+        let mut asked = sig.generics.iter().chain(outer.filter(|_| sig.is_static));
+        !subst.contains_key(&id) && asked.any(|generic| generic.id == id)
+    }
+
+    /// `from<S: Container>(_ items: S) where S.Item == T` learns `T` from the
+    /// items. An argument that says it more directly has come first.
+    pub(super) fn learn_from_conditions(
+        &self,
+        sig: &FuncSig,
+        subst: &mut HashMap<TypeParamId, Ty>,
+        self_ty: Option<&Ty>,
+    ) {
+        for condition in &sig.where_predicates {
+            let HirWherePredicate::Equal { lhs, rhs } = condition else {
+                continue;
+            };
+            let Ty::Param { id, .. } = rhs else { continue };
+            if !self.is_open(sig, *id, subst) {
+                continue;
+            }
+            let item = lhs.substitute(subst, self_ty);
+            let item = self.where_env.normalize(self.ctx, &item);
+            if !item.contains_infer()
+                && !item.contains_error()
+                && !mentions_unbound_param(&item, &sig.generics)
+            {
+                subst.insert(*id, item);
+            }
+        }
+    }
+
     /// An argument of a native method that takes an array, a dictionary or a
     /// set. Every other `Container` of the same items stands there as well and
     /// is copied first. A value that fits already stays as it is.

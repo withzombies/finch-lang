@@ -685,6 +685,7 @@ impl FnChecker<'_> {
         });
         self.type_literal_sources(&sig, inputs.clone(), &mut subst, self_ty);
         let mut checked_args = self.infer_arguments(inputs, &sig.generics, &mut subst, self_ty);
+        self.learn_from_conditions(&sig, &mut subst, self_ty);
         self.finish_call_result(optional_result, &mut subst);
         for (slot, &pi) in checked_args.iter_mut().zip(param_mapping) {
             *slot = slot.take().map(|value| {

@@ -225,6 +225,34 @@ fn a_literal_for_a_sequence_has_the_items_that_the_call_asks_for() {
     );
 }
 
+/// The condition on the items of `S` also says what `T` is.
+#[test]
+fn a_condition_on_the_items_says_the_type_of_the_result() {
+    let make = "func all<S: Iterable, T>(_ items: S) -> [T] where S.Item == T { [] }\n";
+    accepted(&format!(
+        "{make}func test(_ line: Deque<Int>, _ list: [String]) -> Int {{
+    let numbers = all(line)
+    let names = OrderedSet.from(list)
+    return (numbers.first ?? 0) + (names.first ?? \"\").count + OrderedSet.from([1, 2]).count
+}}
+"
+    ));
+    let source = format!("{make}func test() -> Int {{ all([1]).first ?? \"\" }}\n");
+    let found = errors(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let column = source
+        .lines()
+        .nth(1)
+        .and_then(|l| l.find("\"\""))
+        .expect("the text")
+        + 1;
+    let place = format!("traits.finch:{}:{column}", TYPES.lines().count() + 2);
+    refused_with(
+        &found[0],
+        &["E0371", "expected `Int`, found `String`", &place],
+    );
+}
+
 /// A trait with the same name in a program gives no brackets.
 #[test]
 fn only_the_traits_of_the_module_count() {
