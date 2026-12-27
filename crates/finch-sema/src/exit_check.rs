@@ -615,13 +615,13 @@ impl<'a> Effects<'a> {
             return;
         }
         self.deriving.push((method, ty.clone()));
-        if let Some(s) = ty.nominal_def().and_then(|def| ctx.structs.get(&def)) {
-            for field in &s.fields {
-                self.witness(&field.ty.substitute(&subst, Some(ty)), method);
-            }
-        } else if let Some(e) = ty.nominal_def().and_then(|def| ctx.enums.get(&def)) {
-            for payload in e.cases.iter().flat_map(|case| &case.payload) {
-                self.witness(&payload.substitute(&subst, Some(ty)), method);
+        // Only a struct or an enum is derived from its parts.
+        let derived = ty
+            .nominal_def()
+            .filter(|def| !ctx.classes.contains_key(def));
+        if let Some(parts) = derived.and_then(|def| ctx.stored_parts(def)) {
+            for part in parts {
+                self.witness(&part.ty.substitute(&subst, Some(ty)), method);
             }
         } else {
             self.open_trait_call(trait_def, method.def_id());

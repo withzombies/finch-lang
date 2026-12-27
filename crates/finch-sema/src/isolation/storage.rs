@@ -264,15 +264,11 @@ impl StoredFields {
         self.path.push((*def, size));
         let subst = bind_generics(ctx.nominal_generics(*def), args);
         let mut inspect = |field: &Ty| check(&field.substitute(&subst, None), self);
-        let result = if let Some(e) = ctx.enums.get(def) {
-            e.cases.iter().flat_map(|case| &case.payload).all(inspect)
-        } else {
-            ctx.structs
-                .get(def)
-                .map(|s| &s.fields)
-                .or_else(|| ctx.classes.get(def).map(|c| &c.fields))
-                .is_some_and(|fields| fields.iter().all(|field| inspect(&field.ty)))
-        };
+        // Weak fields count too. A type whose declaration is not loaded has
+        // no parts to ask about, and the answer for it is false.
+        let result = ctx
+            .stored_parts(*def)
+            .is_some_and(|mut parts| parts.all(|part| inspect(part.ty)));
         self.path.pop();
         result
     }

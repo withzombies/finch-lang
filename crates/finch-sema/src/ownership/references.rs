@@ -35,14 +35,10 @@ impl References {
                 _ => {}
             });
         };
-        for (&id, s) in &ctx.structs {
-            for field in &s.fields {
-                inspect(id, &field.ty);
-            }
-        }
-        for (&id, e) in &ctx.enums {
-            for field in e.cases.iter().flat_map(|c| &c.payload) {
-                inspect(id, field);
+        // Structs and enums only: a class is a handle and not a value.
+        for &id in ctx.structs.keys().chain(ctx.enums.keys()) {
+            for part in ctx.stored_parts(id).into_iter().flatten() {
+                inspect(id, part.ty);
             }
         }
         while let Some(def) = pending.pop() {

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use finch_diagnostics::{Diagnostic, DiagnosticBag};
 
 use crate::assoc::WhereEnv;
-use crate::collect::{ConstantError, FieldInfo, SemaContext};
+use crate::collect::{ConstantError, FieldInfo, SemaContext, StoredKind};
 use crate::hir::{HirModule, TypeFacts};
 use crate::ids::{DefId, ModuleId, WellKnown};
 use crate::traits::is_ty_send;
@@ -127,13 +127,6 @@ pub fn derive_type_facts_and_check_module_state(
         .collect();
 
     // 6. Derive `Send` for every user nominal type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
-    let cursor_nominals: HashSet<DefId> = ctx
-        .impls
-        .values()
-        .filter(|imp| imp.trait_def == Some(WellKnown::Cursor.def_id()))
-        .filter_map(|imp| imp.target_nominal)
-        .collect();
-
     let mut is_send_map: HashMap<DefId, bool> = HashMap::new();
     let mut send_cond_map: HashMap<DefId, Vec<usize>> = HashMap::new();
     let mut non_send_reason: HashMap<DefId, Option<String>> = HashMap::new();
@@ -148,7 +141,7 @@ pub fn derive_type_facts_and_check_module_state(
                     .fields
                     .iter()
                     .map(|f| (f.name.as_str(), f.is_var, f.is_weak)),
-                || cursor_nominals.contains(&class.def_id),
+                || ctx.implements_cursor(class.def_id),
             ) {
                 ReferenceSharing::Mutable(field) => Some(format!(
                     "class `{}` has mutable field `{}`",
@@ -189,7 +182,7 @@ pub fn derive_type_facts_and_check_module_state(
     // generic parameters as conditionally transferable.
     let mut can_transfer_map: HashMap<DefId, bool> = nodes
         .iter()
-        .map(|&u| (u, !cursor_nominals.contains(&u)))
+        .map(|&u| (u, !ctx.implements_cursor(u)))
         .collect();
     let mut transfer_cond_map: HashMap<DefId, Vec<usize>> = nodes
         .iter()
@@ -360,12 +353,7 @@ pub(crate) fn class_sharing<'a>(
             .fields
             .iter()
             .map(|f| (f.name.as_str(), f.is_var, f.is_weak)),
-        || {
-            ctx.impls.values().any(|imp| {
-                imp.trait_def == Some(WellKnown::Cursor.def_id())
-                    && imp.target_nominal == Some(class.def_id)
-            })
-        },
+        || ctx.implements_cursor(class.def_id),
     )
 }
 
@@ -854,11 +842,10 @@ fn ty_contains_def(ctx: &SemaContext, ty: &Ty, target: DefId) -> bool {
                 if !expanded.insert(*def) {
                     continue;
                 }
-                if let Some(s) = ctx.structs.get(def) {
-                    pending.extend(s.fields.iter().map(|field| &field.ty));
-                } else if let Some(e) = ctx.enums.get(def) {
-                    pending.extend(e.cases.iter().flat_map(|case| &case.payload));
-                }
+                // A class is a handle: what it stores is not part of this value.
+                let parts = ctx.stored_parts(*def).into_iter().flatten();
+                let inline = parts.filter(|part| part.kind != StoredKind::ClassField);
+                pending.extend(inline.map(|part| part.ty));
             }
             Ty::Array(item) | Ty::Set(item) | Ty::Optional(item) => pending.push(item),
             Ty::Dict(k, v) | Ty::Result { ok: k, err: v } => {

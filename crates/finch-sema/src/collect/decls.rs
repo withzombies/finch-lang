@@ -1157,12 +1157,7 @@ pub(super) fn collect_impl<'src>(
                 if let Some(nom) = target_nominal {
                     ctx.check_test_impl(nom, init.span, "an initializer", bag);
                     ctx.explicit_inits.entry(nom).or_default().push(idef);
-                    if let Some(s) = ctx.structs.get_mut(&nom) {
-                        s.has_explicit_init = true;
-                    }
-                    if let Some(c) = ctx.classes.get_mut(&nom) {
-                        c.has_explicit_init = true;
-                    }
+                    ctx.mark_explicit_init(nom);
                 }
             }
             ImplItem::Method(m) => {

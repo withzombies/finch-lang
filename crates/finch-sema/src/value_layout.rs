@@ -18,17 +18,10 @@ type Edges = BTreeMap<DefId, Vec<(DefId, Span)>>;
 /// `List<T> { let values: [T] }` only needs room for an array handle.
 fn inline_dependencies(ctx: &SemaContext) -> Edges {
     let mut work = Vec::new();
-    for s in ctx.structs.values() {
-        for field in &s.fields {
-            work.push((s.def_id, field.span, &field.ty));
-        }
-    }
-    for e in ctx.enums.values() {
-        for case in &e.cases {
-            for ty in &case.payload {
-                work.push((e.def_id, case.span, ty));
-            }
-        }
+    // Structs and enums only: a class adds no inline layout to its owner.
+    for &id in ctx.structs.keys().chain(ctx.enums.keys()) {
+        let parts = ctx.stored_parts(id).into_iter().flatten();
+        work.extend(parts.map(|part| (id, part.span, part.ty)));
     }
 
     // Process each type occurrence once. Defer an argument until its

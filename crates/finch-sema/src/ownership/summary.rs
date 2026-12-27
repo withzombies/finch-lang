@@ -389,10 +389,7 @@ fn can_transfer_in(
                     .iter()
                     .all(|arg| can_transfer_in(ctx, env, arg, visiting));
             }
-            if ctx.impls.values().any(|imp| {
-                imp.trait_def == Some(WellKnown::Cursor.def_id())
-                    && imp.target_nominal == Some(*def)
-            }) {
+            if ctx.implements_cursor(*def) {
                 return false;
             }
             visiting.all(ctx, &norm, |field, path| {

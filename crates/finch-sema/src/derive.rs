@@ -11,7 +11,7 @@ use finch_syntax::ast::Path;
 
 use crate::assoc::WhereEnv;
 use crate::collect::{
-    DefKind, EnumInfo, FieldInfo, FuncSig, ImplInfo, ParamSig, SemaContext, StructInfo,
+    DefKind, EnumInfo, FieldInfo, FuncSig, ImplInfo, ParamSig, SemaContext, StoredKind, StructInfo,
     generic_args, resolve_trait_path,
 };
 use crate::hir::{FuncKind, HirGenericParam, HirWherePredicate, Vis};
@@ -43,37 +43,24 @@ pub fn expand_synthesized_traits(
         if s.synthesized_trait_paths.is_empty() {
             continue;
         }
-        let target_ty = Ty::Struct {
+        let owner = Owner {
             def: sid,
-            args: generic_args(&s.generics),
+            module: s.module_id,
+            package: s.package_id,
+            name: s.name.clone(),
+            ty: Ty::Struct {
+                def: sid,
+                args: generic_args(&s.generics),
+            },
+            generics: s.generics.clone(),
+            where_predicates: s.where_predicates.clone(),
         };
-        let mut seen = HashMap::new();
-        for path in &s.synthesized_trait_paths {
-            let Some(wk) = requested_trait(ctx, s.module_id, &s.name, path, &mut seen, bag) else {
-                continue;
-            };
-
-            // Enforce `Decode` record eligibility (`guide/src/stdlib/codecs.md#synthesis--decoding-rules`).
-            if wk == WellKnown::Decode && !check_decode_eligibility(ctx, &s, path.span, bag) {
-                continue;
-            }
-
-            insert_synthesized_impl(
-                ctx,
-                s.module_id,
-                s.package_id,
-                sid,
-                target_ty.clone(),
-                (s.generics.clone(), s.where_predicates.clone()),
-                wk,
-                path.span,
-            );
-            pending.push(PendingSynthesisCheck {
-                owner_def: sid,
-                trait_def: wk.def_id(),
-                trait_span: path.span,
-            });
-        }
+        // Enforce `Decode` record eligibility (`guide/src/stdlib/codecs.md#synthesis--decoding-rules`).
+        let eligible = |ctx: &mut SemaContext, wk, span, bag: &mut DiagnosticBag| {
+            wk != WellKnown::Decode || check_decode_eligibility(ctx, &s, span, bag)
+        };
+        let paths = &s.synthesized_trait_paths;
+        synthesize(ctx, &owner, paths, eligible, bag, &mut pending);
     }
 
     // 2. Enums
@@ -83,34 +70,26 @@ pub fn expand_synthesized_traits(
         if e.synthesized_trait_paths.is_empty() {
             continue;
         }
-        let target_ty = Ty::Enum {
+        let owner = Owner {
             def: eid,
-            args: generic_args(&e.generics),
+            module: e.module_id,
+            package: e.package_id,
+            name: e.name.clone(),
+            ty: Ty::Enum {
+                def: eid,
+                args: generic_args(&e.generics),
+            },
+            generics: e.generics.clone(),
+            where_predicates: e.where_predicates.clone(),
         };
-        let mut seen = HashMap::new();
-        for path in &e.synthesized_trait_paths.clone() {
-            let Some(wk) = requested_trait(ctx, e.module_id, &e.name, path, &mut seen, bag) else {
-                continue;
-            };
+        let paths = e.synthesized_trait_paths.clone();
+        let case_records = |ctx: &mut SemaContext, wk, span, _: &mut DiagnosticBag| {
             if matches!(wk, WellKnown::Encode | WellKnown::Decode) {
-                derive_case_records(ctx, &mut e, wk, path.span);
+                derive_case_records(ctx, &mut e, wk, span);
             }
-            insert_synthesized_impl(
-                ctx,
-                e.module_id,
-                e.package_id,
-                eid,
-                target_ty.clone(),
-                (e.generics.clone(), e.where_predicates.clone()),
-                wk,
-                path.span,
-            );
-            pending.push(PendingSynthesisCheck {
-                owner_def: eid,
-                trait_def: wk.def_id(),
-                trait_span: path.span,
-            });
-        }
+            true
+        };
+        synthesize(ctx, &owner, &paths, case_records, bag, &mut pending);
         ctx.enums.insert(eid, e);
     }
 
@@ -131,6 +110,54 @@ pub fn expand_synthesized_traits(
     }
 
     pending
+}
+
+/// What synthesis needs to know of the struct or enum that asks for it.
+struct Owner {
+    def: DefId,
+    module: ModuleId,
+    package: PackageId,
+    name: String,
+    ty: Ty,
+    generics: Vec<HirGenericParam>,
+    where_predicates: Vec<HirWherePredicate>,
+}
+
+/// Adds the conformances that `owner` lists after its name and queues the
+/// check of its stored parts. `prepare` does what only one kind of owner
+/// needs and answers whether the trait is to be synthesized.
+fn synthesize(
+    ctx: &mut SemaContext,
+    owner: &Owner,
+    paths: &[Path],
+    mut prepare: impl FnMut(&mut SemaContext, WellKnown, Span, &mut DiagnosticBag) -> bool,
+    bag: &mut DiagnosticBag,
+    pending: &mut Vec<PendingSynthesisCheck>,
+) {
+    let mut seen = HashMap::new();
+    for path in paths {
+        let Some(wk) = requested_trait(ctx, owner.module, &owner.name, path, &mut seen, bag) else {
+            continue;
+        };
+        if !prepare(ctx, wk, path.span, bag) {
+            continue;
+        }
+        insert_synthesized_impl(
+            ctx,
+            owner.module,
+            owner.package,
+            owner.def,
+            owner.ty.clone(),
+            (owner.generics.clone(), owner.where_predicates.clone()),
+            wk,
+            path.span,
+        );
+        pending.push(PendingSynthesisCheck {
+            owner_def: owner.def,
+            trait_def: wk.def_id(),
+            trait_span: path.span,
+        });
+    }
 }
 
 /// Derived declarations take the next free IDs, so visit the owners in a fixed
@@ -417,47 +444,30 @@ pub fn verify_synthesized_field_bounds(
         ctx.look_from(check.trait_span, false);
         let ctx = &*ctx;
         let trait_name = ctx.def_name(check.trait_def);
-        // Every stored value: its type, where it is declared and how to name it.
-        let (owner, generics, conditions, span, parts): (
-            _,
-            _,
-            _,
-            _,
-            Vec<(&Ty, Span, [String; 2])>,
-        ) = if let Some(e) = ctx.enums.get(&check.owner_def) {
-            let parts = e.cases.iter().flat_map(|c| {
-                c.payload.iter().map(|ty| {
-                    let place = format!(" in case `{}`", c.name);
-                    (ty, c.span, ["payload type".to_string(), place])
-                })
-            });
-            (
-                &e.name,
-                &e.generics,
-                &e.where_predicates,
-                e.span,
-                parts.collect(),
-            )
+        let (owner, generics, conditions, span) = if let Some(e) = ctx.enums.get(&check.owner_def) {
+            (&e.name, &e.generics, &e.where_predicates, e.span)
         } else if let Some(s) = ctx.structs.get(&check.owner_def) {
-            let parts = s.fields.iter().map(|f| {
-                let name = format!("stored field `{}` of type", f.name);
-                (&f.ty, f.span, [name, String::new()])
-            });
-            (
-                &s.name,
-                &s.generics,
-                &s.where_predicates,
-                s.span,
-                parts.collect(),
-            )
+            (&s.name, &s.generics, &s.where_predicates, s.span)
         } else {
             continue;
         };
         let where_env = WhereEnv::build(ctx, generics, conditions, span, &mut DiagnosticBag::new());
-        for (ty, span, [what, place]) in parts {
+        for part in ctx.stored_parts(check.owner_def).into_iter().flatten() {
+            let (ty, span) = (part.ty, part.span);
             if ty.is_error() || satisfies_trait(ctx, ty, check.trait_def, &where_env) {
                 continue;
             }
+            // How to name the stored value.
+            let (what, place) = match part.kind {
+                StoredKind::Payload => (
+                    "payload type".to_string(),
+                    format!(" in case `{}`", part.name),
+                ),
+                StoredKind::StructField | StoredKind::ClassField => (
+                    format!("stored field `{}` of type", part.name),
+                    String::new(),
+                ),
+            };
             let shown = ctx.display_ty(ty);
             let error = Diagnostic::error(format!(
                 "cannot synthesize `{trait_name}` for `{owner}`: {what} `{shown}`{place} does not conform to `{trait_name}`"

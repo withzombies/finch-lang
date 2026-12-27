@@ -974,12 +974,7 @@ impl SemaContext {
             if let Some(odef) = owner_def {
                 if is_init {
                     self.explicit_inits.entry(odef).or_default().push(fdef);
-                    if let Some(st) = self.structs.get_mut(&odef) {
-                        st.has_explicit_init = true;
-                    }
-                    if let Some(cl) = self.classes.get_mut(&odef) {
-                        cl.has_explicit_init = true;
-                    }
+                    self.mark_explicit_init(odef);
                 } else {
                     self.inherent_methods.entry(odef).or_default().push(fdef);
                 }

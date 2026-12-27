@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::{
@@ -311,6 +312,28 @@ pub struct ClassInfo {
 
 pub use crate::hir::HirEnumCase as EnumCaseInfo;
 
+/// One value that a nominal type stores: a field of a struct or class, or one
+/// payload value of an enum case. See [`SemaContext::stored_parts`].
+#[derive(Debug, Clone, Copy)]
+pub struct StoredPart<'a> {
+    pub ty: &'a Ty,
+    /// The field, or the case that holds the payload.
+    pub span: Span,
+    /// Only a class field can be weak.
+    pub is_weak: bool,
+    /// The name of the field, or of the case that holds the payload.
+    pub name: &'a str,
+    pub kind: StoredKind,
+}
+
+/// Where a [`StoredPart`] is declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredKind {
+    StructField,
+    ClassField,
+    Payload,
+}
+
 /// Collected `enum` metadata.
 #[derive(Debug, Clone)]
 pub struct EnumInfo {
@@ -540,6 +563,9 @@ pub struct SemaContext {
     /// Indices of generic type parameters actually stored in transferable fields/payloads
     /// of a nominal type (excluding phantom type parameters).
     pub(crate) transfer_conditional_params: HashMap<DefId, Vec<usize>>,
+    /// The nominal types that implement `Cursor`. Read it through
+    /// [`SemaContext::implements_cursor`].
+    cursor_nominals: OnceLock<HashSet<DefId>>,
     /// Compiler-owned declarations seeded only into trusted scopes.
     pub runtime_builtins: HashMap<DefId, finch_abi::builtins::BuiltinId>,
     /// The bridge supplies these symbols independently of the source spelling.
@@ -809,6 +835,7 @@ impl SemaContext {
             empty_where_env: crate::assoc::WhereEnv::default(),
             type_facts: HashMap::new(),
             transfer_conditional_params: HashMap::new(),
+            cursor_nominals: OnceLock::new(),
             runtime_builtins: HashMap::new(),
             rust_functions: Default::default(),
             rust_descriptors: HashMap::new(),
@@ -986,6 +1013,69 @@ impl SemaContext {
         fields
             .or_else(|| self.classes.get(&id).map(|c| &c.fields))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Everything a struct, class or enum stores, in declaration order: the
+    /// fields, or the payload values of every case. Each caller writes out
+    /// its own filter, such as strong references only or no class fields.
+    ///
+    /// The answer is `None` when no declaration of `def` is loaded, as for
+    /// `time.Duration` in a package that does not import `time`. `Some` of
+    /// nothing is a type that stores nothing. `StoredFields::all` answers
+    /// false for the first and true for the second. Whether an unloaded type
+    /// should count as storing nothing is an open question for the owner, so
+    /// the two stay apart here.
+    pub fn stored_parts(&self, def: DefId) -> Option<impl Iterator<Item = StoredPart<'_>>> {
+        let (kind, fields, cases): (_, &[FieldInfo], &[EnumCaseInfo]) =
+            if let Some(s) = self.structs.get(&def) {
+                (StoredKind::StructField, &s.fields, &[])
+            } else if let Some(c) = self.classes.get(&def) {
+                (StoredKind::ClassField, &c.fields, &[])
+            } else {
+                (StoredKind::Payload, &[], &self.enums.get(&def)?.cases)
+            };
+        let fields = fields.iter().map(move |field| StoredPart {
+            ty: &field.ty,
+            span: field.span,
+            is_weak: field.is_weak,
+            name: &field.name,
+            kind,
+        });
+        let payloads = cases.iter().flat_map(|case| {
+            case.payload.iter().map(|ty| StoredPart {
+                ty,
+                span: case.span,
+                is_weak: false,
+                name: &case.name,
+                kind: StoredKind::Payload,
+            })
+        });
+        Some(fields.chain(payloads))
+    }
+
+    /// Records that a struct or class declares an initializer of its own.
+    pub(crate) fn mark_explicit_init(&mut self, nominal: DefId) {
+        if let Some(s) = self.structs.get_mut(&nominal) {
+            s.has_explicit_init = true;
+        }
+        if let Some(c) = self.classes.get_mut(&nominal) {
+            c.has_explicit_init = true;
+        }
+    }
+
+    /// Whether a nominal type implements `Cursor`. A traversal cursor stays
+    /// on one task. The set is built at the first question, which comes after
+    /// collection: every `impl` is known by then, and synthesis adds none
+    /// for `Cursor`.
+    pub(crate) fn implements_cursor(&self, def: DefId) -> bool {
+        let cursors = self.cursor_nominals.get_or_init(|| {
+            let impls = self.impls.values();
+            impls
+                .filter(|imp| imp.trait_def == Some(WellKnown::Cursor.def_id()))
+                .filter_map(|imp| imp.target_nominal)
+                .collect()
+        });
+        cursors.contains(&def)
     }
 
     pub fn computed_properties(&self, id: DefId) -> &[ComputedPropInfo] {
