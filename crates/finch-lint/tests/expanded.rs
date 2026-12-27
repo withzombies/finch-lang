@@ -1,6 +1,7 @@
 //! Positive cases and near misses for the second set of typed rules.
 
-use finch_lint::{ColorMode, LintCode, LintConfig, lint_source};
+use finch_lint::{ColorMode, LintCode, LintConfig, lint_checked_package, lint_source};
+use finch_sema::{PackageInput, SemaConfig, check_package};
 
 fn codes(text: &str) -> Vec<String> {
     let report = lint_source("program.finch", text, &LintConfig::new());
@@ -373,6 +374,39 @@ fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
     ] {
         let source = format!("{types}{reused}");
         assert!(!codes(&source).iter().any(|c| c == "L0029"), "{reused}");
+    }
+}
+
+/// Lint and lowering ask one query whether the hashing of a key is generated.
+/// The checker refuses these two keys, so lint reads its result directly.
+#[test]
+fn a_key_without_an_applicable_conformance_has_no_generated_hashing() {
+    let generated = "struct Key: Equatable, Hashable { let n: Int }
+        class Shop { var map: [Key: Int] }
+        func f(_ shop: Shop, _ key: Key) { for i in 0..<9 { shop.map[key] = i } }";
+    let missing = "struct Key { let n: Int }
+        class Shop { var map: [Key: Int] }
+        func f(_ shop: Shop, _ key: Key) { for i in 0..<9 { shop.map[key] = i } }";
+    let conditional = "trait Mark { func mark() -> Int }
+        struct Key<T: Equatable>: Equatable { let n: T }
+        impl<T: Equatable & Mark> Hashable for Key<T> {
+            func hash(into hasher: Hasher) { hasher.combine(self.n.mark()) }
+        }
+        class Shop { var map: [Key<Int>: Int] }
+        func f(_ shop: Shop, _ key: Key<Int>) { for i in 0..<9 { shop.map[key] = i } }";
+    for (source, is_accepted, copies) in [
+        (generated, true, 0),
+        (missing, false, 1),
+        (conditional, false, 1),
+    ] {
+        let input = PackageInput::single_file("program.finch", source);
+        let checked = check_package(&input, SemaConfig::default());
+        assert_eq!(checked.is_ok(), is_accepted, "{source}");
+        let config = LintConfig::new();
+        let found = lint_checked_package(&checked.package, &checked.source_map, &config, None);
+        let found = found.diagnostics().iter();
+        let found = found.filter(|d| d.code.is_some_and(|code| code.as_str() == "L0029"));
+        assert_eq!(found.count(), copies, "{source}");
     }
 }
 

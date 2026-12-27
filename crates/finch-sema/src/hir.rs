@@ -402,6 +402,47 @@ pub(crate) enum Implicit {
     SumItem,
 }
 
+/// Where a table of conformances has those to each trait, in the order of the
+/// table. Lowering and lint both choose an implementation here.
+#[derive(Debug, Clone, Default)]
+pub struct ConformancesByTrait(HashMap<DefId, Vec<usize>>);
+
+impl ConformancesByTrait {
+    pub fn new(table: &[HirConformance]) -> Self {
+        let mut places: HashMap<_, Vec<_>> = HashMap::new();
+        for (place, conf) in table.iter().enumerate() {
+            places.entry(conf.trait_def).or_default().push(place);
+        }
+        Self(places)
+    }
+
+    /// The conformances to `trait_def` in `table`, from which this was built.
+    pub fn of<'a>(
+        &'a self,
+        table: &'a [HirConformance],
+        trait_def: DefId,
+    ) -> impl Iterator<Item = &'a HirConformance> {
+        let places = self.0.get(&trait_def).into_iter().flatten();
+        places.filter_map(|&place| table.get(place))
+    }
+
+    /// The conformance of `ty` whose head and conditions fit, with the type
+    /// arguments of `ty`. The caller decides whether a condition holds.
+    pub fn applicable<'a>(
+        &'a self,
+        table: &'a [HirConformance],
+        ty: &Ty,
+        trait_def: DefId,
+        satisfies: impl Fn(&Ty, DefId) -> bool,
+        equal: impl Fn(&Ty, &Ty) -> bool,
+    ) -> Option<(&'a HirConformance, HashMap<TypeParamId, Ty>)> {
+        self.of(table, trait_def).find_map(|conf| {
+            crate::traits::match_applicable_conformance(conf, ty, &satisfies, &equal)
+                .map(|subst| (conf, subst))
+        })
+    }
+}
+
 /// Complete semantic checking output for a package.
 #[derive(Debug, Clone)]
 pub struct TypedPackage {
@@ -436,6 +477,7 @@ pub struct TypedPackage {
     pub erased_impl_bounds: HashSet<DefId>,
     /// All resolved trait conformances (handwritten + compiler-synthesized).
     pub conformances: Vec<HirConformance>,
+    pub(crate) conformances_by_trait: ConformancesByTrait,
     /// Inferred per-parameter callback summaries keyed by function/method [`DefId`].
     pub callback_summaries: HashMap<DefId, Vec<ParamSummary>>,
     /// Inferred receiver, argument and result ownership across module boundaries.
@@ -447,6 +489,35 @@ pub struct TypedPackage {
 }
 
 impl TypedPackage {
+    pub fn conformances_for(&self, trait_def: DefId) -> impl Iterator<Item = &HirConformance> {
+        self.conformances_by_trait.of(&self.conformances, trait_def)
+    }
+
+    /// See [`ConformancesByTrait::applicable`].
+    pub fn applicable_conformance(
+        &self,
+        ty: &Ty,
+        trait_def: DefId,
+        satisfies: impl Fn(&Ty, DefId) -> bool,
+        equal: impl Fn(&Ty, &Ty) -> bool,
+    ) -> Option<(&HirConformance, HashMap<TypeParamId, Ty>)> {
+        self.conformances_by_trait
+            .applicable(&self.conformances, ty, trait_def, satisfies, equal)
+    }
+
+    /// The conformance of `ty` whose head fits, whatever its conditions say. An
+    /// associated type is read this way, because a condition can name that
+    /// type. The checker rejects overlaps, so at most one head fits.
+    pub fn head_conformance(
+        &self,
+        ty: &Ty,
+        trait_def: DefId,
+    ) -> Option<(&HirConformance, HashMap<TypeParamId, Ty>)> {
+        self.conformances_for(trait_def).find_map(|conf| {
+            crate::traits::match_conformance_head(&conf.target_ty, ty).map(|subst| (conf, subst))
+        })
+    }
+
     /// A program starts at the root module's zero-argument overload. Neither
     /// an imported main nor a declaration requiring specialization qualifies.
     pub fn entry_point(&self) -> Option<&HirFunction> {

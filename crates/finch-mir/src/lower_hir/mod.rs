@@ -105,7 +105,6 @@ pub(crate) struct LowerCtx<'pkg> {
     pub enums: HashMap<DefId, &'pkg HirEnum>,
     pub traits: HashMap<DefId, &'pkg HirTrait>,
     pub functions: HashMap<DefId, &'pkg HirFunction>,
-    conformances_by_trait: HashMap<DefId, Vec<&'pkg HirConformance>>,
     pub func_owner_impl: HashMap<DefId, &'pkg HirImpl>,
     pub module_lets: HashMap<DefId, &'pkg HirModuleLet>,
 
@@ -179,13 +178,6 @@ impl<'pkg> LowerCtx<'pkg> {
         let mut functions = HashMap::new();
         let mut func_owner_impl = HashMap::new();
         let mut module_lets = HashMap::new();
-        let mut conformances_by_trait = HashMap::new();
-        for conf in &package.conformances {
-            conformances_by_trait
-                .entry(conf.trait_def)
-                .or_insert_with(Vec::new)
-                .push(conf);
-        }
 
         for hmod in package.modules.values() {
             for s in &hmod.structs {
@@ -226,7 +218,6 @@ impl<'pkg> LowerCtx<'pkg> {
             enums,
             traits,
             functions,
-            conformances_by_trait,
             func_owner_impl,
             module_lets,
             struct_cache: HashMap::new(),
@@ -320,11 +311,7 @@ impl<'pkg> LowerCtx<'pkg> {
         &self,
         trait_def: DefId,
     ) -> impl Iterator<Item = &'pkg HirConformance> + '_ {
-        self.conformances_by_trait
-            .get(&trait_def)
-            .into_iter()
-            .flatten()
-            .copied()
+        self.package.conformances_for(trait_def)
     }
 
     fn implementation(&self, conf: &HirConformance, requirement: DefId) -> Option<DefId> {
@@ -360,25 +347,24 @@ impl<'pkg> LowerCtx<'pkg> {
         concrete_ty: &Ty,
         trait_def: DefId,
     ) -> Option<(&'pkg HirConformance, HashMap<TypeParamId, Ty>)> {
-        let (conf, subst) = self.match_conformance(concrete_ty, trait_def)?;
-        let unconditional = conf.where_predicates.is_empty()
-            && conf.generics.iter().all(|param| param.bounds.is_empty());
-        (unconditional || self.implicit_conformance(concrete_ty, trait_def).is_some())
-            .then_some((conf, subst))
+        let normalize = |ty: &Ty| self.resolve_ty(ty, &HashMap::new(), None);
+        self.package.applicable_conformance(
+            concrete_ty,
+            trait_def,
+            |ty, bound| self.concrete_bound(&normalize(ty), bound),
+            |left, right| normalize(left) == normalize(right),
+        )
     }
 
-    /// Sema rejects overlaps, so at most one head fits. Reuse its structural
-    /// matcher so repeated parameters agree. An associated type is read
-    /// without the conditions, because a condition can name that type.
+    /// The implementation to read an associated type from. The rules for the
+    /// built-in `Iter`, `Item` and `Record`, which have no implementation,
+    /// are in `project`. They are a second copy of the ones in sema.
     fn match_conformance(
         &self,
         concrete_ty: &Ty,
         trait_def: DefId,
     ) -> Option<(&'pkg HirConformance, HashMap<TypeParamId, Ty>)> {
-        self.conformances_for(trait_def).find_map(|conf| {
-            finch_sema::traits::match_conformance_head(&conf.target_ty, concrete_ty)
-                .map(|subst| (conf, subst))
-        })
+        self.package.head_conformance(concrete_ty, trait_def)
     }
 
     /// Sanitizes a type or symbol name into a deterministic linker-friendly identifier fragment.

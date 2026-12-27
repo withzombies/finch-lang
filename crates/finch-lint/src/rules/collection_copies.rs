@@ -15,8 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use finch_sema::hir::{
-    HirAssignTarget, HirBlock, HirClass, HirConformance, HirEnum, HirPatternKind, HirStmt,
-    HirStmtKind, HirStruct,
+    ConformancesByTrait, HirAssignTarget, HirBlock, HirClass, HirConformance, HirEnum,
+    HirPatternKind, HirStmt, HirStmtKind, HirStruct,
 };
 use finch_sema::updates::{
     Declarations, KeepsOld, Shape, Source, UpdateKind, call_inputs, expansion, input_names,
@@ -37,8 +37,8 @@ pub(crate) struct Program<'a> {
     structs: BTreeMap<DefId, &'a HirStruct>,
     enums: BTreeMap<DefId, &'a HirEnum>,
     classes: BTreeMap<DefId, &'a HirClass>,
-    /// Each trait with a type that implements it by hand.
-    handwritten: BTreeSet<(DefId, DefId)>,
+    conformances: &'a [HirConformance],
+    by_trait: ConformancesByTrait,
     /// Methods by trait, implementing type and requirement.
     methods: BTreeMap<(DefId, DefId, &'a CallableKey), &'a HirFunction>,
 }
@@ -57,8 +57,11 @@ impl Declarations for Program<'_> {
     }
 
     fn is_generated(&self, ty: &Ty, conformance: WellKnown) -> bool {
-        ty.nominal_def()
-            .is_some_and(|def| !self.handwritten.contains(&(conformance.def_id(), def)))
+        // The checker has made sure that a key meets the conditions.
+        let (table, trait_def) = (self.conformances, conformance.def_id());
+        self.by_trait
+            .applicable(table, ty, trait_def, |_, _| true, |_, _| true)
+            .is_some_and(|(found, _)| found.is_synthesized)
     }
 }
 
@@ -90,7 +93,7 @@ impl Holder {
 }
 
 impl<'a> Program<'a> {
-    pub(crate) fn new(modules: &'a CheckedModules, conformances: &[HirConformance]) -> Self {
+    pub(crate) fn new(modules: &'a CheckedModules, conformances: &'a [HirConformance]) -> Self {
         let all = || modules.values();
         let impls = || {
             all().flat_map(|module| &module.impls).filter_map(|found| {
@@ -115,19 +118,8 @@ impl<'a> Program<'a> {
                 .flat_map(|module| &module.classes)
                 .map(|found| (found.def_id, found))
                 .collect(),
-            handwritten: impls()
-                .filter(|(_, _, found)| !found.is_synthesized)
-                .map(|(conformance, target, _)| (conformance, target))
-                // An external `.meta` supplies conformances without impl bodies.
-                .chain(
-                    conformances
-                        .iter()
-                        .filter(|found| !found.is_synthesized)
-                        .filter_map(|found| {
-                            Some((found.trait_def, found.target_ty.nominal_def()?))
-                        }),
-                )
-                .collect(),
+            conformances,
+            by_trait: ConformancesByTrait::new(conformances),
             methods: impls()
                 .flat_map(|(conformance, target, found)| {
                     let methods = found.methods.iter();

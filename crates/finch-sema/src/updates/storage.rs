@@ -36,7 +36,13 @@ pub trait Declarations {
             .or_else(|| self.enumeration(def).map(|found| &found.name))
             .map(String::as_str)
     }
-    /// Whether the compiler wrote the conformance of `ty` to a trait.
+    /// Whether the compiler wrote the conformance of `ty` to a trait. A type
+    /// without one has none that the compiler wrote. Both answers come from
+    /// [`ConformancesByTrait::applicable`](crate::hir::ConformancesByTrait::applicable).
+    /// Lowering checks the conditions of an implementation. Lint cannot decide
+    /// `Send` or normalize types, so it takes them as met: the checker accepts
+    /// a key only if they are, and a wrong guess would report a copy that does
+    /// not happen.
     fn is_generated(&self, ty: &Ty, conformance: WellKnown) -> bool;
     /// Replace the associated types that remain after a substitution.
     fn normalize(&self, ty: Ty) -> Ty {

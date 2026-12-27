@@ -228,6 +228,7 @@ impl PackageAnalysis {
             rust_functions: ctx.rust_functions,
             rust_descriptors: ctx.rust_descriptors,
             type_facts: ctx.type_facts,
+            conformances_by_trait: hir::ConformancesByTrait::new(&ctx.conformances),
             conformances: ctx.conformances,
             callback_summaries: ctx.callback_summaries,
             ownership_summaries: ctx.ownership_summaries,
