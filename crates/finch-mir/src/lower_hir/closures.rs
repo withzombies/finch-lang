@@ -19,8 +19,24 @@ use crate::ir::{EnumId, FuncId, LocalId, MirType, Operand, Place, Rvalue, TrapRe
 
 use super::LowerCtx;
 use super::fn_lower::{BlockUse, FnLowerer, LocalBinding};
-use super::monomorphize::{MonoKey, PendingMono};
+use super::monomorphize::MonoKey;
 use super::owners::Held;
+
+/// Where a function called through a closure finds its arguments. The
+/// environment comes first, and its fields are the captures.
+pub(super) struct ClosureEntry;
+
+impl ClosureEntry {
+    pub(super) const ENV: LocalId = LocalId::new(1);
+
+    pub(super) fn input(index: usize) -> LocalId {
+        LocalId::new((index + 2) as u32)
+    }
+
+    pub(super) fn capture(index: usize) -> Place {
+        Place::local(Self::ENV).class_field(index)
+    }
+}
 
 /// A closure as it stands in the source.
 #[derive(Clone, Copy)]
@@ -272,11 +288,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             let mut cfl = FnLowerer::new(self.ctx, cb, subst, self_ty, resolved_ret, false);
             cfl.b.func_mut().is_cancellable = true;
 
-            for hl in closure_locals {
-                cfl.hir_locals_meta.insert(hl.id, hl.clone());
-                let rty = cfl.resolve_ty(&hl.ty);
-                cfl.local_tys.insert(hl.id, rty);
-            }
+            cfl.register_locals(closure_locals);
             // A consumed variable is owned by the new frame. Only nested
             // closures in this frame can still require a shared cell.
             for (id, boxed, _, transfer) in &cap_bindings_meta {
@@ -289,7 +301,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             super::fn_lower::mark_shared_mutable_captures_in_block(body, &mut cfl.hir_locals_meta);
 
-            let env_local = LocalId::new(1);
             for (idx, (sema_lid, is_boxed, rty, transfer)) in
                 cap_bindings_meta.into_iter().enumerate()
             {
@@ -305,18 +316,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     };
                     cfl.locals.insert(sema_lid, binding);
                 } else if let Some(slot) = transfer {
-                    cfl.take_capture(
-                        sema_lid,
-                        slot,
-                        Place::local(env_local).class_field(idx),
-                        is_boxed,
-                        span,
-                    );
+                    cfl.take_capture(sema_lid, slot, ClosureEntry::capture(idx), is_boxed, span);
                 } else {
                     cfl.locals.insert(
                         sema_lid,
                         LocalBinding::CapturedField {
-                            env_local,
+                            env_local: ClosureEntry::ENV,
                             field_idx: idx,
                             is_boxed,
                         },
@@ -346,6 +351,31 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             captures: cap_operands.into_iter().zip(cap_mir_tys).collect(),
             retired,
         }
+    }
+
+    /// Write a function that a closure over `captures` calls. `body` finds its
+    /// arguments through [`ClosureEntry`] and returns as in
+    /// [`LowerCtx::define_with`].
+    pub(super) fn synthesize(
+        &mut self,
+        name: &str,
+        captures: &[MirType],
+        inputs: &[(&str, &Ty)],
+        output: &Ty,
+        span: Span,
+        body: impl FnOnce(&mut FnLowerer<'_, 'pkg>) -> Option<Operand>,
+    ) -> FuncId {
+        let mut params = vec![(Some("_env".into()), self.ctx.env_param(captures), span)];
+        for &(name, ty) in inputs {
+            params.push((Some(name.into()), self.ctx.lower_ty(ty), span));
+        }
+        let ret = self.ctx.lower_ty(output);
+        let symbol = format!("{name}_{}", self.ctx.fresh_synthetic_id());
+        let func = self.ctx.reserve_func(symbol, params, ret, span);
+        let subst = self.subst.clone();
+        self.ctx
+            .define_with(func, true, subst, None, output.clone(), body);
+        func
     }
 
     /// The caller can hold the closure until after the child drains.
@@ -422,6 +452,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 }
 
 impl LowerCtx<'_> {
+    /// The type of the environment of a closure that keeps its captures.
+    pub(super) fn env_param(&mut self, captures: &[MirType]) -> MirType {
+        if captures.is_empty() {
+            MirType::RawPtr
+        } else {
+            MirType::Class(self.ensure_closure_env_class(captures))
+        }
+    }
+
     /// The adapter is shared across references with the same concrete
     /// signature. Its environment belongs to just one reference.
     fn request_builtin_adapter(
@@ -440,25 +479,17 @@ impl LowerCtx<'_> {
             params: params.clone(),
             ret: ret.clone(),
         };
-        if let Some(&id) = self.mono_funcs.get(&key) {
-            return id;
-        }
-        let env = if let Some(ty) = receiver {
-            let ty = self.lower_ty(&ty);
-            MirType::Class(self.ensure_closure_env_class(&[ty]))
-        } else {
-            MirType::RawPtr
-        };
-        let mut inputs = vec![(Some("_env".into()), env, span)];
-        for (i, param) in params.iter().enumerate() {
-            inputs.push((Some(format!("arg{i}")), self.lower_ty(param), span));
-        }
-        let output = self.lower_ty(&ret);
-        let symbol = format!("$builtin_ref_{builtin:?}_{}", self.fresh_synthetic_id());
-        let func_id = self.reserve_func(symbol, inputs, output, span);
-        self.mono_funcs.insert(key.clone(), func_id);
-        self.worklist.push_back(PendingMono { func_id, key });
-        func_id
+        self.request(key, |ctx| {
+            let receiver = receiver.map(|ty| ctx.lower_ty(&ty));
+            let env = ctx.env_param(receiver.as_slice());
+            let mut inputs = vec![(Some("_env".into()), env, span)];
+            for (i, param) in params.iter().enumerate() {
+                inputs.push((Some(format!("arg{i}")), ctx.lower_ty(param), span));
+            }
+            let output = ctx.lower_ty(&ret);
+            let symbol = format!("$builtin_ref_{builtin:?}_{}", ctx.fresh_synthetic_id());
+            (symbol, inputs, output, span)
+        })
     }
 
     /// Bind the closure ABI to typed locals, then use exactly the same call
@@ -472,39 +503,35 @@ impl LowerCtx<'_> {
         params: Vec<Ty>,
         ret: Ty,
     ) {
-        let b = self.take_builder(id);
-        let span = b.func().span;
-        let mut fl = FnLowerer::new(self, b, Default::default(), None, ret.clone(), false);
-        fl.b.func_mut().is_cancellable = true;
-        let recv = receiver.map(|ty| {
-            let local = SemaLocalId::new(0);
-            fl.locals.insert(
-                local,
-                LocalBinding::CapturedField {
-                    env_local: LocalId::new(1),
-                    field_idx: 0,
-                    is_boxed: false,
-                },
-            );
-            fl.local_tys.insert(local, ty.clone());
-            (fl.read_local(local, span), ty)
-        });
-        let mut args = Vec::with_capacity(params.len());
-        for (i, ty) in params.into_iter().enumerate() {
-            let local = SemaLocalId::new((i + 1) as u32);
-            let slot = LocalId::new((i + 2) as u32);
-            fl.locals.insert(local, LocalBinding::Direct(slot));
-            fl.local_tys.insert(local, ty.clone());
-            args.push(HirExpr {
-                kind: HirExprKind::Local(local),
-                ty,
-                span,
+        let output = ret.clone();
+        self.define_with(id, true, Default::default(), None, output, |fl| {
+            let span = fl.b.func().span;
+            let recv = receiver.map(|ty| {
+                let local = SemaLocalId::new(0);
+                fl.locals.insert(
+                    local,
+                    LocalBinding::CapturedField {
+                        env_local: ClosureEntry::ENV,
+                        field_idx: 0,
+                        is_boxed: false,
+                    },
+                );
+                fl.local_tys.insert(local, ty.clone());
+                (fl.read_local(local, span), ty)
             });
-        }
-        let result = fl.lower_well_known_call(builtin, recv, &args, type_args, &ret, span);
-        if fl.is_live() {
-            fl.emit_return(Some(result), span);
-        }
-        self.module.functions[id.index()] = fl.finish();
+            let mut args = Vec::with_capacity(params.len());
+            for (i, ty) in params.into_iter().enumerate() {
+                let local = SemaLocalId::new((i + 1) as u32);
+                fl.locals
+                    .insert(local, LocalBinding::Direct(ClosureEntry::input(i)));
+                fl.local_tys.insert(local, ty.clone());
+                args.push(HirExpr {
+                    kind: HirExprKind::Local(local),
+                    ty,
+                    span,
+                });
+            }
+            Some(fl.lower_well_known_call(builtin, recv, &args, type_args, &ret, span))
+        });
     }
 }

@@ -168,6 +168,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
     }
 
+    /// Records the declaration and the concrete type of each local of a body.
+    pub(super) fn register_locals(&mut self, locals: &[HirLocal]) {
+        for local in locals {
+            self.hir_locals_meta.insert(local.id, local.clone());
+            let ty = self.resolve_ty(&local.ty);
+            self.local_tys.insert(local.id, ty);
+        }
+    }
+
     /// Resolves a semantic `Ty` under the current function's substitution & `Self`.
     pub fn resolve_ty(&self, ty: &Ty) -> Ty {
         self.ctx.resolve_ty(ty, &self.subst, self.self_ty.as_ref())
@@ -1048,12 +1057,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
         let mut fl = FnLowerer::new(self, b, subst, eff_owner.clone(), ret_ty, is_init);
 
-        // Register metadata for all HIR locals.
-        for hl in &hf.locals {
-            fl.hir_locals_meta.insert(hl.id, hl.clone());
-            let rty = fl.resolve_ty(&hl.ty);
-            fl.local_tys.insert(hl.id, rty);
-        }
+        fl.register_locals(&hf.locals);
         // Any local captured with `CaptureMode::SharedMutableBox` (including by non-escaping
         // closures such as `Array.forEach`) must be boxed in MIR so mutations inside the
         // closure propagate back to the enclosing scope.

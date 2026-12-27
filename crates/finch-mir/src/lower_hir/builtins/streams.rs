@@ -4,6 +4,7 @@ use finch_abi::symbols::*;
 use finch_diagnostics::Span;
 use finch_sema::{HirExpr, IntKind, Ty, WellKnown};
 
+use super::super::closures::ClosureEntry;
 use super::super::fn_lower::FnLowerer;
 use super::super::iteration::walked_range;
 use super::super::types::{RES_ERR_TAG, RES_OK_TAG, int_const};
@@ -151,7 +152,6 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) -> Operand {
         let callback_mir = self.ctx.lower_ty(callback_ty);
-        let input = self.ctx.lower_ty(source);
         let output = self.ctx.lower_ty(result);
         let (MirType::Enum(output_id), Ty::Result { ok, err }) = (&output, source) else {
             self.emit_internal_error("expected a stream of results", span);
@@ -160,43 +160,35 @@ impl FnLowerer<'_, '_> {
         let output_id = *output_id;
         let (ok, err) = (self.ctx.lower_ty(ok), self.ctx.lower_ty(err));
 
-        let env = self
-            .ctx
-            .ensure_closure_env_class(std::slice::from_ref(&callback_mir));
-        let params = vec![
-            (Some("_env".into()), MirType::Class(env), span),
-            (Some("res".into()), input, span),
-        ];
-        let symbol = format!("$try_map_wrap_{}", self.ctx.fresh_synthetic_id());
-        let func = self.ctx.reserve_func(symbol, params, output, span);
-        let mut b = self.ctx.take_builder(func);
-        b.func_mut().is_cancellable = true;
-        let env = LocalId::new(1);
-        let item = LocalId::new(2);
-        let (succeeded, failed) = b.branch_on_tag(item, RES_OK_TAG, span);
+        let captures = std::slice::from_ref(&callback_mir);
+        let inputs = [("res", source)];
+        let func = self.synthesize("$try_map_wrap", captures, &inputs, result, span, |f| {
+            let b = &mut f.b;
+            let item = ClosureEntry::input(0);
+            let (succeeded, failed) = b.branch_on_tag(item, RES_OK_TAG, span);
 
-        b.switch_to_block(failed);
-        let error = b.save(Operand::payload(item, RES_ERR_TAG), err, span);
-        b.return_variant(
-            output_id,
-            RES_ERR_TAG,
-            vec![Operand::move_local(error)],
-            span,
-        );
+            b.switch_to_block(failed);
+            let error = b.save(Operand::payload(item, RES_ERR_TAG), err, span);
+            b.return_variant(
+                output_id,
+                RES_ERR_TAG,
+                vec![Operand::move_local(error)],
+                span,
+            );
 
-        b.switch_to_block(succeeded);
-        let value = b.save(Operand::payload(item, RES_OK_TAG), ok, span);
-        let original = Operand::Copy(Place::local(env).class_field(0));
-        let original = b.save(original, callback_mir, span);
-        b.call_finch(
-            MirCallee::Closure(Place::local(original)),
-            vec![Operand::move_local(value)],
-            Some(Place::local(LocalId::RETURN_PLACE)),
-            None,
-            span,
-        );
-        b.ret(span);
-        self.ctx.module.functions[func.index()] = b.finish();
+            b.switch_to_block(succeeded);
+            let value = b.save(Operand::payload(item, RES_OK_TAG), ok, span);
+            let original = Operand::Copy(ClosureEntry::capture(0));
+            let original = b.save(original, callback_mir.clone(), span);
+            b.call_finch(
+                MirCallee::Closure(Place::local(original)),
+                vec![Operand::move_local(value)],
+                Some(Place::local(LocalId::RETURN_PLACE)),
+                None,
+                span,
+            );
+            None
+        });
 
         let ty = Ty::func(vec![source.clone()], result.clone());
         let ty = self.ctx.lower_ty(&ty);

@@ -11,13 +11,11 @@ use finch_sema::updates::Declarations;
 use finch_sema::{DefId, FuncKind, HirFunction, Ty, TypeParamId, WellKnown};
 
 use crate::builder::MirBuilder;
-use crate::ir::{
-    ClassId, ClassKind, FuncId, LocalId, MirCallee, MirFunction, MirType, Operand, Place,
-};
+use crate::ir::{ClassKind, FuncId, LocalId, MirCallee, MirFunction, MirType, Operand, Place};
 
 use super::LowerCtx;
+use super::closures::ClosureEntry;
 use super::codec_methods;
-use super::fn_lower::FnLowerer;
 use super::types::{RES_ERR_TAG, RES_OK_TAG};
 
 type MirParamDef = (Option<String>, MirType, Span);
@@ -49,7 +47,8 @@ pub enum MonoKey {
     /// Closure-ABI adapter wrapping a direct function `(env_ptr, params...) -> ret`.
     FuncRefWrapper {
         target: FuncId,
-        receiver_env: Option<ClassId>,
+        /// See [`LowerCtx::env_param`]. A bound method has one capture.
+        env: MirType,
         actor_site: Option<Span>,
     },
     /// A built-in has a signature in the checker but no ordinary Finch
@@ -160,19 +159,14 @@ impl<'pkg> LowerCtx<'pkg> {
         let mut b = self.take_builder(entry);
         b.func_mut().is_cancellable = true;
         let result = b.new_temp(result_ty, Some("result".into()), span);
-        let inspect = b.new_block();
         let cancelled = b.propagate_cancel_block(span);
-        b.call(
+        b.call_finch(
             MirCallee::Direct(main),
             Vec::new(),
             Some(Place::local(result)),
-            inspect,
-            None,
             Some(cancelled),
-            false,
             span,
         );
-        b.switch_to_block(inspect);
         let Some(error_ty) = error_ty else {
             b.return_value(Operand::const_i64(0), span);
             self.module.functions[entry.index()] = b.finish();
@@ -180,7 +174,6 @@ impl<'pkg> LowerCtx<'pkg> {
         };
         let success = b.new_block();
         let failure = b.new_block();
-        let reported = b.new_block();
         let tag = b.tag(result, span);
         b.switch_int(
             Operand::move_local(tag),
@@ -201,18 +194,12 @@ impl<'pkg> LowerCtx<'pkg> {
             span,
         );
         // A closed stderr must not change the status back to success.
-        let written = b.new_temp(MirType::Bool, None, span);
-        b.call(
+        b.call_value(
             MirCallee::Builtin(finch_abi::builtins::BuiltinId::rt_term_write),
             vec![Operand::move_local(text), Operand::const_bool(true)],
-            Some(Place::local(written)),
-            reported,
-            None,
-            None,
-            false,
+            MirType::Bool,
             span,
         );
-        b.switch_to_block(reported);
         b.return_value(Operand::const_i64(1), span);
         self.module.functions[entry.index()] = b.finish();
     }
@@ -251,14 +238,12 @@ impl<'pkg> LowerCtx<'pkg> {
             owner_ty: owner_ty.clone(),
             type_args: type_args.clone(),
         };
-        if let Some(&fid) = self.mono_funcs.get(&key) {
-            return fid;
-        }
 
         // Trait selection can introduce a recursive call that has no direct
         // edge in generic HIR. Also bound nonrecursive chains that double an
         // argument at each call. Never queue or mangle an oversized instance.
-        if let Some(hf) = self.functions.get(&def_id).copied()
+        if !self.mono_funcs.contains_key(&key)
+            && let Some(hf) = self.functions.get(&def_id).copied()
             && (!type_args.is_empty() || owner_ty.is_some())
         {
             let owner = owner_ty.as_ref();
@@ -283,26 +268,41 @@ impl<'pkg> LowerCtx<'pkg> {
             }
         }
 
-        let symbol = explicit_symbol.unwrap_or_else(|| {
-            let base = self.package.def_name(def_id);
-            let mut parts = vec![base];
-            if let Some(ot) = &owner_ty {
-                parts.push(self.mangle_ty(ot));
-            }
-            for ta in &type_args {
-                parts.push(self.mangle_ty(ta));
-            }
-            let raw = parts.join("$");
-            // Ensure unique symbol if overloaded by distinct label sequences.
-            format!("{raw}$d{}", def_id.raw())
-        });
+        self.request(key, |ctx| {
+            let symbol = explicit_symbol.unwrap_or_else(|| {
+                let base = ctx.package.def_name(def_id);
+                let mut parts = vec![base];
+                if let Some(ot) = &owner_ty {
+                    parts.push(ctx.mangle_ty(ot));
+                }
+                for ta in &type_args {
+                    parts.push(ctx.mangle_ty(ta));
+                }
+                let raw = parts.join("$");
+                // Ensure unique symbol if overloaded by distinct label sequences.
+                format!("{raw}$d{}", def_id.raw())
+            });
+            let (params, ret, span) =
+                ctx.compute_mir_sig_for_user_fn(def_id, owner_ty.as_ref(), &type_args);
+            (symbol, params, ret, span)
+        })
+    }
 
-        let (param_defs, ret_ty, span) =
-            self.compute_mir_sig_for_user_fn(def_id, owner_ty.as_ref(), &type_args);
-        let fid = self.reserve_func(symbol, param_defs, ret_ty, span);
-        self.mono_funcs.insert(key.clone(), fid);
-        self.worklist.push_back(PendingMono { func_id: fid, key });
-        fid
+    /// The function for `key`. The first request reserves it with the symbol,
+    /// parameters, result and place that `signature` gives, and queues its body.
+    pub(super) fn request(
+        &mut self,
+        key: MonoKey,
+        signature: impl FnOnce(&mut Self) -> (String, Vec<MirParamDef>, MirType, Span),
+    ) -> FuncId {
+        if let Some(&id) = self.mono_funcs.get(&key) {
+            return id;
+        }
+        let (symbol, params, ret, span) = signature(self);
+        let func_id = self.reserve_func(symbol, params, ret, span);
+        self.mono_funcs.insert(key.clone(), func_id);
+        self.worklist.push_back(PendingMono { func_id, key });
+        func_id
     }
 
     /// Requests monomorphization of a computed property getter.
@@ -330,24 +330,18 @@ impl<'pkg> LowerCtx<'pkg> {
             method_def,
             type_args: type_args.clone(),
         };
-        if let Some(&fid) = self.mono_funcs.get(&key) {
-            return fid;
-        }
-
-        let symbol = format!(
-            "synth${}${}${}${}",
-            self.mangle_ty(&target_ty),
-            self.package.def_name(trait_def),
-            self.package.def_name(method_def),
-            self.fresh_synthetic_id()
-        );
-        let (params, ret_ty) =
-            self.synthesized_signature(trait_def, method_def, &target_ty, &type_args);
-
-        let fid = self.reserve_func(symbol, params, ret_ty, Span::DUMMY);
-        self.mono_funcs.insert(key.clone(), fid);
-        self.worklist.push_back(PendingMono { func_id: fid, key });
-        fid
+        self.request(key, |ctx| {
+            let symbol = format!(
+                "synth${}${}${}${}",
+                ctx.mangle_ty(&target_ty),
+                ctx.package.def_name(trait_def),
+                ctx.package.def_name(method_def),
+                ctx.fresh_synthetic_id()
+            );
+            let (params, ret) =
+                ctx.synthesized_signature(trait_def, method_def, &target_ty, &type_args);
+            (symbol, params, ret, Span::DUMMY)
+        })
     }
 
     /// The parameters and the result of a trait method that the compiler
@@ -398,30 +392,23 @@ impl<'pkg> LowerCtx<'pkg> {
             value: value.clone(),
             ty: ty.clone(),
         };
-        if let Some(&fid) = self.mono_funcs.get(&key) {
-            return fid;
-        }
-        let symbol = format!("constant${}", self.fresh_synthetic_id());
-        let fid = self.reserve_func(symbol, Vec::new(), MirType::Void, span);
-        self.mono_funcs.insert(key.clone(), fid);
-        self.worklist.push_back(PendingMono { func_id: fid, key });
-        fid
+        self.request(key, |ctx| {
+            let symbol = format!("constant${}", ctx.fresh_synthetic_id());
+            (symbol, Vec::new(), MirType::Void, span)
+        })
     }
 
     fn lower_constant_maker(&mut self, id: FuncId, value: &ConstValue, ty: Ty) {
-        let mut b = self.take_builder(id);
-        b.func_mut().is_cancellable = false;
-        let span = b.func().span;
-        let mut fl = FnLowerer::new(self, b, HashMap::new(), None, Ty::Void, false);
-        let made = fl.lower_expr(&HirExpr::build_const(value, ty.clone(), span));
-        let ty = fl.lower_ty(&ty);
-        let made = fl.b.save(made, ty, span);
-        let slot = Operand::const_i64(id.index() as i64);
-        let args = vec![slot, Operand::move_local(made)];
-        fl.emit_runtime_call(symbols::RT_CONSTANT_KEEP, args, None, span);
-        fl.b.return_value(Operand::const_void(), span);
-        let func = fl.b.finish();
-        self.module.functions[id.index()] = func;
+        self.define_with(id, false, HashMap::new(), None, Ty::Void, |fl| {
+            let span = fl.b.func().span;
+            let made = fl.lower_expr(&HirExpr::build_const(value, ty.clone(), span));
+            let ty = fl.lower_ty(&ty);
+            let made = fl.b.save(made, ty, span);
+            let slot = Operand::const_i64(id.index() as i64);
+            let args = vec![slot, Operand::move_local(made)];
+            fl.emit_runtime_call(symbols::RT_CONSTANT_KEEP, args, None, span);
+            None
+        });
     }
 
     /// One adapter per concrete function and closure layout. An actor
@@ -443,23 +430,16 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             _ => None,
         };
-        let receiver_env = receiver.map(|ty| self.ensure_closure_env_class(&[ty]));
         let key = MonoKey::FuncRefWrapper {
             target,
-            receiver_env,
+            env: self.env_param(receiver.as_slice()),
             actor_site,
         };
-        if let Some(&fid) = self.mono_funcs.get(&key) {
-            return fid;
-        }
         // Defer reading `target`'s signature until `drain_worklist` runs
         // `lower_forwarding_call`, because `target` may currently be swapped
         // out by `take_builder` while lowering itself (or a nested closure).
         let span = actor_site.unwrap_or(Span::DUMMY);
-        let fid = self.reserve_func("", Vec::new(), MirType::Void, span);
-        self.mono_funcs.insert(key.clone(), fid);
-        self.worklist.push_back(PendingMono { func_id: fid, key });
-        fid
+        self.request(key, |_| (String::new(), Vec::new(), MirType::Void, span))
     }
 
     /// Resolves a `GenericTrait` or `TraitConformance` call to its concrete implementation `FuncId`.
@@ -637,22 +617,18 @@ impl<'pkg> LowerCtx<'pkg> {
                 }
                 MonoKey::FuncRefWrapper {
                     target,
-                    receiver_env,
+                    env,
                     actor_site,
                 } => {
+                    let bound = env != MirType::RawPtr;
                     let source = &self.module.functions[target.index()];
                     let span = actor_site.unwrap_or(source.span);
-                    let env = receiver_env.map_or(MirType::RawPtr, MirType::Class);
                     let mut params = vec![(Some("_env".into()), env, span)];
-                    for &p in source
-                        .params
-                        .iter()
-                        .skip(usize::from(receiver_env.is_some()))
-                    {
+                    for &p in source.params.iter().skip(usize::from(bound)) {
                         let decl = &source.locals[p.index()];
                         params.push((decl.name.clone(), decl.ty.clone(), decl.span));
                     }
-                    let symbol = if receiver_env.is_some() {
+                    let symbol = if bound {
                         format!("{}$bound_{}", source.symbol, item.func_id.index())
                     } else {
                         format!("{}$fnref_wrap", source.symbol)
@@ -664,7 +640,7 @@ impl<'pkg> LowerCtx<'pkg> {
                         source.return_ty.clone(),
                         span,
                     ));
-                    let receiver = if receiver_env.is_some() {
+                    let receiver = if bound {
                         Receiver::Captured
                     } else {
                         Receiver::FreeFunction
@@ -780,37 +756,18 @@ impl<'pkg> LowerCtx<'pkg> {
         for (i, &param) in b.func().params.iter().enumerate() {
             let arg = match (i, &receiver) {
                 (0, Receiver::FreeFunction) => continue,
-                (0, Receiver::Captured) => Operand::Copy(Place::local(param).class_field(0)),
+                (0, Receiver::Captured) => Operand::Copy(ClosureEntry::capture(0)),
                 _ => Operand::copy_local(param),
             };
             forward_args.push(arg);
         }
-        let bb_ok = b.new_block();
-        let bb_cancel = b.new_block();
-        let dest = if b.func().return_ty.is_void() {
-            None
-        } else {
-            Some(Place::local(LocalId::RETURN_PLACE))
-        };
-        b.call(
-            callee,
-            forward_args,
-            dest,
-            bb_ok,
-            None,
-            Some(bb_cancel),
-            false,
-            span,
-        );
-
-        b.switch_to_block(bb_ok);
-        if b.func().return_ty.is_void() {
+        let is_void = b.func().return_ty.is_void();
+        let dest = (!is_void).then(|| Place::local(LocalId::RETURN_PLACE));
+        b.call_finch(callee, forward_args, dest, None, span);
+        if is_void {
             b.set(LocalId::RETURN_PLACE, Operand::const_void(), span);
         }
         b.ret(span);
-
-        b.switch_to_block(bb_cancel);
-        b.propagate_cancel(span);
 
         self.module.functions[wrap_fid.index()] = b.finish();
     }
@@ -825,6 +782,14 @@ impl<'pkg> LowerCtx<'pkg> {
         method_def: DefId,
         type_args: Vec<Ty>,
     ) {
+        if let Some(codec @ (WellKnown::Encode | WellKnown::Decode)) =
+            WellKnown::from_def_id(trait_def)
+            && method_def != WellKnown::DecodeVisitFieldsMethod.def_id()
+            && matches!(target_ty, Ty::Struct { .. } | Ty::Enum { .. })
+            && let [format] = type_args.as_slice()
+        {
+            return self.lower_record_codec(func_id, codec, target_ty, method_def, format);
+        }
         let mut b = self.take_builder(func_id);
         let span = b.func().span;
         b.func_mut().is_cancellable = true;
@@ -869,43 +834,13 @@ impl<'pkg> LowerCtx<'pkg> {
             {
                 self.emit_codec_default(&mut b, &target_ty, method_def, &type_args, span);
             }
-            Some(codec @ (WellKnown::Encode | WellKnown::Decode)) => {
-                let [format] = type_args.as_slice() else {
-                    self.emit_internal_error("missing format for synthesized codec", span);
-                    return;
-                };
-                if matches!(target_ty, Ty::Struct { .. } | Ty::Enum { .. }) {
-                    let subst = self.build_owner_subst(&target_ty);
-                    let (ok, err) = if codec == WellKnown::Encode {
-                        (Ty::Void, WellKnown::EncodeError)
-                    } else {
-                        (target_ty.clone(), WellKnown::DecodeError)
-                    };
-                    let visits = self.lists_fields(method_def);
-                    let ret = if visits {
-                        Ty::Bool
-                    } else {
-                        Ty::result(ok, Ty::well_known_enum(err, vec![]))
-                    };
-                    let mut lower =
-                        FnLowerer::new(self, b, subst, Some(target_ty.clone()), ret, false);
-                    if visits {
-                        lower.visit_fields(&target_ty, format, span);
-                    } else if codec == WellKnown::Encode {
-                        lower.encode_record(&target_ty, format, span);
-                    } else {
-                        lower.decode_record(&target_ty, format, span);
-                    }
-                    let finished = lower.finish();
-                    self.module.functions[func_id.index()] = finished;
-                    return;
-                }
-                if codec == WellKnown::Encode {
+            Some(codec @ (WellKnown::Encode | WellKnown::Decode)) => match type_args.as_slice() {
+                [format] if codec == WellKnown::Encode => {
                     self.emit_synth_encode(&mut b, &target_ty, format, span);
-                } else {
-                    self.emit_synth_decode(&mut b, &target_ty, format, span);
                 }
-            }
+                [format] => self.emit_synth_decode(&mut b, &target_ty, format, span),
+                _ => self.emit_internal_error("missing format for synthesized codec", span),
+            },
             Some(WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder) if !matches!(&target_ty, Ty::Opaque { def, .. } if *def == trait_def) =>
             {
                 // Only the compiler's opaque handles may enter the runtime
@@ -921,5 +856,39 @@ impl<'pkg> LowerCtx<'pkg> {
         }
 
         self.module.functions[func_id.index()] = b.finish();
+    }
+
+    /// The derived `encode`, `decode` or list of fields of a struct or enum.
+    fn lower_record_codec(
+        &mut self,
+        func_id: FuncId,
+        codec: WellKnown,
+        target: Ty,
+        method: DefId,
+        format: &Ty,
+    ) {
+        let subst = self.build_owner_subst(&target);
+        let (ok, err) = if codec == WellKnown::Encode {
+            (Ty::Void, WellKnown::EncodeError)
+        } else {
+            (target.clone(), WellKnown::DecodeError)
+        };
+        let visits = self.lists_fields(method);
+        let ret = if visits {
+            Ty::Bool
+        } else {
+            Ty::result(ok, Ty::well_known_enum(err, vec![]))
+        };
+        self.define_with(func_id, true, subst, Some(target.clone()), ret, |f| {
+            let span = f.b.func().span;
+            if visits {
+                f.visit_fields(&target, format, span);
+            } else if codec == WellKnown::Encode {
+                f.encode_record(&target, format, span);
+            } else {
+                f.decode_record(&target, format, span);
+            }
+            None
+        });
     }
 }

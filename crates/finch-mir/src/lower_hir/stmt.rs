@@ -368,47 +368,38 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             self.ctx.fresh_synthetic_id()
         );
         let fid = self.ctx.reserve_func(symbol, params, mty, span);
-        let mut builder = self.ctx.take_builder(fid);
-        builder.func_mut().is_cancellable = true;
-        let mut child = FnLowerer::new(
-            self.ctx,
-            builder,
-            self.subst.clone(),
-            self.self_ty.clone(),
-            target_ty.clone(),
-            false,
-        );
-        child.hir_locals_meta.clone_from(&self.hir_locals_meta);
-        child.local_tys.clone_from(&self.local_tys);
-        for ((id, _), slot) in captures.iter().zip(&child.b.func().params) {
-            child.locals.insert(*id, LocalBinding::Direct(*slot));
-        }
-        // Preserve the actual first admission, handoff, join and cancellation
-        // edge. Only the child can evaluate the recursive arguments.
-        if let Some(call) = self.par_tail {
-            child.lower_tail_loop(call);
-        } else {
-            let value = if source_ty != target_ty
-                && let Ty::Result { ok, .. } = target_ty
-                && let MirType::Enum(enum_id) = child.b.func().return_ty
-            {
-                let payload = child.lower_propagate_expr(init, ok, span);
-                let out = child.b.new_temp(MirType::Enum(enum_id), None, span);
-                if child.is_live() {
-                    child
-                        .b
-                        .set_variant(out, enum_id, RES_OK_TAG, vec![payload], span);
+        let subst = self.subst.clone();
+        let self_ty = self.self_ty.clone();
+        let ret = target_ty.clone();
+        self.ctx
+            .define_with(fid, true, subst, self_ty, ret, |child| {
+                child.hir_locals_meta.clone_from(&self.hir_locals_meta);
+                child.local_tys.clone_from(&self.local_tys);
+                for ((id, _), slot) in captures.iter().zip(&child.b.func().params) {
+                    child.locals.insert(*id, LocalBinding::Direct(*slot));
                 }
-                Operand::move_local(out)
-            } else {
-                child.lower_expr(init)
-            };
-            if child.is_live() {
-                child.emit_return(Some(value), span);
-            }
-        }
-        let body = child.finish();
-        self.ctx.module.functions[fid.index()] = body;
+                // Preserve the actual first admission, handoff, join and cancellation
+                // edge. Only the child can evaluate the recursive arguments.
+                if let Some(call) = self.par_tail {
+                    child.lower_tail_loop(call);
+                    return None;
+                }
+                if source_ty != target_ty
+                    && let Ty::Result { ok, .. } = target_ty
+                    && let MirType::Enum(enum_id) = child.b.func().return_ty
+                {
+                    let payload = child.lower_propagate_expr(init, ok, span);
+                    let out = child.b.new_temp(MirType::Enum(enum_id), None, span);
+                    if child.is_live() {
+                        child
+                            .b
+                            .set_variant(out, enum_id, RES_OK_TAG, vec![payload], span);
+                    }
+                    Some(Operand::move_local(out))
+                } else {
+                    Some(child.lower_expr(init))
+                }
+            });
         MirCallee::Direct(fid)
     }
 }

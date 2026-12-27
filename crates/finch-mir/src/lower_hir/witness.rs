@@ -7,7 +7,7 @@ use finch_diagnostics::Span;
 use finch_sema::{DefId, Ty, WellKnown};
 
 use super::LowerCtx;
-use super::monomorphize::{MonoKey, PendingMono};
+use super::monomorphize::MonoKey;
 use crate::ir::module::WitnessSignature;
 use crate::ir::{FuncId, TraitId, WitnessTableId};
 
@@ -107,22 +107,18 @@ impl LowerCtx<'_> {
             slot,
             requirement: method.raw(),
         };
-        if let Some(&fid) = self.mono_funcs.get(&key) {
-            return Some(fid);
-        }
         let sig = self
             .witness_requirements(trait_def)
             .iter()
             .find(|m| m.requirement == method.raw())?
             .clone();
-        let span = self.functions.get(&method).map_or(Span::DUMMY, |f| f.span);
-        let mut params = vec![(Some("self".into()), self.lower_ty(source), span)];
-        params.extend(sig.params.into_iter().map(|ty| (None, ty, span)));
-        let symbol = format!("forward${}${slot}", self.mangle_ty(source));
-        let fid = self.reserve_func(symbol, params, sig.ret, span);
-        self.mono_funcs.insert(key.clone(), fid);
-        self.worklist.push_back(PendingMono { func_id: fid, key });
-        Some(fid)
+        Some(self.request(key, |ctx| {
+            let span = ctx.functions.get(&method).map_or(Span::DUMMY, |f| f.span);
+            let mut params = vec![(Some("self".into()), ctx.lower_ty(source), span)];
+            params.extend(sig.params.into_iter().map(|ty| (None, ty, span)));
+            let symbol = format!("forward${}${slot}", ctx.mangle_ty(source));
+            (symbol, params, sig.ret, span)
+        }))
     }
 
     pub(super) fn ensure_witness_table(

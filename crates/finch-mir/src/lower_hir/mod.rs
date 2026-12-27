@@ -57,10 +57,12 @@ use finch_sema::{
 };
 
 use crate::ir::{
-    ClassId, EnumId, FuncId, MirFunction, MirModule, MirType, OpaqueId, StructId, WitnessTableId,
+    ClassId, EnumId, FuncId, MirFunction, MirModule, MirType, OpaqueId, Operand, StructId,
+    WitnessTableId,
 };
 use crate::passes::{Borrow, PipelineOptions, run_module_passes};
 
+use fn_lower::FnLowerer;
 use monomorphize::{MonoKey, PendingMono};
 
 /// Configuration flags controlling HIR-to-MIR lowering and optimization passes.
@@ -286,6 +288,31 @@ impl<'pkg> LowerCtx<'pkg> {
         let placeholder = MirFunction::new(id, "", Vec::new(), MirType::Void, Span::DUMMY);
         let func = std::mem::replace(&mut self.module.functions[id.index()], placeholder);
         crate::builder::MirBuilder::new(func)
+    }
+
+    /// Writes the body of a reserved function with a lowerer of its own.
+    /// `body` gives the value to return. If it leaves the last block open, the
+    /// function returns there, so a body that has set the return place itself
+    /// or returns nothing gives `None`.
+    pub(super) fn define_with(
+        &mut self,
+        id: FuncId,
+        cancellable: bool,
+        subst: HashMap<TypeParamId, Ty>,
+        self_ty: Option<Ty>,
+        ret: Ty,
+        body: impl FnOnce(&mut FnLowerer<'_, 'pkg>) -> Option<Operand>,
+    ) {
+        let mut b = self.take_builder(id);
+        b.func_mut().is_cancellable = cancellable;
+        let span = b.func().span;
+        let mut f = FnLowerer::new(self, b, subst, self_ty, ret, false);
+        let result = body(&mut f);
+        if f.is_live() {
+            f.emit_return(result, span);
+        }
+        let finished = f.finish();
+        self.module.functions[id.index()] = finished;
     }
 
     fn conformances_for(

@@ -10,11 +10,12 @@ use finch_sema::{
 };
 
 use super::LowerCtx;
+use super::closures::ClosureEntry;
 use super::fn_lower::{CleanupFrame, FnLowerer, LoopFrame};
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, int_const, int_kind_to_mir};
 use crate::ir::{
-    AggregateKind, BinaryOp, BlockId, ClassKind, FieldDef, FuncId, LocalId, MirCallee, MirType,
-    Operand, Place, Rvalue,
+    AggregateKind, BinaryOp, BlockId, ClassKind, FieldDef, LocalId, MirCallee, MirType, Operand,
+    Place, Rvalue,
 };
 
 /// The source of a cursor that the language supplies.
@@ -310,18 +311,19 @@ impl FnLowerer<'_, '_> {
         let cached = self.ctx.stream_positions.get(ty).copied();
         let (open, step) = cached.unwrap_or_else(|| {
             let held = self.ctx.lower_ty(ty);
-            let env = MirType::Class(
-                self.ctx
-                    .ensure_closure_env_class(std::slice::from_ref(&held)),
-            );
-            let open = self.synthesize("open", env, &scope, &cursor, span, |f, scope| {
-                let source = Operand::Copy(Place::local(LocalId::new(1)).class_field(0));
-                let source = f.b.save(source, held, span);
-                let scope = Some(Operand::copy_local(scope));
-                f.open_position(Operand::move_local(source), ty, scope, span)
+            let captures = std::slice::from_ref(&held);
+            let input = [("input", &scope)];
+            let open = self.synthesize("$stream_open", captures, &input, &cursor, span, |f| {
+                let source = Operand::Copy(ClosureEntry::capture(0));
+                let source = f.b.save(source, held.clone(), span);
+                let scope = Some(Operand::copy_local(ClosureEntry::input(0)));
+                let opened = f.open_position(Operand::move_local(source), ty, scope, span);
+                Some(Operand::move_local(opened))
             });
-            let step = self.synthesize("step", MirType::RawPtr, &cursor, &next, span, |f, cur| {
-                f.pull_position(cur, &cursor, &item, span)
+            let input = [("input", &cursor)];
+            let step = self.synthesize("$stream_step", &[], &input, &next, span, |f| {
+                let pulled = f.pull_position(ClosureEntry::input(0), &cursor, &item, span);
+                Some(Operand::move_local(pulled))
             });
             self.ctx.stream_positions.insert(ty.clone(), (open, step));
             (open, step)
@@ -339,36 +341,6 @@ impl FnLowerer<'_, '_> {
             self.b
                 .runtime_value(symbols::RT_STREAM_FROM_PULL, vec![open, step], stream, span);
         Operand::move_local(stream)
-    }
-
-    /// Write the body of a closure with one parameter.
-    fn synthesize(
-        &mut self,
-        name: &str,
-        env: MirType,
-        input: &Ty,
-        output: &Ty,
-        span: Span,
-        body: impl FnOnce(&mut FnLowerer<'_, '_>, LocalId) -> LocalId,
-    ) -> FuncId {
-        let params = vec![
-            (Some("_env".into()), env, span),
-            (Some("input".into()), self.ctx.lower_ty(input), span),
-        ];
-        let ret = self.ctx.lower_ty(output);
-        let symbol = format!("$stream_{name}_{}", self.ctx.fresh_synthetic_id());
-        let func = self.ctx.reserve_func(symbol, params, ret, span);
-        let b = self.ctx.take_builder(func);
-        let subst = self.subst.clone();
-        let mut f = FnLowerer::new(self.ctx, b, subst, None, output.clone(), false);
-        f.b.func_mut().is_cancellable = true;
-        let result = body(&mut f, LocalId::new(2));
-        if f.is_live() {
-            f.emit_return(Some(Operand::move_local(result)), span);
-        }
-        let finished = f.finish();
-        self.ctx.module.functions[func.index()] = finished;
-        func
     }
 
     /// Pull exactly once. The outer optional is the end marker even when
