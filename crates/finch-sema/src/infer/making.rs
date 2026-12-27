@@ -71,6 +71,73 @@ const fn empty(form: Form) -> &'static str {
 }
 
 impl FnChecker<'_> {
+    /// An argument of a native method that takes an array, a dictionary or a
+    /// set. Every other `Container` of the same items stands there as well and
+    /// is copied first. A value that fits already stays as it is.
+    pub(super) fn native_argument(
+        &self,
+        sig: &FuncSig,
+        parameter: &Ty,
+        value: HirExpr,
+        subst: &mut HashMap<TypeParamId, Ty>,
+        self_ty: Option<&Ty>,
+    ) -> HirExpr {
+        let known = |subst: &HashMap<TypeParamId, Ty>| {
+            let ty = parameter.substitute(subst, self_ty);
+            self.where_env.normalize(self.ctx, &ty)
+        };
+        let wanted = known(subst);
+        let form = match wanted {
+            Ty::Array(_) | Ty::Set(_) => Form::List,
+            Ty::Dict(..) => Form::Entries,
+            _ => return value,
+        };
+        let ty = self.where_env.normalize(self.ctx, &value.ty);
+        if ty.contains_error()
+            || ty.is_never()
+            || matches!((&wanted, &ty), (Ty::Array(_), Ty::Array(_)))
+            || self.is_assignable(&wanted, &ty)
+            || !self
+                .ctx
+                .builtin_methods
+                .values()
+                .any(|methods| methods.contains(&sig.def_id))
+        {
+            return value;
+        }
+        let Some(items) = self.form_method(Form::Items, &ty) else {
+            return value;
+        };
+        // `Set.from(line)` learns its item from the argument.
+        if let (Ty::Array(_), true) = (&wanted, mentions_unbound_param(&wanted, &sig.generics)) {
+            self.unify_into_subst(parameter, &items.ret, subst);
+        }
+        let wanted = known(subst);
+        let input = match &wanted {
+            Ty::Dict(key, value) => Ty::array(Ty::tuple([(**key).clone(), (**value).clone()])),
+            Ty::Set(item) => Ty::array((**item).clone()),
+            other => other.clone(),
+        };
+        if !self.where_env.are_equal(self.ctx, &input, &items.ret) {
+            return value;
+        }
+        let span = value.span;
+        let array = HirExpr {
+            kind: HirExprKind::Call {
+                callee: None,
+                receiver: Some(Box::new(value)),
+                target: items.target,
+                args: vec![],
+            },
+            ty: items.ret,
+            span,
+        };
+        if matches!(wanted, Ty::Array(_)) {
+            return array;
+        }
+        self.make_from_literal(form, &wanted, array)
+    }
+
     /// `[]` or `[:]` that does not say what it holds.
     pub(super) fn empty_literal(
         &mut self,

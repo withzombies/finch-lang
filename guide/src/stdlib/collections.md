@@ -553,5 +553,21 @@ func main() {
 properties. Ask for `Container` if a function needs the number of items or reads
 them twice. For one loop `Iterable` is enough, and it also takes a stream.
 
+Every method of `[T]`, `[K: V]` and `Set<T>` with one of these three as its argument
+also takes any other `Container` of the same items, such as `list.appending(contentsOf:
+line)` for a deque or `set.union(list)`. So does `Set.from(_:)`. The method makes an
+array of the items first. An argument of the native type goes in as it is.
+
+```finch
+import collections
+
+func main() {
+    let line: collections.Deque<Int> = [3, 4]
+    precondition([1, 2].appending(contentsOf: line) == [1, 2, 3, 4])
+    let ages: collections.OrderedDict<String, Int> = ["Ada": 36]
+    precondition(["Grace": 45].merging(ages)["Ada"] == .some(36))
+}
+```
+
 All types of this module are ordinary Finch, without help from the compiler. A program
 can write its own in the same way.

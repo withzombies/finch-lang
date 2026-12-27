@@ -3,7 +3,7 @@ Addable.adding	Returns the sum, which `+` calls.
 Additive	Gives a struct `-` and `-=`, next to the `+` of `Addable`.
 Additive.subtracting	Returns the difference, which `-` calls.
 Array.allSatisfy	Tests every element until the predicate fails. An empty array succeeds.
-Array.appending	Returns a new array with one value or the contents of another array added at the end.
+Array.appending	Returns a new array with one value or the items of another array or `Container` added at the end.
 Array.buffer	Streams the elements in order, making the producer wait when the buffer fills. Elements must be `Send`.
 Array.compactMap	Transforms each element in order and keeps only the non-`nil` results.
 Array.contains	Checks for an equal value or any element that satisfies the predicate.
@@ -258,7 +258,7 @@ ServiceError.case.outcomeUnknown	The request started but the caller did not rece
 ServiceError.case.unavailable	The service has no running owner to handle this request.
 Set.contains	Tests membership using the element's hash and equality.
 Set.filter	Keeps the members that satisfy the predicate.
-Set.from	Collects unique elements from an array.
+Set.from	Collects unique elements from an array or another `Container`.
 Set.inserting	Returns a set containing the element, keeping a single copy if already present.
 Set.intersection	Keeps only members found in both sets.
 Set.isDisjoint	Tests whether the sets have no members in common.

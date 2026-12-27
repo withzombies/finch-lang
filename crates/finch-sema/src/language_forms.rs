@@ -23,15 +23,18 @@ pub enum FormTrait {
     ListLiteral,
     /// `[a: b]`
     KeyedLiteral,
+    /// Its values can stand where a native method takes an array.
+    Container,
 }
 
 impl FormTrait {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Lookup,
         Self::Keyed,
         Self::Indexed,
         Self::ListLiteral,
         Self::KeyedLiteral,
+        Self::Container,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -41,6 +44,7 @@ impl FormTrait {
             Self::Indexed => "Indexed",
             Self::ListLiteral => "ListLiteral",
             Self::KeyedLiteral => "KeyedLiteral",
+            Self::Container => "Container",
         }
     }
 
@@ -64,6 +68,8 @@ pub enum Form {
     ChangeIndex,
     List,
     Entries,
+    /// All items as an array.
+    Items,
 }
 
 impl Form {
@@ -74,6 +80,7 @@ impl Form {
             Self::ReadIndex | Self::ChangeIndex => FormTrait::Indexed,
             Self::List => FormTrait::ListLiteral,
             Self::Entries => FormTrait::KeyedLiteral,
+            Self::Items => FormTrait::Container,
         }
     }
 
@@ -93,6 +100,7 @@ impl Form {
             Self::ChangeIndex => ("updating", &[Some("at"), None]),
             Self::List => ("from", &[Some("items")]),
             Self::Entries => ("from", &[Some("entries")]),
+            Self::Items => ("toArray", &[]),
         };
         let labels = labels.iter().map(|label| label.map(str::to_string));
         CallableKey::new(name, labels.collect())

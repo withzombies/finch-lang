@@ -397,3 +397,37 @@ struct Room { let named: Named = [:] }
     assert_eq!(found.len(), 1, "{found:#?}");
     refused_with(&found[0], &["E0301", "from a `static func`"]);
 }
+
+/// `appending(contentsOf:)`, `merging` and `union` take every `Container`.
+#[test]
+fn a_native_method_takes_the_containers_of_a_library() {
+    accepted(
+        "func add<C: Container>(_ list: [Int], _ more: C) -> [Int] where C.Item == Int {
+    list.appending(contentsOf: more)
+}
+func test(_ line: Deque<Int>, _ table: OrderedDict<String, Int>, _ set: Set<Int>) -> Bool {
+    let more = [\"a\": 1].merging(table).merging([(\"b\", 2)]) { old, new in old + new }
+    let from: Set<Int> = Set.from(line)
+    let holds = set.union(line).isSubset(of: from) && [1].hasPrefix(line)
+    return holds && more.count == add([1], line).count
+}
+",
+    );
+    refused(
+        "_ = [\"a\"].appending(contentsOf: Deque<Int>())",
+        "contentsOf",
+        &["E0371", "expected `[String]`, found `Deque<Int>`"],
+    );
+    refused(
+        "_ = [\"a\": 1].merging(list)",
+        "list)",
+        &["E0371", "expected `[String: Int]`, found `[Int]`"],
+    );
+    // A function of a program takes what it says.
+    let found = errors("func own(_ list: [Int]) {}\nfunc test(_ line: Deque<Int>) { own(line) }\n");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    refused_with(
+        &found[0],
+        &["E0371", "expected `[Int]`, found `Deque<Int>`"],
+    );
+}

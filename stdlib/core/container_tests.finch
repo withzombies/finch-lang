@@ -171,3 +171,48 @@ func everyContainerCanGoToOtherTasks() {
     par let right = fields.get(1)
     #expect(left == 4 && right == .some(5))
 }
+
+// A native method copies the items of another container first.
+func checkArguments<C: Container>(_ more: C, _ items: [Int]) where C.Item == Int {
+    let start = [2, 3, 5]
+    #expect(start.appending(contentsOf: more) == start + items)
+    #expect((items + start).hasPrefix(more))
+    #expect((start + items).hasSuffix(more))
+    #expect(start.hasPrefix(more) == start.hasPrefix(items))
+    #expect(Set.from(more) == Set.from(items))
+
+    let set = Set.from(start)
+    let other = Set.from(items)
+    #expect(set.union(more) == set.union(other))
+    #expect(set.intersection(more) == set.intersection(other))
+    #expect(set.subtracting(more) == set.subtracting(other))
+    #expect(set.symmetricDifference(more) == set.symmetricDifference(other))
+    #expect(set.isSubset(of: more) == set.isSubset(of: other))
+    #expect(set.isSuperset(of: more) == set.isSuperset(of: other))
+    #expect(set.isDisjoint(with: more) == set.isDisjoint(with: other))
+}
+
+@Test(arguments: [0, 1, 4, 30])
+func aNativeMethodTakesEveryContainer(_ count: Int) {
+    let items = listOf(count, numberOf)
+    checkArguments(items, items)
+    checkArguments(Halves(left: items.prefix(count / 3), right: items.dropFirst(count / 3)), items)
+    checkArguments(Deque<Int>.from(items: items), items)
+    checkArguments(OrderedSet<Int>.from(items: items), items)
+
+    var all = [7]
+    all = all.appending(contentsOf: Deque<Int>.from(items: items))
+    all = all.appending(contentsOf: OrderedSet<Int>.from(items: items)).appending(9)
+    #expect(all == [7] + items + items + [9])
+}
+
+@Test
+func aNativeDictionaryMergesEveryContainerOfPairs() {
+    let plain = ["owl": 1, "wren": 2]
+    let more: OrderedDict<String, Int> = ["wren": 5, "robin": 7]
+    let expected = plain.merging(["wren": 5, "robin": 7])
+    #expect(plain.merging(more) == expected)
+    #expect(plain.merging([("wren", 1), ("robin", 7), ("wren", 5)]) == expected)
+    #expect(plain.merging(more) { old, new in old * 10 + new } == ["owl": 1, "wren": 25, "robin": 7])
+    #expect(plain.merging(DefaultDict<String, Int>(fallback: 3)) == plain)
+}
