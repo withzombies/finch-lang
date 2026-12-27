@@ -222,7 +222,6 @@ fn every_input_builds_the_suites_that_have_it() {
 #[test]
 fn the_names_of_tests_have_a_program_of_their_own() {
     let (_tmp, app) = project();
-    finch(&app, &["test"]).passes();
     let one = finch(&app, &["test", "startsWith"]).passes();
     assert_eq!(one.suites("Compiling"), ALL);
     assert_eq!(one.out.matches(" ... ok").count(), 1, "{}", one.out);
@@ -234,7 +233,16 @@ fn the_names_of_tests_have_a_program_of_their_own() {
     assert_eq!(other.suites("Compiling"), ALL);
     assert!(other.out.contains("test hasATitle ... ok"), "{}", other.out);
     assert!(!other.out.contains("startsWithOne"), "{}", other.out);
-    // Looking at one test does not cost the programs with all of them.
+    // The programs with all tests stay when an edit is undone.
+    finch(&app, &["test"]).passes();
+    write(&app, "tests/visits.finch", format!("{VISITS}// more\n"));
+    let edited = finch(&app, &["test", "startsWith"]).passes();
+    assert_eq!(
+        edited.suites("Compiling"),
+        ALL[2..],
+        "the others are complete"
+    );
+    write(&app, "tests/visits.finch", VISITS);
     assert_eq!(finch(&app, &["test"]).passes().err, "");
 
     // A name hides no error, also when the suite was right before.
@@ -275,6 +283,64 @@ fn a_new_runtime_only_links() {
     assert_eq!(linked.suites("Linking"), ["tests/ones.finch"]);
     assert_eq!(linked.suites("Compiling"), [""; 0]);
     assert_eq!(finch(root, &args).passes().err, "");
+}
+
+/// The report must be that of a program with only these cases.
+fn a_name_starts_only_its_cases(files: &[(&str, &str)], name: &str) {
+    let tmp = suites(files);
+    let root = tmp.path();
+    let selected = finch(root, &["test", name]);
+    assert!(!selected.suites("Compiling").is_empty());
+    finch(root, &["test"]);
+    let complete = finch(root, &["test", "-v", name]);
+    let fresh = complete.suites("Fresh").len();
+    assert_eq!(fresh, files.len() + 1, "{}", complete.err);
+    let quiet = finch(root, &["test", name]);
+    let is_result = |line: &&str| !line.starts_with("   Compiling");
+    let results: Vec<_> = selected.err.lines().filter(is_result).collect();
+    assert_eq!(quiet.err.lines().collect::<Vec<_>>(), results);
+    assert_eq!((quiet.ok, quiet.out), (selected.ok, selected.out));
+    // Several commands can look at one program, and none of them compiles.
+    let start = |_| {
+        let mut command = command(root, &["test", name]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    for child in [0; 4].map(start) {
+        let ran = ran(child.wait_with_output().unwrap());
+        assert_eq!(ran.suites("Compiling"), [""; 0], "{}", ran.err);
+    }
+}
+
+#[test]
+fn a_name_gives_the_same_report_from_the_complete_program() {
+    // The chosen cases are neither the first ones nor side by side, and one runs alone.
+    let birds = "@Test
+func first() { #expect(false) }
+
+@Test(arguments: [3, 4, 5])
+func bird(_ n: Int) {
+    print(f\"n is {n}\")
+    #expect(n == 4)
+}
+
+@Test
+func between() { #expect(false) }
+
+@Test(alone: true)
+func birdAlone() {
+    print([\"a\": 1, \"b\": 2, \"c\": 3, \"d\": 4].keys().join(\"\"))
+    #expect(false)
+}
+
+@Test
+func birdLast() { #expect(1 == 2) }
+";
+    let files = [("birds", birds), ("warns", WARNS)];
+    a_name_starts_only_its_cases(&files, "bird");
+    a_name_starts_only_its_cases(&files, "bird[2]");
+    a_name_starts_only_its_cases(&files, "birdLast");
+    a_name_starts_only_its_cases(&files, "noSuchTest");
 }
 
 fn says(value: &str) -> String {

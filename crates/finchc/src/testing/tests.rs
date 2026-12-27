@@ -26,6 +26,7 @@ started $case
 
 fn cases(options: &[TestOptions]) -> Vec<TestCase> {
     let case = |(index, options): (usize, &TestOptions)| TestCase {
+        place: index,
         name: format!("case{index}"),
         options: options.clone(),
     };

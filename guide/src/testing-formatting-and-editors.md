@@ -904,8 +904,9 @@ run. Their warnings are shown again too. `-v` also names the programs that are `
 
 - An edit in `tests/metrics_api.finch` compiles that file, and an edit in `src/` all programs
   of the package. A `*_tests.finch` file in `src/` belongs only to the program of its module.
-- A run with a name has programs of its own, so a look at one test does not cost the
-  others. Another name compiles them again.
+- A run with a name compiles nothing if the program with all tests is up to date. It starts
+  only the tests that you name. After an edit it compiles a smaller program for them, which
+  is fast. The next run without a name then compiles the one with all tests.
 - Up to four programs are compiled at a time. `--jobs 1` compiles and runs one after the
   other. What is printed is the same.
 

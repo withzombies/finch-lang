@@ -7,7 +7,8 @@ use std::sync::{Mutex, PoisonError};
 use std::{fs, thread};
 
 use finch_diagnostics::ColorMode;
-use finch_sema::ImportGraph;
+use finch_sema::hir::is_selected;
+use finch_sema::{ImportGraph, PackageInput};
 use finchc::DriverError;
 use finchc::backend::Product as BackendProduct;
 use finchc::driver::render_warnings;
@@ -16,7 +17,7 @@ use finchc::testing::TestCase;
 use serde::{Deserialize, Serialize};
 
 use super::Suite;
-use crate::linker::fingerprint::{self, Product};
+use crate::linker::fingerprint;
 use crate::linker::program::{Compiled, Plan, Programs, Progress};
 use crate::linker::{
     BuildConfig, BuildError, ResolvedRustBinding, assemble_binary_package_input,
@@ -32,13 +33,23 @@ const MOST_BUILDS: usize = 4;
 
 /// A suite before it is built.
 struct SuitePlan {
-    program: Plan,
+    input: PackageInput,
+    bindings: Vec<ResolvedRustBinding>,
+    /// The program with all tests.
+    full: Product,
+    /// The one with the tests that a name selects, if there are names.
+    selected: Option<Product>,
     graph: ImportGraph,
     is_integration: bool,
     /// Names the suite after `Running`, and in the list of failures.
     label: String,
     /// Names it after `Compiling`.
     described: String,
+}
+
+struct Product {
+    executable: String,
+    source_key: String,
 }
 
 /// A suite that can run.
@@ -172,40 +183,52 @@ impl<'a> Suites<'a> {
                 assemble_integration_test_input(ws, pkg, test, cache)?,
             ),
         };
-        // One test by its name must not replace the program with all of them.
-        let executable = match self.name_filters {
-            [] => executable,
-            _ => format!("{executable}--selected"),
+        let product = |executable: String, name_filters| {
+            let suite = fingerprint::Suite {
+                name: &executable,
+                graph,
+                name_filters,
+            };
+            let source_key = fingerprint::compute(
+                pkg,
+                fingerprint::Product::Tests(suite),
+                &input,
+                ws.target,
+                self.config,
+                // The input holds the sources of every library that the suite uses.
+                &BTreeMap::new(),
+                &bindings,
+            )?;
+            Ok::<_, BuildError>(Product {
+                executable,
+                source_key,
+            })
         };
-        let product = Product::Tests(fingerprint::Suite {
-            name: &executable,
-            graph,
-            name_filters: self.name_filters,
-        });
-        // The input holds the sources of every library that the suite uses.
-        let upstream = BTreeMap::new();
-        let source_key = fingerprint::compute(
-            pkg,
-            product,
-            &input,
-            ws.target,
-            self.config,
-            &upstream,
-            &bindings,
-        )?;
+        // One test by its name must not replace the program with all of them.
+        let selected = match self.name_filters {
+            [] => None,
+            names => Some(product(format!("{executable}--selected"), names)?),
+        };
         Ok(SuitePlan {
             label: format!("{described} ({name})"),
             described: format!("{name} ({described})"),
             graph,
             is_integration: matches!(suite, Suite::Integration(_)),
-            program: Plan {
-                output: self.programs.deps_dir().join(&executable),
-                name: executable,
-                input,
-                bindings,
-                source_key,
-            },
+            full: product(executable, &[])?,
+            selected,
+            input,
+            bindings,
         })
+    }
+
+    fn program<'p>(&self, plan: &'p SuitePlan, product: &'p Product) -> Plan<'p> {
+        Plan {
+            name: &product.executable,
+            output: self.programs.deps_dir().join(&product.executable),
+            input: &plan.input,
+            bindings: &plan.bindings,
+            source_key: &product.source_key,
+        }
     }
 
     fn build_one(&self, plan: &SuitePlan, say: &dyn Fn(&str)) -> Result<BuiltSuite, BuildError> {
@@ -217,16 +240,36 @@ impl<'a> Suites<'a> {
             // Nobody gets this program, so what is in it needs no notice.
             Progress::Fresh | Progress::Packing(_) => {}
         };
+        let mut program = self.program(plan, &plan.full);
+        let mut found = None;
+        if let Some(selected) = &plan.selected {
+            // The program with all tests has the selected ones. To compile it for
+            // them can take twenty times as long as to compile only those.
+            found = self.programs.find::<About>(&program)?;
+            match &mut found {
+                Some(full) => {
+                    progress(Progress::Fresh);
+                    let names = self.name_filters;
+                    full.about
+                        .tests
+                        .retain(|test| is_selected(&test.name, names));
+                }
+                None => program = self.program(plan, selected),
+            }
+        }
         let mut has_warned = false;
-        let built = self.programs.build(&plan.program, &progress, || {
-            has_warned = true;
-            self.compile(plan, say)
-        })?;
+        let built = match found {
+            Some(full) => full,
+            None => self.programs.build(&program, &progress, || {
+                has_warned = true;
+                self.compile(plan, say)
+            })?,
+        };
         if !has_warned {
             say(&built.about.warnings);
         }
-        let program = if built.has_program {
-            Some(self.hold(&plan.program)?)
+        let program = if built.has_program && !built.about.tests.is_empty() {
+            Some(self.hold(&program)?)
         } else {
             None
         };
@@ -240,15 +283,14 @@ impl<'a> Suites<'a> {
     /// Check every test of the suite, then generate code for the selected ones.
     fn compile(&self, plan: &SuitePlan, say: &dyn Fn(&str)) -> Result<Compiled<About>, BuildError> {
         let target = self.ws.target;
-        let mut sema = run_sema_checked(&plan.program.input, target, plan.graph)?;
+        let mut sema = run_sema_checked(&plan.input, target, plan.graph)?;
         let warnings = render_warnings(&sema, ColorMode::Plain);
         say(&warnings);
         if plan.is_integration {
             test_support::refuse_tests(&sema)?;
         }
         sema.package.filter_tests(self.name_filters);
-        let tests = sema.package.test_cases();
-        let tests: Vec<_> = tests.into_iter().map(TestCase::from).collect();
+        let tests = TestCase::of_program(sema.package.test_cases());
         let object = if tests.is_empty() {
             None
         } else {
@@ -268,8 +310,8 @@ impl<'a> Suites<'a> {
 
     /// Give this command its own name for the program. Another command can
     /// then build the suite again while the cases of this one still start.
-    fn hold(&self, program: &Plan) -> Result<PathBuf, BuildError> {
-        let held = self.folder.path().join(&program.name);
+    fn hold(&self, program: &Plan<'_>) -> Result<PathBuf, BuildError> {
+        let held = self.folder.path().join(program.name);
         // Some file systems have no such links.
         fs::hard_link(&program.output, &held)
             .or_else(|_| fs::copy(&program.output, &held).map(drop))

@@ -44,20 +44,24 @@ pub struct RunOptions {
     pub tries: Option<u64>,
 }
 
-/// What the runner has to know about a case. Its place in the list is its
-/// number in the program.
+/// What the runner has to know about a case.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestCase {
+    /// The program finds the case by its place among all that it has.
+    pub place: usize,
     pub name: String,
     pub options: TestOptions,
 }
 
-impl From<HirTestCase> for TestCase {
-    fn from(case: HirTestCase) -> Self {
-        Self {
+impl TestCase {
+    /// All cases of one program, from [`finch_sema::TypedPackage::test_cases`].
+    pub fn of_program(cases: Vec<HirTestCase>) -> Vec<Self> {
+        let case = |(place, case): (usize, HirTestCase)| Self {
+            place,
             name: case.name,
             options: case.options,
-        }
+        };
+        cases.into_iter().enumerate().map(case).collect()
     }
 }
 
@@ -92,7 +96,7 @@ pub struct CaseReport<'a> {
     pub failed_runs: usize,
 }
 
-/// Run `cases` and report them in their order, each as soon as all before it
+/// Run `cases`, which can be some of those in `program`, and report them in their order, each as soon as all before it
 /// have ended. The report is the same for any number of jobs.
 pub fn run_cases(
     program: &Path,
@@ -124,7 +128,7 @@ pub fn run_cases(
         let run = |index: usize, slots: &Slots| {
             let case = Case {
                 program,
-                index,
+                index: cases[index].place,
                 folder: folder.path(),
             };
             let limits = &cases[index].options;

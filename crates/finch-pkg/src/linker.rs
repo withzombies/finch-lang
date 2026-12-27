@@ -524,11 +524,11 @@ impl<'a> BuildSession<'a> {
         )?;
         let plan = Plan {
             // Packages of a workspace may share a binary name.
-            name: format!("{}--{}", pkg.name, bin.name),
+            name: &format!("{}--{}", pkg.name, bin.name),
             output: self.config.executable(self.ws, bin),
-            input: pkg_input,
-            bindings: rust_bindings,
-            source_key,
+            input: &pkg_input,
+            bindings: &rust_bindings,
+            source_key: &source_key,
         };
         let described = format!("{} v{} (bin `{}`)", pkg.name, pkg.version, bin.name);
         let lines = RefCell::new(Vec::new());
@@ -544,7 +544,7 @@ impl<'a> BuildSession<'a> {
             Progress::Packing(lines) => lines.into_iter().for_each(say),
         };
         let built = self.programs.build(&plan, &progress, || {
-            let sema = run_sema_reporting(&plan.input, self.ws.target, ImportGraph::Production)?;
+            let sema = run_sema_reporting(plan.input, self.ws.target, ImportGraph::Production)?;
             let program =
                 BackendProduct::Binary.lower(sema, self.ws.target, self.config.release)?;
             Ok(Compiled {

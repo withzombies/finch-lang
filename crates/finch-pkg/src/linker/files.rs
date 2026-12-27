@@ -3,7 +3,7 @@
 
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use finchc::DriverError;
 use finchc::driver::unique_name;
@@ -62,23 +62,40 @@ pub(super) fn read_record<T: DeserializeOwned>(path: &Path) -> Option<T> {
 /// result is dropped. The system lets go of it when a command ends in any way.
 /// Hold at most one at a time, so that two commands never wait for each other.
 pub(super) fn lock(deps_dir: &Path, name: &str) -> Result<File, BuildError> {
+    let (path, file) = open_lock(deps_dir, name)?;
+    if !is_locked(&path, file.try_lock())? {
+        eprintln!("     Waiting for another command that builds `{name}`");
+        file.lock().map_err(DriverError::io("lock", &path))?;
+    }
+    Ok(file)
+}
+
+/// Keep commands that build `name` away, or none if one of them is at work.
+/// Several commands can hold this at the same time.
+pub(super) fn lock_to_look(deps_dir: &Path, name: &str) -> Result<Option<File>, BuildError> {
+    let (path, file) = open_lock(deps_dir, name)?;
+    Ok(is_locked(&path, file.try_lock_shared())?.then_some(file))
+}
+
+fn open_lock(deps_dir: &Path, name: &str) -> Result<(PathBuf, File), BuildError> {
     let path = deps_dir.join(format!("{name}.lock"));
-    let failed = |action| DriverError::io(action, &path);
     fs::create_dir_all(deps_dir).map_err(DriverError::io("create deps directory", deps_dir))?;
     // The file stays. Without it, two commands could lock two files of this name.
     let mut options = File::options();
-    let file = options.create(true).truncate(false).write(true).open(&path);
-    let file = file.map_err(failed("open"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => {
-            eprintln!("     Waiting for another command that builds `{name}`");
-            file.lock().map_err(failed("lock"))?;
-            Ok(file)
-        }
+    let options = options.create(true).truncate(false).write(true);
+    let file = options
+        .open(&path)
+        .map_err(DriverError::io("open", &path))?;
+    Ok((path, file))
+}
+
+fn is_locked(path: &Path, tried: Result<(), TryLockError>) -> Result<bool, BuildError> {
+    match tried {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
         // Some network file systems have no locks.
-        Err(TryLockError::Error(error)) if error.kind() == ErrorKind::Unsupported => Ok(file),
-        Err(TryLockError::Error(error)) => Err(failed("lock")(error).into()),
+        Err(TryLockError::Error(error)) if error.kind() == ErrorKind::Unsupported => Ok(true),
+        Err(TryLockError::Error(error)) => Err(DriverError::io("lock", path)(error).into()),
     }
 }
 

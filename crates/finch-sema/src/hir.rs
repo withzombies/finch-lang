@@ -350,6 +350,11 @@ pub struct HirTestCase {
     pub options: TestOptions,
 }
 
+/// Whether the name of a test contains one of `patterns`, or there are none.
+pub fn is_selected(name: &str, patterns: &[String]) -> bool {
+    patterns.is_empty() || patterns.iter().any(|part| name.contains(part))
+}
+
 /// Complete semantic checking output for a package.
 #[derive(Debug, Clone)]
 pub struct TypedPackage {
@@ -423,19 +428,15 @@ impl TypedPackage {
         tests
     }
 
-    /// Keep the tests whose name contains one of `patterns`, or all of them if
-    /// there are none. This happens after checking rows and before emitting
+    /// Keep the tests that `patterns` [select](is_selected). This happens after checking rows and before emitting
     /// the harness.
     pub fn filter_tests(&mut self, patterns: &[String]) {
-        if patterns.is_empty() {
-            return;
-        }
         for f in self
             .modules
             .values_mut()
             .flat_map(|module| &mut module.functions)
         {
-            if f.is_test && !patterns.iter().any(|part| f.name.contains(part)) {
+            if f.is_test && !is_selected(&f.name, patterns) {
                 f.is_test = false;
             }
         }

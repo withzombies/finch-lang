@@ -397,8 +397,7 @@ fn build_filtered(
     let mut checked = check_loaded_project(&project, !args.no_cache, graph)?;
     report_warnings(&checked.sema, ColorMode::Plain);
     checked.sema.package.filter_tests(filters);
-    let test_cases = checked.sema.package.test_cases();
-    let test_cases = test_cases.into_iter().map(TestCase::from).collect();
+    let test_cases = TestCase::of_program(checked.sema.package.test_cases());
 
     // If the user explicitly passed `--runtime-lib <path>`, validate it immediately
     // after semantic checking so missing explicit runtime libraries surface a clean
