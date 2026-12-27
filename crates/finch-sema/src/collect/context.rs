@@ -12,7 +12,8 @@ use super::{
     TraitInfo, TypeAliasInfo, test_files,
 };
 use crate::hir::{
-    ExitEffectSummary, HirConformance, Implicit, ParamSummary, SemaMetrics, TypeFacts, Vis,
+    ExitEffectSummary, HirConformance, HirGenericParam, Implicit, ParamSummary, SemaMetrics,
+    TypeFacts, Vis,
 };
 use crate::ids::{CallableKey, DefId, DefIdGen, ModuleId, PackageId, TypeParamId, WellKnown};
 use crate::module_loader::ExternalUnselectedHint;
@@ -385,6 +386,20 @@ impl SemaContext {
         let module = def.and_then(|def| self.modules.get(&def.module_id));
         def.is_some_and(|def| def.name == "Draw")
             && module.is_some_and(|module| module.is_toolchain_source_of(ModuleId::STD_TESTING))
+    }
+
+    pub(crate) fn nominal_generics(&self, id: DefId) -> &[HirGenericParam] {
+        if let Some(record) = self.record(id) {
+            &record.generics
+        } else if let Some(e) = self.enums.get(&id) {
+            &e.generics
+        } else if let Some(o) = self.opaques.get(&id) {
+            &o.generics
+        } else if let Some(a) = self.type_aliases.get(&id) {
+            &a.generics
+        } else {
+            &[]
+        }
     }
 
     /// Human-readable name of a [`DefId`].

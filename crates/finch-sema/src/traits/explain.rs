@@ -1,16 +1,17 @@
 //! Says which small trait is missing, and why a type needs it.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use finch_diagnostics::{Diagnostic, Span};
 
-use super::{
-    conformances_overlap, match_conformance_head, satisfies_builtin_trait, satisfies_trait,
-};
+use super::coherence::conformances_overlap;
+use super::{match_conformance_head, satisfies_builtin_trait, satisfies_trait};
 use crate::assoc::WhereEnv;
 use crate::collect::{ImplInfo, SemaContext};
-use crate::hir::{HirConformance, HirWherePredicate};
+use crate::hir::{HirConformance, HirWherePredicate, bind_generics};
 use crate::ids::{DefId, WellKnown};
+use crate::isolation::{ReferenceSharing, class_sharing, mutable_field_reason};
 use crate::ty::Ty;
 
 /// The supertraits that `ty` does not implement. One that it does implement
@@ -267,4 +268,153 @@ fn joined(names: &[String]) -> String {
         }
         names => names.concat(),
     }
+}
+
+impl SemaContext {
+    /// Explain a failed `Send` bound. Point at the field that keeps the value
+    /// in one task and say what to change. The reason is a note unless the
+    /// headline of `diag` already ends with it.
+    pub(crate) fn explain_missing_send(
+        &self,
+        diag: Diagnostic,
+        ty: &Ty,
+        env: &WhereEnv,
+    ) -> Diagnostic {
+        let Some(part) = self.task_local_part(ty, env, &mut HashSet::new()) else {
+            return diag;
+        };
+        let diag = match part.span {
+            Some(span) => diag.with_secondary_label(span, "this field keeps it in one task"),
+            None => diag,
+        };
+        let diag = if diag.message.ends_with(&part.reason) {
+            diag
+        } else {
+            diag.with_note(part.reason)
+        };
+        diag.with_help(part.advice)
+    }
+
+    /// Why the declaration of a nominal type keeps it in one task, in the
+    /// words of its facts.
+    pub(crate) fn stated_task_local_reason(&self, ty: &Ty) -> Option<&String> {
+        let def = ty.nominal_def()?;
+        let facts = (self.type_facts.get(&def))
+            .or_else(|| self.opaques.get(&def).map(|opaque| &opaque.facts))?;
+        facts.non_send_reason.as_ref()
+    }
+
+    fn task_local_part(
+        &self,
+        ty: &Ty,
+        env: &WhereEnv,
+        visited: &mut HashSet<Ty>,
+    ) -> Option<TaskLocal> {
+        let ty = env.normalize(self, ty);
+        if satisfies_trait(self, &ty, WellKnown::Send.def_id(), env) || !visited.insert(ty.clone())
+        {
+            return None;
+        }
+        let cause = |reason: String, advice| {
+            Some(TaskLocal {
+                reason,
+                advice,
+                span: None,
+            })
+        };
+        let name = self.display_ty(&ty);
+        let (owner, fields, subst) = match &ty {
+            Ty::Fn { .. } => {
+                return cause(
+                    format!("`{name}` can capture values that it changes"),
+                    "write the type as `((Input) -> Output) & Send`",
+                );
+            }
+            Ty::Existential { .. } => {
+                return cause(
+                    format!("the value behind `{name}` may belong to one task"),
+                    "write the type as `any Trait & Send`",
+                );
+            }
+            Ty::Param { .. } | Ty::AssocProj { .. } => {
+                return cause(
+                    format!("nothing requires `{name}` to be `Send`"),
+                    "add the bound to the declaration, as in `<T: Send>`",
+                );
+            }
+            Ty::Class { def, args } => {
+                let class = self.classes.get(def)?;
+                match class_sharing(self, class) {
+                    ReferenceSharing::Mutable(field) => {
+                        let span = class
+                            .fields
+                            .iter()
+                            .find(|f| f.name == field)
+                            .map(|f| f.span);
+                        return Some(TaskLocal {
+                            reason: mutable_field_reason(&class.name, field),
+                            advice: "declare the field with `let`, keep shared state in an `actor` or a `Mutex`, or do this work in one task",
+                            span: span.filter(|span| !span.is_dummy()),
+                        });
+                    }
+                    ReferenceSharing::Cursor => {
+                        return cause(
+                            format!("class `{}` is a cursor and belongs to one task", class.name),
+                            "share the collection and open a new cursor in each task",
+                        );
+                    }
+                    ReferenceSharing::Isolated | ReferenceSharing::CheckFields => {}
+                }
+                (
+                    &class.name,
+                    &class.fields,
+                    bind_generics(&class.generics, args),
+                )
+            }
+            Ty::Struct { def, args } => {
+                let value = self.structs.get(def)?;
+                (
+                    &value.name,
+                    &value.fields,
+                    bind_generics(&value.generics, args),
+                )
+            }
+            Ty::Enum { def, args } => {
+                let choice = self.enums.get(def)?;
+                let subst = bind_generics(&choice.generics, args);
+                let mut payloads = choice.cases.iter().flat_map(|case| &case.payload);
+                return payloads.find_map(|payload| {
+                    self.task_local_part(&payload.substitute(&subst, None), env, visited)
+                });
+            }
+            _ => {
+                let mut found = None;
+                ty.all_parts(&ty, &mut |part, _| {
+                    found = self.task_local_part(part, env, visited);
+                    found.is_none()
+                });
+                // A library handle or a Rust type says itself why it stays.
+                return found.or_else(|| {
+                    let stated = self.stated_task_local_reason(&ty).cloned();
+                    cause(
+                        stated.unwrap_or_else(|| format!("`{name}` belongs to one task")),
+                        "use it in the task that made it",
+                    )
+                });
+            }
+        };
+        fields.iter().find_map(|field| {
+            let mut part =
+                self.task_local_part(&field.ty.substitute(&subst, None), env, visited)?;
+            part.reason = format!("field `{owner}.{}`: {}", field.name, part.reason);
+            Some(part)
+        })
+    }
+}
+
+/// The stored value that keeps its owner in one task.
+struct TaskLocal {
+    reason: String,
+    advice: &'static str,
+    span: Option<Span>,
 }
