@@ -46,12 +46,8 @@ const fn user(reason: u32) -> TrapCode {
 /// Traps that only Finch raises. Each carries its reason from
 /// [`finch_abi::traps`], so the trap table needs no second list.
 pub const TRAP_INVALID_CALL_STATUS: TrapCode = user(traps::CALL_STATUS);
-pub const TRAP_ASSERTION_FAILED: TrapCode = user(traps::ASSERTION);
 pub const TRAP_PRECONDITION_FAILED: TrapCode = user(traps::PRECONDITION);
 pub const TRAP_UNREACHABLE: TrapCode = user(traps::UNREACHABLE);
-pub const TRAP_CONSUMED: TrapCode = user(traps::CONSUMED);
-pub const TRAP_NIL: TrapCode = user(traps::NIL);
-pub const TRAP_CONVERSION: TrapCode = user(traps::CONVERSION);
 
 /// Maps a MIR [`TrapReason`] to a Cranelift [`TrapCode`]. Three reasons use
 /// the code that Cranelift's own checked instructions raise.

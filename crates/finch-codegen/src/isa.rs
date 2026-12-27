@@ -114,16 +114,6 @@ pub fn build_isa(
         .map_err(|e| CodegenError::IsaConfig(e.to_string()))
 }
 
-/// Constructs a Cranelift [`ObjectModule`] for `module_name` targeting `target`.
-pub fn build_object_module(
-    module_name: &str,
-    target: SupportedTarget,
-    opt_level: OptLevel,
-    keeps_frames: bool,
-) -> Result<ObjectModule, CodegenError> {
-    object_module(module_name, build_isa(target, opt_level, keeps_frames)?)
-}
-
 /// An empty object file for `isa`.
 pub(crate) fn object_module(
     module_name: &str,

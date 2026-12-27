@@ -17,13 +17,13 @@ pub(crate) mod code_module;
 mod debug;
 mod elements;
 pub(crate) mod emit;
-pub mod func;
+pub(crate) mod func;
 mod report;
 mod rust_bridge;
-pub mod rvalue;
+mod rvalue;
 mod stack;
-pub mod stmt;
-pub mod term;
+mod stmt;
+mod term;
 mod traps;
 mod workers;
 

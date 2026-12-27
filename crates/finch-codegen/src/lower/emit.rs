@@ -21,8 +21,8 @@ use crate::abi::known_runtime_signature;
 use crate::error::CodegenError;
 use crate::layout::{CLOSURE_ENV_OFFSET, PTR_CLIF_TYPE};
 
-/// Whether to keep the text of a function. A module dump has the descriptor
-/// hooks, Finch functions and entry points with their names.
+/// A module dump records the text of every function under its name: the
+/// descriptor hooks, Finch functions and entry points.
 pub(crate) enum ClifOutput<'a> {
     Skip,
     Named(&'a mut Vec<(String, String)>),

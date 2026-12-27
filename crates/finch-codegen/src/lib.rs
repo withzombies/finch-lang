@@ -5,33 +5,31 @@
 //! See `guide/src/getting-started.md#running-single-file-scripts-with-finchc`, historical design archive: `book/cranelift.md`, historical design archive: `book/mir.md`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`,
 //! and `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml` for design specifications.
 
-pub mod abi;
-pub mod descriptors;
+mod abi;
+mod descriptors;
 pub mod error;
-pub mod isa;
+mod isa;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;
-pub mod layout;
+mod layout;
 pub mod link;
-pub mod lower;
+mod lower;
 pub mod packed;
 
 pub use abi::{EntryMode, FuncAbi, FuncAbiMode, compute_func_abi};
-pub use descriptors::DescriptorTable;
 pub use error::{CodegenError, LinkError};
 pub use finch_abi::SupportedTarget;
-pub use isa::{
-    OptLevel, build_isa, build_object_module, default_call_conv, host_target, target_triple,
-};
+pub use isa::{OptLevel, build_isa, host_target, target_triple};
 pub use layout::{
     ClassLayout, EnumLayout, EnumVariantLayout, FieldLayout, LayoutCache, StorageRepr,
     StructLayout, TypeLayout,
 };
 pub use link::{LinkOptions, LinkedExecutable, link_executable, link_objects};
-pub use lower::{CodegenOptions, CompiledObject, ModuleCodegen};
+pub use lower::{CodegenOptions, CompiledObject};
 pub use packed::{packed_object, packed_symbols, packed_table};
 
 use finch_mir::{MirModule, VerifiedModule};
+use lower::ModuleCodegen;
 
 /// Compiles the immutable result of HIR lowering. Verification already ran
 /// after the final MIR pass, so lowering can start immediately.

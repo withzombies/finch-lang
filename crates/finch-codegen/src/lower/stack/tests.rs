@@ -8,7 +8,7 @@ use crate::lower::code_module::CodeModule;
 use crate::{OptLevel, SupportedTarget};
 use cranelift_codegen::ir::{AbiParam, InstBuilder, StackSlotData, StackSlotKind};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{Linkage, Module};
+use cranelift_module::Module;
 
 fn targets() -> Vec<SupportedTarget> {
     #[cfg(feature = "cross-compile")]

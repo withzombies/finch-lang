@@ -64,7 +64,6 @@ pub enum ResolvedPlace {
         size: usize,
         align: usize,
         scalar_ty: Option<types::Type>,
-        is_weak: bool,
     },
     /// Bounds-checked `Array<T>` element access (`arr_handle`, `index_val`, `elem_layout`, `owner`).
     ArrayElem {
@@ -651,7 +650,6 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                     size,
                     align,
                     scalar_ty: None,
-                    is_weak,
                 },
             };
             return Ok((resolved, ty));
@@ -776,7 +774,6 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
             size,
             align,
             scalar_ty,
-            is_weak,
         };
         Ok((resolved, ty))
     }
