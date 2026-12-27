@@ -12,7 +12,9 @@ use finch_sema::{
 use finch_syntax::ast::{self, DeclKind, Ident, TypeExpr, TypeKind};
 use finch_syntax::lexer::token::TokenKind;
 
-use crate::analysis::goto::{SymbolTarget, declaration_span, find_local_decl_in_package};
+use crate::analysis::goto::{
+    SymbolTarget, declaration_span, find_local_decl_in_package, names_its_case,
+};
 use crate::analysis::{
     in_test_body, resolve_call_target_def, resolve_module_qualifier, resolve_qualified_def,
     resolve_visible_type,
@@ -150,7 +152,7 @@ impl Visitor<'_> for Uses<'_> {
                     ..
                 },
                 SymbolTarget::EnumCase { enum_def, tag, .. },
-            ) if (def, case) == (enum_def, tag) => {
+            ) if (def, case) == (enum_def, tag) && names_its_case(self.snap, pattern) => {
                 self.member(pattern.span, DocumentHighlightKind::Read);
             }
             _ => {}

@@ -10,7 +10,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{HirEnumCase, HirMatchArm, HirPatLiteral, HirPattern, HirPatternKind};
-use crate::ids::{DefId, WellKnown};
+use crate::ids::DefId;
 use crate::ty::Ty;
 
 /// Constructor in the Maranget pattern space.
@@ -258,11 +258,6 @@ fn lower_pat(p: &HirPattern, ty: &Ty, ctx: Space<'_>) -> Result<Pat, NotLowered>
                 // even though the sign bit remains observable on the value.
                 HirPatLiteral::FloatBits(bits) if f64::from_bits(*bits) == 0.0 => {
                     Ctor::Literal(HirPatLiteral::FloatBits(0))
-                }
-                HirPatLiteral::Nil => {
-                    let def = WellKnown::Optional.def_id();
-                    let none = ctx.ctx.enums.get(&def).and_then(|e| e.cases.first());
-                    enum_ctor(def, none.ok_or(NotLowered::Unknown)?)
                 }
                 other => Ctor::Literal(other.clone()),
             };
@@ -608,7 +603,6 @@ fn render_witness(pat: &Pat) -> String {
             HirPatLiteral::Int(v) => v.to_string(),
             HirPatLiteral::Bool(b) => b.to_string(),
             HirPatLiteral::String(s) => format!("{s:?}"),
-            HirPatLiteral::Nil => "nil".to_string(),
             HirPatLiteral::FloatBits(b) => format!("{}", f64::from_bits(*b)),
         },
         Pat::Or(alts) => alts

@@ -10,7 +10,7 @@ use finch_sema::{HirExpr, HirExprKind, HirPattern, HirPatternKind, LocalId as Se
 use crate::ir::{BinaryOp, BlockId, MirConst, MirType, Operand, Place};
 
 use super::fn_lower::FnLowerer;
-use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
+use super::types::OPT_SOME_TAG;
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Binds the pattern of a `let`, `var` or `for` to `place`. Sema has
@@ -59,7 +59,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b.goto(on_match, span);
             }
             HirPatternKind::Literal(lit) => {
-                self.test_literal_pattern(lit, &pattern.ty, place, on_match, on_fail, span);
+                self.test_literal_pattern(lit, place, on_match, on_fail, span);
             }
             HirPatternKind::Tuple(sub_pats) => {
                 let parts = sub_pats.iter().enumerate();
@@ -126,7 +126,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     pub(super) fn test_literal_pattern(
         &mut self,
         lit: &HirPatLiteral,
-        pat_ty: &Ty,
         place: Place,
         on_match: BlockId,
         on_fail: BlockId,
@@ -167,11 +166,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 );
                 self.b
                     .branch(Operand::move_local(eq), on_match, on_fail, span);
-            }
-            HirPatLiteral::Nil => {
-                let _ = pat_ty;
-                self.b
-                    .switch_on_tag(place, OPT_NONE_TAG, on_match, on_fail, span);
             }
         }
     }

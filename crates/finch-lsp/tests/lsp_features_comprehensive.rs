@@ -4298,3 +4298,41 @@ func main() {
     let record = h.definition(&uri, argument).expect("definition of Trip");
     assert_eq!(record.range.start, find_pos(src, "Trip {"));
 }
+
+/// A `nil` pattern selects `.none` without naming it, so it is not listed
+/// among the references to the case and leads to no declaration.
+#[test]
+fn a_nil_pattern_is_not_a_reference_to_the_none_case() {
+    let src = r#"func named(_ value: Int?) -> String {
+    match value {
+        case .none => "nothing"
+        case .some(_) => "something"
+    }
+}
+
+func plain(_ value: Int?) -> String {
+    match value {
+        case nil => "nothing"
+        case .some(_) => "something"
+    }
+}
+
+func main() {
+    print(named(.some(1)))
+    print(plain(nil))
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let none = find_pos(src, "none =>");
+    let nil = find_pos(src, "nil =>");
+    let starts: Vec<Position> = h
+        .references(&uri, none, true)
+        .iter()
+        .filter(|at| at.uri == uri)
+        .map(|at| at.range.start)
+        .collect();
+    assert_eq!(starts, [none]);
+    assert!(h.definition(&uri, nil).is_none());
+    assert_eq!(h.references(&uri, nil, true), []);
+}

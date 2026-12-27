@@ -137,18 +137,37 @@ impl FnChecker<'_> {
                     }
                     PatLiteral::Bool(b) => (HirPatLiteral::Bool(*b), Ty::Bool),
                     PatLiteral::String(s) => (HirPatLiteral::String(s.clone()), Ty::String),
+                    // `nil` is the `.none` of an optional under its other name.
                     PatLiteral::Nil => {
-                        if !matches!(norm_ty, Ty::Optional(_) | Ty::Error) {
-                            self.bag.emit(
-                                Diagnostic::error(format!(
-                                    "`nil` pattern requires an optional type, found `{}`",
-                                    self.ctx.display_ty(&norm_ty)
-                                ))
-                                .with_code("E0343")
-                                .with_primary_label(pat.span, "not an optional type"),
-                            );
-                        }
-                        (HirPatLiteral::Nil, norm_ty.clone())
+                        let none = matches!(norm_ty, Ty::Optional(_))
+                            .then(|| self.resolve_enum_case(&norm_ty, "none"))
+                            .flatten();
+                        let kind = match none {
+                            Some((enum_def, tag, _)) => HirPatternKind::EnumCase {
+                                enum_def,
+                                tag,
+                                case_name: "none".to_string(),
+                                args: Vec::new(),
+                            },
+                            None => {
+                                if !norm_ty.is_error() {
+                                    self.bag.emit(
+                                        Diagnostic::error(format!(
+                                            "`nil` pattern requires an optional type, found `{}`",
+                                            self.ctx.display_ty(&norm_ty)
+                                        ))
+                                        .with_code("E0343")
+                                        .with_primary_label(pat.span, "not an optional type"),
+                                    );
+                                }
+                                HirPatternKind::Error
+                            }
+                        };
+                        return HirPattern {
+                            kind,
+                            ty: norm_ty,
+                            span: pat.span,
+                        };
                     }
                 };
                 if !norm_ty.is_error() && lit_ty != norm_ty {

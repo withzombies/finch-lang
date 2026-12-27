@@ -1071,7 +1071,6 @@ pub enum HirPatLiteral {
     FloatBits(u64),
     Bool(bool),
     String(String),
-    Nil,
 }
 
 /// Pattern kinds in HIR.

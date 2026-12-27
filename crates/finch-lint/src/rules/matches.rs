@@ -3,7 +3,6 @@
 //! `??`, `mapError { _ in ... }?`, `.isOk()`, `.isErr()`, `!= nil`, `== nil`).
 
 use finch_diagnostics::Span;
-use finch_sema::hir::HirPatLiteral;
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
     CallTarget, HirExpr, HirExprKind, HirMatchArm, HirPattern, HirPatternKind, HirStmt,
@@ -48,7 +47,6 @@ enum PayloadPat {
 /// The subject has passed the type check, so the tag belongs to its type.
 fn case_of(pat: &HirPattern) -> Option<(u32, Option<PayloadPat>)> {
     let (tag, args) = match &pat.kind {
-        HirPatternKind::Literal(HirPatLiteral::Nil) => return Some((OPTIONAL_NONE, None)),
         HirPatternKind::EnumCase { tag, args, .. } => (*tag, args.as_slice()),
         _ => return None,
     };

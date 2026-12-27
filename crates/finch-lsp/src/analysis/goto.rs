@@ -8,8 +8,8 @@ use finch_sema::collect::DefKind;
 use finch_sema::hir::HirAssignTarget;
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
-    CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirPatternKind, HirStmt,
-    HirStmtKind, LocalId, ModuleId,
+    CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirPattern, HirPatternKind,
+    HirStmt, HirStmtKind, LocalId, ModuleId,
 };
 use finch_syntax::ast::visit::Visitor as _;
 use finch_syntax::ast::{DeclKind, Ident, NamedItem, NamedItemKind};
@@ -58,6 +58,12 @@ pub fn resolve_symbol_at_position(
     let file = snap.source_map.get(file_id)?;
     let offset = utf16_to_byte_pos(file, pos);
     resolve_symbol_at(snap, file_id, offset)
+}
+
+/// A `nil` pattern is the `.none` case under another name. It is not a
+/// place where the case is named, so it is no reference to it.
+pub(super) fn names_its_case(snap: &AnalysisSnapshot, pattern: &HirPattern) -> bool {
+    snap.source_map.snippet(pattern.span) != Some("nil")
 }
 
 /// Resolves the semantic symbol located at `(file_id, offset)`.
@@ -118,7 +124,7 @@ pub fn resolve_symbol_at(
                     tag,
                     case_name,
                     ..
-                } => {
+                } if names_its_case(snap, pat) => {
                     return Some((
                         SymbolTarget::EnumCase {
                             enum_def: *enum_def,

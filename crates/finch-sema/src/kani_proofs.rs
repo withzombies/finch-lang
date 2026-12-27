@@ -1700,7 +1700,12 @@ pub fn smoke_exhaustiveness_optional_requires_some_and_nil() {
     }
     if cover_nil {
         arms.push(make_arm(
-            HirPatternKind::Literal(HirPatLiteral::Nil),
+            HirPatternKind::EnumCase {
+                enum_def: WellKnown::Optional.def_id(),
+                tag: 0,
+                case_name: "none".to_string(),
+                args: Vec::new(),
+            },
             opt_ty.clone(),
             false,
         ));

@@ -196,7 +196,6 @@ impl FnLowerer<'_, '_> {
                     let next = self.b.new_block();
                     self.test_literal_pattern(
                         &HirPatLiteral::String(case.name.clone()),
-                        &Ty::String,
                         Place::local(tag),
                         selected,
                         next,

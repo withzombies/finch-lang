@@ -434,3 +434,63 @@ impl Light {
         "{LIGHT}func main() {{\n    let a: Light = .red\n    let b: Light = .dim(1)\n}}\n"
     ));
 }
+
+/// `nil` in a pattern is the `.none` case, so both spellings cover the same
+/// values. Where the subject is no optional, the one error is at `nil`.
+#[test]
+fn a_nil_pattern_is_the_none_case() {
+    accepts(
+        r#"
+func size(_ value: Int?) -> Int {
+    match value {
+        case nil => 0
+        case .some(n) => n
+    }
+}
+func both(_ pair: (Int?, Bool)) -> Int {
+    match pair {
+        case (nil, true) => 0
+        case (.none, false) => 1
+        case (.some(n), _) => n
+    }
+}
+func nested(_ value: Int??) -> Int {
+    match value {
+        case nil => 0
+        case .some(nil) => 1
+        case .some(.some(n)) => n
+    }
+}
+"#,
+    );
+    // The missing case is named as for `.none`.
+    let source = r#"
+func size(_ value: Int?) -> Int {
+    match value {
+        case nil => 0
+    }
+}
+"#;
+    let found = reports(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "E0311", "{found:?}");
+    assert!(found[0].1.contains("`.some(_)`"), "{found:?}");
+
+    let source = r#"
+func size(_ value: Int) -> Int {
+    match value {
+        case nil => 0
+        case _ => value
+    }
+}
+"#;
+    assert_eq!(
+        reports(source),
+        [(
+            "E0343".to_string(),
+            "`nil` pattern requires an optional type, found `Int`".to_string(),
+            "nil".to_string(),
+            Vec::new()
+        )]
+    );
+}

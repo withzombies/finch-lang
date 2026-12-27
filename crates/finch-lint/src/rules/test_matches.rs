@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use finch_diagnostics::{BytePos, DiagnosticBag, Span};
-use finch_sema::hir::{HirAssignTarget, HirCondition, HirMatchArm, HirPatLiteral};
+use finch_sema::hir::{HirAssignTarget, HirCondition, HirMatchArm};
 use finch_sema::updates::Declarations;
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
@@ -106,7 +106,6 @@ fn good_arm(arm: &HirMatchArm) -> Option<Good<'_>> {
 fn fails(arm: &HirMatchArm, is_last: bool) -> bool {
     let takes_rest = match &arm.pattern.kind {
         Pattern::Wildcard => is_last,
-        Pattern::Literal(HirPatLiteral::Nil) => true,
         Pattern::EnumCase {
             enum_def,
             case_name,
