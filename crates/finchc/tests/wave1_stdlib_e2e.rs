@@ -3,66 +3,18 @@
 //! End-to-end native tests for the Wave 1 pure-Finch standard library modules
 //! (`encoding`, `bytes`, `mem`, `iter`, `bignum`, `toml`, `asn1`, `log`, `trace`).
 //!
-//! Verifies that:
-//! 1. every module's embedded `@Test` suite compiles and passes natively through
-//!    `finchc test stdlib/<mod>/<mod>.finch`, with at least 20 tests per module;
-//! 2. a standalone user program in a fresh temporary directory (no `finch.toml`,
-//!    no copied `stdlib/`) can `import` all nine modules plus `json` and execute
-//!    one representative call from each.
+//! `stdlib_native_exec` runs the `@Test` suites of all modules. Here a
+//! standalone user program in a fresh temporary directory (no `finch.toml`, no
+//! copied `stdlib/`) can `import` all nine modules plus `json` and execute one
+//! representative call from each.
 
 use std::fs;
 use std::process::Command;
 
 use tempfile::TempDir;
 
-const WAVE1_PURE_MODULES: [&str; 9] = [
-    "encoding", "bytes", "mem", "iter", "bignum", "toml", "asn1", "log", "trace",
-];
-
 pub mod common;
-use common::{passed_count, runtime_lib, workspace_root};
-
-#[test]
-fn wave1_pure_stdlib_suites_pass_natively() {
-    let rt_lib = runtime_lib();
-    let root = workspace_root();
-    let mut total = 0usize;
-    for module in WAVE1_PURE_MODULES {
-        let file = root
-            .join("stdlib")
-            .join(module)
-            .join(format!("{module}.finch"));
-        assert!(file.is_file(), "missing {}", file.display());
-        let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
-            .args([
-                "test",
-                file.to_str().unwrap(),
-                "--runtime-lib",
-                rt_lib.to_str().unwrap(),
-                "--no-cache",
-            ])
-            .current_dir(&root)
-            .output()
-            .expect("run finchc test");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success(),
-            "`finchc test {}` failed ({:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
-            file.display(),
-            out.status
-        );
-        let passed = passed_count(&stdout).unwrap_or_else(|| {
-            panic!("no `tests passed:` summary for {module}:\nstdout:\n{stdout}\nstderr:\n{stderr}")
-        });
-        assert!(
-            passed >= 20,
-            "expected at least 20 passing @Tests in stdlib/{module}, got {passed}"
-        );
-        total += passed;
-    }
-    assert!(total >= 200, "expected >= 200 Wave 1 @Tests, got {total}");
-}
+use common::runtime_lib;
 
 const USER_PROGRAM: &str = r#"import encoding
 import bytes

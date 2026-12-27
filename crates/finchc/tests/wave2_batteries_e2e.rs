@@ -6,11 +6,9 @@
 //! `mysql`, `redis`, `process`, plus Wave 2-upgraded `bytes`, `bignum`, `mem`,
 //! and `core/math`).
 //!
-//! Verifies that:
-//! 1. Every Wave 2 and upgraded stdlib module's native `@Test` suite compiles,
-//!    MIR-verifies, links against `libfinch_rt.a`, and passes 100% natively;
-//! 2. A single standalone user binary compiled outside the workspace imports the
-//!    entire batteries-included stdlib and executes a live end-to-end showcase:
+//! `stdlib_native_exec` runs the `@Test` suites of all modules. Here a single
+//! standalone user binary compiled outside the workspace imports the entire
+//! batteries-included stdlib and executes a live end-to-end showcase:
 //!    - Real TLS 1.3 loopback connection (`tls`) with ALPN `"h2"`,
 //!    - Generic `Repository<DB: sql.SqlExecutor>` executing identically across
 //!      `sqlite.SqlitePool` (real `libsqlite3`), `postgres.PostgresPool` (over a
@@ -29,74 +27,8 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-const WAVE2_STDLIB_FILES: &[(&str, usize)] = &[
-    ("stdlib/datetime/datetime.finch", 25),
-    ("stdlib/fs/fs.finch", 20),
-    ("stdlib/tempfile/tempfile.finch", 15),
-    ("stdlib/watch/watch.finch", 15),
-    ("stdlib/hash/hash.finch", 20),
-    ("stdlib/crypto/crypto.finch", 20),
-    ("stdlib/compress/compress.finch", 15),
-    ("stdlib/regex/regex.finch", 20),
-    ("stdlib/io/transport.finch", 20),
-    ("stdlib/tls/tls.finch", 12),
-    ("stdlib/http/http.finch", 28),
-    ("stdlib/sql/sql.finch", 20),
-    ("stdlib/sqlite/sqlite.finch", 18),
-    ("stdlib/postgres/postgres.finch", 16),
-    ("stdlib/mysql/mysql.finch", 16),
-    ("stdlib/redis/redis.finch", 20),
-    ("stdlib/process/process.finch", 22),
-    ("stdlib/bytes/bytes.finch", 22),
-    ("stdlib/bignum/bignum.finch", 25),
-    ("stdlib/mem/mem.finch", 22),
-    ("stdlib/core/math.finch", 15),
-];
-
 pub mod common;
-use common::{passed_count, runtime_lib, workspace_root};
-
-#[test]
-fn wave2_all_stdlib_suites_pass_natively() {
-    let rt_lib = runtime_lib();
-    let root = workspace_root();
-    let mut total = 0usize;
-
-    for &(rel_path, min_tests) in WAVE2_STDLIB_FILES {
-        let file = root.join(rel_path);
-        assert!(file.is_file(), "missing {}", file.display());
-        let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
-            .args([
-                "test",
-                file.to_str().unwrap(),
-                "--runtime-lib",
-                rt_lib.to_str().unwrap(),
-                "--no-cache",
-            ])
-            .current_dir(&root)
-            .output()
-            .expect("run finchc test");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success(),
-            "`finchc test {rel_path}` failed ({:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
-            out.status
-        );
-        let passed = passed_count(&stdout).unwrap_or_else(|| {
-            panic!(
-                "no `tests passed:` summary for {rel_path}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-            )
-        });
-        assert!(
-            passed >= min_tests,
-            "expected at least {min_tests} passing @Tests in {rel_path}, got {passed}"
-        );
-        total += passed;
-    }
-
-    assert!(total >= 450, "expected >= 450 Wave 2 @Tests, got {total}");
-}
+use common::runtime_lib;
 
 const SHOWCASE_PROGRAM: &str = r#"import io
 import tasks
