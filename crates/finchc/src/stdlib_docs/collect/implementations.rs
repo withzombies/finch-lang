@@ -2,7 +2,7 @@
 //! concrete implementations, or start with a type and discover the methods
 //! that come from its traits.
 
-use super::{Catalog, Kind, Modules, source_item};
+use super::{Catalog, Kind, Modules, native, source_item};
 use crate::stdlib_docs::Link;
 use finch_sema::{
     HirConformance, Ty, WellKnown,
@@ -22,19 +22,7 @@ impl Catalog<'_> {
                 .is_pub()
                 .then(|| (self.module(decl), decl.name.as_str()));
         }
-        Some((
-            "prelude",
-            match ty {
-                Ty::Array(_) => "Array",
-                Ty::Dict(..) => "Dictionary",
-                Ty::Set(_) => "Set",
-                Ty::Int(n) => n.as_str(),
-                Ty::Bool => "Bool",
-                Ty::Float64 => "Float64",
-                Ty::String => "String",
-                _ => return None,
-            },
-        ))
+        Some(("prelude", native::page_name(ty)?))
     }
 
     /// The compiler describes its own enums and ranges, so no `impl` records these.

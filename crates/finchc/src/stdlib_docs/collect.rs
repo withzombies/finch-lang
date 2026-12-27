@@ -150,9 +150,9 @@ impl Catalog<'_> {
             }
         }
         if let Some(prelude) = modules.get_mut("prelude") {
-            native::primitives(self.ctx, prelude);
+            native::primitives(self.ctx, prelude)?;
         }
-        Ok(())
+        native::initializers(modules)
     }
 
     fn fields_and_cases(&self, def: &DefInfo, item: &mut Item) {
@@ -253,16 +253,9 @@ impl Catalog<'_> {
                 _ => continue,
             };
             let Some(sig) = self.ctx.funcs.get(&def.id) else {
-                // The callable tasks.Pool constructor is a type alias in the import scope.
-                if def.name == "Pool"
-                    && let Some(pool) = modules.get_mut("tasks").and_then(|m| m.owner("Pool"))
-                {
-                    pool.members.push(Item::new(
-                        Kind::Initializer,
-                        "init",
-                        "tasks.Pool(limit: Int)".into(),
-                        "Create a quota to reuse across `tasks.withPool` calls.".into(),
-                    ));
+                // A constructor the checker handles itself, such as `tasks.Pool`,
+                // is a function named after its type and has no signature.
+                if native::has_initializer(self.module(def), &def.name) {
                     continue;
                 }
                 return Err(format!("no signature for {}", def.name));
@@ -320,7 +313,7 @@ impl Catalog<'_> {
             };
             item.selector = Some(sig.callable_key.selector_string());
             if let Some(name) = owner {
-                let name = if name == "Dict" { "Dictionary" } else { name };
+                let name = native::bucket_page(name);
                 let ty = module
                     .owner(name)
                     .ok_or_else(|| format!("missing type {module_name}.{name} for {}", def.name))?;

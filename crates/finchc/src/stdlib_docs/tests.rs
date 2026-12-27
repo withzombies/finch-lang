@@ -29,6 +29,29 @@ fn only_complete_runnable_header_examples_pass() {
     assert_eq!(sample.code, "func main() {\n    print(1)\n}\n");
 }
 
+/// A constructor row whose type has moved must stop the build, as a missing
+/// explanation does, instead of leaving the page without its initializer.
+#[test]
+fn an_initializer_row_without_its_type_is_an_error() {
+    let mut modules = BTreeMap::from([("prelude".to_owned(), Module::default())]);
+    assert_eq!(
+        native::initializers(&mut modules).unwrap_err(),
+        "missing type prelude.Set for its initializer"
+    );
+    let modules = collect::load(SupportedTarget::MacOsArm64).unwrap();
+    for (module, owner, sig) in [
+        ("prelude", "Set", "Set<Element>()"),
+        ("tasks", "Pool", "tasks.Pool(limit: Int)"),
+    ] {
+        let found = modules[module].items[owner]
+            .iter()
+            .flat_map(|item| &item.members)
+            .filter(|m| m.kind == Kind::Initializer && m.signature == sig)
+            .count();
+        assert_eq!(found, 1, "{module}.{owner}");
+    }
+}
+
 #[test]
 fn source_signatures_keep_strings_and_hide_bodies() {
     let mut map = finch_sema::SourceMap::new();
