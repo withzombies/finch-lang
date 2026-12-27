@@ -100,7 +100,7 @@ define_lints! {
     L0031, "operator-not-arithmetic", false,
         "The method behind an arithmetic operator joins its sides, ignores one or always stops.";
     L0032, "guard-that-fails-a-test", true,
-        "Use `#require` instead of a guard that only fails the test.";
+        "Use `#require` instead of a guard or an arm that only fails the test.";
     L0033, "collection-read-after-change", false,
         "A collection is changed while its old value is needed later, which copies it.";
 }

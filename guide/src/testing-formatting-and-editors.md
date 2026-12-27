@@ -108,7 +108,20 @@ their message. An older test may unwrap with a guard that only fails:
 +    let row = #require(rows.first())
 ```
 
-`finch lint` reports that as `L0032`, and `finch lint --fix` makes this change.
+An older test may also have a `match` with an arm that only fails:
+
+```text
+-    match rows.first() {
+-        case let .some(row) => #expect(row.name == "Wren")
+-        case nil => #expect(false)
+-    }
++    let row = #require(rows.first())
++    #expect(row.name == "Wren")
+```
+
+`finch lint` reports both as `L0032`, and `finch lint --fix` makes these changes. It
+only reports a `match` if `row` would then hide another name that the code after it
+uses, or if that code would run while a file or an object of the arm is still open.
 
 ### Skip a test that cannot run here
 
@@ -434,17 +447,10 @@ import time
 @Test
 func durationRoundTrip() {
     let original = Duration.milliseconds(4500)
-    match json.encode(original) {
-        case let .ok(text) => {
-            #expect(text == "{\"millis\":4500}")
-            let decoded: Result<Duration, JsonError> = json.decode(text)
-            match decoded {
-                case let .ok(back) => #expect(back == original)
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let text = #require(json.encode(original))
+    #expect(text == "{\"millis\":4500}")
+    let decoded: Result<Duration, JsonError> = json.decode(text)
+    #expect(decoded == .ok(original))
 }
 ```
 
@@ -782,7 +788,7 @@ Run `finch test` after editing.
 | `L0029` | `collection-copied-in-loop` | An update in a loop copies the whole collection on every iteration. |
 | `L0030` | `collection-copied-through-variable` | A collection is changed in a variable while its old place still holds it. |
 | `L0031` | `operator-not-arithmetic` | The method behind `+`, `-`, `*`, `/` or `%` joins what both sides hold in a type with more signs than `+`, never reads its other side or always stops the program. See [arithmetic operators](traits-and-generics.md#arithmetic-operators). |
-| `L0032` | `guard-that-fails-a-test` | A `guard` whose `else` only has `#expect(false)` and leaves. [`#require`](#a-step-that-has-to-work) says what was missing. |
+| `L0032` | `guard-that-fails-a-test` | A `guard` whose `else` only has `#expect(false)` and leaves, or a `match` with such an arm. [`#require`](#a-step-that-has-to-work) says what was missing. |
 | `L0033` | `collection-read-after-change` | A collection is changed while its old value is needed later, which [copies it](strings-and-collections.md#updating-a-collection-in-place). Checked in loops and in methods that return their own type. |
 
 ### Adding a missing `.some`

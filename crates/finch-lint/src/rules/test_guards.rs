@@ -42,19 +42,16 @@ pub(crate) fn check(stmt: &HirStmt, ctx: &mut LintContext<'_>) {
 }
 
 /// `#expect(false)`, and then nothing but the way out.
-fn only_fails(body: &HirBlock) -> bool {
+pub(super) fn only_fails(body: &HirBlock) -> bool {
     let tail = body.tail_expr.as_deref();
     let [first, rest @ ..] = body.stmts.as_slice() else {
         return false;
     };
-    let fails = matches!(
-        &first.kind,
-        Stmt::Expr(HirExpr {
-            kind: Expr::Check { kind: CheckKind::Expect, expr, .. },
-            ..
-        }) if matches!(expr.kind, Expr::BoolLit(false))
-    );
-    fails
+    // `return #expect(false)`
+    if let Stmt::Return(Some(value)) = &first.kind {
+        return rest.is_empty() && tail.is_none() && is_failure(value);
+    }
+    matches!(&first.kind, Stmt::Expr(first) if is_failure(first))
         && tail.is_none()
         && match rest {
             [last] => match &last.kind {
@@ -64,6 +61,15 @@ fn only_fails(body: &HirBlock) -> bool {
             },
             _ => false,
         }
+}
+
+/// `#expect(false)`.
+pub(super) fn is_failure(check: &HirExpr) -> bool {
+    matches!(
+        &check.kind,
+        Expr::Check { kind: CheckKind::Expect, expr, .. }
+            if matches!(expr.kind, Expr::BoolLit(false))
+    )
 }
 
 /// The value of a `return` that nobody misses when the test ends here.
@@ -118,7 +124,7 @@ fn parts(condition: &HirCondition, guard: Span) -> Option<(Option<Span>, &HirExp
     }
 }
 
-fn always_matches(pattern: &HirPattern) -> bool {
+pub(super) fn always_matches(pattern: &HirPattern) -> bool {
     match &pattern.kind {
         HirPatternKind::Wildcard | HirPatternKind::Binding(_) => true,
         HirPatternKind::Tuple(parts) => parts.iter().all(always_matches),

@@ -51,6 +51,30 @@ impl LintFix {
             replacement,
         })
     }
+
+    /// An edit of `span` that keeps the source of `kept`, with its comments.
+    pub(crate) fn around(
+        map: &SourceMap,
+        code: LintCode,
+        span: Span,
+        kept: Span,
+        replacement: String,
+    ) -> Option<Self> {
+        for edge in [
+            Span::new(span.file, span.start, kept.start),
+            Span::new(span.file, kept.end, span.end),
+        ] {
+            if has_comment(edge, map.snippet(edge)?) {
+                return None;
+            }
+        }
+        code.fixable().then_some(Self {
+            code,
+            primary: span,
+            span,
+            replacement,
+        })
+    }
 }
 
 // Comments live in the gaps between tokens. Slashes inside a URL or a

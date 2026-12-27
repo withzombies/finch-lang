@@ -17,6 +17,7 @@ pub(crate) mod recursion;
 pub(crate) mod signatures;
 pub(crate) mod statements;
 pub(crate) mod test_guards;
+mod test_matches;
 pub(crate) mod tuples;
 mod values;
 pub(crate) mod variable_copies;
@@ -161,6 +162,20 @@ impl<'a> LintContext<'a> {
         }
     }
 
+    /// Like [`Self::fix`], for an edit that keeps the source of `kept` word for
+    /// word, so that comments in there do not prevent it.
+    pub(crate) fn fix_around(
+        &mut self,
+        code: LintCode,
+        span: Span,
+        kept: Span,
+        text: impl Into<String>,
+    ) {
+        if let Some(fix) = LintFix::around(self.source_map, code, span, kept, text.into()) {
+            self.fixes.push(fix);
+        }
+    }
+
     /// Returns a trimmed source snippet for `span`, or `fallback` if unavailable.
     pub fn snippet_or<'b>(&'b self, span: Span, fallback: &'b str) -> &'b str {
         self.source_map
@@ -225,12 +240,13 @@ pub(crate) fn run_hir_body_passes(
     let check_l30 = ctx.config.is_enabled(LintCode::L0030);
     let perf = perf_and_concurrency::PerfTables::new(modules, exit_summaries, ctx.config);
     let check_l29 = ctx.config.is_enabled(LintCode::L0029);
+    let check_l32 = ctx.config.is_enabled(LintCode::L0032);
     let check_l33 = ctx.config.is_enabled(LintCode::L0033);
-    let copies =
-        (check_l29 || check_l33).then(|| collection_copies::Program::new(modules, conformances));
+    let program = (check_l29 || check_l32 || check_l33)
+        .then(|| collection_copies::Program::new(modules, conformances));
 
     ctx.for_each_body(modules, |func, body, ctx| {
-        if check_l33 && let Some(program) = &copies {
+        if check_l33 && let Some(program) = &program {
             later_reads::check_body(program, func, body, ctx);
         }
         let mut mutability = check_l1.then(|| mutability::MutabilityCollector::new(&func.locals));
@@ -253,7 +269,8 @@ pub(crate) fn run_hir_body_passes(
                 check_variable_copies: check_l30,
                 status: status.as_mut(),
                 perf: perf.as_ref(),
-                copies: copies.as_ref().filter(|_| check_l29),
+                copies: program.as_ref().filter(|_| check_l29),
+                test_matches: program.as_ref().filter(|_| check_l32),
                 par_inits: &mut par_inits,
                 loop_depth: 0,
                 closure_depth: 0,
@@ -288,6 +305,7 @@ struct FusedBodyVisitor<'a, 's, 'r> {
     status: Option<&'a mut boolean_status::Returns<'r>>,
     perf: Option<&'a perf_and_concurrency::PerfTables>,
     copies: Option<&'a collection_copies::Program<'r>>,
+    test_matches: Option<&'a collection_copies::Program<'r>>,
     par_inits: &'a mut HashSet<*const HirExpr>,
     loop_depth: usize,
     closure_depth: usize,
@@ -298,6 +316,9 @@ struct FusedBodyVisitor<'a, 's, 'r> {
 impl HirVisitor<'_> for FusedBodyVisitor<'_, '_, '_> {
     fn enter_block(&mut self, block: &HirBlock) {
         self.swaps.on_enter_block(block, self.ctx);
+        if let Some(program) = self.test_matches {
+            test_matches::check(block, program, self.ctx);
+        }
         if self.check_single_line_if {
             control_flow::check_hir_block_enter(block, self.ctx);
         }
