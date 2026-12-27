@@ -748,6 +748,82 @@ fn a_filtered_run_first_checks_every_test_of_the_package() {
     assert!(stderr.contains("src/bin/tool.finch:5:"), "{stderr}");
 }
 
+/// Runs `command` with a terminal as standard error and returns what the
+/// terminal received.
+#[cfg(unix)]
+fn stderr_of_a_terminal(command: &mut Command) -> String {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let terminal = nix::pty::openpty(None, None).expect("open a terminal");
+    // Keep the slave open after process exit to preserve buffered output on macOS.
+    let _keep_open = terminal.slave.try_clone().expect("second handle");
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(terminal.slave))
+        .spawn()
+        .expect("spawn finch CLI");
+    nix::fcntl::fcntl(
+        &terminal.master,
+        nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
+    )
+    .expect("read without waiting");
+    let mut master = fs::File::from(terminal.master);
+    let mut data = Vec::new();
+    // A terminal holds little, so read while the process runs, and once more
+    // after it has ended.
+    loop {
+        let ended = child.try_wait().expect("child state").is_some();
+        if let Err(error) = master.read_to_end(&mut data) {
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        }
+        if ended {
+            return String::from_utf8_lossy(&data).replace("\r\n", "\n");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Decision 188 on the side of `finch`: the colour that `main` reads from
+/// standard error reaches the warnings of a build through `BuildConfig`. On a
+/// terminal they are coloured, with `NO_COLOR` and in a pipe they are plain.
+#[cfg(unix)]
+#[test]
+fn a_build_on_a_terminal_colours_its_warnings() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    write_sample_package(
+        root,
+        "main.finch",
+        "import process\nfunc main() {\n    let name = \"May notes\"\n    let _ = process.run(f\"echo {name}\")\n}\n",
+    );
+    // The warning comes before the search for the runtime, so nothing links.
+    let build = || {
+        let mut command = Command::new(finch_bin());
+        command
+            .args(["build", "--runtime-lib", "missing.a"])
+            .current_dir(root)
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR");
+        command
+    };
+    let plain_warning = "warning[W0001]: interpolation can change the command's arguments\n";
+
+    let coloured = stderr_of_a_terminal(&mut build());
+    assert!(coloured.contains("W0001"), "{coloured:?}");
+    assert!(coloured.contains('\u{1b}'), "{coloured:?}");
+    assert!(!coloured.contains(plain_warning), "{coloured:?}");
+
+    let without = stderr_of_a_terminal(build().env("NO_COLOR", "1"));
+    assert!(without.contains(plain_warning), "{without:?}");
+    assert!(!without.contains('\u{1b}'), "{without:?}");
+
+    let piped = build().output().expect("spawn finch CLI");
+    let piped = String::from_utf8_lossy(&piped.stderr);
+    assert!(piped.contains(plain_warning), "{piped}");
+    assert!(!piped.contains('\u{1b}'), "{piped:?}");
+}
+
 fn write_sample_package(root: &Path, file: &str, contents: &str) {
     fs::create_dir(root.join("src")).expect("src");
     fs::write(

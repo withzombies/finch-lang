@@ -1043,3 +1043,79 @@ fn a_piped_build_prints_its_warnings_as_plain_text() {
         assert!(!text.contains('\u{1b}'), "{text:?}");
     }
 }
+
+/// Runs `command` with a terminal as standard error and returns what the
+/// terminal received.
+fn stderr_of_a_terminal(command: &mut Command) -> String {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let terminal = nix::pty::openpty(None, None).unwrap();
+    // Keep the slave open after process exit to preserve buffered output on macOS.
+    let _keep_open = terminal.slave.try_clone().unwrap();
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(terminal.slave))
+        .spawn()
+        .unwrap();
+    nix::fcntl::fcntl(
+        &terminal.master,
+        nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
+    )
+    .unwrap();
+    let mut master = fs::File::from(terminal.master);
+    let mut data = Vec::new();
+    // A terminal holds little, so read while the process runs, and once more
+    // after it has ended.
+    loop {
+        let ended = child.try_wait().unwrap().is_some();
+        if let Err(error) = master.read_to_end(&mut data) {
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        }
+        if ended {
+            return String::from_utf8_lossy(&data).replace("\r\n", "\n");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The other half of the piped test: on a terminal a warning of a build has
+/// the colours of an error, and `NO_COLOR` takes them away. This fails when a
+/// build path prints its warnings in a fixed colour mode.
+#[test]
+fn a_build_on_a_terminal_colours_its_warnings() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("notes.finch"),
+        "import process\nfunc main() {\n    let name = \"May notes\"\n    let _ = process.run(f\"echo {name}\")\n}\n",
+    )
+    .unwrap();
+    // The warning comes before the search for the runtime, so nothing links.
+    let build = |no_color: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
+        command
+            .args(["build", "notes.finch", "--runtime-lib", "missing.a"])
+            .current_dir(tmp.path())
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR");
+        if no_color {
+            command.env("NO_COLOR", "1");
+        }
+        stderr_of_a_terminal(&mut command)
+    };
+    let coloured = build(false);
+    assert!(coloured.contains("W0001"), "{coloured:?}");
+    assert!(
+        coloured.starts_with('\u{1b}') && !coloured.starts_with("warning"),
+        "{coloured:?}"
+    );
+    let plain = build(true);
+    assert!(
+        plain.starts_with(
+            "warning[W0001]: interpolation can change the command's arguments\n \
+             --> notes.finch:4:33\n"
+        ),
+        "{plain:?}"
+    );
+    assert!(!plain.contains('\u{1b}'), "{plain:?}");
+}

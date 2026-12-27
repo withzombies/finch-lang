@@ -732,6 +732,7 @@ dependencies = [
  "finch-syntax",
  "finchc",
  "flate2",
+ "nix",
  "serde",
  "serde_json",
  "sha2",
