@@ -223,6 +223,17 @@ impl WireStream {
         return .ok(WireStream(backend: .secure(layer), pending: WireReadBuffer()))
     }
 
+    /// What a login can bind itself to, so that nobody can end TLS on the way and pass the
+    /// login on. Returns `nil` if this stream has no TLS of its own, as over a custom link.
+    /// See `tls.TlsConnection.serverEndPointBinding`.
+    pub func serverEndPointBinding() -> Result<[UInt8], tls.TlsError>? {
+        match self.backend {
+            case let .secure(layer) => .some(layer.tls.serverEndPointBinding())
+            case let .xor(t) => t.inner.serverEndPointBinding()
+            case .tcp(_) | .memory(_, _) | .custom(_) => nil
+        }
+    }
+
     func rawReadSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         if self.isClosed() { return .err(.closed) }
         return match self.backend {

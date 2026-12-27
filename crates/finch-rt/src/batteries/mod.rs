@@ -40,6 +40,8 @@ pub mod crypto;
 #[cfg(feature = "batteries")]
 pub mod regex_rt;
 #[cfg(feature = "batteries")]
+mod server_end_point;
+#[cfg(feature = "batteries")]
 pub mod tls_rt;
 
 #[cfg(feature = "batteries")]

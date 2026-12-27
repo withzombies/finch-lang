@@ -162,6 +162,13 @@ impl TlsSession {
         }
     }
 
+    /// The channel binding `tls-server-end-point` of RFC 5929, as for `TlsConnection`.
+    /// It is an error before the handshake has completed.
+    pub func serverEndPointBinding() -> Result<[UInt8], TlsError> {
+        if self.isClosed() { return .err(.closed) }
+        return tlsCheckWireOk(rt_tls_server_end_point(self.sessionId))
+    }
+
     /// Frees the underlying `rustls` session handle idempotently.
     pub func close() {
         if self.freed.fetchAdd(1) == 0 { let _ = rt_tls_free(self.sessionId) }

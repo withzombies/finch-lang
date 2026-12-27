@@ -1,0 +1,78 @@
+// The channel binding of a connection, with the hash that the certificate names.
+
+import encoding
+
+// Made with OpenSSL for db.example, for these tests only: a key on the curve P-384 with a
+// signature that uses SHA-384, and an Ed25519 key.
+let endPointP384: String = """
+-----BEGIN CERTIFICATE-----
+MIIBsjCCATegAwIBAgIURw3BnVKh5LYxq9NKxEIJSDMMgyIwCgYIKoZIzj0EAwMw
+FTETMBEGA1UEAwwKZGIuZXhhbXBsZTAgFw0yNjEyMjcxMzQ4MDdaGA8yMTI2MTIw
+MzEzNDgwN1owFTETMBEGA1UEAwwKZGIuZXhhbXBsZTB2MBAGByqGSM49AgEGBSuB
+BAAiA2IABBtiA+tNsP7Bbz4Glg24JgPipIijy3omL+7BTpgG6jwH3PTczOEsUKM7
++tBAE2cejGxHpSYxv00JK44No9OJs8Fxz0Wy0vg1ASRPwmmDNP0fO6fbUxnZhZR5
+NgqNe9NZPqNGMEQwHQYDVR0OBBYEFGPJdB8sXGUFt55lrlDqgHVnYEGZMAwGA1Ud
+EwEB/wQCMAAwFQYDVR0RBA4wDIIKZGIuZXhhbXBsZTAKBggqhkjOPQQDAwNpADBm
+AjEApvTygmjhbRqb/ySH2zKhzwC44mW9+etc4qz4zt43/L8ulo47Tf/q1EX3hwdn
+6fEsAjEA6ol3zbC0nOqC7zVLXRai+ihRQx5WGHfENQPm36zpGJ9oVUr31An6otj4
++rpinmZq
+-----END CERTIFICATE-----
+"""
+let endPointP384Key: String = """
+-----BEGIN PRIVATE KEY-----
+MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDCPsH+zaXTrIS150bGI
+IXjdGlihysWR0Z8gvNEajy8l0xkLAyOrD3/CVIxR5hb7OtOhZANiAAQbYgPrTbD+
+wW8+BpYNuCYD4qSIo8t6Ji/uwU6YBuo8B9z03MzhLFCjO/rQQBNnHoxsR6UmMb9N
+CSuODaPTibPBcc9FstL4NQEkT8JpgzT9Hzun21MZ2YWUeTYKjXvTWT4=
+-----END PRIVATE KEY-----
+"""
+let endPointEd25519: String = """
+-----BEGIN CERTIFICATE-----
+MIIBMzCB5qADAgECAhQHWuLoZJb0smCU0P3nYoZZuHgv2jAFBgMrZXAwFTETMBEG
+A1UEAwwKZGIuZXhhbXBsZTAgFw0yNjEyMjcxMzQ4MDdaGA8yMTI2MTIwMzEzNDgw
+N1owFTETMBEGA1UEAwwKZGIuZXhhbXBsZTAqMAUGAytlcAMhAPvPtg70yvA0baOV
++TFTFYpmzhpKbPRY5ysuf9Y3tuZFo0YwRDAdBgNVHQ4EFgQUb0ypELRrbe2Ja739
+h+VHZZ6E7FkwDAYDVR0TAQH/BAIwADAVBgNVHREEDjAMggpkYi5leGFtcGxlMAUG
+AytlcANBAGxXzGYWyPrlqe2UGqpAXv7YOXcuSi3f/+P4FL3FsSGBCCR0Pn+Y3nS+
+4TSCu7oyq80bV3NKUZQd3NtpEgp8lQ0=
+-----END CERTIFICATE-----
+"""
+let endPointEd25519Key: String = """
+-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIA2O6XNLa2iGJ49Vc/34Qk7tBR9NR5+2eDb8hVsZEL+r
+-----END PRIVATE KEY-----
+"""
+
+// What the two ends of a connection say.
+func endPoints(_ identity: SelfSignedIdentity) -> Result<(Result<[UInt8], TlsError>, Result<[UInt8], TlsError>), TlsError> {
+    let (left, right) = io.MemoryDuplexTransport.pair()
+    let trust = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(identity.certPem)
+    par let served = TlsConnection.server(over: right, config: TlsServerConfig.fromIdentity(identity))
+    let client = TlsConnection.client(over: left, serverName: "db.example", config: trust)?
+    let server = served?
+    return .ok((client.serverEndPointBinding(), server.serverEndPointBinding()))
+}
+
+@Test
+func bothEndsHashTheCertificateOfTheServer() {
+    let (client, server) = #require(endPoints(SelfSignedIdentity(certPem: endPointP384, keyPem: endPointP384Key)))
+    // From `openssl x509 -outform DER | openssl dgst -sha384`.
+    let want = "d0f3ccc4977339a04058f3723ff0251464f95c8a26ebd6ab6f2b4868f3c956d06455ffc51d1f97f8e41d896261027ba6"
+    #expect(client.map(encoding.encodeHex) == .ok(want) && server.map(encoding.encodeHex) == .ok(want))
+}
+
+@Test
+func aSignatureWithoutAHashHasNoBinding() {
+    let (client, server) = #require(endPoints(SelfSignedIdentity(certPem: endPointEd25519, keyPem: endPointEd25519Key)))
+    for answer in [client, server] {
+        #expect(f"{answer.err()!r}".contains("does not name one hash function"))
+    }
+}
+
+@Test
+func aSessionHasABindingOnlyAfterItsHandshake() {
+    let (session, _) = #require(TlsSession.client(serverName: "db.example", config: TlsClientConfig.defaultWebpki()))
+    #expect(session.serverEndPointBinding() == .err(.handshakeFailed("tls handshake is not complete")))
+    session.close()
+    #expect(session.serverEndPointBinding() == .err(.closed))
+}

@@ -204,6 +204,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
         rt_process_kill,
         rt_tls_send_close_notify,
         rt_tls_session_info,
+        rt_tls_server_end_point,
         rt_crypto_random_bytes,
         rt_sqlite_close,
         rt_tls_free,

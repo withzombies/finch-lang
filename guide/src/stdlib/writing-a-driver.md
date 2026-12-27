@@ -374,6 +374,11 @@ as soon as the stream is open, unless the mode is `.disable`. If it switches to 
 request, as PostgreSQL and MySQL do, send the request on the plain stream first. Give the
 link the stream that `policy.apply` returns.
 
+If the protocol can tie a login to the certificate of the server, as SCRAM-SHA-256-PLUS does, ask the
+stream for `serverEndPointBinding()`. It is `nil` without TLS, and an error for a certificate that has
+[no such value](tls-and-http.md#tie-a-login-to-the-connection). Do not go on without a binding in that case
+if the server offers one.
+
 ## Let the kit try your driver
 
 `checkDriver` tries the mistakes that programs and networks make. It keeps connections

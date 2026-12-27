@@ -514,6 +514,7 @@ standard_modules! {
         "tls/kept_bytes_tests",
         "tls/reference_tests",
         "tls/ending_tests",
+        "tls/end_point_tests",
     ],
     "process" => STD_PROCESS [
         "process/process",

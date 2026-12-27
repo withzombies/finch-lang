@@ -145,6 +145,7 @@ precondition(held.readExact(4, from: link) == .ok("body".utf8.toArray()))
 | `SocketLink` | Shareable socket that may be encrypted, so one protocol implementation serves both. |
 | `TlsWriter` | Shareable sending half from `stream.writer()`. Other tasks can write while one task reads. `nil` for a stream over custom callbacks. |
 | `TlsSession` | Low-level sans-IO state machine (`feedCiphertext`, `writePlaintext`, `sendCloseNotify`, `info`). |
+| `serverEndPointBinding()` | A hash of the server's certificate, on `TlsConnection`, `TlsStream` and `TlsSession`. See [below](#tie-a-login-to-the-connection). |
 
 A local `TlsSession` releases its native state on final release. Use
 `session.use` to release it at block exit, including an error or
@@ -194,6 +195,33 @@ func buildClientConfig() -> tls.TlsClientConfig {
     return tls.TlsClientConfig.defaultWebpki().withAlpn(["h2", "http/1.1"])
 }
 ```
+
+### Tie a login to the connection
+
+`serverEndPointBinding()` returns the channel binding `tls-server-end-point` of
+[RFC 5929](https://www.rfc-editor.org/rfc/rfc5929#section-4), a hash of the server's certificate. Both ends of a
+connection get the same bytes. Put them into what a login signs, and the login is worthless to somebody
+in the middle who has another certificate, even one that the client trusts.
+
+```finch
+import io
+import tls
+
+func main() -> Result<Void, tls.TlsError> {
+    let identity = tls.SelfSignedIdentity.generate(["db.example"])?
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(identity.certPem)
+    let (left, right) = io.MemoryDuplexTransport.pair()
+    par let accepted = tls.TlsConnection.server(over: right, config: tls.TlsServerConfig.fromIdentity(identity))
+    let client = tls.TlsConnection.client(over: left, serverName: "db.example", config: trust)?
+    let server = accepted?
+    precondition(client.serverEndPointBinding()? == server.serverEndPointBinding()?)
+    return .ok(())
+}
+```
+
+The signature of the certificate names the hash, and SHA-256 takes the place of MD5 and SHA-1. A certificate
+with an Ed25519 signature has no binding, and the call returns an error. So does a call before the end of the
+handshake. The binding does not replace the check of the certificate.
 
 ### An end and a cut are different
 

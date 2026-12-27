@@ -63,6 +63,15 @@ impl TlsConnection {
     /// That read and all later ones fail, because somebody could have cut off the rest.
     pub func wasCutOff() -> Bool { self.input.cut.read() > 0 }
 
+    /// The channel binding `tls-server-end-point` of RFC 5929: a hash of the server's
+    /// certificate, which is the same at both ends. A login that covers it with its proof
+    /// fails if somebody in the middle ends TLS with another certificate.
+    ///
+    /// The hash is the one in the signature of the certificate, or SHA-256 in place of MD5
+    /// and SHA-1. A signature that names no single hash, such as Ed25519, has no binding, and
+    /// this is an error.
+    pub func serverEndPointBinding() -> Result<[UInt8], TlsError> { self.output.session.serverEndPointBinding() }
+
     /// Whether the connection is open and every byte that was decrypted has been read.
     /// This does not look at the link.
     pub func isQuiet() -> Bool { !self.isClosed() && self.input.held.count() == 0 }

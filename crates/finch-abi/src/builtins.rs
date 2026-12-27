@@ -353,6 +353,7 @@ registry! {
     rt_tls_write_plaintext ["tls"] (Int, Bytes) -> Bytes, Blocking;
     rt_tls_send_close_notify ["tls"] (Int) -> Bytes, Blocking;
     rt_tls_session_info ["tls"] (Int) -> Bytes, Blocking;
+    rt_tls_server_end_point ["tls"] (Int) -> Bytes, Blocking;
     rt_crypto_random_bytes ["crypto"] (Int) -> Bytes, Blocking;
     rt_crypto_hkdf_sha256 ["crypto"] (Bytes, Bytes, Bytes, Int) -> Bytes, Allocate;
     rt_crypto_aead_seal ["crypto"] (Int, Bytes, Bytes, Bytes, Bytes) -> Bytes, Allocate;

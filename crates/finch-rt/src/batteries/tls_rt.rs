@@ -5,6 +5,7 @@
 
 use crate::batteries::input::{Input, buffer_export};
 use crate::batteries::registry::Registry;
+use crate::batteries::server_end_point::server_end_point;
 use std::io::{Cursor, ErrorKind, Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -26,15 +27,18 @@ use crate::batteries::wire::{
 
 struct TlsSession {
     conn: Connection,
+    /// The certificate that a server shows. A client learns it from its peer.
+    shown: Option<CertificateDer<'static>>,
     peer_closed: bool,
 }
 
 /// Each session has its own lock, so that connections encrypt in parallel.
 static SESSIONS: Registry<Arc<Mutex<TlsSession>>> = Registry::new();
 
-fn open_session(conn: Connection) -> Result<i64, Fault> {
+fn open_session(conn: Connection, shown: Option<CertificateDer<'static>>) -> Result<i64, Fault> {
     let session = TlsSession {
         conn,
+        shown,
         peer_closed: false,
     };
     Ok(SESSIONS
@@ -235,7 +239,7 @@ fn tls_client_new(
             .map_err(|e| (ERR_INTERNAL, format!("tls client init failed: {e}")))?;
         let mut hello = Vec::new();
         drain_outbound_tls(&mut conn, &mut hello)?;
-        let id = open_session(conn)?.to_be_bytes();
+        let id = open_session(conn, None)?.to_be_bytes();
         Ok(alloc_u8_array_parts([&[WIRE_OK], &id, hello.as_slice()]))
     })
 }
@@ -256,6 +260,7 @@ fn tls_server_new(cert_bytes: &[u8], key_bytes: &[u8], alpn_bytes: &[u8]) -> *mu
     wire_reply(|| {
         let alpn_protocols = parse_tls_alpn_wire(alpn_bytes)?;
         let (chain, key) = parse_identity(cert_bytes, key_bytes, "empty server certificate PEM")?;
+        let shown = chain.first().cloned();
         let mut config = ServerConfig::builder_with_provider(ring_provider())
             .with_safe_default_protocol_versions()
             .map_err(|e| {
@@ -272,7 +277,7 @@ fn tls_server_new(cert_bytes: &[u8], key_bytes: &[u8], alpn_bytes: &[u8]) -> *mu
         let conn = ServerConnection::new(Arc::new(config))
             .map_err(|e| (ERR_INTERNAL, format!("tls server init failed: {e}")))?;
         Ok(wire_ok(
-            &open_session(Connection::Server(conn))?.to_be_bytes(),
+            &open_session(Connection::Server(conn), shown)?.to_be_bytes(),
         ))
     })
 }
@@ -428,6 +433,27 @@ fn session_info(id: i64) -> *mut ObjHeader {
     })
 }
 
+buffer_export! {
+    /// The channel binding `tls-server-end-point`, which is the same at both ends.
+    fn rt_tls_server_end_point(id: i64) -> *mut ObjHeader => session_end_point, worker;
+}
+
+fn session_end_point(id: i64) -> *mut ObjHeader {
+    with_session(id, |session| {
+        // Before the end of the handshake nobody has proved to own the certificate.
+        if session.conn.is_handshaking() {
+            return Err((ERR_INVALID_INPUT, "tls handshake is not complete").into());
+        }
+        let certificate = match &session.conn {
+            Connection::Client(client) => client.peer_certificates().and_then(<[_]>::first),
+            Connection::Server(_) => session.shown.as_ref(),
+        }
+        .ok_or((ERR_INTERNAL, "tls server showed no certificate"))?;
+        let binding = server_end_point(certificate).map_err(|why| (ERR_INVALID_INPUT, why))?;
+        Ok(wire_ok(&binding))
+    })
+}
+
 /// Frees a TLS session handle idempotently, returning `[1]`.
 ///
 /// # Safety
@@ -544,7 +570,7 @@ mod tests {
         let name = "localhost".try_into().map_err(|_| "name")?;
         let conn =
             rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
-        let client = open_session(conn.into()).map_err(|fault| fault.1)?;
+        let client = open_session(conn.into(), None).map_err(|fault| fault.1)?;
         let mut to_server = payload(write_plaintext(client, b""));
         while !to_server.is_empty() {
             let (to_client, _) = step(server, &to_server, 0);
