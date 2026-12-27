@@ -7,7 +7,7 @@ use finch_diagnostics::Span;
 use finch_syntax::ast::{Block, Expr, Path, TestOptions, TypeDeclKind};
 
 use super::SemaContext;
-use super::decls::generic_args;
+use super::types::generic_args;
 use crate::hir::{
     ConstValue, FuncKind, HirEnum, HirGenericParam, HirWherePredicate, Memberwise, TypeFacts, Vis,
 };

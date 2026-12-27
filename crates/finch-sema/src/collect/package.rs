@@ -3,14 +3,15 @@
 use finch_diagnostics::DiagnosticBag;
 use finch_syntax::ast::{DeclKind, TypeDeclKind};
 
-use super::decls::{
-    check_blanket_cycles, check_repeated_methods, check_supertrait_cycles, collect_enum,
-    collect_free_func, collect_impl, collect_impl_head, collect_module_let, collect_properties,
-    collect_trait_head, collect_trait_methods, register_type_stub, validate_weak_fields,
-};
+use super::functions::{collect_free_func, collect_module_let};
+use super::impls::{check_blanket_cycles, collect_impl, collect_impl_head};
 use super::memberwise::synthesize_memberwise_ops;
 use super::seed::attach_source_builtins;
 use super::type_resolve::refuse_builtin_name;
+use super::types::{
+    check_repeated_methods, check_supertrait_cycles, collect_enum, collect_properties,
+    collect_trait_head, collect_trait_methods, register_type_stub, validate_weak_fields,
+};
 use super::visibility::check_visibility_leaks;
 use super::{DefKind, FunctionBodies, SemaContext, aliases, to_vis};
 use crate::ids::ModuleId;

@@ -8,7 +8,7 @@ use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{Decl, DeclKind, TypeAliasDecl, TypeExpr, TypeKind};
 
 use super::SemaContext;
-use super::decls::collect_type_alias;
+use super::types::collect_type_alias;
 use crate::graph::Dependencies;
 use crate::ids::{DefId, ModuleId, PackageId};
 use crate::ty::BuiltinType;

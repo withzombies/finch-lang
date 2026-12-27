@@ -5,7 +5,8 @@
 mod aliases;
 mod blocks;
 mod context;
-mod decls;
+mod functions;
+mod impls;
 mod memberwise;
 mod model;
 mod package;
@@ -13,11 +14,11 @@ mod properties;
 mod seed;
 mod test_files;
 mod type_resolve;
+mod types;
 mod visibility;
 
 pub(crate) use context::ConformanceIndex;
 pub use context::{ModuleScope, SemaContext, TypeHead};
-pub(crate) use decls::generic_args;
 pub use model::{
     AssocTypeInfo, ComputedPropInfo, ConstantOwner, DefInfo, DefKind, EnumCaseInfo, EnumInfo,
     FieldInfo, FuncSig, FunctionBodies, ImplInfo, ModuleLetInfo, OpaqueInfo, ParamSig, RecordInfo,
@@ -32,6 +33,7 @@ pub use type_resolve::{
     TypeLookup, instantiate_nominal, resolve_generic_params, resolve_trait_path,
     resolve_type_path_def,
 };
+pub(crate) use types::generic_args;
 pub(crate) use visibility::check_ty_not_private;
 
 use finch_syntax::ast;
