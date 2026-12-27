@@ -441,6 +441,8 @@ struct SocketInner<F: AsFd + AsRawFd = Native> {
     fd: RwLock<Option<F>>,
     closed: AtomicBool,
     native_closes: AtomicUsize,
+    /// Set once, before anybody else can see this.
+    listens: bool,
     poller: Option<(Arc<PlatformPoller>, PollToken, EnqueueCallback)>,
     read_dir: Mutex<DirectionQueue>,
     write_dir: Mutex<DirectionQueue>,
@@ -451,20 +453,25 @@ struct SocketInner<F: AsFd + AsRawFd = Native> {
 
 impl<F: AsFd + AsRawFd> SocketInner<F> {
     fn from_configured_fd(fd: F) -> Arc<Self> {
+        Arc::new(Self::configured(fd, false))
+    }
+
+    fn configured(fd: F, listens: bool) -> Self {
         let poller = active_runtime_inner().map(|rt| {
             let token = rt.poller.register_fd(fd.as_raw_fd());
             let cb = rt.enqueue_callback();
             (Arc::clone(&rt.poller), token, cb)
         });
-        Arc::new(Self {
+        Self {
             fd: RwLock::new(Some(fd)),
             closed: AtomicBool::new(false),
             native_closes: AtomicUsize::new(0),
+            listens,
             poller,
             read_dir: Mutex::new(DirectionQueue::new()),
             write_dir: Mutex::new(DirectionQueue::new()),
             unfinished: Mutex::new(VecDeque::new()),
-        })
+        }
     }
 
     fn close_once(&self) {
@@ -492,6 +499,12 @@ impl<F: AsFd + AsRawFd> SocketInner<F> {
         }
 
         if let Some(owner) = raw_fd {
+            if self.listens {
+                // A wait that io_uring still has to cancel keeps the file open
+                // for some milliseconds, and the port would answer until then.
+                // Other systems refuse this for a listener, and need it less.
+                let _ = socket2::SockRef::from(&owner).shutdown(std::net::Shutdown::Both);
+            }
             drop(owner);
             self.native_closes.fetch_add(1, Ordering::AcqRel);
         }
@@ -984,7 +997,7 @@ impl Listener {
             .as_socket()
             .ok_or(IoError::InvalidInput)?;
         Ok(Self {
-            inner: SocketInner::from_configured_fd(socket),
+            inner: Arc::new(SocketInner::configured(socket, true)),
             local,
         })
     }
@@ -1082,6 +1095,39 @@ mod accept_tests {
             .spawn(|| refused_twice_then_served(&listener()))
             .unwrap();
         assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+    }
+
+    // The wait of the task is still with the kernel when the listener closes.
+    #[test]
+    fn a_closed_listener_refuses_clients_at_once() {
+        let runtime = Runtime::new().unwrap();
+        for release in [false, true] {
+            for _ in 0..200 {
+                let (send, receive) = mpsc::channel();
+                let task = runtime
+                    .spawn(move || {
+                        let listener = listener();
+                        send.send(listener.clone()).unwrap();
+                        assert!(listener.accept().is_err());
+                    })
+                    .unwrap();
+                let listener = receive.recv().unwrap();
+                let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_port());
+                while listener.inner.read_dir.lock().unwrap().active.is_none() {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(Duration::from_micros(200));
+                if release {
+                    runtime.cancel(&task, 0);
+                    task.join_blocking();
+                    drop(listener);
+                } else {
+                    listener.close();
+                    task.join_blocking();
+                }
+                assert!(std::net::TcpStream::connect(addr).is_err());
+            }
+        }
     }
 
     #[test]
