@@ -82,7 +82,10 @@ impl FnLowerer<'_, '_> {
         self.b.goto(done, span);
 
         self.b.switch_to_block(blocks.0);
+        self.hand_to_closure(source, ret_ty, span);
         let input = self.b.save(payload, payload_ty, span);
+        // The closure is the only one that needs the payload now.
+        self.b.storage_dead(source, span);
         let result = self.call_closure(callback, vec![Operand::move_local(input)], span)?;
         let result = Operand::move_local(result);
         if matches!(wk, OptionalAndThenMethod | ResultAndThenMethod) {

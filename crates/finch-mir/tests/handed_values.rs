@@ -26,6 +26,33 @@ impl Bag {
     func waiting(_ n: Int) -> Bag { tasks.yieldNow(); return self.adding(n) }
     func with(_ make: () -> Int) -> Bag { self.adding(make()) }
 }
+impl Addable for Bag {
+    func adding(_ other: Bag) -> Bag { self.adding(other.tag) }
+}
+func plus(_ more: Bag) -> [Bag] {
+    var row = [Bag(items: [1])]
+    row[0] = row[0] + more
+    return row
+}
+func plusAssign(_ more: Bag) -> [Bag] {
+    var row = [Bag(items: [1])]
+    row[0] += more
+    return row
+}
+func twice() -> Bag {
+    var x = Bag(items: [1])
+    x += x
+    return x
+}
+func lockedPlus(_ m: Mutex<Bag>, _ more: Bag) { m.withLock { x in (x + more, ()) } }
+func mapped() -> [[Int]?] {
+    var row: [[Int]?] = [.some([1])]
+    row[0] = row[0].map { list in list.appending(2) }
+    return row
+}
+func lockedMap(_ m: Mutex<[Int]?>) {
+    m.withLock { x in (x.map { list in list.appending(2) }, ()) }
+}
 func whole() -> Bag {
     var x = Bag(items: [1])
     x = x.adding(x.tag)
@@ -56,7 +83,11 @@ func main() {
     locked(m)
     waits(m)
     unknown(m) { 2 }
-    let last = once()
+    let last = once() + twice()
+    lockedPlus(m, last)
+    let slot: [Int]? = .some([1])
+    lockedMap(Mutex(slot))
+    print(plus(last).count + plusAssign(last).count + mapped().count)
     print(element().count + last.tag + reads(m) + boxed().tag)
 }
 ";
@@ -153,8 +184,25 @@ fn a_call_takes_over_what_nobody_else_can_see() {
 }
 
 #[test]
+fn an_operator_and_the_closure_of_map_take_over_too() {
+    let mut module = program();
+    for name in ["plus", "plusAssign", "twice", "mapped"] {
+        let found = vacated(function(&mut module, name));
+        assert_eq!(found.len(), 1, "{name}");
+        assert!(found[0].is_local(), "{name}");
+    }
+    let mutex = part(2, &[]).class_field(0);
+    assert_eq!(
+        vacated(closure_of(&mut module, "lockedPlus")),
+        [mutex, part(1, &[])]
+    );
+    // Nothing tells whether the closure comes back.
+    assert_eq!(vacated(closure_of(&mut module, "lockedMap")), []);
+}
+
+#[test]
 fn a_read_after_the_call_is_noticed() {
-    for name in ["whole", "element"] {
+    for name in ["whole", "element", "plus", "plusAssign"] {
         refused(program(), "is read after", |module| {
             let func = function(module, name);
             let at = handing(func);

@@ -266,6 +266,11 @@ This is a promise. No collection in `x` is copied if
 - no function on the way needs its old value after changing it, and
 - `x` holds at most 16 collections directly.
 
+An operator of your type is a method too, so `x = x + y`, `x += y` and `x = -x`
+keep the promise. So do a chain, as in `x = x.first().second()`, and `map` and
+`andThen` of an optional, as in `lists[0] = lists[0].map { list in ... }`.
+`x = x + x` needs the old value for its right side and copies it once.
+
 Values with a `drop` method and others whose end a program can see have one
 more condition: the method gives them no name of their own. See [what still
 copies](#what-still-copies).
@@ -365,17 +370,16 @@ update. That happens in these cases:
 - The update is an argument of another update, as in
   `map = map.inserting(map.get("a", default: []).appending(1), forKey: "a")`.
   Assign the entry with a subscript, `map["a"] = …`.
-- `+` between two values of your own type copies the left one if it is an
-  element, an entry or a field. Use the method instead, as in
-  `rows[i] = rows[i].adding(more)`.
+- The collection is inside an enum other than an optional, such as a `Result`,
+  and a method or `map` changes it.
 - The keys of a dictionary or set in a field, element or entry have a
   handwritten `Hashable` or `Equatable`. Keys that request both in their
   header, as in `struct Key: Equatable, Hashable`, avoid the copy.
 - `merging` into a field, element, entry or `Mutex` copies a dictionary whose
   values are, or contain, class instances, whatever its keys are. Assign the
   entries with a subscript instead.
-- A field of a class or actor gets its new value from a trait method, an actor
-  method, a function with a longer body or a chain such as
+- A field of a class or actor gets its new value from a trait method or its
+  operator, an actor method, a function with a longer body or a chain such as
   `shop.order.adding(1).adding(2)`. Read the old value into a variable, store
   an empty one in its place, change the variable and store it.
 

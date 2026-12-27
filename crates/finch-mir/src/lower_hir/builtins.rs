@@ -390,6 +390,7 @@ impl FnLowerer<'_, '_> {
                 WellKnown::ZeroZeroMethod,
                 ty,
                 Vec::new(),
+                ty,
                 span,
             ),
         }

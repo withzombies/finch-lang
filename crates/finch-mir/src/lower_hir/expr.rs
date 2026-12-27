@@ -189,7 +189,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let operand_ty = self.resolve_ty(&operand.ty);
                 if *op == AstUnOp::Neg && !matches!(operand_ty, Ty::Int(_) | Ty::Float64) {
                     let (required, method) = finch_sema::operators::NEGATION;
-                    return self.operator_call(required, method, &operand_ty, vec![val], span);
+                    let args = vec![val];
+                    return self.operator_call(required, method, &operand_ty, args, &expr.ty, span);
                 }
                 let mir_op = match *op {
                     AstUnOp::Neg => UnaryOp::Neg,
@@ -552,6 +553,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         method: WellKnown,
         ty: &Ty,
         args: Vec<Operand>,
+        ret_ty: &Ty,
         span: Span,
     ) -> Operand {
         let found = self
@@ -569,8 +571,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         };
         let result_ty = self.lower_ty(ty);
         let result = self.b.new_temp(result_ty, None, span);
-        self.call_direct(function, args, Some(result), span);
-        Operand::move_local(result)
+        self.call_handing(
+            MirCallee::Direct(function),
+            args,
+            Some(result),
+            ret_ty,
+            span,
+        )
     }
 
     pub(super) fn lower_eager_binary(
@@ -644,7 +651,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if let Some((required, method)) = finch_sema::operators::binary(op)
             && !matches!(lhs_ty, Ty::Int(_) | Ty::Float64)
         {
-            return self.operator_call(required, method, &lhs_ty, vec![lval, rval], span);
+            return self.operator_call(required, method, &lhs_ty, vec![lval, rval], res_ty, span);
         }
 
         // 7. Primitive arithmetic, wrapping arithmetic, bitwise, and comparison operations.

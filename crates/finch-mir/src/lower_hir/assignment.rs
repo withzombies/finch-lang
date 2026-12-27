@@ -4,6 +4,7 @@
 
 use finch_diagnostics::Span;
 use finch_sema::hir::{AssignOp, BinaryOp, HirAssignTarget};
+use finch_sema::operators;
 use finch_sema::updates::{Operands, UpdateKind, additions};
 use finch_sema::{HirExpr, HirExprKind, Ty};
 
@@ -55,7 +56,9 @@ impl FnLowerer<'_, '_> {
         };
         if let Some(binary) = op.binary() {
             let mut retired = Retired::default();
-            let Some(new) = self.lower_compound(binary, &place, value, &mut retired, span) else {
+            let Some(new) =
+                self.lower_compound(binary, (target, &place), value, &mut retired, span)
+            else {
                 return;
             };
             self.store_target(place, new, span);
@@ -95,7 +98,7 @@ impl FnLowerer<'_, '_> {
     fn lower_compound(
         &mut self,
         op: BinaryOp,
-        target: &Target,
+        (written, target): (&HirAssignTarget, &Target),
         value: &HirExpr,
         retired: &mut Retired,
         span: Span,
@@ -137,15 +140,22 @@ impl FnLowerer<'_, '_> {
         }
         let old = self.save_operand(old, ty, span);
         let new = self.lower_expr(value);
-        self.is_live().then(|| {
-            self.lower_eager_binary(
-                op,
-                (Operand::move_local(old), span),
-                (new, value.span),
-                &value.ty,
-                &value.ty,
-                span,
-            )
+        if !self.is_live() {
+            return None;
+        }
+        let calls = operators::binary(op).is_some_and(|(required, _)| {
+            !operators::builtin(required, &self.resolve_ty(&value.ty))
+        });
+        let hand = calls
+            .then(|| self.hand_for_compound(written, target, value))
+            .flatten();
+        let sides = ((Operand::move_local(old), span), (new, value.span));
+        let combine = |this: &mut Self| {
+            this.lower_eager_binary(op, sides.0, sides.1, &value.ty, &value.ty, span)
+        };
+        Some(match hand {
+            Some(hand) => self.while_handing(hand, span, combine),
+            None => combine(self),
         })
     }
 

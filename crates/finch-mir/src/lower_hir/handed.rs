@@ -15,7 +15,8 @@
 //! checks on all paths that nobody reads it.
 
 use finch_diagnostics::Span;
-use finch_sema::hir::{CallTarget, HirAssignTarget};
+use finch_sema::hir::{CallTarget, HirAssignTarget, UnaryOp};
+use finch_sema::operators;
 use finch_sema::updates::assigns_locals;
 use finch_sema::visit::visit_expr;
 use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId, Ty, WellKnown};
@@ -57,6 +58,48 @@ impl FnLowerer<'_, '_> {
         place: &Target,
         value: &HirExpr,
     ) -> Option<Hand> {
+        let (root, ty) = self.last_owner(target, place, value, 0)?;
+        let call = self.last_reader(value, root, &ty)?;
+        let once = mentions(value, root) == 1 && !maps_optional(call);
+        if once && self.last_use_moves(place, &ty) {
+            return None;
+        }
+        self.hand(&call.ty, vec![Owner::new(place.clone())], ty)
+    }
+
+    /// The operator in `target += value`, if it is a call that can take over
+    /// what `target` holds. The type of `value` tells which call it is. A call
+    /// inside `value` can have the same one, so evaluate `value` first.
+    pub(super) fn hand_for_compound(
+        &mut self,
+        target: &HirAssignTarget,
+        place: &Target,
+        value: &HirExpr,
+    ) -> Option<Hand> {
+        let (root, ty) = self.last_owner(target, place, value, 1)?;
+        if mentions(value, root) == 0 && self.last_use_moves(place, &ty) {
+            return None;
+        }
+        self.hand(&value.ty, vec![Owner::new(place.clone())], ty)
+    }
+
+    /// Whether a variable that is read once gives its value away without this,
+    /// if no branch comes between the read and the call.
+    fn last_use_moves(&self, place: &Target, ty: &MirType) -> bool {
+        matches!(place, Target::Store(storage) if storage.is_local())
+            && !ty.release_is_observable(&self.ctx.module)
+    }
+
+    /// The variable around `target` and the type of what it holds there, if
+    /// the variable can give that up. The assignment reads the variable `more`
+    /// times beside `value`.
+    fn last_owner(
+        &mut self,
+        target: &HirAssignTarget,
+        place: &Target,
+        value: &HirExpr,
+        more: usize,
+    ) -> Option<(SemaLocalId, MirType)> {
         let (Target::Store(storage)
         | Target::Dictionary {
             container: storage, ..
@@ -71,11 +114,7 @@ impl FnLowerer<'_, '_> {
         }
         let mut ty = self.ctx.module.place_ty(self.b.func(), storage)?;
         let whole = storage.is_local() && matches!(place, Target::Store(_));
-        if whole
-            && (!self.is_initialized(root, value)
-                // The last use of the variable moves its value anyway.
-                || (mentions(value, root) == 1 && !ty.release_is_observable(&self.ctx.module)))
-        {
+        if whole && more == 0 && !self.is_initialized(root, value) {
             return None;
         }
         if let Target::Dictionary { .. } = place {
@@ -84,8 +123,7 @@ impl FnLowerer<'_, '_> {
             };
             ty = *value;
         }
-        let call = self.last_reader(value, root, &ty)?;
-        self.hand(call, vec![Owner::new(place.clone())], ty)
+        Some((root, ty))
     }
 
     /// The call in the result of a closure that can take over what a mutex
@@ -101,7 +139,7 @@ impl FnLowerer<'_, '_> {
                 .collect();
             call = &parts[last];
         }
-        let (args, _) = operands(call)?;
+        let (args, _) = self.operands(call)?;
         let ty = self.lower_ty(&call.ty);
         if !args.iter().any(|arg| self.carries(arg, &ty)) {
             return None;
@@ -111,7 +149,7 @@ impl FnLowerer<'_, '_> {
             let held = place.and_then(|place| self.ctx.module.place_ty(self.b.func(), &place));
             held.as_ref() == Some(&ty)
         });
-        self.hand(call, owners, ty).filter(Hand::is_locked)
+        self.hand(&call.ty, owners, ty).filter(Hand::is_locked)
     }
 
     /// Whether evaluating this runs no code of the program, always succeeds
@@ -134,13 +172,13 @@ impl FnLowerer<'_, '_> {
         }
     }
 
-    fn hand(&self, call: &HirExpr, owners: Vec<Owner>, ty: MirType) -> Option<Hand> {
+    fn hand(&self, call: &Ty, owners: Vec<Owner>, ty: MirType) -> Option<Hand> {
         let mut collections = Vec::new();
         self.collections(&ty, &mut Vec::new(), &mut collections);
         (1..=MAX_COLLECTIONS)
             .contains(&collections.len())
             .then_some(Hand {
-                call: &raw const call.ty,
+                call: std::ptr::from_ref(call),
                 owners,
                 ty,
                 collections,
@@ -157,7 +195,7 @@ impl FnLowerer<'_, '_> {
         if let HirExprKind::Propagate(inner) | HirExprKind::ForceUnwrap(inner) = &value.kind {
             return self.last_reader(inner, root, ty);
         }
-        let (args, takes) = operands(value)?;
+        let (args, takes) = self.operands(value)?;
         let mut readers = args.iter().filter(|arg| mentions(arg, root) > 0);
         let first = readers.next()?;
         // In `x.first().second(1)` only the first call reads `x`.
@@ -178,16 +216,26 @@ impl FnLowerer<'_, '_> {
 
     /// Evaluate `value`. The storage of `hand` is empty from the call on.
     pub(super) fn lower_handing(&mut self, hand: Hand, value: &HirExpr) -> Operand {
+        self.while_handing(hand, value.span, |this| this.lower_expr(value))
+    }
+
+    /// Run `make`, which emits the call that takes over the storage of `hand`.
+    pub(super) fn while_handing(
+        &mut self,
+        hand: Hand,
+        span: Span,
+        make: impl FnOnce(&mut Self) -> Operand,
+    ) -> Operand {
         // Writing an element or an entry reads the collection around it.
         let targets = hand.owners.iter().filter(|owner| owner.place().is_none());
         let around: Vec<_> = targets.filter_map(Owner::storage).collect();
         let outer = self.hand.replace(hand);
-        let new = self.lower_expr(value);
+        let new = make(self);
         // The call is not reached if an argument leaves the function.
         self.hand = outer;
         if self.is_live() {
             for place in around {
-                self.b.emit(StatementKind::Filled(place), value.span);
+                self.b.emit(StatementKind::Filled(place), span);
             }
         }
         new
@@ -237,6 +285,16 @@ impl FnLowerer<'_, '_> {
         self.b.goto(done, span);
         self.b.switch_to_block(done);
         Operand::result(dest)
+    }
+
+    /// The same for `map` and `andThen` of an optional, which call the closure
+    /// themselves. `held` is the optional. A closure may never come back, so
+    /// under a lock the storage keeps its value.
+    pub(super) fn hand_to_closure(&mut self, held: LocalId, ret_ty: &Ty, span: Span) {
+        let hand = self.hand.take_if(|hand| std::ptr::eq(hand.call, ret_ty));
+        if let Some(hand) = hand.filter(|hand| !hand.is_locked()) {
+            self.vacate(&hand, &[held], span);
+        }
     }
 
     fn call_with_cleanup(
@@ -329,6 +387,68 @@ impl FnLowerer<'_, '_> {
             _ => {}
         }
     }
+
+    /// What a call or an operator evaluates before it runs, in order, and
+    /// whether it calls a function of the program that can take over a value.
+    fn operands<'e>(&self, expr: &'e HirExpr) -> Option<(Vec<&'e HirExpr>, bool)> {
+        // An operator on a type of a program is a call of a trait method.
+        let calls =
+            |required, side: &HirExpr| !operators::builtin(required, &self.resolve_ty(&side.ty));
+        match &expr.kind {
+            HirExprKind::Binary { op, lhs, rhs } => {
+                let (required, _) = operators::binary(*op)?;
+                return calls(required, lhs).then(|| (vec![&**lhs, &**rhs], true));
+            }
+            HirExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => {
+                return calls(operators::NEGATION.0, operand).then(|| (vec![&**operand], true));
+            }
+            _ => {}
+        }
+        let HirExprKind::Call {
+            callee,
+            receiver,
+            target,
+            args,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        let takes = match target {
+            CallTarget::Direct { def_id, .. } => {
+                WellKnown::from_def_id(*def_id).is_none() || maps_optional(expr)
+            }
+            CallTarget::TraitConformance { .. }
+            | CallTarget::GenericTrait { .. }
+            | CallTarget::Indirect => true,
+            // Each part of a new value has its own storage.
+            CallTarget::StructInit { .. }
+            | CallTarget::StructCopy { .. }
+            | CallTarget::EnumVariant { .. }
+            | CallTarget::ClassInit { .. } => return None,
+            _ => false,
+        };
+        let first = callee.as_deref().into_iter().chain(receiver.as_deref());
+        Some((first.chain(args).collect(), takes))
+    }
+}
+
+/// Whether this is `map` or `andThen` of an optional. They look at the
+/// optional first and then call the closure with what is inside.
+fn maps_optional(call: &HirExpr) -> bool {
+    let HirExprKind::Call {
+        target: CallTarget::Direct { def_id, .. },
+        ..
+    } = &call.kind
+    else {
+        return false;
+    };
+    matches!(
+        WellKnown::from_def_id(*def_id),
+        Some(WellKnown::OptionalMapMethod | WellKnown::OptionalAndThenMethod)
+    )
 }
 
 fn in_object(place: &Place) -> bool {
@@ -357,39 +477,11 @@ fn root(target: &HirAssignTarget) -> Option<SemaLocalId> {
 }
 
 /// How often the text of `expr` names a variable.
-fn mentions(expr: &HirExpr, local: SemaLocalId) -> usize {
+pub(super) fn mentions(expr: &HirExpr, local: SemaLocalId) -> usize {
     let mut count = 0;
     visit_expr(expr, &mut |expr: &HirExpr| {
         count += usize::from(matches!(expr.kind, HirExprKind::Local(id) if id == local));
         true
     });
     count
-}
-
-/// What a call evaluates before it runs, in order, and whether it calls a
-/// function of the program that can take over a value.
-fn operands(expr: &HirExpr) -> Option<(Vec<&HirExpr>, bool)> {
-    let HirExprKind::Call {
-        callee,
-        receiver,
-        target,
-        args,
-    } = &expr.kind
-    else {
-        return None;
-    };
-    let takes = match target {
-        CallTarget::Direct { def_id, .. } => WellKnown::from_def_id(*def_id).is_none(),
-        CallTarget::TraitConformance { .. }
-        | CallTarget::GenericTrait { .. }
-        | CallTarget::Indirect => true,
-        // Each part of a new value has its own storage.
-        CallTarget::StructInit { .. }
-        | CallTarget::StructCopy { .. }
-        | CallTarget::EnumVariant { .. }
-        | CallTarget::ClassInit { .. } => return None,
-        _ => false,
-    };
-    let first = callee.as_deref().into_iter().chain(receiver.as_deref());
-    Some((first.chain(args).collect(), takes))
 }

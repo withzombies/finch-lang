@@ -219,6 +219,8 @@ Today `page` keeps the token until the assignment, so the log says `still in the
 
 > `x = x.method(...)` copies no collection inside `x` if `x` is a local variable, nobody else holds the collection, no function on the way reads its old value after changing it, and `x` holds at most 16 collections directly.
 
+An operator of a program's type, such as `x + y`, `x += y` and `-x`, is a call of its method and has the same promise. So has each call of a chain, and `map` and `andThen` of an optional, which hand the value inside to their closure. Two forms stay outside it. A collection inside another enum is not looked at, so `row = row.map { ... }` copies if `row` is a `Result`. Under a lock the closure of `map` can be cancelled, so the mutex keeps its value and the first change copies.
+
 One exception was known from the prototype. A named variable in the method, such as `let room = self.withRoom()`, keeps a value with a visible end until its block ends, and the next change of it copies. The guide says so next to the promise.
 
 This is a promise of the language and not an optimization that may come and go. The tests hold each form of the table to it, in debug and in release. For fields of objects the promise adds "and the method is quiet".

@@ -76,13 +76,20 @@ def gen(seed):
     desk="".join(f"    func {n}(_ k: Int, _ seen: Seen) {{ self.box = self.box.{n}(k, seen) }}\n" for n in ok)+"    func read() -> Box { self.box }\n}\n"
     src=HEAD.replace("actor","class Seen { var total: Int = 0\n    let shop: Shop }\nimpl Seen { func add(_ n: Int) { self.total = self.total &* 31 &+ n }\n    func peek() { self.add(self.shop.box.a.count + self.shop.box.b.count) } }\nactor") + desk.replace("seen: Seen","seen: Int").replace("(k, seen) }","(k, Seen(shop: Shop(box: Box()))) }")
     src+="impl Box {\n"+"\n".join(out)+"\n}\nfunc sorted(_ m: [Int: [Int]]) -> [String] { var o: [String] = []\n    for k in 0..<3 { o = o.appending(f\"{(m[k] ?? [])!r}\") }\n    return o }\n"
+    if ok:
+        of=lambda k: f"self.{ok[k%len(ok)]}({'other.n' if k else '1'}, Seen(shop: Shop(box: {'other' if k else 'Box()'})))"
+        src+=f"impl Addable for Box {{ func adding(_ other: Box) -> Box {{ {of(1)} }} }}\nimpl Additive for Box {{ func subtracting(_ other: Box) -> Box {{ {of(2)} }} }}\nimpl Signed for Box {{ func negated() -> Box {{ {of(0)} }} }}\n"
     src+="func show(_ v: Box) -> String { "+show("v")+" }\n"
     body=["let seen = Seen(shop: shop)","var x = Box()","let shop = Shop(box: Box())","var rows = [Box(), Box()]","var map: [Int: Box] = [1: Box()]","let desk = Desk()","var pair = (Box(), 1)","var kept: [Box] = []"]
     places=["x","shop.box","rows[1]"]
     steps=[]
+    signs=random.Random(seed) # Operators and `map`, which stand for calls.
     for _ in range(r.randrange(8,16)):
         k=r.randrange(6)
-        if ok and k<3: p=r.choice(places); n=r.choice(ok); steps.append(f"{p} = {p}.{n}({r.choice(['i','i + 1',p+'.a.count % 6'])}, seen)")
+        if ok and k<3 and signs.random()<.7: p=r.choice(places); n=r.choice(ok); steps.append(f"{p} = {p}.{n}({r.choice(['i','i + 1',p+'.a.count % 6'])}, seen)")
+        elif ok and k<4 and signs.random()<.3:
+            p=signs.choice(places); q=signs.choice([p,p,signs.choice(places)])
+            steps.append(signs.choice([f"{p} = {p} + {q}",f"{p} += {q}",f"{p} = -{p}",f"{p} = {p}.copy(d: {p}.d.map {{ d in d.appending(i) }})",f"map[1] = (map[1] ?? Box()) + {q}",f"{p} = {p} + {q}.{signs.choice(ok)}(i, seen)"]))
         elif ok and k==3: n=r.choice(ok); steps.append(f"map[1] = (map[1] ?? Box()).{n}(i, seen)"); steps.append(f"desk.{n}(i, 0)")
         elif bad: p=r.choice(places); n=r.choice(bad); steps.append(r.choice([f"if case let .ok(y) = {p}.{n}(i, seen) {{ {p} = y }}",f"{p} = {p}.{n}(i, seen)?" ]))
         if r.random()<.25: steps.append(f"kept = kept.appending({r.choice(places)})")

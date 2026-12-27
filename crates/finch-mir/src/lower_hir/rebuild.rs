@@ -24,6 +24,7 @@ use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId, Ty};
 use super::assignment::Target;
 use super::branches::Use;
 use super::fn_lower::{FnLowerer, LocalBinding};
+use super::handed::mentions;
 use super::inline::Inlined;
 use super::owners::{Owner, extend};
 use super::steps::{Origin, Step, Work};
@@ -227,9 +228,12 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                 };
                 let ty = &self.b.func().locals[place.local.index()].ty;
                 // The last use of a plain local moves its value, unless a
-                // user method can tell when it is released.
+                // user method can tell when it is released. In a chain such as
+                // `x.first().second()` that use is inside the first call.
                 let moves = !ty.release_is_observable(&self.ctx.module)
-                    && origins.iter().all(|origin| origin.local == Some(id))
+                    && (origins.iter().all(|origin| origin.local == Some(id))
+                        || (origins.iter().all(|origin| origin.local.is_none())
+                            && mentions(value, id) == 1))
                     && !assigns_locals(value);
                 !moves && self.is_initialized(id, value)
             }
