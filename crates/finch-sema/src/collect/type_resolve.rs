@@ -243,7 +243,7 @@ fn lookup_qualified_type(
         return Ok(None);
     };
     ctx.note_import(mid, target, used);
-    if target != mid && !ctx.defs[&id].vis.is_pub() {
+    if !ctx.can_see(ctx.defs[&id].vis, target, mid) {
         bag.emit(
             Diagnostic::error(format!("type `{name}` is private to module `{prefix}`"))
                 .with_code("E0216")

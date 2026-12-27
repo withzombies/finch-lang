@@ -4,13 +4,12 @@
 //! reject a program. `tests/familiar_names.rs` compiles every replacement.
 //! Keep an entry only while that spelling is the one to use.
 
-use finch_diagnostics::{Diagnostic, Span};
+use finch_diagnostics::{Diagnostic, Span, codes};
 use finch_syntax::ast::{CallArg, ExprKind};
 
 use crate::assoc::WhereEnv;
 use crate::collect::{FuncSig, SemaContext};
-use crate::hir::Vis;
-use crate::ids::{ModuleId, WellKnown};
+use crate::ids::{DefId, ModuleId, PackageId, WellKnown};
 use crate::traits::satisfies_trait;
 use crate::ty::Ty;
 
@@ -112,25 +111,33 @@ pub(crate) fn traversal_member(
     )
 }
 
-/// A known function called with arguments it does not take.
-pub(crate) fn labels(name: &str, count: usize) -> Option<&'static str> {
-    match (name, count) {
-        ("precondition" | "assert", 2) => Some(
+/// A known function, the only one of `candidates`, called with `count`
+/// arguments that it does not take. A function of a program with the same
+/// name is another function, and next to one the advice would mislead.
+pub(crate) fn labels(
+    ctx: &SemaContext,
+    candidates: &[DefId],
+    count: usize,
+) -> Option<&'static str> {
+    let &[id] = candidates else {
+        return None;
+    };
+    match (WellKnown::from_def_id(id), count) {
+        (Some(WellKnown::Precondition | WellKnown::Assert), 2) => Some(
             "it takes only the condition and prints the source line. Put the reason in a comment, or return a `Result` with it",
         ),
-        ("parseInt", 1 | 2) => {
-            Some("use `Int.parse(text)`, or `Int.parse(text, radix: 16)` for another base")
+        (Some(WellKnown::Print), 2..) => Some("print one value, as in `print(f\"{a} {b}\")`"),
+        // `strings.parseInt(utf8:in:)` is written in Finch and has no
+        // identity here, so its library and its name stand for it.
+        (None, 1 | 2) => {
+            let sig = ctx.funcs.get(&id)?;
+            let module = ctx.modules.get(&sig.module_id)?;
+            (module.package_id == PackageId::STD && sig.name == "parseInt").then_some(
+                "use `Int.parse(text)`, or `Int.parse(text, radix: 16)` for another base",
+            )
         }
-        ("print", 2..) => Some("print one value, as in `print(f\"{a} {b}\")`"),
         _ => None,
     }
-}
-
-/// A plain function type does not promise that its captures are safe to share.
-pub(crate) fn sharing(reason: &str) -> Option<&'static str> {
-    reason
-        .contains("unrestricted function type")
-        .then_some("give the function type `& Send`, as in `let run: ((Input) -> Output) & Send`")
 }
 
 pub(crate) fn type_name(name: &str) -> Option<&'static str> {
@@ -279,7 +286,7 @@ pub(crate) fn argument_mismatch(
                 let other = ctx.funcs.get(&id)?;
                 if other.name != sig.name
                     || other.is_static != sig.is_static
-                    || (other.module_id != caller_module && other.vis != Vis::Pub)
+                    || !ctx.can_see(other.vis, other.module_id, caller_module)
                 {
                     return None;
                 }
@@ -361,7 +368,7 @@ pub(crate) fn argument_mismatch(
                 return None;
             };
             if !param.is_variadic
-                && (other.module_id == caller_module || other.vis == Vis::Pub)
+                && ctx.can_see(other.vis, other.module_id, caller_module)
                 && where_env.are_equal(ctx, &param.ty, actual_ty)
             {
                 param.ext_label.as_deref()
@@ -376,13 +383,13 @@ pub(crate) fn argument_mismatch(
             format!("{}.", scope.name)
         };
         return Some(
-            Diagnostic::error(format!(
-                "type mismatch in argument: expected `{}`, found `{}`",
-                ctx.display_ty(expected_elem),
-                ctx.display_ty(actual_ty),
-            ))
-            .with_code("E0371")
-            .with_primary_label(arg.span, "each variadic argument must be a single element")
+            argument_mismatch_plain(
+                ctx,
+                expected_elem,
+                actual_ty,
+                arg.span,
+                "each variadic argument must be a single element",
+            )
             .with_help(format!(
                 "pass the array with `{prefix}{}({label}: ...)`",
                 sig.name
@@ -393,11 +400,68 @@ pub(crate) fn argument_mismatch(
     None
 }
 
-/// Diagnostic when a private type of another module is constructed or
-/// accessed statically outside trusted standard library modules.
+/// An argument of the wrong type, with no more to say than the `label`.
+pub(crate) fn argument_mismatch_plain(
+    ctx: &SemaContext,
+    expected: &Ty,
+    actual: &Ty,
+    span: Span,
+    label: &str,
+) -> Diagnostic {
+    Diagnostic::error(format!(
+        "type mismatch in argument: expected `{}`, found `{}`",
+        ctx.display_ty(expected),
+        ctx.display_ty(actual),
+    ))
+    .with_code(codes::E0371)
+    .with_primary_label(span, label)
+}
+
+/// A type of another module that only the standard library may construct or
+/// call.
 #[cold]
 pub(crate) fn private_stdlib_type(name: &str, span: Span) -> Diagnostic {
     Diagnostic::error(format!("type `{name}` is internal to the standard library"))
-        .with_code("E0216")
+        .with_code(codes::E0216)
         .with_primary_label(span, "private to the standard library")
+}
+
+/// A method that its module keeps to itself, called or taken as a value.
+/// `owner` is the type as the message shows it.
+pub(crate) fn private_method(sig: &FuncSig, owner: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "method `{}` on `{owner}` is private",
+        sig.callable_key
+    ))
+    .with_code(codes::E0234)
+    .with_primary_label(span, "private method")
+}
+
+/// Type arguments that neither the call nor its context fixes. `what` names
+/// them and their owner, as in "type argument `T` for `Box`".
+pub(crate) fn cannot_infer(what: &str, span: Span, label: &str) -> Diagnostic {
+    Diagnostic::error(format!("cannot infer {what}"))
+        .with_code(codes::E0367)
+        .with_primary_label(span, label)
+}
+
+/// A direct call of `Drop.drop`, which only the final release makes.
+pub(crate) fn runtime_only_drop(span: Span) -> Diagnostic {
+    Diagnostic::error("`Drop.drop()` can only be invoked by the runtime on final release")
+        .with_code(codes::E0276)
+        .with_primary_label(span, "direct calls to `drop()` are forbidden")
+}
+
+/// A type where an expression needs a value.
+pub(crate) fn value_expected(span: Span) -> Diagnostic {
+    Diagnostic::error("expected a value, found a type")
+        .with_code(codes::E0359)
+        .with_primary_label(span, "call a constructor or select a member")
+}
+
+/// `.case` on a type `shown` that has no case of that name.
+pub(crate) fn no_such_case(shown: &str, case: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!("type `{shown}` has no case `.{case}`"))
+        .with_code(codes::E0352)
+        .with_primary_label(span, "unknown enum case")
 }

@@ -151,16 +151,10 @@ impl FnChecker<'_> {
         let mut subst = HashMap::new();
         let self_ty = receiver.as_ref().map(|(_, ty, _)| ty);
         if let Some((_, ty, name_span)) = &receiver {
-            if sig.module_id != self.module_id && !sig.vis.is_pub() {
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "method `{}` on `{}` is private",
-                        sig.callable_key,
-                        self.ctx.display_ty(ty),
-                    ))
-                    .with_code("E0234")
-                    .with_primary_label(*name_span, "private method"),
-                );
+            if !self.ctx.can_see(sig.vis, sig.module_id, self.module_id) {
+                let owner = self.ctx.display_ty(ty);
+                self.bag
+                    .emit(hints::private_method(&sig, &owner, *name_span));
                 return HirExpr::error(span);
             }
             if let Some(owner) = &sig.owner_ty {

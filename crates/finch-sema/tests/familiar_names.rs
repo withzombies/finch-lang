@@ -372,3 +372,36 @@ fn self_takes_a_format_conversion() {
     );
     assert!(output.is_ok(), "{:#?}", output.diagnostics.diagnostics());
 }
+
+/// The advice for `print`, `assert` and `precondition` belongs to the
+/// functions of the prelude. A program's own function of that name takes
+/// what it declares, and a wrong call of it is told only that.
+#[test]
+fn a_function_of_the_program_gets_no_advice_for_the_prelude() {
+    let own =
+        "func print(_ a: Int, to b: Int) { }\nfunc assert(_ a: Bool, because b: String) { }\n";
+    let accepted =
+        format!("{own}func main() {{ print(1, to: 2)\nassert(true, because: \"x\") }}\n");
+    let output = check_source("own.finch", &accepted);
+    assert!(output.is_ok(), "{:#?}", output.diagnostics.diagnostics());
+
+    for (call, at) in [
+        ("print(1, 2)", "print(1, 2)"),
+        ("assert(true, \"x\")", "assert(true, \"x\")"),
+    ] {
+        let source = format!("{own}func main() {{ {call} }}\n");
+        let output = check_source("own.finch", &source);
+        let [error] = output.diagnostics.diagnostics() else {
+            panic!("{call}\n{:#?}", output.diagnostics.diagnostics());
+        };
+        assert_eq!(error.code.map(|c| c.to_string()).as_deref(), Some("E0236"));
+        let place = error.primary_span().and_then(|s| source.get(s.range()));
+        assert_eq!(place, Some(at), "{call}: {}", error.message);
+        let advice: Vec<_> = error.suggestions.iter().map(|s| &s.message).collect();
+        assert!(
+            !advice.iter().any(|text| text.contains("print one value")
+                || text.contains("only the condition")),
+            "{call}: {advice:#?}"
+        );
+    }
+}

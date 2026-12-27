@@ -128,7 +128,7 @@ The reader ends with the block. Kept longer, it returns `.err(.closed)`. It has 
 it stays on one task. `BodyReader` exists today for replies, and the compiler already refuses this:
 
 ```text
-error[E0423]: cannot share task-local `body` (`BodyReader`) across tasks
+error[E0423]: cannot capture non-`Send` variable `body` (`BodyReader`) across tasks
   |             scope.spawn { _ = body.read(16_384) }
   |                               ^^^^ task-local class/value cannot be shared across tasks
 ```

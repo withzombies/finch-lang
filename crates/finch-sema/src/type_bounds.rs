@@ -124,6 +124,15 @@ impl SemaContext {
         diag.with_note(part.reason).with_help(part.advice)
     }
 
+    /// Why the declaration of a nominal type keeps it in one task, in the
+    /// words of its facts.
+    pub(crate) fn stated_task_local_reason(&self, ty: &Ty) -> Option<&String> {
+        let def = ty.nominal_def()?;
+        let facts = (self.type_facts.get(&def))
+            .or_else(|| self.opaques.get(&def).map(|opaque| &opaque.facts))?;
+        facts.non_send_reason.as_ref()
+    }
+
     fn task_local_part(
         &self,
         ty: &Ty,
@@ -213,9 +222,11 @@ impl SemaContext {
                     found = self.task_local_part(part, env, visited);
                     found.is_none()
                 });
+                // A library handle or a Rust type says itself why it stays.
                 return found.or_else(|| {
+                    let stated = self.stated_task_local_reason(&ty).cloned();
                     cause(
-                        format!("`{name}` belongs to one task"),
+                        stated.unwrap_or_else(|| format!("`{name}` belongs to one task")),
                         "use it in the task that made it",
                     )
                 });

@@ -601,7 +601,7 @@ pub fn resolve_qualified_call(
         if matched.len() == 1 {
             let (def_id, param_mapping) = matched.remove(0);
             let sig = &ctx.funcs[&def_id];
-            if !sig.vis.is_pub() && !ctx.shares_private(caller_mid, target_mid) {
+            if !ctx.can_see(sig.vis, target_mid, caller_mid) {
                 use finch_abi::builtins::BuiltinId;
                 let mut diag = Diagnostic::error(format!(
                     "function `{mod_name}.{}` is private to module `{mod_name}`",
@@ -704,17 +704,20 @@ pub fn emit_label_mismatch(
         .iter()
         .map(|d| LabelForm::from(&ctx.funcs[d]))
         .collect();
-    emit_label_form_mismatch(base_name, arg_labels, call_span, args, &forms, bag);
+    let hint = hints::labels(ctx, candidates, arg_labels.len());
+    emit_label_form_mismatch(base_name, arg_labels, call_span, args, &forms, hint, bag);
 }
 
 /// The same report for forms that are not whole declarations, such as a
-/// generated initializer without the fields its caller cannot see.
+/// generated initializer without the fields its caller cannot see. `hint`
+/// is the advice of [`hints::labels`] for a declaration that has some.
 pub(crate) fn emit_label_form_mismatch(
     base_name: &str,
     arg_labels: &[Option<String>],
     call_span: Span,
     args: &[CallArg],
     forms: &[LabelForm<'_>],
+    hint: Option<&'static str>,
     bag: &mut DiagnosticBag,
 ) {
     let declared = |diag: Diagnostic| match forms.first() {
@@ -723,8 +726,6 @@ pub(crate) fn emit_label_form_mismatch(
         }
         _ => diag,
     };
-    let hint = hints::labels(base_name, arg_labels.len());
-
     let actual_key = CallableKey::new(base_name, arg_labels.to_vec());
     let cand_names: Vec<String> = forms.iter().map(|f| f.key.selector_string()).collect();
 

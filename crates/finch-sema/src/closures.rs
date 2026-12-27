@@ -13,11 +13,10 @@ pub(crate) use calls::{CallTargets, has_elements};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
-use crate::hints::{self, WithHint};
 use crate::hir::{
     CallTarget, CaptureMode, HirAssignTarget, HirBlock, HirClosureCapture, HirCondition, HirExpr,
     HirExprKind, HirFunction, HirModule, HirParam, HirPatternKind, HirStmt, HirStmtKind,
@@ -48,17 +47,22 @@ fn child_scope_error(span: Span) -> Diagnostic {
         .with_help("open a nested `withScope` inside the child to start more tasks")
 }
 
+/// A closure that runs on another task captures a value that is not `Send`.
+fn non_send_capture(ctx: &SemaContext, cap: &HirClosureCapture, label: &str) -> Diagnostic {
+    Diagnostic::error(format!(
+        "cannot capture non-`Send` variable `{}` (`{}`) across tasks",
+        cap.name,
+        ctx.display_ty(&cap.ty)
+    ))
+    .with_code(codes::E0423)
+    .with_primary_label(cap.span, label)
+}
+
 fn sharing_failure(ctx: &SemaContext, ty: &Ty) -> String {
     if matches!(ty, Ty::Fn { .. }) {
         return "closure environment is unknown and cannot be proven shareable".into();
     }
-    if let Some(def) = ty.nominal_def()
-        && let Some(reason) = ctx
-            .type_facts
-            .get(&def)
-            .or_else(|| ctx.opaques.get(&def).map(|o| &o.facts))
-            .and_then(|facts| facts.non_send_reason.as_ref())
-    {
+    if let Some(reason) = ctx.stated_task_local_reason(ty) {
         return reason.clone();
     }
     format!(
@@ -729,17 +733,16 @@ impl<'a> ClosureEnforcer<'a> {
                                 if !is_ty_send(self.ctx, &expr.ty, &self.where_env) {
                                     let name = &self.locals[loc.index()].name;
                                     let reason = sharing_failure(self.ctx, &expr.ty);
-                                    self.bag.emit(
-                                        Diagnostic::error(format!(
-                                            "cannot share `{name}` across tasks: {reason}"
-                                        ))
-                                        .with_code("E0421")
-                                        .with_primary_label(
-                                            span,
-                                            "shared across a task boundary here",
-                                        )
-                                        .with_hint(hints::sharing(&reason)),
-                                    );
+                                    let error = Diagnostic::error(format!(
+                                        "cannot share `{name}` across tasks: {reason}"
+                                    ))
+                                    .with_code(codes::E0421)
+                                    .with_primary_label(span, "shared across a task boundary here");
+                                    self.bag.emit(self.ctx.explain_missing_send(
+                                        error,
+                                        &expr.ty,
+                                        &self.where_env,
+                                    ));
                                 }
                             }
                         }
@@ -857,15 +860,11 @@ impl<'a> ClosureEnforcer<'a> {
                             // Direct read of shareable `var` snapshots at admission (`guide/src/functions-and-closures.md#closures`)!
                             cap.mode = CaptureMode::ByValueSnapshot;
                             if !is_ty_send(self.ctx, &cap.ty, &self.where_env) {
-                                self.bag.emit(
-                                    Diagnostic::error(format!(
-                                        "cannot capture non-`Send` variable `{}` (`{}`) across tasks",
-                                        cap.name,
-                                        self.ctx.display_ty(&cap.ty)
-                                    ))
-                                    .with_code("E0423")
-                                    .with_primary_label(cap.span, "not safe to share across tasks"),
-                                );
+                                self.bag.emit(non_send_capture(
+                                    self.ctx,
+                                    cap,
+                                    "not safe to share across tasks",
+                                ));
                             }
                         }
                     } else if cap.is_mutated || is_var_local {
@@ -931,18 +930,11 @@ impl<'a> ClosureEnforcer<'a> {
                         if cap.is_consumed && ctx_max_inv == MaxInvocations::ZeroOrOne && !in_loop {
                             cap.mode = CaptureMode::ConsumingSend;
                         } else if ctx_crosses_task {
-                            self.bag.emit(
-                                Diagnostic::error(format!(
-                                    "cannot share task-local `{}` (`{}`) across tasks",
-                                    cap.name,
-                                    self.ctx.display_ty(&cap.ty)
-                                ))
-                                .with_code("E0423")
-                                .with_primary_label(
-                                    cap.span,
-                                    "task-local class/value cannot be shared across tasks",
-                                ),
-                            );
+                            self.bag.emit(non_send_capture(
+                                self.ctx,
+                                cap,
+                                "task-local class/value cannot be shared across tasks",
+                            ));
                         }
                         share_proof = ValueShareProof::task_local_capture(self.ctx, cap);
                     }

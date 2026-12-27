@@ -741,12 +741,14 @@ impl SemaContext {
                 .is_some_and(|m| m.package_id == PackageId::STD || !m.trusted_toolchain.is_empty())
     }
 
-    /// Whether `caller` can use what `target` keeps private. Only the module of
-    /// packed files can, and only in `fs`.
-    pub(crate) fn shares_private(&self, caller: ModuleId, target: ModuleId) -> bool {
-        caller == target
-            || (target == ModuleId::STD_FS
-                && self.modules.get(&caller).is_some_and(|m| m.packed_files))
+    /// Whether code in `from` may use a declaration of `owner` with `vis`:
+    /// any `pub` one and all of its own module. The module of packed files
+    /// also sees what `fs` keeps private, which is how it opens them.
+    pub(crate) fn can_see(&self, vis: Vis, owner: ModuleId, from: ModuleId) -> bool {
+        vis.is_pub()
+            || owner == from
+            || (owner == ModuleId::STD_FS
+                && self.modules.get(&from).is_some_and(|m| m.packed_files))
     }
 
     pub(crate) fn note_import(&mut self, from: ModuleId, target: ModuleId, span: Span) {

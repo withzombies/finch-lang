@@ -272,24 +272,8 @@ pub(super) fn collect_properties<'src>(
                 .with_primary_label(f.name.span, "duplicate field"),
             );
         }
-        if f.is_weak {
-            match owner {
-                PropertyOwner::Struct(_) => bag.emit(
-                    Diagnostic::error("`weak` properties are only allowed on `class` declarations")
-                        .with_code("E0219")
-                        .with_primary_label(f.span, "`weak` is not permitted on a `struct` field"),
-                ),
-                PropertyOwner::Class(_) if !f.is_var => bag.emit(
-                    Diagnostic::error("`weak` properties must be declared with `weak var`")
-                        .with_code("E0219")
-                        .with_primary_label(
-                            f.span,
-                            "weak references can become `nil` and require `var`",
-                        ),
-                ),
-                PropertyOwner::Class(_) => {}
-            }
-        }
+        // The parser has said where `weak` may stand (E0105). What it may
+        // hold is checked in `validate_weak_fields`.
         let ty = resolve_type_expr(ctx, scope, &f.ty, bag);
 
         if ty.is_noncopyable() {

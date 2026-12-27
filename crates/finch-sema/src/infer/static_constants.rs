@@ -15,7 +15,10 @@ impl FnChecker<'_> {
         }
         let binding = &self.ctx.module_lets[&id];
         let (ty, owner) = (binding.ty.clone(), binding.owner?);
-        if binding.module_id != self.module_id && !binding.vis.is_pub() {
+        if !self
+            .ctx
+            .can_see(binding.vis, binding.module_id, self.module_id)
+        {
             self.bag.emit(
                 Diagnostic::error(format!(
                     "constant `{}` is private",
@@ -59,11 +62,11 @@ impl FnChecker<'_> {
                 let name = self.ctx.def_name(receiver.def);
                 let params = self.ctx.nominal_generics(receiver.def).to_vec();
                 if args.is_empty() && !params.is_empty() {
-                    self.bag.emit(
-                        Diagnostic::error(format!("cannot infer type arguments for `{name}`"))
-                            .with_code("E0367")
-                            .with_primary_label(receiver.base.span, "supply the type arguments"),
-                    );
+                    self.bag.emit(hints::cannot_infer(
+                        &format!("type arguments for `{name}`"),
+                        receiver.base.span,
+                        "supply the type arguments",
+                    ));
                     return None;
                 }
                 if !self.check_explicit_type_arg_arity(&name, params.len(), args.len(), span) {

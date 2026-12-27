@@ -336,7 +336,7 @@ impl FnChecker<'_> {
                 .collect();
             if let Some((mdef, mapping)) = self.first_form(&static_cands, call.labels, call.args) {
                 let sig = self.ctx.funcs[&mdef].clone();
-                if sig.module_id != self.module_id && !sig.vis.is_pub() {
+                if !self.ctx.can_see(sig.vis, sig.module_id, self.module_id) {
                     self.bag.emit(
                         Diagnostic::error(format!(
                             "static method `{}.{}` is private",
@@ -463,9 +463,7 @@ impl FnChecker<'_> {
         // Nobody outside its module knows a private trait.
         let hidden = |candidate: &TraitMethod| {
             let known = self.ctx.defs.get(&candidate.trait_def);
-            known.is_some_and(|t| {
-                !t.vis.is_pub() && !self.ctx.shares_private(self.module_id, t.module_id)
-            })
+            known.is_some_and(|t| !self.ctx.can_see(t.vis, t.module_id, self.module_id))
         };
         if candidates.iter().any(|c| !hidden(c)) {
             candidates.retain(|c| !hidden(c));

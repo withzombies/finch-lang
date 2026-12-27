@@ -1078,11 +1078,7 @@ pub fn check_existential_object_safety(
     };
     let method = &sig.callable_key;
     let diagnostic = match reason {
-        ObjectSafetyError::RuntimeOnly => {
-            Diagnostic::error("`Drop.drop()` can only be invoked by the runtime on final release")
-                .with_code("E0276")
-                .with_primary_label(call_span, "direct calls to `drop()` are forbidden")
-        }
+        ObjectSafetyError::RuntimeOnly => crate::hints::runtime_only_drop(call_span),
         ObjectSafetyError::Static => Diagnostic::error(format!(
             "cannot call static trait method `{method}` through erased existential `any {trait_name}`"
         ))

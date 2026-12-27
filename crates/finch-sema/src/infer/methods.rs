@@ -186,16 +186,9 @@ impl FnChecker<'_> {
                 .collect();
             if let Some((mdef, mapping)) = self.first_form(&matching_base, arg_labels, args) {
                 let sig = &self.ctx.funcs[&mdef];
-                if sig.module_id != self.module_id && !sig.vis.is_pub() {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "method `{}` on `{}` is private",
-                            sig.callable_key,
-                            self.ctx.def_name(nom)
-                        ))
-                        .with_code("E0234")
-                        .with_primary_label(span, "private method"),
-                    );
+                if !self.ctx.can_see(sig.vis, sig.module_id, self.module_id) {
+                    let owner = self.ctx.def_name(nom);
+                    self.bag.emit(hints::private_method(sig, &owner, span));
                     return HirExpr::error(span);
                 }
                 if matches!(

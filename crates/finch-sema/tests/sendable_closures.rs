@@ -291,3 +291,77 @@ fn only_send_can_follow_a_function_type() {
         );
     }
 }
+
+/// The error of `body` with this code: its message, the text at its
+/// primary span, its notes and its help lines.
+fn error_with(body: &str, code: &str) -> (String, String, Vec<String>, Vec<String>) {
+    let output = check(body);
+    let source = format!("{HOOK}{body}\n");
+    let mut found = (output.diagnostics.diagnostics().iter())
+        .filter(|d| d.code.as_ref().is_some_and(|c| c.to_string() == code));
+    let (Some(error), None) = (found.next(), found.next()) else {
+        panic!("{body}\n{:#?}", output.diagnostics.diagnostics());
+    };
+    let at = error.primary_span().and_then(|s| source.get(s.range()));
+    (
+        error.message.clone(),
+        at.unwrap_or_default().to_owned(),
+        error.notes.clone(),
+        error
+            .suggestions
+            .iter()
+            .map(|s| s.message.clone())
+            .collect(),
+    )
+}
+
+/// A class with a plain function field stays in one task. E0421 names the
+/// field and says how to write its type, from the fields of the class and
+/// not from the wording of the reason.
+#[test]
+fn sharing_a_class_with_a_plain_function_field_advises_send() {
+    let (message, at, notes, help) = error_with(
+        "class Job { let run: (Int) -> Int }
+         func make() -> Job { Job(run: { x in x }) }
+         func relay<T>(_ item: T) { withScope { scope in scope.spawn { let _ = item } } }
+         func main() { let job = make()\n relay(job) }",
+        "E0421",
+    );
+    assert_eq!(
+        message,
+        "cannot share `job` across tasks: field `Job.run`: unrestricted function type admits mutable captures"
+    );
+    assert_eq!(at, "job");
+    assert_eq!(
+        notes,
+        ["field `Job.run`: `(Int) -> Int` can capture values that it changes"]
+    );
+    assert_eq!(help, ["write the type as `((Input) -> Output) & Send`"]);
+    // With the type that the help names, the object goes to any task.
+    accept(
+        "class Job { let run: ((Int) -> Int) & Send }
+         func make() -> Job { Job(run: { x in x }) }
+         func relay<T: Send>(_ item: T) { withScope { scope in scope.spawn { let _ = item } } }
+         func main() { let job = make()\n relay(job) }",
+    );
+}
+
+/// E0423 has one headline wherever a closure of another task captures a
+/// value that is not `Send`: a parameter, or a `var` that is read.
+#[test]
+fn a_capture_that_is_not_send_has_one_headline() {
+    accept(
+        "func watch(_ count: Int) { withScope { scope in scope.spawn { print(count) } } }\nfunc main() { watch(3) }",
+    );
+    for body in [
+        "func go(_ box: Box) { withScope { scope in scope.spawn { print(box.n) } } }\nfunc main() { }",
+        "func main() { var box = Box(n: 0)\n box = Box(n: 1)\n withScope { scope in scope.spawn { print(box.n) } } }",
+    ] {
+        let (message, at, _, _) = error_with(body, "E0423");
+        assert_eq!(
+            message, "cannot capture non-`Send` variable `box` (`Box`) across tasks",
+            "{body}"
+        );
+        assert_eq!(at, "box", "{body}");
+    }
+}

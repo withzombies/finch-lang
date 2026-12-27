@@ -526,6 +526,36 @@ reason. A type that contains one of them stays on one task too.
 
 ## Reading compiler isolation diagnostics
 
+`E0421` reports a value that a call or a `par let` gives to another task.
+`E0423` reports a variable that a closure of another task captures. A
+snapshot of plain data can go:
+
+```finch
+func watch(_ count: Int) {
+    withScope { scope in scope.spawn { print(count) } }
+}
+
+func main() { watch(3) }
+```
+
+**Reject** the capture of an object that can change. `E0423` points to
+`tally` inside the closure and always reads the same way: "cannot capture
+non-`Send` variable `tally` (`Tally`) across tasks".
+
+```finch,compile_fail
+class Tally { var count: Int = 0 }
+
+func watch(_ tally: Tally) {
+    withScope { scope in scope.spawn { print(tally.count) } }
+}
+```
+
+When a type is not `Send` because of what it stores, `E0421` says so as a
+failed `Send` bound does (`E0368`). A note names the stored value, as in
+"field `Job.run`: `(Int) -> Int` can capture values that it changes", and the
+help names the change, here "write the type as `((Input) -> Output) & Send`".
+A library handle or a Rust type gives the reason of its own declaration.
+
 | What failed | How to fix it |
 | --- | --- |
 | A child captures a private class | Pass a snapshot, transfer ownership with `move`, or give the shared state an actor |

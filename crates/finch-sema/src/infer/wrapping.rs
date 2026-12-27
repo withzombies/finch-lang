@@ -306,9 +306,7 @@ impl FnChecker<'_> {
         }
         let shown = self.ctx.display_ty(&left_ty);
         self.bag.emit(
-            Diagnostic::error(format!("type `{shown}` has no case `.{}`", case.name))
-                .with_code("E0352")
-                .with_primary_label(right.span, "unknown enum case")
+            hints::no_such_case(&shown, &case.name, right.span)
                 .with_help(unwrap_first(op, left, right)),
         );
         true

@@ -375,10 +375,10 @@ impl FnChecker<'_> {
             return false;
         }
         let (message, label) = match used {
-            DropUse::Call => (
-                "`Drop.drop()` can only be invoked by the runtime on final release",
-                "direct calls to `drop()` are forbidden",
-            ),
+            DropUse::Call => {
+                self.bag.emit(hints::runtime_only_drop(span));
+                return true;
+            }
             DropUse::Property => (
                 "cannot reference `Drop.drop` as a bound method",
                 "only the runtime may invoke `Drop.drop()`",

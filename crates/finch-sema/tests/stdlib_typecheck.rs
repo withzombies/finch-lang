@@ -1418,7 +1418,7 @@ func bad(_ file: File) {
 }
 func main() {}
 "#,
-        "cannot share task-local `file`",
+        "cannot capture non-`Send` variable `file` (`File`) across tasks",
     );
     assert_reject(
         r#"import http

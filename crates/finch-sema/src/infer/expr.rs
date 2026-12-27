@@ -723,11 +723,7 @@ impl FnChecker<'_> {
                 HirExpr::error(span)
             }
             ExprKind::SelfType | ExprKind::TypeApply { .. } => {
-                self.bag.emit(
-                    Diagnostic::error("expected a value, found a type")
-                        .with_code("E0359")
-                        .with_primary_label(span, "call a constructor or select a member"),
-                );
+                self.bag.emit(hints::value_expected(span));
                 HirExpr::error(span)
             }
             ExprKind::Error => HirExpr::error(span),
@@ -1135,7 +1131,7 @@ impl FnChecker<'_> {
                 .and_then(|m| m.values.get(&field.name))
             {
                 let info = &self.ctx.module_lets[&ml_id];
-                if tmid != self.module_id && !info.vis.is_pub() {
+                if !self.ctx.can_see(info.vis, tmid, self.module_id) {
                     self.bag.emit(
                         Diagnostic::error(format!(
                             "binding `{}.{}` is private",
@@ -1161,7 +1157,7 @@ impl FnChecker<'_> {
             {
                 let fdef = defs[0];
                 let sig = &self.ctx.funcs[&fdef];
-                if tmid != self.module_id && !sig.vis.is_pub() {
+                if !self.ctx.can_see(sig.vis, tmid, self.module_id) {
                     self.bag.emit(
                         Diagnostic::error(format!(
                             "function `{}.{}` is private to module `{}`",

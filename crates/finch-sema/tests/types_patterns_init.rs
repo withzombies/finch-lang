@@ -309,6 +309,23 @@ func main() {
     }
 }
 
+/// A type argument that nothing fixes is E0367 at the call, for a generated
+/// initializer as for any other call. It was E0359, the code of a value
+/// that cannot be called.
+#[test]
+fn memberwise_inference_failure_is_a_missing_type_argument() {
+    let source =
+        "struct Box<T> { let rows: [T] }\nfunc f() { _ = Box(rows: []) }\nfunc main() { }\n";
+    let out = check_source("test.finch", source);
+    let [error] = out.diagnostics.diagnostics() else {
+        panic!("{:#?}", out.diagnostics.diagnostics());
+    };
+    assert_eq!(error.code.map(|c| c.to_string()).as_deref(), Some("E0367"));
+    assert_eq!(error.message, "cannot infer type argument `T` for `Box`");
+    let at = error.primary_span().and_then(|s| source.get(s.range()));
+    assert_eq!(at, Some("Box(rows: [])"));
+}
+
 #[test]
 fn memberwise_inference_requires_evidence_and_checks_all_fields() {
     for source in [

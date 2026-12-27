@@ -203,9 +203,7 @@ impl FnChecker<'_> {
         }
 
         let shown = self.ctx.display_ty(exp);
-        let mut error = Diagnostic::error(format!("type `{shown}` has no case `.{name}`"))
-            .with_code("E0352")
-            .with_primary_label(span, "unknown enum case");
+        let mut error = hints::no_such_case(&shown, name, span);
         if let Some(fix) = self.wrap_case(exp, member, span) {
             error = error.with_suggestion(fix);
         }
@@ -278,11 +276,11 @@ impl FnChecker<'_> {
         let name = alias.name.clone();
         let params = alias.generics.clone();
         if args.is_empty() && !params.is_empty() && alias.target.nominal_def().is_some() {
-            self.bag.emit(
-                Diagnostic::error(format!("cannot infer type arguments for alias `{}`", name))
-                    .with_code("E0367")
-                    .with_primary_label(span, "supply the alias type arguments"),
-            );
+            self.bag.emit(hints::cannot_infer(
+                &format!("type arguments for alias `{name}`"),
+                span,
+                "supply the alias type arguments",
+            ));
             return Some(Ty::Error);
         }
         if !self.check_explicit_type_arg_arity(&name, params.len(), args.len(), span) {
@@ -307,7 +305,7 @@ impl FnChecker<'_> {
     /// construct or call.
     pub(super) fn reject_private_stdlib_type(&mut self, tdef: DefId, span: Span) -> bool {
         let def = self.ctx.defs.get(&tdef);
-        let private = def.is_some_and(|d| d.module_id != self.module_id && !d.vis.is_pub())
+        let private = def.is_some_and(|d| !self.ctx.can_see(d.vis, d.module_id, self.module_id))
             && !self.ctx.is_trusted_stdlib_module(self.module_id);
         if private {
             let name = self.ctx.def_name(tdef);
@@ -369,7 +367,7 @@ impl FnChecker<'_> {
         {
             if let Some((idef, mapping)) = self.first_form(&inits, arg_labels, args) {
                 let sig = self.ctx.funcs[&idef].clone();
-                if sig.module_id != self.module_id && !sig.vis.is_pub() {
+                if !self.ctx.can_see(sig.vis, sig.module_id, self.module_id) {
                     self.bag.emit(
                         Diagnostic::error(format!(
                             "initializer `{}` of `{}` is private",
@@ -584,7 +582,7 @@ impl FnChecker<'_> {
                 slots: (0..fields.len()).map(slot).collect(),
                 span: declared,
             };
-            emit_label_form_mismatch(name, arg_labels, span, args, &[form], self.bag);
+            emit_label_form_mismatch(name, arg_labels, span, args, &[form], None, self.bag);
             return None;
         };
         let (final_targs, values) = self.check_memberwise_arguments(
@@ -639,14 +637,11 @@ impl FnChecker<'_> {
         let mut types = Vec::with_capacity(generics.len());
         for param in generics {
             let Some(ty) = subst.get(&param.id).filter(|ty| !ty.contains_infer()) else {
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "cannot infer type argument `{}` for `{name}`",
-                        param.name
-                    ))
-                    .with_code("E0359")
-                    .with_primary_label(span, "supply the type argument or annotate the result"),
-                );
+                self.bag.emit(hints::cannot_infer(
+                    &format!("type argument `{}` for `{name}`", param.name),
+                    span,
+                    "supply the type argument or annotate the result",
+                ));
                 return None;
             };
             types.push(ty.clone());

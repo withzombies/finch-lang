@@ -325,7 +325,8 @@ impl FnChecker<'_> {
         if self.ctx.is_actor(&ty) {
             self.check_actor_field(&owner, &info.name, field.span);
         }
-        if self.ctx.def_module(def) != Some(self.module_id) && !info.vis.is_pub() {
+        let declared_in = self.ctx.def_module(def);
+        if declared_in.is_none_or(|module| !self.ctx.can_see(info.vis, module, self.module_id)) {
             let kind = if is_class { "class " } else { "" };
             self.bag.emit(
                 Diagnostic::error(format!(

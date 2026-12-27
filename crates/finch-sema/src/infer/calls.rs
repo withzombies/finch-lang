@@ -413,7 +413,9 @@ impl FnChecker<'_> {
         }
         let id = self.imported_module(module)?;
         let def = *self.ctx.modules.get(&id)?.types.get(&field.name)?;
-        let visible = id == self.module_id || self.ctx.defs[&def].vis.is_pub();
+        let visible = self
+            .ctx
+            .can_see(self.ctx.defs[&def].vis, id, self.module_id);
         Some((module, field, def, visible))
     }
 
@@ -727,32 +729,28 @@ impl FnChecker<'_> {
                     } else {
                         self.check_argument_fits(&expected_elem, &ha, &args[ai], "argument");
                     }
-                } else if matches!(expected_elem, Ty::Fn { .. })
-                    && !matches!(ha.ty, Ty::Fn { .. } | Ty::Error | Ty::Never)
-                {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "type mismatch in argument: expected `{}`, found `{}`",
-                            self.ctx.display_ty(&expected_elem),
-                            self.ctx.display_ty(&ha.ty)
-                        ))
-                        .with_code("E0371")
-                        .with_primary_label(args[ai].span, "expected a function value"),
-                    );
-                } else if let Ty::Array(elem) = &expected_elem
-                    && !matches!(ha.ty, Ty::Array(_) | Ty::Error | Ty::Never)
-                {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "type mismatch in argument: expected `{}`, found `{}`",
-                            self.ctx.display_ty(&expected_elem),
-                            self.ctx.display_ty(&ha.ty)
-                        ))
-                        .with_code("E0371")
-                        .with_primary_label(args[ai].span, "expected an array"),
-                    );
-                    if let Ty::Param { id, .. } = elem.as_ref() {
-                        subst.insert(*id, Ty::Error);
+                } else if !matches!(ha.ty, Ty::Error | Ty::Never) {
+                    // A generic parameter cannot be unified with a value of
+                    // another shape, so say which shape the parameter has.
+                    let label = match (&expected_elem, &ha.ty) {
+                        (Ty::Fn { .. }, Ty::Fn { .. }) | (Ty::Array(_), Ty::Array(_)) => None,
+                        (Ty::Fn { .. }, _) => Some("expected a function value"),
+                        (Ty::Array(_), _) => Some("expected an array"),
+                        _ => None,
+                    };
+                    if let Some(label) = label {
+                        self.bag.emit(hints::argument_mismatch_plain(
+                            self.ctx,
+                            &expected_elem,
+                            &ha.ty,
+                            args[ai].span,
+                            label,
+                        ));
+                        if let Ty::Array(elem) = &expected_elem
+                            && let Ty::Param { id, .. } = elem.as_ref()
+                        {
+                            subst.insert(*id, Ty::Error);
+                        }
                     }
                 }
             }

@@ -142,9 +142,7 @@ impl FnChecker<'_> {
         } else if let Qualifier::Module(id) = owner
             && (self.ctx.modules.get(&id)).is_some_and(|m| m.types.contains_key(&name.name))
         {
-            Diagnostic::error("expected a value, found a type")
-                .with_code("E0359")
-                .with_primary_label(span, "call a constructor or select a member")
+            hints::value_expected(span)
         } else {
             let owner = match owner {
                 Qualifier::Module(_) => "module",
