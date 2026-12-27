@@ -20,8 +20,8 @@ pub use finch_diagnostics::{
     ColorMode, Diagnostic, DiagnosticBag, DiagnosticEmitter, FileId, SourceMap, Span,
 };
 use finch_sema::{
-    DefId, ExitEffectSummary, HirConformance, HirModule, ModuleId, PackageInput, SemaConfig,
-    TypedPackage, check_package, target_env_for,
+    DefId, ExitEffectSummary, HirConformance, HirModule, ModuleId, PackageInput, ParamSummary,
+    SemaConfig, TypedPackage, check_package, target_env_for,
 };
 use finch_syntax::{ast, parse_with_target};
 
@@ -265,6 +265,7 @@ pub fn analyze_checked_package(
         &package.modules,
         &package.conformances,
         &package.exit_summaries,
+        &package.callback_summaries,
         source_map,
         config,
         &asts,
@@ -280,6 +281,7 @@ pub fn analyze_modules<'a>(
     modules: &CheckedModules,
     conformances: &[HirConformance],
     exit_summaries: &HashMap<DefId, ExitEffectSummary>,
+    callback_summaries: &HashMap<DefId, Vec<ParamSummary>>,
     source_map: &SourceMap,
     config: &LintConfig,
     files: impl IntoIterator<Item = &'a ast::SourceFile>,
@@ -290,7 +292,13 @@ pub fn analyze_modules<'a>(
     let mut ctx = LintContext::new(source_map, config, &suppressions, Some(&only_ids));
 
     // Typed HIR passes (fused per-body walk + whole-program recursion check)
-    rules::run_hir_body_passes(modules, conformances, exit_summaries, &mut ctx);
+    rules::run_hir_body_passes(
+        modules,
+        conformances,
+        exit_summaries,
+        callback_summaries,
+        &mut ctx,
+    );
     rules::recursion::check_modules(modules, &mut ctx);
     rules::operators::check_modules(modules, &mut ctx);
 

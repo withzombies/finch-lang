@@ -30,7 +30,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 use finch_sema::visit::{self, Visitor as HirVisitor};
 use finch_sema::{
     DefId, ExitEffectSummary, FuncKind, HirBlock, HirConformance, HirExpr, HirExprKind,
-    HirFunction, HirStmt, HirStmtKind,
+    HirFunction, HirStmt, HirStmtKind, ParamSummary,
 };
 use finch_syntax::ast::visit::Visitor;
 use finch_syntax::ast::{self, Expr, ExprKind};
@@ -232,16 +232,24 @@ pub(crate) fn run_hir_body_passes(
     modules: &CheckedModules,
     conformances: &[HirConformance],
     exit_summaries: &HashMap<DefId, ExitEffectSummary>,
+    callback_summaries: &HashMap<DefId, Vec<ParamSummary>>,
     ctx: &mut LintContext<'_>,
 ) {
     let check_l1 = !ctx.config.is_allowed(LintCode::L0001);
+    let index_loops =
+        (!ctx.config.is_allowed(LintCode::L0002)).then(|| loops::CountDefs::new(modules));
     let check_l3 = !ctx.config.is_allowed(LintCode::L0003);
     let check_l6 = !ctx.config.is_allowed(LintCode::L0006);
     let check_l12 = !ctx.config.is_allowed(LintCode::L0012);
     let check_l16 = !ctx.config.is_allowed(LintCode::L0016);
     let check_l27 = ctx.config.is_enabled(LintCode::L0027);
     let check_l30 = ctx.config.is_enabled(LintCode::L0030);
-    let perf = perf_and_concurrency::PerfTables::new(modules, exit_summaries, ctx.config);
+    let perf = perf_and_concurrency::PerfTables::new(
+        modules,
+        exit_summaries,
+        callback_summaries,
+        ctx.config,
+    );
     let check_l29 = ctx.config.is_enabled(LintCode::L0029);
     let check_l32 = ctx.config.is_enabled(LintCode::L0032);
     let check_l33 = ctx.config.is_enabled(LintCode::L0033);
@@ -273,6 +281,7 @@ pub(crate) fn run_hir_body_passes(
                 mutability: mutability.as_mut(),
                 tuples: tuples.as_mut(),
                 swaps: &mut swaps,
+                index_loops: index_loops.as_ref(),
                 check_matches: check_l3,
                 check_booleans: check_l6,
                 check_single_line_if: check_l12,
@@ -308,6 +317,7 @@ struct FusedBodyVisitor<'a, 's, 'r> {
     mutability: Option<&'a mut mutability::MutabilityCollector>,
     tuples: Option<&'a mut tuples::TupleUses<'r>>,
     swaps: &'a mut statements::StatementSwaps,
+    index_loops: Option<&'a loops::CountDefs>,
     check_matches: bool,
     check_booleans: bool,
     check_single_line_if: bool,
@@ -326,6 +336,9 @@ struct FusedBodyVisitor<'a, 's, 'r> {
 impl HirVisitor<'_> for FusedBodyVisitor<'_, '_, '_> {
     fn enter_block(&mut self, block: &HirBlock) {
         self.swaps.on_enter_block(block, self.ctx);
+        if let Some(counts) = self.index_loops {
+            loops::check_block(block, counts, self.ctx);
+        }
         if let Some(program) = self.test_matches {
             test_matches::check(block, program, self.ctx);
         }
@@ -451,28 +464,19 @@ impl HirVisitor<'_> for FusedBodyVisitor<'_, '_, '_> {
     }
 }
 
-/// Run block-based surface AST lint passes (`L0002`, `L0004`, `L0005`) in one
+/// Run the surface AST lint passes on signatures (`L0004`, `L0005`) in one
 /// shared block walk per file.
 pub(crate) fn check_ast_blocks_fused(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
     if !ctx.should_lint_file(file.file) {
         return;
     }
-    let check_l2 = !ctx.config.is_allowed(LintCode::L0002);
     let check_l4 = !ctx.config.is_allowed(LintCode::L0004);
     let check_l5 = !ctx.config.is_allowed(LintCode::L0005);
-    if !check_l2 && !check_l4 && !check_l5 {
+    if !check_l4 && !check_l5 {
         return;
     }
-    if check_l4 || check_l5 {
-        signatures::check_top_decls(file, check_l4, check_l5, ctx);
-    }
-    let assign_cache = check_l2.then(|| loops::AssignCacheHandle::build(file));
+    signatures::check_top_decls(file, check_l4, check_l5, ctx);
     walk_ast_blocks(file, |block| {
-        if let Some(cache) = &assign_cache {
-            cache.check_block(block, ctx);
-        }
-        if check_l4 || check_l5 {
-            signatures::check_block_nested_decls(block, check_l4, check_l5, ctx);
-        }
+        signatures::check_block_nested_decls(block, check_l4, check_l5, ctx);
     });
 }

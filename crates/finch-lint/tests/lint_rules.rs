@@ -340,6 +340,135 @@ func sum(_ xs: [Int]) -> Int {
     assert_eq!(warning_codes(&nested), vec!["L0002"; 3]);
 }
 
+/// A name bound again inside the loop is another variable. Only writes to the
+/// index itself count.
+#[test]
+fn l0002_tells_the_index_from_a_variable_that_shadows_it() {
+    let primary = |src: &str| {
+        let report = lint_source("test.finch", src, &LintConfig::new());
+        assert!(!report.has_errors(), "{}", report.render(ColorMode::Plain));
+        let found: Vec<_> = report
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code.is_some_and(|c| c.as_str() == "L0002"))
+            .map(|d| {
+                let span = d.primary_span().expect("L0002 has a primary label");
+                let (_, start) = report.source_map.lookup_span_start(span).expect("a file");
+                start.line
+            })
+            .collect();
+        found
+    };
+
+    // The loop is reported at `while`, on line 5 of each program.
+    let closure_parameter = r#"
+func sum(_ xs: [Int]) -> Int {
+    var total = 0
+    var i = 0
+    while i < xs.count {
+        let bump = { (i: Int) -> Int in
+            var next = i
+            next += 1
+            return next
+        }
+        total += bump(xs[i])
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(primary(closure_parameter), [5]);
+
+    let if_let = r#"
+func sum(_ xs: [Int], _ extra: Int?) -> Int {
+    var total = 0
+    var i = 0
+    while i < xs.count {
+        if let i = extra {
+            total += i
+        }
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(primary(if_let), [5]);
+
+    let match_arm = r#"
+func sum(_ xs: [Int], _ extra: Int?) -> Int {
+    var total = 0
+    var i = 0
+    while i < xs.count {
+        match extra {
+            case let .some(i) => { total += i }
+            case nil => {}
+        }
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(primary(match_arm), [5]);
+
+    // A second variable of the same name takes the writes after it.
+    let inner_var = r#"
+func sum(_ xs: [Int]) -> Int {
+    var total = 0
+    var i = 0
+    while i < xs.count {
+        if xs[i] > 0 {
+            var i = 5
+            i += 2
+            total += i
+        }
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(primary(inner_var), [5]);
+
+    // A closure that writes the index itself is a second write.
+    let captured = r#"
+func sum(_ xs: [Int]) -> Int {
+    var total = 0
+    var i = 0
+    while i < xs.count {
+        let skip = { i += 1 }
+        skip()
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(primary(captured), Vec::<usize>::new());
+
+    // So is one in the initializer of a binding between the index and the loop.
+    let between = r#"
+func sum(_ xs: [Int]) -> Int {
+    var total = 0
+    var i = 0
+    let first = { i += 1 }
+    while i < xs.count {
+        total += xs[i]
+        i += 1
+    }
+    first()
+    return total
+}
+"#;
+    assert_eq!(primary(between), Vec::<usize>::new());
+
+    // A binding that leaves the index alone does not hide the loop.
+    let unrelated_between = between.replace("{ i += 1 }", "{ total += 1 }");
+    assert_eq!(primary(&unrelated_between), [6]);
+}
+
 #[test]
 fn l0003_collapsible_match_positive_clean_and_suppressed() {
     let bad = r#"
@@ -410,6 +539,30 @@ func a(_ r: Result<Int, String>) -> Int {
     assert_eq!(warning_codes(suppressed), Vec::<String>::new());
 }
 
+/// `??` and `unwrapOr` evaluate the fallback in place, so a fallback that can
+/// leave the function is no fallback value, wherever the `return` is written.
+#[test]
+fn l0003_sees_a_return_inside_an_assignment_target() {
+    let leaves = r#"
+func pick(_ r: Result<Int, String>, _ xs: [Int]) -> Int {
+    var slots = [0, 0]
+    let n = match r {
+        case let .ok(v) => v
+        case .err(_) => if xs.count > 1 {
+            slots[if xs.isEmpty { return 7 } else { 0 }] = 1
+            2
+        } else {
+            3
+        }
+    }
+    return n + slots[0]
+}
+"#;
+    assert!(!warning_codes(leaves).contains(&"L0003".to_owned()));
+    let stays = leaves.replace("return 7", "1");
+    assert!(warning_codes(&stays).contains(&"L0003".to_owned()));
+}
+
 #[test]
 fn conditional_move_must_not_become_an_eager_fallback() {
     let src = r#"
@@ -444,6 +597,16 @@ func quad() -> Result<(Int, Int, Int, Int), String> {
 }
 "#;
     assert_eq!(warning_codes(bad), vec!["L0004", "L0004"]);
+
+    // The search covers every type written in the result, including the
+    // arguments of a bound.
+    let in_bound = r#"
+trait Shape { func area() -> Int }
+struct Unit {}
+impl Shape for Unit { func area() -> Int { 1 } }
+func make() -> any Shape<(Int, Int, Int)> { Unit() }
+"#;
+    assert_eq!(warning_codes(in_bound), vec!["L0004"]);
 
     let clean = r#"
 struct Triple {

@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_sema::{
-    CallTarget, DefId, ExitEffectSummary, FuncKind, HirExpr, HirExprKind, ModuleId, PackageId, Ty,
-    WellKnown,
+    CallTarget, DefId, ExitEffectSummary, FuncKind, HirExpr, HirExprKind, ModuleId, PackageId,
+    ParamSummary, Ty, WellKnown,
 };
 
 use crate::rules::LintContext;
@@ -25,6 +25,7 @@ struct MiddlewareDefs {
 pub(crate) struct PerfTables {
     regex_methods: BTreeMap<DefId, &'static str>,
     sequential_work: BTreeMap<DefId, (&'static str, &'static str)>,
+    builtin_task_scopes: HashSet<DefId>,
     std_spawning_calls: HashSet<DefId>,
     middleware: Option<MiddlewareDefs>,
 }
@@ -33,6 +34,7 @@ impl PerfTables {
     pub(crate) fn new(
         modules: &CheckedModules,
         exit_summaries: &HashMap<DefId, ExitEffectSummary>,
+        callback_summaries: &HashMap<DefId, Vec<ParamSummary>>,
         config: &crate::LintConfig,
     ) -> Option<Self> {
         let check_l7 = config.is_enabled(LintCode::L0007);
@@ -52,10 +54,13 @@ impl PerfTables {
         } else {
             BTreeMap::new()
         };
-        let std_spawning_calls = if check_l8 {
-            collect_std_spawning_defs(modules, exit_summaries)
+        let (builtin_task_scopes, std_spawning_calls) = if check_l8 {
+            (
+                builtin_task_scopes(callback_summaries),
+                collect_std_spawning_defs(modules, exit_summaries),
+            )
         } else {
-            HashSet::new()
+            (HashSet::new(), HashSet::new())
         };
         let middleware = if check_l9 {
             collect_http_middleware_defs(modules)
@@ -70,6 +75,7 @@ impl PerfTables {
         Some(Self {
             regex_methods,
             sequential_work,
+            builtin_task_scopes,
             std_spawning_calls,
             middleware,
         })
@@ -79,26 +85,8 @@ impl PerfTables {
         let Some(def_id) = target.callee_def() else {
             return false;
         };
-        if let Some(wk) = WellKnown::from_def_id(def_id) {
-            return matches!(
-                wk,
-                WellKnown::WithScope
-                    | WellKnown::ScopeSpawnMethod
-                    | WellKnown::ScopeServeMethod
-                    | WellKnown::TasksParRace
-                    | WellKnown::StreamsWorklist
-                    | WellKnown::StreamsWorklistDedup
-                    | WellKnown::ArrayParMapMethod
-                    | WellKnown::ArrayParMapOrderedMethod
-                    | WellKnown::ArrayParEachMethod
-                    | WellKnown::ArrayParReduceMethod
-                    | WellKnown::StreamParMapMethod
-                    | WellKnown::StreamParMapOrderedMethod
-                    | WellKnown::StreamTryParMapMethod
-                    | WellKnown::StreamTryParMapOrderedMethod
-                    | WellKnown::StreamParEachMethod
-                    | WellKnown::StreamParReduceMethod
-            );
+        if WellKnown::from_def_id(def_id).is_some() {
+            return self.builtin_task_scopes.contains(&def_id);
         }
         self.std_spawning_calls.contains(&def_id)
     }
@@ -292,6 +280,21 @@ fn collect_sequential_work_defs(
     out
 }
 
+/// `withScope` and the compiler's declarations that run a callback on another
+/// task, as sema records for each parameter.
+fn builtin_task_scopes(callback_summaries: &HashMap<DefId, Vec<ParamSummary>>) -> HashSet<DefId> {
+    let runs_apart = |(def, params): (&DefId, &Vec<ParamSummary>)| {
+        let builtin = WellKnown::from_def_id(*def)?;
+        // `Service.call` stays out, as before: the owner task runs its closure
+        // in turn while the caller waits.
+        (builtin != WellKnown::ServiceCallMethod && params.iter().any(|p| p.crosses_task))
+            .then_some(*def)
+    };
+    let mut scopes: HashSet<_> = callback_summaries.iter().filter_map(runs_apart).collect();
+    scopes.insert(WellKnown::WithScope.def_id());
+    scopes
+}
+
 fn collect_std_spawning_defs(
     modules: &CheckedModules,
     exit_summaries: &HashMap<DefId, ExitEffectSummary>,
@@ -403,5 +406,96 @@ fn is_manual_middleware_stack(mw: &MiddlewareDefs, target: &CallTarget, args: &[
                     .is_some_and(|d| d == mw.native_transport)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use finch_sema::{PackageInput, SemaConfig, SemaOutput, WellKnown, check_package};
+
+    use super::{PerfTables, builtin_task_scopes};
+    use crate::LintConfig;
+
+    fn checked(source: &str) -> SemaOutput {
+        let input = PackageInput::single_file("main.finch", source);
+        let sema = check_package(&input, SemaConfig::default());
+        assert!(sema.is_ok());
+        sema
+    }
+
+    /// The list that the rule kept by hand before it read the summaries.
+    #[test]
+    fn builtin_task_scopes_are_the_declarations_that_run_a_callback_apart() {
+        let sema = checked("import tasks\nimport streams\nimport sync\nfunc main() {}");
+        let mut expected = [
+            WellKnown::WithScope,
+            WellKnown::ScopeSpawnMethod,
+            WellKnown::ScopeServeMethod,
+            WellKnown::TasksParRace,
+            WellKnown::StreamsWorklist,
+            WellKnown::StreamsWorklistDedup,
+            WellKnown::ArrayParMapMethod,
+            WellKnown::ArrayParMapOrderedMethod,
+            WellKnown::ArrayParEachMethod,
+            WellKnown::ArrayParReduceMethod,
+            WellKnown::StreamParMapMethod,
+            WellKnown::StreamParMapOrderedMethod,
+            WellKnown::StreamTryParMapMethod,
+            WellKnown::StreamTryParMapOrderedMethod,
+            WellKnown::StreamParEachMethod,
+            WellKnown::StreamParReduceMethod,
+        ]
+        .map(|builtin| format!("{builtin:?}"));
+        expected.sort();
+        let scopes = builtin_task_scopes(&sema.package.callback_summaries);
+        let mut found: Vec<_> = scopes
+            .into_iter()
+            .filter_map(WellKnown::from_def_id)
+            .map(|builtin| format!("{builtin:?}"))
+            .collect();
+        found.sort();
+        assert_eq!(found, expected);
+    }
+
+    /// The tables find their entries in the standard library by name. A
+    /// rename there must fail here, not turn `L0007` to `L0009` off.
+    #[test]
+    fn every_table_entry_is_in_the_standard_library() {
+        let sema = checked("import regex\nimport http\nimport compress\nimport fs\nfunc main() {}");
+        let package = &sema.package;
+        let tables = PerfTables::new(
+            &package.modules,
+            &package.exit_summaries,
+            &package.callback_summaries,
+            &LintConfig::new().with_extended(true),
+        )
+        .expect("the tables of an enabled rule");
+
+        let regex: BTreeSet<_> = tables.regex_methods.values().copied().collect();
+        assert_eq!(
+            regex,
+            BTreeSet::from(["build", "buildWith", "compile", "compileWith"])
+        );
+
+        // The free `fs.atomicWriteBytes` is absent although the table names
+        // it: its summary says that it never parks, and the table asks for that.
+        let work: BTreeSet<_> = tables.sequential_work.values().copied().collect();
+        let expected = [
+            ("compress", "gzip"),
+            ("compress", "gzipString"),
+            ("compress", "gzipWithLevel"),
+            ("fs.FileSystem", "atomicWriteBytes"),
+            ("fs.Root", "atomicWriteBytes"),
+            ("http", "get"),
+            ("http", "send"),
+            ("http.Client", "get"),
+            ("http.Client", "send"),
+        ];
+        assert_eq!(work, BTreeSet::from(expected));
+
+        // All three transport structs, or no table.
+        assert!(tables.middleware.is_some());
     }
 }

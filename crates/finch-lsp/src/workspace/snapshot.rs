@@ -353,6 +353,7 @@ pub(super) fn run_full_analysis_with_extras_and_scope(
             &hir_modules,
             &ctx.conformances,
             &ctx.exit_summaries,
+            &ctx.callback_summaries,
             &loaded.source_map,
             &lint_config.clone().with_target(config.target),
             selected,

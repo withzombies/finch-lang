@@ -200,6 +200,7 @@ impl FixPlan {
                     &sema.package.modules,
                     &sema.package.conformances,
                     &sema.package.exit_summaries,
+                    &sema.package.callback_summaries,
                     &sema.source_map,
                     config,
                     ast_refs,

@@ -100,6 +100,7 @@ pub fn check_and_lint_retaining_asts(
         &package.modules,
         &package.conformances,
         &package.exit_summaries,
+        &package.callback_summaries,
         &loaded.source_map,
         config,
         selected_asts,

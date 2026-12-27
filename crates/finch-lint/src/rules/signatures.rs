@@ -1,6 +1,7 @@
 //! `L0004` (`anonymous-wide-tuple`) and `L0005` (`too-many-parameters`).
 
 use finch_diagnostics::Span;
+use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{
     self, Decl, DeclKind, FuncDecl, ImplItem, InitDecl, Stmt, StmtKind, TypeExpr, TypeKind,
 };
@@ -130,41 +131,27 @@ fn check_init(init: &InitDecl, ctx: &mut LintContext<'_>) {
     }
 }
 
-/// Searches `ty` (including wrappers such as `T?`, `Result<T, E>`, `[T]`, `[K: V]`)
-/// for the first tuple with `>= WIDE_TUPLE_THRESHOLD` elements.
+/// Searches `ty` and every type written inside it, such as `T?`,
+/// `Result<T, E>`, `[T]`, `[K: V]` and the arguments of a bound, for the first
+/// tuple with `>= WIDE_TUPLE_THRESHOLD` elements.
 fn find_wide_tuple(ty: &TypeExpr) -> Option<(Span, usize)> {
-    match &ty.kind {
-        TypeKind::Tuple(elems) => {
-            if elems.len() >= WIDE_TUPLE_THRESHOLD {
-                return Some((ty.span, elems.len()));
+    struct WideTuple(Option<(Span, usize)>);
+
+    impl<'ast> Visitor<'ast> for WideTuple {
+        fn visit_type(&mut self, ty: &'ast TypeExpr) {
+            if self.0.is_some() {
+                return;
             }
-            for elem in elems {
-                if let Some(found) = find_wide_tuple(&elem.ty) {
-                    return Some(found);
+            match &ty.kind {
+                TypeKind::Tuple(elems) if elems.len() >= WIDE_TUPLE_THRESHOLD => {
+                    self.0 = Some((ty.span, elems.len()));
                 }
+                _ => visit::walk_type(self, ty),
             }
-            None
         }
-        TypeKind::Optional(inner) | TypeKind::Array(inner) => find_wide_tuple(inner),
-        TypeKind::Dict { key, value } => find_wide_tuple(key).or_else(|| find_wide_tuple(value)),
-        TypeKind::Path { segments } => {
-            for seg in segments {
-                for arg in &seg.args {
-                    if let Some(found) = find_wide_tuple(arg) {
-                        return Some(found);
-                    }
-                }
-            }
-            None
-        }
-        TypeKind::Func { params, ret, .. } => {
-            for p in params {
-                if let Some(found) = find_wide_tuple(p) {
-                    return Some(found);
-                }
-            }
-            find_wide_tuple(ret)
-        }
-        TypeKind::Existential(_) | TypeKind::Error => None,
     }
+
+    let mut found = WideTuple(None);
+    found.visit_type(ty);
+    found.0
 }

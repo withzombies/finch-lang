@@ -3,9 +3,10 @@
 //! `??`, `mapError { _ in ... }?`, `.isOk()`, `.isErr()`, `!= nil`, `== nil`).
 
 use finch_diagnostics::Span;
-use finch_sema::hir::{HirCondition, HirPatLiteral};
+use finch_sema::hir::HirPatLiteral;
+use finch_sema::visit::{self, Visitor};
 use finch_sema::{
-    CallTarget, HirBlock, HirExpr, HirExprKind, HirMatchArm, HirPattern, HirPatternKind,
+    CallTarget, HirExpr, HirExprKind, HirMatchArm, HirPattern, HirPatternKind, HirStmt,
     HirStmtKind, LocalId, Ty, WellKnown,
 };
 
@@ -30,53 +31,37 @@ pub(crate) fn check_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
     }
 }
 
+// The cases of `Optional` and `Result` in the order of the prelude. A test
+// compares them with the checked prelude.
+const OPTIONAL_NONE: u32 = 0;
+const OPTIONAL_SOME: u32 = 1;
+const RESULT_OK: u32 = 0;
+const RESULT_ERR: u32 = 1;
+
 #[derive(Debug, Clone, Copy)]
 enum PayloadPat {
     Wildcard,
     Binding(LocalId),
 }
 
-fn classify_result_arm(pat: &HirPattern) -> Option<(bool, PayloadPat)> {
-    let HirPatternKind::EnumCase {
-        case_name, args, ..
-    } = &pat.kind
-    else {
-        return None;
-    };
-    let is_ok = match case_name.as_str() {
-        "ok" => true,
-        "err" => false,
+/// The case that an arm selects and what it does with the one value inside.
+/// The subject has passed the type check, so the tag belongs to its type.
+fn case_of(pat: &HirPattern) -> Option<(u32, Option<PayloadPat>)> {
+    let (tag, args) = match &pat.kind {
+        HirPatternKind::Literal(HirPatLiteral::Nil) => return Some((OPTIONAL_NONE, None)),
+        HirPatternKind::EnumCase { tag, args, .. } => (*tag, args.as_slice()),
         _ => return None,
     };
-    if args.len() != 1 {
-        return None;
-    }
-    let payload = match &args.first()?.kind {
-        HirPatternKind::Wildcard => PayloadPat::Wildcard,
-        HirPatternKind::Binding(id) => PayloadPat::Binding(*id),
+    let payload = match args {
+        [] => None,
+        [arg] => Some(match arg.kind {
+            HirPatternKind::Wildcard => PayloadPat::Wildcard,
+            HirPatternKind::Binding(id) => PayloadPat::Binding(id),
+            _ => return None,
+        }),
         _ => return None,
     };
-    Some((is_ok, payload))
-}
-
-fn classify_optional_arm(pat: &HirPattern) -> Option<Option<PayloadPat>> {
-    match &pat.kind {
-        HirPatternKind::Literal(HirPatLiteral::Nil) => Some(None),
-        HirPatternKind::EnumCase {
-            case_name, args, ..
-        } if case_name == "none" && args.is_empty() => Some(None),
-        HirPatternKind::EnumCase {
-            case_name, args, ..
-        } if case_name == "some" && args.len() == 1 => {
-            let payload = match &args.first()?.kind {
-                HirPatternKind::Wildcard => PayloadPat::Wildcard,
-                HirPatternKind::Binding(id) => PayloadPat::Binding(*id),
-                _ => return None,
-            };
-            Some(Some(payload))
-        }
-        _ => None,
-    }
+    Some((tag, payload))
 }
 
 fn check_result_match(
@@ -86,19 +71,10 @@ fn check_result_match(
     a1: &HirMatchArm,
     ctx: &mut LintContext<'_>,
 ) {
-    let (Some((ok0, pat0)), Some((ok1, pat1))) = (
-        classify_result_arm(&a0.pattern),
-        classify_result_arm(&a1.pattern),
-    ) else {
-        return;
-    };
-    if ok0 == ok1 {
-        return;
-    }
-    let (ok_pat, ok_arm, err_pat, err_arm) = if ok0 {
-        (pat0, a0, pat1, a1)
-    } else {
-        (pat1, a1, pat0, a0)
+    let (ok_pat, ok_arm, err_pat, err_arm) = match (case_of(&a0.pattern), case_of(&a1.pattern)) {
+        (Some((RESULT_OK, Some(ok))), Some((RESULT_ERR, Some(err)))) => (ok, a0, err, a1),
+        (Some((RESULT_ERR, Some(err))), Some((RESULT_OK, Some(ok)))) => (ok, a1, err, a0),
+        _ => return,
     };
 
     let subj = ctx.snippet_or(subject.span, "result");
@@ -140,7 +116,7 @@ fn check_result_match(
 
     // 3. `case .ok(_) => {}; case .err(_) => return .err(e)` -> `let _ = x.mapError { _ in e }?`
     if is_empty_void(&ok_arm.body)
-        && let Some(err_val) = as_return_result_err(&err_arm.body, ctx)
+        && let Some(err_val) = as_return_result_err(&err_arm.body)
         && !contains_move(err_val)
         && !payload_used_in_expr(err_pat, err_val)
     {
@@ -162,15 +138,9 @@ fn check_optional_match(
     a1: &HirMatchArm,
     ctx: &mut LintContext<'_>,
 ) {
-    let (Some(c0), Some(c1)) = (
-        classify_optional_arm(&a0.pattern),
-        classify_optional_arm(&a1.pattern),
-    ) else {
-        return;
-    };
-    let (some_pat, some_arm, nil_arm) = match (c0, c1) {
-        (Some(p), None) => (p, a0, a1),
-        (None, Some(p)) => (p, a1, a0),
+    let (some_pat, some_arm, nil_arm) = match (case_of(&a0.pattern), case_of(&a1.pattern)) {
+        (Some((OPTIONAL_SOME, Some(p))), Some((OPTIONAL_NONE, None))) => (p, a0, a1),
+        (Some((OPTIONAL_NONE, None)), Some((OPTIONAL_SOME, Some(p)))) => (p, a1, a0),
         _ => return,
     };
 
@@ -273,7 +243,7 @@ fn as_pure_value_expr(expr: &HirExpr) -> Option<&HirExpr> {
     Some(inner)
 }
 
-fn as_return_result_err<'a>(expr: &'a HirExpr, ctx: &LintContext<'_>) -> Option<&'a HirExpr> {
+fn as_return_result_err(expr: &HirExpr) -> Option<&HirExpr> {
     let inner = unwrap_single_expr(expr);
     let HirExprKind::Block(block) = &inner.kind else {
         return None;
@@ -293,17 +263,10 @@ fn as_return_result_err<'a>(expr: &'a HirExpr, ctx: &LintContext<'_>) -> Option<
     else {
         return None;
     };
-    if *enum_def != WellKnown::Result.def_id() || args.len() != 1 {
+    let [err_val] = args.as_slice() else {
         return None;
-    }
-    let is_err_variant = match ctx.source_map.snippet(ret_inner.span) {
-        Some(snip) => {
-            let head = snip.split('(').next().unwrap_or("").trim();
-            head.ends_with(".err")
-        }
-        None => *tag == 1,
     };
-    if is_err_variant { args.first() } else { None }
+    (*enum_def == WellKnown::Result.def_id() && *tag == RESULT_ERR).then_some(err_val)
 }
 
 fn payload_used_in_expr(pat: PayloadPat, expr: &HirExpr) -> bool {
@@ -330,119 +293,57 @@ fn contains_move(expr: &HirExpr) -> bool {
     found
 }
 
+/// A `return`, `break` or `continue` that would leave the arm. A closure
+/// keeps its own.
 fn contains_control_flow(expr: &HirExpr) -> bool {
-    match &expr.kind {
-        HirExprKind::Block(b) => block_contains_control_flow(b),
-        HirExprKind::If {
-            conditions,
-            then_branch,
-            else_branch,
-        } => {
-            conditions.iter().any(cond_contains_control_flow)
-                || block_contains_control_flow(then_branch)
-                || else_branch.as_deref().is_some_and(contains_control_flow)
-        }
-        HirExprKind::Match { subject, arms } => {
-            contains_control_flow(subject)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(contains_control_flow)
-                        || contains_control_flow(&a.body)
-                })
-        }
-        HirExprKind::Call {
-            callee,
-            receiver,
-            args,
-            ..
-        } => {
-            callee.as_deref().is_some_and(contains_control_flow)
-                || receiver.as_deref().is_some_and(contains_control_flow)
-                || args.iter().any(contains_control_flow)
-        }
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::FieldAccess {
-            receiver: operand, ..
-        }
-        | HirExprKind::ComputedPropAccess {
-            receiver: operand, ..
-        }
-        | HirExprKind::TupleIndex {
-            receiver: operand, ..
-        }
-        | HirExprKind::Propagate(operand)
-        | HirExprKind::ForceUnwrap(operand)
-        | HirExprKind::ConvertFunction(operand)
-        | HirExprKind::BoxExistential { inner: operand, .. }
-        | HirExprKind::Check { expr: operand, .. } => contains_control_flow(operand),
-        HirExprKind::Binary { lhs, rhs, .. }
-        | HirExprKind::Index {
-            receiver: lhs,
-            index: rhs,
-            ..
-        } => contains_control_flow(lhs) || contains_control_flow(rhs),
-        HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
-            elems.iter().any(contains_control_flow)
-        }
-        HirExprKind::DictLit(entries) => entries
-            .iter()
-            .any(|(k, v)| contains_control_flow(k) || contains_control_flow(v)),
-        HirExprKind::InterpolatedString(parts) => parts
-            .iter()
-            .any(|p| p.expressions().any(|e| contains_control_flow(e))),
-        // Closures capture their own `return`.
-        HirExprKind::Closure { .. } => false,
-        _ => false,
+    struct Finder {
+        found: bool,
     }
+
+    impl Visitor<'_> for Finder {
+        fn statement(&mut self, stmt: &HirStmt) {
+            self.found |= matches!(
+                stmt.kind,
+                HirStmtKind::Return(_) | HirStmtKind::Break | HirStmtKind::Continue
+            );
+        }
+
+        fn expression(&mut self, expr: &HirExpr) -> bool {
+            !self.found && !matches!(expr.kind, HirExprKind::Closure { .. })
+        }
+    }
+
+    let mut finder = Finder { found: false };
+    visit::visit_expr(expr, &mut finder);
+    finder.found
 }
 
-fn cond_contains_control_flow(cond: &HirCondition) -> bool {
-    match cond {
-        HirCondition::Expr(e)
-        | HirCondition::Let { value: e, .. }
-        | HirCondition::Case { value: e, .. } => contains_control_flow(e),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use finch_sema::{PackageInput, SemaConfig, WellKnown, check_package};
 
-fn block_contains_control_flow(block: &HirBlock) -> bool {
-    for stmt in &block.stmts {
-        match &stmt.kind {
-            HirStmtKind::Return(_) | HirStmtKind::Break | HirStmtKind::Continue => return true,
-            HirStmtKind::Let { init: Some(e), .. }
-            | HirStmtKind::Var { init: Some(e), .. }
-            | HirStmtKind::ParLet { init: e, .. }
-            | HirStmtKind::Assign { value: e, .. }
-            | HirStmtKind::Expr(e) => {
-                if contains_control_flow(e) {
-                    return true;
-                }
-            }
-            HirStmtKind::Guard {
-                conditions,
-                else_body,
-            } => {
-                if conditions.iter().any(cond_contains_control_flow)
-                    || block_contains_control_flow(else_body)
-                {
-                    return true;
-                }
-            }
-            HirStmtKind::While { conditions, body } => {
-                if conditions.iter().any(cond_contains_control_flow)
-                    || block_contains_control_flow(body)
-                {
-                    return true;
-                }
-            }
-            HirStmtKind::For { iterable, body, .. } => {
-                if contains_control_flow(iterable) || block_contains_control_flow(body) {
-                    return true;
-                }
-            }
-            HirStmtKind::Let { init: None, .. } | HirStmtKind::Var { init: None, .. } => {}
-        }
+    use super::{OPTIONAL_NONE, OPTIONAL_SOME, RESULT_ERR, RESULT_OK};
+
+    #[test]
+    fn case_tags_follow_the_prelude() {
+        let input = PackageInput::single_file("main.finch", "func main() {}");
+        let sema = check_package(&input, SemaConfig::default());
+        assert!(sema.is_ok());
+        let cases = |owner: WellKnown| {
+            let enums = &sema.package.prelude_enums;
+            let found = enums.iter().find(|e| e.def_id == owner.def_id());
+            let cases = &found.expect("a prelude enum").cases;
+            let tags: Vec<_> = cases.iter().map(|c| (c.name.clone(), c.tag)).collect();
+            tags
+        };
+        let named = |pairs: [(&str, u32); 2]| pairs.map(|(name, tag)| (name.to_owned(), tag));
+        assert_eq!(
+            cases(WellKnown::Optional),
+            named([("none", OPTIONAL_NONE), ("some", OPTIONAL_SOME)])
+        );
+        assert_eq!(
+            cases(WellKnown::Result),
+            named([("ok", RESULT_OK), ("err", RESULT_ERR)])
+        );
     }
-    block
-        .tail_expr
-        .as_deref()
-        .is_some_and(contains_control_flow)
 }
