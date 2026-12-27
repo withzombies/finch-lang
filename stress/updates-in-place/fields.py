@@ -64,7 +64,7 @@ def measure(job):
     folder, *case, size, rounds = job
     path = f"{folder}/" + re.sub(r"\W", "_", "_".join(map(str, job[1:]))) + str(abs(hash(tuple(case))))
     open(path + ".finch", "w").write(program(*case, size, rounds))
-    build = [a.finchc, "build", path + ".finch", "-o", path, "--no-cache", "--runtime-lib", a.rt] + ([] if a.debug else ["--release"])
+    build = [a.finchc, "build", path + ".finch", "-o", path, "--runtime-lib", a.rt] + ([] if a.debug else ["--release"])
     done = subprocess.run(build, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if done.returncode:
         return done.stderr[:700]

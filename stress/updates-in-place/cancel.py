@@ -170,7 +170,7 @@ def check(job):
         for profile in ([], ["--release"]):
             binary = str(source.with_suffix(""))
             build = subprocess.run(
-                [f"{tools}/finchc", "build", str(source), "-o", binary, "--no-cache",
+                [f"{tools}/finchc", "build", str(source), "-o", binary,
                  "--runtime-lib", f"{tools}/libfinch_rt.a", *profile],
                 capture_output=True, text=True, stdin=subprocess.DEVNULL,
             )
