@@ -1948,11 +1948,21 @@ mod os_impl {
                     if in_transaction {
                         query_db(db, "BEGIN", None, true)?;
                     }
-                    let limit = std::time::Instant::now() + std::time::Duration::from_millis(20);
-                    let answer = place::with_test_caller(task.clone(), Some(limit), || {
-                        query_db(db, write, None, true)
-                    });
-                    assert_eq!(answer.map_err(|error| error.0), Err(9), "{write}");
+                    let mut time = std::time::Duration::from_millis(20);
+                    let code = loop {
+                        let limit = std::time::Instant::now() + time;
+                        let answer = place::with_test_caller(task.clone(), Some(limit), || {
+                            query_db(db, write, None, true)
+                        });
+                        let code = answer.map_err(|error| error.0);
+                        // On a busy machine the time can be over before the
+                        // write begins. That is another answer.
+                        if code != Err(SQL_BRIDGE_FAILURE) || time.as_secs() > 10 {
+                            break code;
+                        }
+                        time *= 2;
+                    };
+                    assert_eq!(code, Err(9), "{write}");
                     let sum = "SELECT sum(n) + 100 * (SELECT count(*) FROM other.t) FROM t";
                     assert_eq!(number(db, sum)?, 10, "{write}");
                 }
