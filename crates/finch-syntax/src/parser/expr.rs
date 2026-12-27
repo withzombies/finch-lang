@@ -1,7 +1,7 @@
 //! Pratt operator-precedence expression parser, calls, method selectors,
 //! optional chaining vs grouped propagation, `if`, `match`, and `#expect`.
 
-use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, Span, Suggestion};
+use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, Span, Suggestion, codes};
 
 use crate::ast::{
     BinaryOp, CallArg, CheckKind, Expr, ExprKind, Ident, IfCondition, MatchArm, OptionalMember,
@@ -46,7 +46,7 @@ impl<'src> Parser<'src> {
                 break;
             }
 
-            let Some((op, l_bp, r_bp)) = infix_binding_power(self.cur_kind()) else {
+            let Some((op, l_bp, r_bp)) = BinaryOp::from_token(self.cur_kind()) else {
                 self.pos = before_docs;
                 break;
             };
@@ -190,13 +190,8 @@ impl<'src> Parser<'src> {
             TokenKind::Kw(Keyword::If) => self.parse_if_expr(bag),
             TokenKind::Kw(Keyword::Match) => self.parse_match_expr(bag),
             TokenKind::Hash => self.parse_hash_expr(bag),
-            other => {
-                let found = other.describe();
-                bag.emit(
-                    Diagnostic::error(format!("expected expression, found {found}"))
-                        .with_code("E0106")
-                        .with_primary_label(start, "expected expression"),
-                );
+            _ => {
+                bag.emit(self.unexpected(codes::E0106, "expression", start, "expected expression"));
                 self.expr(ExprKind::Error, start)
             }
         }
@@ -281,33 +276,32 @@ impl<'src> Parser<'src> {
     /// Parses `[]`, `[:]`, `[a, b, c]`, or `["a": 1, "b": 2]`.
     fn parse_array_or_dict_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
         let start = self.bump().span; // '['
-        let (kind, end) = self.finish_brackets(&TokenKind::RBracket, bag, |this, bag| {
-            if this.at(&TokenKind::RBracket) {
-                return ExprKind::ArrayLit(Vec::new());
+        if self.at(&TokenKind::Colon) {
+            let ((), end) = self.finish_brackets(&TokenKind::RBracket, bag, |this, _| {
+                this.bump(); // ':'
+            });
+            return self.expr(ExprKind::DictLit(Vec::new()), start.merge_or_self(end));
+        }
+        // A colon after the first item makes every item an entry.
+        let mut is_dict = None;
+        let (items, end) = self.finish_list(&TokenKind::RBracket, bag, |this, bag| {
+            let key = this.parse_expr(bag);
+            if !*is_dict.get_or_insert_with(|| this.at(&TokenKind::Colon)) {
+                return (key, None);
             }
-            if this.eat(&TokenKind::Colon).is_some() {
-                return ExprKind::DictLit(Vec::new());
-            }
-            let first = this.parse_expr(bag);
-            // Whether another element follows. Allows a final comma.
-            let more = |this: &mut Self| {
-                this.eat(&TokenKind::Comma).is_some() && !this.at(&TokenKind::RBracket)
-            };
-            if this.eat(&TokenKind::Colon).is_none() {
-                let mut elems = vec![first];
-                while more(this) {
-                    elems.push(this.parse_expr(bag));
-                }
-                return ExprKind::ArrayLit(elems);
-            }
-            let mut entries = vec![(first, this.parse_expr(bag))];
-            while more(this) {
-                let key = this.parse_expr(bag);
-                this.expect(&TokenKind::Colon, bag);
-                entries.push((key, this.parse_expr(bag)));
-            }
-            ExprKind::DictLit(entries)
+            this.expect(&TokenKind::Colon, bag);
+            (key, Some(this.parse_expr(bag)))
         });
+        let kind = if is_dict == Some(true) {
+            ExprKind::DictLit(
+                items
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k, v?)))
+                    .collect(),
+            )
+        } else {
+            ExprKind::ArrayLit(items.into_iter().map(|(item, _)| item).collect())
+        };
         self.expr(kind, start.merge_or_self(end))
     }
 
@@ -344,14 +338,14 @@ impl<'src> Parser<'src> {
                 }
 
                 self.bump(); // '.'
-                expr = self.parse_dot_member(expr, bag);
+                expr = self.parse_member(expr, false, bag);
                 continue;
             }
 
             // Optional chaining `?.member` (allowed across newlines!)
             if self.at(&TokenKind::QuestionDot) {
                 self.bump(); // '?.'
-                expr = self.parse_optional_chain_member(expr, bag);
+                expr = self.parse_member(expr, true, bag);
                 continue;
             }
 
@@ -508,14 +502,17 @@ impl<'src> Parser<'src> {
         self.expr(kind, span)
     }
 
-    fn parse_dot_member(&mut self, receiver: Expr, bag: &mut DiagnosticBag) -> Expr {
+    /// Reads the member after `.`, or after `?.` if `optional`: a tuple
+    /// position, a path of them or a name.
+    fn parse_member(&mut self, receiver: Expr, optional: bool, bag: &mut DiagnosticBag) -> Expr {
         match self.cur_kind() {
             TokenKind::IntLit { value, .. } => {
                 let value = *value;
                 let idx_span = self.bump().span;
-                self.tuple_projection(receiver, u32::try_from(value).ok(), idx_span, false, bag)
+                self.tuple_projection(receiver, u32::try_from(value).ok(), idx_span, optional, bag)
             }
-            // Support chained tuple indexing like `nested.0.1` where `0.1` lexed as a float
+            // Support chained tuple indexing like `nested.0.1` where `0.1` lexed as a float.
+            // Each `?.` handles one layer, so only the first position is optional.
             TokenKind::FloatLit { raw } if raw.bytes().all(|b| b.is_ascii_digit() || b == b'.') => {
                 let tok = self.bump();
                 let tok_span = tok.span;
@@ -523,13 +520,20 @@ impl<'src> Parser<'src> {
                     return receiver;
                 };
                 let mut cur_expr = receiver;
+                let mut optional = optional;
                 let mut offset = tok_span.start.0;
                 for part in raw.split('.') {
                     let part_len = part.len() as u32;
                     let part_span =
                         Span::new(tok_span.file, BytePos(offset), BytePos(offset + part_len));
-                    cur_expr =
-                        self.tuple_projection(cur_expr, part.parse().ok(), part_span, false, bag);
+                    let optional = std::mem::take(&mut optional);
+                    cur_expr = self.tuple_projection(
+                        cur_expr,
+                        part.parse().ok(),
+                        part_span,
+                        optional,
+                        bag,
+                    );
                     offset += part_len + 1; // skip '.'
                 }
                 cur_expr
@@ -537,36 +541,14 @@ impl<'src> Parser<'src> {
             _ => match self.expect_member_name(bag) {
                 Some(field) => {
                     let span = receiver.span.merge_or_self(field.span);
-                    self.expr(
-                        ExprKind::FieldAccess {
-                            receiver: Box::new(receiver),
-                            field,
-                        },
-                        span,
-                    )
-                }
-                None => receiver,
-            },
-        }
-    }
-
-    fn parse_optional_chain_member(&mut self, receiver: Expr, bag: &mut DiagnosticBag) -> Expr {
-        match self.cur_kind() {
-            TokenKind::IntLit { value, .. } => {
-                let value = *value;
-                let idx_span = self.bump().span;
-                self.tuple_projection(receiver, u32::try_from(value).ok(), idx_span, true, bag)
-            }
-            _ => match self.expect_member_name(bag) {
-                Some(field) => {
-                    let span = receiver.span.merge_or_self(field.span);
-                    self.expr(
-                        ExprKind::OptionalChain {
-                            receiver: Box::new(receiver),
-                            member: OptionalMember::Field(field),
-                        },
-                        span,
-                    )
+                    let receiver = Box::new(receiver);
+                    let kind = if optional {
+                        let member = OptionalMember::Field(field);
+                        ExprKind::OptionalChain { receiver, member }
+                    } else {
+                        ExprKind::FieldAccess { receiver, field }
+                    };
+                    self.expr(kind, span)
                 }
                 None => receiver,
             },
@@ -675,7 +657,7 @@ impl<'src> Parser<'src> {
 
     fn parse_call_arg_list(&mut self, bag: &mut DiagnosticBag) -> (Vec<CallArg>, Span) {
         self.bump(); // '('
-        self.finish_list(bag, |this, bag| {
+        self.finish_list(&TokenKind::RParen, bag, |this, bag| {
             let start = this.cur_span();
             let label = this.eat_label_colon();
             let move_span = this.at_move_marker().then(|| this.bump().span);
@@ -982,48 +964,4 @@ impl<'src> Parser<'src> {
             }
         }
     }
-}
-
-/// Returns `(BinaryOp, left_bp, right_bp)` for Pratt precedence climbing.
-/// Right-associative operators (`??`) have `r_bp == l_bp`; left-associative have `r_bp == l_bp + 1`.
-fn infix_binding_power(kind: &TokenKind) -> Option<(BinaryOp, u8, u8)> {
-    Some(match kind {
-        TokenKind::PipePipe => (BinaryOp::Or, 10, 11),
-        TokenKind::AmpAmp => (BinaryOp::And, 20, 21),
-
-        TokenKind::EqEq => (BinaryOp::Eq, 30, 31),
-        TokenKind::BangEq => (BinaryOp::Ne, 30, 31),
-        TokenKind::Lt => (BinaryOp::Lt, 30, 31),
-        TokenKind::LtEq => (BinaryOp::Le, 30, 31),
-        TokenKind::Gt => (BinaryOp::Gt, 30, 31),
-        TokenKind::GtEq => (BinaryOp::Ge, 30, 31),
-
-        // Right-associative nil-coalescing (`a ?? b ?? c` == `a ?? (b ?? c)`)
-        TokenKind::QuestionQuestion => (BinaryOp::Coalesce, 35, 35),
-
-        // Range formation (`0..<limit + 1` == `0..<(limit + 1)`)
-        TokenKind::DotDotLt => (BinaryOp::RangeHalfOpen, 40, 41),
-        TokenKind::DotDotDot => (BinaryOp::RangeClosed, 40, 41),
-
-        // Additive & bitwise OR/XOR
-        TokenKind::Plus => (BinaryOp::Add, 50, 51),
-        TokenKind::Minus => (BinaryOp::Sub, 50, 51),
-        TokenKind::AmpPlus => (BinaryOp::WrapAdd, 50, 51),
-        TokenKind::AmpMinus => (BinaryOp::WrapSub, 50, 51),
-        TokenKind::Pipe => (BinaryOp::BitOr, 50, 51),
-        TokenKind::Caret => (BinaryOp::BitXor, 50, 51),
-
-        // Multiplicative & bitwise AND
-        TokenKind::Star => (BinaryOp::Mul, 60, 61),
-        TokenKind::Slash => (BinaryOp::Div, 60, 61),
-        TokenKind::Percent => (BinaryOp::Rem, 60, 61),
-        TokenKind::AmpStar => (BinaryOp::WrapMul, 60, 61),
-        TokenKind::Amp => (BinaryOp::BitAnd, 60, 61),
-
-        // Bitwise shifts
-        TokenKind::LtLt => (BinaryOp::Shl, 70, 71),
-        TokenKind::GtGt => (BinaryOp::Shr, 70, 71),
-
-        _ => return None,
-    })
 }

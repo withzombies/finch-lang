@@ -840,6 +840,11 @@ func main() {
 **Reject** `count?.0` for `count: Int?`. The value inside the optional is
 an integer. Only a tuple has a positional member such as `.0`.
 
+Each `?.` handles one layer, for positions as for names. For
+`nested: ((Int, Int), Int)?` write `nested?.0?.1`. **Reject**
+`nested?.0.1`: `nested?.0` is a `(Int, Int)?`, and E0355 marks the `.1`
+that reads a position of it.
+
 Notice that `?.` is reserved strictly for optionals. For `Result<T, E>` propagation, see [Typed Errors with `Result` and `?`](error-handling.md).
 
 ### 5. Nil-coalescing (`??`) and `.unwrapOr(...)`

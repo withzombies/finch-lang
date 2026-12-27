@@ -1,7 +1,7 @@
 //! Top-level and member declaration parsing (`import`, `func`, `struct`, `class`, `actor`,
 //! `enum`, `trait`, `impl`, `typealias`, module `let`, `@Test`, `///` doc comments).
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::ast::{
     AssocTypeDecl, ClassDecl, ComputedPropDecl, Decl, DeclKind, EnumCaseDecl, EnumDecl, ExprKind,
@@ -245,16 +245,17 @@ impl<'src> Parser<'src> {
                 }
             }
             other => {
-                let desc = other.describe();
                 let hint = match other {
                     TokenKind::Ident(word) => declaration_hint(word),
                     _ => None,
                 };
                 let err_span = self.cur_span();
-                let mut diagnostic =
-                    Diagnostic::error(format!("expected declaration, found {desc}"))
-                        .with_code("E0100")
-                        .with_primary_label(err_span, "expected a top-level declaration");
+                let mut diagnostic = self.unexpected(
+                    codes::E0100,
+                    "declaration",
+                    err_span,
+                    "expected a top-level declaration",
+                );
                 if let Some(help) = hint {
                     diagnostic = diagnostic.with_help(help);
                 }
@@ -520,76 +521,59 @@ impl<'src> Parser<'src> {
     /// - default values `attempts: Int = 3`
     /// - variadic final parameter `_ values: Int...`
     fn parse_param_list(&mut self, bag: &mut DiagnosticBag) -> Vec<Param> {
-        let mut params = Vec::new();
         if self.expect(&TokenKind::LParen, bag).is_none() {
-            return params;
+            return Vec::new();
         }
-        self.finish_brackets(&TokenKind::RParen, bag, |this, bag| {
-            if !this.at(&TokenKind::RParen) && !this.at_eof() {
-                loop {
-                    let p_start = this.cur_span();
+        let (params, _) = self.finish_list_while(&TokenKind::RParen, bag, |this, bag| {
+            let p_start = this.cur_span();
 
-                    let (ext_label, int_name) =
-                        if let Some(us_span) = this.eat_kw(Keyword::Underscore) {
-                            if this.at(&TokenKind::Colon) {
-                                // `_ : Type`
-                                (ParamLabel::Omitted(us_span), Ident::new("_", us_span))
-                            } else if let Some(us2) = this.eat_kw(Keyword::Underscore) {
-                                (ParamLabel::Omitted(us_span), Ident::new("_", us2))
-                            } else if let Some(internal) = this.expect_ident(bag) {
-                                (ParamLabel::Omitted(us_span), internal)
-                            } else {
-                                break;
-                            }
-                        } else if let Some(first) = this.eat_label_ident() {
-                            if this.at(&TokenKind::Colon) {
-                                // `value: Int`
-                                (ParamLabel::SameAsName, first)
-                            } else if let Some(us_span) = this.eat_kw(Keyword::Underscore) {
-                                (ParamLabel::Explicit(first), Ident::new("_", us_span))
-                            } else if let Some(internal) = this.expect_ident(bag) {
-                                // `withCollection items: [Int]`
-                                (ParamLabel::Explicit(first), internal)
-                            } else {
-                                break;
-                            }
-                        } else {
-                            let span = this.cur_span();
-                            bag.emit(
-                                Diagnostic::error(format!(
-                                    "expected parameter name or `_`, found {}",
-                                    this.cur_kind().describe()
-                                ))
-                                .with_code("E0100")
-                                .with_primary_label(span, "expected parameter"),
-                            );
-                            break;
-                        };
-
-                    this.expect(&TokenKind::Colon, bag);
-                    let ty = this.parse_type(bag);
-
-                    let is_variadic = this.eat(&TokenKind::DotDotDot).is_some();
-
-                    let default = this.eat(&TokenKind::Eq).map(|_| this.parse_expr(bag));
-
-                    let p_end = default.as_ref().map(|d| d.span).unwrap_or(ty.span);
-
-                    params.push(Param {
-                        id: this.next_id(),
-                        ext_label,
-                        int_name,
-                        ty,
-                        default,
-                        is_variadic,
-                        span: p_start.merge_or_self(p_end),
-                    });
-
-                    if !this.eat_comma_in_parens() {
-                        break;
-                    }
+            let (ext_label, int_name) = if let Some(us_span) = this.eat_kw(Keyword::Underscore) {
+                if this.at(&TokenKind::Colon) {
+                    // `_ : Type`
+                    (ParamLabel::Omitted(us_span), Ident::new("_", us_span))
+                } else if let Some(us2) = this.eat_kw(Keyword::Underscore) {
+                    (ParamLabel::Omitted(us_span), Ident::new("_", us2))
+                } else {
+                    (ParamLabel::Omitted(us_span), this.expect_ident(bag)?)
                 }
-            }
+            } else if let Some(first) = this.eat_label_ident() {
+                if this.at(&TokenKind::Colon) {
+                    // `value: Int`
+                    (ParamLabel::SameAsName, first)
+                } else if let Some(us_span) = this.eat_kw(Keyword::Underscore) {
+                    (ParamLabel::Explicit(first), Ident::new("_", us_span))
+                } else {
+                    // `withCollection items: [Int]`
+                    (ParamLabel::Explicit(first), this.expect_ident(bag)?)
+                }
+            } else {
+                bag.emit(this.unexpected(
+                    codes::E0100,
+                    "parameter name or `_`",
+                    this.cur_span(),
+                    "expected parameter",
+                ));
+                return None;
+            };
+
+            this.expect(&TokenKind::Colon, bag);
+            let ty = this.parse_type(bag);
+
+            let is_variadic = this.eat(&TokenKind::DotDotDot).is_some();
+
+            let default = this.eat(&TokenKind::Eq).map(|_| this.parse_expr(bag));
+
+            let p_end = default.as_ref().map(|d| d.span).unwrap_or(ty.span);
+
+            Some(Param {
+                id: this.next_id(),
+                ext_label,
+                int_name,
+                ty,
+                default,
+                is_variadic,
+                span: p_start.merge_or_self(p_end),
+            })
         });
         super::check_parameter_count(bag, params.iter().map(|p| p.span));
         params
@@ -726,12 +710,12 @@ impl<'src> Parser<'src> {
                 true
             } else {
                 let span = this.cur_span();
-                let mut diagnostic = Diagnostic::error(format!(
-                    "expected `let`, `var`, or `weak var` field declaration, found {}",
-                    this.cur_kind().describe()
-                ))
-                .with_code("E0100")
-                .with_primary_label(span, "expected field declaration");
+                let mut diagnostic = this.unexpected(
+                    codes::E0100,
+                    "`let`, `var`, or `weak var` field declaration",
+                    span,
+                    "expected field declaration",
+                );
                 if this.at_kw(Keyword::Static) {
                     diagnostic = diagnostic
                         .with_help("put `static let` and `static func` in an `impl` of this type");
@@ -836,7 +820,7 @@ impl<'src> Parser<'src> {
             let mut defaults = Vec::new();
             let mut case_end = case_name.span;
             if this.eat(&TokenKind::LParen).is_some() {
-                let (values, end) = this.finish_list(bag, |this, bag| {
+                let (values, end) = this.finish_list(&TokenKind::RParen, bag, |this, bag| {
                     let label = this.eat_label_colon();
                     let ty = this.parse_type(bag);
                     let default = this.eat(&TokenKind::Eq).map(|_| this.parse_expr(bag));
@@ -947,12 +931,12 @@ impl<'src> Parser<'src> {
                 methods.extend(this.parse_trait_property(item_doc, m_vis, true, item_start, bag));
             } else {
                 let span = this.cur_span();
-                let mut diagnostic = Diagnostic::error(format!(
-                    "expected `associatedtype`, `func` or `var` inside `trait`, found {}",
-                    this.cur_kind().describe()
-                ))
-                .with_code("E0100")
-                .with_primary_label(span, "unexpected item in trait");
+                let mut diagnostic = this.unexpected(
+                    codes::E0100,
+                    "`associatedtype`, `func` or `var` inside `trait`",
+                    span,
+                    "unexpected item in trait",
+                );
                 if this.at_kw(Keyword::Let) {
                     diagnostic = diagnostic.with_help(
                         "write `var`. A `let` field of a type also satisfies the property",
@@ -1098,12 +1082,12 @@ impl<'src> Parser<'src> {
                 items.push(ImplItem::Constant(binding));
             } else {
                 let span = this.cur_span();
-                let mut diagnostic = Diagnostic::error(format!(
-                    "expected `init` or `func` inside `impl`, found {}",
-                    this.cur_kind().describe()
-                ))
-                .with_code("E0100")
-                .with_primary_label(span, "unexpected item in `impl`");
+                let mut diagnostic = this.unexpected(
+                    codes::E0100,
+                    "`init` or `func` inside `impl`",
+                    span,
+                    "unexpected item in `impl`",
+                );
                 if let Some(help) = match this.cur_kind() {
                     TokenKind::Kw(Keyword::Typealias) => {
                         Some("declare the `typealias` outside the `impl`")

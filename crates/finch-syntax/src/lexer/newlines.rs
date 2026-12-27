@@ -10,41 +10,17 @@
 use finch_diagnostics::Span;
 
 use super::token::{Keyword, Token, TokenKind};
-use crate::ast::AssignOp;
+use crate::ast::{AssignOp, BinaryOp};
 
 /// Returns `true` if a newline immediately AFTER `kind` does NOT terminate a statement.
 pub fn is_trailing_continuation(kind: &TokenKind) -> bool {
-    if AssignOp::from_token(kind).is_some() {
+    if AssignOp::from_token(kind).is_some() || BinaryOp::from_token(kind).is_some() {
         return true;
     }
     matches!(
         kind,
-        // Arithmetic, wrapping, bitwise, comparison, logical, nil-coalesce, range
-        TokenKind::Plus
-            | TokenKind::Minus
-            | TokenKind::Star
-            | TokenKind::Slash
-            | TokenKind::Percent
-            | TokenKind::AmpPlus
-            | TokenKind::AmpMinus
-            | TokenKind::AmpStar
-            | TokenKind::EqEq
-            | TokenKind::BangEq
-            | TokenKind::Lt
-            | TokenKind::LtEq
-            | TokenKind::Gt
-            | TokenKind::GtEq
-            | TokenKind::AmpAmp
-            | TokenKind::PipePipe
-            | TokenKind::Amp
-            | TokenKind::Pipe
-            | TokenKind::Caret
-            | TokenKind::Tilde
-            | TokenKind::LtLt
-            | TokenKind::GtGt
-            | TokenKind::QuestionQuestion
-            | TokenKind::DotDotLt
-            | TokenKind::DotDotDot
+        // Prefix bitwise not
+        TokenKind::Tilde
             // Delimiters & structural continuations
             | TokenKind::Comma
             | TokenKind::Colon

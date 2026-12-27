@@ -63,6 +63,52 @@ impl BinaryOp {
     pub const fn is_lazy(self) -> bool {
         matches!(self, Self::And | Self::Or | Self::Coalesce)
     }
+
+    /// The operation that a token stands for between two operands, with its
+    /// left and right binding power. A left-associative operator binds its
+    /// right side one tighter and the right-associative `??` equally. The
+    /// parser and the rules for line ends both ask here.
+    pub const fn from_token(kind: &TokenKind) -> Option<(Self, u8, u8)> {
+        Some(match kind {
+            TokenKind::PipePipe => (Self::Or, 10, 11),
+            TokenKind::AmpAmp => (Self::And, 20, 21),
+
+            TokenKind::EqEq => (Self::Eq, 30, 31),
+            TokenKind::BangEq => (Self::Ne, 30, 31),
+            TokenKind::Lt => (Self::Lt, 30, 31),
+            TokenKind::LtEq => (Self::Le, 30, 31),
+            TokenKind::Gt => (Self::Gt, 30, 31),
+            TokenKind::GtEq => (Self::Ge, 30, 31),
+
+            // Right-associative nil-coalescing (`a ?? b ?? c` == `a ?? (b ?? c)`)
+            TokenKind::QuestionQuestion => (Self::Coalesce, 35, 35),
+
+            // Range formation (`0..<limit + 1` == `0..<(limit + 1)`)
+            TokenKind::DotDotLt => (Self::RangeHalfOpen, 40, 41),
+            TokenKind::DotDotDot => (Self::RangeClosed, 40, 41),
+
+            // Additive & bitwise OR/XOR
+            TokenKind::Plus => (Self::Add, 50, 51),
+            TokenKind::Minus => (Self::Sub, 50, 51),
+            TokenKind::AmpPlus => (Self::WrapAdd, 50, 51),
+            TokenKind::AmpMinus => (Self::WrapSub, 50, 51),
+            TokenKind::Pipe => (Self::BitOr, 50, 51),
+            TokenKind::Caret => (Self::BitXor, 50, 51),
+
+            // Multiplicative & bitwise AND
+            TokenKind::Star => (Self::Mul, 60, 61),
+            TokenKind::Slash => (Self::Div, 60, 61),
+            TokenKind::Percent => (Self::Rem, 60, 61),
+            TokenKind::AmpStar => (Self::WrapMul, 60, 61),
+            TokenKind::Amp => (Self::BitAnd, 60, 61),
+
+            // Bitwise shifts
+            TokenKind::LtLt => (Self::Shl, 70, 71),
+            TokenKind::GtGt => (Self::Shr, 70, 71),
+
+            _ => return None,
+        })
+    }
 }
 
 /// Assignment and compound assignment operators. The lazy operators have none:

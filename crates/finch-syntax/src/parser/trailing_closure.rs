@@ -149,7 +149,7 @@ impl<'src> Parser<'src> {
                     let end = ty.as_ref().map_or(name.span, |t| t.span);
                     let span = name.span.merge_or_self(end);
                     params.push(ClosureParam { name, ty, span });
-                    if !self.eat_comma_in_parens() {
+                    if !self.eat_comma_before(&TokenKind::RParen) {
                         break;
                     }
                 }

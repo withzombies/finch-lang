@@ -1,6 +1,6 @@
 //! Pattern parsing (`case let .ok(.some(u))`, literals, tuples, wildcards, or-patterns).
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::ast::{PatLiteral, Path, Pattern, PatternKind};
 use crate::lexer::token::{Keyword, TokenKind};
@@ -161,8 +161,9 @@ impl<'src> Parser<'src> {
             // Tuple pattern `(a, b)` or `(name, _)`
             TokenKind::LParen => {
                 self.bump();
-                let (elems, end) =
-                    self.finish_list(bag, |this, bag| this.parse_pattern_with_let(in_let, bag));
+                let (elems, end) = self.finish_list(&TokenKind::RParen, bag, |this, bag| {
+                    this.parse_pattern_with_let(in_let, bag)
+                });
                 self.pattern(PatternKind::Tuple(elems), start.merge_or_self(end))
             }
 
@@ -218,13 +219,8 @@ impl<'src> Parser<'src> {
                 }
             }
 
-            other => {
-                let found = other.describe();
-                bag.emit(
-                    Diagnostic::error(format!("expected pattern, found {found}"))
-                        .with_code("E0104")
-                        .with_primary_label(start, "expected a pattern"),
-                );
+            _ => {
+                bag.emit(self.unexpected(codes::E0104, "pattern", start, "expected a pattern"));
                 self.pattern(PatternKind::Error, start)
             }
         }
@@ -240,15 +236,13 @@ impl<'src> Parser<'src> {
             self.cur_kind(),
             TokenKind::IntLit { .. } | TokenKind::FloatLit { .. }
         ) {
-            let found = self.cur_kind().describe();
             let span = self.cur_span();
-            bag.emit(
-                Diagnostic::error(format!(
-                    "expected numeric literal after `-` in pattern, found {found}"
-                ))
-                .with_code("E0104")
-                .with_primary_label(span, "expected number"),
-            );
+            bag.emit(self.unexpected(
+                codes::E0104,
+                "numeric literal after `-` in pattern",
+                span,
+                "expected number",
+            ));
             return self.pattern(PatternKind::Error, start.merge_or_self(span));
         }
         let tok = self.bump();
@@ -276,6 +270,8 @@ impl<'src> Parser<'src> {
             return (Vec::new(), fallback_end);
         }
         self.bump(); // '('
-        self.finish_list(bag, |this, bag| this.parse_pattern_with_let(in_let, bag))
+        self.finish_list(&TokenKind::RParen, bag, |this, bag| {
+            this.parse_pattern_with_let(in_let, bag)
+        })
     }
 }

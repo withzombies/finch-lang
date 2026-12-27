@@ -13,7 +13,7 @@ mod ty;
 
 use std::borrow::Cow;
 
-use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, FileId, Span};
+use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, DiagnosticCode, FileId, Span, codes};
 
 use crate::ast::{
     Block, Expr, ExprKind, Ident, NodeId, NodeIdGen, Path, Pattern, PatternKind, SourceFile,
@@ -281,19 +281,31 @@ impl<'src> Parser<'src> {
         (value, end)
     }
 
-    /// Like [`Self::finish_brackets`] for zero or more items in parentheses,
+    /// Like [`Self::finish_brackets`] for zero or more items before `close`,
     /// with an optional final comma.
     fn finish_list<T>(
         &mut self,
+        close: &TokenKind,
         bag: &mut DiagnosticBag,
         mut item: impl FnMut(&mut Self, &mut DiagnosticBag) -> T,
     ) -> (Vec<T>, Span) {
-        self.finish_brackets(&TokenKind::RParen, bag, |this, bag| {
+        self.finish_list_while(close, bag, |this, bag| Some(item(this, bag)))
+    }
+
+    /// Like [`Self::finish_list`], and an item that is `None` ends the list
+    /// where it has reported its error.
+    fn finish_list_while<T>(
+        &mut self,
+        close: &TokenKind,
+        bag: &mut DiagnosticBag,
+        mut item: impl FnMut(&mut Self, &mut DiagnosticBag) -> Option<T>,
+    ) -> (Vec<T>, Span) {
+        self.finish_brackets(close, bag, |this, bag| {
             let mut items = Vec::new();
-            if !this.at(&TokenKind::RParen) && !this.at_eof() {
-                loop {
-                    items.push(item(this, bag));
-                    if !this.eat_comma_in_parens() {
+            if !this.at(close) && !this.at_eof() {
+                while let Some(item) = item(this, bag) {
+                    items.push(item);
+                    if !this.eat_comma_before(close) {
                         break;
                     }
                 }
@@ -506,9 +518,9 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Whether another item follows in a parenthesized list. Allows a final comma.
-    pub(crate) fn eat_comma_in_parens(&mut self) -> bool {
-        self.eat(&TokenKind::Comma).is_some() && !self.at(&TokenKind::RParen)
+    /// Whether another item follows in a list that `close` ends. Allows a final comma.
+    pub(crate) fn eat_comma_before(&mut self, close: &TokenKind) -> bool {
+        self.eat(&TokenKind::Comma).is_some() && !self.at(close)
     }
 
     pub(crate) fn eat_kw(&mut self, kw: Keyword) -> Option<Span> {
@@ -538,15 +550,23 @@ impl<'src> Parser<'src> {
         if self.at(kind) {
             Some(self.bump().span)
         } else {
-            let span = self.cur_span();
-            let found = self.cur_kind().describe();
-            bag.emit(
-                Diagnostic::error(format!("expected {}, found {found}", kind.describe()))
-                    .with_code("E0100")
-                    .with_primary_label(span, format!("expected {}", kind.describe())),
-            );
+            let what = kind.describe();
+            bag.emit(self.unexpected(
+                codes::E0100,
+                what,
+                self.cur_span(),
+                &format!("expected {what}"),
+            ));
             None
         }
+    }
+
+    /// The error `expected {what}, found` the current token, labeled at `span`.
+    fn unexpected(&self, code: DiagnosticCode, what: &str, span: Span, label: &str) -> Diagnostic {
+        let found = self.cur_kind().describe();
+        Diagnostic::error(format!("expected {what}, found {found}"))
+            .with_code(code)
+            .with_primary_label(span, label)
     }
 
     /// The expected token, or the place where it is missing.
@@ -574,13 +594,12 @@ impl<'src> Parser<'src> {
         if let Some(ident) = self.eat_ident() {
             return Some(ident);
         }
-        let span = self.cur_span();
-        let found = self.cur_kind().describe();
-        bag.emit(
-            Diagnostic::error(format!("expected identifier, found {found}"))
-                .with_code("E0100")
-                .with_primary_label(span, "expected identifier"),
-        );
+        bag.emit(self.unexpected(
+            codes::E0100,
+            "identifier",
+            self.cur_span(),
+            "expected identifier",
+        ));
         None
     }
 

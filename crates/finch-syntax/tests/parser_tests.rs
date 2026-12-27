@@ -647,6 +647,110 @@ fn postfix_force_unwrap_vs_prefix_not() {
         )),
         other => panic!("expected nested TupleIndex, got {other:?}"),
     }
+
+    // Each `?.` handles one layer: `b?.0.1` is an optional `.0` and a plain
+    // `.1`, as `b?.first.second` is.
+    let t = parse_single_expr("b?.0.1");
+    match t.kind {
+        ExprKind::TupleIndex {
+            receiver, index: 1, ..
+        } => match receiver.kind {
+            ExprKind::OptionalChain { receiver, member } => {
+                assert!(matches!(receiver.kind, ExprKind::Ident(name) if name.name == "b"));
+                assert!(matches!(
+                    member,
+                    OptionalMember::TupleIndex { index: 0, .. }
+                ));
+            }
+            other => panic!("expected an optional `.0`, got {other:?}"),
+        },
+        other => panic!("expected a plain `.1`, got {other:?}"),
+    }
+}
+
+/// Every binary operator continues the expression on the next line, and the
+/// parser reads the same table.
+#[test]
+fn every_binary_operator_continues_a_line() {
+    let mut operators = 0;
+    for &punct in PunctKind::ALL {
+        let kind = TokenKind::from(punct);
+        if BinaryOp::from_token(&kind).is_none() {
+            continue;
+        }
+        operators += 1;
+        assert!(is_trailing_continuation(&kind), "{}", kind.describe());
+        let source = format!("a {}\n    b", punct.text());
+        assert!(
+            matches!(parse_single_expr(&source).kind, ExprKind::Binary { .. }),
+            "{source}"
+        );
+    }
+    assert_eq!(operators, 24);
+    assert!(is_trailing_continuation(&TokenKind::Tilde));
+}
+
+/// The messages and places of the errors in `source`.
+fn errors_of(source: &str) -> Vec<(&'static str, String, u32)> {
+    parse_err(source)
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            let at = d.primary_span().unwrap().start.0;
+            (d.code.unwrap().0, d.message.clone(), at)
+        })
+        .collect()
+}
+
+/// A list that the file ends in reports its closing token once, and no item.
+#[test]
+fn a_list_cut_off_by_the_end_of_the_file_reports_its_closing_token() {
+    assert_eq!(
+        errors_of("let a = ["),
+        [("E0100", "expected `]`, found end of file".to_string(), 9)]
+    );
+    assert_eq!(
+        errors_of("let a = [1"),
+        [("E0100", "expected `]`, found end of file".to_string(), 10)]
+    );
+    assert_eq!(
+        errors_of("let a = f("),
+        [("E0100", "expected `)`, found end of file".to_string(), 10)]
+    );
+    // An entry needs its colon and its value where the first item had them.
+    assert_eq!(
+        errors_of("let a = [1: 2, 3]"),
+        [
+            ("E0100", "expected `:`, found `]`".to_string(), 16),
+            ("E0106", "expected expression, found `]`".to_string(), 16),
+        ]
+    );
+    assert_eq!(
+        errors_of("let a = [1, 2: 3]").first(),
+        Some(&("E0100", "expected `]`, found `:`".to_string(), 13))
+    );
+}
+
+/// Both generic lists report a missing `>` in the same words.
+#[test]
+fn a_generic_list_reports_its_missing_close() {
+    assert_eq!(
+        errors_of("func f<T, U(x: T) {}"),
+        [(
+            "E0101",
+            "expected `>` to close generic parameter list, found `(`".to_string(),
+            11
+        )]
+    );
+    let errors = errors_of("let a: Box<Int, String = 1");
+    assert_eq!(
+        errors.first(),
+        Some(&(
+            "E0101",
+            "expected `>` to close generic argument list, found `=`".to_string(),
+            23
+        ))
+    );
 }
 
 #[test]

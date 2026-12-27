@@ -1,6 +1,6 @@
 //! Type expression, generic parameter, trait bound, and `where` clause parsing.
 
-use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag};
+use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, codes};
 
 use crate::ast::{
     GenericParam, Ident, Path, TraitBound, TupleTypeElem, TypeExpr, TypeKind, TypePathSegment,
@@ -110,13 +110,13 @@ impl<'src> Parser<'src> {
             TokenKind::LParen => self.parse_paren_or_func_type(bag),
             TokenKind::LBracket => self.parse_bracket_type(bag),
             TokenKind::Ident(_) | TokenKind::Kw(Keyword::SelfUpper) => self.parse_path_type(bag),
-            other => {
-                let desc = other.describe();
-                bag.emit(
-                    Diagnostic::error(format!("expected type, found {desc}"))
-                        .with_code("E0101")
-                        .with_primary_label(start, "expected a type expression"),
-                );
+            _ => {
+                bag.emit(self.unexpected(
+                    codes::E0101,
+                    "type",
+                    start,
+                    "expected a type expression",
+                ));
                 self.type_expr(TypeKind::Error, start)
             }
         }
@@ -126,7 +126,7 @@ impl<'src> Parser<'src> {
     /// `(A, B) -> C` or `((A, B) -> C) & Send`.
     fn parse_paren_or_func_type(&mut self, bag: &mut DiagnosticBag) -> TypeExpr {
         let start = self.bump().span; // '('
-        let (mut elems, end) = self.finish_list(bag, |this, bag| {
+        let (mut elems, end) = self.finish_list(&TokenKind::RParen, bag, |this, bag| {
             let start = this.cur_span();
             let label = this.eat_label_colon();
             let ty = this.parse_type(bag);
@@ -264,38 +264,7 @@ impl<'src> Parser<'src> {
         &mut self,
         bag: &mut DiagnosticBag,
     ) -> (Vec<TypeExpr>, finch_diagnostics::Span) {
-        let start = self.bump().span; // '<'
-        let mut args = Vec::new();
-
-        if !self.at_gt() && !self.at_eof() {
-            loop {
-                args.push(self.parse_type(bag));
-                if self.eat(&TokenKind::Comma).is_none() {
-                    break;
-                }
-                if self.at_gt() {
-                    break;
-                }
-            }
-        }
-
-        let end = match self.eat_gt() {
-            Some(s) => s,
-            None => {
-                let span = self.cur_span();
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "expected `>` to close generic argument list, found {}",
-                        self.cur_kind().describe()
-                    ))
-                    .with_code("E0101")
-                    .with_primary_label(span, "expected `>`"),
-                );
-                start
-            }
-        };
-
-        (args, end)
+        self.angle_list("argument", bag, |this, bag| Some(this.parse_type(bag)))
     }
 
     /// Parses optional `<T: Bound1 & Bound2, U>` generic parameter list on declarations.
@@ -303,45 +272,47 @@ impl<'src> Parser<'src> {
         if !self.at(&TokenKind::Lt) {
             return Vec::new();
         }
-        self.bump(); // '<'
-        let mut params = Vec::new();
+        let (params, _) = self.angle_list("parameter", bag, |this, bag| {
+            let param_start = this.cur_span();
+            let name = this.expect_ident(bag)?;
+            let bounds = this.parse_optional_bounds(bag);
+            let end = bounds.last().map(|b| b.span).unwrap_or(name.span);
+            Some(GenericParam {
+                id: this.next_id(),
+                name,
+                bounds,
+                span: param_start.merge_or_self(end),
+            })
+        });
+        params
+    }
 
+    /// Reads the generic list that starts at the current `<`: zero or more
+    /// items with an optional final comma, until an item is `None`, and the
+    /// `>` that closes it, also at the start of `>>`, `>=` or `>>=`. Returns
+    /// the place of that `>`, or of the `<` after reporting that none follows.
+    fn angle_list<T>(
+        &mut self,
+        what: &str,
+        bag: &mut DiagnosticBag,
+        mut item: impl FnMut(&mut Self, &mut DiagnosticBag) -> Option<T>,
+    ) -> (Vec<T>, finch_diagnostics::Span) {
+        let start = self.bump().span; // '<'
+        let mut items = Vec::new();
         if !self.at_gt() && !self.at_eof() {
-            loop {
-                let param_start = self.cur_span();
-                let Some(name) = self.expect_ident(bag) else {
-                    break;
-                };
-                let bounds = self.parse_optional_bounds(bag);
-                let end = bounds.last().map(|b| b.span).unwrap_or(name.span);
-                params.push(GenericParam {
-                    id: self.next_id(),
-                    name,
-                    bounds,
-                    span: param_start.merge_or_self(end),
-                });
-                if self.eat(&TokenKind::Comma).is_none() {
-                    break;
-                }
-                if self.at_gt() {
+            while let Some(item) = item(self, bag) {
+                items.push(item);
+                if self.eat(&TokenKind::Comma).is_none() || self.at_gt() {
                     break;
                 }
             }
         }
-
-        if self.eat_gt().is_none() {
-            let span = self.cur_span();
-            bag.emit(
-                Diagnostic::error(format!(
-                    "expected `>` to close generic parameter list, found {}",
-                    self.cur_kind().describe()
-                ))
-                .with_code("E0101")
-                .with_primary_label(span, "expected `>`"),
-            );
-        }
-
-        params
+        let end = self.eat_gt().unwrap_or_else(|| {
+            let what = format!("`>` to close generic {what} list");
+            bag.emit(self.unexpected(codes::E0101, &what, self.cur_span(), "expected `>`"));
+            start
+        });
+        (items, end)
     }
 
     /// Parses `: Bound1 & Bound2`, if there is a colon.
@@ -409,15 +380,12 @@ impl<'src> Parser<'src> {
                     span: pred_start.merge_or_self(end),
                 });
             } else {
-                let span = self.cur_span();
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "expected `==` or `:` in `where` clause constraint, found {}",
-                        self.cur_kind().describe()
-                    ))
-                    .with_code("E0102")
-                    .with_primary_label(span, "expected `==` or `:`"),
-                );
+                bag.emit(self.unexpected(
+                    codes::E0102,
+                    "`==` or `:` in `where` clause constraint",
+                    self.cur_span(),
+                    "expected `==` or `:`",
+                ));
                 break;
             }
 

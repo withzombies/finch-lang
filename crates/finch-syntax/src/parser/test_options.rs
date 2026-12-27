@@ -2,7 +2,7 @@
 //! in `@Test(tries: 200)`.
 //! The runner needs them before the test starts, so they are literals.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::ast::{BinaryOp, Expr, ExprKind, Ident, NodeId, TestOptions, UnaryOp};
 use crate::lexer::token::{IntBase, TokenKind};
@@ -33,43 +33,40 @@ impl Parser<'_> {
     /// Read the options up to and including the closing parenthesis.
     pub(super) fn parse_test_options(&mut self, bag: &mut DiagnosticBag) -> (WrittenOptions, Span) {
         let mut written = WrittenOptions::default();
-        let mut seen: Vec<Ident> = Vec::new();
-        let mut end = self.cur_span();
-        self.grouping_depth += 1;
-        while let Some(label) = self.expect_ident(bag) {
-            self.expect(&TokenKind::Colon, bag);
-            let value = self.parse_expr(bag);
-            end = value.span;
-            if let Some(first) = seen.iter().find(|first| first.name == label.name) {
+        let (_, end) = self.finish_brackets(&TokenKind::RParen, bag, |this, bag| {
+            let mut seen: Vec<Ident> = Vec::new();
+            while let Some(label) = this.expect_ident(bag) {
+                this.expect(&TokenKind::Colon, bag);
+                let value = this.parse_expr(bag);
+                if let Some(first) = seen.iter().find(|first| first.name == label.name) {
+                    bag.emit(
+                        option_error(format!("`{}` is given twice", label.name))
+                            .with_primary_label(label.span, "remove this one")
+                            .with_secondary_label(first.span, "first given here"),
+                    );
+                } else {
+                    this.read_test_option(&mut written, &label, value, bag);
+                    seen.push(label);
+                }
+                if !this.eat_comma_before(&TokenKind::RParen) {
+                    break;
+                }
+            }
+            let place = |name| seen.iter().find(|label| label.name == name);
+            if written.options.alone
+                && written.options.sharing.is_some()
+                && let (Some(alone), Some(sharing)) = (place("alone"), place("sharing"))
+            {
                 bag.emit(
-                    option_error(format!("`{}` is given twice", label.name))
-                        .with_primary_label(label.span, "remove this one")
-                        .with_secondary_label(first.span, "first given here"),
+                    option_error("`alone: true` already keeps every other case away")
+                        .with_primary_label(sharing.span, "so this adds nothing")
+                        .with_secondary_label(alone.span, "no other case runs beside this one")
+                        .with_help(
+                            "keep `alone: true` if the case measures real time, and otherwise keep `sharing:`",
+                        ),
                 );
-            } else {
-                self.read_test_option(&mut written, &label, value, bag);
-                seen.push(label);
             }
-            if self.eat(&TokenKind::Comma).is_none() || self.cur_kind() == &TokenKind::RParen {
-                break;
-            }
-        }
-        let place = |name| seen.iter().find(|label| label.name == name);
-        if written.options.alone
-            && written.options.sharing.is_some()
-            && let (Some(alone), Some(sharing)) = (place("alone"), place("sharing"))
-        {
-            bag.emit(
-                option_error("`alone: true` already keeps every other case away")
-                    .with_primary_label(sharing.span, "so this adds nothing")
-                    .with_secondary_label(alone.span, "no other case runs beside this one")
-                    .with_help(
-                        "keep `alone: true` if the case measures real time, and otherwise keep `sharing:`",
-                    ),
-            );
-        }
-        let end = self.expect(&TokenKind::RParen, bag).unwrap_or(end);
-        self.grouping_depth = self.grouping_depth.saturating_sub(1);
+        });
         (written, end)
     }
 
@@ -210,7 +207,7 @@ fn int_expr(number: i128, span: Span) -> Expr {
 }
 
 fn option_error(message: impl Into<String>) -> Diagnostic {
-    Diagnostic::error(message.into()).with_code("E0122")
+    Diagnostic::error(message.into()).with_code(codes::E0122)
 }
 
 /// `.seconds(90)` and the other units of `time.Duration`, in milliseconds.
