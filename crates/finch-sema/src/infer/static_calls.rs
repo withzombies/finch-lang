@@ -99,6 +99,47 @@ impl FnChecker<'_> {
         })
     }
 
+    /// Static methods that a module of the standard library gives to a
+    /// built-in type, such as `Int.parse(_:radix:)`. Its import makes them visible.
+    fn own_static_forms(&self, owner: &Ty, name: &str) -> Vec<DefId> {
+        let home = self.ctx.modules.get(&self.module_id);
+        let visible = |module: ModuleId| {
+            module == self.module_id || home.is_some_and(|home| home.imports.contains(&module))
+        };
+        (self.ctx.impls.values())
+            .filter(|own| own.trait_def.is_none() && own.target_ty == *owner)
+            .filter(|own| visible(own.module_id))
+            .flat_map(|own| own.methods.iter().copied())
+            .filter(|method| {
+                let sig = &self.ctx.funcs[method];
+                sig.is_static && sig.name == name
+            })
+            .collect()
+    }
+
+    fn try_own_static_call(&mut self, forms: &[DefId], call: MemberCall<'_>) -> Option<HirExpr> {
+        let (sig, mapping) = forms.iter().find_map(|method| {
+            let sig = &self.ctx.funcs[method];
+            let mapping = match_call_arguments(sig, call.labels, call.args)?;
+            Some((sig.clone(), mapping))
+        })?;
+        self.ctx
+            .note_import(self.module_id, sig.module_id, call.member.span);
+        let target = CallTarget::direct(sig.def_id, vec![]);
+        Some(self.check_call_with_sig(
+            sig,
+            None,
+            None,
+            target,
+            HashMap::new(),
+            call.type_args,
+            call.args,
+            &mapping,
+            CallContext::Direct(call.expected),
+            call.span,
+        ))
+    }
+
     /// `Int.zero()` for a trait that the program implements for `Int`.
     pub(super) fn try_builtin_type_trait_call(
         &mut self,
@@ -107,10 +148,14 @@ impl FnChecker<'_> {
         call: MemberCall<'_>,
     ) -> Option<HirExpr> {
         let owner = self.builtin_type(type_name, targs, call.expected)?;
+        let own = self.own_static_forms(&owner, &call.member.name);
+        if let Some(expr) = self.try_own_static_call(&own, call) {
+            return Some(expr);
+        }
         if let Some(expr) = self.try_static_trait_call(&owner, call) {
             return Some(expr);
         }
-        self.report_other_static_forms(&owner, vec![], call)
+        self.report_other_static_forms(&owner, own, call)
             .then(|| HirExpr::error(call.span))
     }
 

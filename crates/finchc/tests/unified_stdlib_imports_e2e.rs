@@ -72,7 +72,7 @@ func main() {{
     print(f"math={{g}},{{l}},{{p}},{{c}},{{s}}")
 
     // 3. `strings`: radix parseInt, formatInt, padLeft, reverseClusters
-    let parsed = strings.parseInt("ff", radix: 16).unwrapOr(0)
+    let parsed = Int.parse("ff", radix: 16).unwrapOr(0)
     let formatted = formatInt(255, radix: 16)
     let padded = strings.padLeft("7", toLength: 3, with: "0")
     let rev = reverseClusters("finch")

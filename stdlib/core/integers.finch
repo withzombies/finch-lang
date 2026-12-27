@@ -1,12 +1,11 @@
 // Convert integers to and from text in any base, and read one in the middle of bytes.
-// For a decimal number in a text of its own use `Int.parse(text)`.
 //
 // ```finch
 // import strings
 // func main() {
-//     precondition(strings.parseInt("ff", radix: 16) == .ok(255))
+//     precondition(Int.parse("ff", radix: 16) == .ok(255))
 //     precondition(strings.formatInt(255, radix: 16) == "ff")
-//     precondition(strings.parseInt("2", radix: 2) == .err(.invalidDigit("2")))
+//     precondition(Int.parse("2", radix: 2) == .err(.invalidDigit("2")))
 //     precondition(Int.parse("-12") == .ok(-12))
 // }
 // ```
@@ -36,49 +35,51 @@ pub func parseInt(utf8 bytes: [UInt8], in range: Range<Int>) -> Int? {
     return if first == 45 { .some(number) } else { 0.checkedSubtract(number) }
 }
 
-/// Parses a signed integer from `text` using `radix` in `2...36`.
-pub func parseInt(_ text: String, radix: Int) -> Result<Int, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        return .err(.invalidRadix(radix))
-    }
-    var first = true
-    var negative = false
-    var hasDigit = false
-    var acc = 0
-    for scalar in text.scalars {
-        let code = scalar.value()
-        if first {
-            first = false
-            if code == Int("-".utf8[0]) {
-                negative = true
-                continue
+impl Int {
+    /// Parses a signed integer from `text` using `radix` in `2...36`.
+    pub static func parse(_ text: String, radix: Int) -> Result<Int, ParseIntError> {
+        if radix < 2 || radix > 36 {
+            return .err(.invalidRadix(radix))
+        }
+        var first = true
+        var negative = false
+        var hasDigit = false
+        var acc = 0
+        for scalar in text.scalars {
+            let code = scalar.value()
+            if first {
+                first = false
+                if code == Int("-".utf8[0]) {
+                    negative = true
+                    continue
+                }
+                if code == Int("+".utf8[0]) { continue }
             }
-            if code == Int("+".utf8[0]) { continue }
-        }
-        guard let d = digitValue(code) else {
-            return .err(.invalidDigit(String.fromScalars([scalar])))
-        }
-        if d >= radix {
-            return .err(.invalidDigit(String.fromScalars([scalar])))
-        }
-        hasDigit = true
-        guard let shifted = acc.checkedMultiply(radix) else {
-            return .err(.overflow)
-        }
-        if negative {
-            guard let next = shifted.checkedSubtract(d) else {
+            guard let d = digitValue(code) else {
+                return .err(.invalidDigit(String.fromScalars([scalar])))
+            }
+            if d >= radix {
+                return .err(.invalidDigit(String.fromScalars([scalar])))
+            }
+            hasDigit = true
+            guard let shifted = acc.checkedMultiply(radix) else {
                 return .err(.overflow)
             }
-            acc = next
-        } else {
-            guard let next = shifted.checkedAdd(d) else {
-                return .err(.overflow)
+            if negative {
+                guard let next = shifted.checkedSubtract(d) else {
+                    return .err(.overflow)
+                }
+                acc = next
+            } else {
+                guard let next = shifted.checkedAdd(d) else {
+                    return .err(.overflow)
+                }
+                acc = next
             }
-            acc = next
         }
+        if !hasDigit { return .err(.empty) }
+        return .ok(acc)
     }
-    if !hasDigit { return .err(.empty) }
-    return .ok(acc)
 }
 
 /// Formats `value` as a lowercase string in the given `radix` (`2...36`).

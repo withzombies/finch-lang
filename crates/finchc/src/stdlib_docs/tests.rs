@@ -187,17 +187,11 @@ fn all_modules_have_linked_pages_examples_and_documentation() {
         }
     }
     let strings = &modules["strings"].items;
-    let mut parsers: Vec<_> = strings["parseInt"]
-        .iter()
-        .map(|item| item.signature.as_str())
-        .collect();
-    parsers.sort_unstable();
+    assert_eq!(strings["parseInt"].len(), 1);
+    assert!(strings.contains_key("Int.parse") && !strings.contains_key("parse"));
     assert_eq!(
-        parsers,
-        [
-            "pub func parseInt(_ text: String, radix: Int) -> Result<Int, ParseIntError>",
-            "pub func parseInt(utf8 bytes: [UInt8], in range: Range<Int>) -> Int?",
-        ]
+        strings["parseInt"][0].signature,
+        "pub func parseInt(utf8 bytes: [UInt8], in range: Range<Int>) -> Int?"
     );
     assert!(
         strings["TextDecoder"][0]
@@ -243,8 +237,8 @@ fn all_modules_have_linked_pages_examples_and_documentation() {
 #[test]
 fn mdbook_checks_expanded_examples_and_preserves_diagnostic_order() {
     let input = serde_json::json!([{}, {"items": [{"Chapter": {
-        "path": "api/strings.md",
-        "content": "<!-- finch-api:strings -->\n\n```finch\nunknownOne()\n```",
+        "path": "api/collections.md",
+        "content": "<!-- finch-api:collections -->\n\n```finch\nunknownOne()\n```",
         "sub_items": [{"Chapter": {"path": "nested.md",
             "content": "```finch\nunknownTwo()\n```", "sub_items": []}}]
     }}]}]);
@@ -252,20 +246,20 @@ fn mdbook_checks_expanded_examples_and_preserves_diagnostic_order() {
         check_mdbook_preprocessor_json(&input.to_string(), None, false, ColorMode::Plain).unwrap();
     let book: serde_json::Value = serde_json::from_str(&json).unwrap();
     let markdown = book["items"][0]["Chapter"]["content"].as_str().unwrap();
-    assert!(markdown.contains("id=\"api-strings-formatInt\""));
-    assert!(markdown.contains("id=\"api-strings-parseInt-2\""));
-    assert!(markdown.contains("pub func chr(_ code: Int) -&gt; String?"));
+    assert!(markdown.contains("id=\"api-collections-chunked\""));
+    assert!(markdown.contains("id=\"api-collections-binarySearch-2\""));
+    assert!(markdown.contains("pub func chunked&lt;T&gt;(_ items: [T], size: Int) -&gt; [[T]]"));
     assert!(!markdown.contains("rt_text_parse_float64") && !markdown.contains(MARKER));
     assert_eq!(report.files_scanned, 2);
     assert!(report.passed >= 3);
     assert_eq!(report.ignored, 0);
     assert_eq!(report.failed, 2);
-    assert_eq!(report.failures[0].file, Path::new("api/strings.md"));
+    assert_eq!(report.failures[0].file, Path::new("api/collections.md"));
     assert_eq!(report.failures[0].start_line, 3);
     assert!(
         report.failures[0]
             .reason
-            .contains("api/strings.md:3 (doctest #")
+            .contains("api/collections.md:3 (doctest #")
     );
     assert_eq!(report.failures[1].file, Path::new("nested.md"));
     assert_eq!(report.failures[1].start_line, 1);

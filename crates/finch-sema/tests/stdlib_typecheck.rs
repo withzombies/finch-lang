@@ -802,7 +802,7 @@ func main() {
 
     // Qualified + unqualified `strings`
     let n1 = Int.parse("42")
-    let n2 = parseInt("ff", radix: 16)
+    let n2 = Int.parse("ff", radix: 16)
     assert(n1.unwrapOr(0) == 42 && n2.unwrapOr(0) == 255)
 
     // Qualified + unqualified `io` (built-in + pure-Finch unified in `io`)

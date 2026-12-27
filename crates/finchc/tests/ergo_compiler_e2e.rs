@@ -1920,6 +1920,60 @@ func main() {
     assert!(error.contains("E0225"), "{error}");
 }
 
+/// The library gives `Int` a second `parse`. Its import makes both visible,
+/// and a program cannot add a third.
+#[test]
+fn a_built_in_type_has_methods_of_the_library_only() {
+    let lines = run_finch(
+        "parse_with_a_radix",
+        r#"
+import strings
+func read<T: FromText>(_ text: String) -> T? { T.parse(text).ok() }
+func main() {
+    print(Int.parse("ff", radix: 16) == .ok(255))
+    print(Int.parse("ff").isErr)
+    let number: Int? = read("12")
+    print(number == .some(12))
+}
+"#,
+    );
+    assert_eq!(lines, ["true", "true", "true"]);
+    let fails = |name: &str, source: &str, code: &str, place: &str, text: &str| {
+        let error = check_finch_fails(name, source);
+        for part in [code, place, text] {
+            assert!(error.contains(part), "{part}\n{error}");
+        }
+    };
+    fails(
+        "radix_of_another_type",
+        "import strings\nfunc main() { print(Int8.parse(\"ff\", radix: 16).isOk) }\n",
+        "E0236",
+        ":2:21",
+        "expected parse(_:)",
+    );
+    fails(
+        "wrong_label_of_parse",
+        "import strings\nfunc main() { print(Int.parse(\"ff\", base: 16).isOk) }\n",
+        "E0236",
+        ":2:21",
+        "expected parse(_:radix:) or parse(_:)",
+    );
+    fails(
+        "old_radix_call",
+        "import strings\nfunc main() { print(strings.parseInt(\"ff\", radix: 16).isOk) }\n",
+        "E0236",
+        ":2:38",
+        "`Int.parse(text, radix: 16)` for another base",
+    );
+    fails(
+        "impl_int",
+        "impl Int { func doubled() -> Int { self * 2 } }\nfunc main() {}\n",
+        "E0225",
+        ":1:6",
+        "implement a local trait instead",
+    );
+}
+
 #[test]
 fn ranges_lazy_views_resume_the_original_cursor_after_the_final_match() {
     let lines = run_finch(

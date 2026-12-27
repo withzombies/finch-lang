@@ -265,8 +265,8 @@ func main() {
 With `import strings`, every number type has [`parse`](#reading-any-type-from-text). It
 reads all of the text. `Float64.parse` takes a finite decimal with an optional sign,
 point and exponent. It refuses spaces, NaN, infinity and overflow, and underflow gives
-a subnormal or a signed zero. `parseInt` is for other bases, and for a number in the
-middle of bytes.
+a subnormal or a signed zero. `Int.parse(text, radix: 16)` reads another base, and
+`parseInt(utf8:in:)` a number in the middle of bytes.
 
 The `strings` module extends `String` with checked integer parsing/formatting, padding, prefix/suffix stripping, and text utilities.
 
@@ -372,7 +372,7 @@ func main() {
 | `ord` | `pub func ord(_ text: String) -> Int?` | Code point of exactly one Unicode scalar. |
 | `chr` | `pub func chr(_ code: Int) -> String?` | One scalar as text, or `nil` for a surrogate or an out-of-range number. |
 | `parseInt` | `pub func parseInt(utf8 bytes: [UInt8], in range: Range<Int>) -> Int?` | Parses a base-10 integer in place, without a `String` for it. Returns `nil` for text that is not an `Int` and for a range outside the array. |
-| `parseInt` | `pub func parseInt(_ text: String, radix: Int) -> Result<Int, ParseIntError>` | Parses a signed integer in base `radix` (`2...36`). Returns `.err(.invalidRadix(radix))` outside `2...36`. |
+| `Int.parse` | `pub static func parse(_ text: String, radix: Int) -> Result<Int, ParseIntError>` | Parses a signed integer in base `radix` (`2...36`). Returns `.err(.invalidRadix(radix))` outside `2...36`. |
 | `formatInt` | `pub func formatInt(_ value: Int, radix: Int) -> String` | Formats `value` in base `radix` (`2...36`). |
 | `padLeft` | `pub func padLeft(_ text: String, toLength width: Int, with pad: String) -> String` | Adds `pad` on the left to reach `width` grapheme clusters. An empty fill or one that cannot increase the width leaves `text` unchanged. |
 | `padRight` | `pub func padRight(_ text: String, toLength width: Int, with pad: String) -> String` | Adds `pad` on the right using the same rules as `padLeft`. |
@@ -394,7 +394,7 @@ import strings
 # func demo() -> Result<Int, ParseIntError> {
 precondition(Float64.parse("-1.25e2") == .ok(-125.0))
 precondition(Float64.parse("1e500").isErr)
-let n = parseInt("ff", radix: 16)?       // 255
+let n = Int.parse("ff", radix: 16)?       // 255
 let padded = padLeft("42", toLength: 5, with: "0")  // "00042"
 let stripped = trimPrefix("https://finch.dev", prefix: "https://")
 assert(stripped == "finch.dev")

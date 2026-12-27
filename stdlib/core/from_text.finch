@@ -60,7 +60,7 @@ impl FromText for Int {
             }
             if at == raw.count && !isEmpty { return .ok(if raw[0] == 45 { -number } else { number }) }
         }
-        return parseInt(text, radix: 10)
+        return Int.parse(text, radix: 10)
     }
 }
 

@@ -336,6 +336,10 @@ impl Catalog<'_> {
                     .ok_or_else(|| format!("missing type {module_name}.{name} for {}", def.name))?;
                 ty.members.push(item);
             } else {
+                // The module that reads numbers does not own `Int`.
+                if let Some(ty) = &sig.owner_ty {
+                    item.name = format!("{}.{}", self.ctx.display_ty(ty), item.name);
+                }
                 module.add(item);
             }
         }

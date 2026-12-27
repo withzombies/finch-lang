@@ -1063,6 +1063,23 @@ pub(super) fn collect_impl<'src>(
             .with_help("define a free function or implement a local trait instead"),
         );
     }
+    let built_in = trait_def.is_none() && imp.trait_ref.is_none() && target_nominal.is_none();
+    // A constant has its own error below.
+    let has_constant = (imp.items.iter()).any(|item| matches!(item, ImplItem::Constant(_)));
+    if built_in && !has_constant && !target_ty.is_error() && !ctx.is_trusted_stdlib_module(mid) {
+        bag.emit(
+            Diagnostic::error(format!(
+                "inherent `impl {}` is not allowed, because the type is built in",
+                ctx.display_ty(&target_ty)
+            ))
+            .with_code("E0225")
+            .with_primary_label(
+                imp.target_ty.span,
+                "only the standard library gives this type methods of its own",
+            )
+            .with_help("define a free function or implement a local trait instead"),
+        );
+    }
 
     let mut methods = Vec::new();
     let mut inits = Vec::new();

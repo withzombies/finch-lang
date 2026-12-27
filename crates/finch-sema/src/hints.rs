@@ -69,7 +69,9 @@ pub(crate) fn labels(name: &str, count: usize) -> Option<&'static str> {
         ("precondition" | "assert", 2) => Some(
             "it takes only the condition and prints the source line. Put the reason in a comment, or return a `Result` with it",
         ),
-        ("parseInt", 1) => Some("use `Int.parse(text)` for a decimal number"),
+        ("parseInt", 1 | 2) => {
+            Some("use `Int.parse(text)`, or `Int.parse(text, radix: 16)` for another base")
+        }
         ("print", 2..) => Some("print one value, as in `print(f\"{a} {b}\")`"),
         _ => None,
     }
