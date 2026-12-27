@@ -219,7 +219,7 @@ fn a_second_meaning_or_another_type_gets_no_edit() {
             "expected `(Int?, Int)`",
         ),
         ("func f() -> String? { return 3 }", "expected `String?`"),
-        ("func f() -> Side? { .up }", "no member `.up`"),
+        ("func f() -> Side? { .up }", "has no case `.up`"),
         ("func f(_ n: Int?) -> Bool { n == 3 }", "Unwrap it first"),
         ("func f(_ n: Int?) -> Bool { 3 != n }", "Unwrap it first"),
         (
