@@ -535,6 +535,7 @@ pub unsafe extern "C" fn rt_stream_worklist(
 /// `feeder` must be null or a live feeder handle; `item_ptr` must point to a
 /// live value of the worklist's item type.
 // KANI: proof_worklist_dedup_and_termination
+#[runtime(parks, refuses)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_feeder_push(feeder: *mut ObjHeader, item_ptr: *const u8) -> bool {
     let Some(shared) = feeder_shared(feeder) else {
@@ -555,6 +556,7 @@ pub unsafe extern "C" fn rt_feeder_push(feeder: *mut ObjHeader, item_ptr: *const
 /// `feeder` must be null or a live feeder handle; `items_arr` must be null or
 /// a live `Array<T>` of the worklist's item type.
 // KANI: proof_worklist_dedup_and_termination
+#[runtime(parks, refuses)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_feeder_push_all(
     feeder: *mut ObjHeader,

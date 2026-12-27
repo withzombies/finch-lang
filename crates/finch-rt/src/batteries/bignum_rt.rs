@@ -6,7 +6,7 @@
 //! The adapter initializes every out slot first. Validation precedes all
 //! allocations of owned Finch results.
 
-use crate::batteries::input::buffer_export;
+use crate::batteries::input::{Failed, Flag, NewBytes, NewText, Present, buffer_export};
 use crate::batteries::wire::{
     ERR_INVALID_INPUT, alloc_u8_array, validate_bignum_pow_exp, validate_bignum_radix,
     validate_bignum_shift,
@@ -47,8 +47,9 @@ fn write_signed(value: &BigInt, sign: &mut i64, bytes: &mut Handle) {
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate, labels(radix))]
     fn rt_bignum_parse_radix(text: text, radix: i64)
-        out(result: Handle) -> u8 => parse_radix, 0;
+        out(result: NewBytes) -> Present => parse_radix, 0;
 }
 
 fn parse_radix(text: Text<'_>, radix: i64, result: &mut Handle) -> u8 {
@@ -73,7 +74,8 @@ fn parse_radix(text: Text<'_>, radix: i64, result: &mut Handle) -> u8 {
 }
 
 buffer_export! {
-    fn rt_bignum_format_radix(bytes: bytes, radix: i64) -> Handle => format_radix;
+    #[builtin("bignum", Allocate, labels(radix))]
+    fn rt_bignum_format_radix(bytes: bytes, radix: i64) -> NewText => format_radix;
 }
 
 fn format_radix(bytes: &[u8], radix: i64) -> Handle {
@@ -86,7 +88,8 @@ fn format_radix(bytes: &[u8], radix: i64) -> Handle {
 }
 
 buffer_export! {
-    fn rt_bignum_add(a: bytes, b: bytes) -> Handle => add;
+    #[builtin("bignum", Allocate)]
+    fn rt_bignum_add(a: bytes, b: bytes) -> NewBytes => add;
 }
 
 fn add(a: &[u8], b: &[u8]) -> Handle {
@@ -94,8 +97,9 @@ fn add(a: &[u8], b: &[u8]) -> Handle {
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_checked_sub(a: bytes, b: bytes)
-        out(diff: Handle) -> u8 => checked_sub, 0;
+        out(diff: NewBytes) -> Present => checked_sub, 0;
 }
 
 fn checked_sub(a: &[u8], b: &[u8], diff: &mut Handle) -> u8 {
@@ -108,7 +112,8 @@ fn checked_sub(a: &[u8], b: &[u8], diff: &mut Handle) -> u8 {
 }
 
 buffer_export! {
-    fn rt_bignum_mul(a: bytes, b: bytes) -> Handle => mul;
+    #[builtin("bignum", Allocate)]
+    fn rt_bignum_mul(a: bytes, b: bytes) -> NewBytes => mul;
 }
 
 fn mul(a: &[u8], b: &[u8]) -> Handle {
@@ -116,8 +121,9 @@ fn mul(a: &[u8], b: &[u8]) -> Handle {
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_div_rem(a: bytes, b: bytes)
-        out(quotient: Handle, remainder: Handle) -> u8 => div_rem, ERR_INVALID_INPUT;
+        out(quotient: NewBytes, remainder: NewBytes) -> Failed => div_rem, ERR_INVALID_INPUT;
 }
 
 fn div_rem(a: &[u8], b: &[u8], quotient: &mut Handle, remainder: &mut Handle) -> u8 {
@@ -132,8 +138,9 @@ fn div_rem(a: &[u8], b: &[u8], quotient: &mut Handle, remainder: &mut Handle) ->
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_pow(a: bytes, exp: i64)
-        out(result: Handle) -> u8 => pow, ERR_INVALID_INPUT;
+        out(result: NewBytes) -> Failed => pow, ERR_INVALID_INPUT;
 }
 
 fn pow(a: &[u8], exp: i64, result: &mut Handle) -> u8 {
@@ -146,8 +153,9 @@ fn pow(a: &[u8], exp: i64, result: &mut Handle) -> u8 {
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_mod_pow(a: bytes, exp: bytes, modulus: bytes)
-        out(result: Handle) -> u8 => mod_pow, ERR_INVALID_INPUT;
+        out(result: NewBytes) -> Failed => mod_pow, ERR_INVALID_INPUT;
 }
 
 fn mod_pow(a: &[u8], exp: &[u8], modulus: &[u8], result: &mut Handle) -> u8 {
@@ -160,7 +168,8 @@ fn mod_pow(a: &[u8], exp: &[u8], modulus: &[u8], result: &mut Handle) -> u8 {
 }
 
 buffer_export! {
-    fn rt_bignum_gcd(a: bytes, b: bytes) -> Handle => gcd;
+    #[builtin("bignum", Allocate)]
+    fn rt_bignum_gcd(a: bytes, b: bytes) -> NewBytes => gcd;
 }
 
 fn gcd(a: &[u8], b: &[u8]) -> Handle {
@@ -168,7 +177,8 @@ fn gcd(a: &[u8], b: &[u8]) -> Handle {
 }
 
 buffer_export! {
-    fn rt_bignum_lcm(a: bytes, b: bytes) -> Handle => lcm;
+    #[builtin("bignum", Allocate)]
+    fn rt_bignum_lcm(a: bytes, b: bytes) -> NewBytes => lcm;
 }
 
 fn lcm(a: &[u8], b: &[u8]) -> Handle {
@@ -180,8 +190,9 @@ fn lcm(a: &[u8], b: &[u8]) -> Handle {
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_shl(a: bytes, bits: i64)
-        out(result: Handle) -> u8 => shl, ERR_INVALID_INPUT;
+        out(result: NewBytes) -> Failed => shl, ERR_INVALID_INPUT;
 }
 
 fn shl(a: &[u8], bits: i64, result: &mut Handle) -> u8 {
@@ -194,8 +205,9 @@ fn shl(a: &[u8], bits: i64, result: &mut Handle) -> u8 {
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_shr(a: bytes, bits: i64)
-        out(result: Handle) -> u8 => shr, ERR_INVALID_INPUT;
+        out(result: NewBytes) -> Failed => shr, ERR_INVALID_INPUT;
 }
 
 fn shr(a: &[u8], bits: i64, result: &mut Handle) -> u8 {
@@ -208,6 +220,7 @@ fn shr(a: &[u8], bits: i64, result: &mut Handle) -> u8 {
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_cmp(a: bytes, b: bytes) -> i64 => cmp;
 }
 
@@ -216,6 +229,7 @@ fn cmp(a: &[u8], b: &[u8]) -> i64 {
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_bit_len(a: bytes) -> i64 => bit_len;
 }
 
@@ -224,7 +238,8 @@ fn bit_len(a: &[u8]) -> i64 {
 }
 
 buffer_export! {
-    fn rt_bignum_test_bit(a: bytes, index: i64) -> u8 => test_bit;
+    #[builtin("bignum", Allocate)]
+    fn rt_bignum_test_bit(a: bytes, index: i64) -> Flag => test_bit;
 }
 
 fn test_bit(a: &[u8], index: i64) -> u8 {
@@ -232,8 +247,10 @@ fn test_bit(a: &[u8], index: i64) -> u8 {
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_signed_extended_gcd(a_sign: i64, a: bytes, b_sign: i64, b: bytes)
-        out(gs: i64, g: Handle, xs: i64, x: Handle, ys: i64, y: Handle) -> () => extended_gcd, Default::default();
+        out(gs: i64, g: NewBytes; xs: i64, x: NewBytes; ys: i64, y: NewBytes)
+        -> () => extended_gcd, Default::default();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -264,8 +281,9 @@ fn extended_gcd(
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_signed_mod_inverse(a_sign: i64, a: bytes, m_sign: i64, m: bytes)
-        out(present: u8, sign: i64, result: Handle) -> u8 => mod_inverse, ERR_INVALID_INPUT;
+        out(present: Present, sign: i64, result: NewBytes) -> Failed => mod_inverse, ERR_INVALID_INPUT;
 }
 
 fn mod_inverse(
@@ -299,8 +317,9 @@ fn division_inputs(a_sign: i64, a: &[u8], b_sign: i64, b: &[u8]) -> Option<(BigI
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_signed_div_rem_euclid(a_sign: i64, a: bytes, b_sign: i64, b: bytes)
-        out(qs: i64, q: Handle, rs: i64, r: Handle) -> u8 => div_rem_euclid, ERR_INVALID_INPUT;
+        out(qs: i64, q: NewBytes; rs: i64, r: NewBytes) -> Failed => div_rem_euclid, ERR_INVALID_INPUT;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -328,8 +347,9 @@ fn div_rem_euclid(
 }
 
 buffer_export! {
+    #[builtin("bignum", Allocate)]
     fn rt_bignum_signed_div_rem_trunc(a_sign: i64, a: bytes, b_sign: i64, b: bytes)
-        out(qs: i64, q: Handle, rs: i64, r: Handle) -> u8 => div_rem_trunc, ERR_INVALID_INPUT;
+        out(qs: i64, q: NewBytes; rs: i64, r: NewBytes) -> Failed => div_rem_trunc, ERR_INVALID_INPUT;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -353,8 +373,9 @@ fn div_rem_trunc(
 }
 
 buffer_export! {
-    fn rt_bignum_strip_trailing_tens(a: bytes, limited: u8, limit: i64)
-        out(result: Handle, count: i64) -> () => strip_trailing_tens, Default::default();
+    #[builtin("bignum", Allocate, labels(limit))]
+    fn rt_bignum_strip_trailing_tens(a: bytes, limited: present, limit: i64)
+        out(result: NewBytes, count: i64) -> () => strip_trailing_tens, Default::default();
 }
 
 fn strip_trailing_tens(a: &[u8], limited: u8, limit: i64, result: &mut Handle, count: &mut i64) {

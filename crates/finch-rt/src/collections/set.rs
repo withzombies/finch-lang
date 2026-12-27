@@ -150,6 +150,7 @@ pub unsafe extern "C" fn rt_set_contains(buf: *const BufferHeader, key_ptr: *con
 /// - `buf` must be null or a live owned `Set` handle (1 claim transferred).
 /// - `key_ptr` must point to a valid readable element.
 /// - `ops` must be a valid non-null pointer to [`SetOps`] matching `buf`.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_set_unique_edit
 pub unsafe extern "C" fn rt_set_insert(
@@ -179,6 +180,7 @@ pub unsafe extern "C" fn rt_set_insert(
 /// # Safety
 /// - `buf` must be null or a live owned `Set` handle (1 claim transferred).
 /// - `key_ptr` must point to a valid readable element.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_set_unique_edit
 pub unsafe extern "C" fn rt_set_remove(
@@ -228,6 +230,7 @@ unsafe fn fold(
 /// # Safety
 /// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same
 /// element type. If both name one buffer, `rhs` must have its own claim.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_set_union
 pub unsafe extern "C" fn rt_set_union(
@@ -320,6 +323,7 @@ unsafe fn edits_in_turn(lhs: *mut BufferHeader, rhs: *const BufferHeader) -> boo
 /// # Safety
 /// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same
 /// element type. If both name one buffer, `rhs` must have its own claim.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_set_subtracting
 pub unsafe extern "C" fn rt_set_subtracting(
@@ -352,6 +356,7 @@ pub unsafe extern "C" fn rt_set_subtracting(
 /// # Safety
 /// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same
 /// element type. If both name one buffer, `rhs` must have its own claim.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_set_symmetric_difference
 pub unsafe extern "C" fn rt_set_symmetric_difference(

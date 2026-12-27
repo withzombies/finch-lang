@@ -194,6 +194,7 @@ pub unsafe extern "C" fn rt_dict_get(
 /// - `buf` must be null or a live owned `Dictionary` handle (1 claim transferred).
 /// - `key_ptr` and `val_ptr` must point to valid readable key and value bytes.
 /// - `ops` must be a valid non-null pointer to [`DictOps`] matching `buf`.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_dict_unique_edit
 pub unsafe extern "C" fn rt_dict_insert(
@@ -221,6 +222,7 @@ pub unsafe extern "C" fn rt_dict_insert(
 /// # Safety
 /// - `buf` must be null or a live owned `Dictionary` handle (1 claim transferred).
 /// - `key_ptr` must point to a valid readable key of the dictionary's key type.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_dict_unique_edit
 pub unsafe extern "C" fn rt_dict_remove(
@@ -263,6 +265,7 @@ pub unsafe extern "C" fn rt_dict_values_array(buf: *const BufferHeader) -> *mut 
 /// # Safety
 /// `lhs` and `rhs` must be null or valid, live CoW `Dictionary` handles of the
 /// same `<K, V>`. If both name one buffer, `rhs` must have its own claim.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_dict_merge_right_wins
 pub unsafe extern "C" fn rt_dict_merge(

@@ -7,7 +7,7 @@
 //! - `rt_regex_replace`
 //! - `rt_regex_split`
 
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Input, NewBytes, buffer_export};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -145,7 +145,8 @@ buffer_export! {
     /// Wire response (`[UInt8]`):
     /// `[1, group_count_u32_be, ...(has_name_u8, name_len_u16_be, name_utf8)...]`
     /// or `[0, err_code, ..utf8_msg]`.
-    fn rt_regex_validate(pattern: input, flags: i64) -> *mut ObjHeader => regex_validate, worker;
+    #[builtin("regex", Allocate)]
+    fn rt_regex_validate(pattern: raw_text, flags: i64) -> NewBytes => regex_validate, worker;
 }
 
 fn regex_validate(pattern: Input<'_>, flags: i64) -> *mut ObjHeader {
@@ -161,7 +162,12 @@ buffer_export! {
     /// Tests whether `pattern` (with `flags`) matches anywhere in `text`.
     ///
     /// Returns `1` on match, `0` on non-match, or `-1` on invalid flags/UTF-8/pattern.
-    fn rt_regex_is_match(pattern: input, flags: i64, text: input) -> i64 => regex_is_match, worker;
+    #[builtin("regex", Allocate)]
+    fn rt_regex_is_match(
+        pattern: raw_text,
+        flags: i64,
+        text: raw_text,
+    ) -> i64 => regex_is_match, worker;
 }
 
 fn regex_is_match(pattern: Input<'_>, flags: i64, text: Input<'_>) -> i64 {
@@ -184,12 +190,13 @@ buffer_export! {
     /// Wire response (`[UInt8]`):
     /// `[1, count_u32_be, ...(start_u64_be, end_u64_be)...]`
     /// or `[0, err_code, ..utf8_msg]`.
+    #[builtin("regex", Allocate)]
     fn rt_regex_find_all(
-        pattern: input,
+        pattern: raw_text,
         flags: i64,
-        text: input,
+        text: raw_text,
         max_matches: i64,
-    ) -> *mut ObjHeader => regex_find_all, worker;
+    ) -> NewBytes => regex_find_all, worker;
 }
 
 fn regex_find_all(
@@ -224,11 +231,12 @@ buffer_export! {
     /// - No match: `[1, 0]`
     /// - Matched: `[1, 1, group_count_u32_be, ...(present_u8, start_u64_be, end_u64_be, name_len_u16_be, name_utf8)...]`
     /// - Error: `[0, err_code, ..utf8_msg]`
+    #[builtin("regex", Allocate)]
     fn rt_regex_captures(
-        pattern: input,
+        pattern: raw_text,
         flags: i64,
-        text: input,
-    ) -> *mut ObjHeader => regex_captures, worker;
+        text: raw_text,
+    ) -> NewBytes => regex_captures, worker;
 }
 
 fn regex_captures(pattern: Input<'_>, flags: i64, text: Input<'_>) -> *mut ObjHeader {
@@ -253,13 +261,14 @@ buffer_export! {
     /// `limit > 0` replaces at most `limit` occurrences).
     ///
     /// Wire response (`[UInt8]`): `[1, ..replaced_utf8]` or `[0, err_code, ..utf8_msg]`.
+    #[builtin("regex", Allocate)]
     fn rt_regex_replace(
-        pattern: input,
+        pattern: raw_text,
         flags: i64,
-        text: input,
-        replacement: input,
+        text: raw_text,
+        replacement: raw_text,
         limit: i64,
-    ) -> *mut ObjHeader => regex_replace, worker;
+    ) -> NewBytes => regex_replace, worker;
 }
 
 fn regex_replace(
@@ -288,12 +297,13 @@ buffer_export! {
     /// Wire response (`[UInt8]`):
     /// `[1, count_u32_be, ...(len_u32_be, part_utf8)...]`
     /// or `[0, err_code, ..utf8_msg]`.
+    #[builtin("regex", Allocate)]
     fn rt_regex_split(
-        pattern: input,
+        pattern: raw_text,
         flags: i64,
-        text: input,
+        text: raw_text,
         limit: i64,
-    ) -> *mut ObjHeader => regex_split, worker;
+    ) -> NewBytes => regex_split, worker;
 }
 
 fn regex_split(pattern: Input<'_>, flags: i64, text: Input<'_>, limit: i64) -> *mut ObjHeader {

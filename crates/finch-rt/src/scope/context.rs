@@ -7,6 +7,7 @@
 //!
 //! In a test the list also holds a [`Note`] for each task on the way.
 
+use crate::batteries::input::Flag;
 use std::num::NonZeroI64;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -132,6 +133,7 @@ pub(crate) fn clear(task: &Task) {
 }
 
 /// How many tasks can compute at the same moment.
+#[builtin("sql", Pure)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_task_cores() -> i64 {
     crate::sched::worker::with_current_worker(|runtime, _| runtime.config.worker_permits)
@@ -140,6 +142,7 @@ pub extern "C" fn rt_task_cores() -> i64 {
 }
 
 /// Keys never recycle. A binding can outlive the source wrapper in a child.
+#[builtin("tasks", Pure)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_task_key() -> i64 {
     static NEXT: AtomicI64 = AtomicI64::new(1);
@@ -153,14 +156,16 @@ pub extern "C" fn rt_task_key() -> i64 {
 /// Begin (`begins != 0`) or end work that has to finish. This is the same hold as
 /// for the `==` of a key: only what begins inside can stop the work. Calls nest.
 /// Finch declares a result, but there is nothing to tell.
+#[builtin("tasks", Cleanup)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_task_finish_set(begins: u8) -> i64 {
+pub extern "C" fn rt_task_finish_set(begins: Flag) -> i64 {
     crate::sched::rt_key_callback_set(begins);
     0
 }
 
 /// Stop a program that uses a `tasks.Combinable` inside its own update.
 /// Finch declares a result, but this never returns.
+#[builtin("tasks", Cleanup, names_caller)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_task_nested_update() -> i64 {
     crate::trap::nested_update()
@@ -257,8 +262,9 @@ pub unsafe extern "C" fn rt_task_read(
 }
 
 /// Pop exactly the binding acquired by this lexical scope.
+#[builtin("tasks", Cleanup)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_task_pop(key: i64) -> u8 {
+pub extern "C" fn rt_task_pop(key: i64) -> Flag {
     let Some(task) = current_task() else { return 0 };
     let old = {
         let mut stack = task.bindings.lock().unwrap_or_else(|e| e.into_inner());

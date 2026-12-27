@@ -25,6 +25,7 @@ pub(super) fn record(items: usize) {
 }
 
 /// The items that the current task has copied since it began.
+#[builtin("testing", Pure)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_copied_items() -> i64 {
     read_current_task(|task| task.copied_items.load(Relaxed)).unwrap_or(0)

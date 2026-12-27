@@ -891,6 +891,7 @@ unsafe fn call_site(site: *const u8, len: usize) -> &'static str {
 /// `mutex` must be a valid live pointer whose lock `rt_mutex_init` made. The
 /// site is as for [`call_site`].
 // KANI: proof_mutex_c_abi_single
+#[runtime(parks, names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_mutex_lock(
     mutex: *mut RtMutex,
@@ -942,6 +943,7 @@ pub unsafe extern "C" fn rt_mutex_unlock(mutex: *mut RtMutex) {
 /// `mutexes` must point to a valid array of `count` non-null `RtMutex` pointers.
 /// The site is as for [`call_site`].
 // KANI: proof_mutex_c_abi_multi
+#[runtime(parks, names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_mutex_lock_multi(
     mutexes: *const *mut RtMutex,

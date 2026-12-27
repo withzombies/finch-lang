@@ -10,7 +10,7 @@
     clippy::unreachable
 )]
 
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Input, NewBytes, buffer_export};
 use finch_abi::ObjHeader;
 
 use crate::batteries_sys::wire_sys::{
@@ -20,6 +20,7 @@ use crate::batteries_sys::wire_sys::{
 
 /// Log records and trace spans share one process-relative clock. A microsecond
 /// is the unit, not a promise that every pair of samples is distinct.
+#[builtin("connections", "http", "log", "sqlite", "time", "trace", Cleanup)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_monotonic_micros() -> i64 {
     use std::sync::OnceLock;
@@ -31,6 +32,7 @@ pub extern "C" fn rt_monotonic_micros() -> i64 {
 
 /// Stop a program that makes a negative `time.Duration`.
 /// Finch declares a result, but this never returns.
+#[builtin("time", Cleanup, names_caller)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_time_below_zero(number: i64) -> i64 {
     crate::trap::below_zero(number)
@@ -154,9 +156,10 @@ mod os_impl {
 ///
 /// # Safety
 /// Safe to call with no pointer arguments; caller owns the returned RC=1 handle.
+#[builtin("datetime", Allocate)]
 #[unsafe(no_mangle)]
 // KANI: proof_batt_sys_datetime_and_tz_validation
-pub unsafe extern "C" fn rt_datetime_now_utc() -> *mut ObjHeader {
+pub unsafe extern "C" fn rt_datetime_now_utc() -> NewBytes {
     let (sec, nsec) = os_impl::now_utc_parts();
     let encoded = encode_utc_timestamp(sec, nsec);
     alloc_u8_array_handle(&encoded)
@@ -164,7 +167,8 @@ pub unsafe extern "C" fn rt_datetime_now_utc() -> *mut ObjHeader {
 
 buffer_export! {
     /// Detect the system IANA timezone.
-    fn rt_datetime_system_tz() -> *mut ObjHeader => system_tz;
+    #[builtin("datetime", Blocking)]
+    fn rt_datetime_system_tz() -> NewBytes => system_tz;
 }
 
 fn system_tz() -> *mut ObjHeader {
@@ -177,7 +181,8 @@ fn system_tz() -> *mut ObjHeader {
 
 buffer_export! {
     /// Load a validated IANA timezone file.
-    fn rt_datetime_read_tzif(tz_name: input) -> *mut ObjHeader => read_tzif;
+    #[builtin("datetime", Blocking)]
+    fn rt_datetime_read_tzif(tz_name: raw_text) -> NewBytes => read_tzif;
 }
 
 fn read_tzif(tz_name: Input<'_>) -> *mut ObjHeader {

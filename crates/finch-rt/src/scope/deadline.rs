@@ -81,6 +81,7 @@ pub(crate) fn expired_at(limit: Option<Instant>) -> bool {
 
 /// A positive budget always rounds up to at least one millisecond.
 /// The private sentinel distinguishes no deadline from expiry.
+#[builtin("tasks", Pure)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_task_remaining_ms() -> i64 {
     remaining_millis().unwrap_or(-1)

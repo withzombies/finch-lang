@@ -359,6 +359,7 @@ fn take_job(job: Arc<Job>) -> Option<Job> {
 /// valid [`finch_abi::RtUnaryThunk`] `T -> U` with `out_ops` and a null or
 /// borrowed live environment. A non-null `out_arr` must accept one pointer.
 // KANI: proof_array_par_grain_and_cursor
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_array_par_map(
     arr: *const BufferHeader,
@@ -410,6 +411,7 @@ pub unsafe extern "C" fn rt_array_par_map(
 /// # Safety
 /// As for [`rt_array_par_map`] with a thunk returning `Void`.
 // KANI: proof_array_par_grain_and_cursor
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_array_par_each(
     arr: *const BufferHeader,
@@ -440,6 +442,7 @@ pub unsafe extern "C" fn rt_array_par_each(
 /// As for [`crate::stream::par_stage::rt_stream_par_reduce`] with `arr` null
 /// or a live `Array<T>` of `in_ops`.
 // KANI: proof_array_par_grain_and_cursor
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_array_par_reduce(
     arr: *const BufferHeader,

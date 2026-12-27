@@ -6,6 +6,7 @@
 //! Generation snapshots prevent an old pending notification from cancelling
 //! a listener created after its signal arrived.
 
+use crate::batteries::input::Flag;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -260,8 +261,9 @@ pub(crate) fn dispatch_pending() {
     }
 }
 
+#[builtin("process", Cleanup)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_signal_unregister(id: i64) -> u8 {
+pub extern "C" fn rt_signal_unregister(id: i64) -> Flag {
     let removed = registry()
         .lock()
         .unwrap_or_else(|e| e.into_inner())

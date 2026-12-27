@@ -10,6 +10,7 @@ use super::input::buffer_export;
 buffer_export! {
     /// Where the needle first begins at or after `from`. A miss, or a `from`
     /// outside the data, is -1. An empty needle begins at `from`.
+    #[builtin("http", Allocate)]
     fn rt_bytes_find(data: bytes, needle: bytes, from: i64) -> i64 => find_bytes;
 }
 

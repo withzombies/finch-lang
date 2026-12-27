@@ -1548,6 +1548,7 @@ pub unsafe extern "C" fn rt_task_join(
 }
 
 /// Signals a `par let ...?` failure (`finch_abi::symbols::RT_SCOPE_SIGNAL_ERR`).
+/// The scope boxes the error without another retain.
 ///
 /// If `child_id == 0`, signals a parent-originated propagated error with
 /// `err_payload`. Otherwise signals a child-originated failure immediately
@@ -1556,6 +1557,7 @@ pub unsafe extern "C" fn rt_task_join(
 /// # Safety
 /// `scope` must be a valid live pointer returned by `rt_scope_begin`.
 // KANI: proof_scope_c_abi_handle_and_null_guards
+#[runtime(takes(1))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_signal_err(
     scope: *mut RtScope,
@@ -1603,6 +1605,7 @@ pub unsafe extern "C" fn rt_scope_cancel(scope: *mut RtScope) {
 /// - `scope` must be a valid live pointer returned by `rt_scope_begin`.
 /// - `out_err`, if non-null, must point to writable aligned `usize` storage.
 // KANI: proof_scope_c_abi_handle_and_null_guards
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_drain(scope: *mut RtScope, out_err: *mut usize) -> u8 {
     if scope.is_null() {
@@ -1706,6 +1709,7 @@ pub unsafe extern "C" fn rt_scope_hold_next(scope: *mut RtScope) {
 /// - Caller transfers one strong reference to `env_ptr` (null for captureless).
 // SAFETY: The transfer contract matches Pack and the generated closure entry.
 // KANI: proof_par_result_ownership
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_spawn_closure_void(
     scope: *mut RtScope,

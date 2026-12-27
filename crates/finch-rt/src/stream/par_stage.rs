@@ -531,6 +531,7 @@ fn drain_source(src: &SourceRef) -> CallStatus {
 /// # Safety
 /// As for [`rt_stream_par_map`], with a thunk returning `Void`.
 // KANI: proof_stream_par_stage_sizing
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stream_par_each(
     stream: *mut ObjHeader,
@@ -805,6 +806,7 @@ pub(crate) unsafe fn finish_reduce(r: Result<ElemBox, ()>, out_acc: *mut u8) -> 
 /// `acc_ops`; envs must be null or live (borrowed `+0`); `out_acc` must be
 /// writable for one accumulator.
 // KANI: proof_stream_par_stage_sizing
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stream_par_reduce(
     stream: *mut ObjHeader,

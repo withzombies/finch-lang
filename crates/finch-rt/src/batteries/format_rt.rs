@@ -3,20 +3,38 @@
 use finch_abi::ObjHeader;
 use finch_text::Field;
 
-use super::input::{Input, buffer_export};
+use super::input::{Input, NewText, buffer_export};
 use crate::collections::string::string_from_str;
 
 buffer_export! {
-    fn rt_format_int(value: i64, flags: i64, fill: input, width: i64, precision: i64)
-        -> *mut ObjHeader => format_int;
+    #[builtin("fmt", Allocate)]
+    fn rt_format_int(
+        value: i64,
+        flags: i64,
+        fill: raw_text,
+        width: i64,
+        precision: i64,
+    ) -> NewText => format_int;
 }
 buffer_export! {
-    fn rt_format_float(value: f64, flags: i64, fill: input, width: i64, precision: i64)
-        -> *mut ObjHeader => format_float;
+    #[builtin("fmt", Allocate)]
+    fn rt_format_float(
+        value: f64,
+        flags: i64,
+        fill: raw_text,
+        width: i64,
+        precision: i64,
+    ) -> NewText => format_float;
 }
 buffer_export! {
-    fn rt_format_text(value: input, flags: i64, fill: input, width: i64, precision: i64)
-        -> *mut ObjHeader => format_text;
+    #[builtin("fmt", Allocate)]
+    fn rt_format_text(
+        value: raw_text,
+        flags: i64,
+        fill: raw_text,
+        width: i64,
+        precision: i64,
+    ) -> NewText => format_text;
 }
 
 fn render(

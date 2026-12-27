@@ -245,6 +245,7 @@ pub unsafe extern "C" fn rt_cancellation_is_cancelled(handle: *const ObjHeader) 
 /// `handle` must be null or a live `Cancellation` handle (null behaves like a
 /// never-cancelled handle); `body_thunk` must be valid for `ctx`.
 // KANI: proof_cancellation_c_abi_shims
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_tasks_with_cancellation_run(
     handle: *const ObjHeader,

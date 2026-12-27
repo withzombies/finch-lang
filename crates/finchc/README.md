@@ -51,9 +51,9 @@ then `FINCH_RT_LIB`, then installed or development layouts. After `cargo
 install`, it falls back to the checkout that built the compiler. It accepts
 only a runtime with the compiler's own [source stamp](../finch-stamp/README.md).
 A missing or different explicit override fails the build with the command
-that repairs it. An edit in `finch-rt`, `finch-abi`, `finch-text`, the
-workspace's `Cargo.toml` or `Cargo.lock` changes the stamp, so build
-`finchc` again along with the runtime.
+that repairs it. An edit in `finch-rt`, `finch-abi`, `finch-exports`,
+`finch-text`, the workspace's `Cargo.toml` or `Cargo.lock` changes the
+stamp, so build `finchc` again along with the runtime.
 
 ```sh
 cargo build --locked -p finchc -p finch-rt

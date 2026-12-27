@@ -37,6 +37,7 @@ pub unsafe fn outcome_payload_ptr(header: *mut OutcomeHeader) -> *mut u8 {
 }
 
 /// Allocates a zero-initialized heap outcome record with `payload_size` trailing bytes.
+/// Generated code no longer calls this: a caller keeps the record in its own frame.
 ///
 /// # Safety
 /// Caller owns the returned pointer and must release it exactly once via
@@ -68,6 +69,7 @@ pub unsafe extern "C" fn rt_outcome_new(payload_size: u32) -> *mut OutcomeHeader
 }
 
 /// Frees a heap outcome record previously allocated by [`rt_outcome_new`].
+/// Generated code no longer calls this either.
 ///
 /// Passing a null pointer is a safe no-op.
 ///

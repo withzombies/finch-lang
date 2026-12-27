@@ -26,6 +26,7 @@ const DIRECTORY: u8 = 2;
 static TABLES: OnceLock<Box<[Table]>> = OnceLock::new();
 
 /// Takes over the list of the tables in this program. Only the first list counts.
+/// The `main` of a program with packed files calls it, and nobody else does.
 ///
 /// # Safety
 /// `list` is readable for `count` addresses, and [`Table::at`] accepts each of them.

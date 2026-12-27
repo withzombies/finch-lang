@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use crate::batteries::input::buffer_export;
+use crate::batteries::input::{Flag, NewText, Present, buffer_export};
 use crate::collections::string::string_from_str;
 use finch_abi::ObjHeader;
 
@@ -108,8 +108,9 @@ pub(crate) fn from_words(v4: u8, high: u64, low: u64) -> Option<IpAddr> {
 }
 
 buffer_export! {
+    #[builtin("ip", Allocate)]
     fn rt_ip_parse(text: text)
-        out(v4: u8, high: u64, low: u64) -> u8 => parse, 0;
+        out(v4: Flag, high: u64, low: u64) -> Present => parse, 0;
 }
 fn parse(text: Text<'_>, v4: &mut u8, high: &mut u64, low: &mut u64) -> u8 {
     let Some(ip) = text.ok().and_then(|text| text.parse().ok()) else {
@@ -120,8 +121,9 @@ fn parse(text: Text<'_>, v4: &mut u8, high: &mut u64, low: &mut u64) -> u8 {
 }
 
 buffer_export! {
+    #[builtin("ip", Allocate)]
     fn rt_ip_parse_endpoint(text: text)
-        out(v4: u8, high: u64, low: u64, port: i64, zone: *mut ObjHeader) -> u8 => parse_endpoint, 0;
+        out(v4: Flag, high: u64, low: u64, port: i64, zone: NewText) -> Present => parse_endpoint, 0;
 }
 fn parse_endpoint(
     text: Text<'_>,
@@ -145,14 +147,16 @@ fn parse_endpoint(
 }
 
 buffer_export! {
-    fn rt_ip_valid_host(text: text) -> u8 => valid_host;
+    #[builtin("io", Allocate)]
+    fn rt_ip_valid_host(text: text) -> Flag => valid_host;
 }
 fn valid_host(text: Text<'_>) -> u8 {
     u8::from(text.ok().and_then(classify_host).is_some())
 }
 
+#[builtin("ip", Allocate)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_ip_describe(v4: u8, high: u64, low: u64) -> *mut ObjHeader {
+pub extern "C" fn rt_ip_describe(v4: Flag, high: u64, low: u64) -> NewText {
     from_words(v4, high, low).map_or(core::ptr::null_mut(), |ip| {
         string_from_str(&ip.to_string()).cast()
     })
@@ -161,6 +165,7 @@ pub extern "C" fn rt_ip_describe(v4: u8, high: u64, low: u64) -> *mut ObjHeader 
 /// Keep the leading `prefix` bits of a word. Negative widths mean that
 /// the prefix ended in a previous word. Widths above 64 include this
 /// entire word. No full-width shift is ever evaluated.
+#[builtin("ip", Pure)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_ip_mask(word: u64, prefix: i64) -> u64 {
     match prefix {

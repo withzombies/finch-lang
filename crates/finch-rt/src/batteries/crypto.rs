@@ -8,7 +8,7 @@
 //! - X25519 key agreement with low-order check (`rt_crypto_x25519_*`)
 //! - Argon2id password hashing & PHC verification (`rt_crypto_argon2id_*`)
 
-use crate::batteries::input::buffer_export;
+use crate::batteries::input::{NewBytes, buffer_export};
 use aes_gcm::Aes256Gcm;
 use argon2::password_hash::Error as PasswordHashError;
 use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
@@ -39,9 +39,10 @@ type HmacSha512 = Hmac<Sha512>;
 ///
 /// # Safety
 /// Pure scalar C-ABI entry point; returns a freshly owned RC=1 `[UInt8]` handle.
+#[builtin("crypto", Blocking)]
 #[unsafe(no_mangle)]
 // KANI: proof_batteries_crypto_param_and_bounds_guards
-pub unsafe extern "C" fn rt_crypto_random_bytes(count: i64) -> *mut ObjHeader {
+pub unsafe extern "C" fn rt_crypto_random_bytes(count: i64) -> NewBytes {
     let len = match validate_random_bytes_count(count) {
         Ok(n) => n,
         Err((code, msg)) => return wire_err(code, msg),
@@ -70,7 +71,8 @@ buffer_export! {
     /// - `alg == 7`: SHA3-512 (64 bytes)
     ///
     /// Returns raw digest `[UInt8]` directly, or empty `[UInt8]` (`null`) for unknown `alg`.
-    fn rt_hash_digest(alg: i64, data: bytes) -> *mut ObjHeader => hash_digest, worker;
+    #[builtin("hash", Allocate)]
+    fn rt_hash_digest(alg: i64, data: bytes) -> NewBytes => hash_digest, worker;
 }
 
 fn hash_digest(alg: i64, bytes: &[u8]) -> *mut ObjHeader {
@@ -109,7 +111,8 @@ buffer_export! {
     /// - `alg == 2`: keyed BLAKE3 (requires 32-byte key; outputs 32 bytes)
     ///
     /// Wire response (`[UInt8]`): `[1, ..mac]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_hash_hmac(alg: i64, key: bytes, data: bytes) -> *mut ObjHeader => hash_hmac, worker;
+    #[builtin("hash", Allocate)]
+    fn rt_hash_hmac(alg: i64, key: bytes, data: bytes) -> NewBytes => hash_hmac, worker;
 }
 
 fn hash_hmac(alg: i64, key_bytes: &[u8], data_bytes: &[u8]) -> *mut ObjHeader {
@@ -145,12 +148,13 @@ buffer_export! {
     /// Derives `out_len` bytes using RFC 5869 HKDF-SHA256 (`1 <= out_len <= 255 * 32`).
     ///
     /// Wire response (`[UInt8]`): `[1, ..okm]` or `[0, err_code, ..utf8_msg]`.
+    #[builtin("crypto", Allocate)]
     fn rt_crypto_hkdf_sha256(
         ikm: bytes,
         salt: bytes,
         info: bytes,
         out_len: i64,
-    ) -> *mut ObjHeader => crypto_hkdf_sha256, worker;
+    ) -> NewBytes => crypto_hkdf_sha256, worker;
 }
 
 fn crypto_hkdf_sha256(
@@ -193,13 +197,14 @@ buffer_export! {
     /// - `alg == 1`: AES-256-GCM (32-byte key, 12-byte nonce)
     ///
     /// Wire response (`[UInt8]`): `[1, ..ciphertext_with_16b_tag]` or `[0, err_code, ..utf8_msg]`.
+    #[builtin("crypto", Allocate)]
     fn rt_crypto_aead_seal(
         alg: i64,
         key: bytes,
         nonce: bytes,
         aad: bytes,
         plaintext: bytes,
-    ) -> *mut ObjHeader => crypto_aead_seal, worker;
+    ) -> NewBytes => crypto_aead_seal, worker;
 }
 
 fn crypto_aead_seal(
@@ -241,13 +246,14 @@ buffer_export! {
     /// - `alg == 1`: AES-256-GCM (32-byte key, 12-byte nonce)
     ///
     /// Wire response (`[UInt8]`): `[1, ..plaintext]` or `[0, 1, .."authentication failed"]`.
+    #[builtin("crypto", Allocate)]
     fn rt_crypto_aead_open(
         alg: i64,
         key: bytes,
         nonce: bytes,
         aad: bytes,
         ciphertext: bytes,
-    ) -> *mut ObjHeader => crypto_aead_open, worker;
+    ) -> NewBytes => crypto_aead_open, worker;
 }
 
 fn crypto_aead_open(
@@ -303,7 +309,8 @@ buffer_export! {
     /// Derives the 32-byte Ed25519 verifying (public) key from a 32-byte secret seed.
     ///
     /// Wire response (`[UInt8]`): `[1, ..32b_verifying_key]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_crypto_ed25519_pubkey(seed32: bytes) -> *mut ObjHeader => crypto_ed25519_pubkey, worker;
+    #[builtin("crypto", Allocate)]
+    fn rt_crypto_ed25519_pubkey(seed32: bytes) -> NewBytes => crypto_ed25519_pubkey, worker;
 }
 
 fn crypto_ed25519_pubkey(seed_bytes: &[u8]) -> *mut ObjHeader {
@@ -318,10 +325,8 @@ buffer_export! {
     /// Signs `msg` with a 32-byte Ed25519 secret seed, returning a 64-byte signature.
     ///
     /// Wire response (`[UInt8]`): `[1, ..64b_signature]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_crypto_ed25519_sign(
-        seed32: bytes,
-        msg: bytes,
-    ) -> *mut ObjHeader => crypto_ed25519_sign, worker;
+    #[builtin("crypto", Allocate)]
+    fn rt_crypto_ed25519_sign(seed32: bytes, msg: bytes) -> NewBytes => crypto_ed25519_sign, worker;
 }
 
 fn crypto_ed25519_sign(seed_bytes: &[u8], msg_bytes: &[u8]) -> *mut ObjHeader {
@@ -338,6 +343,7 @@ buffer_export! {
     ///
     /// Returns `1` if valid, `0` if signature is invalid, or `-1` if key/signature length
     /// or public key point encoding is invalid.
+    #[builtin("crypto", Allocate)]
     fn rt_crypto_ed25519_verify(
         pubkey32: bytes,
         msg: bytes,
@@ -367,7 +373,8 @@ buffer_export! {
     /// Derives the 32-byte X25519 public key from a 32-byte static secret key.
     ///
     /// Wire response (`[UInt8]`): `[1, ..32b_public]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_crypto_x25519_pubkey(secret32: bytes) -> *mut ObjHeader => crypto_x25519_pubkey, worker;
+    #[builtin("crypto", Allocate)]
+    fn rt_crypto_x25519_pubkey(secret32: bytes) -> NewBytes => crypto_x25519_pubkey, worker;
 }
 
 fn crypto_x25519_pubkey(secret_bytes: &[u8]) -> *mut ObjHeader {
@@ -384,10 +391,11 @@ buffer_export! {
     /// low-order shared secrets.
     ///
     /// Wire response (`[UInt8]`): `[1, ..32b_shared_secret]` or `[0, err_code, ..utf8_msg]`.
+    #[builtin("crypto", Allocate)]
     fn rt_crypto_x25519_dh(
         secret32: bytes,
         peer_pub32: bytes,
-    ) -> *mut ObjHeader => crypto_x25519_dh, worker;
+    ) -> NewBytes => crypto_x25519_dh, worker;
 }
 
 fn crypto_x25519_dh(secret_bytes: &[u8], peer_bytes: &[u8]) -> *mut ObjHeader {
@@ -414,13 +422,14 @@ buffer_export! {
     /// returning the standard PHC string encoded as UTF-8 bytes.
     ///
     /// Wire response (`[UInt8]`): `[1, ..phc_string_utf8]` or `[0, err_code, ..utf8_msg]`.
+    #[builtin("crypto", Allocate)]
     fn rt_crypto_argon2id_hash(
         password: bytes,
         salt: bytes,
         m_cost_kib: i64,
         t_cost: i64,
         p_cost: i64,
-    ) -> *mut ObjHeader => crypto_argon2id_hash, worker;
+    ) -> NewBytes => crypto_argon2id_hash, worker;
 }
 
 fn crypto_argon2id_hash(
@@ -453,6 +462,7 @@ buffer_export! {
     ///
     /// Returns `1` if valid, `0` if password mismatch, or `-1` if `phc_str` is invalid UTF-8,
     /// not a valid PHC string, or not an Argon2id hash.
+    #[builtin("crypto", Allocate)]
     fn rt_crypto_argon2id_verify(
         password: bytes,
         phc_str: text,

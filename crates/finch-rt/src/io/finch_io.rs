@@ -251,6 +251,7 @@ pub(super) mod call {
 /// - `addr` must be null or a valid live Finch `String` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_missing_destinations
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_listener_bind(
     addr: *const BufferHeader,
@@ -273,6 +274,7 @@ pub unsafe extern "C" fn rt_finch_listener_bind(
 /// - `listener` must be null or a live handle returned by `rt_finch_listener_bind`.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_listener
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_listener_accept(
     listener: *mut ObjHeader,
@@ -314,6 +316,7 @@ pub unsafe extern "C" fn rt_finch_listener_local_port(listener: *mut ObjHeader) 
 /// Non-null pointers are a live Finch listener and two disjoint writable slots.
 // SAFETY: The caller retains a listener claim through this call.
 // KANI: proof_io_absent_listener
+#[runtime(fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_listener_local_endpoint(
     listener: *mut ObjHeader,
@@ -353,6 +356,7 @@ pub unsafe extern "C" fn rt_finch_listener_close(listener: *mut ObjHeader) {
 /// - `addr` must be null or a valid live Finch `String` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_missing_destinations
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_connect(
     addr: *const BufferHeader,
@@ -376,6 +380,7 @@ pub unsafe extern "C" fn rt_finch_socket_connect(
 /// Host is null or a live Finch String, and the two optional outputs are writable, disjoint slots.
 // SAFETY: The typed Finch ABI supplies the input buffer and output slots.
 // KANI: proof_io_missing_destinations
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_connect_host(
     host: *const BufferHeader,
@@ -401,6 +406,7 @@ pub unsafe extern "C" fn rt_finch_socket_connect_host(
 /// Non-null pointers are a live Finch socket and two disjoint writable slots.
 // SAFETY: The caller retains a socket claim through this call.
 // KANI: proof_io_absent_socket
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_peer_endpoint(
     sock: *mut ObjHeader,
@@ -454,6 +460,7 @@ pub unsafe extern "C" fn rt_finch_socket_unconfirmed(sock: *mut ObjHeader) -> i6
 /// - `sock` must be null or a live handle returned by `rt_finch_socket_connect`/`accept`.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_socket
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_read(
     sock: *mut ObjHeader,
@@ -491,6 +498,7 @@ pub unsafe extern "C" fn rt_finch_socket_read(
 /// - `sock` must be null or a live handle returned by `rt_finch_socket_connect`/`accept`.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_socket
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_read_byte(
     sock: *mut ObjHeader,
@@ -514,6 +522,7 @@ pub unsafe extern "C" fn rt_finch_socket_read_byte(
 /// - `sock` must be null or a live handle returned by `rt_finch_socket_connect`/`accept`.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_socket
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_read_line(
     sock: *mut ObjHeader,
@@ -540,6 +549,7 @@ pub unsafe extern "C" fn rt_finch_socket_read_line(
 /// - `text` must be null or a valid live Finch `String` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_socket
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_write_all(
     sock: *mut ObjHeader,
@@ -559,6 +569,7 @@ pub unsafe extern "C" fn rt_finch_socket_write_all(
 /// - `bytes` must be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_socket
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_write_bytes(
     sock: *mut ObjHeader,
@@ -578,6 +589,7 @@ pub unsafe extern "C" fn rt_finch_socket_write_bytes(
 /// - `sock` must be null or a live `Socket` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_socket
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_finish(
     sock: *mut ObjHeader,
@@ -631,6 +643,7 @@ pub unsafe extern "C" fn rt_finch_socket_reset(sock: *mut ObjHeader) {
 /// - `path` must be null or a valid live Finch `String` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_file_open
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_open(
     path: *const BufferHeader,
@@ -656,6 +669,7 @@ pub unsafe extern "C" fn rt_finch_file_open(
 /// The path is null or a live string. Non-null outputs are writable and disjoint.
 // SAFETY: The typed Finch ABI supplies buffers valid for this call.
 // KANI: proof_io_file_open
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_open_read_only(
     path: *const BufferHeader,
@@ -680,6 +694,7 @@ pub unsafe extern "C" fn rt_finch_file_open_read_only(
 /// Non-null outputs are writable and disjoint.
 // SAFETY: The typed Finch ABI supplies slots valid for this call.
 // KANI: proof_io_file_open
+#[runtime(fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_from_input(
     input: i64,
@@ -703,6 +718,7 @@ pub unsafe extern "C" fn rt_finch_file_from_input(
 /// - `file` must be null or a live `File` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_file_delivery
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_read_line(
     file: *mut ObjHeader,
@@ -727,6 +743,7 @@ pub unsafe extern "C" fn rt_finch_file_read_line(
 /// - `file` must be null or a live `File` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_file
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_read_all(
     file: *mut ObjHeader,
@@ -768,6 +785,7 @@ pub unsafe extern "C" fn rt_finch_file_read_all(
 /// - `text` must be null or a valid live Finch `String` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_file_write
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_write_all(
     file: *mut ObjHeader,
@@ -787,6 +805,7 @@ pub unsafe extern "C" fn rt_finch_file_write_all(
 /// - `bytes` must be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_file_write
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_write_bytes(
     file: *mut ObjHeader,
@@ -806,6 +825,7 @@ pub unsafe extern "C" fn rt_finch_file_write_bytes(
 /// - `file` must be null or a live `File` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_file
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_reader(
     file: *mut ObjHeader,
@@ -834,6 +854,7 @@ pub unsafe extern "C" fn rt_finch_file_reader(
 /// - `file` must be null or a live `File` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_file
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_reader_at(
     file: *mut ObjHeader,
@@ -865,6 +886,7 @@ pub unsafe extern "C" fn rt_finch_file_reader_at(
 /// - `file` must be null or a live `File` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_file
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_size(
     file: *mut ObjHeader,
@@ -887,6 +909,7 @@ pub unsafe extern "C" fn rt_finch_file_size(
 /// - `file` must be null or a live `File` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_file
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_metadata(
     file: *mut ObjHeader,
@@ -924,6 +947,7 @@ pub unsafe extern "C" fn rt_finch_file_close(file: *mut ObjHeader) {
 /// - `reader` must be null or a live `FileReader` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_reader_error
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_reader_read_line(
     reader: *mut ObjHeader,
@@ -951,6 +975,7 @@ pub unsafe extern "C" fn rt_finch_reader_read_line(
 /// - `reader` must be null or a live `FileReader` handle.
 /// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_reader_limits
+#[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_reader_read_bytes(
     reader: *mut ObjHeader,

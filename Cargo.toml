@@ -4,6 +4,7 @@ members = [
     "crates/finch-abi",
     "crates/finch-text",
     "crates/finch-stamp",
+    "crates/finch-exports",
     "crates/finch-diagnostics",
     "crates/finch-syntax",
     "crates/finch-sema",
@@ -45,6 +46,7 @@ semver = "1.0.28"
 finch-abi = { path = "crates/finch-abi" }
 finch-text = { path = "crates/finch-text" }
 finch-stamp = { path = "crates/finch-stamp" }
+finch-exports = { path = "crates/finch-exports" }
 finch-diagnostics = { path = "crates/finch-diagnostics" }
 finch-syntax = { path = "crates/finch-syntax" }
 finch-sema = { path = "crates/finch-sema" }

@@ -3,7 +3,7 @@
 //! owner checks out its state across computation, without holding a lock
 //! during compression or a callback into a reader or writer.
 use super::codec_input::{Feed, WINDOW, read_size};
-use super::input::buffer_export;
+use super::input::{NewBytes, buffer_export};
 use super::registry::Registry;
 use super::wire::{U8ArrayBuilder, WIRE_OK, alloc_u8_array, try_alloc_u8_array_truncating};
 use crate::sched::native::on_worker;
@@ -169,10 +169,22 @@ fn abandon(id: i64) -> i64 {
     0
 }
 
-buffer_export! { fn rt_codec_abandon(id: i64) -> i64 => abandon; }
-buffer_export! { fn rt_sha256_writer() -> i64 => hash_start; }
-buffer_export! { fn rt_sha256_update(id: i64, chunk: bytes) -> i64 => hash_update; }
-buffer_export! { fn rt_sha256_finish(id: i64) -> *mut ObjHeader => hash_finish; }
+buffer_export! {
+    #[builtin("hash", "compress", "zip", Cleanup)]
+    fn rt_codec_abandon(id: i64) -> i64 => abandon;
+}
+buffer_export! {
+    #[builtin("hash", Allocate)]
+    fn rt_sha256_writer() -> i64 => hash_start;
+}
+buffer_export! {
+    #[builtin("hash", Allocate)]
+    fn rt_sha256_update(id: i64, chunk: bytes) -> i64 => hash_update;
+}
+buffer_export! {
+    #[builtin("hash", Allocate)]
+    fn rt_sha256_finish(id: i64) -> NewBytes => hash_finish;
+}
 
 fn hash_start() -> i64 {
     register(Codec::Hash(Sha256::new()))
@@ -194,9 +206,18 @@ fn hash_finish(id: i64) -> *mut ObjHeader {
     alloc_u8_array(&hash.finalize())
 }
 
-buffer_export! { fn rt_gzip_encoder() -> i64 => encoder_start; }
-buffer_export! { fn rt_gzip_write(id: i64, chunk: bytes) -> *mut ObjHeader => encode; }
-buffer_export! { fn rt_gzip_finish(id: i64) -> *mut ObjHeader => encode_finish; }
+buffer_export! {
+    #[builtin("compress", Allocate)]
+    fn rt_gzip_encoder() -> i64 => encoder_start;
+}
+buffer_export! {
+    #[builtin("compress", Allocate)]
+    fn rt_gzip_write(id: i64, chunk: bytes) -> NewBytes => encode;
+}
+buffer_export! {
+    #[builtin("compress", Allocate)]
+    fn rt_gzip_finish(id: i64) -> NewBytes => encode_finish;
+}
 
 fn encoder_start() -> i64 {
     register(on_worker(|| {
@@ -226,9 +247,18 @@ fn encode_finish(id: i64) -> *mut ObjHeader {
     })
 }
 
-buffer_export! { fn rt_gzip_decoder() -> i64 => decoder_start; }
-buffer_export! { fn rt_gzip_feed(id: i64, chunk: bytes) -> i64 => feed; }
-buffer_export! { fn rt_gzip_read(id: i64, max: i64) -> *mut ObjHeader => decode; }
+buffer_export! {
+    #[builtin("compress", Allocate)]
+    fn rt_gzip_decoder() -> i64 => decoder_start;
+}
+buffer_export! {
+    #[builtin("compress", Allocate)]
+    fn rt_gzip_feed(id: i64, chunk: bytes) -> i64 => feed;
+}
+buffer_export! {
+    #[builtin("compress", Allocate)]
+    fn rt_gzip_read(id: i64, max: i64) -> NewBytes => decode;
+}
 
 fn decoder_start() -> i64 {
     register(on_worker(|| {

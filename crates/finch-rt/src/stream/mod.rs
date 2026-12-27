@@ -319,6 +319,7 @@ pub unsafe extern "C" fn rt_stream_open_cursor(
 /// task that opened it; `out_has_item` must be writable; `out_elem` must be
 /// writable for one element of the stream's element type.
 // KANI: proof_stream_cursor_lifecycle
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stream_cursor_next(
     cursor: *mut ObjHeader,
@@ -383,6 +384,7 @@ pub unsafe extern "C" fn rt_stream_cursor_close(cursor: *mut ObjHeader) {
 /// `stream` must be null or a live stream handle; `elem_ops` must describe its
 /// element type. A non-null `out_arr` must accept one pointer.
 // KANI: proof_stream_cursor_lifecycle
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stream_to_array(
     stream: *mut ObjHeader,

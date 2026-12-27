@@ -1,6 +1,6 @@
 //! Unaligned, bounds-checked word operations. Inputs are borrowed for the
 //! duration of the call. Append and replace each allocate one new array.
-use super::input::buffer_export;
+use super::input::{NewBytes, Present, buffer_export};
 use super::wire::{alloc_u8_array_from_parts, alloc_u8_array_parts};
 use finch_abi::ObjHeader;
 
@@ -9,6 +9,7 @@ type Handle = *mut ObjHeader;
 /// Rust's finite conversions perform IEEE rounding, including subnormals.
 /// Map NaNs in integer registers so a signaling bit or payload cannot be
 /// changed by a platform's floating-point conversion instruction.
+#[builtin("endian", Pure)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_endian_widen_f32(word: u64) -> f64 {
     let bits = word as u32;
@@ -22,6 +23,7 @@ pub extern "C" fn rt_endian_widen_f32(word: u64) -> f64 {
 
 /// Retain the leading 23 payload bits. If all the set bits were discarded,
 /// retain a one in the low bit so the result remains a NaN.
+#[builtin("endian", Pure)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_endian_narrow_f32(value: f64) -> u64 {
     let bits = value.to_bits();
@@ -55,39 +57,48 @@ pub(crate) fn replacement_parts<'a>(
 // Each width has its own typed entry points. Finch has already checked
 // that the incoming UInt fits the word. Only the ABI carrier is wider.
 buffer_export! {
-    fn rt_endian_read_u16(data: bytes, at: i64, little: u8)
-        out(value: u64) -> u8 => u16::read, 0;
+    #[builtin("endian", Pure, labels(at, little))]
+    fn rt_endian_read_u16(data: bytes, at: i64, little: flag)
+        out(value: u64) -> Present => u16::read, 0;
 }
 buffer_export! {
-    fn rt_endian_append_u16(data: bytes, value: u64, little: u8) -> Handle => u16::append;
+    #[builtin("endian", Allocate, labels(little))]
+    fn rt_endian_append_u16(data: bytes, value: u64, little: flag) -> NewBytes => u16::append;
 }
 buffer_export! {
-    fn rt_endian_write_u16(data: bytes, at: i64, value: u64, little: u8)
-        out(changed: Handle) -> u8 => u16::write, 0;
-}
-
-buffer_export! {
-    fn rt_endian_read_u32(data: bytes, at: i64, little: u8)
-        out(value: u64) -> u8 => u32::read, 0;
-}
-buffer_export! {
-    fn rt_endian_append_u32(data: bytes, value: u64, little: u8) -> Handle => u32::append;
-}
-buffer_export! {
-    fn rt_endian_write_u32(data: bytes, at: i64, value: u64, little: u8)
-        out(changed: Handle) -> u8 => u32::write, 0;
+    #[builtin("endian", Allocate, labels(at, little))]
+    fn rt_endian_write_u16(data: bytes, at: i64, value: u64, little: flag)
+        out(changed: NewBytes) -> Present => u16::write, 0;
 }
 
 buffer_export! {
-    fn rt_endian_read_u64(data: bytes, at: i64, little: u8)
-        out(value: u64) -> u8 => u64::read, 0;
+    #[builtin("endian", Pure, labels(at, little))]
+    fn rt_endian_read_u32(data: bytes, at: i64, little: flag)
+        out(value: u64) -> Present => u32::read, 0;
 }
 buffer_export! {
-    fn rt_endian_append_u64(data: bytes, value: u64, little: u8) -> Handle => u64::append;
+    #[builtin("endian", Allocate, labels(little))]
+    fn rt_endian_append_u32(data: bytes, value: u64, little: flag) -> NewBytes => u32::append;
 }
 buffer_export! {
-    fn rt_endian_write_u64(data: bytes, at: i64, value: u64, little: u8)
-        out(changed: Handle) -> u8 => u64::write, 0;
+    #[builtin("endian", Allocate, labels(at, little))]
+    fn rt_endian_write_u32(data: bytes, at: i64, value: u64, little: flag)
+        out(changed: NewBytes) -> Present => u32::write, 0;
+}
+
+buffer_export! {
+    #[builtin("endian", Pure, labels(at, little))]
+    fn rt_endian_read_u64(data: bytes, at: i64, little: flag)
+        out(value: u64) -> Present => u64::read, 0;
+}
+buffer_export! {
+    #[builtin("endian", Allocate, labels(little))]
+    fn rt_endian_append_u64(data: bytes, value: u64, little: flag) -> NewBytes => u64::append;
+}
+buffer_export! {
+    #[builtin("endian", Allocate, labels(at, little))]
+    fn rt_endian_write_u64(data: bytes, at: i64, value: u64, little: flag)
+        out(changed: NewBytes) -> Present => u64::write, 0;
 }
 
 macro_rules! word {

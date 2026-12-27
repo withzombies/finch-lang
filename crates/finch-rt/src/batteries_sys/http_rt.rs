@@ -10,7 +10,7 @@
     clippy::unreachable
 )]
 
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Input, NewBytes, buffer_export};
 use finch_abi::ObjHeader;
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
@@ -878,11 +878,12 @@ mod os_impl {
 
 buffer_export! {
     /// Performs an HTTP/HTTPS request exchange via libcurl.
+    #[builtin("http", Wait)]
     fn rt_http_exchange(
-        method: input,
-        url: input,
-        req_wire: input,
-    ) -> *mut ObjHeader => http_exchange;
+        method: raw_text,
+        url: raw_text,
+        req_wire: raw_bytes,
+    ) -> NewBytes => http_exchange;
 }
 
 /// The deadline can pass here just before curl reports it, and gives the same error.

@@ -181,6 +181,7 @@ pub extern "C" fn rt_codec_enc_new(_unused: u8, max_depth: i64) -> *mut RtCodecE
 /// # Safety
 /// - `enc` must be null or a live, exclusively borrowed codec encoder.
 /// - `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_json_record
 pub unsafe extern "C" fn rt_codec_enc_begin_record(
@@ -208,6 +209,7 @@ pub unsafe extern "C" fn rt_codec_enc_begin_record(
 /// # Safety
 /// - `enc` must be null or a live, exclusively borrowed codec encoder.
 /// - `name` must be null or a valid Finch `String` handle.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_json_key
 pub unsafe extern "C" fn rt_codec_enc_field_key(
@@ -247,6 +249,7 @@ pub unsafe extern "C" fn rt_codec_enc_field_end(_enc: *mut RtCodecEncoder) {}
 ///
 /// # Safety
 /// `enc` must be null or a live, exclusively borrowed codec encoder.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_json_record
 pub unsafe extern "C" fn rt_codec_enc_end_record(
@@ -268,6 +271,7 @@ pub unsafe extern "C" fn rt_codec_enc_end_record(
 ///
 /// # Safety
 /// `enc` must be null or a live, exclusively borrowed codec encoder.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_integer_text
 pub unsafe extern "C" fn rt_codec_enc_integer(
@@ -285,6 +289,7 @@ pub unsafe extern "C" fn rt_codec_enc_integer(
 ///
 /// # Safety
 /// `enc` must be null or a live, exclusively borrowed codec encoder.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_integer_text
 pub unsafe extern "C" fn rt_codec_enc_unsigned(
@@ -317,6 +322,7 @@ unsafe fn encode_integer_text(enc: *mut RtCodecEncoder, text: &str) -> i32 {
 /// # Safety
 /// - `enc` must be null or a live, exclusively borrowed codec encoder.
 /// - `value` must be null or a valid Finch `String` handle.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_encoder_finish
 pub unsafe extern "C" fn rt_codec_enc_string(
@@ -341,6 +347,7 @@ pub unsafe extern "C" fn rt_codec_enc_string(
 ///
 /// # Safety
 /// `enc` must be null or a live, exclusively borrowed codec encoder.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_encoder_lifecycle_and_null_guards
 pub unsafe extern "C" fn rt_codec_enc_boolean(
@@ -362,6 +369,7 @@ pub unsafe extern "C" fn rt_codec_enc_boolean(
 ///
 /// # Safety
 /// `enc` must be null or a live, exclusively borrowed codec encoder.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_encoder_lifecycle_and_null_guards
 pub unsafe extern "C" fn rt_codec_enc_null(
@@ -383,6 +391,7 @@ pub unsafe extern "C" fn rt_codec_enc_null(
 /// # Safety
 /// - `enc` must be null or a live, exclusively borrowed codec encoder.
 /// - `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_encoder_float
 pub unsafe extern "C" fn rt_codec_enc_float(
@@ -416,6 +425,7 @@ pub unsafe extern "C" fn rt_codec_enc_float(
 /// # Safety
 /// - `enc` must be null or a live, exclusively borrowed codec encoder.
 /// - `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_encoder_list_fields
 pub unsafe extern "C" fn rt_codec_enc_begin_list(
@@ -463,6 +473,7 @@ pub unsafe extern "C" fn rt_codec_enc_list_elem(enc: *mut RtCodecEncoder) {
 ///
 /// # Safety
 /// `enc` must be null or a live, exclusively borrowed codec encoder.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_encoder_list_fields
 pub unsafe extern "C" fn rt_codec_enc_end_list(
@@ -783,6 +794,7 @@ unsafe fn publish_parse(
 /// # Safety
 /// - `input` must be null or a valid live Finch `String` handle.
 /// - `out_dec` and `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Syntax))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_empty_input
 pub unsafe extern "C" fn rt_codec_parse_json(
@@ -806,6 +818,7 @@ pub unsafe extern "C" fn rt_codec_parse_json(
 /// - `dec` must be null or a live decoder borrowed from a parsed document.
 /// - `name` must be null or a valid Finch `String` handle.
 /// - `out_rec` and `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_null_outputs
 pub unsafe extern "C" fn rt_codec_dec_record(
@@ -869,6 +882,7 @@ pub(crate) unsafe fn publish_record<T>(
 /// # Safety
 /// - `dec` must be null or a live `RtCodecHandle`.
 /// - `out_val` and `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_integer_root
 pub unsafe extern "C" fn rt_codec_dec_integer(
@@ -886,6 +900,7 @@ pub unsafe extern "C" fn rt_codec_dec_integer(
 /// # Safety
 /// `dec` must be null or a live decoder. Non-null output slots must be
 /// writable, correctly aligned and disjoint from the decoder.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_decoder_null_guards_and_handle_ownership
 pub unsafe extern "C" fn rt_codec_dec_unsigned(
@@ -944,6 +959,7 @@ pub(crate) unsafe fn write_integer<T: Copy + TryFrom<i128>>(n: Option<i128>, out
 /// # Safety
 /// - `dec` must be null or a live `RtCodecHandle`.
 /// - `out_val` and `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_string_output
 pub unsafe extern "C" fn rt_codec_dec_string(
@@ -1009,6 +1025,7 @@ unsafe fn decode_scalar<T: Copy>(
 /// # Safety
 /// - `dec` must be null or a live `RtCodecHandle`.
 /// - `out_val` and `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_boolean_output
 pub unsafe extern "C" fn rt_codec_dec_boolean(
@@ -1031,6 +1048,7 @@ pub unsafe extern "C" fn rt_codec_dec_boolean(
 /// # Safety
 /// - `dec` must be null or a live `RtCodecHandle`.
 /// - `out_val` and `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_float_output
 pub unsafe extern "C" fn rt_codec_dec_float(
@@ -1055,6 +1073,7 @@ pub unsafe extern "C" fn rt_codec_dec_float(
 /// # Safety
 /// - `dec` must be null or a live `RtCodecHandle`.
 /// - `out_len` and `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_list_output
 pub unsafe extern "C" fn rt_codec_dec_list_len(
@@ -1104,6 +1123,7 @@ pub unsafe extern "C" fn rt_codec_dec_list_elem(
 /// # Safety
 /// - `dec` must be null or a live `RtCodecHandle`.
 /// - `out_len` and `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_map_output
 pub unsafe extern "C" fn rt_codec_dec_map_len(
@@ -1234,6 +1254,7 @@ pub unsafe extern "C" fn rt_codec_rec_keys(rec: *mut RtCodecHandle) -> *mut Buff
 /// # Safety
 /// - `root_dec` must be null or a live root handle for a parsed document.
 /// - `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(UnknownKey))]
 #[unsafe(no_mangle)]
 // KANI: proof_codec_null_outputs
 pub unsafe extern "C" fn rt_codec_dec_check_unknown(

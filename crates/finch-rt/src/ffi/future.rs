@@ -90,6 +90,7 @@ fn drive(args: *mut c_void, mut invoke: impl FnMut(*mut c_void) -> i32) -> i32 {
 /// It must destroy its state synchronously before either terminal return.
 // SAFETY: Generated callers own the fixed frame and select the matching thunk.
 // KANI: proof_ffi_async_step
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_ffi_call_async(thunk: Option<NativeThunkFn>, args: *mut c_void) -> i32 {
     let Some(thunk) = thunk.filter(|_| !args.is_null()) else {

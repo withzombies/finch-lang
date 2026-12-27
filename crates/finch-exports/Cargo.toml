@@ -1,0 +1,18 @@
+[package]
+name = "finch-exports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Describe the functions that finch-rt exports and write the compiler's tables of them."
+
+[lib]
+proc-macro = true
+
+# Only the generator in tests/ needs these.
+[dev-dependencies]
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+syn = { version = "3", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }
+
+[lints]
+workspace = true

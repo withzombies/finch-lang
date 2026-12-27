@@ -362,6 +362,7 @@ fn has_room(needed: usize) -> bool {
 /// The contract of [`grow`] applies. `frame` is the frame record of the calling
 /// function, or null for a caller that is no Finch code.
 // KANI: proof_guarded_segment_handoff
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stack_call(
     needed: usize,

@@ -10,7 +10,7 @@
     clippy::unreachable
 )]
 
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Input, NewBytes, buffer_export};
 use finch_abi::ObjHeader;
 
 use crate::batteries_sys::sqlite_place;
@@ -2355,7 +2355,8 @@ buffer_export! {
     ///
     /// `flags`: `0 = rw_create`, `1 = readonly`, `2 = in_memory`.
     /// Returns `[1u8, db_id_i64_be]` on success or `[0u8, err_code_u8, ...msg]` on error.
-    fn rt_sqlite_open(path: input, flags: i64) -> *mut ObjHeader => sqlite_open;
+    #[builtin("sqlite", Blocking)]
+    fn rt_sqlite_open(path: raw_text, flags: i64) -> NewBytes => sqlite_open;
 }
 
 fn sqlite_open(path: Input<'_>, flags: i64) -> *mut ObjHeader {
@@ -2387,9 +2388,10 @@ fn sqlite_open(path: Input<'_>, flags: i64) -> *mut ObjHeader {
 ///
 /// # Safety
 /// Safe to invoke with any `i64`; caller owns the returned RC=1 handle.
+#[builtin("sqlite", Release)]
 #[unsafe(no_mangle)]
 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-pub unsafe extern "C" fn rt_sqlite_close(db_id: i64) -> *mut ObjHeader {
+pub unsafe extern "C" fn rt_sqlite_close(db_id: i64) -> NewBytes {
     let result = crate::sched::native::foreign(|| os_impl::close_db(db_id));
     match result {
         Ok(()) => alloc_ok_wire(&[]),
@@ -2400,6 +2402,7 @@ pub unsafe extern "C" fn rt_sqlite_close(db_id: i64) -> *mut ObjHeader {
 buffer_export! {
     /// Release an owned connection after leaving the cleanup mask. SQLite
     /// may need to finish an outstanding transaction while closing.
+    #[builtin("sqlite", Cleanup)]
     fn rt_sqlite_dispose(db_id: i64) -> i64 => dispose_db;
 }
 
@@ -2415,6 +2418,7 @@ buffer_export! {
     /// mask. It does nothing if none is open, or if a statement of another task
     /// still runs. That task then calls this again. The caller makes sure that no
     /// other task has begun a transaction of its own.
+    #[builtin("sqlite", Cleanup)]
     fn rt_sqlite_rollback(db_id: i64) -> i64 => roll_back;
 }
 
@@ -2428,12 +2432,13 @@ buffer_export! {
     /// wire has a place for the prepared statement and one or more lists of
     /// values, as in `parse_sql_bindings`. If the statement writes and that is
     /// not allowed, it does not run.
+    #[builtin("sqlite", Blocking)]
     fn rt_sqlite_query(
         db_id: i64,
-        sql: input,
-        params_wire: input,
-        may_write: u8,
-    ) -> *mut ObjHeader => sqlite_query;
+        sql: raw_text,
+        params_wire: raw_bytes,
+        may_write: flag,
+    ) -> NewBytes => sqlite_query;
 }
 
 fn sqlite_query(
@@ -2478,11 +2483,12 @@ fn wire_of(answer: impl FnOnce() -> Result<Vec<u8>, (u8, String)>) -> *mut ObjHe
 buffer_export! {
     /// Starts one statement that only reads and returns its columns and first
     /// rows. If more rows follow, it stays open. Its number is then not zero.
+    #[builtin("sqlite", Blocking)]
     fn rt_sqlite_rows_open(
         db_id: i64,
-        sql: input,
-        params_wire: input,
-    ) -> *mut ObjHeader => sqlite_rows_open;
+        sql: raw_text,
+        params_wire: raw_bytes,
+    ) -> NewBytes => sqlite_rows_open;
 }
 
 fn sqlite_rows_open(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjHeader {
@@ -2497,7 +2503,8 @@ fn sqlite_rows_open(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut 
 buffer_export! {
     /// Returns the next rows of an open statement. With `stop` it ends the
     /// statement instead and reports whether that failed.
-    fn rt_sqlite_rows_next(db_id: i64, number: i64, stop: u8) -> *mut ObjHeader => sqlite_rows_next;
+    #[builtin("sqlite", Blocking)]
+    fn rt_sqlite_rows_next(db_id: i64, number: i64, stop: flag) -> NewBytes => sqlite_rows_next;
 }
 
 fn sqlite_rows_next(db_id: i64, number: i64, stop: u8) -> *mut ObjHeader {
@@ -2507,6 +2514,7 @@ fn sqlite_rows_next(db_id: i64, number: i64, stop: u8) -> *mut ObjHeader {
 buffer_export! {
     /// Ends an open statement after leaving the cleanup mask. It does nothing
     /// if that statement has ended already.
+    #[builtin("sqlite", Cleanup)]
     fn rt_sqlite_rows_end(db_id: i64, number: i64) -> i64 => sqlite_rows_end;
 }
 
@@ -2517,6 +2525,7 @@ fn sqlite_rows_end(db_id: i64, number: i64) -> i64 {
 
 buffer_export! {
     /// Whether a transaction is open: 1, 0, or -1 for an unknown handle.
+    #[builtin("sqlite", Blocking)]
     fn rt_sqlite_in_transaction(db_id: i64) -> i64 => sqlite_in_transaction;
 }
 

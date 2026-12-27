@@ -549,6 +549,7 @@ pub(crate) unsafe fn append_to_unique(mut buf: *mut BufferHeader, more: &str) ->
 /// # Safety
 /// `lhs` and `rhs` must each be null or a valid, live Finch `String`
 /// `BufferHeader`. If both name one buffer, `rhs` must have its own claim.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::string::live_string(lhs)))]
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::string::live_string(rhs)))]
@@ -681,6 +682,7 @@ pub(crate) fn unicode_cluster_count(text: &str) -> usize {
 
 crate::batteries::input::buffer_export! {
     /// Read a byte of a UTF-8 view. Trap on either out-of-bounds direction.
+    #[runtime(names_caller)]
     fn rt_string_byte_at(bytes: bytes, index: i64) -> u8 => byte_at;
 }
 

@@ -9,7 +9,7 @@
     clippy::unreachable
 )]
 
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Flag, Input, NewBytes, buffer_export};
 use finch_abi::ObjHeader;
 
 use crate::batteries::wire::{U8ArrayBuilder, WIRE_OK, alloc_ok_wire};
@@ -753,7 +753,8 @@ mod os_impl {
 }
 
 buffer_export! {
-    fn rt_fs_read_bytes(path_a: input) -> Handle => read_bytes;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_read_bytes(path_a: raw_text) -> NewBytes => read_bytes;
 }
 
 fn read_bytes(path_a: Input<'_>) -> Handle {
@@ -761,7 +762,8 @@ fn read_bytes(path_a: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_rename(path_a: input, path_b: input) -> Handle => rename;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_rename(path_a: raw_text, path_b: raw_text) -> NewBytes => rename;
 }
 
 fn rename(path_a: Input<'_>, path_b: Input<'_>) -> Handle {
@@ -769,7 +771,8 @@ fn rename(path_a: Input<'_>, path_b: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_copy_file(path_a: input, path_b: input) -> Handle => copy_file;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_copy_file(path_a: raw_text, path_b: raw_text) -> NewBytes => copy_file;
 }
 
 fn copy_file(path_a: Input<'_>, path_b: Input<'_>) -> Handle {
@@ -777,7 +780,8 @@ fn copy_file(path_a: Input<'_>, path_b: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_symlink(path_a: input, path_b: input) -> Handle => symlink;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_symlink(path_a: raw_text, path_b: raw_text) -> NewBytes => symlink;
 }
 
 fn symlink(path_a: Input<'_>, path_b: Input<'_>) -> Handle {
@@ -785,7 +789,8 @@ fn symlink(path_a: Input<'_>, path_b: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_read_link(path_a: input) -> Handle => read_link;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_read_link(path_a: raw_text) -> NewBytes => read_link;
 }
 
 fn read_link(path_a: Input<'_>) -> Handle {
@@ -793,7 +798,8 @@ fn read_link(path_a: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_canonicalize(path_a: input) -> Handle => canonicalize;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_canonicalize(path_a: raw_text) -> NewBytes => canonicalize;
 }
 
 fn canonicalize(path_a: Input<'_>) -> Handle {
@@ -801,7 +807,8 @@ fn canonicalize(path_a: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_list_dir(path_a: input) -> Handle => list_dir;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_list_dir(path_a: raw_text) -> NewBytes => list_dir;
 }
 
 fn list_dir(path_a: Input<'_>) -> Handle {
@@ -809,7 +816,8 @@ fn list_dir(path_a: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_set_permissions(path_a: input, mode: i64) -> Handle => set_permissions;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_set_permissions(path_a: raw_text, mode: i64) -> NewBytes => set_permissions;
 }
 
 fn set_permissions(path_a: Input<'_>, mode: i64) -> Handle {
@@ -817,7 +825,8 @@ fn set_permissions(path_a: Input<'_>, mode: i64) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_system_temp_dir() -> Handle => system_temp_dir;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_system_temp_dir() -> NewBytes => system_temp_dir;
 }
 
 fn system_temp_dir() -> Handle {
@@ -825,7 +834,8 @@ fn system_temp_dir() -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_write_bytes(name: input, data: bytes) -> Handle => write_bytes;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_write_bytes(name: raw_text, data: bytes) -> NewBytes => write_bytes;
 }
 
 fn write_bytes(name: Input<'_>, data: &[u8]) -> Handle {
@@ -833,7 +843,8 @@ fn write_bytes(name: Input<'_>, data: &[u8]) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_append_bytes(name: input, data: bytes) -> Handle => append_bytes;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_append_bytes(name: raw_text, data: bytes) -> NewBytes => append_bytes;
 }
 
 fn append_bytes(name: Input<'_>, data: &[u8]) -> Handle {
@@ -841,7 +852,8 @@ fn append_bytes(name: Input<'_>, data: &[u8]) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_write_atomic(name: input, data: bytes) -> Handle => write_atomic;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_write_atomic(name: raw_text, data: bytes) -> NewBytes => write_atomic;
 }
 
 fn write_atomic(name: Input<'_>, data: &[u8]) -> Handle {
@@ -849,7 +861,8 @@ fn write_atomic(name: Input<'_>, data: &[u8]) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_create_file(name: input, data: bytes) -> Handle => create_file;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_create_file(name: raw_text, data: bytes) -> NewBytes => create_file;
 }
 
 fn create_file(name: Input<'_>, data: &[u8]) -> Handle {
@@ -857,7 +870,8 @@ fn create_file(name: Input<'_>, data: &[u8]) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_create_dir(name: input) -> Handle => create_dir;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_create_dir(name: raw_text) -> NewBytes => create_dir;
 }
 
 fn create_dir(name: Input<'_>) -> Handle {
@@ -865,7 +879,8 @@ fn create_dir(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_create_dir_all(name: input) -> Handle => create_dir_all;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_create_dir_all(name: raw_text) -> NewBytes => create_dir_all;
 }
 
 fn create_dir_all(name: Input<'_>) -> Handle {
@@ -873,7 +888,8 @@ fn create_dir_all(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_remove_file(name: input) -> Handle => remove_file;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_remove_file(name: raw_text) -> NewBytes => remove_file;
 }
 
 fn remove_file(name: Input<'_>) -> Handle {
@@ -881,7 +897,8 @@ fn remove_file(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_remove_dir(name: input) -> Handle => remove_dir;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_remove_dir(name: raw_text) -> NewBytes => remove_dir;
 }
 
 fn remove_dir(name: Input<'_>) -> Handle {
@@ -889,7 +906,8 @@ fn remove_dir(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_remove_dir_all(name: input) -> Handle => remove_dir_all;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_remove_dir_all(name: raw_text) -> NewBytes => remove_dir_all;
 }
 
 fn remove_dir_all(name: Input<'_>) -> Handle {
@@ -897,7 +915,8 @@ fn remove_dir_all(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_metadata(name: input) -> Handle => metadata;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_metadata(name: raw_text) -> NewBytes => metadata;
 }
 
 fn metadata(name: Input<'_>) -> Handle {
@@ -905,7 +924,8 @@ fn metadata(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_symlink_metadata(name: input) -> Handle => symlink_metadata;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_symlink_metadata(name: raw_text) -> NewBytes => symlink_metadata;
 }
 
 fn symlink_metadata(name: Input<'_>) -> Handle {
@@ -913,7 +933,8 @@ fn symlink_metadata(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_create_temp_dir(dir: input, prefix: input) -> Handle => create_temp_dir;
+    #[builtin("fs", "tempfile", Blocking)]
+    fn rt_fs_create_temp_dir(dir: raw_text, prefix: raw_text) -> NewBytes => create_temp_dir;
 }
 
 fn create_temp_dir(dir: Input<'_>, prefix: Input<'_>) -> Handle {
@@ -921,7 +942,12 @@ fn create_temp_dir(dir: Input<'_>, prefix: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_create_temp_file(dir: input, prefix: input, suffix: input) -> Handle => create_temp_file;
+    #[builtin("tempfile", Blocking)]
+    fn rt_fs_create_temp_file(
+        dir: raw_text,
+        prefix: raw_text,
+        suffix: raw_text,
+    ) -> NewBytes => create_temp_file;
 }
 
 fn create_temp_file(dir: Input<'_>, prefix: Input<'_>, suffix: Input<'_>) -> Handle {
@@ -929,7 +955,8 @@ fn create_temp_file(dir: Input<'_>, prefix: Input<'_>, suffix: Input<'_>) -> Han
 }
 
 buffer_export! {
-    fn rt_fs_dispose_file(name: input) -> i64 => dispose_file;
+    #[builtin("tempfile", Cleanup)]
+    fn rt_fs_dispose_file(name: raw_text) -> i64 => dispose_file;
 }
 
 fn dispose_file(name: Input<'_>) -> i64 {
@@ -943,7 +970,8 @@ fn dispose_file(name: Input<'_>) -> i64 {
 }
 
 buffer_export! {
-    fn rt_fs_dispose_dir_all(name: input) -> i64 => dispose_dir_all;
+    #[builtin("fs", "tempfile", Cleanup)]
+    fn rt_fs_dispose_dir_all(name: raw_text) -> i64 => dispose_dir_all;
 }
 
 fn dispose_dir_all(name: Input<'_>) -> i64 {
@@ -963,7 +991,8 @@ fn native_payload(bytes: std::io::Result<Vec<u8>>) -> FsResult {
 }
 
 buffer_export! {
-    fn rt_fs_open_root(name: input) -> Handle => open_root;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_open_root(name: raw_text) -> NewBytes => open_root;
 }
 
 fn open_root(name: Input<'_>) -> Handle {
@@ -976,6 +1005,7 @@ fn open_root(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
+    #[builtin("fs", Cleanup)]
     fn rt_fs_dispose_root(id: i64) -> i64 => dispose_root;
 }
 
@@ -985,7 +1015,12 @@ fn dispose_root(id: i64) -> i64 {
 }
 
 buffer_export! {
-    fn rt_fs_root_open_input(id: i64, name: input, token: input) -> Handle => root_open_input;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_open_input(
+        id: i64,
+        name: raw_text,
+        token: raw_text,
+    ) -> NewBytes => root_open_input;
 }
 fn root_open_input(id: i64, name: Input<'_>, token: Input<'_>) -> Handle {
     run(|| {
@@ -1000,7 +1035,13 @@ fn root_open_input(id: i64, name: Input<'_>, token: Input<'_>) -> Handle {
 buffer_export! {
     /// Up to `limit` bytes of a packed file, from `from`. `table` is an index into the
     /// list of [`rt_packed_files`].
-    fn rt_fs_packed_bytes(table: i64, name: input, from: i64, limit: i64) -> Handle => packed_bytes;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_packed_bytes(
+        table: i64,
+        name: raw_text,
+        from: i64,
+        limit: i64,
+    ) -> NewBytes => packed_bytes;
 }
 fn packed_bytes(table: i64, name: Input<'_>, from: i64, limit: i64) -> Handle {
     run_handle(|| packed::bytes(packed::table(table), path(name)?, from, limit))
@@ -1008,7 +1049,8 @@ fn packed_bytes(table: i64, name: Input<'_>, from: i64, limit: i64) -> Handle {
 
 buffer_export! {
     /// The entries of a packed folder. An empty name is the whole table.
-    fn rt_fs_packed_list(table: i64, name: input) -> Handle => packed_list;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_packed_list(table: i64, name: raw_text) -> NewBytes => packed_list;
 }
 fn packed_list(table: i64, name: Input<'_>) -> Handle {
     run(|| packed::list(packed::table(table), temp_dir(name)?))
@@ -1016,7 +1058,8 @@ fn packed_list(table: i64, name: Input<'_>) -> Handle {
 
 buffer_export! {
     /// What a packed table has under a name. An empty name is the whole table.
-    fn rt_fs_packed_metadata(table: i64, name: input) -> Handle => packed_metadata;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_packed_metadata(table: i64, name: raw_text) -> NewBytes => packed_metadata;
 }
 fn packed_metadata(table: i64, name: Input<'_>) -> Handle {
     run(|| packed::metadata(packed::table(table), temp_dir(name)?).map(Vec::from))
@@ -1028,13 +1071,15 @@ pub(crate) fn take_input(id: i64) -> Option<std::fs::File> {
 }
 
 buffer_export! {
-    fn rt_fs_read_chunk(id: i64) -> Handle => read_chunk;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_read_chunk(id: i64) -> NewBytes => read_chunk;
 }
 fn read_chunk(id: i64) -> Handle {
     run(|| native_payload(roots::read_chunk(id)))
 }
 
 buffer_export! {
+    #[builtin("fs", Cleanup)]
     fn rt_fs_dispose_input(id: i64) -> i64 => dispose_input;
 }
 fn dispose_input(id: i64) -> i64 {
@@ -1043,35 +1088,45 @@ fn dispose_input(id: i64) -> i64 {
 }
 
 buffer_export! {
-    fn rt_fs_root_read_bytes(id: i64, name: input) -> Handle => root_read;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_read_bytes(id: i64, name: raw_text) -> NewBytes => root_read;
 }
 fn root_read(id: i64, name: Input<'_>) -> Handle {
     run(|| native_payload(roots::read(id, path(name)?)))
 }
 
 buffer_export! {
-    fn rt_fs_root_read_dir(id: i64, name: input) -> Handle => root_list;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_read_dir(id: i64, name: raw_text) -> NewBytes => root_list;
 }
 fn root_list(id: i64, name: Input<'_>) -> Handle {
     run(|| native_payload(roots::list(id, path(name)?)))
 }
 
 buffer_export! {
-    fn rt_fs_root_metadata(id: i64, name: input) -> Handle => root_metadata;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_metadata(id: i64, name: raw_text) -> NewBytes => root_metadata;
 }
 fn root_metadata(id: i64, name: Input<'_>) -> Handle {
     run(|| native_payload(roots::metadata(id, path(name)?).map(Vec::from)))
 }
 
 buffer_export! {
-    fn rt_fs_root_create_dirs(id: i64, name: input) -> Handle => root_dirs;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_create_dirs(id: i64, name: raw_text) -> NewBytes => root_dirs;
 }
 fn root_dirs(id: i64, name: Input<'_>) -> Handle {
     run(|| native_payload(roots::create_dirs(id, path(name)?).map(|_| vec![1])))
 }
 
 buffer_export! {
-    fn rt_fs_root_create_new(id: i64, name: input, data: bytes, parents: u8) -> Handle => root_create;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_create_new(
+        id: i64,
+        name: raw_text,
+        data: bytes,
+        parents: flag,
+    ) -> NewBytes => root_create;
 }
 fn root_create(id: i64, name: Input<'_>, data: &[u8], parents: u8) -> Handle {
     run(|| {
@@ -1080,14 +1135,21 @@ fn root_create(id: i64, name: Input<'_>, data: &[u8], parents: u8) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_root_write_atomic(id: i64, name: input, data: bytes, parents: u8) -> Handle => root_atomic;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_write_atomic(
+        id: i64,
+        name: raw_text,
+        data: bytes,
+        parents: flag,
+    ) -> NewBytes => root_atomic;
 }
 fn root_atomic(id: i64, name: Input<'_>, data: &[u8], parents: u8) -> Handle {
     run(|| native_payload(roots::write(id, path(name)?, data, parents != 0, true).map(|_| vec![1])))
 }
 
 buffer_export! {
-    fn rt_fs_walk_dir(name: input) -> Handle => walk_dir;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_walk_dir(name: raw_text) -> NewBytes => walk_dir;
 }
 fn walk_dir(name: Input<'_>) -> Handle {
     run(|| {
@@ -1098,21 +1160,28 @@ fn walk_dir(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_disk_usage(name: input) -> Handle => disk_usage;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_disk_usage(name: raw_text) -> NewBytes => disk_usage;
 }
 fn disk_usage(name: Input<'_>) -> Handle {
     run(|| native_payload(roots::disk_usage(path(name)?)))
 }
 
 buffer_export! {
-    fn rt_fs_root_remove_file(id: i64, name: input) -> Handle => root_remove_file;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_remove_file(id: i64, name: raw_text) -> NewBytes => root_remove_file;
 }
 fn root_remove_file(id: i64, name: Input<'_>) -> Handle {
     run(|| native_payload(directories::remove_file(id, path(name)?).map(|()| vec![1])))
 }
 
 buffer_export! {
-    fn rt_fs_root_remove_matching(id: i64, name: input, token: input) -> Handle => root_remove_matching;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_remove_matching(
+        id: i64,
+        name: raw_text,
+        token: raw_text,
+    ) -> NewBytes => root_remove_matching;
 }
 fn root_remove_matching(id: i64, name: Input<'_>, token: Input<'_>) -> Handle {
     run(|| {
@@ -1128,41 +1197,47 @@ fn file_token_payload(token: std::io::Result<String>) -> FsResult {
 }
 
 buffer_export! {
-    fn rt_fs_root_file_token(id: i64, name: input) -> Handle => root_file_token;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_root_file_token(id: i64, name: raw_text) -> NewBytes => root_file_token;
 }
 fn root_file_token(id: i64, name: Input<'_>) -> Handle {
     run(|| file_token_payload(roots::file_token(id, path(name)?)))
 }
 
 buffer_export! {
-    fn rt_fs_output_file_token(id: i64) -> Handle => output_file_token;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_output_file_token(id: i64) -> NewBytes => output_file_token;
 }
 fn output_file_token(id: i64) -> Handle {
     run(|| file_token_payload(writers::file_token(id)))
 }
 
 buffer_export! {
-    fn rt_fs_stage_directory(id: i64, name: input) -> Handle => stage_directory;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_stage_directory(id: i64, name: raw_text) -> NewBytes => stage_directory;
 }
 fn stage_directory(id: i64, name: Input<'_>) -> Handle {
     run(|| native_payload(directories::stage(id, path(name)?)))
 }
 
 buffer_export! {
-    fn rt_fs_directory_finish(id: i64) -> Handle => directory_finish;
+    #[builtin("fs", Release)]
+    fn rt_fs_directory_finish(id: i64) -> NewBytes => directory_finish;
 }
 fn directory_finish(id: i64) -> Handle {
     complete_operation(|| native_payload(directories::complete(id, true).map(|()| vec![1])))
 }
 
 buffer_export! {
-    fn rt_fs_directory_discard(id: i64) -> Handle => directory_discard;
+    #[builtin("fs", Release)]
+    fn rt_fs_directory_discard(id: i64) -> NewBytes => directory_discard;
 }
 fn directory_discard(id: i64) -> Handle {
     complete_operation(|| native_payload(directories::complete(id, false).map(|()| vec![1])))
 }
 
 buffer_export! {
+    #[builtin("fs", Cleanup)]
     fn rt_fs_directory_abandon(id: i64) -> i64 => directory_abandon;
 }
 fn directory_abandon(id: i64) -> i64 {
@@ -1171,7 +1246,13 @@ fn directory_abandon(id: i64) -> i64 {
 }
 
 buffer_export! {
-    fn rt_fs_stage_file(id: i64, name: input, parents: u8, exclusive: u8) -> Handle => stage_file;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_stage_file(
+        id: i64,
+        name: raw_text,
+        parents: flag,
+        exclusive: flag,
+    ) -> NewBytes => stage_file;
 }
 
 fn stage_file(id: i64, name: Input<'_>, parents: u8, exclusive: u8) -> Handle {
@@ -1186,7 +1267,8 @@ fn stage_file(id: i64, name: Input<'_>, parents: u8, exclusive: u8) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_output_write(id: i64, chunk: bytes) -> Handle => output_write;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_output_write(id: i64, chunk: bytes) -> NewBytes => output_write;
 }
 
 fn output_write(id: i64, chunk: &[u8]) -> Handle {
@@ -1194,7 +1276,8 @@ fn output_write(id: i64, chunk: &[u8]) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_output_finish(id: i64) -> Handle => output_finish;
+    #[builtin("fs", Release)]
+    fn rt_fs_output_finish(id: i64) -> NewBytes => output_finish;
 }
 
 fn output_finish(id: i64) -> Handle {
@@ -1202,7 +1285,8 @@ fn output_finish(id: i64) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_output_discard(id: i64) -> Handle => output_discard;
+    #[builtin("fs", Release)]
+    fn rt_fs_output_discard(id: i64) -> NewBytes => output_discard;
 }
 
 fn output_discard(id: i64) -> Handle {
@@ -1210,6 +1294,7 @@ fn output_discard(id: i64) -> Handle {
 }
 
 buffer_export! {
+    #[builtin("fs", Cleanup)]
     fn rt_fs_output_abandon(id: i64) -> i64 => output_abandon;
 }
 
@@ -1219,7 +1304,8 @@ fn output_abandon(id: i64) -> i64 {
 }
 
 buffer_export! {
-    fn rt_fs_output_create_new(name: input) -> Handle => output_create_new;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_output_create_new(name: raw_text) -> NewBytes => output_create_new;
 }
 
 fn output_create_new(name: Input<'_>) -> Handle {
@@ -1227,7 +1313,8 @@ fn output_create_new(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_output_truncate(name: input) -> Handle => output_truncate;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_output_truncate(name: raw_text) -> NewBytes => output_truncate;
 }
 
 fn output_truncate(name: Input<'_>) -> Handle {
@@ -1235,7 +1322,8 @@ fn output_truncate(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_output_append(name: input) -> Handle => output_append;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_output_append(name: raw_text) -> NewBytes => output_append;
 }
 
 fn output_append(name: Input<'_>) -> Handle {
@@ -1243,7 +1331,8 @@ fn output_append(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_output_replace(name: input) -> Handle => output_replace;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_output_replace(name: raw_text) -> NewBytes => output_replace;
 }
 
 fn output_replace(name: Input<'_>) -> Handle {
@@ -1251,7 +1340,8 @@ fn output_replace(name: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    fn rt_fs_glob_match(pattern: bytes, name: bytes) -> u8 => glob_match;
+    #[builtin("fs", Allocate)]
+    fn rt_fs_glob_match(pattern: text_bytes, name: text_bytes) -> Flag => glob_match;
 }
 
 fn glob_match(pattern: &[u8], name: &[u8]) -> u8 {
@@ -1262,7 +1352,12 @@ fn glob_match(pattern: &[u8], name: &[u8]) -> u8 {
 }
 
 buffer_export! {
-    fn rt_fs_copy_tree(source: input, destination: input, ignoring: input) -> Handle => copy_tree;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_copy_tree(
+        source: raw_text,
+        destination: raw_text,
+        ignoring: raw_text,
+    ) -> NewBytes => copy_tree;
 }
 
 fn copy_tree(source: Input<'_>, destination: Input<'_>, ignoring: Input<'_>) -> Handle {
@@ -1277,7 +1372,12 @@ fn copy_tree(source: Input<'_>, destination: Input<'_>, ignoring: Input<'_>) -> 
 }
 
 buffer_export! {
-    fn rt_fs_move(source: input, destination: input, allow_copy: u8) -> Handle => move_path;
+    #[builtin("fs", Blocking)]
+    fn rt_fs_move(
+        source: raw_text,
+        destination: raw_text,
+        allow_copy: flag,
+    ) -> NewBytes => move_path;
 }
 
 fn move_path(source: Input<'_>, destination: Input<'_>, allow_copy: u8) -> Handle {

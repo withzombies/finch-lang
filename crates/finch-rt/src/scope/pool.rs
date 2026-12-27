@@ -595,6 +595,7 @@ fn admit_sibling(parent_waits: bool) -> (SiblingAdmission, *mut ObjHeader) {
 /// `out_pool_token` must be null or writable. A null destination refuses
 /// admission before a slot can be claimed.
 // KANI: proof_pool_slot_quota_and_sibling_decision
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_pool_admit_sibling(
     out_pool_token: *mut *mut ObjHeader,

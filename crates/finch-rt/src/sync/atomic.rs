@@ -260,6 +260,7 @@ pub unsafe extern "C" fn rt_atomic_store(atomic: *mut RtAtomic, value: i64) {
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
 // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_add(atomic: *mut RtAtomic, delta: i64) -> i64 {
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
@@ -277,6 +278,7 @@ pub unsafe extern "C" fn rt_atomic_add(atomic: *mut RtAtomic, delta: i64) -> i64
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
 // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_fetch_add(atomic: *mut RtAtomic, delta: i64) -> i64 {
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.

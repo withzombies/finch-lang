@@ -4,8 +4,8 @@
 //! Zero external crate dependencies: compiled unconditionally and verified
 //! directly under Miri (Stacked + Tree Borrows) and Kani.
 
-use crate::batteries::input::buffer_export;
-use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
+use crate::batteries::input::{ExclusiveBytes, NewBytes, buffer_export};
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
 
 use crate::arc::header::rt_rc_inc;
 use crate::batteries::wire::{ct_eq_slices, volatile_zero_bytes, wipe_u8_array_in_place_if_unique};
@@ -16,6 +16,7 @@ buffer_export! {
     /// respect to byte contents using branchless XOR and `core::hint::black_box`.
     ///
     /// Returns `1` when lengths and all bytes are equal, `0` otherwise.
+    #[builtin("mem", Allocate)]
     fn rt_mem_ct_eq(a: bytes, b: bytes) -> i64 => mem_ct_eq;
 }
 
@@ -33,9 +34,10 @@ fn mem_ct_eq(a_bytes: &[u8], b_bytes: &[u8]) -> i64 {
 ///
 /// # Safety
 /// `buf` must be null or a valid live Finch `BufferHeader`.
+#[builtin("mem", Allocate)]
 #[unsafe(no_mangle)]
 // KANI: proof_batteries_mem_ct_eq_and_volatile_wipe
-pub unsafe extern "C" fn rt_mem_wipe_handle(buf: *mut ObjHeader) -> i64 {
+pub unsafe extern "C" fn rt_mem_wipe_handle(buf: ExclusiveBytes) -> i64 {
     // SAFETY: Caller guarantees `buf` is null or a live `BufferHeader`.
     // KANI: proof_batteries_mem_ct_eq_and_volatile_wipe
     unsafe { wipe_u8_array_in_place_if_unique(buf) }
@@ -64,9 +66,10 @@ pub(crate) unsafe extern "C" fn wipe_byte(slot: *mut u8) {
 /// # Safety
 /// `buf` must be null or a live Finch `[UInt8]` array. If it has one owner,
 /// nobody else may read it during the call.
+#[builtin("mem", Allocate)]
 #[unsafe(no_mangle)]
 // KANI: proof_batteries_mem_secret_bytes
-pub unsafe extern "C" fn rt_mem_secret_bytes(buf: *mut ObjHeader) -> *mut ObjHeader {
+pub unsafe extern "C" fn rt_mem_secret_bytes(buf: ExclusiveBytes) -> NewBytes {
     let slot = buf.cast_const();
     // SAFETY: The caller keeps the array live. Only an array without another
     // owner is changed, so nobody can read its metadata at the same time. The

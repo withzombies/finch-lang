@@ -309,6 +309,7 @@ fn open(scope: &Arc<Scope>, claimed: Option<Claimed>) -> *mut RtClaim {
 /// once and then passes it to [`rt_claim_finish`].
 // SAFETY: The generated drain borrows its scope for this call only.
 // KANI: proof_scope_c_abi_handle_and_null_guards
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_claim_next(scope: *mut RtScope) -> *mut RtClaim {
     // SAFETY: The caller supplies a live scope or null.

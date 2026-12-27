@@ -1,6 +1,6 @@
 //! Hexadecimal text, for `stdlib/encoding/hex.finch`.
 
-use super::input::buffer_export;
+use super::input::{NewBytes, NewText, buffer_export};
 use super::wire::alloc_u8_array;
 use crate::collections::string::string_from_str;
 use finch_abi::ObjHeader;
@@ -62,10 +62,13 @@ fn hex_decode(text: &[u8], bytes: &mut Handle, wrong: &mut i64) {
 }
 
 buffer_export! {
-    fn rt_hex_encode(raw: bytes, upper: u8) -> Handle => hex_encode;
+    #[builtin("encoding", Allocate)]
+    fn rt_hex_encode(raw: bytes, upper: flag) -> NewText => hex_encode;
 }
 buffer_export! {
-    fn rt_hex_decode(text: bytes) out(bytes: Handle, wrong: i64) -> () => hex_decode, Default::default();
+    #[builtin("encoding", Allocate)]
+    fn rt_hex_decode(text: text_bytes)
+        out(bytes: NewBytes, wrong: i64) -> () => hex_decode, Default::default();
 }
 
 #[cfg(test)]

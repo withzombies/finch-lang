@@ -1,11 +1,10 @@
 //! The calls that the module `testing` makes for a `testing.Draw`.
 
-use finch_abi::ObjHeader;
 use finch_abi::draws::FloatLimits;
 use finch_abi::test_case::RecordKind;
 
 use super::{draw, drawing};
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Flag, Input, NewBytes, NewText, buffer_export};
 use crate::batteries_sys::wire_sys::alloc_u8_array_handle;
 use crate::collections::string::string_from_str;
 use crate::sched::callers::Way;
@@ -13,8 +12,9 @@ use crate::test_log::record_bytes;
 
 /// A number from `low` through `high`. Every one is as likely as any other if
 /// `is_even`. Otherwise the ends, zero and small numbers come more often.
+#[builtin("testing", Allocate)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_draw_int(low: i64, high: i64, is_even: u8) -> i64 {
+pub extern "C" fn rt_draw_int(low: i64, high: i64, is_even: Flag) -> i64 {
     draw(|current| {
         current.int(low, high, |dice| match is_even {
             0 => dice.int(low, high),
@@ -24,8 +24,9 @@ pub extern "C" fn rt_draw_int(low: i64, high: i64, is_even: u8) -> i64 {
 }
 
 /// `draw.float`, or `draw.anyFloat` without limits.
+#[builtin("testing", Allocate)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_draw_float(low: f64, high: f64, is_any: u8) -> f64 {
+pub extern "C" fn rt_draw_float(low: f64, high: f64, is_any: Flag) -> f64 {
     let limits = if is_any == 0 {
         FloatLimits::Range { low, high }
     } else {
@@ -35,29 +36,33 @@ pub extern "C" fn rt_draw_float(low: f64, high: f64, is_any: u8) -> f64 {
 }
 
 /// `draw.text`, of at most `most` Unicode scalars.
+#[builtin("testing", Allocate)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_draw_text(most: i64) -> *mut ObjHeader {
+pub extern "C" fn rt_draw_text(most: i64) -> NewText {
     let most = u64::try_from(most).unwrap_or(0);
     string_from_str(&draw(|current| current.text(most))).cast()
 }
 
 /// `draw.bytes`.
+#[builtin("testing", Allocate)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_draw_bytes(most: i64) -> *mut ObjHeader {
+pub extern "C" fn rt_draw_bytes(most: i64) -> NewBytes {
     let most = u64::try_from(most).unwrap_or(0);
     alloc_u8_array_handle(&draw(|current| current.bytes(most)))
 }
 
 /// Whether the list `list` of this try gets one more item, when `left` more are
 /// allowed.
+#[builtin("testing", Allocate)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_draw_more(list: i64, left: i64) -> u8 {
+pub extern "C" fn rt_draw_more(list: i64, left: i64) -> Flag {
     let [list, left] = [list, left].map(|number| u64::try_from(number).unwrap_or(0));
     u8::from(draw(|current| current.more(list, left)))
 }
 
 /// How many drawn values the report shows so far, or -1 if there will be no
 /// report. Then nobody has to turn values into text.
+#[builtin("testing", Pure)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_draw_shown() -> i64 {
     let drawing = drawing();
@@ -70,7 +75,8 @@ pub extern "C" fn rt_draw_shown() -> i64 {
 buffer_export! {
     /// Show `text` as the value that the caller drew. It takes the place of the
     /// parts that were shown since `rt_draw_shown` gave `first`.
-    fn rt_draw_show(first: i64, text: input) -> i64 => show;
+    #[builtin("testing", Allocate, names_caller)]
+    fn rt_draw_show(first: i64, text: raw_text) -> i64 => show;
 }
 
 /// A list shows its parts until it is complete. More of them than this only make

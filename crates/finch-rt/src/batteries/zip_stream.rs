@@ -6,7 +6,7 @@ use super::codec_stream::{
     Codec, StreamDecoder, StreamEncoder, decode_step, encode_step, feed_step, finish_step,
     register, wire_ok_builder,
 };
-use super::input::buffer_export;
+use super::input::{NewBytes, buffer_export};
 use super::wire::U8ArrayBuilder;
 use super::zip_step::advance;
 use crate::sched::native::on_worker;
@@ -72,9 +72,18 @@ impl StreamEncoder for DeflateEncoder<U8ArrayBuilder> {
     }
 }
 
-buffer_export! { fn rt_zip_inflate_new() -> i64 => create; }
-buffer_export! { fn rt_zip_inflate_feed(id: i64, chunk: bytes) -> i64 => feed; }
-buffer_export! { fn rt_zip_inflate_read(id: i64, max: i64) -> *mut ObjHeader => decode; }
+buffer_export! {
+    #[builtin("zip", Allocate)]
+    fn rt_zip_inflate_new() -> i64 => create;
+}
+buffer_export! {
+    #[builtin("zip", Allocate)]
+    fn rt_zip_inflate_feed(id: i64, chunk: bytes) -> i64 => feed;
+}
+buffer_export! {
+    #[builtin("zip", Allocate)]
+    fn rt_zip_inflate_read(id: i64, max: i64) -> NewBytes => decode;
+}
 
 fn create() -> i64 {
     register(on_worker(|| Codec::Zip(Box::new(Decoder::new()))))
@@ -104,9 +113,18 @@ fn decode(id: i64, max: i64) -> *mut ObjHeader {
     )
 }
 
-buffer_export! { fn rt_zip_deflate_new() -> i64 => encoder_start; }
-buffer_export! { fn rt_zip_deflate_write(id: i64, chunk: bytes) -> *mut ObjHeader => encode; }
-buffer_export! { fn rt_zip_deflate_finish(id: i64) -> *mut ObjHeader => finish; }
+buffer_export! {
+    #[builtin("zip", Allocate)]
+    fn rt_zip_deflate_new() -> i64 => encoder_start;
+}
+buffer_export! {
+    #[builtin("zip", Allocate)]
+    fn rt_zip_deflate_write(id: i64, chunk: bytes) -> NewBytes => encode;
+}
+buffer_export! {
+    #[builtin("zip", Allocate)]
+    fn rt_zip_deflate_finish(id: i64) -> NewBytes => finish;
+}
 
 fn encoder_start() -> i64 {
     register(on_worker(|| {

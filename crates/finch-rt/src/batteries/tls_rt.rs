@@ -3,7 +3,7 @@
 //!
 //! Each TLS call has one purpose. Session lookup and locking are shared.
 
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Input, NewBytes, buffer_export};
 use crate::batteries::registry::Registry;
 use crate::batteries::server_end_point::server_end_point;
 use std::io::{Cursor, ErrorKind, Read, Write};
@@ -179,10 +179,11 @@ buffer_export! {
     ///
     /// Wire response: `[1, session_id_i64_be, ..initial_outbound_ciphertext]` or
     /// `[0, err_code, ..utf8_msg]`.
+    #[builtin("tls", Allocate)]
     fn rt_tls_client_new(
         server_name: text,
         config_wire: bytes,
-    ) -> *mut ObjHeader => tls_client_new, worker;
+    ) -> NewBytes => tls_client_new, worker;
 }
 
 fn tls_client_new(
@@ -249,11 +250,12 @@ buffer_export! {
     /// key + ALPN wire list, storing it in the session handle table.
     ///
     /// Wire response: `[1, session_id_i64_be]` or `[0, err_code, ..utf8_msg]`.
+    #[builtin("tls", Allocate)]
     fn rt_tls_server_new(
-        cert_pem: bytes,
-        key_pem: bytes,
+        cert_pem: text_bytes,
+        key_pem: text_bytes,
         alpn_wire: bytes,
-    ) -> *mut ObjHeader => tls_server_new, worker;
+    ) -> NewBytes => tls_server_new, worker;
 }
 
 fn tls_server_new(cert_bytes: &[u8], key_bytes: &[u8], alpn_bytes: &[u8]) -> *mut ObjHeader {
@@ -300,7 +302,12 @@ fn with_session(
 buffer_export! {
     /// Decrypts input. A nonzero `hold` leaves outgoing records queued, so that
     /// a caller which cannot write now keeps them in encryption order.
-    fn rt_tls_feed_ciphertext(id: i64, data: bytes, hold: i64) -> *mut ObjHeader => feed_ciphertext, worker;
+    #[builtin("tls", Blocking)]
+    fn rt_tls_feed_ciphertext(
+        id: i64,
+        data: bytes,
+        hold: i64,
+    ) -> NewBytes => feed_ciphertext, worker;
 }
 
 fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
@@ -373,7 +380,8 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_tls_write_plaintext(id: i64, data: bytes) -> *mut ObjHeader => write_plaintext, worker;
+    #[builtin("tls", Blocking)]
+    fn rt_tls_write_plaintext(id: i64, data: bytes) -> NewBytes => write_plaintext, worker;
 }
 
 fn write_plaintext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
@@ -399,7 +407,8 @@ fn write_plaintext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_tls_send_close_notify(id: i64) -> *mut ObjHeader => send_close_notify, worker;
+    #[builtin("tls", Blocking)]
+    fn rt_tls_send_close_notify(id: i64) -> NewBytes => send_close_notify, worker;
 }
 
 fn send_close_notify(id: i64) -> *mut ObjHeader {
@@ -412,7 +421,8 @@ fn send_close_notify(id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_tls_session_info(id: i64) -> *mut ObjHeader => session_info, worker;
+    #[builtin("tls", Blocking)]
+    fn rt_tls_session_info(id: i64) -> NewBytes => session_info, worker;
 }
 
 fn session_info(id: i64) -> *mut ObjHeader {
@@ -435,7 +445,8 @@ fn session_info(id: i64) -> *mut ObjHeader {
 
 buffer_export! {
     /// The channel binding `tls-server-end-point`, which is the same at both ends.
-    fn rt_tls_server_end_point(id: i64) -> *mut ObjHeader => session_end_point, worker;
+    #[builtin("tls", Blocking)]
+    fn rt_tls_server_end_point(id: i64) -> NewBytes => session_end_point, worker;
 }
 
 fn session_end_point(id: i64) -> *mut ObjHeader {
@@ -458,9 +469,10 @@ fn session_end_point(id: i64) -> *mut ObjHeader {
 ///
 /// # Safety
 /// Pure scalar C-ABI entry point; returns a freshly owned RC=1 `[UInt8]` handle.
+#[builtin("tls", Release)]
 #[unsafe(no_mangle)]
 // KANI: proof_batteries_wire_ok_and_err_encoding
-pub unsafe extern "C" fn rt_tls_free(session_id: i64) -> *mut ObjHeader {
+pub unsafe extern "C" fn rt_tls_free(session_id: i64) -> NewBytes {
     remove_session(session_id);
     wire_ok(&[])
 }
@@ -471,6 +483,7 @@ fn remove_session(session_id: i64) {
 
 buffer_export! {
     /// Final release never runs a transport callback or sends a record.
+    #[builtin("tls", Cleanup)]
     fn rt_tls_dispose(session_id: i64) -> i64 => dispose_session;
 }
 
@@ -485,9 +498,8 @@ buffer_export! {
     ///
     /// Wire response: `[1, cert_len_u32_be, ..cert_pem, key_len_u32_be, ..key_pem]`
     /// or `[0, err_code, ..utf8_msg]`.
-    fn rt_tls_self_signed_cert(
-        hostnames_csv: input,
-    ) -> *mut ObjHeader => tls_self_signed_cert, worker;
+    #[builtin("tls", Allocate)]
+    fn rt_tls_self_signed_cert(hostnames_csv: raw_text) -> NewBytes => tls_self_signed_cert, worker;
 }
 
 fn tls_self_signed_cert(hostnames_csv: Input<'_>) -> *mut ObjHeader {

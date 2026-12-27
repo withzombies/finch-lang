@@ -9,7 +9,7 @@
     clippy::unreachable
 )]
 
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Input, NewBytes, buffer_export};
 use crate::batteries::registry::Registry;
 use std::collections::BTreeSet;
 
@@ -274,7 +274,8 @@ fn encode_result(result: io::Result<Vec<WatchEventRecord>>) -> *mut ObjHeader {
 
 buffer_export! {
     /// One-shot notification, including the historical empty-path no-op.
-    fn rt_watch_poll(paths_wire: input, timeout_ms: i64) -> *mut ObjHeader => watch_poll;
+    #[builtin("watch", Wait)]
+    fn rt_watch_poll(paths_wire: raw_bytes, timeout_ms: i64) -> NewBytes => watch_poll;
 }
 fn watch_poll(paths_wire: Input<'_>, timeout_ms: i64) -> *mut ObjHeader {
     let paths = match parse_watch_paths_wire(paths_wire.bytes()) {
@@ -290,7 +291,8 @@ fn watch_poll(paths_wire: Input<'_>, timeout_ms: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_watch_open(paths_wire: input, capacity: i64) -> *mut ObjHeader => watch_open;
+    #[builtin("watch", Blocking)]
+    fn rt_watch_open(paths_wire: raw_bytes, capacity: i64) -> NewBytes => watch_open;
 }
 fn watch_open(paths_wire: Input<'_>, capacity: i64) -> *mut ObjHeader {
     let paths = match parse_watch_paths_wire(paths_wire.bytes()) {
@@ -312,7 +314,8 @@ fn watch_open(paths_wire: Input<'_>, capacity: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_watch_read(id: i64, timeout_ms: i64) -> *mut ObjHeader => watch_read;
+    #[builtin("watch", Wait)]
+    fn rt_watch_read(id: i64, timeout_ms: i64) -> NewBytes => watch_read;
 }
 fn watch_read(id: i64, timeout_ms: i64) -> *mut ObjHeader {
     let result = {
@@ -323,6 +326,7 @@ fn watch_read(id: i64, timeout_ms: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
+    #[builtin("watch", Cleanup)]
     fn rt_watch_close(id: i64) -> i64 => watch_close;
 }
 fn watch_close(id: i64) -> i64 {

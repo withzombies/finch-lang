@@ -198,43 +198,60 @@ fn close(socket: Option<&UdpSocket>) {
 }
 
 buffer_export! {
-    fn rt_finch_udp_bind(local: text) out(ok: *mut ObjHeader, err: Buffer) -> i32 => bind, IOERR_OTHER;
+    #[runtime(parks, fails(Io))]
+    fn rt_finch_udp_bind(local: text)
+        out(ok: *mut ObjHeader, err: Buffer) -> i32 => bind, IOERR_OTHER;
 }
 buffer_export! {
-    fn rt_finch_udp_connect(peer: text) out(ok: *mut ObjHeader, err: Buffer) -> i32 => connect, IOERR_OTHER;
+    #[runtime(parks, fails(Io))]
+    fn rt_finch_udp_connect(peer: text)
+        out(ok: *mut ObjHeader, err: Buffer) -> i32 => connect, IOERR_OTHER;
 }
 buffer_export! {
-    fn rt_finch_udp_local(socket: udp) out(ok: Buffer, err: Buffer) -> i32 => local, IOERR_OTHER;
+    #[runtime(parks, fails(Io))]
+    fn rt_finch_udp_local(socket: udp)
+        out(ok: Buffer, err: Buffer) -> i32 => local, IOERR_OTHER;
 }
 buffer_export! {
-    fn rt_finch_udp_peer(socket: udp) out(ok: Buffer, err: Buffer) -> i32 => peer, IOERR_OTHER;
+    #[runtime(parks, fails(Io))]
+    fn rt_finch_udp_peer(socket: udp)
+        out(ok: Buffer, err: Buffer) -> i32 => peer, IOERR_OTHER;
 }
 buffer_export! {
-    fn rt_finch_udp_send(socket: udp, data: bytes) out(ok: u64, err: Buffer) -> i32 => send, IOERR_OTHER;
+    #[runtime(parks, fails(Io))]
+    fn rt_finch_udp_send(socket: udp, data: bytes)
+        out(ok: u64, err: Buffer) -> i32 => send, IOERR_OTHER;
 }
 buffer_export! {
+    #[runtime(parks, fails(Io))]
     fn rt_finch_udp_send_to(socket: udp, data: bytes, to: text)
         out(ok: u64, err: Buffer) -> i32 => send_to, IOERR_OTHER;
 }
 buffer_export! {
+    #[runtime(parks, fails(Io))]
     fn rt_finch_udp_receive(socket: udp, limit: i64)
         out(ok: Packet, err: Buffer) -> i32 => receive, IOERR_OTHER;
 }
 buffer_export! {
+    #[runtime(parks, fails(Io))]
     fn rt_finch_udp_receive_many(socket: udp, limit: i64)
         out(ok: Packet, err: Buffer) -> i32 => receive_many, IOERR_OTHER;
 }
 buffer_export! {
+    #[runtime(parks, fails(Io))]
     fn rt_finch_udp_set_buffer(socket: udp, which: i64, bytes: i64)
         out(ok: i64, err: Buffer) -> i32 => set_buffer, IOERR_OTHER;
 }
 buffer_export! {
+    #[runtime(parks, fails(Io))]
     fn rt_finch_udp_buffer(socket: udp, which: i64)
         out(ok: i64, err: Buffer) -> i32 => buffer, IOERR_OTHER;
 }
 buffer_export! {
     /// Return -1 where the system does not count.
-    fn rt_finch_udp_dropped(socket: udp) out(ok: i64, err: Buffer) -> i32 => dropped, IOERR_OTHER;
+    #[runtime(parks, fails(Io))]
+    fn rt_finch_udp_dropped(socket: udp)
+        out(ok: i64, err: Buffer) -> i32 => dropped, IOERR_OTHER;
 }
 buffer_export! {
     fn rt_finch_udp_close(socket: udp) -> () => close;

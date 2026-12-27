@@ -2,7 +2,7 @@
 //! - `rt_compress` (`0=gzip`, `1=zlib`, `2=deflate`, `level: 0..=9`)
 //! - `rt_decompress` (`0=gzip`, `1=zlib`, `2=deflate`, enforcing `max_out` against zip bombs)
 
-use crate::batteries::input::buffer_export;
+use crate::batteries::input::{NewBytes, buffer_export};
 use std::io::{Read, Write};
 
 use finch_abi::ObjHeader;
@@ -24,7 +24,8 @@ buffer_export! {
     /// with compression `level` in `0..=9`.
     ///
     /// Wire response (`[UInt8]`): `[1, ..compressed]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_compress(alg: i64, level: i64, input: bytes) -> *mut ObjHeader => compress, worker;
+    #[builtin("compress", Allocate)]
+    fn rt_compress(alg: i64, level: i64, input: bytes) -> NewBytes => compress, worker;
 }
 
 fn compress(alg: i64, level: i64, bytes: &[u8]) -> *mut ObjHeader {
@@ -93,7 +94,8 @@ buffer_export! {
     /// Enforces `max_out` strictly via `.take(max_out + 1)` to protect against zip bombs.
     ///
     /// Wire response (`[UInt8]`): `[1, ..decompressed]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_decompress(alg: i64, max_out: i64, input: bytes) -> *mut ObjHeader => decompress, worker;
+    #[builtin("compress", Allocate)]
+    fn rt_decompress(alg: i64, max_out: i64, input: bytes) -> NewBytes => decompress, worker;
 }
 
 fn decompress(alg: i64, max_out: i64, bytes: &[u8]) -> *mut ObjHeader {

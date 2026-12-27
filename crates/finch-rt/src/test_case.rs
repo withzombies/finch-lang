@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use finch_abi::test_case::{RecordKind, Verdict, limit_text};
 use finch_abi::{BufferHeader, CallStatus, ObjHeader};
 
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Input, NewText, buffer_export};
 use crate::collections::string::{string_as_str, string_from_str};
 use crate::core_io::{decode_diag_str, format_trap_message};
 use crate::sched::callers::Way;
@@ -188,6 +188,7 @@ pub extern "C" fn rt_test_case_begin(limit_ms: i64, tries: i64) {
 
 /// Wait for everything that the case started, run what it left for the end and
 /// judge it. `completed` tells whether the test returned.
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
     let boundary = cases()
@@ -295,6 +296,7 @@ pub(crate) fn end_with_failure(text: &str) {
 /// # Safety
 /// As for [`Compiled::closure`].
 // KANI: proof_par_result_ownership
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_test_afterwards_closure(entry: ClosureEntry, captures: *mut u8) {
     // SAFETY: The compiler passes both halves of a closure that it hands over.
@@ -342,7 +344,8 @@ fn or_stop(ended: Result<(), Elsewhere>, message: impl FnOnce() -> String) {
     crate::trap::stop(&message);
 }
 
-/// A failed `#expect`, or a test that returned an error.
+/// A failed `#expect`, or a test that returned an error. The case goes on.
+/// Without a case the program stops.
 ///
 /// # Safety
 /// As for [`rt_test_require`].
@@ -365,8 +368,14 @@ pub unsafe extern "C" fn rt_test_note(
 
 buffer_export! {
     /// Both sides of a comparison that did not hold, one below the other.
-    fn rt_test_comparison(label: input, relation: input, actual: input, expected: input, are_texts: u8)
-        -> *mut ObjHeader => comparison;
+    #[builtin("testing", Allocate)]
+    fn rt_test_comparison(
+        label: raw_text,
+        relation: raw_text,
+        actual: raw_text,
+        expected: raw_text,
+        are_texts: flag,
+    ) -> NewText => comparison;
 }
 
 fn comparison(
@@ -382,7 +391,8 @@ fn comparison(
     string_from_str(&lines).cast()
 }
 
-/// A failed `#require`. The caller leaves like a cancelled task.
+/// A failed `#require`, which cancels the case. Always answers that the task
+/// is cancelled, so the caller leaves like a cancelled task.
 ///
 /// # Safety
 /// `text` is a live Finch string or null. If `file_len > 0`, `file` is valid
@@ -420,11 +430,13 @@ const CANCELLED: i64 = -1;
 
 buffer_export! {
     /// `testing.fail`.
-    fn rt_test_fail(why: input) -> i64 => fail;
+    #[builtin("testing", Suspend, names_caller)]
+    fn rt_test_fail(why: raw_text) -> i64 => fail;
 }
 buffer_export! {
     /// `testing.skip`.
-    fn rt_test_skip(why: input) -> i64 => skip;
+    #[builtin("testing", Suspend, names_caller)]
+    fn rt_test_skip(why: raw_text) -> i64 => skip;
 }
 
 fn fail(why: Input<'_>) -> i64 {

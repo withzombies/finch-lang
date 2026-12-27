@@ -47,6 +47,7 @@ pub(crate) unsafe fn take_factory_payload(
 /// are writable for one code and one error payload respectively.
 // SAFETY: Generated service startup calls supply matching descriptors.
 // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_service_serve_closure(
     service: *mut RtService,
@@ -124,6 +125,7 @@ pub unsafe extern "C" fn rt_service_serve_closure(
 /// for one reply and one error code respectively.
 // SAFETY: The compiler generates a slot thunk specialized to the service state.
 // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_service_call_closure(
     service: *mut RtService,

@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 /// The archive exports one symbol with this prefix, followed by the stamp.
 pub const SYMBOL_PREFIX: &str = "finch_runtime_sources_";
 
-/// Workspace crates whose code is part of `libfinch_rt.a`.
-const CRATES: [&str; 3] = ["finch-abi", "finch-rt", "finch-text"];
+/// Workspace crates that `libfinch_rt.a` is built from.
+const CRATES: [&str; 4] = ["finch-abi", "finch-exports", "finch-rt", "finch-text"];
 
 /// Pinned dependencies, their features and the build profiles.
 const WORKSPACE_FILES: [&str; 2] = ["Cargo.lock", "Cargo.toml"];

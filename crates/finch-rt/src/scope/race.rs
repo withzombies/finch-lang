@@ -89,6 +89,7 @@ fn race(a: Closure, b: Closure, out_ops: ElemOps) -> Result<ElemBox, ()> {
 /// `out_ops` values; envs must be null or live; `out_val` must be writable for
 /// one value.
 // KANI: proof_tasks_par_race_winner
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_tasks_par_race(
     fn_a: *const (),

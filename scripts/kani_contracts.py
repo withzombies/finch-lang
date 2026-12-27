@@ -80,6 +80,8 @@ DIRECT = {
     },
     # Runs only in build scripts, has no unsafe code and is tested in full.
     "finch-stamp": {},
+    # Two attributes that return their input. The generator is a test.
+    "finch-exports": {},
     "finch-text": {"contracts::proof_grouped_len": "super::grouped_len"},
     "finchc": {"doctest::fence::proof_fence_end": "fence_end"},
 }

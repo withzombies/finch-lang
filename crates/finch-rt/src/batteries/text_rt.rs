@@ -2,7 +2,7 @@
 //! A successful incremental decode reports the number of bytes consumed. A
 //! failure returns only its position, length and reason, never partial text.
 
-use super::input::buffer_export;
+use super::input::{Flag, NewBytes, NewText, NewUtf16Units, Present, buffer_export};
 use super::wire::alloc_u8_array;
 use crate::collections::array::array_from_slice;
 use crate::collections::string::string_from_str;
@@ -408,39 +408,69 @@ fn parse_float64(text: Text<'_>, result: &mut f64) -> u8 {
 }
 
 buffer_export! {
-    fn rt_text_parse_float64(text: text) out(value: f64) -> u8 => parse_float64, 0;
+    #[builtin("strings", Pure)]
+    fn rt_text_parse_float64(text: text)
+        out(value: f64) -> Present => parse_float64, 0;
 }
 buffer_export! {
-    fn rt_text_find(text: text, needle: text, lower: i64, upper: i64, reverse: u8) -> i64 => find_offset;
+    #[builtin("strings", Allocate)]
+    fn rt_text_find(
+        text: text,
+        needle: text,
+        lower: i64,
+        upper: i64,
+        reverse: flag,
+    ) -> i64 => find_offset;
 }
 buffer_export! {
+    #[builtin("strings", Allocate)]
     fn rt_text_count_occurrences(text: text, needle: text) -> i64 => count_occurrences;
 }
 buffer_export! {
-    fn rt_text_previous_cluster(text: text, end: i64) -> Handle => previous_cluster;
+    #[builtin("strings", Allocate)]
+    fn rt_text_previous_cluster(text: text, end: i64) -> NewText => previous_cluster;
 }
 
 buffer_export! {
-    fn rt_text_decode(raw: bytes, code: i64, replace: u8, finish: u8)
-        out(text: Handle, reason: i64, offset: i64, length: i64) -> () => decode_bytes, Default::default();
+    #[builtin("strings", Allocate)]
+    fn rt_text_decode(raw: bytes, code: i64, replace: flag, finish: flag)
+        out(text: NewText, reason: i64, offset: i64, length: i64) -> () => decode_bytes, Default::default();
 }
 buffer_export! {
+    #[builtin("strings", Allocate)]
     fn rt_text_decode_utf16(raw: units16)
-        out(text: Handle, reason: i64, offset: i64, length: i64) -> () => decode16, Default::default();
+        out(text: NewText, reason: i64, offset: i64, length: i64) -> () => decode16, Default::default();
 }
 buffer_export! {
+    #[builtin("strings", Allocate)]
     fn rt_text_decode_utf32(raw: units32)
-        out(text: Handle, reason: i64, offset: i64, length: i64) -> () => decode32, Default::default();
+        out(text: NewText, reason: i64, offset: i64, length: i64) -> () => decode32, Default::default();
 }
 buffer_export! {
+    #[builtin("strings", Allocate)]
     fn rt_text_encode(text: text, code: i64)
-        out(data: Handle, offset: i64, length: i64) -> () => encode_bytes, Default::default();
+        out(data: NewBytes, offset: i64, length: i64) -> () => encode_bytes, Default::default();
 }
-buffer_export! { fn rt_text_utf16_count(text: text) -> i64 => utf16_count; }
-buffer_export! { fn rt_text_utf16_units(text: text) -> Handle => utf16_array; }
-buffer_export! { fn rt_text_from_scalars(raw: units32) -> Handle => from_scalars; }
-buffer_export! { fn rt_text_valid_utf8(text: text) -> u8 => valid_utf8; }
-buffer_export! { fn rt_text_valid_scalar(value: i64) -> u8 => valid_scalar; }
+buffer_export! {
+    #[builtin("strings", Allocate)]
+    fn rt_text_utf16_count(text: text) -> i64 => utf16_count;
+}
+buffer_export! {
+    #[builtin("strings", Allocate)]
+    fn rt_text_utf16_units(text: text) -> NewUtf16Units => utf16_array;
+}
+buffer_export! {
+    #[builtin("strings", Allocate)]
+    fn rt_text_from_scalars(raw: scalars) -> NewText => from_scalars;
+}
+buffer_export! {
+    #[builtin("encoding", Allocate)]
+    fn rt_text_valid_utf8(text: bytes_text) -> Flag => valid_utf8;
+}
+buffer_export! {
+    #[builtin("strings", Pure)]
+    fn rt_text_valid_scalar(value: i64) -> Flag => valid_scalar;
+}
 
 #[cfg(test)]
 mod tests {

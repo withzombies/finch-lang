@@ -387,6 +387,7 @@ pub(crate) unsafe fn semaphore<'a>(sem: *const RtSemaphore) -> &'a Semaphore {
 ///
 /// Aborts if `capacity == 0`.
 // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_semaphore_new(capacity: usize) -> *mut RtSemaphore {
     if capacity == 0 {
@@ -405,6 +406,7 @@ pub extern "C" fn rt_semaphore_new(capacity: usize) -> *mut RtSemaphore {
 /// # Safety
 /// `sem` must be a valid live pointer returned by `rt_semaphore_new`.
 // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_semaphore_acquire(sem: *mut RtSemaphore) -> u8 {
     // SAFETY: Caller holds a semaphore claim for the duration of this call.
@@ -429,6 +431,7 @@ pub unsafe extern "C" fn rt_semaphore_acquire(sem: *mut RtSemaphore) -> u8 {
 /// # Safety
 /// `sem` must be a valid live pointer returned by `rt_semaphore_new`.
 // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_semaphore_acquire_within(sem: *mut RtSemaphore, limit_ms: i64) -> u8 {
     // SAFETY: Caller holds a semaphore claim for the duration of this call.

@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use finch_abi::ObjHeader;
 
-use crate::batteries::input::buffer_export;
+use crate::batteries::input::{NewBytes, buffer_export};
 use crate::collections::array::alloc_u8_array;
 
 use super::IoError;
@@ -242,8 +242,9 @@ fn finish(
 }
 
 buffer_export! {
+    #[builtin("dns", Suspend)]
     fn rt_dns_lookup(name: text, timeout: i64)
-    out(kind: i64, detail: i64, data: *mut ObjHeader) -> () => lookup_abi, Default::default();
+        out(kind: i64, detail: i64, data: NewBytes) -> () => lookup_abi, Default::default();
 }
 
 fn lookup_abi(

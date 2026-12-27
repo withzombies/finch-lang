@@ -11,6 +11,7 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 finch-abi.workspace = true
+finch-exports.workspace = true
 finch-text.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["net", "process"] }

@@ -1491,6 +1491,9 @@ fn worker_thread_main(
 /// Boots the Finch M:N runtime, validates `--finch-par-map-default=N` startup flags
 /// before entering `entry`, runs `entry` as the root green thread, and returns its exit code.
 ///
+/// The C name carries the version of the ABI, so the linker rejects a program
+/// that was compiled for another one.
+///
 /// # Safety
 /// - `argc` / `argv` must satisfy `parse_c_argv` preconditions.
 /// - `entry`, if `Some`, must be a valid `extern "C" fn() -> i32` function pointer that
@@ -1600,6 +1603,7 @@ pub unsafe extern "C" fn rt_runtime_main(
 /// # Safety
 /// `_task` may be null or a valid task pointer; the active task is resolved from worker TLS.
 // KANI: proof_worker_c_abi_entry_and_poll_guards
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
     use crate::sched::requests::Requests;
@@ -1653,6 +1657,7 @@ fn yield_and_check() -> bool {
 /// # Safety
 /// `_task` may be null or a valid task pointer.
 // KANI: proof_worker_c_abi_entry_and_poll_guards
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_yield_now(_task: *mut c_void) -> u8 {
     poll_call_status(yield_and_check())
@@ -1665,6 +1670,7 @@ pub unsafe extern "C" fn rt_yield_now(_task: *mut c_void) -> u8 {
 /// # Safety
 /// `_task` may be null or a valid task pointer.
 // KANI: proof_worker_c_abi_entry_and_poll_guards
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_sleep_ms(_task: *mut c_void, millis: i64) -> u8 {
     let dur = millis_to_sleep_duration(millis);
@@ -1688,12 +1694,14 @@ pub unsafe extern "C" fn rt_scoped_mask_set(_task: *mut c_void, masked: u8) -> u
 /// The mask counts, so pairs nest with each other and with cleanups, and the
 /// caller has no earlier state to hand back. A `scoped` or a lock that ends
 /// inside leaves the delay in place. Returns whether there was a mask before.
+#[builtin("io", "tls", Cleanup)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_keep_begin() -> i64 {
     i64::from(mask_cancellation(true))
 }
 
 /// End the innermost delay. A cancellation that waited acts at the next check.
+#[builtin("io", "tls", Cleanup)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_keep_end() -> i64 {
     i64::from(mask_cancellation(false))
@@ -1732,6 +1740,7 @@ pub extern "C" fn rt_key_callback_set(begins: u8) {
 /// A call reported a cancellation to code that holds it back. Stop with the
 /// line of that code instead of an illegal instruction.
 #[cold]
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_held_cancel() {
     crate::trap::held_cancel()

@@ -15,6 +15,7 @@ use super::header::{rt_make_shared, rt_rc_dec};
 /// `slot` starts null, only this function writes to it, and it lasts as long
 /// as the program. The caller passes one claim on `made`. Only this task can
 /// reach the objects in it, apart from other constants.
+#[runtime(takes(1))]
 #[unsafe(no_mangle)]
 // KANI: proof_constant_publication
 pub unsafe extern "C" fn rt_constant_keep(slot: *const AtomicPtr<ObjHeader>, made: *mut ObjHeader) {

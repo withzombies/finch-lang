@@ -296,6 +296,7 @@ where
 /// `arg` must be valid for that thread and stay fixed through the join.
 /// The thunk may not retain them or re-enter the suspended Finch task.
 // KANI: proof_ffi_joined_record
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_ffi_call_joined(thunk: Option<NativeThunkFn>, arg: *mut c_void) -> i32 {
     let Some(thunk) = thunk else {

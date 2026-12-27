@@ -8,7 +8,7 @@ use finch_abi::ObjHeader;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::input::buffer_export;
+use super::input::{Flag, NewBytes, NewText, buffer_export};
 use super::wire::alloc_u8_array;
 use crate::collections::string::string_from_str;
 
@@ -185,14 +185,38 @@ fn basic(index: i64) -> i64 {
     nearest(r.into(), g.into(), b.into(), 0)
 }
 
-buffer_export! { fn rt_term_detect(stderr: u8) -> i64 => detect; }
-buffer_export! { fn rt_term_write(text: text, stderr: u8) -> u8 => write_record; }
-buffer_export! { fn rt_term_escape(text: text) -> Handle => escape_literal; }
-buffer_export! { fn rt_term_boundaries(text: text) -> Handle => boundaries; }
-buffer_export! { fn rt_term_columns(text: text, wide: u8) -> i64 => columns; }
-buffer_export! { fn rt_term_prefix(text: text, cells: i64, wide: u8) -> i64 => prefix; }
-buffer_export! { fn rt_term_nearest(r: i64, g: i64, b: i64, indexed: u8) -> i64 => nearest; }
-buffer_export! { fn rt_term_basic(index: i64) -> i64 => basic; }
+buffer_export! {
+    #[builtin("term", Blocking)]
+    fn rt_term_detect(stderr: flag) -> i64 => detect;
+}
+buffer_export! {
+    #[builtin("http", "term", Blocking)]
+    fn rt_term_write(text: text, stderr: flag) -> Flag => write_record;
+}
+buffer_export! {
+    #[builtin("term", "strings", Allocate)]
+    fn rt_term_escape(text: text) -> NewText => escape_literal;
+}
+buffer_export! {
+    #[builtin("term", Allocate)]
+    fn rt_term_boundaries(text: text) -> NewBytes => boundaries;
+}
+buffer_export! {
+    #[builtin("term", Allocate)]
+    fn rt_term_columns(text: text, wide: flag) -> i64 => columns;
+}
+buffer_export! {
+    #[builtin("term", Allocate)]
+    fn rt_term_prefix(text: text, cells: i64, wide: flag) -> i64 => prefix;
+}
+buffer_export! {
+    #[builtin("term", Pure)]
+    fn rt_term_nearest(r: i64, g: i64, b: i64, indexed: flag) -> i64 => nearest;
+}
+buffer_export! {
+    #[builtin("term", Pure)]
+    fn rt_term_basic(index: i64) -> i64 => basic;
+}
 
 #[cfg(test)]
 mod tests {

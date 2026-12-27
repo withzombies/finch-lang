@@ -142,6 +142,7 @@ pub(crate) fn finish_outcome(
 // SAFETY: Generated calls use the declared signatures and the same layout
 // for creation, invocation, abandonment and result cleanup.
 // KANI: proof_par_result_ownership
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_par_spawn_owned(
     scope: *mut RtScope,
@@ -206,6 +207,7 @@ pub unsafe extern "C" fn rt_par_inline_owned(
 /// output must be exclusively writable for one machine word.
 // SAFETY: The scope owns each stable slot through its last permitted read.
 // KANI: proof_par_result_ownership
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_par_join_owned(task: *const RtOwnedParTask, out: *mut usize) -> u8 {
     // SAFETY: The parent cannot end its scope until this call returns.

@@ -136,6 +136,7 @@ pub(crate) unsafe fn static_site(site: *const u8, len: usize) -> &'static str {
 /// the matching exit. site is null or points to site_len static bytes.
 // SAFETY: The method activation retains its receiver and the site is static.
 // KANI: proof_actor_static_site_and_mailbox
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_actor_enter(
     actor: *mut ObjHeader,

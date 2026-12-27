@@ -11,7 +11,7 @@
     clippy::unreachable
 )]
 
-use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::input::{Input, NewBytes, buffer_export};
 use finch_abi::ObjHeader;
 
 use crate::batteries_sys::wire_sys::{
@@ -420,7 +420,8 @@ mod wait;
 buffer_export! {
     /// Runs a single command or native multi-stage pipeline with optional timeout,
     /// stdin payload, and stdout/stderr capture or merging.
-    fn rt_process_run(spec_wire: input) -> *mut ObjHeader => process_run;
+    #[builtin("process", Wait)]
+    fn rt_process_run(spec_wire: raw_bytes) -> NewBytes => process_run;
 }
 
 fn process_run(spec_wire: Input<'_>) -> *mut ObjHeader {
@@ -441,7 +442,8 @@ fn process_run(spec_wire: Input<'_>) -> *mut ObjHeader {
 
 buffer_export! {
     /// Spawns an interactive child with bounded unread output.
-    fn rt_process_spawn(spec_wire: input) -> *mut ObjHeader => process_spawn;
+    #[builtin("process", Blocking)]
+    fn rt_process_spawn(spec_wire: raw_bytes) -> NewBytes => process_spawn;
 }
 
 fn process_spawn(spec_wire: Input<'_>) -> *mut ObjHeader {
@@ -462,7 +464,8 @@ fn process_spawn(spec_wire: Input<'_>) -> *mut ObjHeader {
 
 buffer_export! {
     /// Spawns an output stream with bounded per-pipe queues.
-    fn rt_process_stream(spec_wire: input) -> *mut ObjHeader => process_stream;
+    #[builtin("process", Blocking)]
+    fn rt_process_stream(spec_wire: raw_bytes) -> NewBytes => process_stream;
 }
 
 fn process_stream(spec_wire: Input<'_>) -> *mut ObjHeader {
@@ -482,14 +485,16 @@ fn process_stream(spec_wire: Input<'_>) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_next_chunk(id: i64) -> *mut ObjHeader => process_next_chunk;
+    #[builtin("process", Wait)]
+    fn rt_process_next_chunk(id: i64) -> NewBytes => process_next_chunk;
 }
 fn process_next_chunk(id: i64) -> *mut ObjHeader {
     encode(os_impl::next_chunk(id))
 }
 
 buffer_export! {
-    fn rt_process_finish_child(id: i64) -> *mut ObjHeader => process_finish_child;
+    #[builtin("process", Release)]
+    fn rt_process_finish_child(id: i64) -> NewBytes => process_finish_child;
 }
 fn process_finish_child(id: i64) -> *mut ObjHeader {
     response(|| os_impl::finish_child(id))
@@ -544,7 +549,8 @@ fn encode(result: WireResult) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_write_stdin(id: i64, data: bytes) -> *mut ObjHeader => write_stdin;
+    #[builtin("process", Wait)]
+    fn rt_process_write_stdin(id: i64, data: bytes) -> NewBytes => write_stdin;
 }
 
 fn write_stdin(id: i64, data: &[u8]) -> *mut ObjHeader {
@@ -552,7 +558,8 @@ fn write_stdin(id: i64, data: &[u8]) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_close_stdin(id: i64) -> *mut ObjHeader => close_stdin;
+    #[builtin("process", Release)]
+    fn rt_process_close_stdin(id: i64) -> NewBytes => close_stdin;
 }
 
 fn close_stdin(id: i64) -> *mut ObjHeader {
@@ -560,7 +567,8 @@ fn close_stdin(id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_read_stdout(id: i64, limit: i64) -> *mut ObjHeader => read_stdout;
+    #[builtin("process", Wait)]
+    fn rt_process_read_stdout(id: i64, limit: i64) -> NewBytes => read_stdout;
 }
 
 fn read_stdout(id: i64, limit: i64) -> *mut ObjHeader {
@@ -568,7 +576,8 @@ fn read_stdout(id: i64, limit: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_read_stdout_line(id: i64) -> *mut ObjHeader => read_stdout_line;
+    #[builtin("process", Wait)]
+    fn rt_process_read_stdout_line(id: i64) -> NewBytes => read_stdout_line;
 }
 
 fn read_stdout_line(id: i64) -> *mut ObjHeader {
@@ -576,7 +585,8 @@ fn read_stdout_line(id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_read_stderr(id: i64, limit: i64) -> *mut ObjHeader => read_stderr;
+    #[builtin("process", Wait)]
+    fn rt_process_read_stderr(id: i64, limit: i64) -> NewBytes => read_stderr;
 }
 
 fn read_stderr(id: i64, limit: i64) -> *mut ObjHeader {
@@ -584,7 +594,8 @@ fn read_stderr(id: i64, limit: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_read_stderr_line(id: i64) -> *mut ObjHeader => read_stderr_line;
+    #[builtin("process", Wait)]
+    fn rt_process_read_stderr_line(id: i64) -> NewBytes => read_stderr_line;
 }
 
 fn read_stderr_line(id: i64) -> *mut ObjHeader {
@@ -592,7 +603,8 @@ fn read_stderr_line(id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_try_wait(id: i64) -> *mut ObjHeader => try_wait;
+    #[builtin("process", Blocking)]
+    fn rt_process_try_wait(id: i64) -> NewBytes => try_wait;
 }
 
 fn try_wait(id: i64) -> *mut ObjHeader {
@@ -600,7 +612,8 @@ fn try_wait(id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_wait(id: i64) -> *mut ObjHeader => wait;
+    #[builtin("process", Wait)]
+    fn rt_process_wait(id: i64) -> NewBytes => wait;
 }
 
 fn wait(id: i64) -> *mut ObjHeader {
@@ -608,7 +621,8 @@ fn wait(id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_wait_timeout(id: i64, timeout_ms: i64) -> *mut ObjHeader => wait_timeout;
+    #[builtin("process", Wait)]
+    fn rt_process_wait_timeout(id: i64, timeout_ms: i64) -> NewBytes => wait_timeout;
 }
 
 fn wait_timeout(id: i64, timeout_ms: i64) -> *mut ObjHeader {
@@ -616,7 +630,8 @@ fn wait_timeout(id: i64, timeout_ms: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_request_terminate(id: i64) -> *mut ObjHeader => request_terminate;
+    #[builtin("process", Blocking)]
+    fn rt_process_request_terminate(id: i64) -> NewBytes => request_terminate;
 }
 
 fn request_terminate(id: i64) -> *mut ObjHeader {
@@ -624,7 +639,8 @@ fn request_terminate(id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_kill(id: i64) -> *mut ObjHeader => kill;
+    #[builtin("process", Blocking)]
+    fn rt_process_kill(id: i64) -> NewBytes => kill;
 }
 
 fn kill(id: i64) -> *mut ObjHeader {
@@ -632,7 +648,8 @@ fn kill(id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_host_info() -> *mut ObjHeader => host_info;
+    #[builtin("process", Blocking)]
+    fn rt_process_host_info() -> NewBytes => host_info;
 }
 
 fn host_info() -> *mut ObjHeader {
@@ -640,7 +657,8 @@ fn host_info() -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_env_var(key: input) -> *mut ObjHeader => env_var;
+    #[builtin("process", Blocking)]
+    fn rt_process_env_var(key: raw_text) -> NewBytes => env_var;
 }
 
 fn env_var(key: Input<'_>) -> *mut ObjHeader {
@@ -648,7 +666,8 @@ fn env_var(key: Input<'_>) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_env_map() -> *mut ObjHeader => env_map;
+    #[builtin("process", Blocking)]
+    fn rt_process_env_map() -> NewBytes => env_map;
 }
 
 fn env_map() -> *mut ObjHeader {
@@ -656,7 +675,8 @@ fn env_map() -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_args() -> *mut ObjHeader => args;
+    #[builtin("process", Blocking)]
+    fn rt_process_args() -> NewBytes => args;
 }
 
 fn args() -> *mut ObjHeader {
@@ -664,13 +684,15 @@ fn args() -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_process_which(key: input) -> *mut ObjHeader => which;
+    #[builtin("process", Blocking)]
+    fn rt_process_which(key: raw_text) -> NewBytes => which;
 }
 
 fn which(key: Input<'_>) -> *mut ObjHeader {
     response(|| os_impl::which(key))
 }
 
+#[builtin("process", Cleanup)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_process_dispose_child(id: i64) -> i64 {
     os_impl::dispose_child(id);

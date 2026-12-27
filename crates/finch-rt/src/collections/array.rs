@@ -854,6 +854,7 @@ pub(crate) unsafe fn array_get_with_meta(
 /// - `buf` must be null or a valid, live CoW `Array` `BufferHeader`.
 /// - `out_elem` must be a valid writable buffer of at least `elem_size` bytes
 ///   aligned to `elem_align`.
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 // KANI: proof_array_owned_edges
 pub unsafe extern "C" fn rt_array_get(buf: *const BufferHeader, index: usize, out_elem: *mut u8) {

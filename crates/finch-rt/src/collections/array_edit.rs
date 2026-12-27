@@ -28,6 +28,7 @@ use crate::arc::header::{
 /// # Safety
 /// - `buf` must be a live owned `Array` handle (1 claim transferred to this call).
 /// - `elem_ptr` must point to a valid readable element of the array's element type.
+#[runtime(takes(0), names_caller)]
 #[unsafe(no_mangle)]
 // KANI: proof_array_set_snapshot
 pub unsafe extern "C" fn rt_array_set(
@@ -115,6 +116,7 @@ unsafe fn copy_with(
 /// - `elem_ptr` must point to a valid readable element of the array's type,
 ///   which may be in `buf`.
 /// - `ops` must be a valid non-null pointer to [`ElemOps`] matching `buf`.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_array_push_second
 pub unsafe extern "C" fn rt_array_push(
@@ -158,6 +160,7 @@ pub unsafe extern "C" fn rt_array_push(
 /// - `buf` must be null or a live owned `Array` handle (1 claim transferred).
 /// - `more` must be null or a live `Array` of the same element type with a
 ///   claim of its own during the call. It may be the same array as `buf`.
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_array_append_all
 pub unsafe extern "C" fn rt_array_append_all(
@@ -325,6 +328,7 @@ pub(crate) fn insertion_index(index: isize, len: usize) -> usize {
 ///
 /// # Safety
 /// The same requirements as [`rt_array_push`].
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_array_insert_order
 pub unsafe extern "C" fn rt_array_insert(
@@ -398,6 +402,7 @@ pub unsafe extern "C" fn rt_array_pop(
 ///
 /// # Safety
 /// `buf` must be null or a live owned `Array` handle (1 claim transferred).
+#[runtime(takes(0))]
 #[unsafe(no_mangle)]
 // KANI: proof_array_remove_claims
 pub unsafe extern "C" fn rt_array_remove(

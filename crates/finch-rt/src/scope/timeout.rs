@@ -262,6 +262,7 @@ pub(crate) const fn should_release_uninvoked_env(ran: bool, env_ptr: *mut u8) ->
 /// - `out_expired` must point to a writable `u8`.
 /// - Caller transfers one strong reference to `env_ptr` (or passes null).
 // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
+#[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_timeout_call_three_exit(
     duration_ms: i64,

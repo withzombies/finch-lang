@@ -767,9 +767,9 @@ mod tests {
         );
         write(
             "Cargo.lock",
-            "version = 4\n\n[[package]]\nname = \"finch-abi\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"finch-rt\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"finch-text\"\nversion = \"0.1.0\"\n",
+            "version = 4\n\n[[package]]\nname = \"finch-abi\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"finch-exports\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"finch-rt\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"finch-text\"\nversion = \"0.1.0\"\n",
         );
-        for name in ["finch-abi", "finch-text"] {
+        for name in ["finch-abi", "finch-exports", "finch-text"] {
             write(&format!("crates/{name}/Cargo.toml"), &package(name, ""));
             write(&format!("crates/{name}/src/lib.rs"), "");
         }

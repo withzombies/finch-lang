@@ -5,6 +5,28 @@
 //! A handler that hands work off to the OS takes an owned copy first.
 
 pub(crate) use crate::ffi::Input;
+use finch_abi::ObjHeader;
+
+// What a native function receives and returns, in the words of the compiler.
+// C sees an integer or a pointer. The generator of the compiler's table reads
+// these names, so a native function has to use them for every such value.
+
+/// A `Bool`, 0 or 1.
+pub type Flag = u8;
+/// 1 if the values that follow are there. A function that returns it has an
+/// optional result in its output slots. As an argument or as the first slot
+/// it makes an optional of what follows it.
+pub type Present = u8;
+/// 0 if the output slots hold the result, or else the code of the failure.
+pub type Failed = u8;
+/// An owned `String` for the caller.
+pub type NewText = *mut ObjHeader;
+/// An owned `[UInt8]` for the caller.
+pub type NewBytes = *mut ObjHeader;
+/// An owned `[UInt16]` for the caller.
+pub type NewUtf16Units = *mut ObjHeader;
+/// A `[UInt8]` of the caller that the function may change if it has one owner.
+pub type ExclusiveBytes = *mut ObjHeader;
 
 /// Initialize one caller-provided C output before validation. A null slot
 /// causes the entire operation to stop before allocating any result.
@@ -30,13 +52,21 @@ pub(crate) unsafe fn prepare_slot<T: Copy + Default>(slot: &mut *mut T) -> Optio
 
 // A single raw boundary for the read-only buffer ABIs. Only argument identifiers
 // enter the unsafe expression. The handler call is always checked as safe Rust.
-// bytes and text are borrowed views. input lets a handler validate scalars or
-// select a branch before decoding or copying a potentially large argument.
+// The kind of an argument says its type in Finch and what the handler gets:
+//
+//   String    text: &str or an error    text_bytes: &[u8]    raw_text: Input
+//   [UInt8]   bytes: &[u8]    bytes_text: &str or an error   raw_bytes: Input
+//   [UInt16]  units16    [UInt32]  units32    [UnicodeScalar]  scalars
+//   Bool      flag       an optional of the next argument  present
+//
+// An Input lets a handler validate scalars or select a branch before decoding
+// or copying a potentially large argument. A semicolon between output slots
+// starts the next tuple of a result made of tuples.
 // Mark a synchronous, stack-heavy handler with `, worker`. Do not use this
 // for any handler that can suspend, call Finch, or invoke user callbacks.
 macro_rules! buffer_export {
     ($(#[$doc:meta])* fn $export:ident($($name:ident: $kind:ident),+ $(,)?)
-        out($($out:ident: $out_ty:ty),+ $(,)?) -> $ret:ty => $handler:path, $missing:expr;) => {
+        out($($($out:ident: $out_ty:ty),+);+) -> $ret:ty => $handler:path, $missing:expr;) => {
         $(#[$doc])*
         ///
         /// # Safety
@@ -49,16 +79,16 @@ macro_rules! buffer_export {
         // KANI: proof_battery_output_adapter
         pub unsafe extern "C" fn $export(
             $($name: $crate::batteries::input::buffer_export!(@raw $kind),)+
-            $(mut $out: *mut $out_ty),+
+            $($(mut $out: *mut $out_ty),+),+
         ) -> $ret {
             // Do this for every slot before checking any of them.
-            $(
+            $($(
                 // SAFETY: The caller guarantees a disjoint writable slot or null.
                 // KANI: proof_battery_output_adapter
                 let $out = unsafe { $crate::batteries::input::prepare_slot(&mut $out) };
-            )+
-            let ($(Some($out),)+) = ($($out,)+) else { return $missing; };
-            $handler($($crate::batteries::input::buffer_export!(@get $kind $name),)+ $($out),+)
+            )+)+
+            let ($($(Some($out),)+)+) = ($($($out,)+)+) else { return $missing; };
+            $handler($($crate::batteries::input::buffer_export!(@get $kind $name),)+ $($($out),+),+)
         }
     };
     ($(#[$doc:meta])* fn $export:ident($($name:ident: $kind:ident),* $(,)?) -> $ret:ty => $handler:path $(, $stack:ident)?;) => {
@@ -86,6 +116,8 @@ macro_rules! buffer_export {
     (@raw u64) => { u64 };
     (@raw i64) => { i64 };
     (@raw f64) => { f64 };
+    (@raw flag) => { $crate::batteries::input::Flag };
+    (@raw present) => { $crate::batteries::input::Present };
     (@raw $kind:ident) => { *const finch_abi::ObjHeader };
     (@get udp $arg:ident) => {{
         // SAFETY: The caller holds a live socket claim through this call.
@@ -99,8 +131,14 @@ macro_rules! buffer_export {
     (@get u64 $arg:ident) => { $arg };
     (@get i64 $arg:ident) => { $arg };
     (@get f64 $arg:ident) => { $arg };
+    (@get flag $arg:ident) => { $arg };
+    (@get present $arg:ident) => { $arg };
     (@get bytes $arg:ident) => { $crate::batteries::input::buffer_export!(@get input $arg).bytes() };
     (@get text $arg:ident) => { $crate::batteries::input::buffer_export!(@get input $arg).text() };
+    (@get text_bytes $arg:ident) => { $crate::batteries::input::buffer_export!(@get bytes $arg) };
+    (@get bytes_text $arg:ident) => { $crate::batteries::input::buffer_export!(@get text $arg) };
+    (@get raw_text $arg:ident) => { $crate::batteries::input::buffer_export!(@get input $arg) };
+    (@get raw_bytes $arg:ident) => { $crate::batteries::input::buffer_export!(@get input $arg) };
     (@get units16 $arg:ident) => {{
         // SAFETY: The declaration requires an immutable array of UInt16.
         // KANI: proof_unicode_units_adapter
@@ -112,6 +150,7 @@ macro_rules! buffer_export {
         // KANI: proof_unicode_units_adapter
         unsafe { $crate::collections::array::array_bytes(&$arg, 4) }
     }};
+    (@get scalars $arg:ident) => { $crate::batteries::input::buffer_export!(@get units32 $arg) };
     (@get input $arg:ident) => {{
         // SAFETY: The exported function's caller owns the immutable input for this
         // call. Borrowing the stack slot keeps the view within this function.

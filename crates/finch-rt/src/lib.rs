@@ -4,6 +4,10 @@
 
 #![cfg_attr(finch_sanitize = "address", feature(sanitize))]
 
+// The attributes of exported functions, `runtime` and `builtin`.
+#[macro_use]
+extern crate finch_exports;
+
 pub mod arc;
 pub mod batteries;
 pub mod batteries_sys;

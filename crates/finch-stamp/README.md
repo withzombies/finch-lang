@@ -8,8 +8,8 @@ both call it. The archive exports the stamp as a symbol name, and the
 a different one.
 
 The stamp covers `src/`, `Cargo.toml` and `build.rs` of `finch-rt`,
-`finch-abi` and `finch-text`, and the workspace's `Cargo.toml` and
-`Cargo.lock`. It uses relative paths and file contents, so two copies of
+`finch-abi`, `finch-exports` and `finch-text`, and the workspace's
+`Cargo.toml` and `Cargo.lock`. It uses relative paths and file contents, so two copies of
 the same tree agree. When the runtime starts to depend on another crate of
 this workspace, a test here fails until you add it to `CRATES`.
 

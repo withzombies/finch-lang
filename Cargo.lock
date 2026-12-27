@@ -662,6 +662,14 @@ name = "finch-diagnostics"
 version = "0.1.0"
 
 [[package]]
+name = "finch-exports"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "finch-fmt"
 version = "0.1.0"
 dependencies = [
@@ -765,6 +773,7 @@ dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
  "finch-abi",
+ "finch-exports",
  "finch-rt",
  "finch-runtime",
  "finch-stamp",
