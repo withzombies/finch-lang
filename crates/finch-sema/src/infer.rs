@@ -20,17 +20,14 @@ use crate::exhaustiveness::check_irrefutable_pattern;
 use crate::hints::{self, WithHint};
 use crate::hir::{
     CallNames, CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClosureCapture,
-    HirCondition, HirEnumCase, HirExpr, HirExprKind, HirFunction, HirGenericParam, HirLocal,
-    HirParam, HirPatLiteral, HirPattern, HirPatternKind, HirStmt, HirStmtKind, HirWherePredicate,
-    NumericConversion, bind_generics,
+    HirCondition, HirExpr, HirExprKind, HirFunction, HirGenericParam, HirLocal, HirParam,
+    HirPatLiteral, HirPattern, HirPatternKind, HirStmt, HirStmtKind, HirWherePredicate,
+    bind_generics,
 };
 use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,
 };
-use crate::resolve::{
-    LabelForm, LabelSlot, emit_label_form_mismatch, emit_label_mismatch, match_arguments,
-    match_call_arguments, resolve_selector_in_list,
-};
+use crate::resolve::{emit_label_mismatch, match_call_arguments, resolve_selector_in_list};
 use crate::traits::{
     TraitMethod, builtin_iterable_item, check_existential_object_safety, find_conformance,
     lookup_trait_method_on_ty, satisfies_trait,
@@ -49,8 +46,10 @@ mod closures;
 mod conditions;
 mod constants;
 mod constructors;
+mod enum_cases;
 mod expr;
 mod function_values;
+mod handles;
 mod making;
 mod members;
 mod methods;

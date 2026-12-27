@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 use finch_syntax::ast::{self, Block, Expr, FuncDecl, InitDecl, ModuleLetDecl, Param};
 
 use super::type_resolve::{

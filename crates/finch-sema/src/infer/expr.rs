@@ -6,9 +6,10 @@ use finch_diagnostics::{Diagnostic, Span, codes};
 use finch_syntax::ast::{Expr, ExprKind, StringPart, UnaryOp};
 use finch_syntax::lexer::float_literal_value;
 
-use super::{FnChecker, constructors, ignore_block, ignore_value, needs_context, results, *};
+use super::enum_cases::CaseForm;
+use super::{FnChecker, ignore_block, ignore_value, needs_context, results};
 use crate::exhaustiveness::check_match_exhaustiveness;
-use crate::hints;
+use crate::hints::{self, WithHint};
 use crate::hir::{HirExpr, HirExprKind, HirMatchArm, HirStringPart};
 use crate::ids::WellKnown;
 use crate::language_forms::Form;
@@ -348,8 +349,7 @@ impl FnChecker<'_> {
             }
             ExprKind::ImplicitMember(member) => {
                 // Contextual unit enum case (e.g. `.none`, `.absent`, `.nfc`, `.granted`)!
-                let found =
-                    self.contextual_case(expected, member, span, constructors::CaseForm::Unit);
+                let found = self.contextual_case(expected, member, span, CaseForm::Unit);
                 let (Ok((enum_def, tag, _)), Some(exp)) = (found, expected) else {
                     return HirExpr::error(span);
                 };
