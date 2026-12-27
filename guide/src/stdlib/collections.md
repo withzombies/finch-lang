@@ -259,6 +259,36 @@ func main() {
 }
 ```
 
+### Traits of a Collection
+
+Every collection implements the traits behind its brackets and literals, so a
+function can take any of them, and [your own type can replace a native
+one](../traits-and-generics.md#brackets-and-literals).
+
+| Trait | Implemented by | Asks for | Gives |
+| --- | --- | --- | --- |
+| `Lookup` | `[K: V]` | `get(_:)` | `x[key]`, `containsKey(_:)`, `get(_:default:)` |
+| `Keyed: Lookup` | `[K: V]` | `updating(_:_:)`, `removing(_:)` | `x[key] = v`, `inserting(_:forKey:)`, `merging` |
+| `Indexed: Container` | `[T]` | `item(at:)`, `updating(at:_:)` | `x[i]`, `x[i] = v`, `replacing(at:with:)`, `get(_:)`, `first`, `last` |
+| `ListLiteral` | `[T]`, `Set<T>` | `static func from(items:)` | `[a, b]` |
+| `KeyedLiteral` | `[K: V]` | `static func from(entries:)` | `[a: b]` |
+
+```finch
+import collections
+
+/// Adds a visit, whatever keeps the counts.
+func visiting<C: Keyed>(_ counts: C, _ key: C.Key) -> C where C.Value == Int {
+    var counts = counts
+    counts[key] = (counts[key] ?? 0) + 1
+    return counts
+}
+
+func main() {
+    let once = visiting(["wren": 1], "finch")
+    precondition(visiting(once, "wren") == ["wren": 2, "finch": 1])
+}
+```
+
 ### Collection Algorithms
 
 | Function | Signature | Description |

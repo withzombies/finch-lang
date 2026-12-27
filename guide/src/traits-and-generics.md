@@ -1068,8 +1068,8 @@ The rules are few and the compiler checks each one:
   closure is not followed.
 - **The package of the type writes the `impl`,** by the [coherence
   rule](#coherence-one-field-wrappers-and-typealias) for every standard trait.
-- No other operator can be given to a type: not `<<`, `&`, `|`, a subscript
-  or a call.
+- No other operator can be given to a type: not `<<`, `&`, `|` or a call.
+  [Brackets](#brackets-and-literals) have traits of their own.
 
 **Reject** a sign that the bounds do not name. The error `E0356` is at the
 operator and says what to add:
@@ -1130,6 +1130,142 @@ plainest cases as
 method that never reads its other side, that always stops the program, or
 that joins a collection or a text of both sides in a type with more signs
 than `+`. Give such an operation a name.
+
+## Brackets and literals
+
+A type of your own can stand where a dictionary, a set or an array stands
+now, and only the type changes. `x[key]`, `x[index]`, an assignment to them
+and a literal each call one method of a trait from the module `collections`:
+
+| You write | Trait | Method |
+| --- | --- | --- |
+| `x[key]`, an optional | `Lookup` | `get(_:)` |
+| `x[key] = v` | `Keyed: Lookup` | `updating(_:_:)` |
+| `x[index]` | `Indexed: Container` | `item(at:)` |
+| `x[index] = v` | `Indexed: Container` | `updating(at:_:)` |
+| `[a, b]` | `ListLiteral` | `static func from(items:)` |
+| `[a: b]` | `KeyedLiteral` | `static func from(entries:)` |
+
+The rest comes with the trait. `Lookup` also gives `containsKey(_:)` and
+`get(_:default:)`, `Keyed` gives `inserting(_:forKey:)` and `merging`, and
+`Indexed` gives `replacing(at:with:)`, `get(_:)`, `first` and `last`.
+
+This dictionary keeps the order of its keys and has a value for keys that
+are missing:
+
+```finch
+import collections
+
+struct OrderedDefaults<K: Hashable, V> {
+    let fallback: V? = nil
+    let order: [K] = []
+    let map: [K: V] = [:]
+}
+
+impl<K: Hashable, V> Keyed for OrderedDefaults<K, V> {
+    func get(_ key: K) -> V? {
+        if let found = self.map[key] { .some(found) } else { self.fallback }
+    }
+    func updating(_ key: K, _ change: (V?) -> V) -> OrderedDefaults<K, V> {
+        let order = if self.map.containsKey(key) { self.order } else { self.order.appending(key) }
+        let fallback = self.fallback
+        var map = self.map
+        map[key] = change(if let old = map[key] { .some(old) } else { fallback })
+        return self.copy(order: order, map: map)
+    }
+    func removing(_ key: K) -> OrderedDefaults<K, V> {
+        self.copy(order: self.order.filter { k in k != key }, map: self.map.removing(key))
+    }
+}
+
+impl<K: Hashable, V> KeyedLiteral for OrderedDefaults<K, V> {
+    static func from(entries: [(K, V)]) -> OrderedDefaults<K, V> {
+        var all = OrderedDefaults<K, V>()
+        for (key, value) in entries { all[key] = value }
+        return all
+    }
+}
+
+func main() {
+    var rooms: OrderedDefaults<String, [Int]> = ["hall": [1]]
+    rooms["attic"] = [5]
+    rooms["hall"] = (rooms["hall"] ?? []) + [2]
+    print(f"{rooms["hall"]!r} {rooms.order!r}")   // some([1, 2]) ["hall", "attic"]
+}
+```
+
+`x[key] = v` stands for `x = x.updating(key) { _ in v }`. If the right side
+reads the entry, `updating` hands the old value to it, so
+`rooms["hall"] = (rooms["hall"] ?? []) + [2]` does not copy the list. Two
+rules for `updating` keep it that way:
+
+- Call `change` once, on the entry in the collection that holds it, as in
+  `map[key] = change(map[key])`. A copy of the old value elsewhere is a second
+  owner, and [the list is copied](strings-and-collections.md#what-still-copies).
+- Pass `change` what `get` returns for the key, also for a missing one.
+  Whether the compiler reads the entry with `get` or gets it from `updating`
+  depends on the right side of the assignment.
+
+The program sees the order of a native collection. The key is evaluated
+first and once, then the right side from left to right. If something can
+leave the statement after the read, as in `x[k] = check(x[k])?`, the old
+value has to survive, so it is read with `get` and copied if it changes.
+Brackets nest: in `grid[1][0] += 1` the inner update is the change of the outer
+one. `x.get(k)` and `x.get(k, default: d)` count as reads of the entry too.
+
+A literal takes a library type only where the program writes one: for a
+variable, a parameter, a field or a result. `let list = [1, 2]` is an array.
+Nothing is converted, so a variable that holds an array does not become your
+type. The default of a struct field or a parameter is
+[a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold) and cannot
+call `from`. Build an empty value there, such as `OrderedDefaults()`.
+
+The rules that the compiler checks:
+
+- **Brackets have one meaning.** A type has `Lookup` or `Indexed`, never both
+  (`E0282`).
+- **An assignment needs a value type.** A class can have `Lookup`. It cannot
+  have `Keyed` or `Indexed` (`E0280`), because `x[k] = v` gives `x` another
+  value, and others that hold the object would not see it.
+- **`x[key]` is optional,** so `x[key] += 1` needs a default, as for a
+  dictionary (`E0331`). `x[index] += 1` works.
+- **Only the traits of `collections` count,** not others with the same name.
+
+**Reject** brackets on a type without the trait. The error `E0342` is at the
+subscript and names the traits:
+
+```finch,compile_fail
+struct Shelf { let books: [String] }
+func main() { print(Shelf(books: ["Emma"])[0]) } // `Shelf` does not support subscript indexing
+```
+
+**Reject** an assignment to a type that is only read. The error `E0342` is at
+the subscript:
+
+```finch,compile_fail
+import collections
+
+struct Codes { let map: [String: Int] = ["fi": 358] }
+impl Lookup for Codes { func get(_ key: String) -> Int? { self.map[key] } }
+func main() {
+    var codes = Codes()
+    codes["se"] = 46 // `Keyed` adds `updating(_:_:)` and `removing(_:)`
+    print(codes["se"] ?? 0)
+}
+```
+
+**Reject** a literal with a wrong item. The error `E0371` is at the item:
+
+```finch,compile_fail
+import collections
+
+struct Trail { let stops: [String] }
+impl ListLiteral for Trail { static func from(items: [String]) -> Trail { Trail(stops: items) } }
+func main() {
+    let trail: Trail = ["lake", 3] // expected `String`, found `Int`
+    print(trail.stops.count)
+}
+```
 
 ## Compiler-synthesized conformances
 

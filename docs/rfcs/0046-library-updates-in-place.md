@@ -372,7 +372,7 @@ Each step can land alone. The smallest useful one comes first.
 3. *Done.* **Step B for local variables,** with their elements and entries. It adds items with `drop`, and makes `updating` in plain Finch possible. Needs question 154. Step 3 also covers a value under a lock.
 4. *Done.* **The lint and `testing.expectInPlace`.** After this the promise goes into the guide, and the list of exceptions under *Strings and collections* gets shorter.
 5. **Step B for fields of objects,** with quiet functions. Needs questions 155 and 158. The guide has a workaround until then: read the value, store an empty one, change it, store it.
-6. **Step C,** together with `Keyed` and `Indexed` of RFC 0044. Then `Deque`, `PriorityQueue`, `DefaultDict` and the ordered types can be plain Finch. Each has to pass the growth test. If one does not, it gets a native operation as RFC 0044 planned.
+6. *Done* for the language, the containers follow. **Step C,** together with `Keyed` and `Indexed` of RFC 0044. Then `Deque`, `PriorityQueue`, `DefaultDict` and the ordered types can be plain Finch. Each has to pass the growth test. If one does not, it gets a native operation as RFC 0044 planned.
 
 RFC 0044 can begin with its containers after step 3.
 

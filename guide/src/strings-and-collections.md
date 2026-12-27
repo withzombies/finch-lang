@@ -302,6 +302,12 @@ the function is one expression that returns the updated value and has no `if`,
 method, and can call another such function. Finch follows up to four calls
 inside each other. A variable that a closure changes counts as such a field.
 
+An entry of a [collection of your own](traits-and-generics.md#brackets-and-literals)
+changes in place too: `rooms["hall"] = (rooms["hall"] ?? []) + [2]` hands the
+list to `updating`. The collection has to be in a local variable or a part of
+one. In a field of a class or actor it is copied, like any other value that a
+method with a longer body changes.
+
 #### Values under a lock
 
 A value in a `Mutex` is updated in place too, if the closure given to

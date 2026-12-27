@@ -48,7 +48,8 @@ pub trait Lookup {
 pub trait Keyed: Lookup {
     /// A copy in which `change` has made the value for `key` from the old one, or from
     /// `nil` for a new key. Call `change` once. Pass it the value in the collection that
-    /// holds it, as in `entries[key] = change(entries[key])`, and nothing is copied.
+    /// holds it, as in `entries[key] = change(entries[key])`, and nothing is copied. For a
+    /// key that is missing, pass what `get` returns.
     func updating(_ key: Self.Key, _ change: (Self.Value?) -> Self.Value) -> Self
 
     /// A copy without `key`. It is equal to this value if there is no such key.

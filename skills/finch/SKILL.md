@@ -206,6 +206,11 @@ Details that commonly cost a compile:
   `Multiplicative`, `Divisible`, `Remainder`, and unary `-` from `Signed`. With
   `Zero`, `items.sum()` works. One `impl Signed` may hold `adding`,
   `subtracting` and `negated`. A generic function asks only for what it uses.
+- After `import collections`, a struct gets `x[key]` from `Lookup`, `x[key] = v`
+  from `Keyed` (write `get`, `updating(_:_:)`, `removing`), `x[i]` and `x[i] = v`
+  from `Indexed` (write `item(at:)`, `updating(at:_:)`), and literals from
+  `ListLiteral` or `KeyedLiteral` where its type is written. In `updating`, write
+  `map[key] = change(map[key])`, or the old value is copied.
 - NaN is last and equal to itself in `sorted`, `max`, keys and generic code.
   `<` and `==` on two `Float64` follow IEEE 754.
 - `f"{price:.2f}"` formats and `f"{name:<{width}}"` pads. `f"{items!r}"`
