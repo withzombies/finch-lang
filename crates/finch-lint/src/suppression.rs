@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use finch_diagnostics::{DiagnosticBag, FileId, SourceFile, SourceMap, Span};
+use finch_diagnostics::{DiagnosticBag, FileId, SourceMap, Span};
 use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{self, Decl, DeclKind, ImplItem, Stmt};
 use finch_syntax::lexer::token::TokenKind;
@@ -112,31 +112,6 @@ impl SuppressionMap {
     /// Returns the parsed suppressions for `file_id`, if present.
     pub fn get(&self, file_id: FileId) -> Option<&FileSuppressions> {
         self.files.get(&file_id)
-    }
-
-    /// Convenience wrapper reading line index from a single [`SourceFile`].
-    pub fn is_suppressed_in_file(&self, file: &SourceFile, span: Span, code: LintCode) -> bool {
-        if span.is_dummy() || span.file != file.id() {
-            return false;
-        }
-        let Some(entry) = self.files.get(&file.id()) else {
-            return false;
-        };
-        if entry.file_allows.contains(&code) {
-            return true;
-        }
-        let line_idx = file.line_index(span.start);
-        if entry
-            .line_allows
-            .get(&line_idx)
-            .is_some_and(|rules| rules.contains(&code))
-        {
-            return true;
-        }
-        entry
-            .span_allows
-            .iter()
-            .any(|(enclosing, rules)| enclosing.contains_span(span) && rules.contains(&code))
     }
 }
 
