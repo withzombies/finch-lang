@@ -762,9 +762,17 @@ pub(crate) fn emit_label_form_mismatch(
     // With a single candidate, name the argument or the parameter at fault.
     let mut bad_span = call_span;
     let mut detail = format!("expected {}, found `{actual_key}`", cand_names.join(" or "));
-    if let [form] = forms
-        && let (i, Some(p)) = first_label_fault(&form.slots, arg_labels)
+    let fault = match forms {
+        [form] => first_label_fault(&form.slots, arg_labels),
+        _ => (arg_labels.len(), None),
+    };
+    if let (i, None) = fault
+        && let Some(arg) = args.get(i)
     {
+        // No parameter is left for this argument.
+        bad_span = arg.span;
+    }
+    if let (i, Some(p)) = fault {
         match (p.label, arg_labels.get(i)) {
             (Some(label), None) => {
                 let diag = Diagnostic::error(format!(

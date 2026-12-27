@@ -635,7 +635,22 @@ fn generated_initializers_of_structs_and_classes_report_labels_alike() {
                 "E0236",
                 "incorrect argument labels in call to `Point`: \
                  expected init(x:scale:y:), found `Point(x:y:w:)`",
-                "Point(x: 1, y: 2, w: 3)"
+                "w: 3"
+            ),
+            "{kind}"
+        );
+        // An argument that fits no parameter is the primary location even
+        // when every parameter before it has a default.
+        assert_eq!(
+            only_error_in(&format!(
+                "{kind} Size {{\n    let w: Int = 1\n    let h: Int = 2\n}}\n\
+                 func main() {{\n    let s = Size(d: 3)\n}}\n"
+            )),
+            error(
+                "E0236",
+                "incorrect argument labels in call to `Size`: \
+                 expected init(w:h:), found `Size(d:)`",
+                "d: 3"
             ),
             "{kind}"
         );
@@ -653,6 +668,20 @@ fn a_function_reports_the_required_argument_that_a_call_leaves_out() {
             "missing required argument `height:` in call to `area`: \
              expected area(width:scale:height:), found `area(width:)`",
             "area(width: 2)"
+        )
+    );
+}
+
+#[test]
+fn a_function_reports_the_argument_that_fits_no_parameter() {
+    let src = "func k(a: Int = 1, b: Int = 2) -> Int { a + b }\n\
+               func main() {\n    let n = k(c: 3)\n}\n";
+    assert_eq!(
+        only_error_in(src),
+        error(
+            "E0236",
+            "incorrect argument labels in call to `k`: expected k(a:b:), found `k(c:)`",
+            "c: 3"
         )
     );
 }

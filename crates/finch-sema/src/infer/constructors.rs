@@ -604,8 +604,8 @@ impl FnChecker<'_> {
         Some((final_targs, values, supplied))
     }
 
-    /// Match labels and visibility separately for structs and classes. Both
-    /// generated initializers infer their field types from the same rules.
+    /// Check the values of fields that the caller has already matched to
+    /// arguments. Structs and classes infer their field types by these rules.
     pub(super) fn check_memberwise_arguments<'b>(
         &mut self,
         name: &str,
