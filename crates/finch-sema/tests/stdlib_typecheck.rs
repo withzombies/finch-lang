@@ -7,6 +7,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use finch_diagnostics::render_plain;
 use finch_sema::{DefId, SemaConfig, SemaOutput, WellKnown, check_directory, check_source};
@@ -170,26 +172,34 @@ fn stdlib_all_finch_files_typecheck_cleanly() {
         files.len()
     );
 
-    // 1. Check each individual `.finch` file standalone
-    for file in &files {
-        let src = fs::read_to_string(file)
-            .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
-        let rel = file
-            .strip_prefix(stdlib_root.parent().unwrap_or(&stdlib_root))
-            .unwrap_or(file);
-        let out = check_source(file.display().to_string(), src);
-        if !out.is_ok() {
-            let mut msg = format!(
-                "stdlib file `{}` failed semantic checking:\n",
-                rel.display()
-            );
-            for d in out.diagnostics.diagnostics() {
-                msg.push_str(&render_plain(&out.source_map, d));
-                msg.push('\n');
+    // 1. Check each individual `.finch` file standalone. Each check takes one core.
+    let next = AtomicUsize::new(0);
+    let check_files = || {
+        while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let src = fs::read_to_string(file)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
+            let rel = file
+                .strip_prefix(stdlib_root.parent().unwrap_or(&stdlib_root))
+                .unwrap_or(file);
+            let out = check_source(file.display().to_string(), src);
+            if !out.is_ok() {
+                let mut msg = format!(
+                    "stdlib file `{}` failed semantic checking:\n",
+                    rel.display()
+                );
+                for d in out.diagnostics.diagnostics() {
+                    msg.push_str(&render_plain(&out.source_map, d));
+                    msg.push('\n');
+                }
+                panic!("{msg}");
             }
-            panic!("{msg}");
         }
-    }
+    };
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(check_files);
+        }
+    });
 
     // 2. Check each stdlib module directory via directory-as-module loader
     for subdir in ["core", "tasks", "sync", "streams", "io", "codec"] {

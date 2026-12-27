@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use finch_lsp::position::{path_to_file_uri, utf16_pos_to_byte_offset_str};
 use finch_lsp::protocol::{
@@ -532,7 +533,9 @@ fn e2e_all_stdlib_files_zero_compiler_diagnostics_and_document_symbols() {
         stdlib_files.len()
     );
 
-    for (ws_label, ws_dir) in [("repo_root", &root), ("stdlib_dir", &stdlib_dir)] {
+    // A session checks one file at a time, so half of the files go to each. The test
+    // above has all files open in one session.
+    let session = |ws_label: &str, ws_dir: &Path, files: &[PathBuf]| {
         let mut msgs = vec![
             json!({
                 "jsonrpc": "2.0",
@@ -546,7 +549,7 @@ fn e2e_all_stdlib_files_zero_compiler_diagnostics_and_document_symbols() {
         ];
 
         let mut sym_req_ids = Vec::new();
-        for (idx, path) in stdlib_files.iter().enumerate() {
+        for (idx, path) in files.iter().enumerate() {
             let uri = path_to_file_uri(path);
             let text = fs::read_to_string(path).unwrap();
             msgs.push(json!({
@@ -601,5 +604,12 @@ fn e2e_all_stdlib_files_zero_compiler_diagnostics_and_document_symbols() {
                 rel.display()
             );
         }
-    }
+    };
+    let (session, root, stdlib_dir) = (&session, &root, &stdlib_dir);
+    thread::scope(|scope| {
+        for half in stdlib_files.chunks(stdlib_files.len().div_ceil(2)) {
+            scope.spawn(move || session("repo_root", root, half));
+            scope.spawn(move || session("stdlib_dir", stdlib_dir, half));
+        }
+    });
 }
