@@ -213,6 +213,44 @@ fn a_failed_expect_goes_on_and_shows_the_parts_that_ran() {
     }
 }
 
+/// The value in a box prints itself, also as an element and as an error. No
+/// implementation in this program asks for `Debug` as a condition.
+#[test]
+fn a_failed_check_shows_a_value_in_a_box() {
+    let source = r#"import tasks
+struct Bird: Debug { let name: String }
+func matches(_ item: any Debug) -> Bool { false }
+func all(_ items: [any Debug]) -> Bool { false }
+func some(_ item: (any Debug)?) -> Bool { false }
+
+@Test func boxes() {
+    let item: any Debug = "x"
+    let items: [any Debug] = [Bird(name: "Robin"), 3]
+    let one: (any Debug)? = .some(4)
+    #expect(matches(item))
+    #expect(all(items))
+    #expect(some(one))
+}
+@Test func debug() -> Result<Void, any Debug> { .err(Bird(name: "Wren")) }
+@Test func display() -> Result<Void, any Display> { .err("no bird") }
+@Test func late() -> Result<Void, tasks.TimeoutError<any Debug>> { .err(.operation(Bird(name: "Owl"))) }
+"#;
+    for mode in MODES {
+        let run = run(source, mode);
+        assert_eq!(run.code, Some(1), "{}\n{}", run.out, run.err);
+        for text in [
+            "#expect(matches(item))\n    item was \"x\"\n",
+            "#expect(all(items))\n    items was [Bird(name: \"Robin\"), 3]\n",
+            "#expect(some(one))\n    one was some(4)\n",
+            "test debug returned an error\n    error was Bird(name: \"Wren\")\n",
+            "test display returned an error\n    error was no bird\n",
+            "test late returned an error\n    error was TimeoutError.operation(Bird(name: \"Owl\"))\n",
+        ] {
+            assert_eq!(run.err.matches(text).count(), 1, "{text}\n{}", run.err);
+        }
+    }
+}
+
 /// The expected output comes from the compiler before `#expect` kept any
 /// part, with the points at which each `Drop` runs.
 #[test]
