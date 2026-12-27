@@ -10,7 +10,7 @@ Finch models absence with `Optional<T>` (`T?`), recoverable failure with `Result
 
 ## `Optional<T>` (`T?`)
 
-```finch
+```finch,ignore
 pub enum Optional<T> {
     case none
     case some(T)
@@ -59,7 +59,7 @@ if let port = UInt16(exactly: 8080), port != 80 {
 
 ## `Result<T, E>`
 
-```finch
+```finch,ignore
 pub enum Result<T, E> {
     case ok(T)
     case err(E)
@@ -117,7 +117,7 @@ let profile = service.call { store in store.lookup(id) }
 
 ## `Never`
 
-```finch
+```finch,ignore
 pub enum Never {}
 ```
 
