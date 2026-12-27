@@ -22,7 +22,7 @@ use crate::ids::{ClosureId, LocalId, WellKnown};
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 use crate::visit::{Visitor, visit_block};
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 
 /// What a call supplies to a body. Callers do not prove `receiver` shareable.
 #[derive(Clone, Copy)]
@@ -308,7 +308,7 @@ impl Values<'_> {
         };
         self.bag.emit(
             Diagnostic::error("cannot hide that a function shares its argument with another task")
-                .with_code("E0421")
+                .with_code(codes::E0421)
                 .with_primary_label(
                     value.span,
                     format!(

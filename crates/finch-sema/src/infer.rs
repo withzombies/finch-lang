@@ -444,7 +444,7 @@ impl<'a> FnChecker<'a> {
                     "actor reply `{}` must conform to `Send`",
                     self.ctx.display_ty(ty)
                 ))
-                .with_code("E0416")
+                .with_code(codes::E0416)
                 .with_primary_label(span, "reply could expose private actor state")
                 .with_help("return a shareable snapshot or the actor reference"),
             );
@@ -456,7 +456,7 @@ impl<'a> FnChecker<'a> {
         {
             self.bag.emit(
                 Diagnostic::error(format!("stored field `{field}` is isolated to its actor"))
-                    .with_code("E0415")
+                    .with_code(codes::E0415)
                     .with_primary_label(span, "only the actor can access this field through `self`")
                     .with_help("call an actor method to read or update its state"),
             );

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::hir::{HirExpr, HirExprKind, HirFunction, HirLocal, HirModule};
 use crate::ids::{LocalId, ModuleId};
@@ -97,7 +97,7 @@ fn report(local: &HirLocal, store: Span, capture: Span, bag: &mut DiagnosticBag)
         Diagnostic::error(format!(
             "`{name}` needs an initial value because a closure shares it"
         ))
-        .with_code("E0381")
+        .with_code(codes::E0381)
         .with_primary_label(
             store,
             format!("`{name}` may or may not have a value before this assignment"),

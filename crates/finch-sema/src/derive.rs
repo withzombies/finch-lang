@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 use finch_syntax::ast::{Path, TypeDeclKind};
 
 use crate::assoc::WhereEnv;
@@ -100,7 +100,7 @@ pub fn expand_synthesized_traits(
                     "compiler synthesis is only supported on `struct` and `enum`, not class `{}`",
                     c.name
                 ))
-                .with_code("E0252")
+                .with_code(codes::E0252)
                 .with_primary_label(path.span, "write an explicit `impl` for a class"),
             );
         }
@@ -178,7 +178,7 @@ fn requested_trait(
     if let Some(&first) = seen.get(&id) {
         bag.emit(
             Diagnostic::error(format!("duplicate synthesized trait `{name}` on `{owner}`"))
-                .with_code("E0250")
+                .with_code(codes::E0250)
                 .with_primary_label(path.span, "listed more than once")
                 .with_secondary_label(first, "first listed here"),
         );
@@ -191,7 +191,7 @@ fn requested_trait(
             Diagnostic::error(format!(
                 "trait `{name}` does not support compiler synthesis on `{owner}`"
             ))
-            .with_code("E0251")
+            .with_code(codes::E0251)
             .with_primary_label(
                 path.span,
                 format!(
@@ -214,7 +214,7 @@ fn check_decode_eligibility(s: &RecordInfo, trait_span: Span, bag: &mut Diagnost
                 "cannot synthesize `Decode` for `{}` because an explicit initializer suppresses memberwise construction",
                 s.name
             ))
-            .with_code("E0253")
+            .with_code(codes::E0253)
             .with_primary_label(trait_span, "synthesized `Decode` requires memberwise construction")
             .with_help("use a separate input struct or write a handwritten `impl Decode` calling a validating factory"),
         );
@@ -238,7 +238,7 @@ fn check_decode_eligibility(s: &RecordInfo, trait_span: Span, bag: &mut Diagnost
                     "cannot synthesize `Decode` for public struct `{}` because private field `{}` is not part of its public initializer `{ctor_sig}`",
                     s.name, first.name
                 ))
-                .with_code("E0254")
+                .with_code(codes::E0254)
                 .with_primary_label(trait_span, "cannot synthesize `Decode` with private stored fields")
                 .with_secondary_label(
                     first.span,
@@ -448,7 +448,7 @@ pub fn verify_synthesized_field_bounds(
             let error = Diagnostic::error(format!(
                 "cannot synthesize `{trait_name}` for `{owner}`: {what} `{shown}`{place} does not conform to `{trait_name}`"
             ))
-            .with_code("E0255");
+            .with_code(codes::E0255);
             bag.emit(
                 ctx.explain_missing(error, span, ty, check.trait_def, &where_env)
                     .with_secondary_label(

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Diagnostic, FnChecker, HirPattern, HirPatternKind, LocalId, Pattern, Ty, ast};
+use super::{Diagnostic, FnChecker, HirPattern, HirPatternKind, LocalId, Pattern, Ty, ast, codes};
 
 #[derive(Default)]
 pub(super) struct Bindings {
@@ -58,7 +58,7 @@ impl FnChecker<'_> {
         if !bindings.assigned.insert(id) {
             self.bag.emit(
                 Diagnostic::error(format!("pattern binds `{}` more than once", name.name))
-                    .with_code("E0373")
+                    .with_code(codes::E0373)
                     .with_primary_label(name.span, "duplicate binding")
                     .with_secondary_label(first.span, "first bound here"),
             );
@@ -68,7 +68,7 @@ impl FnChecker<'_> {
                     "pattern alternatives bind `{}` with different types",
                     name.name
                 ))
-                .with_code("E0373")
+                .with_code(codes::E0373)
                 .with_primary_label(name.span, format!("found `{}`", self.ctx.display_ty(ty)))
                 .with_secondary_label(
                     first.span,
@@ -105,7 +105,7 @@ impl FnChecker<'_> {
                 };
                 self.bag.emit(
                     Diagnostic::error("pattern alternatives must bind the same names")
-                        .with_code("E0373")
+                        .with_code(codes::E0373)
                         .with_primary_label(
                             missing,
                             format!("this alternative does not bind `{name}`"),

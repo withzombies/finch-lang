@@ -4,7 +4,7 @@
 //! cannot share its name with a function that can be called without
 //! arguments. A function that needs an argument cannot be confused with it.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::collect::{FuncSig, ModuleLetInfo, SemaContext};
 use crate::ids::DefId;
@@ -100,7 +100,7 @@ fn case_span(ctx: &SemaContext, owner: DefId, name: &str) -> Option<Span> {
 
 fn conflict(message: String, at: Span, (other, label): (Span, &str)) -> Diagnostic {
     Diagnostic::error(message)
-        .with_code("E0230")
+        .with_code(codes::E0230)
         .with_primary_label(at, "conflicting declaration here")
         .with_secondary_label(other, label)
 }

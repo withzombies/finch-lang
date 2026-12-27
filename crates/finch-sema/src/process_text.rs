@@ -2,7 +2,7 @@
 //! The same spelling on an unrelated type or the explicit argv overload
 //! must remain an ordinary string operation.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 use finch_syntax::ast::{BinaryOp, CallArg, Expr, ExprKind, StringPart};
 
 use crate::collect::FuncSig;
@@ -116,7 +116,7 @@ fn inspect(expr: &Expr, shell: bool, bag: &mut DiagnosticBag) {
                 };
                 bag.emit(
                     Diagnostic::warning(risk)
-                        .with_code("W0001")
+                        .with_code(codes::W0001)
                         .with_primary_label(
                             value.span,
                             "this expression is inserted before parsing",

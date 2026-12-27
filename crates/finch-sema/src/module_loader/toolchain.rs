@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, codes};
 
 use super::{LoadedModule, LoadedPackage, STDLIB_MODULES, embedded_stdlib_sources};
 use crate::ids::ModuleId;
@@ -73,7 +73,7 @@ pub(crate) fn copied_stdlib_diagnostic(
         // function is missing. Other failures keep their own diagnostics.
         error
             .code
-            .is_some_and(|code| matches!(code.0, "E0202" | "E0233"))
+            .is_some_and(|code| matches!(code, codes::E0202 | codes::E0233))
     })?;
     let span = cause.primary_span()?;
     let source = loaded.source_map.get(span.file)?;
@@ -121,7 +121,7 @@ pub(crate) fn copied_stdlib_diagnostic(
     }
     let owner = members.get(&span.file)?;
     Some(Diagnostic::error("these standard library sources are outside the compiler's checkout")
-        .with_code("E0206")
+        .with_code(codes::E0206)
         .with_primary_label(span, "this module needs private declarations from its own checkout")
         .with_note(format!("Use `import {owner}` to call the installed library from your program."))
         .with_help("To test these sources, run `cargo build --release --locked -p finchc -p finch-rt` in this checkout and retry with `target/release/finchc`."))

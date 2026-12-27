@@ -5,6 +5,7 @@ use core::fmt;
 use std::collections::HashMap;
 
 use finch_abi::int_range::IntRange;
+use finch_diagnostics::codes;
 
 use serde::{Deserialize, Serialize};
 
@@ -355,7 +356,7 @@ const MAX_TYPE_COMPONENTS: usize = 4096;
 /// Report the same expansion limit during inference and specialization.
 pub fn expansion_error(span: crate::Span) -> crate::Diagnostic {
     crate::Diagnostic::error("expanded type is too complex")
-        .with_code("E0377")
+        .with_code(codes::E0377)
         .with_primary_label(span, format!(
             "a type can have at most {MAX_TYPE_DEPTH} levels and {MAX_TYPE_COMPONENTS} components"
         ))

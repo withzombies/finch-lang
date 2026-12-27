@@ -1,7 +1,7 @@
 //! `#expect`, `#require`, the call of a test that returns a `Result` and the
 //! values that a test draws.
 
-use finch_diagnostics::{Diagnostic, Span};
+use finch_diagnostics::{Diagnostic, Span, codes};
 use finch_syntax::ast::{Expr, ExprKind};
 
 use super::FnChecker;
@@ -113,7 +113,7 @@ impl FnChecker<'_> {
                 let name = self.ctx.display_ty(&other);
                 self.bag.emit(
                     Diagnostic::error("`#require` needs an optional, a `Result` or a `Bool`")
-                        .with_code("E0380")
+                        .with_code(codes::E0380)
                         .with_primary_label(span, format!("this is a `{name}`"))
                         .with_help("a value that is always there needs no check"),
                 );

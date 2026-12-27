@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span, codes};
 use finch_syntax::ast::DeclKind;
 
 use super::{ConformanceIndex, ModuleScope, SemaContext};
@@ -239,7 +239,7 @@ impl SemaContext {
         let file = std::path::Path::new(file).file_name()?.to_str()?;
         Some(
             Diagnostic::error(format!("`{name}` exists only for tests"))
-                .with_code("E0207")
+                .with_code(codes::E0207)
                 .with_primary_label(span, "used by ordinary code")
                 .with_note(format!(
                     "it is declared in `{file}`, and files with this ending belong to the tests"
@@ -261,7 +261,7 @@ impl SemaContext {
             let name = self.def_name(target);
             bag.emit(
                 Diagnostic::error(format!("a test file cannot give `{name}` {what}"))
-                    .with_code("E0208")
+                    .with_code(codes::E0208)
                     .with_primary_label(span, "this would change the type for ordinary code too")
                     .with_help(format!(
                         "move it beside `{name}`, or write a helper function"

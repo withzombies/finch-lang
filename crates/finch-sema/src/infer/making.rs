@@ -227,7 +227,7 @@ impl FnChecker<'_> {
             };
             self.bag.emit(
                 Diagnostic::error(format!("cannot infer {what} literal `{}`", empty(form)))
-                    .with_code("E0353")
+                    .with_code(codes::E0353)
                     .with_primary_label(span, format!("add a type annotation such as `{example}`")),
             );
             return HirExpr::error(span);
@@ -238,7 +238,7 @@ impl FnChecker<'_> {
             empty(form)
         );
         let error = Diagnostic::error(format!("type mismatch in empty literal: {detail}"))
-            .with_code("E0371")
+            .with_code(codes::E0371)
             .with_primary_label(span, detail);
         let error = match &wanted {
             Ty::Array(_) => error.with_help("an empty array is `[]`"),

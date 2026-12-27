@@ -1,6 +1,6 @@
 //! Visibility leak checks across public declarations.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use super::SemaContext;
 use crate::hir::{FuncKind, Vis};
@@ -135,7 +135,7 @@ pub(crate) fn check_ty_not_private(
                 Diagnostic::error(format!(
                     "public declaration `{decl_name}` exposes private {kind} `{name}`"
                 ))
-                .with_code("E0229")
+                .with_code(codes::E0229)
                 .with_primary_label(span, format!("exposes private {kind} `{name}`"))
                 .with_secondary_label(info.span, "declared private here"),
             );

@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::collect::{FieldInfo, SemaContext};
 use crate::first_stores::FirstStores;
@@ -223,7 +223,7 @@ impl<'a> InitChecker<'a> {
                     "{} returning `Never` cannot finish normally",
                     owner()
                 ))
-                .with_code("E0320")
+                .with_code(codes::E0320)
                 .with_primary_label(
                     span,
                     format!("this path reaches the end of a `Never`-returning {kind}"),
@@ -236,7 +236,7 @@ impl<'a> InitChecker<'a> {
                     owner(),
                     self.ctx.display_ty(ret_ty)
                 ))
-                .with_code("E0321")
+                .with_code(codes::E0321)
                 .with_primary_label(span, "not all control paths return a value"),
             );
         }
@@ -311,7 +311,7 @@ impl<'a> InitChecker<'a> {
                         Diagnostic::error(format!(
                             "cannot return normally from a {kind} returning `Never`"
                         ))
-                        .with_code("E0320")
+                        .with_code(codes::E0320)
                         .with_primary_label(stmt.span, "no value of type `Never` exists to return"),
                     );
                 }
@@ -328,7 +328,7 @@ impl<'a> InitChecker<'a> {
                 if else_state.reachable {
                     self.bag.emit(
                         Diagnostic::error("`guard` body may not fall through")
-                            .with_code("E0322")
+                            .with_code(codes::E0322)
                             .with_primary_label(
                                 else_body.span,
                                 "must exit the enclosing scope via `return`, `break`, `continue`, or a `Never` call",
@@ -503,7 +503,7 @@ impl<'a> InitChecker<'a> {
                 if is_param {
                     self.bag.emit(
                         Diagnostic::error(format!("cannot assign to immutable parameter `{name}`"))
-                            .with_code("E0324")
+                            .with_code(codes::E0324)
                             .with_primary_label(span, "parameters are immutable"),
                     );
                 } else if !is_var && prev.may_be_init() {
@@ -511,7 +511,7 @@ impl<'a> InitChecker<'a> {
                         Diagnostic::error(format!(
                             "cannot assign to immutable `let` binding `{name}` more than once"
                         ))
-                        .with_code("E0324")
+                        .with_code(codes::E0324)
                         .with_primary_label(span, "`let` binding was already initialized"),
                     );
                 }
@@ -550,7 +550,7 @@ impl<'a> InitChecker<'a> {
                                 Diagnostic::error(format!(
                                     "cannot assign to immutable `let` field `self.{field_name}` more than once"
                                 ))
-                                .with_code("E0325")
+                                .with_code(codes::E0325)
                                 .with_primary_label(span, note),
                             );
                         }
@@ -592,7 +592,7 @@ impl<'a> InitChecker<'a> {
         {
             self.bag.emit(
                 Diagnostic::error("an actor initializer cannot publish `self` before it returns")
-                    .with_code("E0326")
+                    .with_code(codes::E0326)
                     .with_primary_label(span, "the actor is still under construction")
                     .with_help("read or write stored fields through `self` here and call actor methods after construction"),
             );
@@ -609,7 +609,7 @@ impl<'a> InitChecker<'a> {
                             Diagnostic::error(format!(
                                 "cannot use `self` before all stored fields are initialized (missing `{missing}`)"
                             ))
-                            .with_code("E0326")
+                            .with_code(codes::E0326)
                             .with_primary_label(
                                 expr.span,
                                 format!("partially initialized `self` escapes here (`{missing}` not yet initialized)"),
@@ -711,7 +711,7 @@ impl<'a> InitChecker<'a> {
                                 Diagnostic::error(format!(
                                     "cannot capture partially initialized `self` in closure (missing `{missing}`)"
                                 ))
-                                .with_code("E0326")
+                                .with_code(codes::E0326)
                                 .with_primary_label(expr.span, "closure captures `self` before all fields are initialized"),
                             );
                         }
@@ -801,7 +801,7 @@ impl<'a> InitChecker<'a> {
             let name = self.local_name(loc);
             self.bag.emit(
                 Diagnostic::error(format!("variable `{name}` used before being initialized"))
-                    .with_code("E0327")
+                    .with_code(codes::E0327)
                     .with_primary_label(
                         span,
                         format!("`{name}` may not be initialized on all paths"),
@@ -840,7 +840,7 @@ impl<'a> InitChecker<'a> {
                 Diagnostic::error(format!(
                     "stored field `self.{name}` read before initialization"
                 ))
-                .with_code("E0323")
+                .with_code(codes::E0323)
                 .with_primary_label(span, "field may not be initialized here"),
             );
         }
@@ -871,7 +871,7 @@ impl<'a> InitChecker<'a> {
                     "initializer of `{owner_name}` returns without initializing stored field(s): {}",
                     missing.join(", ")
                 ))
-                .with_code("E0328")
+                .with_code(codes::E0328)
                 .with_primary_label(
                     span,
                     format!(

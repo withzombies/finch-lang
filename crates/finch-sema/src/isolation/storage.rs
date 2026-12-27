@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
@@ -33,7 +33,7 @@ pub(super) fn check_drop_acyclicity(ctx: &SemaContext, bag: &mut DiagnosticBag) 
         let stored = ctx.display_ty(&risk);
         let diagnostic = Diagnostic::error(format!(
             "cannot implement `Drop` for class `{owner}` because its storage can reach a strong reference cycle"
-        )).with_code("E0401");
+        )).with_code(codes::E0401);
         if is_open(&risk) {
             bag.emit(diagnostic
                 .with_primary_label(conf.span, format!("cannot prove stored type `{stored}` is acyclic"))

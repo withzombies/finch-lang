@@ -215,7 +215,7 @@ impl<'a> Checker<'a> {
                     {
                         self.emit(
                             span,
-                            "E0413",
+                            codes::E0413,
                             Diagnostic::error("cannot replace borrowed storage")
                                 .with_primary_label(
                                     span,
@@ -358,7 +358,7 @@ impl<'a> Checker<'a> {
                 {
                     self.emit(
                         cap.span,
-                        "E0443",
+                        codes::E0443,
                         Diagnostic::error(format!(
                             "a stored or escaping closure cannot capture noncopyable `{}`",
                             cap.name
@@ -503,7 +503,7 @@ impl<'a> Checker<'a> {
         {
             self.emit(
                 expr.span,
-                "E0440",
+                codes::E0440,
                 crate::noncopyable::storage_error(
                     self.ctx,
                     payload,
@@ -548,7 +548,7 @@ impl<'a> Checker<'a> {
                 {
                     self.emit(
                         expr.span,
-                        "E0443",
+                        codes::E0443,
                         Diagnostic::error("a stored method cannot retain a noncopyable receiver")
                             .with_primary_label(
                                 expr.span,
@@ -559,7 +559,7 @@ impl<'a> Checker<'a> {
                 if takes_response_body_callback(self.ctx, *def_id) {
                     self.emit(
                         expr.span,
-                        "E0444",
+                        codes::E0444,
                         Diagnostic::error("a method value cannot hide a borrowed HTTP body")
                             .with_primary_label(
                                 expr.span,
@@ -583,7 +583,7 @@ impl<'a> Checker<'a> {
                 if self.requires_ownership(*def_id, summary) {
                     self.emit(
                         expr.span,
-                        "E0417",
+                        codes::E0417,
                         Diagnostic::error(format!(
                             "function value `{}` would hide a required `move`",
                             self.ctx.def_name(*def_id)
@@ -690,7 +690,7 @@ impl<'a> Checker<'a> {
                 if inner.ty.is_noncopyable() {
                     self.emit(
                         inner.span,
-                        "E0440",
+                        codes::E0440,
                         crate::noncopyable::storage_error(
                             self.ctx,
                             &inner.ty,
@@ -835,7 +835,7 @@ impl<'a> Checker<'a> {
         {
             self.emit(
                 span,
-                "E0415",
+                codes::E0415,
                 Diagnostic::error("a child or callback cannot inherit an actor's current turn")
                     .with_primary_label(span, "stored field is isolated to the actor")
                     .with_help(

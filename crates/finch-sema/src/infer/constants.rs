@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use super::check_default;
 use crate::collect::SemaContext;
@@ -218,7 +218,7 @@ fn report(place: &str, fault: Fault, help: &str, object_help: &str, bag: &mut Di
     };
     bag.emit(
         Diagnostic::error(format!("{place} must be a compile-time constant: {reason}"))
-            .with_code("E0301")
+            .with_code(codes::E0301)
             .with_primary_label(span, reason)
             .with_help(if is_object { object_help } else { help }),
     );

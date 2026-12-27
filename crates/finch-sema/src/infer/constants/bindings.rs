@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{Expr, ExprKind};
 
@@ -185,7 +185,7 @@ pub(super) fn report_cycle(
         } else {
             "cyclic module binding initialization"
         })
-        .with_code("E0302")
+        .with_code(codes::E0302)
         .with_primary_label(
             site.unwrap_or(binding.span),
             format!(

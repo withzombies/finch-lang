@@ -1,6 +1,6 @@
 //! F-string specifications are checked once, against the unconverted value.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
@@ -12,7 +12,7 @@ use crate::{Ty, WellKnown};
 fn report(bag: &mut DiagnosticBag, span: Span, message: impl Into<String>, suggestion: &str) {
     bag.emit(
         Diagnostic::error(message)
-            .with_code("E0398")
+            .with_code(codes::E0398)
             .with_primary_label(span, suggestion),
     );
 }

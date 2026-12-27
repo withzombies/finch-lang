@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use finch_diagnostics::{Diagnostic, Span};
+use finch_diagnostics::{Diagnostic, Span, codes};
 use finch_syntax::ast::{Block, CallArg, Expr, ExprKind};
 
 use crate::collect::{EnumInfo, SemaContext};
@@ -257,7 +257,7 @@ impl FnChecker<'_> {
                 "cannot infer type argument `{}` for `{owner}.{case}`",
                 open.name
             ))
-            .with_code("E0367")
+            .with_code(codes::E0367)
             .with_primary_label(
                 span,
                 format!("nothing here gives a type for `{}`", open.name),

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{Decl, DeclKind, TypeAliasDecl, TypeExpr, TypeKind};
 
@@ -82,7 +82,7 @@ pub(super) fn collect<'src>(
             .unwrap_or(name.span);
         bag.emit(
             Diagnostic::error(format!("recursive type alias `{}`", name.name))
-                .with_code("E0375")
+                .with_code(codes::E0375)
                 .with_primary_label(site, "expanding this alias leads back to itself")
                 .with_secondary_label(name.span, "alias declared here")
                 .with_help("give the recursive type its own declaration"),

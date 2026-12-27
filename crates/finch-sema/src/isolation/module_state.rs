@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 
 use crate::assoc::WhereEnv;
 use crate::collect::{ConstantError, SemaContext, StoredKind};
@@ -30,7 +30,7 @@ pub(super) fn check_module_level_state(
                         "module-level `var {}` is forbidden in Finch",
                         ml.name
                     ))
-                    .with_code("E0402")
+                    .with_code(codes::E0402)
                     .with_primary_label(ml.span, "mutable module `var` is not allowed")
                     .with_help("use `let` with `Atomic(0)` or `Service<State>()`, or pass state explicitly"),
                 );
@@ -67,7 +67,7 @@ pub(super) fn check_module_level_state(
                             "{shown} must be `Send`, found `{}`",
                             ctx.display_ty(&ml.ty)
                         ))
-                        .with_code("E0403")
+                        .with_code(codes::E0403)
                         .with_primary_label(ml.span, "a constant must be shareable across tasks"),
                     );
                 }
@@ -80,7 +80,7 @@ pub(super) fn check_module_level_state(
                     Diagnostic::error(format!(
                         "{shown} cannot store a `Mutex` (pass mutexes explicitly instead)"
                     ))
-                    .with_code("E0404")
+                    .with_code(codes::E0404)
                     .with_primary_label(ml.span, "module-scope `Mutex` is forbidden, even inside a struct")
                     .with_help("create the `Mutex` at startup and pass it explicitly, or use `Service<State>()`"),
                 );
@@ -93,7 +93,7 @@ pub(super) fn check_module_level_state(
                         "{shown} cannot store task-local type `{}`",
                         ctx.display_ty(&ml.ty)
                     ))
-                    .with_code("E0403")
+                    .with_code(codes::E0403)
                     .with_primary_label(
                         ml.span,
                         "classes and task-local values cannot live in a constant",
@@ -134,7 +134,7 @@ pub(super) fn check_module_level_state(
                     "{shown} must be a compile-time constant, `Atomic(...)`, or `Service<State>()`"
                 )
             })
-            .with_code("E0405")
+            .with_code(codes::E0405)
             .with_primary_label(span, reason);
             if ml.owner.is_some()
                 && let Some(kind @ (WellKnown::Atomic | WellKnown::Service)) =

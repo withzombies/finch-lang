@@ -60,7 +60,7 @@ pub(super) fn collect_free_func<'src>(
 
 /// A test draws all of its values or none, and only then it has tries.
 fn draw_misuse(f: &FuncDecl, draw: Option<usize>) -> Option<Diagnostic> {
-    let refused = |message: &str| Diagnostic::error(message).with_code("E0237");
+    let refused = |message: &str| Diagnostic::error(message).with_code(codes::E0237);
     let Some(draw) = draw else {
         return f.test_options.tries.map(|_| {
             refused("only a test that draws values has `tries:`").with_primary_label(

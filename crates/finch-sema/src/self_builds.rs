@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 /// The statements that can have set the last field on the paths to a place.
 /// Empty if a field may still be missing.
@@ -75,7 +75,7 @@ impl SelfBuilds {
                 Diagnostic::error(
                     "cannot use `self` in a branch or loop if other paths set its fields later",
                 )
-                .with_code("E0326")
+                .with_code(codes::E0326)
                 .with_primary_label(span, "only this path has set every field")
                 .with_help("set every field before the branch or loop, or use `self` after it"),
             );

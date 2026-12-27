@@ -5,7 +5,7 @@
 //! `|` or-patterns, literals (open domains), guards, and reports concrete missing
 //! witness patterns such as `.stale(_, _)` or `.err(.outcomeUnknown)`.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
@@ -109,7 +109,7 @@ pub fn check_match_exhaustiveness(
                         "cannot tell which values of `{}` this pattern matches",
                         ctx.ctx.display_ty(subject_ty)
                     ))
-                    .with_code("E0311")
+                    .with_code(codes::E0311)
                     .with_primary_label(arm.pattern.span, "the cases of its type are not known"),
                 );
                 return;
@@ -121,7 +121,7 @@ pub fn check_match_exhaustiveness(
         if !is_useful(ctx, &matrix, &row, std::slice::from_ref(subject_ty)) {
             bag.emit(
                 Diagnostic::error("unreachable match arm")
-                    .with_code("E0310")
+                    .with_code(codes::E0310)
                     .with_primary_label(
                         arm.span,
                         "this arm can never be matched because earlier arms cover it",
@@ -148,7 +148,7 @@ pub fn check_match_exhaustiveness(
                 "non-exhaustive `match` on `{}`: missing pattern `{rendered}`",
                 ctx.ctx.display_ty(subject_ty)
             ))
-            .with_code("E0311")
+            .with_code(codes::E0311)
             .with_primary_label(match_span, format!("missing case `{rendered}`")),
         );
     }
@@ -199,7 +199,7 @@ pub fn check_irrefutable_pattern(
     };
     bag.emit(
         Diagnostic::error(message)
-            .with_code("E0312")
+            .with_code(codes::E0312)
             .with_primary_label(pattern.span, label)
             .with_help(help),
     );

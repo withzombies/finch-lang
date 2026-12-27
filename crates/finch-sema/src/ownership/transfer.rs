@@ -12,7 +12,7 @@ impl<'a> Checker<'a> {
         self.summaries.get(&def)
     }
 
-    pub(super) fn emit(&mut self, span: Span, code: &'static str, diagnostic: Diagnostic) {
+    pub(super) fn emit(&mut self, span: Span, code: DiagnosticCode, diagnostic: Diagnostic) {
         if let Pass::Diagnose(bag, _) = &mut self.pass
             && !self.is_silent
             && self.reported.insert((span, code))
@@ -88,7 +88,7 @@ impl<'a> Checker<'a> {
         {
             diagnostic = diagnostic.with_secondary_label(l.span, "the binding was introduced here");
         }
-        self.emit(value.span, "E0442", diagnostic);
+        self.emit(value.span, codes::E0442, diagnostic);
     }
 
     pub(super) fn check_loans(&mut self, id: LocalId, span: Span, state: &State) {
@@ -100,7 +100,7 @@ impl<'a> Checker<'a> {
         if let Some((&scope, _)) = state.spawned.iter().find(|(_, r)| !roots.is_disjoint(r)) {
             self.emit(
                 span,
-                "E0412",
+                codes::E0412,
                 Diagnostic::error(format!(
                     "cannot move or replace `{name}` while a scoped child may still be using it"
                 ))
@@ -113,7 +113,7 @@ impl<'a> Checker<'a> {
         if let Some((&borrower, _)) = state.borrowed.iter().find(|(_, r)| !r.is_disjoint(&roots)) {
             self.emit(
                 span,
-                "E0412",
+                codes::E0412,
                 Diagnostic::error(format!(
                     "cannot move or replace `{name}` while child `{}` may still be using it",
                     self.name(borrower)
@@ -128,7 +128,7 @@ impl<'a> Checker<'a> {
             let name = self.name(local);
             self.emit(
                 span,
-                "E0410",
+                codes::E0410,
                 Diagnostic::error(format!(
                     "cannot use `{name}` after its region was transferred"
                 ))
@@ -169,7 +169,7 @@ impl<'a> Checker<'a> {
                 Origin::Input(id) => {
                     if let Some(effect) = self.effect_of(id) { effect.crosses_task = true; }
                 }
-                Origin::LocalRecipe(..) => self.emit(span, "E0445", Diagnostic::error(
+                Origin::LocalRecipe(..) => self.emit(span, codes::E0445, Diagnostic::error(
                     "a stream with a task-local source or callback cannot be shared across tasks"
                 ).with_primary_label(span, "this stage may run the captured cursor on another task")
                  .with_help("consume it in this task, or capture a shareable snapshot before starting concurrent work")),
@@ -194,7 +194,7 @@ impl<'a> Checker<'a> {
         }) {
             self.emit(
                 span,
-                "E0445",
+                codes::E0445,
                 Diagnostic::error(
                     "a source that belongs to one task cannot be read on another task",
                 )
@@ -227,7 +227,7 @@ impl<'a> Checker<'a> {
         }) {
             self.emit(
                 span,
-                "E0420",
+                codes::E0420,
                 Diagnostic::error(
                     "`Scope` cannot escape its enclosing `withScope` or be stored in a field",
                 )
@@ -265,7 +265,7 @@ impl<'a> Checker<'a> {
         let diagnostic = Diagnostic::error(message)
             .with_primary_label(span, label)
             .with_help(help);
-        self.emit(span, "E0444", diagnostic);
+        self.emit(span, codes::E0444, diagnostic);
     }
 
     pub(super) fn check_borrow_escape(&mut self, roots: &Roots, span: Span) {
@@ -279,7 +279,7 @@ impl<'a> Checker<'a> {
         }) {
             self.emit(
                 span,
-                "E0444",
+                codes::E0444,
                 Diagnostic::error("a borrowed HTTP body cannot escape its callback")
                     .with_primary_label(span, "the body is closed when the callback ends")
                     .with_secondary_label(origin, "body reader borrowed here")
@@ -293,7 +293,7 @@ impl<'a> Checker<'a> {
         }) {
             self.emit(
                 span,
-                "E0444",
+                codes::E0444,
                 Diagnostic::error("a borrowed cursor cannot escape its traversal")
                     .with_primary_label(span, "the producer may stop when this traversal ends")
                     .with_secondary_label(origin, "cursor or traversal scope borrowed here")
@@ -326,7 +326,7 @@ impl<'a> Checker<'a> {
             if let Some(&at) = roots.iter().find_map(|r| state.published.get(r)) {
                 self.emit(
                     span,
-                    "E0444",
+                    codes::E0444,
                     Diagnostic::error("an iterable cannot retain the cursor it opens")
                         .with_primary_label(span, "the cursor could outlive its traversal scope")
                         .with_secondary_label(at, "stored in independently reachable state here"),
@@ -457,7 +457,7 @@ impl<'a> Checker<'a> {
         if local.ty.is_scope() {
             self.emit(
                 span,
-                "E0420",
+                codes::E0420,
                 Diagnostic::error("a live `Scope` cannot be moved")
                     .with_primary_label(span, "the scope belongs to its supervising task"),
             );
@@ -471,7 +471,7 @@ impl<'a> Checker<'a> {
         {
             self.emit(
                 span,
-                "E0413",
+                codes::E0413,
                 Diagnostic::error(format!(
                     "cannot move `{name}` while an enclosing `onExit:` action still needs it"
                 ))
@@ -503,14 +503,14 @@ impl<'a> Checker<'a> {
                     | Origin::LocalCapture(..) => false,
                 };
                 if attached {
-                    self.emit(span, "E0412", Diagnostic::error(format!(
+                    self.emit(span, codes::E0412, Diagnostic::error(format!(
                         "cannot move `{name}`: its region is attached to a receiver, callback parameter or external owner"
                     )).with_primary_label(span, "exclusive ownership cannot be established"));
                 }
                 if let Some(&retained_at) = state.retained.get(&root) {
                     self.emit(
                         span,
-                        "E0412",
+                        codes::E0412,
                         Diagnostic::error(format!(
                             "cannot move `{name}` while another owner may retain an alias"
                         ))
@@ -526,7 +526,7 @@ impl<'a> Checker<'a> {
             {
                 self.emit(
                     span,
-                    "E0412",
+                    codes::E0412,
                     Diagnostic::error(format!(
                         "cannot move `{name}` while another owner holds an alias"
                     ))
@@ -556,7 +556,7 @@ impl<'a> Checker<'a> {
         };
         self.emit(
             span,
-            "E0411",
+            codes::E0411,
             Diagnostic::error(msg).with_primary_label(span, "aliases a moved argument or receiver"),
         );
     }

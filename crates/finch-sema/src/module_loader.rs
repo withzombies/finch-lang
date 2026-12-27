@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span, codes};
 use finch_syntax::ast::{DeclKind, SourceFile};
 use finch_syntax::{TargetEnv, parse_with_target};
 
@@ -408,8 +408,8 @@ fn load_package_input(
         if !user_module_names.insert(mod_in.name.clone())
             || (prev_id.is_some() && stdlib_module_id(&mod_in.name).is_none())
         {
-            let mut diag =
-                Diagnostic::error(format!("duplicate module `{}`", mod_in.name)).with_code("E0201");
+            let mut diag = Diagnostic::error(format!("duplicate module `{}`", mod_in.name))
+                .with_code(codes::E0201);
             if packed_files {
                 diag = diag.with_help(format!(
                     "`[files]` in {} makes this module. Rename that entry or the folder of the other module",
@@ -479,7 +479,7 @@ fn load_package_input(
                 if target.is_none() {
                     bag.emit(
                         Diagnostic::error(format!("Rust module `{imp_name}` is private to another package"))
-                            .with_code("E0203")
+                            .with_code(codes::E0203)
                             .with_primary_label(*span, format!("`{}` does not declare this import", loaded.package_name))
                             .with_help(format!("use the library's public Finch API or declare `[rust.{imp_name}]` in your own finch.toml")),
                     );
@@ -491,7 +491,7 @@ fn load_package_input(
                 if target_id == loaded.id {
                     bag.emit(
                         Diagnostic::error(format!("module `{}` cannot import itself", loaded.name))
-                            .with_code("E0202")
+                            .with_code(codes::E0202)
                             .with_primary_label(*span, "self-import is not allowed"),
                     );
                 } else if seen.insert(target_id) {
@@ -513,7 +513,7 @@ fn load_package_input(
             } else {
                 bag.emit(
                     Diagnostic::error(format!("unknown module `{imp_name}`"))
-                        .with_code("E0203")
+                        .with_code(codes::E0203)
                         .with_primary_label(*span, "no module with this name found"),
                 );
             }
@@ -567,7 +567,7 @@ fn load_package_input(
             } else {
                 bag.emit(
                     Diagnostic::error(format!("unknown stdlib module `{imp_name}`"))
-                        .with_code("E0203")
+                        .with_code(codes::E0203)
                         .with_primary_label(
                             *span,
                             "no standard library module with this name found",
@@ -663,7 +663,7 @@ fn check_acyclic_imports(
                                     "cyclic module import detected: {}",
                                     names.join(" -> ")
                                 ))
-                                .with_code("E0204")
+                                .with_code(codes::E0204)
                                 .with_primary_label(span, "creates an import cycle"),
                             );
                         }

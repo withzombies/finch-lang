@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 
 use super::{builtin_iterable_item, is_iter_projection, satisfies_trait};
 use crate::assoc::WhereEnv;
@@ -35,7 +35,7 @@ pub(super) fn check_methods(
                     info.name,
                     ctx.display_ty(&imp.target_ty)
                 ))
-                .with_code("E0268")
+                .with_code(codes::E0268)
                 .with_primary_label(sig.span, "duplicate method implementation"),
             );
         }
@@ -73,7 +73,7 @@ pub(super) fn check_methods(
                     info.name,
                     req.generics.len()
                 ))
-                .with_code("E0270")
+                .with_code(codes::E0270)
                 .with_primary_label(method.span, "generic parameter count mismatch"),
             );
             continue;
@@ -121,7 +121,7 @@ pub(super) fn check_methods(
                         " or of its supertraits"
                     }
                 ))
-                .with_code("E0275")
+                .with_code(codes::E0275)
                 .with_primary_label(sig.span, "not declared in trait"),
             );
         }
@@ -159,7 +159,7 @@ fn kind_mismatch(info: &TraitInfo, req: &FuncSig, method: &FuncSig) -> Diagnosti
         info.name,
         kind_of(method)
     ))
-    .with_code("E0275")
+    .with_code(codes::E0275)
     .with_primary_label(method.span, form)
     .with_secondary_label(req.span, "the trait declares it here")
 }
@@ -194,7 +194,7 @@ fn missing_method(
         req.callable_key,
         info.name,
     ))
-    .with_code("E0274")
+    .with_code(codes::E0274)
     .with_primary_label(
         imp.span,
         format!("missing implementation of `{}`", req.callable_key),
@@ -212,7 +212,7 @@ fn static_mismatch(req: &FuncSig, method: &FuncSig) -> Diagnostic {
         )
     };
     Diagnostic::error(message)
-        .with_code("E0269")
+        .with_code(codes::E0269)
         .with_primary_label(method.span, "mismatched `static` modifier")
         .with_secondary_label(req.span, "trait requirement declared here")
 }
@@ -282,7 +282,7 @@ impl MethodCheck<'_> {
                         "parameter `{}` of `{key}` has type `{found}`, expected `{expected}` to match trait `{name}`",
                         written.int_name,
                     ))
-                    .with_code("E0272")
+                    .with_code(codes::E0272)
                     .with_primary_label(written.span, format!("expected `{expected}`"))
                     .with_secondary_label(self.req.span, "the trait declares the method here"),
                 );
@@ -298,7 +298,7 @@ impl MethodCheck<'_> {
                 Diagnostic::error(format!(
                     "{what} of `{key}` is `{found}`, expected `{expected}` to match trait `{name}`",
                 ))
-                .with_code("E0273")
+                .with_code(codes::E0273)
                 .with_primary_label(self.method.span, format!("expected {label} `{expected}`"))
                 .with_secondary_label(self.req.span, "the trait declares it here"),
             );
@@ -354,7 +354,7 @@ impl MethodCheck<'_> {
                         shown(),
                         self.info.name
                     ))
-                    .with_code("E0271")
+                    .with_code(codes::E0271)
                     .with_primary_label(
                         self.method.span,
                         "a caller that knows only the trait cannot check this",
@@ -368,7 +368,7 @@ impl MethodCheck<'_> {
                         "`{}` does not hold, so nobody can call `{key}`",
                         shown()
                     ))
-                    .with_code("E0271")
+                    .with_code(codes::E0271)
                     .with_primary_label(self.method.span, "this method can never run")
                     .with_help("remove the method, or make the condition hold"),
                 );

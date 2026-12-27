@@ -3,6 +3,8 @@
 //! The resulting call is ordinary typed HIR, including defaults, associated
 //! types, constraints, capture summaries and monomorphization.
 
+use finch_diagnostics::codes;
+
 use crate::assoc::WhereEnv;
 use crate::collect::{ModuleNames, SemaContext};
 use crate::traits::satisfies_trait;
@@ -46,7 +48,7 @@ pub(crate) fn report_walk(
         ),
     };
     let error = Diagnostic::error(format!("`{}` cannot be walked", ctx.display_ty(range)))
-        .with_code("E0334")
+        .with_code(codes::E0334)
         .with_primary_label(span, reason)
         .with_help(help);
     // One call can need the same range for several bounds.

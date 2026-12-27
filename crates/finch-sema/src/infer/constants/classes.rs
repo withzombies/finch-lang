@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::collect::SemaContext;
 use crate::graph::Dependencies;
@@ -157,7 +157,7 @@ pub(in crate::infer) fn check<'a>(
                 Diagnostic::error(format!(
                     "the default of `{name}` makes a `{made}`, which needs this default again"
                 ))
-                .with_code("E0302")
+                .with_code(codes::E0302)
                 .with_primary_label(edge.site, label)
                 .with_help(format!(
                     "make the field optional with the default `nil`, or pass `{name}` when you make the object"

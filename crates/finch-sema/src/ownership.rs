@@ -26,7 +26,7 @@ pub use summary::check_region_isolation;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, DiagnosticCode, Span, codes};
 use finch_syntax::ast::AssignOp;
 use serde::{Deserialize, Serialize};
 
@@ -410,7 +410,7 @@ struct Checker<'a> {
     summaries: &'a Summaries,
     effects: OwnershipSummary,
     pass: Pass<'a>,
-    reported: HashSet<(Span, &'static str)>,
+    reported: HashSet<(Span, DiagnosticCode)>,
     /// This code is there a second time, which gets the reports.
     is_silent: bool,
     child: Option<LocalId>,

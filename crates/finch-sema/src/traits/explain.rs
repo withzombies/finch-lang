@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use finch_diagnostics::{Diagnostic, Span};
+use finch_diagnostics::{Diagnostic, Span, codes};
 
 use super::coherence::conformances_overlap;
 use super::{match_conformance_head, satisfies_builtin_trait, satisfies_trait};
@@ -65,7 +65,7 @@ pub(super) fn supertraits_error(
     let mut error = Diagnostic::error(format!(
         "`{target}` implements `{name}` and not its supertrait{plural} {names}"
     ))
-    .with_code("E0266")
+    .with_code(codes::E0266)
     .with_primary_label(conf.span, format!("`{name}` needs {names}"));
     let params: Vec<_> = conf.generics.iter().map(|g| g.name.as_str()).collect();
     let params = match &params[..] {

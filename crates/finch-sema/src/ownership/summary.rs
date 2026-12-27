@@ -135,7 +135,7 @@ pub fn check_region_isolation(
             if !can_transfer(ctx, &env, &field.ty) {
                 bag.emit(
                     Diagnostic::error(format!("actor field `{}` cannot change tasks", field.name))
-                        .with_code("E0418")
+                        .with_code(codes::E0418)
                         .with_primary_label(
                             field.span,
                             "actor state cannot contain a task-local resource",
@@ -207,7 +207,7 @@ pub fn check_region_isolation(
                             Diagnostic::error(
                                 "a trait method cannot require ownership of a borrowed parameter",
                             )
-                            .with_code("E0417")
+                            .with_code(codes::E0417)
                             .with_primary_label(
                                 span,
                                 "this move would be hidden by the trait signature",

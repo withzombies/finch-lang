@@ -2,7 +2,7 @@
 //! storage unless a checked callee requires a transfer. Ownership and the
 //! lifetime of those borrows are handled in `ownership`.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::collect::SemaContext;
 use crate::ty::Ty;
@@ -36,7 +36,7 @@ pub(crate) fn storage_error(ctx: &SemaContext, ty: &Ty, span: Span, context: &st
         "{context} cannot store noncopyable `{}`",
         ctx.display_ty(ty)
     ))
-    .with_code("E0440")
+    .with_code(codes::E0440)
     .with_primary_label(span, "this would allow copying the storage")
     .with_help("store it in a `let` field of a class or actor and copy a reference to that owner")
 }
@@ -51,7 +51,7 @@ pub(crate) fn check_type_argument(
     if ty.is_noncopyable() {
         bag.emit(Diagnostic::error(format!(
             "noncopyable `{}` cannot be substituted for generic parameter `{name}`", ctx.display_ty(ty)
-        )).with_code("E0441")
+        )).with_code(codes::E0441)
           .with_primary_label(span, "generic arguments must be copyable, even with a `Send` bound")
           .with_help("pass a reference to the owner, or declare the concrete storage type as a borrowed parameter"));
     }

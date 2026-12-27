@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::collect::{FuncSig, ImplInfo, SemaContext};
 use crate::hir::{HirGenericParam, HirWherePredicate};
@@ -172,7 +172,7 @@ impl WhereEnv {
                                 ctx.display_ty(first),
                                 ctx.display_ty(other)
                             ))
-                            .with_code("E0244")
+                            .with_code(codes::E0244)
                             .with_primary_label(span, "contradictory type equality"),
                         );
                         break;
@@ -382,7 +382,7 @@ impl WhereEnv {
                             "associated type projection limit ({MAX_PROJECTION_WORK}) exceeded while resolving `{}`",
                             ctx.display_ty(ty)
                         ))
-                        .with_code("E0245")
+                        .with_code(codes::E0245)
                         .with_primary_label(m.span, "projection expansion limit exceeded"),
                     );
                 }
@@ -427,7 +427,7 @@ impl WhereEnv {
                                 "cyclic associated type projection `{}.{assoc_name}`",
                                 ctx.display_ty(&norm_base)
                             ))
-                            .with_code("E0246")
+                            .with_code(codes::E0246)
                             .with_primary_label(
                                 m.span,
                                 "cycle detected while resolving associated type",
@@ -626,7 +626,7 @@ pub fn infer_assoc_bindings(
                         tinfo.name,
                         ctx.display_ty(&imp.target_ty)
                     ))
-                    .with_code("E0247")
+                    .with_code(codes::E0247)
                     .with_primary_label(
                         imp.span,
                         format!(
@@ -659,7 +659,7 @@ pub fn infer_assoc_bindings(
                                 ctx.display_ty(first_ty),
                                 ctx.display_ty(ty)
                             ))
-                            .with_code("E0248")
+                            .with_code(codes::E0248)
                             .with_primary_label(*span, format!("infers `{}` = `{}` here", assoc.name, ctx.display_ty(ty)))
                             .with_secondary_label(*first_span, format!("infers `{}` = `{}` here", assoc.name, ctx.display_ty(first_ty))),
                         );
@@ -705,7 +705,7 @@ fn match_assoc_structural(
                     Diagnostic::error(format!(
                         "method-local type parameter cannot escape into associated type `{assoc_name}`"
                     ))
-                    .with_code("E0249")
+                    .with_code(codes::E0249)
                     .with_primary_label(span, format!("`{}` uses a method-level type parameter", ctx.display_ty(act))),
                 );
                 return;

@@ -140,7 +140,7 @@ impl FnChecker<'_> {
                 "type `{}` does not support subscript indexing",
                 self.ctx.display_ty(ty)
             ))
-            .with_code("E0342")
+            .with_code(codes::E0342)
             .with_primary_label(span, "cannot index this type")
             .with_hint(self.subscript_help(ty, "Lookup", "Indexed").as_deref());
             self.bag.emit(error);
@@ -196,7 +196,7 @@ impl FnChecker<'_> {
                 .with_primary_label(span, "cannot subscript-assign")
                 .with_hint(self.subscript_help(ty, "Keyed", "Indexed").as_deref())
             };
-            self.bag.emit(error.with_code("E0342"));
+            self.bag.emit(error.with_code(codes::E0342));
             return (HirAssignTarget::Wildcard, Ty::Error);
         };
         let is_dict = form == Form::ChangeKey;

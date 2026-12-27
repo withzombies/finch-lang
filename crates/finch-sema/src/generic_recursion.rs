@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use finch_diagnostics::codes;
+
 use crate::collect::SemaContext;
 use crate::graph::Dependencies;
 use crate::hir::{CallTarget, HirExpr, HirExprKind, HirGenericParam, HirModule};
@@ -157,7 +159,7 @@ impl Flow {
             };
             bag.emit(
                 Diagnostic::error(format!("recursive specialization of `{}` keeps growing", def.name))
-                    .with_code("E0378")
+                    .with_code(codes::E0378)
                     .with_primary_label(edge.span, "each step wraps a type parameter in a larger type")
                     .with_secondary_label(def.span, "the compiler would need infinitely many concrete versions")
                     .with_help("keep the type arguments stable across recursion or move the changing data into a value"),

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::hir::{CallTarget, HirExpr, HirExprKind, MaxInvocations, ParamSummary};
 use crate::ids::LocalId;
-use finch_diagnostics::{Diagnostic, Span};
+use finch_diagnostics::{Diagnostic, Span, codes};
 
 #[cfg(any(kani, test))]
 mod contracts;
@@ -232,7 +232,7 @@ impl Checker<'_> {
     }
 
     fn callback_error(&mut self, at: Span, error: Diagnostic) {
-        self.emit(at, "E0424", error);
+        self.emit(at, codes::E0424, error);
     }
     pub(super) fn invoke_callback(&mut self, roots: &Roots, at: Span, state: &mut State) {
         self.count_input_calls(roots, MaxInvocations::ZeroOrOne, state);

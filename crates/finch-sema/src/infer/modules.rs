@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 use finch_syntax::ast::TypeDeclKind;
 
 use super::{check_callable, check_default, check_function_body, constants};
@@ -266,7 +266,7 @@ fn check_class_fields(
                         "cannot copy storage into the default of field `{}`",
                         f.name
                     ))
-                    .with_code("E0442")
+                    .with_code(codes::E0442)
                     .with_primary_label(default.span, "this field must have its own storage")
                     .with_help(
                         "construct fresh storage here, or move an owned local at initialization",

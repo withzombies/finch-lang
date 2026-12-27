@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use super::emit_exit_violation_diag;
 use crate::collect::SemaContext;
@@ -40,7 +40,7 @@ pub(super) fn verify_operator(ctx: &SemaContext, method: &HirFunction, bag: &mut
         ctx.def_name(required),
         method.name
     ))
-    .with_code("E0446")
+    .with_code(codes::E0446)
     .with_primary_label(
         method.span,
         "the method behind an operator must not wait, block or start a task",
@@ -122,7 +122,7 @@ impl SelfResurrectionChecker<'_> {
     fn emit_resurrection(&mut self, span: Span) {
         self.bag.emit(
             Diagnostic::error("cannot retain, return, pass, or capture `self` inside `Drop.drop()`")
-                .with_code("E0431")
+                .with_code(codes::E0431)
                 .with_primary_label(span, "resurrection of dying `self` is forbidden")
                 .with_help(
                     "access initialized fields directly (e.g. `self.slot.disable()`) instead of passing `self`",
@@ -165,7 +165,7 @@ impl visit::Visitor<'_> for SelfResurrectionChecker<'_> {
                             Diagnostic::error(
                                 "cannot capture `self` in a closure inside `Drop.drop()`",
                             )
-                            .with_code("E0431")
+                            .with_code(codes::E0431)
                             .with_primary_label(
                                 cap.span,
                                 "capturing `self` could resurrect the dying instance",

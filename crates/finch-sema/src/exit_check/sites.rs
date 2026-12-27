@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use super::drop_hook::{verify_drop_hook, verify_operator};
 use super::effects::Effects;
@@ -73,7 +73,7 @@ pub(super) fn verify_exit_sites(
                     "cannot pass prelude `scoped` to `{}` because its body cannot be verified for exit safety",
                     ctx.def_name(function)
                 ))
-                .with_code("E0430")
+                .with_code(codes::E0430)
                 .with_primary_label(origin, "loses `onExit:` obligation"),
             );
         }
@@ -201,7 +201,7 @@ impl visit::Visitor<'_> for ExitSites<'_> {
                     } else {
                         self.bag.emit(
                             Diagnostic::error("cannot store prelude `scoped` into untracked storage where its `onExit:` obligation would be lost")
-                                .with_code("E0430")
+                                .with_code(codes::E0430)
                                 .with_primary_label(value.span, "loses `onExit:` verification obligation"),
                         );
                     }

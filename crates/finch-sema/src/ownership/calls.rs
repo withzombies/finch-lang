@@ -390,7 +390,7 @@ impl<'a> Checker<'a> {
             if noncopyable && matches!(target, CallTarget::ExternalFfi { .. }) {
                 self.emit(
                     arg.span,
-                    "E0443",
+                    codes::E0443,
                     Diagnostic::error("cannot send borrowed storage to a foreign function")
                         .with_primary_label(arg.span, "its lifetime cannot be verified"),
                 );
@@ -410,7 +410,7 @@ impl<'a> Checker<'a> {
                     diag = diag
                         .with_note("private actor inputs must arrive under exclusive ownership");
                 }
-                self.emit(arg.span, "E0421", diag);
+                self.emit(arg.span, codes::E0421, diag);
             }
             let unknown = summary.is_none()
                 && rust.is_none()
@@ -550,7 +550,7 @@ impl<'a> Checker<'a> {
         if !can_transfer(self.ctx, self.env, ty) {
             self.emit(
                 span,
-                "E0418",
+                codes::E0418,
                 Diagnostic::error(format!(
                     "{context} `{}` cannot change tasks",
                     self.ctx.display_ty(ty)

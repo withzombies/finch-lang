@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use finch_diagnostics::codes;
+
 use crate::collect::SemaContext;
 use crate::graph::Dependencies;
 use crate::ids::TypeParamId;
@@ -88,7 +90,7 @@ pub(crate) fn check(ctx: &SemaContext, bag: &mut DiagnosticBag) {
         let name = ctx.def_name(id);
         let mut diag =
             Diagnostic::error(format!("recursive value type `{name}` has no finite size"))
-                .with_code("E0374")
+                .with_code(codes::E0374)
                 .with_primary_label(
                     span,
                     format!("`{name}` stores `{}` inline", ctx.def_name(next)),

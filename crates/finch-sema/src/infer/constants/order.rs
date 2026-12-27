@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use super::bindings::{fail, report_cycle};
 use super::evaluate::{Fault, evaluate};
@@ -235,7 +235,7 @@ fn report_value_cycle(ctx: &SemaContext, cycle: &[Node], edges: &Edges, bag: &mu
         Diagnostic::error(format!(
             "making the default of {name} needs a `{made}`, which needs this default again"
         ))
-        .with_code("E0302")
+        .with_code(codes::E0302)
         .with_primary_label(site, "this value never ends")
         .with_help("remove this default, or write a value that does not use it"),
     );

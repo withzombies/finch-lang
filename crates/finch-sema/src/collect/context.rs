@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use finch_diagnostics::{Diagnostic, Span};
+use finch_diagnostics::{Diagnostic, Span, codes};
 use finch_syntax::ast::TypeDeclKind;
 
 use super::{
@@ -588,7 +588,7 @@ impl SemaContext {
         if self.in_test_file(declaration) {
             return Some(
                 Diagnostic::error(format!("module `{name}` is only imported for tests"))
-                    .with_code("E0214")
+                    .with_code(codes::E0214)
                     .with_primary_label(span, "ordinary code cannot use an import of a test file")
                     .with_secondary_label(declaration, "this file belongs to the tests")
                     .with_help(format!("add `import {name}` to this file")),
@@ -596,7 +596,7 @@ impl SemaContext {
         }
         Some(
             Diagnostic::error(format!("module `{name}` is only imported for tests"))
-                .with_code("E0214")
+                .with_code(codes::E0214)
                 .with_primary_label(span, "ordinary code cannot use a test-only import")
                 .with_secondary_label(
                     declaration,

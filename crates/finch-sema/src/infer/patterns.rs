@@ -5,7 +5,7 @@ use super::*;
 use crate::collect::resolve_type_path_def;
 use crate::traits::match_conformance_head;
 use crate::{Diagnostic, Ty};
-use finch_diagnostics::Span;
+use finch_diagnostics::{Span, codes};
 use finch_syntax::ast::{Path, Pattern, PatternKind};
 use finch_syntax::lexer::float_literal_value;
 
@@ -29,7 +29,7 @@ impl FnChecker<'_> {
             payload.len(),
             args.len()
         ))
-        .with_code("E0345")
+        .with_code(codes::E0345)
         .with_primary_label(span, "wrong number of payload patterns");
         if let [ty] = payload.as_slice()
             && args.len() > 1
@@ -95,7 +95,7 @@ impl FnChecker<'_> {
                 "pattern qualifier `{qualifier}` does not match `{}`",
                 self.ctx.display_ty(subject)
             ))
-            .with_code("E0346")
+            .with_code(codes::E0346)
             .with_primary_label(path.span, "the case must belong to the matched enum")
             .with_help("use the matching enum name or omit the qualifier and start with `.`"),
         );
@@ -158,7 +158,7 @@ impl FnChecker<'_> {
                                             "`nil` pattern requires an optional type, found `{}`",
                                             self.ctx.display_ty(&norm_ty)
                                         ))
-                                        .with_code("E0343")
+                                        .with_code(codes::E0343)
                                         .with_primary_label(pat.span, "not an optional type"),
                                     );
                                 }
@@ -179,7 +179,7 @@ impl FnChecker<'_> {
                             self.ctx.display_ty(&lit_ty),
                             self.ctx.display_ty(&norm_ty)
                         ))
-                        .with_code("E0343")
+                        .with_code(codes::E0343)
                         .with_primary_label(pat.span, "mismatched pattern type"),
                     );
                 }
@@ -195,7 +195,7 @@ impl FnChecker<'_> {
                                     elems.len(),
                                     fields.len()
                                 ))
-                                .with_code("E0344")
+                                .with_code(codes::E0344)
                                 .with_primary_label(pat.span, "tuple arity mismatch"),
                             );
                         }
@@ -208,7 +208,7 @@ impl FnChecker<'_> {
                                 "tuple pattern cannot match type `{}`",
                                 self.ctx.display_ty(&norm_ty)
                             ))
-                            .with_code("E0344")
+                            .with_code(codes::E0344)
                             .with_primary_label(pat.span, "not a tuple type"),
                         );
                         vec![Ty::Error; elems.len()]
@@ -263,7 +263,7 @@ impl FnChecker<'_> {
                                 self.ctx.display_ty(&norm_ty),
                                 case_name.name
                             ))
-                            .with_code("E0346")
+                            .with_code(codes::E0346)
                             .with_primary_label(case_name.span, "unknown enum case"),
                         );
                     }

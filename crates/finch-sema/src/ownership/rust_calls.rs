@@ -4,7 +4,7 @@
 
 use super::{CallTarget, Checker, Diagnostic, HirExpr, HirExprKind, Roots, State, Ty};
 use crate::module_loader::RustFunctionAbi;
-use finch_diagnostics::Span;
+use finch_diagnostics::{Span, codes};
 
 pub(super) struct RustCall<'a> {
     abi: &'a RustFunctionAbi,
@@ -48,7 +48,7 @@ impl<'a> RustCall<'a> {
             {
                 checker.emit(
                     receiver.span,
-                    "E0412",
+                    codes::E0412,
                     Diagnostic::error("a Rust method taking `self` needs an owned receiver")
                         .with_primary_label(receiver.span, "this method consumes the Rust handle")
                         .with_help(
@@ -81,7 +81,7 @@ impl<'a> RustCall<'a> {
         }) {
             checker.emit(
                 arg.span,
-                "E0412",
+                codes::E0412,
                 Diagnostic::error("a mutable Rust borrow overlaps another argument")
                     .with_primary_label(arg.span, "this handle may already be borrowed")
                     .with_secondary_label(*previous, "the earlier borrow lasts through the call"),

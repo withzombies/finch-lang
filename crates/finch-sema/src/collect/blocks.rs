@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 
 use super::{FuncSig, SemaContext};
 use crate::hir::Vis;
@@ -50,7 +50,7 @@ pub(super) fn divide(ctx: &mut SemaContext, block: DefId, bag: &mut DiagnosticBa
                         "`{}` is a method of `{first}` and of `{second}`, and `{own}` needs both",
                         method.callable_key,
                     ))
-                    .with_code("E0275")
+                    .with_code(codes::E0275)
                     .with_primary_label(method.span, "this could implement either one")
                     .with_help(format!(
                         "write a separate `impl` for `{first}` and for `{second}`"

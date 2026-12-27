@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::collect::SemaContext;
 use crate::graph::Dependencies;
@@ -85,7 +85,7 @@ fn emit_exit_violation_diag(
     };
 
     let mut diag = Diagnostic::error(headline)
-        .with_code("E0432")
+        .with_code(codes::E0432)
         .with_primary_label(
             span,
             "exit actions must be bounded, infallible, non-suspending, and non-spawning",
