@@ -274,7 +274,6 @@ well_known! {
     ServiceError = 54,
     StartupError = 55,
     Scope = 56,
-    SendError = 58,
     Cancellation = 59,
     TimeoutError = 60,
     CancellationError = 61,

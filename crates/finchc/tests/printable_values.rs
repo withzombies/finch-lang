@@ -128,8 +128,6 @@ func main() {
     check(DecodeError.unknownKey("k"), "unknown key \"k\"", "DecodeError.unknownKey(\"k\")")
     check(DecodeError.duplicateKey("k"), "duplicate key \"k\"", "DecodeError.duplicateKey(\"k\")")
     check(DecodeError.invalidValue("Int"), "invalid value: Int", "DecodeError.invalidValue(\"Int\")")
-    check(SendError.closed, "receiver is closed", "SendError.closed")
-    check(SendError.full, "buffer is full", "SendError.full")
     check(ServiceError.unavailable, "service is not running", "ServiceError.unavailable")
     check(ServiceError.closed, "service is closed", "ServiceError.closed")
     check(ServiceError.outcomeUnknown, "service stopped before it replied, so the request may have run", "ServiceError.outcomeUnknown")

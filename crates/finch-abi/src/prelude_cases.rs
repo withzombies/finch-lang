@@ -130,8 +130,6 @@ prelude_enums! {
         Other = "other",
         LimitExceeded = "limitExceeded",
     }
-    /// Why a value was not sent.
-    SendError: SendErrorCase { Closed = "closed", Full = "full" }
     /// Why a service did not answer.
     ServiceError: ServiceErrorCase {
         Unavailable = "unavailable",
@@ -172,13 +170,12 @@ mod tests {
         agrees::<DecodeErrorCase>();
         agrees::<JsonErrorCase>();
         agrees::<IOErrorCase>();
-        agrees::<SendErrorCase>();
         agrees::<ServiceErrorCase>();
         agrees::<StartupErrorCase>();
         agrees::<TimeoutErrorCase>();
         agrees::<CancellationErrorCase>();
         agrees::<PermitAttemptCase>();
-        assert_eq!(PreludeEnum::ALL.len(), 13);
+        assert_eq!(PreludeEnum::ALL.len(), 12);
         assert_eq!(PreludeEnum::IOError.name(), "IOError");
     }
 }

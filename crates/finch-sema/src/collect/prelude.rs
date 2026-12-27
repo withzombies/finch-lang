@@ -349,12 +349,6 @@ impl SemaContext {
             ],
         );
         self.seed_enum(
-            SendError,
-            "SendError",
-            [],
-            [("closed", None), ("full", None)],
-        );
-        self.seed_enum(
             ServiceError,
             "ServiceError",
             [],

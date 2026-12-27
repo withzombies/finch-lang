@@ -351,7 +351,6 @@ impl Ty {
                 WellKnown::IOError
                     | WellKnown::EncodeError
                     | WellKnown::DecodeError
-                    | WellKnown::SendError
                     | WellKnown::ServiceError
                     | WellKnown::StartupError
                     | WellKnown::TimeoutError

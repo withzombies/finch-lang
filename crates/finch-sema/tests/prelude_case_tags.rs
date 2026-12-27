@@ -56,7 +56,6 @@ fn the_tag_of_every_case_is_its_seeded_index() {
         + tags_agree::<DecodeErrorCase>(&seeded)
         + tags_agree::<JsonErrorCase>(&seeded)
         + tags_agree::<IOErrorCase>(&seeded)
-        + tags_agree::<SendErrorCase>(&seeded)
         + tags_agree::<ServiceErrorCase>(&seeded)
         + tags_agree::<StartupErrorCase>(&seeded)
         + tags_agree::<TimeoutErrorCase>(&seeded)

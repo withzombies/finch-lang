@@ -244,9 +244,6 @@ Semaphore.tryAcquire	Takes a permit immediately if available and reports `.busy`
 Semaphore.tryWithPermit	Runs the body only if a permit is immediately available, then releases it. Returns `nil` when busy.
 Semaphore.withPermit	Waits for a permit, runs the body and releases the permit on every exit. With `waitingAtMost:` it waits at most that long and returns `nil` if no permit was free in time.
 Send	Marks types that Finch can safely share across task boundaries.
-SendError	Distinguishes a closed destination from one that is temporarily full.
-SendError.case.closed	The receiver has closed.
-SendError.case.full	There is no free space for another item.
 Sequence	A source that can supply a cursor without a scope for producer tasks.
 Sequence.Iter	The cursor returned by `iter()`. A cursor returns itself.
 Sequence.iter	Opens an iteration position. A collection starts fresh and an existing cursor keeps its current position.

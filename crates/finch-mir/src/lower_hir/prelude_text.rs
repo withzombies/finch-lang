@@ -4,7 +4,7 @@
 
 use finch_abi::prelude_cases::{
     CancellationErrorCase, DecodeErrorCase, EncodeErrorCase, IOErrorCase, PreludeCase,
-    SendErrorCase, ServiceErrorCase, StartupErrorCase, TimeoutErrorCase,
+    ServiceErrorCase, StartupErrorCase, TimeoutErrorCase,
 };
 use finch_diagnostics::Span;
 use finch_sema::{Ty, WellKnown};
@@ -47,10 +47,6 @@ fn case_text(error: WellKnown, tag: u32) -> Option<Text> {
             DecodeErrorCase::UnknownKey => Quoted("unknown key "),
             DecodeErrorCase::DuplicateKey => Quoted("duplicate key "),
             DecodeErrorCase::InvalidValue => Then("invalid value: "),
-        },
-        WellKnown::SendError => match SendErrorCase::from_tag(tag)? {
-            SendErrorCase::Closed => Fixed("receiver is closed"),
-            SendErrorCase::Full => Fixed("buffer is full"),
         },
         WellKnown::ServiceError => match ServiceErrorCase::from_tag(tag)? {
             ServiceErrorCase::Unavailable => Fixed("service is not running"),

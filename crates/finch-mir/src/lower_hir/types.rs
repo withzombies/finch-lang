@@ -27,7 +27,6 @@ pub(super) const fn well_known(of: PreludeEnum) -> WellKnown {
         PreludeEnum::DecodeError => WellKnown::DecodeError,
         PreludeEnum::JsonError => WellKnown::JsonError,
         PreludeEnum::IOError => WellKnown::IOError,
-        PreludeEnum::SendError => WellKnown::SendError,
         PreludeEnum::ServiceError => WellKnown::ServiceError,
         PreludeEnum::StartupError => WellKnown::StartupError,
         PreludeEnum::TimeoutError => WellKnown::TimeoutError,
