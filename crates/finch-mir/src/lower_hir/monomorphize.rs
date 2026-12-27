@@ -1,6 +1,6 @@
-//! Concrete monomorphization worklist, root discovery (`finch_main` / `@Test` harness),
-//! synthesized trait method generation (`Encode`, `Decode`, `Debug`, `Equatable`, `Hashable`),
-//! and forwarding adapters for function references and existential witnesses.
+//! The functions to compile: a worklist of concrete versions, one for each set
+//! of type arguments, and the adapters for function references and existential
+//! witnesses. `roots.rs` puts the first ones in.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,9 +17,8 @@ use super::LowerCtx;
 use super::builtin_traits::Strategy;
 use super::closures::ClosureEntry;
 use super::codec_methods;
-use super::types::{RES_ERR_TAG, RES_OK_TAG};
 
-type MirParamDef = (Option<String>, MirType, Span);
+pub(super) type MirParamDef = (Option<String>, MirType, Span);
 
 /// Unique monomorphization cache key for a compiled [`MirFunction`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -93,116 +92,6 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             seen.insert(function.symbol.as_str());
         }
-    }
-
-    /// Enqueues compilation roots:
-    /// - `options.test_mode == true`: discovers all `@Test` functions and emits a `finch_main` test harness.
-    /// - `options.test_mode == false`: compiles `main` as `finch_main` (if present), or all concrete root-module functions for library compilation.
-    pub fn lower_roots(&mut self) {
-        if self.options.test_mode {
-            self.lower_test_harness();
-            return;
-        }
-
-        if let Some(function) = self.package.entry_point() {
-            let mdef = function.def_id;
-            // The native entry stub handles unit and 32/64-bit exit codes.
-            // Keep all other return values inside Finch for normal cleanup.
-            match &function.ret_ty {
-                Ty::Void | Ty::Never => {}
-                Ty::Int(kind) if kind.bits() >= 32 => {}
-                Ty::Result { err, .. } => {
-                    return self.lower_main_adapter(mdef, Some(err), function.span);
-                }
-                _ => return self.lower_main_adapter(mdef, None, function.span),
-            }
-            let main_fid = self.request_function_with_symbol(
-                mdef,
-                None,
-                Vec::new(),
-                Some("finch_main".to_string()),
-            );
-            self.module.entry_fn = Some(main_fid);
-        } else {
-            // Library / unit-test package without `main`: monomorphize all concrete
-            // (non-generic) functions and inherent/trait methods in user modules.
-            let mut root_fns: Vec<(DefId, Option<Ty>)> = Vec::new();
-            for hmod in self.package.modules.values() {
-                for f in &hmod.functions {
-                    if f.generics.is_empty() && f.body.is_some() {
-                        root_fns.push((f.def_id, None));
-                    }
-                }
-                for imp in &hmod.impls {
-                    if imp.generics.is_empty() {
-                        for m in &imp.methods {
-                            if m.generics.is_empty() && m.body.is_some() {
-                                root_fns.push((m.def_id, Some(imp.target_ty.clone())));
-                            }
-                        }
-                    }
-                }
-            }
-            for (def_id, owner_ty) in root_fns {
-                let _ = self.request_function(def_id, owner_ty, Vec::new());
-            }
-        }
-    }
-
-    /// Keep ordinary calls to `main` at their declared type. Only the process
-    /// entry converts the return value into a status. In either case the ARC
-    /// pass sees the owned local, including any Result payload with a Drop hook.
-    fn lower_main_adapter(&mut self, def: DefId, error_ty: Option<&Ty>, span: Span) {
-        let main = self.request_function(def, None, Vec::new());
-        let result_ty = self.module.functions[main.index()].return_ty.clone();
-        let entry = self.reserve_func("finch_main", Vec::new(), MirType::i64(), span);
-        self.module.entry_fn = Some(entry);
-        let mut b = self.take_builder(entry);
-        b.func_mut().is_cancellable = true;
-        let result = b.new_temp(result_ty, Some("result".into()), span);
-        let cancelled = b.propagate_cancel_block(span);
-        b.call_finch(
-            MirCallee::Direct(main),
-            Vec::new(),
-            Some(Place::local(result)),
-            Some(cancelled),
-            span,
-        );
-        let Some(error_ty) = error_ty else {
-            b.return_value(Operand::const_i64(0), span);
-            self.module.functions[entry.index()] = b.finish();
-            return;
-        };
-        let success = b.new_block();
-        let failure = b.new_block();
-        let tag = b.tag(result, span);
-        b.switch_int(
-            Operand::move_local(tag),
-            vec![(i128::from(RES_OK_TAG), success)],
-            failure,
-            span,
-        );
-
-        b.switch_to_block(success);
-        b.return_value(Operand::const_i64(0), span);
-
-        b.switch_to_block(failure);
-        let text = self.emit_report_with_cancel(
-            &mut b,
-            Operand::payload(result, RES_ERR_TAG),
-            error_ty,
-            Some(cancelled),
-            span,
-        );
-        // A closed stderr must not change the status back to success.
-        b.call_value(
-            MirCallee::Builtin(finch_abi::builtins::BuiltinId::rt_term_write),
-            vec![Operand::move_local(text), Operand::const_bool(true)],
-            MirType::Bool,
-            span,
-        );
-        b.return_value(Operand::const_i64(1), span);
-        self.module.functions[entry.index()] = b.finish();
     }
 
     /// Requests monomorphization of a user/trait/inherent function, returning its [`FuncId`].
@@ -343,47 +232,6 @@ impl<'pkg> LowerCtx<'pkg> {
                 ctx.synthesized_signature(trait_def, method_def, &target_ty, &type_args);
             (symbol, params, ret, Span::DUMMY)
         })
-    }
-
-    /// The parameters and the result of a trait method that the compiler
-    /// writes, from the requirement that the prelude declares. A method
-    /// written for one type has an id of its own and the same labels.
-    fn synthesized_signature(
-        &mut self,
-        trait_def: DefId,
-        method: DefId,
-        target: &Ty,
-        type_args: &[Ty],
-    ) -> (Vec<MirParamDef>, MirType) {
-        let declared = &self.package.prelude_requirements;
-        let own = self.functions.get(&method).map(|f| &f.callable_key);
-        let requirement = declared.get(&method).or_else(|| {
-            declared
-                .values()
-                .find(|r| r.trait_def == Some(trait_def) && Some(&r.callable_key) == own)
-        });
-        let Some(requirement) = requirement else {
-            self.emit_internal_error("no declared signature for synthesized method", Span::DUMMY);
-            return (Vec::new(), MirType::Void);
-        };
-        // A missing type argument is reported with the body.
-        let missing = std::iter::repeat(&Ty::Void);
-        let subst = requirement
-            .generics
-            .iter()
-            .zip(type_args.iter().chain(missing))
-            .map(|(&id, ty)| (id, ty.clone()))
-            .collect();
-        let mut params = Vec::new();
-        if !requirement.is_static {
-            params.push((Some("self".into()), self.lower_ty(target), Span::DUMMY));
-        }
-        for (name, ty) in &requirement.params {
-            let ty = self.resolve_ty(ty, &subst, Some(target));
-            params.push((Some(name.clone()), self.lower_ty(&ty), Span::DUMMY));
-        }
-        let result = self.resolve_ty(&requirement.result, &subst, Some(target));
-        (params, self.lower_ty(&result))
     }
 
     /// The function that makes a constant and puts it into its slot. Equal
@@ -759,125 +607,5 @@ impl<'pkg> LowerCtx<'pkg> {
         b.ret(span);
 
         self.module.functions[wrap_fid.index()] = b.finish();
-    }
-
-    /// Generates MIR body for compiler-synthesized `: Equatable`, `: Hashable`, `: Debug`, `: Encode`, `: Decode`,
-    /// and runtime `Encoder` / `Decoder` / `RecordDecoder` handle methods.
-    fn lower_synthesized_trait_method(
-        &mut self,
-        func_id: FuncId,
-        trait_def: DefId,
-        target_ty: Ty,
-        method_def: DefId,
-        type_args: Vec<Ty>,
-    ) {
-        if let Some(codec @ (WellKnown::Encode | WellKnown::Decode)) =
-            WellKnown::from_def_id(trait_def)
-            && method_def != WellKnown::DecodeVisitFieldsMethod.def_id()
-            && matches!(target_ty, Ty::Struct { .. } | Ty::Enum { .. })
-            && let [format] = type_args.as_slice()
-        {
-            return self.lower_record_codec(func_id, codec, target_ty, method_def, format);
-        }
-        let mut b = self.take_builder(func_id);
-        let span = b.func().span;
-        b.func_mut().is_cancellable = true;
-
-        match WellKnown::from_def_id(trait_def) {
-            Some(WellKnown::Equatable) => {
-                self.compare_values(
-                    &mut b,
-                    Place::local(LocalId::new(1)),
-                    Place::local(LocalId::new(2)),
-                    &target_ty,
-                    None,
-                    LocalId::RETURN_PLACE,
-                    span,
-                );
-                b.ret(span);
-            }
-            Some(WellKnown::Hashable) => {
-                self.emit_synth_hashable(&mut b, &target_ty, span);
-            }
-            Some(WellKnown::Debug) if matches!(target_ty, Ty::Struct { .. } | Ty::Enum { .. }) => {
-                self.emit_synth_debug(&mut b, &target_ty, span);
-            }
-            Some(WellKnown::Display) if target_ty.is_prelude_error() => {
-                self.emit_error_description(&mut b, &target_ty, span);
-            }
-            Some(WellKnown::Debug) if target_ty.is_range() => {
-                self.emit_range_debug(&mut b, &target_ty, span);
-            }
-            Some(kind @ (WellKnown::Debug | WellKnown::Display)) => {
-                let receiver = Operand::copy_local(LocalId::new(1));
-                let rendered = if kind == WellKnown::Debug {
-                    self.emit_debug_with_cancel(&mut b, receiver, &target_ty, None, span)
-                } else {
-                    self.emit_to_string_with_cancel(&mut b, receiver, &target_ty, None, span)
-                };
-                b.return_value(Operand::move_local(rendered), span);
-            }
-            // Only a synthesized `decode` comes with a list of its fields.
-            Some(WellKnown::Decode)
-                if method_def == WellKnown::DecodeVisitFieldsMethod.def_id() =>
-            {
-                self.emit_codec_default(&mut b, &target_ty, method_def, &type_args, span);
-            }
-            Some(codec @ (WellKnown::Encode | WellKnown::Decode)) => match type_args.as_slice() {
-                [format] if codec == WellKnown::Encode => {
-                    self.emit_synth_encode(&mut b, &target_ty, format, span);
-                }
-                [format] => self.emit_synth_decode(&mut b, &target_ty, format, span),
-                _ => self.emit_internal_error("missing format for synthesized codec", span),
-            },
-            Some(WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder) if !matches!(&target_ty, Ty::Opaque { def, .. } if *def == trait_def) =>
-            {
-                // Only the compiler's opaque handles may enter the runtime
-                // codec functions. A Finch type can inherit a prelude default.
-                self.emit_codec_default(&mut b, &target_ty, method_def, &type_args, span);
-            }
-            Some(WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder) => {
-                self.emit_runtime_codec_method(&mut b, method_def, &type_args, span);
-            }
-            _ => {
-                b.return_value(Operand::const_void(), span);
-            }
-        }
-
-        self.module.functions[func_id.index()] = b.finish();
-    }
-
-    /// The derived `encode`, `decode` or list of fields of a struct or enum.
-    fn lower_record_codec(
-        &mut self,
-        func_id: FuncId,
-        codec: WellKnown,
-        target: Ty,
-        method: DefId,
-        format: &Ty,
-    ) {
-        let subst = self.build_owner_subst(&target);
-        let (ok, err) = if codec == WellKnown::Encode {
-            (Ty::Void, WellKnown::EncodeError)
-        } else {
-            (target.clone(), WellKnown::DecodeError)
-        };
-        let visits = self.lists_fields(method);
-        let ret = if visits {
-            Ty::Bool
-        } else {
-            Ty::result(ok, Ty::well_known_enum(err, vec![]))
-        };
-        self.define_with(func_id, true, subst, Some(target.clone()), ret, |f| {
-            let span = f.b.func().span;
-            if visits {
-                f.visit_fields(&target, format, span);
-            } else if codec == WellKnown::Encode {
-                f.encode_record(&target, format, span);
-            } else {
-                f.decode_record(&target, format, span);
-            }
-            None
-        });
     }
 }
