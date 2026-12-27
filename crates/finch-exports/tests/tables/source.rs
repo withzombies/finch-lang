@@ -128,6 +128,8 @@ pub struct Source {
     aliases: BTreeMap<String, Vec<(PathBuf, Alias)>>,
     /// The structs that start with the header of a counted object.
     objects: BTreeSet<String>,
+    /// Functions of the runtime that this source declares to call them.
+    pub imports: Vec<Export>,
 }
 
 /// A module that the walk is in.
@@ -154,6 +156,15 @@ impl Source {
         Ok(source)
     }
 
+    /// A crate that calls the runtime by its C names. Its names of types are
+    /// its own.
+    pub fn read_caller(crates: &Path, name: &str, target: Target) -> Result<Self, String> {
+        let mut source = Self::empty(target);
+        let src = crates.join(name).join("src");
+        source.file(&src.join("lib.rs"), &src, &name.replace('-', "_"))?;
+        Ok(source)
+    }
+
     /// A runtime of one file, for the tests of the generator.
     pub fn of(text: &str, target: Target) -> Result<Self, String> {
         let mut source = Self::empty(target);
@@ -172,6 +183,7 @@ impl Source {
             exports: BTreeMap::new(),
             aliases: BTreeMap::new(),
             objects: BTreeSet::new(),
+            imports: Vec::new(),
         }
     }
 
@@ -197,6 +209,7 @@ impl Source {
             Item::Const(i) => &i.attrs,
             Item::Enum(i) => &i.attrs,
             Item::Fn(i) => &i.attrs,
+            Item::ForeignMod(i) => &i.attrs,
             Item::Impl(i) => &i.attrs,
             Item::Macro(i) => &i.attrs,
             Item::Mod(i) => &i.attrs,
@@ -256,7 +269,13 @@ impl Source {
         // An export that no arm above has seen would be missing in the table.
         let mut found = Mentions::default();
         found.visit_item(item);
-        match found.0.get(allowed) {
+        for import in found.imports {
+            let place = at(import.sig.ident.span());
+            let import = self::import(&import, module, place.clone());
+            self.imports
+                .extend(import.map_err(|e| format!("{place}: {e}"))?);
+        }
+        match found.names.get(allowed) {
             Some(span) => Err(format!("{}: write the export out", at(*span))),
             None => Ok(()),
         }
@@ -431,12 +450,16 @@ fn is_export(attr: &Attribute) -> bool {
 fn mentions(attr: &Attribute) -> Vec<Span> {
     let mut found = Mentions::default();
     found.visit_attribute(attr);
-    found.0
+    found.names
 }
 
-/// Every place that gives something a name for the linker.
+/// Every place that gives something a name for the linker, and every foreign
+/// function, also inside a function.
 #[derive(Default)]
-struct Mentions(Vec<Span>);
+struct Mentions {
+    names: Vec<Span>,
+    imports: Vec<syn::ForeignItemFn>,
+}
 
 impl Mentions {
     fn tokens(&mut self, tokens: TokenStream) {
@@ -446,7 +469,7 @@ impl Mentions {
                 TokenTree::Ident(word)
                     if word == "no_mangle" || word == "export_name" || word == "buffer_export" =>
                 {
-                    self.0.push(word.span());
+                    self.names.push(word.span());
                 }
                 _ => {}
             }
@@ -459,18 +482,49 @@ impl Visit<'_> for Mentions {
         match &attr.meta {
             Meta::List(list) => self.tokens(list.tokens.clone()),
             meta if meta.path().is_ident("no_mangle") || meta.path().is_ident("export_name") => {
-                self.0.push(meta.span());
+                self.names.push(meta.span());
             }
             _ => {}
         }
     }
 
+    fn visit_foreign_item_fn(&mut self, import: &syn::ForeignItemFn) {
+        self.imports.push(import.clone());
+    }
+
     fn visit_macro(&mut self, mac: &syn::Macro) {
         if mac.path.segments.last().is_some_and(is_buffer_export) {
-            self.0.push(mac.path.span());
+            self.names.push(mac.path.span());
         }
         self.tokens(mac.tokens.clone());
     }
+}
+
+/// The declaration of a runtime function. Other foreign functions belong to
+/// the system or to a C library.
+fn import(
+    import: &syn::ForeignItemFn,
+    module: &Module<'_>,
+    place: String,
+) -> Result<Option<Export>, String> {
+    let mut name = import.sig.ident.to_string();
+    if let Some(attr) = import.attrs.iter().find(|a| a.path().is_ident("link_name")) {
+        let Meta::NameValue(pair) = &attr.meta else {
+            return Err(format!("the linker's name of `{name}` is no text"));
+        };
+        let syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(linked),
+            ..
+        }) = &pair.value
+        else {
+            return Err(format!("the linker's name of `{name}` is no text"));
+        };
+        name = linked.value();
+    }
+    if !name.starts_with("rt_") {
+        return Ok(None);
+    }
+    signature(name, &import.sig, module, None, place).map(Some)
 }
 
 /// The attribute `runtime` or `builtin` of a function.
@@ -515,8 +569,21 @@ fn plain(
     place: String,
 ) -> Result<Export, String> {
     let name = function.sig.ident.to_string();
+    Ok(Export {
+        linked_as: linked_as(&function.attrs)?,
+        ..signature(name, &function.sig, module, facts, place)?
+    })
+}
+
+fn signature(
+    name: String,
+    signature: &syn::Signature,
+    module: &Module<'_>,
+    facts: Option<(String, Vec<Fact>)>,
+    place: String,
+) -> Result<Export, String> {
     let mut arguments = Vec::new();
-    for input in &function.sig.inputs {
+    for input in &signature.inputs {
         let syn::FnArg::Typed(input) = input else {
             return Err("an exported function has no receiver".into());
         };
@@ -527,12 +594,12 @@ fn plain(
         arguments.push((argument.ident.to_string(), ty));
     }
     Ok(Export {
-        linked_as: linked_as(&function.attrs)?,
+        linked_as: None,
         path: format!("{}::{name}", module.path),
         name,
         arguments,
         slots: Vec::new(),
-        result: match &function.sig.output {
+        result: match &signature.output {
             syn::ReturnType::Default => None,
             syn::ReturnType::Type(_, ty) => result(ty),
         },

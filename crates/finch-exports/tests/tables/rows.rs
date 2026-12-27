@@ -61,8 +61,10 @@ pub fn files(source: &Source, command: &str) -> Result<Vec<(&'static str, String
     ])
 }
 
-/// A row of `finch_abi::symbols` and how many arguments C passes.
-fn symbol(source: &Source, export: &Export, facts: &[Fact]) -> Result<(String, usize), String> {
+/// The arguments and the result as C sees them, in the words of `symbols.rs`.
+type Signature = (Vec<String>, Option<String>);
+
+fn c_signature(source: &Source, export: &Export) -> Result<Signature, String> {
     let fail = |what: String| export.error(what);
     let mut params = Vec::new();
     for (name, argument) in &export.arguments {
@@ -77,9 +79,29 @@ fn symbol(source: &Source, export: &Export, facts: &[Fact]) -> Result<(String, u
         params.push(slot.map_err(|e| fail(format!("slot `{name}`: {e}")))?);
     }
     let result = export.result.as_ref().map(|ty| source.scalar(ty));
-    let result = result
-        .transpose()
-        .map_err(|e| fail(format!("result: {e}")))?;
+    let result = result.transpose();
+    Ok((params, result.map_err(|e| fail(format!("result: {e}")))?))
+}
+
+/// Compare every declaration of a runtime function in `caller` with the
+/// function.
+pub fn check_imports(runtime: &Source, caller: &Source) -> Result<(), String> {
+    for import in &caller.imports {
+        let export = runtime.exports.get(&import.name);
+        let export = export.ok_or_else(|| import.error("the runtime does not export it"))?;
+        let (declared, defined) = (c_signature(caller, import)?, c_signature(runtime, export)?);
+        if declared != defined {
+            let what = format!("declared as {declared:?}, but the runtime has {defined:?}");
+            return Err(import.error(what));
+        }
+    }
+    Ok(())
+}
+
+/// A row of `finch_abi::symbols` and how many arguments C passes.
+fn symbol(source: &Source, export: &Export, facts: &[Fact]) -> Result<(String, usize), String> {
+    let fail = |what: String| export.error(what);
+    let (params, result) = c_signature(source, export)?;
 
     let mut row = format!("RT_{}(", export.name["rt_".len()..].to_uppercase());
     row += &params.join(", ");

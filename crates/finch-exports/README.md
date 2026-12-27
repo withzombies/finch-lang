@@ -17,6 +17,10 @@ a type, a `cfg` or a word that it does not know.
 [Another test](../finch-rt/tests/exported_functions/main.rs) compares the rows
 with the types that rustc sees.
 
+[`finch-runtime`](../finch-runtime/README.md) calls the runtime by its C names
+and declares those functions itself. The generator compares each declaration
+with the function, so a changed signature fails here too.
+
 ## What the signature says
 
 Count, order and kind of the arguments and the result. The

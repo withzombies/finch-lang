@@ -51,6 +51,67 @@ fn the_tables_are_those_of_the_exported_functions() -> Result<(), String> {
     Ok(())
 }
 
+/// A crate that calls the runtime by its C names writes the signatures again,
+/// and the linker compares only the names.
+#[test]
+fn a_declaration_of_a_runtime_function_has_its_signature() -> Result<(), String> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for target in TARGETS {
+        let runtime = source::Source::read(&crates, target)?;
+        rows::check_imports(&runtime, &runtime)?;
+        let adapters = source::Source::read_caller(&crates, "finch-runtime", target)?;
+        assert!(!adapters.imports.is_empty());
+        rows::check_imports(&runtime, &adapters)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wrong_declaration_of_a_runtime_function_is_an_error() -> Result<(), String> {
+    let of = |text: &str| source::Source::of(text, TARGETS[0]);
+    let runtime = of(r#"
+        type Notify = extern "C" fn(u64);
+        #[unsafe(no_mangle)]
+        pub extern "C" fn rt_a(key: u64, run: Option<Notify>) -> bool { true }
+    "#)?;
+    for (declared, message) in [
+        ("fn rt_a(key: u64, run: Notify) -> bool;", None),
+        (
+            r#"#[link_name = "rt_a"] fn a(k: i64, r: Notify) -> bool;"#,
+            None,
+        ),
+        ("fn getpid() -> Pid;", None),
+        ("fn rt_a(key: u64, run: Notify) -> u8;", Some("declared as")),
+        (
+            "fn rt_a(run: Notify, key: u64) -> bool;",
+            Some("declared as"),
+        ),
+        (
+            r#"#[link_name = "rt_a"] fn a(key: u64) -> bool;"#,
+            Some("declared as"),
+        ),
+        ("fn rt_b();", Some("does not export it")),
+    ] {
+        for text in [
+            format!(r#"type Notify = extern "C" fn(u64); unsafe extern "C" {{ {declared} }}"#),
+            format!(
+                r#"type Notify = extern "C" fn(u64); fn f() {{ unsafe extern "C" {{ {declared} }} }}"#
+            ),
+        ] {
+            let error = rows::check_imports(&runtime, &of(&text)?).err();
+            let expected = message.is_none_or(|message| {
+                let found = error.as_ref();
+                found.is_some_and(|error| error.contains(message))
+            });
+            assert!(
+                expected && error.is_some() == message.is_some(),
+                "{text}\n{error:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The number and both versions of the first line that differs.
 fn first_difference<'a>(one: &'a str, two: &'a str) -> Option<(usize, &'a str, &'a str)> {
     let (mut ones, mut twos) = (one.lines(), two.lines());
