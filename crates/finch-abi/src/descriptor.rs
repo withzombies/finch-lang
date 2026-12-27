@@ -169,14 +169,8 @@ pub struct TypeDesc {
     pub promote_children: Option<PromoteChildrenFn>,
 }
 
-/// No-op field destructor for callers that prefer a non-null function pointer.
-pub extern "C" fn noop_destroy_fields(_payload: *mut u8) {}
-
 /// No-op strong-child visitor for leaf payloads.
 pub extern "C" fn noop_visit_strong(_payload: *mut u8, _callback: VisitCallbackFn, _ctx: *mut u8) {}
-
-/// No-op promotion routine for leaf payloads.
-pub extern "C" fn noop_promote_children(_payload: *mut u8) {}
 
 /// `Sync`-safe wrapper for a read-only erased function pointer stored in a
 /// static [`WitnessTable`] method array.
@@ -347,9 +341,9 @@ mod tests {
         payload_offset: 16,
         flags: TypeFlags::SHAREABLE.union(TypeFlags::IS_CLASS),
         drop_hook: None,
-        destroy_fields: Some(noop_destroy_fields),
+        destroy_fields: None,
         visit_strong: Some(noop_visit_strong),
-        promote_children: Some(noop_promote_children),
+        promote_children: None,
     };
 
     static TEST_METHODS: [MethodPtr; 1] = [MethodPtr(dummy_method as *const ())];

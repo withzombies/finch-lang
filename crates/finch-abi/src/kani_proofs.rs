@@ -18,7 +18,7 @@ use crate::status::{
     OUTCOME_SCOPE_ID_OFFSET, OUTCOME_STATUS_OFFSET, OutcomeHeader, REGISTER_PAYLOAD_MAX_BYTES,
     STACK_ALIGNMENT_BYTES,
 };
-use crate::target::{ObjectFormat, PollerKind, SupportedTarget};
+use crate::target::SupportedTarget;
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 mod kani {
@@ -389,9 +389,6 @@ pub fn proof_supported_target_triple_roundtrip() {
         SupportedTarget::normalized_platform("macos", "x64").is_err(),
         "exclude unsupported macOS processors"
     );
-    assert_eq!(target.pointer_width_bytes(), 8);
-    assert!(target.default_page_size().is_power_of_two());
-    assert!(target.default_page_size() >= 4096);
 
     match target {
         SupportedTarget::MacOsArm64 => {
@@ -399,30 +396,18 @@ pub fn proof_supported_target_triple_roundtrip() {
             assert_eq!(target.finch_name(), "macos-arm64");
             assert_eq!(target.finch_os(), "macOS");
             assert_eq!(target.finch_arch(), "arm64");
-            assert_eq!(target.object_format(), ObjectFormat::MachO);
-            assert_eq!(target.poller_kind(), PollerKind::Kqueue);
-            assert_eq!(target.c_symbol_prefix(), "_");
-            assert_eq!(target.default_page_size(), 16 * 1024);
         }
         SupportedTarget::LinuxArm64 => {
             assert_eq!(target.canonical_triple(), "aarch64-unknown-linux-gnu");
             assert_eq!(target.finch_name(), "linux-arm64");
             assert_eq!(target.finch_os(), "Linux");
             assert_eq!(target.finch_arch(), "arm64");
-            assert_eq!(target.object_format(), ObjectFormat::Elf);
-            assert_eq!(target.poller_kind(), PollerKind::Epoll);
-            assert_eq!(target.c_symbol_prefix(), "");
-            assert_eq!(target.default_page_size(), 4 * 1024);
         }
         SupportedTarget::LinuxX64 => {
             assert_eq!(target.canonical_triple(), "x86_64-unknown-linux-gnu");
             assert_eq!(target.finch_name(), "linux-x64");
             assert_eq!(target.finch_os(), "Linux");
             assert_eq!(target.finch_arch(), "x64");
-            assert_eq!(target.object_format(), ObjectFormat::Elf);
-            assert_eq!(target.poller_kind(), PollerKind::Epoll);
-            assert_eq!(target.c_symbol_prefix(), "");
-            assert_eq!(target.default_page_size(), 4 * 1024);
         }
     }
 

@@ -10,24 +10,6 @@
 
 use core::fmt;
 
-/// Native object file format for a supported Finch target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ObjectFormat {
-    /// Apple Mach-O object format (macOS).
-    MachO,
-    /// Executable and Linkable Format (Linux).
-    Elf,
-}
-
-/// OS non-blocking I/O readiness poller for a supported Finch target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PollerKind {
-    /// BSD/macOS `kqueue`.
-    Kqueue,
-    /// Linux `epoll`.
-    Epoll,
-}
-
 /// The three platforms supported by Finch, in bring-up order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SupportedTarget {
@@ -182,43 +164,6 @@ impl SupportedTarget {
             Self::LinuxX64 => "x64",
         }
     }
-
-    /// Native object file format for this target.
-    pub const fn object_format(self) -> ObjectFormat {
-        match self {
-            Self::MacOsArm64 => ObjectFormat::MachO,
-            Self::LinuxArm64 | Self::LinuxX64 => ObjectFormat::Elf,
-        }
-    }
-
-    /// Non-blocking I/O poller backend for this target.
-    pub const fn poller_kind(self) -> PollerKind {
-        match self {
-            Self::MacOsArm64 => PollerKind::Kqueue,
-            Self::LinuxArm64 | Self::LinuxX64 => PollerKind::Epoll,
-        }
-    }
-
-    /// Pointer width in bytes (all three supported targets are 64-bit).
-    pub const fn pointer_width_bytes(self) -> usize {
-        8
-    }
-
-    /// Expected default OS memory page size in bytes for guard-page sizing.
-    pub const fn default_page_size(self) -> usize {
-        match self {
-            Self::MacOsArm64 => 16 * 1024,
-            Self::LinuxArm64 | Self::LinuxX64 => 4 * 1024,
-        }
-    }
-
-    /// Assembly/linker symbol prefix (`"_"` on Mach-O, `""` on ELF).
-    pub const fn c_symbol_prefix(self) -> &'static str {
-        match self {
-            Self::MacOsArm64 => "_",
-            Self::LinuxArm64 | Self::LinuxX64 => "",
-        }
-    }
 }
 
 impl fmt::Display for SupportedTarget {
@@ -351,29 +296,8 @@ mod tests {
             ]
         );
 
-        assert_eq!(
-            SupportedTarget::MacOsArm64.object_format(),
-            ObjectFormat::MachO
-        );
-        assert_eq!(
-            SupportedTarget::MacOsArm64.poller_kind(),
-            PollerKind::Kqueue
-        );
-        assert_eq!(SupportedTarget::MacOsArm64.c_symbol_prefix(), "_");
-        assert_eq!(SupportedTarget::MacOsArm64.default_page_size(), 16 * 1024);
         assert_eq!(SupportedTarget::MacOsArm64.finch_os(), "macOS");
         assert_eq!(SupportedTarget::MacOsArm64.finch_arch(), "arm64");
-
-        assert_eq!(
-            SupportedTarget::LinuxArm64.object_format(),
-            ObjectFormat::Elf
-        );
-        assert_eq!(SupportedTarget::LinuxArm64.poller_kind(), PollerKind::Epoll);
-        assert_eq!(SupportedTarget::LinuxArm64.c_symbol_prefix(), "");
-        assert_eq!(SupportedTarget::LinuxArm64.default_page_size(), 4 * 1024);
-
-        assert_eq!(SupportedTarget::LinuxX64.object_format(), ObjectFormat::Elf);
-        assert_eq!(SupportedTarget::LinuxX64.poller_kind(), PollerKind::Epoll);
         assert_eq!(SupportedTarget::LinuxX64.finch_arch(), "x64");
     }
 

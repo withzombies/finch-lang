@@ -37,8 +37,7 @@ pub mod traps;
 
 pub use descriptor::{
     DestroyFieldsFn, DropHookFn, ExistentialBox, MethodPtr, PromoteChildrenFn, TypeDesc, TypeFlags,
-    VisitCallbackFn, VisitStrongFn, WitnessTable, noop_destroy_fields, noop_promote_children,
-    noop_visit_strong,
+    VisitCallbackFn, VisitStrongFn, WitnessTable, noop_visit_strong,
 };
 pub use header::{
     BUFFER_HEADER_SIZE, BufferHeader, CACHE_LINE_BYTES, CycleColor, DESC_BUFFERED_BIT,
@@ -58,7 +57,7 @@ pub use status::{
 pub use symbols::{
     ALL_RUNTIME_SYMBOLS, INLINE_RUNTIME_SYMBOLS, RuntimeSymbol, is_inline, lookup_runtime_symbol,
 };
-pub use target::{ObjectFormat, PollerKind, SupportedTarget, TargetError};
+pub use target::{SupportedTarget, TargetError};
 pub use tbb::{
     CANCELLATION_TYPE_ID, FEEDER_TYPE_ID, POOL_TYPE_ID, RtAcceptThunk, RtBinaryThunk, RtBodyThunk,
     RtNullaryThunk, RtUnaryThunk, STREAM_CURSOR_TYPE_ID, STREAM_TYPE_ID, TBB_HANDLE_TYPE_IDS,
