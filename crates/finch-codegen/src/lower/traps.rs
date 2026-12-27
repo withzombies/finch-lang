@@ -13,7 +13,7 @@ use cranelift_module::{FuncId, ModuleRelocTarget};
 use cranelift_object::ObjectProduct;
 use finch_abi::traps;
 use finch_diagnostics::SourceMap;
-use finch_mir::MirFunction;
+use finch_mir::{MirCallee, MirFunction, MirModule, TerminatorKind};
 use object::{
     BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind, SectionFlags, SectionKind,
     SymbolFlags, SymbolKind, SymbolScope, macho,
@@ -35,6 +35,40 @@ pub(super) struct NamedCalls<'a> {
     pub all: bool,
     /// What the source calls the function, in a test program.
     pub name: &'a str,
+}
+
+impl<'a> NamedCalls<'a> {
+    /// Every call of `function` gets a row if its file is one that names
+    /// the program, or if it calls a function of such a file directly. In a
+    /// test program every call of every function gets one.
+    pub(super) fn for_function(
+        sources: &SourceMap,
+        module: &'a MirModule,
+        function: &MirFunction,
+        checked: &'a [FuncId],
+    ) -> Self {
+        let is_named = |function: &MirFunction| {
+            sources.get(function.span.file).is_some_and(|source| {
+                let files = traps::NAMES_PROGRAM;
+                files.iter().any(|file| source.name().starts_with(file))
+            })
+        };
+        let calls_named = function.blocks.iter().any(|block| {
+            let Some(TerminatorKind::Call {
+                callee: MirCallee::Direct(callee),
+                ..
+            }) = block.terminator.as_ref().map(|end| &end.kind)
+            else {
+                return false;
+            };
+            module.functions.get(callee.index()).is_some_and(is_named)
+        });
+        Self {
+            checked,
+            all: calls_named || is_named(function) || !module.declared.is_empty(),
+            name: module.declared.around(function.span).unwrap_or_default(),
+        }
+    }
 }
 
 /// The records of functions with names of type `F`.

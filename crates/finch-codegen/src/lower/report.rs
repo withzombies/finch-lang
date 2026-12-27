@@ -5,7 +5,7 @@
 use cranelift_codegen::{Context, isa::TargetIsa};
 use cranelift_module::FuncId;
 use finch_diagnostics::SourceMap;
-use finch_mir::{MirCallee, MirFunction, MirModule, TerminatorKind};
+use finch_mir::{MirFunction, MirModule};
 
 use super::debug::{self, Locations};
 use super::emit::CallSites;
@@ -85,28 +85,7 @@ impl Written<'_> {
         if self.has_debug_info {
             compiled.debug = debug::describe(sources, function, ctx, &self.locations, isa);
         }
-        let is_named = |function: &MirFunction| {
-            sources.get(function.span.file).is_some_and(|source| {
-                let files = finch_abi::traps::NAMES_PROGRAM;
-                files.iter().any(|file| source.name().starts_with(file))
-            })
-        };
-        let calls_named = function.blocks.iter().any(|block| {
-            let Some(TerminatorKind::Call {
-                callee: MirCallee::Direct(callee),
-                ..
-            }) = block.terminator.as_ref().map(|end| &end.kind)
-            else {
-                return false;
-            };
-            self.mir.functions.get(callee.index()).is_some_and(is_named)
-        });
-        let declared = &self.mir.declared;
-        let named = NamedCalls {
-            checked: &self.checked,
-            all: calls_named || is_named(function) || !declared.is_empty(),
-            name: declared.around(function.span).unwrap_or_default(),
-        };
+        let named = NamedCalls::for_function(sources, self.mir, function, &self.checked);
         let traps = &mut compiled.traps;
         traps.record(
             sources,
