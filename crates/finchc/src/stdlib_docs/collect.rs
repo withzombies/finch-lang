@@ -86,7 +86,7 @@ pub(super) fn public(ctx: &SemaContext) -> impl Iterator<Item = &DefInfo> {
 struct Catalog<'a> {
     ctx: &'a SemaContext,
     map: &'a SourceMap,
-    docs: HashMap<&'static str, &'static str>,
+    docs: native::Docs,
     builtins: HashMap<DefId, &'static str>,
 }
 
@@ -150,9 +150,9 @@ impl Catalog<'_> {
             }
         }
         if let Some(prelude) = modules.get_mut("prelude") {
-            native::primitives(self.ctx, prelude)?;
+            native::primitives(self.ctx, &self.docs, prelude)?;
         }
-        native::initializers(modules)
+        native::initializers(&self.docs, modules)
     }
 
     fn fields_and_cases(&self, def: &DefInfo, item: &mut Item) {
@@ -236,10 +236,7 @@ impl Catalog<'_> {
     }
 
     fn note(&self, key: &str) -> Result<String, String> {
-        self.docs
-            .get(key)
-            .map(|s| s.to_string())
-            .ok_or_else(|| format!("add `{key}` to stdlib/native-docs.tsv"))
+        native::note(&self.docs, key)
     }
 
     fn functions(&self, modules: &mut Modules) -> Result<(), String> {

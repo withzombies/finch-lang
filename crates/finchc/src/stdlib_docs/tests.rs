@@ -4,6 +4,8 @@ use super::*;
 use crate::doctest::{DoctestMode, DoctestOptions, check_mdbook, extract_fences, run_doctests};
 use finch_diagnostics::ColorMode;
 use finch_sema::module_loader::STDLIB_MODULES;
+use finch_sema::presentation::native_doc_key_for_def;
+use finch_sema::{BuiltinProperty, Ty};
 use std::fs;
 
 #[test]
@@ -33,7 +35,7 @@ fn only_complete_runnable_header_examples_pass() {
 fn an_initializer_row_without_its_type_is_an_error() {
     let mut modules = BTreeMap::from([("prelude".to_owned(), Module::default())]);
     assert_eq!(
-        native::initializers(&mut modules).unwrap_err(),
+        native::initializers(&native::docs().unwrap(), &mut modules).unwrap_err(),
         "missing type prelude.Set for its initializer"
     );
     let modules = collect::load(SupportedTarget::MacOsArm64).unwrap();
@@ -126,6 +128,36 @@ fn public_resource_owners_have_a_managed_path_in_the_guide() {
         }
     }
     assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+/// A row for a declaration that was renamed or removed would otherwise stay.
+#[test]
+fn every_native_docs_row_names_something_the_compiler_supplies() {
+    let ctx = audit::library();
+    let mut named = BTreeSet::new();
+    for (&id, def) in ctx.defs.iter().filter(|(_, def)| def.span.is_dummy()) {
+        named.extend(native_doc_key_for_def(&ctx, id));
+        for case in ctx.enums.get(&id).iter().flat_map(|e| &e.cases) {
+            named.insert(format!("{}.case.{}", def.name, case.name));
+        }
+    }
+    named.extend(BuiltinProperty::all_for(&Ty::Float64).filter_map(BuiltinProperty::doc_key));
+    for (_, ty) in native::primitive_types() {
+        named.extend(native::page_name(&ty).map(String::from));
+    }
+    for (_, owner, _) in native::INITIALIZERS {
+        named.insert(native::initializer_key(owner));
+    }
+    let rows: BTreeSet<String> = native::docs()
+        .unwrap()
+        .into_keys()
+        .map(String::from)
+        .collect();
+    let stale: Vec<_> = rows.difference(&named).collect();
+    assert!(
+        stale.is_empty(),
+        "remove from stdlib/native-docs.tsv, or rename to what it explains: {stale:#?}"
+    );
 }
 
 #[test]

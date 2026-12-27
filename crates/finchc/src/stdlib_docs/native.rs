@@ -10,8 +10,17 @@ use finch_sema::{
 };
 use std::collections::{BTreeMap, HashMap};
 
-pub(super) fn docs() -> Result<HashMap<&'static str, &'static str>, String> {
+pub(super) type Docs = HashMap<&'static str, &'static str>;
+
+pub(super) fn docs() -> Result<Docs, String> {
     parse_native_docs()
+}
+
+/// The explanation in the row `key`. A missing one stops the build.
+pub(super) fn note(docs: &Docs, key: &str) -> Result<String, String> {
+    docs.get(key)
+        .map(|s| s.to_string())
+        .ok_or_else(|| format!("add `{key}` to stdlib/native-docs.tsv"))
 }
 
 pub(super) fn bounds(ctx: &SemaContext, ids: &[DefId]) -> String {
@@ -142,42 +151,28 @@ pub(super) fn bucket_page(owner: &str) -> &str {
     }
 }
 
-pub(super) fn primitives(ctx: &SemaContext, module: &mut Module) -> Result<(), String> {
-    for (sig, ty, doc) in [
-        (
-            "String",
-            Ty::String,
-            "UTF-8 text. Iteration and `count` use extended grapheme clusters.",
-        ),
-        (
-            "Array<Element>",
-            Ty::Array(param("Element")),
-            "An ordered collection, also written `[Element]`. Indexing starts at zero.",
-        ),
-        (
-            "Dictionary<K, V>",
-            Ty::Dict(param("K"), param("V")),
-            "An unordered collection of key and value pairs. Use `[K: V]` for the short spelling.",
-        ),
-        (
-            "Set<Element>",
-            Ty::Set(param("Element")),
-            "An unordered collection that keeps each value once.",
-        ),
-        (
-            "Float64",
-            Ty::Float64,
-            "A double-precision floating-point value.",
-        ),
-        ("Bool", Ty::Bool, "Either `true` or `false`."),
-        (
-            "Void",
-            Ty::Void,
-            "The empty tuple `()`. A function with no result returns this value.",
-        ),
-    ] {
+/// The types without a declaration that have a page, with how the page
+/// writes each of them.
+pub(super) fn primitive_types() -> [(&'static str, Ty); 7] {
+    [
+        ("String", Ty::String),
+        ("Array<Element>", Ty::Array(param("Element"))),
+        ("Dictionary<K, V>", Ty::Dict(param("K"), param("V"))),
+        ("Set<Element>", Ty::Set(param("Element"))),
+        ("Float64", Ty::Float64),
+        ("Bool", Ty::Bool),
+        ("Void", Ty::Void),
+    ]
+}
+
+pub(super) fn primitives(
+    ctx: &SemaContext,
+    docs: &Docs,
+    module: &mut Module,
+) -> Result<(), String> {
+    for (sig, ty) in primitive_types() {
         let name = page_name(&ty).ok_or_else(|| format!("no page for `{sig}`"))?;
-        let mut item = Item::new(Kind::Primitive, name, sig.into(), doc.into());
+        let mut item = Item::new(Kind::Primitive, name, sig.into(), note(docs, name)?);
         properties(ctx, &mut item, ty);
         module.add(item);
     }
@@ -262,47 +257,23 @@ pub(super) fn primitives(ctx: &SemaContext, module: &mut Module) -> Result<(), S
     Ok(())
 }
 
-/// Constructors the checker handles itself: module, type, call and text.
-const INITIALIZERS: &[(&str, &str, &str, &str)] = &[
-    ("prelude", "Set", "Set<Element>()", "Create an empty set."),
-    (
-        "prelude",
-        "Atomic",
-        "Atomic(_ initial: Int)",
-        "Start a shared counter at the given value.",
-    ),
-    (
-        "prelude",
-        "Mutex",
-        "Mutex(_ initial: T)",
-        "Place the initial value under the lock.",
-    ),
-    (
-        "prelude",
-        "Semaphore",
-        "Semaphore(_ permits: Int)",
-        "Start with the given number of permits.",
-    ),
-    (
-        "prelude",
-        "Service",
-        "Service<State>()",
-        "Create a handle. Start its owner with `scope.serve`.",
-    ),
-    (
-        "prelude",
-        "Cancellation",
-        "Cancellation()",
-        "Create a fresh cancellation token.",
-    ),
-    ("prelude", "Hasher", "Hasher()", "Create an empty hasher."),
-    (
-        "tasks",
-        "Pool",
-        "tasks.Pool(limit: Int)",
-        "Create a quota to reuse across `tasks.withPool` calls.",
-    ),
+/// Constructors the checker handles itself: module, type and call. The
+/// text of each is the row `Type.init`.
+pub(super) const INITIALIZERS: &[(&str, &str, &str)] = &[
+    ("prelude", "Set", "Set<Element>()"),
+    ("prelude", "Atomic", "Atomic(_ initial: Int)"),
+    ("prelude", "Mutex", "Mutex(_ initial: T)"),
+    ("prelude", "Semaphore", "Semaphore(_ permits: Int)"),
+    ("prelude", "Service", "Service<State>()"),
+    ("prelude", "Cancellation", "Cancellation()"),
+    ("prelude", "Hasher", "Hasher()"),
+    ("tasks", "Pool", "tasks.Pool(limit: Int)"),
 ];
+
+/// The row that explains the constructor of `owner`.
+pub(super) fn initializer_key(owner: &str) -> String {
+    format!("{owner}.init")
+}
 
 pub(super) fn has_initializer(module: &str, owner: &str) -> bool {
     INITIALIZERS
@@ -312,14 +283,18 @@ pub(super) fn has_initializer(module: &str, owner: &str) -> bool {
 
 /// A row for a type that has moved or changed its name is an error, like a
 /// missing explanation.
-pub(super) fn initializers(modules: &mut BTreeMap<String, Module>) -> Result<(), String> {
-    for &(module, owner, sig, doc) in INITIALIZERS {
+pub(super) fn initializers(
+    docs: &Docs,
+    modules: &mut BTreeMap<String, Module>,
+) -> Result<(), String> {
+    for &(module, owner, sig) in INITIALIZERS {
+        let doc = note(docs, &initializer_key(owner))?;
         let item = modules
             .get_mut(module)
             .and_then(|m| m.owner(owner))
             .ok_or_else(|| format!("missing type {module}.{owner} for its initializer"))?;
         item.members
-            .push(Item::new(Kind::Initializer, "init", sig.into(), doc.into()));
+            .push(Item::new(Kind::Initializer, "init", sig.into(), doc));
     }
     Ok(())
 }

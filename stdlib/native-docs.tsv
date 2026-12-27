@@ -2,6 +2,7 @@ Addable	Gives a struct `+` and `+=`. Both sides have the same type.
 Addable.adding	Returns the sum, which `+` calls.
 Additive	Gives a struct `-` and `-=`, next to the `+` of `Addable`.
 Additive.subtracting	Returns the difference, which `-` calls.
+Array	An ordered collection, also written `[Element]`. Indexing starts at zero.
 Array.allSatisfy	Tests every element until the predicate fails. An empty array succeeds.
 Array.appending	Returns a new array with one value or the items of another array or `Container` added at the end.
 Array.buffer	Streams the elements in order, making the producer wait when the buffer fills. Elements must be `Send`.
@@ -48,9 +49,12 @@ Array.sum	Adds the elements in index order, starting from the zero of their type
 Atomic	A shared integer counter. Each read or addition is one indivisible operation.
 Atomic.add	Adds the amount atomically and returns the new value.
 Atomic.fetchAdd	Adds the amount atomically and returns the value from before the addition.
+Atomic.init	Start a shared counter at the given value.
 Atomic.read	Takes a snapshot of the counter. Another task may change it immediately afterward.
+Bool	Either `true` or `false`.
 Cancellation	A shared request to stop work inside one or more cancellation boundaries.
 Cancellation.cancel	Requests cancellation for every boundary using this handle. Repeated requests are harmless.
+Cancellation.init	Create a fresh cancellation token.
 Cancellation.isCancelled	Reports whether anyone has requested cancellation through this handle.
 CancellationError	Distinguishes a cancellation request from an error returned by the operation.
 CancellationError.case.cancelled	The token was cancelled before the operation finished.
@@ -91,6 +95,7 @@ Dict.mapValues	Transforms each value while preserving the original keys.
 Dict.merging	Combines both dictionaries. For a key in both, the closure combines the old and the new value. Without one the argument wins.
 Dict.removing	Returns a dictionary without this key. An absent key leaves the contents unchanged.
 Dict.values	Collects the values in an array with no guaranteed order. Repeated values are preserved.
+Dictionary	An unordered collection of key and value pairs. Use `[K: V]` for the short spelling.
 Display	Supplies the human-readable text used by `print` and f-string fields.
 Display.description	Returns the text to show when displaying this value.
 Divisible	Gives a struct `/` and `/=`. Both sides have the same type.
@@ -133,6 +138,7 @@ File.reader	Creates a reader with a position independent of the file and other r
 File.size	Returns the size in bytes at this moment. Only a regular file has one. For a folder or a pipe the error is `.unsupported`.
 File.writeAll	Writes every UTF-8 byte of the text at the shared file position.
 File.writeBytes	Writes the entire array of bytes at the shared file position.
+Float64	A double-precision floating-point value.
 Float64.fromBits	Interprets a binary64 bit pattern without converting its numeric value.
 Float64.isFinite	Returns `true` for finite values, including signed zeros and subnormal numbers.
 Float64.isInfinite	Checks for positive or negative infinity.
@@ -144,6 +150,7 @@ Hashable.hash	Feeds this value's equality-relevant parts into the supplied hashe
 Hasher	A task-local accumulator for combining hashable values. The result depends on their order and on the hash seed of the run.
 Hasher.combine	Mixes one hashable value into the running hash.
 Hasher.finish	Returns the accumulated hash as an `Int`. Another run gives another result, so do not store it.
+Hasher.init	Create an empty hasher.
 IOError	Reports a closed handle, missing file, unsupported operation, exceeded limit or other I/O failure.
 IOError.case.closed	The resource is closed or the requested read reached the end of the connection.
 IOError.case.limitExceeded	The operation exceeded its allowed size.
@@ -186,6 +193,7 @@ Map	An alias for `Dictionary<K, V>`, also written `[K: V]`.
 Multiplicative	Gives a struct `*` and `*=`. Both sides have the same type.
 Multiplicative.multiplied	Returns the product, which `*` calls.
 Mutex	Protects a value with a lock. Use `withLock` to update it and compute a reply in one operation.
+Mutex.init	Place the initial value under the lock.
 Mutex.read	Locks briefly to copy a snapshot of the protected value.
 Mutex.update	Stores the result of transforming the protected value and returns the previous value.
 Mutex.withLock	Runs the body under the lock, stores the first tuple element and returns the second as the reply.
@@ -209,6 +217,7 @@ PermitAttempt	Reports whether an immediate permit request succeeded (`.granted`)
 PermitAttempt.case.busy	No permit was available. The caller acquired nothing.
 PermitAttempt.case.granted	The caller acquired one permit and must return it when done.
 Pool	A shared limit on concurrent workers across nested tasks and pipeline stages.
+Pool.init	Create a quota to reuse across `tasks.withPool` calls.
 Pool.limit	Returns the configured worker limit. A nonpositive limit allows unbounded concurrency.
 Range	A half-open interval from its lower bound up to, but excluding, its upper bound.
 Range.contains	Tests whether the value is at least the lower bound and below the upper bound.
@@ -239,6 +248,7 @@ Scope.serve	Starts an owner task for a service and waits for its state factory t
 Scope.spawn	Starts a child in this scope. The scope waits for it even if the parent returns early.
 Semaphore	Limits concurrent access with a shared count of available permits. Start with at least one permit. Releasing more than were acquired traps.
 Semaphore.acquire	Waits for one permit. The caller must release it after use.
+Semaphore.init	Start with the given number of permits.
 Semaphore.release	Returns one permit and lets a waiting task proceed when possible.
 Semaphore.tryAcquire	Takes a permit immediately if available and reports `.busy` otherwise.
 Semaphore.tryWithPermit	Runs the body only if a permit is immediately available, then releases it. Returns `nil` when busy.
@@ -249,13 +259,16 @@ Sequence.Iter	The cursor returned by `iter()`. A cursor returns itself.
 Sequence.iter	Opens an iteration position. A collection starts fresh and an existing cursor keeps its current position.
 Service	A shareable handle for sending work to the task that owns the service's state.
 Service.call	Runs the closure on the owner task and waits for a shareable reply or a service error.
+Service.init	Create a handle. Start its owner with `scope.serve`.
 ServiceError	Reports an unavailable or closed service, or a request whose outcome is unknown.
 ServiceError.case.closed	The service shut down before dispatching this request.
 ServiceError.case.outcomeUnknown	The request started but the caller did not receive a reply. Retrying could repeat a change.
 ServiceError.case.unavailable	The service has no running owner to handle this request.
+Set	An unordered collection that keeps each value once.
 Set.contains	Tests membership using the element's hash and equality.
 Set.filter	Keeps the members that satisfy the predicate.
 Set.from	Collects unique elements from an array or another `Container`.
+Set.init	Create an empty set.
 Set.inserting	Returns a set containing the element, keeping a single copy if already present.
 Set.intersection	Keeps only members found in both sets.
 Set.isDisjoint	Tests whether the sets have no members in common.
@@ -301,6 +314,7 @@ Stream.toArray	Consumes the entire stream and collects items in delivery order.
 Stream.tryMap	Transforms success values on demand and forwards upstream errors unchanged.
 Stream.tryParMap	Transforms successes concurrently and delivers results in completion order, forwarding upstream errors.
 Stream.tryParMapOrdered	Transforms successes concurrently, keeping both results and upstream errors in source order.
+String	UTF-8 text. Iteration and `count` use extended grapheme clusters.
 String.byteOffset	Returns the first matching UTF-8 byte offset in the original string, or `nil` for a miss or invalid range.
 String.contains	Checks for an exact UTF-8 substring without normalizing either string.
 String.dropFirst	Removes up to the requested number of leading grapheme clusters, or one by default.
@@ -342,6 +356,7 @@ Utf8View	A read-only view of the bytes in a string's UTF-8 encoding.
 Utf8View.firstIndex	Returns the first matching byte index, or `nil` on a miss. A match may fall inside a scalar.
 Utf8View.lastIndex	Returns the last matching byte index, or `nil` on a miss. A match may fall inside a scalar.
 Utf8View.toArray	Copies the UTF-8 bytes into a `[UInt8]` array.
+Void	The empty tuple `()`. A function with no result returns this value.
 Zero	A sum starts from its zero, which changes nothing when it is added.
 Zero.zero	Returns the value for which `a + zero == a`.
 json.decode	Decodes one JSON value. Unknown fields are rejected by default and duplicate keys always fail. More than `maxDepth` arrays and objects inside each other are an error, because each level takes stack. Raise the limit only for text that you trust.

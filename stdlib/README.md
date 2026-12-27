@@ -47,7 +47,8 @@ Before publishing, answer these questions in the documentation or the tests:
 `mdbook build` checks the examples and generates the [API reference](../guide/src/api/index.md)
 from the same production imports the compiler uses. Open
 `target/book/api/index.html` to search it. The language server and the
-book share signature formatting and the list of built-in properties.
+book share signature formatting and the list of built-in properties. That
+list is `BuiltinProperty` in the checker, which later stages also match.
 
 - Start each implementation file with a `//` introduction and a fenced
   `finch` example. [The numeric conversions](core/integers.finch) show
@@ -57,7 +58,10 @@ book share signature formatting and the list of built-in properties.
 - Compiler-provided declarations get their signatures from semantic
   analysis. Add their explanations to [native-docs.tsv](native-docs.tsv).
   Keys are qualified by type or module. Use `Type.case.name` for a variant
-  so a method with the same name can have its own explanation.
+  so a method with the same name can have its own explanation, `Type.init`
+  for a constructor the checker handles itself and the name of the page for
+  a type without a declaration, such as `Array`. A test rejects a row that
+  names nothing.
 - When adding an import, create a short chapter like
   [strings.md](../guide/src/api/strings.md) with the module marker, then
   link it from [the index](../guide/src/api/index.md) and
