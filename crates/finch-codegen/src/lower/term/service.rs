@@ -6,7 +6,7 @@ use cranelift_frontend::FunctionBuilder;
 use finch_abi::status::SERVICE_FACTORY_ERROR;
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_mir::MirType;
+use finch_mir::{MirModule, MirType};
 
 use super::boundary::store_tag;
 use super::{Call, Exits, callbacks, dispatch_status};
@@ -38,6 +38,25 @@ fn fields(
     })
 }
 
+/// The types whose tables a service call passes to the runtime: the result
+/// of the callback, because every reply crosses a typed slot, and for a
+/// factory the payload of each case of that result, because the runtime
+/// moves the active one into its own slot. The descriptor table emits these.
+pub(crate) fn element_types(module: &MirModule, name: &str, callback: &MirType) -> Vec<MirType> {
+    let MirType::Closure { ret, .. } = callback else {
+        return Vec::new();
+    };
+    let mut types = vec![(**ret).clone()];
+    if name == symbols::RT_SERVICE_SERVE
+        && let MirType::Enum(id) = **ret
+        && let Some(result) = module.enum_def(id)
+    {
+        let cases = result.variants.iter();
+        types.extend(cases.flat_map(|case| &case.fields).cloned());
+    }
+    types
+}
+
 pub(super) fn lower(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
@@ -62,11 +81,15 @@ pub(super) fn lower(
     if params.len() != usize::from(scope.is_none()) {
         return Err(invalid(fl));
     }
+    let tables = element_types(fl.cg.mir, name, &callback.1);
+    let Some((returned, payloads)) = tables.split_first() else {
+        return Err(invalid(fl));
+    };
     let client = fl.expect_scalar(client.0, "service handle", span)?;
     let [reply, error] = fields(fl, &call.ty, span)?;
     let callback = callbacks::transfer(fl, fb, callback.0, &callback.1, span)?;
     let (thunk, env) = (callback.function, callback.environment);
-    let return_ops = fl.elem_ops(fb, ret, span)?;
+    let return_ops = fl.elem_ops(fb, returned, span)?;
     let (_, result) = FuncLowering::alloc_temp_slot(fb, call.layout.size, call.layout.align);
     let (_, kind) = FuncLowering::alloc_temp_slot(fb, 1, 1);
     let error_ptr = fb.ins().iadd_imm_s(result, error.offset as i64);
@@ -75,13 +98,20 @@ pub(super) fn lower(
         let scope = fl.expect_scalar(scope.0, "service scope", span)?;
         let [state, failure] = fields(fl, ret, span)?;
         let [service, initialization] = fields(fl, &error.ty, span)?;
-        if failure.ty != initialization.ty || state.offset != failure.offset {
+        // The tables follow the cases in the order of their tags.
+        let [state_ty, failure_ty] = payloads else {
+            return Err(invalid(fl));
+        };
+        if [state_ty, failure_ty] != [&state.ty, &failure.ty]
+            || failure.ty != initialization.ty
+            || state.offset != failure.offset
+        {
             let message = "factory result and startup error layouts disagree";
             return Err(fl.invalid(message, span));
         }
         let offset = fb.ins().iconst(types::I64, state.offset as i64);
-        let state_ops = fl.elem_ops(fb, &state.ty, span)?;
-        let error_ops = fl.elem_ops(fb, &failure.ty, span)?;
+        let state_ops = fl.elem_ops(fb, state_ty, span)?;
+        let error_ops = fl.elem_ops(fb, failure_ty, span)?;
         let payload = fb.ins().iadd_imm_s(error_ptr, initialization.offset as i64);
         let args = [
             client, scope, thunk, env, return_ops, offset, state_ops, error_ops, kind, payload,

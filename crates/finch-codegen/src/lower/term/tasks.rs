@@ -10,7 +10,10 @@ use finch_abi::{
 use finch_mir::{FuncId, MirConst, MirType, Operand};
 
 use super::runtime::spill;
-use super::{Call, TRAP_INVALID_CALL_STATUS, branch_on, callbacks, dispatch_status, payload_addr};
+use super::{
+    Call, TRAP_INVALID_CALL_STATUS, branch_on, callbacks, dispatch_status, payload_addr,
+    status_word, stop_at_held_cancel,
+};
 use crate::abi::{FuncAbiMode, outcome_layout};
 use crate::descriptors::emit_walk_arc_value;
 use crate::error::CodegenError;
@@ -40,10 +43,6 @@ pub struct ParThunkEntry {
 /// The size before the payload of an error that crosses a scope, which
 /// tells its reader how much to free.
 const ERROR_HEADER: usize = 8;
-
-fn status_word(fb: &mut FunctionBuilder<'_>, status: CallStatus) -> Value {
-    fb.ins().iconst(types::I8, i64::from(status.as_u8()))
-}
 
 /// Send control to a block for each way a child can end.
 fn switch_status(
@@ -342,8 +341,12 @@ pub(super) fn join(
     // Owned joins only return successful payloads. Propagated
     // errors have their own typed scope slot and interrupt a join.
     let (ok, invalid) = (fb.create_block(), fb.create_block());
-    let cancel = call.exits.cancel.unwrap_or(invalid);
+    let cancel = call.exits.cancel.unwrap_or_else(|| fb.create_block());
     switch_status(fb, status, [ok, invalid, cancel], invalid);
+    if call.exits.cancel.is_none() {
+        fb.switch_to_block(cancel);
+        stop_at_held_cancel(fl, fb)?;
+    }
 
     fb.switch_to_block(ok);
     if let Some(dest) = call.dest {

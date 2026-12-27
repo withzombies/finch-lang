@@ -3,6 +3,7 @@
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::builtins::{Builtin, Type};
+use finch_abi::status::BUILTIN_SUSPEND_CANCELLED;
 use finch_diagnostics::Span;
 use finch_mir::{MirType, Place};
 
@@ -206,7 +207,9 @@ pub(super) fn lower(
             let status = fb
                 .ins()
                 .load(types::I64, flags, addr, outputs[0].offset as i32);
-            let cancelled = fb.ins().icmp_imm_s(IntCC::Equal, status, -1);
+            let cancelled = fb
+                .ins()
+                .icmp_imm_s(IntCC::Equal, status, BUILTIN_SUSPEND_CANCELLED);
             let ready = fb.create_block();
             fb.ins().brif(cancelled, cancel, &[], ready, &[]);
             fb.switch_to_block(ready);

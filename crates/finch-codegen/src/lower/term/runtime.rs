@@ -8,6 +8,7 @@ use std::mem::offset_of;
 use cranelift_codegen::ir::{BlockArg, InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::BufferHeader;
+use finch_abi::status::{CHECKED_CALL_CANCELLED, CHECKED_CALL_OK, CODEC_PARSE_DUPLICATE_KEY};
 use finch_abi::symbols::*;
 use finch_mir::{FuncId, MirConst, MirModule, MirType, Operand};
 
@@ -724,7 +725,8 @@ fn write_checked(
     if matches!(failure, Failure::Io)
         && let Some(cancel) = call.exits.cancel
     {
-        let cancelled = fb.ins().icmp_imm_s(IntCC::Equal, status, -2);
+        let cancelled = i64::from(CHECKED_CALL_CANCELLED);
+        let cancelled = fb.ins().icmp_imm_s(IntCC::Equal, status, cancelled);
         let ready = fb.create_block();
         fb.ins().brif(cancelled, cancel, &[], ready, &[]);
         fb.switch_to_block(ready);
@@ -738,7 +740,8 @@ fn write_checked(
     let payload = fb.ins().iadd_imm_s(result, layout.payload_offset as i64);
 
     let [ok, err, write] = [(); 3].map(|()| fb.create_block());
-    let succeeded = fb.ins().icmp_imm_s(IntCC::Equal, status, -1);
+    let succeeded = i64::from(CHECKED_CALL_OK);
+    let succeeded = fb.ins().icmp_imm_s(IntCC::Equal, status, succeeded);
     fb.ins().brif(succeeded, ok, &[], err, &[]);
 
     fb.switch_to_block(ok);
@@ -764,7 +767,8 @@ fn write_checked(
             Failure::Syntax => {
                 let syntax = case(&["invalidSyntax", "invalidValue"]).unwrap_or(0);
                 let duplicate = case(&["duplicateKey"]).unwrap_or(syntax);
-                let is_duplicate = fb.ins().icmp_imm_s(IntCC::Equal, status, 3);
+                let duplicated = i64::from(CODEC_PARSE_DUPLICATE_KEY);
+                let is_duplicate = fb.ins().icmp_imm_s(IntCC::Equal, status, duplicated);
                 let syntax = fb.ins().iconst(types::I32, syntax);
                 let duplicate = fb.ins().iconst(types::I32, duplicate);
                 fb.ins().select(is_duplicate, duplicate, syntax)

@@ -32,7 +32,7 @@ mod boundary;
 mod callbacks;
 mod externs;
 mod runtime;
-mod service;
+pub(crate) mod service;
 mod tasks;
 
 pub(crate) use runtime::{Arg, plan};
@@ -272,7 +272,7 @@ fn leave(
     let Some(outcome) = fl.outcome_ptr else {
         return Err(fl.invalid(format!("function has no {status:?} exit"), span));
     };
-    let status = fb.ins().iconst(types::I8, i64::from(status.as_u8()));
+    let status = status_word(fb, status);
     store(fb, status, outcome, OUTCOME_STATUS_OFFSET);
     if let Some((value, ty)) = payload {
         let layout = fl.type_layout(&ty);
@@ -661,6 +661,11 @@ fn dispatch_outcome(
     }
     fb.ins().trap(TRAP_INVALID_CALL_STATUS);
     Ok(())
+}
+
+/// A status as a function returns it.
+fn status_word(fb: &mut FunctionBuilder<'_>, status: CallStatus) -> Value {
+    fb.ins().iconst(types::I8, i64::from(status.as_u8()))
 }
 
 fn branch_on(

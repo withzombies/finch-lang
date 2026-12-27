@@ -8,7 +8,7 @@ use finch_mir::{
     StatementKind, TerminatorKind,
 };
 
-use crate::lower::term::{Arg, plan};
+use crate::lower::term::{Arg, plan, service};
 
 /// Types in the order of their first use, which numbers their symbols.
 pub(super) struct Unique<T> {
@@ -86,17 +86,7 @@ impl Collections {
 
     /// Finds every collection inside a type.
     fn visit(&mut self, ty: &MirType) {
-        let nested = !matches!(
-            ty,
-            MirType::Array(_)
-                | MirType::Stream(_)
-                | MirType::Set(_)
-                | MirType::Dict(..)
-                | MirType::Tuple(_)
-                | MirType::Closure { .. }
-                | MirType::FnPtr { .. }
-        );
-        if nested || self.visited.contains(ty) {
+        if self.visited.contains(ty) {
             return;
         }
         self.visited.insert(ty.clone());
@@ -116,10 +106,7 @@ impl Collections {
             }
             MirType::Tuple(items) => items.iter().for_each(|item| self.visit(item)),
             MirType::Closure {
-                params,
-                ret,
-                abi,
-                is_send: false,
+                params, ret, abi, ..
             } => {
                 if let ClosureAbi::Outcome(Some(error)) = abi {
                     self.visit(error);
@@ -146,17 +133,9 @@ impl Collections {
     ) {
         let arg = |index: usize| module.operand_ty(function, args.get(index)?);
         if matches!(name, symbols::RT_SERVICE_SERVE | symbols::RT_SERVICE_CALL) {
-            // Every reply crosses a typed slot. A factory also
-            // moves the active result field into its own slot.
-            if let Some(MirType::Closure { ret, .. }) = arg(args.len().saturating_sub(1)) {
-                self.elements.add(&ret);
-                if name == symbols::RT_SERVICE_SERVE
-                    && let MirType::Enum(id) = *ret
-                    && let Some(result) = module.enum_def(id)
-                {
-                    for field in result.variants.iter().flat_map(|case| &case.fields) {
-                        self.elements.add(field);
-                    }
+            if let Some(callback) = arg(args.len().saturating_sub(1)) {
+                for ty in service::element_types(module, name, &callback) {
+                    self.elements.add(&ty);
                 }
             }
             return;
@@ -175,6 +154,33 @@ impl Collections {
             if let Some(ty) = of.ty(arg, result.as_ref()) {
                 types.add(&ty);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use finch_diagnostics::Span;
+    use finch_mir::{ClosureAbi, FieldDef, MirModule, MirType};
+
+    use super::Collections;
+
+    /// A closure that tasks share holds its collections as any other does.
+    #[test]
+    fn the_signature_of_either_kind_of_closure_is_walked() {
+        for is_send in [false, true] {
+            let mut module = MirModule::new("closures");
+            let closure = MirType::Closure {
+                params: vec![MirType::Array(Box::new(MirType::i64()))],
+                ret: Box::new(MirType::Set(Box::new(MirType::Bool))),
+                abi: ClosureAbi::Direct,
+                is_send,
+            };
+            let fields = vec![FieldDef::immutable("work", closure)];
+            module.add_struct("Holder", fields, true, false, false, Span::DUMMY);
+            let found = Collections::of(&module);
+            assert_eq!(found.elements.order, [MirType::i64()], "{is_send}");
+            assert_eq!(found.members.order, [MirType::Bool], "{is_send}");
         }
     }
 }

@@ -235,6 +235,11 @@ uint8_t rt_poll_check(void *task) { (void)task; return 0; }
 uint8_t rt_scoped_mask_set(void *task, uint8_t masked) { (void)task; (void)masked; return 0; }
 void rt_key_callback_set(uint8_t begins) { (void)begins; }
 void rt_held_cancel(void) { fputs("held cancel\n", stderr); exit(9); }
+// A join that reports a cancellation, for the test of a held one.
+void *rt_par_claim(void *task) { (void)task; return NULL; }
+uint8_t rt_par_join_owned(void *task, void **slot) { (void)task; (void)slot; return 2; }
+void rt_claim_finish(void *claim, uint8_t status) { (void)claim; (void)status; }
+void rt_free_raw(void *raw, size_t size) { (void)size; free(raw); }
 
 static void mock_array_destroy(uint8_t *payload) { (void)payload; }
 
@@ -2655,6 +2660,43 @@ fn a_cancellation_in_code_that_holds_it_back_stops_with_a_message() {
         let (code, _, stderr) = compile_link_and_run(&m, options, &mock_rt);
         assert_eq!((code, stderr.as_str()), (Some(9), "held cancel\n"));
     }
+}
+
+/// The first read of a `par let` binding follows the same rule as a call.
+#[test]
+fn a_cancelled_join_in_code_that_holds_it_back_stops_with_a_message() {
+    let rt_dir = TempDir::new().unwrap();
+    let mock_rt = build_mock_runtime_archive(rt_dir.path());
+    let mut m = MirModule::new("held_join");
+    let mut main = MirBuilder::new_function(
+        FuncId::new(0),
+        "finch_main",
+        vec![],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    main.func_mut().is_cancellable = false;
+    let next = main.new_block();
+    main.call(
+        MirCallee::runtime(symbols::RT_TASK_JOIN),
+        vec![Operand::const_i64(0)],
+        None,
+        next,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    main.switch_to_block(next);
+    main.ret(Span::DUMMY);
+    let main = m.add_function(main.finish());
+    m.entry_fn = Some(main);
+
+    let options = CodegenOptions::host()
+        .unwrap()
+        .with_entry_mode(EntryMode::RuntimeMain);
+    let (code, _, stderr) = compile_link_and_run(&m, options, &mock_rt);
+    assert_eq!((code, stderr.as_str()), (Some(9), "held cancel\n"));
 }
 
 #[test]

@@ -4,10 +4,12 @@
 use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{DataId, FuncId as ClifFuncId};
+use finch_abi::status::CHECKED_CALL_OK;
 use finch_abi::{CallStatus, OBJ_HEADER_SIZE, TypeDesc, TypeFlags, symbols};
 use finch_diagnostics::Span;
 use finch_mir::{ClosureAbi, MirType};
 
+use super::status_word;
 use crate::abi::{FuncAbiMode, compute_indirect_sig};
 use crate::descriptors::type_desc_bytes;
 use crate::error::CodegenError;
@@ -327,25 +329,22 @@ pub(super) fn accept(cg: &mut ModuleCodegen<'_>) -> Result<ClifFuncId, CodegenEr
             let message = FuncLowering::zeroed_slot(fb, PTR_SIZE);
             let inst = call(module, fb, accept, &[listener, socket, message]);
             let status = fb.inst_results(inst)[0];
-            // `finch_io::STATUS_OK` is -1. Other values are kinds of error.
-            let succeeded = fb.ins().icmp_imm_s(IntCC::Equal, status, -1);
+            // Other values are kinds of error.
+            let succeeded = i64::from(CHECKED_CALL_OK);
+            let succeeded = fb.ins().icmp_imm_s(IntCC::Equal, status, succeeded);
             let (ok, err) = (fb.create_block(), fb.create_block());
             fb.ins().brif(succeeded, ok, &[], err, &[]);
 
             fb.switch_to_block(ok);
             let socket = load_ptr(fb, socket, 0);
             store(fb, socket, args[1], 0);
-            let status = fb
-                .ins()
-                .iconst(types::I8, i64::from(CallStatus::Ok.as_u8()));
+            let status = status_word(fb, CallStatus::Ok);
             fb.ins().return_(&[status]);
 
             fb.switch_to_block(err);
             let message = load_ptr(fb, message, 0);
             call(module, fb, release, &[message]);
-            let status = fb
-                .ins()
-                .iconst(types::I8, i64::from(CallStatus::Err.as_u8()));
+            let status = status_word(fb, CallStatus::Err);
             fb.ins().return_(&[status]);
             Ok(())
         },
