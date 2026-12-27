@@ -2,21 +2,24 @@
 //! prototypes, and process entry-point (`main`) emission.
 
 use core::ops::Range;
-use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
+use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, Value, types};
 use cranelift_codegen::isa::CallConv;
+use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{FuncId as ClifFuncId, Linkage, Module};
 use finch_abi::builtins::Scalar;
 use finch_abi::{
     OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_SCOPE_ID_OFFSET,
-    OUTCOME_STATUS_OFFSET, SupportedTarget,
+    OUTCOME_STATUS_OFFSET, STACK_ALIGNMENT_BYTES, SupportedTarget,
 };
 use finch_mir::{MirFunction, MirModule, MirType};
 
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
-use crate::layout::{LayoutCache, PTR_CLIF_TYPE, StorageRepr, align_up};
+use crate::layout::{LayoutCache, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout, align_up};
 use crate::lower::code_module::CodeModule;
-use crate::lower::emit::{ClifOutput, build, build_local, call, load, signature, store_const};
+use crate::lower::emit::{
+    ClifOutput, build, build_local, call, load, signature, store, store_const,
+};
 use crate::lower::func::FuncLowering;
 
 /// How a compiled [`MirFunction`] communicates return values, errors, and cancellation.
@@ -30,17 +33,6 @@ pub enum FuncAbiMode {
     /// where `status` is [`CallStatus::Ok`] (`0`), [`CallStatus::Err`] (`1`), or
     /// [`CallStatus::Cancel`] (`2`) and the payload lives at `outcome_ptr + OUTCOME_HEADER_SIZE`.
     ThreeExit,
-}
-
-/// How callers allocate `OutcomeHeader` records when calling [`FuncAbiMode::ThreeExit`] functions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OutcomeAllocation {
-    /// Caller allocates a 16-byte-aligned stack slot on its stable stack segment.
-    #[default]
-    StackSlot,
-    /// Caller allocates via `rt_outcome_new(payload_size)` and frees via `rt_outcome_free(outcome)`
-    /// (historical design archive: `book/cranelift.md#a-later-call-with-three-exits`).
-    Heap,
 }
 
 /// How the C process entry point (`main`) is generated for a compiled module.
@@ -96,8 +88,45 @@ pub(crate) const fn call_mode(cancellable: bool, fallible: bool) -> FuncAbiMode 
 /// Return (payload capacity, stride including header and any tail padding).
 pub(crate) fn outcome_layout(ok_size: usize, err_size: usize) -> (usize, usize) {
     let capacity = ok_size.max(err_size);
-    let stride = align_up(OUTCOME_HEADER_SIZE + capacity, 16);
+    let stride = align_up(OUTCOME_HEADER_SIZE + capacity, OUTCOME_ALIGN);
     (capacity, stride)
+}
+
+/// The alignment of an outcome record, which a caller keeps in a stack slot.
+pub(crate) const OUTCOME_ALIGN: usize = STACK_ALIGNMENT_BYTES;
+
+/// Start the record at `addr` before a call: an empty header that names
+/// the capacity of the payload.
+pub(crate) fn init_outcome(fb: &mut FunctionBuilder<'_>, addr: Value, capacity: usize) {
+    let zero = fb.ins().iconst(types::I64, 0);
+    for offset in (0..OUTCOME_HEADER_SIZE).step_by(PTR_SIZE) {
+        store(fb, zero, addr, offset);
+    }
+    let capacity = capacity as i64;
+    store_const(fb, types::I32, capacity, addr, OUTCOME_PAYLOAD_SIZE_OFFSET);
+}
+
+/// What comes before the parameters: for a direct call the result, in a
+/// register or through a pointer, and for three exits the outcome and the
+/// status. Answers whether the first parameter is the pointer for a result.
+fn leading_slots(sig: &mut Signature, mode: FuncAbiMode, ret: &TypeLayout) -> bool {
+    match (mode, &ret.repr) {
+        (FuncAbiMode::Direct, StorageRepr::ZeroSized) => false,
+        (FuncAbiMode::Direct, StorageRepr::Scalar(ty)) => {
+            sig.returns.push(AbiParam::new(*ty));
+            false
+        }
+        (FuncAbiMode::Direct, StorageRepr::Memory { .. }) => {
+            sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+            true
+        }
+        (FuncAbiMode::ThreeExit, _) => {
+            // `outcome_ptr: *mut OutcomeHeader` and a `CallStatus`.
+            sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+            sig.returns.push(AbiParam::new(types::I8));
+            false
+        }
+    }
 }
 
 /// Copy a propagated exit between records at the same byte offsets.
@@ -135,27 +164,10 @@ pub fn compute_func_abi(
         .map(|ty| layouts.type_layout(module, ty));
 
     let mut sig = Signature::new(call_conv);
-    let mut has_sret = false;
-
+    let has_sret = leading_slots(&mut sig, mode, &ret_layout);
     let (outcome_payload_size, outcome_total_size) = match mode {
-        FuncAbiMode::Direct => {
-            match ret_layout.repr {
-                StorageRepr::ZeroSized => {}
-                StorageRepr::Scalar(ty) => {
-                    sig.returns.push(AbiParam::new(ty));
-                }
-                StorageRepr::Memory { .. } => {
-                    has_sret = true;
-                    sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-                }
-            }
-            (0, 0)
-        }
+        FuncAbiMode::Direct => (0, 0),
         FuncAbiMode::ThreeExit => {
-            // Parameter 0 is always `outcome_ptr: *mut OutcomeHeader`.
-            sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-            // Returns `CallStatus` (`u8` -> `I8`).
-            sig.returns.push(AbiParam::new(types::I8));
             let err_sz = err_layout.as_ref().map_or(0, |l| l.size);
             outcome_layout(ret_layout.size, err_sz)
         }
@@ -196,22 +208,7 @@ pub fn compute_indirect_sig(
     let call_conv = default_call_conv(target);
     let ret_layout = layouts.type_layout(module, ret_ty);
     let mut sig = Signature::new(call_conv);
-    let mut has_sret = false;
-
-    match mode {
-        FuncAbiMode::Direct => match ret_layout.repr {
-            StorageRepr::ZeroSized => {}
-            StorageRepr::Scalar(ty) => sig.returns.push(AbiParam::new(ty)),
-            StorageRepr::Memory { .. } => {
-                has_sret = true;
-                sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-            }
-        },
-        FuncAbiMode::ThreeExit => {
-            sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-            sig.returns.push(AbiParam::new(types::I8));
-        }
-    }
+    let has_sret = leading_slots(&mut sig, mode, &ret_layout);
 
     if has_env_ptr {
         sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
@@ -314,9 +311,8 @@ pub(crate) fn emit_entry(
             }
             FuncAbiMode::ThreeExit => {
                 let size = entry_abi.outcome_total_size.max(OUTCOME_HEADER_SIZE);
-                let (_, outcome) = FuncLowering::alloc_temp_slot(fb, size, 16);
-                store_const(fb, types::I64, 0, outcome, 0);
-                store_const(fb, types::I64, 0, outcome, 8);
+                let (_, outcome) = FuncLowering::alloc_temp_slot(fb, size, OUTCOME_ALIGN);
+                init_outcome(fb, outcome, entry_abi.outcome_payload_size);
                 let inst = call(module, fb, entry_func_id, &[outcome]);
                 let status = fb.inst_results(inst)[0];
                 let code = fb.ins().uextend(types::I32, status);

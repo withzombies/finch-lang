@@ -21,7 +21,8 @@ use crate::isa::default_call_conv;
 use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE, TypeLayout, align_up};
 use crate::lower::ModuleCodegen;
 use crate::lower::emit::{
-    ClifOutput, build, build_local, call, load, load_ptr, signature, store, store_const,
+    ClifOutput, RELEASE, build, build_local, call, load, load_closure, load_ptr, signature, store,
+    store_const,
 };
 use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::rvalue::store_value_at;
@@ -156,8 +157,7 @@ pub(super) fn signal_error(
         };
         fl.for_each_reference(fb, payload, ty, [publish; 2])?;
     }
-    let fields = [(ERROR_HEADER, ty.clone())];
-    let cleanup = cleanup(fl.cg, bytes, &fields, Cleanup::Error)?;
+    let cleanup = error_cleanup(fl.cg, bytes, ty)?;
     let cleanup = fl.func_addr(fb, cleanup);
     let args = [scope, boxed, cleanup];
     fl.call_runtime(fb, symbols::RT_SCOPE_SIGNAL_OWNED_ERR, &args)?;
@@ -206,8 +206,7 @@ fn owned_closure(
     else {
         return Err(fl.invalid("a child task needs a scope and a closure", call.span));
     };
-    let function = load_ptr(fb, *addr, 0);
-    let environment = load_ptr(fb, *addr, PTR_SIZE);
+    let (function, environment) = load_closure(fb, *addr);
     let function = callbacks::owned_entry(fl, fb, function, environment)?;
     Ok([function, environment])
 }
@@ -509,6 +508,21 @@ fn par_thunk(cg: &mut ModuleCodegen<'_>, id: FuncId) -> Result<ParThunkEntry, Co
     Ok(entry)
 }
 
+/// What frees the box of an error of type `ty`, which is `bytes` long. One
+/// function serves every place that hands such an error to a scope.
+fn error_cleanup(
+    cg: &mut ModuleCodegen<'_>,
+    bytes: usize,
+    ty: &MirType,
+) -> Result<ClifFuncId, CodegenError> {
+    if let Some(&id) = cg.error_cleanups.get(ty) {
+        return Ok(id);
+    }
+    let id = cleanup(cg, bytes, &[(ERROR_HEADER, ty.clone())], Cleanup::Error)?;
+    cg.error_cleanups.insert(ty.clone(), id);
+    Ok(id)
+}
+
 /// Each child allocation has a matching type-aware destructor. Before
 /// admission, all forwarded parameters and the unused outcome are owned by
 /// the context. Afterwards a completed outcome or failure owns its payload
@@ -528,8 +542,9 @@ fn cleanup(
 ) -> Result<ClifFuncId, CodegenError> {
     let free = cg.ensure_known_runtime_import(symbols::RT_FREE_RAW)?;
     let abandon = cg.ensure_known_runtime_import(symbols::RT_POOL_ABANDON_SIBLING)?;
-    let cyclic = cg.ensure_known_runtime_import(symbols::RT_RC_DEC)?;
-    let acyclic = cg.ensure_known_runtime_import(symbols::RT_RC_DEC_ACYCLIC)?;
+    let [acyclic, cyclic] = RELEASE;
+    let cyclic = cg.ensure_known_runtime_import(cyclic)?;
+    let acyclic = cg.ensure_known_runtime_import(acyclic)?;
     let sig = signature(default_call_conv(cg.target), &[PTR_CLIF_TYPE], &[]);
     let id = cg.object_module.declare_anonymous_function(&sig)?;
     let (mir, layouts) = (cg.mir, &mut cg.layouts);

@@ -1,7 +1,7 @@
 //! Rust borrows last for one call. MIR has already evaluated each argument
 //! into an owned temporary and pinned any directly borrowed collection.
 
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Type, Value, condcodes::IntCC, types};
+use cranelift_codegen::ir::{InstBuilder, Type, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::{OBJ_HEADER_SIZE, symbols};
 use finch_diagnostics::Span;
@@ -10,7 +10,8 @@ use finch_mir::{MirType, ir::RustFunctionAbi};
 use super::{invalid, leaf_type, tagged_layout};
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE;
-use crate::lower::func::{FuncLowering, LoweredValue};
+use crate::lower::emit::{load, load_ptr, store_const};
+use crate::lower::func::{FuncLowering, LoweredValue, zero_const};
 use crate::lower::term::TRAP_PRECONDITION_FAILED;
 
 struct Handle {
@@ -37,12 +38,7 @@ pub(super) fn marshal(
                 }
                 let field = &layout.variants[1].fields[0];
                 let repr = leaf_type(fl, &field.ty)?;
-                let tag = fb.ins().load(
-                    types::I32,
-                    MemFlagsData::trusted(),
-                    addr,
-                    layout.tag_offset as i32,
-                );
+                let tag = load(fb, types::I32, addr, layout.tag_offset);
                 let present = fb.ins().ireduce(types::I8, tag);
                 argv.push(present);
                 let payload = optional_payload(fb, present, addr, field.offset, repr);
@@ -67,9 +63,7 @@ pub(super) fn marshal(
                     (symbols::RT_ARRAY_DATA_PTR, symbols::RT_ARRAY_LEN)
                 };
                 for op in [ptr_op, len_op] {
-                    let fref = fl.runtime_func_ref(fb, op)?;
-                    let inst = fb.ins().call(fref, &[scalar]);
-                    argv.push(fb.inst_results(inst)[0]);
+                    argv.push(fl.runtime_value(fb, op, &[scalar])?);
                 }
             }
             MirType::OpaqueHandle(_) => {
@@ -77,12 +71,7 @@ pub(super) fn marshal(
                     let present = fb.ins().icmp_imm_s(IntCC::NotEqual, scalar, 0);
                     optional_payload(fb, present, scalar, OBJ_HEADER_SIZE, PTR_CLIF_TYPE)
                 } else {
-                    fb.ins().load(
-                        PTR_CLIF_TYPE,
-                        MemFlagsData::trusted(),
-                        scalar,
-                        OBJ_HEADER_SIZE as i32,
-                    )
+                    load_ptr(fb, scalar, OBJ_HEADER_SIZE)
                 };
                 let consumed = abi.consumed.contains(&index);
                 handles.push(Handle {
@@ -111,16 +100,10 @@ fn optional_payload(
     let some = fb.create_block();
     let done = fb.create_block();
     fb.append_block_param(done, repr);
-    let zero = if repr == types::F64 {
-        fb.ins().f64const(0.0)
-    } else {
-        fb.ins().iconst(repr, 0)
-    };
+    let zero = zero_const(fb, repr);
     fb.ins().brif(present, some, &[], done, &[zero.into()]);
     fb.switch_to_block(some);
-    let value = fb
-        .ins()
-        .load(repr, MemFlagsData::trusted(), addr, offset as i32);
+    let value = load(fb, repr, addr, offset);
     fb.ins().jump(done, &[value.into()]);
     fb.switch_to_block(done);
     fb.block_params(done)[0]
@@ -147,13 +130,7 @@ fn transfer_handles(fb: &mut FunctionBuilder<'_>, handles: &[Handle]) {
         let done = fb.create_block();
         fb.ins().brif(handle.wrapper, take, &[], done, &[]);
         fb.switch_to_block(take);
-        let zero = fb.ins().iconst(PTR_CLIF_TYPE, 0);
-        fb.ins().store(
-            MemFlagsData::trusted(),
-            zero,
-            handle.wrapper,
-            OBJ_HEADER_SIZE as i32,
-        );
+        store_const(fb, PTR_CLIF_TYPE, 0, handle.wrapper, OBJ_HEADER_SIZE);
         fb.ins().jump(done, &[]);
         fb.switch_to_block(done);
     }

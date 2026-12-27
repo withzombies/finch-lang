@@ -7,18 +7,18 @@ use std::mem::offset_of;
 
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::{
-    AbiParam, ExternalName, InstBuilder, MemFlagsData, Signature, Type, Value,
+    AbiParam, ExternalName, InstBuilder, MemFlagsData, Signature, Type, Value, types,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
-use finch_abi::{BufferHeader, ObjHeader, UNCOUNTED};
+use finch_abi::{BufferHeader, ObjHeader, UNCOUNTED, symbols};
 
 use super::code_module::CodeModule;
 use super::report::Report;
 use super::stack::Body;
 use crate::error::CodegenError;
-use crate::layout::PTR_CLIF_TYPE;
+use crate::layout::{CLOSURE_ENV_OFFSET, PTR_CLIF_TYPE};
 
 /// Whether to keep the text of a function. A module dump has the descriptor
 /// hooks, Finch functions and entry points with their names.
@@ -265,6 +265,36 @@ pub(crate) fn store_const(
     let value = fb.ins().iconst(ty, value);
     store(fb, value, addr, offset);
 }
+
+/// The code and the environment of the closure at `addr`.
+pub(crate) fn load_closure(fb: &mut FunctionBuilder<'_>, addr: Value) -> (Value, Value) {
+    let function = load_ptr(fb, addr, 0);
+    (function, load_ptr(fb, addr, CLOSURE_ENV_OFFSET))
+}
+
+pub(crate) fn store_closure(
+    fb: &mut FunctionBuilder<'_>,
+    addr: Value,
+    function: Value,
+    environment: Value,
+) {
+    store(fb, function, addr, 0);
+    store(fb, environment, addr, CLOSURE_ENV_OFFSET);
+}
+
+/// The register type of an integer with this many bits.
+pub(crate) const fn int_clif_ty(bits: u8) -> Type {
+    match bits {
+        8 => types::I8,
+        16 => types::I16,
+        32 => types::I32,
+        _ => types::I64,
+    }
+}
+
+/// The runtime functions that give up one owner. A value that can be part
+/// of a cycle needs the second, which also considers it for collection.
+pub(crate) const RELEASE: [&str; 2] = [symbols::RT_RC_DEC_ACYCLIC, symbols::RT_RC_DEC_CYCLIC];
 
 /// The address of a field, which for the first is the address of the whole.
 pub(crate) fn field_addr(fb: &mut FunctionBuilder<'_>, base: Value, offset: usize) -> Value {

@@ -20,9 +20,8 @@ use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr, stack_outco
 use crate::abi::outcome_layout;
 use crate::error::CodegenError;
 use crate::layout::{FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, ResultLayout};
-use crate::lower::emit::{load, load_ptr, store, store_const};
+use crate::lower::emit::{RELEASE, load, load_closure, store, store_const};
 use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
-use crate::lower::stmt::RELEASE;
 
 /// Resolve a case of a prelude enum: its tag from the table, and its offsets
 /// from the concrete layout. The enum has to be the one that declares the
@@ -84,8 +83,7 @@ fn invoke(
     closure: Value,
     outcome: Value,
 ) -> Result<Value, CodegenError> {
-    let function = load_ptr(fb, closure, 0);
-    let env = load_ptr(fb, closure, PTR_SIZE);
+    let (function, env) = load_closure(fb, closure);
     if timeout {
         // The runtime consumes a claim even if the timer skips the body.
         fl.call_runtime(fb, symbols::RT_RC_INC, &[env])?;

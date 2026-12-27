@@ -12,11 +12,12 @@ use finch_abi::{
 use finch_mir::{FuncId, MirModule, MirType};
 
 use super::Emitter;
-use crate::abi::{FuncAbi, FuncAbiMode};
+use crate::abi::{FuncAbi, FuncAbiMode, OUTCOME_ALIGN, init_outcome};
 use crate::error::CodegenError;
-use crate::layout::{FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr};
+use crate::layout::{CLOSURE_ENV_OFFSET, FieldLayout, LayoutCache, PTR_CLIF_TYPE, StorageRepr};
 use crate::lower::emit::{
-    build_local, build_passage, call, field_addr, load, load_ptr, signature, store, store_const,
+    RELEASE, build_local, build_passage, call, field_addr, load, load_ptr, signature, store,
+    store_const,
 };
 use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
 
@@ -44,7 +45,7 @@ impl Emitter<'_, '_, '_> {
     ) -> Result<ClifFuncId, CodegenError> {
         let [acyclic, cyclic] = match action {
             Action::Retain => [symbols::RT_RC_INC; 2],
-            Action::Release { .. } => [symbols::RT_RC_DEC_ACYCLIC, symbols::RT_RC_DEC_CYCLIC],
+            Action::Release { .. } => RELEASE,
             // Visiting calls no runtime function.
             Action::Promote | Action::Visit => [symbols::RT_MAKE_SHARED; 2],
         };
@@ -123,9 +124,8 @@ impl Emitter<'_, '_, '_> {
                     FuncAbiMode::Direct => call(module, fb, function, &[object]),
                     FuncAbiMode::ThreeExit => {
                         let size = abi.outcome_total_size.max(OUTCOME_HEADER_SIZE);
-                        let (_, outcome) = FuncLowering::alloc_temp_slot(fb, size, 16);
-                        store_const(fb, types::I64, 0, outcome, 0);
-                        store_const(fb, types::I64, 0, outcome, 8);
+                        let (_, outcome) = FuncLowering::alloc_temp_slot(fb, size, OUTCOME_ALIGN);
+                        init_outcome(fb, outcome, abi.outcome_payload_size);
                         call(module, fb, function, &[outcome, object])
                     }
                 };
@@ -270,9 +270,9 @@ pub fn emit_walk_arc_value<F>(
             }
         }
 
-        // Closure: `{ fn_ptr @ 0, env_ptr @ 8 }`. Only `env_ptr` is an ARC handle.
+        // Only the environment of a closure is an ARC handle.
         MirType::Closure { .. } => {
-            let env_ptr = load_ptr(fb, base_addr, PTR_SIZE);
+            let env_ptr = load_ptr(fb, base_addr, CLOSURE_ENV_OFFSET);
             on_handle(fb, env_ptr, true);
         }
 

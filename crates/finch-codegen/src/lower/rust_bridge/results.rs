@@ -1,7 +1,7 @@
 //! Plan trailing C out-pointers in declaration order. After the call, read
 //! only the arm that Rust initialized, translating it into Finch storage.
 
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Type, Value, types};
+use cranelift_codegen::ir::{InstBuilder, Type, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{Linkage, Module};
 use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, symbols};
@@ -9,8 +9,9 @@ use finch_mir::MirType;
 
 use super::{OWNED_BUF_FIELDS, OWNED_BUF_SIZE, WORD, call, invalid, leaf_type, tagged_layout};
 use crate::error::CodegenError;
-use crate::layout::{PTR_CLIF_TYPE, align_up};
+use crate::lower::emit::{load, load_ptr, store};
 use crate::lower::func::{FuncLowering, LoweredValue};
+use crate::lower::rvalue::store_value_at;
 use crate::lower::term::TRAP_INVALID_CALL_STATUS;
 
 pub(super) enum Output {
@@ -116,7 +117,7 @@ impl Output {
                     copy_buffer(fl, fb, &ty, record, release)?
                 } else {
                     let raw = match out {
-                        Some(ptr) => fb.ins().load(repr, MemFlagsData::trusted(), ptr, 0),
+                        Some(ptr) => load(fb, repr, ptr, 0),
                         None => direct.ok_or_else(|| invalid(&ty))?,
                     };
                     if let MirType::OpaqueHandle(id) = ty {
@@ -140,20 +141,13 @@ impl Output {
                 arms,
             } => {
                 let tag = match tag_out {
-                    Some(ptr) => fb.ins().load(types::I8, MemFlagsData::trusted(), ptr, 0),
+                    Some(ptr) => load(fb, types::I8, ptr, 0),
                     None => direct.ok_or_else(|| invalid(&ty))?,
                 };
                 let layout = fl.type_layout(&ty);
-                let size = align_up(layout.size, WORD);
-                let (_, addr) = FuncLowering::alloc_temp_slot(fb, size, WORD);
-                let zero = fb.ins().iconst(PTR_CLIF_TYPE, 0);
-                for off in (0..size).step_by(WORD) {
-                    fb.ins()
-                        .store(MemFlagsData::trusted(), zero, addr, off as i32);
-                }
+                let addr = FuncLowering::zeroed_slot(fb, layout.size);
                 let tag32 = fb.ins().uextend(types::I32, tag);
-                fb.ins()
-                    .store(MemFlagsData::trusted(), tag32, addr, tag_offset as i32);
+                store(fb, tag32, addr, tag_offset);
                 let blocks = [fb.create_block(), fb.create_block()];
                 let done = fb.create_block();
                 fb.ins().brif(tag, blocks[1], &[], blocks[0], &[]);
@@ -161,15 +155,11 @@ impl Output {
                     fb.switch_to_block(block);
                     let value = arm.finish(fl, fb, None, free)?;
                     let dest = fb.ins().iadd_imm_s(addr, offset as i64);
-                    match value {
-                        LoweredValue::Scalar(v) => {
-                            fb.ins().store(MemFlagsData::trusted(), v, dest, 0);
-                        }
-                        LoweredValue::Addr { addr, size, align } => {
-                            crate::lower::func::emit_memcpy(fb, dest, addr, size, align)
-                        }
-                        LoweredValue::ZeroSized => {}
-                    }
+                    let (size, align) = match value {
+                        LoweredValue::Addr { size, align, .. } => (size, align),
+                        _ => (0, 1),
+                    };
+                    store_value_at(fb, dest, value, size, align);
                     fb.ins().jump(done, &[]);
                 }
                 fb.switch_to_block(done);
@@ -193,17 +183,9 @@ fn wrap_handle(
     let id = module
         .declare_data(symbol, Linkage::Import, false, false)
         .map_err(|e| CodegenError::Module(e.to_string()))?;
-    let gv = module.declare_data_in_func(id, fb.func);
-    let desc = fb.ins().symbol_value(PTR_CLIF_TYPE, gv);
-    let alloc = fl.runtime_func_ref(fb, symbols::RT_ALLOC_OBJ)?;
-    let inst = fb.ins().call(alloc, &[desc]);
-    let wrapper = fb.inst_results(inst)[0];
-    fb.ins().store(
-        MemFlagsData::trusted(),
-        raw,
-        wrapper,
-        OBJ_HEADER_SIZE as i32,
-    );
+    let desc = fl.data_addr(fb, id);
+    let wrapper = fl.runtime_value(fb, symbols::RT_ALLOC_OBJ, &[desc])?;
+    store(fb, raw, wrapper, OBJ_HEADER_SIZE);
     Ok(wrapper)
 }
 
@@ -214,22 +196,12 @@ fn copy_buffer(
     record: Value,
     free: &str,
 ) -> Result<Value, CodegenError> {
-    let [ptr, len, cap] = OWNED_BUF_FIELDS.map(|offset| {
-        fb.ins().load(
-            PTR_CLIF_TYPE,
-            MemFlagsData::trusted(),
-            record,
-            offset as i32,
-        )
-    });
+    let [ptr, len, cap] = OWNED_BUF_FIELDS.map(|offset| load_ptr(fb, record, offset));
     let value = if *ty == MirType::String {
         let (_, out) = FuncLowering::alloc_temp_slot(fb, WORD, WORD);
-        let from_utf8 = fl.runtime_func_ref(fb, symbols::RT_STRING_FROM_UTF8)?;
-        let inst = fb.ins().call(from_utf8, &[ptr, len, out]);
-        let valid = fb.inst_results(inst)[0];
+        let valid = fl.runtime_value(fb, symbols::RT_STRING_FROM_UTF8, &[ptr, len, out])?;
         fb.ins().trapz(valid, TRAP_INVALID_CALL_STATUS);
-        fb.ins()
-            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), out, 0)
+        load_ptr(fb, out, 0)
     } else {
         copy_bytes(fl, fb, ptr, len)?
     };
@@ -247,23 +219,14 @@ fn copy_bytes(
     len: Value,
 ) -> Result<Value, CodegenError> {
     let ops_ptr = fl.elem_ops(fb, &MirType::u8())?;
-    let alloc = fl.runtime_func_ref(fb, symbols::RT_ARRAY_NEW)?;
-    let inst = fb.ins().call(alloc, &[len, ops_ptr]);
-    let handle = fb.inst_results(inst)[0];
+    let handle = fl.runtime_value(fb, symbols::RT_ARRAY_NEW, &[len, ops_ptr])?;
     let copy = fb.create_block();
     let done = fb.create_block();
     fb.ins().brif(len, copy, &[], done, &[]);
     fb.switch_to_block(copy);
-    let data = fl.runtime_func_ref(fb, symbols::RT_ARRAY_DATA_PTR)?;
-    let inst = fb.ins().call(data, &[handle]);
-    let dest = fb.inst_results(inst)[0];
+    let dest = fl.runtime_value(fb, symbols::RT_ARRAY_DATA_PTR, &[handle])?;
     fb.call_memcpy(fl.cg.object_module.target_config(), dest, ptr, len);
-    fb.ins().store(
-        MemFlagsData::trusted(),
-        len,
-        handle,
-        std::mem::offset_of!(BufferHeader, len) as i32,
-    );
+    store(fb, len, handle, std::mem::offset_of!(BufferHeader, len));
     fb.ins().jump(done, &[]);
     fb.switch_to_block(done);
     Ok(handle)

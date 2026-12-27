@@ -16,7 +16,7 @@ pub mod link;
 pub mod lower;
 pub mod packed;
 
-pub use abi::{EntryMode, FuncAbi, FuncAbiMode, OutcomeAllocation, compute_func_abi};
+pub use abi::{EntryMode, FuncAbi, FuncAbiMode, compute_func_abi};
 pub use descriptors::DescriptorTable;
 pub use error::{CodegenError, LinkError};
 pub use finch_abi::SupportedTarget;

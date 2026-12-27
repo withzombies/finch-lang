@@ -1,9 +1,7 @@
 //! CLIF IR snapshot & structural verification tests matching historical design archive: `book/cranelift.md`.
 
 use finch_abi::{TypeFlags, symbols};
-use finch_codegen::{
-    CodegenOptions, EntryMode, OutcomeAllocation, dump_clif, dump_clif_with_options,
-};
+use finch_codegen::{CodegenOptions, EntryMode, dump_clif, dump_clif_with_options};
 use finch_diagnostics::Span;
 use finch_mir::{
     AggregateKind, BinaryOp, Borrow, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta,
@@ -369,7 +367,7 @@ fn discarded_aggregate_still_gets_a_full_result_slot() {
 }
 
 #[test]
-fn clif_snapshot_witness_indirect_call_and_heap_outcomes() {
+fn clif_snapshot_witness_indirect_call() {
     let mut m = MirModule::new("witness_and_outcomes");
 
     // Concrete trait method: `impl_score(self: Int) -> Int` (ThreeExit)
@@ -401,7 +399,7 @@ fn clif_snapshot_witness_indirect_call_and_heap_outcomes() {
         TypeFlags::SHAREABLE,
     );
 
-    // Caller invoking via WitnessTable slot 0 with heap outcome records (historical design archive: `book/cranelift.md`)
+    // Caller invoking via WitnessTable slot 0 (historical design archive: `book/cranelift.md`)
     let mut bc = MirBuilder::new_function(
         FuncId::new(1),
         "call_witness",
@@ -433,21 +431,17 @@ fn clif_snapshot_witness_indirect_call_and_heap_outcomes() {
 
     let opts = CodegenOptions::host()
         .unwrap()
-        .with_entry_mode(EntryMode::Library)
-        .with_outcome_allocation(OutcomeAllocation::Heap);
+        .with_entry_mode(EntryMode::Library);
     let clif = dump_clif_with_options(&m, &opts).expect("witness CLIF should verify");
 
     assert!(
         clif.contains("call_indirect"),
         "expected call_indirect:\n{clif}"
     );
+    // The caller keeps the outcome record in its own frame.
     assert!(
-        clif.contains("rt_outcome_new"),
-        "expected rt_outcome_new:\n{clif}"
-    );
-    assert!(
-        clif.contains("rt_outcome_free"),
-        "expected rt_outcome_free:\n{clif}"
+        !clif.contains("rt_outcome_"),
+        "the outcome record must not come from the heap:\n{clif}"
     );
     assert!(
         clif.contains(INVALID_STATUS_TRAP),

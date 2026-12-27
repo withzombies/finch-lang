@@ -1,15 +1,16 @@
 //! Lower trusted Finch declarations to their private, flat C signatures.
 
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::builtins::{Builtin, Type};
 use finch_abi::status::BUILTIN_SUSPEND_CANCELLED;
 use finch_diagnostics::Span;
 use finch_mir::{MirType, Place};
 
+use super::emit::{load, store};
 use super::func::{FuncLowering, LoweredValue};
 use crate::error::CodegenError;
-use crate::layout::align_up;
+use crate::layout::PTR_SIZE;
 
 /// Offset of each scalar in the Finch layout. A discriminant uses a u32
 /// internally even though a C presence flag occupies only one byte.
@@ -130,7 +131,6 @@ pub(super) fn lower(
     if decl.params.len() != args.len() {
         return Err(invalid());
     }
-    let flags = MemFlagsData::trusted();
     let mut argv = Vec::new();
     for (param, (value, ty)) in decl.params.iter().zip(args) {
         let mut fields = Vec::new();
@@ -140,16 +140,14 @@ pub(super) fn lower(
             (LoweredValue::Addr { addr, .. }, [tag, payload])
                 if param.ty == Type::Optional(&Type::Int) =>
             {
-                let discriminant = fb.ins().load(types::I32, flags, *addr, tag.offset as i32);
+                let discriminant = load(fb, types::I32, *addr, tag.offset);
                 let present = fb.ins().icmp_imm_s(IntCC::Equal, discriminant, 1);
                 // Do not read the uninitialized payload of a nil optional.
-                let (_, empty) = FuncLowering::alloc_temp_slot(fb, 8, 8);
-                let zero = fb.ins().iconst(types::I64, 0);
-                fb.ins().store(flags, zero, empty, 0);
+                let empty = FuncLowering::zeroed_slot(fb, PTR_SIZE);
                 let src = fb.ins().iadd_imm_s(*addr, payload.offset as i64);
                 let selected = fb.ins().select(present, src, empty);
                 argv.push(present);
-                argv.push(fb.ins().load(types::I64, flags, selected, 0));
+                argv.push(load(fb, types::I64, selected, 0));
             }
             _ => return Err(invalid()),
         }
@@ -164,23 +162,16 @@ pub(super) fn lower(
         let count = fb.ins().popcnt(*bits);
         return fl.write_place(fb, dest, LoweredValue::Scalar(count), span);
     }
-    let fref = fl.runtime_func_ref(fb, decl.symbol)?;
     if !matches!(
         decl.result,
         Type::Optional(_) | Type::Fallible(_) | Type::Tuple(_)
     ) {
-        let inst = fb.ins().call(fref, &argv);
-        let result = fb.inst_results(inst)[0];
+        let result = fl.runtime_value(fb, decl.symbol, &argv)?;
         return fl.write_place(fb, dest, LoweredValue::Scalar(result), span);
     }
 
     let layout = fl.type_layout(dest_ty);
-    let size = align_up(layout.size, 8);
-    let (_, addr) = FuncLowering::alloc_temp_slot(fb, size, 8);
-    let zero = fb.ins().iconst(types::I64, 0);
-    for off in (0..size).step_by(8) {
-        fb.ins().store(flags, zero, addr, off as i32);
-    }
+    let addr = FuncLowering::zeroed_slot(fb, layout.size);
 
     let status = matches!(decl.result, Type::Optional(_) | Type::Fallible(_));
     let mut tags = Vec::new();
@@ -193,7 +184,7 @@ pub(super) fn lower(
             argv.push(fb.ins().iadd_imm_s(addr, slot.offset as i64));
         }
     }
-    let inst = fb.ins().call(fref, &argv);
+    let inst = fl.call_runtime(fb, decl.symbol, &argv)?;
     if decl.effects == finch_abi::builtins::Effects::Suspend {
         let Type::Tuple([Type::Int, ..]) = decl.result else {
             return Err(invalid());
@@ -201,9 +192,7 @@ pub(super) fn lower(
         if let Some(cancel) = cancel {
             // An abandoned operation leaves every owned result slot empty.
             // Branch before marking the MIR destination as initialized.
-            let status = fb
-                .ins()
-                .load(types::I64, flags, addr, outputs[0].offset as i32);
+            let status = load(fb, types::I64, addr, outputs[0].offset);
             let cancelled = fb
                 .ins()
                 .icmp_imm_s(IntCC::Equal, status, BUILTIN_SUSPEND_CANCELLED);
@@ -213,9 +202,9 @@ pub(super) fn lower(
         }
     }
     for (tmp, offset) in tags {
-        let found = fb.ins().load(types::I8, flags, tmp, 0);
+        let found = load(fb, types::I8, tmp, 0);
         let tag = fb.ins().uextend(types::I32, found);
-        fb.ins().store(flags, tag, addr, offset as i32);
+        store(fb, tag, addr, offset);
     }
     if status {
         let code = fb.inst_results(inst)[0];
@@ -223,17 +212,17 @@ pub(super) fn lower(
         // code selects err and replaces the first word with the status.
         let tag = if matches!(decl.result, Type::Fallible(_)) {
             let failed = fb.ins().icmp_imm_s(IntCC::NotEqual, code, 0);
-            let offset = outputs.get(1).ok_or_else(invalid)?.offset as i32;
-            let successful = fb.ins().load(types::I64, flags, addr, offset);
+            let offset = outputs.get(1).ok_or_else(invalid)?.offset;
+            let successful = load(fb, types::I64, addr, offset);
             let error = fb.ins().uextend(types::I64, code);
             let first_word = fb.ins().select(failed, error, successful);
-            fb.ins().store(flags, first_word, addr, offset);
+            store(fb, first_word, addr, offset);
             failed
         } else {
             code
         };
         let tag = fb.ins().uextend(types::I32, tag);
-        fb.ins().store(flags, tag, addr, outputs[0].offset as i32);
+        store(fb, tag, addr, outputs[0].offset);
     }
 
     fl.write_place(

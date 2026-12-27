@@ -16,7 +16,9 @@ use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE};
 use crate::lower::ModuleCodegen;
-use crate::lower::emit::{ClifOutput, build_local, call, constant, load_ptr, signature, store};
+use crate::lower::emit::{
+    ClifOutput, build_local, call, constant, load_closure, load_ptr, signature, store,
+};
 use crate::lower::func::{FuncLowering, LoweredValue};
 
 /// A function and its environment as the runtime calls them.
@@ -63,8 +65,7 @@ fn prepare(
     else {
         return Err(fl.invalid(format!("expected runtime callback, got {ty:?}"), span));
     };
-    let function = load_ptr(fb, addr, 0);
-    let environment = load_ptr(fb, addr, PTR_SIZE);
+    let (function, environment) = load_closure(fb, addr);
     fl.call_runtime(fb, symbols::RT_MAKE_SHARED, &[environment])?;
     if params.is_empty() {
         let function = owned_entry(fl, fb, function, environment)?;

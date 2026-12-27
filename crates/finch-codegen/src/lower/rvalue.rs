@@ -9,14 +9,13 @@ use cranelift_frontend::FunctionBuilder;
 use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, ObjHeader, symbols};
 use finch_diagnostics::Span;
 use finch_mir::{
-    AggregateKind, BinaryOp, MirConst, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand, Place, Rvalue,
-    UnaryOp,
+    AggregateKind, BinaryOp, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand, Place, Rvalue, UnaryOp,
 };
 
 use crate::error::CodegenError;
 use crate::layout::{ClassLayout, FieldLayout, PTR_CLIF_TYPE, PTR_SIZE};
 use crate::lower::elements::element_addr;
-use crate::lower::emit::{field_addr, load, store, store_const};
+use crate::lower::emit::{field_addr, int_clif_ty, load, store, store_closure, store_const};
 use crate::lower::func::{FuncLowering, LoweredValue, ResolvedPlace, emit_memcpy};
 use crate::lower::stmt::store_weak;
 
@@ -61,14 +60,6 @@ pub fn lower_assign_rvalue(
                     // The array keeps an element alive for a borrower.
                     let owned = !dest.whole().is_some_and(|id| fl.mir_fn.is_borrowed(id));
                     fl.read_to_store(fb, place, owned, span)?
-                }
-                // A borrower reads a literal where the program keeps it.
-                Operand::Const(MirConst::String(text))
-                    if !text.is_empty()
-                        && dest.whole().is_some_and(|id| fl.mir_fn.is_borrowed(id)) =>
-                {
-                    let literal = fl.cg.string_literals[text];
-                    LoweredValue::Scalar(fl.data_addr(fb, literal))
                 }
                 _ => fl.eval_operand(fb, op, span)?.0,
             };
@@ -133,7 +124,9 @@ pub fn lower_assign_rvalue(
                 store_fields(fb, object, layout.payload_offset, &layout.fields, values);
                 object
             };
-            store_pair(fl, fb, dest, [function, environment], span)
+            let addr = fl.place_addr(fb, dest, span)?;
+            store_closure(fb, addr, function, environment);
+            Ok(())
         }
 
         Rvalue::Discriminant(place) => {
@@ -156,9 +149,7 @@ pub fn lower_assign_rvalue(
                 .place_ty(fl.mir_fn, dest)
                 .unwrap_or(MirType::u32());
             let final_tag = match dest_ty {
-                MirType::Int { bits: 64, .. } => fb.ins().uextend(types::I64, tag_val),
-                MirType::Int { bits: 16, .. } => fb.ins().ireduce(types::I16, tag_val),
-                MirType::Int { bits: 8, .. } => fb.ins().ireduce(types::I8, tag_val),
+                MirType::Int { bits, .. } => resize_int(fb, tag_val, 32, false, bits),
                 _ => tag_val,
             };
             fl.write_place(fb, dest, LoweredValue::Scalar(final_tag), span)
@@ -204,7 +195,10 @@ pub fn lower_assign_rvalue(
                 object
             };
             let table = fl.data_addr(fb, table);
-            store_pair(fl, fb, dest, [object, table], span)
+            let addr = fl.place_addr(fb, dest, span)?;
+            store(fb, object, addr, 0);
+            store(fb, table, addr, PTR_SIZE);
+            Ok(())
         }
 
         Rvalue::Take(place) => {
@@ -267,20 +261,6 @@ fn store_fields(
     }
 }
 
-/// Write a closure or an existential, which are both a pair of pointers.
-fn store_pair(
-    fl: &mut FuncLowering<'_, '_, '_>,
-    fb: &mut FunctionBuilder<'_>,
-    dest: &Place,
-    [first, second]: [Value; 2],
-    span: Span,
-) -> Result<(), CodegenError> {
-    let addr = fl.place_addr(fb, dest, span)?;
-    store(fb, first, addr, 0);
-    store(fb, second, addr, PTR_SIZE);
-    Ok(())
-}
-
 fn lower_unary(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
@@ -326,20 +306,9 @@ fn lower_unary(
                     return Err(fl.invalid(format!("IntCast applied to non-integer {ty:?}"), span));
                 }
             };
-            let dst_ty = int_clif_ty(to_bits);
-            if from_bits == to_bits {
-                // Same bit width: reinterpreting bits.
-                let _ = to_signed;
-                Ok(v)
-            } else if from_bits < to_bits {
-                if from_signed {
-                    Ok(fb.ins().sextend(dst_ty, v))
-                } else {
-                    Ok(fb.ins().uextend(dst_ty, v))
-                }
-            } else {
-                Ok(fb.ins().ireduce(dst_ty, v))
-            }
+            // The new signedness only changes how later code reads the bits.
+            let _ = to_signed;
+            Ok(resize_int(fb, v, from_bits, from_signed, to_bits))
         }
 
         UnaryOp::IntToFloat => match ty {
@@ -582,9 +551,7 @@ pub fn store_value_at(
 ) {
     match val {
         LoweredValue::ZeroSized => {}
-        LoweredValue::Scalar(v) => {
-            fb.ins().store(MemFlagsData::trusted(), v, dst_addr, 0);
-        }
+        LoweredValue::Scalar(v) => store(fb, v, dst_addr, 0),
         LoweredValue::Addr { addr: src_addr, .. } => {
             emit_memcpy(fb, dst_addr, src_addr, size, align);
         }
@@ -595,12 +562,21 @@ const fn is_signed_int(ty: &MirType) -> bool {
     matches!(ty, MirType::Int { signed: true, .. })
 }
 
-const fn int_clif_ty(bits: u8) -> types::Type {
-    match bits {
-        8 => types::I8,
-        16 => types::I16,
-        32 => types::I32,
-        _ => types::I64,
+/// An integer of `from_bits` in a register of `to_bits`. A wider register
+/// repeats the sign of a signed value and is zero above an unsigned one.
+fn resize_int(
+    fb: &mut FunctionBuilder<'_>,
+    value: Value,
+    from_bits: u8,
+    from_signed: bool,
+    to_bits: u8,
+) -> Value {
+    let to = int_clif_ty(to_bits);
+    match from_bits.cmp(&to_bits) {
+        std::cmp::Ordering::Equal => value,
+        std::cmp::Ordering::Less if from_signed => fb.ins().sextend(to, value),
+        std::cmp::Ordering::Less => fb.ins().uextend(to, value),
+        std::cmp::Ordering::Greater => fb.ins().ireduce(to, value),
     }
 }
 

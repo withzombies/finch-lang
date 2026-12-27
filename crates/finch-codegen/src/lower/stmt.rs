@@ -10,7 +10,7 @@ use finch_mir::{OPT_SOME_TAG, Operand, Place, Statement, StatementKind};
 
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE;
-use crate::lower::emit::{load, load_ptr};
+use crate::lower::emit::{RELEASE, load, load_ptr};
 use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::rvalue;
 
@@ -98,10 +98,6 @@ pub fn lower_statement(
         | StatementKind::StorageDead(_) => Ok(()),
     }
 }
-
-/// Give up one owner. A value that can be part of a cycle needs the
-/// function that also considers it for collection.
-pub(super) const RELEASE: [&str; 2] = [symbols::RT_RC_DEC_ACYCLIC, symbols::RT_RC_DEC_CYCLIC];
 
 /// Apply a pair of runtime functions to every reference in a place. The
 /// second one is for references that can be part of a cycle.

@@ -20,7 +20,9 @@ use crate::error::CodegenError;
 use crate::layout::{
     FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout, align_up,
 };
-use crate::lower::emit::{ClifOutput, data_addr, field_addr, load, load_ptr, store, store_const};
+use crate::lower::emit::{
+    ClifOutput, data_addr, field_addr, int_clif_ty, load, load_ptr, store, store_const,
+};
 use crate::lower::report::{Report, Written};
 use crate::lower::stack::Body;
 use crate::lower::{ModuleCodegen, ModuleSlot, rvalue, stmt, term};
@@ -122,13 +124,39 @@ pub struct ScratchSlots {
     /// Single-word out-slot for task runtime terminators (`drain`, `spawn_par`, `join`).
     task_word: Option<StackSlot>,
     /// Per-call by-address argument copy slots (`push_marshaled_args` and `runtime::spill`),
-    /// reset to index `0` at the start of each `lower_call`.
-    call_args: Vec<StackSlot>,
-    call_arg_cursor: usize,
+    /// reset at the start of each `lower_call`.
+    call_args: SlotPool,
     /// Per-statement/terminator temporary expression slots (`read_element`, `spill`, `write_place`),
-    /// reset to index `0` before lowering each MIR statement and terminator.
-    expr_slots: Vec<StackSlot>,
-    expr_cursor: usize,
+    /// reset before lowering each MIR statement and terminator.
+    expr_slots: SlotPool,
+}
+
+/// Slots that are handed out in order until a reset, after which the same
+/// slots serve again. A slot grows to the largest value it has held.
+#[derive(Default)]
+struct SlotPool {
+    slots: Vec<StackSlot>,
+    cursor: usize,
+}
+
+impl SlotPool {
+    fn reset(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// The address of the next slot, which no earlier one since the reset shares.
+    fn next(&mut self, fb: &mut FunctionBuilder<'_>, size: usize, align: usize) -> Value {
+        let index = self.cursor;
+        self.cursor += 1;
+        if let Some(&slot) = self.slots.get(index) {
+            grow_stack_slot(fb, slot, size, align);
+            fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0)
+        } else {
+            let (slot, addr) = FuncLowering::alloc_temp_slot(fb, size, align);
+            self.slots.push(slot);
+            addr
+        }
+    }
 }
 
 /// Active lowering context for a single [`MirFunction`].
@@ -199,14 +227,8 @@ pub(super) fn emit_function<'a>(
         let mut locals = Vec::with_capacity(mir_fn.locals.len());
         for local_decl in &mir_fn.locals {
             let storage = if local_decl.is_weak {
-                let align_shift = PTR_ALIGN.trailing_zeros() as u8;
-                let slot = fb.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    PTR_SIZE as u32,
-                    align_shift,
-                ));
                 LocalStorage::Slot {
-                    slot,
+                    slot: stack_slot(&mut fb, PTR_SIZE, PTR_ALIGN),
                     size: PTR_SIZE,
                     align: PTR_ALIGN,
                 }
@@ -219,12 +241,7 @@ pub(super) fn emit_function<'a>(
                         LocalStorage::Var { var, clif_ty }
                     }
                     StorageRepr::Memory { size, align } => {
-                        let align_shift = align.trailing_zeros() as u8;
-                        let slot = fb.create_sized_stack_slot(StackSlotData::new(
-                            StackSlotKind::ExplicitSlot,
-                            size as u32,
-                            align_shift,
-                        ));
+                        let slot = stack_slot(&mut fb, size, align);
                         LocalStorage::Slot { slot, size, align }
                     }
                 }
@@ -509,14 +526,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         size: usize,
         align: usize,
     ) -> (StackSlot, Value) {
-        let sz = size.max(1);
-        let al = align.max(1);
-        let align_shift = al.trailing_zeros() as u8;
-        let slot = fb.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            sz as u32,
-            align_shift,
-        ));
+        let slot = stack_slot(fb, size.max(1), align.max(1));
         let addr = fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0);
         (slot, addr)
     }
@@ -538,12 +548,12 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
 
     /// Resets per-call marshaled argument scratch cursor at the beginning of a `Call` terminator.
     pub fn reset_call_scratch(&mut self) {
-        self.scratch.call_arg_cursor = 0;
+        self.scratch.call_args.reset();
     }
 
     /// Resets per-statement/terminator temporary expression scratch cursor.
     pub fn reset_expr_scratch(&mut self) {
-        self.scratch.expr_cursor = 0;
+        self.scratch.expr_slots.reset();
     }
 
     /// Acquires the next distinct temporary expression stack slot for the active statement/terminator.
@@ -553,16 +563,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         size: usize,
         align: usize,
     ) -> Value {
-        let idx = self.scratch.expr_cursor;
-        self.scratch.expr_cursor += 1;
-        if let Some(&slot) = self.scratch.expr_slots.get(idx) {
-            grow_stack_slot(fb, slot, size, align);
-            fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0)
-        } else {
-            let (slot, addr) = Self::alloc_temp_slot(fb, size, align);
-            self.scratch.expr_slots.push(slot);
-            addr
-        }
+        self.scratch.expr_slots.next(fb, size, align)
     }
 
     /// Reusable call return / `OutcomeHeader` buffer slot, grown to the maximum size/alignment needed.
@@ -604,23 +605,17 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
 
     /// Reusable zeroed single-word slot for runtime `Arg::Found`.
     pub fn runtime_found_slot(&mut self, fb: &mut FunctionBuilder<'_>) -> Value {
-        let addr = reuse_or_alloc_slot(&mut self.scratch.runtime_found, fb, PTR_SIZE, PTR_ALIGN);
-        store_const(fb, types::I64, 0, addr, 0);
-        addr
+        zeroed_word(fb, &mut self.scratch.runtime_found)
     }
 
     /// Reusable zeroed single-word slot for runtime `Arg::Message`.
     pub fn runtime_message_slot(&mut self, fb: &mut FunctionBuilder<'_>) -> Value {
-        let addr = reuse_or_alloc_slot(&mut self.scratch.runtime_message, fb, PTR_SIZE, PTR_ALIGN);
-        store_const(fb, types::I64, 0, addr, 0);
-        addr
+        zeroed_word(fb, &mut self.scratch.runtime_message)
     }
 
     /// Reusable zeroed single-word slot for task runtime terminators (`drain`, `spawn_par`, `join`).
     pub fn task_word_slot(&mut self, fb: &mut FunctionBuilder<'_>) -> Value {
-        let addr = reuse_or_alloc_slot(&mut self.scratch.task_word, fb, PTR_SIZE, PTR_ALIGN);
-        store_const(fb, types::I64, 0, addr, 0);
-        addr
+        zeroed_word(fb, &mut self.scratch.task_word)
     }
 
     /// Acquires the next distinct by-address argument copy slot for the active `Call` terminator.
@@ -630,16 +625,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         size: usize,
         align: usize,
     ) -> Value {
-        let idx = self.scratch.call_arg_cursor;
-        self.scratch.call_arg_cursor += 1;
-        if let Some(&slot) = self.scratch.call_args.get(idx) {
-            grow_stack_slot(fb, slot, size, align);
-            fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0)
-        } else {
-            let (slot, addr) = Self::alloc_temp_slot(fb, size, align);
-            self.scratch.call_args.push(slot);
-            addr
-        }
+        self.scratch.call_args.next(fb, size, align)
     }
 
     /// Resolves a MIR [`Place`] into a [`ResolvedPlace`] (variable, memory address, or array element).
@@ -993,13 +979,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
             // The passes answer this for a whole module. Nobody asked them.
             finch_mir::MirConst::IsQuiet(_) => LoweredValue::Scalar(fb.ins().iconst(types::I8, 0)),
             finch_mir::MirConst::Int { value, bits, .. } => {
-                let clif_ty = match bits {
-                    8 => types::I8,
-                    16 => types::I16,
-                    32 => types::I32,
-                    _ => types::I64,
-                };
-                LoweredValue::Scalar(fb.ins().iconst(clif_ty, *value as i64))
+                LoweredValue::Scalar(fb.ins().iconst(int_clif_ty(*bits), *value as i64))
             }
             finch_mir::MirConst::Float64(bits) => {
                 LoweredValue::Scalar(fb.ins().f64const(f64::from_bits(*bits)))
@@ -1091,6 +1071,22 @@ fn grow_stack_slot(fb: &mut FunctionBuilder<'_>, slot: StackSlot, size: usize, a
             data.align_shift = align_shift;
         }
     }
+}
+
+/// The address of a reusable slot of one word, which starts as zero.
+fn zeroed_word(fb: &mut FunctionBuilder<'_>, cached: &mut Option<StackSlot>) -> Value {
+    let addr = reuse_or_alloc_slot(cached, fb, PTR_SIZE, PTR_ALIGN);
+    store_const(fb, types::I64, 0, addr, 0);
+    addr
+}
+
+/// A stack slot of this size, aligned to a power of two.
+fn stack_slot(fb: &mut FunctionBuilder<'_>, size: usize, align: usize) -> StackSlot {
+    fb.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        size as u32,
+        align.trailing_zeros() as u8,
+    ))
 }
 
 fn reuse_or_alloc_slot(

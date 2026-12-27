@@ -40,8 +40,7 @@ use finch_mir::{
 };
 
 use crate::abi::{
-    EntryMode, FuncAbi, OutcomeAllocation, RuntimeStart, compute_func_abi, emit_entry,
-    known_runtime_signature,
+    EntryMode, FuncAbi, RuntimeStart, compute_func_abi, emit_entry, known_runtime_signature,
 };
 use crate::descriptors::{DescriptorTable, Emitter};
 use crate::error::CodegenError;
@@ -60,8 +59,6 @@ pub struct CodegenOptions {
     pub opt_level: OptLevel,
     /// C `main` entry point emission strategy.
     pub entry_mode: EntryMode,
-    /// Allocation strategy for 3-exit `OutcomeHeader` records.
-    pub outcome_allocation: OutcomeAllocation,
     /// Capture deterministic CLIF IR text for every compiled function.
     pub capture_clif: bool,
     /// Original files for source locations in runtime diagnostics.
@@ -81,7 +78,6 @@ impl CodegenOptions {
             target,
             opt_level: OptLevel::Speed,
             entry_mode: EntryMode::RuntimeMain,
-            outcome_allocation: OutcomeAllocation::StackSlot,
             capture_clif: false,
             source_map: None,
             hash_seed: None,
@@ -124,12 +120,6 @@ impl CodegenOptions {
         self
     }
 
-    /// Sets how 3-exit call outcome buffers are allocated.
-    pub const fn with_outcome_allocation(mut self, outcome_allocation: OutcomeAllocation) -> Self {
-        self.outcome_allocation = outcome_allocation;
-        self
-    }
-
     /// Enables or disables capturing CLIF IR text in [`CompiledObject::clif_ir`].
     pub const fn with_capture_clif(mut self, capture_clif: bool) -> Self {
         self.capture_clif = capture_clif;
@@ -165,7 +155,6 @@ pub struct ModuleCodegen<'a> {
     pub mir: &'a MirModule,
     pub(crate) object_module: CodeModule<'a>,
     pub target: SupportedTarget,
-    pub outcome_allocation: OutcomeAllocation,
     pub layouts: LayoutCache,
     pub func_ids: HashMap<FuncId, ClifFuncId>,
     actor_bodies: HashMap<FuncId, ClifFuncId>,
@@ -190,6 +179,8 @@ pub struct ModuleCodegen<'a> {
     capture_clif: bool,
     pub string_literals: HashMap<String, DataId>,
     par_thunk_entries: HashMap<FuncId, term::ParThunkEntry>,
+    /// What frees the box of an error that a scope received, by its type.
+    error_cleanups: HashMap<MirType, ClifFuncId>,
     /// What the runtime's calls into Finch closures share: the descriptor of
     /// a function with its environment, and a thunk for each closure type.
     callback_desc: Option<DataId>,
@@ -279,7 +270,6 @@ impl<'a> ModuleCodegen<'a> {
             mir,
             object_module,
             target: options.target,
-            outcome_allocation: options.outcome_allocation,
             layouts: LayoutCache::build(mir),
             func_ids: HashMap::new(),
             actor_bodies: HashMap::new(),
@@ -296,6 +286,7 @@ impl<'a> ModuleCodegen<'a> {
             capture_clif: options.capture_clif,
             string_literals: HashMap::new(),
             par_thunk_entries: HashMap::new(),
+            error_cleanups: HashMap::new(),
             callback_desc: None,
             slot_thunks: HashMap::new(),
             body_thunk: None,

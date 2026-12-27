@@ -121,7 +121,10 @@ runtime_symbols! {
     RT_WEAK_LOAD(Ptr) -> Ptr = "rt_weak_load";
     RT_WEAK_CLEAR(Ptr) = "rt_weak_clear";
     RT_WEAK_DESTROY(Ptr) = "rt_weak_destroy";
+    /// Generated code no longer calls this: a caller keeps the outcome
+    /// record in its own frame.
     RT_OUTCOME_NEW(I32) -> Ptr = "rt_outcome_new";
+    /// Generated code no longer calls this either.
     RT_OUTCOME_FREE(Ptr) = "rt_outcome_free";
 
     // Scheduler / Tasks / Scopes / Cancellation

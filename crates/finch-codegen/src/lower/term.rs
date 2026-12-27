@@ -9,7 +9,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, Switch};
 use finch_abi::{
     CallStatus, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET, OUTCOME_HEADER_SIZE,
-    OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_STATUS_OFFSET, symbols, traps,
+    OUTCOME_STATUS_OFFSET, symbols, traps,
 };
 use finch_diagnostics::Span;
 use finch_mir::{
@@ -17,14 +17,14 @@ use finch_mir::{
 };
 
 use crate::abi::{
-    FuncAbi, FuncAbiMode, OutcomeAllocation, call_mode, compute_indirect_sig, forwarded_ranges,
-    outcome_layout,
+    FuncAbi, FuncAbiMode, OUTCOME_ALIGN, call_mode, compute_indirect_sig, forwarded_ranges,
+    init_outcome, outcome_layout,
 };
 use crate::descriptors::{WITNESS_METHOD_COUNT_OFFSET, WITNESS_METHODS_OFFSET};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{PTR_SIZE, TypeLayout};
-use crate::lower::emit::{load_ptr, signature, store, store_const};
+use crate::lower::emit::{load_closure, load_ptr, signature, store, store_const};
 use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
 use crate::lower::rvalue::store_value_at;
 
@@ -419,8 +419,7 @@ fn lower_call(
             else {
                 return Err(fl.invalid(format!("closure call through type {ty:?}"), span));
             };
-            let function = load_ptr(fb, addr, 0);
-            let environment = load_ptr(fb, addr, PTR_SIZE);
+            let (function, environment) = load_closure(fb, addr);
             // The closure lends its environment to the call and keeps its
             // own claim, so that it can be called again.
             let (sig, convention) = indirect(fl, params, ret, true, FuncAbiMode::ThreeExit, 0);
@@ -510,7 +509,7 @@ fn call_finch(
             Some(fl.call_result_word_slot(fb, &convention.layout))
         }
         FuncAbiMode::Direct => None,
-        FuncAbiMode::ThreeExit => Some(new_outcome(fl, fb, convention.outcome)?),
+        FuncAbiMode::ThreeExit => Some(stack_outcome(fl, fb, convention.outcome)),
     };
     args.extend(buffer);
     args.extend(receiver);
@@ -561,27 +560,9 @@ fn stack_outcome(
     fb: &mut FunctionBuilder<'_>,
     (payload, total): (usize, usize),
 ) -> Value {
-    let addr = fl.call_result_slot(fb, total.max(OUTCOME_HEADER_SIZE), 16);
-    let zero = fb.ins().iconst(types::I64, 0);
-    store(fb, zero, addr, 0);
-    store(fb, zero, addr, 8);
-    let size = payload as i64;
-    store_const(fb, types::I32, size, addr, OUTCOME_PAYLOAD_SIZE_OFFSET);
+    let addr = fl.call_result_slot(fb, total.max(OUTCOME_HEADER_SIZE), OUTCOME_ALIGN);
+    init_outcome(fb, addr, payload);
     addr
-}
-
-fn new_outcome(
-    fl: &mut FuncLowering<'_, '_, '_>,
-    fb: &mut FunctionBuilder<'_>,
-    size: (usize, usize),
-) -> Result<Value, CodegenError> {
-    match fl.cg.outcome_allocation {
-        OutcomeAllocation::StackSlot => Ok(stack_outcome(fl, fb, size)),
-        OutcomeAllocation::Heap => {
-            let payload = fb.ins().iconst(types::I32, size.0 as i64);
-            fl.runtime_value(fb, symbols::RT_OUTCOME_NEW, &[payload])
-        }
-    }
 }
 
 /// Take the exit that `status` selects. An error or cancellation moves to
@@ -594,12 +575,6 @@ fn dispatch_outcome(
     err_size: usize,
     call: &Call<'_>,
 ) -> Result<(), CodegenError> {
-    let free = |fl: &mut FuncLowering<'_, '_, '_>, fb: &mut FunctionBuilder<'_>| {
-        if fl.cg.outcome_allocation == OutcomeAllocation::Heap {
-            fl.call_runtime(fb, symbols::RT_OUTCOME_FREE, &[outcome])?;
-        }
-        Ok::<_, CodegenError>(())
-    };
     let ok = fb.create_block();
     let other = fb.create_block();
     branch_on(fb, status, CallStatus::Ok, ok, other);
@@ -612,7 +587,6 @@ fn dispatch_outcome(
         let value = LoweredValue::at(fb, addr, &call.layout);
         fl.write_place(fb, dest, value, call.span)?;
     }
-    free(fl, fb)?;
     fb.ins().jump(call.exits.ok, &[]);
     fb.switch_to_block(other);
 
@@ -625,8 +599,8 @@ fn dispatch_outcome(
         branch_on(fb, status, exit, take, other);
         fb.switch_to_block(take);
         if let Some(own) = fl.outcome_ptr {
-            // Keep the capacity that the allocator wrote, which includes any
-            // tail padding that a parallel task reserved.
+            // Keep the capacity that the owner of the record wrote, which
+            // includes any tail padding that a parallel task reserved.
             for bytes in forwarded_ranges(payload, fl.abi.outcome_payload_size) {
                 let offset = bytes.start as i64;
                 let to = fb.ins().iadd_imm_s(own, offset);
@@ -634,7 +608,6 @@ fn dispatch_outcome(
                 emit_memcpy(fb, to, from, bytes.len(), 8);
             }
         }
-        free(fl, fb)?;
         if let Some(edge) = edge {
             fb.ins().jump(edge, &[]);
         } else if fl.outcome_ptr.is_some() {

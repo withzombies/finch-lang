@@ -20,8 +20,8 @@ use std::process::Command;
 
 use finch_abi::{TypeFlags, symbols};
 use finch_codegen::{
-    CodegenOptions, EntryMode, LinkError, LinkOptions, OptLevel, OutcomeAllocation,
-    SupportedTarget, compile_module, link_executable,
+    CodegenOptions, EntryMode, LinkError, LinkOptions, OptLevel, SupportedTarget, compile_module,
+    link_executable,
 };
 use finch_diagnostics::Span;
 use finch_mir::{
@@ -1527,50 +1527,45 @@ fn build_three_exit_chain_module(mode: i64) -> MirModule {
 }
 
 #[test]
-fn native_three_exit_ok_err_cancel_propagation_stack_and_heap_outcomes() {
+fn native_three_exit_ok_err_cancel_propagation() {
     let rt_dir = TempDir::new().unwrap();
     let mock_rt = build_mock_runtime_archive(rt_dir.path());
 
-    for alloc in [OutcomeAllocation::StackSlot, OutcomeAllocation::Heap] {
-        // Mode 0: Ok(42) -> prints "42\n", exits 0
-        let m_ok = build_three_exit_chain_module(0);
-        let (code, stdout, stderr) = compile_link_and_run(
-            &m_ok,
-            CodegenOptions::host()
-                .unwrap()
-                .with_outcome_allocation(alloc)
-                .with_entry_mode(EntryMode::RuntimeMain),
-            &mock_rt,
-        );
-        assert_eq!(code, Some(0), "Ok failed ({alloc:?}): {stderr}");
-        assert_eq!(stdout, "42\n");
+    // Mode 0: Ok(42) -> prints "42\n", exits 0
+    let m_ok = build_three_exit_chain_module(0);
+    let (code, stdout, stderr) = compile_link_and_run(
+        &m_ok,
+        CodegenOptions::host()
+            .unwrap()
+            .with_entry_mode(EntryMode::RuntimeMain),
+        &mock_rt,
+    );
+    assert_eq!(code, Some(0), "Ok failed: {stderr}");
+    assert_eq!(stdout, "42\n");
 
-        // Mode 1: Err(99) -> middle cleanup prints "701\n", exits 1
-        let m_err = build_three_exit_chain_module(1);
-        let (code, stdout, stderr) = compile_link_and_run(
-            &m_err,
-            CodegenOptions::host()
-                .unwrap()
-                .with_outcome_allocation(alloc)
-                .with_entry_mode(EntryMode::RuntimeMain),
-            &mock_rt,
-        );
-        assert_eq!(code, Some(1), "Err failed ({alloc:?}): {stderr}");
-        assert_eq!(stdout, "701\n");
+    // Mode 1: Err(99) -> middle cleanup prints "701\n", exits 1
+    let m_err = build_three_exit_chain_module(1);
+    let (code, stdout, stderr) = compile_link_and_run(
+        &m_err,
+        CodegenOptions::host()
+            .unwrap()
+            .with_entry_mode(EntryMode::RuntimeMain),
+        &mock_rt,
+    );
+    assert_eq!(code, Some(1), "Err failed: {stderr}");
+    assert_eq!(stdout, "701\n");
 
-        // Mode 2: Cancel -> middle cleanup prints "702\n", exits 2
-        let m_cancel = build_three_exit_chain_module(2);
-        let (code, stdout, stderr) = compile_link_and_run(
-            &m_cancel,
-            CodegenOptions::host()
-                .unwrap()
-                .with_outcome_allocation(alloc)
-                .with_entry_mode(EntryMode::RuntimeMain),
-            &mock_rt,
-        );
-        assert_eq!(code, Some(2), "Cancel failed ({alloc:?}): {stderr}");
-        assert_eq!(stdout, "702\n");
-    }
+    // Mode 2: Cancel -> middle cleanup prints "702\n", exits 2
+    let m_cancel = build_three_exit_chain_module(2);
+    let (code, stdout, stderr) = compile_link_and_run(
+        &m_cancel,
+        CodegenOptions::host()
+            .unwrap()
+            .with_entry_mode(EntryMode::RuntimeMain),
+        &mock_rt,
+    );
+    assert_eq!(code, Some(2), "Cancel failed: {stderr}");
+    assert_eq!(stdout, "702\n");
 }
 
 #[test]
@@ -2734,14 +2729,11 @@ fn a_cancellation_in_code_that_holds_it_back_stops_with_a_message() {
     let main = m.add_function(main.finish());
     m.entry_fn = Some(main);
 
-    for outcomes in [OutcomeAllocation::StackSlot, OutcomeAllocation::Heap] {
-        let options = CodegenOptions::host()
-            .unwrap()
-            .with_entry_mode(EntryMode::RuntimeMain)
-            .with_outcome_allocation(outcomes);
-        let (code, _, stderr) = compile_link_and_run(&m, options, &mock_rt);
-        assert_eq!((code, stderr.as_str()), (Some(9), "held cancel\n"));
-    }
+    let options = CodegenOptions::host()
+        .unwrap()
+        .with_entry_mode(EntryMode::RuntimeMain);
+    let (code, _, stderr) = compile_link_and_run(&m, options, &mock_rt);
+    assert_eq!((code, stderr.as_str()), (Some(9), "held cancel\n"));
 }
 
 /// The first read of a `par let` binding follows the same rule as a call.

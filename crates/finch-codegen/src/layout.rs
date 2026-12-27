@@ -41,6 +41,10 @@ pub const PTR_ALIGN: usize = 8;
 /// Cranelift IR scalar type for pointers / heap handles on 64-bit targets.
 pub const PTR_CLIF_TYPE: types::Type = types::I64;
 
+/// A closure is the address of its code and then its environment.
+pub const CLOSURE_ENV_OFFSET: usize = PTR_SIZE;
+pub const CLOSURE_SIZE: usize = CLOSURE_ENV_OFFSET + PTR_SIZE;
+
 /// Byte offset and layout of a single struct, tuple, enum-variant, or class field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldLayout {
@@ -281,7 +285,7 @@ impl LayoutCache {
             | MirType::FnPtr { .. }
             | MirType::OpaqueHandle(_)
             | MirType::RawPtr => TypeLayout::register(PTR_SIZE, PTR_CLIF_TYPE),
-            MirType::Closure { .. } => TypeLayout::aggregate(2 * PTR_SIZE, PTR_ALIGN),
+            MirType::Closure { .. } => TypeLayout::aggregate(CLOSURE_SIZE, PTR_ALIGN),
             MirType::Existential { .. } => {
                 TypeLayout::aggregate(size_of::<ExistentialBox>(), align_of::<ExistentialBox>())
             }
