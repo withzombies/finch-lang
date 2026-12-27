@@ -1,0 +1,66 @@
+@Test import pubsub
+
+// https://github.com/jackc/pgxlisten/blob/12b92425684cf6e840d0133331244909a7ca5cc5/pgxlisten_test.go#L130
+@Test
+func whatWasStoredBeforeListeningComesFirst() {
+    let feed = pubsub.InMemoryChannels()
+    let stored = ["wren", "robin"]
+    let shown = feed.withMessages(from: "sightings") { events in
+        var shown: [String] = []
+        for event in events {
+            match event? {
+                case .refresh(_) => {
+                    shown = shown.appending(contentsOf: stored)
+                    for bird in ["owl", "jay"] { feed.publish("sightings", bird) }
+                }
+                case let .message(bird) => { shown = shown.appending(bird) }
+            }
+            if shown.count == 4 { break }
+        }
+        return .ok(shown)
+    }
+    #expect(shown == .ok(["wren", "robin", "owl", "jay"]))
+}
+
+// https://github.com/redis/go-redis/blob/dd653819f7b2dd75b462fb3b8f0feb31b1b3bc22/pubsub_test.go#L494
+@Test
+func aLostConnectionIsAnEventAndTheLoopGoesOn() {
+    let feed = pubsub.InMemoryChannels()
+    let seen = feed.withMessages(from: "sightings") { events in
+        var seen: [pubsub.Event] = []
+        for event in events {
+            seen = seen.appending(event?)
+            match seen.count {
+                case 1 => feed.interrupt()
+                case 2 => feed.publish("sightings", "wren")
+                case _ => { break }
+            }
+        }
+        return .ok(seen)
+    }
+    #expect(seen == .ok([.refresh(.started), .refresh(.reconnected), .message("wren")]))
+}
+
+// https://github.com/redis/redis-py/blob/c1cf11f90790154ce94d09da017d3a52b89c7615/tests/test_pubsub.py#L1096
+@Test
+func whoComesBackHearsOnlyWhatIsNew() {
+    let feed = pubsub.InMemoryChannels()
+    for bird in ["wren", "owl"] {
+        let heard = feed.withMessages(from: "sightings") { events in
+            for event in events {
+                match event? {
+                    case let .refresh(why) => {
+                        #expect(why == .started)
+                        feed.publish("sightings", bird)
+                    }
+                    case let .message(text) => { return .ok(text) }
+                }
+            }
+            return .ok("")
+        }
+        #expect(heard == .ok(bird))
+        // Nobody listens between the two.
+        #expect(feed.subscriberCount(of: "sightings") == 0)
+        feed.publish("sightings", "lost")
+    }
+}

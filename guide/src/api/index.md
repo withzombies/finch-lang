@@ -87,6 +87,7 @@ walk through complete tasks and explain how to choose between modules.
 - [`postgres`](postgres.md) — Connect to PostgreSQL and run queries through a connection pool.
 - [`mysql`](mysql.md) — Execute prepared MySQL statements and read typed rows.
 - [`redis`](redis.md) — Send commands, manage expirations and store keyed values.
+- [`pubsub`](pubsub.md) — Listen to the channels of PostgreSQL and Redis through a pool.
 
 ## Tests
 

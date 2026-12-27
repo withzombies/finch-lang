@@ -1420,6 +1420,9 @@ was before. It closes one with an open transaction, a watched key or a
 changed setting. A transaction that the block left open is a mistake: its commands
 are dropped, and the call returns `.err(.transaction(...))`.
 
+To hear the messages of a channel, use [`withMessages`](listening.md) on the pool, and send
+them with `publish`.
+
 `SUBSCRIBE` and its variants, `MONITOR`, `SYNC`, `PSYNC`, `REPLCONF` and
 `CLIENT REPLY` do not answer with one reply. `RedisConn` and `RedisPool` refuse
 them too. Dial with `config.dialer.dial(config.endpoint())` and pass the stream to

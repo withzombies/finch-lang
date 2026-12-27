@@ -23,6 +23,7 @@ const NOT_DATA: &[(&str, &[&str])] = &[
             "connections.WireListener",
             "connections.WireStream",
             "http.UpgradedSocket",
+            "pubsub.Channels",
             "redis.RedisPool",
             "sql.ReadOnlyConnection",
             "sql.ReadOnlyServer",

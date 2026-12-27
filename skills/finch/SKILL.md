@@ -468,6 +468,11 @@ change is saved. A load must not ask for its own key.
   that only reads takes `DB: sql.SqlReader`, one that writes takes `DB: sql.SqlExecutor`.
 - `sql.withTransaction` commits when its block returns `.ok` and rolls back
   after an error.
+- To hear from PostgreSQL or Redis, write `pool.withMessages(from: "sightings") { events in ... }`.
+  Each event is a `Result`. Load the state at every `.refresh(_)`, which comes first and after
+  each gap, and handle `.message(text)`. Send with `postgres.notify(tx, channel:, text)` or
+  `store.publish(channel, text)`. `LISTEN` through `execute` is an error. Listen outside of
+  `withTransaction`. A test takes `pubsub.InMemoryChannels()`.
 - Write `scoped { ... } onExit: { ... }` only for cleanup that no library
   call covers.
 

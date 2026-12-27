@@ -1040,6 +1040,7 @@ fn matrix_16_import_module_name_completion() {
         "http",
         "redis",
         "postgres",
+        "pubsub",
         "shop.pricing",
     ] {
         assert!(

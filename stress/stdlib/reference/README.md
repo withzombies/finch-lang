@@ -1,9 +1,9 @@
 # Standard library tests from other projects
 
-The 55 importable modules and the prelude each have three test groups
+The 56 importable modules and the prelude each have three test groups
 inspired by three different projects. `sync` has three more for its cache,
 `testing` three more for updates in place, and `http` has seven more for forms
-with files and for ranges. The 183 groups draw on 80 upstream repositories. The tables follow the [API index](../../../guide/src/api/index.md).
+with files and for ranges. The 186 groups draw on 81 upstream repositories. The tables follow the [API index](../../../guide/src/api/index.md).
 Open a module to see its Finch assertions and the exact upstream test
 file, revision and line above each `@Test`. The projects in a row appear
 in test order.
@@ -163,4 +163,5 @@ also compare generated inputs against independent implementations.
 | [`mysql`](../../../stdlib/mysql/reference_tests.finch) | go-sql-driver/mysql, mysql2, PyMySQL | Length prefixes, generated IDs, buffered rows |
 | `mysql`: [logins](../../../stdlib/mysql/login_tests.finch), [replies](../../../stdlib/mysql/peer_tests.finch), [lengths](../../../stdlib/mysql/length_tests.finch), [failures](../../../stdlib/mysql/failure_tests.finch) and the `mysql_*.finch` [server checks](../../databases/src) | go-sql-driver/mysql, mysql2, mysql_async, PyMySQL, SQLx | Known proofs, hostile servers, packet numbers, lengths at their limits, changing parameter types, limits of a session |
 | [`redis`](redis.finch) | go-redis, redis-rs, redis-py | Consecutive bulk strings, partial nested replies, expiration |
+| [`pubsub`](pubsub.finch) | pgxlisten, go-redis, redis-py | Stored rows before new messages, a lost connection, coming back |
 | [`redis` frames](../../../stdlib/redis/wire_tests.finch) and [exchanges](../../../stdlib/redis/exchange_tests.finch) | go-redis, redis-rs, redis-py | Broken frames, random pieces, logins, lost pipelines. [Servers](../../databases/src/redis_commands.finch) answer the rest |
