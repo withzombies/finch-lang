@@ -1,6 +1,6 @@
 //! Trailing closure attachment, closure header parsing, and control-flow brace diagnostics.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::ast::{CallArg, ClosureParam, Expr, ExprKind, Ident, TypeExpr};
 use crate::lexer::token::{Keyword, TokenKind};
@@ -54,7 +54,7 @@ impl<'src> Parser<'src> {
                     Diagnostic::error(
                         "additional trailing closure requires an external argument label",
                     )
-                    .with_code("E0111")
+                    .with_code(codes::E0111)
                     .with_primary_label(brace_span, "missing label before `{`")
                     .with_help("write `label: { ... }` for every trailing closure after the first"),
                 );
@@ -218,7 +218,7 @@ impl<'src> Parser<'src> {
             Diagnostic::error(format!(
                 "trailing closure cannot appear directly in `{keyword}` header; the first `{{` starts the `{keyword}` body"
             ))
-            .with_code("E0110")
+            .with_code(codes::E0110)
             .with_primary_label(
                 brace_span,
                 format!("parsed as the start of the `{keyword}` body, not a trailing closure"),

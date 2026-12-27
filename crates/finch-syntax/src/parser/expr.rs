@@ -99,7 +99,7 @@ impl<'src> Parser<'src> {
         };
         bag.emit(
             Diagnostic::error(format!("`{text}` has no assignment `{text}=`"))
-                .with_code("E0107")
+                .with_code(codes::E0107)
                 .with_primary_label(operator, "this might not evaluate or store the right side")
                 .with_help(help),
         );
@@ -158,7 +158,7 @@ impl<'src> Parser<'src> {
                 if self.at_move_marker() && !self.peek_nth(1).has_leading_newline {
                     bag.emit(
                         Diagnostic::error("`move` is only allowed on a call argument")
-                            .with_code("E0113")
+                            .with_code(codes::E0113)
                             .with_primary_label(self.cur_span(), "unexpected `move`")
                             .with_help("place the marker after any argument label, as in `submit(job: move batch)`"),
                     );
@@ -221,7 +221,7 @@ impl<'src> Parser<'src> {
                     let span = self.cur_span();
                     bag.emit(
                         Diagnostic::error("malformed string interpolation")
-                            .with_code("E0106")
+                            .with_code(codes::E0106)
                             .with_primary_label(span, "unexpected token in interpolated string"),
                     );
                     self.bump();
@@ -326,7 +326,7 @@ impl<'src> Parser<'src> {
                         Diagnostic::error(
                             "parentheses are required around a propagated expression before member access",
                         )
-                        .with_code("E0112")
+                        .with_code(codes::E0112)
                         .with_primary_label(
                             dot_span,
                             "cannot access member directly on `?` without parentheses",
@@ -492,7 +492,7 @@ impl<'src> Parser<'src> {
             None => {
                 bag.emit(
                     Diagnostic::error("tuple index is too large")
-                        .with_code("E0127")
+                        .with_code(codes::E0127)
                         .with_primary_label(index_span, "this position exceeds the largest possible tuple index")
                         .with_help("tuple positions start at zero. Use an existing position or destructure the tuple"),
                 );
@@ -667,7 +667,7 @@ impl<'src> Parser<'src> {
             {
                 bag.emit(
                     Diagnostic::error("`move` requires a whole local name or parameter")
-                        .with_code("E0113")
+                        .with_code(codes::E0113)
                         .with_primary_label(
                             marker.merge_or_self(value.span),
                             "cannot move this expression",
@@ -792,7 +792,7 @@ impl<'src> Parser<'src> {
                     let span = this.bump().span;
                     bag.emit(
                         Diagnostic::error("a match fallback must start with `case _`")
-                            .with_code("E0100")
+                            .with_code(codes::E0100)
                             .with_primary_label(span, "`else` cannot start a match arm")
                             .with_suggestion(Suggestion::replace(
                                 span,
@@ -893,7 +893,7 @@ impl<'src> Parser<'src> {
         if bag.len() == mark {
             bag.emit(
                 Diagnostic::error("a match arm takes an expression")
-                    .with_code("E0100")
+                    .with_code(codes::E0100)
                     .with_primary_label(span, "this is a statement")
                     .with_help("put it in braces, as in `case .a => { return 1 }`"),
             );
@@ -957,7 +957,7 @@ impl<'src> Parser<'src> {
                 let span = self.cur_span();
                 bag.emit(
                     Diagnostic::error("expected `#expect(...)` or `#require(...)`")
-                        .with_code("E0106")
+                        .with_code(codes::E0106)
                         .with_primary_label(start.merge_or_self(span), "unknown `#` expression"),
                 );
                 self.expr(ExprKind::Error, start.merge_or_self(span))

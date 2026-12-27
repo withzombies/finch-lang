@@ -1,7 +1,7 @@
 //! Functions and types belong to a module. One written inside a function is
 //! parsed as a whole, so that the message can show how to write it instead.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::ast::{Decl, DeclKind, FuncDecl, Stmt, StmtKind};
 
@@ -53,7 +53,7 @@ impl Parser<'_> {
         };
         Some(
             Diagnostic::error(format!("{subject} cannot be declared inside a function"))
-                .with_code("E0129")
+                .with_code(codes::E0129)
                 .with_primary_label(
                     start.merge_or_self(name),
                     "only allowed at the top level of a file",

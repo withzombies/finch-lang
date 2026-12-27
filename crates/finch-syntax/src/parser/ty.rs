@@ -26,7 +26,7 @@ impl<'src> Parser<'src> {
         if let Some(weak_span) = self.eat_kw(Keyword::Weak) {
             bag.emit(
                 Diagnostic::error("`weak` is not allowed in type signatures")
-                    .with_code("E0105")
+                    .with_code(codes::E0105)
                     .with_primary_label(
                         weak_span,
                         "`weak` is only valid on stored class properties",
@@ -50,7 +50,7 @@ impl<'src> Parser<'src> {
             let marker = self.bump().span;
             bag.emit(
                 Diagnostic::error("`sending` is no longer a type annotation")
-                    .with_code("E0108")
+                    .with_code(codes::E0108)
                     .with_primary_label(marker, "remove `sending` from this type")
                     .with_help("transfer ownership at the call site with `move name`"),
             );
@@ -143,7 +143,7 @@ impl<'src> Parser<'src> {
             if elems.iter().any(|e| e.label.is_some()) {
                 bag.emit(
                     Diagnostic::error("function types cannot have labeled parameters")
-                        .with_code("E0101")
+                        .with_code(codes::E0101)
                         .with_primary_label(
                             start.merge_or_self(end),
                             "remove parameter labels from function type",
@@ -159,7 +159,7 @@ impl<'src> Parser<'src> {
                 let end = bounds.last().map_or(amp, |b| b.span);
                 bag.emit(
                     Diagnostic::error("a sendable function type needs parentheses")
-                        .with_code("E0101")
+                        .with_code(codes::E0101)
                         .with_primary_label(amp.merge_or_self(end), "this follows the result type")
                         .with_help("write `((Input) -> Output) & Send`"),
                 );
@@ -190,7 +190,7 @@ impl<'src> Parser<'src> {
                 } else {
                     bag.emit(
                         Diagnostic::error("`&` can only follow a function type written here")
-                            .with_code("E0101")
+                            .with_code(codes::E0101)
                             .with_primary_label(amp.merge_or_self(end), "this type cannot take a bound")
                             .with_help(
                                 "put `& Send` in the alias, as in `typealias Work = ((Input) -> Output) & Send`",
@@ -436,7 +436,7 @@ impl<'src> Parser<'src> {
             _ => {
                 bag.emit(
                     Diagnostic::error("expected trait name before `for` in `impl` declaration")
-                        .with_code("E0103")
+                        .with_code(codes::E0103)
                         .with_primary_label(ty.span, "expected a trait path"),
                 );
                 None

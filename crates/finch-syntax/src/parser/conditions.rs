@@ -2,7 +2,7 @@
 //! takes: a name, or a tuple of names, `_` and further tuples. A pattern that
 //! can fail on its own needs `case let`, so that every test is visible.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use super::Parser;
 use crate::ast::{Ident, IfCondition, Pattern, PatternKind, TypeExpr};
@@ -20,7 +20,7 @@ impl Refusal {
     fn emit(self, bag: &mut DiagnosticBag) {
         bag.emit(
             Diagnostic::error(self.message)
-                .with_code("E0100")
+                .with_code(codes::E0100)
                 .with_primary_label(self.span, self.label)
                 .with_help(self.help),
         );
@@ -186,7 +186,7 @@ impl Parser<'_> {
         let span = name.span.merge_or_self(end);
         bag.emit(
             Diagnostic::error("Finch has no struct patterns")
-                .with_code("E0100")
+                .with_code(codes::E0100)
                 .with_primary_label(span, "`let` takes only names, `_` and tuples of them")
                 .with_help("give the value a name and read its fields"),
         );

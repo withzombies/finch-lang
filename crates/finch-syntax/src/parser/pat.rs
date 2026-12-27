@@ -53,7 +53,7 @@ impl<'src> Parser<'src> {
             _ => ("lower".to_owned(), "upper".to_owned()),
         };
         let mut error = Diagnostic::error("a range cannot be used as a match pattern")
-            .with_code("E0104")
+            .with_code(codes::E0104)
             .with_primary_label(operator, "test the range in an `if` guard");
         if !self.at(&TokenKind::DotDotLt) {
             error = error.with_help(format!(

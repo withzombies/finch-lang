@@ -1,6 +1,6 @@
 //! Parse literal formatting flags independently of the field's Finch expression.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use super::Parser;
 use crate::ast::{Expr, ExprKind, FormatConversion, FormatField, FormatSpec};
@@ -22,7 +22,7 @@ impl Parser<'_> {
                 _ => {
                     bag.emit(
                         Diagnostic::error(format!("unknown f-string conversion `!{code}`"))
-                            .with_code("E0114")
+                            .with_code(codes::E0114)
                             .with_primary_label(span, "use `!r` for Debug or `!s` for Display"),
                     );
                     None
@@ -47,7 +47,7 @@ impl Parser<'_> {
                 if matches!(fill.as_str(), "{" | "}") {
                     bag.emit(
                         Diagnostic::error("invalid f-string fill character")
-                            .with_code("E0114")
+                            .with_code(codes::E0114)
                             .with_primary_label(span, "choose a grapheme other than a brace"),
                     );
                 }
@@ -65,7 +65,7 @@ impl Parser<'_> {
                 if precision.is_none() {
                     bag.emit(
                         Diagnostic::error("missing precision in f-string")
-                            .with_code("E0114")
+                            .with_code(codes::E0114)
                             .with_primary_label(dot, "write digits or `{expression}` after `.`"),
                     );
                 }
@@ -81,7 +81,7 @@ impl Parser<'_> {
         if !self.at(&TokenKind::FieldEnd) {
             bag.emit(
                 Diagnostic::error("invalid f-string field")
-                    .with_code("E0114")
+                    .with_code(codes::E0114)
                     .with_primary_label(self.cur_span(), "expected the closing `}` here"),
             );
             while !matches!(
@@ -113,7 +113,7 @@ impl Parser<'_> {
             let span = self.cur_span();
             bag.emit(
                 Diagnostic::error("empty f-string expression")
-                    .with_code("E0114")
+                    .with_code(codes::E0114)
                     .with_primary_label(span, "expected a value before this token")
                     .with_help("use `{{` and `}}` to write literal braces"),
             );
@@ -139,7 +139,7 @@ impl Parser<'_> {
             if !self.at(&TokenKind::DimensionEnd) {
                 bag.emit(
                     Diagnostic::error("invalid dynamic width or precision")
-                        .with_code("E0114")
+                        .with_code(codes::E0114)
                         .with_primary_label(
                             self.cur_span(),
                             "expected `}` after the Int expression",
@@ -170,7 +170,7 @@ impl Parser<'_> {
         let value = raw.parse::<i64>().unwrap_or_else(|_| {
             bag.emit(
                 Diagnostic::error("f-string width or precision exceeds Int.max")
-                    .with_code("E0114")
+                    .with_code(codes::E0114)
                     .with_primary_label(span, "use a smaller nonnegative Int"),
             );
             0

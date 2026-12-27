@@ -60,7 +60,7 @@ impl<'src> Parser<'src> {
                 Diagnostic::error(
                     "`init` declarations are only allowed inside an `impl Type` block",
                 )
-                .with_code("E0120")
+                .with_code(codes::E0120)
                 .with_primary_label(
                     start.merge_or_self(init_span),
                     "standalone `init` outside `impl`",
@@ -79,7 +79,7 @@ impl<'src> Parser<'src> {
         if is_static {
             bag.emit(
                 Diagnostic::error("`static` is only allowed on methods inside `impl` or `trait`")
-                    .with_code("E0121")
+                    .with_code(codes::E0121)
                     .with_primary_label(start, "unexpected `static` at module level"),
             );
         }
@@ -93,7 +93,7 @@ impl<'src> Parser<'src> {
         {
             bag.emit(
                 Diagnostic::error("`@Test` can only be applied to `func` or `import` declarations")
-                    .with_code("E0122")
+                    .with_code(codes::E0122)
                     .with_primary_label(attr_span, "expected `func` or `import` after `@Test`"),
             );
         }
@@ -103,14 +103,14 @@ impl<'src> Parser<'src> {
                 if written.is_some() {
                     bag.emit(
                         Diagnostic::error("only a test function has options")
-                            .with_code("E0122")
+                            .with_code(codes::E0122)
                             .with_primary_label(start, "use `@Test import` without parentheses"),
                     );
                 }
                 if vis.is_pub() {
                     bag.emit(
                         Diagnostic::error("`import` declarations cannot be marked `pub`")
-                            .with_code("E0121")
+                            .with_code(codes::E0121)
                             .with_primary_label(start, "remove `pub` from `import`"),
                     );
                 }
@@ -169,7 +169,7 @@ impl<'src> Parser<'src> {
                 if vis.is_pub() {
                     bag.emit(
                         Diagnostic::error("`impl` blocks cannot be marked `pub`")
-                            .with_code("E0121")
+                            .with_code(codes::E0121)
                             .with_primary_label(
                                 start,
                                 "place `pub` on individual methods inside `impl`",
@@ -227,7 +227,7 @@ impl<'src> Parser<'src> {
                 let full = at_span.merge_or_self(name_span);
                 bag.emit(
                     Diagnostic::error(format!("unknown attribute `@{other}`"))
-                        .with_code("E0122")
+                        .with_code(codes::E0122)
                         .with_primary_label(full, "only `@Test` is supported"),
                 );
                 None
@@ -235,7 +235,7 @@ impl<'src> Parser<'src> {
             _ => {
                 bag.emit(
                     Diagnostic::error("expected attribute name after `@`")
-                        .with_code("E0122")
+                        .with_code(codes::E0122)
                         .with_primary_label(at_span, "expected `Test`"),
                 );
                 None
@@ -288,7 +288,7 @@ impl<'src> Parser<'src> {
             let span = self.bump().span;
             bag.emit(
                 Diagnostic::error(message)
-                    .with_code("E0100")
+                    .with_code(codes::E0100)
                     .with_primary_label(span, "remove this")
                     .with_help(help),
             );
@@ -310,7 +310,7 @@ impl<'src> Parser<'src> {
                     "expected `{{` to start body of function `{}`",
                     name.name
                 ))
-                .with_code("E0100")
+                .with_code(codes::E0100)
                 .with_primary_label(span, "expected function body"),
             );
             None
@@ -377,7 +377,7 @@ impl<'src> Parser<'src> {
             let shown = self.source_slice(ty.span);
             bag.emit(
                 Diagnostic::error("a property of a trait has no `get` or `set`")
-                    .with_code("E0123")
+                    .with_code(codes::E0123)
                     .with_primary_label(braces, "remove this")
                     .with_help(format!(
                         "write `var {}: {shown}`. A trait can only read it. Use a method for a change",
@@ -405,7 +405,7 @@ impl<'src> Parser<'src> {
             };
             bag.emit(
                 Diagnostic::error(message)
-                    .with_code("E0123")
+                    .with_code(codes::E0123)
                     .with_primary_label(self.cur_span(), "expected a body `{ ... }`")
                     .with_help(help),
             );
@@ -619,7 +619,7 @@ impl<'src> Parser<'src> {
                 if let Some(ws) = weak_span {
                     bag.emit(
                         Diagnostic::error("`weak` properties must be declared with `var`")
-                            .with_code("E0105")
+                            .with_code(codes::E0105)
                             .with_primary_label(ws, "replace `weak let` with `weak var`"),
                     );
                 }
@@ -649,7 +649,7 @@ impl<'src> Parser<'src> {
             {
                 bag.emit(
                     Diagnostic::error("`weak` properties are only allowed on `class` declarations")
-                        .with_code("E0105")
+                        .with_code(codes::E0105)
                         .with_primary_label(ws, "only a class can declare a `weak` field"),
                 );
             }
@@ -666,14 +666,14 @@ impl<'src> Parser<'src> {
                 if !is_var {
                     bag.emit(
                         Diagnostic::error("computed properties must be declared with `var`")
-                            .with_code("E0123")
+                            .with_code(codes::E0123)
                             .with_primary_label(member_start, "use `var` for computed properties"),
                     );
                 }
                 if let Some(ws) = weak_span {
                     bag.emit(
                         Diagnostic::error("computed properties cannot be declared `weak`")
-                            .with_code("E0105")
+                            .with_code(codes::E0105)
                             .with_primary_label(ws, "remove `weak` from computed property"),
                     );
                 }
@@ -781,7 +781,7 @@ impl<'src> Parser<'src> {
         if let Some(clause) = self.parse_optional_where_clause(bag) {
             bag.emit(
                 Diagnostic::error("a trait cannot have a `where` clause")
-                    .with_code("E0130")
+                    .with_code(codes::E0130)
                     .with_primary_label(clause.span, "remove this")
                     .with_help(
                         "write the condition after each method that needs it, as in `func has(_ item: Self.Item) -> Bool where Self.Item: Equatable`",
@@ -805,7 +805,7 @@ impl<'src> Parser<'src> {
                     Diagnostic::error(
                         "use `associatedtype` to declare an associated type in a trait",
                     )
-                    .with_code("E0124")
+                    .with_code(codes::E0124)
                     .with_primary_label(type_span, "`type` is not a keyword in Finch")
                     .with_help(format!(
                         "replace `type {item_name}` with `associatedtype {item_name}`"
@@ -919,7 +919,7 @@ impl<'src> Parser<'src> {
                     Diagnostic::error(
                         "explicit `associatedtype` bindings are not allowed in `impl` blocks",
                     )
-                    .with_code("E0125")
+                    .with_code(codes::E0125)
                     .with_primary_label(
                         assoc_span,
                         "associated types are inferred from method signatures",
@@ -940,7 +940,7 @@ impl<'src> Parser<'src> {
                         Diagnostic::error(
                             "`init` declarations are only allowed in inherent `impl Type` blocks",
                         )
-                        .with_code("E0120")
+                        .with_code(codes::E0120)
                         .with_primary_label(
                             this.cur_span(),
                             "`init` cannot appear in `impl Trait for Type`",
@@ -956,7 +956,7 @@ impl<'src> Parser<'src> {
                 let span = this.bump().span;
                 bag.emit(
                     Diagnostic::error("struct methods cannot change `self`")
-                        .with_code("E0100")
+                        .with_code(codes::E0100)
                         .with_primary_label(span, "remove this")
                         .with_help(
                             "return a replacement with `self.copy(field: value)`, or use a class",
@@ -978,7 +978,7 @@ impl<'src> Parser<'src> {
                         Diagnostic::error(
                             "`static let` is only allowed in inherent `impl Type` blocks",
                         )
-                        .with_code("E0120")
+                        .with_code(codes::E0120)
                         .with_primary_label(
                             this.cur_span(),
                             "a constant is not part of a trait",

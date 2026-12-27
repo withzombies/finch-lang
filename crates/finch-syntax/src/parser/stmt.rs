@@ -1,7 +1,7 @@
 //! Block and statement parsing (`let`, `var`, `par let`, `guard`, `while`, `for`,
 //! `return`, `break`, `continue`, tuple swap `(a, b) = (b, a)`, `_ = expr`).
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::ast::{AssignOp, AssignTarget, Block, Expr, ExprKind, Stmt, StmtKind};
 use crate::lexer::token::{Keyword, TokenKind};
@@ -108,7 +108,7 @@ impl<'src> Parser<'src> {
         if let Some(weak_span) = self.eat_kw(Keyword::Weak) {
             bag.emit(
                 Diagnostic::error("`weak` is only allowed on stored class properties")
-                    .with_code("E0105")
+                    .with_code(codes::E0105)
                     .with_primary_label(weak_span, "`weak` cannot be used on local variables"),
             );
             return self.parse_stmt(bag);
@@ -343,7 +343,7 @@ impl<'src> Parser<'src> {
         if matches!(expr.kind, ExprKind::Wildcard) {
             bag.emit(
                 Diagnostic::error("`_` can only appear on the left-hand side of an assignment")
-                    .with_code("E0107")
+                    .with_code(codes::E0107)
                     .with_primary_label(expr.span, "expected `=` after `_`"),
             );
         }
@@ -364,7 +364,7 @@ fn expr_to_assign_target(expr: Expr, op: AssignOp, bag: &mut DiagnosticBag) -> A
             if op != AssignOp::Assign {
                 bag.emit(
                     Diagnostic::error("compound assignment cannot target `_`")
-                        .with_code("E0107")
+                        .with_code(codes::E0107)
                         .with_primary_label(expr.span, "use plain `=` to discard a value"),
                 );
             }
@@ -374,7 +374,7 @@ fn expr_to_assign_target(expr: Expr, op: AssignOp, bag: &mut DiagnosticBag) -> A
             if op != AssignOp::Assign {
                 bag.emit(
                     Diagnostic::error("compound assignment cannot target a tuple")
-                        .with_code("E0107")
+                        .with_code(codes::E0107)
                         .with_primary_label(expr.span, "use plain `=` for tuple assignment"),
                 );
             }
@@ -383,7 +383,7 @@ fn expr_to_assign_target(expr: Expr, op: AssignOp, bag: &mut DiagnosticBag) -> A
                 if let Some(lbl) = elem.label {
                     bag.emit(
                         Diagnostic::error("tuple assignment targets cannot have labels")
-                            .with_code("E0107")
+                            .with_code(codes::E0107)
                             .with_primary_label(lbl.span, "unexpected tuple label"),
                     );
                 }

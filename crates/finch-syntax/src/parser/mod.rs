@@ -31,7 +31,7 @@ fn check_parameter_count(bag: &mut DiagnosticBag, mut parameters: impl Iterator<
             Diagnostic::error(format!(
                 "functions can have at most {MAX_PARAMETERS} parameters"
             ))
-            .with_code("E0128")
+            .with_code(codes::E0128)
             .with_primary_label(
                 span,
                 format!("parameter {} exceeds the limit", MAX_PARAMETERS + 1),
