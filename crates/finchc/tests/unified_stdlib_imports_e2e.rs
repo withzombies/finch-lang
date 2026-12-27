@@ -173,7 +173,6 @@ func main() {{
             bin_path.to_str().unwrap(),
             "--runtime-lib",
             rt_lib.to_str().unwrap(),
-            "--no-cache",
         ])
         .output()
         .expect("run finchc build");
@@ -251,7 +250,6 @@ func userStringsAndCollectionsTest() {
             test_path.to_str().unwrap(),
             "--runtime-lib",
             rt_lib.to_str().unwrap(),
-            "--no-cache",
         ])
         .output()
         .expect("run finchc test");
@@ -311,7 +309,6 @@ func main() {
             bin_path.to_str().unwrap(),
             "--runtime-lib",
             rt_lib.to_str().unwrap(),
-            "--no-cache",
         ])
         .output()
         .expect("run finchc build");

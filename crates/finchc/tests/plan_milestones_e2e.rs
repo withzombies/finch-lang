@@ -2,11 +2,11 @@
 //!
 //! Compiles real single-file and multi-module Finch programs through `finchc build`,
 //! links them against `libfinch_rt.a`, and executes the resulting standalone native
-//! binaries (including subprocess trap tests and incremental `.meta` rebuilds) across:
+//! binaries (including subprocess trap tests and rebuilds after an edit) across:
 //! 1. Integer arithmetic overflow policies (`+`/`-`/`*` traps in debug & `--release`,
 //!    wrapping `&+`/`&-`/`&*`, `checked*`, `saturating*`, single operand evaluation).
 //! 2. `assert` vs `precondition` evaluation count & trapping semantics in debug & `--release`.
-//! 3. Multi-module separate compilation & `.meta` incremental rebuilds:
+//! 3. Multi-module packages rebuilt after an edit:
 //!    `Point` (`geometry` + client + field rename), `Interval` validation toggle,
 //!    `Ticket` private field preservation across `copy`, `RetrySettings` immutable
 //!    field defaults, and `Scored.label` default trait method edit.
@@ -26,7 +26,6 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use finchc::cache::InvalidationStatus;
 use finchc::cli::CheckArgs;
 use finchc::driver::check;
 use tempfile::TempDir;
@@ -34,7 +33,7 @@ use tempfile::TempDir;
 pub mod common;
 use common::runtime_lib;
 
-fn build_finch(input: &Path, output_bin: &Path, release: bool, use_cache: bool) -> Output {
+fn build_finch(input: &Path, output_bin: &Path, release: bool) -> Output {
     let mut args = vec![
         "build".to_string(),
         input.to_str().unwrap().to_string(),
@@ -45,9 +44,6 @@ fn build_finch(input: &Path, output_bin: &Path, release: bool, use_cache: bool) 
     ];
     if release {
         args.push("--release".to_string());
-    }
-    if !use_cache {
-        args.push("--no-cache".to_string());
     }
     Command::new(env!("CARGO_BIN_EXE_finchc"))
         .args(&args)
@@ -61,7 +57,7 @@ fn build_and_run_single(name: &str, src: &str, release: bool) -> Output {
     let bin_path = tmp.path().join(name);
     fs::write(&src_path, src).expect("write finch source");
 
-    let build_out = build_finch(&src_path, &bin_path, release, false);
+    let build_out = build_finch(&src_path, &bin_path, release);
     assert!(
         build_out.status.success(),
         "[{name}] finchc build (release={release}) failed:\nstdout:\n{}\nstderr:\n{}",
@@ -89,14 +85,8 @@ fn write_files(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
-fn build_and_run_project(
-    name: &str,
-    project_dir: &Path,
-    bin_path: &Path,
-    release: bool,
-    use_cache: bool,
-) -> Output {
-    let build_out = build_finch(project_dir, bin_path, release, use_cache);
+fn build_and_run_project(name: &str, project_dir: &Path, bin_path: &Path, release: bool) -> Output {
+    let build_out = build_finch(project_dir, bin_path, release);
     assert!(
         build_out.status.success(),
         "[{name}] project finchc build (release={release}) failed:\nstdout:\n{}\nstderr:\n{}",
@@ -381,7 +371,7 @@ func main() {
 }
 
 // ============================================================================
-// 3. Multi-Module Separate Compilation & `.meta` Incremental Rebuilds
+// 3. Multi-Module Packages Rebuilt After an Edit
 // ============================================================================
 
 #[test]
@@ -422,14 +412,14 @@ func main() {
         ],
     );
 
-    // 1. Clean build with `.meta` cache enabled -> expect `4` then `8`.
-    let run1 = build_and_run_project("point_v1", &pkg_dir, &bin_path, false, true);
+    // 1. First build -> expect `4` then `8`.
+    let run1 = build_and_run_project("point_v1", &pkg_dir, &bin_path, false);
     assert!(run1.status.success());
     let lines1: Vec<&str> = std::str::from_utf8(&run1.stdout).unwrap().lines().collect();
     assert_eq!(lines1, vec!["4", "8"]);
     assert!(
-        pkg_dir.join(".finch-cache/meta").is_dir(),
-        "expected .finch-cache/meta directory after cached build"
+        !pkg_dir.join(".finch-cache").exists(),
+        "`finchc build` keeps no cache of checked modules"
     );
 
     // 2. Rename `x` -> `column` at its single declaration in `geometry/point.finch`.
@@ -440,7 +430,7 @@ func main() {
     )
     .unwrap();
     let bad_bin = tmp.path().join("point_bad_bin");
-    let bad_build = build_finch(&pkg_dir, &bad_bin, false, true);
+    let bad_build = build_finch(&pkg_dir, &bad_bin, false);
     assert!(
         !bad_build.status.success(),
         "client still using old `x:` label must fail after rename to `column`"
@@ -465,24 +455,14 @@ func main() {
     )
     .unwrap();
 
-    // Verify `.meta` cache records invalidation for `geometry` on the host target!
-    let checked = check(&CheckArgs {
+    // The updated client checks on the host target.
+    check(&CheckArgs {
         path: Some(pkg_dir.clone()),
         target: None,
-        no_cache: false,
     })
     .expect("recheck updated client");
-    let report = checked.cache_report.expect("cache report");
-    assert!(
-        report
-            .modules
-            .iter()
-            .any(|m| matches!(m.status, InvalidationStatus::Invalidated { .. })),
-        "renaming public field `x` -> `column` must invalidate `.meta` cache: {:?}",
-        report.modules
-    );
 
-    let run2 = build_and_run_project("point_v2", &pkg_dir, &bin_path, false, true);
+    let run2 = build_and_run_project("point_v2", &pkg_dir, &bin_path, false);
     assert!(run2.status.success());
     let lines2: Vec<&str> = std::str::from_utf8(&run2.stdout).unwrap().lines().collect();
     assert_eq!(lines2, vec!["4", "8", "5"]);
@@ -569,7 +549,7 @@ func main() {
     );
 
     // 1. Valid factory call succeeds and reversed bounds return `.err(.invalidRange)`.
-    let run1 = build_and_run_project("interval_v1", &pkg_dir, &bin_path, false, true);
+    let run1 = build_and_run_project("interval_v1", &pkg_dir, &bin_path, false);
     assert!(run1.status.success());
     let lines1: Vec<&str> = std::str::from_utf8(&run1.stdout).unwrap().lines().collect();
     assert_eq!(lines1, vec!["2", "9", "invalidRange"]);
@@ -595,29 +575,22 @@ func main() {
 "#,
     )
     .unwrap();
-    let run2 = build_and_run_project("interval_unchecked", &pkg_dir, &bin_path, false, true);
+    let run2 = build_and_run_project("interval_unchecked", &pkg_dir, &bin_path, false);
     assert!(run2.status.success());
     let lines2: Vec<&str> = std::str::from_utf8(&run2.stdout).unwrap().lines().collect();
     assert_eq!(lines2, vec!["9", "1", "2"]);
 
-    // 3. Restore private `init` -> both incremental & clean builds reject unchecked calls again!
+    // 3. Restore private `init` -> the build rejects unchecked calls again!
     fs::write(
         pkg_dir.join("src/geometry/interval.finch"),
         interval_with_private_init,
     )
     .unwrap();
     let rej_bin = tmp.path().join("interval_rej_bin");
-    let inc_fail = build_finch(&pkg_dir, &rej_bin, false, true);
+    let rejected = build_finch(&pkg_dir, &rej_bin, false);
     assert!(
-        !inc_fail.status.success(),
-        "restored private init must reject unchecked construction (incremental)"
-    );
-    assert!(!rej_bin.exists());
-
-    let clean_fail = build_finch(&pkg_dir, &rej_bin, false, false);
-    assert!(
-        !clean_fail.status.success(),
-        "restored private init must reject unchecked construction (clean)"
+        !rejected.status.success(),
+        "restored private init must reject unchecked construction"
     );
     assert!(!rej_bin.exists());
 }
@@ -683,7 +656,7 @@ func main() {
         ],
     );
 
-    let run = build_and_run_project("ticket_copy", &pkg_dir, &bin_path, false, true);
+    let run = build_and_run_project("ticket_copy", &pkg_dir, &bin_path, false);
     assert!(
         run.status.success(),
         "ticket_copy failed:\nstderr: {}",
@@ -736,7 +709,7 @@ func main() {
         ],
     );
 
-    let run = build_and_run_project("retry_settings", &pkg_dir, &bin_path, false, true);
+    let run = build_and_run_project("retry_settings", &pkg_dir, &bin_path, false);
     assert!(
         run.status.success(),
         "retry_settings failed:\nstderr: {}",
@@ -810,8 +783,8 @@ func main() {
         ],
     );
 
-    // 1. Build v1 with `.meta` cache: Bonus -> "21 points", Medal -> "Gold"
-    let run1 = build_and_run_project("scored_v1", &pkg_dir, &bin_path, false, true);
+    // 1. Build v1: Bonus -> "21 points", Medal -> "Gold"
+    let run1 = build_and_run_project("scored_v1", &pkg_dir, &bin_path, false);
     assert!(
         run1.status.success(),
         "scored_v1 failed:\nstderr: {}",
@@ -834,7 +807,7 @@ pub trait Scored {
     )
     .unwrap();
 
-    let run2 = build_and_run_project("scored_v2", &pkg_dir, &bin_path, false, true);
+    let run2 = build_and_run_project("scored_v2", &pkg_dir, &bin_path, false);
     assert!(
         run2.status.success(),
         "scored_v2 failed:\nstderr: {}",
@@ -1125,7 +1098,7 @@ func main() {
     )
     .expect("write flags_app.finch");
 
-    let build_out = build_finch(&src_path, &bin_path, false, false);
+    let build_out = build_finch(&src_path, &bin_path, false);
     assert!(
         build_out.status.success(),
         "flags_app build failed:\nstderr: {}",
@@ -1577,7 +1550,7 @@ func main() {
         let src = dir.path().join("dns.finch");
         let bin = dir.path().join("dns");
         fs::write(&src, &source).unwrap();
-        let built = build_finch(&src, &bin, release, false);
+        let built = build_finch(&src, &bin, release);
         assert!(
             built.status.success(),
             "{}",

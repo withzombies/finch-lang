@@ -133,7 +133,7 @@ def main():
             exe = Path(temp) / name
             subprocess.run([
                 args.compiler, "build", ROOT / "stress/stdlib/archives.finch",
-                "--runtime-lib", runtime, "--no-cache", "-o", exe, *flags,
+                "--runtime-lib", runtime, "-o", exe, *flags,
             ], check=True, timeout=180)
             for items in ([], list(entries())):
                 check(exe, "tar", "ustar", make_tar(items), entries=items)

@@ -281,7 +281,7 @@ def main():
         scratch = Path(scratch)
         (scratch / "main.finch").write_text(CLIENT)
         (scratch / "cases.txt").write_text("".join(case + "\n" for case, _ in cases))
-        build = [args.finchc, "build", "main.finch", "-o", "client", "--release", "--no-cache",
+        build = [args.finchc, "build", "main.finch", "-o", "client", "--release",
                  "--runtime-lib", args.runtime_lib]
         subprocess.run(build, cwd=scratch, check=True)
         ran = subprocess.run([scratch / "client"], cwd=scratch, capture_output=True, text=True, timeout=600)

@@ -92,7 +92,7 @@ and runtime together.
 
 ```sh
 cargo build --release --locked -p finchc -p finch-rt
-target/release/finchc test stdlib/regex/ --release --no-cache --runtime-lib target/release/libfinch_rt.a
+target/release/finchc test stdlib/regex/ --release --runtime-lib target/release/libfinch_rt.a
 ```
 
 When adding a file, register its path once under the correct import in

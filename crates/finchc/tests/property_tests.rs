@@ -24,7 +24,7 @@ fn run(source: &str, options: &[&str]) -> Run {
     fs::write(dir.path().join("a_tests.finch"), source).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
     command
-        .args(["test", "a_tests.finch", "--no-cache", "--runtime-lib"])
+        .args(["test", "a_tests.finch", "--runtime-lib"])
         .arg(common::runtime_lib())
         .args(options)
         .current_dir(dir.path())

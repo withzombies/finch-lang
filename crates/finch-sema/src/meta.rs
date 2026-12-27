@@ -11,6 +11,9 @@
 //! 4. [`MetaTemplateEntry`]: generic & trait-default body templates and content fingerprints
 //!    for downstream monomorphization & invalidation.
 
+mod invalidation;
+pub use invalidation::{InvalidationReason, InvalidationStatus, classify_invalidation};
+
 use core::hash::{Hash, Hasher};
 use std::collections::BTreeMap;
 

@@ -90,7 +90,7 @@ func main() {
     for release in [false, true] {
         let output = common::run_bounded(
             Command::new(env!("CARGO_BIN_EXE_finchc"))
-                .args(["run", "--no-cache", "--runtime-lib"])
+                .args(["run", "--runtime-lib"])
                 .arg(common::runtime_lib())
                 .args(release.then_some("--release"))
                 .current_dir(project.path()),

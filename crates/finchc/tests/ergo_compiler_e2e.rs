@@ -54,7 +54,7 @@ fn check_finch_fails(name: &str, src: &str) -> String {
     let src_path = dir.path().join(format!("{name}.finch"));
     fs::write(&src_path, src).expect("write source");
     let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
-        .args(["check", src_path.to_str().unwrap(), "--no-cache"])
+        .args(["check", src_path.to_str().unwrap()])
         .current_dir(&root)
         .output()
         .expect("run finchc check");
@@ -3388,7 +3388,6 @@ func main() {
         .arg(&binary)
         .arg("--runtime-lib")
         .arg(runtime_lib())
-        .arg("--no-cache")
         .current_dir(workspace_root())
         .output()
         .unwrap();

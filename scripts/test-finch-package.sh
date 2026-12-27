@@ -116,7 +116,7 @@ def check_lsp():
 def check_drivers():
     run(finch, "new", "hello")
     shutil.copyfile(examples / "hello_42.finch", work / "hello/src/main.finch")
-    standalone = [finchc, "run", "hello_42.finch", "--no-cache"]
+    standalone = [finchc, "run", "hello_42.finch"]
     package = [finch, "run", "--manifest-path", "hello/finch.toml"]
 
     # Both commands must need this exact library. Try without it before any
@@ -155,7 +155,7 @@ def check_editor_tools():
 
 def check_example(source, expected):
     for profile in ([], ["--release"]):
-        output = run(finchc, "run", source + ".finch", "--no-cache", *profile).decode()
+        output = run(finchc, "run", source + ".finch", *profile).decode()
         require(output.splitlines() == expected, f"Unexpected output from {source}:\n{output}")
 
 

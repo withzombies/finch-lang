@@ -6,7 +6,7 @@
 //! - 2-function Rust crate in `TempDir` with selective export rejecting the
 //!   unselected function BEFORE linking (`guide/src/json-and-rust-interop.md#selected-exports-exports--`)
 //! - missing explicit `--runtime-lib` clean diagnostic (historical design archive: `book/plan.md`)
-//! - `.finch-cache/` `.meta` incremental invalidation across edits
+//! - `check` of a package with path dependencies, which writes no cache
 //! - `dump-ast`, `dump-hir`, `dump-mir`, `dump-clif`, and `--version`/`--help`
 
 #![allow(
@@ -20,7 +20,6 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use finchc::cache::{InvalidationReason, InvalidationStatus};
 use finchc::cli::{BuildArgs, CheckArgs, DumpArgs, DumpMirArgs};
 use finchc::driver::{DriverError, build, check, dump_ast, dump_clif, dump_hir, dump_mir};
 use finchc::runtime_locator::RuntimeLocateError;
@@ -185,8 +184,8 @@ fn scaffold_new_and_init_projects_pass_finchc_check() {
         "finchc check failed on scaffolded project:\n{}",
         String::from_utf8_lossy(&check_out.stderr)
     );
-    // `.finch-cache/meta/` should be populated.
-    assert!(app_dir.join(".finch-cache/meta").is_dir());
+    // A check writes nothing into the package.
+    assert!(!app_dir.join(".finch-cache").exists());
 
     // `finchc init` in an existing directory with custom main.finch
     let existing = tmp.path().join("existing_app");
@@ -478,7 +477,6 @@ fn missing_explicit_runtime_lib_returns_clean_diagnostic_without_panicking() {
             keep_obj: false,
             runtime_lib: Some(missing_rt.clone()),
             target: Some("aarch64-apple-darwin".to_string()),
-            no_cache: true,
         },
         false,
     )
@@ -538,7 +536,7 @@ fn a_working_runtime_from_other_sources_links_only_with_the_switch() {
     let compile = |option: bool, switch: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
         command
-            .args(["build", "--no-cache", "-o"])
+            .args(["build", "-o"])
             .args([&program, &file])
             .env_remove("FINCH_RT_LIB")
             .env_remove("FINCH_ALLOW_OTHER_RUNTIME");
@@ -658,120 +656,10 @@ func main() {
 }
 
 #[test]
-fn incremental_meta_cache_tracks_private_vs_public_edits_through_driver_check() {
-    let tmp = TempDir::new().expect("tempdir");
-    let pkg_dir = tmp.path().join("inc_pkg");
-    fs::create_dir_all(pkg_dir.join("src")).unwrap();
-    fs::write(
-        pkg_dir.join("finch.toml"),
-        "[package]\nname = \"inc_pkg\"\nversion = \"0.1.0\"\n",
-    )
-    .unwrap();
-    let main_path = pkg_dir.join("src/main.finch");
-
-    // 1. Clean check
-    fs::write(
-        &main_path,
-        "\
-func helper(_ x: Int) -> Int {
-    return x + 1
-}
-
-pub func answer(_ x: Int) -> Int {
-    return helper(x)
-}
-
-func main() {
-    print(answer(41))
-}
-",
-    )
-    .unwrap();
-
-    let c1 = check(&CheckArgs {
-        path: Some(pkg_dir.clone()),
-        target: Some("aarch64-apple-darwin".to_string()),
-        no_cache: false,
-    })
-    .expect("clean check");
-    let r1 = c1.cache_report.expect("cache report");
-    assert_eq!(r1.modules.len(), 1);
-    assert_eq!(r1.modules[0].status, InvalidationStatus::Clean);
-
-    // 2. Edit private body without changing public interface or effects -> Unchanged!
-    fs::write(
-        &main_path,
-        "\
-func helper(_ x: Int) -> Int {
-    let next = x + 1
-    return next
-}
-
-pub func answer(_ x: Int) -> Int {
-    return helper(x)
-}
-
-func main() {
-    print(answer(41))
-}
-",
-    )
-    .unwrap();
-
-    let c2 = check(&CheckArgs {
-        path: Some(pkg_dir.clone()),
-        target: Some("aarch64-apple-darwin".to_string()),
-        no_cache: false,
-    })
-    .expect("private edit check");
-    let r2 = c2.cache_report.expect("cache report");
-    assert_eq!(r2.modules[0].status, InvalidationStatus::Unchanged);
-    assert!(!r2.any_invalidated());
-
-    // 3. Edit private helper to park (`print`) -> changes exported exit summary -> Invalidated!
-    fs::write(
-        &main_path,
-        "\
-func helper(_ x: Int) -> Int {
-    print(x)
-    return x + 1
-}
-
-pub func answer(_ x: Int) -> Int {
-    return helper(x)
-}
-
-func main() {
-    print(answer(41))
-}
-",
-    )
-    .unwrap();
-
-    let c3 = check(&CheckArgs {
-        path: Some(pkg_dir.clone()),
-        target: Some("aarch64-apple-darwin".to_string()),
-        no_cache: false,
-    })
-    .expect("exit-effect edit check");
-    let r3 = c3.cache_report.expect("cache report");
-    assert!(r3.any_invalidated());
-    assert!(
-        matches!(
-            &r3.modules[0].status,
-            InvalidationStatus::Invalidated { reasons }
-                if reasons.iter().any(|r| matches!(r, InvalidationReason::PublicFunctionChanged(n) if n.contains("answer")))
-        ),
-        "expected PublicFunctionChanged(answer), got {:?}",
-        r3.modules[0].status
-    );
-}
-
-#[test]
-fn driver_check_consults_meta_cache_for_local_dependencies_and_preserves_generics() {
+fn check_reads_path_dependencies_from_source_and_writes_no_cache() {
     let tmp = TempDir::new().expect("tempdir");
 
-    // 1. Lossless function-only dependency `mathlib`
+    // 1. Function-only dependency `mathlib`
     let math_dir = tmp.path().join("mathlib");
     fs::create_dir_all(math_dir.join("src")).unwrap();
     fs::write(
@@ -820,72 +708,59 @@ boxlib = { path = "../boxlib" }
         "import mathlib\nimport boxlib\nfunc main() {\n    let b = boxlib.wrap(mathlib.double(21))\n    print(b.value)\n}\n",
     )
     .unwrap();
-
-    // Cold check: misses cache, populates `.meta.json` for `mathlib`, `boxlib`, and `app`.
-    let cold = check(&CheckArgs {
+    let args = CheckArgs {
         path: Some(app_dir.clone()),
         target: Some("aarch64-apple-darwin".to_string()),
-        no_cache: false,
-    })
-    .expect("cold check");
-    let cold_report = cold.cache_report.expect("cold cache report");
-    assert_eq!(cold_report.cache_hits, 0);
-    assert!(
-        !cold
-            .sema
-            .package
-            .modules
-            .values()
-            .any(|m| m.name == "mathlib"),
-        "lossless function dependency `mathlib` should be satisfied via ExternalModuleSummary"
-    );
+    };
+    let wrote_cache = || {
+        [&app_dir, &math_dir, &box_dir]
+            .iter()
+            .any(|dir| dir.join(".finch-cache").exists())
+    };
 
-    // Warm check: hits `MetaCache` for `mathlib`, `boxlib`, and `app`!
-    let warm = check(&CheckArgs {
-        path: Some(app_dir.clone()),
-        target: Some("aarch64-apple-darwin".to_string()),
-        no_cache: false,
-    })
-    .expect("warm check");
-    let warm_report = warm.cache_report.expect("warm cache report");
-    assert_eq!(warm_report.cache_hits, 3);
-    assert!(!warm_report.any_invalidated());
+    // Every check reads each dependency from its source, the second like the first.
+    for _ in 0..2 {
+        let checked = check(&args).expect("check with path dependencies");
+        let modules = &checked.sema.package.modules;
+        for name in ["mathlib", "boxlib"] {
+            assert!(modules.values().any(|m| m.name == name), "{name}");
+        }
+        assert!(!wrote_cache());
+    }
 
-    // Private body edit in `mathlib` -> `mathlib` re-checks, fingerprint stays identical -> `app` stays Unchanged!
-    fs::write(
-        &math_file,
-        "func secret(_ n: Int) -> Int { let twice = n + n\n return twice }\npub func double(_ n: Int) -> Int { return secret(n) }\n",
-    )
-    .unwrap();
-    let priv_edit = check(&CheckArgs {
-        path: Some(app_dir.clone()),
-        target: Some("aarch64-apple-darwin".to_string()),
-        no_cache: false,
-    })
-    .expect("private dep edit check");
-    let priv_report = priv_edit.cache_report.expect("priv report");
-    assert!(!priv_report.any_invalidated());
-
-    // Public label change in `mathlib` -> breaks caller in `app` (Reject case!) AND `--no-cache` agrees!
+    // A changed label in `mathlib` rejects the call in `app` (Reject case).
     fs::write(
         &math_file,
         "pub func double(value n: Int) -> Int { return n * 2 }\n",
     )
     .unwrap();
-    let cached_err = check(&CheckArgs {
-        path: Some(app_dir.clone()),
-        target: Some("aarch64-apple-darwin".to_string()),
-        no_cache: false,
-    })
-    .expect_err("public label change in mathlib must reject stale unlabeled call in app");
-    let nocache_err = check(&CheckArgs {
-        path: Some(app_dir),
-        target: Some("aarch64-apple-darwin".to_string()),
-        no_cache: true,
-    })
-    .expect_err("--no-cache must reject identically");
-    assert!(cached_err.to_string().contains("value"));
-    assert!(nocache_err.to_string().contains("value"));
+    let stale_call = check(&args)
+        .expect_err("a label change in mathlib must reject the unlabeled call in app")
+        .to_string();
+    assert!(stale_call.contains("value"), "{stale_call}");
+    assert!(stale_call.contains("main.finch:4:"), "{stale_call}");
+
+    // An error in the dependency is reported in the dependency's source.
+    fs::write(
+        &math_file,
+        "pub func double(_ n: Int) -> Int {\n    return true\n}\n",
+    )
+    .unwrap();
+    let in_dependency = run_finchc(&["check", app_dir.to_str().unwrap()], None);
+    assert!(!in_dependency.status.success());
+    let stderr = String::from_utf8_lossy(&in_dependency.stderr);
+    assert!(stderr.contains("error[E0371]"), "{stderr}");
+    assert!(stderr.contains("mathlib/src/lib.finch:2:12"), "{stderr}");
+    assert!(!wrote_cache());
+
+    // The flag of the removed cache is an unknown option.
+    let flag = run_finchc(&["check", app_dir.to_str().unwrap(), "--no-cache"], None);
+    assert!(!flag.status.success());
+    let stderr = String::from_utf8_lossy(&flag.stderr);
+    assert!(
+        stderr.contains("unknown option `--no-cache` for `finchc check`"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -965,10 +840,7 @@ func right() -> Int { print("right")
 "#,
     )
     .unwrap();
-    let out = run_finchc(
-        &["test", "detail.finch", "--jobs=2", "--no-cache"],
-        Some(tmp.path()),
-    );
+    let out = run_finchc(&["test", "detail.finch", "--jobs=2"], Some(tmp.path()));
     assert!(!out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);

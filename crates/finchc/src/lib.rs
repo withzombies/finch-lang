@@ -19,10 +19,10 @@ macro_rules! wrap_errors {
 
 pub mod args;
 pub mod backend;
-pub mod cache;
 pub mod cli;
 pub mod doctest;
 pub mod driver;
+pub mod fsutil;
 pub mod hash_seed;
 pub mod interpret;
 pub mod live;
@@ -35,11 +35,6 @@ pub mod testing;
 #[cfg(any(kani, feature = "kani-check"))]
 mod kani_proofs;
 
-pub use cache::{
-    CacheError, CacheUpdateReport, CachedLookup, CachedModuleInputs, DEFAULT_CACHE_DIR_NAME,
-    DependencyCheckError, InvalidationReason, InvalidationStatus, MetaCache,
-    ModuleCacheEntryReport, classify_invalidation, fingerprint_module_input,
-};
 pub use cli::{
     BuildArgs, CheckArgs, CliError, Command, DoctestArgs, DumpArgs, DumpMirArgs, InitArgs,
     LintArgs, NewArgs, RunArgs, TestArgs, parse_args, render_help,
@@ -51,9 +46,8 @@ pub use doctest::{
     unwrap_hidden_lines,
 };
 pub use driver::{
-    BuildOutcome, CheckOutcome, DriverError, LintOutcome, RunOutcome, build, check, dump_ast,
-    dump_clif, dump_hir, dump_mir, format_typed_package_hir, lint, run_captured, run_interactive,
-    test_interactive,
+    BuildOutcome, CheckOutcome, DriverError, LintOutcome, build, check, dump_ast, dump_clif,
+    dump_hir, dump_mir, format_typed_package_hir, lint, run_interactive, test_interactive,
 };
 pub use finch_abi::SupportedTarget;
 pub use finch_bindgen::ResolvedRustDep;

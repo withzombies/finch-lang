@@ -155,7 +155,6 @@ pub fn build_finch_profile(name: &str, source: &str, release: bool) -> (TempDir,
             .arg(&binary)
             .arg("--runtime-lib")
             .arg(runtime_lib())
-            .arg("--no-cache")
             .args(release.then_some("--release"))
             .current_dir(workspace_root()),
         Duration::from_secs(120),

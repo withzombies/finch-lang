@@ -116,7 +116,7 @@ def main():
             exe = Path(tmp) / profile
             subprocess.run([
                 options.compiler, "build", SOURCE, "--runtime-lib", runtime,
-                "--no-cache", "-o", exe, *flags,
+                "-o", exe, *flags,
             ], cwd=ROOT, check=True, timeout=120)
             executables.append(exe)
         total = 0

@@ -185,7 +185,7 @@ impl Drop for Spy { func drop() { if let shop = self.shop { shop.seen = shop.see
 def one(seed):
     d=tempfile.mkdtemp(prefix="uipfuzz"); f=d+"/p.finch"; open(f,"w").write(fields(gen(seed),seed)); res=[]
     for name,root,mode in (("base",B,["--release"]),("new",T,["--release"]),("newdebug",T,[])):
-        c=subprocess.run([root+"/finchc","build",f,"-o",d+"/"+name,"--no-cache","--runtime-lib",root+"/libfinch_rt.a"]+mode,capture_output=True,text=True,stdin=subprocess.DEVNULL)
+        c=subprocess.run([root+"/finchc","build",f,"-o",d+"/"+name,"--runtime-lib",root+"/libfinch_rt.a"]+mode,capture_output=True,text=True,stdin=subprocess.DEVNULL)
         if c.returncode: return seed,"refused "+name,c.stderr[:400],0
         x=subprocess.run([d+"/"+name],capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=60); res.append((x.returncode,x.stdout))
     same=res[0]==res[1]==res[2]

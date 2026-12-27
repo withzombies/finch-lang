@@ -67,7 +67,7 @@ def run(job):
     name, ty, size, rounds, d = job
     base = re.sub(r"\W+", "_", f"{name}_{ty}_{size}_{rounds}")
     src = f"{d}/{base}.finch"; open(src, "w").write(concrete(program(CASES[name], ty, size, rounds), ty))
-    b = subprocess.run([a.finchc, "build", src, "-o", f"{d}/{base}", "--no-cache", "--runtime-lib", a.rt] + ([] if a.debug else ["--release"]), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    b = subprocess.run([a.finchc, "build", src, "-o", f"{d}/{base}", "--runtime-lib", a.rt] + ([] if a.debug else ["--release"]), capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if b.returncode: return (name, ty, size, rounds), b.stderr[-1500:] + b.stdout[-500:]
     best = None
     for _ in range(3):

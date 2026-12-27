@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use finchc::DriverError;
-use finchc::driver::unique_name;
+use finchc::fsutil::unique_name;
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::BuildError;

@@ -283,7 +283,7 @@ Prefer the checkout's binaries over a stale installation.
 cargo build --release --locked -p finch-pkg -p finchc -p finch-lsp -p finch-rt
 export PATH="$PWD/target/release:$PATH"
 # Replace io with the affected module. Test both profiles for ownership changes.
-target/release/finchc test stdlib/io --release --no-cache --runtime-lib "$PWD/target/release/libfinch_rt.a"
+target/release/finchc test stdlib/io --release --runtime-lib "$PWD/target/release/libfinch_rt.a"
 ```
 
 Add chapters to [SUMMARY.md](guide/src/SUMMARY.md). Label every code fence

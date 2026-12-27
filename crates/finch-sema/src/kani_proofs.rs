@@ -1954,6 +1954,91 @@ pub fn smoke_stdlib_self_test_guard_prevents_duplicate_injection() {
     kani_assert(!loaded.modules.contains_key(&ModuleId::STD_TIME));
 }
 
+// ===========================================================================
+// Group 9: Summary Invalidation (4)
+// ===========================================================================
+
+fn make_summary(
+    compiler_version: &str,
+    target: finch_abi::SupportedTarget,
+    dep_fp: u64,
+) -> crate::meta::ModuleSummary {
+    let mut summary = crate::meta::ModuleSummary {
+        identity: crate::meta::MetaIdentity {
+            format_version: crate::meta::META_FORMAT_VERSION,
+            compiler_version: compiler_version.to_string(),
+            abi_version: finch_abi::ABI_VERSION,
+            package_name: "demo".to_string(),
+            module_name: "app".to_string(),
+            target: target.canonical_triple().to_string(),
+            fingerprint: 0,
+            dependency_fingerprints: [("core".to_string(), dep_fp)].into(),
+            consulted_prelude_names: vec!["print".to_string()],
+        },
+        types: vec![],
+        traits: vec![],
+        functions: vec![],
+        constants: vec![],
+        conformances: vec![],
+        templates: vec![],
+    };
+    summary.identity.fingerprint = summary.recompute_fingerprint();
+    summary
+}
+
+fn identity_changed(status: &crate::meta::InvalidationStatus) -> bool {
+    matches!(
+        status,
+        crate::meta::InvalidationStatus::Invalidated { reasons }
+            if reasons.contains(&crate::meta::InvalidationReason::IdentityChanged)
+    )
+}
+
+/// Tests that identical summaries report `InvalidationStatus::Unchanged`.
+pub fn smoke_cache_invalidation_unchanged_on_identical_summary() {
+    use finch_abi::SupportedTarget::MacOsArm64;
+    let dep_fp = any_i64() as u64;
+    let s1 = make_summary(crate::meta::COMPILER_VERSION, MacOsArm64, dep_fp);
+    let s2 = make_summary(crate::meta::COMPILER_VERSION, MacOsArm64, dep_fp);
+    let status = crate::meta::classify_invalidation(&s1, &s2);
+    kani_assert(status == crate::meta::InvalidationStatus::Unchanged);
+    kani_assert(!status.invalidates_downstream());
+}
+
+/// Tests that changing `compiler_version` invalidates importers with `IdentityChanged`.
+pub fn smoke_cache_invalidation_sensitive_to_compiler_version() {
+    use finch_abi::SupportedTarget::MacOsArm64;
+    let dep_fp = any_i64() as u64;
+    let prev = make_summary("0.1.0", MacOsArm64, dep_fp);
+    let curr = make_summary("0.2.0", MacOsArm64, dep_fp);
+    let status = crate::meta::classify_invalidation(&prev, &curr);
+    kani_assert(status.invalidates_downstream());
+    kani_assert(identity_changed(&status));
+}
+
+/// Tests that changing the target triple invalidates importers with `IdentityChanged`.
+pub fn smoke_cache_invalidation_sensitive_to_target_triple() {
+    use finch_abi::SupportedTarget::{LinuxArm64, LinuxX64, MacOsArm64};
+    let dep_fp = any_i64() as u64;
+    let other_target = if any_bool() { LinuxArm64 } else { LinuxX64 };
+    let prev = make_summary(crate::meta::COMPILER_VERSION, MacOsArm64, dep_fp);
+    let curr = make_summary(crate::meta::COMPILER_VERSION, other_target, dep_fp);
+    let status = crate::meta::classify_invalidation(&prev, &curr);
+    kani_assert(status.invalidates_downstream());
+    kani_assert(identity_changed(&status));
+}
+
+/// Tests that changing an upstream dependency fingerprint invalidates importers.
+pub fn smoke_cache_invalidation_sensitive_to_upstream_dep_fingerprint() {
+    use finch_abi::SupportedTarget::MacOsArm64;
+    let fp1 = any_i64() as u64;
+    let fp2 = fp1.wrapping_add(1);
+    let prev = make_summary(crate::meta::COMPILER_VERSION, MacOsArm64, fp1);
+    let curr = make_summary(crate::meta::COMPILER_VERSION, MacOsArm64, fp2);
+    let status = crate::meta::classify_invalidation(&prev, &curr);
+    kani_assert(status.invalidates_downstream());
+}
+
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
@@ -2048,6 +2133,12 @@ mod tests {
             smoke_embedded_stdlib_sources_non_empty_and_consistent();
             smoke_prelude_remains_unpolluted_by_stdlib_extensions();
             smoke_stdlib_self_test_guard_prevents_duplicate_injection();
+
+            // Group 9: Summary Invalidation (4)
+            smoke_cache_invalidation_unchanged_on_identical_summary();
+            smoke_cache_invalidation_sensitive_to_compiler_version();
+            smoke_cache_invalidation_sensitive_to_target_triple();
+            smoke_cache_invalidation_sensitive_to_upstream_dep_fingerprint();
         }
 
         let failures = SMOKE_FAILURES.with(std::cell::Cell::get);

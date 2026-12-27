@@ -55,7 +55,6 @@ pub struct BuildArgs {
     pub keep_obj: bool,
     pub runtime_lib: Option<PathBuf>,
     pub target: Option<String>,
-    pub no_cache: bool,
 }
 
 /// Arguments for `finchc run`.
@@ -65,7 +64,6 @@ pub struct RunArgs {
     pub release: bool,
     pub runtime_lib: Option<PathBuf>,
     pub target: Option<String>,
-    pub no_cache: bool,
     pub app_args: Vec<String>,
 }
 
@@ -74,7 +72,6 @@ pub struct RunArgs {
 pub struct CheckArgs {
     pub path: Option<PathBuf>,
     pub target: Option<String>,
-    pub no_cache: bool,
 }
 
 /// Arguments for `finchc lint`.
@@ -100,7 +97,6 @@ pub struct TestArgs {
     pub release: bool,
     pub runtime_lib: Option<PathBuf>,
     pub target: Option<String>,
-    pub no_cache: bool,
 }
 
 /// Arguments for `finchc new`.
@@ -269,7 +265,6 @@ fn parse_build(args: &[String]) -> Parsed<BuildArgs> {
             "-h" | "--help" => return Ok(None),
             "--release" => out.release = true,
             "--keep-obj" => out.keep_obj = true,
-            "--no-cache" => out.no_cache = true,
             _ if let Some(v) = args.value(&["-o", "--output"])? => out.output = Some(v.into()),
             _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
             _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
@@ -287,7 +282,6 @@ fn parse_run(args: &[String]) -> Parsed<RunArgs> {
             "-h" | "--help" => return Ok(None),
             "--" => out.app_args = args.remaining(),
             "--release" => out.release = true,
-            "--no-cache" => out.no_cache = true,
             _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
             _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
             _ => args.positional(&mut out.path)?,
@@ -302,7 +296,6 @@ fn parse_check(args: &[String]) -> Parsed<CheckArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
-            "--no-cache" => out.no_cache = true,
             _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
             _ => args.positional(&mut out.path)?,
         }
@@ -336,7 +329,6 @@ fn parse_test(args: &[String]) -> Parsed<TestArgs> {
         match arg {
             "-h" | "--help" => return Ok(None),
             "--release" => out.release = true,
-            "--no-cache" => out.no_cache = true,
             _ if args.test_run(&mut out.run)? => {}
             _ if let Some(v) = args.value(&["--filter"])? => out.filters.push(v),
             _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
@@ -447,7 +439,6 @@ Options:
   --keep-obj                Keep the emitted `.o` object file alongside the binary
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
   --target <name>           Select the target platform
-  --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
         Some("run") => "\
@@ -459,7 +450,6 @@ Options:
   --release                 Build in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
   --target <name>           Select the target platform
-  --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
         Some("check") => "\
@@ -469,7 +459,6 @@ Type-check and verify a `.finch` file or `finch.toml` package without emitting o
 
 Options:
   --target <name>           Select the target platform
-  --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
         Some("lint") => "\
@@ -504,7 +493,6 @@ Options:
   --release                 Build test binary in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
   --target <name>           Select the target platform
-  --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
         Some("doctest") => crate::doctest::command::help("finchc"),
@@ -585,7 +573,6 @@ mod tests {
                 keep_obj: true,
                 runtime_lib: Some(PathBuf::from("/opt/libfinch_rt.a")),
                 target: Some("aarch64-apple-darwin".to_string()),
-                no_cache: false,
             })
         );
     }
@@ -610,7 +597,6 @@ mod tests {
                 release: true,
                 runtime_lib: None,
                 target: None,
-                no_cache: false,
                 app_args: vec![
                     "--finch-par-map-default=4".to_string(),
                     "--port".to_string(),
@@ -627,7 +613,6 @@ mod tests {
             Command::Check(CheckArgs {
                 path: Some(PathBuf::from("pkg")),
                 target: Some("x86_64-unknown-linux-gnu".to_string()),
-                no_cache: false,
             })
         );
         assert_eq!(
@@ -648,7 +633,6 @@ mod tests {
                 release: true,
                 runtime_lib: Some(PathBuf::from("/tmp/rt.a")),
                 target: None,
-                no_cache: false,
             })
         );
         assert_eq!(

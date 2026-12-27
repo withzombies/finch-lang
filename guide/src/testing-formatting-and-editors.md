@@ -1066,7 +1066,7 @@ runtime calls used by `stdlib/bignum`.
 
 ```sh
 cargo build --release --locked -p finchc -p finch-rt
-target/release/finchc test stdlib/bignum --no-cache
+target/release/finchc test stdlib/bignum
 ```
 
 **Reject** `finchc test stdlib/bignum` with a downloaded compiler.

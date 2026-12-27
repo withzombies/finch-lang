@@ -47,7 +47,6 @@ fn build_and_verify_isolated_runs(example_name: &str, iterations: usize, expecte
             built_bin.to_str().expect("utf8 bin path"),
             "--runtime-lib",
             rt_lib.to_str().expect("utf8 rt path"),
-            "--no-cache",
         ])
         .current_dir(&root)
         .output()

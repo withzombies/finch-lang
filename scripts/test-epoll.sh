@@ -43,8 +43,8 @@ done
     --json target/runtime-trace-epoll-direct-bursts.json
 
 for module in io fs tasks sync streams process dns http tls websocket; do
-    finchc test "stdlib/$module" --release --no-cache --runtime-lib "$runtime"
+    finchc test "stdlib/$module" --release --runtime-lib "$runtime"
 done
 for case in socket_handoff cancellation_boundaries resource_lifetimes; do
-    finchc run "stress/$case.finch" --release --no-cache --runtime-lib "$runtime"
+    finchc run "stress/$case.finch" --release --runtime-lib "$runtime"
 done

@@ -134,7 +134,7 @@ fn a_failure_shows_the_calls_that_led_to_it() {
     for profile in [None, Some("--release")] {
         let output = Command::new(env!("CARGO_BIN_EXE_finchc"))
             .current_dir(dir.path())
-            .args(["test", "way_tests.finch", "--no-cache", "--runtime-lib"])
+            .args(["test", "way_tests.finch", "--runtime-lib"])
             .arg(common::runtime_lib())
             .args(profile)
             .output()

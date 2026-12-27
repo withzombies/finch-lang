@@ -96,7 +96,7 @@ pub fn execute(args: &InterpretArgs, color: ColorMode) -> Result<i32, DriverErro
         ImportGraph::Production
     };
     let project = load_project_for(args.path.as_deref(), None, graph)?;
-    let checked = check_loaded_project(&project, false, graph)?;
+    let checked = check_loaded_project(&project, graph)?;
     let mut sema = if args.test {
         checked.sema
     } else {

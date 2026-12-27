@@ -437,7 +437,7 @@ def check(options, folder, seed):
         seen, lines = {}, 0
         for profile in profiles:
             binary = folder / f"{seed}-{profile}"
-            build = [options.compiler, "build", source, "--no-cache", "-o", binary]
+            build = [options.compiler, "build", source, "-o", binary]
             build += ["--runtime-lib", options.runtime_lib]
             if profile == "release":
                 build.append("--release")

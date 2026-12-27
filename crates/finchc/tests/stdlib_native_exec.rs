@@ -57,7 +57,6 @@ func main() {
             bin_path.to_str().unwrap(),
             "--runtime-lib",
             rt_lib.to_str().unwrap(),
-            "--no-cache",
         ])
         .output()
         .expect("run finchc build");
@@ -134,7 +133,6 @@ fn run_native_suite(file: &Path, expected: usize) {
             .arg(file)
             .arg("--runtime-lib")
             .arg(runtime_lib())
-            .arg("--no-cache")
             .current_dir(workspace_root()),
         Duration::from_secs(300),
     );
@@ -289,7 +287,6 @@ fn build_and_run_finch_source(name: &str, src: &str) -> String {
             bin_path.to_str().unwrap(),
             "--runtime-lib",
             rt_lib.to_str().unwrap(),
-            "--no-cache",
         ])
         .output()
         .expect("run finchc build");
@@ -768,7 +765,6 @@ func main() {
             bin_path.to_str().unwrap(),
             "--runtime-lib",
             rt_lib.to_str().unwrap(),
-            "--no-cache",
         ])
         .output()
         .expect("run finchc build on rust FFI package");

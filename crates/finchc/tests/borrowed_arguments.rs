@@ -45,7 +45,7 @@ fn native(source: &str, expected: &str) {
         let mut build = finchc();
         build.arg("build").arg(&input).arg("-o").arg(&binary);
         build.arg("--runtime-lib").arg(common::runtime_lib());
-        build.arg("--no-cache").args(release.then_some("--release"));
+        build.args(release.then_some("--release"));
         let built = common::run_bounded(&mut build, common::PROGRAM_LIMIT);
         assert!(built.status.success(), "{built:?}");
         output(&mut Command::new(&binary), expected);

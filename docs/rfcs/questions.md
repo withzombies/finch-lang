@@ -6,7 +6,8 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-None is open.
+- **197.** Should a module constant and a default argument accept every operator that a function body does? [The guide](../../guide/src/basics.md#checked-vs-wrapping-arithmetic) says they "use the same arithmetic as a function body", but the compiler evaluates only part of it there: it refuses `<` and the other comparisons of two computed values, `&`, `|`, `^`, `<<`, `>>`, `~`, `Float64` arithmetic and a truncating conversion. Recommended: yes, evaluate them with the rules of a function body, including its overflow errors, so that the sentence in the guide is true.
+- **198.** Should `[T]` and `[K: V]` encode and decode through an `Encoder` or `Decoder` that a program writes? Today an array or a dictionary codes only through the encoder and decoder of the runtime, so a handwritten format cannot carry one. Recommended: yes, by calls on the `Encoder` and `Decoder` traits, with the runtime's own pair kept as the fast path.
 
 ## Answered lately
 
@@ -33,7 +34,7 @@ Ryan answered these on 26 December 2026.
 - **186.** Yes: `Feeder.push`, `Feeder.pushAll` and `Stream.toArray` can wait, so `onExit:` and `drop` refuse them. `tasks.withCancellation` is not part of this. Not built yet.
 - **187.** Yes: only the parameters that a generic type stores must be `Send` for its holder to be `Send`, for a local and an imported type alike. Not built yet.
 - **188.** Yes: a warning of a build is coloured on a terminal, as an error and a warning of `check` are. Not built yet.
-- **189.** Yes: the cache of `finchc` and its `--no-cache` go. The fingerprints of `finch` are the only cache. Not built yet.
+- **189.** Yes: the cache of `finchc` and its `--no-cache` go. The fingerprints of `finch` are the only cache. Built: `finchc` writes no `.finch-cache/meta` and refuses `--no-cache` as an unknown option. The comparison of two module summaries and its tests and proofs are in `finch-sema`.
 - **190.** Yes: the built-in `Channel<T>` goes, after its transfer tests move to `scope.spawn` or a service call with `move`. Built: the tests move a value into a `par let` child, and the type, `send`, `recv`, the channel publication of the MIR and the runtime functions are gone. `Channel` is an ordinary name that a program may declare. The prelude enum `SendError`, which only `send` returned, went with it.
 - **191.** `node_modules` is an ordinary directory, for the compiler and the editor. Both skip directories that start with a dot, `target` and `bin` at the root. Not built yet.
 - **192.** `E0421` and `E0423` both stay, each with one headline. `E0423` always says "cannot capture non-`Send` variable". Not built yet.
@@ -51,4 +52,4 @@ Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questi
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
-The next free number is 184.
+The next free number is 199.

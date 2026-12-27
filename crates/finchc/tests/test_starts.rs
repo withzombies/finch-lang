@@ -227,7 +227,7 @@ fn failures(program: &str, options: &[&str]) -> String {
     std::fs::write(dir.path().join("a_tests.finch"), program).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_finchc"))
         .current_dir(dir.path())
-        .args(["test", "a_tests.finch", "--no-cache", "--runtime-lib"])
+        .args(["test", "a_tests.finch", "--runtime-lib"])
         .arg(common::runtime_lib())
         .args(options)
         .output()
@@ -285,7 +285,7 @@ fn the_table_of_calls_follows_the_addresses() {
     let source = dir.path().join("main.finch");
     std::fs::write(&source, PROGRAM_WITH_HTTP).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_finchc"))
-        .args(["build", "--no-cache", "--keep-obj", "--runtime-lib"])
+        .args(["build", "--keep-obj", "--runtime-lib"])
         .arg(common::runtime_lib())
         .arg(&source)
         .arg("-o")

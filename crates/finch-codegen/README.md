@@ -28,7 +28,7 @@ compiler also runs Cranelift's verifier after each of its passes.
 ```sh
 finchc dump-mir examples/hello_42.finch
 finchc dump-clif examples/hello_42.finch
-finchc run examples/hello_42.finch --no-cache
+finchc run examples/hello_42.finch
 cargo build --locked -p finch-rt
 cargo test --locked -p finch-codegen
 ```

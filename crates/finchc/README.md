@@ -17,8 +17,9 @@ finchc build "$src" -o target/answer
 ./target/answer
 ```
 
-Use `--release` for optimized output, `--no-cache` for a fresh compile and
-`--` before your program's arguments. `finchc check --target linux-x64 "$src"`
+Use `--release` for optimized output and `--` before your program's
+arguments. Every run compiles from source: `finchc` keeps no cache of
+checked modules. `finchc check --target linux-x64 "$src"`
 checks the Linux branches without requiring a Linux linker.
 
 | Command | What to look for |

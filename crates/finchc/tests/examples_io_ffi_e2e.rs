@@ -25,7 +25,7 @@ use tempfile::TempDir;
 pub mod common;
 use common::{runtime_lib, workspace_root};
 
-fn build_and_run_isolated(source_path: &Path, bin_name: &str, use_cache: bool) -> Output {
+fn build_and_run_isolated(source_path: &Path, bin_name: &str) -> Output {
     let rt_lib = runtime_lib();
     let build_dir = TempDir::new().expect("build tempdir");
     let built_bin = build_dir.path().join(bin_name);
@@ -39,9 +39,6 @@ fn build_and_run_isolated(source_path: &Path, bin_name: &str, use_cache: bool) -
         "--runtime-lib",
         rt_lib.to_str().expect("utf8 runtime lib path"),
     ]);
-    if !use_cache {
-        cmd.arg("--no-cache");
-    }
 
     let build_out = cmd.output().expect("failed to execute finchc build");
     assert!(
@@ -106,7 +103,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 #[test]
 fn example_json_and_tiny_runs_standalone() {
     let example = workspace_root().join("examples/json_and_tiny.finch");
-    let out = build_and_run_isolated(&example, "json_and_tiny", false);
+    let out = build_and_run_isolated(&example, "json_and_tiny");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
 
@@ -140,7 +137,7 @@ fn example_json_and_tiny_runs_standalone() {
 #[test]
 fn example_stream_pipeline_runs_standalone() {
     let example = workspace_root().join("examples/stream_pipeline.finch");
-    let out = build_and_run_isolated(&example, "stream_pipeline", false);
+    let out = build_and_run_isolated(&example, "stream_pipeline");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
 
@@ -174,7 +171,7 @@ fn example_tcp_ping_pong_runs_standalone() {
     ];
 
     // 1. Run standalone in a completely empty TempDir (`env -i PATH=/usr/bin:/bin`).
-    let out_empty = build_and_run_isolated(&example, "tcp_ping_pong", false);
+    let out_empty = build_and_run_isolated(&example, "tcp_ping_pong");
     let stdout_empty = String::from_utf8_lossy(&out_empty.stdout);
     let lines_empty: Vec<&str> = stdout_empty.lines().collect();
     assert_eq!(
@@ -195,7 +192,6 @@ fn example_tcp_ping_pong_runs_standalone() {
             built_bin.to_str().expect("utf8 output path"),
             "--runtime-lib",
             rt_lib.to_str().expect("utf8 runtime lib path"),
-            "--no-cache",
         ])
         .output()
         .expect("run finchc build for tcp_ping_pong");
@@ -271,7 +267,7 @@ fn example_rust_interop_demo_runs_standalone_and_enforces_export_rules() {
     copy_dir_recursive(&repo_demo, &demo_copy);
 
     // 1. Positive standalone native execution (zero `cargo` or `finchc` on PATH!).
-    let out = build_and_run_isolated(&demo_copy, "rust_interop_demo", true);
+    let out = build_and_run_isolated(&demo_copy, "rust_interop_demo");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(
@@ -292,11 +288,7 @@ fn example_rust_interop_demo_runs_standalone_and_enforces_export_rules() {
     .expect("overwrite main.finch with unselected call");
 
     let check_unselected = Command::new(env!("CARGO_BIN_EXE_finchc"))
-        .args([
-            "check",
-            neg_unselected.to_str().expect("utf8 path"),
-            "--no-cache",
-        ])
+        .args(["check", neg_unselected.to_str().expect("utf8 path")])
         .output()
         .expect("run finchc check");
     assert!(
@@ -347,11 +339,7 @@ fn example_rust_interop_demo_runs_standalone_and_enforces_export_rules() {
     .expect("overwrite finch.toml with exports = \"*\"");
 
     let check_whole = Command::new(env!("CARGO_BIN_EXE_finchc"))
-        .args([
-            "check",
-            neg_whole.to_str().expect("utf8 path"),
-            "--no-cache",
-        ])
+        .args(["check", neg_whole.to_str().expect("utf8 path")])
         .output()
         .expect("run finchc check with exports = *");
     assert!(

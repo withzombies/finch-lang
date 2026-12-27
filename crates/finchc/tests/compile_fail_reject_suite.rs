@@ -77,7 +77,6 @@ fn assert_compile_fails(name: &str, finch_src: &str, expected_substrings: &[&str
             "-o",
             out_bin.to_str().unwrap(),
             "--keep-obj",
-            "--no-cache",
         ])
         .output()
         .expect("execute finchc build");
@@ -151,7 +150,6 @@ fn assert_project_compile_fails(
             "-o",
             out_bin.to_str().unwrap(),
             "--keep-obj",
-            "--no-cache",
         ])
         .output()
         .expect("execute finchc build on project");

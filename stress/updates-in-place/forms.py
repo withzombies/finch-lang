@@ -264,7 +264,7 @@ def standard(text):
 def output(folder, name, text, compiler, runtime, profile):
     path = os.path.join(folder, name + '.finch')
     with open(path, 'w') as file: file.write(text)
-    done = subprocess.run([compiler, 'run', path, '--no-cache', '--runtime-lib', runtime, *profile], capture_output=True, text=True, timeout=300)
+    done = subprocess.run([compiler, 'run', path, '--runtime-lib', runtime, *profile], capture_output=True, text=True, timeout=300)
     return done.returncode, done.stdout, done.stderr
 
 

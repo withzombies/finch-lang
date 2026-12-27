@@ -6,18 +6,16 @@
 //! 2. Project loading & `finch-bindgen` summary generation (`[rust.*]`).
 //! 3. `finch_sema::check_package` (halts immediately on error without emitting
 //!    or linking any object!).
-//! 4. `.finch-cache/` `.meta` summary recording & invalidation tracking.
-//! 5. `finch_mir::lower_typed_package` (`LowerOptions { debug_assertions: !release,
+//! 4. `finch_mir::lower_typed_package` (`LowerOptions { debug_assertions: !release,
 //!    optimize: release, test_mode }`).
-//! 6. `finch_codegen::compile_verified` -> native Mach-O / ELF object.
-//! 7. `runtime_locator` + `finch-bindgen::build_generated_wrapper_staticlib` ->
+//! 5. `finch_codegen::compile_verified` -> native Mach-O / ELF object.
+//! 6. `runtime_locator` + `finch-bindgen::build_generated_wrapper_staticlib` ->
 //!    `finch_codegen::link_objects`.
 
 use core::fmt::{self, Write as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use finch_abi::SupportedTarget;
 use finch_bindgen::{BindgenError, build_generated_wrapper_staticlib};
@@ -28,16 +26,12 @@ use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
 use finch_lint::{LintConfig, analyze_modules, fixes::FixPlan};
 use finch_mir::format_module;
 use finch_sema::{
-    ImportGraph, PackageInput, SemaConfig, SemaOutput, TypedPackage, analyze_loaded_package,
-    check_package_for, module_loader, target_env_for,
+    ImportGraph, PackageInput, SemaConfig, SemaOutput, TypedPackage, check_loaded_package_for,
+    check_package_for, target_env_for,
 };
 use finch_syntax::parse_with_target;
 
 use crate::backend::{LoweredProgram, LoweringError, Product};
-use crate::cache::{
-    CacheError, CacheUpdateReport, CachedLookup, DependencyCheckError, InvalidationStatus,
-    MetaCache, ModuleCacheEntryReport, fingerprint_module_input, summary_supports_external_import,
-};
 use crate::cli::{
     BuildArgs, CheckArgs, CliError, DumpArgs, DumpMirArgs, LintArgs, RunArgs, TestArgs,
 };
@@ -53,7 +47,6 @@ pub struct CheckOutcome {
     pub target: SupportedTarget,
     pub package_name: String,
     pub sema: SemaOutput,
-    pub cache_report: Option<CacheUpdateReport>,
 }
 
 /// Result of running `finchc lint`.
@@ -77,17 +70,6 @@ pub struct BuildOutcome {
     pub test_cases: Vec<TestCase>,
     pub target: SupportedTarget,
     pub linked: LinkedExecutable,
-    pub runtime_lib: PathBuf,
-    pub rust_archives: Vec<PathBuf>,
-    pub cache_report: Option<CacheUpdateReport>,
-}
-
-/// Result of executing a built Finch binary (`finchc run` or `finchc test`).
-#[derive(Debug, Clone)]
-pub struct RunOutcome {
-    pub exit_code: i32,
-    pub stdout: String,
-    pub stderr: String,
 }
 
 /// Unified compiler driver error covering all pipeline phases.
@@ -108,7 +90,6 @@ pub enum DriverError {
     Link(LinkError),
     Runtime(RuntimeLocateError),
     Scaffold(ScaffoldError),
-    Cache(CacheError),
     UnknownLintRule(String),
     LintFix(String),
     Io {
@@ -125,7 +106,6 @@ crate::wrap_errors!(DriverError {
     Link(LinkError),
     Runtime(RuntimeLocateError),
     Scaffold(ScaffoldError),
-    Cache(CacheError),
 });
 
 impl From<ProjectError> for DriverError {
@@ -179,7 +159,6 @@ impl DriverError {
             Self::Link(err) => format!("error: linking failed: {err}\n"),
             Self::Runtime(err) => format!("error: {err}\n"),
             Self::Scaffold(err) => format!("error: {err}\n"),
-            Self::Cache(err) => format!("error: {err}\n"),
             Self::LintFix(message) => format!("error: {message}\n"),
             Self::UnknownLintRule(rule) => {
                 format!("error: unknown lint rule `{rule}` passed to `--allow`\n")
@@ -206,12 +185,12 @@ impl std::error::Error for DriverError {}
 pub fn check(args: &CheckArgs) -> Result<CheckOutcome, DriverError> {
     let project = load_project(args.path.as_deref(), args.target.as_deref())?;
     // A direct file check includes the file's inline examples and tests.
-    let graph = if matches!(project.kind, ProjectKind::SingleFile { .. }) {
+    let graph = if project.kind == ProjectKind::SingleFile {
         ImportGraph::Tests
     } else {
         ImportGraph::Production
     };
-    check_loaded_project_with_mode(&project, !args.no_cache, graph, true)
+    check_loaded_project(&project, graph)
 }
 
 /// Applies comma-separated `--allow <code_or_name>` rules onto `config`, returning
@@ -252,10 +231,9 @@ pub fn apply_or_preview_lint_fixes(
     Ok(report)
 }
 
-/// Loads, parses, type-checks, and lints `input` in a single parse pass — retaining
-/// the parsed `ast::SourceFile` trees from `module_loader::load_package_for` and
-/// passing them directly into `finch_lint::analyze_modules` without
-/// re-parsing any source file.
+/// Loads, parses, type-checks, and lints `input` in a single parse pass: the
+/// parsed `ast::SourceFile` trees that `finch_sema::check_loaded_package_for`
+/// returns go to `finch_lint::analyze_modules` without re-parsing any file.
 pub fn check_and_lint_retaining_asts(
     input: &PackageInput,
     target: SupportedTarget,
@@ -263,19 +241,8 @@ pub fn check_and_lint_retaining_asts(
     config: &LintConfig,
     selected_files: &BTreeSet<String>,
 ) -> Result<(SourceMap, DiagnosticBag, DiagnosticBag), DriverError> {
-    let mut sema_bag = DiagnosticBag::new();
-    let target_env = target_env_for(target);
-    let loaded = module_loader::load_package_for(input, target_env, graph, &mut sema_bag);
-    let package = analyze_loaded_package(&loaded, &mut sema_bag).into_typed_package();
-    sema_bag.sort_deterministic();
+    let (loaded, package, sema_bag) = check_loaded_package_for(input, SemaConfig { target }, graph);
     if sema_bag.has_errors() {
-        if input.modules.len() == 1 && input.external_modules.is_empty() {
-            let fallback = check_package_for(input, SemaConfig { target }, graph);
-            return Err(DriverError::Diagnostics {
-                source_map: fallback.source_map,
-                diagnostics: fallback.diagnostics,
-            });
-        }
         return Err(DriverError::Diagnostics {
             source_map: loaded.source_map,
             diagnostics: sema_bag,
@@ -394,7 +361,7 @@ fn build_filtered(
         ImportGraph::Production
     };
     let project = load_project_for(args.path.as_deref(), args.target.as_deref(), graph)?;
-    let mut checked = check_loaded_project(&project, !args.no_cache, graph)?;
+    let mut checked = check_loaded_project(&project, graph)?;
     report_warnings(&checked.sema, ColorMode::Plain);
     checked.sema.package.filter_tests(filters);
     let test_cases = TestCase::of_program(checked.sema.package.test_cases());
@@ -463,34 +430,12 @@ fn build_filtered(
         test_cases,
         target: project.target,
         linked,
-        runtime_lib,
-        rust_archives,
-        cache_report: checked.cache_report,
     })
 }
 
 /// Builds a Finch file or package to a temporary executable and executes it,
 /// streaming stdout/stderr directly to the parent terminal (`finchc run`).
 pub fn run_interactive(args: &RunArgs) -> Result<i32, DriverError> {
-    let status = run_with(args, Command::status)?;
-    Ok(status.code().unwrap_or(1))
-}
-
-/// Builds and runs a Finch binary while capturing stdout, stderr, and exit code
-/// (ideal for programmatic integration tests).
-pub fn run_captured(args: &RunArgs) -> Result<RunOutcome, DriverError> {
-    let output = run_with(args, Command::output)?;
-    Ok(RunOutcome {
-        exit_code: output.status.code().unwrap_or(1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
-}
-
-fn run_with<T>(
-    args: &RunArgs,
-    execute: impl FnOnce(&mut Command) -> std::io::Result<T>,
-) -> Result<T, DriverError> {
     let tmp = ScopedDir::create()?;
     let build_args = BuildArgs {
         path: args.path.clone(),
@@ -499,11 +444,13 @@ fn run_with<T>(
         keep_obj: false,
         runtime_lib: args.runtime_lib.clone(),
         target: args.target.clone(),
-        no_cache: args.no_cache,
     };
     let binary = build(&build_args, false)?.linked.output_path;
-    execute(Command::new(&binary).args(&args.app_args))
-        .map_err(DriverError::io("execute compiled binary", &binary))
+    let status = Command::new(&binary)
+        .args(&args.app_args)
+        .status()
+        .map_err(DriverError::io("execute compiled binary", &binary))?;
+    Ok(status.code().unwrap_or(1))
 }
 
 /// Builds and runs `@Test` suites (`finchc test`).
@@ -518,7 +465,6 @@ pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
         keep_obj: false,
         runtime_lib: args.runtime_lib.clone(),
         target: args.target.clone(),
-        no_cache: args.no_cache,
     };
     let outcome = build_filtered(&build_args, true, &args.filters)?;
     let program = &outcome.linked.output_path;
@@ -552,13 +498,6 @@ pub fn link(objects: &[&[u8]], options: &LinkOptions) -> Result<LinkedExecutable
     let parent = parent.filter(|parent| !parent.as_os_str().is_empty());
     let work = ScopedDir::create_in(parent.unwrap_or(Path::new(".")), ".finch-link-")?;
     Ok(link_objects(objects, options, work.path())?)
-}
-
-/// `prefix` followed by the process and a number that this process uses once.
-pub fn unique_name(prefix: &str) -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{}-{sequence}", std::process::id())
 }
 
 /// Parses all source files in `args.path` and returns a deterministic AST dump
@@ -597,7 +536,6 @@ pub fn dump_hir(args: &DumpArgs) -> Result<String, DriverError> {
     let check_args = CheckArgs {
         path: Some(args.path.clone()),
         target: args.target.clone(),
-        no_cache: true,
     };
     let checked = check(&check_args)?;
     Ok(format_typed_package_hir(&checked.sema.package))
@@ -607,7 +545,6 @@ fn lower_for_dump(args: &DumpMirArgs) -> Result<LoweredProgram, DriverError> {
     let checked = check(&CheckArgs {
         path: Some(args.path.clone()),
         target: args.target.clone(),
-        no_cache: true,
     })?;
     // Dumps also accept a library fragment without a main declaration.
     let package = &checked.sema.package;
@@ -635,250 +572,25 @@ pub fn dump_clif(args: &DumpMirArgs) -> Result<String, DriverError> {
     Ok(compiled.clif_ir.unwrap_or_default())
 }
 
+/// Check every module of a loaded project, its path dependencies included.
 pub(crate) fn check_loaded_project(
     project: &LoadedProject,
-    use_cache: bool,
     graph: ImportGraph,
 ) -> Result<CheckOutcome, DriverError> {
-    check_loaded_project_with_mode(project, use_cache, graph, false)
-}
-
-fn check_loaded_project_with_mode(
-    project: &LoadedProject,
-    use_cache: bool,
-    graph: ImportGraph,
-    allow_external_substitution: bool,
-) -> Result<CheckOutcome, DriverError> {
-    let mut dep_reports: Vec<ModuleCacheEntryReport> = Vec::new();
-    let mut cache_hits = 0usize;
-    let mut resolved_dep_fps: BTreeMap<String, u64> = BTreeMap::new();
-    let mut handled_dep_modules: BTreeSet<String> = BTreeSet::new();
-    let mut substituted_externals: BTreeMap<String, finch_sema::ExternalModuleSummary> =
-        BTreeMap::new();
-
-    if use_cache
-        && let Some(cache_dir) = &project.cache_dir
-        && !project.finch_deps.is_empty()
-    {
-        let dep_cache = MetaCache::for_graph(cache_dir, ImportGraph::Production);
-        for dep in &project.finch_deps {
-            let mut dep_upstream_fps = dep.rust_fingerprints.clone();
-            for sub in &dep.finch_deps {
-                if let Some(&fp) = resolved_dep_fps.get(sub) {
-                    dep_upstream_fps.insert(sub.clone(), fp);
-                }
-            }
-
-            let [dep_mod] = dep.modules.as_slice() else {
-                continue;
-            };
-            let src_fp = fingerprint_module_input(dep_mod);
-            match dep_cache.lookup_module(
-                &dep.package_name,
-                &dep_mod.name,
-                project.target,
-                src_fp,
-                &dep_upstream_fps,
-            ) {
-                CachedLookup::Hit { summary, external } => {
-                    cache_hits += 1;
-                    resolved_dep_fps.insert(dep.import_name.clone(), summary.identity.fingerprint);
-                    handled_dep_modules.insert(dep_mod.name.clone());
-                    dep_reports.push(ModuleCacheEntryReport {
-                        package_name: dep.package_name.clone(),
-                        module_name: dep_mod.name.clone(),
-                        fingerprint: summary.identity.fingerprint,
-                        status: InvalidationStatus::Unchanged,
-                    });
-                    if allow_external_substitution && summary_supports_external_import(&summary) {
-                        substituted_externals.insert(dep.import_name.clone(), external);
-                    }
-                }
-                CachedLookup::Miss { .. }
-                    if allow_external_substitution
-                        && dep
-                            .finch_deps
-                            .iter()
-                            .all(|sub| substituted_externals.contains_key(sub)) =>
-                {
-                    let mut upstream_exts = dep.rust_externals.clone();
-                    for sub in &dep.finch_deps {
-                        if let Some(ext) = substituted_externals.get(sub) {
-                            upstream_exts.push(ext.clone());
-                        }
-                    }
-                    match dep_cache.load_or_check_dependency_summary(
-                        &dep.package_name,
-                        dep_mod,
-                        upstream_exts,
-                        &dep_upstream_fps,
-                        project.target,
-                    ) {
-                        Ok((summary, external, hit, status)) => {
-                            if hit {
-                                cache_hits += 1;
-                            }
-                            resolved_dep_fps
-                                .insert(dep.import_name.clone(), summary.identity.fingerprint);
-                            handled_dep_modules.insert(dep_mod.name.clone());
-                            dep_reports.push(ModuleCacheEntryReport {
-                                package_name: dep.package_name.clone(),
-                                module_name: dep_mod.name.clone(),
-                                fingerprint: summary.identity.fingerprint,
-                                status,
-                            });
-                            if summary_supports_external_import(&summary) {
-                                substituted_externals.insert(dep.import_name.clone(), external);
-                            }
-                        }
-                        Err(DependencyCheckError::Diagnostics {
-                            source_map,
-                            diagnostics,
-                        }) => {
-                            return Err(DriverError::Diagnostics {
-                                source_map,
-                                diagnostics,
-                            });
-                        }
-                        Err(DependencyCheckError::Cache(err)) => {
-                            return Err(DriverError::Cache(err));
-                        }
-                        Err(DependencyCheckError::MissingSummary { .. }) => {}
-                    }
-                }
-                CachedLookup::Miss { .. } => {}
-            }
-        }
-    }
-
-    let sema = if substituted_externals.is_empty() {
-        check_package_for(
-            &project.package_input,
-            SemaConfig {
-                target: project.target,
-            },
-            graph,
-        )
-    } else {
-        let mut effective_input = PackageInput {
-            package_name: project.package_input.package_name.clone(),
-            root_module_name: project.package_input.root_module_name.clone(),
-            modules: project
-                .package_input
-                .modules
-                .iter()
-                .filter(|m| !substituted_externals.contains_key(&m.name))
-                .cloned()
-                .collect(),
-            external_modules: project.package_input.external_modules.clone(),
-            packed_modules: Vec::new(),
-        };
-        effective_input
-            .external_modules
-            .extend(substituted_externals.into_values());
-        check_package_for(
-            &effective_input,
-            SemaConfig {
-                target: project.target,
-            },
-            graph,
-        )
+    let config = SemaConfig {
+        target: project.target,
     };
+    let sema = check_package_for(&project.package_input, config, graph);
     if !sema.is_ok() {
         return Err(DriverError::Diagnostics {
             source_map: sema.source_map,
             diagnostics: sema.diagnostics,
         });
     }
-
-    let cache_report = if use_cache && let Some(cache_dir) = &project.cache_dir {
-        let dep_cache = MetaCache::for_graph(cache_dir, ImportGraph::Production);
-        // Record any uncached dependency modules checked inside `sema.package` first
-        // so their summary fingerprints propagate into the root package's `.meta`.
-        for dep in &project.finch_deps {
-            let mut dep_upstream_fps = dep.rust_fingerprints.clone();
-            for sub in &dep.finch_deps {
-                if let Some(&fp) = resolved_dep_fps.get(sub) {
-                    dep_upstream_fps.insert(sub.clone(), fp);
-                }
-            }
-            let unhandled: Vec<_> = dep
-                .modules
-                .iter()
-                .filter(|m| !handled_dep_modules.contains(&m.name))
-                .cloned()
-                .collect();
-            if !unhandled.is_empty() {
-                let sub_report = dep_cache.record_typed_package(
-                    &sema.package,
-                    &unhandled,
-                    &dep_upstream_fps,
-                    project.target,
-                )?;
-                for entry in sub_report.modules {
-                    if entry.module_name == dep.import_name {
-                        resolved_dep_fps.insert(dep.import_name.clone(), entry.fingerprint);
-                    }
-                    handled_dep_modules.insert(entry.module_name.clone());
-                    dep_reports.push(entry);
-                }
-            }
-        }
-
-        let mut root_dep_fps = project.external_fingerprints.clone();
-        root_dep_fps.extend(resolved_dep_fps);
-        let root_modules: Vec<_> = project
-            .package_input
-            .modules
-            .iter()
-            .filter(|m| {
-                m.package_name
-                    .as_ref()
-                    .is_none_or(|pkg| pkg == &project.package_input.package_name)
-                    && !handled_dep_modules.contains(&m.name)
-            })
-            .cloned()
-            .collect();
-
-        // Check whether root modules already hit in `MetaCache` before storing.
-        let root_cache = MetaCache::for_graph(cache_dir, graph);
-        for m in &root_modules {
-            let src_fp = fingerprint_module_input(m);
-            if matches!(
-                root_cache.lookup_module(
-                    &project.package_input.package_name,
-                    &m.name,
-                    project.target,
-                    src_fp,
-                    &root_dep_fps,
-                ),
-                CachedLookup::Hit { .. }
-            ) {
-                cache_hits += 1;
-            }
-        }
-
-        let mut root_report = root_cache.record_typed_package(
-            &sema.package,
-            &root_modules,
-            &root_dep_fps,
-            project.target,
-        )?;
-        let mut all_modules = dep_reports;
-        all_modules.append(&mut root_report.modules);
-        Some(CacheUpdateReport {
-            modules: all_modules,
-            cache_hits,
-        })
-    } else {
-        None
-    };
-
     Ok(CheckOutcome {
         target: project.target,
         package_name: project.package_input.package_name.clone(),
         sema,
-        cache_report,
     })
 }
 
@@ -1086,6 +798,45 @@ mod lint_tests {
         };
         let clean = lint(&allow_args).unwrap();
         assert_eq!(clean.warning_count, 0);
+    }
+
+    /// The lint path gets the one diagnostic for a copy of a library from
+    /// the check itself, where it used to check the package a second time.
+    #[test]
+    #[cfg_attr(miri, ignore = "reads the standard library from the file system")]
+    fn lint_of_a_copied_library_reports_the_one_checkout_diagnostic() {
+        use std::collections::BTreeSet;
+        use std::path::Path;
+
+        use super::{DriverError, check_and_lint_retaining_asts};
+        use finch_sema::{ImportGraph, load_directory_input};
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/bignum");
+        let mut input = load_directory_input(&dir, "bignum").unwrap();
+        for (path, _) in &mut input.modules[0].files {
+            let file = Path::new(path).file_name().unwrap().to_str().unwrap();
+            *path = format!("other/stdlib/bignum/{file}");
+        }
+        let refused = check_and_lint_retaining_asts(
+            &input,
+            finch_abi::SupportedTarget::MacOsArm64,
+            ImportGraph::Tests,
+            &finch_lint::LintConfig::new(),
+            &BTreeSet::new(),
+        );
+        let Err(DriverError::Diagnostics {
+            source_map,
+            diagnostics,
+        }) = refused
+        else {
+            panic!("a copied library must be refused");
+        };
+        let [only] = diagnostics.diagnostics() else {
+            panic!("expected one diagnostic: {:#?}", diagnostics.diagnostics());
+        };
+        assert_eq!(only.code.unwrap().0, "E0206");
+        let span = only.primary_span().unwrap();
+        assert!(source_map.snippet(span).unwrap().starts_with("rt_bignum_"));
     }
 
     #[test]

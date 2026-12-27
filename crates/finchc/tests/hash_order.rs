@@ -120,7 +120,7 @@ fn the_same_source_gives_the_same_binary() {
     fs::write(&source, SHOW).expect("write source");
     let build = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
-        command.args(["build", "--no-cache", "--runtime-lib"]);
+        command.args(["build", "--runtime-lib"]);
         command
             .arg(runtime_lib())
             .arg(&source)
@@ -151,7 +151,7 @@ func passes() { #expect(true) }
     let test = |source: &str, seed: Option<&str>, arguments: &[&str]| {
         fs::write(&file, source).expect("write source");
         let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
-        command.args(["test", "--no-cache", "--runtime-lib"]);
+        command.args(["test", "--runtime-lib"]);
         command
             .arg(runtime_lib())
             .arg(&file)

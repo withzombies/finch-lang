@@ -275,7 +275,7 @@ def main():
             exe = directory / name
             subprocess.run([
                 opts.compiler, "build", DATA / "client.finch", "--runtime-lib", runtime,
-                "--no-cache", "-o", exe, *flags,
+                "-o", exe, *flags,
             ], check=True, timeout=180)
             for suite in opts.suite or COUNTS:
                 check_suite(exe, directory, suite)

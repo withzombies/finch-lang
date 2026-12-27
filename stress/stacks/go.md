@@ -18,7 +18,7 @@ Finch program checks its own results with `precondition`.
 
 ```sh
 for file in stress/stacks/go_*.finch; do
-    target/release/finchc run "$file" --release --no-cache \
+    target/release/finchc run "$file" --release \
         --runtime-lib "$PWD/target/release/libfinch_rt.a" -- --heavy
 done
 cargo test --locked --release -p finch-rt --test go_stacks

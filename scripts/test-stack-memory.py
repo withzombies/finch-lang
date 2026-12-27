@@ -63,7 +63,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         exe = Path(temp) / "parked"
         subprocess.run([
-            args.compiler, "build", SOURCE, "--release", "--no-cache",
+            args.compiler, "build", SOURCE, "--release",
             "--runtime-lib", runtime, "-o", exe,
         ], check=True, timeout=180)
         print("Workload   Tasks     RSS KiB     VSZ KiB   RSS/task KiB   VSZ/task KiB")

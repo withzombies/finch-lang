@@ -93,13 +93,13 @@ def compiler_inputs(directory, runtime):
     for name, source in fixtures():
         path = directory / (name.replace(" ", "_") + ".finch")
         path.write_text(source, encoding="utf-8")
-        yield name, ["check", "--no-cache", path]
+        yield name, ["check", path]
 
     app = ARCHIVER
-    yield "archiver check", ["check", "--no-cache", app]
+    yield "archiver check", ["check", app]
     yield "archiver MIR dump", ["dump-mir", app]
     yield "archiver build", [
-        "build", "--no-cache", app, "--runtime-lib", runtime, "-o", directory / "archiver"
+        "build", app, "--runtime-lib", runtime, "-o", directory / "archiver"
     ]
 
 
@@ -180,7 +180,7 @@ def runtime_inputs(directory, mode, compiler, archives):
             if not out.exists():
                 subprocess.run(
                     [compiler, "build", ROOT / "stress" / f"{name}.finch",
-                     "--release", "--no-cache", "--runtime-lib", archive, "-o", out],
+                     "--release", "--runtime-lib", archive, "-o", out],
                     cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120,
                 )
             binaries.append(out)
@@ -200,7 +200,7 @@ def collection_inputs(directory, compilers, runtime):
         out = directory / f"collections-{i}"
         subprocess.run(
             [compiler, "build", ROOT / "scripts/bench-collections.finch",
-             "--release", "--no-cache", "--runtime-lib", runtime, "-o", out],
+             "--release", "--runtime-lib", runtime, "-o", out],
             cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120,
         )
         binaries.append(out)

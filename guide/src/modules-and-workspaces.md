@@ -101,16 +101,23 @@ your choice.
 
 ## Ownership across module boundaries
 
-A compiled module’s `.meta` file records [ownership requirements](isolation-and-sending.md)
-for public calls. It also records whether a method can save its receiver
+`finch build` writes a summary of each library package to
+`target/<profile>/deps/<name>.meta`. A module’s summary records
+[ownership requirements](isolation-and-sending.md) for public calls. It also records whether a method can save its receiver
 or return an alias. If a library starts keeping a reference to an object,
 a client that previously passed that object with `move` may need to change.
 Version 4 also records which arguments a child borrows and
 [which scope waits for that child](green-threads.md#which-scope-waits-for-a-child).
 For example, a helper can return while a child still uses a counter.
 The caller must wait for that scope to finish before moving the counter.
-The compiler includes these facts in the module fingerprint so it can
-recheck clients even when the written signature stays the same.
+These facts are part of the module fingerprint, so a client is checked
+again when one of them changes, even when the written signature stays the
+same.
+
+`finch` keeps a fingerprint of each package: its sources, its manifest and
+the fingerprints of the packages it depends on. A package whose
+fingerprint is unchanged is not compiled again. This is the only cache.
+`finchc` checks every module on each run and stores no summaries.
 
 ## Packages: binaries and libraries
 

@@ -110,7 +110,7 @@ trap "rm -rf ${OUT_DIR}" EXIT
 echo "--- Compiling standalone Linux arm64 ELF binaries ---"
 for ex in hello_42 greenthread_fanout doh_dns_racer; do
     echo "  * building examples/${ex}.finch"
-    "${FINCHC}" build "examples/${ex}.finch" -o "${OUT_DIR}/${ex}" --no-cache
+    "${FINCHC}" build "examples/${ex}.finch" -o "${OUT_DIR}/${ex}"
     file "${OUT_DIR}/${ex}"
     readelf -h "${OUT_DIR}/${ex}" | grep -E "Class:|Data:|Machine:"
 done

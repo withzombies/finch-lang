@@ -3,6 +3,8 @@
 
 pub mod api;
 pub mod assoc;
+mod check_loaded;
+pub use check_loaded::check_loaded_package_for;
 pub mod closures;
 pub mod collect;
 mod constant_names;

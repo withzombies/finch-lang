@@ -510,7 +510,7 @@ def main():
             exe = Path(tmp) / profile
             subprocess.run([
                 options.compiler, "build", SOURCE, "--runtime-lib", runtime,
-                "--no-cache", "-o", exe, *flags,
+                "-o", exe, *flags,
             ], check=True, timeout=180)
             for start in range(0, len(cases), 64):
                 check_batch(exe, cases[start:start + 64])

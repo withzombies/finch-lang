@@ -37,7 +37,7 @@ impl Project {
     }
 
     fn command(&self, options: &[&str]) -> Command {
-        let mut command = self.finchc(&["test", "a_tests.finch", "--no-cache"]);
+        let mut command = self.finchc(&["test", "a_tests.finch"]);
         command.args(options);
         command
     }
@@ -337,7 +337,7 @@ fn a_program_or_build_that_is_stopped_leaves_no_file() {
     for signal in [Signal::SIGINT, Signal::SIGTERM] {
         let project = Project::new("");
         fs::write(project.path().join("a.finch"), SLEEPER).unwrap();
-        let mut run = project.finchc(&["run", "a.finch", "--no-cache"]);
+        let mut run = project.finchc(&["run", "a.finch"]);
         // As before, the signal ends only `finchc`. A terminal reaches both.
         let program = stop(&project, &mut run, signal);
         kill(program, Signal::SIGKILL).unwrap();
@@ -350,7 +350,7 @@ fn a_program_or_build_that_is_stopped_leaves_no_file() {
             "#!/bin/sh\necho $$ > $SHARED/part; mv $SHARED/part $SHARED/id; exec sleep 100\n";
         fs::write(&linker, script).unwrap();
         fs::set_permissions(&linker, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut build = project.finchc(&["build", "a.finch", "-o", "bird", "--no-cache"]);
+        let mut build = project.finchc(&["build", "a.finch", "-o", "bird"]);
         let linker = stop(&project, build.env("CC", &linker), signal);
         kill(linker, Signal::SIGKILL).unwrap();
         let mut left: Vec<_> = fs::read_dir(project.path())

@@ -1,6 +1,5 @@
 //! Bounded Kani symbolic model-checking proofs (`#[cfg_attr(kani, kani::proof)]`)
-//! for `finchc`: `.meta` cache fingerprint determinism & invalidation sensitivity,
-//! `doctest` fence info-string parsing, `# ` hidden-line unwrapping line-count &
+//! for `finchc`: `doctest` fence info-string parsing, `# ` hidden-line unwrapping line-count &
 //! directive/raw-string preservation, nested fence extraction, auto-wrapping, and
 //! CLI flag parser totality & panic-freedom.
 //!
@@ -8,16 +7,8 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use finch_abi::{ABI_VERSION, SupportedTarget};
-use finch_sema::ModuleInput;
-use finch_sema::meta::{COMPILER_VERSION, META_FORMAT_VERSION, MetaIdentity, ModuleSummary};
-
-use crate::cache::{
-    InvalidationReason, InvalidationStatus, classify_invalidation, fingerprint_module_input,
-};
 use crate::cli::{Command, parse_args, render_help};
 use crate::doctest::{
     DoctestMode, extract_markdown_doctests, parse_fence_info, prepare_doctest_source,
@@ -90,18 +81,6 @@ fn any_u8() -> u8 {
 
 #[cfg(kani)]
 #[inline]
-fn any_u64() -> u64 {
-    kani::any()
-}
-
-#[cfg(not(kani))]
-#[inline]
-fn any_u64() -> u64 {
-    next_u64()
-}
-
-#[cfg(kani)]
-#[inline]
 fn any_range_usize(lo: usize, hi: usize) -> usize {
     let v: usize = kani::any();
     kani::assume(v >= lo && v <= hi);
@@ -115,180 +94,6 @@ fn any_range_usize(lo: usize, hi: usize) -> usize {
         return lo;
     }
     lo + (next_u64() as usize) % (hi - lo + 1)
-}
-
-fn make_summary(compiler_version: &str, target: SupportedTarget, dep_fp: u64) -> ModuleSummary {
-    let mut deps = BTreeMap::new();
-    deps.insert("core".to_string(), dep_fp);
-    let mut summary = ModuleSummary {
-        identity: MetaIdentity {
-            format_version: META_FORMAT_VERSION,
-            compiler_version: compiler_version.to_string(),
-            abi_version: ABI_VERSION,
-            package_name: "demo".to_string(),
-            module_name: "app".to_string(),
-            target: target.canonical_triple().to_string(),
-            fingerprint: 0,
-            dependency_fingerprints: deps,
-            consulted_prelude_names: vec!["print".to_string()],
-        },
-        types: vec![],
-        traits: vec![],
-        functions: vec![],
-        constants: vec![],
-        conformances: vec![],
-        templates: vec![],
-    };
-    summary.identity.fingerprint = summary.recompute_fingerprint();
-    summary
-}
-
-fn make_module_input(name: &str, files: Vec<(String, String)>) -> ModuleInput {
-    ModuleInput {
-        name: name.to_string(),
-        package_name: None,
-        files,
-    }
-}
-
-// ===========================================================================
-// Group 1: `.meta` Cache Fingerprint & Invalidation Sensitivity (8 proofs)
-// ===========================================================================
-
-/// 1. Tests that `fingerprint_module_input` is completely deterministic for identical inputs.
-pub fn smoke_cache_fingerprint_is_deterministic() {
-    let b0 = b'a' + (any_u8() % 26);
-    let b1 = b'0' + (any_u8() % 10);
-    let src = format!("func main() {{ let {} = {} }}", b0 as char, b1 as char);
-    let input = make_module_input("app", vec![("main.finch".to_string(), src)]);
-    let fp1 = fingerprint_module_input(&input);
-    let fp2 = fingerprint_module_input(&input);
-    check(fp1 == fp2, "source fingerprint must be deterministic");
-}
-
-/// 2. Tests that mutating a single byte of source text changes `fingerprint_module_input`.
-pub fn smoke_cache_fingerprint_sensitive_to_source_change() {
-    let a = b'a' + (any_u8() % 25);
-    let b = a + 1;
-    let m1 = make_module_input(
-        "app",
-        vec![("main.finch".to_string(), format!("let x = {}", a as char))],
-    );
-    let m2 = make_module_input(
-        "app",
-        vec![("main.finch".to_string(), format!("let x = {}", b as char))],
-    );
-    check(
-        fingerprint_module_input(&m1) != fingerprint_module_input(&m2),
-        "single-byte source edit must change fingerprint",
-    );
-}
-
-/// 3. Proves renaming a file inside a module changes `fingerprint_module_input`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cache_fingerprint_sensitive_to_filename_change() {
-    let m1 = make_module_input(
-        "app",
-        vec![("a.finch".to_string(), "func f() {}".to_string())],
-    );
-    let m2 = make_module_input(
-        "app",
-        vec![("b.finch".to_string(), "func f() {}".to_string())],
-    );
-    check(
-        fingerprint_module_input(&m1) != fingerprint_module_input(&m2),
-        "filename change must change fingerprint",
-    );
-}
-
-/// 4. Proves renaming a module changes `fingerprint_module_input`.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_cache_fingerprint_sensitive_to_module_name_change() {
-    let m1 = make_module_input(
-        "mod_a",
-        vec![("lib.finch".to_string(), "func f() {}".to_string())],
-    );
-    let m2 = make_module_input(
-        "mod_b",
-        vec![("lib.finch".to_string(), "func f() {}".to_string())],
-    );
-    check(
-        fingerprint_module_input(&m1) != fingerprint_module_input(&m2),
-        "module name change must change fingerprint",
-    );
-}
-
-/// 5. Tests that identical `.meta` summaries report `InvalidationStatus::Unchanged`.
-pub fn smoke_cache_invalidation_unchanged_on_identical_summary() {
-    let dep_fp = any_u64();
-    let s1 = make_summary(COMPILER_VERSION, SupportedTarget::MacOsArm64, dep_fp);
-    let s2 = make_summary(COMPILER_VERSION, SupportedTarget::MacOsArm64, dep_fp);
-    let status = classify_invalidation(&s1, &s2);
-    check(
-        status == InvalidationStatus::Unchanged,
-        "identical summaries must be Unchanged",
-    );
-    check(
-        !status.invalidates_downstream(),
-        "Unchanged must not invalidate downstream",
-    );
-}
-
-/// 6. Tests that changing `compiler_version` triggers downstream invalidation with `IdentityChanged`.
-pub fn smoke_cache_invalidation_sensitive_to_compiler_version() {
-    let dep_fp = any_u64();
-    let prev = make_summary("0.1.0", SupportedTarget::MacOsArm64, dep_fp);
-    let curr = make_summary("0.2.0", SupportedTarget::MacOsArm64, dep_fp);
-    let status = classify_invalidation(&prev, &curr);
-    check(
-        status.invalidates_downstream(),
-        "compiler version bump must invalidate downstream",
-    );
-    let has_identity = matches!(
-        status,
-        InvalidationStatus::Invalidated { ref reasons }
-            if reasons.contains(&InvalidationReason::IdentityChanged)
-    );
-    check(
-        has_identity,
-        "compiler version bump must report IdentityChanged",
-    );
-}
-
-/// 7. Tests that changing target triple triggers downstream invalidation with `IdentityChanged`.
-pub fn smoke_cache_invalidation_sensitive_to_target_triple() {
-    let dep_fp = any_u64();
-    let other_target = if any_bool() {
-        SupportedTarget::LinuxArm64
-    } else {
-        SupportedTarget::LinuxX64
-    };
-    let prev = make_summary(COMPILER_VERSION, SupportedTarget::MacOsArm64, dep_fp);
-    let curr = make_summary(COMPILER_VERSION, other_target, dep_fp);
-    let status = classify_invalidation(&prev, &curr);
-    check(
-        status.invalidates_downstream(),
-        "target triple change must invalidate downstream",
-    );
-    let has_identity = matches!(
-        status,
-        InvalidationStatus::Invalidated { ref reasons }
-            if reasons.contains(&InvalidationReason::IdentityChanged)
-    );
-    check(has_identity, "target change must report IdentityChanged");
-}
-
-/// 8. Tests that changing an upstream dependency fingerprint triggers downstream invalidation.
-pub fn smoke_cache_invalidation_sensitive_to_upstream_dep_fingerprint() {
-    let fp1 = any_u64();
-    let fp2 = fp1.wrapping_add(1);
-    let prev = make_summary(COMPILER_VERSION, SupportedTarget::MacOsArm64, fp1);
-    let curr = make_summary(COMPILER_VERSION, SupportedTarget::MacOsArm64, fp2);
-    let status = classify_invalidation(&prev, &curr);
-    check(
-        status.invalidates_downstream(),
-        "upstream dependency fingerprint change must invalidate downstream",
-    );
 }
 
 // ===========================================================================
@@ -635,39 +440,7 @@ mod tests {
 
     #[test]
     fn kani_smoke_check() {
-        let proofs: [(&str, fn()); 27] = [
-            (
-                "smoke_cache_fingerprint_is_deterministic",
-                smoke_cache_fingerprint_is_deterministic,
-            ),
-            (
-                "smoke_cache_fingerprint_sensitive_to_source_change",
-                smoke_cache_fingerprint_sensitive_to_source_change,
-            ),
-            (
-                "proof_cache_fingerprint_sensitive_to_filename_change",
-                proof_cache_fingerprint_sensitive_to_filename_change,
-            ),
-            (
-                "proof_cache_fingerprint_sensitive_to_module_name_change",
-                proof_cache_fingerprint_sensitive_to_module_name_change,
-            ),
-            (
-                "smoke_cache_invalidation_unchanged_on_identical_summary",
-                smoke_cache_invalidation_unchanged_on_identical_summary,
-            ),
-            (
-                "smoke_cache_invalidation_sensitive_to_compiler_version",
-                smoke_cache_invalidation_sensitive_to_compiler_version,
-            ),
-            (
-                "smoke_cache_invalidation_sensitive_to_target_triple",
-                smoke_cache_invalidation_sensitive_to_target_triple,
-            ),
-            (
-                "smoke_cache_invalidation_sensitive_to_upstream_dep_fingerprint",
-                smoke_cache_invalidation_sensitive_to_upstream_dep_fingerprint,
-            ),
+        let proofs: [(&str, fn()); 19] = [
             (
                 "smoke_doctest_fence_info_finch_modes",
                 smoke_doctest_fence_info_finch_modes,

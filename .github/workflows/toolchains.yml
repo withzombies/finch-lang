@@ -141,7 +141,7 @@ jobs:
           done
           for file in stress/stdlib/reference/*.finch; do
             echo "::group::$file"
-            target/release/finchc test "$file" --release --no-cache \
+            target/release/finchc test "$file" --release \
               --runtime-lib "$PWD/target/release/libfinch_rt.a"
             echo "::endgroup::"
           done
@@ -149,7 +149,7 @@ jobs:
         run: |
           for module in stdlib/*/; do
             echo "::group::$module"
-            target/release/finchc test "$module" --release --no-cache \
+            target/release/finchc test "$module" --release \
               --runtime-lib "$PWD/target/release/libfinch_rt.a"
             echo "::endgroup::"
           done

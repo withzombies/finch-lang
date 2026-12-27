@@ -30,9 +30,9 @@ and [PostgreSQL](../../../stdlib/postgres/reference_tests.finch).
 
 ```sh
 cargo build --release --locked -p finchc -p finch-rt
-target/release/finchc test stress/stdlib/reference/math.finch --release --no-cache \
+target/release/finchc test stress/stdlib/reference/math.finch --release \
   --runtime-lib "$PWD/target/release/libfinch_rt.a"
-target/release/finchc test stdlib/postgres --release --no-cache \
+target/release/finchc test stdlib/postgres --release \
   --runtime-lib "$PWD/target/release/libfinch_rt.a"
 ```
 

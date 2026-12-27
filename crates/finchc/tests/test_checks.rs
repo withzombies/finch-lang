@@ -39,7 +39,7 @@ fn run(source: &str, options: &[&str]) -> Run {
 fn run_in(dir: &Path, temporary: &Path, options: &[&str]) -> Run {
     let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
     command
-        .args(["test", "a_tests.finch", "--no-cache", "--runtime-lib"])
+        .args(["test", "a_tests.finch", "--runtime-lib"])
         .arg(common::runtime_lib())
         .args(options)
         .current_dir(dir)
@@ -137,7 +137,7 @@ fn a_program_stops_at_a_failed_require() {
         fs::write(dir.path().join("main.finch"), source).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
         command
-            .args(["run", "main.finch", "--no-cache", "--runtime-lib"])
+            .args(["run", "main.finch", "--runtime-lib"])
             .arg(common::runtime_lib())
             .current_dir(dir.path());
         let output = common::run_bounded(&mut command, common::PROGRAM_LIMIT);

@@ -55,7 +55,6 @@ fn build_and_run_isolated(example_name: &str) -> Vec<String> {
             built_bin.to_str().expect("utf8 bin path"),
             "--runtime-lib",
             rt_lib.to_str().expect("utf8 rt path"),
-            "--no-cache",
         ])
         .current_dir(&root)
         .output()

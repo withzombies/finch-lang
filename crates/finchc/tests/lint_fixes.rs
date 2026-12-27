@@ -46,7 +46,7 @@ func main() -> Result<Void, String> {
     assert!(fixed.contains("(left, right) = (right, left)"));
     assert!(fixed.contains("!text.isEmpty"));
     run(&["lint", "--deny-warnings", "demo.finch"]);
-    let out = run(&["run", "demo.finch", "--no-cache"]);
+    let out = run(&["run", "demo.finch"]);
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi 5");
 }
 #[test]

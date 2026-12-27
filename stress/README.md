@@ -704,7 +704,7 @@ It checks 8,192 prices in both modes. Run it with
 ```sh
 cargo build --locked --release -p finchc -p finch-rt
 work=$(mktemp -d)
-target/release/finchc build stress/actor_independent.finch --release --no-cache \
+target/release/finchc build stress/actor_independent.finch --release \
     --runtime-lib target/release/libfinch_rt.a -o "$work/counters"
 "$work/counters" --heavy --serial
 "$work/counters" --heavy

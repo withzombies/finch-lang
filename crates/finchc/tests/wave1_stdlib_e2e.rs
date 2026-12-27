@@ -97,7 +97,6 @@ fn standalone_program_imports_all_wave1_pure_stdlib_modules() {
             bin_path.to_str().unwrap(),
             "--runtime-lib",
             rt_lib.to_str().unwrap(),
-            "--no-cache",
         ])
         .current_dir(tmp.path())
         .output()

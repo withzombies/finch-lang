@@ -243,7 +243,7 @@ def native_tests(args, env, link, logs, work):
     for source in native_programs():
         binary = work / source.stem
         command(logs / f"{source.stem}-build.log", [
-            args.finchc, "build", source, "--no-cache", "--release",
+            args.finchc, "build", source, "--release",
             "--runtime-lib", link["FINCH_RT_LIB"], "-o", binary,
         ], link)
         for mode, options in [("default", []), ("heavy", ["--heavy"])]:

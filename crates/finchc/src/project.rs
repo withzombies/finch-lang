@@ -17,40 +17,31 @@ use finch_sema::{
     source_root_of,
 };
 
-use crate::cache::DEFAULT_CACHE_DIR_NAME;
 use crate::scaffold::package_name_for;
 
+/// Directory in a package where the wrappers of its Rust bindings are built.
+pub const DEFAULT_CACHE_DIR_NAME: &str = ".finch-cache";
+
 /// Mode under which a Finch input was loaded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectKind {
-    SingleFile {
-        file_path: PathBuf,
-    },
-    ManifestPackage {
-        manifest_dir: PathBuf,
-        manifest_path: PathBuf,
-        source_root: PathBuf,
-    },
-    Directory {
-        root_dir: PathBuf,
-    },
+    SingleFile,
+    ManifestPackage,
+    Directory,
 }
 
-/// A resolved local Finch path `[dependencies]` entry in bottom-up topological
-/// order so [`crate::cache::MetaCache`] can validate and reuse cached `.meta`
-/// summaries for unchanged upstream packages.
+/// A local Finch path `[dependencies]` entry. The entries of a project are in
+/// bottom-up topological order, and their modules are in its `package_input`.
 #[derive(Debug, Clone)]
 pub struct ResolvedFinchDep {
     pub package_name: String,
     pub import_name: String,
-    pub modules: Vec<ModuleInput>,
-    pub finch_deps: Vec<String>,
+    /// The summaries of the Rust bindings this package declares itself.
     pub rust_externals: Vec<ExternalModuleSummary>,
-    pub rust_fingerprints: BTreeMap<String, u64>,
 }
 
 /// Complete loaded Finch project ready for parsing, semantic checking,
-/// incremental `.meta` caching, MIR lowering, and native linking.
+/// MIR lowering, and native linking.
 #[derive(Debug, Clone)]
 pub struct LoadedProject {
     pub kind: ProjectKind,
@@ -61,9 +52,6 @@ pub struct LoadedProject {
     pub package_input: PackageInput,
     pub finch_deps: Vec<ResolvedFinchDep>,
     pub rust_deps: Vec<ResolvedRustDep>,
-    /// Fingerprints of upstream external dependencies (e.g. `[rust.<pkg>]`
-    /// summary fingerprints) recorded in `.meta` files for invalidation.
-    pub external_fingerprints: BTreeMap<String, u64>,
 }
 
 impl LoadedProject {
@@ -85,7 +73,6 @@ impl LoadedProject {
             package_input,
             finch_deps: Vec::new(),
             rust_deps: Vec::new(),
-            external_fingerprints: BTreeMap::new(),
         }
     }
 
@@ -94,7 +81,7 @@ impl LoadedProject {
         self.default_output_dir.join(&self.default_binary_name)
     }
 
-    /// Returns the cache directory for `.meta` and Rust wrapper artifacts.
+    /// Returns the directory in which Rust wrapper crates are built.
     /// Falls back to a subdirectory of the system temp dir for single-file builds.
     pub fn effective_cache_dir(&self) -> PathBuf {
         self.cache_dir
@@ -285,9 +272,7 @@ fn load_single_file_project(
         std::env::current_dir().unwrap_or_else(|_| parent_or_dot(file_path).to_path_buf());
 
     Ok(LoadedProject::without_dependencies(
-        ProjectKind::SingleFile {
-            file_path: file_path.to_path_buf(),
-        },
+        ProjectKind::SingleFile,
         target,
         stem,
         default_output_dir,
@@ -315,9 +300,7 @@ fn load_bare_directory_project(
     }
 
     Ok(LoadedProject::without_dependencies(
-        ProjectKind::Directory {
-            root_dir: root_dir.to_path_buf(),
-        },
+        ProjectKind::Directory,
         target,
         pkg_name,
         root_dir.join("target"),
@@ -354,7 +337,7 @@ fn load_manifest_project(
     })?;
 
     // 1. Resolve `[rust.<pkg>]` bindings declared on the root manifest.
-    let mut external_fingerprints = collect_rust_deps(
+    collect_rust_deps(
         manifest_dir,
         &manifest,
         (target, &cargo),
@@ -380,15 +363,10 @@ fn load_manifest_project(
         &mut package_input.modules,
         &mut rust_deps,
         &mut package_input.external_modules,
-        &mut external_fingerprints,
     )?;
 
     Ok(LoadedProject {
-        kind: ProjectKind::ManifestPackage {
-            manifest_dir: manifest_dir.to_path_buf(),
-            manifest_path: manifest_path.to_path_buf(),
-            source_root,
-        },
+        kind: ProjectKind::ManifestPackage,
         target,
         default_binary_name: manifest.package.name.clone(),
         default_output_dir: manifest_dir.join("target"),
@@ -396,7 +374,6 @@ fn load_manifest_project(
         package_input,
         finch_deps,
         rust_deps,
-        external_fingerprints,
     })
 }
 
@@ -435,7 +412,6 @@ fn resolve_finch_dependencies(
     modules_out: &mut Vec<ModuleInput>,
     rust_deps: &mut Vec<ResolvedRustDep>,
     external_modules: &mut Vec<ExternalModuleSummary>,
-    external_fingerprints: &mut BTreeMap<String, u64>,
 ) -> Result<(), ProjectError> {
     for (dep_name, dep_spec) in &manifest.dependencies {
         let rel_path = match dep_spec {
@@ -506,22 +482,17 @@ fn resolve_finch_dependencies(
         }
 
         let mut dep_rust_externals = Vec::new();
-        let mut dep_rust_fingerprints = BTreeMap::new();
-        let mut sub_finch_deps = Vec::new();
 
         // Resolve transitive dependencies first so `finch_deps_out` is bottom-up topological.
         if let Some(dm) = &dep_manifest {
-            dep_rust_fingerprints =
+            let dep_rust_fingerprints =
                 collect_rust_deps(&dep_dir, dm, (target, cargo), rust_deps, external_modules)?;
-            // The program links each wrapper once, but a cached summary of this
-            // package depends on its own bindings only.
+            // The program links each wrapper once. These are this package's own.
             let own = external_modules.iter().filter(|m| {
                 let key = format!("rust:{}", m.package_name);
                 m.is_rust_binding && dep_rust_fingerprints.contains_key(&key)
             });
             dep_rust_externals.extend(own.cloned());
-            external_fingerprints.extend(dep_rust_fingerprints.clone());
-            sub_finch_deps = dm.dependencies.keys().cloned().collect();
             resolve_finch_dependencies(
                 &dep_dir,
                 dm,
@@ -532,24 +503,18 @@ fn resolve_finch_dependencies(
                 modules_out,
                 rust_deps,
                 external_modules,
-                external_fingerprints,
             )?;
         }
 
-        let mut dep_modules = Vec::with_capacity(dep_input.modules.len());
         for mut m in dep_input.modules {
             m.package_name = Some(dep_pkg_name.clone());
-            dep_modules.push(m.clone());
             modules_out.push(m);
         }
 
         finch_deps_out.push(ResolvedFinchDep {
             package_name: dep_pkg_name,
             import_name: dep_name.clone(),
-            modules: dep_modules,
-            finch_deps: sub_finch_deps,
             rust_externals: dep_rust_externals,
-            rust_fingerprints: dep_rust_fingerprints,
         });
 
         stack.pop();
