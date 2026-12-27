@@ -95,6 +95,15 @@ impl WrapperParams {
             .join(", ")
     }
 
+    /// Whether `call` passes exactly these parameters and takes this result.
+    pub(crate) fn passes(&self, result: Option<&CType>, call: &RustFunctionAbi) -> bool {
+        self.0
+            .iter()
+            .map(|(_, ty)| ty.slot)
+            .eq(call.params.iter().copied())
+            && result.map(|ty| ty.slot) == call.result
+    }
+
     /// What codegen passes for these parameters. Argument positions of the
     /// consumed and exclusive handles include the receiver.
     pub(crate) fn signature(

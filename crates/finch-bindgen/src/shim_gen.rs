@@ -584,6 +584,12 @@ impl Wrapper {
         let mut prelude_stmts: Vec<String> = Vec::new();
         let mut call_args: Vec<String> = Vec::new();
 
+        // Export validation refuses these types. A function that reaches
+        // this point with one has no wrapper, and so no call contract.
+        let unsupported = |message: String| BindgenError::InvalidContract {
+            package: package_name.to_string(),
+            message: format!("no wrapper for `{}`: {message}", func.rust_path),
+        };
         let require_owner = || {
             func.owner_type
                 .as_deref()
@@ -621,11 +627,13 @@ impl Wrapper {
                 &mut c_params,
                 &mut prelude_stmts,
                 &mut call_args,
-            );
+            )
+            .map_err(unsupported)?;
         }
 
         // 3. Return out-parameters and C return type.
-        let (ret, ret_body) = emit_return_marshaling(&func.return_type, &mut c_params);
+        let (ret, ret_body) =
+            emit_return_marshaling(&func.return_type, &mut c_params).map_err(unsupported)?;
 
         // 4. Construct target Rust call expression.
         let call_expr = match (&func.owner_type, func.receiver) {
@@ -678,12 +686,7 @@ fn emit_function_shim(
     let func = &mapped_fn.rust;
     let wrapper = Wrapper::of(package_name, func)?;
     // A summary of another package's function would send codegen other slots.
-    let contract = wrapper.signature(
-        summary.execution_mode,
-        summary.receiver_ownership,
-        &summary.params,
-    );
-    if contract != summary.call {
+    if !wrapper.params.passes(wrapper.ret.as_ref(), &summary.call) {
         return Err(BindgenError::InvalidContract {
             package: package_name.to_owned(),
             message: format!(
@@ -828,11 +831,11 @@ fn emit_param_marshaling(
     c_params: &mut WrapperParams,
     prelude_stmts: &mut Vec<String>,
     call_args: &mut Vec<String>,
-) {
+) -> Result<(), String> {
     if let Some(scalar) = CType::scalar(ty) {
         c_params.push(cname, scalar);
         call_args.push(cname.to_string());
-        return;
+        return Ok(());
     }
     match ty {
         RustType::StrRef | RustType::StringOwned | RustType::ByteSliceRef | RustType::VecU8 => {
@@ -885,7 +888,7 @@ fn emit_param_marshaling(
                 c_params,
                 &mut inner_prelude,
                 &mut inner_args,
-            );
+            )?;
             let inner_arg = inner_args.pop().unwrap_or_else(|| inner_name.clone());
             prelude_stmts.push(format!("let {cname} = if {cname}_has == 0 {{"));
             prelude_stmts.push("    ::core::option::Option::None".to_string());
@@ -897,23 +900,21 @@ fn emit_param_marshaling(
             prelude_stmts.push("};".to_string());
             call_args.push(cname.to_string());
         }
-        _ => {
-            // Unreachable after `inventory::resolve_exports` validation.
-            c_params.push(cname, CType::handle(false));
-            call_args.push(cname.to_string());
-        }
+        _ => return Err(format!("a parameter of type `{ty}` cannot be passed")),
     }
+    Ok(())
 }
 
-fn leaf_c_type(ty: &RustType) -> Option<String> {
+/// The C type of a value written through an out-pointer. `()` has none.
+fn leaf_c_type(ty: &RustType) -> Result<Option<String>, String> {
     match ty {
-        RustType::Unit => None,
-        scalar if scalar.is_scalar() => Some(ty.to_string()),
+        RustType::Unit => Ok(None),
+        scalar if scalar.is_scalar() => Ok(Some(ty.to_string())),
         RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => {
-            Some("FinchOwnedBuf".to_string())
+            Ok(Some("FinchOwnedBuf".to_string()))
         }
-        RustType::Opaque(_) => Some("*mut u8".to_string()),
-        _ => Some("*mut u8".to_string()),
+        RustType::Opaque(_) => Ok(Some("*mut u8".to_string())),
+        _ => Err(format!("a result of type `{ty}` cannot be written out")),
     }
 }
 
@@ -960,23 +961,24 @@ fn emit_optional_write(out_ptr: &str, ty: &RustType, value: &str) -> Vec<String>
 }
 
 /// The out-parameter for a leaf value: a pointer to its C type. `()` has none.
-fn push_out(c_params: &mut WrapperParams, name: &str, ty: &RustType) {
-    if let Some(c_ty) = leaf_c_type(ty) {
+fn push_out(c_params: &mut WrapperParams, name: &str, ty: &RustType) -> Result<(), String> {
+    if let Some(c_ty) = leaf_c_type(ty)? {
         c_params.push(name, CType::pointer(format!("*mut {c_ty}")));
     }
+    Ok(())
 }
 
 fn emit_return_marshaling(
     ret_ty: &RustType,
     c_params: &mut WrapperParams,
-) -> (Option<CType>, Vec<String>) {
+) -> Result<(Option<CType>, Vec<String>), String> {
     if let Some(scalar) = CType::scalar(ret_ty) {
-        return (Some(scalar), vec!["__finch_res".to_string()]);
+        return Ok((Some(scalar), vec!["__finch_res".to_string()]));
     }
-    match ret_ty {
+    Ok(match ret_ty {
         RustType::Unit => (None, vec!["__finch_res".to_string()]),
         RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => {
-            push_out(c_params, "out_ret", ret_ty);
+            push_out(c_params, "out_ret", ret_ty)?;
             (None, emit_out_write("out_ret", ret_ty, "__finch_res"))
         }
         RustType::Opaque(_) => (
@@ -984,7 +986,7 @@ fn emit_return_marshaling(
             vec![marshal_leaf_expr(ret_ty, "__finch_res")],
         ),
         RustType::Option(inner) => {
-            push_out(c_params, "out_some", inner);
+            push_out(c_params, "out_some", inner)?;
             (
                 Some(CType::flag()),
                 emit_optional_write("out_some", inner, "__finch_res"),
@@ -995,7 +997,7 @@ fn emit_return_marshaling(
             // has a presence slot before its payload.
             let (binding, ok_body) = if let RustType::Option(ok_inner) = ok.as_ref() {
                 c_params.push("out_ok_has", CType::pointer("*mut u8"));
-                push_out(c_params, "out_ok", ok_inner);
+                push_out(c_params, "out_ok", ok_inner)?;
                 let mut body = vec![
                     "if out_ok_has.is_null() { ::std::process::abort(); }".to_string(),
                     "let has = {".into(),
@@ -1009,10 +1011,10 @@ fn emit_return_marshaling(
                 body.push("unsafe { __finch_output::write(out_ok_has, has) };".into());
                 ("opt_v", body)
             } else {
-                push_out(c_params, "out_ok", ok);
+                push_out(c_params, "out_ok", ok)?;
                 ("v", emit_out_write("out_ok", ok, "v"))
             };
-            push_out(c_params, "out_err", err);
+            push_out(c_params, "out_err", err)?;
             let mut body = vec!["match __finch_res {".to_string()];
             for (arm, lines, tag) in [
                 (format!("Ok({binding})"), ok_body, "0u8"),
@@ -1030,8 +1032,8 @@ fn emit_return_marshaling(
             body.push("}".to_string());
             (Some(CType::flag()), body)
         }
-        _ => (None, vec!["let _ = __finch_res;".to_string()]),
-    }
+        _ => return Err(format!("a result of type `{ret_ty}` cannot be returned")),
+    })
 }
 
 fn param_uses_bytes_or_str(ty: &RustType) -> bool {
@@ -1125,6 +1127,50 @@ send_types = ["Handle"]
             mismatch,
             Err(crate::BindgenError::InvalidContract { .. })
         ));
+
+        // A type that export validation refuses has no wrapper and so no
+        // contract: neither a guessed pointer nor a dropped result.
+        let first_word = mapped
+            .functions
+            .iter()
+            .find(|f| f.rust.rust_path == "first_word")
+            .unwrap();
+        for (param, ret) in [
+            (Some(RustType::Unit), None),
+            (Some(RustType::Unsupported("impl Fn()".into())), None),
+            (Some(RustType::Option(Box::new(RustType::SelfRef))), None),
+            (None, Some(RustType::SelfVal)),
+            (None, Some(RustType::OpaqueRef("Handle".into()))),
+            (
+                None,
+                Some(RustType::Option(Box::new(RustType::Option(Box::new(
+                    RustType::I64,
+                ))))),
+            ),
+            (
+                None,
+                Some(RustType::Result {
+                    ok: Box::new(RustType::I64),
+                    err: Box::new(RustType::SelfRef),
+                }),
+            ),
+        ] {
+            let mut func = first_word.rust.clone();
+            if let Some(ty) = param {
+                func.params[0].ty = ty;
+            }
+            if let Some(ty) = ret {
+                func.return_type = ty;
+            }
+            let refused = Wrapper::of("demo", &func).map(|_| ());
+            assert!(
+                matches!(&refused, Err(crate::BindgenError::InvalidContract { message, .. })
+                    if message.starts_with("no wrapper for `first_word`: ")),
+                "{:?} -> {:?}: {refused:?}",
+                func.params[0].ty,
+                func.return_type
+            );
+        }
 
         let generated = generate_shim_crate(
             &m.rust["demo"],
