@@ -836,9 +836,12 @@ fn native_loop_array_sum_and_diamond_cfg() {
     assert_eq!(stdout, "42\n");
 }
 
-/// A table of the runtime is made when a call first passes it. Nothing in
-/// this module holds a `[UInt8]` or an `[Int]` before a push asks for the
-/// table of its element, and both functions ask for the same two tables.
+/// A table of the runtime is made when a call first passes it. The pushes ask
+/// for the table of `UInt8` and of `Int`, and a second function that pushes
+/// bytes gets the table of the first. A type that is only named gets none:
+/// `finch_main` declares a `[Bool]`, a `Set<Float64>` and a
+/// `Dict<Float64, Int>` that no runtime call receives. A `Float64` key has no
+/// hash or equality function here, so a table for either would be an error.
 #[test]
 fn native_tables_are_made_for_the_calls_that_pass_them() {
     let rt_dir = TempDir::new().unwrap();
@@ -935,6 +938,14 @@ fn native_tables_are_made_for_the_calls_that_pass_them() {
     let id = m.next_func_id();
     let mut b = MirBuilder::new_function(id, "finch_main", vec![], MirType::Void, Span::DUMMY);
     b.func_mut().is_cancellable = false;
+    let float_keys = MirType::dict(MirType::Float64, MirType::i64());
+    for (name, named_only) in [
+        ("flags", MirType::array(MirType::Bool)),
+        ("floats", MirType::set(MirType::Float64)),
+        ("by_float", float_keys),
+    ] {
+        b.new_local(named_only, false, Some(name.into()), Span::DUMMY);
+    }
     for callee in [bytes, words, again] {
         let next = b.new_block();
         b.call(
@@ -967,17 +978,21 @@ fn native_tables_are_made_for_the_calls_that_pass_them() {
     let options = CodegenOptions::host()
         .unwrap()
         .with_entry_mode(EntryMode::RuntimeMain);
-    // One table for each element type, numbered by the first request.
+    // One table for each element type that was pushed, numbered by the first
+    // request, and no table of any kind for the three types only named.
     use object::{Object, ObjectSymbol};
     let compiled = finch_codegen::compile_module(&m, &options).expect("native compilation");
     let file = object::File::parse(compiled.object_bytes.as_slice()).expect("object file");
     let mut tables: Vec<_> = file
         .symbols()
-        .filter_map(|symbol| symbol.name().ok()?.split_once("__finch_elem_ops_"))
-        .map(|(_, number)| number.to_owned())
+        .filter_map(|symbol| {
+            let name = symbol.name().ok()?;
+            let table = &name[name.find("__finch_")?..];
+            table.contains("_ops_").then(|| table.to_owned())
+        })
         .collect();
     tables.sort();
-    assert_eq!(tables, ["0", "1"]);
+    assert_eq!(tables, ["__finch_elem_ops_0", "__finch_elem_ops_1"]);
 
     let (code, stdout, stderr) = compile_link_and_run(&m, options, &mock_rt);
     assert_eq!(code, Some(0), "stderr: {stderr}");
