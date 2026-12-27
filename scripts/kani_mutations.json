@@ -5136,7 +5136,7 @@
   },
   {
     "id": "test-run-forgets-the-first-signal",
-    "path": "crates/finchc/src/testing/live.rs",
+    "path": "crates/finchc/src/live.rs",
     "before": "received.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed)",
     "after": "received.swap(signal, Ordering::Relaxed)",
     "harness": "kani_proofs::proof_a_signal_is_noted_once",

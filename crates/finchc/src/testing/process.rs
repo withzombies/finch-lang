@@ -11,8 +11,8 @@ use finch_abi::symbols::{TEST_CASE_INDEX_ENV, TEST_CASE_PROGRESS_ENV};
 use finch_abi::test_case::limit_text;
 use finch_syntax::ast::TestOptions;
 
-use super::live;
 use super::outcome::Outcome;
+use crate::live;
 
 #[derive(PartialEq)]
 pub(super) struct Finished {
@@ -91,8 +91,8 @@ impl CaseFiles {
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .stderr(output);
-        let files = [self.output.clone(), self.log.clone()];
-        let ended = live::run(folder, files, &mut command, limit + GRACE)?;
+        let files = vec![self.output.clone(), self.log.clone()];
+        let ended = live::run(folder, files, &mut command, Some(limit + GRACE))?;
         let late = ended.was_late.then(|| {
             format!(
                 "the test did not end within {} seconds after its limit of {}, so its process was stopped",

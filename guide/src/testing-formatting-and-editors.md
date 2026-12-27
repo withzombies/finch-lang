@@ -920,6 +920,9 @@ Prefix a setup line with `# ` to compile it without displaying it in the
 book. Finch directives such as `#if` and `#expect` remain visible.
 
 `mdbook build` and `mdbook serve` check the examples and report warnings.
+With `--run`, each example runs as a program of its own. When it ends, or when
+you stop the run with Ctrl-C, its processes and temporary files are gone.
+
 Warnings are advisory by default. Use `--deny-warnings` with `finch doctest`
 or `finchc doctest` to treat them as failures. Add `--extended` to check
 the same optional rules as `finch lint --extended`. Either flag works

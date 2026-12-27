@@ -5,7 +5,8 @@
 mod fingerprint;
 
 use core::fmt;
-use finchc::driver::{ScopedDir, unique_name};
+use finchc::driver::unique_name;
+use finchc::live::ScopedDir;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,9 +15,7 @@ use std::process::Command;
 use finch_abi::{ABI_VERSION, SupportedTarget};
 use finch_bindgen::rust_lock::{RUST_LOCK_FILE_NAME, lock_wrappers};
 use finch_bindgen::{BindgenError, CargoPolicy, RustImport, build_generated_wrapper_staticlib};
-use finch_codegen::{
-    CodegenError, LinkError, LinkOptions, LinkedExecutable, link_objects, packed_symbols,
-};
+use finch_codegen::{CodegenError, LinkError, LinkOptions, LinkedExecutable, packed_symbols};
 use finch_diagnostics::ColorMode;
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, PackageInput, PackedModule,
@@ -645,7 +644,7 @@ impl<'a> BuildSession<'a> {
             }
         };
         let linked: LinkedExecutable =
-            link_objects(&packed::objects(&object, &link.packed), &link.options)?;
+            finchc::driver::link(&packed::objects(&object, &link.packed), &link.options)?;
 
         fs::create_dir_all(&deps_dir)
             .map_err(DriverError::io("create deps directory", &deps_dir))?;
@@ -974,10 +973,7 @@ pub fn archive_object_to_staticlib(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .map_err(DriverError::io("create archive parent directory", parent))?;
-
-    let tmp_dir = ScopedDir::create_in(parent, ".finch-ar", "create temporary archive directory")?;
+    let tmp_dir = ScopedDir::create_in(parent, ".finch-ar-")?;
 
     let obj_path = tmp_dir.path().join(format!("{pkg_name}.o"));
     fs::write(&obj_path, object_bytes)

@@ -1,5 +1,6 @@
 //! Each test case has a process of its own: its limit, its folder, its turn
-//! and its end, also when somebody stops the run.
+//! and its end, also when somebody stops the run. The other commands leave no
+//! files either when they are stopped.
 
 #![allow(clippy::unwrap_used)]
 
@@ -7,6 +8,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -35,11 +37,17 @@ impl Project {
     }
 
     fn command(&self, options: &[&str]) -> Command {
+        let mut command = self.finchc(&["test", "a_tests.finch", "--no-cache"]);
+        command.args(options);
+        command
+    }
+
+    fn finchc(&self, arguments: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
         command
-            .args(["test", "a_tests.finch", "--no-cache", "--runtime-lib"])
+            .args(arguments)
+            .arg("--runtime-lib")
             .arg(common::runtime_lib())
-            .args(options)
             .current_dir(self.path())
             .env("TMPDIR", self.path().join("tmp"))
             .env("SHARED", self.path().join("shared"));
@@ -276,6 +284,84 @@ fn a_signal_to_the_runner_ends_every_process_and_folder() {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+}
+
+/// Run `command` until the program or linker under it writes its number into
+/// `shared/id`, then end it with `signal`. Returns that number.
+fn stop(project: &Project, command: &mut Command, signal: Signal) -> Pid {
+    let mut child = command
+        .process_group(0)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    let id = loop {
+        if let Some(id) = project.shared("id").and_then(|id| id.trim().parse().ok()) {
+            break id;
+        }
+        assert!(child.try_wait().unwrap().is_none(), "it ended too early");
+        assert!(started.elapsed() < Duration::from_secs(120));
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    kill(Pid::from_raw(child.id().try_into().unwrap()), signal).unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.signal(), Some(signal as i32), "{status}");
+    project.assert_clean();
+    Pid::from_raw(id)
+}
+
+const SLEEPER: &str = r#"import process
+func main() { _ = process.shell("echo $PPID > $SHARED/part; mv $SHARED/part $SHARED/id; exec sleep 100") }
+"#;
+
+#[test]
+fn a_doctest_that_is_stopped_leaves_no_program() {
+    for signal in [Signal::SIGINT, Signal::SIGTERM] {
+        let project = Project::new("");
+        let chapter = format!("```finch\n{SLEEPER}```\n\n```finch\nfunc main() {{}}\n```\n");
+        fs::write(project.path().join("chapter.md"), chapter).unwrap();
+        let mut doctest = project.finchc(&["doctest", "chapter.md", "--run"]);
+        let program = stop(&project, &mut doctest, signal);
+        let started = Instant::now();
+        while kill(program, None).is_ok() {
+            assert!(started.elapsed() < Duration::from_secs(20), "it still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn a_program_or_build_that_is_stopped_leaves_no_file() {
+    for signal in [Signal::SIGINT, Signal::SIGTERM] {
+        let project = Project::new("");
+        fs::write(project.path().join("a.finch"), SLEEPER).unwrap();
+        let mut run = project.finchc(&["run", "a.finch", "--no-cache"]);
+        // As before, the signal ends only `finchc`. A terminal reaches both.
+        let program = stop(&project, &mut run, signal);
+        kill(program, Signal::SIGKILL).unwrap();
+
+        let project = Project::new("");
+        fs::write(project.path().join("a.finch"), SLEEPER).unwrap();
+        fs::write(project.path().join("bird"), "the program of before").unwrap();
+        let linker = project.path().join("cc");
+        let script =
+            "#!/bin/sh\necho $$ > $SHARED/part; mv $SHARED/part $SHARED/id; exec sleep 100\n";
+        fs::write(&linker, script).unwrap();
+        fs::set_permissions(&linker, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut build = project.finchc(&["build", "a.finch", "-o", "bird", "--no-cache"]);
+        let linker = stop(&project, build.env("CC", &linker), signal);
+        kill(linker, Signal::SIGKILL).unwrap();
+        let mut left: Vec<_> = fs::read_dir(project.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let expected = ["a.finch", "a_tests.finch", "bird", "cc", "shared", "tmp"];
+        assert_eq!(left, expected);
+        let program = fs::read_to_string(project.path().join("bird")).unwrap();
+        assert_eq!(program, "the program of before");
     }
 }
 

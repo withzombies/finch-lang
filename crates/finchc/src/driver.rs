@@ -11,11 +11,10 @@
 //!    optimize: release, test_mode }`).
 //! 6. `finch_codegen::compile_verified` -> native Mach-O / ELF object.
 //! 7. `runtime_locator` + `finch-bindgen::build_generated_wrapper_staticlib` ->
-//!    `finch_codegen::link_executable`.
+//!    `finch_codegen::link_objects`.
 
 use core::fmt::{self, Write as _};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use finch_abi::SupportedTarget;
 use finch_bindgen::{BindgenError, build_generated_wrapper_staticlib};
 use finch_codegen::{
-    CodegenError, LinkError, LinkOptions, LinkedExecutable, compile_verified, link_executable,
+    CodegenError, LinkError, LinkOptions, LinkedExecutable, compile_verified, link_objects,
 };
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
 use finch_lint::{LintConfig, analyze_modules, fixes::FixPlan};
@@ -43,6 +42,7 @@ use crate::cache::{
 use crate::cli::{
     BuildArgs, CheckArgs, CliError, DumpArgs, DumpMirArgs, LintArgs, RunArgs, TestArgs,
 };
+use crate::live::ScopedDir;
 use crate::project::{LoadedProject, ProjectError, ProjectKind, load_project, load_project_for};
 use crate::runtime_locator::{RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
 use crate::scaffold::ScaffoldError;
@@ -450,7 +450,7 @@ fn build_filtered(
         link_opts = link_opts.with_keep_object(obj_path);
     }
 
-    let linked = link_executable(&compiled_obj, &link_opts)?;
+    let linked = link(&[&compiled_obj.object_bytes], &link_opts)?;
 
     Ok(BuildOutcome {
         hash_seed: compiled_obj.hash_seed,
@@ -485,11 +485,7 @@ fn run_with<T>(
     args: &RunArgs,
     execute: impl FnOnce(&mut Command) -> std::io::Result<T>,
 ) -> Result<T, DriverError> {
-    let tmp = ScopedDir::create_in(
-        &std::env::temp_dir(),
-        "finchc-run",
-        "create temporary run directory",
-    )?;
+    let tmp = ScopedDir::create()?;
     let build_args = BuildArgs {
         path: args.path.clone(),
         output: Some(tmp.path().join("finch_app")),
@@ -506,9 +502,9 @@ fn run_with<T>(
 
 /// Builds and runs `@Test` suites (`finchc test`).
 pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
-    use crate::testing::{Tally, TestFolder, run_cases};
+    use crate::testing::{Tally, run_cases};
 
-    let folder = TestFolder::create()?;
+    let folder = ScopedDir::create()?;
     let build_args = BuildArgs {
         path: args.path.clone(),
         output: Some(folder.path().join("tests")),
@@ -543,32 +539,13 @@ pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
     Ok(i32::from(!tally.is_ok(args.run.deny_skips)))
 }
 
-/// A new directory that is deleted with its contents when dropped.
-pub struct ScopedDir {
-    path: PathBuf,
-}
-
-impl ScopedDir {
-    /// Create a directory in `parent` whose name no other build uses.
-    pub fn create_in(
-        parent: &Path,
-        prefix: &str,
-        action: &'static str,
-    ) -> Result<Self, DriverError> {
-        let path = parent.join(unique_name(prefix));
-        fs::create_dir_all(&path).map_err(DriverError::io(action, &path))?;
-        Ok(Self { path })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for ScopedDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
+/// Link `objects` in a folder beside the output, so that a build which fails or
+/// is stopped leaves the output as it was and no other file.
+pub fn link(objects: &[&[u8]], options: &LinkOptions) -> Result<LinkedExecutable, DriverError> {
+    let parent = options.output_path.parent();
+    let parent = parent.filter(|parent| !parent.as_os_str().is_empty());
+    let work = ScopedDir::create_in(parent.unwrap_or(Path::new(".")), ".finch-link-")?;
+    Ok(link_objects(objects, options, work.path())?)
 }
 
 /// `prefix` followed by the process and a number that this process uses once.

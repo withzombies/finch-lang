@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use finch_abi::SupportedTarget;
-use tempfile::Builder as TempBuilder;
 
 use crate::error::LinkError;
 use crate::lower::CompiledObject;
@@ -118,22 +117,25 @@ pub struct LinkedExecutable {
     pub driver: String,
 }
 
-/// Links one compiled [`CompiledObject`] into a standalone native executable.
+/// Links one compiled [`CompiledObject`] as [`link_objects`] does.
 pub fn link_executable(
     object: &CompiledObject,
     options: &LinkOptions,
+    work: &Path,
 ) -> Result<LinkedExecutable, LinkError> {
-    link_objects(&[object.object_bytes.as_slice()], options)
+    link_objects(&[object.object_bytes.as_slice()], options, work)
 }
 
 /// Links one or more raw `.o` object byte buffers into a standalone native executable.
 ///
-/// The executable is first written to a temporary file in the destination directory
-/// and atomically renamed into [`LinkOptions::output_path`] only after the linker
-/// exits with status `0`.
+/// `work` is an empty directory on the file system of [`LinkOptions::output_path`].
+/// It takes the object files and the new executable, which is atomically renamed
+/// into its place only after the linker exits with status `0`. The caller removes
+/// `work`, also when linking fails or a signal ends the program.
 pub fn link_objects(
     objects: &[&[u8]],
     options: &LinkOptions,
+    work: &Path,
 ) -> Result<LinkedExecutable, LinkError> {
     if objects.is_empty() {
         return Err(LinkError::NoObjects);
@@ -155,18 +157,16 @@ pub fn link_objects(
     }
 
     // 2. Materialize object bytes into temporary `.o` files (and optional `keep_object`).
-    let work_dir = TempBuilder::new()
-        .prefix("finch-link-")
-        .tempdir()
-        .map_err(|source| LinkError::Io {
-            action: "create temporary link directory",
-            path: std::env::temp_dir(),
-            source,
-        })?;
+    // ld on macOS records resolved paths and drops this prefix from them.
+    let work = work.canonicalize().map_err(|source| LinkError::Io {
+        action: "find the directory for linking",
+        path: work.to_path_buf(),
+        source,
+    })?;
 
     let mut obj_paths = Vec::with_capacity(objects.len());
     for (idx, bytes) in objects.iter().enumerate() {
-        let obj_path = work_dir.path().join(format!("unit_{idx}.o"));
+        let obj_path = work.join(format!("unit_{idx}.o"));
         fs::write(&obj_path, bytes).map_err(|source| LinkError::Io {
             action: "write object file",
             path: obj_path.clone(),
@@ -191,44 +191,16 @@ pub fn link_objects(
             source,
         })?;
         // Darwin records this exact path in the executable's OSO map.
-        // Linking the temporary copy would break LLDB when work_dir drops.
+        // Linking the temporary copy would break LLDB when `work` is gone.
         obj_paths[0] = keep_path.clone();
         Some(keep_path.clone())
     } else {
         None
     };
 
-    // 3. Prepare atomic staged executable path in the destination directory without
-    //    opening a writable FD in this process (avoids Linux `ETXTBSY` races when a
-    //    sibling thread concurrently forks/execs while a `NamedTempFile` FD is open).
-    let dest_parent = options
-        .output_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(dest_parent).map_err(|source| LinkError::Io {
-        action: "create output directory",
-        path: dest_parent.to_path_buf(),
-        source,
-    })?;
-
-    static STAGED_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    struct StagedFileGuard {
-        path: PathBuf,
-        installed: bool,
-    }
-    impl Drop for StagedFileGuard {
-        fn drop(&mut self) {
-            if !self.installed {
-                let _ = fs::remove_file(&self.path);
-            }
-        }
-    }
-    let seq = STAGED_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut staged = StagedFileGuard {
-        path: dest_parent.join(format!(".finch-out-{}-{seq}.tmp", std::process::id())),
-        installed: false,
-    };
+    // 3. The linker opens the staged executable. This process never has it open
+    //    for writing, which avoids `ETXTBSY` on Linux when another thread forks.
+    let staged = work.join("executable");
 
     // 4. Construct and invoke the target C compiler driver.
     let driver = options.resolved_driver();
@@ -280,7 +252,7 @@ pub fn link_objects(
         SupportedTarget::MacOsArm64 => "-Wl,-dead_strip",
         SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX64 => "-Wl,--gc-sections",
     });
-    cmd.arg("-o").arg(&staged.path);
+    cmd.arg("-o").arg(&staged);
     if options.target == SupportedTarget::MacOsArm64 {
         // Two builds of one program should be the same file, as on Linux. Darwin
         // stores the name of the output, and the path and age of each object.
@@ -291,7 +263,7 @@ pub fn link_objects(
         }
         // LLDB finds an object that we keep by its path and age.
         if kept_object_path.is_none() {
-            let mut folder = work_dir.path().as_os_str().to_owned();
+            let mut folder = work.as_os_str().to_owned();
             folder.push("/");
             for argument in ["-oso_prefix".as_ref(), folder.as_os_str()] {
                 cmd.arg("-Xlinker").arg(argument);
@@ -306,7 +278,6 @@ pub fn link_objects(
     })?;
 
     if !output.status.success() {
-        // The guard removes partial output and preserves the installed binary.
         return Err(LinkError::LinkerFailed {
             driver,
             status_code: output.status.code(),
@@ -316,13 +287,11 @@ pub fn link_objects(
     }
 
     // 5. Atomically install the linked executable into `options.output_path`.
-    fs::rename(&staged.path, &options.output_path).map_err(|source| LinkError::Io {
+    fs::rename(&staged, &options.output_path).map_err(|source| LinkError::Io {
         action: "install linked executable",
         path: options.output_path.clone(),
         source,
     })?;
-    // Disarm file removal while still dropping the path allocation on every link.
-    staged.installed = true;
 
     Ok(LinkedExecutable {
         output_path: options.output_path.clone(),

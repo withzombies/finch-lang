@@ -2,7 +2,6 @@
 //! so it can never see what another one left behind, and it can crash alone.
 //! A program is linked once for all of its cases.
 
-pub(crate) mod live;
 mod outcome;
 mod process;
 mod queue;
@@ -17,10 +16,10 @@ use std::time::Duration;
 
 use finch_sema::hir::HirTestCase;
 
-pub use live::TestFolder;
 pub use outcome::Outcome;
 pub use report::Tally;
 
+use crate::live::{self, ScopedDir};
 use process::Finished;
 use queue::Queue;
 
@@ -49,7 +48,7 @@ pub struct CaseReport<'a> {
 /// have ended. The report is the same for any number of jobs.
 pub fn run_cases(
     program: &Path,
-    folder: &TestFolder,
+    folder: &ScopedDir,
     cases: &[HirTestCase],
     options: &RunOptions,
     report: impl FnMut(CaseReport<'_>) -> io::Result<()>,

@@ -1,14 +1,14 @@
 //! Markdown file discovery, bounded parallel doctest compilation, and deterministic
 //! serial native execution.
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::Command as ProcessCommand;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::SupportedTarget;
 use finch_bindgen::validate_target;
-use finch_codegen::{LinkOptions, compile_verified, link_executable};
+use finch_codegen::{LinkOptions, compile_verified};
 use finch_diagnostics::{ColorMode, DiagnosticEmitter};
 use finch_lint::LintConfig;
 use finch_sema::{PackageInput, SemaConfig, check_package};
@@ -18,7 +18,8 @@ use super::lint;
 use super::prepare::prepare;
 use super::{DoctestBlock, DoctestFailure, DoctestMode, DoctestOptions, DoctestReport};
 use crate::backend::{LoweredProgram, Product};
-use crate::driver::{DriverError, unique_name};
+use crate::driver::{DriverError, link, unique_name};
+use crate::live::{self, ScopedDir};
 use crate::runtime_locator::{RuntimeSearchConfig, locate_runtime_lib};
 use crate::stdlib_docs::Reference;
 
@@ -95,14 +96,18 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
     let target = validate_target(opts.target.as_deref())?;
     let files = discover_markdown_files(opts.path.as_deref())?;
 
-    let runtime_lib = if opts.run {
-        Some(locate_runtime_lib(&RuntimeSearchConfig {
+    let programs = if opts.run {
+        let runtime = locate_runtime_lib(&RuntimeSearchConfig {
             target: Some(target),
             explicit_path: opts.runtime_lib.clone(),
             release: opts.release,
             allow_cargo_build: true,
             ..Default::default()
-        })?)
+        })?;
+        Some(Programs {
+            runtime,
+            folder: ScopedDir::create()?,
+        })
     } else {
         None
     };
@@ -128,7 +133,7 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
             }
         }
     }
-    report.check(blocks, target, opts, runtime_lib.as_deref(), color)?;
+    report.check(blocks, target, opts, programs.as_ref(), color)?;
     Ok(report)
 }
 
@@ -141,7 +146,7 @@ impl DoctestReport {
         mut blocks: Vec<DoctestBlock>,
         target: SupportedTarget,
         opts: &DoctestOptions,
-        runtime: Option<&Path>,
+        programs: Option<&Programs>,
         color: ColorMode,
     ) -> Result<(), DriverError> {
         let total = blocks.len();
@@ -168,7 +173,7 @@ impl DoctestReport {
                     block,
                     &config,
                     opts.release,
-                    runtime,
+                    programs,
                     color,
                     &mut warnings,
                 );
@@ -206,7 +211,7 @@ impl DoctestReport {
             self.warnings.extend(warnings);
             let error = match outcome {
                 Err(reason) => Some(reason),
-                Ok(Some(binary)) => execute_doctest_binary(&binary).err(),
+                Ok(Some(program)) => program.run().err(),
                 Ok(None) => None,
             };
             if let Some(reason) = error
@@ -227,25 +232,14 @@ impl DoctestReport {
     }
 }
 
-struct TempDoctestBinary {
-    path: PathBuf,
-    hash_seed: Option<u64>,
-}
-
-impl Drop for TempDoctestBinary {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-fn check_single_doctest(
+fn check_single_doctest<'a>(
     block: &DoctestBlock,
     config: &LintConfig,
     release: bool,
-    runtime_lib: Option<&Path>,
+    programs: Option<&'a Programs>,
     color: ColorMode,
     warnings: &mut Vec<String>,
-) -> Result<Option<TempDoctestBinary>, String> {
+) -> Result<Option<DoctestProgram<'a>>, String> {
     let target = config.target;
     let mut projection = lint::Projection::default();
     let prepared = prepare(&block.raw_source, &mut projection);
@@ -291,46 +285,76 @@ fn check_single_doctest(
     }
     if block.mode == DoctestMode::Check
         && (prepared.has_main || prepared.has_test)
-        && let Some(rt_lib) = runtime_lib
+        && let Some(programs) = programs
     {
-        return compile_doctest_binary(program.into_test(), rt_lib).map(Some);
+        return programs.compile(program.into_test()).map(Some);
     }
     Ok(None)
 }
 
-fn compile_doctest_binary(
-    program: LoweredProgram,
-    runtime_lib: &Path,
-) -> Result<TempDoctestBinary, String> {
-    let target = program.options.target;
-    let compiled = compile_verified(&program.mir, &program.options)
-        .map_err(|err| format!("codegen failed for doctest: {err}"))?;
-
-    let bin_path = std::env::temp_dir().join(unique_name("finch_doctest"));
-
-    let link_opts = LinkOptions::new(target, bin_path).with_runtime_lib(runtime_lib.to_path_buf());
-    let linked = link_executable(&compiled, &link_opts)
-        .map_err(|err| format!("linking failed for doctest: {err}"))?;
-
-    Ok(TempDoctestBinary {
-        path: linked.output_path,
-        hash_seed: compiled.hash_seed,
-    })
+/// What it takes to link and run examples.
+pub(super) struct Programs {
+    runtime: PathBuf,
+    /// For the programs and their output. Nothing in it outlives this run.
+    folder: ScopedDir,
 }
 
-fn execute_doctest_binary(binary: &TempDoctestBinary) -> Result<(), String> {
-    let output = ProcessCommand::new(&binary.path)
-        .output()
-        .map_err(|err| format!("failed to execute doctest binary: {err}"))?;
-    if !output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let note = crate::hash_seed::how_to_repeat(binary.hash_seed).unwrap_or_default();
-        return Err(format!(
-            "doctest exited with non-zero status ({})\nstdout:\n{stdout}\nstderr:\n{stderr}\n{note}",
-            output.status
-        ));
-    }
+struct DoctestProgram<'a> {
+    path: PathBuf,
+    hash_seed: Option<u64>,
+    folder: &'a ScopedDir,
+}
 
-    Ok(())
+impl Programs {
+    fn compile(&self, program: LoweredProgram) -> Result<DoctestProgram<'_>, String> {
+        let compiled = compile_verified(&program.mir, &program.options)
+            .map_err(|err| format!("codegen failed for doctest: {err}"))?;
+        let path = self.folder.path().join(unique_name("doctest"));
+        let options =
+            LinkOptions::new(program.options.target, &path).with_runtime_lib(&self.runtime);
+        link(&[&compiled.object_bytes], &options)
+            .map_err(|err| format!("linking failed for doctest: {err}"))?;
+        Ok(DoctestProgram {
+            path,
+            hash_seed: compiled.hash_seed,
+            folder: &self.folder,
+        })
+    }
+}
+
+impl DoctestProgram<'_> {
+    fn run(&self) -> Result<(), String> {
+        // A process that the example leaves behind can hold a pipe open.
+        let streams = ["stdout", "stderr"].map(|name| self.path.with_extension(name));
+        let [stdout, stderr] = &streams;
+        let run = || {
+            let mut command = Command::new(&self.path);
+            command
+                .stdin(Stdio::null())
+                .stdout(File::create(stdout)?)
+                .stderr(File::create(stderr)?);
+            live::run(self.folder.path(), Vec::new(), &mut command, None)
+        };
+        let failed = |err| format!("failed to execute doctest binary: {err}");
+        let status = run().map_err(failed)?.status;
+        if status.success() {
+            return Ok(());
+        }
+        let [stdout, stderr] = streams.map(|file| fs::read(file).unwrap_or_default());
+        Err(format!(
+            "doctest exited with non-zero status ({status})\nstdout:\n{}\nstderr:\n{}\n{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr),
+            crate::hash_seed::how_to_repeat(self.hash_seed).unwrap_or_default(),
+        ))
+    }
+}
+
+impl Drop for DoctestProgram<'_> {
+    /// The programs of a whole book are large, so each goes when it is done.
+    fn drop(&mut self) {
+        for file in ["", "stdout", "stderr"] {
+            let _ = fs::remove_file(self.path.with_extension(file));
+        }
+    }
 }

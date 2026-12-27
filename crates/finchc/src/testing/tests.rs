@@ -11,7 +11,7 @@ use finch_syntax::ast::TestOptions;
 
 /// A program that sources `body` with `$case` set, then writes the records of
 /// a case that passed.
-fn program(folder: &TestFolder, body: &str) -> std::path::PathBuf {
+fn program(folder: &ScopedDir, body: &str) -> std::path::PathBuf {
     let path = folder.path().join("program");
     let script = format!(
         r#"#!/bin/sh
@@ -39,7 +39,7 @@ fn cases(options: &[TestOptions]) -> Vec<HirTestCase> {
 }
 
 fn run(body: &str, options: &[TestOptions], how: RunOptions) -> Vec<(String, Outcome, String)> {
-    let folder = TestFolder::create().unwrap();
+    let folder = ScopedDir::create().unwrap();
     let program = program(&folder, body);
     let mut reports = Vec::new();
     run_cases(&program, &folder, &cases(options), &how, |case| {
@@ -146,7 +146,7 @@ fn repeated_runs_make_one_report() {
         repeat: Some(5),
         ..jobs(1)
     };
-    let folder = TestFolder::create().unwrap();
+    let folder = ScopedDir::create().unwrap();
     let program = program(&folder, &body);
     let mut reports = Vec::new();
     run_cases(
@@ -168,7 +168,7 @@ fn repeated_runs_make_one_report() {
 
 #[test]
 fn a_program_that_cannot_start_fails_each_case() {
-    let folder = TestFolder::create().unwrap();
+    let folder = ScopedDir::create().unwrap();
     let missing = folder.path().join("missing");
     let mut failed = 0;
     run_cases(
@@ -191,7 +191,7 @@ fn a_program_that_cannot_start_fails_each_case() {
 #[test]
 fn a_report_that_cannot_be_written_ends_the_run() {
     let started = Instant::now();
-    let folder = TestFolder::create().unwrap();
+    let folder = ScopedDir::create().unwrap();
     let program = program(&folder, "[ $case = 1 ] || exec sleep 60");
     let refused = run_cases(
         &program,

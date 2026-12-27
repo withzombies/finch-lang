@@ -370,7 +370,7 @@ fn compile_link_and_run(
     let compiled = compile_module(module, &cg_opts).expect("compile_module failed");
     let bin_path = build_dir.path().join("prog");
     let link_opts = LinkOptions::new(cg_opts.target, &bin_path).with_runtime_lib(mock_rt_lib);
-    link_executable(&compiled, &link_opts).expect("link_executable failed");
+    link_executable(&compiled, &link_opts, build_dir.path()).expect("link_executable failed");
 
     // Copy binary to an isolated clean directory and execute without build dir context.
     let isolated_bin = exec_dir.path().join("prog");
@@ -496,6 +496,7 @@ fn native_milestone1_add_19_23_prints_42_both_entry_modes() {
         &LinkOptions::new(opts.target, &bin_path)
             .with_runtime_lib(&mock_rt)
             .with_keep_object(&obj_keep),
+        build_dir.path(),
     )
     .unwrap();
     assert_eq!(linked.kept_object_path.as_deref(), Some(obj_keep.as_path()));
@@ -1664,6 +1665,7 @@ fn linker_missing_runtime_library_and_undefined_symbol_diagnostics() {
     let err = link_executable(
         &compiled,
         &LinkOptions::new(SupportedTarget::host().unwrap(), &out_bin).with_runtime_lib(&missing_rt),
+        dir.path(),
     )
     .expect_err("missing runtime library must error");
     assert!(matches!(err, LinkError::MissingRuntimeLibrary { .. }));
@@ -1679,6 +1681,7 @@ fn linker_missing_runtime_library_and_undefined_symbol_diagnostics() {
     let err2 = link_executable(
         &compiled,
         &LinkOptions::new(SupportedTarget::host().unwrap(), &out_bin).with_runtime_lib(&mock_rt),
+        dir.path(),
     )
     .expect_err("undefined foreign symbol must fail linking");
     assert!(matches!(err2, LinkError::LinkerFailed { .. }));
@@ -1814,10 +1817,10 @@ void stats_pair(int64_t *out, int64_t total) {
         .with_runtime_lib(&mock_rt)
         .with_extra_lib(&ffi_a);
 
-    // A successful linker followed by a failed installation must remove
-    // the staged file and leave the original destination untouched.
+    // A successful linker followed by a failed installation must leave
+    // the original destination untouched.
     fs::create_dir_all(&bin).unwrap();
-    let error = link_executable(&compiled, &link).unwrap_err();
+    let error = link_executable(&compiled, &link, dir.path()).unwrap_err();
     assert!(matches!(
         error,
         LinkError::Io {
@@ -1829,7 +1832,7 @@ void stats_pair(int64_t *out, int64_t total) {
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
     fs::remove_dir(&bin).unwrap();
     fs::write(&bin, b"old executable").unwrap();
-    link_executable(&compiled, &link).unwrap();
+    link_executable(&compiled, &link, dir.path()).unwrap();
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
 
     let out = Command::new(&bin).output().unwrap();

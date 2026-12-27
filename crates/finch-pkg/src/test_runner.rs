@@ -5,14 +5,16 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use finch_codegen::{CompiledObject, link_objects, packed_symbols};
+use finch_codegen::{CompiledObject, packed_symbols};
 use finch_diagnostics::{DiagnosticBag, FileId};
 use finch_sema::hir::HirTestCase;
 use finch_sema::{ImportGraph, target_env_for};
 use finch_syntax::{ast::DeclKind, parse_with_target};
 use finchc::DriverError;
 use finchc::backend::Product;
-use finchc::testing::{RunOptions, Tally, TestFolder, run_cases};
+use finchc::driver::link;
+use finchc::live::ScopedDir;
+use finchc::testing::{RunOptions, Tally, run_cases};
 
 use crate::linker::{
     BuildConfig, BuildError, NativeLibraries, ResolvedRustBinding, assemble_binary_package_input,
@@ -80,7 +82,7 @@ pub fn run_workspace_tests(
         }));
     }
 
-    let folder = TestFolder::create()?;
+    let folder = ScopedDir::create()?;
     let mut session = TestSession {
         options,
         folder,
@@ -143,7 +145,7 @@ fn may_declare_tests(ws: &Workspace, bin: &BinTarget) -> Result<bool, BuildError
 struct TestSession<'a> {
     options: &'a TestRunOptions,
     /// For the files of every case.
-    folder: TestFolder,
+    folder: ScopedDir,
     ws: &'a Workspace,
     config: &'a BuildConfig,
     rust_cache: BTreeMap<String, ResolvedRustBinding>,
@@ -238,7 +240,7 @@ impl TestSession<'_> {
             &deps_dir.join(&suite.executable),
             &suite.rust_bindings,
         )?;
-        let linked = link_objects(
+        let linked = link(
             &packed::objects(&object.object_bytes, &suite.packed),
             &options,
         )?;

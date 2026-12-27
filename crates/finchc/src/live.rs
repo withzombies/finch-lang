@@ -1,9 +1,9 @@
-//! The processes and folders of a test run. All of them are gone when it ends,
-//! also after a limit and after Ctrl-C.
+//! The folders and test processes that this program made. All of them are gone
+//! when it ends, also after a limit and after Ctrl-C.
 //!
-//! Each case leads a process group, so the processes that it started can be
-//! stopped with it. For the same reason a Ctrl-C in the terminal reaches only
-//! the runner, which has to pass it on. One thread watches for such a signal,
+//! Each test case and each doctest leads a process group, so the processes that
+//! it started can be stopped with it. For the same reason a Ctrl-C in the
+//! terminal reaches only this program, which has to pass it on. One thread watches for such a signal,
 //! for the next limit and for the size of the output until the program ends.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,17 +38,17 @@ struct Started {
     /// The folder of its run.
     folder: PathBuf,
     /// When the process has to be gone.
-    end: Instant,
+    end: Option<Instant>,
     was_late: bool,
-    /// What the case prints and what it records.
-    files: [PathBuf; 2],
+    /// The files that must not get too large.
+    files: Vec<PathBuf>,
 }
 
 /// A case that writes without end must not fill the disk. This is no limit of
 /// the process, which would also hold for the files of the test itself.
-pub(super) const FILE_LIMIT: u64 = 64 << 20;
+pub(crate) const FILE_LIMIT: u64 = 64 << 20;
 
-pub(super) fn is_too_large(file: &Path) -> bool {
+pub(crate) fn is_too_large(file: &Path) -> bool {
     fs::metadata(file).is_ok_and(|file| file.len() > FILE_LIMIT)
 }
 
@@ -71,11 +71,12 @@ impl Live {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         for (&leader, case) in self.cases.iter_mut().filter(|(_, case)| !case.was_late) {
-            if case.end <= now {
+            let Some(end) = case.end else { continue };
+            if end <= now {
                 case.was_late = true;
                 stop_group(leader);
             } else {
-                next = Some(next.map_or(case.end, |next| next.min(case.end)));
+                next = Some(next.map_or(end, |next| next.min(end)));
             }
         }
         next
@@ -99,19 +100,20 @@ fn stop_group(leader: u32) {
 }
 
 /// How the process of a case ended.
-pub(super) struct Ended {
+pub(crate) struct Ended {
     pub status: ExitStatus,
     /// The runner stopped it, because its time was over.
     pub was_late: bool,
 }
 
 /// Run a program as the leader of a new group and stop what it leaves behind.
-/// `folder` is the one of the whole run.
-pub(super) fn run(
+/// `folder` is the one of the whole run. It ends early after `time`, or when one
+/// of `files` is too large.
+pub(crate) fn run(
     folder: &Path,
-    files: [PathBuf; 2],
+    files: Vec<PathBuf>,
     command: &mut Command,
-    time: Duration,
+    time: Option<Duration>,
 ) -> io::Result<Ended> {
     unless_ending(live()).starting += 1;
     let child = command.process_group(0).spawn();
@@ -121,7 +123,7 @@ pub(super) fn run(
         if let Ok(child) = &child {
             let started = Started {
                 folder: folder.to_owned(),
-                end: Instant::now() + time,
+                end: time.map(|time| Instant::now() + time),
                 was_late: false,
                 files,
             };
@@ -171,7 +173,7 @@ fn wait_for_end(process: u32) -> io::Result<()> {
 }
 
 /// Stop the cases of one run that run now.
-pub(super) fn stop_cases(folder: &Path) {
+pub(crate) fn stop_cases(folder: &Path) {
     for (&leader, case) in &live().cases {
         if case.folder == folder {
             stop_group(leader);
@@ -190,18 +192,31 @@ fn unless_ending(live: MutexGuard<'static, Live>) -> MutexGuard<'static, Live> {
     live
 }
 
-/// The folder of a test run, for the program and the files of each case.
-pub struct TestFolder {
+/// A new folder that goes with its contents when this is dropped, and also when
+/// a signal ends the program.
+pub struct ScopedDir {
     folder: TempDir,
 }
 
-impl TestFolder {
+impl ScopedDir {
+    /// Create one for temporary files. Its path is short, because the path of a
+    /// socket has little room.
     pub fn create() -> Result<Self, DriverError> {
-        let folder = watch().and_then(|()| tempfile::Builder::new().prefix("finch-").tempdir());
-        let place = std::env::temp_dir();
-        let folder = folder.map_err(DriverError::io("create a temporary folder", &place))?;
-        live().folders.insert(folder.path().to_owned());
-        Ok(Self { folder })
+        Self::create_in(&std::env::temp_dir(), "finch-")
+    }
+
+    /// Create one in `parent`, which may be missing. Its name starts with `prefix`.
+    pub fn create_in(parent: &Path, prefix: &str) -> Result<Self, DriverError> {
+        let create = || {
+            watch()?;
+            // The signal must find each folder, and none may come after it.
+            let mut live = unless_ending(live());
+            fs::create_dir_all(parent)?;
+            let folder = tempfile::Builder::new().prefix(prefix).tempdir_in(parent)?;
+            live.folders.insert(folder.path().to_owned());
+            Ok(Self { folder })
+        };
+        create().map_err(DriverError::io("create a temporary folder in", parent))
     }
 
     pub fn path(&self) -> &Path {
@@ -209,7 +224,7 @@ impl TestFolder {
     }
 }
 
-impl Drop for TestFolder {
+impl Drop for ScopedDir {
     fn drop(&mut self) {
         remove(self.path());
         live().folders.remove(self.path());

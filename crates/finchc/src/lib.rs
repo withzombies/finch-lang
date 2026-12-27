@@ -25,6 +25,7 @@ pub mod doctest;
 pub mod driver;
 pub mod hash_seed;
 pub mod interpret;
+pub mod live;
 pub mod project;
 pub mod runtime_locator;
 pub mod scaffold;

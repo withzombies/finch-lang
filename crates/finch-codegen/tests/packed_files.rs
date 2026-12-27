@@ -80,7 +80,7 @@ fn link(dir: &Path, main: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
     assert!(used.is_empty() || used.iter().eq(["finch_files_birds_pages"]));
     assert!(packed_symbols(&packed).unwrap().is_empty());
     let options = LinkOptions::new(target, dir.join("birds")).with_system_libs(false);
-    link_objects(&[&main, &packed], &options)
+    link_objects(&[&main, &packed], &options, dir)
         .unwrap()
         .output_path
 }
