@@ -342,6 +342,34 @@ fn a_negative_duration_names_the_line_of_the_program() {
     }
 }
 
+const DEQUE: &str = r#"import collections
+import process
+
+func main() {
+    let args = process.args()
+    let line = collections.Deque<Int>.from(items: [5, 6, 7]).removingFirst()
+    let wrong = if args.contains("negative") { -1 } else { line.count }
+    print(line.item(at: 0))
+    print(line.item(at: wrong))
+}
+"#;
+
+#[test]
+fn a_wrong_index_of_a_deque_is_named_like_one_of_an_array() {
+    for release in [false, true] {
+        let (_directory, binary) = common::build_finch_profile("deque_index", DEQUE, release);
+        for (flag, index) in [("negative", usize::MAX), ("end", 2)] {
+            let mut command = Command::new(&binary);
+            let out = common::run_bounded(command.arg(flag), Duration::from_secs(60));
+            let error = String::from_utf8_lossy(&out.stderr);
+            let cause = format!("array index {index} out of bounds for length 2");
+            assert!(error.contains(&cause), "{flag} release={release}: {error}");
+            assert!(!out.status.success(), "{flag}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "6\n", "{flag}");
+        }
+    }
+}
+
 const EXPECTED_IN_PLACE: &str = r#"import process
 import testing
 

@@ -36,16 +36,14 @@ pub struct Deque<T> {
     pub var last: T? { self.get(self.size - 1) }
 }
 
-// Methods here keep their result in a variable before they return it. A body of one
-// expression becomes a part of the caller, and a chain of such calls copies the items.
 impl<T> Deque<T> {
     /// A deque with these items, in this order.
     pub static func from(items: [T]) -> Deque<T> { Deque<T>().appending(contentsOf: items) }
 
     /// The item at `index`, counted from the front. Traps outside the deque.
     pub func item(at index: Int) -> T {
-        guard let item = self.get(index) else { while true { precondition(false) } }
-        return item
+        // A wrong index is wrong for the array too, whose trap names it and the length.
+        self.get(index) ?? self.toArray()[index]
     }
 
     /// The item at `index`, or `nil` outside the deque.
@@ -56,8 +54,7 @@ impl<T> Deque<T> {
 
     /// Adds `item` at the back.
     pub func appending(_ item: T) -> Deque<T> {
-        let all = self.withRoom(for: 1).placingLast(item)
-        return all
+        self.withRoom(for: 1).placingLast(item)
     }
 
     /// Adds the items of `other` at the back, in their order.
@@ -69,8 +66,7 @@ impl<T> Deque<T> {
 
     /// Adds `item` at the front.
     pub func prepending(_ item: T) -> Deque<T> {
-        let all = self.withRoom(for: 1).placingFirst(item)
-        return all
+        self.withRoom(for: 1).placingFirst(item)
     }
 
     /// Removes the item at the front. An empty deque stays empty.
@@ -124,6 +120,10 @@ impl<T> Deque<T> {
 }
 
 /// `a + b` has the items of `a` and then those of `b`, and `a += b` adds them to `a`.
+impl<T> Addable for Deque<T> {
+    func adding(_ other: Deque<T>) -> Deque<T> { self.appending(contentsOf: other) }
+}
+
 impl<T> Sequence for Deque<T> {
     func iter() -> SlotCursor<T> { SlotCursor(slots: self.slots, at: self.start, left: self.size) }
 }

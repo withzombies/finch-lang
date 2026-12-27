@@ -11,7 +11,7 @@ func stepped<T>(_ deque: Deque<T>, _ items: [T], _ dice: Dice, _ make: (Int) -> 
         case 5 | 6 => (deque.removingFirst(), items.removingFirst())
         case 7 => (deque.removingLast(), items.removingLast())
         case 8 => (deque.inserting(value, at: at), items.inserting(value, at: at))
-        case 9 => (deque.appending(contentsOf: deque.prefix(3)), items + items.prefix(3))
+        case 9 => (deque + deque.prefix(3), items + items.prefix(3))
         case _ if items.isEmpty => (deque.appending(contentsOf: [value]), [value])
         case 10 => (deque.removing(at: at), items.removing(at: at))
         case _ => (deque.replacing(at: at, with: value), items.replacing(at: at, with: value))
@@ -143,6 +143,14 @@ func changesOfADequeStayInPlace() {
         var lists = Deque<[Int]>.from(items: [listOf(50, numberOf), []])
         lists = lists.updating(at: 0) { list in list + [1] }
         #expect(lists.item(at: 0).count == 51)
+    }
+    testing.expectInPlace {
+        let more = Deque<String>.from(items: ["y", "z"])
+        var rows = [Deque<String>.from(items: listOf(60, textOf))]
+        rows[0] = rows[0] + more
+        rows[0] += more
+        rows[0] = rows[0].appending("a").prepending("b").appending("c")
+        #expect(rows[0].count == 67 && rows[0].last == .some("c"))
     }
 }
 

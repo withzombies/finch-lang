@@ -377,7 +377,7 @@ It has the methods of arrays, and these are its own or differ:
 | `item(at:)`, `get(_:)` | The item at an index. `item(at:)` traps if there is none, and `get` gives `nil`. |
 | `updating(at:_:)` | Replaces an item with what the closure makes of it. |
 | `inserting(_:at:)`, `removing(at:)` | Move the items on the shorter side. |
-| `appending(contentsOf:)` | Takes any [`Container`](#what-every-collection-can-do), so also another deque. There is no `+`. |
+| `appending(contentsOf:)` | Takes any [`Container`](#what-every-collection-can-do), so also another deque. For two deques there is `a + b`. |
 
 Methods with the same items as a result, such as `filter`, `sorted` and
 `prefix`, give a deque. Those with new items, such as `map`, give an array.
