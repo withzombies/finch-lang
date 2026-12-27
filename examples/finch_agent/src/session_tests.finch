@@ -44,8 +44,7 @@ func cancellingAConversationStopsOnlyItsOwnForegroundCommand() {
 func queueSendsOnlyTheLastPendingPrompt() {
     guard let session = reviewSession() else { precondition(false); return }
     let mock = session.client.transport
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
+    mock.inTurn(.post, endpoint, [.respond(Response.ok(textReply)), .respond(Response.ok(textReply))])
     withScope { scope in
         session.input("first", in: scope)
         session.input("drop", in: scope)
@@ -60,7 +59,7 @@ func queueSendsOnlyTheLastPendingPrompt() {
             tasks.sleep(time.Duration.milliseconds(1))
         }
         #expect(session.queued.isNone && !session.jobs.containsKey(0))
-        let sent = mock.recordedRequests()
+        let sent = mock.asked()
         precondition(sent.count == 2)
         if let body = sentBody(sent[1]) {
             precondition(body.messages.count == 4)

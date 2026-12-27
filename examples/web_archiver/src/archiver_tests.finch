@@ -31,10 +31,10 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
         headers: http.Headers.empty().set("Content-Type", "text/css"),
         body: cssBody.utf8.toArray()
     )
-    mockHttp.onGet("https://example.test/", respond: indexResp)
-    mockHttp.onGet("https://example.test/about", respond: aboutResp)
-    mockHttp.onGet("https://example.test/css/site.css", respond: cssResp)
-    mockHttp.onGet("https://example.test/too-deep", respond: http.Response.ok("should not fetch"))
+    mockHttp.always(.get, "https://example.test/", .respond(indexResp))
+    mockHttp.always(.get, "https://example.test/about", .respond(aboutResp))
+    mockHttp.always(.get, "https://example.test/css/site.css", .respond(cssResp))
+    mockHttp.always(.get, "https://example.test/too-deep", .respond(http.Response.ok("should not fetch")))
 
     let memFs = fs.MemFs.empty()
     guard let db = sqlite.inMemory().ok() else {
@@ -128,8 +128,8 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
         }
     }
 
-    assert(mockHttp.requestCount() == 3)
-    for req in mockHttp.recordedRequests() {
+    assert(mockHttp.asked().count == 3)
+    for req in mockHttp.asked() {
         assert(req.headers.contains("traceparent"))
     }
     assert(exporter.count() == 4)
@@ -189,20 +189,20 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
     let ch2Html = "<html><head><link rel=\"stylesheet\" href=\"../css/leaf.css\"></head><body><a href=\"../ch3.html\">Ch3</a><p>Leaf</p></body></html>"
     let bookCss = "@font-face { src: url('../fonts/a.woff2'); }"
 
-    mockHttp.onGet("https://site.test/book/", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: rootHtml.utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/toc.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: tocHtml.utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/toc-1.js", respond: http.Response(status: 200, version: .http2, headers: jsHdr, body: tocJs.utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/searchindex-1.js", respond: http.Response(status: 200, version: .http2, headers: jsHdr, body: "var s={};".utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/ch1.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: ch1Html.utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/sub/ch2.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: ch2Html.utf8.toArray()))
-    mockHttp.onGet("https://site.test/shared/base.css", respond: http.Response(status: 200, version: .http2, headers: cssHdr, body: "body{}".utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/css/book.css", respond: http.Response(status: 200, version: .http2, headers: cssHdr, body: bookCss.utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/css/leaf.css", respond: http.Response(status: 200, version: .http2, headers: cssHdr, body: "p{}".utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/fonts/a.woff2", respond: http.Response(status: 200, version: .http2, headers: fontHdr, body: "WOFF2".utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/ch3.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "too deep".utf8.toArray()))
-    mockHttp.onGet("https://site.test/other/secret.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "out of root".utf8.toArray()))
-    mockHttp.onGet("https://github.com/org/repo", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "external".utf8.toArray()))
-    mockHttp.onGet("https://site.test/book/index.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "dup".utf8.toArray()))
+    mockHttp.always(.get, "https://site.test/book/", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: rootHtml.utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/toc.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: tocHtml.utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/toc-1.js", .respond(http.Response(status: 200, version: .http2, headers: jsHdr, body: tocJs.utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/searchindex-1.js", .respond(http.Response(status: 200, version: .http2, headers: jsHdr, body: "var s={};".utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/ch1.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: ch1Html.utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/sub/ch2.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: ch2Html.utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/shared/base.css", .respond(http.Response(status: 200, version: .http2, headers: cssHdr, body: "body{}".utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/css/book.css", .respond(http.Response(status: 200, version: .http2, headers: cssHdr, body: bookCss.utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/css/leaf.css", .respond(http.Response(status: 200, version: .http2, headers: cssHdr, body: "p{}".utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/fonts/a.woff2", .respond(http.Response(status: 200, version: .http2, headers: fontHdr, body: "WOFF2".utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/ch3.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: "too deep".utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/other/secret.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: "out of root".utf8.toArray())))
+    mockHttp.always(.get, "https://github.com/org/repo", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: "external".utf8.toArray())))
+    mockHttp.always(.get, "https://site.test/book/index.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: "dup".utf8.toArray())))
 
     let memFs = fs.MemFs.empty()
     guard let db = sqlite.inMemory().ok() else {
@@ -262,7 +262,7 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
         .ok() else { checkMsg(false, "read toc"); return }
     checkMsg(savedToc.contains("href=\"index.html\""), f"toc root: {savedToc}")
 
-    for req in mockHttp.recordedRequests() {
+    for req in mockHttp.asked() {
         checkMsg(!req.url.contains("other/secret.html"), "fetched other")
         checkMsg(!req.url.contains("github.com"), "fetched gh")
         checkMsg(!req.url.contains("ch3.html"), "fetched ch3")
@@ -295,15 +295,15 @@ func testBoundedPoolWorklistPipelineMultiPage() {
     let cssBody = "h1 { font-weight: bold; }"
     let jsBody = "console.log('ok');"
 
-    mockHttp.onGet("https://pool.test/", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: rootHtml.utf8.toArray()))
-    mockHttp.onGet("https://pool.test/p1.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray()))
-    mockHttp.onGet("https://pool.test/p2.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray()))
-    mockHttp.onGet("https://pool.test/p3.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray()))
-    mockHttp.onGet("https://pool.test/p4.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray()))
-    mockHttp.onGet("https://pool.test/p5.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "over budget".utf8.toArray()))
-    mockHttp.onGet("https://pool.test/p6.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "over budget".utf8.toArray()))
-    mockHttp.onGet("https://pool.test/assets/theme.css", respond: http.Response(status: 200, version: .http2, headers: cssHdr, body: cssBody.utf8.toArray()))
-    mockHttp.onGet("https://pool.test/assets/app.js", respond: http.Response(status: 200, version: .http1_1, headers: jsHdr, body: jsBody.utf8.toArray()))
+    mockHttp.always(.get, "https://pool.test/", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: rootHtml.utf8.toArray())))
+    mockHttp.always(.get, "https://pool.test/p1.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray())))
+    mockHttp.always(.get, "https://pool.test/p2.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray())))
+    mockHttp.always(.get, "https://pool.test/p3.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray())))
+    mockHttp.always(.get, "https://pool.test/p4.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray())))
+    mockHttp.always(.get, "https://pool.test/p5.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: "over budget".utf8.toArray())))
+    mockHttp.always(.get, "https://pool.test/p6.html", .respond(http.Response(status: 200, version: .http2, headers: htmlHdr, body: "over budget".utf8.toArray())))
+    mockHttp.always(.get, "https://pool.test/assets/theme.css", .respond(http.Response(status: 200, version: .http2, headers: cssHdr, body: cssBody.utf8.toArray())))
+    mockHttp.always(.get, "https://pool.test/assets/app.js", .respond(http.Response(status: 200, version: .http1_1, headers: jsHdr, body: jsBody.utf8.toArray())))
 
     let memFs = fs.MemFs.empty()
     guard let db = sqlite.inMemory().ok() else {
@@ -365,7 +365,7 @@ func testBoundedPoolWorklistPipelineMultiPage() {
 
     guard let rows = store.all().ok() else { checkMsg(false, "store.all"); return }
     checkMsg(rows.count == 7, f"sql rows={rows.count}")
-    checkMsg(mockHttp.requestCount() == 7, f"req count={mockHttp.requestCount()}")
+    checkMsg(mockHttp.asked().count == 7, f"req count={mockHttp.asked().count}")
     checkMsg(exporter.count() == 8, f"spans={exporter.count()}")
 }
 

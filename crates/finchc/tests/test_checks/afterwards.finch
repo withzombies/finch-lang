@@ -10,6 +10,15 @@ func said(_ name: String) -> sync.Gate {
     return gate
 }
 
+// Fails while another child waits, whose cleanup has to come first.
+func failBesideAChild(_ ended: sync.Gate, _ fail: () -> Void) {
+    let begun = sync.Gate()
+    withScope { scope in
+        scope.spawn { scoped { begun.open(); tasks.sleep(time.Duration.minutes(5)) } onExit: { ended.open() } }
+        scope.spawn { begun.wait(); fail() }
+    }
+}
+
 func pause() { tasks.sleep(time.Duration.milliseconds(5)) }
 func say(_ text: String) { testing.afterwards { pause(); print("did " + text) } }
 
@@ -28,11 +37,7 @@ func passes() {
 @Test
 func requires() {
     say("r1")
-    let ended = said("child ended")
-    withScope { scope in
-        scope.spawn { scoped { tasks.sleep(time.Duration.minutes(5)) } onExit: { ended.open() } }
-        scope.spawn { say("r2"); pause(); #require(1 == 2) }
-    }
+    failBesideAChild(said("child ended")) { say("r2"); #require(1 == 2) }
     say("never")
 }
 
@@ -69,11 +74,7 @@ func cleanupFailsToo() {
     testing.afterwards { #expect("second" == "failure"); print("went on") }
     testing.afterwards {
         testing.afterwards { print("did f3") }
-        let ended = said("cleanup child ended")
-        withScope { scope in
-            scope.spawn { scoped { tasks.sleep(time.Duration.minutes(5)) } onExit: { ended.open() } }
-            scope.spawn { #require("third" == "one") }
-        }
+        failBesideAChild(said("cleanup child ended")) { #require("third" == "one") }
         print("never here")
     }
     #require("first" == "failure")

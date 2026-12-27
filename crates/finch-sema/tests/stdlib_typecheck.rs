@@ -955,6 +955,7 @@ import redis
 import postgres
 import sql
 import mysql
+import testing
 import tls
 import process
 
@@ -972,7 +973,7 @@ func main() {
         trace.SpanId.parseHex("00f067aa0ba902b7"),
         fs.globMatch(pattern: "src/**/*.finch", path: "src/a/b.finch"),
         tempfile.TempDir.create(prefix: "probe-"),
-        watch.MockWatcher.empty(),
+        watch.MockWatcher(testing.Answers.inTurn([])),
         hash.sha256([1, 2, 3]),
         crypto.randomBytes(16),
         compress.gzip([1, 2, 3]),
@@ -1349,6 +1350,7 @@ fn wave2a_float64_methods_io_write_bytes_and_new_stdlib_slots() {
 import io
 import sql
 import mysql
+import testing
 import tls
 
 func probeFloat(_ x: Float64) -> Bool {

@@ -458,3 +458,69 @@ func counts() {
         assert!(shown, "{}", run.err);
     }
 }
+
+/// Nobody arranged these calls. The code under test handles every error, so an error
+/// would let these tests pass.
+#[test]
+fn an_unexpected_call_of_a_double_ends_the_test() {
+    let source = r#"import http
+import process
+import sql
+import testing
+import time
+import watch
+
+@Test func answers() {
+    let sent: testing.Answers<String, Int> = testing.Answers.inTurn([1, 2, 3])
+    for text in ["a", "b", "c", "d"] { print(f"{sent.call(text)}") }
+}
+@Test func request() {
+    let mock = http.MockHttpTransport.create()
+    mock.always(.post, "/birds", .fail(.timeout))
+    _ = http.clientWithTransport(mock).get("https://shop.example/birds")
+    print("never")
+}
+@Test func statement() {
+    let db = sql.MockSqlDb.create()
+    db.inTurn("SELECT", [.rows(columns: ["n"], [])])
+    _ = sql.withTransaction(db) { tx in tx.query("SELECT 1", params: []) }
+    _ = sql.withTransaction(db) { tx in tx.query("SELECT 2", params: []) }
+    print("never")
+}
+@Test func rows() {
+    let db = sql.MockSqlDb.create()
+    let _: Result<Int, sql.SqlError> = db.withRows("SELECT 3", params: []) { _ in .ok(1) }
+    print("never")
+}
+@Test func command() { _ = process.MockProcessRunner(runs: testing.Answers.inTurn([])).runLine("ls"); print("never") }
+@Test func pipeline() {
+    let one = process.PipelineOutput(stages: [process.StageOutput(status: process.ExitStatus.exited(0), stderr: [])], stdout: [])
+    let runner = process.MockProcessRunner(pipelines: testing.Answers.always(.ok(one)))
+    _ = runner.pipeline([process.Command.new("a"), process.Command.new("b")])
+    print("never")
+}
+@Test func poll() {
+    let watcher = watch.MockWatcher(testing.Answers.inTurn([.ok([])]))
+    for _ in 0..<2 { _ = watcher.poll(timeout: time.Duration.zero()) }
+    print("never")
+}
+"#;
+    for mode in MODES {
+        let run = run(source, mode);
+        assert_eq!(run.code, Some(1), "{}\n{}", run.out, run.err);
+        assert!(run.out.ends_with("tests failed:\n7\n"), "{}", run.out);
+        assert!(!run.out.contains("never"), "{}", run.out);
+        assert_eq!(case_of(&run, "answers"), ["1", "2", "3"]);
+        for text in [
+            ": call 4, and only 3 answers were given\n",
+            ": MockHttpTransport has no answer for GET https://shop.example/birds\n",
+            ": MockSqlDb has no reply for this statement: SELECT 2\n",
+            ": MockSqlDb has no reply for this statement: SELECT 3\n",
+            ": call 1, and no answers were given\n",
+            ": the reply has 1 stages, and the pipeline 2 commands\n",
+            ": call 2, and only 1 answer was given\n",
+        ] {
+            assert!(run.err.contains(text), "{text}\n{}", run.err);
+        }
+    }
+}

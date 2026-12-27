@@ -1,44 +1,34 @@
-// Arrange expected calls and replies on `MockSqlDb`, then inspect the recorded calls
-// after running application code.
+// Arrange replies on `MockSqlDb`, then inspect the statements after running application code.
 // ```finch
 // import sql
 // let db = sql.MockSqlDb.create()
-// db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
+// db.inTurn("DELETE", [.exec(rowsAffected: 1, lastInsertId: nil)])
 // let removed = db.execute("DELETE FROM birds WHERE id = $1", params: [.int(7)])
-// precondition(removed.isOk && db.pendingExpectations() == 0)
-// precondition(db.calls()[0].params == [.int(7)])
+// precondition(removed.isOk && db.left() == 0)
+// precondition(db.asked()[0].params == [.int(7)])
 // ```
 
 import connections
+import testing
 
-/// Scripted reply consumed by `MockSqlDb`.
+/// What `MockSqlDb` answers.
 pub enum MockSqlReply: Equatable, Debug {
-    /// Return these rows for a query. An execution uses the result’s affected count and insert ID.
-    case rows(QueryResult)
-    /// Return these rows from `withRows` and then the error. A query and an execution return
-    /// only the error.
-    case rowsThenFailure(QueryResult, SqlError)
+    /// Return these rows for a query. An execution reports none as changed.
+    case rows(columns: [String], [[SqlValue]])
+    /// Return these rows from `withRows` and then the error, as a database can. A query and an
+    /// execution return only the error.
+    case rowsThenFailure(columns: [String], [[SqlValue]], SqlError)
     /// Return an affected count and optional insert ID. A query receives the same summary with no rows.
-    case exec(ExecOutcome)
-    /// Return the supplied error when a query or execution matches the expectation.
+    case exec(rowsAffected: Int, lastInsertId: Int?)
+    /// Return this error.
     case failure(SqlError)
 }
 
-/// A scripted expectation: the first expectation whose fragment occurs in the SQL text wins.
-pub struct MockSqlExpectation: Equatable, Debug {
-    /// Case-sensitive substring to find in the SQL text. The first matching expectation wins.
-    pub let fragment: String
-    /// Rows, an execution summary or an error to return on a match.
-    pub let reply: MockSqlReply
-    /// Keep the expectation after a match so later calls can reuse it.
-    pub let persistent: Bool
-}
-
-/// One recorded statement and its parameters.
+/// One statement and its parameters.
 pub struct MockSqlCall: Equatable, Debug {
     /// Statement text as the caller supplied it, with placeholders intact.
     pub let sql: String
-    /// Bound values in argument order, recorded even if no expectation matched.
+    /// Bound values in argument order.
     pub let params: [SqlValue]
 }
 
@@ -46,10 +36,13 @@ pub struct MockSqlCall: Equatable, Debug {
 /// turns, as on a connection. A block of `withTransaction` or `pinned` has it alone, and inside
 /// one only the argument of the block works.
 ///
-/// Unmatched `BEGIN` / `START TRANSACTION` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` statements
-/// succeed automatically; any other unmatched statement fails with `.protocolError`.
+/// `always`, `by` and `inTurn` arrange replies, as those of `testing.Answers` do, for the
+/// statements that contain a text. Upper and lower case differ. The first arrangement that fits
+/// and has a reply left is used. A statement without a reply ends the test, also if the code
+/// under test would have handled an error. Only `BEGIN`, `COMMIT` and the other statements that
+/// control a transaction succeed without one.
 ///
-/// An expectation answers `query`, `withRows` and `executeReturning` alike. The mock does not
+/// A reply serves `query`, `withRows` and `executeReturning` alike. The mock does not
 /// read the SQL, so its `query` also accepts a statement that writes.
 pub class MockSqlDb {
     let mockDialect: SqlDialect
@@ -61,13 +54,14 @@ pub class MockSqlDb {
 
 // Shared by a mock and those that its blocks receive.
 class MockScript {
-    let state: Mutex<MockState> = Mutex(MockState())
+    let replies: Mutex<[MockSqlRule]>
+    let statements: testing.Answers<MockSqlCall, Void>
+    let hasTransaction: Mutex<Bool> = Mutex(false)
 }
 
-struct MockState {
-    let expectations: [MockSqlExpectation] = []
-    let history: [MockSqlCall] = []
-    let hasTransaction: Bool = false
+struct MockSqlRule {
+    let fragment: String
+    let answers: testing.Answers<MockSqlCall, MockSqlReply>
 }
 
 impl MockSqlDb {
@@ -78,87 +72,59 @@ impl MockSqlDb {
 
     /// Creates an empty mock using `dialect`.
     pub static func create(dialect: SqlDialect) -> MockSqlDb {
-        MockSqlDb(mockDialect: dialect, script: MockScript(), turns: connections.Turns<SqlError>.create { .ok(nil) })
+        let script = MockScript(replies: Mutex([]), statements: testing.Answers.always(()))
+        return MockSqlDb(mockDialect: dialect, script: script, turns: connections.Turns<SqlError>.create { .ok(nil) })
     }
 
-    /// Queues a one-shot query reply for SQL containing `fragment`. With `thenError` the
-    /// statement fails after the last of these rows, as a database can.
-    pub func expectQuery(_ fragment: String, columns: [String], rows: [[SqlValue]], thenError: SqlError? = nil) {
-        let result = QueryResult.fromRows(columns: columns, rows: rows)
-        let reply: MockSqlReply = if let error = thenError { .rowsThenFailure(result, error) } else { .rows(result) }
-        self.script.expect(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
+    /// The same reply to every statement that contains `fragment`.
+    pub func always(_ fragment: String, _ reply: MockSqlReply) {
+        self.script.arrange(fragment, testing.Answers.always(reply))
     }
 
-    /// Queues a one-shot exec reply for SQL containing `fragment`.
-    pub func expectExec(_ fragment: String, rowsAffected: Int, lastInsertId: Int?) {
-        let reply: MockSqlReply = .exec(ExecOutcome(rowsAffected: rowsAffected, lastInsertId: lastInsertId))
-        self.script.expect(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
+    /// Work the reply out from the statement and its parameters.
+    pub func by(_ fragment: String, _ work: ((MockSqlCall) -> MockSqlReply) & Send) {
+        self.script.arrange(fragment, testing.Answers.by(work))
     }
 
-    /// Queues a one-shot failure for SQL containing `fragment`.
-    pub func expectError(_ fragment: String, error: SqlError) {
-        let reply: MockSqlReply = .failure(error)
-        self.script.expect(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
+    /// One reply after the other to the statements that contain `fragment`.
+    pub func inTurn(_ fragment: String, _ replies: [MockSqlReply]) {
+        self.script.arrange(fragment, testing.Answers.inTurn(replies))
     }
 
-    /// Installs a reply reused for every statement containing `fragment`.
-    pub func stub(_ fragment: String, reply: MockSqlReply) {
-        self.script.expect(MockSqlExpectation(fragment: fragment, reply: reply, persistent: true))
-    }
+    /// Every statement so far, in order.
+    pub func asked() -> [MockSqlCall] { self.script.statements.asked() }
 
-    /// Every statement executed so far, in order.
-    pub func calls() -> [MockSqlCall] {
-        self.script.state.read().history
-    }
+    /// The text of every statement so far.
+    pub func executedSql() -> [String] { self.asked().map { call in call.sql } }
 
-    /// SQL text of every statement executed so far.
-    pub func executedSql() -> [String] {
-        self.calls().map { call in call.sql }
-    }
-
-    /// Number of one-shot expectations not yet consumed.
-    pub func pendingExpectations() -> Int {
-        self.script.state.read().expectations.filter { expected in !expected.persistent }.count
-    }
+    /// How many replies of `inTurn` no statement has used.
+    pub func left() -> Int { self.script.replies.read().reduce(0) { sum, rule in sum + rule.answers.left() } }
 
     func answer(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {
-        self.turns.run { self.script.answer(sqlText, params: params) ?? .err(unexpectedStatement(sqlText)) }
+        self.turns.run { together(self.script.reply(sqlText, params: params)) }
     }
 
     func control(_ sqlText: String) -> Result<Void, SqlError> { self.execute(sqlText, params: []).map { _ in () } }
 }
 
 impl MockScript {
-    func expect(_ expected: MockSqlExpectation) {
-        _ = self.state.update { state in state.copy(expectations: state.expectations.appending(expected)) }
+    func arrange(_ fragment: String, _ answers: testing.Answers<MockSqlCall, MockSqlReply>) {
+        self.replies.withLock { rules in (rules.appending(MockSqlRule(fragment: fragment, answers: answers)), ()) }
     }
 
-    // Records the call and returns its reply, or nil if nothing was arranged.
-    func take(_ sqlText: String, params: [SqlValue]) -> MockSqlReply? {
-        self.state.withLock { state in
-            let after = state.copy(history: state.history.appending(MockSqlCall(sql: sqlText, params: params)))
-            guard let at = state.expectations.firstIndex(where: { expected in sqlText.contains(expected.fragment) }) else {
-                return (after, nil)
-            }
-            let found = state.expectations[at]
-            if found.persistent { return (after, .some(found.reply)) }
-            let rest = state.expectations.slice(0..<at).appending(contentsOf: state.expectations.slice((at + 1)..<state.expectations.count))
-            return (after.copy(expectations: rest), .some(found.reply))
+    // Remembers the statement and finds its reply.
+    func reply(_ sqlText: String, params: [SqlValue]) -> MockSqlReply {
+        let call = MockSqlCall(sql: sqlText, params: params)
+        self.statements.call(call)
+        for rule in self.replies.read() {
+            if sqlText.contains(rule.fragment), let reply = rule.answers.tryCall(call) { return reply }
         }
+        // Nobody has to arrange the statements of a transaction.
+        if isTransactionControl(sqlText) { return .exec(rowsAffected: 0, lastInsertId: nil) }
+        testing.fail(f"MockSqlDb has no reply for this statement: {sqlText}")
     }
 
-    // The reply to a statement whose rows are read together, or nil if nothing was arranged.
-    func answer(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError>? {
-        guard let reply = self.take(sqlText, params: params) else { return nil }
-        return .some(match reply {
-            case let .rows(result) => .ok(result)
-            case let .exec(outcome) => .ok(QueryResult(columns: [], rows: [], rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId))
-            case let .rowsThenFailure(_, error) => .err(error)
-            case let .failure(error) => .err(error)
-        })
-    }
-
-    func setTransaction(_ isOpen: Bool) { _ = self.state.update { state in state.copy(hasTransaction: isOpen) } }
+    func setTransaction(_ isOpen: Bool) { self.hasTransaction.withLock { _ in (isOpen, ()) } }
 }
 
 impl SqlReader for MockSqlDb {
@@ -172,12 +138,11 @@ impl SqlReader for MockSqlDb {
     ) -> Result<T, E> {
         var own: E? = nil
         let result = self.turns.run(refusing: .some(stillReading())) { () -> Result<T, SqlError> in
-            let (rows, problem): ([SqlRow], SqlError?) = match self.script.take(sqlText, params: params) {
-                case let .some(.rows(result)) => (result.rows, nil)
-                case let .some(.rowsThenFailure(result, e)) => (result.rows, .some(e))
-                case .some(.exec(_)) => ([], nil)
-                case let .some(.failure(e)) => { return .err(e) }
-                case nil => { return .err(unexpectedStatement(sqlText)) }
+            let (rows, problem): ([SqlRow], SqlError?) = match self.script.reply(sqlText, params: params) {
+                case let .rows(columns, values) => (QueryResult.fromRows(columns: columns, rows: values).rows, nil)
+                case let .rowsThenFailure(columns, values, e) => (QueryResult.fromRows(columns: columns, rows: values).rows, .some(e))
+                case .exec(_, _) => ([], nil)
+                case let .failure(e) => { return .err(e) }
             }
             return lendRows(MockRows(rows: rows, problem: problem), for: .kept, mapError: mapError, body).mapError { error -> SqlError in
                 own = .some(error)
@@ -191,9 +156,7 @@ impl SqlReader for MockSqlDb {
 impl SqlExecutor for MockSqlDb {
     func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
         self.turns.run {
-            // Nobody has to arrange the statements of a transaction.
-            let unmatched: Result<QueryResult, SqlError> = if isTransactionControl(sqlText) { .ok(QueryResult.empty()) } else { .err(unexpectedStatement(sqlText)) }
-            let result = self.script.answer(sqlText, params: params) ?? unmatched
+            let result = together(self.script.reply(sqlText, params: params))
             if result.isOk {
                 if sqlText == "COMMIT" || sqlText == "ROLLBACK" { self.script.setTransaction(false) }
                 if sqlText == self.mockDialect.beginStatement() { self.script.setTransaction(true) }
@@ -207,7 +170,7 @@ impl SqlExecutor for MockSqlDb {
     func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (MockSqlDb) -> Result<T, E>) -> Result<T, E> {
         var own: E? = nil
         let result = self.turns.hold { held in
-            let isInside = self.depth > 0 || self.script.state.read().hasTransaction
+            let isInside = self.depth > 0 || self.script.hasTransaction.read()
             let inner = MockSqlDb(mockDialect: self.mockDialect, script: self.script, turns: held, depth: if isInside { self.depth + 1 } else { 0 })
             return body(inner).mapError { error -> SqlError in
                 own = .some(error)
@@ -251,7 +214,16 @@ impl RowReply for MockRows {
     func finish() -> Result<Void, SqlError> { .ok(()) }
 }
 
-func unexpectedStatement(_ sqlText: String) -> SqlError { .protocolError(f"MockSqlDb: unexpected statement: {sqlText}") }
+// The result of a statement whose rows are read together.
+func together(_ reply: MockSqlReply) -> Result<QueryResult, SqlError> {
+    match reply {
+        case let .rows(columns, values) => .ok(QueryResult.fromRows(columns: columns, rows: values))
+        case let .exec(rowsAffected, lastInsertId) =>
+            .ok(QueryResult(columns: [], rows: [], rowsAffected: rowsAffected, lastInsertId: lastInsertId))
+        case let .rowsThenFailure(_, _, error) => .err(error)
+        case let .failure(error) => .err(error)
+    }
+}
 
 func isTransactionControl(_ sqlText: String) -> Bool {
     let upper = sqlText.trimmed().uppercased()

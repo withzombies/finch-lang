@@ -2,7 +2,7 @@
 
 func updates(_ db: MockSqlDb, _ errors: [SqlError?], attempts: Int) -> Result<ExecOutcome, SqlError> {
     for error in errors {
-        if let error = error { db.expectError("UPDATE", error: error) } else { db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil) }
+        if let error = error { db.inTurn("UPDATE", [.failure(error)]) } else { db.inTurn("UPDATE", [.exec(rowsAffected: 1, lastInsertId: nil)]) }
     }
     return withTransaction(db, attempts: attempts) { tx in tx.execute("UPDATE t") }
 }
@@ -35,7 +35,7 @@ enum StockError: Equatable, Debug {
 @Test
 func aBlockWithItsOwnErrorSaysWhatAConflictIs() {
     let db = MockSqlDb.create()
-    db.expectError("COMMIT", error: .tryAgain("serialization"))
+    db.inTurn("COMMIT", [.failure(.tryAgain("serialization"))])
     let isConflict = { (error: StockError) -> Bool in if case .sql(.tryAgain(_)) = error { true } else { false } }
     let kept = withTransaction(db, attempts: 2, mapError: { e in StockError.sql(e) }, tryAgainAfter: isConflict) { _ in .ok(1) }
     #expect(kept == .ok(1) && runs(db) == 2)
@@ -68,8 +68,7 @@ func pausesStayShort() {
 @Test
 func codeUnderTestCanAskForTheOutermostTransaction() {
     let db = MockSqlDb.create()
-    db.expectError("UPDATE", error: .tryAgain("deadlock"))
-    db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
+    db.inTurn("UPDATE", [.failure(.tryAgain("deadlock")), .exec(rowsAffected: 1, lastInsertId: nil)])
     let done = withRollback(db) { tx in
         #expect(withTransaction(tx, attempts: 2) { inner in inner.execute("UPDATE t") }.isOk)
         return withTransaction(tx, outermost: true) { inner in
@@ -87,7 +86,7 @@ func codeUnderTestCanAskForTheOutermostTransaction() {
     ])
     // The error of the block comes first, and otherwise that of the rollback.
     let broken = MockSqlDb.create()
-    broken.expectError("ROLLBACK", error: .connection("gone"))
+    broken.inTurn("ROLLBACK", [.failure(.connection("gone"))])
     let lost = withRollback(broken) { _ in .ok(1) }
     #expect(match lost { case .err(.connection(_)) => true case _ => false })
     let refused: Result<Int, SqlError> = withRollback(broken) { _ in .err(.closed) }

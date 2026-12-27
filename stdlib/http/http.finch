@@ -101,16 +101,16 @@ pub func bearerClient(token: String, userAgent: String) -> AuthenticatedClient {
     resilientClient(userAgent: userAgent).withBearerAuth(token)
 }
 
-/// Creates an empty `MockClient` returning `404` for unmatched requests.
+/// Creates a `MockClient` without answers. Arrange them on its `transport`.
 pub func mockClient() -> MockClient {
     clientWithTransport(MockHttpTransport.create())
 }
 
-/// Creates a `MockClient` pre-populated with reusable `GET` `(pattern, response)` routes.
+/// Creates a `MockClient` that always answers `GET` for each pattern with its response.
 pub func mockClient(_ routes: [(String, Response)]) -> MockClient {
     let mock = MockHttpTransport.create()
     for route in routes {
-        mock.onGet(route.0, respond: route.1)
+        mock.always(.get, route.0, .respond(route.1))
     }
     return clientWithTransport(mock)
 }

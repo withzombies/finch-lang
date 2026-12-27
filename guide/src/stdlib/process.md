@@ -81,13 +81,14 @@ the input, which might contain sensitive values.
 
 ```finch
 import process
+import testing
 
 func main() {
-    let runner = process.MockProcessRunner.create()
+    let runner = process.MockProcessRunner(runs: testing.Answers.inTurn([]))
     for line in ["a; b", "a && b", "a || b", "a $(b)", "a | b"] {
         precondition(runner.runLine(line).isErr)
     }
-    precondition(runner.recordedCommands().isEmpty)
+    precondition(runner.runs.asked().isEmpty)
 }
 ```
 
@@ -210,17 +211,17 @@ and 4,096 removals.
 
 ### Test a pipeline without starting a process
 
-`MockProcessRunner` keeps two queues. Use `pushOutput`, `pushStdout` or
-`pushResult` for `run` and `runLine`. Use `pushPipelineOutput` or
-`pushPipelineResult` for `pipeline`, even with just one stage. Construct
-a `PipelineOutput` with one `StageOutput` per command, in command order.
-The stage list must be nonempty.
+`MockProcessRunner` has the [answers](../testing-formatting-and-editors.md#stand-in-for-something-else)
+to two questions: `runs` for `run` and `runLine`, and `pipelines` for `pipeline`, even with
+just one stage. `ProcessOutput.succeeded(text)` is what a command returns that wrote `text`
+and ended with 0. Construct a `PipelineOutput` with one `StageOutput` per command, in
+command order. A command without an answer ends the test.
 
 ```finch
 import process
+import testing
 
 func main() {
-    let runner = process.MockProcessRunner.create()
     let read = process.Command.new("read-data")
     let filter = process.Command.new("filter")
     let failed = process.StageOutput(
@@ -228,8 +229,10 @@ func main() {
         stderr: "no data".utf8.toArray()
     )
     let done = process.StageOutput(status: process.ExitStatus.exited(0), stderr: [])
-    runner.pushStdout("ready")
-    runner.pushPipelineOutput(process.PipelineOutput(stages: [failed, done], stdout: []))
+    let runner = process.MockProcessRunner(
+        runs: testing.Answers.inTurn([.ok(process.ProcessOutput.succeeded("ready"))]),
+        pipelines: testing.Answers.inTurn([.ok(process.PipelineOutput(stages: [failed, done], stdout: []))])
+    )
     guard let result = runner.pipeline([read, filter]).ok() else {
         precondition(false)
         return

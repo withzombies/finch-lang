@@ -65,11 +65,11 @@ func gracefulShutdownDrainsTheActivePageAndPropagatesFinalSqlFailure() {
         }
         let mock = http.MockHttpTransport.create()
         let start = "https://example.test/"
-        mock.onGet(start, respond: http.Response(
+        mock.always(.get, start, .respond(http.Response(
             status: 200, version: .http1_1,
             headers: http.Headers.empty().set("Content-Type", "text/html"),
             body: "<a href='/unused'>no new requests</a>".utf8.toArray()
-        ))
+        )))
         let stop = tasks.Cancellation()
         let transport = StopAfterOpening(mock: mock, stop: stop)
         let (logger, _) = log.memoryLogger(target: "drain")
@@ -85,7 +85,7 @@ func gracefulShutdownDrainsTheActivePageAndPropagatesFinalSqlFailure() {
             telemetry: ArchiveTelemetry(logger: logger, tracer: tracer), until: .some(stop)
         )
         assert(stop.isCancelled())
-        assert(mock.requestCount() == 1)
+        assert(mock.asked().count == 1)
         if failWrite {
             assert(!filesystem.exists("/drain/index.html"))
             assert(filesystem.readDir("/drain").unwrapOr([]).isEmpty)

@@ -19,12 +19,12 @@ func responseLimitChecksNativeFlagsCustomTransportsAndExactFits() {
     // Flag 1 would let libcurl follow redirects, with every header.
     #expect(req.followRedirects && req.encodeNativeWire()[1] == UInt8(2))
     let mock = MockHttpTransport.create()
-    mock.onGet("/p", respond: Response.ok("abc"))
+    mock.always(.get, "/p", .respond(Response.ok("abc")))
     let client = clientWithTransport(mock)
     #expect(client.send(req).isOk)
     #expect(client.send(req.withResponseLimit(2)).isErr)
     #expect(client.send(req.withResponseLimit(-1)).isErr)
-    #expect(mock.recordedRequests().count == 2)
+    #expect(mock.asked().count == 2)
     let exact: Result<Bool, BodyError<IOError>> = client.withResponseBody(req) { _, body in
         let all = body.read(3)?
         let end = body.read(1)?
@@ -96,8 +96,8 @@ func neverSilentlyRepeatPostOrPatchWhenTheReplyIsLost() {
 
 func checkSingleWrite(_ method: Method) {
     let mock = MockHttpTransport.create()
-    mock.onAny("/timeout", outcome: .fail(.timeout))
-    mock.on(method, "/busy", respond: Response.statusOnly(503))
+    mock.always(method, "/timeout", .fail(.timeout))
+    mock.always(method, "/busy", .respond(Response.statusOnly(503)))
     let client = clientWithTransport(mock).withRetries(maxAttempts: 3, delay: time.Duration.zero())
     let timed = Request.new(method, "https://test/timeout").withText("order")
     let busy = Request.new(method, "https://test/busy").withText("order")
@@ -107,24 +107,24 @@ func checkSingleWrite(_ method: Method) {
         .ok(head.status)
     }
     precondition(status.ok() == .some(503))
-    precondition(mock.requestCount() == 3)
+    precondition(mock.asked().count == 3)
 }
 
 @Test
 func retryDelayCountsAgainstTheRequestDeadline() {
     let mock = MockHttpTransport.create()
-    mock.onGet("/wait", respond: Response.statusOnly(503))
+    mock.always(.get, "/wait", .respond(Response.statusOnly(503)))
     let client = clientWithTransport(mock).withRetries(maxAttempts: 3, delay: time.Duration.seconds(5))
     let request = Request.get("https://test/wait").withTimeout(time.Duration.milliseconds(150))
     #expect(client.send(request) == .err(.timeout))
-    #expect(mock.requestCount() == 1)
+    #expect(mock.asked().count == 1)
 }
 
 // The native transport reads 0 as no limit, so a request without time left must not reach it.
 @Test
 func aRequestWithoutTimeLeftIsNotSentAndNilHasNoLimit() {
     let mock = MockHttpTransport.create()
-    mock.onAny("*", outcome: .respond(Response.ok("ready")))
+    mock.always(.get, "*", .respond(Response.ok("ready")))
     let client = clientWithTransport(mock)
     let request = Request.get("https://test/late")
     let late = request.withTimeout(time.Duration.zero())
@@ -139,13 +139,14 @@ func aRequestWithoutTimeLeftIsNotSentAndNilHasNoLimit() {
     #expect(expired)
     #expect(NativeHttpTransport().send(late) == .err(.timeout))
     #expect(GreenHttp1Transport.direct().send(late) == .err(.timeout))
-    #expect(mock.requestCount() == 0)
+    #expect(mock.asked().count == 0)
     #expect(client.send(request.withoutTimeout()).isOk)
 }
 
 @Test
 func refuseInvalidBufferedHeadersBeforeWriting() {
     let mock = MockHttpTransport.create()
+    mock.inTurn(.put, "/path", [.respond(Response.ok("stored"))])
     let client = clientWithTransport(mock)
     let req = Request.put("https://example.test/path").withBytes([1, 2])
     for bad in [
@@ -158,9 +159,9 @@ func refuseInvalidBufferedHeadersBeforeWriting() {
     ] {
         checkRefusedBeforeSend(client, bad)
     }
-    #expect(mock.requestCount() == 0)
+    #expect(mock.asked().count == 0)
     #expect(client.send(req.withHeader("Content-Length", "2")).isOk)
-    #expect(mock.requestCount() == 1)
+    #expect(mock.asked().count == 1)
 }
 
 func checkRefusedBeforeSend(_ client: MockClient, _ bad: Request) {
@@ -175,8 +176,8 @@ func retryAfterIsAMinimumAndInvalidAdviceStopsReplay() {
     #expect(retryDelay(503, empty.set("Retry-After", "0"), minimum: time.Duration.milliseconds(100)) == .some(time.Duration.milliseconds(100)))
     #expect(retryDelay(503, empty.append("Retry-After", "0").append("retry-after", "5"), minimum: time.Duration.zero()).isNone)
     let mock = MockHttpTransport.create()
-    mock.onGet("/busy", respond: Response.statusOnly(429).withHeader("Retry-After", "3"))
-    mock.onGet("/later", respond: Response.statusOnly(503).withHeader("Retry-After", "tomorrow"))
+    mock.always(.get, "/busy", .respond(Response.statusOnly(429).withHeader("Retry-After", "3")))
+    mock.always(.get, "/later", .respond(Response.statusOnly(503).withHeader("Retry-After", "tomorrow")))
     let client = clientWithTransport(mock).withRetries(maxAttempts: 2, delay: time.Duration.zero())
     let busy = Request.get("https://test/busy").withTimeout(time.Duration.milliseconds(150))
     #expect(client.send(busy) == .err(.timeout))
@@ -185,7 +186,7 @@ func retryAfterIsAMinimumAndInvalidAdviceStopsReplay() {
     }
     #expect(streamed.isErr)
     #expect(client.get("https://test/later").ok()?.status == .some(503))
-    #expect(mock.requestCount() == 3)
+    #expect(mock.asked().count == 3)
 }
 
 @Test

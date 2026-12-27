@@ -476,7 +476,7 @@ Watch a containing directory when editors replace a file by renaming a
 temporary file over it. A watch on the original file follows that file's
 identity. macOS uses `kqueue` and Linux uses `inotify`. Both can combine
 notifications. Treat an event as a reason to read the current state.
-Use `MockWatcher` to supply deterministic batches in tests.
+In a test, `watch.MockWatcher(testing.Answers.inTurn([.ok([event]), .ok([])]))` answers each poll with the next batch.
 
 ---
 

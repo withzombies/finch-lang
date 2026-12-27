@@ -4,7 +4,7 @@
 // ```finch
 // import sql
 // let db = sql.MockSqlDb.create()
-// db.expectQuery("FROM birds", columns: ["name"], rows: [[.text("finch")]])
+// db.inTurn("FROM birds", [.rows(columns: ["name"], [[.text("finch")]])])
 // let found = sql.queryOne(db, "SELECT name FROM birds WHERE id = $1", params: [.int(7)]) { row in
 //     row.text("name")
 // }

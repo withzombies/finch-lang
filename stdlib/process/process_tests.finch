@@ -352,10 +352,11 @@ func processHostEnvironmentPidCwdArgsWhichAndPlatform() {
 
 @Test
 func processMockProcessRunnerGenericSwap() {
-    let mock = MockProcessRunner.create()
-    mock.pushStdout("git version 2.45.0\n")
     let ok = StageOutput(status: ExitStatus.exited(0), stderr: [])
-    mock.pushPipelineOutput(PipelineOutput(stages: [ok, ok], stdout: "HELLO FINCH\n".utf8.toArray()))
+    let mock = MockProcessRunner(
+        runs: testing.Answers.inTurn([.ok(ProcessOutput.succeeded("git version 2.45.0\n"))]),
+        pipelines: testing.Answers.inTurn([.ok(PipelineOutput(stages: [ok, ok], stdout: "HELLO FINCH\n".utf8.toArray()))])
+    )
 
     let ver = runGitVersionVia(mock)
     #expect(ver == .ok("git version 2.45.0"))
@@ -363,12 +364,12 @@ func processMockProcessRunnerGenericSwap() {
     let piped = runCountPipelineVia(mock, text: "hello finch")
     #expect(piped == .ok("HELLO FINCH"))
 
-    let recorded = mock.recordedCommands()
+    let recorded = mock.runs.asked()
     #require(recorded.count == 1)
     #expect(recorded[0].programName() == "git")
     #expect(recorded[0].arguments().count == 1 && recorded[0].arguments()[0] == "--version")
-    #require(mock.recordedPipelines().count == 1)
-    #expect(mock.recordedPipelines()[0].count == 2)
+    #require(mock.pipelines.asked().count == 1)
+    #expect(mock.pipelines.asked()[0].count == 2)
 
     // Same generic function works seamlessly with real OsProcessRunner!
     let realOut = runCountPipelineVia(OsProcessRunner.system(), text: "hello finch")

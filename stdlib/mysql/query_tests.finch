@@ -308,9 +308,9 @@ func mysqlPoolEvictsBrokenConnectionAndRecovers() {
 func mysqlCrossDatabaseAccountRepoPortabilityMockAndMySqlPool() {
     // 1. Same generic AccountRepo<DB: sql.SqlExecutor> against MockSqlDb
     let mock = sql.MockSqlDb.create(dialect: .postgres)
-    mock.expectQuery("WHERE id = $1", columns: ["id", "owner", "balance"], rows: [[.int(1), .text("Ada"), .int(100)]])
-    mock.expectExec("balance - $1", rowsAffected: 1, lastInsertId: nil)
-    mock.expectExec("balance + $1", rowsAffected: 1, lastInsertId: nil)
+    mock.inTurn("WHERE id = $1", [.rows(columns: ["id", "owner", "balance"], [[.int(1), .text("Ada"), .int(100)]])])
+    mock.inTurn("balance - $1", [.exec(rowsAffected: 1, lastInsertId: nil)])
+    mock.inTurn("balance + $1", [.exec(rowsAffected: 1, lastInsertId: nil)])
     let mockRepo = AccountRepo(db: mock)
     #expect(mockRepo.findById(1) == .ok(.some(PortableAccount(id: 1, owner: "Ada", balance: 100))))
     #expect(mockRepo.transfer(from: 1, to: 2, amount: 25) == .ok(25))

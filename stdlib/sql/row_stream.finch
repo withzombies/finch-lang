@@ -2,7 +2,7 @@
 // ```finch
 // import sql
 // let db = sql.MockSqlDb.create()
-// db.expectQuery("FROM birds", columns: ["weight"], rows: [[.int(9)], [.int(18)], [.int(510)]])
+// db.inTurn("FROM birds", [.rows(columns: ["weight"], [[.int(9)], [.int(18)], [.int(510)]])])
 // let heavy = db.withRows("SELECT weight FROM birds", params: []) { rows in
 //     for weight in rows.tryMap({ row in row.int("weight") }) {
 //         let weight = weight?

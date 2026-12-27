@@ -1,7 +1,7 @@
 # testing
 
-End or skip a test from a helper with a reason, or check that an update does
-not copy a collection.
+End or skip a test with a reason, clean up after it, wait for something in it, stand in
+for what it calls, or check that an update does not copy a collection.
 
 `import testing` · [Read the guide](../testing-formatting-and-editors.md#a-step-that-has-to-work)
 

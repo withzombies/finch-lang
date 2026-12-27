@@ -19,7 +19,7 @@ func birdAnswer() -> [UInt8] {
 func dnsOverHttpsUsesBinaryPostAndChecksTheQuestion() {
     let mock = http.MockHttpTransport.create()
     let endpoint = "https://dns.example/dns-query"
-    mock.on(.post, "/dns-query", respond: http.Response.bytes(200, birdAnswer(), contentType: "Application/DNS-Message"))
+    mock.always(.post, "/dns-query", .respond(http.Response.bytes(200, birdAnswer(), contentType: "Application/DNS-Message")))
     let client = #require(DnsClient.https(endpoint, using: mock))
     let answer = client.query("birds.test.", type: .a, timeout: time.Duration.seconds(2))
     guard case let .ok(reply) = answer, reply.records.count == 1 else {
@@ -33,7 +33,7 @@ func dnsOverHttpsUsesBinaryPostAndChecksTheQuestion() {
         return
     }
     #expect(ip.description() == "192.0.2.7")
-    let request = mock.recordedRequests()[0]
+    let request = mock.asked()[0]
     #expect(request.url == endpoint && request.method == .post)
     #expect(request.body == birdQuestion())
     #expect(request.headers.contentType() == .some("application/dns-message"))
@@ -49,12 +49,14 @@ func dnsOverHttpsKeepsHttpAndDnsFailuresSeparate() {
     let client = #require(DnsClient.https("https://dns.example/query", using: mock))
     let missing: [UInt8] = [0, 0, 0x81, 0x83, 0, 1, 0, 0, 0, 0, 0, 0]
     let body = missing.appending(contentsOf: birdLabels())
-    mock.enqueue(.post, "/query", outcome: .respond(http.Response.statusOnly(302)))
-    mock.enqueue(.post, "/query", outcome: .respond(http.Response.statusOnly(503)))
-    mock.enqueue(.post, "/query", outcome: .respond(http.Response.ok("not DNS")))
-    mock.enqueue(.post, "/query", outcome: .respond(http.Response.bytes(200, body, contentType: "application/dns-message")))
-    mock.enqueue(.post, "/query", outcome: .fail(.timeout))
-    mock.enqueue(.post, "/query", outcome: .fail(.transport("unavailable")))
+    mock.inTurn(.post, "/query", [
+        .respond(http.Response.statusOnly(302)),
+        .respond(http.Response.statusOnly(503)),
+        .respond(http.Response.ok("not DNS")),
+        .respond(http.Response.bytes(200, body, contentType: "application/dns-message")),
+        .fail(.timeout),
+        .fail(.transport("unavailable"))
+    ])
     #expect(client.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.httpStatus(302)))
     #expect(client.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.httpStatus(503)))
     #expect(client.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.protocolError))
@@ -64,7 +66,7 @@ func dnsOverHttpsKeepsHttpAndDnsFailuresSeparate() {
         #expect(false)
         return
     }
-    #expect(mock.requestCount() == 6)
+    #expect(mock.asked().count == 6)
 }
 
 @Test
@@ -77,7 +79,7 @@ func dnsRejectsInvalidEndpointsAndQuestionsBeforeConnecting() {
     #expect(client.query("birds.test", type: .txt, timeout: time.Duration.zero()) == .err(.timedOut))
     #expect(client.query("a..b", type: .txt, timeout: time.Duration.seconds(2)) == .err(.invalidHost("a..b")))
     #expect(client.query("café.example", type: .txt, timeout: time.Duration.seconds(2)) == .err(.internationalName("café.example")))
-    #expect(mock.requestCount() == 0)
+    #expect(mock.asked().count == 0)
     let zero = #require(SocketAddress.parse("127.0.0.1:0"))
     #expect(DnsClient.tcp(zero).query("x.test", type: .a, timeout: time.Duration.milliseconds(10)) == .err(.invalidHost(zero.description())))
 }

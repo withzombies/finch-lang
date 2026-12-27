@@ -66,14 +66,13 @@ func toolReplyKeepsTheCallIdAndCredentialsStayInTheHeader() {
     let chat = Conversation(project: Project(root: root))
     let view = TestView(approved: true)
     let mock = MockHttpTransport.create()
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(readRequest)))
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
+    mock.inTurn(.post, endpoint, [.respond(Response.ok(readRequest)), .respond(Response.ok(textReply))])
     let client = OpenRouter(transport: mock, model: "test-model", key: "only-a-fixture")
     let question = "What does \"hello.finch\" print?\nCheck the source."
     #expect(chat.answer(question, using: client, on: view).isOk)
     #expect(view.prompts.count == 1)
     #expect(view.messages.contains("Done."))
-    let requests = mock.recordedRequests()
+    let requests = mock.asked()
     precondition(requests.count == 2)
     let request = requests[1]
     #expect(request.headers.get("Authorization") == .some("Bearer only-a-fixture"))
@@ -107,11 +106,10 @@ func declinedReadReturnsARefusalWithoutSendingTheContents() {
     let chat = Conversation(project: Project(root: root))
     let view = TestView(approved: false)
     let mock = MockHttpTransport.create()
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(readRequest)))
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
+    mock.inTurn(.post, endpoint, [.respond(Response.ok(readRequest)), .respond(Response.ok(textReply))])
     let client = OpenRouter(transport: mock, model: "test-model", key: "fixture")
     #expect(chat.answer("Inspect it.", using: client, on: view).isOk)
-    let request = mock.recordedRequests()[1]
+    let request = mock.asked()[1]
     let text = request.bodyText().unwrapOr("")
     #expect(text.contains(declined))
     #expect(!text.contains("🪶"))
@@ -124,8 +122,10 @@ func httpFailureLeavesTheLastCompleteTurnIntact() {
     let chat = Conversation(project: Project(root: root))
     let view = TestView(approved: true)
     let mock = MockHttpTransport.create()
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.text(401, "untrusted response")))
+    mock.inTurn(.post, endpoint, [
+        .respond(Response.ok(textReply)),
+        .respond(Response.text(401, "untrusted response"))
+    ])
     let client = OpenRouter(transport: mock, model: "test-model", key: "fixture")
     #expect(chat.answer("Hi", using: client, on: view).isOk)
     #expect(chat.messages.count == 3)
@@ -141,10 +141,10 @@ func repeatedToolCallsHaveABoundedRequestBudget() {
     let chat = Conversation(project: Project(root: root))
     let view = TestView(approved: true)
     let mock = MockHttpTransport.create()
-    mock.on(.post, endpoint, respond: Response.ok(readRequest))
+    mock.always(.post, endpoint, .respond(Response.ok(readRequest)))
     let client = OpenRouter(transport: mock, model: "test-model", key: "fixture")
     #expect(chat.answer("Keep reading.", using: client, on: view).isErr)
-    #expect(mock.requestCount() == 6)
+    #expect(mock.asked().count == 6)
     #expect(chat.messages[chat.messages.count - 1].role == "tool")
 }
 
@@ -168,7 +168,7 @@ func interruptedToolRequestsAreNeverPresented() {
     let client = OpenRouter(transport: mock, model: "test-model", key: "fixture")
     for reason in ["content_filter", "length", "error", "unknown_reason"] {
         let interrupted = readRequest.replacing("\"message\":", with: f"\"finish_reason\":\"{reason}\",\"message\":")
-        mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(interrupted)))
+        mock.inTurn(.post, endpoint, [.respond(Response.ok(interrupted))])
         #expect(chat.answer("Inspect it.", using: client, on: view).isErr)
     }
     #expect(view.prompts.isEmpty)
@@ -182,8 +182,7 @@ func writesAreShownAndResultsKeepTheirOriginalToolIds() {
     let view = TestView(approved: true)
     let mock = MockHttpTransport.create()
     let create = #"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"b1","type":"function","function":{"name":"create_file","arguments":"{\"path\":\"one.md\",\"content\":\"A\"}"}},{"id":"b2","type":"function","function":{"name":"create_file","arguments":"{\"path\":\"two.md\",\"content\":\"B\"}"}}]}}]}"#
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(create)))
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
+    mock.inTurn(.post, endpoint, [.respond(Response.ok(create)), .respond(Response.ok(textReply))])
     let client = OpenRouter(transport: mock, model: "test-model", key: "fixture")
     #expect(chat.answer("Create two notes.", using: client, on: view).isOk)
     #expect(view.prompts.count == 2)
@@ -191,7 +190,7 @@ func writesAreShownAndResultsKeepTheirOriginalToolIds() {
     #expect(view.messages.contains("Created two.md."))
     #expect(root.readString("one.md").ok() == .some("A"))
     #expect(root.readString("two.md").ok() == .some("B"))
-    guard let body = sentBody(mock.recordedRequests()[1]) else { precondition(false); return }
+    guard let body = sentBody(mock.asked()[1]) else { precondition(false); return }
     #expect(body.messages[3].tool_call_id == .some("b1"))
     #expect(body.messages[4].tool_call_id == .some("b2"))
     chat.clear()

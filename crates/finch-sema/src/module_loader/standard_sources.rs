@@ -261,6 +261,8 @@ standard_modules! {
     "testing" => STD_TESTING [
         "testing/testing",
         "testing/testing_tests",
+        "testing/answers",
+        "testing/answers_tests",
         "testing/in_place",
         "testing/in_place_tests",
     ],

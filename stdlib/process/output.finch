@@ -25,6 +25,11 @@ pub struct ProcessOutput: Equatable, Debug {
 }
 
 impl ProcessOutput {
+    /// What a command returns that wrote `text` and ended with exit code 0, for a test.
+    pub static func succeeded(_ text: String) -> ProcessOutput {
+        ProcessOutput(status: ExitStatus.exited(0), stdout: text.utf8.toArray(), stderr: [])
+    }
+
     /// Returns `true` when the command exited cleanly with exit code `0`.
     pub func success() -> Bool {
         self.status.success()

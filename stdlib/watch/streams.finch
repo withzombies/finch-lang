@@ -2,11 +2,12 @@
 // individual events.
 
 // ```finch
+// import testing
 // import time
 // import watch
 // func main() {
 //     let event = watch.WatchEvent(kind: .modified, path: "draft.txt", rawFlags: 0)
-//     let source = watch.MockWatcher.fromBatches([[event], []])
+//     let source = watch.MockWatcher(testing.Answers.inTurn([.ok([event]), .ok([])]))
 //     let batches = watch.eventStream(source, pollInterval: time.Duration.zero()).toArray()
 //     precondition(batches == [[event]])
 // }

@@ -99,9 +99,9 @@ func insertedValues<DB: sql.SqlExecutor>(_ db: DB, _ birds: BirdTable) -> Result
     same(one(db, f"SELECT count(*) FROM {birds.name} WHERE extra = 5")?, .int(lines.count), "defaults of other columns")?
 
     let mock = sql.MockSqlDb.create(dialect: birds.dialect)
-    mock.stub("INSERT INTO", reply: .exec(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+    mock.always("INSERT INTO", .exec(rowsAffected: 1, lastInsertId: nil))
     same(birds.add(mock, lines) { line in .ok(line) }, .ok(lines.count), "count of the mock")?
-    let calls = mock.calls()
+    let calls = mock.asked()
     same(calls.slice(1..<(calls.count - 1)).map { call in call.params }, back, "rows of the mock")?
 
     // A NUL in a text is refused or stored as by any other statement.

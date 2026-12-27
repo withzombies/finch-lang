@@ -244,6 +244,90 @@ as an index out of range, stops the process, and no action runs then.
 The action runs on another task. **Reject** a capture that tasks cannot share with
 `E0421`, as for `scope.spawn`. Outside of a test the call stops the program.
 
+### Stand in for something else
+
+Code that takes a trait or a closure can get another one in a test. Write the type yourself,
+and let `testing.Answers` remember the calls and answer them:
+
+```finch
+import testing
+
+struct Order { let item: String; let price: Int }
+
+trait Mailer {
+    func send(_ text: String) -> Result<Int, String>
+}
+
+func confirm<M: Mailer>(_ order: Order, _ mailer: M) -> Bool {
+    // Once more after an error.
+    mailer.send(f"Sold: {order.item}").isOk || mailer.send(f"Sold: {order.item}").isOk
+}
+
+class FakeMailer {
+    let sent: testing.Answers<String, Result<Int, String>> = testing.Answers.inTurn([.err("busy"), .ok(1)])
+}
+
+impl Mailer for FakeMailer {
+    func send(_ text: String) -> Result<Int, String> { self.sent.call(text) }
+}
+
+@Test
+func asksAgainWhenTheServerIsBusy() {
+    let mailer = FakeMailer()
+    #expect(confirm(Order(item: "Wren", price: 250), mailer))
+    #expect(mailer.sent.asked() == ["Sold: Wren", "Sold: Wren"] && mailer.sent.left() == 0)
+}
+```
+
+There are three kinds:
+
+| | Answers |
+| --- | --- |
+| `testing.Answers.always(.ok(1))` | The same each time |
+| `testing.Answers.by { text in .ok(text.count) }` | Worked out from the question |
+| `testing.Answers.inTurn([.err("busy"), .ok(1)])` | One after the other |
+
+`asked()` gives the questions in order, and `left()` how many answers of `inTurn` nobody
+used. One call too many **ends the test**, also if the code under test handles every error:
+
+```text
+  mail_tests.finch:16: call 3, and only 2 answers were given
+```
+
+Several tasks can call the same `Answers`. A method with several parameters asks with a
+tuple, `self.sent.call((to, text))`. In the place of a closure write
+`{ text in answers.call(text) }`.
+
+The doubles of the library use the same names, so an unexpected request, statement, command
+or poll ends the test too:
+
+```finch
+import http
+import sql
+
+@Test
+func triesTheStockAgain() {
+    let shop = http.MockHttpTransport.create()
+    shop.inTurn(.get, "/stock", [.fail(.timeout), .respond(http.Response.ok("4"))])
+    let client = http.clientWithTransport(shop)
+    #expect(client.get("https://shop.example/stock").isErr)
+    #expect(#require(client.get("https://shop.example/stock")).text() == .ok("4"))
+    #expect(shop.asked().count == 2 && shop.left() == 0)
+}
+
+@Test
+func marksABirdAsSold() {
+    let db = sql.MockSqlDb.create()
+    db.always("UPDATE birds", .exec(rowsAffected: 1, lastInsertId: nil))
+    #expect(#require(db.execute("UPDATE birds SET sold = 1 WHERE id = $1", params: [.int(7)])).rowsAffected == 1)
+    #expect(db.asked()[0].params == [.int(7)])
+}
+```
+
+`process.MockProcessRunner` and `watch.MockWatcher` take their `Answers` when you create
+them. A real thing is often as short as a double and proves more: `sqlite` with `":memory:"`,
+`http.withServer`, or a pair of pipes from `io.MemoryDuplexTransport.pair()`.
+
 ### Returning an error from a test
 
 A test returns nothing or `Result<Void, E>`. With a `Result`, use `?` for

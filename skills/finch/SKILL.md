@@ -584,7 +584,14 @@ func clampsPorts(_ given: Int, _ expected: Int) {
 - For a route, call `router.handle(request)` without a socket. For a real connection,
   use `http.withServer(router) { address in http.get(address + "/") }`. Another kind of
   server binds port 0. Read `localPort()`, and never sleep to wait for readiness.
-- For an HTTP client, use `http.mockClient`.
+- A double is a type you write, with one `testing.Answers` for each method: `.always(x)`,
+  `.by { question in ... }` or `.inTurn([a, b])`. Its method is `self.sent.call(question)`.
+  Check `asked()` and `left()`. A call without an answer ends the test.
+- `http.MockHttpTransport` and `sql.MockSqlDb` arrange the same way:
+  `mock.inTurn(.get, "/stock", [.fail(.timeout), .respond(http.Response.ok("4"))])`,
+  `db.always("UPDATE", .exec(rowsAffected: 1, lastInsertId: nil))`. `http.mockClient` is short
+  for fixed `GET` responses. `process.MockProcessRunner(runs: testing.Answers.inTurn([...]))` and
+  `watch.MockWatcher(testing.Answers.inTurn([...]))` take them at the start.
 
 ## Read next
 

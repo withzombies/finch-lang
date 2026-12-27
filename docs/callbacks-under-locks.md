@@ -83,7 +83,7 @@ All of these come from reading, except the first, which was run.
 | `TlsConnection` reads and writes | one permit each way | a custom link that uses its own connection waits for itself | same direction only | no | a half record ends the connection | no | — | Intended. Read |
 | WebSocket `send` | turn | no callback | was: `receive` waited to answer a ping | was: both ends stopped | a half frame ends the connection | no | — | **Fixed.** Run |
 | `http.Server` handlers | place | a call to the same server needs a second place | if no place is free | two servers can | no | — | — | Intended. The guide says so now. Run |
-| `MockHttpTransport` | mutex, no caller code | allowed | no | no | no | yes, record then route | — | Minor. With parallel requests, recorded order can differ from the order of one-shot routes. Read |
+| `testing.Answers`, `MockHttpTransport` | nothing during the closure of `by` | allowed | no | no | no | the mock records, then finds the answer | — | Minor. With parallel requests, the order of `asked()` can differ from the order of the answers. One `Answers` alone keeps both together. Run |
 
 ## Connections and databases
 

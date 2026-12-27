@@ -366,7 +366,7 @@ func main() {
     })
     tracer.withSpan(name: "checkout") { span in
         assert(client.get("https://shop.example/stock").isOk)
-        let sent = mock.transport.recordedRequests()[0].headers.get("traceparent")
+        let sent = mock.transport.asked()[0].headers.get("traceparent")
         assert(sent == .some(span.context.toTraceparent()))
     }
 }
@@ -543,11 +543,11 @@ import http
 
 func main() -> Result<Void, http.HttpError> {
     let mock = http.MockHttpTransport.create()
-    mock.on(.post, "/photos", respond: http.Response.statusOnly(201))
+    mock.always(.post, "/photos", .respond(http.Response.statusOnly(201)))
     let client = http.clientWithBaseUrl("https://birds.example", transport: mock)
     let form = http.MultipartForm.empty().bytes("photo", [0, 255], filename: "wing.bin")
     let reply = client.upload(http.Request.post("/photos").withMultipart(form))?
-    let sent = mock.recordedRequests()[0]
+    let sent = mock.asked()[0]
     precondition(sent.headers.contentLength() == .some(sent.body.count))
     precondition(reply.status == 201)
     return .ok(())
@@ -1509,7 +1509,7 @@ import io
 func main() -> Result<Void, http.BodyError<IOError>> {
     let mock = http.MockHttpTransport.create()
     let head = http.ResponseHead(status: 200, headers: http.Headers.empty())
-    mock.onGet("/file", head: head, chunks: ["ab".utf8.toArray(), "c".utf8.toArray()])
+    mock.always(.get, "/file", .chunks(head, ["ab".utf8.toArray(), "c".utf8.toArray()]))
     let client = http.clientWithTransport(mock)
     let request = http.Request.get("https://example.test/file")
     let out = bytes.ByteWriter.empty()
@@ -1542,7 +1542,7 @@ import io
 
 func main() -> Result<Void, http.HttpError> {
     let mock = http.MockHttpTransport.create()
-    mock.onGet("/file", respond: http.Response.ok("abc"))
+    mock.always(.get, "/file", .respond(http.Response.ok("abc")))
     let response = mock.openResponse(http.Request.get("https://example.test/file"))?
     let first = response.use { head, body in
         precondition(head.status == 200)

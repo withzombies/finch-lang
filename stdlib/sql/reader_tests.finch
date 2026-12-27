@@ -6,7 +6,7 @@ func total<DB: SqlReader>(_ db: DB) -> Result<Int, SqlError> { queryOne(db, "SEL
 @Test
 func aReaderIsEnoughForEveryQueryHelper() {
     let db = MockSqlDb.create()
-    db.stub("sum(n)", reply: .rows(QueryResult.fromRows(columns: ["n"], rows: [[.int(7)]])))
+    db.always("sum(n)", .rows(columns: ["n"], [[.int(7)]]))
     #expect(total(ReadOnlyConnection(inner: db)) == .ok(7))
     #expect(withTransaction(db) { tx in total(tx) } == .ok(7))
     #expect(withRollback(db) { tx in total(tx) } == .ok(7))
@@ -15,7 +15,7 @@ func aReaderIsEnoughForEveryQueryHelper() {
 @Test
 func aReturningStatementKeepsItsRows() {
     let db = MockSqlDb.create()
-    db.stub("RETURNING", reply: .rows(QueryResult.fromRows(columns: ["id"], rows: [[.int(4)], [.int(5)]])))
+    db.always("RETURNING", .rows(columns: ["id"], [[.int(4)], [.int(5)]]))
     let insert = "INSERT INTO t VALUES (1), (2) RETURNING id"
     let ids = { (result: QueryResult) -> Result<[Int], SqlError> in result.all { row in row.int("id") } }
     #expect(db.executeReturning(insert, params: []).andThen(ids) == .ok([4, 5]))
@@ -29,7 +29,7 @@ func aReturningStatementKeepsItsRows() {
 @Test
 func aBlockCanStartTasksOfTheScopeAroundIt() {
     let db = MockSqlDb.create()
-    db.stub("t", reply: .exec(ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+    db.always("t", .exec(rowsAffected: 1, lastInsertId: nil))
     let sum = Atomic(0)
     let done = withScope { scope in
         withTransaction(db) { tx in
@@ -46,8 +46,8 @@ func aBlockCanStartTasksOfTheScopeAroundIt() {
 @Test
 func tasksCanShareAMockAndABlockHasItAlone() {
     let db = MockSqlDb.create()
-    db.stub("INSERT", reply: .exec(ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
-    db.stub("SELECT", reply: .rows(QueryResult.fromRows(columns: ["n"], rows: upTo(9).map { n in [.int(n)] })))
+    db.always("INSERT", .exec(rowsAffected: 1, lastInsertId: nil))
+    db.always("SELECT", .rows(columns: ["n"], upTo(9).map { n in [.int(n)] }))
     let failed = Atomic(0)
     withScope { scope in
         for n in 0..<40 {
@@ -64,9 +64,9 @@ func tasksCanShareAMockAndABlockHasItAlone() {
             }
         }
     }
-    #expect(failed.read() == 0 && db.calls().count == 20 + 20 * 4)
+    #expect(failed.read() == 0 && db.asked().count == 20 + 20 * 4)
     // No statement of another task came between those of a block.
-    let calls = db.calls()
+    let calls = db.asked()
     for (at, call) in calls.enumerated() {
         if call.sql != "BEGIN" { continue }
         #expect(calls[at + 1].params != calls[at + 2].params && calls[at + 3].sql == "COMMIT")

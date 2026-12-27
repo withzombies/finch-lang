@@ -1,5 +1,6 @@
 import process
 import shlex
+import testing
 import time
 
 // Run with finchc run examples/command_pipeline.finch
@@ -11,9 +12,9 @@ func main() -> Result<Void, process.ProcessError> {
     let checked = result.checkOk()?
     print(checked.stdoutText()?)
 
-    let mock = process.MockProcessRunner.create()
+    let mock = process.MockProcessRunner(runs: testing.Answers.inTurn([]))
     let rejected = mock.runLine("echo first && echo second")
-    precondition(rejected.isErr && mock.recordedCommands().isEmpty)
+    precondition(rejected.isErr && mock.runs.asked().isEmpty)
 
     // A fixed script can use shell syntax. Only data goes in $1.
     let script = #"printf '%s' "$1" && printf '%s' ' done'"#

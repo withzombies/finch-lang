@@ -2,9 +2,9 @@
 // ```finch
 // import sql
 // let db = sql.MockSqlDb.create()
-// db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
-// db.expectError("COMMIT", error: .tryAgain("deadlock"))
-// db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
+// db.inTurn("UPDATE", [.exec(rowsAffected: 1, lastInsertId: nil)])
+// db.inTurn("COMMIT", [.failure(.tryAgain("deadlock"))])
+// db.inTurn("UPDATE", [.exec(rowsAffected: 1, lastInsertId: nil)])
 // let done = sql.withTransaction(db, attempts: 3) { tx in tx.execute("UPDATE birds SET weight = 9") }
 // precondition(done.isOk && db.executedSql().filter { text in text == "COMMIT" }.count == 2)
 // ```

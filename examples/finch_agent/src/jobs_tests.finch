@@ -103,13 +103,15 @@ func modelShellToolsReturnLocalResultsOnlyAfterReview() {
     let view = TestView(approved: true)
     let chat = Conversation(project: Project(root: root))
     let mock = MockHttpTransport.create()
-    mock.enqueue(.post, endpoint, outcome: .respond(responseWith([
-        callTool("start", "shell", #"{"command":"printf first","background":true}"#),
-        callTool("inline", "shell", #"{"command":"printf second","background":false}"#),
-        callTool("join", "job_result", #"{"job_id":1,"wait":true}"#),
-        callTool("repeat", "job_result", #"{"job_id":1,"wait":true}"#)
-    ])))
-    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
+    mock.inTurn(.post, endpoint, [
+        .respond(responseWith([
+            callTool("start", "shell", #"{"command":"printf first","background":true}"#),
+            callTool("inline", "shell", #"{"command":"printf second","background":false}"#),
+            callTool("join", "job_result", #"{"job_id":1,"wait":true}"#),
+            callTool("repeat", "job_result", #"{"job_id":1,"wait":true}"#)
+        ])),
+        .respond(Response.ok(textReply))
+    ])
     let client = OpenRouter(transport: mock, model: "fixture", key: "fixture")
     #expect(chat.answer("Test", using: client, on: view).isOk)
     precondition(view.prompts.count == 4)
@@ -117,7 +119,7 @@ func modelShellToolsReturnLocalResultsOnlyAfterReview() {
     #expect(view.prompts[1].contains("printf second"))
     #expect(view.prompts[2].contains("Send output") && view.prompts[2].contains("second"))
     #expect(view.prompts[3].contains("Send output") && view.prompts[3].contains("first"))
-    guard let sent = sentBody(mock.recordedRequests()[1]) else { precondition(false); return }
+    guard let sent = sentBody(mock.asked()[1]) else { precondition(false); return }
     let results = sent.messages
     precondition(results.count == 7)
     #expect(results[3].tool_call_id == .some("start"))

@@ -216,28 +216,38 @@ func sqlQueryResultHelpers() {
 }
 
 @Test
+func aReplyOfTheMockCanComeFromTheParameters() {
+    let db = MockSqlDb.create()
+    db.by("WHERE id = $1") { call in .rows(columns: ["id"], [call.params]) }
+    for n in 1...3 {
+        let id = queryOne(db, "SELECT id FROM birds WHERE id = $1", params: [.int(n)]) { row in row.int("id") }
+        #expect(id == .ok(n))
+    }
+    #expect(db.asked().count == 3 && db.left() == 0)
+}
+
+@Test
 func sqlMockDbScriptsRepliesAndRecordsHistory() {
     let db = MockSqlDb.create()
-    db.expectQuery("FROM accounts", columns: ["id", "owner", "balance"], rows: [[.int(1), .text("ada"), .int(100)]])
-    db.expectExec("INSERT", rowsAffected: 1, lastInsertId: .some(5))
-    db.expectError("DELETE", error: .constraint(Violation(sort: .foreignKey, text: "fk")))
+    db.inTurn("FROM accounts", [.rows(columns: ["id", "owner", "balance"], [[.int(1), .text("ada"), .int(100)]])])
+    db.inTurn("INSERT", [.exec(rowsAffected: 1, lastInsertId: .some(5))])
+    db.inTurn("DELETE", [.failure(.constraint(Violation(sort: .foreignKey, text: "fk")))])
     let found = queryOne(db, "SELECT id, owner, balance FROM accounts WHERE id = $1", params: [.int(1)], decodeRow: decodeTestAccount)
     #expect(found == .ok(TestAccount(id: 1, owner: "ada", balance: 100)))
     let ins = db.execute("INSERT INTO accounts VALUES ($1)", params: [.text("bob")])
     #expect(ins == .ok(ExecOutcome(rowsAffected: 1, lastInsertId: .some(5))))
     #expect(db.execute("DELETE FROM accounts") == .err(.constraint(Violation(sort: .foreignKey, text: "fk"))))
-    #expect(db.execute("DROP TABLE x").isErr)
-    #expect(db.pendingExpectations() == 0)
-    #require(db.calls().count == 4)
-    #expect(db.calls()[1].params == [.text("bob")])
+    #expect(db.left() == 0)
+    #require(db.asked().count == 3)
+    #expect(db.asked()[1].params == [.text("bob")])
     #expect(db.executedSql()[2] == "DELETE FROM accounts")
 }
 
 @Test
 func sqlQueryHelpersRowCounts() {
     let db = MockSqlDb.create(dialect: .sqlite)
-    db.stub("FROM many", reply: .rows(QueryResult.fromRows(columns: ["id", "owner", "balance"], rows: [[.int(1), .text("a"), .int(1)], [.int(2), .text("b"), .int(2)]])))
-    db.stub("FROM none", reply: .rows(QueryResult.fromRows(columns: ["id", "owner", "balance"], rows: [])))
+    db.always("FROM many", .rows(columns: ["id", "owner", "balance"], [[.int(1), .text("a"), .int(1)], [.int(2), .text("b"), .int(2)]]))
+    db.always("FROM none", .rows(columns: ["id", "owner", "balance"], []))
     let all = queryAll(db, "SELECT * FROM many", decodeRow: decodeTestAccount)
     let items = #require(all)
     #require(items.count == 2)
@@ -252,15 +262,15 @@ func sqlQueryHelpersRowCounts() {
 @Test
 func sqlWithTransactionCommitsAndRollsBack() {
     let db = MockSqlDb.create()
-    db.expectExec("balance - $1", rowsAffected: 1, lastInsertId: nil)
-    db.expectExec("balance + $1", rowsAffected: 1, lastInsertId: nil)
+    db.inTurn("balance - $1", [.exec(rowsAffected: 1, lastInsertId: nil)])
+    db.inTurn("balance + $1", [.exec(rowsAffected: 1, lastInsertId: nil)])
     let repo = TestAccountRepo(db: db)
     #expect(repo.transfer(from: 1, to: 2, amount: 30) == .ok(30))
     #expect(db.executedSql()[0] == "BEGIN")
     #expect(db.executedSql()[3] == "COMMIT")
 
     let db2 = MockSqlDb.create(dialect: .mysql)
-    db2.expectExec("balance - $1", rowsAffected: 0, lastInsertId: nil)
+    db2.inTurn("balance - $1", [.exec(rowsAffected: 0, lastInsertId: nil)])
     let repo2 = TestAccountRepo(db: db2)
     #expect(repo2.transfer(from: 1, to: 2, amount: 999) == .err(.server("insufficient funds")))
     let log = db2.executedSql()
@@ -301,12 +311,14 @@ func sqlUtf8DecodeAndFloatFormatting() {
 @Test
 func sqlGenericRepositoryRunsAgainstMock() {
     let db = MockSqlDb.create()
-    db.expectQuery("WHERE id = $1", columns: ["id", "owner", "balance"], rows: [[.int(3), .text("grace"), .int(70)]])
-    db.expectQuery("WHERE id = $1", columns: ["id", "owner", "balance"], rows: [])
+    db.inTurn("WHERE id = $1", [
+        .rows(columns: ["id", "owner", "balance"], [[.int(3), .text("grace"), .int(70)]]),
+        .rows(columns: ["id", "owner", "balance"], [])
+    ])
     let repo = TestAccountRepo(db: db)
     #expect(repo.find(3) == .ok(.some(TestAccount(id: 3, owner: "grace", balance: 70))))
     #expect(repo.find(4) == .ok(nil))
-    #expect(db.calls()[0].params == [.int(3)])
+    #expect(db.asked()[0].params == [.int(3)])
 }
 
 struct TestCrawlRecord: Decode, Equatable, Debug {
@@ -324,24 +336,30 @@ func sqlExecBatchAndTransactional() {
     let db = MockSqlDb.create()
     #expect(execBatch(db, "INSERT INTO t VALUES ($1)", batch: []) == .ok(0))
     #expect(execBatchTransactional(db, "INSERT INTO t VALUES ($1)", batch: []) == .ok(0))
-    #expect(db.calls().isEmpty)
+    #expect(db.asked().isEmpty)
 
-    db.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: .some(1))
-    db.expectExec("INSERT INTO t", rowsAffected: 2, lastInsertId: .some(2))
+    db.inTurn("INSERT INTO t", [
+        .exec(rowsAffected: 1, lastInsertId: .some(1)),
+        .exec(rowsAffected: 2, lastInsertId: .some(2))
+    ])
     let total = execBatch(db, "INSERT INTO t VALUES ($1)", batch: [[.text("a")], [.text("b")]])
     #expect(total == .ok(3))
-    #expect(db.calls().count == 2)
+    #expect(db.asked().count == 2)
 
     let txDb = MockSqlDb.create()
-    txDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
-    txDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
+    txDb.inTurn("INSERT INTO t", [
+        .exec(rowsAffected: 1, lastInsertId: nil),
+        .exec(rowsAffected: 1, lastInsertId: nil)
+    ])
     let txTotal = execBatchTransactional(txDb, "INSERT INTO t VALUES ($1)", batch: [[.int(10)], [.int(20)]])
     #expect(txTotal == .ok(2))
     #expect(txDb.executedSql() == ["BEGIN", "INSERT INTO t VALUES ($1)", "INSERT INTO t VALUES ($1)", "COMMIT"])
 
     let failDb = MockSqlDb.create()
-    failDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
-    failDb.expectError("INSERT INTO t", error: .constraint(Violation(sort: .unique, text: "unique")))
+    failDb.inTurn("INSERT INTO t", [
+        .exec(rowsAffected: 1, lastInsertId: nil),
+        .failure(.constraint(Violation(sort: .unique, text: "unique")))
+    ])
     let failRes = execBatchTransactional(failDb, "INSERT INTO t VALUES ($1)", batch: [[.int(1)], [.int(1)]])
     #expect(failRes == .err(.constraint(Violation(sort: .unique, text: "unique"))))
     #expect(failDb.executedSql() == ["BEGIN", "INSERT INTO t VALUES ($1)", "INSERT INTO t VALUES ($1)", "ROLLBACK"])
@@ -372,11 +390,7 @@ func sqlDecodeRowAndQueryDecoded() {
     #expect(d2 == .ok(expected))
 
     let db = MockSqlDb.create()
-    db.expectQuery(
-        "SELECT * FROM crawl",
-        columns: ["id", "localPath", "http2_count", "is_cached", "is_verified", "note", "retries"],
-        rows: [[.int(8), .text("/a.css"), .int(3), .bool(true), .bool(false), .text("ok"), .int(5)]]
-    )
+    db.inTurn("SELECT * FROM crawl", [.rows(columns: ["id", "localPath", "http2_count", "is_cached", "is_verified", "note", "retries"], [[.int(8), .text("/a.css"), .int(3), .bool(true), .bool(false), .text("ok"), .int(5)]])])
     let one: Result<TestCrawlRecord, SqlError> = queryOneDecoded(db, "SELECT * FROM crawl WHERE id = $1", params: [.int(8)])
     #expect(one == .ok(TestCrawlRecord(
         id: 8,
@@ -388,14 +402,10 @@ func sqlDecodeRowAndQueryDecoded() {
         retries: 5
     )))
 
-    db.expectQuery(
-        "SELECT * FROM crawl",
-        columns: ["id", "local_path", "http2_count", "is_cached", "is_verified", "note"],
-        rows: [
-            [.int(1), .text("/1"), .int(0), .int(0), .int(1), .nullValue],
-            [.int(2), .text("/2"), .int(4), .int(1), .int(1), .text("two")],
-        ]
-    )
+    db.inTurn("SELECT * FROM crawl", [.rows(columns: ["id", "local_path", "http2_count", "is_cached", "is_verified", "note"], [
+        [.int(1), .text("/1"), .int(0), .int(0), .int(1), .nullValue],
+        [.int(2), .text("/2"), .int(4), .int(1), .int(1), .text("two")],
+    ])])
     let all: Result<[TestCrawlRecord], SqlError> = queryAllDecoded(db, "SELECT * FROM crawl")
     let items = #require(all)
     #require(items.count == 2)
@@ -441,9 +451,9 @@ struct SqlReading: Decode, Debug, Equatable {
 func decodedRowsReadFloatingPointColumns() {
     let db = MockSqlDb.create()
     let columns = ["celsius", "offset"]
-    db.expectQuery("FROM readings", columns: columns, rows: [
+    db.inTurn("FROM readings", [.rows(columns: columns, [
         [.float(-1.5), .nullValue], [.int(3), .float(0.25)], [.text("warm"), .nullValue],
-    ])
+    ])])
     let rows = db.query("SELECT * FROM readings", params: [])
     let decoded = rows.map { result in
         result.rows.map { row -> Result<SqlReading, SqlError> in decodeRow(row) }
@@ -501,7 +511,7 @@ func sqlBoolIsOnlyZeroOrOne() {
 @Test
 func mockGivesEveryInnerBlockItsOwnSavepoint() {
     let db = MockSqlDb.create()
-    db.expectExec("INSERT", rowsAffected: 1, lastInsertId: nil)
+    db.inTurn("INSERT", [.exec(rowsAffected: 1, lastInsertId: nil)])
     let done = withTransaction(db) { tx in
         let lost: Result<Int, SqlError> = withTransaction(tx) { inner in
             withTransaction(inner) { deepest in deepest.execute("INSERT INTO t VALUES (1)") }.andThen { _ in .err(.closed) }
@@ -536,7 +546,7 @@ func twice<DB: SqlExecutor>(_ db: DB) -> [Result<ExecOutcome, SqlError>] {
 @Test
 func aStatementWithoutParametersNeedsNoEmptyList() {
     let db = MockSqlDb.create()
-    db.stub("DELETE", reply: .exec(ExecOutcome(rowsAffected: 3, lastInsertId: nil)))
+    db.always("DELETE", .exec(rowsAffected: 3, lastInsertId: nil))
     let done = twice(db)
     #expect(done[0] == .ok(ExecOutcome(rowsAffected: 3, lastInsertId: nil)) && done[0] == done[1])
     #expect(db.executedSql() == ["DELETE FROM birds", "DELETE FROM birds"])

@@ -7,7 +7,7 @@
 //         .field("title", "Chaffinch")
 //         .bytes("photo", [0, 255], filename: "bird.bin")
 //     let mock = http.MockHttpTransport.create()
-//     mock.on(.post, "/photos", respond: http.Response.statusOnly(201))
+//     mock.always(.post, "/photos", .respond(http.Response.statusOnly(201)))
 //     let client = http.clientWithBaseUrl("https://birds.example", transport: mock)
 //     let response = client.upload(http.Request.post("/photos").withMultipart(form))?
 //     precondition(response.status == 201)

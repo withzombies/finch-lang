@@ -1,6 +1,6 @@
 # RFC 0047: Shorter tests that say what went wrong
 
-**Status:** Accepted by Ryan on 26 December 2026. Steps 1 to 6 of the [plan](#plan) are implemented. *Today* describes the compiler at `c31e12ac` (26 December 2026). Examples marked `ignore` show the proposed syntax and do not compile. It builds on [RFC 0045 on smaller traits](0045-smaller-traits.md), which brings `datetime.ManualClock`.
+**Status:** Accepted by Ryan on 26 December 2026. Steps 1 to 8 of the [plan](#plan) are implemented. *Today* describes the compiler at `c31e12ac` (26 December 2026). Examples marked `ignore` show the proposed syntax and do not compile. It builds on [RFC 0045 on smaller traits](0045-smaller-traits.md), which brings `datetime.ManualClock`.
 
 ## Summary
 
@@ -467,9 +467,16 @@ Ordered by how much it removes from real tests. Each step can land alone.
 | 4 | *Done.* A process for each case by default, its own `TMPDIR`, the limit, `--repeat` | Hanging runs and shared state. First mark the cases that need to be `alone` |
 | 5 | *Done.* The way to the test | Repeated context in about 190 helpers |
 | 6 | *Done.* `tests/support/` | Eleven copies of `port`, six of `onPostgres` |
-| 7 | `sync.Gate`, `testing.eventually`, `testing.afterwards`, `http.withServer` | 47 loops without an end, three versions of `eventually` |
-| 8 | `testing.Answers`, and the four doubles of the library on top of it | Three ways to queue an answer. About 40 counters |
+| 7 | *Done.* `sync.Gate`, `testing.eventually`, `testing.afterwards`, `http.withServer` | 47 loops without an end, three versions of `eventually` |
+| 8 | *Done.* `testing.Answers`, and the four doubles of the library on top of it | Three ways to queue an answer. About 40 counters |
 | 9 | *Moved* to [RFC 0050](0050-generated-tests.md), which has a parameter `testing.Draw` in place of `forAll`. Ranges in `@Test(arguments:)`, then `testing.forAll` | Lists of seeds, five hand-written dice |
+
+What steps 7 and 8 do differently from the text above:
+
+- `afterwards` runs its action on another task, so the action can capture only what tasks can share. All children of the test have ended by then.
+- `http.withServer` returns `Result<T, HttpError>`, whose error says why the server did not run. A second form, `http.withServer(handler, on: server) { ... }`, takes a server with other limits or a certificate.
+- `Answers` also has `tryCall`, which returns nil if no answer is left. A double that chooses between several `Answers` needs it.
+- `MockHttpTransport` and `MockSqlDb` have `always`, `by`, `inTurn`, `asked` and `left`. `MockProcessRunner` and `MockWatcher` ask one or two questions, so their `Answers` are public fields.
 
 Steps 1 to 4 are most of the gain. Step 9 has the fewest users, and `forAll` can wait.
 

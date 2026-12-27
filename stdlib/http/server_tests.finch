@@ -33,10 +33,9 @@ func httpRouterMatchesDecodedSegmentsWithoutLosingTheQuery() {
 @Test
 func httpStreamingRetryStopsAtHeadAndKeepsConsumerFailureSeparate() {
     let mock = MockHttpTransport.create()
-    mock.enqueue(.get, "/stream", outcome: .fail(.timeout))
-    mock.enqueue(.get, "/stream", outcome: .respond(Response.statusOnly(503)))
+    mock.inTurn(.get, "/stream", [.fail(.timeout), .respond(Response.statusOnly(503))])
     let head = ResponseHead(status: 200, headers: Headers.empty())
-    mock.onGet("/stream", head: head, chunks: [[], "abc".utf8.toArray(), "def".utf8.toArray()])
+    mock.always(.get, "/stream", .chunks(head, [[], "abc".utf8.toArray(), "def".utf8.toArray()]))
     let client = clientWithTransport(mock).withRetries(maxAttempts: 5, delay: time.Duration.zero())
     let req = Request.get("https://mock.test/stream")
     var callbacks = 0
@@ -54,9 +53,9 @@ func httpStreamingRetryStopsAtHeadAndKeepsConsumerFailureSeparate() {
     }
     #expect(failed)
     #expect(callbacks == 1)
-    #expect(mock.requestCount() == 3)
+    #expect(mock.asked().count == 3)
     let errors = MockHttpTransport.create()
-    errors.onAny("*", outcome: .fail(.timeout))
+    errors.always(.get, "*", .fail(.timeout))
     let timed: Result<Int, BodyError<IOError>> = clientWithTransport(errors).withResponseBody(req) { _, _ in
         callbacks += 1
         return .ok(0)

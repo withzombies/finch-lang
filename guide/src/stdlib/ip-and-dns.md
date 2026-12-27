@@ -265,11 +265,11 @@ import time
 
 func main() -> Result<Void, ResolveError> {
     let mock = http.MockHttpTransport.create()
-    mock.on(.post, "/dns-query", respond: http.Response.statusOnly(503))
+    mock.always(.post, "/dns-query", .respond(http.Response.statusOnly(503)))
     let client = DnsClient.https("https://dns.example/dns-query", using: mock)?
     let reply = client.query("birds.test.", type: .a, timeout: time.Duration.seconds(1))
     precondition(reply == .err(.httpStatus(503)))
-    let request = mock.recordedRequests()[0]
+    let request = mock.asked()[0]
     precondition(!request.followRedirects)
     precondition(request.headers.contentType() == .some("application/dns-message"))
     // The 12-byte DNS header starts with ID zero and one question.

@@ -231,37 +231,11 @@ func watchKqueueMultiplePathsWithPath() {
 }
 
 @Test
-func watchMockWatcherFifoPushPollAndEmpty() {
-    let mock = MockWatcher.empty()
-    #expect(mock.remainingBatches() == 0 && mock.polls() == 0)
-    #expect(mock.poll(timeout: time.Duration.milliseconds(10)).unwrapOr([]).isEmpty)
-    #expect(mock.polls() == 1)
-
-    let e1 = WatchEvent(kind: .created, path: "/a", rawFlags: 1)
-    let e2 = WatchEvent(kind: .modified, path: "/b", rawFlags: 2)
-    mock.push([e1])
-    mock.push([e2])
-    #expect(mock.remainingBatches() == 2)
-
-    let b1 = mock.poll(timeout: time.Duration.milliseconds(5)).unwrapOr([])
-    #expect(b1.count == 1 && b1[0] == e1)
-    let b2 = mock.poll(timeout: time.Duration.milliseconds(5)).unwrapOr([])
-    #expect(b2.count == 1 && b2[0] == e2)
-    let b3 = mock.poll(timeout: time.Duration.milliseconds(5)).unwrapOr([])
-    #expect(b3.isEmpty)
-    #expect(mock.polls() == 4)
-}
-
-@Test
 func watchMockWatcherEventStreamMaxPollsAndFilter() {
     let evA = WatchEvent(kind: .created, path: "/src/a.finch", rawFlags: 2)
     let evB = WatchEvent(kind: .modified, path: "/src/b.finch", rawFlags: 2)
     let evC = WatchEvent(kind: .removed, path: "/src/c.finch", rawFlags: 1)
-    let mock = MockWatcher.fromBatches([
-        [evA],
-        [],
-        [evB, evC]
-    ])
+    let mock = MockWatcher(testing.Answers.inTurn([.ok([evA]), .ok([]), .ok([evB, evC])]))
 
     let nonEmpty = eventStream(mock, pollInterval: time.Duration.milliseconds(5), maxPolls: 3)
         .filter { batch in !batch.isEmpty }
@@ -269,7 +243,7 @@ func watchMockWatcherEventStreamMaxPollsAndFilter() {
     #require(nonEmpty.count == 2)
     #expect(nonEmpty[0].count == 1 && nonEmpty[0][0] == evA)
     #expect(nonEmpty[1].count == 2 && nonEmpty[1][0] == evB && nonEmpty[1][1] == evC)
-    #expect(mock.polls() == 3)
+    #expect(mock.polls.asked().count == 3)
 }
 
 @Test
@@ -277,7 +251,7 @@ func watchMockWatcherEventStreamLazyEarlyBreakAndGenericReloader() {
     let ev1 = WatchEvent(kind: .modified, path: "/cfg.toml", rawFlags: 2)
     let ev2 = WatchEvent(kind: .modified, path: "/cfg.toml", rawFlags: 2)
     let ev3 = WatchEvent(kind: .modified, path: "/cfg.toml", rawFlags: 2)
-    let mock = MockWatcher.fromBatches([[ev1], [ev2], [ev3]])
+    let mock = MockWatcher(testing.Answers.inTurn([.ok([ev1]), .ok([ev2]), .ok([ev3])]))
 
     // True lazy pull cursor (`watchPull`) stops polling immediately on break!
     var pulled: [[WatchEvent]] = []
@@ -288,17 +262,17 @@ func watchMockWatcherEventStreamLazyEarlyBreakAndGenericReloader() {
         }
     }
     #expect(pulled.count == 2)
-    #expect(mock.polls() == 2)
-    #expect(mock.remainingBatches() == 1)
+    #expect(mock.polls.asked().count == 2)
+    #expect(mock.polls.left() == 1)
 
-    // `eventStream` with `maxPolls: 0` drains all non-empty batches into `Stream<[WatchEvent]>`
-    let mockStream = MockWatcher.fromBatches([[ev1], [ev2], [ev3]])
+    // `eventStream` with `maxPolls: 0` goes on to the first empty batch into `Stream<[WatchEvent]>`
+    let mockStream = MockWatcher(testing.Answers.inTurn([.ok([ev1]), .ok([ev2]), .ok([ev3]), .ok([])]))
     let firstTwo = streams.takeStream(eventStream(mockStream), count: 2)
     #require(firstTwo.count == 2)
     #expect(firstTwo[0][0] == ev1 && firstTwo[1][0] == ev2)
 
     // Generic `<W: FileWatcher>` consumer works directly on MockWatcher
-    let mock2 = MockWatcher.fromBatches([[ev1, ev2], [], [ev3]])
+    let mock2 = MockWatcher(testing.Answers.inTurn([.ok([ev1, ev2]), .ok([]), .ok([ev3])]))
     #expect(countChangedEvents(mock2, polls: 3) == 3)
 }
 

@@ -38,7 +38,7 @@ depth limit set to one, how many requests should you see?
    several workers finish out of order.
 
 As an exercise, predict which extra request the crawler would make if
-you raised `maxDepth` to `2`. Look for the matching `mockHttp.onGet` in
+you raised `maxDepth` to `2`. Look for the matching `mockHttp.always` in
 the test.
 
 ## Which parts should take turns?
@@ -271,12 +271,14 @@ func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -
 }
 # func main() {
 #     let mock = http.MockHttpTransport.create()
-#     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.text(503, "busy")))
-#     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.ok("recovered")))
+#     mock.inTurn(.get, "https://example.test/", [
+#         .respond(http.Response.text(503, "busy")),
+#         .respond(http.Response.ok("recovered"))
+#     ])
 #     let client = withArchiverMiddleware(mock, delay: time.Duration.zero())
 #     assert(fetchStatus(client, url: "https://example.test/") == .ok(200))
-#     assert(mock.requestCount() == 2)
-#     assert(mock.recordedRequests()[0].headers.get("User-Agent") == .some("finch-web-archiver/0.1"))
+#     assert(mock.asked().count == 2)
+#     assert(mock.asked()[0].headers.get("User-Agent") == .some("finch-web-archiver/0.1"))
 # }
 ```
 
@@ -919,14 +921,16 @@ import time
 
 func verifyOfflineStack() -> Result<Int, String> {
     let mock = http.MockHttpTransport.create()
-    mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.text(503, "busy")))
-    mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.ok("<h1>Finch</h1>")))
+    mock.inTurn(.get, "https://example.test/", [
+        .respond(http.Response.text(503, "busy")),
+        .respond(http.Response.ok("<h1>Finch</h1>"))
+    ])
 
     let client = http.clientWithTransport(mock)
         .withUserAgent("finch-web-archiver/0.1")
         .withRetries(maxAttempts: 3, delay: time.Duration.zero())
     let resp = client.get("https://example.test/").mapError { e in f"{e}" }?
-    precondition(resp.status == 200 && mock.requestCount() == 2)
+    precondition(resp.status == 200 && mock.asked().count == 2)
 
     let mem = fs.MemFs.empty()
     mem.createDirAll("/snap").mapError { e in f"{e}" }?

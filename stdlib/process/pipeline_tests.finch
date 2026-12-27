@@ -26,8 +26,7 @@ func processParseFixedCommandsAndPassLiteralDataSeparately() {
 
 @Test
 func processRejectedTextNeverConsumesTheMockReply() {
-    let runner = MockProcessRunner.create()
-    runner.pushStdout("ready")
+    let runner = MockProcessRunner(runs: testing.Answers.inTurn([.ok(ProcessOutput.succeeded("ready"))]))
     for text in ["", "  ", "  ''", "a; b", "a||b", "x && y", "a|b", "x&y", "$(cmd)", "x>y", "x < y",
         "x\n", "a\rb", "a\u{0}b", "a 'b", "a \\"] {
             match runner.runLine(text) {
@@ -49,26 +48,21 @@ func processRejectedTextNeverConsumesTheMockReply() {
     #expect(runner.pipeline([cat, cat.stdinNull()]).isErr)
     #expect(runner.pipeline([cat, cat.stdinText("")]).isErr)
     #expect(runner.pipeline([cat, bad]).isErr)
-    #expect(runner.recordedCommands().isEmpty)
-    #expect(runner.recordedPipelines().isEmpty)
+    #expect(runner.runs.asked().isEmpty)
+    #expect(runner.pipelines.asked().isEmpty)
     #expect(runner.runLine("cat 'my file'").andThen { out in out.stdoutText() } == .ok("ready"))
-    #expect(runner.recordedCommands()[0].arguments() == ["my file"])
+    #expect(runner.runs.asked()[0].arguments() == ["my file"])
 }
 
 @Test
-func processMockCommandAndPipelineQueuesAreIndependent() {
-    let runner = MockProcessRunner.create()
+func processMockAnswersCommandsAndPipelinesApart() {
     let cmd = Command.new("reader")
     let success = ExitStatus.exited(0)
     let output = ProcessOutput(status: success, stdout: [7], stderr: [])
-    runner.pushOutput(output)
-    #expect(runner.pipeline([cmd]).isErr)
-    #expect(runner.run(cmd) == .ok(output))
-
     let stage = StageOutput(status: success, stderr: [])
     let pipelineOutput = PipelineOutput(stages: [stage], stdout: [8])
-    runner.pushPipelineOutput(pipelineOutput)
-    #expect(runner.run(cmd).isErr)
+    let runner = MockProcessRunner(runs: testing.Answers.always(.ok(output)), pipelines: testing.Answers.inTurn([.err(.io("full")), .ok(pipelineOutput)]))
+    #expect(runner.run(cmd) == .ok(output) && runner.pipeline([cmd]) == .err(.io("full")))
     #expect(runner.pipeline([cmd]) == .ok(pipelineOutput))
 }
 

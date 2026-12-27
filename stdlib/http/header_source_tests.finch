@@ -11,7 +11,7 @@ func sourcedHeaderBelongsToTheTaskThatSends() {
     let client = mock.withBaseUrl("https://api.example")
         .withDefaultHeader("traceparent", from: { key.value() })
     let sent = {
-        mock.transport.recordedRequests().last.andThen { r in r.headers.get("Traceparent") }
+        mock.transport.asked().last.andThen { r in r.headers.get("Traceparent") }
     }
     #expect(client.get("/a").isOk)
     #expect(sent() == nil)
@@ -22,7 +22,7 @@ func sourcedHeaderBelongsToTheTaskThatSends() {
         #expect(client.send(Request.get("/a").withHeader("TraceParent", "own")).isOk)
         #expect(sent() == .some("own"))
     }
-    #expect(mock.transport.recordedRequests()[2].headers.getAll("traceparent").count == 1)
+    #expect(mock.transport.asked()[2].headers.getAll("traceparent").count == 1)
 }
 
 class SourceCalls {
@@ -33,8 +33,8 @@ class SourceCalls {
 func sourcedHeaderFollowsTheOrderOfRetries() {
     let values = { (sourceLast: Bool) -> [String] in
         let mock = mockClient()
-        mock.transport.enqueue(.get, "/r", outcome: .respond(Response.statusOnly(503)))
-        mock.transport.onGet("/r", respond: Response.ok("ok"))
+        mock.transport.inTurn(.get, "/r", [.respond(Response.statusOnly(503))])
+        mock.transport.always(.get, "/r", .respond(Response.ok("ok")))
         let calls = SourceCalls(count: Atomic(0))
         let next = { () -> String? in .some(f"{calls.count.add(1)}") }
         let request = Request.get("https://api.example/r")
@@ -46,7 +46,7 @@ func sourcedHeaderFollowsTheOrderOfRetries() {
                 .withRetries(maxAttempts: 2, delay: time.Duration.zero()).send(request)
         }
         #expect(reply.isOk)
-        return mock.transport.recordedRequests().map { r in r.headers.get("X-Try") ?? "none" }
+        return mock.transport.asked().map { r in r.headers.get("X-Try") ?? "none" }
     }
     #expect(values(true) == ["1", "1"])
     #expect(values(false) == ["1", "2"])
@@ -58,24 +58,25 @@ func sourcedHeaderIsValidatedAndKeepsItsSecretMark() {
     let token = mem.Secret("k-52")
     let secret = mock.withDefaultHeader("X-Key", from: { .some(token) })
     #expect(secret.get("https://api.example/a").isOk)
-    let field = mock.transport.recordedRequests()[0].headers.entries.last
+    let field = mock.transport.asked()[0].headers.entries.last
     #expect(field.map { f in f.isSecret && f.value == "k-52" } == .some(true))
     let split = mock.withDefaultHeader("X-Key", from: { .some("a\r\nX-Other: b") })
     #expect(split.get("https://api.example/a").isErr)
-    #expect(mock.transport.requestCount() == 1)
+    #expect(mock.transport.asked().count == 1)
 }
 
 @Test
 func sourcedHeaderReachesUploadsAndStreamedReplies() {
     let mock = MockHttpTransport.create()
-    mock.on(.post, "/up", respond: Response.statusOnly(201))
+    mock.always(.post, "/up", .respond(Response.statusOnly(201)))
+    mock.always(.get, "/s", .respond(Response.ok("streamed")))
     let client = clientWithTransport(mock).withDefaultHeader("X-Id", from: { .some("7") })
     let form = MultipartForm.empty().field("title", "wren")
     #expect(client.upload(Request.post("https://api.example/up").withMultipart(form)).isOk)
-    #expect(mock.recordedRequests()[0].headers.get("X-Id") == .some("7"))
+    #expect(mock.asked()[0].headers.get("X-Id") == .some("7"))
     let streamed: Result<Int, BodyError<HttpError>> = client.withResponseBody(Request.get("https://api.example/s")) { head, _ in
         .ok(head.status)
     }
-    #expect(streamed.ok() == .some(404))
-    #expect(mock.recordedRequests()[1].headers.get("X-Id") == .some("7"))
+    #expect(streamed.ok() == .some(200))
+    #expect(mock.asked()[1].headers.get("X-Id") == .some("7"))
 }

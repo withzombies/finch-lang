@@ -1,0 +1,46 @@
+trait Post { func send(_ to: String, _ text: String) -> Result<Int, String> }
+
+class FakePost {
+    let sent: Answers<(String, String), Result<Int, String>> = Answers.by { letter in .ok(letter.1.count) }
+}
+
+impl Post for FakePost {
+    func send(_ to: String, _ text: String) -> Result<Int, String> { self.sent.call((to, text)) }
+}
+
+@Test
+func aDoubleAnswersFromTheQuestionAndRemembersIt() {
+    let post = FakePost()
+    #expect(post.send("wren", "hello") == .ok(5) && post.send("finch", "") == .ok(0))
+    #expect(post.sent.asked().map { letter in letter.0 } == ["wren", "finch"])
+    #expect(post.sent.left() == 0)
+}
+
+@Test
+func answersComeInTurn() {
+    let answers: Answers<Int, String> = Answers.inTurn(["a", "b"])
+    #expect(answers.left() == 2 && answers.asked().isEmpty)
+    #expect(answers.call(7) == "a" && answers.left() == 1)
+    #expect(answers.tryCall(8) == .some("b") && answers.left() == 0)
+    // A question without an answer leaves no trace.
+    #expect(answers.tryCall(9) == nil && answers.asked() == [7, 8])
+}
+
+@Test
+func anAnswerCanBeAnythingAlsoNil() {
+    let answers: Answers<Void, Int?> = Answers.always(nil)
+    for _ in 0..<3 { #expect(answers.call(()) == nil) }
+    #expect(answers.asked().count == 3)
+}
+
+@Test
+func everyTaskGetsAnAnswerOfItsOwn() {
+    var numbers: [Int] = []
+    for n in 0..<500 { numbers = numbers.appending(n) }
+    let answers: Answers<Int, Int> = Answers.inTurn(numbers)
+    let got = numbers.parMapOrdered(limit: 32) { n in (n, answers.call(n)) }
+    #expect(answers.left() == 0)
+    // Question number n got answer number n.
+    let asked = answers.asked()
+    for (question, answer) in got { #expect(asked[answer] == question) }
+}

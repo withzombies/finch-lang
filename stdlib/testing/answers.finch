@@ -1,0 +1,105 @@
+// Stand in for a function or for a method of a trait, and remember the calls.
+//
+// ```finch
+// import testing
+//
+// trait Mailer { func send(_ to: String) -> Result<Int, String> }
+//
+// class FakeMailer {
+//     let sent: testing.Answers<String, Result<Int, String>> = testing.Answers.inTurn([.err("busy"), .ok(1)])
+// }
+//
+// impl Mailer for FakeMailer {
+//     func send(_ to: String) -> Result<Int, String> { self.sent.call(to) }
+// }
+//
+// func deliver<M: Mailer>(_ mailer: M, to: String) -> Bool {
+//     mailer.send(to).isOk || mailer.send(to).isOk
+// }
+//
+// @Test
+// func triesAgain() {
+//     let mailer = FakeMailer()
+//     #expect(deliver(mailer, to: "wren"))
+//     #expect(mailer.sent.asked() == ["wren", "wren"] && mailer.sent.left() == 0)
+// }
+// ```
+
+/// A function for a test. It remembers what it was asked, and answers in one of three ways:
+/// `always`, `by` and `inTurn`. Give one to each method of a double, or put one in the place
+/// of a closure: `{ request in answers.call(request) }`.
+///
+/// Many tasks can call it at once. It keeps every question, so it grows with the calls.
+pub class Answers<Asked: Send, Answer: Send> {
+    let source: AnswerSource<Asked, Answer>
+    let questions: Mutex<[Asked]>
+}
+
+enum AnswerSource<Asked: Send, Answer: Send> {
+    case worked(((Asked) -> Answer) & Send)
+    case listed([Answer])
+}
+
+impl<Asked: Send, Answer: Send> Answers<Asked, Answer> {
+    /// The same answer to every question.
+    pub static func always(_ answer: Answer) -> Answers<Asked, Answer> {
+        Answers<Asked, Answer>.by { _ in answer }
+    }
+
+    /// Work the answer out from the question. Calls of several tasks can overlap in `work`.
+    pub static func by(_ work: ((Asked) -> Answer) & Send) -> Answers<Asked, Answer> {
+        Answers<Asked, Answer>(source: .worked(work), questions: Mutex(noQuestions()))
+    }
+
+    /// One answer after the other. One call too many ends the test.
+    pub static func inTurn(_ answers: [Answer]) -> Answers<Asked, Answer> {
+        Answers<Asked, Answer>(source: .listed(answers), questions: Mutex(noQuestions()))
+    }
+
+    /// Remember the question and answer it. If no answer is left, the test ends with a failure
+    /// that names the way to this call. Outside of a test the program stops then.
+    pub func call(_ question: Asked) -> Answer {
+        match self.tryCall(question) {
+            case let .some(answer) => answer
+            case nil => {
+                let given = self.given() ?? 0
+                let answers = if given == 0 { "no answers were" } else if given == 1 { "only 1 answer was" } else { f"only {given} answers were" }
+                fail(f"call {given + 1}, and {answers} given")
+            }
+        }
+    }
+
+    /// Like `call`, but nil if no answer is left, and then the question is not remembered. A
+    /// double that chooses between several `Answers` asks each one this way.
+    pub func tryCall(_ question: Asked) -> Answer? {
+        // Question number n gets answer number n, also when several tasks ask.
+        let given = self.given()
+        let number: Int? = self.questions.withLock { asked in
+            if given == .some(asked.count) { return (asked, nil) }
+            return (asked.appending(question), .some(asked.count))
+        }
+        guard let at = number else { return nil }
+        return .some(match self.source {
+            case let .worked(work) => work(question)
+            case let .listed(answers) => answers[at]
+        })
+    }
+
+    /// Every question so far, in order.
+    pub func asked() -> [Asked] { self.questions.read() }
+
+    /// How many answers of `inTurn` nobody has asked for. Always 0 for the other two kinds.
+    pub func left() -> Int {
+        guard let given = self.given() else { return 0 }
+        return given - self.questions.read().count
+    }
+}
+
+// Private helpers
+
+impl<Asked: Send, Answer: Send> Answers<Asked, Answer> {
+    // How many answers `inTurn` got, or nil for the other two kinds.
+    func given() -> Int? { if case let .listed(answers) = self.source { .some(answers.count) } else { nil } }
+}
+
+func noQuestions<Asked>() -> [Asked] { [] }

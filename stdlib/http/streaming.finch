@@ -7,7 +7,7 @@
 // func main() {
 //     let mock = http.MockHttpTransport.create()
 //     let head = http.ResponseHead(status: 200, headers: http.Headers.empty())
-//     mock.onGet("/data", head: head, chunks: [[65, 66], [67]])
+//     mock.always(.get, "/data", .chunks(head, [[65, 66], [67]]))
 //     let client = http.clientWithTransport(mock)
 //     let req = http.Request.get("https://example.com/data")
 //     let first: Result<[UInt8], http.BodyError<io.IOError>> = client.withResponseBody(req) { _, body in

@@ -283,7 +283,7 @@ enum ExportError: Equatable, Debug {
 func rowsAndTransactionsKeepTheErrorOfTheBlock() {
     let db = MockSqlDb.create()
     let bad: SqlError = .server("gone")
-    db.expectQuery("birds", columns: ["n"], rows: [[.int(1)], [.int(2)]], thenError: .some(bad))
+    db.inTurn("birds", [.rowsThenFailure(columns: ["n"], [[.int(1)], [.int(2)]], bad)])
     let late = db.withRows("SELECT n FROM birds", params: [], mapError: { e in ExportError.sql(e) }) { rows in
         var sum = 0
         for row in rows { sum += (row?).int("n").mapError { e in ExportError.sql(e) }? }
@@ -293,7 +293,7 @@ func rowsAndTransactionsKeepTheErrorOfTheBlock() {
     let full: Result<Int, ExportError> = withTransaction(db, mapError: { e in ExportError.sql(e) }) { _ in .err(.full) }
     #expect(full == .err(.full))
     #expect(db.executedSql().last == .some("ROLLBACK"))
-    db.expectError("COMMIT", error: bad)
+    db.inTurn("COMMIT", [.failure(bad)])
     let lost = withTransaction(db, mapError: { e in ExportError.sql(e) }) { _ in .ok(1) }
     #expect(lost == .err(.sql(.server("COMMIT failed: gone"))))
 }
@@ -301,14 +301,12 @@ func rowsAndTransactionsKeepTheErrorOfTheBlock() {
 @Test
 func rowsOfTheMockFollowTheRulesOfAConnection() {
     let db = MockSqlDb.create()
-    db.stub("birds", reply: .rows(QueryResult.fromRows(columns: ["n"], rows: upTo(20).map { n in [.int(n)] })))
+    db.always("birds", .rows(columns: ["n"], upTo(20).map { n in [.int(n)] }))
     let inner = db.withRows("SELECT n FROM birds", params: []) { rows in
         #expect(db.execute("DELETE FROM birds") == .err(SqlError.from(stillReading())))
         return numbers(rows)
     }
     #expect(inner == .ok(upTo(20)))
     #expect(db.query("SELECT n FROM birds", params: []).map { all in all.count() } == .ok(20))
-    #expect(db.calls().count == 2)
-    let unknown: Result<Int, SqlError> = db.withRows("SELECT 1", params: []) { _ in .ok(1) }
-    #expect(unknown.isErr)
+    #expect(db.asked().count == 2)
 }

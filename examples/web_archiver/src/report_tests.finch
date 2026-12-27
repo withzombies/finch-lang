@@ -38,61 +38,32 @@ func testArchiverLogFormatterAndRedaction() {
 @Test
 func testManifestStoreMockSqlDb() {
     let mock = sql.MockSqlDb.create()
-    mock.expectExec("CREATE TABLE IF NOT EXISTS archived_entries", rowsAffected: 0, lastInsertId: nil)
-    mock.expectExec("INSERT INTO archived_entries", rowsAffected: 1, lastInsertId: .some(1))
-    mock.expectExec("INSERT INTO archived_entries", rowsAffected: 1, lastInsertId: .some(2))
-    mock.expectExec("INSERT INTO archived_entries", rowsAffected: 1, lastInsertId: .some(3))
-    mock.expectQuery(
-        "SELECT COUNT(*)",
+    mock.inTurn("CREATE TABLE IF NOT EXISTS archived_entries", [.exec(rowsAffected: 0, lastInsertId: nil)])
+    mock.inTurn("INSERT INTO archived_entries", [
+        .exec(rowsAffected: 1, lastInsertId: .some(1)),
+        .exec(rowsAffected: 1, lastInsertId: .some(2)),
+        .exec(rowsAffected: 1, lastInsertId: .some(3))
+    ])
+    mock.inTurn("SELECT COUNT(*)", [.rows(
         columns: [
-            "total_entries",
-            "ok_count",
-            "http2_count",
-            "total_bytes",
-            "unique_digests",
-            "avg_latency_ms",
-            "min_latency_ms",
-            "max_latency_ms",
+            "total_entries", "ok_count", "http2_count", "total_bytes", "unique_digests", "avg_latency_ms",
+            "min_latency_ms", "max_latency_ms"
         ],
-        rows: [[.int(3), .int(3), .int(2), .int(768), .int(2), .int(12), .int(10), .int(14)]]
-    )
-    mock.expectQuery(
-        "SELECT url, local_path",
-        columns: [
-            "url",
-            "local_path",
-            "status",
-            "http_version",
-            "content_type",
-            "depth",
-            "bytes",
-            "sha256",
-            "latency_ms",
-            "net_ms",
-            "cpu_ms",
-            "disk_ms",
-            "archived_at",
-            "gzipped",
-            "ok",
-        ],
-        rows: [[
-            .text("https://example.com/"),
-            .text("index.html"),
-            .int(200),
-            .text("HTTP/2"),
-            .text("text/html"),
-            .int(0),
-            .int(256),
-            .text("abc"),
-            .int(12),
-            .int(5),
-            .int(4),
-            .int(3),
-            .text("2026-12-17T00:00:00Z"),
-            .int(1),
-            .int(1),
+        [[
+            .int(3), .int(3), .int(2), .int(768), .int(2), .int(12), .int(10), .int(14)
         ]]
-    )
+    )])
+    mock.inTurn("SELECT url, local_path", [.rows(
+        columns: [
+            "url", "local_path", "status", "http_version", "content_type", "depth", "bytes", "sha256",
+            "latency_ms", "net_ms", "cpu_ms", "disk_ms", "archived_at", "gzipped", "ok"
+        ],
+        [[
+            .text("https://example.com/"), .text("index.html"), .int(200), .text("HTTP/2"),
+            .text("text/html"), .int(0), .int(256), .text("abc"), .int(12), .int(5), .int(4), .int(3),
+            .text("2026-12-17T00:00:00Z"), .int(1), .int(1)
+        ]]
+    )])
 
     let store = ManifestStore(db: mock)
     assert(store.initSchema() == .ok(()))
@@ -137,7 +108,7 @@ func testManifestStoreMockSqlDb() {
         }
         case .err(_) => assert(false)
     }
-    assert(mock.pendingExpectations() == 0)
+    assert(mock.left() == 0)
 }
 
 @Test

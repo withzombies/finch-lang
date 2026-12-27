@@ -221,20 +221,32 @@ func httpResponsePredicatesStatusAndJsonDecode() {
 }
 
 @Test
+func theFirstArrangementThatFitsAndHasAnAnswerLeftIsUsed() {
+    let mock = MockHttpTransport.create()
+    mock.inTurn(.get, "/birds", [.fail(.timeout), .respond(Response.ok("wren"))])
+    mock.by(.get, "/birds?tag=7") { request in .respond(Response.ok(request.headers.get("X-Who") ?? "nobody")) }
+    mock.always(.get, "*", .respond(Response.statusOnly(204)))
+    let client = clientWithTransport(mock)
+    #expect(client.get("https://a.example/birds?tag=7") == .err(.timeout) && mock.left() == 1)
+    #expect(#require(client.get("https://a.example/birds")).text() == .ok("wren") && mock.left() == 0)
+    let asked = client.send(Request.get("https://a.example/birds?tag=7").withHeader("X-Who", "Ada"))
+    #expect(#require(asked).text() == .ok("Ada"))
+    #expect(#require(client.get("https://a.example/birds")).status == 204)
+}
+
+@Test
 func httpMockTransportRoutesAndRecordedRequests() {
     let mock = MockHttpTransport.create()
-    mock.onGet("/ping", respond: Response.ok("pong"))
-    mock.on(.post, "/echo", respond: Response.text(201, "created"))
+    mock.always(.get, "/ping", .respond(Response.ok("pong")))
+    mock.always(.post, "/echo", .respond(Response.text(201, "created")))
     let client = clientWithBaseUrl("http://mock.local", transport: mock)
 
     let r = #require(client.get("/ping"))
     #expect(r.status == 200 && r.text() == .ok("pong"))
     let r = #require(client.postText("/echo", body: "hi"))
     #expect(r.status == 201 && r.text() == .ok("created"))
-    let r = #require(client.get("/unknown"))
-    #expect(r.status == 404)
-    #expect(mock.requestCount() == 3)
-    let log = mock.recordedRequests()
+    #expect(mock.asked().count == 2)
+    let log = mock.asked()
     #expect(log[0].url == "http://mock.local/ping")
     #expect(log[1].method == .post)
 }
@@ -242,7 +254,7 @@ func httpMockTransportRoutesAndRecordedRequests() {
 @Test
 func httpMiddlewareBearerAuthAndDefaultHeaders() {
     let mock = MockHttpTransport.create()
-    mock.onGet("/me", respond: Response.ok("alice"))
+    mock.always(.get, "/me", .respond(Response.ok("alice")))
     let stack = BearerAuthTransport(
         inner: DefaultHeadersTransport(
             inner: mock,
@@ -255,7 +267,7 @@ func httpMiddlewareBearerAuthAndDefaultHeaders() {
     let client = clientWithBaseUrl("https://api.mock.local", transport: stack)
     let r1 = client.send(Request.get("/me").withHeader("X-Region", "eu-west"))
     #expect(r1.isOk)
-    let recorded = mock.recordedRequests()
+    let recorded = mock.asked()
     #require(recorded.count == 1)
     #expect(recorded[0].headers.get("authorization") == .some("Bearer jwt-xyz"))
     #expect(recorded[0].headers.get("x-app") == .some("finch"))
@@ -265,7 +277,7 @@ func httpMiddlewareBearerAuthAndDefaultHeaders() {
 @Test
 func defaultHeadersAgreeForBufferedAndStreamingRequests() {
     let mock = MockHttpTransport.create()
-    mock.onGet("/items", respond: Response.ok("ready"))
+    mock.always(.get, "/items", .respond(Response.ok("ready")))
     let client = clientWithTransport(mock)
         .withBaseUrl("https://api.mock.local/")
         .withBearerAuth("fallback")
@@ -278,7 +290,7 @@ func defaultHeadersAgreeForBufferedAndStreamingRequests() {
         return .ok(head.status)
     }
     #expect(streamed.ok() == .some(200))
-    let sent = mock.recordedRequests()
+    let sent = mock.asked()
     #require(sent.count == 2 && sent[0] == sent[1])
     #expect(sent[0].url == "https://api.mock.local/items")
     #expect(sent[0].headers.getAll("Authorization") == ["Bearer caller"])
@@ -289,22 +301,24 @@ func defaultHeadersAgreeForBufferedAndStreamingRequests() {
 @Test
 func httpRetryingTransportRecoversAndStopsOn4xx() {
     let mock = MockHttpTransport.create()
-    mock.enqueue(.get, "/flaky", outcome: .fail(.transport("reset")))
-    mock.enqueue(.get, "/flaky", outcome: .respond(Response.text(503, "busy")))
-    mock.enqueue(.get, "/flaky", outcome: .respond(Response.ok("recovered")))
-    mock.onGet("/bad", respond: Response.text(400, "invalid"))
+    mock.inTurn(.get, "/flaky", [
+        .fail(.transport("reset")),
+        .respond(Response.text(503, "busy")),
+        .respond(Response.ok("recovered"))
+    ])
+    mock.always(.get, "/bad", .respond(Response.text(400, "invalid")))
 
     let retrying = RetryingTransport(inner: mock, maxAttempts: 4, delay: time.Duration.zero())
     let client = clientWithBaseUrl("http://mock.local", transport: retrying)
 
     let r = #require(client.get("/flaky"))
     #expect(r.status == 200 && r.text() == .ok("recovered"))
-    #expect(mock.requestCount() == 3)
+    #expect(mock.asked().count == 3)
 
     // 400 is not retryable: should only be sent once
     let r = #require(client.get("/bad"))
     #expect(r.status == 400)
-    #expect(mock.requestCount() == 4)
+    #expect(mock.asked().count == 4)
 }
 
 @Test
@@ -312,14 +326,14 @@ func httpClientJsonHelpersOverMock() {
     let mock = MockHttpTransport.create()
     let item = HttpTestItem(id: 99, name: "finch")
     let resp = #require(Response.json(200, item))
-    mock.onGet("/items/99", respond: resp)
-    mock.on(.post, "/items", respond: resp)
+    mock.always(.get, "/items/99", .respond(resp))
+    mock.always(.post, "/items", .respond(resp))
     let client = clientWithBaseUrl("http://mock.local", transport: mock)
     let got: Result<HttpTestItem, HttpError> = clientGetJson(client, "/items/99")
     #expect(got == .ok(item))
     let posted = clientPostJson(client, "/items", item)
     #expect(posted.isOk)
-    #expect(mock.recordedRequests()[1].headers.contentType() == .some("application/json"))
+    #expect(mock.asked()[1].headers.contentType() == .some("application/json"))
 }
 
 @Test
@@ -378,11 +392,6 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
     #expect(a2.transport.token == "tok-2")
     #expect(a2.transport.inner.inner.defaults.get("User-Agent") == .some("auth/1.0"))
 
-    // Empty mockClient and pre-populated mockClient(_:)
-    let emptyMock: MockClient = mockClient()
-    let resp = #require(emptyMock.get("https://example.com/missing"))
-    #expect(resp.status == 404)
-
     let canned: MockClient = mockClient([
         ("/ping", Response.ok("pong")),
         ("/items", Response.ok("[]")),
@@ -400,7 +409,7 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
     let resp = #require(authenticated.get("/headers"))
     #expect(resp.status == 200)
     #expect(resp.text() == .ok("ok"))
-    let authRecorded = authMock.transport.recordedRequests()
+    let authRecorded = authMock.transport.asked()
     #require(authRecorded.count == 1)
     #expect(authRecorded[0].url == "https://api.example.com/headers")
     #expect(authRecorded[0].headers.get("User-Agent") == .some("fluent/1.0"))
@@ -409,13 +418,13 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
     #expect(authRecorded[0].headers.get("Authorization") == .some("Bearer secret-token"))
 
     let retryMock: MockClient = mockClient()
-    retryMock.transport.enqueue(.get, "/retry", outcome: .respond(Response.statusOnly(503)))
-    retryMock.transport.onGet("/retry", respond: Response.ok("pong"))
+    retryMock.transport.inTurn(.get, "/retry", [.respond(Response.statusOnly(503))])
+    retryMock.transport.always(.get, "/retry", .respond(Response.ok("pong")))
     let retried: Client<RetryingTransport<MockHttpTransport>> = retryMock.withRetries(maxAttempts: 2, delay: time.Duration.zero())
     let resp = #require(retried.get("https://api.example.com/retry"))
     #expect(resp.status == 200)
     #expect(resp.text() == .ok("pong"))
-    #expect(retryMock.transport.requestCount() == 2)
+    #expect(retryMock.transport.asked().count == 2)
 
     // Default withRetries() parameters
     let defaultRetried: Client<RetryingTransport<MockHttpTransport>> = mockClient().withRetries()

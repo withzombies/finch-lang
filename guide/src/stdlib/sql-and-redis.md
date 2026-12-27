@@ -164,8 +164,10 @@ struct CrawlRecord: Equatable, Debug, Decode {
 func main() {
     // 1. Batched insert inside a transaction (returns total rowsAffected).
     let db = sql.MockSqlDb.create()
-    db.expectExec("INSERT INTO crawl", rowsAffected: 1, lastInsertId: .some(1))
-    db.expectExec("INSERT INTO crawl", rowsAffected: 1, lastInsertId: .some(2))
+    db.inTurn("INSERT INTO crawl", [
+        .exec(rowsAffected: 1, lastInsertId: .some(1)),
+        .exec(rowsAffected: 1, lastInsertId: .some(2))
+    ])
     let inserted = sql.execBatchTransactional(
         db,
         "INSERT INTO crawl (local_path, is_cached) VALUES ($1, $2)",
@@ -188,11 +190,7 @@ func main() {
     assert(fromFn == fromMethod)
 
     // 3. queryOneDecoded & queryAllDecoded.
-    db.expectQuery(
-        "SELECT * FROM crawl WHERE id = $1",
-        columns: ["id", "local_path", "is_cached", "note", "retries"],
-        rows: [[.int(7), .text("/index.html"), .int(1), .text("ok"), .int(5)]]
-    )
+    db.inTurn("SELECT * FROM crawl WHERE id = $1", [.rows(columns: ["id", "local_path", "is_cached", "note", "retries"], [[.int(7), .text("/index.html"), .int(1), .text("ok"), .int(5)]])])
     let one: Result<CrawlRecord, sql.SqlError> = sql.queryOneDecoded(
         db,
         "SELECT * FROM crawl WHERE id = $1",
@@ -200,14 +198,10 @@ func main() {
     )
     assert(one == .ok(CrawlRecord(id: 7, localPath: "/index.html", isCached: true, note: .some("ok"), retries: 5)))
 
-    db.expectQuery(
-        "SELECT * FROM crawl",
-        columns: ["id", "local_path", "is_cached", "note"],
-        rows: [
-            [.int(1), .text("/a"), .int(0), .nullValue],
-            [.int(2), .text("/b"), .int(1), .text("hit")],
-        ]
-    )
+    db.inTurn("SELECT * FROM crawl", [.rows(columns: ["id", "local_path", "is_cached", "note"], [
+        [.int(1), .text("/a"), .int(0), .nullValue],
+        [.int(2), .text("/b"), .int(1), .text("hit")],
+    ])])
     let all: Result<[CrawlRecord], sql.SqlError> = sql.queryAllDecoded(db, "SELECT * FROM crawl")
     match all {
         case let .ok(items) => {
@@ -428,7 +422,7 @@ func store<DB: sql.SqlExecutor>(_ db: DB, _ photos: [String]) -> Result<Int, sql
 }
 # func main() {
 #     let db = sql.MockSqlDb.create()
-#     db.stub("INSERT INTO", reply: .exec(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+#     db.always("INSERT INTO", .exec(rowsAffected: 1, lastInsertId: nil))
 #     precondition(store(db, ["a", "bb"]) == .ok(2))
 # }
 ```
@@ -548,7 +542,7 @@ func check<DB: sql.SqlReader>(_ db: DB) -> Result<Int, ExportError> {
 
 func main() {
     let db = sql.MockSqlDb.create()
-    db.expectQuery("SELECT name", columns: ["name", "weight"], rows: [[.text("wren"), .int(9)], [.text("crow"), .int(510)]])
+    db.inTurn("SELECT name", [.rows(columns: ["name", "weight"], [[.text("wren"), .int(9)], [.text("crow"), .int(510)]])])
     precondition(check(db) == .err(.tooHeavy("crow")))
 }
 ```
@@ -1278,9 +1272,11 @@ func add<DB: sql.SqlExecutor>(_ db: DB, _ name: String) -> Added {
 
 func main() {
     let db = sql.MockSqlDb.create()
-    db.expectError("INSERT", error: .stored("column 'note' holds text that is not UTF-8"))
-    db.expectError("INSERT", error: .mayBeStored("connection closed by peer"))
-    db.expectError("INSERT", error: .syntax("no such table: birds"))
+    db.inTurn("INSERT", [
+        .failure(.stored("column 'note' holds text that is not UTF-8")),
+        .failure(.mayBeStored("connection closed by peer")),
+        .failure(.syntax("no such table: birds"))
+    ])
     precondition(add(db, "Pip") == .yes)
     precondition(add(db, "Wren") == .unknown(.mayBeStored("connection closed by peer")))
     precondition(add(db, "Robin") == .no(.syntax("no such table: birds")))

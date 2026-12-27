@@ -391,8 +391,7 @@ func testDohRaceOfflineAndConcurrentCache() {
     let example = mockAnswer("\u{7}example\u{3}com\u{0}", [93, 184, 216, 34])
     let rust = mockAnswer("\u{9}rust-lang\u{3}org\u{0}", [185, 199, 108, 153])
     for resolver in [cloudflareResolver(), googleResolver()] {
-        mock.enqueue(.post, resolver.url, outcome: .respond(example))
-        mock.enqueue(.post, resolver.url, outcome: .respond(rust))
+        mock.inTurn(.post, resolver.url, [.respond(example), .respond(rust)])
     }
 
     let client = http.clientWithTransport(mock)
@@ -417,7 +416,7 @@ func testDohRaceOfflineAndConcurrentCache() {
     #expect(report.stats.misses == 2)
 
     // 2 uncached hosts * 2 resolvers = 4 HTTP calls (3rd lookup served from ConcurrentMap cache).
-    #expect(mock.requestCount() == 4)
+    #expect(mock.asked().count == 4)
     #expect(exporter.count() >= 7)
     #expect(sink.count() == 3)
 }
@@ -425,9 +424,9 @@ func testDohRaceOfflineAndConcurrentCache() {
 @Test
 func testDohRaceFallbackParRaceAndCli() {
     let mock = http.MockHttpTransport.create()
-    mock.on(.post, cloudflareResolver().url, respond: http.Response.statusOnly(503))
+    mock.always(.post, cloudflareResolver().url, .respond(http.Response.statusOnly(503)))
     let github = mockAnswer("\u{6}github\u{3}com\u{0}", [140, 82, 114, 4])
-    mock.on(.post, googleResolver().url, respond: github)
+    mock.always(.post, googleResolver().url, .respond(github))
 
     let client = http.clientWithTransport(mock)
     let (logger, _) = log.memoryLogger(target: "test")
@@ -446,7 +445,7 @@ func testDohRaceFallbackParRaceAndCli() {
     }
     #expect(winner.provider == "cloudflare" || winner.provider == "google")
 
-    for request in mock.recordedRequests() {
+    for request in mock.asked() {
         #expect(request.method == .post && !request.followRedirects)
         #expect(request.headers.contentType() == .some("application/dns-message"))
         #expect(request.headers.get("traceparent").isSome)
