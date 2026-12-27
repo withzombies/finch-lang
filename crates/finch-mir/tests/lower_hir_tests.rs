@@ -3556,3 +3556,366 @@ func main() {
     assert!(builtins.contains("rt_array_len(Copy(_1))"), "{builtins}");
     assert!(builtins.contains("Discriminant(_2)"), "{builtins}");
 }
+
+/// Every method that the compiler writes for a trait of the prelude, as
+/// `trait.method(parameters) -> result`, in the order of the text.
+fn synthesized_signatures(module: &MirModule) -> String {
+    use finch_mir::pretty::format_type;
+    let mut lines: Vec<String> = module
+        .functions
+        .iter()
+        .filter(|f| f.symbol.starts_with("synth$"))
+        .map(|f| {
+            let name = f
+                .symbol
+                .rsplit_once('$')
+                .map_or(&*f.symbol, |(name, _)| name);
+            let params: Vec<String> = f
+                .params
+                .iter()
+                .map(|p| {
+                    let local = &f.locals[p.index()];
+                    let name = local.name.as_deref().unwrap_or("_");
+                    format!("{name}: {}", format_type(module, &local.ty))
+                })
+                .collect();
+            let result = format_type(module, &f.return_ty);
+            format!("{name}({}) -> {result}", params.join(", "))
+        })
+        .collect();
+    lines.sort();
+    lines.dedup();
+    lines.join("\n")
+}
+
+const SYNTHESIZED_PROGRAM: &str = r#"
+import json
+import codec
+
+struct Config: Encode, Decode, Equatable, Hashable, Debug {
+    let host: String
+    let port: Int
+    let ratio: Float64
+    let on: Bool
+    let tags: [String]
+    let note: String?
+}
+
+enum Status: Equatable, Debug, Encode, Decode {
+    case ready
+    case code(Int)
+}
+
+struct Name {
+    let text: String
+}
+
+impl Display for Name {
+    func description() -> String { self.text }
+}
+
+func show(_ value: any Display) -> String { value.description() }
+func inspect(_ value: any Debug) -> String { value.debugDescription() }
+func mix(_ value: any Hashable) {}
+
+struct Point {
+    let x: Int
+}
+
+impl Decode for Point {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Point, DecodeError> {
+        let record = decoder.record("Point")?
+        print(record.keys().count)
+        let found: Result<Int, DecodeError> = record.required("x")
+        let x = found?
+        return .ok(Point(x: x))
+    }
+}
+
+class Count {
+    var seen: Int
+}
+
+impl FieldVisitor for Count {
+    func field<T: Decode>(_ name: String, hasDefault: Bool) {
+        self.seen = self.seen + 1
+    }
+}
+
+func main() {
+    let cfg = Config(host: "localhost", port: 8080, ratio: 0.5, on: true, tags: ["a"], note: nil)
+    print(cfg == cfg)
+    print(inspect(cfg))
+    print(show(Name(text: "n")))
+    print(show(7))
+    print(inspect(Status.code(1)))
+    print(Status.ready == Status.code(2))
+    let counts: [Config: Int] = [cfg: 1]
+    print(counts.count)
+    let _ = json.encode(cfg)
+    let _ = codec.encodeWithJsonWriter(cfg)
+    let _ = json.encode(Status.ready)
+    let back: Result<Config, JsonError> = json.decode("{}")
+    let other: Result<Status, JsonError> = json.decode("{}")
+    let loose: Result<Config, JsonError> = json.decode("{}", ignoringUnknownKeys: true)
+    let point: Result<Point, JsonError> = json.decode("{}")
+    let _ = point
+    let count = Count(seen: 0)
+    print(Config.visitFields(count))
+    print(Point.visitFields(count))
+    mix(cfg)
+    mix("text")
+    let _ = back
+    let _ = other
+    let _ = loose
+}
+"#;
+
+/// The slots of the tables of `any Display`, `any Debug` and `any Hashable`.
+fn prelude_witness_slots(module: &MirModule) -> String {
+    use finch_mir::pretty::format_type;
+    use finch_sema::WellKnown::{Debug, Display, Hashable};
+    let mut lines = Vec::new();
+    for (name, bound) in [
+        ("Display", Display),
+        ("Debug", Debug),
+        ("Hashable", Hashable),
+    ] {
+        let id = finch_mir::TraitId::new(bound.def_id().raw());
+        for slot in module.witness_signatures.get(&id).into_iter().flatten() {
+            let params: Vec<_> = slot
+                .params
+                .iter()
+                .map(|ty| format_type(module, ty))
+                .collect();
+            let result = format_type(module, &slot.ret);
+            lines.push(format!("{name}({}) -> {result}", params.join(", ")));
+        }
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn synthesized_methods_take_the_signatures_that_the_prelude_declares() {
+    let (module, _) = lower_ok(SYNTHESIZED_PROGRAM);
+    assert_eq!(
+        synthesized_signatures(&module),
+        SYNTHESIZED_SIGNATURES.trim()
+    );
+    // `Decoder.record` returns its associated `Record`, which is
+    // `RecordDecoder` for the decoder of the runtime.
+    assert!(SYNTHESIZED_SIGNATURES.contains(
+        "synth$Decoder$Decoder$record(self: Decoder, name: String) -> Result<RecordDecoder, DecodeError>"
+    ));
+    // Only these three traits of the prelude have a table, with one slot each.
+    assert_eq!(
+        prelude_witness_slots(&module),
+        "Display() -> String\nDebug() -> String\nHashable(Hasher) -> Void"
+    );
+    assert_eq!(module.witness_signatures.len(), 3);
+}
+
+const SYNTHESIZED_SIGNATURES: &str = r"
+synth$Bool$Decode$decode(decoder: Decoder) -> Result<Bool, DecodeError>
+synth$Bool$Encode$encode(self: Bool, encoder: Encoder) -> Result<Void, EncodeError>
+synth$Bool$Encode$encode(self: Bool, encoder: JsonFormatWriter) -> Result<Void, EncodeError>
+synth$Config$Debug$debugDescription(self: Config) -> String
+synth$Config$Decode$decode(decoder: Decoder) -> Result<Config, DecodeError>
+synth$Config$Decode$visitFields(visitor: Count) -> Bool
+synth$Config$Encode$encode(self: Config, encoder: Encoder) -> Result<Void, EncodeError>
+synth$Config$Encode$encode(self: Config, encoder: JsonFormatWriter) -> Result<Void, EncodeError>
+synth$Config$Equatable$equals(self: Config, other: Config) -> Bool
+synth$Config$Hashable$hash(self: Config, hasher: Hasher) -> Void
+synth$Decoder$Decoder$boolean(self: Decoder) -> Result<Bool, DecodeError>
+synth$Decoder$Decoder$float(self: Decoder) -> Result<Float64, DecodeError>
+synth$Decoder$Decoder$integer(self: Decoder) -> Result<Int, DecodeError>
+synth$Decoder$Decoder$optional(self: Decoder) -> Result<String?, DecodeError>
+synth$Decoder$Decoder$record(self: Decoder, name: String) -> Result<RecordDecoder, DecodeError>
+synth$Decoder$Decoder$string(self: Decoder) -> Result<String, DecodeError>
+synth$Encoder$Encoder$beginRecord(self: Encoder, name: String) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$boolean(self: Encoder, value: Bool) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$endRecord(self: Encoder) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$field(self: Encoder, name: String, value: Bool) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$field(self: Encoder, name: String, value: Float64) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$field(self: Encoder, name: String, value: Int) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$field(self: Encoder, name: String, value: Optional<String>) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$field(self: Encoder, name: String, value: Status$code) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$field(self: Encoder, name: String, value: String) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$field(self: Encoder, name: String, value: [String]) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$float(self: Encoder, value: Float64) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$integer(self: Encoder, value: Int) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$null(self: Encoder) -> Result<Void, EncodeError>
+synth$Encoder$Encoder$string(self: Encoder, value: String) -> Result<Void, EncodeError>
+synth$Float64$Decode$decode(decoder: Decoder) -> Result<Float64, DecodeError>
+synth$Float64$Encode$encode(self: Float64, encoder: Encoder) -> Result<Void, EncodeError>
+synth$Float64$Encode$encode(self: Float64, encoder: JsonFormatWriter) -> Result<Void, EncodeError>
+synth$Int$Decode$decode(decoder: Decoder) -> Result<Int, DecodeError>
+synth$Int$Display$description(self: Int) -> String
+synth$Int$Encode$encode(self: Int, encoder: Encoder) -> Result<Void, EncodeError>
+synth$Int$Encode$encode(self: Int, encoder: JsonFormatWriter) -> Result<Void, EncodeError>
+synth$JsonFormatWriter$Encoder$float(self: JsonFormatWriter, value: Float64) -> Result<Void, EncodeError>
+synth$Point$Decode$visitFields(visitor: Count) -> Bool
+synth$RecordDecoder$RecordDecoder$field(self: RecordDecoder, name: String) -> Result<Field<Bool>, DecodeError>
+synth$RecordDecoder$RecordDecoder$field(self: RecordDecoder, name: String) -> Result<Field<Float64>, DecodeError>
+synth$RecordDecoder$RecordDecoder$field(self: RecordDecoder, name: String) -> Result<Field<Int>, DecodeError>
+synth$RecordDecoder$RecordDecoder$field(self: RecordDecoder, name: String) -> Result<Field<Status$code>, DecodeError>
+synth$RecordDecoder$RecordDecoder$field(self: RecordDecoder, name: String) -> Result<Field<String>, DecodeError>
+synth$RecordDecoder$RecordDecoder$field(self: RecordDecoder, name: String) -> Result<Field<String?>, DecodeError>
+synth$RecordDecoder$RecordDecoder$field(self: RecordDecoder, name: String) -> Result<Field<[String]>, DecodeError>
+synth$RecordDecoder$RecordDecoder$keys(self: RecordDecoder) -> [String]
+synth$RecordDecoder$RecordDecoder$required(self: RecordDecoder, name: String) -> Result<Int, DecodeError>
+synth$Status$Debug$debugDescription(self: Status) -> String
+synth$Status$Decode$decode(decoder: Decoder) -> Result<Status, DecodeError>
+synth$Status$Encode$encode(self: Status, encoder: Encoder) -> Result<Void, EncodeError>
+synth$Status$Equatable$equals(self: Status, other: Status) -> Bool
+synth$Status_code$Decode$decode(decoder: Decoder) -> Result<Status$code, DecodeError>
+synth$Status_code$Encode$encode(self: Status$code, encoder: Encoder) -> Result<Void, EncodeError>
+synth$String$Decode$decode(decoder: Decoder) -> Result<String, DecodeError>
+synth$String$Encode$encode(self: String, encoder: Encoder) -> Result<Void, EncodeError>
+synth$String$Encode$encode(self: String, encoder: JsonFormatWriter) -> Result<Void, EncodeError>
+synth$String$Hashable$hash(self: String, hasher: Hasher) -> Void
+synth$String_$Decode$decode(decoder: Decoder) -> Result<String?, DecodeError>
+synth$String_$Encode$encode(self: Optional<String>, encoder: Encoder) -> Result<Void, EncodeError>
+synth$String_$Encode$encode(self: Optional<String>, encoder: JsonFormatWriter) -> Result<Void, EncodeError>
+synth$_String_$Decode$decode(decoder: Decoder) -> Result<[String], DecodeError>
+synth$_String_$Encode$encode(self: [String], encoder: Encoder) -> Result<Void, EncodeError>
+synth$_String_$Encode$encode(self: [String], encoder: JsonFormatWriter) -> Result<Void, EncodeError>
+";
+
+/// The arguments of calls into the runtime that come from a `time.Duration`
+/// in `symbol`: `(whole values, milliseconds)`.
+fn duration_arguments(module: &MirModule, symbol: &str) -> (usize, usize) {
+    use finch_mir::pretty::format_type;
+    let named = |f: &&finch_mir::MirFunction| {
+        f.symbol.split('$').next() == Some(symbol) && !f.symbol.contains("closure")
+    };
+    let func = module.functions.iter().find(named);
+    let func = func.unwrap_or_else(|| panic!("no function `{symbol}`"));
+    let is_duration = |local: finch_mir::LocalId| {
+        format_type(module, &func.locals[local.index()].ty) == "Duration"
+    };
+    let (mut whole, mut milliseconds) = (0, 0);
+    let mut count = |operand: &finch_mir::Operand| {
+        let (finch_mir::Operand::Copy(place) | finch_mir::Operand::Move(place)) = operand else {
+            return;
+        };
+        if is_duration(place.local) {
+            if place.projections.is_empty() {
+                whole += 1;
+            } else {
+                milliseconds += 1;
+            }
+        }
+    };
+    for block in &func.blocks {
+        for statement in &block.statements {
+            if let StatementKind::Assign {
+                value: finch_mir::Rvalue::Use(operand),
+                ..
+            } = &statement.kind
+            {
+                // `withPermit` keeps the limit in a local of its own.
+                if matches!(operand, finch_mir::Operand::Copy(place) if !place.projections.is_empty())
+                {
+                    count(operand);
+                }
+            }
+        }
+        if let Some(TerminatorKind::Call { callee, args, .. }) =
+            block.terminator.as_ref().map(|t| &t.kind)
+            && callee.runtime_name().is_some()
+        {
+            args.iter().for_each(&mut count);
+        }
+    }
+    (whole, milliseconds)
+}
+
+#[test]
+fn a_builtin_passes_milliseconds_wherever_it_declares_a_duration() {
+    use finch_sema::WellKnown;
+    let src = r#"
+import io
+import streams
+import tasks
+import time
+
+func sleeps(_ pause: time.Duration) {
+    tasks.sleep(pause)
+}
+
+func limits(_ limit: time.Duration) -> Result<Int, TimeoutError<Never>> {
+    tasks.withTimeout(limit) { () -> Result<Int, Never> in .ok(1) }
+}
+
+func batches(_ items: [Int], _ pause: time.Duration) -> Int {
+    var batches = 0
+    for batch in items.stream().batched(size: 2, flushAfter: pause) {
+        batches = batches + batch.count
+    }
+    return batches
+}
+
+func waits(_ gate: Semaphore, _ limit: time.Duration) -> Int? {
+    gate.withPermit(waitingAtMost: limit) { 1 }
+}
+
+func connects(_ limit: time.Duration) -> Bool {
+    match io.Socket.connect(host: "localhost", port: 9, timeout: limit) {
+        case .ok(_) => true
+        case .err(_) => false
+    }
+}
+
+// No parameter of `appending` is declared as a `Duration`: the value stays whole.
+func keeps(_ pause: time.Duration) -> Int {
+    let pauses: [time.Duration] = []
+    return pauses.appending(pause).count
+}
+
+func main() {
+    let pause = time.Duration.milliseconds(5)
+    sleeps(pause)
+    let _ = limits(pause)
+    print(batches([1, 2, 3], pause))
+    let _ = waits(Semaphore(1), pause)
+    print(connects(pause))
+    print(keeps(pause))
+}
+"#;
+    let sema = check_source("test.finch", src);
+    assert!(sema.is_ok(), "{:?}", sema.diagnostics.diagnostics());
+    // The program calls every built-in that declares a `Duration`. None of
+    // them is named in the lowering.
+    let duration = WellKnown::Duration.def_id();
+    let mut declared: Vec<_> = sema
+        .package
+        .builtin_signatures
+        .iter()
+        .filter(|(_, signature)| {
+            let mut params = signature.params.iter();
+            params.any(|(_, ty)| ty.nominal_def() == Some(duration))
+        })
+        .map(|(id, _)| WellKnown::from_def_id(*id).unwrap())
+        .collect();
+    declared.sort_by_key(|wk| wk.def_id());
+    let mut called = [
+        WellKnown::TasksSleep,
+        WellKnown::TasksWithTimeout,
+        WellKnown::StreamBatchedTimedMethod,
+        WellKnown::SemaphoreWithPermitWithinMethod,
+        WellKnown::SocketConnectHostMethod,
+    ];
+    called.sort_by_key(|wk| wk.def_id());
+    assert_eq!(declared, called);
+
+    let (module, dump) = lower_ok(src);
+    for symbol in ["sleeps", "limits", "batches", "waits", "connects"] {
+        assert_eq!(
+            duration_arguments(&module, symbol),
+            (0, 1),
+            "{symbol}:\n{dump}"
+        );
+    }
+    assert_eq!(duration_arguments(&module, "keeps"), (1, 0), "{dump}");
+}

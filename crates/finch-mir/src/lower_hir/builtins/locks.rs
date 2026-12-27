@@ -486,7 +486,7 @@ impl FnLowerer<'_, '_> {
         let limit = match limit.first() {
             Some(limit) => {
                 let duration = self.eval(limit)?;
-                let millis = self.milliseconds(duration, limit);
+                let millis = self.milliseconds(wk, 0, duration, limit);
                 Some(self.b.save(millis, MirType::i64(), limit.span))
             }
             None => None,

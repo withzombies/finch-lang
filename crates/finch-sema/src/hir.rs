@@ -9,6 +9,7 @@ use finch_syntax::ast::TestOptions;
 pub use finch_syntax::ast::{AssignOp, BinaryOp, CheckKind, UnaryOp};
 use serde::{Deserialize, Serialize};
 
+use crate::collect::FuncSig;
 use crate::first_stores::FirstStore;
 use crate::ids::{
     CallableKey, ClosureId, ConformanceId, DefId, LocalId, ModuleId, PackageId, TypeParamId,
@@ -356,6 +357,35 @@ pub fn is_selected(name: &str, patterns: &[String]) -> bool {
     patterns.is_empty() || patterns.iter().any(|part| name.contains(part))
 }
 
+/// What a declaration without an HIR function takes and returns, as the
+/// collector seeded it. `Self` and the generic parameters are not replaced.
+#[derive(Debug, Clone)]
+pub struct DeclaredSignature {
+    pub callable_key: CallableKey,
+    /// The trait of a requirement or a default method.
+    pub trait_def: Option<DefId>,
+    /// A static declaration takes no receiver.
+    pub is_static: bool,
+    pub generics: Vec<TypeParamId>,
+    /// The internal name and the type of each parameter after the receiver.
+    pub params: Vec<(String, Ty)>,
+    pub result: Ty,
+}
+
+impl From<&FuncSig> for DeclaredSignature {
+    fn from(sig: &FuncSig) -> Self {
+        let param = |p: &crate::collect::ParamSig| (p.int_name.clone(), p.ty.clone());
+        Self {
+            callable_key: sig.callable_key.clone(),
+            trait_def: sig.trait_def,
+            is_static: sig.is_static,
+            generics: sig.generics.iter().map(|g| g.id).collect(),
+            params: sig.params.iter().map(param).collect(),
+            result: sig.ret_ty.clone(),
+        }
+    }
+}
+
 /// Complete semantic checking output for a package.
 #[derive(Debug, Clone)]
 pub struct TypedPackage {
@@ -368,7 +398,10 @@ pub struct TypedPackage {
     pub prelude_enums: Vec<HirEnum>,
     /// Requirements seeded without an HIR function still have an ordered
     /// label sequence. Lower them by the same key as user-defined methods.
-    pub prelude_requirements: HashMap<DefId, CallableKey>,
+    pub prelude_requirements: HashMap<DefId, DeclaredSignature>,
+    /// The functions and methods that the compiler supplies. They have no
+    /// HIR function either.
+    pub builtin_signatures: HashMap<DefId, DeclaredSignature>,
     /// Canonical names of all definitions (user + well-known) for diagnostics and lowering.
     pub def_names: HashMap<DefId, String>,
     /// Trusted compiler-private declarations. Never inferred from a source spelling.

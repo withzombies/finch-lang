@@ -196,7 +196,15 @@ impl PackageAnalysis {
                 .values()
                 .filter(|t| t.module_id == ModuleId::PRELUDE)
                 .flat_map(|t| &t.methods)
-                .filter_map(|id| ctx.funcs.get(id).map(|sig| (*id, sig.callable_key.clone())))
+                .filter_map(|id| ctx.funcs.get(id).map(|sig| (*id, sig.into())))
+                .collect(),
+            builtin_signatures: ctx
+                .funcs
+                .iter()
+                .filter(|(id, sig)| {
+                    sig.trait_def.is_none() && WellKnown::from_def_id(**id).is_some()
+                })
+                .map(|(id, sig)| (*id, sig.into()))
                 .collect(),
             package_id: ctx.package_id,
             package_name: ctx.package_name,

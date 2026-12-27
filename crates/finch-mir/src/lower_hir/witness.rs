@@ -9,7 +9,7 @@ use finch_sema::{DefId, Ty, WellKnown};
 use super::LowerCtx;
 use super::monomorphize::{MonoKey, PendingMono};
 use crate::ir::module::WitnessSignature;
-use crate::ir::{FuncId, MirType, TraitId, WitnessTableId};
+use crate::ir::{FuncId, TraitId, WitnessTableId};
 
 impl LowerCtx<'_> {
     pub(super) fn witness_bounds(&self, traits: &[DefId]) -> Vec<DefId> {
@@ -24,27 +24,28 @@ impl LowerCtx<'_> {
         let id = TraitId::new(bound.raw());
         if !self.module.witness_signatures.contains_key(&id) {
             let mut requirements = Vec::new();
-            // The prelude seeds these signatures without an HIR declaration.
-            let builtin = match WellKnown::from_def_id(bound) {
-                Some(WellKnown::Display) => {
-                    Some((WellKnown::DisplayDescriptionMethod, vec![], MirType::String))
+            // The prelude seeds these three without an HIR declaration. Its
+            // other traits, such as `Encoder`, have no table.
+            let seeded = matches!(
+                WellKnown::from_def_id(bound),
+                Some(WellKnown::Display | WellKnown::Debug | WellKnown::Hashable)
+            );
+            if seeded {
+                let package = self.package;
+                let mut declared: Vec<_> = package
+                    .prelude_requirements
+                    .iter()
+                    .filter(|(_, method)| method.trait_def == Some(bound))
+                    .collect();
+                declared.sort_unstable_by_key(|(id, _)| **id);
+                for (id, method) in declared {
+                    let params = method.params.iter();
+                    requirements.push(WitnessSignature {
+                        requirement: id.raw(),
+                        params: params.map(|(_, ty)| self.lower_ty(ty)).collect(),
+                        ret: self.lower_ty(&method.result),
+                    });
                 }
-                Some(WellKnown::Debug) => {
-                    Some((WellKnown::DebugDescriptionMethod, vec![], MirType::String))
-                }
-                Some(WellKnown::Hashable) => Some((
-                    WellKnown::HashableHashMethod,
-                    vec![MirType::Class(self.ensure_hasher_class())],
-                    MirType::Void,
-                )),
-                _ => None,
-            };
-            if let Some((method, params, ret)) = builtin {
-                requirements.push(WitnessSignature {
-                    requirement: method.def_id().raw(),
-                    params,
-                    ret,
-                });
             } else if let Some(tr) = self.traits.get(&bound).copied() {
                 for method in &tr.methods {
                     let erased = |ty: &Ty| ty.mentions_self() || ty.mentions_assoc_proj();

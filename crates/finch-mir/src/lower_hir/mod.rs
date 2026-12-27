@@ -300,11 +300,16 @@ impl<'pkg> LowerCtx<'pkg> {
     }
 
     fn implementation(&self, conf: &HirConformance, requirement: DefId) -> Option<DefId> {
-        let key = self
-            .functions
-            .get(&requirement)
-            .map(|method| &method.callable_key)
-            .or_else(|| self.package.prelude_requirements.get(&requirement))?;
+        let key = match self.functions.get(&requirement) {
+            Some(method) => &method.callable_key,
+            None => {
+                &self
+                    .package
+                    .prelude_requirements
+                    .get(&requirement)?
+                    .callable_key
+            }
+        };
         conf.method_impls.get(key).copied()
     }
 
@@ -312,9 +317,11 @@ impl<'pkg> LowerCtx<'pkg> {
     /// `decode`. It has an id of its own in each type.
     fn lists_fields(&self, method: DefId) -> bool {
         let declared = finch_sema::WellKnown::DecodeVisitFieldsMethod.def_id();
+        let key = self.package.prelude_requirements.get(&declared);
+        let key = key.map(|requirement| &requirement.callable_key);
         self.functions.get(&method).is_some_and(|f| {
             f.trait_def == Some(finch_sema::WellKnown::Decode.def_id())
-                && self.package.prelude_requirements.get(&declared) == Some(&f.callable_key)
+                && key == Some(&f.callable_key)
         })
     }
 

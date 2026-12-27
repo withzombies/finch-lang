@@ -62,84 +62,6 @@ pub enum MonoKey {
     },
 }
 
-/// The parameters and the result of a trait method that the compiler writes.
-fn synthesized_signature(
-    conformance: DefId,
-    method: DefId,
-    target: Ty,
-    type_arg: Option<&Ty>,
-) -> (Vec<(&'static str, Ty)>, Ty) {
-    use WellKnown::*;
-    let type_arg = || type_arg.cloned().unwrap_or(Ty::Void);
-    let encoded = Ty::result(Ty::Void, Ty::well_known_enum(EncodeError, vec![]));
-    let decoded = |ty| Ty::result(ty, Ty::well_known_enum(DecodeError, vec![]));
-    let mut params = vec![("self", target.clone())];
-    let result = match WellKnown::from_def_id(conformance) {
-        Some(Equatable) => {
-            params.push(("other", target));
-            Ty::Bool
-        }
-        Some(Hashable) => {
-            params.push(("hasher", Ty::well_known_opaque(Hasher, vec![])));
-            Ty::Void
-        }
-        Some(Debug | Display) => Ty::String,
-        Some(Encode) => {
-            params.push(("encoder", type_arg()));
-            encoded
-        }
-        Some(Decode) if method == DecodeVisitFieldsMethod.def_id() => {
-            params = vec![("visitor", type_arg())];
-            Ty::Bool
-        }
-        Some(Decode) => {
-            params = vec![("decoder", type_arg())];
-            decoded(target)
-        }
-        Some(Encoder) => {
-            let method = WellKnown::from_def_id(method);
-            if matches!(method, Some(EncoderBeginRecordMethod | EncoderFieldMethod)) {
-                params.push(("name", Ty::String));
-            }
-            let value = match method {
-                Some(EncoderFieldMethod) => Some(type_arg()),
-                Some(EncoderIntegerMethod) => Some(Ty::int()),
-                Some(EncoderStringMethod) => Some(Ty::String),
-                Some(EncoderBooleanMethod) => Some(Ty::Bool),
-                Some(EncoderFloatMethod) => Some(Ty::Float64),
-                _ => None,
-            };
-            params.extend(value.map(|value| ("value", value)));
-            encoded
-        }
-        Some(Decoder) => match WellKnown::from_def_id(method) {
-            Some(DecoderRecordMethod) => {
-                params.push(("name", Ty::String));
-                decoded(Ty::well_known_opaque(RecordDecoder, vec![]))
-            }
-            Some(DecoderIntegerMethod) => decoded(Ty::int()),
-            Some(DecoderStringMethod) => decoded(Ty::String),
-            Some(DecoderFloatMethod) => decoded(Ty::Float64),
-            Some(DecoderBooleanMethod) => decoded(Ty::Bool),
-            Some(DecoderOptionalMethod) => decoded(Ty::Optional(Box::new(type_arg()))),
-            _ => Ty::Void,
-        },
-        Some(RecordDecoder) if method == RecordDecoderKeysMethod.def_id() => {
-            Ty::Array(Box::new(Ty::String))
-        }
-        Some(RecordDecoder) => {
-            params.push(("name", Ty::String));
-            if method == RecordDecoderRequiredMethod.def_id() {
-                decoded(type_arg())
-            } else {
-                decoded(Ty::well_known_enum(Field, vec![type_arg()]))
-            }
-        }
-        _ => Ty::Void,
-    };
-    (params, result)
-}
-
 /// Where a forwarding adapter obtains its first argument.
 enum Receiver {
     Witness,
@@ -418,23 +340,54 @@ impl<'pkg> LowerCtx<'pkg> {
             self.package.def_name(method_def),
             self.fresh_synthetic_id()
         );
-        let requirement = if self.lists_fields(method_def) {
-            WellKnown::DecodeVisitFieldsMethod.def_id()
-        } else {
-            method_def
-        };
-        let (params, result) =
-            synthesized_signature(trait_def, requirement, target_ty, type_args.first());
-        let params = params
-            .into_iter()
-            .map(|(name, ty)| (Some(name.into()), self.lower_ty(&ty), Span::DUMMY))
-            .collect();
-        let ret_ty = self.lower_ty(&result);
+        let (params, ret_ty) =
+            self.synthesized_signature(trait_def, method_def, &target_ty, &type_args);
 
         let fid = self.reserve_func(symbol, params, ret_ty, Span::DUMMY);
         self.mono_funcs.insert(key.clone(), fid);
         self.worklist.push_back(PendingMono { func_id: fid, key });
         fid
+    }
+
+    /// The parameters and the result of a trait method that the compiler
+    /// writes, from the requirement that the prelude declares. A method
+    /// written for one type has an id of its own and the same labels.
+    fn synthesized_signature(
+        &mut self,
+        trait_def: DefId,
+        method: DefId,
+        target: &Ty,
+        type_args: &[Ty],
+    ) -> (Vec<MirParamDef>, MirType) {
+        let declared = &self.package.prelude_requirements;
+        let own = self.functions.get(&method).map(|f| &f.callable_key);
+        let requirement = declared.get(&method).or_else(|| {
+            declared
+                .values()
+                .find(|r| r.trait_def == Some(trait_def) && Some(&r.callable_key) == own)
+        });
+        let Some(requirement) = requirement else {
+            self.emit_internal_error("no declared signature for synthesized method", Span::DUMMY);
+            return (Vec::new(), MirType::Void);
+        };
+        // A missing type argument is reported with the body.
+        let missing = std::iter::repeat(&Ty::Void);
+        let subst = requirement
+            .generics
+            .iter()
+            .zip(type_args.iter().chain(missing))
+            .map(|(&id, ty)| (id, ty.clone()))
+            .collect();
+        let mut params = Vec::new();
+        if !requirement.is_static {
+            params.push((Some("self".into()), self.lower_ty(target), Span::DUMMY));
+        }
+        for (name, ty) in &requirement.params {
+            let ty = self.resolve_ty(ty, &subst, Some(target));
+            params.push((Some(name.clone()), self.lower_ty(&ty), Span::DUMMY));
+        }
+        let result = self.resolve_ty(&requirement.result, &subst, Some(target));
+        (params, self.lower_ty(&result))
     }
 
     /// The function that makes a constant and puts it into its slot. Equal

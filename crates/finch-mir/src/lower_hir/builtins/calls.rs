@@ -123,15 +123,6 @@ pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
     })
 }
 
-/// Native calls with a `time.Duration` among their parameters.
-fn takes_duration(wk: WellKnown) -> bool {
-    use WellKnown::*;
-    matches!(
-        wk,
-        TasksSleep | TasksWithTimeout | StreamBatchedTimedMethod | SocketConnectHostMethod
-    )
-}
-
 impl FnLowerer<'_, '_> {
     /// Evaluate an expression. `None` means that it diverged.
     pub(in crate::lower_hir) fn eval(&mut self, expr: &HirExpr) -> Option<Operand> {
@@ -160,22 +151,32 @@ impl FnLowerer<'_, '_> {
     ) -> Option<Vec<Operand>> {
         let receivers = receiver.len();
         let mut operands = self.eval_all(receiver, args)?;
-        if takes_duration(wk) {
-            for (operand, arg) in operands[receivers..].iter_mut().zip(args) {
-                *operand = self.milliseconds(operand.clone(), arg);
+        for (index, arg) in args.iter().enumerate() {
+            if let Some(operand) = operands.get_mut(receivers + index) {
+                *operand = self.milliseconds(wk, index, operand.clone(), arg);
             }
         }
         Some(operands)
     }
 
-    /// The runtime counts time in milliseconds, the only field of a `Duration`.
-    /// Other values stay as they are.
-    pub(super) fn milliseconds(&mut self, value: Operand, arg: &HirExpr) -> Operand {
-        let ty = self.resolve_ty(&arg.ty);
-        if ty.nominal_def() != Some(WellKnown::Duration.def_id()) {
+    /// The runtime counts time in milliseconds, the only field of a
+    /// `Duration`. `value` is argument `index` of the built-in `wk`, whose
+    /// arguments come in the order of its parameters. It stays as it is
+    /// unless that parameter is declared as a `time.Duration`.
+    pub(super) fn milliseconds(
+        &mut self,
+        wk: WellKnown,
+        index: usize,
+        value: Operand,
+        arg: &HirExpr,
+    ) -> Operand {
+        let duration = Some(WellKnown::Duration.def_id());
+        let declared = self.ctx.package.builtin_signatures.get(&wk.def_id());
+        let declared = declared.and_then(|signature| signature.params.get(index));
+        if declared.is_none_or(|(_, ty)| ty.nominal_def() != duration) {
             return value;
         }
-        let ty = self.lower_ty(&ty);
+        let ty = self.lower_ty(&arg.ty);
         let duration = self.b.save(value, ty, arg.span);
         Operand::Copy(Place::local(duration).field(0))
     }
