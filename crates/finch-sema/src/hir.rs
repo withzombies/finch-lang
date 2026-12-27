@@ -747,14 +747,10 @@ pub struct HirField {
 /// Synthesized memberwise `init` and `copy` metadata on a `struct`.
 #[derive(Debug, Clone)]
 pub struct SynthesizedStructOps {
-    /// DefId for synthesized memberwise `init` (if no explicit `init` exists).
-    pub init_def: DefId,
     /// DefId for synthesized `copy(...)` (if no explicit `init` exists).
     pub copy_def: DefId,
     /// Visibility inferred by the 3-part rule (`guide/src/structs-and-classes.md#visibility-rules-for-generated-operations`).
     pub vis: Vis,
-    /// Field indices exposed in public `init`/`copy` signatures (omitting private fields).
-    pub public_field_indices: Vec<usize>,
 }
 
 /// Typed `struct` declaration in HIR.
@@ -770,7 +766,6 @@ pub struct HirStruct {
     /// Read-only getters, kept separate from method lookup.
     pub computed_props: Vec<HirFunction>,
     pub synthesized_ops: Option<SynthesizedStructOps>,
-    pub has_explicit_init: bool,
     pub span: Span,
 }
 
@@ -788,9 +783,6 @@ pub struct HirClass {
     pub fields: Vec<HirField>,
     /// Read-only getters, kept separate from method lookup.
     pub computed_props: Vec<HirFunction>,
-    /// Synthesized module-private memberwise `init` (if no explicit `init` exists).
-    pub synthesized_init: Option<DefId>,
-    pub has_explicit_init: bool,
     pub span: Span,
 }
 

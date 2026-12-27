@@ -161,7 +161,6 @@ pub fn check_all_bodies(
                 fields,
                 computed_props,
                 synthesized_ops: s.synthesized_ops,
-                has_explicit_init: s.has_explicit_init,
                 span: s.span,
             });
         }
@@ -198,8 +197,6 @@ pub fn check_all_bodies(
                 where_predicates: c.where_predicates,
                 fields,
                 computed_props,
-                synthesized_init: c.synthesized_init,
-                has_explicit_init: c.has_explicit_init,
                 span: c.span,
             });
         }

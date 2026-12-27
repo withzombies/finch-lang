@@ -29,12 +29,6 @@ pub(super) fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
         } else {
             Vis::Private
         };
-        let public_field_indices: Vec<usize> = s
-            .fields
-            .iter()
-            .filter(|f| f.vis.is_pub())
-            .map(|f| f.index)
-            .collect();
 
         let owner = Synthesized {
             def: sid,
@@ -47,15 +41,13 @@ pub(super) fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
             vis: syn_vis,
             span: s.span,
         };
-        let init_def = owner.register(ctx, DefKind::SynthesizedInit);
+        owner.register(ctx, DefKind::SynthesizedInit);
         let copy_def = owner.register(ctx, DefKind::SynthesizedCopy);
 
         if let Some(st) = ctx.structs.get_mut(&sid) {
             st.synthesized_ops = Some(SynthesizedStructOps {
-                init_def,
                 copy_def,
                 vis: syn_vis,
-                public_field_indices,
             });
         }
     }
