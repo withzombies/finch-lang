@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use finch_diagnostics::Span;
 use finch_syntax::ast::{self, Expr, TypeDeclKind};
 
-use super::decls::generic_args;
-use super::{
+use crate::collect::decls::generic_args;
+use crate::collect::{
     ConstantOwner, DefKind, EnumCaseInfo, EnumInfo, FieldInfo, FuncSig, ImplInfo, ModuleLetInfo,
     ModuleScope, OpaqueInfo, ParamSig, RecordInfo, SemaContext, TraitInfo, TypeAliasInfo,
     record_ty,

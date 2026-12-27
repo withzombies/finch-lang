@@ -2,11 +2,14 @@
 
 use finch_abi::symbols::*;
 
-use super::{
-    BuiltinOwner, ELEMENT_PARAM, Implicit, IntKind, Owner, ParamSummary, SemaContext, Ty,
-    VALUE_PARAM, WellKnown, arg, bytes, declare, func, handle, labeled, limit, named, placeholder,
-    plain_enum, projection, scope, signature, stream,
+use super::builtin::{
+    ELEMENT_PARAM, Owner, VALUE_PARAM, arg, bytes, declare, func, handle, labeled, limit, named,
+    placeholder, plain_enum, projection, scope, signature, stream,
 };
+use crate::collect::SemaContext;
+use crate::hir::{Implicit, ParamSummary};
+use crate::ids::WellKnown;
+use crate::ty::{BuiltinOwner, IntKind, Ty};
 
 impl SemaContext {
     pub(super) fn seed_value_methods(&mut self) {

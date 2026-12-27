@@ -1,10 +1,11 @@
 //! Search uses the same labels and bounds on arrays and raw UTF-8 bytes.
 //! Positions stay in the receiver's original units, even on a bounded scan.
 
-use super::{
-    BuiltinOwner, Implicit, Owner, SemaContext, Ty, WellKnown, arg, declare, func, handle, labeled,
-    named, signature,
-};
+use super::builtin::{Owner, arg, declare, func, handle, labeled, named, signature};
+use crate::collect::SemaContext;
+use crate::hir::Implicit;
+use crate::ids::WellKnown;
+use crate::ty::{BuiltinOwner, Ty};
 
 impl SemaContext {
     pub(super) fn seed_search_methods(&mut self, element: &Ty) {

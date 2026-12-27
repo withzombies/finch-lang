@@ -1,13 +1,19 @@
 //! Prelude traits, standard types and the five unqualified functions.
 
 use finch_abi::symbols::*;
+use finch_diagnostics::Span;
 
-use super::{
-    DefId, DefKind, EnumCaseInfo, EnumInfo, ExitEffectSummary, HirGenericParam, MaxInvocations,
-    ModuleId, ModuleScope, OpaqueInfo, Owner, PackageId, ParamSummary, SemaContext, Span,
-    TraitInfo, Ty, TypeAliasInfo, TypeFacts, Vis, WellKnown, arg, declare, func, handle, labeled,
-    named, plain_enum, projection, scope, signature,
+use super::builtin::{
+    Owner, arg, declare, func, handle, labeled, named, plain_enum, projection, scope, signature,
 };
+use crate::collect::{
+    DefKind, EnumCaseInfo, EnumInfo, ModuleScope, OpaqueInfo, SemaContext, TraitInfo, TypeAliasInfo,
+};
+use crate::hir::{
+    ExitEffectSummary, HirGenericParam, MaxInvocations, ParamSummary, TypeFacts, Vis,
+};
+use crate::ids::{DefId, ModuleId, PackageId, WellKnown};
+use crate::ty::Ty;
 
 /// Whether tasks can share an opaque value.
 #[derive(Clone, Copy, PartialEq, Eq)]

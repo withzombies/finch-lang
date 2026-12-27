@@ -7,8 +7,10 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{Decl, DeclKind, TypeAliasDecl, TypeExpr, TypeKind};
 
-use super::{DefId, ModuleId, PackageId, SemaContext, collect_type_alias};
+use super::SemaContext;
+use super::decls::collect_type_alias;
 use crate::graph::Dependencies;
+use crate::ids::{DefId, ModuleId, PackageId};
 use crate::ty::BuiltinType;
 
 struct References<'a> {

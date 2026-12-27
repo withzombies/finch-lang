@@ -2,10 +2,14 @@
 
 use finch_abi::symbols::*;
 
-use super::{
-    Implicit, IntKind, Owner, SemaContext, Ty, WellKnown, arg, bytes, declare, duration, func,
-    handle, in_flight, io_result, limit, named, plain_enum, signature, stream,
+use super::builtin::{
+    Owner, arg, bytes, declare, duration, func, handle, in_flight, io_result, limit, named,
+    plain_enum, signature, stream,
 };
+use crate::collect::SemaContext;
+use crate::hir::Implicit;
+use crate::ids::WellKnown;
+use crate::ty::{IntKind, Ty};
 
 impl SemaContext {
     pub(super) fn seed_handle_methods(&mut self) {

@@ -642,8 +642,7 @@ impl<'a> ClosureEnforcer<'a> {
                 // For a part that holds no function only a proof counts. Its
                 // type says why it is refused, as in a `match` arm.
                 let proof = self.check_operand(value, in_cross_task, in_loop);
-                pattern.for_each_binding(&mut |local| {
-                    let ty = &self.locals[local.index()].ty;
+                pattern.for_each_binding(&mut |local, ty| {
                     if !is_ty_send(self.ctx, ty, &self.where_env)
                         && (proof == ValueShareProof::ProvenShareable
                             || holds_callback(self.ctx, ty, &mut StoredFields::default()))

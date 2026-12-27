@@ -2,12 +2,15 @@
 //! default, transfer rule and callback behavior. They stay together when a
 //! declaration adds or reorders a parameter.
 
-use super::{
-    BuiltinOwner, ConstValue, DefId, ExitEffectSummary, ExitViolationKind, ExitViolationReason,
-    FuncKind, FuncSig, HirGenericParam, HirWherePredicate, Implicit, IntKind, MaxInvocations,
-    ModuleId, PackageId, ParamSig, ParamSummary, SemaContext, Span, Ty, TypeParamId, Vis,
-    WellKnown,
+use finch_diagnostics::Span;
+
+use crate::collect::{FuncSig, ParamSig, SemaContext};
+use crate::hir::{
+    ConstValue, ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind,
+    HirGenericParam, HirWherePredicate, Implicit, MaxInvocations, ParamSummary, Vis,
 };
+use crate::ids::{DefId, ModuleId, PackageId, TypeParamId, WellKnown};
+use crate::ty::{BuiltinOwner, IntKind, Ty};
 
 /// Registers callables of one owner. A row reads like a declaration, and
 /// names its generics, bounds and effects by calling methods of [`Builtin`]:

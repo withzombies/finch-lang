@@ -13,8 +13,7 @@ use crate::collect::SemaContext;
 use crate::hir::{
     HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction, HirParam,
     HirPattern, HirPatternKind, HirStmt, HirStmtKind, MaxInvocations, ParamSummary,
-    ShareRequirement,
-    assigned_local,
+    ShareRequirement, assigned_local,
 };
 use crate::ids::{ClosureId, DefId};
 use crate::traits::is_ty_send;

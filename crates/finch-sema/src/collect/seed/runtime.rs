@@ -2,11 +2,14 @@
 
 use finch_abi::symbols::*;
 
-use super::{
-    ExitEffectSummary, ExitViolationKind, ExitViolationReason, IntKind, ModuleId, Owner,
-    SemaContext, Ty, Vis, WellKnown, arg, bytes, declare, func, handle, io_result, named,
-    prelude::Sharing, scope, signature, stream,
+use super::builtin::{
+    Owner, arg, bytes, declare, func, handle, io_result, named, scope, signature, stream,
 };
+use super::prelude::Sharing;
+use crate::collect::SemaContext;
+use crate::hir::{ExitEffectSummary, ExitViolationKind, ExitViolationReason, Vis};
+use crate::ids::{ModuleId, WellKnown};
+use crate::ty::{IntKind, Ty};
 
 /// Declares in the given module what only the source of one standard module
 /// can name.
@@ -283,7 +286,10 @@ impl SemaContext {
 
 /// Attach a runtime operation to the public function that the source of a
 /// standard module declares with the same name, labels and types.
-pub(super) fn attach_source_builtins(ctx: &mut SemaContext, loaded: &super::LoadedPackage) {
+pub(in crate::collect) fn attach_source_builtins(
+    ctx: &mut SemaContext,
+    loaded: &crate::module_loader::LoadedPackage,
+) {
     // A source-backed optimization is attached only after the ordinary
     // declaration and its labels have been resolved in the trusted module.
     for (&mid, module) in &loaded.modules {

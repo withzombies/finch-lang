@@ -3,10 +3,14 @@
 use finch_abi::CODEC_MAX_DEPTH;
 use finch_abi::symbols::*;
 
-use super::{
-    ConstValue, HirGenericParam, ModuleId, Owner, SemaContext, Ty, WellKnown, arg, declare,
-    duration, func, handle, in_flight, limit, named, plain_enum, projection, signature, stream,
+use super::builtin::{
+    Owner, arg, declare, duration, func, handle, in_flight, limit, named, plain_enum, projection,
+    signature, stream,
 };
+use crate::collect::SemaContext;
+use crate::hir::{ConstValue, HirGenericParam};
+use crate::ids::{ModuleId, WellKnown};
+use crate::ty::Ty;
 
 impl SemaContext {
     pub(super) fn seed_stdlib_module_functions(&mut self) {
