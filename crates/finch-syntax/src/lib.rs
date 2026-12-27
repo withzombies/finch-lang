@@ -8,6 +8,7 @@ pub mod lexer;
 pub mod parser;
 
 pub use cond_compile::{TargetEnv, preprocess};
+use finch_diagnostics::codes;
 pub use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 pub use lexer::lex;
 pub use parser::{DeclHead, Parser, starts_declaration};
@@ -37,7 +38,7 @@ const MAX_TREE_HEIGHT: usize = 320;
 
 fn too_deep(span: Span) -> Diagnostic {
     Diagnostic::error("source construct is nested too deeply")
-        .with_code("E0126")
+        .with_code(codes::E0126)
         .with_primary_label(span, "the compiler reached its nesting limit here")
         .with_help("split the expression into local bindings or extract a helper")
 }

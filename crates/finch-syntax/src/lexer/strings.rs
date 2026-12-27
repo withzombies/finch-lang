@@ -2,7 +2,7 @@
 //! Unicode escapes `\u{HEX}`, and the fields of f-strings. The former spellings
 //! `\(expr)` and `\#(expr)` are read whole so that they give one error.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 
 use super::cursor::Cursor;
 use super::fields::{self, FieldTokens};
@@ -136,7 +136,7 @@ impl Literal {
             cursor.faults.unterminated = true;
             bag.emit(
                 Diagnostic::error("unterminated string literal")
-                    .with_code("E0003")
+                    .with_code(codes::E0003)
                     .with_primary_label(
                         cursor.span(self.start, close_start),
                         "string literal is not closed",
@@ -159,7 +159,7 @@ impl Literal {
         if !cursor.eat_str("\r\n") && !cursor.eat('\n') {
             bag.emit(
                 Diagnostic::error("multi-line string literal content must begin on a new line")
-                    .with_code("E0004")
+                    .with_code(codes::E0004)
                     .with_primary_label(
                         cursor.span(self.start, cursor.pos()),
                         "expected newline after opening `\"\"\"`",
@@ -256,7 +256,7 @@ impl Literal {
             cursor.faults.unterminated = true;
             bag.emit(
                 Diagnostic::error("unterminated multi-line string literal")
-                    .with_code("E0003")
+                    .with_code(codes::E0003)
                     .with_primary_label(
                         cursor.span(self.start, close_start),
                         "multi-line string literal is not closed with `\"\"\"`",
@@ -373,7 +373,7 @@ fn strip_indentation(
                 };
                 bag.emit(
                     Diagnostic::error("insufficient indentation of line in multi-line string literal")
-                        .with_code("E0005")
+                        .with_code(codes::E0005)
                         .with_primary_label(
                             cursor.span(line.byte_start, line.byte_start + width),
                             format!(
@@ -429,14 +429,14 @@ pub(super) fn parse_escape_body(
         Some(other) => {
             bag.emit(
                 Diagnostic::error(format!("invalid escape sequence `\\{other}`"))
-                    .with_code("E0006")
+                    .with_code(codes::E0006)
                     .with_primary_label(cursor.span_from(esc_start), "unknown escape sequence"),
             );
         }
         None => {
             bag.emit(
                 Diagnostic::error("unterminated escape sequence in string literal")
-                    .with_code("E0006")
+                    .with_code(codes::E0006)
                     .with_primary_label(cursor.span_from(esc_start), "incomplete escape"),
             );
         }
@@ -452,7 +452,7 @@ fn parse_unicode_escape(
     if !cursor.eat('{') {
         bag.emit(
             Diagnostic::error("expected `{` after `\\u` in Unicode scalar escape")
-                .with_code("E0006")
+                .with_code(codes::E0006)
                 .with_primary_label(cursor.span_from(esc_start), "expected `{HEX}`"),
         );
         return;
@@ -465,7 +465,7 @@ fn parse_unicode_escape(
     if !cursor.eat('}') {
         bag.emit(
             Diagnostic::error("unterminated Unicode scalar escape; expected `}`")
-                .with_code("E0006")
+                .with_code(codes::E0006)
                 .with_primary_label(cursor.span_from(esc_start), "missing closing `}`"),
         );
         return;
@@ -475,7 +475,7 @@ fn parse_unicode_escape(
     if hex.is_empty() || hex.len() > 8 {
         bag.emit(
             Diagnostic::error("Unicode scalar escape must contain 1 to 8 hexadecimal digits")
-                .with_code("E0006")
+                .with_code(codes::E0006)
                 .with_primary_label(span, "invalid Unicode scalar escape"),
         );
         return;
@@ -488,7 +488,7 @@ fn parse_unicode_escape(
                 Diagnostic::error(format!(
                     "`\\u{{{hex}}}` is not a valid Unicode scalar value"
                 ))
-                .with_code("E0006")
+                .with_code(codes::E0006)
                 .with_primary_label(span, "invalid Unicode scalar"),
             );
         }

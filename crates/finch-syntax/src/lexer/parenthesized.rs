@@ -1,7 +1,7 @@
 //! The former interpolation, `\(expr)` and `\#(expr)`. A string that uses it
 //! gets one error, which labels each use and shows the f-string to write.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 
 use super::cursor::Cursor;
 use super::fields::FieldTokens;
@@ -89,7 +89,7 @@ impl OldFields {
             "use an f-string"
         };
         let mut error = Diagnostic::error(format!("`{backslash}` does not insert a value"))
-            .with_code("E0014")
+            .with_code(codes::E0014)
             .with_primary_label(cursor.span(first, first_end), label);
         for &(from, to) in self.uses.iter().skip(1) {
             error = error.with_secondary_label(cursor.span(from, to), "and here");

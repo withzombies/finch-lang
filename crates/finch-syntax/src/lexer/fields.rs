@@ -1,7 +1,7 @@
 //! Brace fields share the expression lexer. After the format colon, every
 //! character (even a space) is significant until a nested dimension or `}`.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::cursor::Cursor;
@@ -53,7 +53,7 @@ pub(super) fn missing_brace(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) {
     cursor.faults.field = true;
     bag.emit(
         Diagnostic::error("unterminated f-string field")
-            .with_code("E0014")
+            .with_code(codes::E0014)
             .with_primary_label(cursor.span_from(cursor.pos()), "expected `}` here")
             .with_help("use `{{` or `}}` to print a literal brace"),
     );
@@ -71,7 +71,7 @@ pub(super) fn literal_brace(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) ->
             cursor.faults.field = true;
             bag.emit(
                 Diagnostic::error("unmatched `}` in f-string")
-                    .with_code("E0014")
+                    .with_code(codes::E0014)
                     .with_primary_label(cursor.span_from(start), "double this brace to write `}}`"),
             );
         }

@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 
 use super::cursor::Cursor;
 use super::token::{IntBase, TokenKind};
@@ -59,7 +59,7 @@ pub fn lex_number(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> TokenKind
             let span = cursor.span_from(start);
             bag.emit(
                 Diagnostic::error("expected digits in floating-point exponent")
-                    .with_code("E0002")
+                    .with_code(codes::E0002)
                     .with_primary_label(span, "missing exponent digits"),
             );
             // Keep the token for editor recovery without diagnosing it twice.
@@ -79,12 +79,12 @@ pub fn lex_number(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> TokenKind
             Ok(n) if n.is_finite() => {}
             Ok(_) => bag.emit(
                 Diagnostic::error("floating-point literal overflows `Float64`")
-                    .with_code("E0002")
+                    .with_code(codes::E0002)
                     .with_primary_label(span, "this number rounds to infinity"),
             ),
             Err(_) => bag.emit(
                 Diagnostic::error("invalid floating-point literal")
-                    .with_code("E0002")
+                    .with_code(codes::E0002)
                     .with_primary_label(span, "malformed float literal"),
             ),
         }
@@ -144,7 +144,7 @@ fn lex_based_int(
     if let Some((message, label)) = error {
         bag.emit(
             Diagnostic::error(message)
-                .with_code("E0001")
+                .with_code(codes::E0001)
                 .with_primary_label(span, label),
         );
         return TokenKind::IntLit {
@@ -170,7 +170,7 @@ fn parse_u128_digits(
         Err(_) => {
             bag.emit(
                 Diagnostic::error("integer literal overflows maximum supported width")
-                    .with_code("E0001")
+                    .with_code(codes::E0001)
                     .with_primary_label(span, "integer literal too large"),
             );
             0

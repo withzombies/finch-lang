@@ -6,7 +6,7 @@ use finch_abi::SupportedTarget;
 use finch_codegen::{
     CodegenError, CodegenOptions, CompiledObject, EntryMode, OptLevel, compile_verified,
 };
-use finch_diagnostics::{Diagnostic, DiagnosticBag, SourceMap, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, SourceMap, Span, codes};
 use finch_mir::{Borrow, LowerOptions, VerifiedModule, lower_typed_package};
 use finch_sema::{ImportGraph, SemaOutput};
 
@@ -53,7 +53,7 @@ pub(crate) fn require_entry(mut sema: SemaOutput) -> Result<SemaOutput, Lowering
             })
     });
     let mut diagnostic = Diagnostic::error("an executable needs `func main()` in its root module")
-        .with_code("E0379")
+        .with_code(codes::E0379)
         .with_help("define a non-generic `func main()` without parameters and use `process.args()` for command-line arguments");
     if let Some(span) = site {
         diagnostic = diagnostic.with_primary_label(span, "no matching entry point here");

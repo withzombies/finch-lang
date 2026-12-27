@@ -10,7 +10,7 @@ mod parenthesized;
 pub mod strings;
 pub mod token;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span, codes};
 
 use self::cursor::Cursor;
 use self::token::{Keyword, PunctKind, Token, TokenKind};
@@ -79,7 +79,7 @@ fn lex_tokens(
                 cursor.faults.unterminated = true;
                 bag.emit(
                     Diagnostic::error("unterminated string interpolation; expected `)`")
-                        .with_code("E0003")
+                        .with_code(codes::E0003)
                         .with_primary_label(cursor.span(start, start), "missing `)`"),
                 );
             }
@@ -187,7 +187,7 @@ fn lex_tokens(
         let span = cursor.span_from(start);
         bag.emit(
             Diagnostic::error(format!("unexpected character `{ch}`"))
-                .with_code("E0000")
+                .with_code(codes::E0000)
                 .with_primary_label(span, "unrecognized token"),
         );
     }
@@ -257,7 +257,7 @@ fn skip_whitespace_and_comments(
                 if !closed {
                     bag.emit(
                         Diagnostic::error("unterminated block comment")
-                            .with_code("E0007")
+                            .with_code(codes::E0007)
                             .with_primary_label(
                                 cursor.span_from(comment_start),
                                 "block comment is never closed with `*/`",

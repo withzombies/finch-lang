@@ -4,7 +4,7 @@
 //! module `support`, with its folders as modules below it. It belongs to the
 //! package of the program, so both follow the rules of one package.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 use finch_sema::{ModuleInput, SemaOutput};
 use finchc::DriverError;
 
@@ -45,7 +45,7 @@ pub(crate) fn refuse_tests(sema: &SemaOutput) -> Result<(), BuildError> {
         if test.is_test {
             diagnostics.emit(
                 Diagnostic::error("a test cannot stand in `tests/support/`")
-                    .with_code("E0239")
+                    .with_code(codes::E0239)
                     .with_primary_label(test.span, "every file in `tests/` would run it again")
                     .with_help("move it to a file directly in `tests/`"),
             );
