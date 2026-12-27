@@ -258,6 +258,7 @@ impl<'a> Paths<'a> {
                 receiver,
                 target,
                 args,
+                ..
             } => {
                 let inputs = callee.iter().chain(receiver).map(|e| &**e).chain(args);
                 self.all(inputs).then(|| {
@@ -276,9 +277,9 @@ impl<'a> Paths<'a> {
                     })
                 })
             }
-            HirExprKind::ComputedPropAccess { receiver, prop_def } => {
-                self.expr(receiver).then(|| self.call(*prop_def, expr.span))
-            }
+            HirExprKind::ComputedPropAccess {
+                receiver, prop_def, ..
+            } => self.expr(receiver).then(|| self.call(*prop_def, expr.span)),
             HirExprKind::Propagate(value) => self.expr(value).then(|| End::LEAVES.maybe()),
             HirExprKind::Block(block) => self.block(block),
             HirExprKind::If {

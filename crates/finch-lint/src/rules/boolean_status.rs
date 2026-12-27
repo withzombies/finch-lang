@@ -349,7 +349,9 @@ fn operation(name: &str) -> bool {
 fn is_placeholder(value: &HirExpr) -> bool {
     match &value.kind {
         Expr::NilLit | Expr::IntLit { value: -1 | 0, .. } | Expr::FloatLit(0.0) => true,
-        Expr::EnumUnit { enum_def, tag: 0 } => *enum_def == WellKnown::Optional.def_id(),
+        Expr::EnumUnit {
+            enum_def, tag: 0, ..
+        } => *enum_def == WellKnown::Optional.def_id(),
         Expr::Unary {
             op: UnaryOp::Neg,
             operand,

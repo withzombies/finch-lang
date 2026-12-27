@@ -8,7 +8,7 @@
 
 use finch_diagnostics::Span;
 
-use crate::hir::{BinaryOp, CallTarget, HirExpr, HirExprKind, HirStringPart};
+use crate::hir::{BinaryOp, CallNames, CallTarget, HirExpr, HirExprKind, HirStringPart};
 use crate::{LocalId, Ty, WellKnown};
 
 mod calls;
@@ -180,6 +180,7 @@ pub(crate) fn join_arrays(array: HirExpr, more: &HirExpr, span: Span) -> HirExpr
                     receiver: Some(Box::new(array)),
                     target: CallTarget::direct(method.def_id(), vec![]),
                     args: vec![value.clone()],
+                    names: CallNames::default(),
                 },
                 span,
             }

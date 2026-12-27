@@ -62,6 +62,7 @@ impl<'a> TailCall<'a> {
             callee: None,
             receiver: None,
             args,
+            ..
         } = &call.kind
         else {
             return None;

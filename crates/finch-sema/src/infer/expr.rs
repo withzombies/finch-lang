@@ -346,7 +346,11 @@ impl FnChecker<'_> {
                     self.check_enum_unit(&case, span);
                 }
                 HirExpr {
-                    kind: HirExprKind::EnumUnit { enum_def, tag },
+                    kind: HirExprKind::EnumUnit {
+                        enum_def,
+                        tag,
+                        name_span: member.span,
+                    },
                     ty: exp.clone(),
                     span,
                 }
@@ -1075,7 +1079,11 @@ impl FnChecker<'_> {
         self.check_generic_param_bounds(&name, &params, &args, span);
         let ty = results::enum_type(def, args);
         Some(HirExpr {
-            kind: HirExprKind::EnumUnit { enum_def: def, tag },
+            kind: HirExprKind::EnumUnit {
+                enum_def: def,
+                tag,
+                name_span: field.span,
+            },
             ty,
             span,
         })

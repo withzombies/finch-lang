@@ -126,6 +126,8 @@ impl Synthesized<'_> {
             owner_def: Some(self.def),
             owner_ty: Some(self.ty.clone()),
             ..FuncSig::new(id, self.scope, kind, name, params, ret_ty, self.span)
-        })
+        });
+        ctx.set_name_span(id, ctx.name_span(self.def));
+        id
     }
 }

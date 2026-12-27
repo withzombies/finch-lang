@@ -88,6 +88,7 @@ impl<'e> Root<'e> {
                 field_name,
                 is_class_field: true,
                 is_weak: false,
+                ..
             } => Self::field(receiver, *field_index, field_name),
             HirAssignTarget::Field {
                 receiver,

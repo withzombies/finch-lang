@@ -40,6 +40,7 @@ pub(super) fn register_type_stub(
     let params = params.iter().map(|p| p.name.name.clone()).collect();
     ctx.type_params.insert(id, params);
     ctx.register_def(id, home, &ident.name, vis, kind, span);
+    ctx.set_name_span(id, ident.span);
     if let Some(m) = ctx.modules.get_mut(&mid) {
         m.types.insert(ident.name.clone(), id);
     }
@@ -276,6 +277,7 @@ pub(super) fn collect_properties<'src>(
             default_expr: f.default.clone(),
             default_const: None,
             span: f.span,
+            name_span: f.name.span,
         });
     }
 
@@ -301,6 +303,7 @@ pub(super) fn collect_properties<'src>(
             DefKind::ComputedProp,
             cp.span,
         );
+        ctx.set_name_span(pdef, cp.name.span);
         bodies.record(pdef, Some(&cp.body));
         computed_props.push(ComputedPropInfo {
             def_id: pdef,
@@ -450,6 +453,7 @@ pub(super) fn collect_enum(
                 })
                 .collect(),
             span: c.span,
+            name_span: c.name.span,
         });
     }
 
@@ -513,7 +517,9 @@ pub(super) fn collect_trait_head(
             }
         }
         let vis = to_vis(t.vis);
-        assoc_types.push(ctx.add_assoc_type((mid, pkg_id), &at.name.name, vis, bounds, at.span));
+        let info = ctx.add_assoc_type((mid, pkg_id), &at.name.name, vis, bounds, at.span);
+        ctx.set_name_span(info.def_id, at.name.span);
+        assoc_types.push(info);
     }
 
     ctx.traits.insert(
@@ -838,6 +844,7 @@ pub(super) fn collect_module_let(
         DefKind::ModuleLet,
         ml.span,
     );
+    ctx.set_name_span(def_id, ml.name.span);
     record_binding(ctx, def_id, (mid, pkg_id), ml, None, bag);
     ctx.show_tests();
     if let Some(m) = ctx.modules.get_mut(&mid) {
@@ -874,6 +881,7 @@ pub(super) fn collect_static_let(
         DefKind::ModuleLet,
         binding.span,
     );
+    ctx.set_name_span(def_id, binding.name.span);
     record_binding(
         ctx,
         def_id,
@@ -1223,7 +1231,9 @@ pub(super) fn collect_func_sig(
         where_predicates,
         has_body: f.body.is_some(),
         ..callable
-    })
+    });
+    ctx.set_name_span(def_id, f.name.span);
+    def_id
 }
 
 #[allow(clippy::too_many_arguments)]

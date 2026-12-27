@@ -109,6 +109,7 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
                 receiver,
                 target,
                 args,
+                ..
             } => {
                 for part in callee.iter_mut().chain(receiver) {
                     self.inside(part)?;

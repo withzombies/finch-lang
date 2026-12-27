@@ -112,9 +112,9 @@ impl Flow {
                     type_args,
                 )
             }
-            HirExprKind::ComputedPropAccess { receiver, prop_def } => {
-                (*prop_def, Some(&receiver.ty), &[])
-            }
+            HirExprKind::ComputedPropAccess {
+                receiver, prop_def, ..
+            } => (*prop_def, Some(&receiver.ty), &[]),
             _ => return,
         };
         let Some(sig) = ctx.funcs.get(&to) else {

@@ -732,6 +732,7 @@ pub fn proof_type_facts_weak_edges_excluded_from_strong_cycles() {
             default_expr: None,
             default_const: None,
             span: Span::DUMMY,
+            name_span: Span::DUMMY,
         }
     }
     static CASES: [[FieldInfo; 2]; 4] = [
@@ -1674,6 +1675,7 @@ pub fn smoke_exhaustiveness_optional_requires_some_and_nil() {
                 enum_def: WellKnown::Optional.def_id(),
                 tag: 1,
                 case_name: "some".to_string(),
+                name_span: Span::DUMMY,
                 args: vec![HirPattern {
                     kind: HirPatternKind::Wildcard,
                     ty: Ty::int(),
@@ -1690,6 +1692,7 @@ pub fn smoke_exhaustiveness_optional_requires_some_and_nil() {
                 enum_def: WellKnown::Optional.def_id(),
                 tag: 0,
                 case_name: "none".to_string(),
+                name_span: Span::DUMMY,
                 args: Vec::new(),
             },
             opt_ty.clone(),
@@ -1720,6 +1723,7 @@ pub fn smoke_exhaustiveness_result_requires_ok_and_err() {
                 enum_def: WellKnown::Result.def_id(),
                 tag: 0,
                 case_name: "ok".to_string(),
+                name_span: Span::DUMMY,
                 args: vec![HirPattern {
                     kind: HirPatternKind::Wildcard,
                     ty: Ty::int(),
@@ -1736,6 +1740,7 @@ pub fn smoke_exhaustiveness_result_requires_ok_and_err() {
                 enum_def: WellKnown::Result.def_id(),
                 tag: 1,
                 case_name: "err".to_string(),
+                name_span: Span::DUMMY,
                 args: vec![HirPattern {
                     kind: HirPatternKind::Wildcard,
                     ty: Ty::String,
@@ -1766,6 +1771,7 @@ pub fn smoke_exhaustiveness_result_with_never_err_only_needs_ok() {
             enum_def: WellKnown::Result.def_id(),
             tag: 0,
             case_name: "ok".to_string(),
+            name_span: Span::DUMMY,
             args: vec![HirPattern {
                 kind: HirPatternKind::Wildcard,
                 ty: Ty::int(),
@@ -1826,6 +1832,7 @@ pub fn smoke_exhaustiveness_case_of_a_type_without_cases_is_never_total() {
         enum_def: WellKnown::Optional.def_id(),
         tag: 1,
         case_name: "some".to_string(),
+        name_span: Span::DUMMY,
         args: vec![HirPattern {
             kind: HirPatternKind::Wildcard,
             ty: Ty::int(),

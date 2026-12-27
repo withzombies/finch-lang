@@ -8,17 +8,17 @@ use finch_sema::collect::DefKind;
 use finch_sema::hir::HirAssignTarget;
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
-    CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirPattern, HirPatternKind,
-    HirStmt, HirStmtKind, LocalId, ModuleId,
+    CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirPatternKind, HirStmt,
+    HirStmtKind, LocalId, ModuleId,
 };
 use finch_syntax::ast::visit::Visitor as _;
 use finch_syntax::ast::{DeclKind, Ident, NamedItem, NamedItemKind, TypeDeclKind};
 
-use crate::analysis::cursor_tokens::{CursorTokens, colon_follows};
+use crate::analysis::cursor_tokens::CursorTokens;
 use crate::analysis::member_lookup::{DotReceiver, dot_receiver_candidates};
 use crate::analysis::references::{TypeNames, occurrences, resolve_type_name};
 use crate::analysis::{
-    ast_name_span_for_decl, checked_function, find_declared_local, find_enclosing_function,
+    checked_function, field_label_at, find_declared_local, find_enclosing_function,
     find_innermost_expr, find_pattern_at_offset, ident_at_offset, in_test_body, module_member,
     resolve_call_target_def, resolve_module_qualifier, resolve_visible_type,
     span_contains_inclusive, span_covers, span_to_location, word_at_cursor,
@@ -58,12 +58,6 @@ pub fn resolve_symbol_at_position(
     let file = snap.source_map.get(file_id)?;
     let offset = utf16_to_byte_pos(file, pos);
     resolve_symbol_at(snap, file_id, offset)
-}
-
-/// A `nil` pattern is the `.none` case under another name. It is not a
-/// place where the case is named, so it is no reference to it.
-pub(super) fn names_its_case(snap: &AnalysisSnapshot, pattern: &HirPattern) -> bool {
-    snap.source_map.snippet(pattern.span) != Some("nil")
 }
 
 /// Resolves the semantic symbol located at `(file_id, offset)`.
@@ -123,8 +117,9 @@ pub fn resolve_symbol_at(
                     enum_def,
                     tag,
                     case_name,
+                    name_span,
                     ..
-                } if names_its_case(snap, pat) => {
+                } if !name_span.is_dummy() => {
                     return Some((
                         SymbolTarget::EnumCase {
                             enum_def: *enum_def,
@@ -254,7 +249,6 @@ pub fn definition_location(snap: &AnalysisSnapshot, target: &SymbolTarget) -> Op
             // Guard against synthetic zero-width external/prelude spans never mapping to byte 0 of FileId(0).
             if info.span.is_empty()
                 && info.span.start.raw() == 0
-                && ast_name_span_for_decl(snap, info.span).is_none()
                 && (info.module_id == ModuleId::PRELUDE
                     || !snap.file_to_module.values().any(|&m| m == info.module_id))
             {
@@ -282,28 +276,27 @@ pub fn definition_location(snap: &AnalysisSnapshot, target: &SymbolTarget) -> Op
 
 /// The name in a symbol's declaration, if this package declares it.
 pub(super) fn declaration_span(snap: &AnalysisSnapshot, target: &SymbolTarget) -> Option<Span> {
-    let declared = match target {
+    let name = match target {
         SymbolTarget::Local { func_def, local_id } => {
             let local = find_local_decl_in_package(snap, *func_def, *local_id)?;
             return Some(local.span).filter(|span| !span.is_dummy());
         }
-        SymbolTarget::Def(def_id) => snap.def_by_id(*def_id)?.span,
+        SymbolTarget::Def(def_id) => snap.def_by_id(*def_id)?.name_span,
         SymbolTarget::Field {
             owner_def,
             field_index,
             ..
         } => {
             let fields = snap.ctx.stored_fields(*owner_def);
-            fields.get(*field_index)?.span
+            fields.get(*field_index)?.name_span
         }
         SymbolTarget::EnumCase { enum_def, tag, .. } => {
             let cases = &snap.ctx.enums.get(enum_def)?.cases;
-            cases.iter().find(|case| case.tag == *tag)?.span
+            cases.iter().find(|case| case.tag == *tag)?.name_span
         }
         SymbolTarget::Module(_) => return None,
     };
-    let span = ast_name_span_for_decl(snap, declared).unwrap_or(declared);
-    Some(span).filter(|span| !span.is_dummy())
+    Some(name).filter(|span| !span.is_dummy())
 }
 
 /// Computes `textDocument/references` across all files in the package.
@@ -504,7 +497,7 @@ fn resolve_in_hir_expr(
                 .unwrap_or(expr.span);
             Some((SymbolTarget::Def(*prop_def), span))
         }
-        HirExprKind::EnumUnit { enum_def, tag } => {
+        HirExprKind::EnumUnit { enum_def, tag, .. } => {
             Some((enum_case(snap, *enum_def, *tag), expr.span))
         }
         HirExprKind::Call { target, .. } => {
@@ -519,19 +512,15 @@ fn resolve_in_hir_expr(
                     struct_def: def, ..
                 }
                 | CallTarget::ClassInit { class_def: def, .. } => {
-                    // A label before `:` names a field.
-                    if let Some((ident, id_span)) = ident_at_offset(file, offset)
-                        && let fields = snap.ctx.stored_fields(*def)
-                        && let Some(field_index) = fields.iter().position(|f| f.name == ident)
-                        && colon_follows(file.source(), id_span.end.to_usize())
-                    {
+                    if let Some((owner_def, field_index, label)) = field_label_at(expr, offset) {
+                        let field = snap.ctx.stored_fields(owner_def).get(field_index)?;
                         return Some((
                             SymbolTarget::Field {
-                                owner_def: *def,
+                                owner_def,
                                 field_index,
-                                field_name: ident,
+                                field_name: field.name.clone(),
                             },
-                            id_span,
+                            label,
                         ));
                     }
                     Some((SymbolTarget::Def(*def), span))

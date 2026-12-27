@@ -121,6 +121,7 @@ fn expr(value: &HirExpr, child: SemaLocalId) -> Next {
             receiver,
             target,
             args,
+            ..
         } => {
             let operands = all(
                 callee

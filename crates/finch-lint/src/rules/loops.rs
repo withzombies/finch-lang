@@ -144,6 +144,7 @@ fn while_lt_count(
             receiver,
             target,
             args,
+            ..
         } if args.is_empty() => match (callee, receiver) {
             // A stored function named `count`.
             (Some(callee), _) => is_count_member(callee, counts),

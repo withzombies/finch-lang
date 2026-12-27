@@ -420,6 +420,7 @@ impl HirVisitor<'_> for FusedBodyVisitor<'_, '_, '_> {
             receiver,
             target,
             args,
+            ..
         } = &expr.kind
             && let Some(perf) = self.perf
         {

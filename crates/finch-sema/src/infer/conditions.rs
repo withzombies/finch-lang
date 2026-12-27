@@ -40,6 +40,7 @@ impl FnChecker<'_> {
                 enum_def,
                 tag,
                 case_name: "some".to_string(),
+                name_span: Span::DUMMY,
                 args: vec![content],
             },
             None => HirPatternKind::Error,

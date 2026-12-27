@@ -288,7 +288,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     ),
                 }
             }
-            HirExprKind::ComputedPropAccess { receiver, prop_def } => {
+            HirExprKind::ComputedPropAccess {
+                receiver, prop_def, ..
+            } => {
                 let Some((op, ty)) = self.eval_receiver(receiver) else {
                     return Operand::const_void();
                 };
@@ -312,6 +314,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 receiver,
                 target,
                 args,
+                ..
             } => self.lower_call_expr(
                 callee.as_deref(),
                 receiver.as_deref(),
@@ -331,7 +334,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             HirExprKind::ForceUnwrap(inner) => self.lower_force_unwrap(inner, &expr.ty, span),
 
-            HirExprKind::EnumUnit { enum_def: _, tag } => {
+            HirExprKind::EnumUnit {
+                enum_def: _, tag, ..
+            } => {
                 let mty = self.lower_ty(&expr.ty);
                 if let MirType::Enum(eid) = mty {
                     let tmp = self.b.compute(

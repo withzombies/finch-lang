@@ -98,6 +98,8 @@ pub struct DefInfo {
     pub vis: Vis,
     pub kind: DefKind,
     pub span: Span,
+    /// The name inside `span`, or `span` when no source spells it.
+    pub name_span: Span,
 }
 
 /// Collected parameter signature.
@@ -254,6 +256,8 @@ pub struct FieldInfo {
     pub default_expr: Option<Expr>,
     pub default_const: Option<ConstValue>,
     pub span: Span,
+    /// The name inside `span`, or `span` when no source spells it.
+    pub name_span: Span,
 }
 
 impl FieldInfo {
@@ -1318,8 +1322,22 @@ impl SemaContext {
                 vis,
                 kind,
                 span,
+                name_span: span,
             },
         );
+    }
+
+    /// Record where the source of a definition spells its name. Generated
+    /// operations take the name of the type that they belong to.
+    pub(crate) fn set_name_span(&mut self, id: DefId, name_span: Span) {
+        if let Some(def) = self.defs.get_mut(&id) {
+            def.name_span = name_span;
+        }
+    }
+
+    /// Where the source spells the name of a definition.
+    pub(crate) fn name_span(&self, id: DefId) -> Span {
+        self.defs.get(&id).map_or(Span::DUMMY, |def| def.name_span)
     }
 
     /// Record a callable and the declaration behind it. The caller indexes

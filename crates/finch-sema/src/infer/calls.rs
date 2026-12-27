@@ -34,6 +34,22 @@ impl FnChecker<'_> {
     pub(super) fn check_call(
         &mut self,
         callee: &Expr,
+        type_args: &[ast::TypeExpr],
+        args: &[CallArg],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> HirExpr {
+        let call = self.check_unnamed_call(callee, type_args, args, expected, span);
+        match called_name(callee) {
+            Some(name) => call.named(name, args),
+            None => call,
+        }
+    }
+
+    /// The call without the positions of its names.
+    fn check_unnamed_call(
+        &mut self,
+        callee: &Expr,
         type_args_ast: &[ast::TypeExpr],
         args: &[CallArg],
         expected: Option<&Ty>,
@@ -868,6 +884,7 @@ impl FnChecker<'_> {
                 receiver: hrec.map(Box::new),
                 target,
                 args: hargs,
+                names: CallNames::default(),
             },
             ty: ret_ty,
             span,
@@ -1053,6 +1070,7 @@ impl FnChecker<'_> {
                         receiver: None,
                         target: CallTarget::Indirect,
                         args: hargs,
+                        names: CallNames::default(),
                     },
                     ty: *ret,
                     span,
@@ -1258,7 +1276,18 @@ impl FnChecker<'_> {
     }
 }
 
+/// The last name of a callee: `f`, `module.f`, `Type<Int>`, `value.method`,
+/// `.case`. The call in `a?.b()` is a part of the result and is named there.
+fn called_name(callee: &Expr) -> Option<&ast::Ident> {
+    match &callee.kind {
+        ExprKind::Ident(name) | ExprKind::ImplicitMember(name) => Some(name),
+        ExprKind::FieldAccess { field, .. } => Some(field),
+        ExprKind::TypeApply { target, .. } => called_name(target),
+        _ => None,
+    }
+}
+
 pub(super) fn is_absent_literal(value: &HirExpr) -> bool {
     matches!(value.kind, HirExprKind::NilLit)
-        || matches!(value.kind, HirExprKind::EnumUnit {enum_def, tag: 0} if enum_def == WellKnown::Optional.def_id())
+        || matches!(value.kind, HirExprKind::EnumUnit { enum_def, tag: 0, .. } if enum_def == WellKnown::Optional.def_id())
 }

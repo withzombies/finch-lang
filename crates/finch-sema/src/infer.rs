@@ -20,11 +20,11 @@ use crate::definite_init::check_function_definite_init;
 use crate::exhaustiveness::{check_irrefutable_pattern, check_match_exhaustiveness};
 use crate::hints::{self, WithHint};
 use crate::hir::{
-    CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClass, HirClosureCapture,
-    HirCondition, HirEnum, HirEnumCase, HirExpr, HirExprKind, HirField, HirFunction,
-    HirGenericParam, HirImpl, HirLocal, HirMatchArm, HirModule, HirParam, HirPatLiteral,
-    HirPattern, HirPatternKind, HirStmt, HirStmtKind, HirStringPart, HirStruct, HirTrait,
-    HirTypeAlias, HirWherePredicate, NumericConversion, bind_generics,
+    CallNames, CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClass,
+    HirClosureCapture, HirCondition, HirEnum, HirEnumCase, HirExpr, HirExprKind, HirField,
+    HirFunction, HirGenericParam, HirImpl, HirLocal, HirMatchArm, HirModule, HirParam,
+    HirPatLiteral, HirPattern, HirPatternKind, HirStmt, HirStmtKind, HirStringPart, HirStruct,
+    HirTrait, HirTypeAlias, HirWherePredicate, NumericConversion, bind_generics,
 };
 use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,

@@ -3,7 +3,7 @@
 //! because typed bodies do not keep the spelling of a type.
 
 use finch_diagnostics::{DiagnosticBag, Span};
-use finch_sema::hir::HirAssignTarget;
+use finch_sema::hir::{CallNames, HirAssignTarget};
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
     CallTarget, DefId, HirExpr, HirExprKind, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
@@ -12,9 +12,7 @@ use finch_sema::{
 use finch_syntax::ast::{self, DeclKind, Ident, TypeExpr, TypeKind};
 use finch_syntax::lexer::token::TokenKind;
 
-use crate::analysis::goto::{
-    SymbolTarget, declaration_span, find_local_decl_in_package, names_its_case,
-};
+use crate::analysis::goto::{SymbolTarget, declaration_span, find_local_decl_in_package};
 use crate::analysis::{
     in_test_body, resolve_call_target_def, resolve_module_qualifier, resolve_qualified_def,
     resolve_visible_type,
@@ -46,19 +44,8 @@ pub(super) fn occurrences(
             }
             Some(*func_def)
         }
-        SymbolTarget::Def(def_id) => {
-            uses.name = snap.ctx.def_name(*def_id);
-            None
-        }
-        SymbolTarget::Field { field_name, .. } => {
-            uses.name.clone_from(field_name);
-            None
-        }
-        SymbolTarget::EnumCase { case_name, .. } => {
-            uses.name.clone_from(case_name);
-            None
-        }
         SymbolTarget::Module(module) => return imports_of(snap, *module),
+        _ => None,
     };
     for module in snap.hir_modules.values() {
         for func in module.callables() {
@@ -99,6 +86,7 @@ fn imports_of(snap: &AnalysisSnapshot, module: ModuleId) -> Vec<Occurrence> {
 struct Uses<'a> {
     snap: &'a AnalysisSnapshot,
     target: &'a SymbolTarget,
+    /// The name of a local, for the places that assign it.
     name: String,
     include_declaration: bool,
     found: Vec<Occurrence>,
@@ -109,12 +97,12 @@ impl Visitor<'_> for Uses<'_> {
         let HirStmtKind::Assign { target, value, .. } = &stmt.kind else {
             return;
         };
-        let mut place = stmt.span;
-        if !value.span.is_dummy() && value.span.file == place.file {
-            place.end = value.span.start.min(place.end);
-        }
         match self.target {
             SymbolTarget::Local { local_id, .. } if assigns_local(target, *local_id) => {
+                let mut place = stmt.span;
+                if !value.span.is_dummy() && value.span.file == place.file {
+                    place.end = value.span.start.min(place.end);
+                }
                 self.written_names(place);
             }
             SymbolTarget::Field {
@@ -125,12 +113,13 @@ impl Visitor<'_> for Uses<'_> {
                 if let HirAssignTarget::Field {
                     receiver,
                     field_index: index,
+                    name_span,
                     ..
                 } = target
                     && index == field_index
                     && receiver.ty.nominal_def() == Some(*owner_def)
                 {
-                    self.member(place, DocumentHighlightKind::Write);
+                    self.found.push((*name_span, DocumentHighlightKind::Write));
                 }
             }
             _ => {}
@@ -149,12 +138,11 @@ impl Visitor<'_> for Uses<'_> {
                 HirPatternKind::EnumCase {
                     enum_def: def,
                     tag: case,
+                    name_span,
                     ..
                 },
                 SymbolTarget::EnumCase { enum_def, tag, .. },
-            ) if (def, case) == (enum_def, tag) && names_its_case(self.snap, pattern) => {
-                self.member(pattern.span, DocumentHighlightKind::Read);
-            }
+            ) if (def, case) == (enum_def, tag) => self.read(*name_span),
             _ => {}
         }
         for part in pattern.children() {
@@ -185,6 +173,7 @@ impl Visitor<'_> for Uses<'_> {
                 if let HirExprKind::EnumUnit {
                     enum_def: def,
                     tag: case,
+                    name_span,
                 }
                 | HirExprKind::Call {
                     target:
@@ -192,11 +181,15 @@ impl Visitor<'_> for Uses<'_> {
                             enum_def: def,
                             tag: case,
                         },
+                    names:
+                        CallNames {
+                            callee: name_span, ..
+                        },
                     ..
                 } = &expr.kind
                     && (def, case) == (enum_def, tag)
                 {
-                    self.member(expr.span, DocumentHighlightKind::Read);
+                    self.read(*name_span);
                 }
             }
             SymbolTarget::Module(_) => {}
@@ -206,21 +199,10 @@ impl Visitor<'_> for Uses<'_> {
 }
 
 impl Uses<'_> {
+    /// A dummy span stands for a use that the compiler added, such as the
+    /// default value of a parameter. Nothing in the source names it.
     fn read(&mut self, span: Span) {
         self.found.push((span, DocumentHighlightKind::Read));
-    }
-
-    /// The name of a member at the end of `full`, or all of it when the
-    /// source does not spell the name.
-    fn member(&mut self, full: Span, kind: DocumentHighlightKind) {
-        let start = self
-            .snap
-            .source_map
-            .snippet(full)
-            .and_then(|text| text.rfind(&self.name))
-            .filter(|_| !self.name.is_empty());
-        self.found
-            .push((start.map_or(full, |at| self.name_at(full, at)), kind));
     }
 
     /// The span of the symbol's name `offset` bytes into `within`.
@@ -237,27 +219,17 @@ impl Uses<'_> {
             {
                 self.read(expr.span);
             }
-            HirExprKind::ComputedPropAccess { prop_def, .. } if *prop_def == wanted => {
-                self.member(expr.span, DocumentHighlightKind::Read);
-            }
-            HirExprKind::Call {
-                target, receiver, ..
-            } if resolve_call_target_def(self.snap, target) == Some(wanted) => {
-                // The receiver may contain the same name.
-                let mut after = expr.span;
-                if let Some(receiver) = receiver
-                    && receiver.span.file == after.file
-                    && receiver.span.end >= after.start
-                {
-                    after.start = receiver.span.end;
-                }
-                let start = self
-                    .snap
-                    .source_map
-                    .snippet(after)
-                    .and_then(|text| text.find(&self.name))
-                    .filter(|_| !self.name.is_empty());
-                self.read(start.map_or(expr.span, |at| self.name_at(after, at)));
+            HirExprKind::ComputedPropAccess {
+                prop_def,
+                name_span,
+                ..
+            } if *prop_def == wanted => self.read(*name_span),
+            HirExprKind::Call { target, names, .. }
+                if resolve_call_target_def(self.snap, target) == Some(wanted) =>
+            {
+                // An operator stands for its method without a name.
+                let unnamed = names.callee.is_dummy() && !target.is_aggregate_constructor();
+                self.read(if unnamed { expr.span } else { names.callee });
             }
             _ => {}
         }
@@ -268,26 +240,19 @@ impl Uses<'_> {
             HirExprKind::FieldAccess {
                 receiver,
                 field_index,
+                name_span,
                 ..
             } if *field_index == index && receiver.ty.nominal_def() == Some(owner) => {
-                self.member(expr.span, DocumentHighlightKind::Read);
+                self.read(*name_span);
             }
-            HirExprKind::Call {
-                target:
-                    CallTarget::StructInit {
-                        struct_def: def, ..
-                    }
-                    | CallTarget::StructCopy {
-                        struct_def: def, ..
-                    }
-                    | CallTarget::ClassInit { class_def: def, .. },
-                ..
-            } if *def == owner => {
-                if let Some(text) = self.snap.source_map.snippet(expr.span)
-                    && let Some(at) = text.find(&format!("{}:", self.name))
+            HirExprKind::Call { target, names, .. } => {
+                if let Some((def, fields)) = target.supplied_fields()
+                    && def == owner
                 {
+                    let labels = fields.iter().zip(&names.labels);
+                    let named = labels.filter(|(field, _)| **field == index);
                     self.found
-                        .push((self.name_at(expr.span, at), DocumentHighlightKind::Write));
+                        .extend(named.map(|(_, label)| (*label, DocumentHighlightKind::Write)));
                 }
             }
             _ => {}

@@ -6,13 +6,12 @@ use finch_sema::collect::FieldInfo;
 use finch_sema::presentation::format_generics;
 use finch_sema::{CallTarget, DefId, HirExprKind, HirFunction, HirLocal, ModuleId};
 
-use crate::analysis::cursor_tokens::colon_follows;
 use crate::analysis::goto::{SymbolTarget, resolve_symbol_at};
 use crate::analysis::{
-    MemberwiseOp, builtin_properties_for_ty, checked_function, find_enclosing_function,
-    find_innermost_expr, find_local, format_func_sig, format_markdown_hover, format_type_facts,
-    move_requirement, native_doc_for_def, native_doc_for_enum_case, span_contains_inclusive,
-    struct_memberwise_params,
+    MemberwiseOp, builtin_properties_for_ty, checked_function, field_label_at,
+    find_enclosing_function, find_innermost_expr, find_local, format_func_sig,
+    format_markdown_hover, format_type_facts, move_requirement, native_doc_for_def,
+    native_doc_for_enum_case, span_contains_inclusive, struct_memberwise_params,
 };
 use crate::position::{span_to_range, utf16_to_byte_pos};
 use crate::protocol::{Hover, MarkupContent, Position};
@@ -80,9 +79,7 @@ fn hover_special_expr(
             ..
         } => {
             // If cursor is on an argument label, let `resolve_symbol_at` handle field hover!
-            if let Some((_, id_span)) = crate::analysis::ident_at_offset(file, offset)
-                && colon_follows(file.source(), id_span.end.to_usize())
-            {
+            if field_label_at(expr, offset).is_some() {
                 return None;
             }
             let st = snap.ctx.structs.get(struct_def)?;

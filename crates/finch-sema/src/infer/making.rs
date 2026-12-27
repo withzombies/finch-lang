@@ -201,6 +201,7 @@ impl FnChecker<'_> {
                 receiver: Some(Box::new(value)),
                 target: items.target,
                 args: vec![],
+                names: CallNames::default(),
             },
             ty: items.ret,
             span,

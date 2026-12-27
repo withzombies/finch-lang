@@ -375,6 +375,7 @@ impl FnChecker<'_> {
             receiver: Box::new(owner),
             field_index: index,
             field_name: field.name.clone(),
+            name_span: field.span,
             is_class_field: is_class,
             is_weak,
         };

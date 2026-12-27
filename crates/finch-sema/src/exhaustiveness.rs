@@ -268,6 +268,7 @@ fn lower_pat(p: &HirPattern, ty: &Ty, ctx: Space<'_>) -> Result<Pat, NotLowered>
             tag,
             case_name,
             args,
+            ..
         } => (
             Ctor::EnumCase {
                 enum_def: *enum_def,

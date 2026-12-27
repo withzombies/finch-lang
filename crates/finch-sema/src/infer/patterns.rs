@@ -148,6 +148,7 @@ impl FnChecker<'_> {
                                 enum_def,
                                 tag,
                                 case_name: "none".to_string(),
+                                name_span: Span::DUMMY,
                                 args: Vec::new(),
                             },
                             None => {
@@ -251,6 +252,7 @@ impl FnChecker<'_> {
                         enum_def,
                         tag,
                         case_name: case_name.name.clone(),
+                        name_span: case_name.span,
                         args: hargs,
                     }
                 } else {

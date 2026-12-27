@@ -20,6 +20,7 @@ pub(super) fn store(place: HirExpr, value: HirExpr, span: Span) -> Option<HirStm
             receiver,
             field_index,
             field_name,
+            name_span,
             builtin: _,
             is_class_field,
             is_weak,
@@ -27,6 +28,7 @@ pub(super) fn store(place: HirExpr, value: HirExpr, span: Span) -> Option<HirStm
             receiver,
             field_index,
             field_name,
+            name_span,
             is_class_field,
             is_weak,
         },
@@ -75,12 +77,14 @@ pub(super) fn read(target: &HirAssignTarget, ty: &Ty, span: Span) -> HirExpr {
             receiver,
             field_index,
             field_name,
+            name_span,
             is_class_field,
             is_weak,
         } => HirExprKind::FieldAccess {
             receiver: receiver.clone(),
             field_index: *field_index,
             field_name: field_name.clone(),
+            name_span: *name_span,
             builtin: None,
             is_class_field: *is_class_field,
             is_weak: *is_weak,
@@ -154,10 +158,13 @@ pub(super) fn same_place(a: &HirExpr, b: &HirExpr) -> bool {
         (HirExprKind::NilLit, HirExprKind::NilLit) => true,
         (HirExprKind::IntLit { value: a, .. }, HirExprKind::IntLit { value: b, .. }) => a == b,
         (
-            HirExprKind::EnumUnit { enum_def: a, tag },
+            HirExprKind::EnumUnit {
+                enum_def: a, tag, ..
+            },
             HirExprKind::EnumUnit {
                 enum_def: b,
                 tag: other,
+                ..
             },
         ) => a == b && tag == other,
         (

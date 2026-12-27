@@ -984,6 +984,7 @@ fn hash_assign_target(
             receiver,
             field_index,
             field_name,
+            name_span: _,
             is_class_field,
             is_weak,
         } => {
@@ -1058,6 +1059,7 @@ fn hash_pattern(pat: &HirPattern, h: &mut Fnv1aHasher) {
             enum_def,
             tag,
             case_name,
+            name_span: _,
             args,
         } => {
             4u8.hash(h);
@@ -1338,6 +1340,7 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
             receiver,
             field_index,
             field_name,
+            name_span: _,
             builtin,
             is_class_field,
             is_weak,
@@ -1350,7 +1353,11 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
             is_class_field.hash(h);
             is_weak.hash(h);
         }
-        HirExprKind::ComputedPropAccess { receiver, prop_def } => {
+        HirExprKind::ComputedPropAccess {
+            receiver,
+            prop_def,
+            name_span: _,
+        } => {
             16u8.hash(h);
             hash_expr(receiver, scopes, h);
             prop_def.hash(h);
@@ -1365,6 +1372,7 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
             receiver,
             target,
             args,
+            names: _,
         } => {
             18u8.hash(h);
             hash_opt_expr(callee.as_deref(), scopes, h);
@@ -1393,7 +1401,11 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
             21u8.hash(h);
             hash_expr(inner, scopes, h);
         }
-        HirExprKind::EnumUnit { enum_def, tag } => {
+        HirExprKind::EnumUnit {
+            enum_def,
+            tag,
+            name_span: _,
+        } => {
             22u8.hash(h);
             enum_def.hash(h);
             tag.hash(h);

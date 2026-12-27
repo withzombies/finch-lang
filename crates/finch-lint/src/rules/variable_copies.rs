@@ -159,10 +159,11 @@ fn same_key(a: &HirExpr, b: &HirExpr) -> bool {
         (HirExprKind::IntLit { value: a, .. }, HirExprKind::IntLit { value: b, .. }) => a == b,
         (HirExprKind::StringLit(a), HirExprKind::StringLit(b)) => a == b,
         (
-            HirExprKind::EnumUnit { enum_def, tag },
+            HirExprKind::EnumUnit { enum_def, tag, .. },
             HirExprKind::EnumUnit {
                 enum_def: other_def,
                 tag: other,
+                ..
             },
         ) => (enum_def, tag) == (other_def, other),
         _ => place(a).is_some_and(|found| place(b) == Some(found)),

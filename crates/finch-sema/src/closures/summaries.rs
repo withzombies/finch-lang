@@ -548,6 +548,7 @@ impl<'a> Summary<'a> {
                 args,
                 callee,
                 receiver,
+                ..
             } => {
                 let mut result_origins = Sources::default();
                 let callee = callee.as_deref();

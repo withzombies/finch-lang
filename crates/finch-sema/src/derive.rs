@@ -279,6 +279,7 @@ fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, s
                 DefKind::Struct,
                 case.span,
             );
+            ctx.set_name_span(def, case.name_span);
             let fields = case
                 .payload
                 .iter()
@@ -298,6 +299,7 @@ fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, s
                     default_expr: None,
                     default_const: None,
                     span: case.span,
+                    name_span: case.name_span,
                 })
                 .collect();
             ctx.structs.insert(
@@ -384,6 +386,7 @@ fn insert_synthesized_impl(
             has_body: true,
             ..FuncSig::new(mdef, home, kind, &req.name, params, ret_ty, span)
         });
+        ctx.set_name_span(mdef, ctx.name_span(owner_def));
         methods.push(mdef);
     }
 

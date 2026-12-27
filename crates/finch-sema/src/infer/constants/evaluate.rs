@@ -127,7 +127,7 @@ impl Evaluator<'_> {
                 Ok(ConstValue::Dict(pairs))
             }
             HirExprKind::ModuleLet(id) => self.binding(*id, level, span),
-            HirExprKind::EnumUnit { enum_def, tag } => {
+            HirExprKind::EnumUnit { enum_def, tag, .. } => {
                 Ok(if *enum_def == WellKnown::Optional.def_id() {
                     ConstValue::Nil
                 } else {

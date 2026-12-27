@@ -451,7 +451,9 @@ impl<'a> Visitor<'a> for Walk<'_, '_, 'a> {
                 is_class_field: true,
                 ..
             } => self.reads(receiver, *field_index, field_name, expr.span),
-            HirExprKind::ComputedPropAccess { receiver, prop_def } => {
+            HirExprKind::ComputedPropAccess {
+                receiver, prop_def, ..
+            } => {
                 let actor = self.search.is_actor(&receiver.ty);
                 let function = self.search.program.function(*prop_def);
                 if let Some(function) = function {

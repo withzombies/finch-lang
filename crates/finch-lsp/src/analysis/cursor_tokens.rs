@@ -231,12 +231,6 @@ impl<'a> CursorTokens<'a> {
     }
 }
 
-/// Whether a `:` follows `offset`, as behind an argument label.
-pub(crate) fn colon_follows(text: &str, offset: usize) -> bool {
-    text.get(offset..)
-        .is_some_and(|rest| rest.trim_start().starts_with(':'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

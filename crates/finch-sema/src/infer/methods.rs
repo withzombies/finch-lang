@@ -19,6 +19,7 @@ impl FnChecker<'_> {
         // function, or as the owner of a function-valued property.
         self.conditional_member(hrec, inner_ty, span, |this, inner| {
             this.check_instance_method_call(inner, call, CallContext::Chained(call.expected))
+                .named(call.member, call.args)
         })
     }
 
@@ -340,7 +341,8 @@ impl FnChecker<'_> {
         }
         match self.trait_property(&rec_ty, method) {
             Ok(Some(hit)) => {
-                let field = self.read_trait_property(hrec, &rec_ty, &hit, None, method.span);
+                let field =
+                    self.read_trait_property(hrec, &rec_ty, &hit, method, None, method.span);
                 if matches!(field.ty, Ty::Fn { .. }) {
                     return self.check_indirect_call(
                         field,
@@ -529,6 +531,7 @@ impl FnChecker<'_> {
                     supplied_fields,
                 },
                 args: hargs,
+                names: CallNames::default(),
             },
             ty: Ty::Struct {
                 def: sdef,
@@ -669,7 +672,7 @@ pub(super) fn presence_test(value: HirExpr, is_some: bool, span: Span) -> HirExp
     } else {
         BuiltinProperty::IsNone
     };
-    property.read(Box::new(value), Ty::Bool, span)
+    property.read(Box::new(value), Ty::Bool, Span::DUMMY, span)
 }
 
 /// `+` and `+=` with an array on the left and something else on the right. One

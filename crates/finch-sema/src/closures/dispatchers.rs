@@ -251,6 +251,7 @@ impl Visitor<'_> for Values<'_> {
                 receiver,
                 target,
                 args,
+                ..
             } => {
                 let callee = callee.as_deref();
                 if let Some(callee) = callee {

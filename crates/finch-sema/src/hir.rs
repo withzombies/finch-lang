@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use finch_diagnostics::{BytePos, Span};
 use finch_syntax::ast::TestOptions;
 pub use finch_syntax::ast::{AssignOp, BinaryOp, CheckKind, UnaryOp};
+use finch_syntax::ast::{CallArg, Ident};
 use serde::{Deserialize, Serialize};
 
 use crate::collect::FuncSig;
@@ -734,6 +735,8 @@ pub struct HirEnumCase {
     /// One entry for each value. A case of the prelude has none.
     pub defaults: Vec<Option<PayloadDefault>>,
     pub span: Span,
+    /// The name inside `span`, or `span` when no source declares the case.
+    pub name_span: Span,
 }
 
 /// `= value` of a payload value, and the constant once it is known.
@@ -1026,6 +1029,8 @@ pub enum HirAssignTarget {
         receiver: Box<HirExpr>,
         field_index: usize,
         field_name: String,
+        /// Where the program writes the name.
+        name_span: Span,
         is_class_field: bool,
         is_weak: bool,
     },
@@ -1145,6 +1150,9 @@ pub enum HirPatternKind {
         enum_def: DefId,
         tag: u32,
         case_name: String,
+        /// Where the program writes the name. A dummy when another pattern
+        /// selects the case, such as `nil` or the binding of an `if let`.
+        name_span: Span,
         args: Vec<HirPattern>,
     },
     Or(Vec<HirPattern>),
@@ -1360,6 +1368,28 @@ impl CallTarget {
         }
     }
 
+    /// The type whose fields a memberwise constructor or `copy` sets, and
+    /// the declaration index of the field for each argument.
+    pub fn supplied_fields(&self) -> Option<(DefId, &[usize])> {
+        match self {
+            Self::StructInit {
+                struct_def: def,
+                supplied_fields,
+                ..
+            }
+            | Self::StructCopy {
+                struct_def: def,
+                supplied_fields,
+            }
+            | Self::ClassInit {
+                class_def: def,
+                supplied_fields,
+                ..
+            } => Some((*def, supplied_fields)),
+            _ => None,
+        }
+    }
+
     /// A memberwise constructor, `copy` or an enum case: the call runs no
     /// declared body.
     pub fn is_aggregate_constructor(&self) -> bool {
@@ -1384,10 +1414,24 @@ impl HirExpr {
                 receiver: None,
                 target,
                 args,
+                names: CallNames::default(),
             },
             ty,
             span,
         }
+    }
+
+    /// Record what the program writes for a checked call. An error or another
+    /// expression that stands for the call stays as it is.
+    pub(crate) fn named(mut self, callee: &Ident, arguments: &[CallArg]) -> Self {
+        if let HirExprKind::Call { target, names, .. } = &mut self.kind {
+            names.callee = callee.span;
+            if target.supplied_fields().is_some() {
+                let label = |arg: &CallArg| arg.label.as_ref().map_or(Span::DUMMY, |l| l.span);
+                names.labels = arguments.iter().map(label).collect();
+            }
+        }
+        self
     }
 
     /// Rebuild an expression from a folded constant with its contextual type.
@@ -1475,6 +1519,7 @@ impl HirExpr {
             ConstValue::EnumUnit { enum_def, tag } => HirExprKind::EnumUnit {
                 enum_def: *enum_def,
                 tag: *tag,
+                name_span: Span::DUMMY,
             },
             ConstValue::OptionalSome(value) => {
                 let Ty::Optional(inner) = &ty else {
@@ -1511,6 +1556,27 @@ impl HirExpr {
             kind: HirExprKind::Error,
             ty: Ty::Error,
             span,
+        }
+    }
+}
+
+/// Where the source of a call spells its names. The compiler also makes
+/// calls, for an operator or a default value. Those have no names.
+#[derive(Debug, Clone)]
+pub struct CallNames {
+    /// The function, method, type or case, without what qualifies it.
+    pub callee: Span,
+    /// The label of each argument of a memberwise operation, in the order of
+    /// its `supplied_fields`. A closure after the parentheses can have none.
+    /// Empty for every other call.
+    pub labels: Vec<Span>,
+}
+
+impl Default for CallNames {
+    fn default() -> Self {
+        Self {
+            callee: Span::DUMMY,
+            labels: Vec::new(),
         }
     }
 }
@@ -1568,6 +1634,9 @@ pub enum HirExprKind {
         receiver: Box<HirExpr>,
         field_index: usize,
         field_name: String,
+        /// Where the program writes the name. A dummy in a read that the
+        /// compiler adds.
+        name_span: Span,
         /// Set for a property that the compiler supplies, such as `count`.
         /// The index then only tells two properties of one receiver apart.
         builtin: Option<BuiltinProperty>,
@@ -1577,6 +1646,7 @@ pub enum HirExprKind {
     ComputedPropAccess {
         receiver: Box<HirExpr>,
         prop_def: DefId,
+        name_span: Span,
     },
     TupleIndex {
         receiver: Box<HirExpr>,
@@ -1587,6 +1657,7 @@ pub enum HirExprKind {
         receiver: Option<Box<HirExpr>>,
         target: CallTarget,
         args: Vec<HirExpr>,
+        names: CallNames,
     },
     Index {
         receiver: Box<HirExpr>,
@@ -1598,6 +1669,9 @@ pub enum HirExprKind {
     EnumUnit {
         enum_def: DefId,
         tag: u32,
+        /// Where the program writes the name. A dummy for the value of a
+        /// constant.
+        name_span: Span,
     },
     /// Add or drop the `& Send` promise of a function type. Adding it asks
     /// for the same proof of the captures as passing the closure to a task.
@@ -1668,6 +1742,7 @@ impl HirExprKind {
                 tag: 1,
             },
             args: vec![value],
+            names: CallNames::default(),
         }
     }
 }

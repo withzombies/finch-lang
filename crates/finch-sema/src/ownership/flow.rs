@@ -421,6 +421,7 @@ impl<'a> Checker<'a> {
                 receiver,
                 target,
                 args,
+                ..
             } => self.call(
                 expr,
                 callee.as_deref(),

@@ -213,12 +213,19 @@ impl BuiltinProperty {
     }
 
     /// A read of this property of `receiver`.
-    pub(crate) fn read(self, receiver: Box<HirExpr>, ty: Ty, span: Span) -> HirExpr {
+    pub(crate) fn read(
+        self,
+        receiver: Box<HirExpr>,
+        ty: Ty,
+        name_span: Span,
+        span: Span,
+    ) -> HirExpr {
         HirExpr {
             kind: HirExprKind::FieldAccess {
                 receiver,
                 field_index: self.part(),
                 field_name: self.name().to_owned(),
+                name_span,
                 builtin: Some(self),
                 is_class_field: false,
                 is_weak: false,
@@ -337,17 +344,22 @@ impl Property {
     pub(super) fn read(self, rec: HirExpr, field: &ast::Ident, span: Span) -> HirExpr {
         let receiver = Box::new(rec);
         let kind = match self.access {
-            Access::Builtin(property) => return property.read(receiver, self.ty, span),
+            Access::Builtin(property) => return property.read(receiver, self.ty, field.span, span),
             Access::Tuple(index) => HirExprKind::TupleIndex { receiver, index },
             Access::Stored { index, class, weak } => HirExprKind::FieldAccess {
                 receiver,
                 field_index: index,
                 field_name: field.name.clone(),
+                name_span: field.span,
                 builtin: None,
                 is_class_field: class,
                 is_weak: weak,
             },
-            Access::Getter(prop_def) => HirExprKind::ComputedPropAccess { receiver, prop_def },
+            Access::Getter(prop_def) => HirExprKind::ComputedPropAccess {
+                receiver,
+                prop_def,
+                name_span: field.span,
+            },
         };
         HirExpr {
             kind,
@@ -576,6 +588,7 @@ impl FnChecker<'_> {
         rec: HirExpr,
         ty: &Ty,
         hit: &TraitMethod,
+        field: &ast::Ident,
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
@@ -588,6 +601,7 @@ impl FnChecker<'_> {
             span,
         };
         self.check_trait_method_call(ty, hit, is_erased(hit, ty), call)
+            .named(field, &[])
     }
 
     pub(super) fn check_property(
@@ -627,7 +641,9 @@ impl FnChecker<'_> {
             }
         }
         match self.trait_property(&rec_ty, field) {
-            Ok(Some(hit)) => return self.read_trait_property(rec, &rec_ty, &hit, expected, span),
+            Ok(Some(hit)) => {
+                return self.read_trait_property(rec, &rec_ty, &hit, field, expected, span);
+            }
             Ok(None) => {}
             Err(()) => return HirExpr::error(span),
         }

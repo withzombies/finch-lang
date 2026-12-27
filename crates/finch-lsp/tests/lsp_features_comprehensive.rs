@@ -1468,6 +1468,119 @@ func work() -> Int {
     );
 }
 
+/// The word that each reference to the symbol at `at` covers, with the text
+/// that follows it on its line.
+fn reference_texts<'a>(h: &mut LspHarness, uri: &str, src: &'a str, at: Position) -> Vec<&'a str> {
+    let found = h.references(uri, at, true);
+    let highlights = h.highlights(uri, at);
+    let ranges: Vec<_> = found.iter().map(|hit| hit.range).collect();
+    let highlighted: Vec<_> = highlights.iter().map(|hit| hit.range).collect();
+    assert_eq!(ranges, highlighted);
+    let line = |at: Position| src.lines().nth(at.line as usize).unwrap();
+    for range in &ranges {
+        assert_eq!(range.start.line, range.end.line);
+        let end = range.end.character as usize;
+        let rest = &line(range.start)[end..];
+        assert!(!rest.starts_with(char::is_alphanumeric), "{range:?}");
+    }
+    let from = |at: Position| &line(at)[at.character as usize..];
+    ranges.iter().map(|range| from(range.start)).collect()
+}
+
+#[test]
+fn a_label_is_found_after_one_that_ends_with_its_name() {
+    let src = r#"struct Size {
+    pub let max: Int
+    pub let x: Int
+}
+
+class Tank {
+    var max: Int
+    var x: Int
+}
+
+func main() {
+    let size = Size(max: 1, x: 2)
+    let wide = size.copy(max: 3, x: size.max)
+    let maybe: Size? = .some(wide)
+    let last = maybe?.copy(max: 4, x: 5)
+    let tank = Tank(max: 6, x: 7)
+    print(last?.x ?? tank.x)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let field = find_pos_after(src, "Size(max: 1, ");
+    let expected = ["x: Int", "x: 2)", "x: size.max)", "x: 5)", "x ?? tank.x)"];
+    assert_eq!(reference_texts(&mut h, &uri, src, field), expected);
+    let field = find_pos_after(src, "Tank(max: 6, ");
+    let expected = ["x: Int", "x: 7)", "x)"];
+    assert_eq!(reference_texts(&mut h, &uri, src, field), expected);
+    let hover = h.hover(&uri, find_pos(src, "x: 2)")).unwrap();
+    assert!(hover.contents.value.contains("let x: Int"), "{hover:#?}");
+}
+
+#[test]
+fn a_member_is_found_beside_other_words_that_contain_its_name() {
+    let src = r#"enum Mood {
+    case some(Int)
+    case calm
+}
+
+struct Person {
+    pub let name: String
+}
+
+impl Person {
+    static func on(_ day: Int) -> Person { Person(name: f"{day}") }
+    func rename(rename: String) -> Person { self.copy(name: rename) }
+}
+
+func level(_ mood: Mood = .calm) -> Int {
+    match mood {
+        case .some(awesome) => awesome
+        case .calm => 0
+    }
+}
+
+func main() {
+    let awesome = 1
+    let person = Person.on(awesome)
+    let rename = person.rename(rename: person.name)
+    print(rename.name)
+    print(level(.some(awesome)) + level())
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let mut check = |declared: &str, expected: &[&str]| {
+        let at = find_pos(src, declared);
+        assert_eq!(reference_texts(&mut h, &uri, src, at), expected);
+    };
+    check(
+        "some(Int)",
+        &[
+            "some(Int)",
+            "some(awesome) => awesome",
+            "some(awesome)) + level())",
+        ],
+    );
+    // `level()` uses the default, but does not name the case.
+    check("calm\n}", &["calm", "calm => 0"]);
+    check(
+        "on(_ day",
+        &[
+            r#"on(_ day: Int) -> Person { Person(name: f"{day}") }"#,
+            "on(awesome)",
+        ],
+    );
+    check(
+        "rename(rename: String",
+        &[
+            "rename(rename: String) -> Person { self.copy(name: rename) }",
+            "rename(rename: person.name)",
+        ],
+    );
+}
+
 #[test]
 fn optional_reads_find_the_original_field_and_getter() {
     let src = r#"struct Parcel {

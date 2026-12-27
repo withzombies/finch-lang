@@ -613,6 +613,7 @@ impl SemaContext {
                         .as_ref()
                         .map(|cv| self.remap_meta_const(&mut remap, &params, cv)),
                     span: Span::DUMMY,
+                    name_span: Span::DUMMY,
                 })
                 .collect();
 
@@ -685,6 +686,7 @@ impl SemaContext {
                                 })
                                 .collect(),
                             span: Span::DUMMY,
+                            name_span: Span::DUMMY,
                         })
                         .collect();
                     self.enums.insert(

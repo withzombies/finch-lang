@@ -163,6 +163,7 @@ impl FnLowerer<'_, '_> {
             receiver,
             target,
             args,
+            ..
         } = &expr.kind
         else {
             return None;

@@ -937,6 +937,7 @@ impl<'a> ClosureEnforcer<'a> {
                 receiver,
                 target,
                 args,
+                ..
             } => {
                 if let Some(c) = callee {
                     let _ = self.check_expr(

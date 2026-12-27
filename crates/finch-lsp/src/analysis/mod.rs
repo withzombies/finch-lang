@@ -618,14 +618,17 @@ pub fn resolve_call_target_def(snap: &AnalysisSnapshot, target: &CallTarget) -> 
     None
 }
 
-/// Finds the AST `name.span` corresponding to a declaration span in `ast_files`.
-pub fn ast_name_span_for_decl(snap: &AnalysisSnapshot, decl_span: Span) -> Option<Span> {
-    let sf = snap.ast_files.get(&decl_span.file)?;
-    sf.decls
-        .iter()
-        .flat_map(ast::Decl::named_items)
-        .find(|item| item.span == decl_span)
-        .map(|item| item.name_span())
+/// The field that the argument label at `offset` names in a memberwise
+/// construction or `copy`: its type, its index and the label.
+fn field_label_at(expr: &HirExpr, offset: BytePos) -> Option<(DefId, usize, Span)> {
+    let HirExprKind::Call { target, names, .. } = &expr.kind else {
+        return None;
+    };
+    let (owner, fields) = target.supplied_fields()?;
+    let mut labels = fields.iter().zip(&names.labels);
+    let (&field, &label) =
+        labels.find(|(_, label)| span_covers(**label, expr.span.file, offset))?;
+    Some((owner, field, label))
 }
 
 /// Helper to check whether a declaration is publicly visible or defined in `from_module`.

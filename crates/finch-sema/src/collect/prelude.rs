@@ -608,6 +608,7 @@ impl SemaContext {
                 defaults: Vec::new(),
                 payload: payload.into_iter().collect(),
                 span: Span::DUMMY,
+                name_span: Span::DUMMY,
             })
             .collect();
         self.enums.insert(

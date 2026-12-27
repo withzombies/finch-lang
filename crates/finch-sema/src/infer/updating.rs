@@ -20,8 +20,8 @@ use finch_diagnostics::Span;
 
 use super::FnChecker;
 use crate::hir::{
-    AssignOp, CaptureMode, HirAssignTarget, HirBlock, HirClosureCapture, HirCondition, HirExpr,
-    HirExprKind, HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
+    AssignOp, CallNames, CaptureMode, HirAssignTarget, HirBlock, HirClosureCapture, HirCondition,
+    HirExpr, HirExprKind, HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
 };
 use crate::ids::{ClosureId, LocalId};
 use crate::language_forms::Form;
@@ -170,6 +170,7 @@ impl Expander<'_, '_> {
                 receiver: Some(receiver),
                 target: method.target,
                 args: vec![*index],
+                names: CallNames::default(),
             };
         }
     }
@@ -356,6 +357,7 @@ impl Expander<'_, '_> {
                 receiver: Some(Box::new(step.place.clone())),
                 target: method.target,
                 args: vec![step.index.clone(), closure],
+                names: CallNames::default(),
             },
             ty: method.ret,
             span,
