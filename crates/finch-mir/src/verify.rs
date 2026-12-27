@@ -306,20 +306,16 @@ pub fn compatible_value(expected: &MirType, actual: &MirType) -> bool {
         ) => (!is_send || *send) && source.starts_with(traits),
         (
             MirType::Closure {
-                abi,
                 params,
                 ret,
                 is_send,
             },
             MirType::Closure {
-                abi: source_abi,
                 params: source_params,
                 ret: source_ret,
                 is_send: send,
             },
-        ) => {
-            (!is_send || *send) && abi == source_abi && params == source_params && ret == source_ret
-        }
+        ) => (!is_send || *send) && params == source_params && ret == source_ret,
         _ => expected == actual,
     }
 }

@@ -14,7 +14,7 @@ use finch_abi::{
     symbols,
 };
 use finch_diagnostics::Span;
-use finch_mir::{ClosureAbi, EnumShape, MirType, RES_ERR_TAG, RES_OK_TAG};
+use finch_mir::{EnumShape, MirType, RES_ERR_TAG, RES_OK_TAG};
 
 use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr, stack_outcome};
 use crate::abi::outcome_layout;
@@ -158,15 +158,7 @@ pub(super) fn lower(
     };
     let [
         arg,
-        (
-            LoweredValue::Addr { addr, .. },
-            MirType::Closure {
-                abi: ClosureAbi::Outcome(None),
-                params,
-                ret,
-                ..
-            },
-        ),
+        (LoweredValue::Addr { addr, .. }, MirType::Closure { params, ret, .. }),
     ] = call.args
     else {
         return Err(invalid(fl));

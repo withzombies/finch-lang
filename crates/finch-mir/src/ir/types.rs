@@ -120,29 +120,6 @@ impl ScopeId {
     pub const ROOT: Self = Self(0);
 }
 
-/// Calling convention carried by a closure through copies, storage and calls.
-/// This is MIR metadata. The native closure remains a pair of pointers.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ClosureAbi {
-    /// The entry returns its value directly or through a hidden result pointer.
-    Direct,
-    /// The first argument is an outcome record, followed by the environment.
-    /// Source closures use `None`. Explicitly fallible MIR also describes
-    /// the error payload so that the caller reserves space for either result.
-    Outcome(Option<Box<MirType>>),
-}
-
-impl ClosureAbi {
-    /// Check the hidden argument and error payload against the entry function.
-    pub fn matches_entry(&self, entry: &crate::ir::MirFunction) -> bool {
-        let outcome = entry.is_cancellable || entry.error_ty.is_some();
-        match self {
-            Self::Direct => !outcome,
-            Self::Outcome(error) => outcome && entry.error_ty.as_ref() == error.as_deref(),
-        }
-    }
-}
-
 /// Concrete monomorphized MIR type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MirType {
@@ -184,10 +161,10 @@ pub enum MirType {
         /// Return type.
         ret: Box<MirType>,
     },
-    /// Capturing closure `{ fn_ptr, env_ptr }`.
+    /// Capturing closure `{ fn_ptr, env_ptr }`. Every call passes an outcome
+    /// record first and then the environment, and the entry is cancellable
+    /// and has no separate error payload: see `MirFunction::is_closure_entry`.
     Closure {
-        /// The entry's calling convention, independent of the caller's own ABI.
-        abi: ClosureAbi,
         /// Parameter types.
         params: Vec<MirType>,
         /// Return type.

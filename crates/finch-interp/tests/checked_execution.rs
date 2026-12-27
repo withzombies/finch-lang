@@ -6,8 +6,8 @@ use finch_abi::builtins::BuiltinId;
 use finch_abi::traps;
 use finch_interp::{Execution, FailureKind, Options, run};
 use finch_mir::{
-    AggregateKind, BlockId, ClassKind, ClosureAbi, EnumVariantDef, FuncId, LocalId, MirBuilder,
-    MirCallee, MirConst, MirModule, MirType, Operand, Place, Rvalue, Span, TrapReason,
+    AggregateKind, BlockId, ClassKind, EnumVariantDef, FuncId, LocalId, MirBuilder, MirCallee,
+    MirConst, MirModule, MirType, Operand, Place, Rvalue, Span, TrapReason,
 };
 
 const S: Span = Span::DUMMY;
@@ -104,7 +104,6 @@ fn distinguishes_discard_from_void_in_the_iterator_regression() {
 #[test]
 fn a_shareable_closure_is_returned_into_a_plain_closure_slot() {
     let closure = |is_send| MirType::Closure {
-        abi: ClosureAbi::Direct,
         params: vec![MirType::i64()],
         ret: Box::new(MirType::i64()),
         is_send,
@@ -114,7 +113,7 @@ fn a_shareable_closure_is_returned_into_a_plain_closure_slot() {
         let params = vec![(None, MirType::RawPtr, S), (None, MirType::i64(), S)];
         let mut step =
             MirBuilder::new_function(m.next_func_id(), "step", params, MirType::i64(), S);
-        step.func_mut().is_cancellable = false;
+        step.func_mut().is_cancellable = true;
         let n = step.func().params[1];
         step.assign(RETURN, Rvalue::Use(Operand::copy_local(n)), S);
         step.ret(S);
@@ -151,7 +150,7 @@ fn a_shareable_closure_is_returned_into_a_plain_closure_slot() {
             Some(Place::local(result)),
             called,
             None,
-            None,
+            Some(bad),
             false,
             S,
         );

@@ -3,8 +3,8 @@
 
 use finch_diagnostics::{FileId, Span};
 use finch_mir::{
-    AggregateKind, ClosureAbi, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place,
-    Rvalue, Statement, StatementKind, VerifyErrorKind, verify_module,
+    AggregateKind, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue,
+    Statement, StatementKind, VerifyErrorKind, verify_module,
 };
 
 const S: Span = Span::DUMMY;
@@ -13,16 +13,19 @@ const ALIAS: Span = Span::from_offsets(FileId::new(0), 5, 9);
 const FORWARD: Span = Span::from_offsets(FileId::new(0), 21, 30);
 const CALL: Span = Span::from_offsets(FileId::new(0), 40, 43);
 
-fn callback(abi: ClosureAbi) -> MirType {
+fn closure(ret: MirType) -> MirType {
     MirType::Closure {
-        abi,
         params: vec![],
-        ret: Box::new(MirType::Void),
+        ret: Box::new(ret),
         is_send: false,
     }
 }
 
-fn forwarded(abi: ClosureAbi, err: bool, cancel: bool) -> MirModule {
+fn callback() -> MirType {
+    closure(MirType::Void)
+}
+
+fn forwarded(err: bool, cancel: bool) -> MirModule {
     let mut m = MirModule::new("closures");
     let mut entry = MirBuilder::new_function(
         m.next_func_id(),
@@ -31,14 +34,11 @@ fn forwarded(abi: ClosureAbi, err: bool, cancel: bool) -> MirModule {
         MirType::Void,
         S,
     );
-    entry.func_mut().is_cancellable = matches!(abi, ClosureAbi::Outcome(None));
-    if let ClosureAbi::Outcome(error) = &abi {
-        entry.func_mut().error_ty = error.as_deref().cloned();
-    }
+    entry.func_mut().is_cancellable = true;
     entry.ret(S);
     let func = m.add_function(entry.finish());
 
-    let ty = callback(abi);
+    let ty = callback();
     let mut helper = MirBuilder::new_function(
         m.next_func_id(),
         "helper",
@@ -105,42 +105,41 @@ fn rejected(m: &MirModule, location: Span, reason: &str) {
 
 #[test]
 fn indirect_calls_must_match_the_hidden_outcome_parameter() {
-    use ClosureAbi::{Direct, Outcome};
-    for (abi, err, cancel) in [
-        (Direct, false, false),
-        (Outcome(None), false, true),
-        (Outcome(None), true, true),
-        (Outcome(Some(Box::new(MirType::i64()))), true, false),
-    ] {
-        verify_module(&forwarded(abi, err, cancel)).expect("matching entry and call");
+    for (err, cancel) in [(false, true), (true, true), (true, false)] {
+        verify_module(&forwarded(err, cancel)).expect("matching entry and call");
     }
-    rejected(&forwarded(Outcome(None), false, false), CALL, "requires");
-    rejected(&forwarded(Direct, false, true), CALL, "cannot");
-    rejected(&forwarded(Direct, true, false), CALL, "cannot");
+    rejected(
+        &forwarded(false, false),
+        CALL,
+        "a closure call needs an error or cancellation edge",
+    );
 }
 
 #[test]
 fn allocation_copy_and_forwarding_cannot_change_the_closure_signature() {
-    let original = forwarded(ClosureAbi::Outcome(None), false, true);
+    let original = forwarded(false, true);
+    // The caller always passes an outcome record without space for an error.
     let mut m = original.clone();
     m.functions[0].is_cancellable = false;
     rejected(&m, ALLOC, "calling convention");
     m.functions[0].error_ty = Some(MirType::i64());
     rejected(&m, ALLOC, "error payload");
+    m.functions[0].is_cancellable = true;
+    rejected(&m, ALLOC, "error payload");
 
     let mut m = original.clone();
-    m.functions[1].locals[1].ty = callback(ClosureAbi::Direct);
+    m.functions[1].locals[1].ty = closure(MirType::i64());
     rejected(&m, FORWARD, "incompatible signature");
 
     let mut m = original;
-    m.functions[2].locals[2].ty = callback(ClosureAbi::Direct);
+    m.functions[2].locals[2].ty = closure(MirType::i64());
     rejected(&m, ALIAS, "incompatible signature");
 }
 
 #[test]
-fn projected_closures_preserve_the_calling_convention_at_spawn() {
+fn projected_closures_preserve_the_signature_at_spawn() {
     let mut m = MirModule::new("spawn");
-    let ty = callback(ClosureAbi::Outcome(None));
+    let ty = callback();
     let mut b = MirBuilder::new_function(
         m.next_func_id(),
         "spawn",
@@ -198,11 +197,9 @@ fn projected_closures_preserve_the_calling_convention_at_spawn() {
             "rt_scope_spawn requires a cancellation edge",
         );
     }
-    let direct = callback(ClosureAbi::Direct);
-    m.functions[id.index()].locals[tuple.index()].ty = MirType::Tuple(vec![direct.clone()]);
+    let other = closure(MirType::i64());
+    m.functions[id.index()].locals[tuple.index()].ty = MirType::Tuple(vec![other]);
     rejected(&m, ALIAS, "incompatible signature");
-    m.functions[id.index()].locals[param.index()].ty = direct;
-    rejected(&m, CALL, "runtime callback");
 }
 
 #[test]
@@ -221,24 +218,20 @@ fn error_writes_match_the_space_declared_by_the_entry() {
 /// plain closure earns it right after `MakeShared` and in no other way.
 #[test]
 fn a_closure_becomes_sendable_only_after_promotion() {
-    let abi = ClosureAbi::Outcome(None);
     let sendable = |ty: MirType| match ty {
-        MirType::Closure {
-            abi, params, ret, ..
-        } => MirType::Closure {
-            abi,
+        MirType::Closure { params, ret, .. } => MirType::Closure {
             params,
             ret,
             is_send: true,
         },
         other => other,
     };
-    let original = forwarded(abi.clone(), false, true);
+    let original = forwarded(false, true);
 
     // The helper takes the plain type, so the alias also drops the promise.
     let mut promoted = original.clone();
     let owner = &mut promoted.functions[2];
-    owner.locals[2].ty = sendable(callback(abi.clone()));
+    owner.locals[2].ty = sendable(callback());
     let share = Statement {
         kind: StatementKind::MakeShared(Place::local(LocalId::new(1))),
         span: ALIAS,
@@ -247,10 +240,10 @@ fn a_closure_becomes_sendable_only_after_promotion() {
     verify_module(&promoted).expect("promoted before the conversion");
 
     let mut unshared = original.clone();
-    unshared.functions[2].locals[2].ty = sendable(callback(abi.clone()));
+    unshared.functions[2].locals[2].ty = sendable(callback());
     rejected(&unshared, ALIAS, "incompatible signature");
 
     let mut allocated = original;
-    allocated.functions[2].locals[1].ty = sendable(callback(abi));
+    allocated.functions[2].locals[1].ty = sendable(callback());
     rejected(&allocated, ALLOC, "promoted");
 }

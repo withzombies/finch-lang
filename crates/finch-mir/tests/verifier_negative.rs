@@ -954,7 +954,6 @@ fn calls_distinguish_a_discard_from_an_explicit_void_slot() {
     let target = Place::local(LocalId::new(1));
     let ret = Box::new(MirType::Class(cursor));
     let closure = MirType::Closure {
-        abi: finch_mir::ClosureAbi::Direct,
         params: vec![],
         ret: ret.clone(),
         is_send: false,

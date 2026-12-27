@@ -30,7 +30,6 @@ fn candidate() -> (MirModule, FuncId, LocalId) {
         S,
     );
     let callback = MirType::Closure {
-        abi: finch_mir::ClosureAbi::Outcome(None),
         params: vec![],
         ret: Box::new(MirType::Void),
         is_send: false,

@@ -515,19 +515,11 @@ impl<'m> Heap<'m> {
                 }
                 _ => false,
             },
-            (
-                T::Closure {
-                    abi, params, ret, ..
-                },
-                V::Closure(id, env),
-            ) => {
+            (T::Closure { params, ret, .. }, V::Closure(id, env)) => {
                 if let Some(env) = env {
                     self.object(*env)?;
                 }
-                self.module
-                    .function(*id)
-                    .is_some_and(|f| abi.matches_entry(f))
-                    && self.signature(*id, 1, params, ret)
+                self.signature(*id, 1, params, ret)
             }
             (T::FnPtr { params, ret }, V::Function(id)) => self.signature(*id, 0, params, ret),
             _ => false,

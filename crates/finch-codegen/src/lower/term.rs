@@ -13,7 +13,7 @@ use finch_abi::{
 };
 use finch_diagnostics::Span;
 use finch_mir::{
-    ClosureAbi, LocalId, MirCallee, MirType, Operand, Place, Terminator, TerminatorKind, TrapReason,
+    LocalId, MirCallee, MirType, Operand, Place, Terminator, TerminatorKind, TrapReason,
 };
 
 use crate::abi::{
@@ -415,12 +415,8 @@ fn lower_call(
 
         MirCallee::Closure(place) => {
             let (value, ty) = fl.read_place(fb, place, span)?;
-            let (
-                LoweredValue::Addr { addr, .. },
-                MirType::Closure {
-                    abi, params, ret, ..
-                },
-            ) = (value, &ty)
+            let (LoweredValue::Addr { addr, .. }, MirType::Closure { params, ret, .. }) =
+                (value, &ty)
             else {
                 return Err(fl.invalid(format!("closure call through type {ty:?}"), span));
             };
@@ -431,14 +427,7 @@ fn lower_call(
             if !fl.cg.mir.lends_receivers {
                 fl.call_runtime(fb, symbols::RT_RC_INC, &[environment])?;
             }
-            let (mode, err_size) = match abi {
-                ClosureAbi::Direct => (FuncAbiMode::Direct, 0),
-                ClosureAbi::Outcome(error) => (
-                    FuncAbiMode::ThreeExit,
-                    error.as_deref().map_or(0, |ty| fl.type_layout(ty).size),
-                ),
-            };
-            let (sig, convention) = indirect(fl, params, ret, true, mode, err_size);
+            let (sig, convention) = indirect(fl, params, ret, true, FuncAbiMode::ThreeExit, 0);
             let code = Code::Pointer(function, fb.import_signature(sig));
             call_finch(fl, fb, code, &convention, (Some(environment), &[]), &call)
         }

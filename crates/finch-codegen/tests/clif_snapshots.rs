@@ -295,11 +295,6 @@ fn discarded_aggregate_still_gets_a_full_result_slot() {
             ret: Box::new(wide.clone()),
         };
         let closure = MirType::Closure {
-            abi: if cancellable {
-                finch_mir::ClosureAbi::Outcome(None)
-            } else {
-                finch_mir::ClosureAbi::Direct
-            },
             params: vec![MirType::i64()],
             ret: Box::new(wide),
             is_send: false,
@@ -313,12 +308,18 @@ fn discarded_aggregate_still_gets_a_full_result_slot() {
         );
         caller.func_mut().is_cancellable = cancellable;
         let cancel = cancellable.then(|| caller.new_block());
-        for callee in [
+        // A closure call always has an outcome record and its edge, so the
+        // round without cancellation measures the three other calls alone.
+        let mut callees = vec![
             MirCallee::Direct(id),
             MirCallee::Witness { table, slot: 0 },
             MirCallee::FnPtr(Place::local(LocalId::new(1))),
-            MirCallee::Closure(Place::local(LocalId::new(2))),
-        ] {
+        ];
+        if cancellable {
+            callees.push(MirCallee::Closure(Place::local(LocalId::new(2))));
+        }
+        let calls = callees.len();
+        for callee in callees {
             let next = caller.new_block();
             caller.call(
                 callee,
@@ -343,7 +344,7 @@ fn discarded_aggregate_still_gets_a_full_result_slot() {
         let clif = dump_clif(&module).expect("discarded calls lower to valid CLIF");
         let caller = clif.split_once("; === discard ===").expect("caller").1;
         // Cancellable calls add the 16-byte outcome header and round up to 16.
-        // All four sequential calls reuse a single full-sized result slot (`ss1`).
+        // All the sequential calls reuse a single full-sized result slot (`ss1`).
         let slot = if cancellable {
             "explicit_slot 64"
         } else {
@@ -356,8 +357,8 @@ fn discarded_aggregate_still_gets_a_full_result_slot() {
         );
         assert_eq!(
             caller.matches("stack_addr.i64 ss1").count(),
-            4,
-            "all 4 discarded calls must pass full result slot ss1:\n{caller}"
+            calls,
+            "all {calls} discarded calls must pass full result slot ss1:\n{caller}"
         );
     }
 }

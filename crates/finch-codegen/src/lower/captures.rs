@@ -360,15 +360,12 @@ impl Sites {
         let MirType::Class(id) = input.ty else {
             return None;
         };
-        let MirType::Closure {
-            abi, params, ret, ..
-        } = closure(f, dest)?
-        else {
+        let MirType::Closure { params, ret, .. } = closure(f, dest)? else {
             return None;
         };
         let class = module.class_def(id)?;
         if !environment(class)
-            || !abi.matches_entry(target)
+            || !target.is_closure_entry()
             || input.is_weak
             || target.actor_guard.is_some()
             || target.return_ty != **ret

@@ -668,7 +668,6 @@ impl FnLowerer<'_, '_> {
         let callback = self.b.save(
             body,
             MirType::Closure {
-                abi: crate::ClosureAbi::Outcome(None),
                 params: vec![cursor_mty],
                 ret: Box::new(result.clone()),
                 is_send: false,

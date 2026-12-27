@@ -3,9 +3,7 @@
 
 use super::compatible_value;
 use super::structure::known_callee;
-use crate::{
-    AggregateKind, ClosureAbi, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue,
-};
+use crate::{AggregateKind, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue};
 
 type Check = Result<(), &'static str>;
 
@@ -18,9 +16,9 @@ fn accepts(module: &MirModule, f: &MirFunction, expected: &MirType, value: &Oper
     }
 }
 
-// A tuple or collection type can itself contain two otherwise identical
-// closure signatures with different conventions. Nominal fields are
-// checked at construction and on writes to their projected places.
+// A tuple or collection type can itself contain a closure whose signature
+// differs from the value's. Nominal fields are checked at construction and
+// on writes to their projected places.
 fn carries_closure(ty: &MirType) -> bool {
     match ty {
         MirType::Closure { .. } => true,
@@ -51,7 +49,6 @@ pub(super) fn assignment(
     match value {
         Rvalue::AllocClosure { func, captures } => {
             let MirType::Closure {
-                abi,
                 params,
                 ret,
                 is_send,
@@ -63,7 +60,7 @@ pub(super) fn assignment(
                 return Err("a new closure has to be promoted before it becomes sendable");
             }
             let entry = module.function(*func).ok_or("unknown closure entry")?;
-            if !abi.matches_entry(entry) {
+            if !entry.is_closure_entry() {
                 return Err("closure entry calling convention or error payload mismatch");
             }
             let (&env, inputs) = entry
@@ -145,17 +142,11 @@ pub(super) fn call(
 ) -> Check {
     match callee {
         MirCallee::Closure(place) => {
-            let Some(MirType::Closure { abi, params, .. }) = module.place_ty_ref(f, place) else {
+            let Some(MirType::Closure { params, .. }) = module.place_ty_ref(f, place) else {
                 return Err("closure call requires a closure place");
             };
-            match (abi, has_outcome_edge) {
-                (ClosureAbi::Direct, true) => {
-                    return Err("direct closure call cannot have an error or cancellation edge");
-                }
-                (ClosureAbi::Outcome(_), false) => {
-                    return Err("outcome closure call requires an error or cancellation edge");
-                }
-                _ => {}
+            if !has_outcome_edge {
+                return Err("a closure call needs an error or cancellation edge");
             }
             if params.len() != args.len()
                 || !params

@@ -29,12 +29,12 @@ pub use captured::TaskCaptures;
 pub use finch_abi::CallStatus;
 pub use finch_diagnostics::Span;
 pub use ir::{
-    AggregateKind, BasicBlock, BinaryOp, BlockId, ClassDef, ClassId, ClassKind, ClosureAbi,
-    EnumDef, EnumId, EnumShape, EnumVariantDef, ExitActionId, ExitActionMeta, FieldDef, FuncId,
-    HandoffArg, HandoffMeta, HandoffMode, LocalDecl, LocalId, LocalKind, MirCallee, MirConst,
-    MirFunction, MirModule, MirType, OpaqueDef, OpaqueId, Operand, Place, Projection, Rvalue,
-    ScopeData, ScopeId, Statement, StatementKind, StructDef, StructId, Terminator, TerminatorKind,
-    TraitId, TrapReason, UnaryOp, WitnessTableDef, WitnessTableId,
+    AggregateKind, BasicBlock, BinaryOp, BlockId, ClassDef, ClassId, ClassKind, EnumDef, EnumId,
+    EnumShape, EnumVariantDef, ExitActionId, ExitActionMeta, FieldDef, FuncId, HandoffArg,
+    HandoffMeta, HandoffMode, LocalDecl, LocalId, LocalKind, MirCallee, MirConst, MirFunction,
+    MirModule, MirType, OpaqueDef, OpaqueId, Operand, Place, Projection, Rvalue, ScopeData,
+    ScopeId, Statement, StatementKind, StructDef, StructId, Terminator, TerminatorKind, TraitId,
+    TrapReason, UnaryOp, WitnessTableDef, WitnessTableId,
 };
 pub use ir::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 pub use lower_hir::{LowerOptions, VerifiedModule, lower_typed_package};

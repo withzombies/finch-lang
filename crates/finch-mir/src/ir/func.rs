@@ -356,6 +356,13 @@ impl MirFunction {
         self.locals.get(local.index())
     }
 
+    /// Can a closure value point at this function? A closure call always
+    /// passes an outcome record sized for a result without an error payload,
+    /// so its entry is cancellable and declares no error type.
+    pub const fn is_closure_entry(&self) -> bool {
+        self.is_cancellable && self.error_ty.is_none()
+    }
+
     /// Does this local read a value that somebody else owns?
     pub fn is_borrowed(&self, local: LocalId) -> bool {
         self.local_decl(local).is_some_and(|decl| decl.is_borrowed)

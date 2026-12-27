@@ -162,22 +162,14 @@ fn check_publication(
     }
     let payload = publication.payload();
     if publication.is_callback(payload)
-        && let Some(MirType::Closure {
-            abi, params, ret, ..
-        }) = args
+        && let Some(MirType::Closure { params, ret, .. }) = args
             .get(payload)
             .and_then(Operand::place)
             .and_then(|p| module.place_ty_ref(func, p))
+        && matches!(publication, Publication::Spawn)
+        && (!params.is_empty() || !ret.is_void())
     {
-        if !matches!(abi, crate::ClosureAbi::Outcome(None)) {
-            return Err(
-                "runtime callback requires a cancellable closure without a separate error payload"
-                    .into(),
-            );
-        }
-        if matches!(publication, Publication::Spawn) && (!params.is_empty() || !ret.is_void()) {
-            return Err("spawn callback must take no arguments and return Void".into());
-        }
+        return Err("spawn callback must take no arguments and return Void".into());
     }
     // The parent packs these values using the child's layout. The child
     // reads every declared capture, including ones with no ARC metadata.

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use finch_abi::symbols;
 use finch_mir::{
-    AggregateKind, ClosureAbi, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue,
+    AggregateKind, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue,
     StatementKind, TerminatorKind,
 };
 
@@ -105,12 +105,7 @@ impl Collections {
                 self.visit(value);
             }
             MirType::Tuple(items) => items.iter().for_each(|item| self.visit(item)),
-            MirType::Closure {
-                params, ret, abi, ..
-            } => {
-                if let ClosureAbi::Outcome(Some(error)) = abi {
-                    self.visit(error);
-                }
+            MirType::Closure { params, ret, .. } => {
                 params.iter().for_each(|param| self.visit(param));
                 self.visit(ret);
             }
@@ -161,7 +156,7 @@ impl Collections {
 #[cfg(test)]
 mod tests {
     use finch_diagnostics::Span;
-    use finch_mir::{ClosureAbi, FieldDef, MirModule, MirType};
+    use finch_mir::{FieldDef, MirModule, MirType};
 
     use super::Collections;
 
@@ -173,7 +168,6 @@ mod tests {
             let closure = MirType::Closure {
                 params: vec![MirType::Array(Box::new(MirType::i64()))],
                 ret: Box::new(MirType::Set(Box::new(MirType::Bool))),
-                abi: ClosureAbi::Direct,
                 is_send,
             };
             let fields = vec![FieldDef::immutable("work", closure)];

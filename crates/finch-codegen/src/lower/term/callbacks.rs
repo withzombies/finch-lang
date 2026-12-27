@@ -7,7 +7,7 @@ use cranelift_module::{DataId, FuncId as ClifFuncId};
 use finch_abi::status::CHECKED_CALL_OK;
 use finch_abi::{CallStatus, OBJ_HEADER_SIZE, TypeDesc, TypeFlags, symbols};
 use finch_diagnostics::Span;
-use finch_mir::{ClosureAbi, MirType};
+use finch_mir::MirType;
 
 use super::status_word;
 use crate::abi::{FuncAbiMode, compute_indirect_sig};
@@ -59,15 +59,7 @@ fn prepare(
     borrowed: bool,
     span: Span,
 ) -> Result<Callback, CodegenError> {
-    let (
-        MirType::Closure {
-            abi: ClosureAbi::Outcome(None),
-            params,
-            ret,
-            ..
-        },
-        LoweredValue::Addr { addr, .. },
-    ) = (ty, closure)
+    let (MirType::Closure { params, ret, .. }, LoweredValue::Addr { addr, .. }) = (ty, closure)
     else {
         return Err(fl.invalid(format!("expected runtime callback, got {ty:?}"), span));
     };
