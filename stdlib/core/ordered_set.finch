@@ -29,13 +29,6 @@ pub struct OrderedSet<T: Hashable> {
 }
 
 impl<T: Hashable> OrderedSet<T> {
-    /// The items in this order. One that stands there twice has its first place.
-    pub static func from(items: [T]) -> OrderedSet<T> {
-        var all = OrderedSet<T>()
-        for item in items { all = all.inserting(item) }
-        return all
-    }
-
     /// The same as `from(items:)`, with the name that `Set` has for it.
     pub static func from(_ items: [T]) -> OrderedSet<T> { OrderedSet<T>.from(items: items) }
 
@@ -106,6 +99,15 @@ impl<T: Hashable> Sequence for OrderedSet<T> {
 }
 
 impl<T: Hashable> Container for OrderedSet<T> {}
+
+/// The items in the order of the literal. One that stands there twice has its first place.
+impl<T: Hashable> ListLiteral for OrderedSet<T> {
+    static func from(items: [T]) -> OrderedSet<T> {
+        var all = OrderedSet<T>()
+        for item in items { all = all.inserting(item) }
+        return all
+    }
+}
 
 /// Two are equal if they have the same items in the same order.
 impl<T: Hashable> Equatable for OrderedSet<T> {

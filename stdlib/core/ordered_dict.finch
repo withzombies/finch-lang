@@ -5,9 +5,8 @@
 // import collections
 // import json
 // func main() {
-//     var fields = collections.OrderedDict<String, Int>()
-//     fields = fields.inserting(3, forKey: "wren").inserting(1, forKey: "owl")
-//     fields = fields.inserting(5, forKey: "wren")
+//     var fields: OrderedDict<String, Int> = ["wren": 3, "owl": 1]
+//     fields["wren"] = 5
 //     precondition(fields.keys() == ["wren", "owl"])
 //     precondition(json.encode(fields) == .ok(#"{"wren":5,"owl":1}"#))
 // }
@@ -16,8 +15,8 @@
 /// A dictionary with an order. A new key goes to the end, and a known one keeps its place
 /// when its value changes. Removing a key keeps the order of the others.
 ///
-/// It has what `[K: V]` has, and `first` and `last`. Two are equal only if the order is
-/// the same too.
+/// It has what `[K: V]` has, also `fields[key]` and `= ["a": 1]`, and `first` and `last`.
+/// Two are equal only if the order is the same too.
 pub struct OrderedDict<K: Hashable, V> {
     // The entry of a key is in `slots` and `values` at the place that `places` names.
     // A removed entry leaves `nil` in both. The entries at `start` and at the end are
@@ -38,66 +37,6 @@ pub struct OrderedDict<K: Hashable, V> {
 }
 
 impl<K: Hashable, V> OrderedDict<K, V> {
-    /// The entries in this order. If a key stands there twice, the last value counts and
-    /// the first place.
-    pub static func from(entries: [(K, V)]) -> OrderedDict<K, V> {
-        OrderedDict<K, V>().merging(entries)
-    }
-
-    /// The value for `key`, or `nil`.
-    pub func get(_ key: K) -> V? {
-        guard let at = self.places[key] else { return nil }
-        return self.values[at]
-    }
-
-    /// The value for `key`, or `fallback` if there is no such key.
-    pub func get(_ key: K, default fallback: V) -> V { self.get(key) ?? fallback }
-
-    /// Whether there is an entry for `key`.
-    pub func containsKey(_ key: K) -> Bool { self.places.containsKey(key) }
-
-    /// Calls `change` once with the value for `key`, or with `nil` for a new key, and
-    /// stores what it returns. This lets a list under a key grow without a copy.
-    pub func updating(_ key: K, _ change: (V?) -> V) -> OrderedDict<K, V> {
-        guard let at = self.places[key] else { return self.adding(key, change(nil)) }
-        var values = self.values
-        values[at] = changed(values[at], change)
-        return self.copy(values: values)
-    }
-
-    /// Stores `value` for `key`.
-    pub func inserting(_ value: V, forKey key: K) -> OrderedDict<K, V> {
-        guard let at = self.places[key] else { return self.adding(key, value) }
-        return self.copy(values: self.values.replacing(at: at, with: .some(value)))
-    }
-
-    /// Removes the entry of `key`. The others keep their order.
-    pub func removing(_ key: K) -> OrderedDict<K, V> {
-        guard let at = self.places[key] else { return self }
-        if self.count == 1 { return OrderedDict<K, V>() }
-        let emptied = self.emptying(key, at: at)
-        return if emptied.isSparse() { emptied.packed() } else { emptied }
-    }
-
-    /// Adds the entries of `other`, which win for a key in both. New keys go to the end,
-    /// in the order of `other`.
-    pub func merging<S: Iterable>(_ other: S) -> OrderedDict<K, V> where S.Item == (K, V) {
-        var all = self
-        for (key, value) in other { all = all.inserting(value, forKey: key) }
-        return all
-    }
-
-    /// Adds the entries of `other`. For a key in both, `combine` gets the value from here
-    /// first and then the other one.
-    pub func merging<S: Iterable>(_ other: S, _ combine: (V, V) -> V) -> OrderedDict<K, V>
-        where S.Item == (K, V) {
-        var all = self
-        for (key, value) in other {
-            all = all.updating(key) { old in combined(old, value, combine) }
-        }
-        return all
-    }
-
     /// Changes each value, in order. The keys stay.
     pub func mapValues<U>(_ transform: (V) -> U) -> OrderedDict<K, U> {
         OrderedDict<K, U>(
@@ -129,6 +68,41 @@ impl<K: Hashable, V> Sequence for OrderedDict<K, V> {
 
 impl<K: Hashable, V> Container for OrderedDict<K, V> {}
 
+/// `fields[key]` gives the value or `nil`. `fields[key] = value` keeps the place of a known
+/// key and puts a new one at the end. Removing a key keeps the order of the others.
+impl<K: Hashable, V> Keyed for OrderedDict<K, V> {
+    func get(_ key: K) -> V? {
+        guard let at = self.places[key] else { return nil }
+        return self.values[at]
+    }
+
+    func containsKey(_ key: K) -> Bool { self.places.containsKey(key) }
+
+    func updating(_ key: K, _ change: (V?) -> V) -> OrderedDict<K, V> {
+        guard let at = self.places[key] else { return self.adding(key, change(nil)) }
+        var values = self.values
+        values[at] = .some(change(values[at]))
+        return self.copy(values: values)
+    }
+
+    func removing(_ key: K) -> OrderedDict<K, V> {
+        guard let at = self.places[key] else { return self }
+        if self.count == 1 { return OrderedDict<K, V>() }
+        let emptied = self.emptying(key, at: at)
+        return if emptied.isSparse() { emptied.packed() } else { emptied }
+    }
+}
+
+/// The entries in the order of the literal. If a key stands there twice, the last value
+/// counts and the first place.
+impl<K: Hashable, V> KeyedLiteral for OrderedDict<K, V> {
+    static func from(entries: [(K, V)]) -> OrderedDict<K, V> {
+        var all = OrderedDict<K, V>()
+        for (key, value) in entries { all = all.inserting(value, forKey: key) }
+        return all
+    }
+}
+
 /// Two are equal if they have the same entries in the same order.
 impl<K: Hashable, V: Equatable> Equatable for OrderedDict<K, V> {
     func equals(_ other: OrderedDict<K, V>) -> Bool {
@@ -144,7 +118,6 @@ impl<K: Hashable, V: Hashable> Hashable for OrderedDict<K, V> {
 /// Shows the entries like those of a dictionary, in order.
 impl<K: Hashable & Debug, V: Debug> Debug for OrderedDict<K, V> {
     func debugDescription() -> String {
-        if self.isEmpty { return "[:]" }
         return "[" + self.map { entry in f"{entry.0!r}: {entry.1!r}" }.join(", ") + "]"
     }
 }
@@ -174,10 +147,6 @@ impl<V: Decode> Decode for OrderedDict<String, V> {
 }
 
 // Private helpers
-
-// A function of its own takes the old value out of the array. `.some(change(values[at]))`
-// in the assignment would leave a second owner there and copy it.
-func changed<V>(_ old: V?, _ change: (V?) -> V) -> V? { .some(change(old)) }
 
 // Lists shorter than this are not packed.
 let FEWEST_SLOTS = 16

@@ -30,13 +30,6 @@ pub struct PriorityQueue<T: Comparable> {
 }
 
 impl<T: Comparable> PriorityQueue<T> {
-    /// A queue with these items. It takes less time than adding one after the other.
-    pub static func from(items: [T]) -> PriorityQueue<T> {
-        var heap = items
-        for i in (0..<heap.count / 2) { heap = sinking(heap, from: heap.count / 2 - 1 - i) }
-        return PriorityQueue(items: heap)
-    }
-
     /// Adds `item`.
     pub func adding(_ item: T) -> PriorityQueue<T> {
         let items = rising(self.items.appending(item))
@@ -60,6 +53,15 @@ impl<T: Comparable> Sequence for PriorityQueue<T> {
 }
 
 impl<T: Comparable> Container for PriorityQueue<T> {}
+
+/// This takes less time than adding one item after the other.
+impl<T: Comparable> ListLiteral for PriorityQueue<T> {
+    static func from(items: [T]) -> PriorityQueue<T> {
+        var heap = items
+        for i in 0..<heap.count / 2 { heap = sinking(heap, from: heap.count / 2 - 1 - i) }
+        return PriorityQueue(items: heap)
+    }
+}
 
 /// Two are equal if they hold the same items, each as often. How they are arranged does
 /// not count.

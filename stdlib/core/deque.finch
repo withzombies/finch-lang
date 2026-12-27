@@ -4,21 +4,21 @@
 // ```finch
 // import collections
 // func main() {
-//     var recent = collections.Deque<String>()
+//     var recent: Deque<String> = []
 //     for line in ["a", "b", "c", "d"] {
 //         recent = recent.appending(line)
 //         if recent.count > 3 { recent = recent.removingFirst() }
 //     }
 //     precondition(recent.toArray() == ["b", "c", "d"])
-//     precondition(recent.first == .some("b") && recent.item(at: 2) == "d")
+//     precondition(recent.first == .some("b") && recent[2] == "d")
 // }
 // ```
 
 /// A list whose items can be added and removed at both ends in the same time, however
 /// long it is. An array has to move all its items when the first one goes.
 ///
-/// It has what `[T]` has, and `prepending`. Like an array it grows as needed and keeps
-/// its room when items go. It has no limit of its own.
+/// It has what `[T]` has, also `line[i]` and `= [1, 2]`, and `prepending`. Like an array
+/// it grows as needed and keeps its room when items go. It has no limit of its own.
 pub struct Deque<T> {
     // A ring: item `i` is in `slots` at `start + i`, or that less the number of slots if
     // it is past the end. The other slots are `nil`.
@@ -29,29 +29,14 @@ pub struct Deque<T> {
     /// The number of items.
     pub var count: Int { self.size }
 
-    /// The item at the front, or `nil` if there is none.
-    pub var first: T? { self.get(0) }
-
     /// The item at the back, or `nil` if there is none.
-    pub var last: T? { self.get(self.size - 1) }
+    pub var last: T? {
+        // `Indexed` gives this too, but the method `last(where:)` of this type hides that one.
+        self.get(self.size - 1)
+    }
 }
 
 impl<T> Deque<T> {
-    /// A deque with these items, in this order.
-    pub static func from(items: [T]) -> Deque<T> { Deque<T>().appending(contentsOf: items) }
-
-    /// The item at `index`, counted from the front. Traps outside the deque.
-    pub func item(at index: Int) -> T {
-        // A wrong index is wrong for the array too, whose trap names it and the length.
-        self.get(index) ?? self.toArray()[index]
-    }
-
-    /// The item at `index`, or `nil` outside the deque.
-    pub func get(_ index: Int) -> T? {
-        if index < 0 || index >= self.size { return nil }
-        return self.slots[wrapped(self.start + index, self.slots.count)]
-    }
-
     /// Adds `item` at the back.
     pub func appending(_ item: T) -> Deque<T> {
         self.withRoom(for: 1).placingLast(item)
@@ -84,23 +69,6 @@ impl<T> Deque<T> {
         return self.copy(slots: self.slots.replacing(at: last, with: nil), size: self.size - 1)
     }
 
-    /// Calls `change` once with the item at `index` and stores what it returns there.
-    /// Traps outside the deque.
-    pub func updating(at index: Int, _ change: (T) -> T) -> Deque<T> {
-        precondition(index >= 0 && index < self.size)
-        let at = wrapped(self.start + index, self.slots.count)
-        var slots = self.slots
-        slots[at] = mapped(slots[at], change)
-        return self.copy(slots: slots)
-    }
-
-    /// Stores `value` at `index`. Traps outside the deque.
-    pub func replacing(at index: Int, with value: T) -> Deque<T> {
-        precondition(index >= 0 && index < self.size)
-        let at = wrapped(self.start + index, self.slots.count)
-        return self.copy(slots: self.slots.replacing(at: at, with: .some(value)))
-    }
-
     /// Adds `value` before the item at `index`, or at the back if `index` is `count`. The
     /// items between it and the nearer end move by one place.
     pub func inserting(_ value: T, at index: Int) -> Deque<T> {
@@ -130,6 +98,23 @@ impl<T> Sequence for Deque<T> {
 
 impl<T> Container for Deque<T> {}
 
+/// `line[i]` and `line[i] = item` take the same time at every place. An index outside
+/// the deque traps like one of an array.
+impl<T> Indexed for Deque<T> {
+    func item(at index: Int) -> T { self.slots[self.place(of: index)] ?? self.outside(index) }
+
+    func updating(at index: Int, _ change: (T) -> T) -> Deque<T> {
+        let at = self.place(of: index)
+        var slots = self.slots
+        slots[at] = slots[at].map(change)
+        return self.copy(slots: slots)
+    }
+}
+
+impl<T> ListLiteral for Deque<T> {
+    static func from(items: [T]) -> Deque<T> { Deque<T>().appending(contentsOf: items) }
+}
+
 /// Two are equal if they have the same items in the same order.
 impl<T: Equatable> Equatable for Deque<T> {
     func equals(_ other: Deque<T>) -> Bool {
@@ -151,6 +136,21 @@ impl<T: Debug> Debug for Deque<T> {
     func debugDescription() -> String { f"{self.toArray()!r}" }
 }
 
+/// Writes a list.
+impl<T: Encode> Encode for Deque<T> {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.toArray().encode(to: encoder)
+    }
+}
+
+/// Reads a list.
+impl<T: Decode> Decode for Deque<T> {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Deque<T>, DecodeError> {
+        let items: [T] = Array<T>.decode(from: decoder)?
+        return .ok(Deque<T>.from(items: items))
+    }
+}
+
 // Private helpers
 
 // The fewest slots of a deque with items.
@@ -159,11 +159,17 @@ let FEWEST_PLACES = 8
 // The place in a ring of `count` slots for one that is less than a round too far.
 func wrapped(_ place: Int, _ count: Int) -> Int { if place < count { place } else { place - count } }
 
-// A function of its own takes the old value out of the array. With `.map(change)` in the
-// assignment a second owner would stay there, and a list in the deque would be copied.
-func mapped<T>(_ old: T?, _ change: (T) -> T) -> T? { old.map(change) }
-
 impl<T> Deque<T> {
+    // The slot of the item at `index`.
+    func place(of index: Int) -> Int {
+        if index < 0 || index >= self.size { _ = self.outside(index) }
+        return wrapped(self.start + index, self.slots.count)
+    }
+
+    // An index outside the deque is outside the array too, whose trap names it and the
+    // length.
+    func outside(_ index: Int) -> T { self.toArray()[index] }
+
     // A deque with `more` empty slots. At least twice the slots, so that a loop that adds
     // items moves each of them only a few times.
     func withRoom(for more: Int) -> Deque<T> {

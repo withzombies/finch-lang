@@ -228,7 +228,8 @@ Details that commonly cost a compile:
 - `import collections` has a `Deque<T>` for a queue, `DefaultDict<K, V>(fallback: 0)`
   for a counter with `seen = seen.updating(key) { n in n + 1 }` and
   `seen.value(for: key)`, `OrderedDict` and `OrderedSet`, which keep the order, and
-  `PriorityQueue<T>` with the smallest item in `first`. All are values:
+  `PriorityQueue<T>` with the smallest item in `first`. `x[key]`, `x[i] = v` and
+  literals work as for native types: `var line: Deque<Int> = [1]`. All are values:
   `line = line.appending(x)`. Keep one in a local variable or a `Mutex`, because
   every change to a field of a class or actor copies it, and under a lock use
   `inserting` instead of `updating`. A function for all

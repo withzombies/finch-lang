@@ -31,3 +31,37 @@ func joined<D: Keyed & Sequence>(_ a: D, _ b: D) -> D where D.Item == (D.Key, D.
     #expect(list == [1, 2])
     #expect(unique.count == 1)
 }
+
+/// Brackets, literals and `+=` of the types of this module. Nothing is copied for them.
+func checkBrackets<T: Equatable>(_ make: (Int) -> T) {
+    var items: [T] = []
+    for i in 0..<40 { items = items.appending(make(i)) }
+    let long = items
+    testing.expectInPlace {
+        var rooms: OrderedDict<String, [T]> = ["hall": [], "attic": []]
+        var groups: DefaultDict<Int, [T]> = DefaultDict(fallback: [])
+        var line: Deque<[T]> = [[], []]
+        var queue: Deque<T> = []
+        for item in long {
+            rooms["hall"] = (rooms["hall"] ?? []) + [item]
+            groups[1] = (groups[1] ?? []).appending(item)
+            line[1] += [item]
+            queue += [item]
+        }
+        for i in 0..<queue.count { queue[i] = long[0] }
+        #expect(rooms["hall"] == .some(long) && rooms["attic"] == .some([]) && rooms["cellar"] == nil)
+        #expect(groups[1] == .some(long) && groups[2] == nil && groups.count == 1)
+        #expect(line == [[], long] && queue.count == 40 && queue[39] == long[0])
+    }
+}
+
+@Test
+func theTypesOfThisModuleHaveBracketsAndLiterals() {
+    checkBrackets { i in i }
+    checkBrackets { i in f"item {i}" }
+    checkBrackets { i in Optional<Int>.some(i) }
+    let seen: OrderedSet<String> = ["owl", "wren", "owl"]
+    #expect(seen.toArray() == ["owl", "wren"])
+    let due: PriorityQueue<Int> = [3, 1, 2]
+    #expect(due.toSortedArray() == [1, 2, 3])
+}

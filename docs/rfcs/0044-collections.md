@@ -1,6 +1,6 @@
 # RFC 0044: Collections with a purpose, beside small native ones
 
-**Status:** Accepted by Ryan on 26 December 2026. Built, except the traits behind `[]` and literals, which are on another branch (step 0). *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
+**Status:** Accepted by Ryan on 26 December 2026. Built. *Today* describes the compiler at `cd8e5eee` (December 2026). Examples marked `ignore` show the accepted syntax and do not compile. Ryan asked for this on 26 December 2026, for a dictionary with a default, and for types of their own with explicit names "especially if it unlocks optimizations on our native types".
 
 ## Summary
 
@@ -25,7 +25,7 @@ waiting = waiting.removingFirst()
 
 **The containers we have are hard to use.** They are free functions with the type in each name:
 
-```finch
+```finch,ignore
 import collections
 
 func main() {
@@ -315,9 +315,17 @@ impl<K: Hashable, V> KeyedLiteral for MyPersonalOrderedDefaultingDict<K, V> {
 // and Sequence, for loops
 ```
 
-What such a type can and cannot do today, tried on 26 December 2026:
+**Built.** One program for each pair of types prints the same with both, and a test compares the list of all native members with those of the variant (`tests/drop_in.rs` and `stdlib_docs/variants.rs` of `finchc`). `MyPersonalOrderedDefaultingDict` around `OrderedDict` runs the same programs in `tests/library_subscripts.rs`. These forms still need another word than the type:
 
-| Form | Today | Needed |
+| Form | What happens |
+| --- | --- |
+| `[]` or `[:]` as the default of a struct field or a parameter, or as a constant of a module | `E0301`, `E0405`. Write `Deque()` |
+| `Bag<String>.from(...)` with `typealias Bag<T: Hashable> = Set<T>` | `E0358`. The native type has no static methods under another name. The variant has them |
+| A change to a field of an object, or to a variable that a closure changes | Right, but it copies until step 5 of RFC 0046 |
+
+Before that, on 26 December 2026, such a type could do this:
+
+| Form | Then | Needed |
 | --- | --- | --- |
 | `for (k, v) in rooms` | Works, with `Sequence` | |
 | `rooms.count`, `rooms.isEmpty` | Works, as a computed property | A trait cannot ask for a property yet (`E0100`), so generic code cannot read it |

@@ -339,6 +339,32 @@ until one of the two changes.
 | Each item once | `Set<T>`, or [`OrderedSet<T>`](#ordereddict-and-orderedset) to keep the order |
 | The smallest item next | [`PriorityQueue<T>`](#priorityqueue) |
 
+**Only the written type changes.** `Deque` can stand where an array stands now,
+`OrderedDict` where a dictionary stands and `OrderedSet` where a set stands.
+Brackets, literals, `+=` and loops keep working, and each has every method of
+the native type:
+
+```finch
+import collections
+
+func main() {
+    var rooms: OrderedDict<String, [Int]> = ["hall": [1]]   // was [String: [Int]]
+    rooms["attic"] = []
+    rooms["hall"] = (rooms["hall"] ?? []) + [2]
+    precondition(rooms["hall"] == .some([1, 2]) && rooms.keys() == ["hall", "attic"])
+
+    var waiting: Deque<Int> = [1, 2]                        // was [Int]
+    waiting += [3]
+    waiting[0] = 9
+    precondition(waiting == [9, 2, 3])
+}
+```
+
+Two things differ. The default of a struct field or a parameter is a constant,
+so write `OrderedDict()` and `Deque()` [there](../traits-and-generics.md#brackets-and-literals)
+and not `[:]` or `[]`. And two collections with an order are equal only in the
+same order.
+
 A change such as `line = line.appending(x)` updates the storage in place if
 `line` is a local variable, an array element or a dictionary entry. If it is a
 field of a class or an actor, **each change copies the whole collection**. This
@@ -357,13 +383,13 @@ one goes.
 import collections
 
 func main() {
-    var recent = collections.Deque<String>()
+    var recent: Deque<String> = []
     for line in ["one", "two", "three", "four"] {
         recent = recent.appending(line)
         if recent.count > 3 { recent = recent.removingFirst() }
     }
     precondition(recent.toArray() == ["two", "three", "four"])
-    precondition(recent.first == .some("two") && recent.item(at: 2) == "four")
+    precondition(recent.first == .some("two") && recent[2] == "four")
 }
 ```
 
@@ -371,11 +397,11 @@ It has the methods of arrays, and these are its own or differ:
 
 | Member | Description |
 | :--- | :--- |
-| `Deque<T>()`, `Deque<T>.from(items:)` | An empty deque, or one with the items of an array. |
+| `[1, 2]`, `Deque<T>()`, `Deque<T>.from(items:)` | A literal where the type is written, an empty deque, or one with the items of an array. |
 | `prepending(_:)` | Adds an item at the front. |
 | `removingFirst()`, `removingLast()` | An empty deque stays empty, as an array does. |
-| `item(at:)`, `get(_:)` | The item at an index. `item(at:)` traps if there is none, and `get` gives `nil`. |
-| `updating(at:_:)` | Replaces an item with what the closure makes of it. |
+| `line[i]`, `get(_:)` | The item at an index. The brackets trap if there is none, and `get` gives `nil`. |
+| `line[i] = x`, `updating(at:_:)` | Replaces an item, or makes it from the old one with a closure. |
 | `inserting(_:at:)`, `removing(at:)` | Move the items on the shorter side. |
 | `appending(contentsOf:)` | Takes any [`Container`](#what-every-collection-can-do), so also another deque. For two deques there is `a + b`. |
 
@@ -409,13 +435,13 @@ func main() {
 ```
 
 **Reading never adds an entry.** `value(for:)` gives the default and leaves the
-dictionary alone. `get(_:)` gives `nil` for a missing key, and `containsKey`
-tells whether it is there. Loops, `count` and `entries()` have only the stored
+dictionary alone. `seen[key]` and `get(_:)` give `nil` for a missing key, as for
+a dictionary, and `containsKey` tells whether it is there. Loops, `count` and `entries()` have only the stored
 entries. `entries()` is a plain dictionary, for example for JSON.
 
 The default is one value and not a function. With a class instance as the
 default, every missing key gives the same object. Use
-`inserting(Room(), forKey: name)` for those.
+`rooms[name] = Room()` for those.
 
 Two are equal if their entries and their defaults are equal. `mapValues`
 changes the default too. `merging` keeps the default of the receiver.
@@ -432,7 +458,7 @@ func main() {
 
 ### OrderedDict and OrderedSet
 
-They have the methods of `[K: V]` and `Set<T>`, and `first` and `last`. They
+They have what `[K: V]` and `Set<T>` have, and `first` and `last`. They
 keep the order in which you added the keys, in every build and in JSON.
 
 ```finch
@@ -440,16 +466,15 @@ import collections
 import json
 
 func main() {
-    var fields = collections.OrderedDict<String, Int>()
-    fields = fields.inserting(3, forKey: "wren").inserting(1, forKey: "owl")
-    fields = fields.inserting(5, forKey: "wren")
+    var fields: OrderedDict<String, Int> = ["wren": 3, "owl": 1]
+    fields["wren"] = 5
     precondition(fields.keys() == ["wren", "owl"])
     precondition(json.encode(fields) == .ok(#"{"wren":5,"owl":1}"#))
     let read: Result<collections.OrderedDict<String, Int>, JsonError> =
         json.decode(#"{"wren":5,"owl":1}"#)
     precondition(read == .ok(fields))
 
-    let seen = collections.OrderedSet<String>.from(["owl", "wren", "owl"])
+    let seen: OrderedSet<String> = ["owl", "wren", "owl"]
     precondition(seen.toArray() == ["owl", "wren"])
 }
 ```
@@ -487,7 +512,7 @@ func main() {
 }
 ```
 
-`from(items:)` takes a whole array at once, and `toSortedArray()` gives the
+A literal and `from(items:)` take all items at once, and `toSortedArray()` gives the
 items in order. A loop over the queue has no fixed order. Items that compare as
 equal come out in no fixed order either. Add a number to them if they need one.
 

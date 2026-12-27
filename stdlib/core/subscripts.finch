@@ -68,12 +68,15 @@ pub trait Keyed: Lookup {
     }
 
     /// A copy with the entries of `other` too. For a key in both, `combine` gets the value
-    /// from here first and then the other one.
+    /// from here first and then the other one. A type that answers for every key gives
+    /// `combine` its default too.
     func merging<S: Iterable>(_ other: S, _ combine: (Self.Value, Self.Value) -> Self.Value) -> Self
         where S.Item == (Self.Key, Self.Value) {
         var all = self
         for (key, value) in other {
-            all = all.updating(key) { old in if let old { combine(old, value) } else { value } }
+            // `if let` would keep the old value to the end of its block, and `combine`
+            // would have to copy a list of objects.
+            all = all.updating(key) { old in old.map { kept in combine(kept, value) } ?? value }
         }
         return all
     }
@@ -94,7 +97,11 @@ pub trait Indexed: Container {
 
     /// The item at `index`, or `nil` outside the container.
     func get(_ index: Int) -> Self.Item? {
-        if index >= 0 && index < self.count { .some(self.item(at: index)) } else { nil }
+        if index >= 0 && index < self.count {
+            .some(self.item(at: index))
+        } else {
+            nil
+        }
     }
 
     /// The first item, or `nil` if there is none.

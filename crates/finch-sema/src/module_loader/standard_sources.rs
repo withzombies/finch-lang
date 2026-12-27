@@ -98,7 +98,6 @@ standard_modules! {
         "core/subscripts_tests",
         "core/literals",
         "core/combining_tests",
-        "core/container",
         "core/container_tests",
         "core/cursors",
         "core/default_dict",

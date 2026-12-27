@@ -35,48 +35,11 @@ impl<K: Hashable, V> DefaultDict<K, V> {
     /// The value for `key`, or the default. It stores nothing.
     pub func value(for key: K) -> V { self.stored[key] ?? self.fallback }
 
-    /// The stored value for `key`, or `nil`. It does not give the default.
-    pub func get(_ key: K) -> V? { self.stored[key] }
-
-    /// The stored value for `key`, or `fallback` in place of the default.
-    pub func get(_ key: K, default fallback: V) -> V { self.stored[key] ?? fallback }
-
-    /// Whether a value is stored for `key`.
-    pub func containsKey(_ key: K) -> Bool { self.stored.containsKey(key) }
-
     /// Calls `change` once with the value for `key`, or with the default, and stores what
     /// it returns. This is the way to let a list under a key grow without a copy.
     pub func updating(_ key: K, _ change: (V) -> V) -> DefaultDict<K, V> {
         var stored = self.stored
         stored[key] = change(stored[key] ?? self.fallback)
-        return self.copy(stored: stored)
-    }
-
-    /// Stores `value` for `key`.
-    pub func inserting(_ value: V, forKey key: K) -> DefaultDict<K, V> {
-        let stored = self.stored.inserting(value, forKey: key)
-        return self.copy(stored: stored)
-    }
-
-    /// Forgets the value for `key`, which then has the default again.
-    pub func removing(_ key: K) -> DefaultDict<K, V> {
-        let stored = self.stored.removing(key)
-        return self.copy(stored: stored)
-    }
-
-    /// Adds the entries of `other`, which win for a key in both. The default stays.
-    pub func merging<S: Iterable>(_ other: S) -> DefaultDict<K, V> where S.Item == (K, V) {
-        var stored = self.stored
-        for (key, value) in other { stored[key] = value }
-        return self.copy(stored: stored)
-    }
-
-    /// Adds the entries of `other`. For a key in both, `combine` gets the value from here
-    /// first and then the other one. The default takes no part.
-    pub func merging<S: Iterable>(_ other: S, _ combine: (V, V) -> V) -> DefaultDict<K, V>
-        where S.Item == (K, V) {
-        var stored = self.stored
-        for (key, value) in other { stored[key] = combined(stored[key], value, combine) }
         return self.copy(stored: stored)
     }
 
@@ -107,6 +70,21 @@ impl<K: Hashable, V> Sequence for DefaultDict<K, V> {
 
 impl<K: Hashable, V> Container for DefaultDict<K, V> {}
 
+/// `seen[key]` gives the stored value or `nil`, as for a dictionary. The default shows only
+/// in `value(for:)` and in the `updating` that is not from here. `merging` keeps the default
+/// of this one, which takes no part in it.
+impl<K: Hashable, V> Keyed for DefaultDict<K, V> {
+    func get(_ key: K) -> V? { self.stored[key] }
+
+    func updating(_ key: K, _ change: (V?) -> V) -> DefaultDict<K, V> {
+        var stored = self.stored
+        stored[key] = change(stored[key])
+        return self.copy(stored: stored)
+    }
+
+    func removing(_ key: K) -> DefaultDict<K, V> { self.copy(stored: self.stored.removing(key)) }
+}
+
 /// Two are equal if they hold the same entries and have the same default.
 impl<K: Hashable, V: Equatable> Equatable for DefaultDict<K, V> {
     func equals(_ other: DefaultDict<K, V>) -> Bool {
@@ -117,12 +95,4 @@ impl<K: Hashable, V: Equatable> Equatable for DefaultDict<K, V> {
 /// Shows the stored entries like those of a dictionary.
 impl<K: Hashable & Debug, V: Debug> Debug for DefaultDict<K, V> {
     func debugDescription() -> String { f"{self.stored!r}" }
-}
-
-// Private helpers
-
-// A function of its own takes the old value out of the dictionary. A closure in the
-// assignment would leave a second owner there, and a list under the key would be copied.
-func combined<V>(_ old: V?, _ new: V, _ combine: (V, V) -> V) -> V {
-    old.map { old in combine(old, new) } ?? new
 }
