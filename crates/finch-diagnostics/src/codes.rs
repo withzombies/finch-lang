@@ -152,6 +152,7 @@ codes! {
     E0279, "A type has two iteration methods of the same name.";
     E0280, "A type that is not a struct implements a struct-only trait.";
     E0281, "A trait declares a method or property that a supertrait already has.";
+    E0282, "A type implements both `Lookup` and `Indexed`.";
 
     // Constants, flow, expressions and types.
     E0301, "A value that must be a compile-time constant is not one.";
