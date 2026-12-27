@@ -39,11 +39,21 @@ impl FnChecker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
-        let call = self.check_unnamed_call(callee, type_args, args, expected, span);
-        match called_name(callee) {
-            Some(name) => call.named(name, args),
-            None => call,
+        let mut call = self.check_unnamed_call(callee, type_args, args, expected, span);
+        if let Some(name) = called_name(callee) {
+            call = call.named(name, args);
         }
+        if let HirExprKind::Call {
+            target: CallTarget::EnumVariant { .. },
+            names,
+            ..
+        } = &mut call.kind
+            && let ExprKind::FieldAccess { receiver, .. } = &callee.kind
+            && let Some(owner) = called_name(receiver)
+        {
+            names.case_owner = owner.span;
+        }
+        call
     }
 
     /// The call without the positions of its names.

@@ -1566,6 +1566,9 @@ impl HirExpr {
 pub struct CallNames {
     /// The function, method, type or case, without what qualifies it.
     pub callee: Span,
+    /// The type before an enum case, `Mood` in `module.Mood.some(1)`. A dummy
+    /// for `.some(1)`, `Self.some(1)` and every other call.
+    pub case_owner: Span,
     /// The label of each argument of a memberwise operation, in the order of
     /// its `supplied_fields`. A closure after the parentheses can have none.
     /// Empty for every other call.
@@ -1576,6 +1579,7 @@ impl Default for CallNames {
     fn default() -> Self {
         Self {
             callee: Span::DUMMY,
+            case_owner: Span::DUMMY,
             labels: Vec::new(),
         }
     }

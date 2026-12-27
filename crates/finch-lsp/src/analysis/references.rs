@@ -227,9 +227,16 @@ impl Uses<'_> {
             HirExprKind::Call { target, names, .. }
                 if resolve_call_target_def(self.snap, target) == Some(wanted) =>
             {
-                // An operator stands for its method without a name.
-                let unnamed = names.callee.is_dummy() && !target.is_aggregate_constructor();
-                self.read(if unnamed { expr.span } else { names.callee });
+                self.read(match target {
+                    // A dummy for `.some(1)`, which does not write the type.
+                    CallTarget::EnumVariant { .. } => names.case_owner,
+                    // `size.copy(x: 3)` does not write it either.
+                    CallTarget::StructCopy { .. } => return,
+                    CallTarget::StructInit { .. } | CallTarget::ClassInit { .. } => names.callee,
+                    // An operator stands for its method without a name.
+                    _ if names.callee.is_dummy() => expr.span,
+                    _ => names.callee,
+                });
             }
             _ => {}
         }

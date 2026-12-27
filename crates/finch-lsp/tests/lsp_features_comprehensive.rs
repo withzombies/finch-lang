@@ -1581,6 +1581,108 @@ func main() {
     );
 }
 
+/// A call is a reference to a type only where it writes a name for the type.
+#[test]
+fn a_type_is_found_in_the_calls_that_write_its_name() {
+    let src = r#"enum Mood {
+    case some(Int)
+    case calm
+}
+
+enum Either<L, R> {
+    case left(L)
+    case right(R)
+}
+
+struct Size {
+    pub let max: Int
+    pub let x: Int
+}
+
+class Tank {
+    var x: Int
+}
+
+typealias Extent = Size
+
+func level(_ mood: Mood) -> Int { 0 }
+
+func main() {
+    let mood = Mood.some(1)
+    print(level(mood) + level(.some(2)))
+    let either = Either<Int, String>.left(3)
+    let size = Size(max: 1, x: 2)
+    let copied = size.copy(x: 3)
+    let extent = Extent(max: 4, x: 5)
+    let tank = Tank(x: 6)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let mut check = |declared: &str, expected: &[&str]| {
+        let at = find_pos_after(src, declared);
+        assert_eq!(reference_texts(&mut h, &uri, src, at), expected);
+    };
+    check("enum ", &["Mood {", "Mood) -> Int { 0 }", "Mood.some(1)"]);
+    check(
+        "}\n\nenum ",
+        &["Either<L, R> {", "Either<Int, String>.left(3)"],
+    );
+    // An alias in a call stands for its type.
+    check(
+        "struct ",
+        &[
+            "Size {",
+            "Size",
+            "Size(max: 1, x: 2)",
+            "Extent(max: 4, x: 5)",
+        ],
+    );
+    check("class ", &["Tank {", "Tank(x: 6)"]);
+}
+
+#[test]
+fn a_type_of_another_module_is_found_behind_the_module() {
+    let main = r#"import shapes_app.shapes
+
+func main() {
+    let mood = shapes.Mood.some(1)
+    let size = shapes.Size(x: 2)
+}
+"#;
+    let shapes = r#"pub enum Mood {
+    case some(Int)
+}
+
+pub struct Size {
+    pub let x: Int
+}
+"#;
+    let tmp = TempDir::new().unwrap();
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    fs::write(
+        tmp.path().join("finch.toml"),
+        "[package]\nname = \"shapes_app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let uris = [("shapes/shapes.finch", shapes), ("main.finch", main)].map(|(name, text)| {
+        let path = tmp.path().join("src").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path_to_file_uri(&path)
+    });
+    h.open_clean(&uris[0], shapes);
+    h.open_clean(&uris[1], main);
+    for name in ["Mood", "Size"] {
+        let found = h.references(&uris[0], find_pos(shapes, name), false);
+        let [hit] = found.as_slice() else {
+            panic!("{name}: {found:#?}");
+        };
+        let start = find_pos(main, name);
+        assert_eq!((&hit.uri, hit.range.start), (&uris[1], start));
+        assert_eq!(hit.range.end.character, start.character + 4);
+    }
+}
+
 #[test]
 fn optional_reads_find_the_original_field_and_getter() {
     let src = r#"struct Parcel {
