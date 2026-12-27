@@ -1035,8 +1035,9 @@ pub(crate) fn erased_bounds(ctx: &SemaContext, traits: &[DefId]) -> Vec<DefId> {
 
 /// Only bounds used in conditional implementations need this fact after
 /// checking. Some requirements live in the prelude and have no HIR body.
+/// `satisfies_builtin_trait` puts the first two on the parts of a value.
 pub(crate) fn erased_impl_bounds(ctx: &SemaContext) -> HashSet<DefId> {
-    let mut bounds = HashSet::new();
+    let mut bounds = HashSet::from([WellKnown::Display, WellKnown::Debug].map(WellKnown::def_id));
     for conf in &ctx.conformances {
         for param in &conf.generics {
             bounds.extend(param.bounds.iter().copied());
