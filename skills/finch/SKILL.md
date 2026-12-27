@@ -574,8 +574,8 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   where it is missing, and never returns silently. `--deny-skips` refuses that.
 - Each case runs in a process of its own, several at a time, with a `TMPDIR` of
   its own and 60 seconds. `@Test(limit: .minutes(5))` gives it more, and
-  `@Test(alone: true)` is for a case that measures real time. `finch test --jobs 1`
-  runs one after the other, and `--repeat 50 name` looks for a race.
+  `@Test(alone: true)` is for a case that measures real time or shares a database
+  table or a fixed file name with another. `finch test --jobs 1` runs one after the other, and `--repeat 50 name` looks for a race.
 - Files directly in `tests/` are separate programs. Put what they share into
   `tests/support/` as `pub` functions and write `import support`. No `@Test`
   there.

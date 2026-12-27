@@ -773,8 +773,12 @@ func twoTicksAreFarApart() {
 ```
 
 `limit:` takes `.milliseconds`, `.seconds`, `.minutes` or `.hours`, up to one
-day. Use `alone: true` for a case that measures real time. Such cases run after all
-others, one at a time. Both go together with `arguments:`, in any order.
+day. Cases with `alone: true` run after all others, one at a time. Use it for a
+case that measures real time, and for cases that **share something outside of the
+program**, such as a table of a database server or a file with a fixed name. Without it
+they run side by side and fail at random, also the cases of one test with `arguments:`.
+A name of its own for each case, such as a new table, keeps them fast instead. Both
+options go together with `arguments:`, in any order.
 
 `TMPDIR` names an empty folder that belongs to the case, and
 [`tempfile`](stdlib/fs-and-process.md) uses it. The runner removes it, and it stops
