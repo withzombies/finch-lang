@@ -52,26 +52,16 @@ func byteWriterReaderU8AndI8SignedRoundtrip() {
     #expect(sameBytes(raw, [0x00, 0xFF, 0x80, 0xFF, 0x7F]))
 
     let r = ByteReader.fromBytes(raw)
-    match r.readU8() {
-        case let .ok(v) => #expect(v == UInt8(0))
-        case .err(_) => #expect(false)
-    }
-    match r.readU8() {
-        case let .ok(v) => #expect(v == UInt8(255))
-        case .err(_) => #expect(false)
-    }
-    match r.readI8() {
-        case let .ok(v) => #expect(v == Int8(-128))
-        case .err(_) => #expect(false)
-    }
-    match r.readI8() {
-        case let .ok(v) => #expect(v == Int8(-1))
-        case .err(_) => #expect(false)
-    }
-    match r.readI8() {
-        case let .ok(v) => #expect(v == Int8(127))
-        case .err(_) => #expect(false)
-    }
+    let v = #require(r.readU8())
+    #expect(v == UInt8(0))
+    let v = #require(r.readU8())
+    #expect(v == UInt8(255))
+    let v = #require(r.readI8())
+    #expect(v == Int8(-128))
+    let v = #require(r.readI8())
+    #expect(v == Int8(-1))
+    let v = #require(r.readI8())
+    #expect(v == Int8(127))
     #expect(r.isAtEnd())
 }
 
@@ -244,14 +234,10 @@ func byteWriterReaderLengthPrefixedBytes() {
     w.writeLengthPrefixedU32BE([])
 
     let r = ByteReader.fromBytes(w.toBytes())
-    match r.readLengthPrefixedU32BE() {
-        case let .ok(b) => #expect(sameBytes(b, payload))
-        case .err(_) => #expect(false)
-    }
-    match r.readLengthPrefixedU32BE() {
-        case let .ok(b) => #expect(b.isEmpty)
-        case .err(_) => #expect(false)
-    }
+    let b = #require(r.readLengthPrefixedU32BE())
+    #expect(sameBytes(b, payload))
+    let b = #require(r.readLengthPrefixedU32BE())
+    #expect(b.isEmpty)
     #expect(r.isAtEnd())
 }
 
@@ -282,14 +268,10 @@ func byteWriterReaderCStringAndInteriorNullRejection() {
 @Test
 func byteReaderReadUntilByteAndMissingDelimiter() {
     let r = ByteReader.fromBytes("line1\nline2\nrest".utf8.toArray())
-    match r.readUntilByte(UInt8(10)) {
-        case let .ok(b) => #expect(sameBytes(b, "line1".utf8.toArray()))
-        case .err(_) => #expect(false)
-    }
-    match r.readUntilByte(UInt8(10)) {
-        case let .ok(b) => #expect(sameBytes(b, "line2".utf8.toArray()))
-        case .err(_) => #expect(false)
-    }
+    let b = #require(r.readUntilByte(UInt8(10)))
+    #expect(sameBytes(b, "line1".utf8.toArray()))
+    let b = #require(r.readUntilByte(UInt8(10)))
+    #expect(sameBytes(b, "line2".utf8.toArray()))
     let posBefore = r.position()
     let missing = match r.readUntilByte(UInt8(10)) {
         case .err(.delimiterNotFound(10)) => true
@@ -341,10 +323,8 @@ func uleb128EncodingAndDecodingEdgeCases() {
 
     let r = ByteReader.fromBytes(w.toBytes())
     for expected in samples {
-        match r.readUleb128() {
-            case let .ok(v) => #expect(v == expected)
-            case .err(_) => #expect(false)
-        }
+        let v = #require(r.readUleb128())
+        #expect(v == expected)
     }
     #expect(r.isAtEnd())
 }
@@ -409,10 +389,8 @@ func zigZagVarintEncodingAndDecoding() {
     }
     let r = ByteReader.fromBytes(w.toBytes())
     for expected in values {
-        match r.readZigZagVarint() {
-            case let .ok(v) => #expect(v == expected)
-            case .err(_) => #expect(false)
-        }
+        let v = #require(r.readZigZagVarint())
+        #expect(v == expected)
     }
     #expect(r.isAtEnd())
 }

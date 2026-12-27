@@ -150,10 +150,8 @@ func memoryNetworkDialAcceptAndRefuse() {
     match dialer.dial("db:5432") {
         case let .ok(conn) => {
             #expect(conn.writeText("ping\n").isOk)
-            match listener.accept() {
-                case let .ok(srv) => #expect(srv.readLine() == .ok("ping"))
-                case .err(_) => #expect(false)
-            }
+            let srv = #require(listener.accept())
+            #expect(srv.readLine() == .ok("ping"))
         }
         case .err(_) => #expect(false)
     }
@@ -367,10 +365,7 @@ func wireWaitsForTheRestOfAMessageWithoutTakingWhatArrived() {
 @Test
 func wireListenerNamesAnEndpointThatAcceptsConnections() {
     for (bound, start) in [("127.0.0.1:0", "127.0.0.1:"), ("[::1]:0", "[::1]:"), ("0.0.0.0:0", "127.0.0.1:"), ("[::]:0", "[::1]:")] {
-        guard case let .ok(listener) = WireListener.bindTcp(bound) else {
-            #expect(false)
-            continue
-        }
+        let listener = #require(WireListener.bindTcp(bound))
         let connected: Result<Void, IOError> = listener.use { listener in
             #expect(listener.endpoint().hasPrefix(start))
             let client = io.Socket.connect(listener.endpoint())?

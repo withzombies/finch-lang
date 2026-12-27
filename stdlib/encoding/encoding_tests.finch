@@ -14,14 +14,10 @@ func hexEncodeLowerUpperAndEmpty() {
 
 @Test
 func hexDecodeMixedCaseAndRfc4648Vectors() {
-    match decodeHex("") {
-        case let .ok(b) => #expect(b.isEmpty)
-        case .err(_) => #expect(false)
-    }
-    match decodeHex("666F6f626172") {
-        case let .ok(b) => #expect(b == "foobar".utf8.toArray())
-        case .err(_) => #expect(false)
-    }
+    let b = #require(decodeHex(""))
+    #expect(b.isEmpty)
+    let b = #require(decodeHex("666F6f626172"))
+    #expect(b == "foobar".utf8.toArray())
     #expect(encodeHexUpper("foobar".utf8.toArray()) == "666F6F626172")
 }
 
@@ -61,10 +57,8 @@ func base64Rfc4648Section10TestVectors() {
         ("Zm9vYmFy", "foobar"),
     ]
     for p in pairs {
-        match decodeBase64(p.0) {
-            case let .ok(decoded) => #expect(decoded == p.1.utf8.toArray())
-            case .err(_) => #expect(false)
-        }
+        let decoded = #require(decodeBase64(p.0))
+        #expect(decoded == p.1.utf8.toArray())
     }
 }
 
@@ -75,10 +69,8 @@ func base64UrlSafeAlphabetDistinctFromStandard() {
     #expect(encodeBase64(raw) == "+/+/")
     #expect(encodeBase64Url(raw) == "-_-_")
 
-    match decodeBase64Url("-_-_") {
-        case let .ok(b) => #expect(b == raw)
-        case .err(_) => #expect(false)
-    }
+    let b = #require(decodeBase64Url("-_-_"))
+    #expect(b == raw)
 
     // Standard alphabet chars '+'/'/' must be rejected by URL-safe decoder
     let rejectsPlus = match decodeBase64Url("+/+/") {
@@ -102,14 +94,10 @@ func base64NoPadAndUrlNoPadRoundtrip() {
     #expect(encodeBase64NoPad("foo".utf8.toArray()) == "Zm9v")
     #expect(encodeBase64UrlNoPad([0xFB, 0xFF]) == "-_8")
 
-    match decodeBase64NoPad("Zg") {
-        case let .ok(b) => #expect(b == "f".utf8.toArray())
-        case .err(_) => #expect(false)
-    }
-    match decodeBase64UrlNoPad("-_8") {
-        case let .ok(b) => #expect(b == [0xFB, 0xFF])
-        case .err(_) => #expect(false)
-    }
+    let b = #require(decodeBase64NoPad("Zg"))
+    #expect(b == "f".utf8.toArray())
+    let b = #require(decodeBase64UrlNoPad("-_8"))
+    #expect(b == [0xFB, 0xFF])
 }
 
 @Test
@@ -197,10 +185,8 @@ func base32Rfc4648Section10TestVectors() {
         ("MZXW6YTBOI======", "foobar"),
     ]
     for v in vectors {
-        match decodeBase32(v.0) {
-            case let .ok(b) => #expect(b == v.1.utf8.toArray())
-            case .err(_) => #expect(false)
-        }
+        let b = #require(decodeBase32(v.0))
+        #expect(b == v.1.utf8.toArray())
     }
 }
 
@@ -215,10 +201,8 @@ func base32HexRfc4648Section10TestVectors() {
     #expect(encodeBase32Hex("fooba".utf8.toArray()) == "CPNMUOJ1")
     #expect(encodeBase32Hex("foobar".utf8.toArray()) == "CPNMUOJ1E8======")
 
-    match decodeBase32Hex("CPNMUOJ1E8======") {
-        case let .ok(b) => #expect(b == "foobar".utf8.toArray())
-        case .err(_) => #expect(false)
-    }
+    let b = #require(decodeBase32Hex("CPNMUOJ1E8======"))
+    #expect(b == "foobar".utf8.toArray())
 }
 
 @Test
@@ -254,23 +238,15 @@ func crockfordBase32EncodingAndAliasDecoding() {
     #expect(encoded == "000G40R4")
 
     // Crockford aliases: O/o -> 0, I/i/L/l -> 1, hyphens ignored, case-insensitive!
-    match decodeCrockford32("O0o-g4-or4") {
-        case let .ok(b) => #expect(b == raw)
-        case .err(_) => #expect(false)
-    }
+    let b = #require(decodeCrockford32("O0o-g4-or4"))
+    #expect(b == raw)
 
     // Test 1/I/L alias equivalence: "11111111" == "IilL-1iLl"
     let onesA = decodeCrockford32("11111111")
     let onesB = decodeCrockford32("IilL-1iLl")
-    match onesA {
-        case let .ok(a) => {
-            match onesB {
-                case let .ok(b) => #expect(a == b)
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let a = #require(onesA)
+    let b = #require(onesB)
+    #expect(a == b)
 
     // 'U' is forbidden in Crockford Base32!
     let rejectsU = match decodeCrockford32("000U0000") {
@@ -292,9 +268,7 @@ func crockfordBase32RoundtripsArbitraryLengths() {
     ]
     for s in samples {
         let enc = encodeCrockford32(s)
-        match decodeCrockford32(enc) {
-            case let .ok(dec) => #expect(dec == s)
-            case .err(_) => #expect(false)
-        }
+        let dec = #require(decodeCrockford32(enc))
+        #expect(dec == s)
     }
 }

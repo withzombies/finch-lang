@@ -77,17 +77,11 @@ func jsonWriterSeparatesFieldsAfterNestedRecords() {
 @Test
 func codecsCustomEncoderRedactsPrivateSecrets() {
     let acct = CodecSecretAccount(name: "Ada", secretToken: "super-secret-xyz")
-    match json.encode(acct) {
-        case let .ok(raw) => {
-            #expect(raw == "{\"name\":\"Ada\"}")
-            #expect(!raw.contains("super-secret-xyz"))
-        }
-        case .err(_) => #expect(false)
-    }
-    match encodeWithJsonWriter(acct) {
-        case let .ok(raw) => #expect(raw == "{\"name\":\"Ada\"}")
-        case .err(_) => #expect(false)
-    }
+    let raw = #require(json.encode(acct))
+    #expect(raw == "{\"name\":\"Ada\"}")
+    #expect(!raw.contains("super-secret-xyz"))
+    let raw = #require(encodeWithJsonWriter(acct))
+    #expect(raw == "{\"name\":\"Ada\"}")
 }
 
 @Test

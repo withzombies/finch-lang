@@ -51,15 +51,9 @@ func asn1MinimalDerIntegerEncodingAndRoundTrip() {
     let cases = [0, 1, 127, 128, 255, 256, 32767, 32768, -1, -128, -129, -32768, -32769, intMax, intMin]
     for n in cases {
         let val = Asn1Value.fromInt(n)
-        match encodeDer(val) {
-            case let .ok(der) => {
-                match parseDer(der) {
-                    case let .ok(back) => #expect(back.toInt() == .ok(n))
-                    case .err(_) => #expect(false)
-                }
-            }
-            case .err(_) => #expect(false)
-        }
+        let der = #require(encodeDer(val))
+        let back = #require(parseDer(der))
+        #expect(back.toInt() == .ok(n))
     }
 }
 
@@ -68,18 +62,14 @@ func asn1DerRejectsNonMinimalIntegerWhileBerAccepts() {
     // 0x02 0x02 0x00 0x01 -> redundant leading 0x00 for positive 1
     let nonMinPos: [UInt8] = [UInt8(2), UInt8(2), UInt8(0), UInt8(1)]
     #expect(parseDer(nonMinPos) == .err(.nonMinimalInteger))
-    match parseBer(nonMinPos) {
-        case let .ok(v) => #expect(v.toInt() == .ok(1))
-        case .err(_) => #expect(false)
-    }
+    let v = #require(parseBer(nonMinPos))
+    #expect(v.toInt() == .ok(1))
 
     // 0x02 0x02 0xFF 0x80 -> redundant leading 0xFF for -128
     let nonMinNeg: [UInt8] = [UInt8(2), UInt8(2), UInt8(255), UInt8(128)]
     #expect(parseDer(nonMinNeg) == .err(.nonMinimalInteger))
-    match parseBer(nonMinNeg) {
-        case let .ok(v) => #expect(v.toInt() == .ok(-128))
-        case .err(_) => #expect(false)
-    }
+    let v = #require(parseBer(nonMinNeg))
+    #expect(v.toInt() == .ok(-128))
 }
 
 @Test
@@ -107,17 +97,11 @@ func asn1OidParseDisplayAndDerRoundTrips() {
     #expect(p256 == .ok(ObjectIdentifier.ecP256()))
 
     // Large arc under joint-iso-itu-t (2.999.3) where second arc >= 40!
-    match ObjectIdentifier.parse("2.999.3") {
-        case let .ok(o) => {
-            #expect(o.toString() == "2.999.3")
-            #expect(o.description() == "2.999.3")
-            match encodeDer(.oid(o)) {
-                case let .ok(der) => #expect(parseDer(der) == .ok(.oid(o)))
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let o = #require(ObjectIdentifier.parse("2.999.3"))
+    #expect(o.toString() == "2.999.3")
+    #expect(o.description() == "2.999.3")
+    let der = #require(encodeDer(.oid(o)))
+    #expect(parseDer(der) == .ok(.oid(o)))
 
     // Exact RFC 8410 Ed25519 OID DER bytes: 06 03 2B 65 70
     let edDer = encodeDer(.oid(ObjectIdentifier.ed25519()))
@@ -162,33 +146,25 @@ func asn1X509Ed25519SubjectPublicKeyInfoRoundTrip() {
         .sequence([.oid(ObjectIdentifier.ed25519())]),
         .bitString(0, pubKey),
     ])
-    match encodeDer(spki) {
-        case let .ok(der) => {
-            // Total Ed25519 SPKI DER length is always 44 bytes (0x30 0x2A ...).
-            #require(der.count == 44)
-            #expect(der[0] == UInt8(48))
-            #expect(der[1] == UInt8(42))
-            #expect(parseDer(der) == .ok(spki))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(spki))
+    // Total Ed25519 SPKI DER length is always 44 bytes (0x30 0x2A ...).
+    #require(der.count == 44)
+    #expect(der[0] == UInt8(48))
+    #expect(der[1] == UInt8(42))
+    #expect(parseDer(der) == .ok(spki))
 }
 
 @Test
 func asn1BitStringValidationAndStrictPaddingBits() {
     // Valid 3-bit BIT STRING: 0b1010_0000 with 5 unused bits
     let valid: Asn1Value = .bitString(5, [UInt8(160)])
-    match encodeDer(valid) {
-        case let .ok(der) => #expect(parseDer(der) == .ok(valid))
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(valid))
+    #expect(parseDer(der) == .ok(valid))
 
     // Empty BIT STRING with 0 unused bits is valid
     let emptyBits: Asn1Value = .bitString(0, [])
-    match encodeDer(emptyBits) {
-        case let .ok(der) => #expect(parseDer(der) == .ok(emptyBits))
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(emptyBits))
+    #expect(parseDer(der) == .ok(emptyBits))
 
     // Unused bits > 7 rejected
     #expect(parseDer([UInt8(3), UInt8(2), UInt8(8), UInt8(0)]) == .err(.invalidBitStringUnusedBits(8)))
@@ -209,10 +185,8 @@ func asn1NullOctetStringAndStringTypesRoundTrip() {
         .utcTime("261217153000Z"),
         .generalizedTime("20261217153000Z"),
     ])
-    match encodeDer(seq) {
-        case let .ok(der) => #expect(parseDer(der) == .ok(seq))
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(seq))
+    #expect(parseDer(der) == .ok(seq))
 }
 
 @Test
@@ -234,19 +208,15 @@ func asn1DerSetCanonicalLexicographicalSorting() {
         Asn1Value.fromInt(5),
         .boolean(true),
     ])
-    match encodeDer(unsorted) {
-        case let .ok(der) => {
-            match parseDer(der) {
-                case let .ok(.set(items)) => {
-                    #require(items.count == 3)
-                    #expect(items[0] == .boolean(true))
-                    #expect(items[1] == Asn1Value.fromInt(5))
-                    #expect(items[2] == .utf8String("z"))
-                }
-                case _ => #expect(false)
-            }
+    let der = #require(encodeDer(unsorted))
+    match parseDer(der) {
+        case let .ok(.set(items)) => {
+            #require(items.count == 3)
+            #expect(items[0] == .boolean(true))
+            #expect(items[1] == Asn1Value.fromInt(5))
+            #expect(items[2] == .utf8String("z"))
         }
-        case .err(_) => #expect(false)
+        case _ => #expect(false)
     }
 }
 
@@ -256,19 +226,11 @@ func asn1ExplicitContextTagX509VersionRoundTrip() {
     let v3 = Asn1Value.explicit(0, Asn1Value.fromInt(2))
     let expected: [UInt8] = [UInt8(160), UInt8(3), UInt8(2), UInt8(1), UInt8(2)]
     #expect(encodeDer(v3) == .ok(expected))
-    match parseDer(expected) {
-        case let .ok(parsed) => {
-            #expect(parsed == v3)
-            match parsed.unwrapExplicit() {
-                case let .some(pair) => {
-                    #expect(pair.0 == 0)
-                    #expect(pair.1.toInt() == .ok(2))
-                }
-                case .none => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let parsed = #require(parseDer(expected))
+    #expect(parsed == v3)
+    let pair = #require(parsed.unwrapExplicit())
+    #expect(pair.0 == 0)
+    #expect(pair.1.toInt() == .ok(2))
 }
 
 @Test
@@ -276,22 +238,16 @@ func asn1HighTagNumberBase128RoundTrip() {
     // Application primitive tag 200: 0x5F 0x81 0x48
     let highTag = Asn1Tag(tagClass: .application, constructed: false, number: 200)
     let raw: Asn1Value = .rawTlv(highTag, [UInt8(10), UInt8(20)])
-    match encodeDer(raw) {
-        case let .ok(der) => {
-            #expect(der[0] == UInt8(95))
-            #expect(der[1] == UInt8(129))
-            #expect(der[2] == UInt8(72))
-            #expect(parseDer(der) == .ok(raw))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(raw))
+    #expect(der[0] == UInt8(95))
+    #expect(der[1] == UInt8(129))
+    #expect(der[2] == UInt8(72))
+    #expect(parseDer(der) == .ok(raw))
 
     // Context-specific constructed high tag 45
     let ctxHigh = Asn1Value.explicit(45, .utf8String("ext"))
-    match encodeDer(ctxHigh) {
-        case let .ok(der) => #expect(parseDer(der) == .ok(ctxHigh))
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(ctxHigh))
+    #expect(parseDer(der) == .ok(ctxHigh))
 }
 
 @Test
@@ -304,16 +260,12 @@ func asn1LongDefiniteLengthRoundTrip() {
         i += 1
     }
     let val: Asn1Value = .octetString(payload)
-    match encodeDer(val) {
-        case let .ok(der) => {
-            #require(der.count == 203)
-            #expect(der[0] == UInt8(4))
-            #expect(der[1] == UInt8(129))
-            #expect(der[2] == UInt8(200))
-            #expect(parseDer(der) == .ok(val))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(val))
+    #require(der.count == 203)
+    #expect(der[0] == UInt8(4))
+    #expect(der[1] == UInt8(129))
+    #expect(der[2] == UInt8(200))
+    #expect(parseDer(der) == .ok(val))
 }
 
 @Test
@@ -359,17 +311,13 @@ func asn1SynthesizedCertMetaEncodeDecodeDerRoundTrip() {
         dnsName: .some("api.finch.dev"),
         subject: SubjectInfo(commonName: "Finch Root CA", org: "Finch Foundation")
     )
-    match encodeRecordDer(cert) {
-        case let .ok(der) => {
-            // Must be valid canonical DER starting with SEQUENCE tag 0x30.
-            #require(!der.isEmpty)
-            #expect(der[0] == UInt8(48))
-            #expect(parseDer(der).isOk)
-            let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .ok(cert))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeRecordDer(cert))
+    // Must be valid canonical DER starting with SEQUENCE tag 0x30.
+    #require(!der.isEmpty)
+    #expect(der[0] == UInt8(48))
+    #expect(parseDer(der).isOk)
+    let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)
+    #expect(decoded == .ok(cert))
 }
 
 @Test
@@ -381,13 +329,9 @@ func asn1SynthesizedCertMetaOptionalNilAndDefaults() {
         dnsName: nil,
         subject: SubjectInfo(commonName: "leaf.local", org: "Dev")
     )
-    match encodeRecordDer(cert) {
-        case let .ok(der) => {
-            let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .ok(cert))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeRecordDer(cert))
+    let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)
+    #expect(decoded == .ok(cert))
 
     // Build a minimal DER record omitting fields with defaults (`version`, `isCa`, `dnsName`).
     let minimalAst: Asn1Value = .sequence([
@@ -400,13 +344,9 @@ func asn1SynthesizedCertMetaOptionalNilAndDefaults() {
             ]),
         ]),
     ])
-    match encodeDer(minimalAst) {
-        case let .ok(der) => {
-            let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .ok(cert))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(minimalAst))
+    let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)
+    #expect(decoded == .ok(cert))
 }
 
 @Test
@@ -416,13 +356,9 @@ func asn1RecordCodecRejectsUnknownKey() {
         .sequence([.utf8String("org"), .utf8String("Acme")]),
         .sequence([.utf8String("unexpected"), Asn1Value.fromInt(9)]),
     ])
-    match encodeDer(extraAst) {
-        case let .ok(der) => {
-            let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .err(.unknownKey("unexpected")))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(extraAst))
+    let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
+    #expect(decoded == .err(.unknownKey("unexpected")))
 }
 
 @Test
@@ -432,24 +368,16 @@ func asn1RecordCodecRejectsDuplicateKeyAndMissingKey() {
         .sequence([.utf8String("commonName"), .utf8String("b")]),
         .sequence([.utf8String("org"), .utf8String("Acme")]),
     ])
-    match encodeDer(dupAst) {
-        case let .ok(der) => {
-            let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .err(.duplicateKey("commonName")))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(dupAst))
+    let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
+    #expect(decoded == .err(.duplicateKey("commonName")))
 
     let missingAst: Asn1Value = .sequence([
         .sequence([.utf8String("commonName"), .utf8String("only-cn")]),
     ])
-    match encodeDer(missingAst) {
-        case let .ok(der) => {
-            let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .err(.missingKey("org")))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(missingAst))
+    let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
+    #expect(decoded == .err(.missingKey("org")))
 }
 
 @Test
@@ -458,13 +386,9 @@ func asn1RecordCodecRejectsWrongFieldType() {
         .sequence([.utf8String("commonName"), Asn1Value.fromInt(123)]),
         .sequence([.utf8String("org"), .utf8String("Acme")]),
     ])
-    match encodeDer(badTypeAst) {
-        case let .ok(der) => {
-            let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .err(.invalidValue("String")))
-        }
-        case .err(_) => #expect(false)
-    }
+    let der = #require(encodeDer(badTypeAst))
+    let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
+    #expect(decoded == .err(.invalidValue("String")))
 }
 
 @Test

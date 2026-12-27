@@ -146,26 +146,18 @@ func bignumDecimalRoundingModesHalfEvenBankersAndDirected() {
 func bignumDecimalDivisionAndPrecision() {
     let one = BigDecimal.one()
     let three = BigDecimal.fromInt(3)
-    match one.div(by: three, scale: 10, rounding: .halfEven) {
-        case let .ok(q) => #expect(q.toString() == "0.3333333333")
-        case .err(_) => #expect(false)
-    }
+    let q = #require(one.div(by: three, scale: 10, rounding: .halfEven))
+    #expect(q.toString() == "0.3333333333")
 
     let two = BigDecimal.fromInt(2)
-    match two.div(by: three, scale: 6, rounding: .halfEven) {
-        case let .ok(q) => #expect(q.toString() == "0.666667")
-        case .err(_) => #expect(false)
-    }
+    let q = #require(two.div(by: three, scale: 6, rounding: .halfEven))
+    #expect(q.toString() == "0.666667")
 
     // Exact midpoint tie in division with banker's rounding: 5/2 = 2.5 -> 2, 7/2 = 3.5 -> 4
-    match BigDecimal.fromInt(5).div(by: two, scale: 0, rounding: .halfEven) {
-        case let .ok(q) => #expect(q.toString() == "2")
-        case .err(_) => #expect(false)
-    }
-    match BigDecimal.fromInt(7).div(by: two, scale: 0, rounding: .halfEven) {
-        case let .ok(q) => #expect(q.toString() == "4")
-        case .err(_) => #expect(false)
-    }
+    let q = #require(BigDecimal.fromInt(5).div(by: two, scale: 0, rounding: .halfEven))
+    #expect(q.toString() == "2")
+    let q = #require(BigDecimal.fromInt(7).div(by: two, scale: 0, rounding: .halfEven))
+    #expect(q.toString() == "4")
     #expect(one.div(by: BigDecimal.zero(), scale: 2, rounding: .halfEven) == .err(.divisionByZero))
 }
 

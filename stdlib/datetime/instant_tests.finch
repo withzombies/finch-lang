@@ -12,10 +12,8 @@ func instantPreEpochNormalizationAndEpochMillisRoundtrip() {
     #expect(negHalf.toEpochMillis() == .ok(-1500))
     #expect(negHalf.toRfc3339() == "1969-12-31T23:59:58.5Z")
 
-    match Instant.fromEpochNanos(seconds: -1, nanos: -500_000_000) {
-        case let .ok(inst) => #expect(inst == negHalf)
-        case .err(_) => #expect(false)
-    }
+    let inst = #require(Instant.fromEpochNanos(seconds: -1, nanos: -500_000_000))
+    #expect(inst == negHalf)
 
     let neg1Ms = Instant.fromEpochMillis(-1)
     #expect(neg1Ms.epochSeconds == -1 && neg1Ms.nanosecond == 999_000_000)
@@ -63,14 +61,10 @@ func instantCalendarProjectionPreservesTheActualInstant() {
     #expect(Instant.fromEpochSeconds(Int.max).checkedInZone(east).isErr)
     #expect(Instant.fromEpochSeconds(Int.min).checkedInZone(west).isErr)
     // A UTC instant outside the calendar can still have a valid local date.
-    match future.checkedInZone(west) {
-        case let .ok(zoned) => {
-            #expect(zoned.instant == future)
-            #expect(zoned.toRfc3339() == "9999-12-31T23:00:00-01:00")
-            #expect(Zoned.parseRfc9557(zoned.toRfc9557()) == .ok(zoned))
-        }
-        case .err(_) => #expect(false)
-    }
+    let zoned = #require(future.checkedInZone(west))
+    #expect(zoned.instant == future)
+    #expect(zoned.toRfc3339() == "9999-12-31T23:00:00-01:00")
+    #expect(Zoned.parseRfc9557(zoned.toRfc9557()) == .ok(zoned))
 }
 
 @Test
@@ -96,10 +90,8 @@ func instantCodecChecksCalendarBoundsInsideEvents() {
 func zonedCodecRequiresAPortableZoneAndOffset() {
     let epoch = Instant.unixEpoch()
     let data = buildSyntheticTzifV1(offsetSeconds: 3600, abbr: "TEST")
-    match TimeZone.fromTzifBytes(data, name: "Synthetic/Local") {
-        case let .ok(zone) => #expect(json.encode(epoch.inZone(zone)).isErr)
-        case .err(_) => #expect(false)
-    }
+    let zone = #require(TimeZone.fromTzifBytes(data, name: "Synthetic/Local"))
+    #expect(json.encode(epoch.inZone(zone)).isErr)
     let wide = UtcOffset.fromSeconds(90_000).unwrapOr(UtcOffset.utc())
     #expect(json.encode(epoch.inZone(TimeZone.fixed(wide))).isErr)
     let invalid = buildSyntheticTzifV1(offsetSeconds: 100_000, abbr: "BAD")
@@ -110,41 +102,25 @@ func zonedCodecRequiresAPortableZoneAndOffset() {
 func instantDurationArithmeticAndComparison() {
     let t0 = Instant.fromEpochSeconds(1_700_000_000)
     let dur = Duration.milliseconds(2500)
-    match t0.checkedAddDuration(dur) {
-        case let .ok(t1) => {
-            #expect(t1.epochSeconds == 1_700_000_002)
-            #expect(t1.nanosecond == 500_000_000)
-            #expect(t1.durationSince(t0) == .ok(dur))
-            #expect(t0.durationSince(t1).isErr)
-            #expect(t0.compare(to: t1) == .less)
-            #expect(t1.compare(to: t0) == .greater)
-            #expect(t1.checkedSubDuration(dur) == .ok(t0))
-        }
-        case .err(_) => #expect(false)
-    }
+    let t1 = #require(t0.checkedAddDuration(dur))
+    #expect(t1.epochSeconds == 1_700_000_002)
+    #expect(t1.nanosecond == 500_000_000)
+    #expect(t1.durationSince(t0) == .ok(dur))
+    #expect(t0.durationSince(t1).isErr)
+    #expect(t0.compare(to: t1) == .less)
+    #expect(t1.compare(to: t0) == .greater)
+    #expect(t1.checkedSubDuration(dur) == .ok(t0))
 }
 
 @Test
 func instantRfc3339ParseAndFormatRoundtrip() {
-    match Instant.parseRfc3339("2026-12-17T15:30:00Z") {
-        case let .ok(inst) => {
-            #expect(inst.toRfc3339() == "2026-12-17T15:30:00Z")
-            #expect(inst.description() == "2026-12-17T15:30:00Z")
-        }
-        case .err(_) => #expect(false)
-    }
-    match Instant.parseRfc3339("2026-12-17T10:30:00.123456789-05:00") {
-        case let .ok(inst) => {
-            #expect(inst.toRfc3339() == "2026-12-17T15:30:00.123456789Z")
-        }
-        case .err(_) => #expect(false)
-    }
-    match Instant.parseRfc3339("2026-12-17T21:00:00.500+05:30") {
-        case let .ok(inst) => {
-            #expect(inst.toRfc3339() == "2026-12-17T15:30:00.5Z")
-        }
-        case .err(_) => #expect(false)
-    }
+    let inst = #require(Instant.parseRfc3339("2026-12-17T15:30:00Z"))
+    #expect(inst.toRfc3339() == "2026-12-17T15:30:00Z")
+    #expect(inst.description() == "2026-12-17T15:30:00Z")
+    let inst = #require(Instant.parseRfc3339("2026-12-17T10:30:00.123456789-05:00"))
+    #expect(inst.toRfc3339() == "2026-12-17T15:30:00.123456789Z")
+    let inst = #require(Instant.parseRfc3339("2026-12-17T21:00:00.500+05:30"))
+    #expect(inst.toRfc3339() == "2026-12-17T15:30:00.5Z")
     // Rejects missing offset (prevents confusing zoneless CivilDateTime with Instant!)
     #expect(Instant.parseRfc3339("2026-12-17T15:30:00").isErr)
     #expect(Instant.parseRfc3339("2026-02-30T15:30:00Z").isErr)
@@ -166,13 +142,9 @@ func utcOffsetParseFormatAndMixedSignRejection() {
     #expect(UtcOffset.parse("-05:00") == UtcOffset.fromHoursMinutes(hours: -5, minutes: 0))
     #expect(UtcOffset.parse("-05:30") == UtcOffset.fromHoursMinutes(hours: -5, minutes: -30))
 
-    match UtcOffset.parse("+05:30") {
-        case let .ok(off) => {
-            #expect(off.totalSeconds == 19800)
-            #expect(off.formatIso() == "+05:30")
-        }
-        case .err(_) => #expect(false)
-    }
+    let off = #require(UtcOffset.parse("+05:30"))
+    #expect(off.totalSeconds == 19800)
+    #expect(off.formatIso() == "+05:30")
     // Reject mixed sign (-5, +30)
     #expect(UtcOffset.fromHoursMinutes(hours: -5, minutes: 30).isErr)
     #expect(UtcOffset.parse("+25:00").isErr)
@@ -180,28 +152,16 @@ func utcOffsetParseFormatAndMixedSignRejection() {
 
 @Test
 func fixedClockDeterministicDependencyInjection() {
-    match TimeZone.iana("America/New_York") {
-        case let .ok(ny) => {
-            match Instant.parseRfc3339("2026-12-17T15:16:47Z") {
-                case let .ok(inst) => {
-                    let clock = FixedClock.at(inst, in: ny)
-                    #expect(formatAuditStamp(using: clock, in: ny) == "2026-12-17T10:16:47-05:00[America/New_York]")
-                    #expect(clock.nowZoned().toRfc9557() == "2026-12-17T10:16:47-05:00[America/New_York]")
+    let ny = #require(TimeZone.iana("America/New_York"))
+    let inst = #require(Instant.parseRfc3339("2026-12-17T15:16:47Z"))
+    let clock = FixedClock.at(inst, in: ny)
+    #expect(formatAuditStamp(using: clock, in: ny) == "2026-12-17T10:16:47-05:00[America/New_York]")
+    #expect(clock.nowZoned().toRfc9557() == "2026-12-17T10:16:47-05:00[America/New_York]")
 
-                    match clock.advancing(Duration.minutes(15)) {
-                        case let .ok(nextClock) => {
-                            #expect(
-                                formatAuditStamp(using: nextClock, in: ny) == "2026-12-17T10:31:47-05:00[America/New_York]"
-                            )
-                        }
-                        case .err(_) => #expect(false)
-                    }
-                }
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let nextClock = #require(clock.advancing(Duration.minutes(15)))
+    #expect(
+        formatAuditStamp(using: nextClock, in: ny) == "2026-12-17T10:31:47-05:00[America/New_York]"
+    )
 }
 
 @Test
@@ -232,34 +192,22 @@ func aManualClockShowsTheSameTimeToAllWhoHoldIt() {
 func jsonEncodeDecodeRoundtripForAllCoreTypes() {
     match Instant.parseRfc3339("2026-12-17T15:30:00.25Z") {
         case let .ok(inst) => {
-            match CivilDate.of(year: 2026, month: 12, day: 17) {
-                case let .ok(d) => {
-                    match CivilTime.of(hour: 9, minute: 15, second: 0, nanosecond: 500_000_000) {
-                        case let .ok(t) => {
-                            let env = EventEnvelope(
-                                id: "evt-42",
-                                occurredAt: inst,
-                                billingDate: d,
-                                reminderAt: t,
-                                scheduledLocal: d.atTime(t)
-                            )
-                            match json.encode(env) {
-                                case let .ok(raw) => {
-                                    #expect(raw.contains("\"2026-12-17T15:30:00.25Z\""))
-                                    #expect(raw.contains("\"2026-12-17\""))
-                                    #expect(raw.contains("\"09:15:00.5\""))
-                                    #expect(raw.contains("\"2026-12-17T09:15:00.5\""))
-                                    let decoded: Result<EventEnvelope, JsonError> = json.decode(raw)
-                                    #expect(decoded == .ok(env))
-                                }
-                                case .err(_) => #expect(false)
-                            }
-                        }
-                        case .err(_) => #expect(false)
-                    }
-                }
-                case .err(_) => #expect(false)
-            }
+            let d = #require(CivilDate.of(year: 2026, month: 12, day: 17))
+            let t = #require(CivilTime.of(hour: 9, minute: 15, second: 0, nanosecond: 500_000_000))
+            let env = EventEnvelope(
+                id: "evt-42",
+                occurredAt: inst,
+                billingDate: d,
+                reminderAt: t,
+                scheduledLocal: d.atTime(t)
+            )
+            let raw = #require(json.encode(env))
+            #expect(raw.contains("\"2026-12-17T15:30:00.25Z\""))
+            #expect(raw.contains("\"2026-12-17\""))
+            #expect(raw.contains("\"09:15:00.5\""))
+            #expect(raw.contains("\"2026-12-17T09:15:00.5\""))
+            let decoded: Result<EventEnvelope, JsonError> = json.decode(raw)
+            #expect(decoded == .ok(env))
         }
         case .err(_) => #expect(false)
     }
@@ -273,19 +221,11 @@ func jsonEncodeDecodeRoundtripForAllCoreTypes() {
 
 @Test
 func zonedJsonEncodeDecodeRoundtrip() {
-    match Zoned.parseRfc9557("2026-12-17T10:16:47-05:00[America/New_York]") {
-        case let .ok(z) => {
-            match json.encode(z) {
-                case let .ok(raw) => {
-                    #expect(raw == "\"2026-12-17T10:16:47-05:00[America/New_York]\"")
-                    let back: Result<Zoned, JsonError> = json.decode(raw)
-                    #expect(back == .ok(z))
-                }
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let z = #require(Zoned.parseRfc9557("2026-12-17T10:16:47-05:00[America/New_York]"))
+    let raw = #require(json.encode(z))
+    #expect(raw == "\"2026-12-17T10:16:47-05:00[America/New_York]\"")
+    let back: Result<Zoned, JsonError> = json.decode(raw)
+    #expect(back == .ok(z))
 }
 
 @Test
@@ -402,17 +342,11 @@ func dateTimeErrorDisplayMessagesAreDescriptive() {
 func calendarArithmeticBeforeEpochAndJanuary() {
     #expect(Instant.fromEpochSeconds(-1).toRfc3339() == "1969-12-31T23:59:59Z")
     #expect(Instant.fromEpochSeconds(1).toRfc3339() == "1970-01-01T00:00:01Z")
-    match Instant.fromEpochNanos(seconds: 0, nanos: -1) {
-        case let .ok(t) => #expect(t.epochSeconds == -1 && t.nanosecond == 999_999_999)
-        case .err(_) => #expect(false)
-    }
-    match CivilDate.of(year: 0, month: 1, day: 1) {
-        case let .ok(january) => {
-            #expect(january.addingMonths(-1) == CivilDate.of(year: -1, month: 12, day: 1))
-            #expect(january.addingMonths(1) == CivilDate.of(year: 0, month: 2, day: 1))
-        }
-        case .err(_) => #expect(false)
-    }
+    let t = #require(Instant.fromEpochNanos(seconds: 0, nanos: -1))
+    #expect(t.epochSeconds == -1 && t.nanosecond == 999_999_999)
+    let january = #require(CivilDate.of(year: 0, month: 1, day: 1))
+    #expect(january.addingMonths(-1) == CivilDate.of(year: -1, month: 12, day: 1))
+    #expect(january.addingMonths(1) == CivilDate.of(year: 0, month: 2, day: 1))
 }
 
 @Test

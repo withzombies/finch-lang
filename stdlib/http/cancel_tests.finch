@@ -90,10 +90,7 @@ impl HttpHandler for Echo {
 
 @Test
 func manyWaitingRequestsReceiveTheirOwnReplies() {
-    guard let listener = silentServer().ok() else {
-        #expect(false)
-        return
-    }
+    let listener = #require(silentServer().ok())
     let address = f"http://127.0.0.1:{listener.localPort()}/"
     var sizes: [Int] = []
     for n in 0..<64 { sizes = sizes.appending(n * 16_411) }
@@ -142,10 +139,7 @@ func aRequestThatCannotBeInterruptedFinishesAfterTheTimeLimit() {
 }
 
 func comparesUntilTheTimeLimit(_ send: ((Request) -> Bool) & Send) {
-    guard let listener = silentServer().ok() else {
-        #expect(false)
-        return
-    }
+    let listener = #require(silentServer().ok())
     let answers = Answers(address: f"http://127.0.0.1:{listener.localPort()}/", send: send, good: Atomic(0), bad: Atomic(0))
     let stop = tasks.Cancellation()
     withScope { scope in

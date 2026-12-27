@@ -4,10 +4,7 @@ import tls
 
 @Test
 func redisPoolRequiresAVerifiedServer() {
-    guard let id = tls.SelfSignedIdentity.generate(["cache.example"]).ok() else {
-        #expect(false)
-        return
-    }
+    let id = #require(tls.SelfSignedIdentity.generate(["cache.example"]).ok())
     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
     let net = connections.MemoryNetwork.create()
     let address = "cache.example:6380"

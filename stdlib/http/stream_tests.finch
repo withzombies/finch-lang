@@ -390,10 +390,7 @@ impl HttpHandler for Reporting {
 @Test
 func wrappersSeeTheEndOfAReply() {
     let (ends, go) = (Ends(), tasks.Cancellation())
-    guard let router = streamRouter(ends, go).ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(streamRouter(ends, go).ok())
     let gate = Gate(permits: Semaphore(1))
     let settled = { () -> Bool in
         for _ in 0..<200 {
@@ -447,10 +444,7 @@ func httpBodyStart(_ raw: [UInt8]) -> Int {
 
 @Test
 func aRefusalCanComeInPiecesToo() {
-    guard let router = intakeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(intakeRouter().ok())
     let passed = withSite(Limits(), StreamedRefusals(inner: router)) { site in
         let got = site.fetch(post("/notes", "Content-Length: 6", "123456"))?
         #expect(status(got.text) == "413" && got.complete() && got.text.hasSuffix("\r\n\r\n3\r\nown\r\n0\r\n\r\n"))
@@ -478,9 +472,6 @@ impl HttpHandler for StreamedRefusals {
 
 @Test
 func aStreamNeedsAConnection() {
-    guard let router = streamRouter(Ends(), tasks.Cancellation()).ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(streamRouter(Ends(), tasks.Cancellation()).ok())
     #expect(router.handle(Request.get("/count")).status == 501 && router.handle(Request.get("/quick")).status == 200)
 }

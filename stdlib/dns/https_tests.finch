@@ -20,10 +20,7 @@ func dnsOverHttpsUsesBinaryPostAndChecksTheQuestion() {
     let mock = http.MockHttpTransport.create()
     let endpoint = "https://dns.example/dns-query"
     mock.on(.post, "/dns-query", respond: http.Response.bytes(200, birdAnswer(), contentType: "Application/DNS-Message"))
-    guard case let .ok(client) = DnsClient.https(endpoint, using: mock) else {
-        #expect(false)
-        return
-    }
+    let client = #require(DnsClient.https(endpoint, using: mock))
     let answer = client.query("birds.test.", type: .a, timeout: time.Duration.seconds(2))
     guard case let .ok(reply) = answer, reply.records.count == 1 else {
         #expect(false)
@@ -49,10 +46,7 @@ func dnsOverHttpsUsesBinaryPostAndChecksTheQuestion() {
 @Test
 func dnsOverHttpsKeepsHttpAndDnsFailuresSeparate() {
     let mock = http.MockHttpTransport.create()
-    guard case let .ok(client) = DnsClient.https("https://dns.example/query", using: mock) else {
-        #expect(false)
-        return
-    }
+    let client = #require(DnsClient.https("https://dns.example/query", using: mock))
     let missing: [UInt8] = [0, 0, 0x81, 0x83, 0, 1, 0, 0, 0, 0, 0, 0]
     let body = missing.appending(contentsOf: birdLabels())
     mock.enqueue(.post, "/query", outcome: .respond(http.Response.statusOnly(302)))
@@ -79,17 +73,11 @@ func dnsRejectsInvalidEndpointsAndQuestionsBeforeConnecting() {
         #expect(DnsClient.https(endpoint).isErr)
     }
     let mock = http.MockHttpTransport.create()
-    guard case let .ok(client) = DnsClient.https("https://resolver.example/dns-query", using: mock) else {
-        #expect(false)
-        return
-    }
+    let client = #require(DnsClient.https("https://resolver.example/dns-query", using: mock))
     #expect(client.query("birds.test", type: .txt, timeout: time.Duration.zero()) == .err(.timedOut))
     #expect(client.query("a..b", type: .txt, timeout: time.Duration.seconds(2)) == .err(.invalidHost("a..b")))
     #expect(client.query("café.example", type: .txt, timeout: time.Duration.seconds(2)) == .err(.internationalName("café.example")))
     #expect(mock.requestCount() == 0)
-    guard case let .ok(zero) = SocketAddress.parse("127.0.0.1:0") else {
-        #expect(false)
-        return
-    }
+    let zero = #require(SocketAddress.parse("127.0.0.1:0"))
     #expect(DnsClient.tcp(zero).query("x.test", type: .a, timeout: time.Duration.milliseconds(10)) == .err(.invalidHost(zero.description())))
 }

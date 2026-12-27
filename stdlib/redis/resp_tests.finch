@@ -75,21 +75,13 @@ func testRespEncodeCommandAndResp2Resp3Serialization() {
         RespEntry(key: .bulkString("pi"), value: .double(3.25)),
         RespEntry(key: .bulkString("empty"), value: .nullValue)
     ])
-    match encodeResp(sample) {
-        case let .ok(wire3) => {
-            #expect(String.fromUtf8(wire3) == .some("%3\r\n$2\r\nok\r\n#t\r\n$2\r\npi\r\n,3.25\r\n$5\r\nempty\r\n_\r\n"))
-            let parsed = parseResp(wire3, from: 0)
-            #expect(parsed == .complete(sample, wire3.count))
-        }
-        case .err(_) => #expect(false)
-    }
+    let wire3 = #require(encodeResp(sample))
+    #expect(String.fromUtf8(wire3) == .some("%3\r\n$2\r\nok\r\n#t\r\n$2\r\npi\r\n,3.25\r\n$5\r\nempty\r\n_\r\n"))
+    let parsed = parseResp(wire3, from: 0)
+    #expect(parsed == .complete(sample, wire3.count))
 
-    match encodeResp(sample, protocolVersion: 2) {
-        case let .ok(wire2) => {
-            #expect(String.fromUtf8(wire2) == .some("*6\r\n$2\r\nok\r\n:1\r\n$2\r\npi\r\n$4\r\n3.25\r\n$5\r\nempty\r\n$-1\r\n"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let wire2 = #require(encodeResp(sample, protocolVersion: 2))
+    #expect(String.fromUtf8(wire2) == .some("*6\r\n$2\r\nok\r\n:1\r\n$2\r\npi\r\n$4\r\n3.25\r\n$5\r\nempty\r\n$-1\r\n"))
 
     #expect(encodeResp(.simpleString("bad\r\nline")).isErr)
     #expect(encodeResp(.serverError("ERR\nline")).isErr)
@@ -200,10 +192,7 @@ func testRespParserIncrementalByteByByte() {
         RespEntry(key: .bulkString("list"), value: .array([.bulkString("a\r\nb"), .nullValue, .integer(-9)])),
         RespEntry(key: .bulkString("flag"), value: .boolean(false))
     ])
-    guard case let .ok(wire) = encodeResp(expected) else {
-        #expect(false)
-        return
-    }
+    let wire = #require(encodeResp(expected))
     for i in 0..<wire.count {
         #expect(parseResp(wire.slice(0..<i), from: 0) == .incomplete)
     }
@@ -329,10 +318,8 @@ func testDoubleFormatAndParseRoundTrip() {
 
     let big = formatDouble(1.25e20)
     #expect(big.contains("e"))
-    match parseDouble(big) {
-        case let .some(v) => #expect(v > 1.2e20 && v < 1.3e20)
-        case nil => #expect(false)
-    }
+    let v = #require(parseDouble(big))
+    #expect(v > 1.2e20 && v < 1.3e20)
 }
 
 @Test

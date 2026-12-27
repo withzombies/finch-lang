@@ -77,10 +77,7 @@ func pgOtherTasksWaitForATransactionToEnd() {
     withScope { scope in
         scope.spawn { runMockPgServer(listener, opts: opts, state: makePgMockState(), maxConns: 1) }
         let opened = PostgresConn.connect(config)
-        guard case let .ok(db) = opened else {
-            #expect(false)
-            return
-        }
+        let db = #require(opened)
         par let first = sql.withTransaction(db) { tx in
             tasks.sleep(time.Duration.milliseconds(60))
             par let child = tx.execute("SELECT * FROM users")

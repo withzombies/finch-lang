@@ -337,13 +337,9 @@ func syncServiceStartupOkConcurrentCallsAndPostScopeClosed() {
             }
         }
         let snap = handle.call { actor in actor.snapshot() }
-        match snap {
-            case let .ok(pair) => {
-                #expect(pair.0 == 78)
-                #expect(pair.1 == 12)
-            }
-            case .err(_) => #expect(false)
-        }
+        let pair = #require(snap)
+        #expect(pair.0 == 78)
+        #expect(pair.1 == 12)
         return .ok(())
     }
     #expect(boot.isOk)

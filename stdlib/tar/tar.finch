@@ -367,22 +367,15 @@ func sequentialShortReadsCanSkipAnUnreadBody() {
     #expect(input.read(8).unwrapOr([1]) == [])
     #expect(input.next().err() == nil)
     #expect(input.next().unwrapOr(nil) == nil)
-    match MemFs.empty().openRoot("/") {
-        case .err(_) => #expect(false)
-        case let .ok(root) => {
-            #expect(archive.extract(reader(ShortSource(data: data)), to: root, directory: "out").err() == nil)
-            #expect(root.readString("out/docs/π").unwrapOr("") == "123456789")
-        }
-    }
+    let root = #require(MemFs.empty().openRoot("/"))
+    #expect(archive.extract(reader(ShortSource(data: data)), to: root, directory: "out").err() == nil)
+    #expect(root.readString("out/docs/π").unwrapOr("") == "123456789")
 }
 
 @Test
 func rejectCorruptionAndMissingEndBlocksBeforePublication() {
     let data = sample().unwrapOr([])
-    guard data.count == 3072 else {
-        #expect(false)
-        return
-    }
+    #require(data.count == 3072)
     let bad = data.prefix(100)
         .appending(0)
         .appending(contentsOf: data.dropFirst(101))
@@ -392,25 +385,18 @@ func rejectCorruptionAndMissingEndBlocksBeforePublication() {
     let nonzero = data.prefix(1033)
         .appending(1)
         .appending(contentsOf: data.dropFirst(1034))
-    match MemFs.empty().openRoot("/") {
-        case .err(_) => #expect(false)
-        case let .ok(root) => {
-            for damaged in [data.prefix(511), data.prefix(1030), data.prefix(2560), nonzero] {
-                let input = reader(bytes.ByteReader.fromBytes(damaged))
-                #expect(archive.extract(input, to: root, directory: "out").err() != nil)
-                #expect(root.readString("out/docs/π").err() != nil)
-            }
-        }
+    let root = #require(MemFs.empty().openRoot("/"))
+    for damaged in [data.prefix(511), data.prefix(1030), data.prefix(2560), nonzero] {
+        let input = reader(bytes.ByteReader.fromBytes(damaged))
+        #expect(archive.extract(input, to: root, directory: "out").err() != nil)
+        #expect(root.readString("out/docs/π").err() != nil)
     }
 }
 
 @Test
 func rejectLinksDuplicatesAndShortWrites() {
     let header = sample().unwrapOr([]).prefix(512)
-    guard header.count == 512 else {
-        #expect(false)
-        return
-    }
+    #require(header.count == 512)
     let link = header.prefix(156)
         .appending(50)
         .appending(contentsOf: header.dropFirst(157))

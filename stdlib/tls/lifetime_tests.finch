@@ -9,17 +9,11 @@ func onlySessionId() -> Result<Int, TlsError> {
 
 @Test
 func tlsLastReleaseAndUseBothReleaseNativeState() {
-    guard case let .ok(id) = onlySessionId() else {
-        #expect(false)
-        return
-    }
+    let id = #require(onlySessionId())
     #expect(rt_tls_session_info(id)[0] == 0)
-    guard case let .ok((session, _)) = TlsSession.client(
+    let (session, _) = #require(TlsSession.client(
         serverName: "example.org", config: TlsClientConfig.defaultWebpki()
-    ) else {
-        #expect(false)
-        return
-    }
+    ))
     let alias = session
     let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, Never> in
         return session.use { live in
@@ -36,10 +30,7 @@ func tlsLastReleaseAndUseBothReleaseNativeState() {
 
 @Test
 func tlsUseOnCancellationClosesDirectSocketAndSession() {
-    guard case let .ok(id) = SelfSignedIdentity.generate(["localhost"]) else {
-        #expect(false)
-        return
-    }
+    let id = #require(SelfSignedIdentity.generate(["localhost"]))
     let acceptor = TlsAcceptor(config: TlsServerConfig.fromIdentity(id))
     let cfg = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
     let result = tasks.withTimeout(time.Duration.seconds(4)) { () -> Result<Bool, IOError> in

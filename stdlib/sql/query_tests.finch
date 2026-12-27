@@ -207,10 +207,8 @@ func sqlQueryResultHelpers() {
     #expect(!r.isEmpty())
     #expect(r.columnNames() == ["a", "b"])
     #expect(r.columns[1] == SqlColumn(name: "b", index: 1))
-    match r.first() {
-        case let .some(row) => #expect(row.text("b") == .ok("x"))
-        case nil => #expect(false)
-    }
+    let row = #require(r.first())
+    #expect(row.text("b") == .ok("x"))
     #expect(QueryResult.empty().isEmpty())
     #expect(QueryResult.empty().first().isNone)
 }
@@ -239,13 +237,9 @@ func sqlQueryHelpersRowCounts() {
     db.stub("FROM many", reply: .rows(QueryResult.fromRows(columns: ["id", "owner", "balance"], rows: [[.int(1), .text("a"), .int(1)], [.int(2), .text("b"), .int(2)]])))
     db.stub("FROM none", reply: .rows(QueryResult.fromRows(columns: ["id", "owner", "balance"], rows: [])))
     let all = queryAll(db, "SELECT * FROM many", decodeRow: decodeTestAccount)
-    match all {
-        case let .ok(items) => {
-            #require(items.count == 2)
-            #expect(items[1].owner == "b")
-        }
-        case .err(_) => #expect(false)
-    }
+    let items = #require(all)
+    #require(items.count == 2)
+    #expect(items[1].owner == "b")
     #expect(queryOne(db, "SELECT * FROM many", decodeRow: decodeTestAccount) == .err(.unexpectedRowCount(2)))
     #expect(queryOne(db, "SELECT * FROM none", decodeRow: decodeTestAccount) == .err(.unexpectedRowCount(0)))
     #expect(queryOptional(db, "SELECT * FROM none", decodeRow: decodeTestAccount) == .ok(nil))
@@ -401,14 +395,10 @@ func sqlDecodeRowAndQueryDecoded() {
         ]
     )
     let all: Result<[TestCrawlRecord], SqlError> = queryAllDecoded(db, "SELECT * FROM crawl")
-    match all {
-        case let .ok(items) => {
-            #require(items.count == 2)
-            #expect(items[0].id == 1)
-            #expect(items[1].note == .some("two"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let items = #require(all)
+    #require(items.count == 2)
+    #expect(items[0].id == 1)
+    #expect(items[1].note == .some("two"))
 
     let badRow = SqlRow(
         columns: ["id", "local_path", "http2_count", "is_cached", "is_verified", "note"],
@@ -456,10 +446,7 @@ func decodedRowsReadFloatingPointColumns() {
     let decoded = rows.map { result in
         result.rows.map { row -> Result<SqlReading, SqlError> in decodeRow(row) }
     }
-    guard let readings = decoded.ok() else {
-        #expect(false)
-        return
-    }
+    let readings = #require(decoded.ok())
     #expect(readings[0] == .ok(SqlReading(celsius: -1.5, offset: nil)))
     #expect(readings[1] == .ok(SqlReading(celsius: 3.0, offset: .some(0.25))))
     #expect(readings[2].isErr)

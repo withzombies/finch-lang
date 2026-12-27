@@ -154,10 +154,7 @@ func answerAfterTheEnd<T: ByteTransport>(_ server: T) -> Result<Bool, IOError> {
 
 @Test
 func everyLinkCanEndOneDirectionAndStillRead() {
-    guard let id = SelfSignedIdentity.generate(["127.0.0.1"]).ok() else {
-        #expect(false)
-        return
-    }
+    let id = #require(SelfSignedIdentity.generate(["127.0.0.1"]).ok())
     let trust = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
     let config = TlsServerConfig.fromIdentity(id)
     for kind in ["plain", "link", "stream", "socket", "callbacks"] {

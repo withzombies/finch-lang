@@ -150,7 +150,7 @@ func rowsSharedByTasksGoToOneEach() {
             return .ok(sum)
         })
     }
-    guard case let .ok(sums) = sums else { #expect(false); return }
+    let sums = #require(sums)
     #expect(sums.filter { sum in sum.isErr } == [.err(.server("late"))])
 }
 
@@ -158,7 +158,7 @@ func rowsSharedByTasksGoToOneEach() {
 func rowsKeptAfterTheBlockAreClosed() {
     let reply = NumberReply(count: 100)
     let kept = reading(reply) { rows in .ok(rows) }
-    guard case let .ok(rows) = kept else { #expect(false); return }
+    let rows = #require(kept)
     let taken = reply.taken.read()
     for _ in 0..<2 {
         var items: [Result<SqlRow, SqlError>] = []
@@ -235,7 +235,7 @@ func rowsASlowReaderStopsTheServer() {
         }
         return .ok(0)
     }
-    guard case let .ok(taken) = taken else { #expect(false); return }
+    let taken = #require(taken)
     // A few blocks for each core.
     #expect(taken < 20_000)
 }

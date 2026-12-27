@@ -34,10 +34,7 @@ func longLengthsAndIndefiniteSequences() {
         #expect(parseDer(extended).isOk)
     }
     let deep = indefiniteSequences(4096)
-    guard let der = reencodeBer(deep).ok() else {
-        #expect(false)
-        return
-    }
+    let der = #require(reencodeBer(deep).ok())
     #expect(parseDer(der) == parseBer(deep))
     #expect(parseBer(deep.removingLast()) == .err(.truncated(deep.count - 2)))
 }
@@ -87,10 +84,7 @@ func encodingAllowsWideValues() {
     var items: [Asn1Value] = []
     for _ in 0..<256 { items = items.appending(.nullValue) }
     let wide: Asn1Value = .sequence(items)
-    guard let wire = encodeDer(wide).ok() else {
-        #expect(false)
-        return
-    }
+    let wire = #require(encodeDer(wide).ok())
     #expect(parseDer(wire) == .ok(wide))
 }
 

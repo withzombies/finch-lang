@@ -20,7 +20,7 @@ func echoed(_ db: RedisConn, _ text: String) -> Result<String?, RedisError> {
 @Test
 func redisTasksSharingAConnectionGetTheirOwnAnswers() {
     let (client, server) = connections.WireStream.memoryPair()
-    guard case let .ok(db) = RedisConn.open(client, options: RedisOptions.resp2()) else { #expect(false); return }
+    let db = #require(RedisConn.open(client, options: RedisOptions.resp2()))
     let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh"]
     withScope { scope in
         scope.spawn { echoCommands(server, pause: { tasks.sleep(time.Duration.milliseconds(1)) }) }
@@ -40,7 +40,7 @@ func redisTasksSharingAConnectionGetTheirOwnAnswers() {
 @Test
 func redisCancelledCommandClosesTheConnectionAndAWaiterDoesNot() {
     let (client, server) = connections.WireStream.memoryPair()
-    guard case let .ok(db) = RedisConn.open(client, options: RedisOptions.resp2()) else { #expect(false); return }
+    let db = #require(RedisConn.open(client, options: RedisOptions.resp2()))
     withScope { scope in
         scope.spawn { echoCommands(server, pause: { tasks.sleep(time.Duration.milliseconds(200)) }) }
         par let first = echoed(db, "first")
@@ -58,7 +58,7 @@ func redisCancelledCommandClosesTheConnectionAndAWaiterDoesNot() {
 @Test
 func redisInvalidReplyClosesTheConnection() {
     let (client, server) = connections.WireStream.memoryPair()
-    guard case let .ok(db) = RedisConn.open(client, options: RedisOptions.resp2()) else { #expect(false); return }
+    let db = #require(RedisConn.open(client, options: RedisOptions.resp2()))
     #expect(server.writeAll("?\r\n+late\r\n".utf8.toArray()).isOk)
     #expect(match db.ping() { case .err(.protocolError(_)) => true case _ => false })
     #expect(db.ping() == .err(.closed))
@@ -304,10 +304,7 @@ func redisTransactionLeftOpenInAPoolIsAnErrorAndClosesTheConnection() {
 @Test
 func redisSharedConnectionKeepsTransactionsWhole() {
     withTransactionServer { net in
-        guard case let .ok(db) = RedisConn.connect("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net)) else {
-            #expect(false)
-            return
-        }
+        let db = #require(RedisConn.connect("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net)))
         // Other tasks would join these. Nothing is sent.
         for command in [["MULTI"], ["WATCH", "k"]] { #expect(isUnsupported(db.command(command))) }
         #expect(isUnsupported(db.pipeline([["MULTI"], ["ECHO", "a"]])))

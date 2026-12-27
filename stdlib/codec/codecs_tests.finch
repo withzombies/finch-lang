@@ -63,14 +63,10 @@ func codecsSynthesizedStructJsonAndTinyRoundTrip() {
     let p = CodecPoint(x: 3, y: -4)
     #expect(!p.debugDescription().isEmpty)
 
-    match roundTripJson(p) {
-        case let .ok(back) => #expect(back == p)
-        case .err(_) => #expect(false)
-    }
-    match json.encode(p) {
-        case let .ok(raw) => #expect(raw == "{\"x\":3,\"y\":-4}")
-        case .err(_) => #expect(false)
-    }
+    let back = #require(roundTripJson(p))
+    #expect(back == p)
+    let raw = #require(json.encode(p))
+    #expect(raw == "{\"x\":3,\"y\":-4}")
 }
 
 @Test
@@ -245,16 +241,12 @@ func codecsApplyFieldAndTriStateProfilePatch() {
         value: .record(["name": .string("Ada"), "active": .boolean(false)])
     )
     let memPatch: Result<CodecProfilePatch, DecodeError> = CodecProfilePatch.decode(from: memPatchReader)
-    match memPatch {
-        case let .ok(patch) => {
-            let next = CodecProfile(
-                name: applyField(base.name, patch.name),
-                active: applyField(base.active, patch.active)
-            )
-            #expect(next == CodecProfile(name: .some("Ada"), active: false))
-        }
-        case .err(_) => #expect(false)
-    }
+    let patch = #require(memPatch)
+    let next = CodecProfile(
+        name: applyField(base.name, patch.name),
+        active: applyField(base.active, patch.active)
+    )
+    #expect(next == CodecProfile(name: .some("Ada"), active: false))
 }
 
 @Test
@@ -283,14 +275,10 @@ func codecsJsonNestedRecordsNumbersBooleansAndDecodeInt() {
         count: 3,
         ok: true
     )
-    match roundTripJson(payload) {
-        case let .ok(back) => {
-            #expect(back == payload)
-            #expect(back.origin == CodecPoint(x: -7, y: 42))
-            #expect(back.ok)
-        }
-        case .err(_) => #expect(false)
-    }
+    let back = #require(roundTripJson(payload))
+    #expect(back == payload)
+    #expect(back.origin == CodecPoint(x: -7, y: 42))
+    #expect(back.ok)
 
     #expect(json.encode(0) == .ok("0"))
     #expect(json.encode(-19) == .ok("-19"))
@@ -326,14 +314,10 @@ func codecsJsonUtf8AndEscapedStringRoundTrip() {
         count: 0,
         ok: false
     )
-    match roundTripJson(sample) {
-        case let .ok(back) => {
-            #expect(back.title == sample.title)
-            #expect(back.origin == sample.origin)
-            #expect(!back.ok)
-        }
-        case .err(_) => #expect(false)
-    }
+    let back = #require(roundTripJson(sample))
+    #expect(back.title == sample.title)
+    #expect(back.origin == sample.origin)
+    #expect(!back.ok)
 }
 
 // An API may add fields independently at the top level and inside a list.

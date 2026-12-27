@@ -43,10 +43,7 @@ func checkTlsResolver(_ identity: tls.SelfSignedIdentity, _ name: String, _ ca: 
 
 @Test
 func dnsOverTlsRequiresBothATrustedRootAndTheRightName() {
-    guard case let .ok(id) = tls.SelfSignedIdentity.generate(["resolver.test"]) else {
-        #expect(false)
-        return
-    }
+    let id = #require(tls.SelfSignedIdentity.generate(["resolver.test"]))
     let trusted = tasks.withTimeout(time.Duration.seconds(5)) {
         checkTlsResolver(id, "resolver.test", .some(id.certPem))
     }

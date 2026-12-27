@@ -148,15 +148,11 @@ func hmacSha512VerifyAcceptsValidAndRejectsTamperedKey() {
 func blake3KeyedMacValidAndInvalidKeyLengths() {
     let key32 = repeatByte(UInt8(0x42), count: 32)
     let data = "blake3-keyed-test".utf8.toArray()
-    match blake3Keyed(key: key32, data: data) {
-        case let .ok(tag) => {
-            #require(tag.count == 32)
-            #expect(verifyBlake3Keyed(key: key32, data: data, expectedTag: tag))
-            let flipped = tag.replacing(at: 31, with: tag[31] ^ UInt8(0x80))
-            #expect(!verifyBlake3Keyed(key: key32, data: data, expectedTag: flipped))
-        }
-        case .err(_) => #expect(false)
-    }
+    let tag = #require(blake3Keyed(key: key32, data: data))
+    #require(tag.count == 32)
+    #expect(verifyBlake3Keyed(key: key32, data: data, expectedTag: tag))
+    let flipped = tag.replacing(at: 31, with: tag[31] ^ UInt8(0x80))
+    #expect(!verifyBlake3Keyed(key: key32, data: data, expectedTag: flipped))
     // Wrong key length must return an error and fail verification
     let shortKey = repeatByte(UInt8(0x42), count: 16)
     #expect(blake3Keyed(key: shortKey, data: data).isErr)
@@ -267,10 +263,7 @@ func eachMacKeyHoldsItsAlgorithm() {
     #expect(keepsTagsApart(short) && keepsTagsApart(long))
     #expect(short.tag(data) == hmacSha256(key: raw, data: data))
     #expect(long.tag(data) == hmacSha512(key: raw, data: data))
-    guard case let .ok(blake) = Blake3Key.fromBytes(raw) else {
-        #expect(false)
-        return
-    }
+    let blake = #require(Blake3Key.fromBytes(raw))
     #expect(keepsTagsApart(blake))
     #expect(blake3Keyed(key: raw, data: data) == .ok(blake.tag(data)))
     // HMAC takes any key, BLAKE3 only 32 bytes.

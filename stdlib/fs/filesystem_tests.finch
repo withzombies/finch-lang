@@ -9,15 +9,11 @@ func quietRemoveDirAll(_ path: String) {
 }
 
 func withOsTestDir(_ prefix: String, _ body: (OsFs, String) -> Void) {
-    match createTestTempDir(prefix) {
-        case let .ok(dir) => {
-            scoped {
-                body(OsFs(), dir)
-            } onExit: {
-                quietRemoveDirAll(dir)
-            }
-        }
-        case .err(_) => #expect(false)
+    let dir = #require(createTestTempDir(prefix))
+    scoped {
+        body(OsFs(), dir)
+    } onExit: {
+        quietRemoveDirAll(dir)
     }
 }
 
@@ -151,14 +147,10 @@ func runSuiteMetadataDirsRenameCopy<F: FileSystem & RootOpener>(_ fsImpl: F, _ r
     #expect(isNotDirectory(fsImpl.readDir(invalid)))
     #expect(isNotDirectory(fsImpl.openRoot(invalid)))
 
-    match fsImpl.metadata(f1) {
-        case let .ok(m) => {
-            #expect(m.exists && m.isFile() && !m.isDir())
-            #expect(m.size == 10)
-            #expect(m.modifiedEpochSeconds > 0)
-        }
-        case .err(_) => #expect(false)
-    }
+    let m = #require(fsImpl.metadata(f1))
+    #expect(m.exists && m.isFile() && !m.isDir())
+    #expect(m.size == 10)
+    #expect(m.modifiedEpochSeconds > 0)
 
     // copyFile
     let f2 = path.join(nested, "copy.txt")
@@ -173,14 +165,10 @@ func runSuiteMetadataDirsRenameCopy<F: FileSystem & RootOpener>(_ fsImpl: F, _ r
     #expect(fsImpl.readString(f3).unwrapOr("") == "0123456789")
 
     // readDir returns sorted entries
-    match fsImpl.readDir(nested) {
-        case let .ok(entries) => {
-            #require(entries.count == 2)
-            #expect(entries[0].name == "data.txt" && entries[0].isFile())
-            #expect(entries[1].name == "moved.txt" && entries[1].isFile())
-        }
-        case .err(_) => #expect(false)
-    }
+    let entries = #require(fsImpl.readDir(nested))
+    #require(entries.count == 2)
+    #expect(entries[0].name == "data.txt" && entries[0].isFile())
+    #expect(entries[1].name == "moved.txt" && entries[1].isFile())
 
     // removeDir fails when non-empty, succeeds after removeFile
     #expect(fsImpl.removeDir(nested).isErr)
@@ -210,41 +198,25 @@ func runSuiteWalkAndGlob<F: FileSystem>(_ fsImpl: F, _ root: String) {
     #expect(fsImpl.writeString(path.join(root, "src/net/http.finch"), "pub func b() {}").isOk)
     #expect(fsImpl.writeString(path.join(root, "docs/guide.md"), "doc").isOk)
 
-    match walkIn(fsImpl, root) {
-        case let .ok(entries) => {
-            // README.md, docs, docs/guide.md, main.finch, src, src/lib.finch, src/net, src/net/http.finch == 8
-            #require(entries.count == 8)
-            #expect(entries[0].name == "README.md")
-            #expect(entries[1].name == "docs" && entries[1].isDir())
-            #expect(entries[2].name == "guide.md" && entries[2].isFile())
-        }
-        case .err(_) => #expect(false)
-    }
+    let entries = #require(walkIn(fsImpl, root))
+    // README.md, docs, docs/guide.md, main.finch, src, src/lib.finch, src/net, src/net/http.finch == 8
+    #require(entries.count == 8)
+    #expect(entries[0].name == "README.md")
+    #expect(entries[1].name == "docs" && entries[1].isDir())
+    #expect(entries[2].name == "guide.md" && entries[2].isFile())
 
-    match globIn(fsImpl, root: root, pattern: "**/*.finch") {
-        case let .ok(matches) => {
-            #require(matches.count == 3)
-            #expect(matches[0].hasSuffix("main.finch"))
-            #expect(matches[1].hasSuffix("src/lib.finch"))
-            #expect(matches[2].hasSuffix("src/net/http.finch"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let matches = #require(globIn(fsImpl, root: root, pattern: "**/*.finch"))
+    #require(matches.count == 3)
+    #expect(matches[0].hasSuffix("main.finch"))
+    #expect(matches[1].hasSuffix("src/lib.finch"))
+    #expect(matches[2].hasSuffix("src/net/http.finch"))
 
-    match globIn(fsImpl, root: root, pattern: "*.finch") {
-        case let .ok(matches) => {
-            #require(matches.count == 1)
-            #expect(matches[0].hasSuffix("main.finch"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let matches = #require(globIn(fsImpl, root: root, pattern: "*.finch"))
+    #require(matches.count == 1)
+    #expect(matches[0].hasSuffix("main.finch"))
 
-    match globIn(fsImpl, root: root, pattern: "**/*.md") {
-        case let .ok(matches) => {
-            #expect(matches.count == 2)
-        }
-        case .err(_) => #expect(false)
-    }
+    let matches = #require(globIn(fsImpl, root: root, pattern: "**/*.md"))
+    #expect(matches.count == 2)
 
     // The dot sorts before the slash in a full path. The walk itself
     // visits the directory's children before this last sibling.

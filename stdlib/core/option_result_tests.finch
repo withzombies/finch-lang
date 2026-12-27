@@ -207,13 +207,9 @@ func optResZipResultsCombinations() {
     let e1: Result<Int, OptResTestError> = .err(.empty)
     let e2: Result<String, OptResTestError> = .err(.negative(-2))
 
-    match zipResults(r1, r2) {
-        case let .ok(pair) => {
-            #expect(pair.0 == 4)
-            #expect(pair.1 == "four")
-        }
-        case .err(_) => #expect(false)
-    }
+    let pair = #require(zipResults(r1, r2))
+    #expect(pair.0 == 4)
+    #expect(pair.1 == "four")
 
     let leftFailed = match zipResults(e1, e2) {
         case .ok(_) => false
@@ -233,19 +229,13 @@ func optResZipResultsCombinations() {
 @Test
 func optResCollectResultsSuccessAndShortCircuit() {
     let allOk: [Result<Int, OptResTestError>] = [.ok(1), .ok(2), .ok(3)]
-    match collectResults(allOk) {
-        case let .ok(items) => {
-            #require(items.count == 3)
-            #expect(items[0] == 1 && items[2] == 3)
-        }
-        case .err(_) => #expect(false)
-    }
+    let items = #require(collectResults(allOk))
+    #require(items.count == 3)
+    #expect(items[0] == 1 && items[2] == 3)
 
     let emptyList: [Result<Int, OptResTestError>] = []
-    match collectResults(emptyList) {
-        case let .ok(items) => #expect(items.isEmpty)
-        case .err(_) => #expect(false)
-    }
+    let items = #require(collectResults(emptyList))
+    #expect(items.isEmpty)
 
     let mixed: [Result<Int, OptResTestError>] = [.ok(1), .err(.empty), .err(.negative(-5))]
     let shortCircuited = match collectResults(mixed) {

@@ -30,67 +30,39 @@ struct SimpleRecord: Equatable, Debug, Encode, Decode {
 @Test
 func tomlParseBareQuotedAndDottedKeys() {
     let src = "bare_key-1 = 1\n\"quoted.key\" = 2\n'literal key' = 3\nserver.host = \"127.0.0.1\"\nserver.port = 9000\nsite.\"google.com\" = true\n"
-    match parse(src) {
-        case let .ok(doc) => {
-            #expect(doc.getInt("bare_key-1") == .some(1))
-            #expect(doc.getInt("quoted.key") == .some(2))
-            #expect(doc.getInt("literal key") == .some(3))
-            guard let server = doc.get("server") else {
-                #expect(false)
-                return
-            }
-            #expect(server.getString("host") == .some("127.0.0.1"))
-            #expect(server.getInt("port") == .some(9000))
-            guard let site = doc.get("site") else {
-                #expect(false)
-                return
-            }
-            #expect(site.getBool("google.com") == .some(true))
-        }
-        case .err(_) => #expect(false)
-    }
+    let doc = #require(parse(src))
+    #expect(doc.getInt("bare_key-1") == .some(1))
+    #expect(doc.getInt("quoted.key") == .some(2))
+    #expect(doc.getInt("literal key") == .some(3))
+    let server = #require(doc.get("server"))
+    #expect(server.getString("host") == .some("127.0.0.1"))
+    #expect(server.getInt("port") == .some(9000))
+    let site = #require(doc.get("site"))
+    #expect(site.getBool("google.com") == .some(true))
 }
 
 @Test
 func tomlParseArraysMultilineAndTrailingComma() {
     let src = "nums = [\n  1,\n  2, # comment\n  3,\n]\nnested = [[1, 2], [\"a\", \"b\"]]\nempty = []\n"
-    match parse(src) {
-        case let .ok(doc) => {
-            #expect(doc.getArray("nums") == .some([.integer(1), .integer(2), .integer(3)]))
-            #expect(doc.getArray("empty") == .some([]))
-            match doc.getArray("nested") {
-                case let .some(arr) => {
-                    #require(arr.count == 2)
-                    #expect(arr[0] == .array([.integer(1), .integer(2)]))
-                    #expect(arr[1] == .array([.string("a"), .string("b")]))
-                }
-                case .none => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let doc = #require(parse(src))
+    #expect(doc.getArray("nums") == .some([.integer(1), .integer(2), .integer(3)]))
+    #expect(doc.getArray("empty") == .some([]))
+    let arr = #require(doc.getArray("nested"))
+    #require(arr.count == 2)
+    #expect(arr[0] == .array([.integer(1), .integer(2)]))
+    #expect(arr[1] == .array([.string("a"), .string("b")]))
 }
 
 @Test
 func tomlParseInlineTablesAndRejectsInlineNewlines() {
     let src = "point = { x = 10, y = 20, meta.tag = \"origin\" }\nempty = {}\n"
-    match parse(src) {
-        case let .ok(doc) => {
-            guard let pt = doc.get("point") else {
-                #expect(false)
-                return
-            }
-            #expect(pt.getInt("x") == .some(10))
-            #expect(pt.getInt("y") == .some(20))
-            guard let meta = pt.get("meta") else {
-                #expect(false)
-                return
-            }
-            #expect(meta.getString("tag") == .some("origin"))
-            #expect(doc.getTable("empty").isSome)
-        }
-        case .err(_) => #expect(false)
-    }
+    let doc = #require(parse(src))
+    let pt = #require(doc.get("point"))
+    #expect(pt.getInt("x") == .some(10))
+    #expect(pt.getInt("y") == .some(20))
+    let meta = #require(pt.get("meta"))
+    #expect(meta.getString("tag") == .some("origin"))
+    #expect(doc.getTable("empty").isSome)
     // Trailing comma and newlines in inline tables are invalid per TOML v1.0.
     #expect(parse("bad = { x = 1, }\n").isErr)
     #expect(parse("bad = {\n x = 1 }\n").isErr)
@@ -99,73 +71,38 @@ func tomlParseInlineTablesAndRejectsInlineNewlines() {
 @Test
 func tomlParseCargoLikePackageDependenciesAndBinArrayOfTables() {
     let src = "[package]\nname = \"finch-app\"\nversion = \"0.1.0\"\n\n[dependencies]\nhttp = { version = \"1.2\", tls = true }\ntoml = \"1.0\"\n\n[[bin]]\nname = \"server\"\npath = \"src/server.finch\"\n\n[[bin]]\nname = \"cli\"\npath = \"src/cli.finch\"\n"
-    match parse(src) {
-        case let .ok(doc) => {
-            guard let pkg = doc.get("package") else {
-                #expect(false)
-                return
-            }
-            #expect(pkg.getString("name") == .some("finch-app"))
-            #expect(pkg.getString("version") == .some("0.1.0"))
+    let doc = #require(parse(src))
+    let pkg = #require(doc.get("package"))
+    #expect(pkg.getString("name") == .some("finch-app"))
+    #expect(pkg.getString("version") == .some("0.1.0"))
 
-            guard let deps = doc.get("dependencies") else {
-                #expect(false)
-                return
-            }
-            #expect(deps.getString("toml") == .some("1.0"))
-            guard let http = deps.get("http") else {
-                #expect(false)
-                return
-            }
-            #expect(http.getString("version") == .some("1.2"))
-            #expect(http.getBool("tls") == .some(true))
+    let deps = #require(doc.get("dependencies"))
+    #expect(deps.getString("toml") == .some("1.0"))
+    let http = #require(deps.get("http"))
+    #expect(http.getString("version") == .some("1.2"))
+    #expect(http.getBool("tls") == .some(true))
 
-            guard let bins = doc.getArray("bin") else {
-                #expect(false)
-                return
-            }
-            #require(bins.count == 2)
-            #expect(bins[0].getString("name") == .some("server"))
-            #expect(bins[1].getString("name") == .some("cli"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let bins = #require(doc.getArray("bin"))
+    #require(bins.count == 2)
+    #expect(bins[0].getString("name") == .some("server"))
+    #expect(bins[1].getString("name") == .some("cli"))
 }
 
 @Test
 func tomlParseNestedTablesAndSubtablesUnderArrayOfTables() {
     let src = "[a.b.c]\nval = 7\n\n[[products]]\nname = \"Hammer\"\n\n[products.meta]\nweight = 500\n\n[[products]]\nname = \"Nail\"\n"
-    match parse(src) {
-        case let .ok(doc) => {
-            guard let a = doc.get("a") else {
-                #expect(false)
-                return
-            }
-            guard let b = a.get("b") else {
-                #expect(false)
-                return
-            }
-            guard let c = b.get("c") else {
-                #expect(false)
-                return
-            }
-            #expect(c.getInt("val") == .some(7))
+    let doc = #require(parse(src))
+    let a = #require(doc.get("a"))
+    let b = #require(a.get("b"))
+    let c = #require(b.get("c"))
+    #expect(c.getInt("val") == .some(7))
 
-            guard let products = doc.getArray("products") else {
-                #expect(false)
-                return
-            }
-            #require(products.count == 2)
-            #expect(products[0].getString("name") == .some("Hammer"))
-            guard let meta = products[0].get("meta") else {
-                #expect(false)
-                return
-            }
-            #expect(meta.getInt("weight") == .some(500))
-            #expect(products[1].getString("name") == .some("Nail"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let products = #require(doc.getArray("products"))
+    #require(products.count == 2)
+    #expect(products[0].getString("name") == .some("Hammer"))
+    let meta = #require(products[0].get("meta"))
+    #expect(meta.getInt("weight") == .some(500))
+    #expect(products[1].getString("name") == .some("Nail"))
 }
 
 @Test
@@ -205,40 +142,26 @@ func tomlStringifyCanonicalOrderAndRoundTrip() {
         ])),
         ("count", .integer(42)),
     ])
-    match stringify(doc) {
-        case let .ok(text) => {
-            // Scalar keys must appear before [sub] and [[items]].
-            let titlePos = text.byteOffset(of: "title = \"Demo\"") ?? 999
-            let countPos = text.byteOffset(of: "count = 42") ?? 999
-            let subPos = text.byteOffset(of: "[sub]") ?? -1
-            let itemsPos = text.byteOffset(of: "[[items]]") ?? -1
-            #expect(titlePos < subPos)
-            #expect(countPos < subPos)
-            #expect(subPos < itemsPos)
+    let text = #require(stringify(doc))
+    // Scalar keys must appear before [sub] and [[items]].
+    let titlePos = text.byteOffset(of: "title = \"Demo\"") ?? 999
+    let countPos = text.byteOffset(of: "count = 42") ?? 999
+    let subPos = text.byteOffset(of: "[sub]") ?? -1
+    let itemsPos = text.byteOffset(of: "[[items]]") ?? -1
+    #expect(titlePos < subPos)
+    #expect(countPos < subPos)
+    #expect(subPos < itemsPos)
 
-            // Round-trip parse matches structure.
-            match parse(text) {
-                case let .ok(reparsed) => {
-                    #expect(reparsed.getString("title") == .some("Demo"))
-                    #expect(reparsed.getInt("count") == .some(42))
-                    guard let sub = reparsed.get("sub") else {
-                        #expect(false)
-                        return
-                    }
-                    #expect(sub.getString("k") == .some("v"))
-                    guard let items = reparsed.getArray("items") else {
-                        #expect(false)
-                        return
-                    }
-                    #require(items.count == 2)
-                    #expect(items[0].getInt("id") == .some(1))
-                    #expect(items[1].getInt("id") == .some(2))
-                }
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    // Round-trip parse matches structure.
+    let reparsed = #require(parse(text))
+    #expect(reparsed.getString("title") == .some("Demo"))
+    #expect(reparsed.getInt("count") == .some(42))
+    let sub = #require(reparsed.get("sub"))
+    #expect(sub.getString("k") == .some("v"))
+    let items = #require(reparsed.getArray("items"))
+    #require(items.count == 2)
+    #expect(items[0].getInt("id") == .some(1))
+    #expect(items[1].getInt("id") == .some(2))
 }
 
 @Test
@@ -253,13 +176,9 @@ func tomlStringifyEscapesQuotedKeysAndSpecialChars() {
         ("needs.quote", .string("line1\nline2\t\"q\"\\")),
         ("ok_key-1", .boolean(true)),
     ])
-    match stringify(doc) {
-        case let .ok(text) => {
-            #expect(text.contains("\"needs.quote\" = \"line1\\nline2\\t\\\"q\\\"\\\\\""))
-            #expect(parse(text) == .ok(doc))
-        }
-        case .err(_) => #expect(false)
-    }
+    let text = #require(stringify(doc))
+    #expect(text.contains("\"needs.quote\" = \"line1\\nline2\\t\\\"q\\\"\\\\\""))
+    #expect(parse(text) == .ok(doc))
 }
 
 @Test
@@ -273,16 +192,12 @@ func tomlSynthesizedAppConfigEncodeDecodeRoundTrip() {
         server: ServerConfig(host: "0.0.0.0", port: 8443, tls: true),
         database: DatabaseConfig(url: "postgres://localhost/app", poolSize: 16)
     )
-    match encode(cfg) {
-        case let .ok(tomlText) => {
-            #expect(tomlText.contains("name = \"finch-api\""))
-            #expect(tomlText.contains("[server]"))
-            #expect(tomlText.contains("[database]"))
-            let decoded: Result<AppConfig, CodecError> = decode(tomlText)
-            #expect(decoded == .ok(cfg))
-        }
-        case .err(_) => #expect(false)
-    }
+    let tomlText = #require(encode(cfg))
+    #expect(tomlText.contains("name = \"finch-api\""))
+    #expect(tomlText.contains("[server]"))
+    #expect(tomlText.contains("[database]"))
+    let decoded: Result<AppConfig, CodecError> = decode(tomlText)
+    #expect(decoded == .ok(cfg))
 }
 
 @Test
@@ -296,15 +211,11 @@ func tomlSynthesizedOptionalNilOmittedAndDefaultsApplied() {
         server: ServerConfig(host: "127.0.0.1", port: 8080, tls: true),
         database: DatabaseConfig(url: "sqlite://mem", poolSize: 8)
     )
-    match encode(cfg) {
-        case let .ok(tomlText) => {
-            // Optional nil field `banner` must be omitted from TOML output.
-            #expect(!tomlText.contains("banner"))
-            let decoded: Result<AppConfig, CodecError> = decode(tomlText)
-            #expect(decoded == .ok(cfg))
-        }
-        case .err(_) => #expect(false)
-    }
+    let tomlText = #require(encode(cfg))
+    // Optional nil field `banner` must be omitted from TOML output.
+    #expect(!tomlText.contains("banner"))
+    let decoded: Result<AppConfig, CodecError> = decode(tomlText)
+    #expect(decoded == .ok(cfg))
 
     // Minimal TOML relying on struct defaults (`debug`, `retries`, `banner`, `tls`, `poolSize`).
     let minimalSrc = "name = \"minimal\"\nversion = \"1.0.0\"\n\n[server]\nhost = \"127.0.0.1\"\nport = 8080\n\n[database]\nurl = \"sqlite://mem\"\n"
@@ -421,10 +332,7 @@ func constructedValuesPreserveDeepLeafDifferences() {
     #expect(array.debugDescription().contains("TomlValue.integer(1)"))
     #expect(table.debugDescription().contains("TomlValue.integer(1)"))
     let doc: TomlValue = .table([("x", .array([table]))])
-    guard let wire = stringify(doc).ok() else {
-        #expect(false)
-        return
-    }
+    let wire = #require(stringify(doc).ok())
     #expect(parse(wire) == .ok(doc))
 }
 

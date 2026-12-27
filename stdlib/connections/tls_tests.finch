@@ -28,10 +28,7 @@ func ask(_ stream: WireStream, _ policy: WireTlsPolicy) -> Result<String, IOErro
 
 @Test
 func verifiedPolicyEncryptsAfterAPlaintextRequest() {
-    guard let (id, trust) = identityFor("db.example") else {
-        #expect(false)
-        return
-    }
+    let (id, trust) = #require(identityFor("db.example"))
     let (client, server) = WireStream.memoryPair()
     par let served = serveUpgrade(server, id)
     #expect(ask(client, WireTlsPolicy.verified(serverName: "db.example", config: .some(trust))) == .ok("password"))
@@ -41,10 +38,7 @@ func verifiedPolicyEncryptsAfterAPlaintextRequest() {
 
 @Test
 func verifiedPolicyRefusesTheWrongNameOrAnUnknownAuthority() {
-    guard let (id, trust) = identityFor("db.example") else {
-        #expect(false)
-        return
-    }
+    let (id, trust) = #require(identityFor("db.example"))
     let policies: [WireTlsPolicy] = [WireTlsPolicy.verified(serverName: "other.example", config: .some(trust)),
         WireTlsPolicy.verified(serverName: "db.example")]
     for policy in policies {
@@ -58,10 +52,7 @@ func verifiedPolicyRefusesTheWrongNameOrAnUnknownAuthority() {
 
 @Test
 func cancellingASecureExchangeClosesTheConnectionUnderneath() {
-    guard let (id, trust) = identityFor("db.example") else {
-        #expect(false)
-        return
-    }
+    let (id, trust) = #require(identityFor("db.example"))
     let run = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in
             par let served = { () -> Bool in
@@ -82,10 +73,7 @@ func cancellingASecureExchangeClosesTheConnectionUnderneath() {
 
 @Test
 func dialerStartsTlsAtOnceThroughAProxyAndClosesAStreamItCannotTrust() {
-    guard let (id, trust) = identityFor("db.example") else {
-        #expect(false)
-        return
-    }
+    let (id, trust) = #require(identityFor("db.example"))
     for (name, isRight) in [("db.example", true), ("other.example", false)] {
         let net = MemoryNetwork.create()
         let server = net.listen("db:6380")

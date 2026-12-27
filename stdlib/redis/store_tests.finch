@@ -200,10 +200,7 @@ func testGenericKvStoreSuiteOnInMemory() {
 
 @Test
 func testGenericKvStoreSuiteOnLoopbackTcpResp2() {
-    guard case let .ok(listener) = io.Listener.bind("127.0.0.1:0") else {
-        #expect(false)
-        return
-    }
+    let listener = #require(io.Listener.bind("127.0.0.1:0"))
     let addr = f"127.0.0.1:{listener.localPort()}"
     let engine = KvEngine.create()
     withScope { scope in
@@ -231,10 +228,7 @@ func testGenericKvStoreSuiteOnLoopbackTcpResp2() {
 
 @Test
 func testGenericKvStoreSuiteOnLoopbackTcpResp3() {
-    guard case let .ok(listener) = io.Listener.bind("127.0.0.1:0") else {
-        #expect(false)
-        return
-    }
+    let listener = #require(io.Listener.bind("127.0.0.1:0"))
     let addr = f"127.0.0.1:{listener.localPort()}"
     let engine = KvEngine.create()
     withScope { scope in

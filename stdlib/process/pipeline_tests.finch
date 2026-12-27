@@ -76,10 +76,7 @@ func processMockCommandAndPipelineQueuesAreIndependent() {
 func processPipelineCapturesEveryStatusAndDiagnostic() {
     let read = Command.new("cat").arg("/dev/null/missing.csv")
     let count = Command.new("wc").arg("-c")
-    guard let out = pipeline([read, count]).ok() else {
-        #expect(false)
-        return
-    }
+    let out = #require(pipeline([read, count]).ok())
     #expect(out.stdoutTrimmed() == .ok("0"))
     #expect(!out.success() && out.lastStatus.success())
     #require(out.stages.count == 2)
@@ -92,10 +89,7 @@ func processPipelineCapturesEveryStatusAndDiagnostic() {
     }
     let a = Command.shell("printf first >&2\nexit 3")
     let b = Command.shell("printf second >&2\nexit 4")
-    guard let many = pipeline([a, b, count]).ok() else {
-        #expect(false)
-        return
-    }
+    let many = #require(pipeline([a, b, count]).ok())
     #expect(many.stages[0].stderrText() == .ok("first"))
     #expect(many.stages[1].stderrText() == .ok("second"))
     #expect(many.checkOk() == .err(.stageFailed(1, ExitStatus.exited(4), "second")))
@@ -130,10 +124,7 @@ func processCaptureLimitsCountOnlyOwnedBytes() {
 @Test
 func processSignalFromAnEarlyConsumerIsVisible() {
     let result = pipeline([Command.new("yes"), Command.new("head").args(["-n", "1"])], timeout: .some(time.Duration.seconds(3)))
-    guard let out = result.ok() else {
-        #expect(false)
-        return
-    }
+    let out = #require(result.ok())
     #expect(out.lastStatus.success() && !out.success())
     #expect(out.stages[0].status == ExitStatus.signaled(13))
     #expect(out.stdoutText() == .ok("y\n"))
@@ -221,10 +212,7 @@ func checkProcessModes(
     _ cmd: Command, interactive: Bool, stdin: UInt8, payload: [UInt8], stdout: UInt8, stderr: UInt8
 ) {
     let spec = encodePipelineSpecWire([cmd], interactive: interactive, timeout: .some(time.Duration.milliseconds(12)), maxOutputBytes: 34)
-    guard let wire = spec.ok() else {
-        #expect(false)
-        return
-    }
+    let wire = #require(spec.ok())
     let input = bytes.ByteReader.fromBytes(wire)
     #expect(input.readU8() == .ok(1))
     #expect(input.readU32BE() == .ok(1))

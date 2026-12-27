@@ -268,10 +268,7 @@ impl Display for SocketAddress {
 @Test
 func ipRoundTripsAndCanonicalText() {
     for text in ["0.0.0.0", "192.0.2.25", "255.255.255.255", "::", "::1", "ff02::1", "2001:db8::7", "::ffff:192.0.2.25", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"] {
-        guard case let .ok(ip) = IpAddress.parse(text) else {
-            #expect(false)
-            return
-        }
+        let ip = #require(IpAddress.parse(text))
         #expect(ip.description() == text)
         #expect(IpAddress.fromBytes(ip.bytes()) == .ok(ip))
     }
@@ -299,18 +296,9 @@ func ipRejectsMalformedText() {
 
 @Test
 func ipNetworkAndMappedAddresses() {
-    guard case let .ok(addr) = IpAddress.parse("192.0.2.25") else {
-        #expect(false)
-        return
-    }
-    guard case let .ok(mapped) = IpAddress.parse("::ffff:192.0.2.25") else {
-        #expect(false)
-        return
-    }
-    guard case let .ok(block) = IpPrefix.parse("192.0.2.0/24") else {
-        #expect(false)
-        return
-    }
+    let addr = #require(IpAddress.parse("192.0.2.25"))
+    let mapped = #require(IpAddress.parse("::ffff:192.0.2.25"))
+    let block = #require(IpPrefix.parse("192.0.2.0/24"))
     #expect(mapped != addr && mapped.unmapped() == addr)
     #expect(block.contains(addr) && !block.contains(mapped))
     #expect(IpPrefix.containing(addr, length: 24) == .ok(block))
@@ -354,10 +342,7 @@ func prefixOverlapIsSymmetricAcrossNetworkBoundaries() {
 
 @Test
 func ipEndpointZonesAndPorts() {
-    guard case let .ok(peer) = SocketAddress.parse("[fe80::1%en0]:443") else {
-        #expect(false)
-        return
-    }
+    let peer = #require(SocketAddress.parse("[fe80::1%en0]:443"))
     #expect(peer.zone() == .some("en0") && peer.port() == 443)
     #expect(peer.description() == "[fe80::1%en0]:443")
     #expect(SocketAddress.of(peer.address(), port: 443, zone: "en0") == .ok(peer))

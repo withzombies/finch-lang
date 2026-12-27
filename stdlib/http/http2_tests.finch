@@ -49,108 +49,60 @@ func h2AllFrameBuildersAndParsersRoundTrip() {
     ]
     let fSettings = h2SettingsFrame(settings)
     let encodedSettings = fSettings.encode()
-    match h2DecodeFrame(encodedSettings, offset: 0) {
-        case let .ok((dec, next)) => {
-            #expect(next == encodedSettings.count)
-            #expect(dec == fSettings)
-            #expect(h2ParseSettings(dec) == .ok(settings))
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (dec, next) = #require(h2DecodeFrame(encodedSettings, offset: 0))
+    #expect(next == encodedSettings.count)
+    #expect(dec == fSettings)
+    #expect(h2ParseSettings(dec) == .ok(settings))
 
     // SETTINGS ACK
     let fAck = h2SettingsAck()
     let encAck = fAck.encode()
     #expect(encAck.count == 9)
-    match h2DecodeFrame(encAck, offset: 0) {
-        case let .ok((dec, next)) => {
-            #expect(next == 9)
-            #expect(dec.flags == H2_FLAG_ACK)
-            let emptySettings: [H2Setting] = []
-            #expect(h2ParseSettings(dec) == .ok(emptySettings))
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (dec, next) = #require(h2DecodeFrame(encAck, offset: 0))
+    #expect(next == 9)
+    #expect(dec.flags == H2_FLAG_ACK)
+    let emptySettings: [H2Setting] = []
+    #expect(h2ParseSettings(dec) == .ok(emptySettings))
 
     // HEADERS
     let block = h2FromHex("828684")
     let fHdr = h2HeadersFrame(streamId: 1, block: block, endStream: true)
     #expect(fHdr.flags == (H2_FLAG_END_HEADERS | H2_FLAG_END_STREAM))
-    match h2DecodeFrame(fHdr.encode(), offset: 0) {
-        case let .ok((dec, _)) => {
-            #expect(dec == fHdr)
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (dec, _) = #require(h2DecodeFrame(fHdr.encode(), offset: 0))
+    #expect(dec == fHdr)
 
     // DATA
     let body = "hello h2".utf8.toArray()
     let fData = h2DataFrame(streamId: 3, payload: body, endStream: false)
-    match h2DecodeFrame(fData.encode(), offset: 0) {
-        case let .ok((dec, _)) => {
-            #expect(dec == fData)
-            #expect(dec.flags == 0)
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (dec, _) = #require(h2DecodeFrame(fData.encode(), offset: 0))
+    #expect(dec == fData)
+    #expect(dec.flags == 0)
 
     // PING + PING ACK
     let pingData = h2FromHex("0102030405060708")
     let fPing = h2PingFrame(pingData, ack: false)
     let fPingAck = h2PingFrame(pingData, ack: true)
     #expect(fPingAck.flags == H2_FLAG_ACK)
-    match h2DecodeFrame(fPing.encode(), offset: 0) {
-        case let .ok((dec, _)) => {
-            #expect(h2ParsePing(dec) == .ok(pingData))
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (dec, _) = #require(h2DecodeFrame(fPing.encode(), offset: 0))
+    #expect(h2ParsePing(dec) == .ok(pingData))
 
     // WINDOW_UPDATE
     let fWu = h2WindowUpdateFrame(streamId: 5, increment: 65536)
-    match h2DecodeFrame(fWu.encode(), offset: 0) {
-        case let .ok((dec, _)) => {
-            #expect(dec.streamId == 5)
-            #expect(h2ParseWindowUpdate(dec) == .ok(65536))
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (dec, _) = #require(h2DecodeFrame(fWu.encode(), offset: 0))
+    #expect(dec.streamId == 5)
+    #expect(h2ParseWindowUpdate(dec) == .ok(65536))
 
     // GOAWAY
     let dbg = "shutdown".utf8.toArray()
     let fGoaway = h2GoawayFrame(lastStreamId: 7, errorCode: 0, debug: dbg)
-    match h2DecodeFrame(fGoaway.encode(), offset: 0) {
-        case let .ok((dec, _)) => {
-            #expect(h2ParseGoaway(dec) == .ok(H2Goaway(lastStreamId: 7, errorCode: 0, debug: dbg)))
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (dec, _) = #require(h2DecodeFrame(fGoaway.encode(), offset: 0))
+    #expect(h2ParseGoaway(dec) == .ok(H2Goaway(lastStreamId: 7, errorCode: 0, debug: dbg)))
 
     // RST_STREAM
     let fRst = h2RstStreamFrame(streamId: 9, errorCode: 8)
-    match h2DecodeFrame(fRst.encode(), offset: 0) {
-        case let .ok((dec, _)) => {
-            #expect(dec.streamId == 9)
-            #expect(h2ParseRstStream(dec) == .ok(8))
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (dec, _) = #require(h2DecodeFrame(fRst.encode(), offset: 0))
+    #expect(dec.streamId == 9)
+    #expect(h2ParseRstStream(dec) == .ok(8))
 }
 
 @Test
@@ -160,15 +112,9 @@ func h2FrameErrorRejectionsAndReservedBit() {
     // Truncated payload (claims length 4, only 2 bytes follow)
     #expect(h2DecodeFrame(h2FromHex("000004000000000001aabb"), offset: 0).isErr)
     // R-bit set on wire streamId (0x80000005) must be cleared to 5 on decode
-    match h2DecodeFrame(h2FromHex("000000000080000005"), offset: 0) {
-        case let .ok((dec, next)) => {
-            #expect(dec.streamId == 5)
-            #expect(next == 9)
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (dec, next) = #require(h2DecodeFrame(h2FromHex("000000000080000005"), offset: 0))
+    #expect(dec.streamId == 5)
+    #expect(next == 9)
     // SETTINGS payload not a multiple of 6 bytes (5 bytes)
     let badSettings = H2Frame(
         frameType: H2_FRAME_SETTINGS,

@@ -32,10 +32,7 @@ func aHeaderWithALineBreakBecomesAServerError() {
             .upgrade("/switched") { _ in .switching(bad.set("Upgrade", "birds"), { _ in }) }
             .get("/fine") { _ in Response.ok("fine") }
             .build()
-        guard let site = router.ok() else {
-            #expect(false)
-            return
-        }
+        let site = #require(router.ok())
         let passed = withSite(Limits(), site) { site in
             for path in ["/whole", "/empty", "/same", "/pieces", "/sized", "/events"] {
                 #expect(isCleanFailure(restOf(site.open(f"GET {path} HTTP/1.1\r\nHost: b\r\n\r\n")?)))

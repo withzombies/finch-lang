@@ -72,10 +72,8 @@ func watchEventKindAndWatchEventTraits() {
 func watchKqueueBuilderImmutabilityAndEmptyPoll() {
     let empty = KqueueWatcher.watch([])
     #expect(empty.paths().isEmpty)
-    match empty.poll(timeout: time.Duration.milliseconds(10)) {
-        case let .ok(events) => #expect(events.isEmpty)
-        case .err(_) => #expect(false)
-    }
+    let events = #require(empty.poll(timeout: time.Duration.milliseconds(10)))
+    #expect(events.isEmpty)
 
     let w1 = KqueueWatcher.single("/tmp/a")
     let w2 = w1.withPath("/tmp/b")
@@ -375,14 +373,10 @@ func watchWireDecoderHandlesValidAndMalformedResponses() {
     w.writeU32BE(UInt32(32))
     w.writeLengthPrefixedU32BE("/x/b.txt".utf8.toArray())
 
-    match decodeWatchEventsWire(w.toBytes()) {
-        case let .ok(events) => {
-            #require(events.count == 2)
-            #expect(events[0] == WatchEvent(kind: .created, path: "/x/a.txt", rawFlags: 2))
-            #expect(events[1] == WatchEvent(kind: .renamed, path: "/x/b.txt", rawFlags: 32))
-        }
-        case .err(_) => #expect(false)
-    }
+    let events = #require(decodeWatchEventsWire(w.toBytes()))
+    #require(events.count == 2)
+    #expect(events[0] == WatchEvent(kind: .created, path: "/x/a.txt", rawFlags: 2))
+    #expect(events[1] == WatchEvent(kind: .renamed, path: "/x/b.txt", rawFlags: 32))
 
     // Error wire response
     let errWire: [UInt8] = [UInt8(0), UInt8(1), UInt8(110), UInt8(111)]

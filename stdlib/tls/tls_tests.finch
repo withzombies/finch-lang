@@ -101,14 +101,10 @@ func tlsVersionAndErrorDisplayFormatting() {
 @Test
 func tlsSelfSignedCertGeneratesValidPemBlocks() {
     let res = SelfSignedIdentity.generate(["localhost", "127.0.0.1"])
-    match res {
-        case let .ok(id) => {
-            #expect(id.certPem.contains("-----BEGIN CERTIFICATE-----"))
-            #expect(id.certPem.contains("-----END CERTIFICATE-----"))
-            #expect(id.keyPem.contains("PRIVATE KEY-----"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let id = #require(res)
+    #expect(id.certPem.contains("-----BEGIN CERTIFICATE-----"))
+    #expect(id.certPem.contains("-----END CERTIFICATE-----"))
+    #expect(id.keyPem.contains("PRIVATE KEY-----"))
     #expect(SelfSignedIdentity.generate([]).isErr)
 }
 
@@ -357,15 +353,11 @@ func tlsTestLoopbackLargePayload() -> Result<Bool, TlsError> {
 
 @Test
 func tlsInMemorySansIoHandshakeAndBidirectionalExchange() {
-    match tlsTestInMemoryExchange() {
-        case let .ok((version, serverReceived, clientReceived, peerClosed)) => {
-            #expect(version == .tls1_3 || version == .tls1_2)
-            #expect(serverReceived == "hello from client")
-            #expect(clientReceived == "reply from server")
-            #expect(peerClosed)
-        }
-        case .err(_) => #expect(false)
-    }
+    let (version, serverReceived, clientReceived, peerClosed) = #require(tlsTestInMemoryExchange())
+    #expect(version == .tls1_3 || version == .tls1_2)
+    #expect(serverReceived == "hello from client")
+    #expect(clientReceived == "reply from server")
+    #expect(peerClosed)
 }
 
 @Test
@@ -382,63 +374,45 @@ func tlsInMemoryAlpnFallbackToHttp11() {
 
 @Test
 func tlsUntrustedSelfSignedCertRejectedWithoutCa() {
-    match SelfSignedIdentity.generate(["localhost"]) {
-        case let .ok(id) => {
-            let outcome = tlsTestHandshakeOutcome(
-                serverName: "localhost",
-                clientCfg: TlsClientConfig.defaultWebpki(),
-                serverCfg: TlsServerConfig.fromIdentity(id)
-            )
-            #expect(outcome.isErr)
-        }
-        case .err(_) => #expect(false)
-    }
+    let id = #require(SelfSignedIdentity.generate(["localhost"]))
+    let outcome = tlsTestHandshakeOutcome(
+        serverName: "localhost",
+        clientCfg: TlsClientConfig.defaultWebpki(),
+        serverCfg: TlsServerConfig.fromIdentity(id)
+    )
+    #expect(outcome.isErr)
 }
 
 @Test
 func tlsHostnameMismatchRejectedEvenWhenCaTrusted() {
-    match SelfSignedIdentity.generate(["localhost"]) {
-        case let .ok(id) => {
-            let outcome = tlsTestHandshakeOutcome(
-                serverName: "wrong.example.com",
-                clientCfg: TlsClientConfig.defaultWebpki()
-                    .withoutWebpkiRoots()
-                    .withRootCaPem(id.certPem),
-                serverCfg: TlsServerConfig.fromIdentity(id)
-            )
-            #expect(outcome.isErr)
-        }
-        case .err(_) => #expect(false)
-    }
+    let id = #require(SelfSignedIdentity.generate(["localhost"]))
+    let outcome = tlsTestHandshakeOutcome(
+        serverName: "wrong.example.com",
+        clientCfg: TlsClientConfig.defaultWebpki()
+            .withoutWebpkiRoots()
+            .withRootCaPem(id.certPem),
+        serverCfg: TlsServerConfig.fromIdentity(id)
+    )
+    #expect(outcome.isErr)
 }
 
 @Test
 func tlsInsecureSkipVerifyAcceptsSelfSignedCert() {
-    match SelfSignedIdentity.generate(["localhost"]) {
-        case let .ok(id) => {
-            match tlsTestHandshakeOutcome(
-                serverName: "any.example.com",
-                clientCfg: TlsClientConfig.defaultWebpki().insecureSkipVerify(),
-                serverCfg: TlsServerConfig.fromIdentity(id)
-            ) {
-                case let .ok(v) => #expect(v == .tls1_3 || v == .tls1_2)
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let id = #require(SelfSignedIdentity.generate(["localhost"]))
+    let v = #require(tlsTestHandshakeOutcome(
+        serverName: "any.example.com",
+        clientCfg: TlsClientConfig.defaultWebpki().insecureSkipVerify(),
+        serverCfg: TlsServerConfig.fromIdentity(id)
+    ))
+    #expect(v == .tls1_3 || v == .tls1_2)
 }
 
 @Test
 func tlsLoopbackSocketConnectAndEncryptedEcho() {
-    match tlsTestLoopbackConnect() {
-        case let .ok((reply, alpn, version)) => {
-            #expect(reply == "tls:secret-ping")
-            #expect(alpn == .some("h2"))
-            #expect(version == .tls1_3 || version == .tls1_2)
-        }
-        case .err(_) => #expect(false)
-    }
+    let (reply, alpn, version) = #require(tlsTestLoopbackConnect())
+    #expect(reply == "tls:secret-ping")
+    #expect(alpn == .some("h2"))
+    #expect(version == .tls1_3 || version == .tls1_2)
 }
 
 @Test
@@ -468,21 +442,17 @@ func tlsTopLevelConnectHelpersRejectEmptyHostAndClosedPort() {
     let portRes: Result<Int, IOError> = io.withListener("127.0.0.1:0", body: { listener in
         .ok(listener.localPort())
     })
-    match portRes {
-        case let .ok(port) => {
-            var refused = false
-            match connect("127.0.0.1", port: port) {
-                case .err(_) => {
-                    refused = true
-                }
-                case let .ok(s) => {
-                    s.close()
-                }
-            }
-            #expect(refused)
+    let port = #require(portRes)
+    var refused = false
+    match connect("127.0.0.1", port: port) {
+        case .err(_) => {
+            refused = true
         }
-        case .err(_) => #expect(false)
+        case let .ok(s) => {
+            s.close()
+        }
     }
+    #expect(refused)
 }
 
 @Test

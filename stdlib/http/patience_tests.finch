@@ -220,10 +220,7 @@ func aDroppedUploadKeepsNothingOfItsBody() {
         let part = parts.read(n)?
         return if part.isEmpty { .err(.other("too slow")) } else { .ok(part) }
     })
-    guard let body = http1ReadRequestHead(reader).ok()?.body(reader, atMost: 5_000_000) else {
-        #expect(false)
-        return
-    }
+    let body = #require(http1ReadRequestHead(reader).ok()?.body(reader, atMost: 5_000_000))
     #expect(body.collectRequest().isErr && reader.buf.count >= 1_000_000)
     let done: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
         let socket = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
@@ -325,10 +322,7 @@ func aClientThatDoesNotReadLosesItsPlaceOverTls() {
 
 @Test
 func theClosingAlertOfTlsHasALimitToo() {
-    guard let made = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok() else {
-        #expect(false)
-        return
-    }
+    let made = #require(tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok())
     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(made.certPem)
     let closed: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.seconds(10)) {
         io.withListener("127.0.0.1:0") { listener in

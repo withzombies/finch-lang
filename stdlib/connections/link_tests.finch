@@ -176,10 +176,7 @@ func linkStreamStopsWorkingAfterItsRequest() {
         return .ok(.answer(line(stream)?))
     }
     #expect(first == .ok("one") && server.writeText("two\n").isOk)
-    guard let old = kept.read() else {
-        #expect(false)
-        return
-    }
+    let old = #require(kept.read())
     #expect(old.readLine().isErr && old.readExact(1).isErr && old.readBytes(maxBytes: 9).isErr && old.writeText("x").isErr)
     #expect(old.consume { bytes, _ in (bytes.count, bytes.count) } == 0)
     #expect(askLine(link, "second") == .ok("two"))

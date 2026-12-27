@@ -29,23 +29,15 @@ func fsMemWithFilesAndPermissions() {
         ("/etc/app.conf", "port=8080"),
         ("/var/log/boot.log", "started")
     ])
-    match built {
-        case let .ok(mfs) => {
-            #expect(mfs.readString("/etc/app.conf").unwrapOr("") == "port=8080")
-            #expect(mfs.isDir("/var/log"))
-            #expect(mfs.setPermissions("/etc/app.conf", mode: 0o444).isOk)
-            match mfs.metadata("/etc/app.conf") {
-                case let .ok(m) => #expect(m.isReadonly())
-                case .err(_) => #expect(false)
-            }
-            #expect(mfs.setPermissions("/etc/app.conf", mode: 0o644).isOk)
-            match mfs.metadata("/etc/app.conf") {
-                case let .ok(m) => #expect(!m.isReadonly())
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let mfs = #require(built)
+    #expect(mfs.readString("/etc/app.conf").unwrapOr("") == "port=8080")
+    #expect(mfs.isDir("/var/log"))
+    #expect(mfs.setPermissions("/etc/app.conf", mode: 0o444).isOk)
+    let m = #require(mfs.metadata("/etc/app.conf"))
+    #expect(m.isReadonly())
+    #expect(mfs.setPermissions("/etc/app.conf", mode: 0o644).isOk)
+    let m = #require(mfs.metadata("/etc/app.conf"))
+    #expect(!m.isReadonly())
 }
 
 @Test
@@ -73,14 +65,10 @@ func fsOsSymlinkReadLinkAndCanonicalize() {
         #expect(osfs.readString(link).unwrapOr("") == "linked-content")
 
         // symlinkMetadata reports .symlink; metadata follows to .file
-        match osfs.symlinkMetadata(link) {
-            case let .ok(sm) => #expect(sm.exists && sm.isSymlink() && !sm.isFile())
-            case .err(_) => #expect(false)
-        }
-        match osfs.metadata(link) {
-            case let .ok(m) => #expect(m.exists && m.isFile() && !m.isSymlink() && m.size == 14)
-            case .err(_) => #expect(false)
-        }
+        let sm = #require(osfs.symlinkMetadata(link))
+        #expect(sm.exists && sm.isSymlink() && !sm.isFile())
+        let m = #require(osfs.metadata(link))
+        #expect(m.exists && m.isFile() && !m.isSymlink() && m.size == 14)
 
         let canonTarget = osfs.canonicalize(target).unwrapOr("")
         let canonLink = osfs.canonicalize(link).unwrapOr("")
@@ -94,18 +82,12 @@ func fsOsSetPermissionsAndReadonlyFlag() {
         let f = path.join(dir, "secret.txt")
         #expect(osfs.writeString(f, "data").isOk)
         #expect(osfs.setPermissions(f, mode: 0o444).isOk)
-        match osfs.metadata(f) {
-            case let .ok(m) => {
-                #expect(m.isReadonly())
-                #expect((m.permissions & 0o777) == 0o444)
-            }
-            case .err(_) => #expect(false)
-        }
+        let m = #require(osfs.metadata(f))
+        #expect(m.isReadonly())
+        #expect((m.permissions & 0o777) == 0o444)
         #expect(osfs.setPermissions(f, mode: 0o644).isOk)
-        match osfs.metadata(f) {
-            case let .ok(m) => #expect(!m.isReadonly())
-            case .err(_) => #expect(false)
-        }
+        let m = #require(osfs.metadata(f))
+        #expect(!m.isReadonly())
     }
 }
 
@@ -242,13 +224,9 @@ func fsTopLevelConvenienceAliasesAtomicWriteStringListDirAndRemoveAll() {
     #expect(atomicWriteString(filePath, "hi finch").isOk)
     #expect(readString(filePath) == .ok("hi finch"))
 
-    match listDir(f"{root}/sub") {
-        case let .ok(entries) => {
-            #require(entries.count == 1)
-            #expect(entries[0].name == "hello.txt")
-        }
-        case .err(_) => #expect(false)
-    }
+    let entries = #require(listDir(f"{root}/sub"))
+    #require(entries.count == 1)
+    #expect(entries[0].name == "hello.txt")
 
     // removeAll works on both a single file and a directory tree
     #expect(removeAll(filePath).isOk)

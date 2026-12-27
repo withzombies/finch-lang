@@ -62,16 +62,10 @@ func udpUseClosesAConnectedSocketEvenIfItsReadIsCancelled() {
 
 @Test
 func udpCancelledReadLeavesSocketUsableAndScopedExitClosesAliases() {
-    guard case let .ok(local) = SocketAddress.parse("127.0.0.1:0") else {
-        #expect(false)
-        return
-    }
+    let local = #require(SocketAddress.parse("127.0.0.1:0"))
     #expect(UdpSocket.connect(address: local).isErr)
     #expect(UdpSocket.bind("wrong").isErr)
-    guard case let .ok(socket) = UdpSocket.bind(address: local) else {
-        #expect(false)
-        return
-    }
+    let socket = #require(UdpSocket.bind(address: local))
     let timed = tasks.withTimeout(time.Duration.milliseconds(10)) { socket.receive() }
     #expect(timed == .err(.expired))
     let next = tasks.withTimeout(time.Duration.seconds(3)) { () -> Result<[UInt8], IOError> in
@@ -84,10 +78,7 @@ func udpCancelledReadLeavesSocketUsableAndScopedExitClosesAliases() {
     socket.close()
     #expect(socket.receive() == .err(.closed))
     let alias: Result<UdpSocket, IOError> = withUdpSocket("127.0.0.1:0") { live in .ok(live) }
-    guard case let .ok(closed) = alias else {
-        #expect(false)
-        return
-    }
+    let closed = #require(alias)
     #expect(closed.localAddress() == .err(.closed))
 }
 
@@ -295,10 +286,7 @@ func aBatchStaysWholeWhenItsReaderIsCancelled() {
     let rounds = 200
     let batch = 20
     let got = Atomic(0)
-    guard case let .ok(receiver) = UdpSocket.bind("127.0.0.1:0") else {
-        #expect(false)
-        return
-    }
+    let receiver = #require(UdpSocket.bind("127.0.0.1:0"))
     let result = receiver.use { socket -> Result<Void, IOError> in
         let sender = UdpSocket.connect(address: socket.localAddress()?)?
         for round in 1...rounds {

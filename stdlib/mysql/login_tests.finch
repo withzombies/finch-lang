@@ -157,7 +157,7 @@ func myLoginEndsAfterItsLastStep() {
         // The password goes to the server once, also over TLS.
         let (client, server) = connections.WireStream.memoryPair()
         let greeting = parseInitialHandshake(myGreeting(myAbilities(), plugin: mySha2)).ok()
-        guard let greeting = greeting else { return #expect(false) }
+        let greeting = #require(greeting)
         let login = MySqlLogin(stream: client, server: greeting, capabilities: myAbilities(), nextSeq: 2, encrypted: true)
         par let messages = myLoginPeer(server, [], [myPacket(3, myRaw("01 04")), myPacket(5, extra)])
         _ = client.readExact(4)

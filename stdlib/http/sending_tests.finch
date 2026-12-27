@@ -223,10 +223,7 @@ func theHeadersOfAnUnpackedReplyFitItsBody() {
         }
         .get("/bad") { _ in Response.ok("not gzip").withHeader("Content-Encoding", "gzip") }
         .build()
-    guard let inner = router.ok() else {
-        #expect(false)
-        return
-    }
+    let inner = #require(router.ok())
     let passed = withSite(Limits(places: 2), inner) { site in
         let client = clientWithTransport(GreenHttp1Transport.direct()).withBaseUrl(f"http://{site.address}")
         guard let whole = client.get("/packed").ok() else { return .ok(false) }

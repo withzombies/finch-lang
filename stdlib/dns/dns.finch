@@ -225,10 +225,7 @@ func systemLookup(_ host: String, _ timeout: time.Duration) -> Result<[IpAddress
 @Test
 func dnsLiteralAndHostErrors() {
     for raw in ["192.0.2.7", "2001:db8::7", "::ffff:192.0.2.7"] {
-        guard case let .ok(ip) = IpAddress.parse(raw) else {
-            #expect(false)
-            return
-        }
+        let ip = #require(IpAddress.parse(raw))
         #expect(lookup(raw, timeout: time.Duration.milliseconds(500)) == .ok([ip]))
     }
     for name in ["", "01.2.3.4", "1.2", "0xff.1.2.3", "300.1.1.1", "[bad::ip]", "a..b", "foo-.test", "bad name", "fe80::1%en0"] {

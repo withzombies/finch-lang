@@ -15,10 +15,7 @@ func slViolation(_ db: SqliteDb, _ text: String) -> sql.Violation {
 
 @Test
 func sqliteViolationSaysWhichConstraint() {
-    guard case let .ok(db) = inMemory() else {
-        #expect(false)
-        return
-    }
+    let db = #require(inMemory())
     let made = db.execBatch("""
         CREATE TABLE birds (id INTEGER PRIMARY KEY, name TEXT NOT NULL, place TEXT, n INT CONSTRAINT positive CHECK (n > 0),
             UNIQUE (name, place));
@@ -57,10 +54,7 @@ func sqliteViolationSaysWhichConstraint() {
 
 @Test
 func sqliteViolationFromABatchAndADeferredKey() {
-    guard case let .ok(db) = inMemory() else {
-        #expect(false)
-        return
-    }
+    let db = #require(inMemory())
     #expect(db.execBatch("""
         CREATE TABLE birds (id INTEGER PRIMARY KEY);
         CREATE TABLE eggs (bird INT REFERENCES birds (id) DEFERRABLE INITIALLY DEFERRED)

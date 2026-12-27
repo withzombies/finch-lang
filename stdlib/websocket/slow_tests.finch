@@ -74,10 +74,7 @@ func aClientThatNeverReadsLosesItsConnection() {
         flood(5_000, bytes: 20_000, everyMs: 200, neverReads),
         flood(100_000, bytes: 100, pauseMs: 20, everyMs: 1_200, neverReads)
     ] {
-        guard let what = seen else {
-            #expect(false)
-            continue
-        }
+        let what = #require(seen)
         #expect(what.sent > 0 && what.sent < 5_000 && what.answer.isErr)
     }
 }

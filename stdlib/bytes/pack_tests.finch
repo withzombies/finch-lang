@@ -79,26 +79,18 @@ func pythonStructPackUnpackBigEndianComposite() {
         .bytes("FNCH".utf8.toArray()),
         .u64(UInt64(0x0102030405060708)),
     ]
-    match pack(fmt, vals) {
-        case let .ok(encoded) => {
-            #require(encoded.count == 16)
-            #expect(encoded[0] == UInt8(0x01) && encoded[1] == UInt8(0x02))
-            #expect(encoded[2] == UInt8(0x12) && encoded[3] == UInt8(0x34))
-            #expect(encoded[4] == UInt8(70) && encoded[7] == UInt8(72))
-            match unpack(fmt, encoded) {
-                case let .ok(back) => {
-                    #require(back.count == 5)
-                    #expect(back[0].equals(vals[0]))
-                    #expect(back[1].equals(vals[1]))
-                    #expect(back[2].equals(vals[2]))
-                    #expect(back[3].equals(vals[3]))
-                    #expect(back[4].equals(vals[4]))
-                }
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let encoded = #require(pack(fmt, vals))
+    #require(encoded.count == 16)
+    #expect(encoded[0] == UInt8(0x01) && encoded[1] == UInt8(0x02))
+    #expect(encoded[2] == UInt8(0x12) && encoded[3] == UInt8(0x34))
+    #expect(encoded[4] == UInt8(70) && encoded[7] == UInt8(72))
+    let back = #require(unpack(fmt, encoded))
+    #require(back.count == 5)
+    #expect(back[0].equals(vals[0]))
+    #expect(back[1].equals(vals[1]))
+    #expect(back[2].equals(vals[2]))
+    #expect(back[3].equals(vals[3]))
+    #expect(back[4].equals(vals[4]))
 }
 
 @Test
@@ -117,38 +109,28 @@ func pythonStructPackUnpackAllFormatSpecifiersLittleEndian() {
         .f64(-123.75),
         .bytes("hi".utf8.toArray()),
     ]
-    match pack(fmt, vals) {
-        case let .ok(encoded) => {
-            #expect(encoded.count == calcSize(fmt).unwrapOr(-1))
-            match unpack(fmt, encoded) {
-                case let .ok(out) => {
-                    #require(out.count == 11)
-                    #expect(out[0].equals(.i8(Int8(-42))))
-                    #expect(out[1].equals(.u8(UInt8(200))))
-                    #expect(out[2].equals(.bool(true)))
-                    #expect(out[3].equals(.i16(Int16(-1234))))
-                    #expect(out[4].equals(.u16(UInt16(60000))))
-                    #expect(out[5].equals(.i32(Int32(-999999))))
-                    #expect(out[6].equals(.u32(UInt32(3000000000))))
-                    #expect(out[7].equals(.i64(Int64(-123456789012345))))
-                    #expect(out[8].equals(.u64(UInt64(987654321098765))))
-                    #expect(out[9].equals(.f64(-123.75)))
-                    // "hi" padded to 5 bytes with trailing 0x00
-                    #expect(out[10].equals(.bytes([104, 105, 0, 0, 0])))
-                }
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let encoded = #require(pack(fmt, vals))
+    #expect(encoded.count == calcSize(fmt).unwrapOr(-1))
+    let out = #require(unpack(fmt, encoded))
+    #require(out.count == 11)
+    #expect(out[0].equals(.i8(Int8(-42))))
+    #expect(out[1].equals(.u8(UInt8(200))))
+    #expect(out[2].equals(.bool(true)))
+    #expect(out[3].equals(.i16(Int16(-1234))))
+    #expect(out[4].equals(.u16(UInt16(60000))))
+    #expect(out[5].equals(.i32(Int32(-999999))))
+    #expect(out[6].equals(.u32(UInt32(3000000000))))
+    #expect(out[7].equals(.i64(Int64(-123456789012345))))
+    #expect(out[8].equals(.u64(UInt64(987654321098765))))
+    #expect(out[9].equals(.f64(-123.75)))
+    // "hi" padded to 5 bytes with trailing 0x00
+    #expect(out[10].equals(.bytes([104, 105, 0, 0, 0])))
 }
 
 @Test
 func pythonStructFixedStringTruncatesWhenLonger() {
-    match pack("!3s", [.bytes("ABCDEF".utf8.toArray())]) {
-        case let .ok(b) => #expect(sameBytes(b, "ABC".utf8.toArray()))
-        case .err(_) => #expect(false)
-    }
+    let b = #require(pack("!3s", [.bytes("ABCDEF".utf8.toArray())]))
+    #expect(sameBytes(b, "ABC".utf8.toArray()))
 }
 
 @Test
@@ -183,20 +165,16 @@ func binaryPackableTraitRoundtripBigAndLittleEndian() {
     let beBytes = packBinary(hdr, endian: .big)
     #expect(sameBytes(beBytes, [0xCA, 0xFE, 0x02, 0x05, 0x00, 0x00, 0x04, 0x00]))
     let directBe = FrameHeader.unpackFrom(ByteReader.fromBytes(beBytes), endian: .big)
-    match directBe {
-        case let .ok(decoded) => #expect(decoded.equals(hdr))
-        case .err(_) => #expect(false)
-    }
+    let decoded = #require(directBe)
+    #expect(decoded.equals(hdr))
 
     let leBytes = packBinary(hdr, endian: .little)
     #expect(sameBytes(leBytes, [0xFE, 0xCA, 0x02, 0x05, 0x00, 0x04, 0x00, 0x00]))
     let viaHelper = unpackBinaryWith(leBytes, endian: .little, using: { r, e in
         FrameHeader.unpackFrom(r, endian: e)
     })
-    match viaHelper {
-        case let .ok(decoded) => #expect(decoded.equals(hdr))
-        case .err(_) => #expect(false)
-    }
+    let decoded = #require(viaHelper)
+    #expect(decoded.equals(hdr))
 }
 
 @Test
@@ -259,10 +237,8 @@ func byteReaderLengthPrefixedTruncatedPayloadRestoresCursor() {
 func byteReaderCStringBytesHandlesRawBinaryAndNonAsciiUtf8() {
     let raw = "café".utf8.toArray().appending(UInt8(0))
     let r = ByteReader.fromBytes(raw)
-    match r.readCStringBytes() {
-        case let .ok(b) => #expect(sameBytes(b, "café".utf8.toArray()))
-        case .err(_) => #expect(false)
-    }
+    let b = #require(r.readCStringBytes())
+    #expect(sameBytes(b, "café".utf8.toArray()))
     #expect(r.isAtEnd())
 
     let writer = ByteWriter.empty()

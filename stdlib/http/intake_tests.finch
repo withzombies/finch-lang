@@ -226,10 +226,7 @@ impl HttpHandler for Noting {
 
 @Test
 func aHandlerShapesEveryRefusal() {
-    guard let router = intakeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(intakeRouter().ok())
     let calls = Calls()
     let passed = withSite(Limits(readMs: .some(500), bodyMs: 500, refusedMs: 300), Noting(inner: router, calls: calls)) { site in
         for (request, line) in [
@@ -327,10 +324,7 @@ impl HttpHandler for Guard {
 
 @Test
 func wrappersSeeTheWholeRequest() {
-    guard let router = intakeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(intakeRouter().ok())
     for secure in [false, true] {
         let gate = Gate(permits: Semaphore(1))
         let free = { () -> Bool in
@@ -386,10 +380,7 @@ impl HttpHandler for Forgetful {
 
 @Test
 func aForgottenBeginIsVisible() {
-    guard let router = intakeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(intakeRouter().ok())
     let passed = withSite(Limits(), Forgetful(inner: router)) { site in
         #expect(status(site.ask(post("/count", "Content-Length: 2", "ab"))?) == "501")
         #expect(status(site.ask(post("/plain", "Content-Length: 2", "ab"))?) == "200")

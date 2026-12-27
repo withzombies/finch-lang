@@ -30,32 +30,24 @@ func cliParseFlagsOptionsPositionalsAndRest() {
         .arg(Arg.optional("mode", default: "fast", help: "Fetch mode"))
         .allowRest()
 
-    match cmd.parseArgs(["-v", "--output=data.json", "--retries", "5", "https://example.com", "safe", "extra1", "--", "-literal"]) {
-        case let .ok(m) => {
-            #expect(!m.helpRequested)
-            #expect(m.bool("verbose"))
-            #expect(m.string("output") == "data.json")
-            #expect(m.optString("output") == .some("data.json"))
-            #expect(m.int("retries") == 5)
-            #expect(m.optInt("retries") == .some(5))
-            #expect(m.arg("url") == "https://example.com")
-            #expect(m.arg("mode") == "safe")
-            #expect(m.rest == ["extra1", "-literal"])
-        }
-        case .err(_) => #expect(false)
-    }
+    let m = #require(cmd.parseArgs(["-v", "--output=data.json", "--retries", "5", "https://example.com", "safe", "extra1", "--", "-literal"]))
+    #expect(!m.helpRequested)
+    #expect(m.bool("verbose"))
+    #expect(m.string("output") == "data.json")
+    #expect(m.optString("output") == .some("data.json"))
+    #expect(m.int("retries") == 5)
+    #expect(m.optInt("retries") == .some(5))
+    #expect(m.arg("url") == "https://example.com")
+    #expect(m.arg("mode") == "safe")
+    #expect(m.rest == ["extra1", "-literal"])
 
-    match cmd.parseArgs(["https://example.com"]) {
-        case let .ok(m) => {
-            #expect(!m.bool("verbose"))
-            #expect(m.string("output") == "out.bin")
-            #expect(m.optString("output") == nil)
-            #expect(m.int("retries") == 3)
-            #expect(m.optInt("retries") == nil)
-            #expect(m.arg("mode") == "fast")
-        }
-        case .err(_) => #expect(false)
-    }
+    let m = #require(cmd.parseArgs(["https://example.com"]))
+    #expect(!m.bool("verbose"))
+    #expect(m.string("output") == "out.bin")
+    #expect(m.optString("output") == nil)
+    #expect(m.int("retries") == 3)
+    #expect(m.optInt("retries") == nil)
+    #expect(m.arg("mode") == "fast")
 }
 
 @Test
@@ -64,14 +56,10 @@ func cliHelpAndErrorCases() {
         .option(Opt.int("count", short: "c", default: 0, nonNegative: true, help: "Item count"))
         .arg(Arg.required("input", help: "Input path"))
 
-    match cmd.parseArgs(["--help"]) {
-        case let .ok(m) => #expect(m.helpRequested)
-        case .err(_) => #expect(false)
-    }
-    match cmd.parseArgs(["-h"]) {
-        case let .ok(m) => #expect(m.helpRequested)
-        case .err(_) => #expect(false)
-    }
+    let m = #require(cmd.parseArgs(["--help"]))
+    #expect(m.helpRequested)
+    let m = #require(cmd.parseArgs(["-h"]))
+    #expect(m.helpRequested)
 
     #expect(cmd.parseArgs([]) == .err(.missingPositional("input")))
     #expect(cmd.parseArgs(["a", "b"]) == .err(.unexpectedPositional("b")))
@@ -95,13 +83,9 @@ func optionHandlersAdvanceTheLoopCursorExactlyOnce() {
         .option(Opt.string("output", short: "o", default: "out"))
         .allowRest()
     for option in ["-o", "--output"] {
-        match parser.parseArgs(["input.txt", option, "data.json", "other.txt"]) {
-            case let .ok(args) => {
-                #expect(args.string("output") == "data.json")
-                #expect(args.rest == ["input.txt", "other.txt"])
-            }
-            case .err(_) => #expect(false)
-        }
+        let args = #require(parser.parseArgs(["input.txt", option, "data.json", "other.txt"]))
+        #expect(args.string("output") == "data.json")
+        #expect(args.rest == ["input.txt", "other.txt"])
     }
 }
 
@@ -112,10 +96,7 @@ func optionalPositionalsLeaveRoomForRequiredArguments() {
         .arg(Arg.required("destination"))
     #expect(move.helpText().contains("[source] <destination>"))
     #expect(move.parseArgs([]) == .err(.missingPositional("destination")))
-    guard let one = move.parseArgs(["there"]).ok() else {
-        #expect(false)
-        return
-    }
+    let one = #require(move.parseArgs(["there"]).ok())
     #expect(one.arg("source") == ".")
     #expect(one.arg("destination") == "there")
 
@@ -125,17 +106,11 @@ func optionalPositionalsLeaveRoomForRequiredArguments() {
         .flag(Flag.bool("verbose", short: "v"))
         .allowRest()
     #expect(command.parseArgs(["there"]) == .err(.missingPositional("tag")))
-    guard let few = command.parseArgs(["here", "-v", "there", "--", "-blue"]).ok() else {
-        #expect(false)
-        return
-    }
+    let few = #require(command.parseArgs(["here", "-v", "there", "--", "-blue"]).ok())
     #expect(few.bool("verbose"))
     #expect(few.arg("source") == "here" && few.arg("destination") == "there")
     #expect(few.arg("prefix") == "item" && few.arg("tag") == "-blue")
-    guard let all = command.parseArgs(["here", "there", "name", "blue", "extra"]).ok() else {
-        #expect(false)
-        return
-    }
+    let all = #require(command.parseArgs(["here", "there", "name", "blue", "extra"]).ok())
     #expect(all.arg("prefix") == "name" && all.arg("tag") == "blue")
     #expect(all.rest == ["extra"])
     #expect(command.parseArgs(["--help"]).ok()?.helpRequested == .some(true))
@@ -174,10 +149,7 @@ func rejectUnreachableOptionNamesBeforeParsing() {
     // Short names count graphemes. Long options split on the first '=' only.
     let valid = cmd.flag(Flag.bool("verbose", short: "e\u{301}"))
         .option(Opt.string("file-name"))
-    guard let args = valid.parseArgs(["-e\u{301}", "--file-name=bird=1"]).ok() else {
-        #expect(false)
-        return
-    }
+    let args = #require(valid.parseArgs(["-e\u{301}", "--file-name=bird=1"]).ok())
     #expect(args.bool("verbose"))
     #expect(args.string("file-name") == "bird=1")
 }
@@ -192,16 +164,10 @@ func expectInvalidSpec(_ command: Command) {
 @Test
 func keepEveryValueOfARepeatedOption() {
     let cmd = Command.new("serve").option(Opt.string("peer", short: "p")).option(Opt.int("port"))
-    guard let args = cmd.parseArgs(["--peer", "a", "-p", "b", "--peer=c", "--port", "1", "--port=2"]).ok() else {
-        #expect(false)
-        return
-    }
+    let args = #require(cmd.parseArgs(["--peer", "a", "-p", "b", "--peer=c", "--port", "1", "--port=2"]).ok())
     #expect(args.strings("peer") == ["a", "b", "c"] && args.ints("port") == [1, 2])
     #expect(args.string("peer") == "c" && args.optInt("port") == .some(2))
-    guard let none = cmd.parseArgs([]).ok() else {
-        #expect(false)
-        return
-    }
+    let none = #require(cmd.parseArgs([]).ok())
     #expect(none.strings("peer").isEmpty && none.ints("port").isEmpty && none.optString("peer") == nil)
 }
 
@@ -212,10 +178,7 @@ func anyTypeThatReadsTextIsAnOption() {
         .option(Opt.string("price"))
         .option(Opt.string("listen"))
         .option(Opt.int("coats", default: 2))
-    guard case let .ok(given) = cmd.parseArgs(["-c", "red", "--listen=[::1]:80", "--price", "1.50", "--color", "green", "--coats", "+3"]) else {
-        #expect(false)
-        return
-    }
+    let given = #require(cmd.parseArgs(["-c", "red", "--listen=[::1]:80", "--price", "1.50", "--color", "green", "--coats", "+3"]))
     #expect(given.value<Color>("color") == .ok(.some(.green)))
     #expect(given.values<Color>("color") == .ok([.red, .green]))
     guard case let .ok(.some(price)) = given.value<decimal.Decimal>("price"),
@@ -226,10 +189,7 @@ func anyTypeThatReadsTextIsAnOption() {
     #expect(f"{price}" == "1.50" && listen.port() == 80)
     #expect(given.value<UInt8>("coats") == .ok(.some(3)) && given.int("coats") == 3 && given.ints("coats") == [3])
 
-    guard case let .ok(empty) = cmd.parseArgs([]) else {
-        #expect(false)
-        return
-    }
+    let empty = #require(cmd.parseArgs([]))
     #expect(empty.value<Color>("color") == .ok(.some(.green)))
     #expect(empty.value<Int>("price") == .ok(nil))
     #expect(empty.values<Color>("color") == .ok([]))
@@ -239,17 +199,11 @@ func anyTypeThatReadsTextIsAnOption() {
 @Test
 func anOptionSaysWhichTextItsTypeRefuses() {
     let cmd = Command.new("paint").option(Opt.string("color", short: "c")).option(Opt.string("coats"))
-    guard case let .ok(given) = cmd.parseArgs(["-c", "red", "-c", "blue", "--coats", "300"]) else {
-        #expect(false)
-        return
-    }
+    let given = #require(cmd.parseArgs(["-c", "red", "-c", "blue", "--coats", "300"]))
     let refused = CliError.invalidValue("--color", "blue", "choose red or green")
     #expect(given.value<Color>("color") == .err(refused) && given.values<Color>("color") == .err(refused))
     #expect(f"{refused}" == "option '--color' cannot be 'blue': choose red or green")
     #expect(given.value<UInt8>("coats") == .err(.invalidValue("--coats", "300", "integer is out of range")))
-    guard case let .ok(blank) = cmd.parseArgs(["--coats="]) else {
-        #expect(false)
-        return
-    }
+    let blank = #require(cmd.parseArgs(["--coats="]))
     #expect(blank.value<UInt8>("coats") == .err(.invalidValue("--coats", "", "expected at least one digit")))
 }

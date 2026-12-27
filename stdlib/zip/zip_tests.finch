@@ -129,23 +129,16 @@ func rejectSpecialFilesDisagreementsAndDescriptorCorruption() {
 @Test
 func checksumFailureAfterAValidEntryRollsBackTheDirectory() {
     let data = sample().unwrapOr([])
-    guard data.count > 74 else {
-        #expect(false)
-        return
-    }
+    #require(data.count > 74)
     let damaged = data.prefix(73)
         .appending(9)
         .appending(contentsOf: data.dropFirst(74))
-    match MemFs.empty().openRoot("/") {
-        case .err(_) => #expect(false)
-        case let .ok(root) => {
-            #expect(reader(io.MemoryFile(bytes: damaged)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == .some(ArchiveError(entry: "docs/raw", issue: .checksum)))
-            #expect(root.readDir("out").err() != nil)
-            #expect(reader(io.MemoryFile(bytes: data)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == nil)
-            #expect(root.readString("out/docs/π").unwrapOr("") == "0123456789")
-            #expect(root.readBytes("out/docs/raw").unwrapOr([]) == [1, 2, 3])
-        }
-    }
+    let root = #require(MemFs.empty().openRoot("/"))
+    #expect(reader(io.MemoryFile(bytes: damaged)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == .some(ArchiveError(entry: "docs/raw", issue: .checksum)))
+    #expect(root.readDir("out").err() != nil)
+    #expect(reader(io.MemoryFile(bytes: data)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == nil)
+    #expect(root.readString("out/docs/π").unwrapOr("") == "0123456789")
+    #expect(root.readBytes("out/docs/raw").unwrapOr([]) == [1, 2, 3])
 }
 
 @Test

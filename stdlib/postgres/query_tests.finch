@@ -12,38 +12,26 @@ func pgExtendedQueryAllTypesAndNullRoundtrip() {
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
         }
-        match PostgresConn.connect(cfg) {
-            case let .ok(conn) => {
-                let blob: [UInt8] = [0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF]
-                let qr = conn.query(
-                    "SELECT ECHO($1, $2, $3, $4, $5, $6)",
-                    params: [.bool(true), .int(-987654321), .float(42.125), .text("hello caf\u{E9}"), .blob(blob), .nullValue]
-                )
-                match qr {
-                    case let .ok(res) => {
-                        match res.first() {
-                            case let .some(row) => {
-                                #expect(row.bool("b") == .ok(true))
-                                #expect(row.int("i") == .ok(-987654321))
-                                #expect(row.float("f") == .ok(42.125))
-                                #expect(row.text("t") == .ok("hello caf\u{E9}"))
-                                #expect(row.blob("raw") == .ok(blob))
-                                #expect(row.isNull("n") == .ok(true))
-                            }
-                            case nil => #expect(false)
-                        }
-                    }
-                    case .err(_) => #expect(false)
-                }
-                let done: Result<Int, sql.SqlError> = conn.use { live in
-                    #expect(!live.isClosed())
-                    return .err(.closed)
-                }
-                #expect(done == .err(.closed))
-                #expect(conn.isClosed())
-            }
-            case .err(_) => #expect(false)
+        let conn = #require(PostgresConn.connect(cfg))
+        let blob: [UInt8] = [0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF]
+        let qr = conn.query(
+            "SELECT ECHO($1, $2, $3, $4, $5, $6)",
+            params: [.bool(true), .int(-987654321), .float(42.125), .text("hello caf\u{E9}"), .blob(blob), .nullValue]
+        )
+        let res = #require(qr)
+        let row = #require(res.first())
+        #expect(row.bool("b") == .ok(true))
+        #expect(row.int("i") == .ok(-987654321))
+        #expect(row.float("f") == .ok(42.125))
+        #expect(row.text("t") == .ok("hello caf\u{E9}"))
+        #expect(row.blob("raw") == .ok(blob))
+        #expect(row.isNull("n") == .ok(true))
+        let done: Result<Int, sql.SqlError> = conn.use { live in
+            #expect(!live.isClosed())
+            return .err(.closed)
         }
+        #expect(done == .err(.closed))
+        #expect(conn.isClosed())
     }
 }
 
@@ -59,23 +47,17 @@ func pgSimpleQueryAndInsertUpdateDeleteCounts() {
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
         }
-        match PostgresConn.connect(cfg) {
-            case let .ok(conn) => {
-                let simple = conn.simpleQuery("SELECT * FROM users")
-                match simple {
-                    case let .ok(qr) => #expect(qr.count() == 2)
-                    case .err(_) => #expect(false)
-                }
-                let ins = conn.execute("INSERT INTO users VALUES ($1, $2, $3, $4)", params: [.int(3), .text("Linus"), .float(95.0), .bool(true)])
-                #expect(ins == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
-                let upd = conn.execute("UPDATE users SET score = score + $1 WHERE id = $2", params: [.int(5), .int(3)])
-                #expect(upd == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
-                let del = conn.execute("DELETE FROM users WHERE id = $1", params: [.int(3)])
-                #expect(del == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
-                conn.close()
-            }
-            case .err(_) => #expect(false)
-        }
+        let conn = #require(PostgresConn.connect(cfg))
+        let simple = conn.simpleQuery("SELECT * FROM users")
+        let qr = #require(simple)
+        #expect(qr.count() == 2)
+        let ins = conn.execute("INSERT INTO users VALUES ($1, $2, $3, $4)", params: [.int(3), .text("Linus"), .float(95.0), .bool(true)])
+        #expect(ins == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+        let upd = conn.execute("UPDATE users SET score = score + $1 WHERE id = $2", params: [.int(5), .int(3)])
+        #expect(upd == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+        let del = conn.execute("DELETE FROM users WHERE id = $1", params: [.int(3)])
+        #expect(del == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+        conn.close()
     }
 }
 
@@ -91,36 +73,30 @@ func pgErrorResponseSqlStateMappingAndConnectionRecovery() {
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
         }
-        match PostgresConn.connect(cfg) {
-            case let .ok(conn) => {
-                let dup = conn.execute("INSERT INTO users VALUES ($1, $2, $3, $4)", params: [.int(1), .text("Dup"), .float(1.0), .bool(false)])
-                let isDup = match dup {
-                    case .err(.constraint(_)) => true
-                    case _ => false
-                }
-                #expect(isDup)
-                let syn = conn.query("SELECT FORCE_SYNTAX", params: [])
-                let isSyn = match syn {
-                    case .err(.syntax(_)) => true
-                    case _ => false
-                }
-                #expect(isSyn)
-                let ser = conn.query("SELECT FORCE_SERIALIZE", params: [])
-                let isTx = match ser {
-                    case .err(.tryAgain(_)) => true
-                    case _ => false
-                }
-                #expect(isTx)
-                // Connection stays usable after SQL errors because we drained ReadyForQuery 'Z'!
-                let ok = conn.query("SELECT * FROM users WHERE id = $1", params: [.int(2)])
-                match ok {
-                    case let .ok(qr) => #expect(qr.count() == 1)
-                    case .err(_) => #expect(false)
-                }
-                conn.close()
-            }
-            case .err(_) => #expect(false)
+        let conn = #require(PostgresConn.connect(cfg))
+        let dup = conn.execute("INSERT INTO users VALUES ($1, $2, $3, $4)", params: [.int(1), .text("Dup"), .float(1.0), .bool(false)])
+        let isDup = match dup {
+            case .err(.constraint(_)) => true
+            case _ => false
         }
+        #expect(isDup)
+        let syn = conn.query("SELECT FORCE_SYNTAX", params: [])
+        let isSyn = match syn {
+            case .err(.syntax(_)) => true
+            case _ => false
+        }
+        #expect(isSyn)
+        let ser = conn.query("SELECT FORCE_SERIALIZE", params: [])
+        let isTx = match ser {
+            case .err(.tryAgain(_)) => true
+            case _ => false
+        }
+        #expect(isTx)
+        // Connection stays usable after SQL errors because we drained ReadyForQuery 'Z'!
+        let ok = conn.query("SELECT * FROM users WHERE id = $1", params: [.int(2)])
+        let qr = #require(ok)
+        #expect(qr.count() == 1)
+        conn.close()
     }
 }
 
@@ -169,14 +145,10 @@ func pgPositionalQuestionMarksRewrittenToDollar() {
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
         }
-        match PostgresConn.connect(cfg) {
-            case let .ok(conn) => {
-                let name = sql.queryOne(conn, "SELECT * FROM users WHERE id = ?", params: [.int(2)], decodeRow: { r in r.text("name") })
-                #expect(name == .ok("Grace"))
-                conn.close()
-            }
-            case .err(_) => #expect(false)
-        }
+        let conn = #require(PostgresConn.connect(cfg))
+        let name = sql.queryOne(conn, "SELECT * FROM users WHERE id = ?", params: [.int(2)], decodeRow: { r in r.text("name") })
+        #expect(name == .ok("Grace"))
+        conn.close()
     }
 }
 

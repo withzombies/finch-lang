@@ -101,10 +101,7 @@ func aCancelledTlsReadKeepsItsRecordsOnASocket() {
 func aTimeLimitEndsATlsReadWhileAWriterIsStuck() {
     let (a, b) = io.MemoryDuplexTransport.pair()
     let link = LateLink(read: { n in a.read(n) }, write: { data in a.writeAll(data) })
-    guard case let .ok((client, server)) = keptPair(link, b) else {
-        #expect(false)
-        return
-    }
+    let (client, server) = #require(keptPair(link, b))
     #expect(link.gate.tryAcquire() == .granted)
     _ = link.isStuck.add(1)
     withScope { scope in

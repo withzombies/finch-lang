@@ -107,10 +107,7 @@ func validateOpeningAndSelection() {
     for address in ["https://bird.test", "ws://", "wss://user@host/", "ws://bird.test/a#b"] {
         #expect(endpoint(address).isErr)
     }
-    guard case let .ok(url) = endpoint("WS://bird.test/a?b=c") else {
-        #expect(false)
-        return
-    }
+    let url = #require(endpoint("WS://bird.test/a?b=c"))
     #expect(offer(url, Options(protocols: ["chat", "chat"])).isErr)
     #expect(offer(url, Options(protocols: ["chat,quiz"])).isErr)
     #expect(offer(url, Options(timeout: time.Duration.zero())).isErr)

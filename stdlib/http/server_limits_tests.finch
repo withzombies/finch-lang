@@ -27,10 +27,7 @@ func handlersSeeTheClientAddress() {
     }
     #expect(reply == .ok(.some("127.0.0.1")))
     #expect(Request.get("/").peer.isNone)
-    guard let address = ip.SocketAddress.parse("10.0.0.7:80").ok() else {
-        #expect(false)
-        return
-    }
+    let address = #require(ip.SocketAddress.parse("10.0.0.7:80").ok())
     #expect(Request.get("/").withPeer(address).peer == .some(address))
 }
 

@@ -52,41 +52,17 @@ func h3FrameBuildersAndParsersRoundTrip() {
     stream = stream.appending(contentsOf: fSet.encode())
     stream = stream.appending(contentsOf: fGoaway.encode())
 
-    match h3DecodeFrame(stream, offset: 0) {
-        case let .ok((d1, o1)) => {
-            #expect(d1 == fData)
-            match h3DecodeFrame(stream, offset: o1) {
-                case let .ok((d2, o2)) => {
-                    #expect(d2 == fHdr)
-                    match h3DecodeFrame(stream, offset: o2) {
-                        case let .ok((d3, o3)) => {
-                            #expect(d3 == fSet)
-                            #expect(h3ParseSettings(d3) == .ok(settings))
-                            match h3DecodeFrame(stream, offset: o3) {
-                                case let .ok((d4, o4)) => {
-                                    #expect(d4 == fGoaway)
-                                    #expect(h3ParseGoaway(d4) == .ok(100))
-                                    #expect(o4 == stream.count)
-                                }
-                                case .err(_) => {
-                                    #expect(false)
-                                }
-                            }
-                        }
-                        case .err(_) => {
-                            #expect(false)
-                        }
-                    }
-                }
-                case .err(_) => {
-                    #expect(false)
-                }
-            }
-        }
-        case .err(_) => {
-            #expect(false)
-        }
-    }
+    let (d1, o1) = #require(h3DecodeFrame(stream, offset: 0))
+    #expect(d1 == fData)
+    let (d2, o2) = #require(h3DecodeFrame(stream, offset: o1))
+    #expect(d2 == fHdr)
+    let (d3, o3) = #require(h3DecodeFrame(stream, offset: o2))
+    #expect(d3 == fSet)
+    #expect(h3ParseSettings(d3) == .ok(settings))
+    let (d4, o4) = #require(h3DecodeFrame(stream, offset: o3))
+    #expect(d4 == fGoaway)
+    #expect(h3ParseGoaway(d4) == .ok(100))
+    #expect(o4 == stream.count)
 }
 
 @Test
@@ -136,15 +112,9 @@ func qpackExactBytesAndAll99StaticEntries() {
     while i < 99 {
         var block: [UInt8] = [UInt8(0), UInt8(0)]
         block = block.appending(contentsOf: hpackEncodeInt(i, prefixBits: 6, flags: 192))
-        match qpackDecode(block) {
-            case let .ok(fields) => {
-                #expect(fields.count == 1)
-                #expect(qpackEncode(fields) == block)
-            }
-            case .err(_) => {
-                #expect(false)
-            }
-        }
+        let fields = #require(qpackDecode(block))
+        #expect(fields.count == 1)
+        #expect(qpackEncode(fields) == block)
         i += 1
     }
 }

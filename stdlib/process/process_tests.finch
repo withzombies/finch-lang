@@ -47,38 +47,26 @@ func useExistingChildOnErrorAndCancellation() {
 func processArgvNoShellInjectionWithMetacharacters() {
     // Dangerous shell metacharacters MUST be passed literally as argv, never evaluated!
     let evil = "hello; echo INJECTED $(whoami) `id` && rm -rf /nonexistent"
-    match run("printf", args: ["%s", evil]) {
-        case let .ok(out) => {
-            #expect(out.success())
-            #expect(out.status.code() == .some(0))
-            #expect(out.status.signal().isNone)
-            #expect(out.stdoutText() == .ok(evil))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(run("printf", args: ["%s", evil]))
+    #expect(out.success())
+    #expect(out.status.code() == .some(0))
+    #expect(out.status.signal().isNone)
+    #expect(out.stdoutText() == .ok(evil))
 }
 
 @Test
 func processShellEchoExitCodesAndCheckOk() {
-    match shell("echo finch-shell-ok") {
-        case let .ok(out) => {
-            #expect(out.success())
-            #expect(out.stdoutTrimmed() == .ok("finch-shell-ok"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(shell("echo finch-shell-ok"))
+    #expect(out.success())
+    #expect(out.stdoutTrimmed() == .ok("finch-shell-ok"))
 
-    match shell("echo oops >&2; exit 42") {
-        case let .ok(out) => {
-            #expect(!out.success())
-            #expect(out.status.code() == .some(42))
-            #expect(out.status.exitCodeOrSignal() == 42)
-            #expect(out.stderrText() == .ok("oops\n"))
-            let checked = out.checkOk()
-            #expect(checked == .err(.nonZeroExit(ExitStatus.exited(42), "oops")))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(shell("echo oops >&2; exit 42"))
+    #expect(!out.success())
+    #expect(out.status.code() == .some(42))
+    #expect(out.status.exitCodeOrSignal() == 42)
+    #expect(out.stderrText() == .ok("oops\n"))
+    let checked = out.checkOk()
+    #expect(checked == .err(.nonZeroExit(ExitStatus.exited(42), "oops")))
 
     #expect(shellChecked("exit 0").isOk)
     #expect(shellChecked("exit 7").isErr)
@@ -86,10 +74,8 @@ func processShellEchoExitCodesAndCheckOk() {
 
 @Test
 func processRunCheckedSuccessAndFailure() {
-    match runChecked("echo", args: ["direct-checked"]) {
-        case let .ok(out) => #expect(out.stdoutTrimmed() == .ok("direct-checked"))
-        case .err(_) => #expect(false)
-    }
+    let out = #require(runChecked("echo", args: ["direct-checked"]))
+    #expect(out.stdoutTrimmed() == .ok("direct-checked"))
     let failed = runChecked("/bin/sh", args: ["-c", "exit 3"])
     let isNonZero = match failed {
         case .err(.nonZeroExit(st, _)) => st.code() == .some(3)
@@ -103,14 +89,10 @@ func processHermeticClearEnvAndOverrides() {
     let cmd = Command.new("/usr/bin/env")
         .clearEnv()
         .env("FINCH_CUSTOM", "hermetic-42")
-    match runCommand(cmd) {
-        case let .ok(out) => {
-            #expect(out.success())
-            // PATH was cleared by clearEnv()!
-            #expect(out.stdoutText() == .ok("FINCH_CUSTOM=hermetic-42\n"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(runCommand(cmd))
+    #expect(out.success())
+    // PATH was cleared by clearEnv()!
+    #expect(out.stdoutText() == .ok("FINCH_CUSTOM=hermetic-42\n"))
 }
 
 @Test
@@ -122,75 +104,51 @@ func processInheritedEnvAddAndRemove() {
         .envs(extra)
         .env("FINCH_DROP", "gone")
         .envRemove("FINCH_DROP")
-    match runCommand(cmd) {
-        case let .ok(out) => {
-            #expect(out.success())
-            #expect(out.stdoutText() == .ok("alpha:beta:"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(runCommand(cmd))
+    #expect(out.success())
+    #expect(out.stdoutText() == .ok("alpha:beta:"))
 
     // Verify envRemove strips an inherited env var like PATH when not re-added after removal
     let cmdDrop = Command.shell("printf '%s' \"$HOME\"").envRemove("HOME")
-    match runCommand(cmdDrop) {
-        case let .ok(out) => {
-            #expect(out.success())
-            #expect(out.stdoutText() == .ok(""))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(runCommand(cmdDrop))
+    #expect(out.success())
+    #expect(out.stdoutText() == .ok(""))
 }
 
 @Test
 func processWorkingDirectoryCwd() {
     let cmd = Command.new("pwd").cwd("/tmp")
-    match runCommand(cmd) {
-        case let .ok(out) => {
-            #expect(out.success())
-            let dir = out.stdoutTrimmed().unwrapOr("")
-            // macOS resolves /tmp -> /private/tmp
-            #expect(dir == "/tmp" || dir == "/private/tmp")
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(runCommand(cmd))
+    #expect(out.success())
+    let dir = out.stdoutTrimmed().unwrapOr("")
+    // macOS resolves /tmp -> /private/tmp
+    #expect(dir == "/tmp" || dir == "/private/tmp")
 }
 
 @Test
 func processStdinTextAndBytesIntoCatAndTr() {
     let cmd1 = Command.new("cat").stdinText("line1\nline2\n")
-    match runCommand(cmd1) {
-        case let .ok(out) => {
-            #expect(out.success())
-            #expect(out.stdoutText() == .ok("line1\nline2\n"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(runCommand(cmd1))
+    #expect(out.success())
+    #expect(out.stdoutText() == .ok("line1\nline2\n"))
 
     let cmd2 = Command.new("tr")
         .args(["a-z", "A-Z"])
         .stdinBytes("finch process".utf8.toArray())
-    match runCommand(cmd2) {
-        case let .ok(out) => {
-            #expect(out.success())
-            #expect(out.stdoutText() == .ok("FINCH PROCESS"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(runCommand(cmd2))
+    #expect(out.success())
+    #expect(out.stdoutText() == .ok("FINCH PROCESS"))
 }
 
 @Test
 func processMergeStderrToStdout() {
     let cmd = Command.shell("echo out-line; echo err-line >&2").mergeStderrToStdout()
-    match runCommand(cmd) {
-        case let .ok(out) => {
-            #expect(out.success())
-            let combined = out.stdoutText().unwrapOr("")
-            #expect(combined.contains("out-line"))
-            #expect(combined.contains("err-line"))
-            #expect(out.stderr.isEmpty)
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(runCommand(cmd))
+    #expect(out.success())
+    let combined = out.stdoutText().unwrapOr("")
+    #expect(combined.contains("out-line"))
+    #expect(combined.contains("err-line"))
+    #expect(out.stderr.isEmpty)
 }
 
 @Test
@@ -201,23 +159,17 @@ func processNativeThreeStagePipelineWithoutShell() {
         Command.new("tr").args(["a-z", "A-Z"]),
         Command.new("wc").arg("-c"),
     ]
-    match pipeline(stages) {
-        case let .ok(out) => {
-            #expect(out.success())
-            #expect(out.stdoutTrimmed() == .ok("17"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(pipeline(stages))
+    #expect(out.success())
+    #expect(out.stdoutTrimmed() == .ok("17"))
 
     // 2-stage verify transformed text
     let upper = pipeline([
         Command.new("printf").args(["%s", "hello; not-shell"]),
         Command.new("tr").args(["a-z", "A-Z"]),
     ])
-    match upper {
-        case let .ok(out) => #expect(out.stdoutText() == .ok("HELLO; NOT-SHELL"))
-        case .err(_) => #expect(false)
-    }
+    let out = #require(upper)
+    #expect(out.stdoutText() == .ok("HELLO; NOT-SHELL"))
 }
 
 @Test
@@ -326,14 +278,10 @@ func processStdoutNullAndStderrNullDiscardStreams() {
     let cmd = Command.shell("echo hidden-out; echo hidden-err >&2")
         .stdoutNull()
         .stderrNull()
-    match runCommand(cmd) {
-        case let .ok(out) => {
-            #expect(out.success())
-            #expect(out.stdout.isEmpty)
-            #expect(out.stderr.isEmpty)
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(runCommand(cmd))
+    #expect(out.success())
+    #expect(out.stdout.isEmpty)
+    #expect(out.stderr.isEmpty)
 }
 
 @Test
@@ -430,13 +378,9 @@ func processMockProcessRunnerGenericSwap() {
 @Test
 func processUtf8MultiByteOutputAndInvalidUtf8Rejection() {
     // Valid multi-byte UTF-8 roundtrip through child process
-    match run("printf", args: ["%s", "café 日本語 🚀"]) {
-        case let .ok(out) => {
-            #expect(out.success())
-            #expect(out.stdoutText() == .ok("café 日本語 🚀"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let out = #require(run("printf", args: ["%s", "café 日本語 🚀"]))
+    #expect(out.success())
+    #expect(out.stdoutText() == .ok("café 日本語 🚀"))
 
     // Invalid UTF-8 bytes rejected cleanly by stdoutText()
     let badOut = ProcessOutput(
@@ -527,10 +471,7 @@ func processTasksShareOneChild() {
 @Test
 func processFinishingAChildEndsAnotherTasksRead() {
     let child = spawn(Command.new("cat"))
-    guard case let .ok(cat) = child else {
-        #expect(false)
-        return
-    }
+    let cat = #require(child)
     par let line = cat.readStdoutLine()
     let used = cat.use { _ -> Result<Void, ProcessError> in
         tasks.sleep(time.Duration.milliseconds(20))

@@ -8,33 +8,21 @@ import time
 func memoryNetworkRebindKeepsPendingConnectionsWithTheirListener() {
     let net = MemoryNetwork.create()
     let previous = net.listen("db")
-    guard case let .ok(first) = net.connect("db") else {
-        #expect(false)
-        return
-    }
+    let first = #require(net.connect("db"))
     #expect(first.writeAll([1]).isOk)
     previous.close()
     let next = net.listen("db")
     previous.close()
-    guard case let .ok(second) = net.connect("db") else {
-        #expect(false)
-        return
-    }
+    let second = #require(net.connect("db"))
     #expect(second.writeAll([2]).isOk)
     next.close()
-    guard case let .ok(current) = next.accept() else {
-        #expect(false)
-        return
-    }
+    let current = #require(next.accept())
     #expect(current.readByte() == .ok(2))
     match next.accept() {
         case .err(.closed) => {}
         case _ => #expect(false)
     }
-    guard case let .ok(old) = previous.accept() else {
-        #expect(false)
-        return
-    }
+    let old = #require(previous.accept())
     #expect(old.readByte() == .ok(1))
     match previous.accept() {
         case .err(.closed) => {}

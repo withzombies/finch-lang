@@ -118,29 +118,21 @@ func bignumUIntCheckedSubAndCarryBorrowAcrossLimbs() {
 func bignumUIntKnuthDivisionMultiLimbInvariants() {
     let dividend = mustUInt("12345678901234567890123456789012345678901234567890")
     let divisor = mustUInt("98765432109876543210987654321")
-    match dividend.divRem(divisor) {
-        case let .ok(pair) => {
-            let q = pair.0
-            let r = pair.1
-            #expect(q.multiplied(by: divisor).adding(r) == dividend)
-            let rLess = match r.compare(to: divisor) {
-                case .less => true
-                case _ => false
-            }
-            #expect(rLess)
-            #expect(q.toString() == "124999998860937500014")
-        }
-        case .err(_) => #expect(false)
+    let pair = #require(dividend.divRem(divisor))
+    let q = pair.0
+    let r = pair.1
+    #expect(q.multiplied(by: divisor).adding(r) == dividend)
+    let rLess = match r.compare(to: divisor) {
+        case .less => true
+        case _ => false
     }
+    #expect(rLess)
+    #expect(q.toString() == "124999998860937500014")
 
     // Division by zero and dividend < divisor
     #expect(dividend.divRem(BigUInt.zero()) == .err(.divisionByZero))
-    match divisor.divRem(dividend) {
-        case let .ok(pair) => {
-            #expect(pair.0.isZero() && pair.1 == divisor)
-        }
-        case .err(_) => #expect(false)
-    }
+    let pair = #require(divisor.divRem(dividend))
+    #expect(pair.0.isZero() && pair.1 == divisor)
 }
 
 @Test
@@ -150,24 +142,16 @@ func bignumUIntKnuthDivisionWorstCaseAddBackAndExactPowers() {
     let qExpected = mustUInt("0xffffffffffffffff")
     let rExpected = mustUInt("0x123456789abcdef")
     let n = qExpected.multiplied(by: d).adding(rExpected)
-    match n.divRem(d) {
-        case let .ok(pair) => {
-            #expect(pair.0 == qExpected)
-            #expect(pair.1 == rExpected)
-        }
-        case .err(_) => #expect(false)
-    }
+    let pair = #require(n.divRem(d))
+    #expect(pair.0 == qExpected)
+    #expect(pair.1 == rExpected)
 
     // Exact power-of-two division across limbs
     let p200 = BigUInt.one().shl(200)
     let p73 = BigUInt.one().shl(73)
-    match p200.divRem(p73) {
-        case let .ok(pair) => {
-            #expect(pair.0 == BigUInt.one().shl(127))
-            #expect(pair.1.isZero())
-        }
-        case .err(_) => #expect(false)
-    }
+    let pair = #require(p200.divRem(p73))
+    #expect(pair.0 == BigUInt.one().shl(127))
+    #expect(pair.1.isZero())
 }
 
 @Test
@@ -282,27 +266,15 @@ func bignumIntTruncatingVsEuclideanDivisionAllSignCombos() {
     #expect(neg7.rem(neg3) == .ok(BigInt.fromInt(-1)))
 
     // Euclidean division: 0 <= r < |rhs| and a == q * b + r
-    match neg7.euclideanDivRem(pos3) {
-        case let .ok(p) => {
-            #expect(p.0 == BigInt.fromInt(-3) && p.1 == BigInt.fromInt(2))
-            #expect(p.0.multiplied(by: pos3).adding(p.1) == neg7)
-        }
-        case .err(_) => #expect(false)
-    }
-    match pos7.euclideanDivRem(neg3) {
-        case let .ok(p) => {
-            #expect(p.0 == BigInt.fromInt(-2) && p.1 == BigInt.fromInt(1))
-            #expect(p.0.multiplied(by: neg3).adding(p.1) == pos7)
-        }
-        case .err(_) => #expect(false)
-    }
-    match neg7.euclideanDivRem(neg3) {
-        case let .ok(p) => {
-            #expect(p.0 == BigInt.fromInt(3) && p.1 == BigInt.fromInt(2))
-            #expect(p.0.multiplied(by: neg3).adding(p.1) == neg7)
-        }
-        case .err(_) => #expect(false)
-    }
+    let p = #require(neg7.euclideanDivRem(pos3))
+    #expect(p.0 == BigInt.fromInt(-3) && p.1 == BigInt.fromInt(2))
+    #expect(p.0.multiplied(by: pos3).adding(p.1) == neg7)
+    let p = #require(pos7.euclideanDivRem(neg3))
+    #expect(p.0 == BigInt.fromInt(-2) && p.1 == BigInt.fromInt(1))
+    #expect(p.0.multiplied(by: neg3).adding(p.1) == pos7)
+    let p = #require(neg7.euclideanDivRem(neg3))
+    #expect(p.0 == BigInt.fromInt(3) && p.1 == BigInt.fromInt(2))
+    #expect(p.0.multiplied(by: neg3).adding(p.1) == neg7)
     #expect(pos7.euclideanDivRem(BigInt.zero()) == .err(.divisionByZero))
 }
 
@@ -391,10 +363,8 @@ func bignumLargeMultiplicationKaratsubaStyleCrossCheck() {
         let prod = lo.multiplied(by: hi)
         #expect(prod.toString() == "9".repeating(100))
         // Verify divRem back
-        match prod.divRem(hi) {
-            case let .ok(pair) => #expect(pair.0 == lo && pair.1.isZero())
-            case .err(_) => #expect(false)
-        }
+        let pair = #require(prod.divRem(hi))
+        #expect(pair.0 == lo && pair.1.isZero())
     } else {
         #expect(false)
     }

@@ -130,10 +130,7 @@ func turnsOfAnEndedBlockIsRefused() {
     let log = newLog()
     let kept: Mutex<SessionLog?> = Mutex(nil)
     _ = log.block("first") { held in _ = kept.update { _ in .some(held) } }
-    guard let old = kept.read() else {
-        #expect(false)
-        return
-    }
+    let old = #require(kept.read())
     #expect(isRefused(old.run("late")) && isRefused(old.block("late") { _ in }))
     // The same task, a child and another task, during a later block.
     _ = log.block("second") { held in
@@ -454,10 +451,7 @@ func turnsOfALoanEndWithIt() {
         }
         #expect(block == .ok(1))
     }
-    guard let old = kept.read() else {
-        #expect(false)
-        return
-    }
+    let old = #require(kept.read())
     #expect(isRefused(old.run(one)) && isRefused(old.hold { held in held.run(one) }))
     #expect(turns.run(one) == .ok(1))
     // A request that waited while its loan ended.

@@ -248,10 +248,7 @@ func httpReaderBuffersSmallReadsWithoutCrossingTheDeclaredBody() {
     #expect(body.read(1) == .ok([122]))
     #expect(reads == [16384, 16000])
     for _ in 1..<payload.count {
-        guard body.read(1) == .ok([122]) else {
-            #expect(false)
-            return
-        }
+        #require(body.read(1) == .ok([122]))
     }
     #expect(body.read(Int.max) == .ok([]))
     #expect(reads.count == 2)
@@ -297,10 +294,7 @@ func httpReaderSplitsLongHeaderAndRejectsBareLfAfterAConsumedLine() {
     let input = MockChunks(chunks: [(first + value + "\r\nContent-Length: 2\r\n\r\nhi").utf8.toArray()])
     let reader = HttpBufReader.create({ n in input.read(n) })
     let read = http1ReadHead(reader).andThen { got in http1ReadResponse(got, reader, isHead: false) }
-    guard let result = read.ok() else {
-        #expect(false)
-        return
-    }
+    let result = #require(read.ok())
     #expect(result.headers.get("X-Long") == .some(value))
     #expect(result.body == [104, 105])
     let broken = MockChunks(chunks: ["OK\r\n\nrest".utf8.toArray()])

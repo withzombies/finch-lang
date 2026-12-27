@@ -32,16 +32,12 @@ func runConcurrentChildSpan(
 @Test
 func traceIdFromU64PairParseHexAndRejectZero() {
     let valid = TraceId.fromU64Pair(high: 0x4bf92f3577b34da6, low: 0xa3ce929d0e0e4736)
-    match valid {
-        case let .ok(tid) => {
-            #expect(tid.isValid())
-            #expect(tid.toHex() == "4bf92f3577b34da6a3ce929d0e0e4736")
-            #expect(tid.description() == "4bf92f3577b34da6a3ce929d0e0e4736")
-            let parsed = TraceId.parseHex(tid.toHex())
-            #expect(parsed == .ok(tid))
-        }
-        case .err(_) => #expect(false)
-    }
+    let tid = #require(valid)
+    #expect(tid.isValid())
+    #expect(tid.toHex() == "4bf92f3577b34da6a3ce929d0e0e4736")
+    #expect(tid.description() == "4bf92f3577b34da6a3ce929d0e0e4736")
+    let parsed = TraceId.parseHex(tid.toHex())
+    #expect(parsed == .ok(tid))
 
     #expect(TraceId.fromU64Pair(high: 0, low: 0) == .err(.zeroTraceId))
     #expect(TraceId.parseHex("00000000000000000000000000000000") == .err(.zeroTraceId))
@@ -52,15 +48,11 @@ func traceIdFromU64PairParseHexAndRejectZero() {
 @Test
 func traceSpanIdFromU64ParseHexAndRejectZero() {
     let valid = SpanId.fromU64(0x00f067aa0ba902b7)
-    match valid {
-        case let .ok(sid) => {
-            #expect(sid.isValid())
-            #expect(sid.toHex() == "00f067aa0ba902b7")
-            #expect(sid.description() == "00f067aa0ba902b7")
-            #expect(SpanId.parseHex("00f067aa0ba902b7") == .ok(sid))
-        }
-        case .err(_) => #expect(false)
-    }
+    let sid = #require(valid)
+    #expect(sid.isValid())
+    #expect(sid.toHex() == "00f067aa0ba902b7")
+    #expect(sid.description() == "00f067aa0ba902b7")
+    #expect(SpanId.parseHex("00f067aa0ba902b7") == .ok(sid))
 
     #expect(SpanId.fromU64(0) == .err(.zeroSpanId))
     #expect(SpanId.parseHex("0000000000000000") == .err(.zeroSpanId))
@@ -71,25 +63,17 @@ func traceSpanIdFromU64ParseHexAndRejectZero() {
 @Test
 func traceW3cTraceparentValidRoundTripSampledAndUnsampled() {
     let header = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-    match SpanContext.parseTraceparent(header) {
-        case let .ok(ctx) => {
-            #expect(ctx.traceId.toHex() == "4bf92f3577b34da6a3ce929d0e0e4736")
-            #expect(ctx.spanId.toHex() == "00f067aa0ba902b7")
-            #expect(ctx.sampled)
-            #expect(ctx.toTraceparent() == header)
-            #expect(ctx.description() == header)
-        }
-        case .err(_) => #expect(false)
-    }
+    let ctx = #require(SpanContext.parseTraceparent(header))
+    #expect(ctx.traceId.toHex() == "4bf92f3577b34da6a3ce929d0e0e4736")
+    #expect(ctx.spanId.toHex() == "00f067aa0ba902b7")
+    #expect(ctx.sampled)
+    #expect(ctx.toTraceparent() == header)
+    #expect(ctx.description() == header)
 
     let unsampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
-    match SpanContext.parseTraceparent(unsampled) {
-        case let .ok(ctx) => {
-            #expect(!ctx.sampled)
-            #expect(ctx.toTraceparent() == unsampled)
-        }
-        case .err(_) => #expect(false)
-    }
+    let ctx = #require(SpanContext.parseTraceparent(unsampled))
+    #expect(!ctx.sampled)
+    #expect(ctx.toTraceparent() == unsampled)
 }
 
 @Test
@@ -166,10 +150,7 @@ func traceBasicRootSpanAttributesEventsAndStatus() {
     #expect(tracer.activeSpanCount() == 0)
     #expect(exp.count() == 1)
 
-    guard let s = exp.findByName("GET /orders") else {
-        #expect(false)
-        return
-    }
+    let s = #require(exp.findByName("GET /orders"))
     #expect(s.parentSpanId == nil)
     #expect(s.kind == .server)
     #expect(s.status == .ok)
@@ -199,18 +180,9 @@ func traceNestedParentChildSpanTreeLinkage() {
     #expect(tracer.activeSpanCount() == 0)
     #expect(exp.count() == 3)
 
-    guard let root = exp.findByName("root") else {
-        #expect(false)
-        return
-    }
-    guard let child = exp.findByName("child-a") else {
-        #expect(false)
-        return
-    }
-    guard let grand = exp.findByName("grandchild") else {
-        #expect(false)
-        return
-    }
+    let root = #require(exp.findByName("root"))
+    let child = #require(exp.findByName("child-a"))
+    let grand = #require(exp.findByName("grandchild"))
 
     #expect(root.parentSpanId == nil)
     #expect(child.context.traceId == root.context.traceId)
@@ -237,18 +209,9 @@ func traceConcurrentParLetChildrenShareSingleTraceId() {
     #expect(total == 70)
     #expect(exp.count() == 3)
 
-    guard let root = exp.findByName("handle-request") else {
-        #expect(false)
-        return
-    }
-    guard let profile = exp.findByName("fetch-profile") else {
-        #expect(false)
-        return
-    }
-    guard let balance = exp.findByName("fetch-balance") else {
-        #expect(false)
-        return
-    }
+    let root = #require(exp.findByName("handle-request"))
+    let profile = #require(exp.findByName("fetch-profile"))
+    let balance = #require(exp.findByName("fetch-balance"))
 
     #expect(profile.context.traceId == root.context.traceId)
     #expect(balance.context.traceId == root.context.traceId)
@@ -283,10 +246,7 @@ func traceConcurrentWithScopeUniqueIdsZeroLockContention() {
     #expect(tracer.activeSpanCount() == 0)
     #expect(exp.count() == 21)
 
-    guard let root = exp.findByName("batch-root") else {
-        #expect(false)
-        return
-    }
+    let root = #require(exp.findByName("batch-root"))
     let all = exp.spansForTrace(root.context.traceId)
     #expect(all.count == 21)
 
@@ -310,10 +270,7 @@ func traceWithFallibleSpanMarksOkOnSuccess() {
     }
 
     #expect(res == .ok(500))
-    guard let s = exp.findByName("charge") else {
-        #expect(false)
-        return
-    }
+    let s = #require(exp.findByName("charge"))
     #expect(s.status == .ok)
     #expect(s.attrs == [TraceAttr.int("amount", 500)])
 }
@@ -334,10 +291,7 @@ func traceWithFallibleSpanAutomaticallyMarksErrorOnErr() {
 
     #expect(res == .err(.timeout(250)))
     #expect(tracer.activeSpanCount() == 0)
-    guard let s = exp.findByName("call-bank") else {
-        #expect(false)
-        return
-    }
+    let s = #require(exp.findByName("call-bank"))
     #expect(s.status == .error("rpc timeout after 250ms"))
     #expect(s.kind == .client)
     #expect(s.events.count == 1)
@@ -371,34 +325,23 @@ func traceRemoteW3cParentContextPropagation() {
     let tracer = makeTracer(serviceName: "edge", exporter: exp)
 
     let incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-    match SpanContext.parseTraceparent(incoming) {
-        case let .ok(remoteCtx) => {
-            let outgoingHeader = tracer.withSpan(
-                name: "ingress",
-                parent: .some(remoteCtx),
-                kind: .server,
-                attrs: []
-            ) { span in
-                span.context.toTraceparent()
-            }
-
-            match SpanContext.parseTraceparent(outgoingHeader) {
-                case let .ok(parsedOut) => {
-                    #expect(parsedOut.traceId == remoteCtx.traceId)
-                    #expect(parsedOut.spanId != remoteCtx.spanId)
-                    #expect(parsedOut.sampled)
-                }
-                case .err(_) => #expect(false)
-            }
-
-            guard let exported = exp.findByName("ingress") else {
-                #expect(false)
-                return
-            }
-            #expect(exported.parentSpanId == .some(remoteCtx.spanId))
-        }
-        case .err(_) => #expect(false)
+    let remoteCtx = #require(SpanContext.parseTraceparent(incoming))
+    let outgoingHeader = tracer.withSpan(
+        name: "ingress",
+        parent: .some(remoteCtx),
+        kind: .server,
+        attrs: []
+    ) { span in
+        span.context.toTraceparent()
     }
+
+    let parsedOut = #require(SpanContext.parseTraceparent(outgoingHeader))
+    #expect(parsedOut.traceId == remoteCtx.traceId)
+    #expect(parsedOut.spanId != remoteCtx.spanId)
+    #expect(parsedOut.sampled)
+
+    let exported = #require(exp.findByName("ingress"))
+    #expect(exported.parentSpanId == .some(remoteCtx.spanId))
 }
 
 @Test

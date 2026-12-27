@@ -30,10 +30,8 @@ func runParLetData(_ a: Int, _ b: Int) -> (Result<Int, TaskStepError>, Result<In
 
 @Test
 func tasksParLetPropagationSuccessAndFailure() {
-    match runParLetPropagating(2, 3) {
-        case let .ok(total) => #expect(total == 50)
-        case .err(_) => #expect(false)
-    }
+    let total = #require(runParLetPropagating(2, 3))
+    #expect(total == 50)
 
     match runParLetPropagating(5, -1) {
         case .ok(_) => #expect(false)
@@ -258,14 +256,10 @@ func tasksParMapFallibleAndParFilter() {
         let r: Result<Int, TaskStepError> = .ok(n * n)
         return r
     })
-    match okRes {
-        case let .ok(vals) => {
-            #expect(vals.count == 4)
-            let sum = vals.reduce(0) { acc, v in acc + v }
-            #expect(sum == 30)
-        }
-        case .err(_) => #expect(false)
-    }
+    let vals = #require(okRes)
+    #expect(vals.count == 4)
+    let sum = vals.reduce(0) { acc, v in acc + v }
+    #expect(sum == 30)
 
     let errRes: Result<[Int], TaskStepError> = parMapFallible([1, -5, 3], limit: 2, transform: { n in
         if n < 0 {

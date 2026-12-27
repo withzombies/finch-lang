@@ -37,7 +37,7 @@ func landing(_ part: TestPart, _ flight: TestFlight, _ value: String?, since: In
 }
 
 func putting(_ part: TestPart, _ key: Int, _ value: String, at now: Int) {
-    guard let flight = flightIn(part, key, at: now) else { #expect(false); return }
+    let flight = #require(flightIn(part, key, at: now))
     landing(part, flight, .some(value), since: now, at: now)
 }
 
@@ -74,12 +74,12 @@ func cacheHalvesKeepUsedKeysWithinTheBound() {
 @Test
 func cacheKeepsAValueOnlyIfItsFlightHasItsPlace() {
     let part = partOf(2, aged(nil, 0))
-    guard let first = flightIn(part, 1, at: 0) else { #expect(false); return }
-    guard let same = flightIn(part, 1, at: 0) else { #expect(false); return }
+    let first = #require(flightIn(part, 1, at: 0))
+    let same = #require(flightIn(part, 1, at: 0))
     #expect(part.holds(same) && part.inFlight() == 1 && part.count() == 1)
     part.remove(1)
     #expect(!part.holds(first) && !part.holds(same))
-    guard let second = flightIn(part, 1, at: 0) else { #expect(false); return }
+    let second = #require(flightIn(part, 1, at: 0))
     landing(part, first, .some("forgotten"), since: 0, at: 0)
     #expect(part.holds(second))
     landing(part, second, .some("new"), since: 0, at: 0)
@@ -89,7 +89,7 @@ func cacheKeepsAValueOnlyIfItsFlightHasItsPlace() {
 @Test
 func cacheFullTableDropsARunningLoad() {
     let part = partOf(1, aged(nil, 0))
-    guard let slow = flightIn(part, 1, at: 0) else { #expect(false); return }
+    let slow = #require(flightIn(part, 1, at: 0))
     putting(part, 2, "b", at: 0)
     #expect(part.holds(slow))
     putting(part, 3, "c", at: 0)
@@ -103,7 +103,7 @@ func cacheMovingAKeyKeepsItsFlight() {
     // A caller with an older clock reading may move a value that already loads again.
     let part = partOf(1, aged(.some(ms(10)), 10))
     putting(part, 1, "a", at: 0)
-    guard let again = flightIn(part, 1, at: 10) else { #expect(false); return }
+    let again = #require(flightIn(part, 1, at: 10))
     putting(part, 2, "b", at: 10)
     #expect(valueIn(part, 1, at: 9) == .some("a"))
     // Now 2 is the older one. Two more keys push out both, and the flight with them.
@@ -115,7 +115,7 @@ func cacheMovingAKeyKeepsItsFlight() {
 
 // Join a load and leave, as a task does that is cancelled before it begins.
 func leaving(_ part: TestPart, _ key: Int, at now: Int) {
-    guard let flight = flightIn(part, key, at: now) else { #expect(false); return }
+    let flight = #require(flightIn(part, key, at: now))
     // The load has not begun, but the next caller already gets the old value.
     #expect(valueIn(part, key, at: now) == .some("a") && part.holds(flight))
     leave(flight)
@@ -128,12 +128,12 @@ func cacheShowsAnOldValueOnlyWhileSomebodyLoads() {
     #expect(valueIn(part, 1, at: 9) == .some("a"))
     leaving(part, 1, at: 10)
     #expect(part.inFlight() == 0)
-    guard let second = flightIn(part, 1, at: 11) else { #expect(false); return }
+    let second = #require(flightIn(part, 1, at: 11))
     #expect(valueIn(part, 1, at: 11) == .some("a"))
     // It fails. The old value stays with its old end.
     landing(part, second, nil, since: 11, at: 12)
     #expect(part.count() == 1)
-    guard let third = flightIn(part, 1, at: 19) else { #expect(false); return }
+    let third = #require(flightIn(part, 1, at: 19))
     #expect(valueIn(part, 1, at: 19) == .some("a"))
     #expect(valueIn(part, 1, at: 20).isNone)
     landing(part, third, nil, since: 19, at: 20)
@@ -143,7 +143,7 @@ func cacheShowsAnOldValueOnlyWhileSomebodyLoads() {
 @Test
 func cacheDoesNotKeepWhatEndedDuringItsLoad() {
     let part = partOf(4, aged(.some(ms(10)), 0))
-    guard let slow = flightIn(part, 1, at: 0) else { #expect(false); return }
+    let slow = #require(flightIn(part, 1, at: 0))
     landing(part, slow, .some("a"), since: 0, at: 10)
     #expect(part.count() == 0)
 }

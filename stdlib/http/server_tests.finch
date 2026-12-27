@@ -448,12 +448,8 @@ func httpExchangeOverCustomCallbacksWithoutSockets() {
         },
         closeFn: {}
     )
-    match resp {
-        case let .ok(r) => {
-            #expect(r.status == 200)
-            #expect(r.text() == .ok("pong"))
-            #expect(state.sent.read().hasPrefix("GET /v1/ping HTTP/1.1\r\n"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let r = #require(resp)
+    #expect(r.status == 200)
+    #expect(r.text() == .ok("pong"))
+    #expect(state.sent.read().hasPrefix("GET /v1/ping HTTP/1.1\r\n"))
 }

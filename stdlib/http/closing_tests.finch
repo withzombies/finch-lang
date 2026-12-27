@@ -22,10 +22,7 @@ func countSlowly(_ link: tls.SocketLink) -> Result<Int, IOError> {
 
 @Test
 func inputAfterARequestDoesNotCutTheReply() {
-    guard let router = largeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(largeRouter().ok())
     let ask = "GET /big HTTP/1.1\r\nHost: b\r\n\r\n"
     for secure in [false, true] {
         let passed = withSite(Limits(secure: secure), router) { site in
@@ -49,10 +46,7 @@ func inputAfterARequestDoesNotCutTheReply() {
 
 @Test
 func aClientThatStaysKeepsNoPlaceForRequests() {
-    guard let router = largeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(largeRouter().ok())
     let passed = withSite(Limits(places: 1, dropping: 2), router) { site in
         // Each one has its reply and neither closes nor sends. One place is for these.
         var open: [tls.SocketLink] = []
@@ -77,10 +71,7 @@ func aClientThatStaysKeepsNoPlaceForRequests() {
 
 @Test
 func aClientThatGoesOnSendingIsNotReadForLong() {
-    guard let router = largeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(largeRouter().ok())
     let passed = withSite(Limits(), router) { site in
         let link = site.open("GET /quick HTTP/1.1\r\nHost: b\r\n\r\n")?
         // More than the server drops and all systems on the way hold.

@@ -187,10 +187,7 @@ func plainConversationNegotiatesAndAnswersControlFrames() {
 
 @Test
 func secureConversationValidatesThePeer() {
-    guard case let .ok(id) = tls.SelfSignedIdentity.generate(["localhost", "127.0.0.1"]) else {
-        #expect(false)
-        return
-    }
+    let id = #require(tls.SelfSignedIdentity.generate(["localhost", "127.0.0.1"]))
     #expect(runExchange(.messages, .some(id)))
     #expect(runExchange(.unknownRoot, .some(id)))
 }
@@ -279,10 +276,7 @@ func shareSecureSender(_ channel: Connection) -> Result<Bool, WebSocketError> {
 
 @Test
 func otherTasksSendOnASecureClientWhileItReceives() {
-    guard case let .ok(id) = tls.SelfSignedIdentity.generate(["127.0.0.1"]) else {
-        #expect(false)
-        return
-    }
+    let id = #require(tls.SelfSignedIdentity.generate(["127.0.0.1"]))
     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
     let run = tasks.withTimeout(time.Duration.seconds(20)) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in

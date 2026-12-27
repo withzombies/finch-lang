@@ -26,25 +26,13 @@ func polymorphicCompressionCodecSwap() {
 @Test
 func level0StoreProducesLargerOutputThanLevel9OnRepetitiveData() {
     let payload = "AAAAABBBBBCCCCCDDDDD".repeating(100).utf8.toArray()
-    match gzip(payload, level: 0) {
-        case let .ok(stored) => {
-            match gzip(payload, level: 9) {
-                case let .ok(best) => {
-                    #expect(best.count < stored.count)
-                    match gunzip(stored) {
-                        case let .ok(d1) => #expect(d1 == payload)
-                        case .err(_) => #expect(false)
-                    }
-                    match gunzip(best) {
-                        case let .ok(d2) => #expect(d2 == payload)
-                        case .err(_) => #expect(false)
-                    }
-                }
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let stored = #require(gzip(payload, level: 0))
+    let best = #require(gzip(payload, level: 9))
+    #expect(best.count < stored.count)
+    let d1 = #require(gunzip(stored))
+    #expect(d1 == payload)
+    let d2 = #require(gunzip(best))
+    #expect(d2 == payload)
 }
 
 @Test

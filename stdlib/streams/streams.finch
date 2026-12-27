@@ -260,13 +260,9 @@ func streamsAnyStreamAndAllStreamShortCircuit() {
 func streamsCollectFallibleStreamOkAndErr() {
     let okA: [Result<Int, StreamItemError>] = [.ok(1), .ok(2)]
     let okB: [Result<Int, StreamItemError>] = [.ok(3), .ok(4)]
-    match collectFallibleStream(streams.merge(okA, okB)) {
-        case let .ok(vals) => {
-            #expect(vals.count == 4)
-            #expect(vals.reduce(0) { acc, v in acc + v } == 10)
-        }
-        case .err(_) => #expect(false)
-    }
+    let vals = #require(collectFallibleStream(streams.merge(okA, okB)))
+    #expect(vals.count == 4)
+    #expect(vals.reduce(0) { acc, v in acc + v } == 10)
 
     let failing: [Result<Int, StreamItemError>] = [.ok(1), .err(.dropped(9)), .ok(2)]
     let matchedErr = match collectFallibleStream(streams.chain(failing, okB)) {

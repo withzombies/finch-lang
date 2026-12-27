@@ -9,10 +9,7 @@ func redirectStatusDeterminesTheNextMethod() {
     let seeOther: [Method] = [.get, .head, .get, .get, .get, .get, .get]
     let table = [(301, moved), (302, moved), (303, seeOther), (307, methods), (308, methods)]
     let url = "https://example.test/catalog/item"
-    guard let origin = Url.parse(url).ok() else {
-        #expect(false)
-        return
-    }
+    let origin = #require(Url.parse(url).ok())
     let headers = Headers.empty().set("Location", "../status?show=1#result")
     for (status, expected) in table {
         for i in 0..<methods.count {
@@ -64,10 +61,7 @@ func aLaterRedirectCannotRestoreAnEarlierBody() {
 @Test
 func redirectLimitsApplyBeforeRequestingAnotherTarget() {
     let request = Request.get("https://example.test/a")
-    guard let origin = Url.parse(request.url).ok() else {
-        #expect(false)
-        return
-    }
+    let origin = #require(Url.parse(request.url).ok())
     let targets = Headers.empty()
         .append("Location", "/one")
         .append("location", "/two")
@@ -86,15 +80,9 @@ func redirectsRetainCredentialsOnlyForTheSameOrigin() {
         .withHeader("COOKIE", "theme=blue")
         .withHeader("X-Trace", "one")
         .withHeader("Content-Length", "3")
-    guard let source = Url.parse(request.url).ok() else {
-        #expect(false)
-        return
-    }
+    let source = #require(Url.parse(request.url).ok())
     for location in ["/new", "https://example.test:443/new"] {
-        guard let next = request.redirected(from: source, status: 307, to: location).ok() else {
-            #expect(false)
-            return
-        }
+        let next = #require(request.redirected(from: source, status: 307, to: location).ok())
         #expect(next.method == .post && next.body == request.body)
         #expect(!next.headers.contains("host"))
         #expect(next.headers.get("authorization") == .some("Bearer sample"))
@@ -102,10 +90,7 @@ func redirectsRetainCredentialsOnlyForTheSameOrigin() {
         #expect(next.headers.contentLength() == .some(3))
     }
     for location in ["http://example.test/new", "https://example.test:8443/new", "https://other.test/new"] {
-        guard let next = request.redirected(from: source, status: 308, to: location).ok() else {
-            #expect(false)
-            return
-        }
+        let next = #require(request.redirected(from: source, status: 308, to: location).ok())
         #expect(next.method == .post && next.body == request.body)
         #expect(!next.headers.contains("host") && !next.headers.contains("cookie"))
         #expect(!next.headers.contains("authorization"))
@@ -117,15 +102,9 @@ func redirectsRetainCredentialsOnlyForTheSameOrigin() {
 @Test
 func seeOtherClearsTheBodyAndItsFraming() {
     let original = Request.post("https://example.test/start").withText("abc")
-    guard let source = Url.parse(original.url).ok() else {
-        #expect(false)
-        return
-    }
+    let source = #require(Url.parse(original.url).ok())
     for request in [original.withHeader("Content-Length", "3"), original.withHeader("Transfer-Encoding", "chunked")] {
-        guard let next = request.redirected(from: source, status: 303, to: "/end").ok() else {
-            #expect(false)
-            return
-        }
+        let next = #require(request.redirected(from: source, status: 303, to: "/end").ok())
         #expect(next.method == .get && next.url == "https://example.test/end" && next.body.isEmpty)
         #expect(!next.headers.contains("content-length") && !next.headers.contains("transfer-encoding"))
     }
@@ -140,10 +119,7 @@ func seeOtherClearsTheBodyAndItsFraming() {
 @Test
 func redirectsKeepRelativePathsAndDeclineUnsafeReplays() {
     let start = Request.post("https://example.test/a/b/c?x=1").withText("payload")
-    guard let origin = Url.parse(start.url).ok() else {
-        #expect(false)
-        return
-    }
+    let origin = #require(Url.parse(start.url).ok())
     #expect(httpResolveRedirect(origin, "../image") == "https://example.test/a/image")
     #expect(httpResolveRedirect(origin, "?page=2") == "https://example.test/a/b/c?page=2")
     #expect(httpResolveRedirect(origin, "//other.test/item") == "https://other.test/item")

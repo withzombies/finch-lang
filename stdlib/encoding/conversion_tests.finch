@@ -20,10 +20,8 @@ func percentEncodePathSegmentAllowsPcharButEscapesSlash() {
 func percentDecodeRoundtripAndMalformedEscapeDiagnostics() {
     let rocket = "go 🚀 café!"
     let encoded = percentEncode(rocket)
-    match percentDecodeUtf8(encoded) {
-        case let .ok(b) => #expect(b == rocket.utf8.toArray())
-        case .err(_) => #expect(false)
-    }
+    let b = #require(percentDecodeUtf8(encoded))
+    #expect(b == rocket.utf8.toArray())
 
     // Truncated trailing '%'
     let trunc1 = match percentDecode("abc%") {
@@ -88,21 +86,15 @@ func formQueryEncodeAndDecodeRoundtrip() {
     let encoded = encodeFormQuery(pairs)
     #expect(encoded == "name=Ada+Lovelace&lang=Finch%2B1&note=100%25+pure")
 
-    match decodeFormQuery(encoded) {
-        case let .ok(decoded) => {
-            #require(decoded.count == 3)
-            #expect(decoded[0].0 == "name" && decoded[0].1 == "Ada Lovelace")
-            #expect(decoded[1].0 == "lang" && decoded[1].1 == "Finch+1")
-            #expect(decoded[2].0 == "note" && decoded[2].1 == "100% pure")
-        }
-        case .err(_) => #expect(false)
-    }
+    let decoded = #require(decodeFormQuery(encoded))
+    #require(decoded.count == 3)
+    #expect(decoded[0].0 == "name" && decoded[0].1 == "Ada Lovelace")
+    #expect(decoded[1].0 == "lang" && decoded[1].1 == "Finch+1")
+    #expect(decoded[2].0 == "note" && decoded[2].1 == "100% pure")
 
     // Empty query produces empty array
-    match decodeFormQuery("") {
-        case let .ok(empty) => #expect(empty.isEmpty)
-        case .err(_) => #expect(false)
-    }
+    let empty = #require(decodeFormQuery(""))
+    #expect(empty.isEmpty)
 }
 
 @Test
@@ -110,16 +102,12 @@ func formQueryEmojiAndLosslessByteDecode() {
     let encoded = encodeFormQuery([("icon", "🚀"), ("city", "café")])
     #expect(encoded == "icon=%F0%9F%9A%80&city=caf%C3%A9")
 
-    match decodeFormQueryBytes(encoded) {
-        case let .ok(pairs) => {
-            #require(pairs.count == 2)
-            #expect(pairs[0].0 == "icon".utf8.toArray())
-            #expect(pairs[0].1 == "🚀".utf8.toArray())
-            #expect(pairs[1].0 == "city".utf8.toArray())
-            #expect(pairs[1].1 == "café".utf8.toArray())
-        }
-        case .err(_) => #expect(false)
-    }
+    let pairs = #require(decodeFormQueryBytes(encoded))
+    #require(pairs.count == 2)
+    #expect(pairs[0].0 == "icon".utf8.toArray())
+    #expect(pairs[0].1 == "🚀".utf8.toArray())
+    #expect(pairs[1].0 == "city".utf8.toArray())
+    #expect(pairs[1].1 == "café".utf8.toArray())
 
     // Invalid UTF-8 in form query returns .invalidUtf8
     let badForm = match decodeFormQuery("k=%FF") {
@@ -140,43 +128,25 @@ func polymorphicByteEncodingTraitSwapAndTranscode() {
     let crockStr = Base32Codec.crockford.encode(payload)
     let pctStr = PercentCodec.rfc3986.encode(payload)
 
-    match HexCodec.uppercaseCodec.decode(hexStr) {
-        case let .ok(b) => #expect(b == payload)
-        case .err(_) => #expect(false)
-    }
-    match Base64Codec.standard.decode(b64Str) {
-        case let .ok(b) => #expect(b == payload)
-        case .err(_) => #expect(false)
-    }
-    match Base64Codec.urlNoPad.decode(b64UrlStr) {
-        case let .ok(b) => #expect(b == payload)
-        case .err(_) => #expect(false)
-    }
-    match Base32Codec.standard.decode(b32Str) {
-        case let .ok(b) => #expect(b == payload)
-        case .err(_) => #expect(false)
-    }
-    match Base32Codec.crockford.decode(crockStr) {
-        case let .ok(b) => #expect(b == payload)
-        case .err(_) => #expect(false)
-    }
-    match PercentCodec.rfc3986.decode(pctStr) {
-        case let .ok(b) => #expect(b == payload)
-        case .err(_) => #expect(false)
-    }
+    let b = #require(HexCodec.uppercaseCodec.decode(hexStr))
+    #expect(b == payload)
+    let b = #require(Base64Codec.standard.decode(b64Str))
+    #expect(b == payload)
+    let b = #require(Base64Codec.urlNoPad.decode(b64UrlStr))
+    #expect(b == payload)
+    let b = #require(Base32Codec.standard.decode(b32Str))
+    #expect(b == payload)
+    let b = #require(Base32Codec.crockford.decode(crockStr))
+    #expect(b == payload)
+    let b = #require(PercentCodec.rfc3986.decode(pctStr))
+    #expect(b == payload)
 
     // Direct transcode Hex -> Base64 -> Crockford32 -> Hex
     let step1 = transcode(hexStr, from: HexCodec.lowercase, to: Base64Codec.urlNoPad)
-    match step1 {
-        case let .ok(asB64) => {
-            #expect(asB64 == b64UrlStr)
-            match transcode(asB64, from: Base64Codec.urlNoPad, to: Base32Codec.crockford) {
-                case let .ok(asCrock) => #expect(asCrock == crockStr)
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let asB64 = #require(step1)
+    #expect(asB64 == b64UrlStr)
+    let asCrock = #require(transcode(asB64, from: Base64Codec.urlNoPad, to: Base32Codec.crockford))
+    #expect(asCrock == crockStr)
 }
 
 @Test
@@ -217,10 +187,8 @@ func base32UnpaddedRoundtripAndInvalidLengths() {
     let data = "Finch".utf8.toArray()
     let enc = codec.encode(data)
     #expect(!enc.contains("="))
-    match codec.decode(enc) {
-        case let .ok(dec) => #expect(dec == data)
-        case .err(_) => #expect(false)
-    }
+    let dec = #require(codec.decode(enc))
+    #expect(dec == data)
 
     // Invalid unpadded lengths (mod 8 in {1, 3, 6})
     let bad1 = match codec.decode("A") {
@@ -244,10 +212,8 @@ func base32HexUnpaddedAndCaseInsensitiveDecode() {
     let data = "hello".utf8.toArray()
     let enc = codec.encode(data)
     #expect(enc == "D1IMOR3F")
-    match codec.decode("d1imor3f") {
-        case let .ok(dec) => #expect(dec == data)
-        case .err(_) => #expect(false)
-    }
+    let dec = #require(codec.decode("d1imor3f"))
+    #expect(dec == data)
 }
 
 @Test

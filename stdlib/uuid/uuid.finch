@@ -169,17 +169,13 @@ func publishedVersionAndVariantVectors() {
     let second = assemble(.ok(seven), millis: .some(1645557742000))
     #expect(first == Uuid.parse("919108f7-52d1-4320-9bac-f847db4148a8"))
     #expect(second == Uuid.parse("017F22E2-79B0-7CC3-98C4-DC0C0C07398F"))
-    match second {
-        case let .ok(id) => {
-            #expect(id.version() == 7)
-            #expect(id.description() == "017f22e2-79b0-7cc3-98c4-dc0c0c07398f")
-            let map: Map<Uuid, Int> = [id: 17]
-            let parsed = Uuid.parse(id.description()).unwrapOr(id)
-            #expect(map[parsed] == .some(17))
-            #expect(Uuid.fromBytes(id.bytes()) == .ok(id))
-        }
-        case .err(_) => #expect(false)
-    }
+    let id = #require(second)
+    #expect(id.version() == 7)
+    #expect(id.description() == "017f22e2-79b0-7cc3-98c4-dc0c0c07398f")
+    let map: Map<Uuid, Int> = [id: 17]
+    let parsed = Uuid.parse(id.description()).unwrapOr(id)
+    #expect(map[parsed] == .some(17))
+    #expect(Uuid.fromBytes(id.bytes()) == .ok(id))
 }
 
 @Test
@@ -199,13 +195,9 @@ func malformedIdentifiersAndEntropyFailure() {
 @Test
 func generatedVersionAndVariantBits() {
     for result in [v4(), v7()] {
-        match result {
-            case let .ok(id) => {
-                #expect((id.bytes()[8] >> 6) == UInt8(2))
-                #expect(Uuid.parse(id.description()) == .ok(id))
-            }
-            case .err(_) => #expect(false)
-        }
+        let id = #require(result)
+        #expect((id.bytes()[8] >> 6) == UInt8(2))
+        #expect(Uuid.parse(id.description()) == .ok(id))
     }
     #expect(v4().map { id in id.version() } == .ok(4))
     #expect(v7().map { id in id.version() } == .ok(7))
@@ -218,10 +210,7 @@ struct UuidRecord: Encode, Decode, Equatable, Debug {
 
 @Test
 func codecUsesLowerCaseText() {
-    guard case let .ok(id) = Uuid.parse("017F22E2-79B0-7CC3-98C4-DC0C0C07398F") else {
-        #expect(false)
-        return
-    }
+    let id = #require(Uuid.parse("017F22E2-79B0-7CC3-98C4-DC0C0C07398F"))
     let record = UuidRecord(id: id, parent: nil)
     let text = "{\"id\":\"017f22e2-79b0-7cc3-98c4-dc0c0c07398f\",\"parent\":null}"
     #expect(json.encode(record) == .ok(text))
@@ -240,10 +229,7 @@ func codecRefusesWhatIsNotAUuid(_ text: String) {
 
 @Test
 func codecReadsAnSqlRow() {
-    guard case let .ok(id) = v7() else {
-        #expect(false)
-        return
-    }
+    let id = #require(v7())
     let row = sql.SqlRow(columns: ["id", "parent"], values: [.text(id.description()), .nullValue])
     let read: Result<UuidRecord, SqlError> = sql.decodeRow(row)
     #expect(read == .ok(UuidRecord(id: id, parent: nil)))

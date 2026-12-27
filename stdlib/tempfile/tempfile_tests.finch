@@ -246,14 +246,10 @@ func tempfileCleanupIdempotentAndHandlesExternalDeletion() {
         case .err(_) => #expect(false)
     }
 
-    match TempFile.create() {
-        case let .ok(tf) => {
-            let p = tf.path()
-            #expect(fs.removeFile(p).isOk)
-            #expect(tf.cleanup().isOk)
-        }
-        case .err(_) => #expect(false)
-    }
+    let tf = #require(TempFile.create())
+    let p = tf.path()
+    #expect(fs.removeFile(p).isOk)
+    #expect(tf.cleanup().isOk)
 }
 
 @Test
@@ -270,14 +266,10 @@ func tempdirCleanupIdempotentAndHandlesExternalDeletion() {
         case .err(_) => #expect(false)
     }
 
-    match TempDir.create() {
-        case let .ok(td) => {
-            let p = td.path()
-            #expect(fs.removeDirAll(p).isOk)
-            #expect(td.cleanup().isOk)
-        }
-        case .err(_) => #expect(false)
-    }
+    let td = #require(TempDir.create())
+    let p = td.path()
+    #expect(fs.removeDirAll(p).isOk)
+    #expect(td.cleanup().isOk)
 }
 
 func makeAndDropTempFile() -> String {

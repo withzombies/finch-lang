@@ -3,10 +3,7 @@
 // Runs `body` with a file in `folder` that has the table `t` and one row, 0.
 func withCounter(_ folder: String, _ body: (String, SqlitePool) -> Result<Void, sql.SqlError>) {
     let path = folder + "/writers.db"
-    guard case let .ok(pool) = openPool(path, maxConnections: 8) else {
-        #expect(false)
-        return
-    }
+    let pool = #require(openPool(path, maxConnections: 8))
     #expect(pool.execBatch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (0)").isOk)
     #expect(body(path, pool) == .ok(()))
     pool.close()

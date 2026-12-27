@@ -348,13 +348,9 @@ func transportTcpConnectorBinaryEchoAcrossTasks() {
             return .ok(back)
         }
     })
-    match res {
-        case let .ok(back) => {
-            #require(back.count == 256)
-            #expect(back[0] == UInt8(255) && back[255] == UInt8(0))
-        }
-        case .err(_) => #expect(false)
-    }
+    let back = #require(res)
+    #require(back.count == 256)
+    #expect(back[0] == UInt8(255) && back[255] == UInt8(0))
 }
 
 @Test

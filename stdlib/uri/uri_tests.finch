@@ -2,14 +2,8 @@
 
 @Test
 func uriIpv6ZoneKeepsInterfaceCase() {
-    guard case let .ok(upper) = parse("https://[FE80::A%25En0]/one") else {
-        #expect(false)
-        return
-    }
-    guard case let .ok(lower) = parse("https://[fe80::a%25en0]/two") else {
-        #expect(false)
-        return
-    }
+    let upper = #require(parse("https://[FE80::A%25En0]/one"))
+    let lower = #require(parse("https://[fe80::a%25en0]/two"))
     #expect(upper.host == "[fe80::a%25En0]")
     #expect(!upper.isSameOrigin(lower))
     #expect(upper.resolve("//[FE80::A%25En0]/next").map { u in u.host } == .ok(upper.host))
@@ -17,29 +11,25 @@ func uriIpv6ZoneKeepsInterfaceCase() {
 
 @Test
 func uriParseFullAndInspect() {
-    match Uri.parse("HTTPS://User:Pass@Example.COM:8443/docs/index.html?q=hello+world&lang=en#top") {
-        case let .ok(u) => {
-            #expect(u.scheme == "https")
-            #expect(u.userinfo == .some("User:Pass"))
-            #expect(u.host == "example.com")
-            #expect(u.port == .some(8443))
-            #expect(u.effectivePort() == .some(8443))
-            #expect(u.path == "/docs/index.html")
-            #expect(u.query == .some("q=hello+world&lang=en"))
-            #expect(u.fragment == .some("top"))
-            #expect(u.authority() == "User:Pass@example.com:8443")
-            #expect(u.origin() == "https://example.com:8443")
-            #expect(u.isHttp())
-            #expect(u.queryParam("q") == .some("hello world"))
-            #expect(u.queryParam("lang") == .some("en"))
-            #expect(u.queryParam("missing") == nil)
-            #expect(u.withoutFragment().fragment == nil)
-            #expect(u.withoutQueryAndFragment().query == nil)
-            #expect(u.withPath("/v2").path == "/v2")
-            #expect(u.withQuery(.some("a=1")).query == .some("a=1"))
-        }
-        case .err(_) => #expect(false)
-    }
+    let u = #require(Uri.parse("HTTPS://User:Pass@Example.COM:8443/docs/index.html?q=hello+world&lang=en#top"))
+    #expect(u.scheme == "https")
+    #expect(u.userinfo == .some("User:Pass"))
+    #expect(u.host == "example.com")
+    #expect(u.port == .some(8443))
+    #expect(u.effectivePort() == .some(8443))
+    #expect(u.path == "/docs/index.html")
+    #expect(u.query == .some("q=hello+world&lang=en"))
+    #expect(u.fragment == .some("top"))
+    #expect(u.authority() == "User:Pass@example.com:8443")
+    #expect(u.origin() == "https://example.com:8443")
+    #expect(u.isHttp())
+    #expect(u.queryParam("q") == .some("hello world"))
+    #expect(u.queryParam("lang") == .some("en"))
+    #expect(u.queryParam("missing") == nil)
+    #expect(u.withoutFragment().fragment == nil)
+    #expect(u.withoutQueryAndFragment().query == nil)
+    #expect(u.withPath("/v2").path == "/v2")
+    #expect(u.withQuery(.some("a=1")).query == .some("a=1"))
 }
 
 @Test
@@ -47,35 +37,19 @@ func uriDefaultPortsIpv6AndOrigin() {
     let a = parse("https://example.com:443/a")
     let b = parse("https://EXAMPLE.COM/b")
     let c = parse("http://[::1]:8080/ping")
-    match a {
-        case let .ok(ua) => {
-            #expect(ua.origin() == "https://example.com")
-            match b {
-                case let .ok(ub) => {
-                    #expect(ua.isSameOrigin(ub))
-                    #expect(ub.effectivePort() == .some(443))
-                }
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
-    match c {
-        case let .ok(uc) => {
-            #expect(uc.host == "[::1]")
-            #expect(uc.port == .some(8080))
-            #expect(uc.origin() == "http://[::1]:8080")
-            #expect(uc.toString() == "http://[::1]:8080/ping")
-        }
-        case .err(_) => #expect(false)
-    }
-    match parse("postgres://db.internal/app") {
-        case let .ok(pg) => {
-            #expect(pg.effectivePort() == .some(5432))
-            #expect(!pg.isHttp())
-        }
-        case .err(_) => #expect(false)
-    }
+    let ua = #require(a)
+    #expect(ua.origin() == "https://example.com")
+    let ub = #require(b)
+    #expect(ua.isSameOrigin(ub))
+    #expect(ub.effectivePort() == .some(443))
+    let uc = #require(c)
+    #expect(uc.host == "[::1]")
+    #expect(uc.port == .some(8080))
+    #expect(uc.origin() == "http://[::1]:8080")
+    #expect(uc.toString() == "http://[::1]:8080/ping")
+    let pg = #require(parse("postgres://db.internal/app"))
+    #expect(pg.effectivePort() == .some(5432))
+    #expect(!pg.isHttp())
 }
 
 @Test
@@ -90,59 +64,36 @@ func uriParseErrors() {
 
 @Test
 func uriResolveAndResolveHttp() {
-    match parse("https://example.com/a/b/c?x=1#old") {
-        case let .ok(base) => {
-            match base.resolve("d/e") {
-                case let .ok(r) => #expect(r.toString() == "https://example.com/a/b/d/e")
-                case .err(_) => #expect(false)
-            }
-            match base.resolve("../g") {
-                case let .ok(r) => #expect(r.toString() == "https://example.com/a/g")
-                case .err(_) => #expect(false)
-            }
-            match base.resolve("/abs/path") {
-                case let .ok(r) => #expect(r.toString() == "https://example.com/abs/path")
-                case .err(_) => #expect(false)
-            }
-            match base.resolve("//cdn.example.com/lib.js") {
-                case let .ok(r) => #expect(r.toString() == "https://cdn.example.com/lib.js")
-                case .err(_) => #expect(false)
-            }
-            match base.resolve("?y=2") {
-                case let .ok(r) => #expect(r.toString() == "https://example.com/a/b/c?y=2")
-                case .err(_) => #expect(false)
-            }
-            match base.resolve("#sec") {
-                case let .ok(r) => #expect(r.toString() == "https://example.com/a/b/c?x=1#sec")
-                case .err(_) => #expect(false)
-            }
-            match base.resolve("http://other.test/./x/../y") {
-                case let .ok(r) => #expect(r.toString() == "http://other.test/y")
-                case .err(_) => #expect(false)
-            }
-            #expect(base.resolveHttp("  ") == nil)
-            #expect(base.resolveHttp("#section") == nil)
-            #expect(base.resolveHttp("mailto:a@b.com") == nil)
-            #expect(base.resolveHttp("javascript:void(0)") == nil)
-            #expect(base.resolveHttp("data:text/plain,hi") == nil)
-            #expect(base.resolveHttp("tel:+1234") == nil)
-            #expect(base.resolveHttp("blob:https://example.com/1") == nil)
-            #expect(base.resolveHttp("ftp://files.example.com/a") == nil)
-            match base.resolveHttp("  ../page.html#frag ") {
-                case let .some(r) => #expect(r.toString() == "https://example.com/a/page.html")
-                case nil => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
+    let base = #require(parse("https://example.com/a/b/c?x=1#old"))
+    let r = #require(base.resolve("d/e"))
+    #expect(r.toString() == "https://example.com/a/b/d/e")
+    let r = #require(base.resolve("../g"))
+    #expect(r.toString() == "https://example.com/a/g")
+    let r = #require(base.resolve("/abs/path"))
+    #expect(r.toString() == "https://example.com/abs/path")
+    let r = #require(base.resolve("//cdn.example.com/lib.js"))
+    #expect(r.toString() == "https://cdn.example.com/lib.js")
+    let r = #require(base.resolve("?y=2"))
+    #expect(r.toString() == "https://example.com/a/b/c?y=2")
+    let r = #require(base.resolve("#sec"))
+    #expect(r.toString() == "https://example.com/a/b/c?x=1#sec")
+    let r = #require(base.resolve("http://other.test/./x/../y"))
+    #expect(r.toString() == "http://other.test/y")
+    #expect(base.resolveHttp("  ") == nil)
+    #expect(base.resolveHttp("#section") == nil)
+    #expect(base.resolveHttp("mailto:a@b.com") == nil)
+    #expect(base.resolveHttp("javascript:void(0)") == nil)
+    #expect(base.resolveHttp("data:text/plain,hi") == nil)
+    #expect(base.resolveHttp("tel:+1234") == nil)
+    #expect(base.resolveHttp("blob:https://example.com/1") == nil)
+    #expect(base.resolveHttp("ftp://files.example.com/a") == nil)
+    let r = #require(base.resolveHttp("  ../page.html#frag "))
+    #expect(r.toString() == "https://example.com/a/page.html")
 }
 
 @Test
 func httpLinksRequireAHostAfterResolution() {
-    guard let base = parse("https://example.com/docs/page").ok() else {
-        #expect(false)
-        return
-    }
+    let base = #require(parse("https://example.com/docs/page").ok())
     for ref in ["https:", "http:about", "http:/page", "https:///", "//", "///other", "//:8080/page"] {
         // The generic resolver still accepts a URI with an empty host.
         #expect(base.resolve(ref).map { u in u.host } == .ok(""))
@@ -192,10 +143,7 @@ func delimiterSearchPreservesEscapesAndDotfiles() {
 @Test
 func replacingAPathKeepsTheAuthority() {
     for raw in ["https://example.com/docs", "https://u@example.com:8443/page?key=v#here", "//cdn.test", "ftp://[::1]/old"] {
-        guard let base = parseReference(raw).ok() else {
-            #expect(false)
-            return
-        }
+        let base = #require(parseReference(raw).ok())
         let changed = base.withPath("images/finch.png")
         #expect(changed.path == "/images/finch.png")
         #expect(parseReference(changed.toString()) == .ok(changed))
@@ -213,10 +161,7 @@ func replacingAPathKeepsTheAuthority() {
 func resolutionKeepsEmptyDelimitersAndRemovesOnlyLiteralDotSegments() {
     // RFC 3986 sections 5.2 and 5.4. An absent component and a present
     // component with zero bytes have different inheritance rules.
-    guard let base = parse("https://bird.test/a/b?q=1#old").ok() else {
-        #expect(false)
-        return
-    }
+    let base = #require(parse("https://bird.test/a/b?q=1#old").ok())
     let cases = [
         ("", "https://bird.test/a/b?q=1"),
         ("?", "https://bird.test/a/b?"),
@@ -257,10 +202,7 @@ func dotSegmentsCountEmptyPathSegments() {
         #expect(normalizePath(pair.0) == pair.1)
         #expect(normalizePath(pair.1) == pair.1)
     }
-    guard let base = parse("https://example.com/docs//v1/page").ok() else {
-        #expect(false)
-        return
-    }
+    let base = #require(parse("https://example.com/docs//v1/page").ok())
     #expect(base.resolve("../images//bird").map { u in u.path } == .ok("/docs//images//bird"))
     #expect(base.resolve("chapter//").map { u in u.path } == .ok("/docs//v1/chapter//"))
 }
@@ -269,10 +211,7 @@ func dotSegmentsCountEmptyPathSegments() {
 func relativeLinksRoundTripWithDirectoriesAndEmptySegments() {
     let paths = ["/", "/docs", "/docs/", "/docs/v1/page", "/docs/a:b", "/docs//", "/docs//v1/", "/docs//bird.png", "//a/b", "/é/🐦"]
     for source in paths {
-        guard let base = parse("https://example.com" + source).ok() else {
-            #expect(false)
-            return
-        }
+        let base = #require(parse("https://example.com" + source).ok())
         for target in paths {
             let link = relativePath(from: source, to: target)
             let found = base.resolve(link).map { u in u.toString() }

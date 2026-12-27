@@ -280,12 +280,9 @@ func mathModulusNormalizesBeforeMultiplication() {
     let low = Int.min
     let high = Int.max
     #expect(Modulus.of(-1).isNone && Modulus.of(0).isNone)
-    guard let one = Modulus.of(1) else { #expect(false)
-        return }
-    guard let seven = Modulus.of(7) else { #expect(false)
-        return }
-    guard let large = Modulus.of(high) else { #expect(false)
-        return }
+    let one = #require(Modulus.of(1))
+    let seven = #require(Modulus.of(7))
+    let large = #require(Modulus.of(high))
     #expect(one.pow(0, exponent: 0) == 0)
     #expect(seven.pow(0, exponent: 0) == 1)
     #expect(seven.multiply(high, high) == 0)

@@ -20,15 +20,11 @@ func traceUnsampledRemoteParentHonorsParentDecision() {
     let tracer = makeTracer(serviceName: "edge", exporter: exp, sampler: AlwaysOnSampler.create())
 
     let unsampledHeader = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
-    match SpanContext.parseTraceparent(unsampledHeader) {
-        case let .ok(remoteCtx) => {
-            tracer.withSpan(name: "respects-unsampled", parent: .some(remoteCtx)) { span in
-                #expect(!span.context.sampled)
-            }
-            #expect(exp.count() == 0)
-        }
-        case .err(_) => #expect(false)
+    let remoteCtx = #require(SpanContext.parseTraceparent(unsampledHeader))
+    tracer.withSpan(name: "respects-unsampled", parent: .some(remoteCtx)) { span in
+        #expect(!span.context.sampled)
     }
+    #expect(exp.count() == 0)
 }
 
 @Test
@@ -244,10 +240,7 @@ func traceInstantAndCompletedSpanDurationConversion() {
     let exp = InMemoryExporter.create()
     let tracer = makeTracer(serviceName: "dur", exporter: exp)
     tracer.withSpan(name: "timed") { _ in }
-    guard let s = exp.findByName("timed") else {
-        #expect(false)
-        return
-    }
+    let s = #require(exp.findByName("timed"))
     #expect(s.duration().asMilliseconds() >= 0)
 }
 

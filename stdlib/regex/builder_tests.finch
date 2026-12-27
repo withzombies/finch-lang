@@ -101,12 +101,9 @@ func unicodeClassesAndCompileOptions() {
     #expect(mustBuild([.letter, .whitespace, .wordCharacter]).isMatch("Ł\t_"))
     #expect(!mustBuild([.anyCharacter]).isMatch("\n"))
     let options = RegexOptions(caseInsensitive: true, multiLine: true, dotMatchesNewline: true)
-    guard case let .ok(re) = Regex.buildWith(
+    let re = #require(Regex.buildWith(
         [.start, .text("A"), .anyCharacter, .text("B"), .end], options: options
-    ) else {
-        #expect(false)
-        return
-    }
+    ))
     #expect(re.isMatch("a\nb"))
     #expect(!re.isMatch("other\na\nb"))
 }
@@ -135,10 +132,7 @@ func builderHandlesNestedGroupsInAChildTask() {
         part = .optional([part])
     }
     par let built = Regex.build([.start, part, .end])
-    guard case let .ok(re) = built else {
-        #expect(false)
-        return
-    }
+    let re = #require(built)
     #expect(re.isMatch("a"))
     #expect(re.isMatch(""))
     #expect(!re.isMatch("b"))

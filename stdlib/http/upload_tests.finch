@@ -76,10 +76,7 @@ func rawFileStreamsInBoundedChunksAndDoesNotReplay() {
         #expect(last == payload.count && steps >= 5)
         #expect(sent.map { r in r.status } == .ok(503))
         #expect(mock.recordedRequests().count == 1)
-        guard let actual = mock.recordedRequests().first else {
-            #expect(false)
-            return .ok(())
-        }
+        let actual = #require(mock.recordedRequests().first)
         #expect(actual.method == .put && actual.body == payload)
         #expect(actual.headers.get("Content-Type") == .some("application/pdf"))
         #expect(actual.headers.contentLength() == .some(payload.count))

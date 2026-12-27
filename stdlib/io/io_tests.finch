@@ -58,21 +58,15 @@ func ioWithFileReadsManifestLinesAndAll() {
     let firstLine = withFile("stdlib/finch.toml", body: { file in
         file.readLine()
     })
-    match firstLine {
-        case let .ok(line) => #expect(line == "[package]")
-        case .err(_) => #expect(false)
-    }
+    let line = #require(firstLine)
+    #expect(line == "[package]")
 
     let fullText = withFile("stdlib/finch.toml", body: { file in
         file.readAll()
     })
-    match fullText {
-        case let .ok(content) => {
-            #expect(content.contains("name = \"stdlib\""))
-            #expect(content.contains("version = \"0.1.0\""))
-        }
-        case .err(_) => #expect(false)
-    }
+    let content = #require(fullText)
+    #expect(content.contains("name = \"stdlib\""))
+    #expect(content.contains("version = \"0.1.0\""))
 }
 
 @Test
@@ -82,20 +76,14 @@ func scopedFilesCloseEscapedHandlesEvenIfTheReaderBufferedMoreData() {
         precondition(reader.readLine() == .ok("[package]"))
         return .ok((file, reader))
     }
-    guard case let .ok(pair) = escaped else {
-        #expect(false)
-        return
-    }
+    let pair = #require(escaped)
     let (alias, buffered) = pair
     #expect(alias.readLine() == .err(.closed))
     #expect(buffered.readLine() == .err(.closed))
     alias.close()
     #expect(buffered.readBytes(maxBytes: 4) == .err(.closed))
     let returned: Result<Reader, IOError> = withReader("stdlib/finch.toml") { input in .ok(input) }
-    guard case let .ok(input) = returned else {
-        #expect(false)
-        return
-    }
+    let input = #require(returned)
     #expect(input.readLine() == .err(.closed))
 }
 
@@ -107,10 +95,7 @@ func scopedFilesCloseAliasesOnErrorAndCancellation() {
         return .err(.other("early return"))
     }
     #expect(failed == .err(.other("early return")))
-    guard let alias = saved else {
-        #expect(false)
-        return
-    }
+    let alias = #require(saved)
     #expect(alias.readLine() == .err(.closed))
     var retained: Reader? = nil
     let timed = tasks.withTimeout(time.Duration.milliseconds(150)) { () -> Result<String, IOError> in
@@ -121,28 +106,19 @@ func scopedFilesCloseAliasesOnErrorAndCancellation() {
         }
     }
     #expect(timed == .err(.expired))
-    guard let reader = retained else {
-        #expect(false)
-        return
-    }
+    let reader = #require(retained)
     #expect(reader.readLine() == .err(.closed))
 }
 
 @Test
 func fileUseReturnsPlainValuesAndCustomErrorsButClosesAllAliases() {
-    guard case let .ok(file) = File.openReadOnly("stdlib/finch.toml") else {
-        #expect(false)
-        return
-    }
+    let file = #require(File.openReadOnly("stdlib/finch.toml"))
     let alias = file
     let value = file.use { handle in handle.readLine() == .ok("[package]") }
     #expect(value)
     #expect(alias.readAll() == .err(.closed))
 
-    guard case let .ok(other) = File.openReadOnly("stdlib/finch.toml") else {
-        #expect(false)
-        return
-    }
+    let other = #require(File.openReadOnly("stdlib/finch.toml"))
     let failed: Result<Int, String> = other.use { handle in
         let _ = handle.readLine().mapError { e in e.description() }?
         return .err("bad heading")
@@ -183,14 +159,10 @@ func ioFileIndependentPositionalReaders() {
         #expect(l2a == "[package]")
         return .ok((l1a, l1b, chunk.count))
     })
-    match res {
-        case let .ok(triple) => {
-            #expect(triple.0 == "[package]")
-            #expect(triple.1.contains("name"))
-            #expect(triple.2 == 4)
-        }
-        case .err(_) => #expect(false)
-    }
+    let triple = #require(res)
+    #expect(triple.0 == "[package]")
+    #expect(triple.1.contains("name"))
+    #expect(triple.2 == 4)
 }
 
 @Test
@@ -214,10 +186,8 @@ func ioWithListenerBindsEphemeralPortAndClosesOnExit() {
         let port = listener.localPort()
         return .ok(port)
     })
-    match portRes {
-        case let .ok(port) => #expect(port > 0 && port <= 65535)
-        case .err(_) => #expect(false)
-    }
+    let port = #require(portRes)
+    #expect(port > 0 && port <= 65535)
 }
 
 @Test
@@ -235,10 +205,8 @@ func ioLoopbackAcceptConnectReadLineAndWriteAll() {
         server.writeAll(f"ack:{received}\n")?
         return client.readLine()
     })
-    match exchange {
-        case let .ok(reply) => #expect(reply == "ack:hello-finch")
-        case .err(_) => #expect(false)
-    }
+    let reply = #require(exchange)
+    #expect(reply == "ack:hello-finch")
 }
 
 @Test
@@ -285,10 +253,8 @@ func ioLoopbackSendAndReceiveLineWithConnectionWrapper() {
         }
         return result
     })
-    match reply {
-        case let .ok(text) => #expect(text == "echo:ping")
-        case .err(_) => #expect(false)
-    }
+    let text = #require(reply)
+    #expect(text == "echo:ping")
 }
 
 @Test
@@ -322,14 +288,10 @@ func ioLoopbackReadByteAndBoundedReadChunk() {
         let rest = server.read(maxBytes: 5)?
         return .ok((firstByte, rest.count))
     })
-    match outcome {
-        case let .ok(pair) => {
-            let (first, count) = pair
-            #expect(first == 65) // ASCII A
-            #expect(count >= 1 && count <= 5)
-        }
-        case .err(_) => #expect(false)
-    }
+    let pair = #require(outcome)
+    let (first, count) = pair
+    #expect(first == 65) // ASCII A
+    #expect(count >= 1 && count <= 5)
 }
 
 @Test
@@ -351,10 +313,8 @@ func ioLoopbackFullDuplexParLetOverSharedSocket() {
         server.writeAll("*")?
         return .ok(gotByte)
     })
-    match replyByteRes {
-        case let .ok(b) => #expect(b == 42)
-        case .err(_) => #expect(false)
-    }
+    let b = #require(replyByteRes)
+    #expect(b == 42)
 }
 
 @Test
@@ -412,13 +372,9 @@ func ioLoopbackMultiClientConcurrentExchange() {
         }
         return .ok(okReplies.read())
     })
-    match res {
-        case let .ok(count) => {
-            #expect(count == 4)
-            #expect(served.read() == 4)
-        }
-        case .err(_) => #expect(false)
-    }
+    let count = #require(res)
+    #expect(count == 4)
+    #expect(served.read() == 4)
 }
 
 @Test

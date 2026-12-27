@@ -68,10 +68,7 @@ func withUpgradeServer<H: HttpHandler>(_ handler: H, _ body: (Int) -> [String]) 
 
 @Test
 func httpUpgradeKeepsBytesSentWithTheRequest() {
-    guard let router = upgradeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(upgradeRouter().ok())
     let replies = withUpgradeServer(router) { port in
         [upgradeExchange(port, upgradeRequest("/shout") + "early ", then: "late").unwrapOr("")]
     }
@@ -85,10 +82,7 @@ func httpUpgradeKeepsBytesSentWithTheRequest() {
 
 @Test
 func httpUpgradeReachesARouterOnlyThroughAForwardingHandler() {
-    guard let router = upgradeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(upgradeRouter().ok())
     let forwarded = withUpgradeServer(Wrapped(inner: router)) { port in
         [
             upgradeExchange(port, upgradeRequest("/shout") + "a", then: "b").unwrapOr(""),
@@ -108,10 +102,7 @@ func httpUpgradeReachesARouterOnlyThroughAForwardingHandler() {
 
 @Test
 func httpUpgradeRefusalsStayOrdinaryResponses() {
-    guard let router = upgradeRouter().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(upgradeRouter().ok())
     let replies = withUpgradeServer(router) { port in
         [
             upgradeExchange(port, upgradeRequest("/closed")).unwrapOr(""),
@@ -155,10 +146,7 @@ func httpRouterSharesItsHandlersBetweenTasks() {
     let routes = Router.builder().get("/hi/{name}") { r in
         Response.ok(greeting + (r.pathParam("name") ?? ""))
     }
-    guard let router = routes.build().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(routes.build().ok())
     let wrong = Atomic(0)
     withScope { scope in
         for _ in 0..<8 {
