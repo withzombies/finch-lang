@@ -47,6 +47,11 @@ unsafe fn check_text(handle: *mut BufferHeader, expected: &str) {
 }
 
 #[cfg(kani)]
+fn no_keys<'a>(_: impl Iterator<Item = &'a str>) -> *mut BufferHeader {
+    panic!("an absent record has no keys to copy")
+}
+
+#[cfg(kani)]
 fn no_string(_: &str) -> *mut BufferHeader {
     panic!("no decoder error output was requested")
 }
@@ -270,6 +275,7 @@ fn absent_handle(skip: bool) {
     kani,
     kani::stub(crate::collections::string::string_from_str, no_string)
 )]
+#[cfg_attr(kani, kani::stub(crate::collections::string::string_array, no_keys))]
 pub(super) fn proof_codec_null_outputs() {
     #[cfg(kani)]
     absent_handle(kani::any());

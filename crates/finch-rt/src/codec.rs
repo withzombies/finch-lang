@@ -1215,10 +1215,10 @@ pub unsafe extern "C" fn rt_codec_rec_field_decoder(
 /// # Safety
 /// `rec` must be null or a live record decoder returned by `rt_codec_dec_record`.
 #[unsafe(no_mangle)]
-// KANI: proof_codec_record_keys
+// KANI: proof_codec_null_outputs
 pub unsafe extern "C" fn rt_codec_rec_keys(rec: *mut RtCodecHandle) -> *mut BufferHeader {
     // SAFETY: The caller keeps this record's root live for the read.
-    // KANI: proof_codec_record_keys
+    // KANI: proof_codec_null_outputs
     let Some((doc, record)) = (unsafe { decoder(&rec) }) else {
         return EMPTY_BUFFER_HANDLE;
     };
