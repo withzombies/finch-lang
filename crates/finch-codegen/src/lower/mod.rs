@@ -200,6 +200,11 @@ pub struct ModuleCodegen<'a> {
 /// environment, which starts with the address of the code. MIR that was
 /// elaborated for a callee that takes the environment over would release it
 /// once too often, so refuse it where a closure is made or called.
+///
+/// Only those two places are checked. A function that just hands a closure
+/// on, to another function or to the runtime, passes: the thunks behind a
+/// runtime callback lend the environment whatever the flag says. Lowering
+/// from source always sets the flag, so only MIR built by hand gets here.
 fn lends_environments(mir: &MirModule) -> Result<(), CodegenError> {
     if mir.lends_receivers {
         return Ok(());

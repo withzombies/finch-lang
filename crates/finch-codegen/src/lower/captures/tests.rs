@@ -6,9 +6,12 @@ use finch_mir::{FieldDef, HandoffMeta, MirBuilder, Span, Statement, verify_modul
 const S: Span = Span::DUMMY;
 
 /// Build a single candidate and forward it through a local alias to a
-/// known helper. Tests change one property of this graph at a time.
+/// known helper. Tests change one property of this graph at a time. The
+/// module is one that native code accepts: the closure lends its environment
+/// to the entry, which reads it and leaves the count alone.
 fn candidate() -> (MirModule, FuncId, LocalId) {
     let mut module = MirModule::new("frames");
+    module.lends_receivers = true;
     let cell = module.add_class(
         "MutableBox",
         vec![FieldDef::mutable("value", MirType::i64())],
@@ -34,7 +37,7 @@ fn candidate() -> (MirModule, FuncId, LocalId) {
         ret: Box::new(MirType::Void),
         is_send: false,
     };
-    let mut sink = |name: &str, ty: MirType| {
+    let mut sink = |name: &str, ty: MirType, lent: bool| {
         let mut b = MirBuilder::new_function(
             module.next_func_id(),
             name,
@@ -43,13 +46,18 @@ fn candidate() -> (MirModule, FuncId, LocalId) {
             S,
         );
         let param = b.func().params[0];
-        b.rc_dec(param, false, S);
+        if lent {
+            b.func_mut().is_cancellable = true;
+            b.func_mut().locals[param.index()].is_borrowed = true;
+        } else {
+            b.rc_dec(param, false, S);
+        }
         b.assign(LocalId::RETURN_PLACE, Rvalue::Use(Operand::const_void()), S);
         b.ret(S);
         module.add_function(b.finish())
     };
-    let func = sink("callback", MirType::Class(env));
-    let helper = sink("helper", callback.clone());
+    let func = sink("callback", MirType::Class(env), true);
+    let helper = sink("helper", callback.clone(), false);
     let mut b = MirBuilder::new_function(module.next_func_id(), "owner", vec![], MirType::Void, S);
     let count = b.new_temp(MirType::Class(cell), None, S);
     let work = b.new_temp(callback.clone(), None, S);
@@ -146,8 +154,9 @@ fn compiler_identity_and_acyclic_ownership_are_required() {
 
 #[test]
 fn extra_frame_storage_is_bounded() {
-    // One mutable value and one reference to it, each with its own header.
-    let fixed = 2 * (OBJ_HEADER_SIZE + PTR_SIZE);
+    // One mutable value and one reference to it, each with its own header
+    // and the word for the address of the code.
+    let fixed = 2 * (OBJ_HEADER_SIZE + PTR_SIZE + CODE_WORD);
     let limit = (MAX_CAPTURE_BYTES_PER_FRAME - fixed) / PTR_SIZE;
     let (module, owner, _) = candidate();
     for extra in [limit, limit + 1] {

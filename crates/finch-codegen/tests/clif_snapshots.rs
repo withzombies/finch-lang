@@ -1002,3 +1002,65 @@ fn a_closure_call_is_refused_unless_the_module_lends_environments() {
     module.lends_receivers = false;
     dump_clif(&module).expect("no closure is made or called");
 }
+
+/// Making a closure is refused as calling one is, at the place that makes it.
+#[test]
+fn a_new_closure_is_refused_unless_the_module_lends_environments() {
+    let span = Span::from_offsets(finch_diagnostics::FileId(0), 12, 20);
+    let mut module = MirModule::new("lending");
+    module.lends_receivers = true;
+    let mut entry = MirBuilder::new_function(
+        FuncId::new(0),
+        "entry",
+        vec![(None, MirType::RawPtr, Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    entry.func_mut().is_cancellable = true;
+    entry.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::const_i64(1)),
+        Span::DUMMY,
+    );
+    entry.ret(Span::DUMMY);
+    let entry = module.add_function(entry.finish());
+    let closure = MirType::Closure {
+        params: vec![],
+        ret: Box::new(MirType::i64()),
+        is_send: false,
+    };
+    let mut maker =
+        MirBuilder::new_function(FuncId::new(1), "make", vec![], MirType::Void, Span::DUMMY);
+    let made = maker.new_temp(closure, None, Span::DUMMY);
+    maker.assign(
+        made,
+        Rvalue::AllocClosure {
+            func: entry,
+            captures: vec![],
+        },
+        span,
+    );
+    maker.rc_dec(made, false, Span::DUMMY);
+    maker.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::const_void()),
+        Span::DUMMY,
+    );
+    maker.ret(Span::DUMMY);
+    module.add_function(maker.finish());
+
+    dump_clif(&module).expect("a lending module compiles");
+    module.lends_receivers = false;
+    match dump_clif(&module) {
+        Err(finch_codegen::CodegenError::InvalidMir {
+            function,
+            message,
+            span: at,
+        }) => {
+            assert_eq!(function, "make");
+            assert!(message.contains("lend their environment"), "{message}");
+            assert_eq!(at, span, "the error points at the new closure");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
