@@ -5,8 +5,8 @@ use finch_codegen::{CodegenOptions, EntryMode, dump_clif, dump_clif_with_options
 use finch_diagnostics::Span;
 use finch_mir::{
     AggregateKind, BinaryOp, Borrow, ClassKind, EnumVariantDef, FieldDef, FuncId, HandoffArg,
-    HandoffMeta, HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand,
-    PipelineOptions, Place, Rvalue, TraitId, run_module_passes, run_module_pipeline,
+    HandoffMeta, HandoffMode, LocalId, MirBuilder, MirCallee, MirConst, MirModule, MirType,
+    Operand, PipelineOptions, Place, Rvalue, TraitId, run_module_passes, run_module_pipeline,
 };
 
 /// A trap of Finch carries its reason from the trap table as its code.
@@ -475,18 +475,30 @@ fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
         ClassKind::User,
         Span::DUMMY,
     );
-    let chan_opaque = m.add_opaque("Channel", true, true, false, false, false);
+    // Each message moves into a `par let` child that takes it after its scope.
+    let mut child_taking = |name, class| {
+        let mut child = MirBuilder::new_function(
+            m.next_func_id(),
+            name,
+            vec![
+                (None, MirType::RawPtr, Span::DUMMY),
+                (None, MirType::Class(class), Span::DUMMY),
+            ],
+            MirType::Void,
+            Span::DUMMY,
+        );
+        child.ret(Span::DUMMY);
+        m.add_function(child.finish())
+    };
+    let acyclic_child = child_taking("take_acyclic", acyclic_class);
+    let cyclic_child = child_taking("take_cyclic", cyclic_class);
 
     // Function 1: send acyclic message -> NO `rt_flush_suspects`!
     let mut b1 = MirBuilder::new_function(
-        FuncId::new(0),
+        m.next_func_id(),
         "send_acyclic",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_opaque),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (
                 Some("msg".into()),
                 MirType::Class(acyclic_class),
@@ -496,21 +508,22 @@ fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
         MirType::Void,
         Span::DUMMY,
     );
-    b1.func_mut().is_cancellable = false;
     let bb1_done = b1.new_block();
+    let bb1_done_cancelled = b1.new_block();
     b1.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(acyclic_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb1_done,
         None,
-        None,
+        Some(bb1_done_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: false,
@@ -518,20 +531,18 @@ fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
         }),
         Span::DUMMY,
     );
+    b1.switch_to_block(bb1_done_cancelled);
+    b1.propagate_cancel(Span::DUMMY);
     b1.switch_to_block(bb1_done);
     b1.ret(Span::DUMMY);
     m.add_function(b1.finish());
 
     // Function 2: send cyclic message -> MUST emit `rt_flush_suspects`!
     let mut b2 = MirBuilder::new_function(
-        FuncId::new(1),
+        m.next_func_id(),
         "send_cyclic",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_opaque),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (
                 Some("msg".into()),
                 MirType::Class(cyclic_class),
@@ -541,21 +552,22 @@ fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
         MirType::Void,
         Span::DUMMY,
     );
-    b2.func_mut().is_cancellable = false;
     let bb2_done = b2.new_block();
+    let bb2_done_cancelled = b2.new_block();
     b2.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(cyclic_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb2_done,
         None,
-        None,
+        Some(bb2_done_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: false,
@@ -563,6 +575,8 @@ fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
         }),
         Span::DUMMY,
     );
+    b2.switch_to_block(bb2_done_cancelled);
+    b2.propagate_cancel(Span::DUMMY);
     b2.switch_to_block(bb2_done);
     b2.ret(Span::DUMMY);
     m.add_function(b2.finish());

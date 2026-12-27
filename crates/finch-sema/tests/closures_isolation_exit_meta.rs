@@ -1075,7 +1075,7 @@ fn raw_channels_have_no_public_constructor() {
 
 #[test]
 fn region_isolation_invalidates_aliases_across_enums_branches_loops_and_weak_links() {
-    // Reading `buffer` after sending `Job.pending(buffer)` to `Channel<Job>`: REJECT!
+    // Reading `buffer` after moving `Job.pending(buffer)` into a child task: REJECT!
     assert_reject(
         r#"
 class Buffer { var bytes: [Int] }
@@ -1083,10 +1083,11 @@ enum Job {
     case pending(Buffer)
     case finished(Int)
 }
-func submit(_ queue: Channel<Job>) -> Result<Void, SendError> {
+func finish(_ job: Job) -> Int { 0 }
+func submit() -> Int {
     let buffer = Buffer(bytes: [1])
     let job = Job.pending(buffer)
-    let result = queue.send(move job)
+    par let result = finish(move job)
     print(buffer.bytes.count)
     return result
 }

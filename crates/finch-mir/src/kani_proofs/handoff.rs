@@ -127,7 +127,7 @@ pub(super) fn proof_handoff_barrier_order() {
 /// takes a scope *and* a client before its retained factory. A spawn takes
 /// ownership of its private callback and can transfer a thunk's captures.
 #[cfg_attr(kani, kani::proof)]
-// Include the byte comparisons in the four runtime symbol names.
+// Include the byte comparisons in the three runtime symbol names.
 #[cfg_attr(kani, kani::unwind(20))]
 pub(super) fn proof_handoff_promotion_modes() {
     use super::any_range_usize;
@@ -138,7 +138,7 @@ pub(super) fn proof_handoff_promotion_modes() {
     };
     use crate::passes::handoff::promotion_for;
     use Promotion::{Leaves, Whole};
-    use finch_abi::symbols::{RT_CHANNEL_SEND, RT_SCOPE_SPAWN, RT_SERVICE_CALL, RT_SERVICE_SERVE};
+    use finch_abi::symbols::{RT_SCOPE_SPAWN, RT_SERVICE_CALL, RT_SERVICE_SERVE};
 
     let scenario = any_range_usize(0, 7);
     let (symbol, index, mode, arc, children, expected) = match scenario {
@@ -147,9 +147,10 @@ pub(super) fn proof_handoff_promotion_modes() {
         2 => (RT_SCOPE_SPAWN, 1, Transfer, true, true, Some(Leaves)),
         3 => (RT_SCOPE_SPAWN, 1, ShareCopy, true, true, Some(Whole)),
         4 => (RT_SCOPE_SPAWN, 2, Transfer, true, true, Some(Leaves)),
-        5 => (RT_CHANNEL_SEND, 1, Transfer, true, false, None),
-        6 => (RT_CHANNEL_SEND, 1, ShareCopy, true, false, Some(Whole)),
-        _ => (RT_CHANNEL_SEND, 1, ShareCopy, false, false, None),
+        // A capture without shareable leaves, and one without a count.
+        5 => (RT_SCOPE_SPAWN, 2, Transfer, true, false, None),
+        6 => (RT_SCOPE_SPAWN, 2, ShareCopy, true, false, Some(Whole)),
+        _ => (RT_SCOPE_SPAWN, 2, ShareCopy, false, false, None),
     };
     let arg = HandoffArg {
         arg_index: index,

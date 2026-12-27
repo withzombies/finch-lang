@@ -1,9 +1,9 @@
 //! Check the emitted operations, even when the site's counts remain unchanged.
 use finch_abi::symbols;
 use finch_mir::{
-    ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta, HandoffMode, LocalId, MirBuilder,
-    MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue, Span, StatementKind,
-    TerminatorKind, VerifyErrorKind, run_module_pipeline, verify_function,
+    ClassKind, FieldDef, HandoffArg, HandoffMeta, HandoffMode, LocalId, MirBuilder, MirCallee,
+    MirFunction, MirModule, MirType, Operand, Place, Rvalue, Span, StatementKind, TerminatorKind,
+    VerifyErrorKind, run_module_pipeline, verify_function,
 };
 
 const S: Span = Span::DUMMY;
@@ -22,8 +22,18 @@ fn cyclic_owner() -> (MirModule, MirFunction) {
         ClassKind::User,
         S,
     );
+    // A `par let` child takes the array after its scope.
+    let mut child = MirBuilder::new_function(
+        module.next_func_id(),
+        "child",
+        vec![(None, MirType::RawPtr, S), (None, payload.clone(), S)],
+        MirType::Void,
+        S,
+    );
+    child.ret(S);
+    let entry = module.add_function(child.finish());
     let mut b = MirBuilder::new_function(
-        FuncId::new(0),
+        module.next_func_id(),
         "send",
         vec![(None, MirType::RawPtr, S), (None, payload, S)],
         MirType::Void,
@@ -41,19 +51,21 @@ fn cyclic_owner() -> (MirModule, MirFunction) {
         S,
     );
     let done = b.new_block();
+    let cancelled = b.new_block();
     b.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(finch_mir::MirConst::FnPtr(entry)),
             Operand::move_local(value),
         ],
         None,
         done,
         None,
-        None,
+        Some(cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![owner, owner],
                 relies_on_drain: false,
@@ -61,6 +73,8 @@ fn cyclic_owner() -> (MirModule, MirFunction) {
         }),
         S,
     );
+    b.switch_to_block(cancelled);
+    b.propagate_cancel(S);
     b.switch_to_block(done);
     b.ret(S);
     let id = module.add_function(b.finish());
@@ -83,7 +97,7 @@ fn cyclic_owner() -> (MirModule, MirFunction) {
         panic!("expected a publication call");
     };
     assert!(
-        matches!(&promotion.kind, StatementKind::MakeSharedLeaves(place) if args[1].place() == Some(place))
+        matches!(&promotion.kind, StatementKind::MakeSharedLeaves(place) if args[2].place() == Some(place))
     );
     (module, function)
 }
@@ -96,7 +110,7 @@ fn assert_bad_promotion(m: &MirModule, f: &MirFunction) {
             .iter()
             .any(|e| matches!(e.kind, VerifyErrorKind::InvalidStructure(_))
                 && e.message
-                    .contains("argument #1 requires `MakeSharedLeaves`")),
+                    .contains("argument #2 requires `MakeSharedLeaves`")),
         "{errors:?}"
     );
 }
@@ -111,7 +125,7 @@ fn an_acyclic_payload_still_requires_draining_a_retired_cyclic_owner() {
     assert!(
         errors.iter().any(|e| matches!(
             e.kind,
-            VerifyErrorKind::MissingFlushSuspects { arg_index: 1 }
+            VerifyErrorKind::MissingFlushSuspects { arg_index: 2 }
         )),
         "{errors:?}"
     );

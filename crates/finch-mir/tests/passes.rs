@@ -2,10 +2,26 @@ use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_mir::{
     AggregateKind, BinaryOp, ClassKind, EnumShape, EnumVariantDef, FieldDef, FuncId, HandoffArg,
-    HandoffMeta, HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place,
-    Rvalue, format_function, run_arc_elaboration, run_cursor_sroa, run_handoff_lowering,
-    run_module_pipeline, verify_function, verify_module,
+    HandoffMeta, HandoffMode, LocalId, MirBuilder, MirCallee, MirConst, MirModule, MirType,
+    Operand, Place, Rvalue, format_function, run_arc_elaboration, run_cursor_sroa,
+    run_handoff_lowering, run_module_pipeline, verify_function, verify_module,
 };
+
+/// Add the entry of a `par let` child that takes `capture` after its scope.
+fn child_taking(m: &mut MirModule, capture: MirType) -> FuncId {
+    let mut child = MirBuilder::new_function(
+        m.next_func_id(),
+        "child",
+        vec![
+            (None, MirType::RawPtr, Span::DUMMY),
+            (None, capture, Span::DUMMY),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    child.ret(Span::DUMMY);
+    m.add_function(child.finish())
+}
 
 // ---------------------------------------------------------------------------
 // Pass 1: Cursor SROA (`Range` and `Array` cursors + escaping negative check)
@@ -960,18 +976,15 @@ fn handoff_pass_retires_hidden_cyclic_alias_before_flush_and_promotes_leaves() {
         ClassKind::User,
         Span::DUMMY,
     );
-    let chan_oid = m.add_opaque("Channel<Node>", true, true, false, false, false);
+    let node_child = child_taking(&mut m, MirType::Class(node_cid));
 
-    // Mirrors `submit(out: Channel<sending Node>, name: String)` from historical design archive `book/handoff.md`!
+    // A `par let` child takes the node by transfer, as `submit` did in the
+    // historical design archive `book/handoff.md`.
     let mut b = MirBuilder::new_function(
-        FuncId::new(0),
+        m.next_func_id(),
         "submit",
         vec![
-            (
-                Some("out".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("name".into()), MirType::String, Span::DUMMY),
         ],
         MirType::Void,
@@ -1013,15 +1026,19 @@ fn handoff_pass_retires_hidden_cyclic_alias_before_flush_and_promotes_leaves() {
     let bb_err = b.new_block();
     let bb_cancel = b.new_block();
     b.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
-        vec![Operand::copy_local(LocalId::new(1)), Operand::move_local(a)],
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
+        vec![
+            Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(node_child)),
+            Operand::move_local(a),
+        ],
         None,
         bb_ok,
         Some(bb_err),
         Some(bb_cancel),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![b_alias],
                 relies_on_drain: false,
@@ -1061,7 +1078,7 @@ fn handoff_pass_retires_hidden_cyclic_alias_before_flush_and_promotes_leaves() {
 
     let dump = format_function(&m, m.function(fid).unwrap());
     // Exact barrier ordering in bb0:
-    // Move(a) -> RcDec(b, cyclic=true) -> StorageDead(b) -> FlushSuspects -> MakeSharedLeaves -> rt_channel_send!
+    // Move(a) -> RcDec(b, cyclic=true) -> StorageDead(b) -> FlushSuspects -> MakeSharedLeaves -> rt_scope_spawn!
     let pos_msg = dump.find("= Move(_3);").expect("private outgoing slot");
     let pos_dec_b = dump
         .find("RcDec(_4, cyclic=true);")
@@ -1070,8 +1087,8 @@ fn handoff_pass_retires_hidden_cyclic_alias_before_flush_and_promotes_leaves() {
     let pos_flush = dump.find("FlushSuspects;").expect("FlushSuspects");
     let pos_leaves = dump.find("MakeSharedLeaves(").expect("MakeSharedLeaves");
     let pos_send = dump
-        .find("call runtime::rt_channel_send")
-        .expect("rt_channel_send");
+        .find("call runtime::rt_scope_spawn")
+        .expect("rt_scope_spawn");
     assert!(
         pos_msg < pos_dec_b
             && pos_dec_b < pos_dead_b
@@ -1085,37 +1102,36 @@ fn handoff_pass_retires_hidden_cyclic_alias_before_flush_and_promotes_leaves() {
 #[test]
 fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy() {
     let mut m = MirModule::new("handoff_variants");
-    let chan_oid = m.add_opaque("Channel", false, true, false, false, false);
+    let text_child = child_taking(&mut m, MirType::String);
+    let texts_child = child_taking(&mut m, MirType::array(MirType::String));
 
     // 1. Acyclic byte buffer (`String`), `relies_on_drain = false` -> NO FlushSuspects, NO MakeSharedLeaves!
     let mut b1 = MirBuilder::new_function(
-        FuncId::new(0),
+        m.next_func_id(),
         "send_direct_string",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("buf".into()), MirType::String, Span::DUMMY),
         ],
         MirType::Void,
         Span::DUMMY,
     );
     let bb_ok1 = b1.new_block();
+    let bb_ok1_cancelled = b1.new_block();
     b1.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(text_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok1,
         None,
-        None,
+        Some(bb_ok1_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: false,
@@ -1123,6 +1139,8 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         }),
         Span::DUMMY,
     );
+    b1.switch_to_block(bb_ok1_cancelled);
+    b1.propagate_cancel(Span::DUMMY);
     b1.switch_to_block(bb_ok1);
     b1.ret(Span::DUMMY);
 
@@ -1135,33 +1153,31 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
 
     // 2. Acyclic byte buffer relying on dead ring drain (`relies_on_drain = true`) -> MUST emit FlushSuspects!
     let mut b2 = MirBuilder::new_function(
-        FuncId::new(1),
+        m.next_func_id(),
         "send_ring_owned_string",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("buf".into()), MirType::String, Span::DUMMY),
         ],
         MirType::Void,
         Span::DUMMY,
     );
     let bb_ok2 = b2.new_block();
+    let bb_ok2_cancelled = b2.new_block();
     b2.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(text_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok2,
         None,
-        None,
+        Some(bb_ok2_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: true,
@@ -1169,6 +1185,8 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         }),
         Span::DUMMY,
     );
+    b2.switch_to_block(bb_ok2_cancelled);
+    b2.propagate_cancel(Span::DUMMY);
     b2.switch_to_block(bb_ok2);
     b2.ret(Span::DUMMY);
 
@@ -1179,14 +1197,10 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
 
     // 3. Shared copy (`ShareCopy`) of `[String]` into child -> emits MakeShared, NO FlushSuspects!
     let mut b3 = MirBuilder::new_function(
-        FuncId::new(2),
+        m.next_func_id(),
         "copy_strings_to_child",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (
                 Some("items".into()),
                 MirType::array(MirType::String),
@@ -1197,19 +1211,21 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         Span::DUMMY,
     );
     let bb_ok3 = b3.new_block();
+    let bb_ok3_cancelled = b3.new_block();
     b3.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(texts_child)),
             Operand::copy_local(LocalId::new(2)),
         ],
         None,
         bb_ok3,
         None,
-        None,
+        Some(bb_ok3_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::ShareCopy,
                 aliases: vec![],
                 relies_on_drain: false,
@@ -1217,6 +1233,10 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         }),
         Span::DUMMY,
     );
+    // The sender keeps its own claim on either exit.
+    b3.switch_to_block(bb_ok3_cancelled);
+    b3.rc_dec(LocalId::new(2), false, Span::DUMMY);
+    b3.propagate_cancel(Span::DUMMY);
     b3.switch_to_block(bb_ok3);
     b3.rc_dec(LocalId::new(2), false, Span::DUMMY);
     b3.ret(Span::DUMMY);
@@ -1291,12 +1311,12 @@ fn arc_moves_only_the_final_operand_of_a_repeated_value() {
 #[test]
 fn arc_preserves_an_alias_until_its_handoff_retires_it() {
     let mut module = MirModule::new("handoff_copy");
-    let channel = module.add_opaque("Channel<String>", false, true, false, false, false);
+    let text_child = child_taking(&mut module, MirType::String);
     let mut b = MirBuilder::new_function(
-        FuncId::new(0),
+        module.next_func_id(),
         "send_copy",
         vec![
-            (None, MirType::OpaqueHandle(channel), Span::DUMMY),
+            (None, MirType::RawPtr, Span::DUMMY),
             (None, MirType::String, Span::DUMMY),
         ],
         MirType::Void,
@@ -1312,19 +1332,21 @@ fn arc_preserves_an_alias_until_its_handoff_retires_it() {
         Span::DUMMY,
     );
     let done = b.new_block();
+    let done_cancelled = b.new_block();
     b.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(text_child)),
             Operand::move_local(outgoing),
         ],
         None,
         done,
         None,
-        None,
+        Some(done_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![source],
                 relies_on_drain: false,
@@ -1332,6 +1354,8 @@ fn arc_preserves_an_alias_until_its_handoff_retires_it() {
         }),
         Span::DUMMY,
     );
+    b.switch_to_block(done_cancelled);
+    b.propagate_cancel(Span::DUMMY);
     b.switch_to_block(done);
     b.ret(Span::DUMMY);
     module.add_function(b.finish());

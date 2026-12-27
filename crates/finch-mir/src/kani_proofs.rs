@@ -18,8 +18,8 @@ use finch_diagnostics::Span;
 use crate::builder::{AcquireSpec, MirBuilder, ScopedSpec};
 use crate::ir::{
     BinaryOp, BlockId, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta, HandoffMode, LocalId,
-    MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue, ScopeId, StatementKind,
-    TerminatorKind,
+    MirCallee, MirConst, MirFunction, MirModule, MirType, Operand, Place, Rvalue, ScopeId,
+    StatementKind, TerminatorKind,
 };
 use crate::passes::{
     run_arc_elaboration, run_cursor_sroa, run_handoff_lowering, run_module_pipeline,
@@ -94,6 +94,22 @@ fn any_range_usize(lo: usize, hi: usize) -> usize {
     }
     let span = hi - lo + 1;
     lo + (next_u64() as usize) % span
+}
+
+/// Add the entry of a `par let` child that takes `capture` after its scope.
+fn child_taking(m: &mut MirModule, capture: MirType) -> FuncId {
+    let mut child = MirBuilder::new_function(
+        m.next_func_id(),
+        "child",
+        vec![
+            (None, MirType::RawPtr, Span::DUMMY),
+            (None, capture, Span::DUMMY),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    child.ret(Span::DUMMY);
+    m.add_function(child.finish())
 }
 
 fn compute_predecessors(func: &MirFunction) -> BTreeMap<BlockId, BTreeSet<BlockId>> {
@@ -1025,16 +1041,12 @@ pub fn smoke_arc_unbalanced_cancel_mask_rejected() {
 /// 25. Tests that `sending` transfer moves root out cleanly so ok/err/cancel edges never double-release.
 pub fn smoke_handoff_sending_move_zeroes_sender_no_double_release() {
     let mut m = MirModule::new("handoff_ok");
-    let chan_oid = m.add_opaque("Channel<String>", false, true, false, false, false);
+    let text_child = child_taking(&mut m, MirType::String);
     let mut b = MirBuilder::new_function(
-        FuncId::new(0),
+        m.next_func_id(),
         "send_msg",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("msg".into()), MirType::String, Span::DUMMY),
         ],
         MirType::Void,
@@ -1044,9 +1056,10 @@ pub fn smoke_handoff_sending_move_zeroes_sender_no_double_release() {
     let bb_cancel = b.new_block();
 
     b.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(text_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
@@ -1055,7 +1068,7 @@ pub fn smoke_handoff_sending_move_zeroes_sender_no_double_release() {
         Some(bb_cancel),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: false,
@@ -1119,38 +1132,39 @@ pub fn smoke_handoff_post_move_use_rejected() {
 pub fn smoke_handoff_duplicate_error_path_drop_rejected() {
     let on_cancel = any_bool();
     let mut m = MirModule::new("dup_drop");
-    let channel = m.add_opaque("Channel<String>", false, true, false, false, false);
+    let text_child = child_taking(&mut m, MirType::String);
     let mut b = MirBuilder::new_function(
-        FuncId::new(0),
+        m.next_func_id(),
         "dup_err_drop",
         vec![
             (Some("msg".into()), MirType::String, Span::DUMMY),
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(channel),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
         ],
         MirType::Void,
         Span::DUMMY,
     );
     let bb_ok = b.new_block();
     let bb_fail = b.new_block();
+    // A spawn always has a cancellation edge.
+    let bb_cancel = b.new_block();
     b.call(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(2)),
+            Operand::Const(MirConst::FnPtr(text_child)),
             Operand::move_local(LocalId::new(1)),
         ],
         None,
         bb_ok,
         if on_cancel { None } else { Some(bb_fail) },
-        if on_cancel { Some(bb_fail) } else { None },
+        Some(if on_cancel { bb_fail } else { bb_cancel }),
         false,
         Span::DUMMY,
     );
     b.switch_to_block(bb_ok);
     b.ret(Span::DUMMY);
+    b.switch_to_block(bb_cancel);
+    b.propagate_cancel(Span::DUMMY);
     b.switch_to_block(bb_fail);
     b.rc_dec(Place::local(LocalId::new(1)), false, Span::DUMMY);
     if on_cancel {
@@ -1184,16 +1198,12 @@ pub fn smoke_handoff_retires_sender_aliases_before_flush_suspects() {
         ClassKind::User,
         Span::DUMMY,
     );
-    let chan_oid = m.add_opaque("Channel<Node>", true, true, false, false, false);
+    let node_child = child_taking(&mut m, MirType::Class(node_cid));
     let mut b = MirBuilder::new_function(
-        FuncId::new(0),
+        m.next_func_id(),
         "submit",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("n".into()), MirType::Class(node_cid), Span::DUMMY),
         ],
         MirType::Void,
@@ -1211,19 +1221,21 @@ pub fn smoke_handoff_retires_sender_aliases_before_flush_suspects() {
         Span::DUMMY,
     );
     let bb_ok = b.new_block();
+    let bb_ok_cancelled = b.new_block();
     b.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(node_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok,
         None,
-        None,
+        Some(bb_ok_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![alias],
                 relies_on_drain: false,
@@ -1231,6 +1243,8 @@ pub fn smoke_handoff_retires_sender_aliases_before_flush_suspects() {
         }),
         Span::DUMMY,
     );
+    b.switch_to_block(bb_ok_cancelled);
+    b.propagate_cancel(Span::DUMMY);
     b.switch_to_block(bb_ok);
     b.ret(Span::DUMMY);
 
@@ -1255,35 +1269,33 @@ pub fn smoke_handoff_retires_sender_aliases_before_flush_suspects() {
 pub fn smoke_handoff_acyclic_skips_flush_cyclic_emits_flush() {
     let relies_on_drain = any_bool();
     let mut m = MirModule::new("flush_sel");
-    let chan_oid = m.add_opaque("Channel<String>", false, true, false, false, false);
+    let text_child = child_taking(&mut m, MirType::String);
     let mut b = MirBuilder::new_function(
-        FuncId::new(0),
+        m.next_func_id(),
         "publish",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("buf".into()), MirType::String, Span::DUMMY),
         ],
         MirType::Void,
         Span::DUMMY,
     );
     let bb_ok = b.new_block();
+    let bb_ok_cancelled = b.new_block();
     b.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(text_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok,
         None,
-        None,
+        Some(bb_ok_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain,
@@ -1291,6 +1303,8 @@ pub fn smoke_handoff_acyclic_skips_flush_cyclic_emits_flush() {
         }),
         Span::DUMMY,
     );
+    b.switch_to_block(bb_ok_cancelled);
+    b.propagate_cancel(Span::DUMMY);
     b.switch_to_block(bb_ok);
     b.ret(Span::DUMMY);
 
@@ -1324,35 +1338,33 @@ pub fn smoke_handoff_missing_flush_suspects_rejected() {
         ClassKind::User,
         Span::DUMMY,
     );
-    let chan_oid = m.add_opaque("Channel<Node>", true, true, false, false, false);
+    let node_child = child_taking(&mut m, MirType::Class(node_cid));
     let mut b = MirBuilder::new_function(
-        FuncId::new(0),
+        m.next_func_id(),
         "bad_pub",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("n".into()), MirType::Class(node_cid), Span::DUMMY),
         ],
         MirType::Void,
         Span::DUMMY,
     );
     let bb_ok = b.new_block();
+    let bb_ok_cancelled = b.new_block();
     b.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(node_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok,
         None,
-        None,
+        Some(bb_ok_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: false,
@@ -1360,6 +1372,8 @@ pub fn smoke_handoff_missing_flush_suspects_rejected() {
         }),
         Span::DUMMY,
     );
+    b.switch_to_block(bb_ok_cancelled);
+    b.propagate_cancel(Span::DUMMY);
     b.switch_to_block(bb_ok);
     b.rc_dec(Place::local(LocalId::new(1)), true, Span::DUMMY);
     b.ret(Span::DUMMY);

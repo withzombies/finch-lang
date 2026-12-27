@@ -29,8 +29,8 @@ use finch_rt::scope::{
 #[cfg(not(miri))]
 use finch_rt::scope::{rt_scope_with_timeout, with_timeout};
 use finch_rt::sync::{
-    AtomicInt, AtomicOverflowError, CancelMaskGuard, Channel, ChannelRecvError, ChannelSendError,
-    Clock, DumpThresholds, FakeClock, Interruption, LockDiagnostics, Mutex, MutexError, NoPermit,
+    AtomicInt, AtomicOverflowError, CancelMaskGuard, Channel, ChannelSendError, Clock,
+    DumpThresholds, FakeClock, Interruption, LockDiagnostics, Mutex, MutexError, NoPermit,
     PermitAttempt, RtMutex, Semaphore, Service, ServiceCallError, ServiceError, StartupError,
     TaskId, WaitReason, acquire_multi_cores, acquire_multi_cores_with_hook, format_task_lock_dump,
     rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free, rt_atomic_new, rt_atomic_read,
@@ -76,12 +76,14 @@ impl Signal {
     }
 }
 
-/// Helper that parks the current Finch task cancellably on an idle channel.
+/// Helper that parks the current Finch task cancellably on a permit that
+/// nobody returns.
 fn park_until_interrupted() -> Interruption {
-    let ch: Channel<()> = Channel::new(0);
-    match ch.recv() {
-        Err(ChannelRecvError::Interrupted(intr)) => intr,
-        other => panic!("expected interruption while parked, got {other:?}"),
+    let gate = Semaphore::new(1);
+    assert_eq!(gate.try_acquire(), PermitAttempt::Granted);
+    match gate.acquire() {
+        Err(intr) => intr,
+        Ok(_) => panic!("expected interruption while parked, got a permit"),
     }
 }
 
@@ -1231,15 +1233,16 @@ fn mutex_read_update_with_lock_and_suspension_while_held() {
         assert_eq!(count.read().unwrap(), 112);
 
         // Suspension while holding a mutex: contender cannot enter while owner
-        // is parked on a channel inside `with_lock`, and closure runs once.
-        let gate_ch: Channel<i64> = Channel::new(0);
+        // is parked on a permit inside `with_lock`, and closure runs once.
+        let gate = Semaphore::new(1);
+        assert_eq!(gate.try_acquire(), PermitAttempt::Granted);
         let owner_inside = Signal::new();
         let contender_entered = Arc::new(AtomicBool::new(false));
         let closure_calls = Arc::new(AtomicUsize::new(0));
 
         let scope2 = Scope::begin(None);
         let m_owner = count.clone();
-        let ch_owner = gate_ch.clone();
+        let gate_owner = gate.clone();
         let oi = Arc::clone(&owner_inside);
         let calls_ref = Arc::clone(&closure_calls);
         let owner_h = scope2
@@ -1248,8 +1251,8 @@ fn mutex_read_update_with_lock_and_suspension_while_held() {
                     .with_lock(|old| {
                         calls_ref.fetch_add(1, Ordering::SeqCst);
                         oi.set();
-                        let delta = ch_owner.recv().unwrap();
-                        Ok((old + delta, old + delta))
+                        let _permit = gate_owner.acquire().unwrap();
+                        Ok((old + 8, old + 8))
                     })
                     .unwrap()
             })
@@ -1273,8 +1276,8 @@ fn mutex_read_update_with_lock_and_suspension_while_held() {
         }
         assert!(!contender_entered.load(Ordering::SeqCst));
 
-        // Unblock owner's parked read.
-        gate_ch.send(8).unwrap();
+        // Unblock the parked owner.
+        gate.release();
 
         assert_eq!(scope2.join_typed::<i64>(owner_h).unwrap(), 120);
         assert_eq!(scope2.join_typed::<i64>(contender_h).unwrap(), 120);
@@ -2777,9 +2780,7 @@ fn late_targeted_notify_after_scope_exit_does_not_poison_task() {
         assert_eq!(scheduler_hooks().check_interruption(), None);
         let m = Mutex::new(42_i32);
         assert_eq!(m.read().unwrap(), 42);
-        let ch = Channel::new(1);
-        ch.send(7_i32).unwrap();
-        assert_eq!(ch.recv().unwrap(), 7);
+        assert!(Semaphore::new(1).acquire().is_ok());
     });
 }
 

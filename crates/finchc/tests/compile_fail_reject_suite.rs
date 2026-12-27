@@ -1864,10 +1864,12 @@ enum Job {
     case finished(Int)
 }
 
-func submit(_ queue: Channel<Job>) -> Result<Void, SendError> {
+func finish(_ job: Job) -> Int { 0 }
+
+func submit() -> Int {
     let buf = Buffer(bytes: [1])
     let job = Job.pending(buf)
-    let res = queue.send(move job)
+    par let res = finish(move job)
     print(buf.bytes.count)
     return res
 }

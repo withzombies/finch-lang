@@ -15,9 +15,25 @@ use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_mir::{
     AggregateKind, ClassKind, EnumShape, EnumVariantDef, FieldDef, FuncId, HandoffArg, HandoffMeta,
-    HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue,
-    ScopeId, VerifyErrorKind, verify_function, verify_module,
+    HandoffMode, LocalId, MirBuilder, MirCallee, MirConst, MirModule, MirType, Operand, Place,
+    Rvalue, ScopeId, VerifyErrorKind, verify_function, verify_module,
 };
+
+/// Add the entry of a `par let` child that takes `capture` after its scope.
+fn child_taking(m: &mut MirModule, capture: MirType) -> FuncId {
+    let mut child = MirBuilder::new_function(
+        m.next_func_id(),
+        "child",
+        vec![
+            (None, MirType::RawPtr, Span::DUMMY),
+            (None, capture, Span::DUMMY),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    child.ret(Span::DUMMY);
+    m.add_function(child.finish())
+}
 
 fn assert_rejects(module: &MirModule, func: &finch_mir::MirFunction, expected: VerifyErrorKind) {
     let errs = verify_function(module, func)
@@ -657,18 +673,15 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         ClassKind::User,
         Span::DUMMY,
     );
-    let chan_oid = m.add_opaque("Channel<Node>", false, true, false, false, false);
+    let node_child = child_taking(&mut m, MirType::Class(node_cid));
+    let text_child = child_taking(&mut m, MirType::String);
 
     // Fixture 1: Missing `FlushSuspects` before sending cyclic `Node`!
     let mut b1 = MirBuilder::new_function(
-        FuncId::new(0),
+        m.next_func_id(),
         "missing_flush",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("a".into()), MirType::Class(node_cid), Span::DUMMY),
         ],
         MirType::Void,
@@ -676,19 +689,21 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
     );
     let bb_ok1 = b1.new_block();
     b1.make_shared_leaves(LocalId::new(2), Span::DUMMY);
+    let bb_ok1_cancelled = b1.new_block();
     b1.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(node_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok1,
         None,
-        None,
+        Some(bb_ok1_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: false,
@@ -696,24 +711,22 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         }),
         Span::DUMMY,
     );
+    b1.switch_to_block(bb_ok1_cancelled);
+    b1.propagate_cancel(Span::DUMMY);
     b1.switch_to_block(bb_ok1);
     b1.ret(Span::DUMMY);
     assert_rejects(
         &m,
         &b1.finish(),
-        VerifyErrorKind::MissingFlushSuspects { arg_index: 1 },
+        VerifyErrorKind::MissingFlushSuspects { arg_index: 2 },
     );
 
     // Fixture 2: Candidate-producing `RcDec(b, cyclic=true)` inserted AFTER `FlushSuspects` before send!
     let mut b2 = MirBuilder::new_function(
-        FuncId::new(1),
+        m.next_func_id(),
         "late_cyclic_rc_dec_after_flush",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("a".into()), MirType::Class(node_cid), Span::DUMMY),
             (Some("b".into()), MirType::Class(node_cid), Span::DUMMY),
         ],
@@ -726,19 +739,21 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
     b2.rc_dec(LocalId::new(3), true, Span::DUMMY);
     b2.storage_dead(LocalId::new(3), Span::DUMMY);
     b2.make_shared_leaves(LocalId::new(2), Span::DUMMY);
+    let bb_ok2_cancelled = b2.new_block();
     b2.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(node_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok2,
         None,
-        None,
+        Some(bb_ok2_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![LocalId::new(3)],
                 relies_on_drain: false,
@@ -746,20 +761,18 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         }),
         Span::DUMMY,
     );
+    b2.switch_to_block(bb_ok2_cancelled);
+    b2.propagate_cancel(Span::DUMMY);
     b2.switch_to_block(bb_ok2);
     b2.ret(Span::DUMMY);
     assert_rejects(&m, &b2.finish(), VerifyErrorKind::EffectAfterFlushSuspects);
 
     // Fixture 3: Live sender-side alias `b` not retired before send!
     let mut b3 = MirBuilder::new_function(
-        FuncId::new(2),
+        m.next_func_id(),
         "live_alias_at_handoff",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("a".into()), MirType::Class(node_cid), Span::DUMMY),
             (Some("b".into()), MirType::Class(node_cid), Span::DUMMY),
         ],
@@ -769,19 +782,21 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
     let bb_ok3 = b3.new_block();
     b3.flush_suspects(Span::DUMMY);
     b3.make_shared_leaves(LocalId::new(2), Span::DUMMY);
+    let bb_ok3_cancelled = b3.new_block();
     b3.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(node_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok3,
         None,
-        None,
+        Some(bb_ok3_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![LocalId::new(3)],
                 relies_on_drain: false,
@@ -789,6 +804,8 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         }),
         Span::DUMMY,
     );
+    b3.switch_to_block(bb_ok3_cancelled);
+    b3.propagate_cancel(Span::DUMMY);
     b3.switch_to_block(bb_ok3);
     b3.rc_dec(LocalId::new(3), true, Span::DUMMY);
     b3.ret(Span::DUMMY);
@@ -802,14 +819,10 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
 
     // Fixture 4: `PollCheck` inserted AFTER `FlushSuspects` before send!
     let mut b4 = MirBuilder::new_function(
-        FuncId::new(3),
+        m.next_func_id(),
         "poll_after_flush_before_send",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("a".into()), MirType::Class(node_cid), Span::DUMMY),
         ],
         MirType::Void,
@@ -819,19 +832,21 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
     b4.flush_suspects(Span::DUMMY);
     b4.poll_check(Span::DUMMY);
     b4.make_shared_leaves(LocalId::new(2), Span::DUMMY);
+    let bb_ok4_cancelled = b4.new_block();
     b4.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(node_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok4,
         None,
-        None,
+        Some(bb_ok4_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: false,
@@ -839,39 +854,39 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         }),
         Span::DUMMY,
     );
+    b4.switch_to_block(bb_ok4_cancelled);
+    b4.propagate_cancel(Span::DUMMY);
     b4.switch_to_block(bb_ok4);
     b4.ret(Span::DUMMY);
     assert_rejects(&m, &b4.finish(), VerifyErrorKind::EffectAfterFlushSuspects);
 
     // Fixture 5: Missing `FlushSuspects` on acyclic buffer with `relies_on_drain = true`!
     let mut b5 = MirBuilder::new_function(
-        FuncId::new(4),
+        m.next_func_id(),
         "missing_flush_relies_on_drain",
         vec![
-            (
-                Some("ch".into()),
-                MirType::OpaqueHandle(chan_oid),
-                Span::DUMMY,
-            ),
+            (Some("scope".into()), MirType::RawPtr, Span::DUMMY),
             (Some("buf".into()), MirType::String, Span::DUMMY),
         ],
         MirType::Void,
         Span::DUMMY,
     );
     let bb_ok5 = b5.new_block();
+    let bb_ok5_cancelled = b5.new_block();
     b5.publish(
-        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
         vec![
             Operand::copy_local(LocalId::new(1)),
+            Operand::Const(MirConst::FnPtr(text_child)),
             Operand::move_local(LocalId::new(2)),
         ],
         None,
         bb_ok5,
         None,
-        None,
+        Some(bb_ok5_cancelled),
         Some(HandoffMeta {
             args: vec![HandoffArg {
-                arg_index: 1,
+                arg_index: 2,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: true,
@@ -879,12 +894,14 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         }),
         Span::DUMMY,
     );
+    b5.switch_to_block(bb_ok5_cancelled);
+    b5.propagate_cancel(Span::DUMMY);
     b5.switch_to_block(bb_ok5);
     b5.ret(Span::DUMMY);
     assert_rejects(
         &m,
         &b5.finish(),
-        VerifyErrorKind::MissingFlushSuspects { arg_index: 1 },
+        VerifyErrorKind::MissingFlushSuspects { arg_index: 2 },
     );
 }
 

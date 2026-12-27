@@ -21,39 +21,6 @@ fn lower_ok(source: &str) -> (MirModule, String) {
     lower_with_opts(source, LowerOptions::default())
 }
 
-fn lower_trusted_stdlib(source: &str) -> (MirModule, String) {
-    let input = PackageInput::single_file("stdlib_test.finch", source);
-    let mut bag = finch_sema::DiagnosticBag::new();
-    let mut loaded = finch_sema::module_loader::load_package(
-        &input,
-        finch_sema::target_env_for(SemaConfig::default().target),
-        &mut bag,
-    );
-    loaded
-        .modules
-        .get_mut(&loaded.root_module)
-        .unwrap()
-        .trusted_toolchain
-        .push(finch_sema::ModuleId::STD_STREAMS);
-    let package = finch_sema::analyze_loaded_package(&loaded, &mut bag).into_typed_package();
-    assert!(
-        !bag.has_errors(),
-        "expected valid trusted stdlib program, got:\n{:?}",
-        bag.diagnostics()
-    );
-    let module = lower_typed_package(&package, &LowerOptions::default())
-        .unwrap_or_else(|b| panic!("HIR -> MIR lowering failed:\n{:?}", b.diagnostics()))
-        .into_module();
-    verify_module(&module).unwrap_or_else(|errs| {
-        panic!(
-            "MIR verification failed:\n{errs:#?}\n\nMIR:\n{}",
-            format_module(&module)
-        )
-    });
-    let dump = format_module(&module);
-    (module, dump)
-}
-
 fn lower_with_opts(source: &str, opts: LowerOptions) -> (MirModule, String) {
     let sema = check_source("test.finch", source);
     assert!(
@@ -1690,19 +1657,8 @@ func main() {
     let _: Result<Int, ServiceError> = counter.call(read)
 }
 "#,
-        r#"
-func submit(_ queue: Channel<String>) -> Result<Void, SendError> {
-    let message = "hello"
-    queue.send(message)?
-    return queue.send(message)
-}
-"#,
     ] {
-        let (m, dump) = if source.contains("Channel<") {
-            lower_trusted_stdlib(source)
-        } else {
-            lower_ok(source)
-        };
+        let (m, dump) = lower_ok(source);
         assert_eq!(publication_modes(&m), [HandoffMode::ShareCopy; 2], "{dump}");
         assert_eq!(dump.matches("MakeShared(").count(), 2, "{dump}");
     }
@@ -1710,11 +1666,14 @@ func submit(_ queue: Channel<String>) -> Result<Void, SendError> {
 
 #[test]
 fn explicit_move_can_transfer_a_shareable_value() {
-    let (m, dump) = lower_trusted_stdlib(
+    let (m, dump) = lower_ok(
         r#"
-func submit(_ queue: Channel<String>, _ message: String) -> Result<Void, SendError> {
-    queue.send(message)?
-    return queue.send(move message)
+func size(_ text: String) -> Int { text.count }
+func main() {
+    let message = "hello"
+    par let first = size(message)
+    par let second = size(move message)
+    print(first + second)
 }
 "#,
     );
@@ -1726,31 +1685,26 @@ func submit(_ queue: Channel<String>, _ message: String) -> Result<Void, SendErr
 }
 
 #[test]
-fn channel_ownership_still_requires_exclusive_private_state() {
+fn a_child_task_still_requires_exclusive_private_state() {
     let source = r#"
 class Job { var attempts: Int }
-func submit(_ queue: Channel<Job>, _ job: Job) -> Result<Void, SendError> {
-    return queue.send(move job)
+func finish(_ job: Job) -> Int { job.attempts }
+func main() {
+    let job = Job(attempts: 3)
+    par let attempts = finish(move job)
+    print(attempts)
 }
 "#;
-    let (m, dump) = lower_trusted_stdlib(source);
+    let (m, dump) = lower_ok(source);
     assert_eq!(publication_modes(&m), [HandoffMode::Transfer], "{dump}");
-    let untrusted = check_source("untrusted.finch", source);
-    assert!(
-        untrusted
-            .diagnostics
-            .diagnostics()
-            .iter()
-            .any(|d| d.code.is_some_and(|code| code.as_str() == "E0216"))
-    );
     let invalid = check_source("no-move.finch", source.replace("move job", "job"));
-    assert!(
-        invalid
-            .diagnostics
-            .diagnostics()
-            .iter()
-            .any(|d| d.code.is_some_and(|code| code.as_str() == "E0421"))
-    );
+    let codes: Vec<_> = invalid
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .filter_map(|d| d.code.map(|code| code.as_str().to_owned()))
+        .collect();
+    assert_eq!(codes, ["E0421"], "{:?}", invalid.diagnostics.diagnostics());
 }
 
 #[test]

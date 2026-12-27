@@ -55,7 +55,7 @@ use finch_rt::scope::{
     with_timeout,
 };
 use finch_rt::sync::{
-    Channel, ChannelRecvError, Interruption, Mutex, Service, rt_atomic_add, rt_atomic_fetch_add,
+    Interruption, Mutex, PermitAttempt, Semaphore, Service, rt_atomic_add, rt_atomic_fetch_add,
     rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_channel_recv, rt_channel_send,
     rt_mutex_init, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_unlock, rt_mutex_unlock_multi,
     rt_semaphore_acquire, rt_semaphore_acquire_within, rt_semaphore_new, rt_semaphore_release,
@@ -479,15 +479,14 @@ fn green_thread_mn_scope_par_let_cancels_sibling_and_interrupts_kqueue_socket() 
 
             let scope = Scope::begin(None);
 
-            // Sibling parked cooperatively on a Channel inside the M:N green-thread bridge.
+            // Sibling parked cooperatively on a permit that nobody returns,
+            // inside the M:N green-thread bridge.
             let _sibling = scope
                 .spawn(move |_| {
-                    let ch: Channel<()> = Channel::new(0);
-                    let res = ch.recv();
-                    assert!(matches!(
-                        res,
-                        Err(ChannelRecvError::Interrupted(Interruption::Cancelled))
-                    ));
+                    let gate = Semaphore::new(1);
+                    assert_eq!(gate.try_acquire(), PermitAttempt::Granted);
+                    let res = gate.acquire();
+                    assert!(matches!(res, Err(Interruption::Cancelled)));
                     sib_flag.store(true, Ordering::SeqCst);
                 })
                 .expect("spawn sibling");
