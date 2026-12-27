@@ -1188,6 +1188,13 @@ pub fn collect_package<'src>(
                     DeclKind::Enum(e) => (&e.name, e.vis, DefKind::Enum, &e.generics),
                     DeclKind::Trait(t) => (&t.name, t.vis, DefKind::Trait, &t.generics),
                     DeclKind::TypeAlias(t) => (&t.name, t.vis, DefKind::TypeAlias, &t.generics),
+                    DeclKind::Import(import) => {
+                        // The last part names the module in this one.
+                        if let Some(name) = import.path.segments.last() {
+                            refuse_builtin_name(name, bag);
+                        }
+                        continue;
+                    }
                     _ => continue,
                 };
                 register_type_stub(

@@ -42,16 +42,47 @@ fn every_built_in_name_is_taken_for_every_kind() {
             ("enum ", " { case own }"),
             ("trait ", " { func own() -> Bool }"),
             ("pub typealias ", " = (Bool, Bool)"),
+            ("func ", "(_ n: Bool) -> Bool { n }"),
+            ("func own<", ">() {}"),
+            ("struct Own<", "> { let own: Bool }"),
+            ("struct Own {}\nimpl Own { func own<", ">() {} }"),
         ] {
             let source = format!("{before}{name}{after}\n");
             let found = errors(&source);
             assert_eq!(found.len(), 1, "{source}{found:#?}");
-            let place = format!("names.finch:1:{}", before.len() + 1);
+            let place = format!(
+                "names.finch:{}:{}",
+                before.lines().count(),
+                before.lines().last().map_or(0, str::len) + 1
+            );
             for part in ["E0209", &format!("`{name}` is a built-in type"), &place] {
                 assert!(found[0].contains(part), "`{part}`:\n{}", found[0]);
             }
         }
     }
+}
+
+/// The file names the module by the last part of its path.
+#[test]
+fn an_imported_module_cannot_have_a_built_in_name() {
+    let import = |module: &str| {
+        let found = errors(&format!("import demo.{module}\n"));
+        found.into_iter().filter(|e| e.contains("E0209")).count()
+    };
+    assert_eq!(import("Set"), 1);
+    assert_eq!(import("Int"), 1);
+    assert_eq!(import("sets"), 0);
+}
+
+/// A method and an associated type always stand after a dot.
+#[test]
+fn a_member_can_have_a_built_in_name() {
+    let source = "trait Box { associatedtype Set; func Int() -> Self.Set }
+struct One {}
+impl Box for One { func Int() -> Bool { true } }
+func test() -> Bool { One().Int() }
+";
+    assert_eq!(errors(source), [] as [&str; 0]);
 }
 
 /// These come from the standard library, and ordinary lookup finds an own

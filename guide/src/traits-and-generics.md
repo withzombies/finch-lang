@@ -712,12 +712,13 @@ pub typealias ScoreTable = Dictionary<String, Int>
 
 `Map<K, V>` is another name for `Dictionary<K, V>` in the same way.
 
-**Reject** a declaration with the name of a built-in type. In a written type
-these names always mean the built-in type, so nothing could use yours. The
+**Reject** a declaration with the name of a built-in type. These names always
+mean the built-in type, so nothing could use yours. The
 names are `Bool`, `String`, `Float64`, `Int`, `UInt` and the sized integers,
 `Array`, `Dictionary`, `Map`, `Set`, `Optional`, `Result`, `Void` and `Never`.
-Finch reports `E0209` at the name, for a struct, class, actor, enum, trait or
-alias:
+Finch reports `E0209` at the name, for a struct, class, actor, enum, trait,
+alias or free function, for a generic parameter such as `<Set>`, and for an
+import such as `import shop.Set`:
 
 ```finch,compile_fail
 import collections

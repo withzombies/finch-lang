@@ -15,9 +15,7 @@ pub(super) fn register_type_stub(
     declares_time: bool,
     bag: &mut DiagnosticBag,
 ) {
-    if builtin_type_params(&ident.name).is_some() {
-        bag.emit(builtin_name_error(ident));
-    }
+    refuse_builtin_name(ident, bag);
     if let Some(&prev_id) = ctx.modules.get(&mid).and_then(|m| m.types.get(&ident.name)) {
         let prev_span = ctx.defs[&prev_id].span;
         bag.emit(
@@ -44,20 +42,6 @@ pub(super) fn register_type_stub(
     if let Some(m) = ctx.modules.get_mut(&mid) {
         m.types.insert(ident.name.clone(), id);
     }
-}
-
-/// A written type finds the built-in types first, so nothing could use the
-/// declaration, and an alias would change nothing without a word.
-fn builtin_name_error(ident: &ast::Ident) -> Diagnostic {
-    let name = &ident.name;
-    Diagnostic::error(format!(
-        "`{name}` is a built-in type, and no declaration can have its name"
-    ))
-    .with_code("E0209")
-    .with_primary_label(ident.span, "choose another name")
-    .with_help(format!(
-        "`{name}` always means the built-in type, also in this module"
-    ))
 }
 
 pub(super) fn check_supertrait_cycles(ctx: &SemaContext, bag: &mut DiagnosticBag) {
@@ -659,6 +643,7 @@ pub(super) fn collect_free_func<'src>(
         );
         return;
     }
+    refuse_builtin_name(&f.name, bag);
     let fdef = collect_func_sig(
         ctx,
         mid,

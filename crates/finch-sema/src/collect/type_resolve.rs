@@ -46,6 +46,7 @@ pub fn resolve_generic_params(
 ) -> Vec<HirGenericParam> {
     let mut out: Vec<HirGenericParam> = Vec::with_capacity(params.len());
     for gp in params {
+        refuse_builtin_name(&gp.name, bag);
         if out.iter().any(|g| g.name == gp.name.name) {
             bag.emit(
                 Diagnostic::error(format!("duplicate generic parameter `{}`", gp.name.name))
@@ -321,6 +322,26 @@ pub(super) fn builtin_type_params(name: &str) -> Option<&'static [&'static str]>
         "Result" => Some(&["T", "E"]),
         other => IntKind::from_name(other).map(|_| &[][..]),
     }
+}
+
+/// The name of a type, a free function, a generic parameter or an imported
+/// module. Lookup finds the built-in types first, so nothing could use a
+/// declaration with such a name, or it would hide `Int.max`.
+pub(super) fn refuse_builtin_name(ident: &ast::Ident, bag: &mut DiagnosticBag) {
+    let name = &ident.name;
+    if builtin_type_params(name).is_none() {
+        return;
+    }
+    bag.emit(
+        Diagnostic::error(format!(
+            "`{name}` is a built-in type, and nothing else can have its name"
+        ))
+        .with_code("E0209")
+        .with_primary_label(ident.span, "choose another name")
+        .with_help(format!(
+            "`{name}` always means the built-in type, also in this module"
+        )),
+    );
 }
 
 pub(crate) fn check_type_arity(

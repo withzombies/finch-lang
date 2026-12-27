@@ -220,7 +220,7 @@ such values assign each entry in a loop, as in
 
 Unordered copy-on-write hash set of unique `Hashable` elements.
 
-- **Construction**: `Set<Int>()` (empty) or `Set.from([1, 2, 2, 3])`. Passing arguments directly to `Set(...)` is a compile-time error; always use `Set.from(_:)`.
+- **Construction**: `Set<Int>()` (empty) or `Set.from([1, 2, 2, 3])`. Passing arguments directly to `Set(...)` is a compile-time error; always use `Set.from(_:)`. `[]` works where the type is known, but not as [the default of a struct field](../structs-and-classes.md#defaults-of-struct-fields).
 - **`Send`**: `Send` when `T: Send`.
 - **Traits**: `Sequence` and `Iterable` (yields `T` unordered), conditionally `Equatable`, `Hashable`, `Debug` when `T` conforms.
 
