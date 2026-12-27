@@ -628,6 +628,9 @@ pub fn repository_of(path: &Path) -> Option<PathBuf> {
 /// The version of a repository: that of the workspace in its root, or of the
 /// package there. `None` if the root names none.
 pub fn repository_version(repository: &Path) -> Result<Option<String>, String> {
+    // Reads the two versions alone and not the whole schema of
+    // `crate::manifest::Manifest`: an old release may have a table that
+    // today's schema refuses, and its version is still its version.
     #[derive(Deserialize)]
     struct Manifest {
         package: Option<Versioned>,
@@ -788,6 +791,8 @@ pub fn read_local(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
 }
 
 /// Reads only the `[sources]` table. A manifest with a mistake in it has none.
+/// A mistake in another table, which `crate::manifest::Manifest` refuses,
+/// leaves the editor its sources.
 pub fn read_sources(manifest: &Path) -> SourceTable {
     #[derive(Deserialize)]
     struct Manifest {

@@ -541,6 +541,8 @@ impl FinchManifest {
 /// Returns `true` if `path` is a valid TOML `finch.toml` containing `[workspace]`
 /// without a `[package]` section (a virtual workspace root manifest).
 pub fn is_workspace_only_manifest(path: &Path) -> bool {
+    // Asks only which tables exist. [`Manifest`] refuses a file for a mistake
+    // in any table, and the editor still has to find the root of such a one.
     let Ok(content) = fs::read_to_string(path) else {
         return false;
     };
@@ -553,6 +555,8 @@ pub fn is_workspace_only_manifest(path: &Path) -> bool {
 /// Reads and parses the `[workspace]` section from a `finch.toml` manifest
 /// (supporting both virtual `[workspace]`-only and hybrid `[workspace]` + `[package]` manifests).
 pub fn read_workspace_section_from_path(path: &Path) -> Option<WorkspaceSection> {
+    // Reads `[workspace]` alone, so that a mistake in another table, which
+    // [`Manifest`] refuses, does not take the members away from the editor.
     #[derive(Deserialize)]
     struct RawWorkspaceOnly {
         #[serde(default)]
