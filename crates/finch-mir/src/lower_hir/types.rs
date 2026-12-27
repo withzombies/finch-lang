@@ -600,7 +600,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let sid = self.module.add_struct(
             display_name,
             Vec::new(),
-            facts.is_send,
+            self.arguments_are_send(&facts, args),
             facts.can_cycle,
             facts.reaches_cycle,
             span,
@@ -642,13 +642,15 @@ impl<'pkg> LowerCtx<'pkg> {
         };
         let decl = self.enums.get(&def).copied();
         let span = decl.map_or(Span::DUMMY, |e| e.span);
-        let facts = self.package.type_facts.get(&def);
+        let facts = self.facts(def);
+        // A payload that refers back to this enum reads the mark before the
+        // payloads are known, so it has to be right for the arguments now.
         let eid = self.module.add_enum(
             self.package.display_ty(&ty),
             Vec::new(),
-            facts.is_some_and(|f| f.is_send),
-            facts.is_some_and(|f| f.can_cycle),
-            facts.is_some_and(|f| f.reaches_cycle),
+            self.arguments_are_send(&facts, &key.1),
+            facts.can_cycle,
+            facts.reaches_cycle,
             span,
         );
         // A payload can refer back to this specialization through a collection.

@@ -680,6 +680,71 @@ func main() {
     }
 }
 
+/// A type inside a recursive one reads the mark of the outer type before the
+/// fields of that are known. The verifier compares each mark with the fields.
+#[test]
+fn a_recursive_generic_value_is_send_only_with_send_arguments() {
+    for (source, names) in [
+        (
+            r#"
+class Counter { var n: Int }
+struct Tree<T> { let value: T; let children: [Tree<T>]? }
+func main() {
+    let leaf = Tree(value: Counter(n: 1), children: nil)
+    let root = Tree(value: Counter(n: 2), children: .some([leaf]))
+    let plain = Tree(value: 1, children: nil)
+}
+"#,
+            ["Tree<$>", "Optional<[Tree<$>]>"],
+        ),
+        (
+            r#"
+class Counter { var n: Int }
+enum Link<T> {
+    case end
+    case more([Tree<T>])
+}
+struct Tree<T> { let value: T; let next: Link<T> }
+func main() {
+    let leaf = Tree(value: Counter(n: 1), next: .end)
+    let root = Tree(value: Counter(n: 2), next: .more([leaf]))
+    let plain = Tree(value: 1, next: .end)
+}
+"#,
+            ["Tree<$>", "Link<$>"],
+        ),
+        (
+            r#"
+class Counter { var n: Int }
+enum Even<T> {
+    case end
+    case next(T, [Odd<T>])
+}
+enum Odd<T> {
+    case last(T)
+    case next([Even<T>])
+}
+func main() {
+    let even: Even<Counter> = .next(Counter(n: 2), [.last(Counter(n: 1))])
+    let plain: Even<Int> = .next(2, [.last(1)])
+}
+"#,
+            ["Even<$>", "Odd<$>"],
+        ),
+    ] {
+        let (module, dump) = lower_ok(source);
+        let structs = module.structs.iter().map(|def| (&def.name, def.is_send));
+        let enums = module.enums.iter().map(|def| (&def.name, def.is_send));
+        let found: std::collections::HashMap<_, _> = structs.chain(enums).collect();
+        for name in names {
+            for (argument, is_send) in [("Int", true), ("Counter", false)] {
+                let name = name.replace('$', argument);
+                assert_eq!(found.get(&name), Some(&is_send), "{name}\n{dump}");
+            }
+        }
+    }
+}
+
 #[test]
 fn cycle_membership_depends_on_concrete_storage() {
     let (module, dump) = lower_ok(
