@@ -102,13 +102,6 @@ impl FnChecker<'_> {
         !matches!(ty, Ty::Infer(_)) || self.optional_hint(ty).is_some()
     }
 
-    pub(super) fn has_optional_hint(&self, ty: &Ty) -> bool {
-        !self.optional_hints.is_empty()
-            && ty
-                .find_component(|part| self.optional_hint(part).is_some())
-                .is_some()
-    }
-
     /// Constructors and unannotated closure inputs need a concrete type
     /// before their bodies can be checked. Default to the payload.
     pub(super) fn concrete_hint<'a>(&'a self, expected: Option<&'a Ty>) -> Option<&'a Ty> {
@@ -162,9 +155,27 @@ impl FnChecker<'_> {
         Some((**payload).clone())
     }
 
-    /// Qualified and contextual generic enum constructors infer the same
-    /// type arguments from their declared payload types.
+    /// A qualified enum constructor: its type arguments are written or
+    /// inferred here, so their bounds are checked here.
     pub(super) fn check_enum_arguments(
+        &mut self,
+        einfo: &EnumInfo,
+        case: &HirEnumCase,
+        subst: HashMap<TypeParamId, Ty>,
+        args: &[CallArg],
+        mapping: &[usize],
+        span: Span,
+    ) -> HirExpr {
+        let value = self.enum_arguments(einfo, case, subst, args, mapping, span);
+        let types = value.ty.nominal_args();
+        self.check_generic_param_bounds(&einfo.name, &einfo.generics, &types, span);
+        value
+    }
+
+    /// Qualified and contextual generic enum constructors infer the same
+    /// type arguments from their declared payload types. A type that
+    /// `subst` gives with a part left to infer stays open for a later value.
+    pub(super) fn enum_arguments(
         &mut self,
         einfo: &EnumInfo,
         case: &HirEnumCase,
@@ -200,7 +211,6 @@ impl FnChecker<'_> {
             .iter()
             .map(|gp| subst.get(&gp.id).cloned().unwrap_or(Ty::Error))
             .collect();
-        self.check_generic_param_bounds(&einfo.name, &einfo.generics, &final_args, span);
         if hargs.len() < case.payload.len() {
             let types = specialized_payload(einfo, case, &final_args);
             hargs = self.complete_payload(case, &types, mapping, hargs, span);
@@ -420,16 +430,6 @@ pub(super) fn specialized_payload(info: &EnumInfo, case: &HirEnumCase, args: &[T
         .collect()
 }
 
-/// The active case of the two contextual enums has at most one payload.
-pub(super) fn payload(ty: &mut Ty, tag: u32) -> Option<&mut Ty> {
-    match (ty, tag) {
-        (Ty::Optional(inner), 1) => Some(inner),
-        (Ty::Result { ok, .. }, 0) => Some(ok),
-        (Ty::Result { err, .. }, 1) => Some(err),
-        _ => None,
-    }
-}
-
 /// Follow only expressions contributing a value to this join. Locals,
 /// conditions and the bodies of nested closures have their own context.
 pub(super) fn complete_expr(ctx: &SemaContext, expr: &mut HirExpr, ty: &Ty) {
@@ -478,17 +478,12 @@ pub(super) fn complete_expr(ctx: &SemaContext, expr: &mut HirExpr, ty: &Ty) {
             },
             _,
         ) => {
-            if let Ty::Enum { def, args: types } = ty
-                && let Some(info) = ctx.enums.get(def)
-                && let Some(case) = info.cases.iter().find(|c| c.tag == *tag)
+            if let Some(cases) = ctx.enum_cases(ty)
+                && let Some(case) = cases.iter().find(|c| c.tag == *tag)
             {
-                for (arg, field) in args.iter_mut().zip(specialized_payload(info, case, types)) {
+                for (arg, field) in args.iter_mut().zip(cases.payload(case)) {
                     complete_argument(ctx, arg, &field);
                 }
-            } else if let [item] = args.as_mut_slice()
-                && let Some(inner) = payload(&mut expr.ty, *tag)
-            {
-                complete_argument(ctx, item, inner);
             }
         }
         _ => {}

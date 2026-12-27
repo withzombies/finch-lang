@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// How a leading dot writes a case: `.none` or `.some(value)`.
+#[derive(Clone, Copy)]
+pub(super) enum CaseForm {
+    Unit,
+    Call,
+}
+
 impl FnChecker<'_> {
     /// A bare case (`None`) must be a unit variant. Parenthesized payloads
     /// have the same arity and label rules with or without a type qualifier.
@@ -150,6 +157,81 @@ impl FnChecker<'_> {
             .collect()
     }
 
+    /// The case that a leading dot names in the expected type: its enum, its
+    /// tag and the type arguments that the context gives the enum. An
+    /// argument that the context leaves open is still `Infer`.
+    pub(super) fn contextual_case(
+        &mut self,
+        expected: Option<&Ty>,
+        member: &ast::Ident,
+        span: Span,
+        form: CaseForm,
+    ) -> Result<(DefId, u32, Vec<Ty>), Reported> {
+        let name = &member.name;
+        let Some(exp) = expected.filter(|ty| self.has_hint(ty)) else {
+            // The broken return type already has its own error.
+            if self.ret_ty.is_error() && expected.is_some() {
+                return Err(Reported);
+            }
+            let (message, label) = match form {
+                CaseForm::Unit => (
+                    format!("cannot infer enum type for `.{name}` without contextual type"),
+                    "add a type annotation or qualify the enum type".to_string(),
+                ),
+                CaseForm::Call => (
+                    format!("cannot infer enum type for `.{name}(...)` without a contextual type"),
+                    format!(
+                        "type context required to resolve `.{name}` (e.g. `let x: Result<Int, Never> = .ok(42)`)"
+                    ),
+                ),
+            };
+            self.bag.emit(
+                Diagnostic::error(message)
+                    .with_code("E0350")
+                    .with_primary_label(span, label),
+            );
+            return Err(Reported);
+        };
+        if exp.is_error() {
+            return Err(Reported);
+        }
+        let norm = self.where_env.normalize(self.ctx, exp);
+        if let Some(cases) = self.ctx.enum_cases(&norm)
+            && let Some(case) = cases.iter().find(|c| c.name == *name)
+        {
+            return Ok((cases.def, case.tag, norm.nominal_args()));
+        }
+
+        let shown = self.ctx.display_ty(exp);
+        let mut error = Diagnostic::error(format!("type `{shown}` has no case `.{name}`"))
+            .with_code("E0352")
+            .with_primary_label(span, "unknown enum case");
+        if let Some(fix) = self.wrap_case(exp, member, span) {
+            error = error.with_suggestion(fix);
+        }
+        // A leading dot selects only cases, so name the type instead.
+        if let Some(def) = exp.nominal_def() {
+            if let Some(help) = self.constant_help(def, name) {
+                error = error.with_help(help);
+            }
+            let is_static = self.ctx.inherent_methods.get(&def).is_some_and(|methods| {
+                methods.iter().any(|method| {
+                    let sig = &self.ctx.funcs[method];
+                    sig.is_static && sig.name == *name
+                })
+            });
+            if is_static {
+                error = error.with_help(format!(
+                    "`{name}` is a static function; write `{shown}.{name}(...)`"
+                ));
+            }
+        }
+        self.bag.emit(error);
+        Err(Reported)
+    }
+
+    /// `.case(...)` infers the type arguments that the context leaves open
+    /// from its payload, as the qualified form does.
     pub(super) fn check_contextual_enum_call(
         &mut self,
         member: &ast::Ident,
@@ -157,98 +239,35 @@ impl FnChecker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
-        let Some(exp) = expected.filter(|ty| self.has_hint(ty)) else {
-            if self.ret_ty.is_error() && expected.is_some() {
-                return HirExpr::error(span);
-            }
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "cannot infer enum type for `.{}(...)` without a contextual type",
-                    member.name
-                ))
-                .with_code("E0350")
-                .with_primary_label(
-                    span,
-                    format!(
-                        "type context required to resolve `.{}` (e.g. `let x: Result<Int, Never> = .ok(42)`)",
-                        member.name
-                    ),
-                ),
-            );
-            return HirExpr::error(span);
-        };
-        if exp.is_error() {
-            return HirExpr::error(span);
-        }
-        if let Some(start) = self.new_draw(exp) {
+        if let Some(exp) = expected
+            && let Some(start) = self.new_draw(exp)
+        {
             return HirExpr::call(CallTarget::direct(start, vec![]), vec![], exp.clone(), span);
         }
-
-        // The enum's payload declaration preserves the link between a
-        // nested literal such as `.item(nil)` and the type argument of Wrap<T>.
-        if let Ty::Enum { def, args: types } = exp
-            && self.has_optional_hint(exp)
-            && let Some(info) = self.ctx.enums.get(def).cloned()
-            && let Some(case) = info.cases.iter().find(|c| c.name == member.name)
-        {
-            let mapping = self.match_enum_arguments(case, args, span);
-            let subst = bind_generics(&info.generics, types);
-            return self.check_enum_arguments(&info, case, subst, args, &mapping, span);
-        }
-
-        // If `exp` is `Result<Infer, E>` or `Result<T, Infer>`, refine it from payload args!
-        let mut resolved_exp = exp.clone();
-        if let Some((enum_def, tag, payload_tys)) =
-            self.resolve_enum_case(&resolved_exp, &member.name)
-        {
-            let Some(case) = self.enum_case(enum_def, tag) else {
-                return HirExpr::error(span);
-            };
-            let mapping = self.match_enum_arguments(&case, args, span);
-            let mut hargs = Vec::with_capacity(args.len());
-            for (a, &i) in args.iter().zip(&mapping) {
-                let p_exp = payload_tys.get(i).filter(|t| self.has_hint(t));
-                let ha = self.check_call_arg(a, p_exp);
-                if let Some(pt) = payload_tys.get(i) {
-                    self.check_argument_fits(pt, &ha, a, "enum payload");
-                    if let Some(slot) = results::payload(&mut resolved_exp, tag) {
-                        results::refine(slot, &ha.ty);
-                    }
-                }
-                hargs.push(ha);
-            }
-            let hargs = self.complete_payload(&case, &payload_tys, &mapping, hargs, span);
-            return HirExpr::call(
-                CallTarget::EnumVariant { enum_def, tag },
-                hargs,
-                resolved_exp,
-                span,
-            );
-        }
-
-        let shown = self.ctx.display_ty(exp);
-        let mut error = Diagnostic::error(format!("type `{shown}` has no case `.{}`", member.name))
-            .with_code("E0352")
-            .with_primary_label(span, "unknown enum case");
-        if let Some(fix) = self.wrap_case(exp, member, span) {
-            error = error.with_suggestion(fix);
-        }
-        // A leading dot selects only cases, so name the type instead.
-        if let Some(methods) = exp
-            .nominal_def()
-            .and_then(|def| self.ctx.inherent_methods.get(&def))
-            && methods.iter().any(|method| {
-                let sig = &self.ctx.funcs[method];
-                sig.is_static && sig.name == member.name
-            })
-        {
-            error = error.with_help(format!(
-                "`{0}` is a static function; write `{shown}.{0}(...)`",
-                member.name
-            ));
-        }
-        self.bag.emit(error);
-        HirExpr::error(span)
+        let Ok((def, tag, types)) = self.contextual_case(expected, member, span, CaseForm::Call)
+        else {
+            return HirExpr::error(span);
+        };
+        let Some(info) = self.ctx.enums.get(&def).cloned() else {
+            return HirExpr::error(span);
+        };
+        let Some(case) = info.cases.iter().find(|c| c.tag == tag) else {
+            return HirExpr::error(span);
+        };
+        let mapping = self.match_enum_arguments(case, args, span);
+        let subst = bind_generics(&info.generics, &types);
+        let value = self.enum_arguments(&info, case, subst, args, &mapping, span);
+        // A type that the context gave whole was checked where it was written.
+        let inferred = value.ty.nominal_args();
+        let open = info
+            .generics
+            .iter()
+            .zip(&inferred)
+            .zip(&types)
+            .filter_map(|(binding, given)| given.contains_infer().then_some(binding));
+        self.ctx
+            .check_type_arguments(&info.name, open, &self.where_env, span, self.bag);
+        value
     }
 
     /// Constructor and static lookups use the declared owner, but keep

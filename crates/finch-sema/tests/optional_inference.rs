@@ -222,3 +222,215 @@ fn an_out_of_range_literal_is_diagnosed_at_the_value() {
         "{diagnostics:?}"
     );
 }
+
+/// A contextual case can meet a result type of which only a part is known.
+/// It supplies its own part and leaves the rest for a later return.
+#[test]
+fn a_contextual_case_completes_a_partial_result_hint() {
+    accepts(
+        r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+enum Pair<A, B> {
+    case left(A)
+    case right(B)
+    case both(A, B)
+}
+func pick<A, B>(_ body: () -> Pair<A, B>) -> Pair<A, B> { body() }
+func pair() -> Pair<UInt8, String> { .left(1) }
+func choose(_ flag: Bool) -> Result<Int, String> {
+    // `?` gives `Result<_, String>` and the payload gives the rest.
+    let second = relay { .ok(3) }?
+    let third = relay {
+        if flag { return .err("missing") }
+        return .ok([4])
+    }?
+    let numbers: [Int] = third
+    let fourth = relay {
+        if flag { return .ok(5) }
+        return .err("missing")
+    }?
+    // An enum of a program is completed in the same way.
+    let fifth = pick {
+        if flag { return .both(UInt8(1), "two") }
+        return pair()
+    }
+    let sides: Pair<UInt8, String> = fifth
+    let sixth: Pair<Int, String> = pick {
+        if flag { return .left(1) }
+        return .right("two")
+    }
+    return .ok(second + fourth)
+}
+"#,
+    );
+}
+
+/// The payload of a case says what the open type arguments are, for an enum
+/// of a program as for `Result`. A later return of another type is refused.
+#[test]
+fn a_contextual_case_fixes_the_arguments_that_its_payload_names() {
+    let source = r#"
+enum Pair<A, B> {
+    case left(A)
+    case both(A, B)
+}
+func pick<A, B>(_ body: () -> Pair<A, B>) -> Pair<A, B> { body() }
+func pair() -> Pair<UInt8, String> { .left(1) }
+func choose(_ flag: Bool) {
+    let value = pick {
+        if flag { return .both(1, "two") }
+        return pair()
+    }
+    let bytes: Pair<UInt8, String> = value
+}
+"#;
+    let output = check_source("optional.finch", source);
+    let found: Vec<_> = output
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            (
+                d.code.map(|c| c.as_str()),
+                d.message.as_str(),
+                d.primary_span().and_then(|s| source.get(s.range())),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found.first(),
+        Some(&(
+            Some("E0371"),
+            "type mismatch in return value: expected `Pair<Int, String>`, found `Pair<UInt8, String>`",
+            Some("pair()")
+        )),
+        "{found:?}"
+    );
+}
+
+/// The part of the hint that is known still checks the payload.
+#[test]
+fn a_partial_result_hint_refuses_a_payload_of_another_type() {
+    let source = r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+func choose() -> Result<Int, String> {
+    let value = relay { .err(5) }?
+    return .ok(value)
+}
+"#;
+    let output = check_source("optional.finch", source);
+    let diagnostics = output.diagnostics.diagnostics();
+    assert!(
+        diagnostics.iter().any(|d| {
+            d.code.is_some_and(|c| c.as_str() == "E0371")
+                && d.message == "type mismatch in enum payload: expected `String`, found `Int`"
+                && d.primary_span().and_then(|s| source.get(s.range())) == Some("5")
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+/// Code, message, the text under the primary label and the helps of each
+/// diagnostic of `source`.
+fn reports(source: &str) -> Vec<(String, String, String, Vec<String>)> {
+    let output = check_source("cases.finch", source);
+    output
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            let code = d.code.map(|c| c.as_str().to_string()).unwrap_or_default();
+            let place = d.primary_span().and_then(|s| source.get(s.range()));
+            let helps = d.suggestions.iter().map(|s| s.message.clone()).collect();
+            (
+                code,
+                d.message.clone(),
+                place.unwrap_or_default().to_string(),
+                helps,
+            )
+        })
+        .collect()
+}
+
+/// `.case` and `.case(...)` name a missing case in the same words, and each
+/// says how to reach a constant or a static function of that name.
+#[test]
+fn a_leading_dot_reports_an_unknown_case_once_for_both_forms() {
+    const LIGHT: &str = r#"
+enum Light {
+    case red
+    case dim(Int)
+}
+impl Light {
+    static let standard: Light = .red
+    static func bright(_ level: Int) -> Light { .dim(level) }
+}
+"#;
+    for (body, place, helps) in [
+        ("let a: Light = .green", ".green", vec![]),
+        ("let a: Light = .green(1)", ".green(1)", vec![]),
+        (
+            "let a: Light = .standard",
+            ".standard",
+            vec!["`standard` is a constant; write `Light.standard`"],
+        ),
+        (
+            "let a: Light = .standard()",
+            ".standard()",
+            vec!["`standard` is a constant; write `Light.standard`"],
+        ),
+        (
+            "let a: Light = .bright",
+            ".bright",
+            vec!["`bright` is a static function; write `Light.bright(...)`"],
+        ),
+        (
+            "let a: Light = .bright(2)",
+            ".bright(2)",
+            vec!["`bright` is a static function; write `Light.bright(...)`"],
+        ),
+    ] {
+        let name = place
+            .trim_start_matches('.')
+            .split('(')
+            .next()
+            .unwrap_or_default();
+        let source = format!("{LIGHT}func main() {{\n    {body}\n}}\n");
+        let helps: Vec<String> = helps.into_iter().map(str::to_string).collect();
+        assert_eq!(
+            reports(&source),
+            [(
+                "E0352".to_string(),
+                format!("type `Light` has no case `.{name}`"),
+                place.to_string(),
+                helps
+            )],
+            "{body}"
+        );
+    }
+    // Without a type there is no enum to look in. Each form keeps its text.
+    for (body, place, message) in [
+        (
+            "let a = .red",
+            ".red",
+            "cannot infer enum type for `.red` without contextual type",
+        ),
+        (
+            "let a = .dim(1)",
+            ".dim(1)",
+            "cannot infer enum type for `.dim(...)` without a contextual type",
+        ),
+    ] {
+        let source = format!("{LIGHT}func main() {{\n    {body}\n}}\n");
+        let found = reports(&source);
+        let found: Vec<_> = found
+            .iter()
+            .map(|(code, message, place, _)| (code.as_str(), message.as_str(), place.as_str()))
+            .collect();
+        assert_eq!(found, [("E0350", message, place)], "{body}");
+    }
+    // The cases that exist are found in both forms.
+    accepts(&format!(
+        "{LIGHT}func main() {{\n    let a: Light = .red\n    let b: Light = .dim(1)\n}}\n"
+    ));
+}

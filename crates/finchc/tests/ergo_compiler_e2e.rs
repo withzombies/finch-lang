@@ -2282,7 +2282,7 @@ func main() {
         (
             "unknown_case",
             "enum Policy { case keep }\nfunc f(_ p: Policy = .oops) {}",
-            "has no member `.oops`",
+            "has no case `.oops`",
         ),
         (
             "payload_case",

@@ -332,52 +332,19 @@ impl FnChecker<'_> {
             }
             ExprKind::ImplicitMember(member) => {
                 // Contextual unit enum case (e.g. `.none`, `.absent`, `.nfc`, `.granted`)!
-                let Some(exp) = expected.filter(|ty| self.has_hint(ty)) else {
-                    if self.ret_ty.is_error() && expected.is_some() {
-                        return HirExpr::error(span);
-                    }
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "cannot infer enum type for `.{}` without contextual type",
-                            member.name
-                        ))
-                        .with_code("E0350")
-                        .with_primary_label(span, "add a type annotation or qualify the enum type"),
-                    );
+                let found =
+                    self.contextual_case(expected, member, span, constructors::CaseForm::Unit);
+                let (Ok((enum_def, tag, _)), Some(exp)) = (found, expected) else {
                     return HirExpr::error(span);
                 };
-                if exp.is_error() {
-                    return HirExpr::error(span);
+                if let Some(case) = self.enum_case(enum_def, tag) {
+                    self.check_enum_unit(&case, span);
                 }
-                if let Some((enum_def, tag, _)) = self.resolve_enum_case(exp, &member.name) {
-                    if let Some(case) = self.enum_case(enum_def, tag) {
-                        self.check_enum_unit(&case, span);
-                    }
-                    return HirExpr {
-                        kind: HirExprKind::EnumUnit { enum_def, tag },
-                        ty: exp.clone(),
-                        span,
-                    };
+                HirExpr {
+                    kind: HirExprKind::EnumUnit { enum_def, tag },
+                    ty: exp.clone(),
+                    span,
                 }
-                let mut error = Diagnostic::error(format!(
-                    "type `{}` has no member `.{}`",
-                    self.ctx.display_ty(exp),
-                    member.name
-                ))
-                .with_code("E0352")
-                .with_primary_label(span, "unknown enum case");
-                if let Some(fix) = self.wrap_case(exp, member, span) {
-                    error = error.with_suggestion(fix);
-                }
-                // A leading dot selects only cases, so name the type instead.
-                let constant = exp
-                    .nominal_def()
-                    .and_then(|def| self.constant_help(def, &member.name));
-                if let Some(help) = constant {
-                    error = error.with_help(help);
-                }
-                self.bag.emit(error);
-                HirExpr::error(span)
             }
             ExprKind::Tuple(elems) => {
                 if elems.is_empty() {
