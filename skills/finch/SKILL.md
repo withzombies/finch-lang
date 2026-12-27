@@ -566,6 +566,11 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   `guard let row = ... else { #expect(false); return }`.
 - A test that needs a server or a tool calls `testing.skip("set BIRDS_PORT")`
   where it is missing, and never returns silently. `--deny-skips` refuses that.
+- Each case runs in a process of its own, several at a time, with a `TMPDIR` of
+  its own and 60 seconds. `@Test(limit: .minutes(5))` gives it more, and
+  `@Test(alone: true)` is for a case that measures real time. `finch test --jobs 1`
+  runs one after the other, and `--repeat 50 name` looks for a race.
+- A helper may hold the checks. A failure shows how the test called it.
 - For files, use `tempfile.withTempDir { dir in ... }`.
 - For a server, bind port 0, read `localPort()`, talk to it and wrap the
   exchange in `tasks.withTimeout`. Never sleep to wait for readiness.

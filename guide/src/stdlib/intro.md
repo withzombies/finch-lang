@@ -103,7 +103,7 @@ func additionWorks() {
   ```sh
   finch test
   finch test --workspace
-  finch test -p my_pkg filter_name
+  finch test -p my_pkg part_of_a_name
   ```
 - **Single-file compiler test runner**:
   ```sh

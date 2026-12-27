@@ -307,6 +307,31 @@ tasks in the block, since the count belongs to one task. Declare the variable in
 variable from outside belongs to the block and its function together, and an
 update of it can copy.
 
+### The way to a failed check
+
+A failure in a helper names the check in the helper. The lines below it say how
+the test got there:
+
+```finch,ignore
+func checkBird(_ bird: Bird) { #expect(bird.name == "Wren") }
+
+@Test
+func findsTheWren() { checkBird(find("wren")) }
+```
+
+```text
+test findsTheWren
+  birds_tests.finch:1: #expect(bird.name == "Wren")
+    bird.name was "Robin"
+    expected "Wren"
+    called at birds_tests.finch:4 in findsTheWren
+```
+
+This needs no annotation, and it works for `#require` and `testing.fail` too. A
+closure has the name of the function that it stands in. The way leaves out the
+standard library and ends where a task began. Equal lines appear once, and a
+long way shows its two ends.
+
 ### Running tests with different arguments
 
 Put the rows in `@Test(arguments: [...])`. Write one expression per
@@ -325,18 +350,6 @@ func successStatus(_ status: Int, _ expected: Bool) {
 The runner lists four cases with zero-based indices. Run only the
 third case with `finch test 'successStatus[2]'`. In a standalone file,
 use `finchc test status.finch --filter 'successStatus[2]'`.
-
-By default, tests in a suite run serially in one process. Use
-`--serial` to make this explicit. A failed case or a runtime trap ends
-that process. The runner reports the failing case and starts the remaining
-cases together in a fresh process. Earlier cases never run twice, and the
-new process starts with fresh module state. Test output never determines
-which cases ran. In serial mode, `finchc test` inherits the terminal and
-any redirections. The package runner captures each suite’s output.
-
-For independent cases, add `--jobs 4` to either command. Up to four
-processes run at a time, each with its own case. Both modes report
-results in declaration order and count only cases that failed.
 
 **Reject** a row with the wrong argument type. The second value of
 the last row must be a `Bool`.
@@ -491,8 +504,8 @@ finch test
 # Run tests across every member of a workspace
 finch test --workspace
 
-# Filter tests by substring match on test function name
-finch test clampsNegative
+# Run the tests whose name contains one of these
+finch test clampsNegative keepsTheLast
 
 # Run only library unit tests or one named integration test suite
 finch test --lib
@@ -512,6 +525,63 @@ finchc test ports.finch
 ```
 
 In a multi-package workspace, each package's `@Test` functions run strictly inside their owning package (upstream library tests are never duplicated when testing downstream binaries).
+
+### A process for each test
+
+Each test case runs in a process of its own. It never sees what another one left
+in an `Atomic` at module scope, in the environment or in the working directory.
+As many cases run at a time as the machine has cores. The report has the order
+of the source all the same:
+
+```sh
+finch test --jobs 1            # one after the other
+finch test --repeat 50 races   # each case 50 times, to find a race
+```
+
+A case that crashes, stops at a trap or ends its own process has failed, and
+the others go on. The report repeats what a failed case printed. A test that
+passed shows nothing.
+
+**A case has 60 seconds.** Then it is cancelled, so its cleanup runs, and
+five seconds later its process is stopped. A longer one says so:
+
+```finch
+import tasks
+import time
+
+@Test(limit: .minutes(5))
+func theLongImport() {
+    tasks.sleep(time.Duration.milliseconds(1))
+}
+
+@Test(alone: true)
+func twoTicksAreFarApart() {
+    let start = time.elapsed()
+    tasks.sleep(time.Duration.milliseconds(20))
+    #expect(time.elapsed() - start < time.Duration.seconds(2))
+}
+```
+
+`limit:` takes `.milliseconds`, `.seconds`, `.minutes` or `.hours`, up to one
+day. Use `alone: true` for a case that measures real time. Such cases run after all
+others, one at a time. Both go together with `arguments:`, in any order.
+
+`TMPDIR` names an empty folder that belongs to the case, and
+[`tempfile`](stdlib/fs-and-process.md) uses it. The runner removes it, and it stops
+every process that the case started, also after a failure or Ctrl-C.
+
+A case has no terminal and no input. Two cases can still meet outside of their
+processes, for example at a fixed port or a table of a database. Bind port 0,
+and give each case a table of its own.
+
+**Reject** a limit that is no time.
+
+```finch,compile_fail
+@Test(limit: 5)
+func fetchesAPage() {
+    #expect(true)
+}
+```
 
 ### Repeating a failure that depends on an order
 
