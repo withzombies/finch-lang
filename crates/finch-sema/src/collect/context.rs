@@ -96,7 +96,7 @@ pub struct SemaContext {
     /// Built-in methods of the types that have no declaration, by owner.
     pub builtin_methods: HashMap<BuiltinOwner, Vec<DefId>>,
 
-    /// Resolved trait conformances (populated by `traits.rs` & `derive.rs`).
+    /// Resolved trait conformances (populated by `traits` & `derive`).
     pub conformances: Vec<HirConformance>,
     pub(super) tests: test_files::TestDeclarations,
     /// The conformances that lookups find. Ordinary code does not see those of

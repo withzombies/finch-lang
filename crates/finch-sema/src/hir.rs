@@ -1791,7 +1791,7 @@ pub enum HirExprKind {
         locals: Vec<HirLocal>,
         captures: Vec<HirClosureCapture>,
         body: HirBlock,
-        /// Filled in by `closures.rs`: whether this closure crosses tasks or escapes.
+        /// Filled in by `closures`: whether this closure crosses tasks or escapes.
         escapes: bool,
         crosses_task: bool,
         /// Pending `par let` locals that must be joined before this closure leaves its scope.

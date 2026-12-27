@@ -15,10 +15,13 @@ The editor and batch compiler share `analyze_loaded_package`.
 | Which files on disk form a module? | [Directory discovery](src/module_loader/directory.rs) |
 | What does a Rust binding or another package tell the checker? | [External summaries](src/module_loader/summary.rs) |
 | When may a file use the library's private declarations? | [Toolchain sources](src/module_loader/toolchain.rs) |
-| Which definitions and signatures are visible? | [Declaration collection](src/collect.rs) |
-| Why did a call or pattern acquire this type? | [Expression checking](src/infer.rs) and [types](src/ty.rs) |
-| May this reference cross a task boundary? | [Isolation analysis](src/isolation.rs) and [the ownership guide](../../guide/src/isolation-and-sending.md) |
+| Which definitions and signatures are visible? | [The pass over a package](src/collect/package.rs) and [the tables it fills](src/collect/context.rs) |
+| Which names exist before a program declares any? | [The prelude and native library](src/collect/seed.rs) |
+| Why did a call or pattern acquire this type? | [Expression checking](src/infer/expr.rs), [calls](src/infer/calls.rs) and [types](src/ty.rs) |
+| Which implementation of a trait applies? | [Search](src/traits/search.rs), after [the coherence check](src/traits/coherence.rs) |
+| May this reference cross a task boundary? | [Facts about types](src/isolation.rs), [captures](src/closures/captures.rs), [moved values](src/ownership.rs) and [the ownership guide](../../guide/src/isolation-and-sending.md) |
 | Can a cleanup action suspend? | [Exit checks](src/exit_check.rs) |
+| Does an edit of a body reach other packages? | [Fingerprints](src/meta/fingerprint.rs) |
 
 ```sh
 finchc dump-hir examples/actor_and_locks.finch

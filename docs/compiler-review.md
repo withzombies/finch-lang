@@ -228,7 +228,7 @@ inline tests and proof code. The separate Finch programs in `stress/`
 are outside both counts.
 
 * [Builtin declarations](../crates/finch-sema/src/collect) describe a
-  signature and its owner. [Registration](../crates/finch-sema/src/collect/builtin.rs)
+  signature and its owner. [Registration](../crates/finch-sema/src/collect/seed/builtin.rs)
   installs names, labels, receiver types and callback metadata together.
   Comparing the old and new declaration inventories found identical
   signatures, ownership and effect summaries. The collector and all of
