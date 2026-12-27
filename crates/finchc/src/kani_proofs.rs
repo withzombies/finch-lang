@@ -609,7 +609,7 @@ fn proof_a_signal_is_noted_once() {
     crate::testing::live::keep_first(&received, first);
     crate::testing::live::keep_first(&received, second);
     let expected = if first == 0 { second } else { first };
-    check(
+    assert!(
         received.load(Ordering::Relaxed) == expected,
         "the first signal decides how the runner ends",
     );
