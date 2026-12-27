@@ -463,3 +463,65 @@ fn every_condition_follows_a_function_out_of_an_optional() {
         );
     }
 }
+
+/// A pattern takes a value without any function out of a call or a parameter.
+/// The capture is reported by its type, with the text of a `match` arm.
+#[test]
+fn a_plain_part_of_a_pattern_is_refused_by_its_type() {
+    let decls = "struct Job { let box: Box }
+         enum Message { case box(Box)\n case job(Job) }
+         func load() -> Result<Box, String> { .ok(Box(n: 0)) }
+         func loadJob() -> Result<Job, String> { .ok(Job(box: Box(n: 0))) }
+         func find() -> Box? { .some(Box(n: 0)) }
+         func pair() -> (Int, Box)? { .some((1, Box(n: 0))) }";
+    let child = "withScope { scope in scope.spawn { print(FIELD) } }";
+    for (condition, field, ty) in [
+        ("case .ok(let item) = load()", "item.n", "Box"),
+        ("case .ok(let item) = loadJob()", "item.box.n", "Job"),
+        ("case .box(let item) = message", "item.n", "Box"),
+        ("case .job(let item) = message", "item.box.n", "Job"),
+        ("let item = find()", "item.n", "Box"),
+        ("let (_, item) = pair()", "item.n", "Box"),
+        (
+            "let (_, item) = Optional.some((count, Box(n: 0)))",
+            "item.n",
+            "Box",
+        ),
+    ] {
+        let child = child.replace("FIELD", field);
+        let body = format!(
+            "{decls}
+             func use(_ message: Message) {{ var hits = 0
+                 let count = {{ (x: Int) -> Int in hits += x\n return hits }}
+                 if {condition} {{ {child} }}
+                 print(count(1)) }}"
+        );
+        let output = check(&body);
+        let errors: Vec<_> = output.diagnostics.diagnostics().iter().collect();
+        assert_eq!(errors.len(), 1, "{body}\n{errors:#?}");
+        let (message, at, _, _) = error_with(&body, "E0423");
+        assert_eq!(
+            message,
+            format!("cannot capture non-`Send` variable `item` (`{ty}`) across tasks"),
+            "{body}"
+        );
+        assert_eq!(at, "item", "{body}");
+        accept(&body.replace(&child, &format!("print({field})")));
+    }
+    // The same rule in a `match` arm.
+    let (message, at, _, _) = error_with(
+        &format!(
+            "{decls}
+             func use() {{ match load() {{
+                 case .ok(let item) => withScope {{ scope in scope.spawn {{ print(item.n) }} }}
+                 case .err(_) => print(0)
+             }} }}"
+        ),
+        "E0423",
+    );
+    assert_eq!(
+        message,
+        "cannot capture non-`Send` variable `item` (`Box`) across tasks"
+    );
+    assert_eq!(at, "item");
+}

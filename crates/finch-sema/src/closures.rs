@@ -23,6 +23,8 @@ use crate::hir::{
     MaxInvocations, ParamSummary, ShareRequirement,
 };
 use crate::ids::{DefId, LocalId, ModuleId, WellKnown};
+use crate::isolation::StoredFields;
+use crate::ownership::holds_callback;
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 
@@ -637,9 +639,15 @@ impl<'a> ClosureEnforcer<'a> {
                 // Taking a value apart preserves the environment of each part.
                 // This also covers the implicit binding in an optional member
                 // access. A sendable part needs no proof, whatever is next to it.
+                // For a part that holds no function only a proof counts. Its
+                // type says why it is refused, as in a `match` arm.
                 let proof = self.check_operand(value, in_cross_task, in_loop);
                 pattern.for_each_binding(&mut |local| {
-                    if !is_ty_send(self.ctx, &self.locals[local.index()].ty, &self.where_env) {
+                    let ty = &self.locals[local.index()].ty;
+                    if !is_ty_send(self.ctx, ty, &self.where_env)
+                        && (proof == ValueShareProof::ProvenShareable
+                            || holds_callback(self.ctx, ty, &mut StoredFields::default()))
+                    {
                         self.bind_value(local, proof.clone());
                     }
                 });

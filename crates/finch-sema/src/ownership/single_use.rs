@@ -13,7 +13,9 @@ use finch_diagnostics::{Diagnostic, Span};
 #[cfg(any(kani, test))]
 mod contracts;
 
-pub(super) fn holds_callback(ctx: &SemaContext, ty: &Ty, path: &mut StoredFields) -> bool {
+/// Whether a value of `ty` can hold a function, also behind a type that is not
+/// known here.
+pub(crate) fn holds_callback(ctx: &SemaContext, ty: &Ty, path: &mut StoredFields) -> bool {
     ty.find_component(|part| match part {
         Ty::Fn { .. }
         | Ty::Param { .. }

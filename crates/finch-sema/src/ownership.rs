@@ -20,6 +20,7 @@ mod stores;
 mod summary;
 mod transfer;
 
+pub(crate) use single_use::holds_callback;
 pub(crate) use summary::can_transfer;
 pub use summary::check_region_isolation;
 use summary::{
