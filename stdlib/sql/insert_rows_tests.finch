@@ -1,0 +1,127 @@
+// `insertRows` with its default. `stress/databases` runs the same calls on every real database.
+
+func storing(dialect: SqlDialect = .postgres) -> MockSqlDb {
+    let db = MockSqlDb.create(dialect: dialect)
+    db.stub("INSERT INTO", reply: .exec(ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+    return db
+}
+
+func numberRow(_ n: Int) -> Result<[SqlValue], SqlError> { .ok([.int(n), .text(f"bird {n}")]) }
+
+enum LoadError: Equatable, Debug {
+    case database(SqlError)
+    case nameless(Int)
+}
+
+@Test
+func insertRowsStoresEveryItemInOneTransaction() {
+    let db = storing()
+    #expect(db.insertRows(1...3, into: "birds", columns: ["id", "name"], numberRow) == .ok(3))
+    let insert = "INSERT INTO \"birds\" (\"id\", \"name\") VALUES ($1, $2)"
+    #expect(db.executedSql() == ["BEGIN", insert, insert, insert, "COMMIT"])
+    #expect(db.calls()[2].params == [.int(2), .text("bird 2")])
+    // No item is a normal end.
+    let none: [Int] = []
+    #expect(db.insertRows(none, into: "birds", columns: ["id", "name"], numberRow) == .ok(0))
+}
+
+// https://github.com/jackc/pgx/blob/f983d5bc589a32568a647b1360d92a338dfceb82/copy_from_test.go
+@Test
+func insertRowsQuotesEveryName() {
+    for (dialect, expected) in [
+        (SqlDialect.postgres, "INSERT INTO \"my \"\"old\"\"\".\"Birds; DROP\" (\"a.b\", \"n`o\") VALUES ($1, $2)"),
+        (SqlDialect.mysql, "INSERT INTO `my \"old\"`.`Birds; DROP` (`a.b`, `n``o`) VALUES ($1, $2)"),
+    ] {
+        let db = storing(dialect: dialect)
+        #expect(db.insertRows([1], into: "Birds; DROP", schema: "my \"old\"", columns: ["a.b", "n`o"], numberRow) == .ok(1))
+        #expect(db.executedSql()[1] == expected)
+    }
+}
+
+@Test
+func insertRowsUndoesAllForAnyError() {
+    // The block fails, after the first group has gone.
+    let own = storing()
+    let failed: Result<Int, LoadError> = own.insertRows(1...900, into: "birds", columns: ["id"], mapError: { e in .database(e) }) { n in
+        if n == 300 { .err(.nameless(n)) } else { .ok([.int(n)]) }
+    }
+    #expect(failed == .err(.nameless(300)))
+    #expect(own.executedSql().count == 258 && own.executedSql().last == .some("ROLLBACK"))
+    // A row of the wrong length. Its number counts from 1.
+    let short = storing()
+    let result = short.insertRows(1...9, into: "birds", columns: ["id", "name"]) { n in .ok(if n == 7 { [.int(n)] } else { [.int(n), .nullValue] }) }
+    #expect(result == .err(.syntax("row 7 has 1 values for 2 columns")))
+    #expect(short.executedSql() == ["BEGIN", "ROLLBACK"])
+    // The database refuses a row.
+    let refused = MockSqlDb.create()
+    refused.expectError("INSERT", error: .server("full"))
+    #expect(refused.insertRows(1...3, into: "birds", columns: ["id", "name"], numberRow) == .err(.server("full")))
+    #expect(refused.executedSql().last == .some("ROLLBACK"))
+    // Nothing is sent without a column.
+    let without = storing()
+    #expect(without.insertRows([1], into: "birds", columns: []) { _ in .ok([]) } == .err(.syntax("insertRows into birds needs at least one column")))
+    #expect(without.calls().isEmpty)
+}
+
+@Test
+func insertRowsTakesOneGroupAtATime() {
+    // The most rows that were taken and not sent.
+    let waiting = { (count: Int, value: SqlValue) -> Int in
+        let db = storing()
+        var taken = 0
+        var most = 0
+        let stored = db.insertRows(1...count, into: "birds", columns: ["photo"]) { _ in
+            taken += 1
+            // BEGIN is one of the calls.
+            let now = taken + 1 - db.calls().count
+            if now > most { most = now }
+            return .ok([value])
+        }
+        #expect(stored == .ok(count))
+        return most
+    }
+    #expect(waiting(1000, .int(1)) == 256)
+    // Large rows end a group earlier.
+    #expect(waiting(12, .text("x".repeating(400_000))) == 3)
+}
+
+@Test
+func insertRowsIsAPartOfAnOpenTransaction() {
+    let db = storing()
+    let kept = withTransaction(db) { tx in
+        let lost: Result<Int, SqlError> = tx.insertRows(1...3, into: "birds", columns: ["id"]) { n in if n == 3 { .err(.closed) } else { .ok([.int(n)]) } }
+        #expect(lost == .err(.closed))
+        return tx.insertRows([4], into: "birds", columns: ["id", "name"], numberRow)
+    }
+    #expect(kept == .ok(1))
+    let sent = db.executedSql().filter { text in !text.hasPrefix("INSERT") }
+    let undone = ["SAVEPOINT finch_2", "ROLLBACK TO SAVEPOINT finch_2", "RELEASE SAVEPOINT finch_2"]
+    let stored = ["SAVEPOINT finch_2", "RELEASE SAVEPOINT finch_2"]
+    #expect(sent == ["BEGIN"].appending(contentsOf: undone).appending(contentsOf: stored).appending("COMMIT"))
+}
+
+@Test
+func insertRowsReadsTheRowsOfAnotherDatabase() {
+    let old = MockSqlDb.create()
+    let copy = { (new: MockSqlDb) -> Result<Int, SqlError> in
+        old.withRows("SELECT id, name FROM birds", params: []) { rows in
+            new.insertRows(rows, into: "birds", columns: ["id", "name"]) { row in .ok((row?).values) }
+        }
+    }
+    old.expectQuery("FROM birds", columns: ["id", "name"], rows: [[.int(1), .text("wren")], [.int(2), .nullValue]])
+    let new = storing()
+    #expect(copy(new) == .ok(2))
+    #expect(new.calls()[2].params == [.int(2), .nullValue])
+    // An error of the reading database stores nothing.
+    old.expectQuery("FROM birds", columns: ["id", "name"], rows: [[.int(1), .text("wren")]], thenError: .some(.server("division by zero")))
+    let half = storing()
+    #expect(copy(half) == .err(.server("division by zero")))
+    #expect(half.executedSql() == ["BEGIN", "ROLLBACK"])
+}
+
+@Test
+func insertRowsWorksInAnUndoneTransaction() {
+    let db = storing()
+    #expect(withRollback(db) { tx in tx.insertRows(1...2, into: "birds", columns: ["id", "name"], numberRow) } == .ok(2))
+    #expect(db.executedSql().last == .some("ROLLBACK"))
+}

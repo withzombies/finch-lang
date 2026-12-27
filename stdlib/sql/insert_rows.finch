@@ -1,0 +1,80 @@
+// Store many rows in one table, all or none. A driver with a faster way than `INSERT` implements
+// `SqlExecutor.insertRows` itself, and uses `InsertTarget` for the names and the checks.
+// ```finch
+// import sql
+// let target = sql.InsertTarget.of("birds", schema: "archive", columns: ["name", "place", "weight"])
+// guard case let .ok(birds) = target else { return }
+// precondition(birds.text(for: .postgres) == "\"archive\".\"birds\" (\"name\", \"place\", \"weight\")")
+// precondition(birds.problem(with: [.text("wren"), .int(9)], row: 7) == .some(.syntax("row 7 has 2 values for 3 columns")))
+// ```
+
+/// The table and the columns of one `SqlExecutor.insertRows`.
+pub struct InsertTarget: Debug {
+    let table: String
+    let schema: String
+    let columns: [String]
+}
+
+impl InsertTarget {
+    /// An empty `schema` means none. Without a column this is a `.syntax` error.
+    pub static func of(_ table: String, schema: String, columns: [String]) -> Result<InsertTarget, SqlError> {
+        if columns.isEmpty { return .err(.syntax(f"insertRows into {table} needs at least one column")) }
+        return .ok(InsertTarget(table: table, schema: schema, columns: columns))
+    }
+
+    /// The quoted names, as they stand after `INSERT INTO` or `COPY`.
+    pub func text(for dialect: SqlDialect) -> String {
+        let place = if self.schema.isEmpty { "" } else { dialect.quoteIdentifier(self.schema) + "." }
+        let names = self.columns.map { name in dialect.quoteIdentifier(name) }.join(", ")
+        return f"{place}{dialect.quoteIdentifier(self.table)} ({names})"
+    }
+
+    /// The error of a row that has not one value for each column. The first row is 1.
+    pub func problem(with values: [SqlValue], row: Int) -> SqlError? {
+        if values.count == self.columns.count { return nil }
+        return .some(.syntax(f"row {row} has {values.count} values for {self.columns.count} columns"))
+    }
+}
+
+// Private helpers
+
+let insertGroupRows: Int = 256
+
+let insertGroupBytes: Int = 1_048_576
+
+// The way of `SqlExecutor.insertRows` for a database that has only `INSERT`.
+func insertInGroups<DB: SqlExecutor, S: Iterable & Send, E>(
+    _ db: DB, _ items: S, _ target: InsertTarget, mapError: ((SqlError) -> E) & Send, _ row: (S.Item) -> Result<[SqlValue], E>
+) -> Result<Int, E> {
+    // Every dialect takes `$1`, and the driver makes its own placeholders of it.
+    let places = (1...target.columns.count).stream().map { n in f"${n}" }.toArray().join(", ")
+    let text = f"INSERT INTO {target.text(for: db.dialect())} VALUES ({places})"
+    return withTransaction(db, mapError: mapError) { tx in
+        var stored = 0
+        var number = 0
+        var size = 0
+        var group: [[SqlValue]] = []
+        for item in items {
+            let values = row(item)?
+            number += 1
+            if let problem = target.problem(with: values, row: number) { return .err(mapError(problem)) }
+            group = group.appending(values)
+            for value in values { size += roughSize(value) }
+            if group.count >= insertGroupRows || size >= insertGroupBytes {
+                stored += tx.executeEach(text, batch: group).mapError(mapError)?
+                group = []
+                size = 0
+            }
+        }
+        if !group.isEmpty { stored += tx.executeEach(text, batch: group).mapError(mapError)? }
+        return .ok(stored)
+    }
+}
+
+func roughSize(_ value: SqlValue) -> Int {
+    match value {
+        case let .text(text) => text.utf8.count
+        case let .blob(raw) => raw.count
+        case _ => 8
+    }
+}

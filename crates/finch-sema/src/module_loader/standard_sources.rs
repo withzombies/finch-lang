@@ -465,6 +465,7 @@ standard_modules! {
     "sql" => STD_SQL [
         "sql/sql",
         "sql/violation",
+        "sql/insert_rows",
         "sql/pool",
         "sql/read_only",
         "sql/transactions",
@@ -482,6 +483,7 @@ standard_modules! {
         "sql/reader_tests",
         "sql/attempts_tests",
         "sql/row_stream_tests",
+        "sql/insert_rows_tests",
     ],
     "mysql" => STD_MYSQL [
         "mysql/mysql",

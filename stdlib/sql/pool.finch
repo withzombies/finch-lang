@@ -189,6 +189,20 @@ impl<D: SqlDriver & Send> SqlExecutor for SqlPool<D> where D.Connection: SqlExec
         return .ok(total)
     }
 
+    func insertRows<S: Iterable & Send, E>(
+        _ items: S, into table: String, schema: String = "", columns: [String], mapError: ((SqlError) -> E) & Send,
+        _ row: (S.Item) -> Result<[SqlValue], E>
+    ) -> Result<Int, E> {
+        var own: E? = nil
+        let result = self.pool.withConnection(for: f"insertRows into {table}", refusing: .some(stillStoringPool())) { conn in
+            conn.insertRows(items, into: table, schema: schema, columns: columns, mapError: mapError, row).mapError { error -> SqlError in
+                own = .some(error)
+                return .closed
+            }
+        }
+        return blockResult(result, error: own, mapError)
+    }
+
     func transactionDepth() -> Int { self.depth }
 
     func beginTransaction() -> Result<Void, SqlError> {

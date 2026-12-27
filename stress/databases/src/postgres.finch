@@ -39,10 +39,12 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     pool.close()
     let kit = PgKit(settings: s)
     let slow = "SELECT 1 AS n FROM pg_sleep(8)"
-    rowChecks(report, RowKit(label: "connection", dialect: .postgres, isPool: false, survivesCancel: false, slow: slow)) {
-        postgres.PostgresConn.connect(pgConfig(s))
-    }
-    rowChecks(report, RowKit(label: "pool", dialect: .postgres, isPool: true, survivesCancel: true, slow: slow)) { .ok(kit.make(1)) }
+    let alone = RowKit(label: "connection", dialect: .postgres, isPool: false, survivesCancel: false, slow: slow)
+    let pooled = RowKit(label: "pool", dialect: .postgres, isPool: true, survivesCancel: true, slow: slow)
+    rowChecks(report, alone) { kit.connect() }
+    rowChecks(report, pooled) { .ok(kit.make(1)) }
+    insertChecks(report, alone) { kit.connect() }
+    insertChecks(report, pooled) { .ok(kit.make(4)) }
     report.check("read pool") {
         let pool = postgres.PostgresReadPool.create(pgConfig(s), maxConnections: 4)
         readPool(done(kit.connect(), "connect")?, pool)?

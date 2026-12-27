@@ -265,6 +265,16 @@ pub func stillReadingPool() -> connections.Problem {
     .busy("this task is still reading rows from a connection of this pool. Read a group and end the block first, or use a second pool")
 }
 
+/// The error of a call on a connection from inside the block of `SqlExecutor.insertRows`.
+pub func stillStoring() -> connections.Problem {
+    .busy("this task is still storing rows over this connection. Read what the rows need first")
+}
+
+/// The same for a call on a pool.
+pub func stillStoringPool() -> connections.Problem {
+    .busy("this task is still storing rows over a connection of this pool. Read what the rows need first, or use a second pool")
+}
+
 /// `error`, or `onlyReads` if a server refused a write because the transaction only reads.
 /// PostgreSQL, MySQL and MariaDB have the same SQLSTATE for this.
 pub func explainRefusedWrite(_ error: SqlError) -> SqlError {

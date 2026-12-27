@@ -67,6 +67,11 @@ impl<DB: SqlExecutor> SqlExecutor for UndoneTransaction<DB> {
 
     func executeEach(_ sqlText: String, batch: [[SqlValue]]) -> Result<Int, SqlError> { self.db.executeEach(sqlText, batch: batch) }
 
+    func insertRows<S: Iterable & Send, E>(
+        _ items: S, into table: String, schema: String = "", columns: [String], mapError: ((SqlError) -> E) & Send,
+        _ row: (S.Item) -> Result<[SqlValue], E>
+    ) -> Result<Int, E> { self.db.insertRows(items, into: table, schema: schema, columns: columns, mapError: mapError, row) }
+
     func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (UndoneTransaction<DB>) -> Result<T, E>) -> Result<T, E> {
         self.db.pinned(mapError: mapError) { held in body(self.copy(db: held)) }
     }

@@ -77,6 +77,35 @@ pub trait SqlExecutor: SqlReader {
         for params in batch { total += (self.execute(sqlText, params: params)?).rowsAffected }
         return .ok(total)
     }
+    /// Adds one row to `table` for each item, **all rows or none**, and returns how many the
+    /// database has stored. `row` makes the values of one item, in the order of `columns`. An error of
+    /// `row`, a row that the database refuses, a lost connection and a cancellation all leave
+    /// nothing behind. `mapError` makes an error of `row`'s type.
+    ///
+    /// `items` is anything that `for` can read. The next item is taken only when the database has
+    /// room, so memory does not grow with their number. The connection is in use until the last
+    /// item, so fetch first what is slow, and do not use this executor in `row`.
+    ///
+    /// The names are quoted. Write them exactly as the database has them, and a schema apart from
+    /// its table. In an open transaction a failure undoes only these rows. PostgreSQL is
+    /// different: there the transaction has failed, as after any other error, unless this call has
+    /// a `withTransaction` of its own.
+    ///
+    /// This default sends `INSERT` in a transaction. A driver can implement it with a faster way
+    /// of its database, as PostgreSQL does with `COPY`.
+    func insertRows<S: Iterable & Send, E>(
+        _ items: S, into table: String, schema: String = "", columns: [String], mapError: ((SqlError) -> E) & Send,
+        _ row: (S.Item) -> Result<[SqlValue], E>
+    ) -> Result<Int, E> {
+        let target = InsertTarget.of(table, schema: schema, columns: columns).mapError(mapError)?
+        return insertInGroups(self, items, target, mapError: mapError, row)
+    }
+    /// Adds one row for each item, all or none, with a `row` that fails with `SqlError`.
+    func insertRows<S: Iterable & Send>(
+        _ items: S, into table: String, schema: String = "", columns: [String], _ row: (S.Item) -> Result<[SqlValue], SqlError>
+    ) -> Result<Int, SqlError> {
+        self.insertRows(items, into: table, schema: schema, columns: columns, mapError: { e in e }, row)
+    }
     /// Runs `body` against an executor that uses one physical connection, so that a
     /// transaction never changes to another. The argument stops working when `body` ends, and
     /// the original executor returns `.transaction` inside it. `mapError` makes an error of

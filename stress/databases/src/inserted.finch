@@ -1,0 +1,318 @@
+// What `insertRows` must do on every database, on one connection and on a pool. PostgreSQL
+// uses `COPY` and the others `INSERT`, and nobody should see it.
+
+import collections
+import random
+import sqlite
+
+func insertChecks<DB: sql.SqlExecutor & Send>(_ report: Report, _ kit: RowKit, open: (() -> Result<DB, sql.SqlError>) & Send) {
+    let name = "insertRows " + kit.label
+    let table = "finch_new_" + kit.label
+    let check = { (what: String, body: (DB, BirdTable) -> Result<Void, String>) -> Void in
+        report.check(f"{name} {what}") {
+            let db = done(open(), "connect")?
+            let birds = BirdTable(name: f"{table}_{what.split(separator: " ")[0]}", dialect: kit.dialect)
+            birds.create(db)?
+            body(db, birds)?
+            alive(db, what)?
+            return run(db, f"DROP TABLE {birds.name}").map { _ in () }
+        }
+    }
+    check("values") { db, birds in insertedValues(db, birds) }
+    check("large values") { db, birds in insertedLarge(db, birds) }
+    check("all or none") { db, birds in insertedOrNot(db, birds) }
+    check("sources") { db, birds in insertedSources(db, birds) }
+    check("names") { db, birds in insertedNames(db, birds) }
+    check("in a transaction") { db, birds in insertedInside(db, birds) }
+    check("other calls from the block") { db, birds in insertedBusy(db, birds) }
+    check("several at once") { db, birds in insertedTogether(db, birds) }
+    report.check(name + " cancelled") { insertedCancelled(kit, table + "_cancelled", open) }
+}
+
+struct BirdTable {
+    let name: String
+    let dialect: sql.SqlDialect
+}
+
+let birdColumns: [String] = ["id", "place", "note", "photo", "weight"]
+
+func bird(_ id: Int) -> [sql.SqlValue] { [.int(id), .int(id % 7), .text(f"bird {id}"), .nullValue, .float(1.5)] }
+
+impl BirdTable {
+    func create<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+        let w = words(self.dialect)
+        _ = run(db, f"DROP TABLE IF EXISTS {self.name}")?
+        let columns = f"id {w.key}, place BIGINT NOT NULL, note {w.text}, photo {w.bytes}, weight {w.float}, extra INT DEFAULT 5"
+        return run(db, f"CREATE TABLE {self.name} ({columns})").map { _ in () }
+    }
+
+    func add<DB: sql.SqlExecutor, S: Iterable & Send>(
+        _ db: DB, _ items: S, _ row: (S.Item) -> Result<[sql.SqlValue], sql.SqlError>
+    ) -> Result<Int, sql.SqlError> { db.insertRows(items, into: self.name, columns: birdColumns, row) }
+
+    func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<[[sql.SqlValue]], String> {
+        done(db.withRows(f"SELECT {birdColumns.join(", ")} FROM {self.name} ORDER BY id", params: []) { rows in
+            var all: [[sql.SqlValue]] = []
+            for row in rows { all = all.appending((row?).values) }
+            return .ok(all)
+        }, "read back")
+    }
+
+    func count<DB: sql.SqlExecutor>(_ db: DB) -> Result<sql.SqlValue, String> { one(db, f"SELECT count(*) FROM {self.name}") }
+}
+
+/// Text made of the parts that a line of `COPY` or a quoted text could confuse.
+func trickyText<R: random.RandomSource>(_ rng: R) -> String {
+    let parts = [
+        "\t", "\n", "\r", "\r\n", "\\", "\\.", "\\N", "\\n", "\\t", "\\x41", "\\101", "\n\\.\n", "'", "\"", "$1", "?", "%", ",", ";--", "é", "🐦",
+        "\u{1}", "\u{7f}", "\u{85}", "\u{2028}", "a", " ", "NULL",
+    ]
+    var text = ""
+    for _ in 0..<rng.int(in: 0..<12).unwrapOr(0) { text = text + rng.choice(parts).unwrapOr("") }
+    return text
+}
+
+/// What the database gives back is what the program gave, also with a mock in its place.
+func insertedValues<DB: sql.SqlExecutor>(_ db: DB, _ birds: BirdTable) -> Result<Void, String> {
+    let seed = random.nextU64().unwrapOr(1)
+    print(f"seed {seed}")
+    let rng = random.Rng.seeded(seed)
+    let numbers = [0, -1, Int.max, Int.min]
+    let weights = [0.0, -0.1, 1.25e-7, 1.7976931348623157e308, 5.0e-324, 3.0]
+    var lines: [[sql.SqlValue]] = []
+    for id in 0..<3000 {
+        let note: sql.SqlValue = if id % 11 == 0 { .nullValue } else { .text(trickyText(rng)) }
+        let photo: sql.SqlValue = if id % 13 == 0 { .nullValue } else { .blob(rng.bytes(id % 40).unwrapOr([])) }
+        lines = lines.appending([.int(id), .int(numbers[id % 4]), note, photo, .float(weights[id % 6])])
+    }
+    // Every byte, and the texts that stand for something else in the text form of COPY.
+    let bytes = (0..<256).stream().map { n in UInt8(n) }.toArray()
+    var id = 3000
+    for text in ["", "\\N", "\\.", "\\", "\n", "\t"] {
+        lines = lines.appending([.int(id), .int(0), .text(text), .blob(bytes), .float(0.5)])
+        id += 1
+    }
+    same(birds.add(db, lines) { line in .ok(line) }, .ok(lines.count), "count")?
+    let back = birds.rows(db)?
+    for at in 0..<lines.count { same(back[at], lines[at], f"row {at} of seed {seed}")? }
+    same(back.count, lines.count, "rows")?
+    same(one(db, f"SELECT count(*) FROM {birds.name} WHERE extra = 5")?, .int(lines.count), "defaults of other columns")?
+
+    let mock = sql.MockSqlDb.create(dialect: birds.dialect)
+    mock.stub("INSERT INTO", reply: .exec(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+    same(birds.add(mock, lines) { line in .ok(line) }, .ok(lines.count), "count of the mock")?
+    let calls = mock.calls()
+    same(calls.slice(1..<(calls.count - 1)).map { call in call.params }, back, "rows of the mock")?
+
+    // A NUL in a text is refused or stored as by any other statement.
+    let nul = { (id: Int) -> [sql.SqlValue] in [.int(id), .int(0), .text("a\0b"), .nullValue, .nullValue] }
+    let plain = db.execute(f"INSERT INTO {birds.name} ({birdColumns.join(", ")}) VALUES ($1, $2, $3, $4, $5)", params: nul(9000))
+    let before = birds.count(db)?
+    let many = birds.add(db, [9001]) { id in .ok(nul(id)) }
+    same(many.isOk, plain.isOk, f"a NUL: {many!r} and {plain!r}")?
+    if many.isErr { same(birds.count(db)?, before, "rows after a NUL")? }
+    return .ok(())
+}
+
+func insertedLarge<DB: sql.SqlExecutor>(_ db: DB, _ birds: BirdTable) -> Result<Void, String> {
+    let sizes = [0, 65_535, 65_536, 1_000_003, 9_000_001, 5]
+    let text = { (size: Int) -> String in "x\n".repeating(size / 2) + "y".repeating(size % 2) }
+    same(birds.add(db, 0..<sizes.count) { id in
+        let value = text(sizes[id])
+        return .ok([.int(id), .int(value.utf8.count), .text(value), .blob(value.utf8.toArray()), .nullValue])
+    }, .ok(sizes.count), "count")?
+    var at = 0
+    for row in birds.rows(db)? {
+        that(row[2] == .text(text(sizes[at])), f"a text of {sizes[at]} bytes changed")?
+        that(row[3] == .blob(text(sizes[at]).utf8.toArray()), f"{sizes[at]} bytes changed")?
+        at += 1
+    }
+    return same(at, sizes.count, "rows")
+}
+
+enum Stop: Equatable, Debug {
+    case mine(Int)
+    case database(sql.SqlError)
+}
+
+/// Every kind of failure, early and after many rows. It leaves the rows from before, and the
+/// connection works.
+func insertedOrNot<DB: sql.SqlExecutor>(_ db: DB, _ birds: BirdTable) -> Result<Void, String> {
+    same(birds.add(db, [70_000]) { id in .ok(bird(id)) }, .ok(1), "the first row")?
+    let left = { (what: String) -> Result<Void, String> in
+        same(birds.count(db)?, .int(1), f"rows after {what}")?
+        return alive(db, what)
+    }
+    for at in [0, 1, 255, 256, 257, 20_000] {
+        let own: Result<Int, Stop> = db.insertRows(0..<30_000, into: birds.name, columns: birdColumns, mapError: { e in .database(e) }) { id in
+            if id == at { .err(.mine(at)) } else { .ok(bird(id)) }
+        }
+        same(own, .err(.mine(at)), f"the error of row {at}")?
+        left(f"an error of the block at {at}")?
+        let short = birds.add(db, 0..<30_000) { id in .ok(if id == at { [.int(id)] } else { bird(id) }) }
+        same(short, .err(.syntax(f"row {at + 1} has 1 values for 5 columns")), "a short row")?
+        left(f"a short row at {at}")?
+        // The database refuses a row in the middle, and the last one.
+        for total in [30_000, at + 1] {
+            let missing = birds.add(db, 0..<total) { id in .ok(if id == at { [.int(id), .nullValue, .nullValue, .nullValue, .nullValue] } else { bird(id) }) }
+            guard case let .err(.constraint(violation)) = missing else { return .err(f"NULL at {at}: {missing!r}") }
+            that(violation.sort == .notNull, f"{violation!r}")?
+            left(f"NULL at {at} of {total}")?
+        }
+    }
+    let twice = birds.add(db, 69_000...70_000) { id in .ok(bird(id)) }
+    guard case let .err(.constraint(violation)) = twice else { return .err(f"a duplicate: {twice!r}") }
+    that(violation.sort == .unique, f"{violation!r}")?
+    left("a duplicate")?
+    let table = db.insertRows([1], into: "finch_no_such_table", columns: ["id"]) { id in .ok([.int(id)]) }
+    same(kind(table.err() ?? .closed), "syntax", f"a missing table: {table!r}")?
+    let column = db.insertRows([1], into: birds.name, columns: ["id", "wings"]) { id in .ok([.int(id), .int(2)]) }
+    same(kind(column.err() ?? .closed), "syntax", f"a missing column: {column!r}")?
+    let nothing = db.insertRows([1], into: birds.name, columns: []) { _ in .ok([]) }
+    same(kind(nothing.err() ?? .closed), "syntax", f"no columns: {nothing!r}")?
+    return left("wrong names")
+}
+
+/// Arrays, ranges, streams, parallel stages and the rows of another database.
+func insertedSources<DB: sql.SqlExecutor>(_ db: DB, _ birds: BirdTable) -> Result<Void, String> {
+    let empty: [Int] = []
+    same(birds.add(db, empty) { id in .ok(bird(id)) }, .ok(0), "no items")?
+    same(birds.add(db, 0..<1000) { id in .ok(bird(id)) }, .ok(1000), "a range")?
+    same(birds.add(db, upTo(1000)) { id in .ok(bird(id + 1000)) }, .ok(1000), "an array")?
+    same(birds.add(db, (2000..<3000).stream().filter { n in n % 2 == 0 }) { id in .ok(bird(id)) }, .ok(500), "a stream")?
+    let made = (3000..<5000).stream().parMapOrdered(limit: 8) { id -> Result<[sql.SqlValue], sql.SqlError> in .ok(bird(id)) }
+    same(birds.add(db, made) { found in found }, .ok(2000), "a parallel stage")?
+    let failing = (5000..<9000).stream().parMapOrdered(limit: 8) { id -> Result<[sql.SqlValue], sql.SqlError> in
+        if id == 8000 { .err(.decode("photo")) } else { .ok(bird(id)) }
+    }
+    same(birds.add(db, failing) { found in found }, .err(.decode("photo")), "a parallel stage that fails")?
+    same(birds.count(db)?, .int(4500), "rows")?
+
+    // Out to another database, and back.
+    let other = done(sqlite.open(":memory:"), "another database")?
+    let away = BirdTable(name: "away", dialect: .sqlite)
+    away.create(other)?
+    let list = birdColumns.join(", ")
+    let moved = db.withRows(f"SELECT {list} FROM {birds.name}", params: []) { rows in away.add(other, rows) { row in .ok((row?).values) } }
+    same(moved, .ok(4500), "moved away")?
+    _ = run(db, f"DELETE FROM {birds.name}")?
+    let back = other.withRows(f"SELECT {list} FROM away", params: []) { rows in birds.add(db, rows) { row in .ok((row?).values) } }
+    same(back, .ok(4500), "moved back")?
+    same(birds.rows(db)?, away.rows(other)?, "both tables")?
+    other.close()
+    return .ok(())
+}
+
+func insertedNames<DB: sql.SqlExecutor>(_ db: DB, _ birds: BirdTable) -> Result<Void, String> {
+    let schema = match birds.dialect {
+        case .sqlite => "main"
+        case .postgres => match one(db, "SELECT current_schema()::text")? { case let .text(name) => name case _ => "" }
+        case .mysql => match one(db, "SELECT DATABASE()")? { case let .text(name) => name case _ => "" }
+    }
+    let quoted = birds.dialect.quoteIdentifier("Finch \"new\" `1`; x")
+    let columns = ["Order", "a b", "\"q\"", "`t`"]
+    let list = columns.map { name in birds.dialect.quoteIdentifier(name) + " INT" }.join(", ")
+    _ = run(db, f"DROP TABLE IF EXISTS {quoted}")?
+    _ = run(db, f"CREATE TABLE {quoted} ({list})")?
+    for place in ["", schema] {
+        same(db.insertRows([1, 2], into: "Finch \"new\" `1`; x", schema: place, columns: columns) { n in
+            .ok([.int(n), .int(n + 1), .int(n + 2), .int(n + 3)])
+        }, .ok(2), f"schema '{place}'")?
+    }
+    same(one(db, f"SELECT count(*) FROM {quoted}")?, .int(4), "rows")?
+    let wrong = db.insertRows([1], into: birds.name, schema: "finch_no_such", columns: ["id"]) { n in .ok([.int(n)]) }
+    that(wrong.isErr, "a schema that does not exist")?
+    return run(db, f"DROP TABLE {quoted}").map { _ in () }
+}
+
+/// The rows are a part of the transaction around them. A block of their own is a savepoint.
+func insertedInside<DB: sql.SqlExecutor & Send>(_ db: DB, _ birds: BirdTable) -> Result<Void, String> {
+    let bad = { (id: Int) -> Result<[sql.SqlValue], sql.SqlError> in if id == 900 { .err(.decode("bad")) } else { .ok(bird(id)) } }
+    let kept = sql.withTransaction(db) { tx in
+        _ = birds.add(tx, 0..<500) { id in .ok(bird(id)) }?
+        let lost = sql.withTransaction(tx) { inner in birds.add(inner, 500..<1000, bad) }
+        if lost != .err(.decode("bad")) { return .err(.server(f"the inner error: {lost!r}")) }
+        // The transaction goes on.
+        return birds.add(tx, 1000..<1100) { id in .ok(bird(id)) }
+    }
+    same(kept, .ok(100), "the transaction")?
+    same(birds.count(db)?, .int(600), "rows of the transaction")?
+    let undone: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = birds.add(tx, 2000..<3000) { id in .ok(bird(id)) }?
+        return .err(.decode("changed my mind"))
+    }
+    same(undone, .err(.decode("changed my mind")), "an error after the rows")?
+    let rolled = sql.withRollback(db) { tx in
+        _ = birds.add(tx, 2000..<3000) { id in .ok(bird(id)) }?
+        return sql.queryOne(tx, f"SELECT count(*) AS n FROM {birds.name}") { row in row.int("n") }
+    }
+    same(rolled, .ok(1600), "rows inside withRollback")?
+    // An error without a block of its own. PostgreSQL has failed the transaction, and the others go on.
+    let open = sql.withTransaction(db) { tx in
+        _ = birds.add(tx, [900], bad)
+        return birds.add(tx, [4000]) { id in .ok(bird(id)) }
+    }
+    same(open.isOk, birds.dialect != .postgres, f"after an error that the block hides: {open!r}")?
+    if open.isOk { _ = run(db, f"DELETE FROM {birds.name} WHERE id = 4000")? }
+    return same(birds.count(db)?, .int(600), "rows at the end")
+}
+
+/// The connection is in use, so a call on it from the block is refused and does not wait.
+func insertedBusy<DB: sql.SqlExecutor & Send>(_ db: DB, _ birds: BirdTable) -> Result<Void, String> {
+    var inside: [String] = []
+    let result = birds.add(db, 0..<3) { id in
+        inside = inside.appending(kind(db.execute("SELECT 1").err() ?? .closed))
+        return .ok(bird(id))
+    }
+    same(result, .ok(3), "the rows")?
+    for error in inside { that(error == "busy" || error == "transaction", f"inside: {error}")? }
+    same(inside.count, 3, "calls")?
+    // The block passes the error on.
+    let passed = birds.add(db, 3..<6) { id in
+        _ = db.execute("SELECT 1")?
+        return .ok(bird(id))
+    }
+    that(passed.isErr, "the error of the call inside")?
+    return same(birds.count(db)?, .int(3), "rows")
+}
+
+/// Several tasks, each with its own rows. On one connection they take turns.
+func insertedTogether<DB: sql.SqlExecutor & Send>(_ db: DB, _ birds: BirdTable) -> Result<Void, String> {
+    let results = upTo(12).parMapOrdered(limit: 12) { part in
+        birds.add(db, (part * 2000)..<(part * 2000 + 2000)) { id in
+            if part % 4 == 3 && id % 2000 == 1500 { .err(.decode(f"{part}")) } else { .ok(bird(id)) }
+        }
+    }
+    for part in 0..<12 {
+        same(results[part], if part % 4 == 3 { .err(.decode(f"{part}")) } else { .ok(2000) }, f"part {part}")?
+        let stored = one(db, f"SELECT count(*) FROM {birds.name} WHERE id >= {part * 2000} AND id < {part * 2000 + 2000}")?
+        same(stored, .int(if part % 4 == 3 { 0 } else { 2000 }), f"rows of part {part}")?
+    }
+    return .ok(())
+}
+
+/// Cancel at different points. Nothing is stored, and the next caller finds a usable connection.
+func insertedCancelled<DB: sql.SqlExecutor & Send>(
+    _ kit: RowKit, _ name: String, _ open: (() -> Result<DB, sql.SqlError>) & Send
+) -> Result<Void, String> {
+    var db = done(open(), "connect")?
+    let birds = BirdTable(name: name, dialect: kit.dialect)
+    birds.create(db)?
+    for (wait, slowly) in [(1, false), (20, false), (60, false), (20, true), (60, true)] {
+        let taken: Atomic<Int> = Atomic(0)
+        // The source never ends.
+        let result = tasks.withTimeout(time.Duration.milliseconds(wait)) {
+            birds.add(db, 0..<Int.max) { id in
+                _ = taken.add(1)
+                if slowly && id % 300 == 299 { tasks.sleep(time.Duration.milliseconds(5)) }
+                return .ok(bird(id))
+            }
+        }
+        that(result.isErr, f"{result!r}")?
+        if !kit.survivesCancel { db = done(open(), "connect again")? }
+        same(birds.count(db)?, .int(0), f"rows after {wait} ms and {taken.read()} items")?
+        same(birds.add(db, 0..<300) { id in .ok(bird(id)) }, .ok(300), "the next rows")?
+        _ = run(db, f"DELETE FROM {birds.name}")?
+    }
+    return run(db, f"DROP TABLE {birds.name}").map { _ in () }
+}

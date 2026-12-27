@@ -23,6 +23,9 @@ func checkSqlite(_ report: Report, _ s: Settings) {
     rowChecks(report, lite) { liteOpen(":memory:") }
     rowChecks(report, lite.copy(label: "file")) { liteOpen(file) }
     rowChecks(report, lite.copy(label: "pool", isPool: true)) { sqlite.openPool(file, maxConnections: 1) }
+    insertChecks(report, lite) { liteOpen(":memory:") }
+    insertChecks(report, lite.copy(label: "file")) { liteOpen(file) }
+    insertChecks(report, lite.copy(label: "pool", isPool: true)) { sqlite.openPool(file, maxConnections: 4) }
     if let pool = sqlite.openPool(file, maxConnections: 4).ok() {
         report.check("pool many tasks") { liteTasks(pool) }
         pool.close()
