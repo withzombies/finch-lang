@@ -69,9 +69,10 @@ pub fn ident_at_offset(file: &SourceFile, pos: BytePos) -> Option<(String, Span)
     Some((word.to_owned(), span))
 }
 
-/// The word that ends at the cursor of `tokens`, if the cursor is in code.
+/// The word that ends at the cursor of `tokens`. The text is lexed only up to
+/// the cursor, so a string or a comment that is open there has no word token.
 fn word_at_cursor<'a>(file: &SourceFile, tokens: &CursorTokens<'a>) -> Option<(&'a str, Span)> {
-    let index = tokens.touching().filter(|_| tokens.in_code())?;
+    let index = tokens.touching()?;
     let span = tokens.tokens().get(index)?.span;
     let span = Span::from_offsets(file.id(), span.start.raw(), span.end.raw());
     Some((tokens.word(index)?, span))

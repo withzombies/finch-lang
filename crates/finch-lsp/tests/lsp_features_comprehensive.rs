@@ -4163,3 +4163,91 @@ func main() {
     assert!(handle.contains(&"fd".to_string()), "{handle:?}");
     assert!(!handle.iter().any(|l| l.starts_with("drop")), "{handle:?}");
 }
+
+#[test]
+fn a_local_named_like_a_built_in_type_is_a_value_in_signature_help() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("shadow.finch");
+    let src = r#"struct Decoder {
+    pub let strict: Bool
+}
+
+impl Decoder {
+    func fromUtf8Lossy(_ bytes: [Int], limit: Int) -> Int {
+        return limit
+    }
+}
+
+func main() {
+    let String = Decoder(strict: true)
+    let size = String.fromUtf8Lossy([65], limit: 3)
+    let _ = size
+}
+
+func other() {
+    let text = String.fromUtf8Lossy([65])
+    let _ = text
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    h.open_clean(&uri, src);
+
+    // The local hides the type, so the call is the method of `Decoder`.
+    let local = find_pos_after(src, "size = String.fromUtf8Lossy([65], ");
+    let help = h.signature_help(&uri, local).expect("method of the local");
+    let shown: Vec<&str> = help.signatures.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("limit: Int"), "{shown:?}");
+    assert_eq!(help.active_parameter, Some(1));
+
+    // Where no local has the name, it is the built-in type.
+    let builtin = find_pos_after(src, "text = String.fromUtf8Lossy(");
+    let help = h.signature_help(&uri, builtin).expect("static of String");
+    let shown: Vec<&str> = help.signatures.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("fromUtf8Lossy"), "{shown:?}");
+    assert!(!shown[0].contains("limit: Int"), "{shown:?}");
+}
+
+#[test]
+fn a_name_in_a_comment_or_a_string_has_no_hover_and_no_definition() {
+    let src = r#"struct Trip {
+    pub let miles: Int
+}
+
+func total(_ trip: Trip) -> Int {
+    return trip.miles
+}
+
+func main() {
+    // Calls total with a Trip.
+    let note = "total of a Trip"
+    let _ = total(Trip(miles: 1))
+    let _ = note
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    for needle in [
+        "total with a Trip",
+        "Trip.\n",
+        "total of a Trip",
+        "Trip\"\n",
+    ] {
+        let at = find_pos(src, needle);
+        assert!(h.hover(&uri, at).is_none(), "hover at {needle:?}");
+        assert!(h.definition(&uri, at).is_none(), "definition at {needle:?}");
+        assert_eq!(h.references(&uri, at, true), [], "references at {needle:?}");
+    }
+
+    // The same names in code are found.
+    let call = find_pos(src, "total(Trip(miles");
+    assert!(h.hover(&uri, call).is_some());
+    let function = h.definition(&uri, call).expect("definition of total");
+    assert_eq!(function.range.start, find_pos(src, "total(_ trip"));
+    let argument = find_pos(src, "Trip(miles");
+    let record = h.definition(&uri, argument).expect("definition of Trip");
+    assert_eq!(record.range.start, find_pos(src, "Trip {"));
+}

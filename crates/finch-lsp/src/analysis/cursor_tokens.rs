@@ -310,6 +310,33 @@ mod tests {
     }
 
     #[test]
+    fn a_word_in_a_string_or_a_comment_is_not_a_token_at_the_cursor() {
+        let word = |text: &'static str| {
+            let tokens = at_end(text);
+            tokens.touching().and_then(|index| tokens.word(index))
+        };
+        assert_eq!(word("let a = user"), Some("user"));
+        assert_eq!(word("f\"total {user"), Some("user"));
+        assert_eq!(word("/* done */ user"), Some("user"));
+        assert_eq!(word("\"done\" user"), Some("user"));
+        for text in [
+            "\"see user",
+            "\"a\\nuser",
+            "\"\"\"\nsee user",
+            "#\"raw user",
+            "f\"{total} for user",
+            "f\"{total:user",
+            "f\"{total:>user",
+            "// see user",
+            "/// See user",
+            "/* see user",
+        ] {
+            assert_eq!(word(text), None, "{text:?}");
+            assert!(!at_end(text).in_code(), "{text:?}");
+        }
+    }
+
+    #[test]
     fn a_callee_stands_before_its_generic_arguments() {
         let callee = |text: &str| {
             let tokens = at_end(text);
