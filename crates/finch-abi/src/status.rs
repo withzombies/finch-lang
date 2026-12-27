@@ -48,6 +48,23 @@ pub const CHECKED_CALL_CANCELLED: i32 = -2;
 /// Return code of `rt_codec_parse_json` when an object repeats a key.
 pub const CODEC_PARSE_DUPLICATE_KEY: i32 = 3;
 
+/// How the code that a checked call returns for a failure becomes a case of
+/// the error enum. The row of the function in [`crate::symbols`] names one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The code is the tag. [`CHECKED_CALL_CANCELLED`] stands for
+    /// cancellation.
+    Io,
+    /// The code is the tag.
+    Tag,
+    /// The case for an unknown key of the `JsonError` or `DecodeError` that
+    /// the call returns.
+    UnknownKey,
+    /// Its case for a repeated key after [`CODEC_PARSE_DUPLICATE_KEY`] and
+    /// for bad syntax after any other code.
+    Syntax,
+}
+
 /// Return code of `rt_codec_parse_json` for a text that is not JSON.
 pub const CODEC_PARSE_SYNTAX: i32 = code(JsonErrorCase::InvalidSyntax.tag());
 

@@ -4,6 +4,7 @@
 //! codegen, the interpreter and the runtime all read them from here.
 
 use crate::builtins::Scalar::{self, F64, I8, I32, I64, Pointer as Ptr};
+use crate::status::Failure::{self, Io, Syntax, Tag, UnknownKey};
 
 /// The signature and effects of one runtime function.
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +23,11 @@ pub struct RuntimeSymbol {
     /// collection or string without another owner is edited in place and
     /// otherwise released after making a copy.
     pub takes: Option<usize>,
+    /// For a checked call, how the code of a failure selects the case of the
+    /// error. Such a call returns [`crate::status::CHECKED_CALL_OK`] or a
+    /// code, and its last parameter is where the message of the error goes.
+    /// Before that comes where the value of `.ok` goes, if it has one.
+    pub fails: Option<Failure>,
 }
 
 impl RuntimeSymbol {
@@ -35,6 +41,7 @@ impl RuntimeSymbol {
             parks: false,
             refuses: false,
             takes: None,
+            fails: None,
         }
     }
 
@@ -52,19 +59,24 @@ impl RuntimeSymbol {
         self.takes = Some(argument);
         self
     }
+
+    const fn fails(mut self, failure: Failure) -> Self {
+        self.fails = Some(failure);
+        self
+    }
 }
 
 macro_rules! runtime_symbols {
     ($(#[$about:meta])* $list:ident, $find:ident;
         $($(#[$doc:meta])* $symbol:ident $(($($param:ident),*) $(-> $result:ident)?)?
-            = $name:expr $(, $effect:ident $(($index:literal))?)*;)+
+            = $name:expr $(, $effect:ident $(($fact:expr))?)*;)+
     ) => {
         $($(#[$doc])* pub const $symbol: &str = $name;)+
 
         $(#[$about])*
         pub const $list: &[RuntimeSymbol] = &[$(
             RuntimeSymbol::new($symbol, runtime_symbols!(@signature $(($($param),*) $(-> $result)?)?))
-                $(.$effect($($index)?))*,
+                $(.$effect($($fact)?))*,
         )+];
 
         fn $find(name: &str) -> Option<&'static RuntimeSymbol> {
@@ -291,43 +303,43 @@ runtime_symbols! {
     RT_TIMEOUT_CALL_THREE_EXIT(I64, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_timeout_call_three_exit", parks;
 
     // ARC-managed Files and Sockets (`rt_finch_*`)
-    RT_FINCH_LISTENER_BIND(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_bind", parks;
-    RT_FINCH_LISTENER_ACCEPT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_accept", parks;
-    RT_FINCH_UDP_BIND(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_bind", parks;
-    RT_FINCH_UDP_CONNECT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_connect", parks;
-    RT_FINCH_UDP_LOCAL(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_local", parks;
-    RT_FINCH_UDP_PEER(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_peer", parks;
-    RT_FINCH_UDP_RECEIVE_MANY(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_receive_many", parks;
-    RT_FINCH_UDP_SET_BUFFER(Ptr, I64, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_set_buffer", parks;
-    RT_FINCH_UDP_BUFFER(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_buffer", parks;
-    RT_FINCH_UDP_DROPPED(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_dropped", parks;
-    RT_FINCH_SOCKET_CONNECT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_connect", parks;
-    RT_FINCH_SOCKET_PEER_ENDPOINT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_peer_endpoint", parks;
-    RT_FINCH_SOCKET_FINISH(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_finish", parks;
-    RT_FINCH_SOCKET_READ_BYTE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_read_byte", parks;
-    RT_FINCH_SOCKET_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_read_line", parks;
-    RT_FINCH_FILE_OPEN(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_open", parks;
-    RT_FINCH_FILE_OPEN_READ_ONLY(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_open_read_only", parks;
-    RT_FINCH_FILE_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_read_line", parks;
-    RT_FINCH_FILE_READ_ALL(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_read_all", parks;
-    RT_FINCH_FILE_READER(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_reader", parks;
-    RT_FINCH_FILE_READER_AT(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_file_reader_at", parks;
-    RT_FINCH_FILE_SIZE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_size", parks;
-    RT_FINCH_FILE_FROM_INPUT(I64, Ptr, Ptr) -> I32 = "rt_finch_file_from_input";
-    RT_FINCH_FILE_METADATA(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_metadata", parks;
-    RT_FINCH_READER_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_reader_read_line", parks;
-    RT_FINCH_SOCKET_CONNECT_HOST(Ptr, I64, I64, Ptr, Ptr) -> I32 = "rt_finch_socket_connect_host", parks;
-    RT_FINCH_SOCKET_READ(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_socket_read", parks;
-    RT_FINCH_UDP_RECEIVE(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_receive", parks;
-    RT_FINCH_READER_READ_BYTES(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_reader_read_bytes", parks;
-    RT_FINCH_UDP_SEND_TO(Ptr, Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_send_to", parks;
-    RT_FINCH_UDP_SEND(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_send", parks;
-    RT_FINCH_SOCKET_WRITE_ALL(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_write_all", parks;
-    RT_FINCH_SOCKET_WRITE_BYTES(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_write_bytes", parks;
-    RT_FINCH_FILE_WRITE_ALL(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_write_all", parks;
-    RT_FINCH_FILE_WRITE_BYTES(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_write_bytes", parks;
+    RT_FINCH_LISTENER_BIND(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_bind", parks, fails(Io);
+    RT_FINCH_LISTENER_ACCEPT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_accept", parks, fails(Io);
+    RT_FINCH_UDP_BIND(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_bind", parks, fails(Io);
+    RT_FINCH_UDP_CONNECT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_connect", parks, fails(Io);
+    RT_FINCH_UDP_LOCAL(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_local", parks, fails(Io);
+    RT_FINCH_UDP_PEER(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_peer", parks, fails(Io);
+    RT_FINCH_UDP_RECEIVE_MANY(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_receive_many", parks, fails(Io);
+    RT_FINCH_UDP_SET_BUFFER(Ptr, I64, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_set_buffer", parks, fails(Io);
+    RT_FINCH_UDP_BUFFER(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_buffer", parks, fails(Io);
+    RT_FINCH_UDP_DROPPED(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_dropped", parks, fails(Io);
+    RT_FINCH_SOCKET_CONNECT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_connect", parks, fails(Io);
+    RT_FINCH_SOCKET_PEER_ENDPOINT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_peer_endpoint", parks, fails(Io);
+    RT_FINCH_SOCKET_FINISH(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_finish", parks, fails(Io);
+    RT_FINCH_SOCKET_READ_BYTE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_read_byte", parks, fails(Io);
+    RT_FINCH_SOCKET_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_read_line", parks, fails(Io);
+    RT_FINCH_FILE_OPEN(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_open", parks, fails(Io);
+    RT_FINCH_FILE_OPEN_READ_ONLY(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_open_read_only", parks, fails(Io);
+    RT_FINCH_FILE_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_read_line", parks, fails(Io);
+    RT_FINCH_FILE_READ_ALL(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_read_all", parks, fails(Io);
+    RT_FINCH_FILE_READER(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_reader", parks, fails(Io);
+    RT_FINCH_FILE_READER_AT(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_file_reader_at", parks, fails(Io);
+    RT_FINCH_FILE_SIZE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_size", parks, fails(Io);
+    RT_FINCH_FILE_FROM_INPUT(I64, Ptr, Ptr) -> I32 = "rt_finch_file_from_input", fails(Io);
+    RT_FINCH_FILE_METADATA(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_metadata", parks, fails(Io);
+    RT_FINCH_READER_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_reader_read_line", parks, fails(Io);
+    RT_FINCH_SOCKET_CONNECT_HOST(Ptr, I64, I64, Ptr, Ptr) -> I32 = "rt_finch_socket_connect_host", parks, fails(Io);
+    RT_FINCH_SOCKET_READ(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_socket_read", parks, fails(Io);
+    RT_FINCH_UDP_RECEIVE(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_receive", parks, fails(Io);
+    RT_FINCH_READER_READ_BYTES(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_reader_read_bytes", parks, fails(Io);
+    RT_FINCH_UDP_SEND_TO(Ptr, Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_send_to", parks, fails(Io);
+    RT_FINCH_UDP_SEND(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_send", parks, fails(Io);
+    RT_FINCH_SOCKET_WRITE_ALL(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_write_all", parks, fails(Io);
+    RT_FINCH_SOCKET_WRITE_BYTES(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_write_bytes", parks, fails(Io);
+    RT_FINCH_FILE_WRITE_ALL(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_write_all", parks, fails(Io);
+    RT_FINCH_FILE_WRITE_BYTES(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_write_bytes", parks, fails(Io);
     RT_FINCH_LISTENER_LOCAL_PORT(Ptr) -> I64 = "rt_finch_listener_local_port";
-    RT_FINCH_LISTENER_LOCAL_ENDPOINT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_local_endpoint";
+    RT_FINCH_LISTENER_LOCAL_ENDPOINT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_local_endpoint", fails(Io);
     RT_FINCH_LISTENER_CLOSE(Ptr) = "rt_finch_listener_close";
     RT_FINCH_UDP_CLOSE(Ptr) = "rt_finch_udp_close";
     RT_FINCH_SOCKET_IS_QUIET(Ptr) -> I8 = "rt_finch_socket_is_quiet";
@@ -354,27 +366,27 @@ runtime_symbols! {
     RT_CODEC_DEC_LIST_ELEM(Ptr, I64) -> Ptr = "rt_codec_dec_list_elem";
     RT_CODEC_DEC_MAP_KEY(Ptr, I64) -> Ptr = "rt_codec_dec_map_key";
     RT_CODEC_DEC_MAP_VAL(Ptr, I64) -> Ptr = "rt_codec_dec_map_val";
-    RT_CODEC_ENC_BEGIN_RECORD(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_begin_record";
-    RT_CODEC_ENC_FIELD_KEY(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_field_key";
-    RT_CODEC_ENC_STRING(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_string";
-    RT_CODEC_ENC_END_RECORD(Ptr, Ptr) -> I32 = "rt_codec_enc_end_record";
-    RT_CODEC_ENC_BEGIN_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_begin_list";
-    RT_CODEC_ENC_END_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_end_list";
-    RT_CODEC_ENC_NULL(Ptr, Ptr) -> I32 = "rt_codec_enc_null";
-    RT_CODEC_DEC_CHECK_UNKNOWN(Ptr, Ptr) -> I32 = "rt_codec_dec_check_unknown";
-    RT_CODEC_ENC_INTEGER(Ptr, I64, Ptr) -> I32 = "rt_codec_enc_integer";
-    RT_CODEC_ENC_UNSIGNED(Ptr, I64, Ptr) -> I32 = "rt_codec_enc_unsigned";
-    RT_CODEC_ENC_FLOAT(Ptr, F64, Ptr) -> I32 = "rt_codec_enc_float";
-    RT_CODEC_ENC_BOOLEAN(Ptr, I8, Ptr) -> I32 = "rt_codec_enc_boolean";
-    RT_CODEC_PARSE_JSON(Ptr, I64, Ptr, Ptr) -> I32 = "rt_codec_parse_json";
-    RT_CODEC_DEC_INTEGER(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_integer";
-    RT_CODEC_DEC_UNSIGNED(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_unsigned";
-    RT_CODEC_DEC_FLOAT(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_float";
-    RT_CODEC_DEC_STRING(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_string";
-    RT_CODEC_DEC_BOOLEAN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_boolean";
-    RT_CODEC_DEC_LIST_LEN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_list_len";
-    RT_CODEC_DEC_MAP_LEN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_map_len";
-    RT_CODEC_DEC_RECORD(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_record";
+    RT_CODEC_ENC_BEGIN_RECORD(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_begin_record", fails(Tag);
+    RT_CODEC_ENC_FIELD_KEY(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_field_key", fails(Tag);
+    RT_CODEC_ENC_STRING(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_string", fails(Tag);
+    RT_CODEC_ENC_END_RECORD(Ptr, Ptr) -> I32 = "rt_codec_enc_end_record", fails(Tag);
+    RT_CODEC_ENC_BEGIN_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_begin_list", fails(Tag);
+    RT_CODEC_ENC_END_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_end_list", fails(Tag);
+    RT_CODEC_ENC_NULL(Ptr, Ptr) -> I32 = "rt_codec_enc_null", fails(Tag);
+    RT_CODEC_DEC_CHECK_UNKNOWN(Ptr, Ptr) -> I32 = "rt_codec_dec_check_unknown", fails(UnknownKey);
+    RT_CODEC_ENC_INTEGER(Ptr, I64, Ptr) -> I32 = "rt_codec_enc_integer", fails(Tag);
+    RT_CODEC_ENC_UNSIGNED(Ptr, I64, Ptr) -> I32 = "rt_codec_enc_unsigned", fails(Tag);
+    RT_CODEC_ENC_FLOAT(Ptr, F64, Ptr) -> I32 = "rt_codec_enc_float", fails(Tag);
+    RT_CODEC_ENC_BOOLEAN(Ptr, I8, Ptr) -> I32 = "rt_codec_enc_boolean", fails(Tag);
+    RT_CODEC_PARSE_JSON(Ptr, I64, Ptr, Ptr) -> I32 = "rt_codec_parse_json", fails(Syntax);
+    RT_CODEC_DEC_INTEGER(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_integer", fails(Tag);
+    RT_CODEC_DEC_UNSIGNED(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_unsigned", fails(Tag);
+    RT_CODEC_DEC_FLOAT(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_float", fails(Tag);
+    RT_CODEC_DEC_STRING(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_string", fails(Tag);
+    RT_CODEC_DEC_BOOLEAN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_boolean", fails(Tag);
+    RT_CODEC_DEC_LIST_LEN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_list_len", fails(Tag);
+    RT_CODEC_DEC_MAP_LEN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_map_len", fails(Tag);
+    RT_CODEC_DEC_RECORD(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_record", fails(Tag);
 
     // TBB-inspired parallel engine: pools, streams, worklists, kernels, races
     // (`crate::tbb` documents handle type IDs, thunk ABIs, and `+0`/`+1` rules)

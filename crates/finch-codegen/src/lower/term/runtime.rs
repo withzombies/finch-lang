@@ -9,7 +9,9 @@ use cranelift_codegen::ir::{BlockArg, InstBuilder, Value, condcodes::IntCC, type
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::BufferHeader;
 use finch_abi::prelude_cases::PreludeEnum;
-use finch_abi::status::{CHECKED_CALL_CANCELLED, CHECKED_CALL_OK, CODEC_PARSE_DUPLICATE_KEY};
+use finch_abi::status::{
+    CHECKED_CALL_CANCELLED, CHECKED_CALL_OK, CODEC_PARSE_DUPLICATE_KEY, Failure,
+};
 use finch_abi::symbols::*;
 use finch_mir::{
     EnumDef, EnumShape, FuncId, MirConst, MirModule, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand,
@@ -119,18 +121,6 @@ pub(crate) enum Width {
     Two,
 }
 
-/// How the code of a failure becomes a case of the error enum.
-#[derive(Clone, Copy)]
-pub(crate) enum Failure {
-    /// The code is the tag. -2 stands for cancellation.
-    Io,
-    Tag,
-    /// The case for an unknown key, or for a repeated key or bad syntax, of
-    /// the `JsonError` or `DecodeError` that the call returns.
-    UnknownKey,
-    Syntax,
-}
-
 /// The tags that a failure of the JSON parser or of the check for unknown
 /// keys selects. Bad syntax is an invalid value where there is no document.
 struct CodecTags {
@@ -163,7 +153,6 @@ fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
     use Arg::*;
     use Of::{Item, ResultItem, Returned};
     use Reply::*;
-    use Width::{One, Two};
     let spelled: (&'static [Arg], Reply) = match name {
         RT_ARRAY_NEW => (&[Word(0), Elems(ResultItem)], Value),
         RT_SET_NEW => (&[Word(0), Members(ResultItem)], Value),
@@ -296,67 +285,28 @@ fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         ),
         RT_LISTENER_CONNECTIONS_STREAM => (&[Word(0), Accept, Elems(ResultItem)], Value),
 
-        RT_FINCH_LISTENER_BIND
-        | RT_FINCH_LISTENER_ACCEPT
-        | RT_FINCH_UDP_BIND
-        | RT_FINCH_UDP_CONNECT
-        | RT_FINCH_LISTENER_LOCAL_ENDPOINT
-        | RT_FINCH_UDP_LOCAL
-        | RT_FINCH_UDP_PEER
-        | RT_FINCH_UDP_SEND
-        | RT_FINCH_UDP_SEND_TO
-        | RT_FINCH_UDP_SET_BUFFER
-        | RT_FINCH_UDP_BUFFER
-        | RT_FINCH_UDP_DROPPED
-        | RT_FINCH_SOCKET_CONNECT
-        | RT_FINCH_SOCKET_CONNECT_HOST
-        | RT_FINCH_SOCKET_PEER_ENDPOINT
-        | RT_FINCH_SOCKET_READ
-        | RT_FINCH_SOCKET_FINISH
-        | RT_FINCH_SOCKET_READ_BYTE
-        | RT_FINCH_SOCKET_READ_LINE
-        | RT_FINCH_SOCKET_WRITE_ALL
-        | RT_FINCH_SOCKET_WRITE_BYTES
-        | RT_FINCH_FILE_OPEN
-        | RT_FINCH_FILE_OPEN_READ_ONLY
-        | RT_FINCH_FILE_READ_LINE
-        | RT_FINCH_FILE_READ_ALL
-        | RT_FINCH_FILE_WRITE_ALL
-        | RT_FINCH_FILE_WRITE_BYTES
-        | RT_FINCH_FILE_READER
-        | RT_FINCH_FILE_READER_AT
-        | RT_FINCH_FILE_SIZE
-        | RT_FINCH_FILE_FROM_INPUT
-        | RT_FINCH_FILE_METADATA
-        | RT_FINCH_READER_READ_LINE
-        | RT_FINCH_READER_READ_BYTES => (&[Words, Out, Message], Checked(Failure::Io, One)),
-        RT_FINCH_UDP_RECEIVE | RT_FINCH_UDP_RECEIVE_MANY => {
-            (&[Words, Out, Message], Checked(Failure::Io, Two))
-        }
-        RT_CODEC_ENC_BEGIN_RECORD
-        | RT_CODEC_ENC_FIELD_KEY
-        | RT_CODEC_ENC_END_RECORD
-        | RT_CODEC_ENC_BEGIN_LIST
-        | RT_CODEC_ENC_END_LIST
-        | RT_CODEC_ENC_INTEGER
-        | RT_CODEC_ENC_UNSIGNED
-        | RT_CODEC_ENC_FLOAT
-        | RT_CODEC_ENC_STRING
-        | RT_CODEC_ENC_BOOLEAN
-        | RT_CODEC_ENC_NULL => (&[Words, Message], Checked(Failure::Tag, One)),
-        RT_CODEC_DEC_CHECK_UNKNOWN => (&[Words, Message], Checked(Failure::UnknownKey, One)),
-        RT_CODEC_PARSE_JSON => (&[Words, Out, Message], Checked(Failure::Syntax, One)),
-        RT_CODEC_DEC_RECORD
-        | RT_CODEC_DEC_INTEGER
-        | RT_CODEC_DEC_UNSIGNED
-        | RT_CODEC_DEC_FLOAT
-        | RT_CODEC_DEC_STRING
-        | RT_CODEC_DEC_BOOLEAN
-        | RT_CODEC_DEC_LIST_LEN
-        | RT_CODEC_DEC_MAP_LEN => (&[Words, Out, Message], Checked(Failure::Tag, One)),
-        _ => return None,
+        _ => return checked(name, args),
     };
     Some(spelled)
+}
+
+/// The plan of a checked call, from the row of the function: its words, where
+/// the value of `.ok` goes if the row has a pointer for it, and where the
+/// message of an error goes.
+fn checked(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
+    use Arg::{Message, Out, Words};
+    let row = lookup_runtime_symbol(name)?;
+    let (failure, (params, _)) = (row.fails?, row.signature?);
+    let plan: &[Arg] = match params.len().checked_sub(args)? {
+        1 => &[Words, Message],
+        2 => &[Words, Out, Message],
+        _ => return None,
+    };
+    let width = match name {
+        RT_FINCH_UDP_RECEIVE | RT_FINCH_UDP_RECEIVE_MANY => Width::Two,
+        _ => Width::One,
+    };
+    Some((plan, Reply::Checked(failure, width)))
 }
 
 /// Lowers a runtime call that has a plan or a shape of its own. For any
@@ -853,14 +803,16 @@ mod tests {
         RT_STRING_CMP,
     ];
 
-    /// A checked call passes its words, then where the result goes if it has
-    /// one, then where the message goes, and reads an `I32`. The plan and the
-    /// row of the function state that apart, so compare them for every row.
+    /// A row that says how its call fails gets a checked plan: the words,
+    /// then where the result goes if the row has a second pointer for it,
+    /// then where the message goes. No other row gets one, and one that
+    /// returns an `I32` and ends in a pointer is known to mean something else.
     #[test]
-    fn a_checked_plan_agrees_with_the_pointers_of_its_row() {
+    fn every_row_that_fails_gets_a_checked_plan() {
         let mut checked = 0;
         for row in ALL_RUNTIME_SYMBOLS {
             let Some((params, results)) = row.signature else {
+                assert!(row.fails.is_none(), "{} has no signature", row.name);
                 continue;
             };
             let ends_in = |pointers: usize| {
@@ -872,26 +824,48 @@ mod tests {
                         .all(|kind| *kind == Scalar::Pointer)
             };
             let name = row.name;
-            // No checked plan depends on the number of words.
-            match plan(name, 0) {
-                Some((args, Reply::Checked(..))) => {
-                    let pointers = match args {
-                        [Arg::Words, Arg::Message] => 1,
-                        [Arg::Words, Arg::Out, Arg::Message] => 2,
-                        _ => panic!("{name} has a checked plan of another form"),
-                    };
-                    assert_eq!(results, [Scalar::I32], "{name}");
+            let Some(failure) = row.fails else {
+                for words in 0..=params.len() {
                     assert!(
-                        ends_in(pointers),
-                        "{name} needs {pointers} pointers: {params:?}"
+                        !matches!(plan(name, words), Some((_, Reply::Checked(..)))),
+                        "{name} has a checked plan and no way to fail"
                     );
-                    checked += 1;
                 }
-                _ => assert!(
+                assert!(
                     results != [Scalar::I32] || !ends_in(1) || OTHER_CODES.contains(&name),
-                    "{name} looks like a checked call and has no checked plan"
-                ),
+                    "{name} looks like a checked call and does not say how it fails"
+                );
+                continue;
+            };
+            assert_eq!(results, [Scalar::I32], "{name}");
+            assert!(ends_in(1), "{name} needs a pointer for the message");
+            let planned = |words| match plan(name, words) {
+                Some((args, Reply::Checked(found, _))) => {
+                    assert_eq!(found, failure, "{name}");
+                    Some(args)
+                }
+                _ => None,
+            };
+            assert!(
+                matches!(planned(params.len() - 1), Some([Arg::Words, Arg::Message])),
+                "{name} with a message only"
+            );
+            if ends_in(2) {
+                assert!(
+                    matches!(
+                        planned(params.len() - 2),
+                        Some([Arg::Words, Arg::Out, Arg::Message])
+                    ),
+                    "{name} with a result and a message"
+                );
             }
+            // With any other number of words the row does not fit the call.
+            assert!(planned(params.len()).is_none(), "{name}");
+            assert!(
+                params.len() < 3 || planned(params.len() - 3).is_none(),
+                "{name}"
+            );
+            checked += 1;
         }
         assert_eq!(checked, 57, "checked calls in the symbol table");
     }
