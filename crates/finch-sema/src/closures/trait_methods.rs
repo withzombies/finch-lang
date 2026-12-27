@@ -77,19 +77,6 @@ pub(super) fn promise(ctx: &SemaContext, ty: &Ty, place: &str) -> String {
     }
 }
 
-/// Visit the open types which [`needs_contract`] defers to a caller.
-pub(super) fn open_types<'a>(ty: &'a Ty, out: &mut Vec<&'a Ty>) {
-    match ty {
-        Ty::Param { .. } | Ty::AssocProj { .. } | Ty::SelfTy => out.push(ty),
-        Ty::Array(item) | Ty::Set(item) | Ty::Optional(item) => open_types(item, out),
-        Ty::Dict(a, b) | Ty::Result { ok: a, err: b } => {
-            open_types(a, out);
-            open_types(b, out);
-        }
-        _ => {}
-    }
-}
-
 /// Callers owe a requirement no proof. In return they never supply a
 /// function that shares its argument, so an implementation may give any
 /// value to its callbacks.

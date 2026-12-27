@@ -7,8 +7,7 @@ use std::collections::BTreeSet;
 use finch_diagnostics::Span;
 use finch_sema::hir::{AssignOp, HirAssignTarget, HirPattern};
 use finch_sema::{
-    CaptureMode, HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind,
-    LocalId as SemaLocalId, Ty,
+    HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind, LocalId as SemaLocalId, Ty,
 };
 
 use crate::builder::{ParLetPropagateErr, ParLetSpec};
@@ -329,11 +328,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         if let Some(aliases) = &cap.transfer_aliases {
                             retired.extend(aliases);
                         }
-                        add(
-                            cap.local,
-                            cap.mode == CaptureMode::ConsumingSend
-                                || cap.transfer_aliases.is_some(),
-                        );
+                        add(cap.local, cap.is_taken());
                     }
                     return false;
                 }

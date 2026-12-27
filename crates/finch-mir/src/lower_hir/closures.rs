@@ -1,7 +1,7 @@
 //! Closure & bound-method lowering (`HirExprKind::Closure`, `HirExprKind::FuncRef`).
 //!
-//! Handles all four [`CaptureMode`] strategies (`ByValueSnapshot`, `SharedMutableBox`,
-//! `LazyParLetJoin`, `ConsumingSend`), forces pending `par let` joins before closure
+//! Handles the three [`CaptureMode`] strategies (`ByValueSnapshot`, `SharedMutableBox`,
+//! `ConsumingSend`), forces pending `par let` joins before closure
 //! escape/handoff, and synthesizes `{ fn_ptr, env_ptr }` closure objects. The
 //! environment is a `ClassKind::ClosureEnv` class and the first parameter of
 //! the entry. The back end allocates and reads it by that one class.
@@ -65,11 +65,8 @@ impl<'h> Written<'h> {
 
 /// Whether [`FnLowerer::lower_called_closure`] can lower this expression.
 pub(super) fn needs_no_object(expr: &HirExpr) -> bool {
-    Written::new(expr).is_some_and(|closure| !closure.captures.iter().any(is_consumed))
-}
-
-fn is_consumed(capture: &HirClosureCapture) -> bool {
-    capture.mode == CaptureMode::ConsumingSend || capture.transfer_aliases.is_some()
+    Written::new(expr)
+        .is_some_and(|closure| !closure.captures.iter().any(HirClosureCapture::is_taken))
 }
 
 /// The function of a closure, and the values of its captures.
@@ -170,7 +167,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             if let Some(aliases) = &cap.transfer_aliases {
                 retired.extend(aliases.iter().copied());
             }
-            let consuming = is_consumed(cap);
+            let consuming = cap.is_taken();
             let (operand, boxed) = if cap.transfer_aliases.is_some()
                 && let Some(LocalBinding::MutableBox { box_local, .. }) =
                     self.locals.get(&cap.local)

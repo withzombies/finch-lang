@@ -849,7 +849,9 @@ pub struct HirLocal {
     pub is_sending: bool,
     pub is_par_let: bool,
     pub par_let_propagates: bool,
-    /// True if an escaping same-task closure mutably captures this `var` slot.
+    /// True if an escaping same-task closure shares the cell of this `var`.
+    /// MIR lowering also sets it, in its own copy for each frame, where a
+    /// closure that does not escape shares the cell.
     pub needs_mutable_box: bool,
     /// An exclusive transfer may retire this local's mutable capture cell.
     /// The listed assignments start a fresh lifetime if the cell is boxed.
@@ -1130,8 +1132,6 @@ pub enum CaptureMode {
     ByValueSnapshot,
     /// Shared task-local heap box for a mutable `var` captured by a same-task closure.
     SharedMutableBox,
-    /// Lazy first-read join slot for a `par let` binding (resolved before escape/cross-task handoff).
-    LazyParLetJoin { par_local: LocalId },
     /// Exclusive `sending` transfer consumed by a single-invocation closure.
     ConsumingSend,
 }
@@ -1149,6 +1149,18 @@ pub struct HirClosureCapture {
     /// other listed bindings after installing their captured values.
     pub transfer_aliases: Option<Vec<LocalId>>,
     pub span: Span,
+}
+
+impl HirClosureCapture {
+    /// Whether creating the closure ends the owner's use of the variable.
+    pub fn is_taken(&self) -> bool {
+        self.mode == CaptureMode::ConsumingSend || self.transfer_aliases.is_some()
+    }
+
+    /// Whether the closure and the owner go on using one cell.
+    pub fn shares_cell(&self) -> bool {
+        self.mode == CaptureMode::SharedMutableBox && self.transfer_aliases.is_none()
+    }
 }
 
 /// Source-level policy for a numeric conversion. Argument labels disappear

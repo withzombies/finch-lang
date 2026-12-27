@@ -25,21 +25,43 @@ enum Target {
     Literal(ClosureId),
 }
 
+/// Visit the types that built-in containers in `ty` hold, or `ty` itself.
+fn for_each_leaf<'a>(ty: &'a Ty, visit: &mut impl FnMut(&'a Ty)) {
+    match ty {
+        Ty::Array(item) | Ty::Set(item) | Ty::Optional(item) => for_each_leaf(item, visit),
+        Ty::Dict(a, b) | Ty::Result { ok: a, err: b } => {
+            for_each_leaf(a, visit);
+            for_each_leaf(b, visit);
+        }
+        leaf => visit(leaf),
+    }
+}
+
+fn is_open_leaf(ty: &Ty) -> bool {
+    matches!(ty, Ty::Param { .. } | Ty::AssocProj { .. } | Ty::SelfTy)
+}
+
+/// The open types which [`needs_contract`] defers to a caller.
+pub(super) fn open_types(ty: &Ty) -> Vec<&Ty> {
+    let mut open = Vec::new();
+    for_each_leaf(ty, &mut |leaf| {
+        if is_open_leaf(leaf) {
+            open.push(leaf);
+        }
+    });
+    open
+}
+
 /// A generic relay must export the obligation before knowing whether T
 /// stands for a callback. Enforce it once a concrete argument supplies the
 /// type. Plain data passed to a higher-order function stays task local.
 pub(super) fn needs_contract(ty: &Ty, generic: bool) -> bool {
-    match ty {
-        Ty::Fn { .. } | Ty::Struct { .. } => true,
-        Ty::Array(item) | Ty::Set(item) | Ty::Optional(item) => needs_contract(item, generic),
-        Ty::Dict(key, value)
-        | Ty::Result {
-            ok: key,
-            err: value,
-        } => needs_contract(key, generic) || needs_contract(value, generic),
-        Ty::Param { .. } | Ty::AssocProj { .. } | Ty::SelfTy => generic,
-        _ => false,
-    }
+    let mut needed = false;
+    for_each_leaf(ty, &mut |leaf| {
+        needed |=
+            matches!(leaf, Ty::Fn { .. } | Ty::Struct { .. }) || (generic && is_open_leaf(leaf));
+    });
+    needed
 }
 
 /// Use the same Iterable.Iter.Item projection as a for loop. A task-local

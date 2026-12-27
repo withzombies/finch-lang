@@ -9,8 +9,8 @@
 use std::collections::HashSet;
 
 use super::{
-    calls::{CallTargets, has_elements, is_item_of, needs_contract},
-    trait_methods::{open_types, promise},
+    calls::{CallTargets, has_elements, is_item_of, needs_contract, open_types},
+    trait_methods::promise,
 };
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
@@ -33,9 +33,7 @@ pub(super) struct Receives<'a> {
 
 /// A type whose closures only the caller of a generic function can see.
 pub(super) fn is_open(ty: &Ty) -> bool {
-    let mut open = Vec::new();
-    open_types(ty, &mut open);
-    !open.is_empty()
+    !open_types(ty).is_empty()
 }
 
 /// Whether checking an argument of type `source` also checks a `part` taken
@@ -53,8 +51,7 @@ pub(super) fn shows(ctx: &SemaContext, source: &Ty, part: &Ty) -> bool {
                 _ => false,
             }
     }
-    let mut open = Vec::new();
-    open_types(part, &mut open);
+    let open = open_types(part);
     open.is_empty() || open.into_iter().any(|part| carries(ctx, source, part))
 }
 

@@ -857,9 +857,7 @@ impl<'a> FnChecker<'a> {
                     existing.is_mutated |= is_mutated;
                     existing.is_consumed |= is_consumed;
                 } else {
-                    let mode = if local_info.is_par_let {
-                        CaptureMode::LazyParLetJoin { par_local: loc }
-                    } else if is_mutated {
+                    let mode = if is_mutated {
                         CaptureMode::SharedMutableBox
                     } else {
                         CaptureMode::ByValueSnapshot

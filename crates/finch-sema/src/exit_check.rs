@@ -921,16 +921,12 @@ impl ExitSites<'_> {
         let CallTarget::Direct { def_id, .. } = target else {
             return;
         };
-        if self.direct {
-            if let Some(slot) = WellKnown::from_def_id(*def_id).and_then(WellKnown::exit_slot) {
-                if let Some(callback) = args.get(slot) {
-                    self.check_callback(callback);
-                }
-            } else if let Some(summaries) = self.ctx.callback_summaries.get(def_id) {
-                for (param, arg) in summaries.iter().zip(args) {
-                    if param.forwards_scoped_exit_arg {
-                        self.check_callback(arg);
-                    }
+        if self.direct
+            && let Some(summaries) = self.ctx.callback_summaries.get(def_id)
+        {
+            for (param, arg) in summaries.iter().zip(args) {
+                if param.forwards_scoped_exit_arg {
+                    self.check_callback(arg);
                 }
             }
         }

@@ -7,8 +7,8 @@ use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::visit::visit_block;
 use finch_sema::{
-    CaptureMode, DefId, FuncKind, HirBlock, HirExpr, HirExprKind, HirLocal, HirParam,
-    LocalId as SemaLocalId, Ty, TypeParamId, WellKnown,
+    DefId, FuncKind, HirBlock, HirExpr, HirExprKind, HirLocal, HirParam, LocalId as SemaLocalId,
+    Ty, TypeParamId, WellKnown,
 };
 
 use crate::builder::{MirBuilder, ParLetSlot};
@@ -1368,8 +1368,7 @@ pub(crate) fn mark_shared_mutable_captures_in_block(
     visit_block(block, &mut |expr: &HirExpr| {
         if let HirExprKind::Closure { captures, .. } = &expr.kind {
             for cap in captures {
-                if cap.mode == CaptureMode::SharedMutableBox
-                    && cap.transfer_aliases.is_none()
+                if cap.shares_cell()
                     && let Some(hl) = meta.get_mut(&cap.local)
                 {
                     hl.needs_mutable_box = true;

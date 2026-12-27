@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
-use crate::hir::{CaptureMode, HirExpr, HirExprKind, HirFunction, HirLocal, HirModule};
+use crate::hir::{HirExpr, HirExprKind, HirFunction, HirLocal, HirModule};
 use crate::ids::{LocalId, ModuleId};
 use crate::visit::{mutable, visit_block};
 
@@ -79,8 +79,7 @@ pub(crate) fn check(modules: &BTreeMap<ModuleId, HirModule>, bag: &mut Diagnosti
         visit_block(body, &mut |expr: &HirExpr| {
             if let HirExprKind::Closure { captures, .. } = &expr.kind {
                 for capture in captures {
-                    if capture.mode == CaptureMode::SharedMutableBox
-                        && capture.transfer_aliases.is_none()
+                    if capture.shares_cell()
                         && let Some((local, store)) = unclear.remove(&capture.local)
                     {
                         report(local, store, capture.span, bag);

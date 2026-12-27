@@ -306,17 +306,15 @@ fn check_fn_closures(
         if loc.ty.is_scope() {
             scope_locals.insert(loc.id);
         }
-        if loc.is_param {
-            if is_ty_send(ctx, &loc.ty, &where_env) {
-                value_share
-                    .entry(loc.id)
-                    .or_insert(ValueShareProof::ProvenShareable);
-            } else if matches!(loc.ty, Ty::Fn { .. } | Ty::Struct { .. }) {
-                // Parameter whose caller is checked via `required_sharing` summary!
-                value_share
-                    .entry(loc.id)
-                    .or_insert(ValueShareProof::ProvenShareable);
-            }
+        // The `required_sharing` summary checks the callers that pass a function
+        // or a struct.
+        if loc.is_param
+            && (matches!(loc.ty, Ty::Fn { .. } | Ty::Struct { .. })
+                || is_ty_send(ctx, &loc.ty, &where_env))
+        {
+            value_share
+                .entry(loc.id)
+                .or_insert(ValueShareProof::ProvenShareable);
         }
     }
 
@@ -813,13 +811,9 @@ impl<'a> ClosureEnforcer<'a> {
                     }
 
                     // 1. Pending `par let` capture: force join before scope escape or cross-task handoff!
-                    if self.par_let_locals.contains(&cap.local) {
-                        cap.mode = CaptureMode::LazyParLetJoin {
-                            par_local: cap.local,
-                        };
-                        if ctx_escapes || ctx_crosses_task {
-                            forced_par_joins.push(cap.local);
-                        }
+                    if self.par_let_locals.contains(&cap.local) && (ctx_escapes || ctx_crosses_task)
+                    {
+                        forced_par_joins.push(cap.local);
                     }
 
                     // Report the scope rule once, before generic Send checks.

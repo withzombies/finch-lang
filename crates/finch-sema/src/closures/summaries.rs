@@ -16,7 +16,7 @@ use crate::hir::{
     ShareRequirement,
     assigned_local,
 };
-use crate::ids::{ClosureId, DefId, WellKnown};
+use crate::ids::{ClosureId, DefId};
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 use crate::visit::{Visitor, visit_block};
@@ -603,11 +603,6 @@ impl<'a> Summary<'a> {
                     .map(|d| self.ctx.def_name(d))
                     .unwrap_or_else(|| "<call>".to_string());
 
-                // Check if this is `scoped(_:onExit:)` / `scoped(acquire:_:onExit:)` called directly.
-                let is_direct_scoped = callee_def.is_some_and(|d| {
-                    d == WellKnown::Scoped.def_id() || d == WellKnown::ScopedAcquire.def_id()
-                });
-
                 let constructs = target.is_aggregate_constructor();
                 // The callee can hand an argument that it does not share
                 // itself to a callback in the same call.
@@ -673,8 +668,7 @@ impl<'a> Summary<'a> {
                                 self.computed[p_idx].feeds_result_back = true;
                             }
                             self.require(origin, &a.ty, s.required_sharing);
-                            if (s.forwards_scoped_exit_arg
-                                || (is_direct_scoped && ai + 1 == args.len()))
+                            if s.forwards_scoped_exit_arg
                                 && self
                                     .params
                                     .get(p_idx)
