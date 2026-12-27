@@ -9,7 +9,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
-use cranelift_codegen::isa::{self, CallConv, TargetIsa};
+use cranelift_codegen::isa::{self, CallConv, OwnedTargetIsa, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_module::default_libcall_names;
 use cranelift_object::{ObjectBuilder, ObjectModule};
@@ -135,7 +135,14 @@ pub fn build_object_module(
     opt_level: OptLevel,
     keeps_frames: bool,
 ) -> Result<ObjectModule, CodegenError> {
-    let isa = build_isa(target, opt_level, keeps_frames)?;
+    object_module(module_name, build_isa(target, opt_level, keeps_frames)?)
+}
+
+/// An empty object file for `isa`.
+pub(crate) fn object_module(
+    module_name: &str,
+    isa: OwnedTargetIsa,
+) -> Result<ObjectModule, CodegenError> {
     let builder = ObjectBuilder::new(isa, module_name, default_libcall_names())
         .map_err(|e| CodegenError::Module(e.to_string()))?;
     Ok(ObjectModule::new(builder))

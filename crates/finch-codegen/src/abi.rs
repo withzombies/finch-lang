@@ -5,7 +5,6 @@ use core::ops::Range;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
 use cranelift_codegen::isa::CallConv;
 use cranelift_module::{FuncId as ClifFuncId, Linkage, Module};
-use cranelift_object::ObjectModule;
 use finch_abi::builtins::Scalar;
 use finch_abi::{
     OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_SCOPE_ID_OFFSET,
@@ -16,6 +15,7 @@ use finch_mir::{MirFunction, MirModule, MirType};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{LayoutCache, PTR_CLIF_TYPE, StorageRepr, align_up};
+use crate::lower::code_module::CodeModule;
 use crate::lower::emit::{ClifOutput, build, build_local, call, load, signature, store_const};
 use crate::lower::func::FuncLowering;
 
@@ -282,7 +282,7 @@ pub(crate) struct RuntimeStart {
 /// The runtime function starts the scheduler. Without it, `main` calls the
 /// trampoline itself.
 pub(crate) fn emit_entry(
-    object_module: &mut ObjectModule,
+    object_module: &mut CodeModule<'_>,
     target: SupportedTarget,
     entry_func_id: ClifFuncId,
     entry_abi: &FuncAbi,

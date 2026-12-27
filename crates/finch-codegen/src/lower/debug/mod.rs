@@ -46,8 +46,8 @@ impl Locations {
     }
 }
 
-struct Function {
-    id: FuncId,
+/// What the debugger can know about a compiled function.
+pub(super) struct Function {
     symbol: String,
     decl: LineCol,
     size: u64,
@@ -57,7 +57,48 @@ struct Function {
 
 pub(super) struct DebugInfo<'a> {
     sources: &'a SourceMap,
-    files: BTreeMap<FileId, Vec<Function>>,
+    files: BTreeMap<FileId, Vec<(FuncId, Function)>>,
+}
+
+/// Look up the source of each instruction of a compiled function.
+pub(super) fn describe(
+    sources: &SourceMap,
+    function: &MirFunction,
+    ctx: &Context,
+    locations: &Locations,
+    isa: &dyn cranelift_codegen::isa::TargetIsa,
+) -> Option<(FileId, Function)> {
+    let code = ctx.compiled_code()?;
+    let (source, decl) = sources.lookup_span_start(function.span)?;
+    if !source.name().ends_with(".finch") || source.name().contains('\0') {
+        return None;
+    }
+    let file = function.span.file;
+    let mut rows = Vec::new();
+    for region in code.buffer.get_srclocs_sorted() {
+        let Some(span) = locations.get(region.loc) else {
+            continue;
+        };
+        if span.file != file || region.start == region.end {
+            continue;
+        }
+        let pos = source.line_col(span.start);
+        if rows.last().is_none_or(|&(_, line)| line != pos) {
+            rows.push((u64::from(region.start), pos));
+        }
+    }
+    let size = u64::from(code.buffer.total_size());
+    if size == 0 {
+        return None;
+    }
+    let function = Function {
+        symbol: function.symbol.clone(),
+        decl,
+        size,
+        rows,
+        locals: variables::collect(function, &code.value_labels_ranges, isa),
+    };
+    Some((file, function))
 }
 
 impl<'a> DebugInfo<'a> {
@@ -68,50 +109,8 @@ impl<'a> DebugInfo<'a> {
         }
     }
 
-    pub(super) fn record(
-        &mut self,
-        function: &MirFunction,
-        id: FuncId,
-        ctx: &Context,
-        locations: &Locations,
-        isa: &dyn cranelift_codegen::isa::TargetIsa,
-    ) {
-        let Some(code) = ctx.compiled_code() else {
-            return;
-        };
-        let Some((source, decl)) = self.sources.lookup_span_start(function.span) else {
-            return;
-        };
-        if !source.name().ends_with(".finch") || source.name().contains('\0') {
-            return;
-        }
-        let mut rows = Vec::new();
-        for region in code.buffer.get_srclocs_sorted() {
-            let Some(span) = locations.get(region.loc) else {
-                continue;
-            };
-            if span.file != function.span.file || region.start == region.end {
-                continue;
-            }
-            let pos = source.line_col(span.start);
-            if rows.last().is_none_or(|&(_, line)| line != pos) {
-                rows.push((u64::from(region.start), pos));
-            }
-        }
-        let size = u64::from(code.buffer.total_size());
-        if size > 0 {
-            self.files
-                .entry(function.span.file)
-                .or_default()
-                .push(Function {
-                    id,
-                    symbol: function.symbol.clone(),
-                    decl,
-                    size,
-                    rows,
-                    locals: variables::collect(function, &code.value_labels_ranges, isa),
-                });
-        }
+    pub(super) fn add(&mut self, file: FileId, id: FuncId, function: Function) {
+        self.files.entry(file).or_default().push((id, function));
     }
 
     pub(super) fn emit(self, product: &mut ObjectProduct) -> Result<(), CodegenError> {
@@ -138,12 +137,12 @@ impl<'a> DebugInfo<'a> {
                 None,
             );
             let mut ranges = Vec::new();
-            for function in functions {
+            for (id, function) in functions {
                 let address = Address::Symbol {
                     symbol: symbols.len(),
                     addend: 0,
                 };
-                symbols.push(product.function_symbol(function.id));
+                symbols.push(product.function_symbol(id));
                 ranges.push(Range::StartLength {
                     begin: address,
                     length: function.size,

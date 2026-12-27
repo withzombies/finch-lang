@@ -136,7 +136,11 @@ impl LoweredProgram {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver::check_loaded_project;
+    use crate::project::load_project_for;
     use finch_codegen::compile_module;
+    use finch_sema::ImportGraph;
+    use std::num::NonZeroUsize;
 
     #[test]
     fn verified_and_raw_emission_agree_until_a_caller_changes_mir()
@@ -156,6 +160,35 @@ mod tests {
             compile_module(&edited, &options),
             Err(CodegenError::MirVerification(_))
         ));
+        Ok(())
+    }
+
+    /// The tests of the library use most of what the compiler can generate.
+    #[test]
+    fn the_object_does_not_depend_on_the_number_of_threads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib");
+        let graph = ImportGraph::Tests;
+        for module in ["tasks", "uri"] {
+            for release in [false, true] {
+                let project = load_project_for(Some(&library.join(module)), None, graph)?;
+                let checked = check_loaded_project(&project, false, graph)?;
+                let program = Product::Tests
+                    .lower(checked.sema, project.target, release)
+                    .map_err(|error| format!("{:?}", error.diagnostics))?;
+                let object = |threads| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+                    let options = program.options.clone();
+                    let options = options.with_source_map(program.source_map.clone());
+                    let options = options.with_threads(NonZeroUsize::new(threads).ok_or("none")?);
+                    Ok(compile_verified(&program.mir, &options)?.object_bytes)
+                };
+                let one = object(1)?;
+                for threads in [2, 16] {
+                    let same = object(threads)? == one;
+                    assert!(same, "{module}, release: {release}, {threads} threads");
+                }
+            }
+        }
         Ok(())
     }
 }

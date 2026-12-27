@@ -12,7 +12,6 @@ use cranelift_codegen::ir::Type;
 use cranelift_codegen::ir::types::{I8, I64};
 use cranelift_codegen::isa::CallConv;
 use cranelift_module::{DataId, FuncId as ClifFuncId, Linkage, Module};
-use cranelift_object::ObjectModule;
 use finch_abi::collections::{DictOps, ElemOps, SetOps};
 use finch_abi::{CACHE_LINE_BYTES, SupportedTarget, TypeDesc, TypeFlags, WitnessTable};
 use finch_mir::{
@@ -27,7 +26,8 @@ use crate::abi::{FuncAbi, FuncAbiMode, known_runtime_signature};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{ClassLayout, FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE};
-use crate::lower::emit::{CallSites, ClifOutput, constant, signature};
+use crate::lower::code_module::CodeModule;
+use crate::lower::emit::{ClifOutput, constant, signature};
 
 // Compile-time assertions locking our byte-serialization offsets to `finch_abi`.
 const _: () = {
@@ -56,7 +56,7 @@ pub const WITNESS_METHOD_COUNT_OFFSET: i32 = offset_of!(WitnessTable, method_cou
 /// Byte offset of `WitnessTable::methods` (pointer to static method array).
 pub const WITNESS_METHODS_OFFSET: i32 = offset_of!(WitnessTable, methods) as i32;
 
-/// Static runtime descriptor table emitted into an [`ObjectModule`].
+/// Static runtime descriptor table emitted into a [`CodeModule`].
 #[derive(Debug, Default)]
 pub struct DescriptorTable {
     /// `TypeDesc` data symbol for each `ClassId`.
@@ -76,23 +76,20 @@ pub struct DescriptorTable {
     pub dict_ops: HashMap<(MirType, MirType), DataId>,
     /// Static `SetOps` data symbol keyed by element `key_ty`.
     pub set_ops: HashMap<MirType, DataId>,
-    /// The calls in functions between a Finch caller and a Finch method.
-    pub(crate) passed: Vec<CallSites>,
 }
 
 /// The types that a closure captures, and whether a task captures the closure.
 type EnvShape = (Vec<MirType>, bool);
 
 /// Everything that the descriptors of a module are made from.
-struct Emitter<'a, 'o> {
-    module: &'a mut ObjectModule,
+struct Emitter<'a, 'm, 'o> {
+    module: &'a mut CodeModule<'m>,
     mir: &'a MirModule,
     layouts: &'a mut LayoutCache,
     func_ids: &'a HashMap<FuncId, ClifFuncId>,
     func_abis: &'a HashMap<FuncId, FuncAbi>,
     conv: CallConv,
     captured: TaskCaptures,
-    passed: Vec<CallSites>,
     output: &'a mut ClifOutput<'o>,
 }
 
@@ -109,7 +106,7 @@ fn invalid(message: String) -> CodegenError {
 
 impl DescriptorTable {
     pub(crate) fn emit(
-        object_module: &mut ObjectModule,
+        object_module: &mut CodeModule<'_>,
         mir_module: &MirModule,
         layouts: &mut LayoutCache,
         func_ids: &HashMap<FuncId, ClifFuncId>,
@@ -126,7 +123,6 @@ impl DescriptorTable {
             func_abis,
             conv: default_call_conv(target),
             captured: TaskCaptures::of(mir_module),
-            passed: Vec::new(),
             output,
         };
         for class in &mir_module.classes {
@@ -174,7 +170,6 @@ impl DescriptorTable {
             table.set_ops.insert(key, id);
         }
         table.captured = emitter.captured;
-        table.passed = emitter.passed;
         Ok(table)
     }
 
@@ -193,7 +188,7 @@ fn own_lines(mut layout: ClassLayout) -> ClassLayout {
     layout
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_, '_, '_> {
     /// Imports a runtime function. Cranelift returns the same ID each time.
     fn runtime(&mut self, name: &str) -> Result<ClifFuncId, CodegenError> {
         let sig = known_runtime_signature(name, self.conv)

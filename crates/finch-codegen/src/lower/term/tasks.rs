@@ -408,7 +408,7 @@ fn call_claimed_child(
 /// Both worker entry and inline calls must set the status before handing
 /// the outcome to its destructor, even when no success value was written.
 fn call_par_thunk(
-    module: &mut cranelift_object::ObjectModule,
+    module: &mut crate::lower::code_module::CodeModule<'_>,
     fb: &mut FunctionBuilder<'_>,
     thunk: ClifFuncId,
     mode: FuncAbiMode,

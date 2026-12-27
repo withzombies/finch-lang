@@ -20,9 +20,9 @@ use crate::error::CodegenError;
 use crate::layout::{
     FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout, align_up,
 };
-use crate::lower::emit::{
-    ClifOutput, data_addr, define_body, field_addr, load, load_ptr, store, store_const,
-};
+use crate::lower::emit::{ClifOutput, data_addr, field_addr, load, load_ptr, store, store_const};
+use crate::lower::report::{Report, Written};
+use crate::lower::stack::Body;
 use crate::lower::{ModuleCodegen, ModuleSlot, rvalue, stmt, term};
 
 /// Storage backing one MIR local slot (`_N`) inside a Cranelift function.
@@ -152,17 +152,6 @@ pub struct FuncLowering<'a, 'b, 'c> {
     pub scratch: ScratchSlots,
 }
 
-/// Lowers, verifies, and defines a single [`MirFunction`] in `cg.object_module`.
-/// Returns the verified CLIF IR text of the function.
-pub fn lower_function(
-    cg: &mut ModuleCodegen<'_>,
-    mir_fn: &MirFunction,
-) -> Result<String, CodegenError> {
-    let mut text = String::new();
-    emit_function(cg, mir_fn, &mut ClifOutput::Body(&mut text))?;
-    Ok(text)
-}
-
 /// Does the block end with the check of a loop?
 fn polls(block: &finch_mir::BasicBlock) -> bool {
     matches!(
@@ -174,9 +163,10 @@ fn polls(block: &finch_mir::BasicBlock) -> bool {
     )
 }
 
-pub(super) fn emit_function(
-    cg: &mut ModuleCodegen<'_>,
-    mir_fn: &MirFunction,
+/// Lowers a single [`MirFunction`] and hands it on to be verified and compiled.
+pub(super) fn emit_function<'a>(
+    cg: &mut ModuleCodegen<'a>,
+    mir_fn: &'a MirFunction,
     output: &mut ClifOutput<'_>,
 ) -> Result<(), CodegenError> {
     let mut abi = cg.func_abis[&mir_fn.id].clone();
@@ -191,7 +181,7 @@ pub(super) fn emit_function(
     let mut ctx = cg.object_module.make_context();
     ctx.func.signature = abi.signature.clone();
     let mut locations = super::debug::Locations::default();
-    if cg.debug.is_some() {
+    if cg.has_debug_info {
         ctx.func.collect_debug_info();
     }
 
@@ -361,69 +351,25 @@ pub(super) fn emit_function(
         fb.finalize(target_cfg);
     }
 
-    if let Some(stop) = mir_fn.stop {
-        let stop = cg.func_ids[&stop];
-        cg.frame_costs.set_stop(clif_id, stop);
-    }
-    let body = define_body(
-        &mut cg.object_module,
-        clif_id,
-        &mir_fn.symbol,
-        &mut ctx,
-        output,
-        &mut cg.frame_costs,
-    )?;
-    if let Some(debug) = &mut cg.debug {
-        debug.record(mir_fn, body, &ctx, &locations, cg.object_module.isa());
-    }
-    if let Some(sources) = cg.source_map {
-        let is_named = |function: &finch_mir::MirFunction| {
-            sources.get(function.span.file).is_some_and(|source| {
-                let files = finch_abi::traps::NAMES_PROGRAM;
-                files.iter().any(|file| source.name().starts_with(file))
-            })
-        };
-        let calls_named = mir_fn.blocks.iter().any(|block| {
-            let Some(finch_mir::TerminatorKind::Call {
-                callee: finch_mir::MirCallee::Direct(callee),
-                ..
-            }) = block.terminator.as_ref().map(|end| &end.kind)
-            else {
-                return false;
-            };
-            cg.mir.functions.get(callee.index()).is_some_and(is_named)
-        });
-        let declared = &cg.mir.declared;
-        let named = super::traps::NamedCalls {
-            checked: &cg.checked_trap_funcs,
-            all: calls_named || is_named(mir_fn) || !declared.is_empty(),
-            name: declared.around(mir_fn.span).unwrap_or_default(),
-        };
-        cg.traps
-            .record(sources, mir_fn, body, &ctx, &locations, &named);
-        if body != clif_id
-            && let Some(calls) = cg.frame_costs.entry_calls(clif_id)
-        {
-            // A walk from the library to the program also passes these entries.
-            let new_stack = calls.new_stack;
-            let calls = if named.all {
-                &calls.all
-            } else {
-                calls.growth.as_slice()
-            };
-            cg.traps.record_entry(sources, mir_fn, clif_id, calls);
-            if named.all
-                && let Some((function, call)) = new_stack
-            {
-                cg.traps.record_passage(&super::emit::CallSites {
-                    function,
-                    returns: vec![call],
-                    on_new_stack: true,
-                });
-            }
-        }
-    }
-    Ok(())
+    let stop = mir_fn
+        .stop
+        .map(|stop| cg.object_module.stop(cg.func_ids[&stop]));
+    output.keep(&mir_fn.symbol, &ctx);
+    cg.object_module.define(Body {
+        id: clif_id,
+        symbol: mir_fn.symbol.clone(),
+        ctx,
+        stop,
+        measured: true,
+        report: Report::Finch(Box::new(Written {
+            mir: cg.mir,
+            function: mir_fn,
+            sources: cg.source_map,
+            locations,
+            has_debug_info: cg.has_debug_info,
+            checked: cg.checked_trap_funcs.clone(),
+        })),
+    })
 }
 
 impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {

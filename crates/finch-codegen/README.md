@@ -16,6 +16,15 @@ The remaining entries check for space before the body allocates its
 frame. On a new [segment](../finch-rt/src/sched/segments.rs), an adapter
 reads arguments from the caller and writes back the result.
 
+One thread lowers the functions while [others](src/lower/workers.rs)
+verify and compile them. The results go to the [object file](src/lower/code_module.rs)
+in the order of the functions. Its bytes are the same with any number of
+threads. Builds at the same time in one process share the cores.
+`CodegenOptions::with_threads` sets a fixed number instead.
+
+Every build verifies the IR of each function once. A debug build of the
+compiler also runs Cranelift's verifier after each of its passes.
+
 ```sh
 finchc dump-mir examples/hello_42.finch
 finchc dump-clif examples/hello_42.finch

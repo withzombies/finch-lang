@@ -1,7 +1,12 @@
 //! Compile real frames so changes in Cranelift's call-site or relocation
 //! format cannot silently turn an unknown call into an unchecked leaf.
 use super::*;
-use crate::{OptLevel, SupportedTarget, build_object_module};
+use crate::layout::PTR_CLIF_TYPE as PTR;
+use crate::lower::code_module::CodeModule;
+use crate::{OptLevel, SupportedTarget};
+use cranelift_codegen::ir::{AbiParam, InstBuilder, StackSlotData, StackSlotKind};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{Linkage, Module};
 
 fn targets() -> Vec<SupportedTarget> {
     #[cfg(feature = "cross-compile")]
@@ -10,19 +15,25 @@ fn targets() -> Vec<SupportedTarget> {
     vec![crate::host_target().unwrap()]
 }
 
-fn declare(module: &mut ObjectModule, name: &str) -> FuncId {
+fn declare(module: &mut CodeModule<'_>, name: &str) -> FuncId {
     module
         .declare_function(name, Linkage::Local, &module.make_signature())
         .unwrap()
 }
 
 fn define_calls(
-    module: &mut ObjectModule,
-    costs: &mut FrameCosts,
+    module: &mut CodeModule<'_>,
     id: FuncId,
     slot_bytes: u32,
     callees: &[FuncId],
-) -> (FuncId, usize) {
+) -> (bool, usize) {
+    let ctx = calls(module, slot_bytes, callees);
+    let (entry, frame) = compile(module, id, ctx, None);
+    (entry.is_some(), frame)
+}
+
+/// A function that uses `slot_bytes` of its frame and calls each callee.
+fn calls(module: &mut CodeModule<'_>, slot_bytes: u32, callees: &[FuncId]) -> Context {
     let mut ctx = module.make_context();
     let mut builder = FunctionBuilderContext::new();
     let mut fb = FunctionBuilder::new(&mut ctx.func, &mut builder);
@@ -44,36 +55,55 @@ fn define_calls(
     fb.ins().return_(&[]);
     fb.seal_all_blocks();
     fb.finalize(module.target_config());
-    let body = define(module, id, &mut ctx, costs).unwrap();
-    (body, frame_size(&ctx).unwrap())
+    ctx
+}
+
+/// The checked entry of a function, if it needs one, and the size of its frame.
+fn compile(
+    module: &mut CodeModule<'_>,
+    id: FuncId,
+    ctx: Context,
+    stop: Option<Stop>,
+) -> (Option<EntryCalls>, usize) {
+    let mut job = module.job(Body {
+        id,
+        symbol: id.to_string(),
+        ctx,
+        stop,
+        measured: true,
+        report: Report::None,
+    });
+    let isa = Arc::clone(&job.isa);
+    let (compiled, entry) = job.compile(&*isa).unwrap();
+    assert_eq!(compiled.checked.is_some(), entry.is_some());
+    (entry, frame_size(&job.body.ctx).unwrap())
 }
 
 #[test]
 fn bounded_call_trees_use_the_deepest_path_and_count_the_callers_own_frame() {
     for target in targets() {
         for level in [OptLevel::None, OptLevel::Speed] {
-            let m = &mut build_object_module("bounded", target, level, false).unwrap();
-            let costs = &mut FrameCosts::default();
+            let m = &mut CodeModule::on_one_thread(target, level);
             let small = declare(m, "small");
             let large = declare(m, "large");
             let both = declare(m, "both");
             let parent = declare(m, "parent");
             let guarded = declare(m, "guarded");
-            let (body, small_size) = define_calls(m, costs, small, 1024, &[]);
-            assert_eq!(body, small);
-            assert_eq!(costs.bounds[&small], small_size);
-            let (body, large_size) = define_calls(m, costs, large, 4096, &[]);
-            assert_eq!(body, large);
+            let (checked, small_size) = define_calls(m, small, 1024, &[]);
+            assert!(!checked);
+            assert_eq!(m.bound(small), Some(small_size));
+            let (checked, large_size) = define_calls(m, large, 4096, &[]);
+            assert!(!checked);
             assert!(large_size >= 4096);
-            let (body, both_size) = define_calls(m, costs, both, 0, &[large, small, large]);
-            assert_eq!(body, both, "{target:?} {level:?}");
-            assert_eq!(costs.bounds[&both], both_size + large_size);
-            let (body, parent_size) = define_calls(m, costs, parent, 128, &[both]);
-            assert_eq!(body, parent);
-            assert_eq!(costs.bounds[&parent], parent_size + both_size + large_size);
-            let (body, _) = define_calls(m, costs, guarded, 4096, &[parent]);
-            assert_ne!(body, guarded);
-            assert!(!costs.bounds.contains_key(&guarded));
+            let (checked, both_size) = define_calls(m, both, 0, &[large, small, large]);
+            assert!(!checked, "{target:?} {level:?}");
+            assert_eq!(m.bound(both), Some(both_size + large_size));
+            let (checked, parent_size) = define_calls(m, parent, 128, &[both]);
+            assert!(!checked);
+            assert_eq!(m.bound(parent), Some(parent_size + both_size + large_size));
+            let (checked, _) = define_calls(m, guarded, 4096, &[parent]);
+            assert!(checked);
+            assert_eq!(m.bound(guarded), None);
         }
     }
 }
@@ -82,17 +112,16 @@ fn bounded_call_trees_use_the_deepest_path_and_count_the_callers_own_frame() {
 fn recursive_unknown_indirect_and_oversized_calls_keep_a_checked_entry() {
     for target in targets() {
         for level in [OptLevel::None, OptLevel::Speed] {
-            let m = &mut build_object_module("checked", target, level, false).unwrap();
-            let costs = &mut FrameCosts::default();
+            let m = &mut CodeModule::on_one_thread(target, level);
             let this = declare(m, "recursive");
             let first = declare(m, "first");
             let later = declare(m, "later");
             let large = declare(m, "large");
-            assert_ne!(define_calls(m, costs, this, 0, &[this]).0, this);
-            assert_ne!(define_calls(m, costs, first, 0, &[later]).0, first);
-            assert_ne!(define_calls(m, costs, later, 0, &[first]).0, later);
+            assert!(define_calls(m, this, 0, &[this]).0);
+            assert!(define_calls(m, first, 0, &[later]).0);
+            assert!(define_calls(m, later, 0, &[first]).0);
             let bytes = STACK_ENTRY_RESERVE as u32;
-            assert_ne!(define_calls(m, costs, large, bytes, &[]).0, large);
+            assert!(define_calls(m, large, bytes, &[]).0);
 
             let mut ctx = m.make_context();
             ctx.func.signature.params.push(AbiParam::new(PTR));
@@ -110,8 +139,10 @@ fn recursive_unknown_indirect_and_oversized_calls_keep_a_checked_entry() {
             fb.ins().return_(&[]);
             fb.seal_all_blocks();
             fb.finalize(m.target_config());
-            assert_ne!(define(m, id, &mut ctx, costs).unwrap(), id);
-            assert!(costs.bounds.is_empty());
+            assert!(compile(m, id, ctx, None).0.is_some());
+            for id in [this, first, later, large, id] {
+                assert_eq!(m.bound(id), None);
+            }
         }
     }
 }
@@ -122,9 +153,8 @@ fn recursive_unknown_indirect_and_oversized_calls_keep_a_checked_entry() {
 fn only_runtime_routines_without_callbacks_are_called_without_a_check() {
     for target in targets() {
         for level in [OptLevel::None, OptLevel::Speed] {
-            let m = &mut build_object_module("leaves", target, level, false).unwrap();
-            let costs = &mut FrameCosts::default();
-            let import = |m: &mut ObjectModule, name| {
+            let m = &mut CodeModule::on_one_thread(target, level);
+            let import = |m: &mut CodeModule<'_>, name| {
                 m.declare_function(name, Linkage::Import, &m.make_signature())
                     .unwrap()
             };
@@ -137,21 +167,21 @@ fn only_runtime_routines_without_callbacks_are_called_without_a_check() {
             .map(|name| import(m, name));
             let small = declare(m, "small");
             let reads = declare(m, "reads");
-            let (_, small_size) = define_calls(m, costs, small, 1024, &[]);
-            let (body, size) = define_calls(m, costs, reads, 0, &[get, small, retain]);
-            assert_eq!(body, reads, "{target:?} {level:?}");
-            assert_eq!(costs.bounds[&reads], size + small_size);
+            let (_, small_size) = define_calls(m, small, 1024, &[]);
+            let (checked, size) = define_calls(m, reads, 0, &[get, small, retain]);
+            assert!(!checked, "{target:?} {level:?}");
+            assert_eq!(m.bound(reads), Some(size + small_size));
             for (name, callees) in [
                 ("releases", vec![get, release]),
                 ("native_code", vec![own]),
                 ("unknown", vec![get, declare(m, "later")]),
             ] {
                 let id = declare(m, name);
-                assert_ne!(define_calls(m, costs, id, 0, &callees).0, id, "{name}");
+                assert!(define_calls(m, id, 0, &callees).0, "{name}");
             }
             let large = declare(m, "large");
             let bytes = STACK_ENTRY_RESERVE as u32;
-            assert_ne!(define_calls(m, costs, large, bytes, &[get]).0, large);
+            assert!(define_calls(m, large, bytes, &[get]).0);
         }
     }
 }
@@ -162,17 +192,18 @@ fn only_runtime_routines_without_callbacks_are_called_without_a_check() {
 fn an_entry_that_can_stop_still_reports_the_call_that_grows() {
     for target in targets() {
         for level in [OptLevel::None, OptLevel::Speed] {
-            let m = &mut build_object_module("stops", target, level, false).unwrap();
-            let costs = &mut FrameCosts::default();
+            let m = &mut CodeModule::on_one_thread(target, level);
             let plain = declare(m, "plain");
             let this = declare(m, "recursive");
             let stop = declare(m, "stop");
-            costs.set_stop(this, stop);
-            assert_ne!(define_calls(m, costs, plain, 0, &[plain]).0, plain);
-            assert_ne!(define_calls(m, costs, this, 0, &[this]).0, this);
-            let calls = |id| costs.entry_calls(id).expect("a checked entry");
-            let (before, after) = (calls(plain).growth, calls(this).growth);
-            assert_eq!(calls(this).all.len(), calls(plain).all.len() + 2);
+            let stop = m.stop(stop);
+            let ctx = calls(m, 0, &[plain]);
+            let (plain, _) = compile(m, plain, ctx, None);
+            let ctx = calls(m, 0, &[this]);
+            let (this, _) = compile(m, this, ctx, Some(stop));
+            let (plain, this) = (plain.expect("checked"), this.expect("checked"));
+            let (before, after) = (plain.growth, this.growth);
+            assert_eq!(this.all.len(), plain.all.len() + 2);
             assert!(before.is_some(), "{target:?} {level:?}");
             assert!(after > before, "{target:?} {level:?}");
         }

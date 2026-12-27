@@ -4,11 +4,11 @@
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::FuncId as ClifFuncId;
-use cranelift_object::ObjectModule;
 use finch_diagnostics::Span;
 use finch_mir::MirFunction;
 
 use super::ModuleCodegen;
+use super::code_module::CodeModule;
 use super::emit::{ClifOutput, build_passage, call, constant, data_addr};
 use crate::{error::CodegenError, layout::PTR_CLIF_TYPE};
 
@@ -71,14 +71,12 @@ impl ModuleCodegen<'_> {
         let id = self.func_ids[&method.id];
         let output = &mut ClifOutput::Skip;
         let module = &mut self.object_module;
-        let passed = &mut self.descriptors.passed;
         build_passage(
             module,
             id,
             &method.symbol,
             sig,
             output,
-            passed,
             |module, fb, args| {
                 let mut args = args.to_vec();
                 args.extend(static_text(module, fb, site)?);
@@ -94,7 +92,7 @@ impl ModuleCodegen<'_> {
 
 /// The address and length of text in the object file.
 fn static_text(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     fb: &mut FunctionBuilder<'_>,
     text: String,
 ) -> Result<[Value; 2], CodegenError> {

@@ -5,25 +5,35 @@
 use std::fmt::Display;
 use std::mem::offset_of;
 
+use cranelift_codegen::Context;
 use cranelift_codegen::ir::{
     AbiParam, ExternalName, InstBuilder, MemFlagsData, Signature, Type, Value,
 };
 use cranelift_codegen::isa::CallConv;
-use cranelift_codegen::{Context, verify_function};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
-use cranelift_object::ObjectModule;
 use finch_abi::{BufferHeader, ObjHeader, UNCOUNTED};
 
+use super::code_module::CodeModule;
+use super::report::Report;
+use super::stack::Body;
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE;
 
-/// A direct call to `lower_function` requests one body. A module dump also
-/// records names for the descriptor hooks, Finch functions and entry points.
+/// Whether to keep the text of a function. A module dump has the descriptor
+/// hooks, Finch functions and entry points with their names.
 pub(crate) enum ClifOutput<'a> {
     Skip,
-    Body(&'a mut String),
     Named(&'a mut Vec<(String, String)>),
+}
+
+impl ClifOutput<'_> {
+    /// The text of a function before Cranelift optimizes it.
+    pub(crate) fn keep(&mut self, symbol: &str, ctx: &Context) {
+        if let Self::Named(dumps) = self {
+            dumps.push((symbol.to_owned(), ctx.func.display().to_string()));
+        }
+    }
 }
 
 pub(crate) fn signature(conv: CallConv, params: &[Type], results: &[Type]) -> Signature {
@@ -38,69 +48,66 @@ pub(crate) fn signature(conv: CallConv, params: &[Type], results: &[Type]) -> Si
 /// Build and define the function `id`. The body starts in the entry block,
 /// gets the parameters and must end every block it opens.
 pub(crate) fn build(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     id: FuncId,
     symbol: impl Display,
     sig: Signature,
     output: &mut ClifOutput<'_>,
-    body: impl FnOnce(&mut ObjectModule, &mut FunctionBuilder<'_>, &[Value]) -> Result<(), CodegenError>,
+    body: impl FnOnce(
+        &mut CodeModule<'_>,
+        &mut FunctionBuilder<'_>,
+        &[Value],
+    ) -> Result<(), CodegenError>,
 ) -> Result<FuncId, CodegenError> {
-    let mut ctx = body_of(module, sig, body)?;
-    define_checked(module, id, symbol, &mut ctx, output)
+    let ctx = body_of(module, sig, body)?;
+    define(module, id, symbol, ctx, output, Report::None)
 }
 
 /// [`build`] a function of the compiler that Finch code calls and that calls
-/// Finch code. `passed` gets its calls.
+/// Finch code.
 pub(crate) fn build_passage(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     id: FuncId,
     symbol: impl Display,
     sig: Signature,
     output: &mut ClifOutput<'_>,
-    passed: &mut Vec<CallSites>,
-    body: impl FnOnce(&mut ObjectModule, &mut FunctionBuilder<'_>, &[Value]) -> Result<(), CodegenError>,
+    body: impl FnOnce(
+        &mut CodeModule<'_>,
+        &mut FunctionBuilder<'_>,
+        &[Value],
+    ) -> Result<(), CodegenError>,
 ) -> Result<FuncId, CodegenError> {
-    let mut ctx = body_of(module, sig, body)?;
-    let mut costs = super::stack::FrameCosts::default();
-    let inner = define_body(module, id, symbol, &mut ctx, output, &mut costs)?;
-    let calls = ctx.compiled_code().map(|code| code.buffer.call_sites());
-    let returns = calls.into_iter().flatten().map(|call| call.ret_addr);
-    let entry = costs.entry_calls(id);
-    passed.push(CallSites {
-        function: inner,
-        returns: returns.collect(),
-        on_new_stack: false,
-    });
-    passed.extend(entry.map(|entry| CallSites {
-        function: id,
-        returns: entry.all.clone(),
-        on_new_stack: false,
-    }));
-    passed.extend(
-        entry
-            .and_then(|entry| entry.new_stack)
-            .map(|(function, at)| CallSites {
-                function,
-                returns: vec![at],
-                on_new_stack: true,
-            }),
-    );
-    Ok(id)
+    let ctx = body_of(module, sig, body)?;
+    define(module, id, symbol, ctx, output, Report::Passage)
 }
 
 /// The return addresses in a function that nobody wrote.
 #[derive(Debug)]
-pub(crate) struct CallSites {
-    pub(crate) function: FuncId,
+pub(crate) struct CallSites<F> {
+    pub(crate) function: F,
     pub(crate) returns: Vec<u32>,
     /// It starts a function on a new stack.
     pub(crate) on_new_stack: bool,
 }
 
+impl<F> CallSites<F> {
+    pub(crate) fn with_ids<G>(self, id: impl Fn(F) -> G) -> CallSites<G> {
+        CallSites {
+            function: id(self.function),
+            returns: self.returns,
+            on_new_stack: self.on_new_stack,
+        }
+    }
+}
+
 fn body_of(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     sig: Signature,
-    body: impl FnOnce(&mut ObjectModule, &mut FunctionBuilder<'_>, &[Value]) -> Result<(), CodegenError>,
+    body: impl FnOnce(
+        &mut CodeModule<'_>,
+        &mut FunctionBuilder<'_>,
+        &[Value],
+    ) -> Result<(), CodegenError>,
 ) -> Result<Context, CodegenError> {
     let mut ctx = module.make_context();
     ctx.func.signature = sig;
@@ -118,11 +125,15 @@ fn body_of(
 
 /// [`build`] a function that only this object file calls.
 pub(crate) fn build_local(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     symbol: &str,
     sig: Signature,
     output: &mut ClifOutput<'_>,
-    body: impl FnOnce(&mut ObjectModule, &mut FunctionBuilder<'_>, &[Value]) -> Result<(), CodegenError>,
+    body: impl FnOnce(
+        &mut CodeModule<'_>,
+        &mut FunctionBuilder<'_>,
+        &[Value],
+    ) -> Result<(), CodegenError>,
 ) -> Result<FuncId, CodegenError> {
     let id = module.declare_function(symbol, Linkage::Local, &sig)?;
     build(module, id, symbol, sig, output, body)
@@ -131,7 +142,7 @@ pub(crate) fn build_local(
 /// Call `id` from a function under construction. All calls to `id` in a
 /// function share one import.
 pub(crate) fn call(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     fb: &mut FunctionBuilder<'_>,
     id: FuncId,
     args: &[Value],
@@ -152,7 +163,7 @@ pub(crate) fn call(
 /// Define a read-only constant. Without a symbol it is anonymous. The word
 /// at each given offset holds the address of a function or other constant.
 pub(crate) fn constant(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     symbol: Option<&str>,
     align: usize,
     bytes: Vec<u8>,
@@ -172,7 +183,7 @@ pub(crate) fn constant(
 /// Its count is `UNCOUNTED`, so retaining and releasing it write nothing and an
 /// edit copies it. It can be in read-only `.data.rel.ro` / `__DATA_CONST`.
 pub(crate) fn static_buffer(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     symbol: &str,
     descriptor: DataId,
     [length, align]: [usize; 2],
@@ -195,7 +206,7 @@ pub(crate) fn static_buffer(
 }
 
 fn define_data(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     id: DataId,
     align: usize,
     bytes: Vec<u8>,
@@ -220,7 +231,7 @@ fn define_data(
 
 /// The address of static data as a value.
 pub(crate) fn data_addr(
-    module: &mut ObjectModule,
+    module: &mut CodeModule<'_>,
     fb: &mut FunctionBuilder<'_>,
     id: DataId,
 ) -> Value {
@@ -264,62 +275,40 @@ pub(crate) fn field_addr(fb: &mut FunctionBuilder<'_>, base: Value, offset: usiz
     }
 }
 
-pub(crate) fn define_checked(
-    module: &mut ObjectModule,
+/// Complete the function `id`. The verifier checks it before Cranelift changes
+/// it.
+fn define<'a>(
+    module: &mut CodeModule<'a>,
     id: FuncId,
     symbol: impl Display,
-    ctx: &mut Context,
+    ctx: Context,
     output: &mut ClifOutput<'_>,
+    report: Report<'a>,
 ) -> Result<FuncId, CodegenError> {
-    define_body(
-        module,
+    let symbol = symbol.to_string();
+    output.keep(&symbol, &ctx);
+    module.define(Body {
         id,
         symbol,
         ctx,
-        output,
-        &mut super::stack::FrameCosts::default(),
-    )?;
-    Ok(id)
-}
-
-pub(super) fn define_body(
-    module: &mut ObjectModule,
-    id: FuncId,
-    symbol: impl Display,
-    ctx: &mut Context,
-    output: &mut ClifOutput<'_>,
-    costs: &mut super::stack::FrameCosts,
-) -> Result<FuncId, CodegenError> {
-    verify_function(&ctx.func, module.isa()).map_err(|err| CodegenError::ClifVerify {
-        symbol: symbol.to_string(),
-        details: err.to_string(),
-        clif: ctx.func.display().to_string(),
+        stop: None,
+        measured: false,
+        report,
     })?;
-
-    // Capture before define_function runs Cranelift's optimization passes.
-    match output {
-        ClifOutput::Skip => {}
-        ClifOutput::Body(text) => **text = ctx.func.display().to_string(),
-        ClifOutput::Named(dumps) => {
-            dumps.push((symbol.to_string(), ctx.func.display().to_string()))
-        }
-    }
-    super::stack::define(module, id, ctx, costs)
+    Ok(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{OptLevel, build_object_module, host_target};
+    use crate::{OptLevel, host_target};
     use cranelift_codegen::ir::{AbiParam, InstBuilder, types};
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
     use cranelift_module::Linkage;
 
     #[test]
     fn verification_failure_keeps_the_body_when_dumps_are_off() {
-        let mut module =
-            build_object_module("verify", host_target().unwrap(), OptLevel::None, false)
-                .expect("host object module");
+        let module = &mut CodeModule::on_one_thread(host_target().unwrap(), OptLevel::None);
         let mut ctx = module.make_context();
         let mut builder_ctx = FunctionBuilderContext::new();
         let mut fb = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
@@ -336,7 +325,9 @@ mod tests {
             .unwrap();
         let original = ctx.func.display().to_string();
 
-        let error = define_checked(&mut module, id, "broken", &mut ctx, &mut ClifOutput::Skip)
+        let skip = &mut ClifOutput::Skip;
+        let error = define(module, id, "broken", ctx, skip, Report::None)
+            .and_then(|_| module.write_all())
             .expect_err("missing return value");
         let CodegenError::ClifVerify {
             symbol,

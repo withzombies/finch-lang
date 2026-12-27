@@ -9,7 +9,7 @@
 //! lives as long as the functions in it.
 
 use cranelift_codegen::{Context, ir::TrapCode};
-use cranelift_module::{FuncId, ModuleReloc, ModuleRelocTarget};
+use cranelift_module::{FuncId, ModuleRelocTarget};
 use cranelift_object::ObjectProduct;
 use finch_abi::traps;
 use finch_diagnostics::SourceMap;
@@ -20,8 +20,10 @@ use object::{
     write::{Relocation, StandardSection, Symbol, SymbolSection},
 };
 
+use super::code_module::FUNCTIONS;
 use super::debug::Locations;
 use super::emit::CallSites;
+use super::stack::named as reloc_target;
 use super::term;
 use crate::CodegenError;
 
@@ -36,11 +38,20 @@ pub(super) struct NamedCalls<'a> {
     pub name: &'a str,
 }
 
-#[derive(Default)]
-pub(super) struct TrapTable {
+/// The records of functions with names of type `F`.
+pub(super) struct TrapTable<F> {
     /// Each function and the byte offset of its record in `data`.
-    rows: Vec<(FuncId, usize)>,
+    rows: Vec<(F, usize)>,
     data: Vec<u8>,
+}
+
+impl<F> Default for TrapTable<F> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            data: Vec::new(),
+        }
+    }
 }
 
 fn trap_reason(code: TrapCode) -> Option<u32> {
@@ -67,12 +78,12 @@ fn call_reason(path: &str) -> u32 {
     }
 }
 
-impl TrapTable {
+impl<F: Copy> TrapTable<F> {
     pub(super) fn record(
         &mut self,
         sources: &SourceMap,
         function: &MirFunction,
-        id: FuncId,
+        id: F,
         ctx: &Context,
         locations: &Locations,
         named: &NamedCalls<'_>,
@@ -91,8 +102,8 @@ impl TrapTable {
         // of each call. Keep every call in a function that names one of them.
         let stops = named.all
             || code.buffer.relocs().iter().any(|reloc| {
-                let target = ModuleReloc::from_mach_reloc(reloc, &ctx.func, id).name;
-                matches!(target, ModuleRelocTarget::User { namespace: 0, index }
+                let target = reloc_target(reloc, ctx).name;
+                matches!(target, ModuleRelocTarget::User { namespace: FUNCTIONS, index }
                 if named.checked.contains(&FuncId::from_u32(index)))
             });
         let calls = code.buffer.call_sites().filter(|_| stops);
@@ -122,7 +133,7 @@ impl TrapTable {
         &mut self,
         sources: &SourceMap,
         function: &MirFunction,
-        entry: FuncId,
+        entry: F,
         calls: &[u32],
     ) {
         if calls.is_empty() {
@@ -139,7 +150,7 @@ impl TrapTable {
     }
 
     /// Let a walk up the frames pass code that nobody wrote.
-    pub(super) fn record_passage(&mut self, calls: &CallSites) {
+    pub(super) fn record_passage(&mut self, calls: &CallSites<F>) {
         let reason = if calls.on_new_stack {
             traps::NEW_STACK
         } else {
@@ -149,7 +160,7 @@ impl TrapTable {
         self.push(calls.function, "", "", &sites.collect::<Vec<_>>());
     }
 
-    fn push(&mut self, id: FuncId, path: &str, name: &str, sites: &[[u32; 4]]) {
+    fn push(&mut self, id: F, path: &str, name: &str, sites: &[[u32; 4]]) {
         self.rows.push((id, self.data.len()));
         let header = [sites.len(), path.len(), name.len()].map(|n| n as u32);
         for word in header.into_iter().chain(sites.iter().flatten().copied()) {
@@ -161,6 +172,17 @@ impl TrapTable {
         self.data.resize(self.data.len().next_multiple_of(4), 0);
     }
 
+    /// Add the records of functions that have other names there.
+    pub(super) fn append<G>(&mut self, other: TrapTable<G>, name: impl Fn(G) -> F) {
+        let start = self.data.len();
+        let rows = other.rows.into_iter();
+        self.rows
+            .extend(rows.map(|(id, record)| (name(id), start + record)));
+        self.data.extend(other.data);
+    }
+}
+
+impl TrapTable<FuncId> {
     pub(super) fn emit(self, product: &mut ObjectProduct) -> Result<(), CodegenError> {
         if self.rows.is_empty() {
             return Ok(());

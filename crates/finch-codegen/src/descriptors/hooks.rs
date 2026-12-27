@@ -34,7 +34,7 @@ pub(super) enum Action {
     Promote,
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_, '_, '_> {
     /// `(value)` or, to visit, `(value, callback, context)`.
     pub(super) fn walk(
         &mut self,
@@ -177,7 +177,6 @@ impl Emitter<'_, '_> {
             symbol,
             sig,
             self.output,
-            &mut self.passed,
             |module, fb, params| {
                 let (outcome, object) = (params[0], params[1]);
                 let payload = fb.ins().iadd_imm_s(outcome, OUTCOME_HEADER_SIZE as i64);

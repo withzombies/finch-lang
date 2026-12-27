@@ -3,29 +3,36 @@
 //! Declaration order fixes symbol ids before deterministic callee-first lowering.
 //! 1. Declare all MIR functions, runtime imports, foreign imports, and static
 //!    descriptors (`TypeDesc`, `WitnessTable`, closure envs, `ElemOps`) upfront.
-//! 2. Lower each `MirFunction` with `FunctionBuilder`, verify its CLIF IR with
-//!    `cranelift_codegen::verify_function`, and call `define_function`.
+//! 2. Lower each `MirFunction` with `FunctionBuilder`. Other threads verify its
+//!    CLIF IR once with `cranelift_codegen::verify_function` and compile it
+//!    (`stack.rs`) while this one lowers the next function.
 //! 3. Optionally emit the C `main` entry point and trampoline.
+//! 4. Write all of it to the object file in the order of its declaration, on
+//!    this thread (`code_module.rs`).
 
 mod actor;
 mod builtins;
 mod captures;
+pub(crate) mod code_module;
 mod debug;
 mod elements;
 pub(crate) mod emit;
 pub mod func;
+mod report;
 mod rust_bridge;
 pub mod rvalue;
 mod stack;
 pub mod stmt;
 pub mod term;
 mod traps;
+mod workers;
 
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
+use std::thread::scope;
 
 use cranelift_codegen::ir::{AbiParam, Signature, types};
 use cranelift_module::{DataDescription, DataId, FuncId as ClifFuncId, Linkage, Module};
-use cranelift_object::ObjectModule;
 use finch_abi::{SupportedTarget, symbols};
 use finch_mir::{
     FuncId, MirCallee, MirConst, MirFunction, MirModule, MirType, Operand, StatementKind,
@@ -38,9 +45,11 @@ use crate::abi::{
 };
 use crate::descriptors::DescriptorTable;
 use crate::error::CodegenError;
-use crate::isa::{OptLevel, build_object_module, default_call_conv};
+use crate::isa::{OptLevel, build_isa, default_call_conv, object_module};
 use crate::layout::{LayoutCache, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr};
+use crate::lower::code_module::CodeModule;
 use crate::lower::emit::{ClifOutput, static_buffer};
+use crate::lower::workers::Workers;
 
 /// Configuration options controlling MIR-to-object compilation.
 #[derive(Debug, Clone)]
@@ -60,6 +69,9 @@ pub struct CodegenOptions {
     /// Fixes the order of dictionaries and sets for this executable. Without
     /// it the runtime draws a random seed at each start.
     pub hash_seed: Option<u64>,
+    /// How many threads make the code. Without it all builds in this process
+    /// share the cores. The object file is the same with any number.
+    pub threads: Option<NonZeroUsize>,
 }
 
 impl CodegenOptions {
@@ -73,6 +85,7 @@ impl CodegenOptions {
             capture_clif: false,
             source_map: None,
             hash_seed: None,
+            threads: None,
         }
     }
 
@@ -85,6 +98,12 @@ impl CodegenOptions {
     /// Sets the hash seed that the executable starts with.
     pub const fn with_hash_seed(mut self, hash_seed: Option<u64>) -> Self {
         self.hash_seed = hash_seed;
+        self
+    }
+
+    /// Sets how many threads make the code.
+    pub const fn with_threads(mut self, threads: NonZeroUsize) -> Self {
+        self.threads = Some(threads);
         self
     }
 
@@ -144,18 +163,16 @@ pub(crate) enum ModuleSlot {
 /// Shared module-level compilation state passed into function lowering.
 pub struct ModuleCodegen<'a> {
     pub mir: &'a MirModule,
-    pub object_module: ObjectModule,
+    pub(crate) object_module: CodeModule<'a>,
     pub target: SupportedTarget,
     pub outcome_allocation: OutcomeAllocation,
     pub layouts: LayoutCache,
     pub func_ids: HashMap<FuncId, ClifFuncId>,
     actor_bodies: HashMap<FuncId, ClifFuncId>,
-    frame_costs: stack::FrameCosts,
     frame_captures: captures::FrameCaptures,
     module_slots: HashMap<ModuleSlot, DataId>,
     source_map: Option<&'a finch_diagnostics::SourceMap>,
-    debug: Option<debug::DebugInfo<'a>>,
-    traps: traps::TrapTable,
+    has_debug_info: bool,
     pub func_abis: HashMap<FuncId, FuncAbi>,
     // Cranelift owns the signature and checks redeclarations. Keep only
     // the ID needed to reference an import while emitting function bodies.
@@ -177,46 +194,45 @@ pub struct ModuleCodegen<'a> {
     body_thunk: Option<ClifFuncId>,
     environment_thunk: Option<ClifFuncId>,
     accept_thunk: Option<ClifFuncId>,
-    pub clif_dumps: Vec<(String, String)>,
 }
 
 impl<'a> ModuleCodegen<'a> {
     /// Called by the crate's entry points after MIR verification.
     pub(super) fn compile(
-        mir: &'a MirModule,
-        options: &'a CodegenOptions,
+        mir: &MirModule,
+        options: &CodegenOptions,
     ) -> Result<CompiledObject, CodegenError> {
+        let isa = build_isa(options.target, options.opt_level, !mir.declared.is_empty())?;
         let module_name = if mir.name.is_empty() {
             "finch_module"
         } else {
             mir.name.as_str()
         };
-        let object_module = build_object_module(
-            module_name,
-            options.target,
-            options.opt_level,
-            !mir.declared.is_empty(),
-        )?;
-        let layouts = LayoutCache::build(mir);
+        let object = object_module(module_name, isa.clone())?;
+        let sources = options.source_map.as_ref();
+        let debug = sources
+            .filter(|_| options.opt_level == OptLevel::None)
+            .map(debug::DebugInfo::new);
+        scope(|scope| {
+            let workers = Workers::new(scope, options.threads);
+            let module = CodeModule::new(object, isa, workers, debug);
+            ModuleCodegen::new(mir, options, module).generate(options)
+        })
+    }
 
-        let mut cg = Self {
+    fn new(mir: &'a MirModule, options: &'a CodegenOptions, object_module: CodeModule<'a>) -> Self {
+        Self {
             mir,
             object_module,
             target: options.target,
             outcome_allocation: options.outcome_allocation,
-            layouts,
+            layouts: LayoutCache::build(mir),
             func_ids: HashMap::new(),
             actor_bodies: HashMap::new(),
-            frame_costs: stack::FrameCosts::default(),
             frame_captures: captures::FrameCaptures::infer(mir),
             module_slots: HashMap::new(),
             source_map: options.source_map.as_ref(),
-            debug: options
-                .source_map
-                .as_ref()
-                .filter(|_| options.opt_level == OptLevel::None)
-                .map(debug::DebugInfo::new),
-            traps: traps::TrapTable::default(),
+            has_debug_info: options.source_map.is_some() && options.opt_level == OptLevel::None,
             func_abis: HashMap::new(),
             extern_funcs: HashMap::new(),
             checked_trap_funcs: Vec::new(),
@@ -230,16 +246,10 @@ impl<'a> ModuleCodegen<'a> {
             body_thunk: None,
             environment_thunk: None,
             accept_thunk: None,
-            clif_dumps: Vec::new(),
-        };
+        }
+    }
 
-        // Phase 1: Declare all MIR functions up front.
-        cg.declare_all_mir_functions()?;
-
-        // Phase 2: Declare static string literals and all referenced external/runtime imports.
-        cg.declare_string_literals()?;
-        cg.declare_referenced_externs(options.entry_mode)?;
-
+    fn generate(mut self, options: &CodegenOptions) -> Result<CompiledObject, CodegenError> {
         // Keep one ordered stream of named functions throughout emission.
         let mut dumps = Vec::new();
         let mut output = if options.capture_clif {
@@ -247,83 +257,35 @@ impl<'a> ModuleCodegen<'a> {
         } else {
             ClifOutput::Skip
         };
-
-        // Phase 3: Emit all static `TypeDesc`s, `WitnessTable`s, closure env descriptors,
-        //          array `ElemOps`, and generated ARC/drop hooks.
-        cg.descriptors = DescriptorTable::emit(
-            &mut cg.object_module,
-            cg.mir,
-            &mut cg.layouts,
-            &cg.func_ids,
-            &cg.func_abis,
-            cg.target,
-            &mut output,
-        )?;
-
-        // Phase 4: Lower, verify, and define every MIR function body.
-        for index in stack::callee_first(cg.mir) {
-            func::emit_function(&mut cg, &mir.functions[index], &mut output)?;
-        }
-
-        // Phase 5: Emit C process entry point (`main` + `__finch_entry_trampoline`) when requested.
-        if options.entry_mode != EntryMode::Library
-            && let Some(entry_fid) = cg.resolve_entry_func()
-        {
-            let entry_clif_id = cg.func_ids[&entry_fid];
-            let entry_abi = cg.func_abis[&entry_fid].clone();
-            let entry_ret_ty = cg.mir.functions[entry_fid.index()].return_ty.clone();
-            let runtime = if options.entry_mode == EntryMode::RuntimeMain {
-                Some(RuntimeStart {
-                    main: cg.ensure_known_runtime_import(symbols::RT_RUNTIME_MAIN)?,
-                    hash_seed: options.hash_seed,
-                })
-            } else {
-                None
-            };
-            emit_entry(
-                &mut cg.object_module,
-                cg.target,
-                entry_clif_id,
-                &entry_abi,
-                &entry_ret_ty,
-                runtime,
-                &mut output,
-            )?;
-        }
-        cg.clif_dumps = dumps;
-        if !mir.declared.is_empty() {
-            for calls in &cg.descriptors.passed {
-                cg.traps.record_passage(calls);
+        let lowered = self.lower_all(options, &mut output);
+        // The functions before a mistake come first, whether or not a thread
+        // had finished them.
+        self.object_module.write_all()?;
+        lowered?;
+        let symbols = options.capture_clif.then(|| self.symbols());
+        let mut file = self.object_module.into_file();
+        if !self.mir.declared.is_empty() {
+            for calls in &file.passed {
+                file.traps.record_passage(calls);
             }
         }
 
         // Phase 6: Finish object and return raw Mach-O / ELF bytes.
-        let mut product = cg.object_module.finish();
-        if let Some(debug) = cg.debug {
+        let mut product = file.object.finish();
+        if let Some(debug) = file.debug {
             debug.emit(&mut product)?;
         }
-        cg.traps.emit(&mut product)?;
+        file.traps.emit(&mut product)?;
         let object_bytes = product
             .emit()
             .map_err(|e| CodegenError::Module(e.to_string()))?;
 
-        let clif_ir = if options.capture_clif {
-            let mut sym_by_id: HashMap<u32, String> = HashMap::new();
-            for (mir_fid, clif_fid) in &cg.func_ids {
-                sym_by_id.insert(
-                    clif_fid.as_u32(),
-                    cg.mir.functions[mir_fid.index()].symbol.clone(),
-                );
-            }
-            for (name, clif_fid) in &cg.extern_funcs {
-                sym_by_id.insert(clif_fid.as_u32(), name.clone());
-            }
-
+        let clif_ir = if let Some(symbols) = symbols {
             let mut out = String::new();
-            for (sym, ir) in &cg.clif_dumps {
+            for (sym, ir) in &dumps {
                 out.push_str(&format!("; === {sym} ===\n"));
                 for line in ir.lines() {
-                    if let Some(annotated) = annotate_clif_symbol_line(line, &sym_by_id) {
+                    if let Some(annotated) = annotate_clif_symbol_line(line, &symbols) {
                         out.push_str(&annotated);
                     } else {
                         out.push_str(line);
@@ -342,6 +304,79 @@ impl<'a> ModuleCodegen<'a> {
             clif_ir,
             hash_seed: options.hash_seed,
         })
+    }
+
+    /// Lower everything that goes into the object file.
+    fn lower_all(
+        &mut self,
+        options: &CodegenOptions,
+        output: &mut ClifOutput<'_>,
+    ) -> Result<(), CodegenError> {
+        // Phase 1: Declare all MIR functions up front.
+        self.declare_all_mir_functions()?;
+
+        // Phase 2: Declare static string literals and all referenced external/runtime imports.
+        self.declare_string_literals()?;
+        self.declare_referenced_externs(options.entry_mode)?;
+
+        // Phase 3: Emit all static `TypeDesc`s, `WitnessTable`s, closure env descriptors,
+        //          array `ElemOps`, and generated ARC/drop hooks.
+        self.descriptors = DescriptorTable::emit(
+            &mut self.object_module,
+            self.mir,
+            &mut self.layouts,
+            &self.func_ids,
+            &self.func_abis,
+            self.target,
+            output,
+        )?;
+
+        // Phase 4: Lower, verify, and define every MIR function body.
+        for index in stack::callee_first(self.mir) {
+            func::emit_function(self, &self.mir.functions[index], output)?;
+        }
+
+        // Phase 5: Emit C process entry point (`main` + `__finch_entry_trampoline`) when requested.
+        if options.entry_mode != EntryMode::Library
+            && let Some(entry_fid) = self.resolve_entry_func()
+        {
+            let entry_clif_id = self.func_ids[&entry_fid];
+            let entry_abi = self.func_abis[&entry_fid].clone();
+            let entry_ret_ty = self.mir.functions[entry_fid.index()].return_ty.clone();
+            let runtime = if options.entry_mode == EntryMode::RuntimeMain {
+                Some(RuntimeStart {
+                    main: self.ensure_known_runtime_import(symbols::RT_RUNTIME_MAIN)?,
+                    hash_seed: options.hash_seed,
+                })
+            } else {
+                None
+            };
+            emit_entry(
+                &mut self.object_module,
+                self.target,
+                entry_clif_id,
+                &entry_abi,
+                &entry_ret_ty,
+                runtime,
+                output,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The symbols of functions by their numbers in the text of a dump.
+    fn symbols(&self) -> HashMap<u32, String> {
+        let mut sym_by_id: HashMap<u32, String> = HashMap::new();
+        for (mir_fid, clif_fid) in &self.func_ids {
+            sym_by_id.insert(
+                clif_fid.as_u32(),
+                self.mir.functions[mir_fid.index()].symbol.clone(),
+            );
+        }
+        for (name, clif_fid) in &self.extern_funcs {
+            sym_by_id.insert(clif_fid.as_u32(), name.clone());
+        }
+        sym_by_id
     }
 
     fn resolve_entry_func(&self) -> Option<FuncId> {
