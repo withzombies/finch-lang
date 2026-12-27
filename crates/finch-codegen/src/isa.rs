@@ -26,8 +26,6 @@ pub enum OptLevel {
     /// Balanced codegen optimization (`opt_level = speed`, default).
     #[default]
     Speed,
-    /// Optimize for both speed and code size (`opt_level = speed_and_size`).
-    SpeedAndSize,
 }
 
 impl OptLevel {
@@ -36,20 +34,8 @@ impl OptLevel {
         match self {
             Self::None => "none",
             Self::Speed => "speed",
-            Self::SpeedAndSize => "speed_and_size",
         }
     }
-}
-
-/// Validates a target triple string via [`SupportedTarget::parse_triple`] before
-/// any Cranelift ISA lookup occurs (historical design archive: `book/plan.md` line 22).
-pub fn validate_target_triple(triple: &str) -> Result<SupportedTarget, CodegenError> {
-    SupportedTarget::parse_triple(triple).map_err(CodegenError::UnsupportedTarget)
-}
-
-/// Validates an OS/architecture pair via [`SupportedTarget::from_os_arch`].
-pub fn validate_os_arch(os: &str, arch: &str) -> Result<SupportedTarget, CodegenError> {
-    SupportedTarget::from_os_arch(os, arch).map_err(CodegenError::UnsupportedTarget)
 }
 
 /// Detects and validates the current host platform.

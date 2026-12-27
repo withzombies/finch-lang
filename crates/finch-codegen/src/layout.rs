@@ -12,26 +12,12 @@ use finch_mir::{
     ClassId, ClassKind, EnumId, MirModule, MirType, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG, StructId,
 };
 
-/// Round a known layout up to a power of two. Use `checked_align_up`
-/// when the offset or alignment can still be invalid.
+/// Round a known layout up to a power of two.
 #[inline]
 #[cfg_attr(kani, kani::requires(align.is_power_of_two() && offset <= usize::MAX - (align - 1)))]
 #[cfg_attr(kani, kani::ensures(|end| *end >= offset && *end - offset < align && *end & (align - 1) == 0))]
 pub const fn align_up(offset: usize, align: usize) -> usize {
     finch_abi::aligned_payload_offset(offset, align)
-}
-
-/// Checked alignment-rounding helper returning `None` if `align` is not a
-/// non-zero power of two or if rounding `offset` up would overflow `usize`.
-#[inline]
-pub const fn checked_align_up(offset: usize, align: usize) -> Option<usize> {
-    if align == 0 || !align.is_power_of_two() {
-        return None;
-    }
-    match offset.checked_add(align - 1) {
-        Some(_) => Some(align_up(offset, align)),
-        None => None,
-    }
 }
 
 /// Pointer width in bytes on all supported Finch targets (macOS arm64, Linux arm64, Linux x64).
@@ -500,7 +486,7 @@ mod tests {
     use crate::abi::{FuncAbiMode, compute_func_abi};
 
     #[test]
-    fn layout_align_up_and_checked_overflow_boundaries() {
+    fn layout_align_up_boundaries() {
         for align in [1usize, 2, 4, 8, 16, 64] {
             for offset in [0usize, 1, 2, 3, 7, 8, 15, 16, 17, 63, 64] {
                 let aligned = align_up(offset, align);
@@ -508,21 +494,10 @@ mod tests {
                 assert!(aligned - offset < align);
                 assert_eq!(aligned % align, 0);
                 assert_eq!(align_up(aligned, align), aligned);
-                assert_eq!(checked_align_up(offset, align), Some(aligned));
             }
             let max_safe = usize::MAX - (align - 1);
-            assert_eq!(
-                checked_align_up(max_safe, align),
-                Some(align_up(max_safe, align))
-            );
-            if align > 1 {
-                assert_eq!(checked_align_up(max_safe + 1, align), None);
-                assert_eq!(checked_align_up(usize::MAX, align), None);
-            }
+            assert_eq!(align_up(max_safe, align), max_safe);
         }
-        assert_eq!(checked_align_up(0, 0), None);
-        assert_eq!(checked_align_up(0, 3), None);
-        assert_eq!(checked_align_up(0, 6), None);
     }
 
     #[test]

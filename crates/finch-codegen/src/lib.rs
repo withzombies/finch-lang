@@ -22,7 +22,6 @@ pub use error::{CodegenError, LinkError};
 pub use finch_abi::SupportedTarget;
 pub use isa::{
     OptLevel, build_isa, build_object_module, default_call_conv, host_target, target_triple,
-    validate_os_arch, validate_target_triple,
 };
 pub use layout::{
     ClassLayout, EnumLayout, EnumVariantLayout, FieldLayout, LayoutCache, StorageRepr,

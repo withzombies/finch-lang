@@ -554,10 +554,6 @@
   "kani_proofs::open_files::proof_open_files_soft_limit": [
     "open-files-reaches-hard-limit"
   ],
-  "kani_proofs::proof_align_up_invariants_and_overflow_behavior": [
-    "alignment-allows-three",
-    "alignment-wraps-overflow"
-  ],
   "kani_proofs::proof_aligned_payload_offset_bounds_and_alignment": [
     "abi-cap-alignment",
     "abi-skip-short-header"

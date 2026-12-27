@@ -4,8 +4,7 @@
 use finch_abi::{OBJ_HEADER_SIZE, OUTCOME_HEADER_SIZE, SupportedTarget};
 use finch_codegen::{
     CodegenError, CodegenOptions, CompiledObject, EntryMode, FuncAbiMode, LayoutCache, OptLevel,
-    StorageRepr, build_isa, compile_module, compute_func_abi, validate_os_arch,
-    validate_target_triple,
+    StorageRepr, build_isa, compile_module, compute_func_abi,
 };
 use finch_diagnostics::Span;
 use finch_mir::{
@@ -13,43 +12,6 @@ use finch_mir::{
     MirModule, MirType, Operand, Place, Rvalue,
 };
 use object::{Object, ObjectSymbol};
-
-#[test]
-fn target_validation_accepts_three_supported_and_rejects_others_before_isa() {
-    assert_eq!(
-        validate_target_triple("aarch64-apple-darwin").unwrap(),
-        SupportedTarget::MacOsArm64
-    );
-    assert_eq!(
-        validate_target_triple("aarch64-unknown-linux-gnu").unwrap(),
-        SupportedTarget::LinuxArm64
-    );
-    assert_eq!(
-        validate_target_triple("x86_64-unknown-linux-gnu").unwrap(),
-        SupportedTarget::LinuxX64
-    );
-    assert_eq!(
-        validate_os_arch("macOS", "arm64").unwrap(),
-        SupportedTarget::MacOsArm64
-    );
-
-    for bad in [
-        "x86_64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "aarch64-pc-windows-msvc",
-        "wasm32-unknown-unknown",
-        "riscv64gc-unknown-linux-gnu",
-        "i686-unknown-linux-gnu",
-        "",
-    ] {
-        let err = validate_target_triple(bad).expect_err("unsupported target must fail");
-        assert!(matches!(err, CodegenError::UnsupportedTarget(_)), "{err}");
-        assert!(err.to_string().contains("unsupported Finch target"));
-    }
-
-    assert!(validate_os_arch("macOS", "x86_64").is_err());
-    assert!(validate_os_arch("windows", "arm64").is_err());
-}
 
 #[test]
 fn builds_cranelift_isa_and_emits_objects_for_all_three_targets() {

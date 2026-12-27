@@ -4,7 +4,7 @@
 //! wiring that is outside these proofs.
 
 use crate::abi::{FuncAbiMode, call_mode, outcome_layout};
-use crate::layout::{Packing, TaggedUnion, align_up, checked_align_up};
+use crate::layout::{Packing, TaggedUnion, align_up};
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 mod kani {
@@ -40,10 +40,10 @@ pub fn proof_native_alignment() {
     }
 }
 
-/// Prove exact rounding on the valid domain, and rejection by the checked
-/// operation for an invalid alignment or an unrepresentable result.
+/// Prove exact rounding on the valid domain, up to the largest offset
+/// whose result is representable.
 #[cfg_attr(kani, kani::proof)]
-pub fn proof_align_up_invariants_and_overflow_behavior() {
+pub fn proof_align_up_invariants() {
     let offset = kani::any::<usize>();
     let align = alignment();
     if offset <= usize::MAX - (align - 1) {
@@ -51,29 +51,9 @@ pub fn proof_align_up_invariants_and_overflow_behavior() {
         assert!(rounded >= offset && rounded - offset < align);
         assert_eq!(rounded % align, 0);
         assert_eq!(align_up(rounded, align), rounded);
-        assert!(
-            checked_align_up(offset, align) == Some(rounded),
-            "representable offset was rounded incorrectly"
-        );
-    } else {
-        assert!(
-            checked_align_up(offset, align).is_none(),
-            "unrepresentable offset was accepted"
-        );
-    }
-    let invalid = kani::any::<usize>();
-    if !invalid.is_power_of_two() {
-        assert!(
-            checked_align_up(offset, invalid).is_none(),
-            "invalid alignment was accepted"
-        );
     }
     #[cfg(kani)]
-    {
-        kani::cover!(align == 16 && offset == usize::MAX - 15);
-        kani::cover!(align == 16 && offset == usize::MAX - 14);
-        kani::cover!(invalid > 3 && !invalid.is_power_of_two());
-    }
+    kani::cover!(align == 16 && offset == usize::MAX - 15);
 }
 
 // Use divisibility and distance as an independent oracle. The production
@@ -322,7 +302,7 @@ mod smoke {
     #[test]
     fn kani_smoke_check() {
         proof_native_alignment();
-        proof_align_up_invariants_and_overflow_behavior();
+        proof_align_up_invariants();
         proof_struct_packing_two_and_three_fields();
         proof_tagged_enum_layout_invariants();
         proof_three_exit_outcome_header_layout();

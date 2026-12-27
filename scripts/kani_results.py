@@ -348,7 +348,7 @@ REQUIRED = {
         "kani_proofs::proof_forwarded_outcome_bytes": 5,
         "kani_proofs::proof_forwarded_outcome_contract": 5,
         "kani_proofs::proof_native_alignment": 4,
-        "kani_proofs::proof_align_up_invariants_and_overflow_behavior": 3,
+        "kani_proofs::proof_align_up_invariants": 1,
         "kani_proofs::proof_struct_packing_two_and_three_fields": 3,
         "kani_proofs::proof_tagged_enum_layout_invariants": 4,
         "kani_proofs::proof_three_exit_outcome_header_layout": 5,
