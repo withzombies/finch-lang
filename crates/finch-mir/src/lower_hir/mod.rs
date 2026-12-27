@@ -59,7 +59,7 @@ mod witness;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 use finch_sema::{
     DefId, HirEnum, HirFunction, HirImpl, HirModuleLet, HirRecord, HirTrait, Ty, TypeParamId,
     TypedPackage,
@@ -166,8 +166,8 @@ impl<'pkg> LowerCtx<'pkg> {
         } else {
             span
         };
-        let mut diag =
-            Diagnostic::error(format!("internal MIR lowering error: {msg}")).with_code("E9001");
+        let mut diag = Diagnostic::error(format!("internal MIR lowering error: {msg}"))
+            .with_code(codes::E9001);
         if !span.is_dummy() {
             diag = diag.with_primary_label(span, msg);
         }
