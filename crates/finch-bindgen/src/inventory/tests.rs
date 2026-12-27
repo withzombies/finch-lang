@@ -355,6 +355,45 @@ pub fn linux_only() -> i64 { 2 }
 }
 
 #[test]
+fn an_inner_cfg_filters_the_next_method_but_no_module_item() {
+    let src = r#"
+#![cfg(target_os = "linux")]
+pub fn after_inner() -> i64 { 1 }
+
+pub struct Handle;
+impl Handle {
+    #![cfg(target_os = "linux")]
+    pub fn first(&self) -> i64 { 1 }
+    #[cfg(target_os = "linux")]
+    pub fn second(&self) -> i64 { 2 }
+    pub fn third(&self) -> i64 { 3 }
+}
+"#;
+    let mac = ExtractContext::new(SupportedTarget::MacOsArm64, []);
+    let inv = parse_rust_source("plat", src, &mac).unwrap();
+    assert!(inv.functions["after_inner"].is_pub);
+    assert_eq!(
+        inv.functions.keys().collect::<Vec<_>>(),
+        ["Handle::third", "after_inner"]
+    );
+}
+
+#[test]
+fn only_a_shared_borrow_of_the_owner_may_have_a_builtin_name() {
+    let parse = |raw| RustType::parse(raw, Some("String"), &[]);
+    assert_eq!(parse("&String"), RustType::OpaqueRef("String".into()));
+    assert_eq!(
+        parse("&mut String"),
+        RustType::Unsupported("&mut String".into())
+    );
+    assert_eq!(parse("&i64"), RustType::Unsupported("&i64".into()));
+    assert_eq!(parse("&'a mut Self"), RustType::SelfMutRef);
+    assert_eq!(parse("&Self"), RustType::SelfRef);
+    assert_eq!(parse("&mut str"), RustType::Unsupported("&mut str".into()));
+    assert_eq!(parse("&mut Regex"), RustType::OpaqueMutRef("Regex".into()));
+}
+
+#[test]
 fn metadata_helper_preserves_raw_hyphenated_package_name() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(

@@ -259,20 +259,8 @@ impl CrateSourceCollector {
             }
             gather_doc(&mut doc_above, &tokens[*idx]);
 
-            // Handle outer and inner attributes `#[...]` / `#![...]`.
-            if is_punct(&tokens[*idx], '#') {
-                *idx += 1;
-                let is_inner = *idx < tokens.len() && is_punct(&tokens[*idx], '!');
-                if is_inner {
-                    *idx += 1;
-                }
-                if *idx < tokens.len() && is_punct(&tokens[*idx], '[') {
-                    let attr_text = collect_delimited_text(tokens, idx, '[', ']');
-                    if !is_inner && let Some(cfg_body) = strip_call(attr_text.trim(), "cfg") {
-                        active_cfg = active_cfg && self.ctx.eval_cfg(cfg_body);
-                    }
-                    continue;
-                }
+            // An inner `#![cfg(..)]` describes the enclosing scope, not the next item.
+            if self.take_attribute(tokens, idx, &mut active_cfg, false) {
                 continue;
             }
 
@@ -314,12 +302,7 @@ impl CrateSourceCollector {
                         doc,
                     ) && cfg_enabled
                     {
-                        if item_is_pub {
-                            self.declared_pub_fns.insert(func.rust_path.clone());
-                        }
-                        self.inventory
-                            .functions
-                            .insert(func.rust_path.clone(), func);
+                        self.record_fn(func, item_is_pub);
                     }
                 }
                 TokKind::Ident(kw) if kw == "struct" || kw == "enum" => {
@@ -522,17 +505,8 @@ impl CrateSourceCollector {
                 break;
             }
             gather_doc(&mut doc_above, &tokens[*idx]);
-            if is_punct(&tokens[*idx], '#') {
-                *idx += 1;
-                if *idx < tokens.len() && is_punct(&tokens[*idx], '!') {
-                    *idx += 1;
-                }
-                if *idx < tokens.len() && is_punct(&tokens[*idx], '[') {
-                    let attr = collect_delimited_text(tokens, idx, '[', ']');
-                    if let Some(cfg_body) = strip_call(attr.trim(), "cfg") {
-                        item_cfg = item_cfg && self.ctx.eval_cfg(cfg_body);
-                    }
-                }
+            // Inside an impl block an inner `#![cfg(..)]` filters the next method.
+            if self.take_attribute(tokens, idx, &mut item_cfg, true) {
                 continue;
             }
 
@@ -559,17 +533,52 @@ impl CrateSourceCollector {
                     doc,
                 ) && cfg_ok
                 {
-                    if method_is_pub {
-                        self.declared_pub_fns.insert(func.rust_path.clone());
-                    }
-                    self.inventory
-                        .functions
-                        .insert(func.rust_path.clone(), func);
+                    self.record_fn(func, method_is_pub);
                 }
             } else {
                 skip_item_tail(tokens, idx);
             }
         }
+    }
+
+    /// Consumes an attribute `#[...]` or `#![...]` at `idx` and reports whether
+    /// there was one. A `cfg` narrows `active` for the next item. An inner
+    /// attribute does so only with `apply_inner`.
+    fn take_attribute(
+        &self,
+        tokens: &[Tok],
+        idx: &mut usize,
+        active: &mut bool,
+        apply_inner: bool,
+    ) -> bool {
+        if !tokens.get(*idx).is_some_and(|tok| is_punct(tok, '#')) {
+            return false;
+        }
+        *idx += 1;
+        let is_inner = tokens.get(*idx).is_some_and(|tok| is_punct(tok, '!'));
+        if is_inner {
+            *idx += 1;
+        }
+        if tokens.get(*idx).is_some_and(|tok| is_punct(tok, '[')) {
+            let attr = collect_delimited_text(tokens, idx, '[', ']');
+            if (apply_inner || !is_inner)
+                && let Some(cfg_body) = strip_call(attr.trim(), "cfg")
+            {
+                *active = *active && self.ctx.eval_cfg(cfg_body);
+            }
+        }
+        true
+    }
+
+    /// Adds a function or method whose `cfg` holds. `declared_pub` is its own
+    /// `pub`, whatever the visibility of the module around it.
+    fn record_fn(&mut self, func: RustFunctionItem, declared_pub: bool) {
+        if declared_pub {
+            self.declared_pub_fns.insert(func.rust_path.clone());
+        }
+        self.inventory
+            .functions
+            .insert(func.rust_path.clone(), func);
     }
 
     /// Promotes items re-exported through `pub use` into the crate's public surface.

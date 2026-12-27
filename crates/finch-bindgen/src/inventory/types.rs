@@ -97,40 +97,34 @@ impl RustType {
 
         // Handle reference types: `&T`, `&'a T`, `&mut T`, `&'a mut T`.
         if let Some((is_mut, rest)) = strip_ref_prefix(s) {
-            if !is_mut {
-                if rest == "str" {
-                    return Self::StrRef;
-                }
-                if normalize_whitespace(rest) == "[u8]" {
-                    return Self::ByteSliceRef;
-                }
-                if rest == "Self" {
-                    return Self::SelfRef;
-                }
-                if is_simple_nominal_path(rest) && !generic_params.iter().any(|g| g == rest) {
-                    let clean = strip_module_prefixes(rest);
-                    if owner_type.is_some_and(|o| o == clean) {
-                        return Self::OpaqueRef(clean.to_string());
-                    }
-                    if is_builtin_scalar_name(clean) || matches!(clean, "String" | "str") {
-                        return Self::Unsupported(s.to_string());
-                    }
-                    return Self::OpaqueRef(clean.to_string());
-                }
-                return Self::Unsupported(s.to_string());
-            } else {
-                if rest == "Self" {
-                    return Self::SelfMutRef;
-                }
-                if is_simple_nominal_path(rest) && !generic_params.iter().any(|g| g == rest) {
-                    let clean = strip_module_prefixes(rest);
-                    if is_builtin_scalar_name(clean) || matches!(clean, "String" | "str") {
-                        return Self::Unsupported(s.to_string());
-                    }
-                    return Self::OpaqueMutRef(clean.to_string());
-                }
-                return Self::Unsupported(s.to_string());
+            if !is_mut && rest == "str" {
+                return Self::StrRef;
             }
+            if !is_mut && normalize_whitespace(rest) == "[u8]" {
+                return Self::ByteSliceRef;
+            }
+            if rest == "Self" {
+                return if is_mut {
+                    Self::SelfMutRef
+                } else {
+                    Self::SelfRef
+                };
+            }
+            if is_simple_nominal_path(rest) && !generic_params.iter().any(|g| g == rest) {
+                let clean = strip_module_prefixes(rest);
+                // A shared borrow of the owner is a handle whatever its name.
+                let is_owner = !is_mut && owner_type.is_some_and(|o| o == clean);
+                if !is_owner && (is_builtin_scalar_name(clean) || matches!(clean, "String" | "str"))
+                {
+                    return Self::Unsupported(s.to_string());
+                }
+                return if is_mut {
+                    Self::OpaqueMutRef(clean.to_string())
+                } else {
+                    Self::OpaqueRef(clean.to_string())
+                };
+            }
+            return Self::Unsupported(s.to_string());
         }
 
         // Check generic type parameter references (e.g. `T`).
