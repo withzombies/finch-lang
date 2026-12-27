@@ -27,7 +27,6 @@ right where an old RFC differs.
 | [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Stage 1 implemented | On `main` since 26 December 2026. `+` and `+=` work for two arrays of one type. Building a chain at once is open. `appending(contentsOf:)` stays. |
 | [0045 Smaller traits that compose](0045-smaller-traits.md) | Built | Accepted by Ryan on 26 December 2026. A few traits are split, five merged and six removed. All is done. |
 | [0047 Shorter tests that say what went wrong](0047-test-support.md) | Being built | Accepted by Ryan on 26 December 2026. `#require`, the longer messages and `testing.skip` are done. A failed check should show its values and still clean up. Doubles get answers from the library and are not generated. |
-| [0049 Storing many rows at once](0049-bulk-rows.md) | Being built | Accepted by Ryan on 27 December 2026. A prototype loads 100,000 rows into PostgreSQL about ten times faster than today. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
@@ -85,6 +84,7 @@ All of these are implemented, except the ones under *Turned down*.
 - [0038 Let a library ask a type for its fields](0038-field-lists.md)
 - [0044 Collections with a purpose, beside small native ones](0044-collections.md)
 - [0048 Listening to PostgreSQL and Redis](0048-pub-sub.md)
+- [0049 Storing many rows at once](0049-bulk-rows.md)
 
 ### Turned down
 
