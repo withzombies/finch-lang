@@ -1,0 +1,138 @@
+struct Shelf: Equatable, Debug, Encode, Decode { let name: String; let books: Table<String, Int> }
+class Room { var seats: Table<String, Int> = ["a": 1]; let rows: Table<Int, [Int]> = [:] }
+
+func text(_ map: Table<String, Int>) -> String {
+    map.keys().sorted().map { key in f"{key}={map[key] ?? -1}" }.join(" ")
+}
+func total<S: Iterable>(_ entries: S) -> Int where S.Item == (String, Int) {
+    var sum = 0
+    for (_, n) in entries { sum += n }
+    return sum
+}
+func longest<C: Container>(_ entries: C) -> Int where C.Item == (String, Int) {
+    entries.reduce(0) { best, entry in best.max(entry.0.count) }
+}
+func bump<D: Keyed>(_ start: D, _ key: D.Key) -> D where D.Value == Int {
+    var counts = start
+    counts[key] = (counts[key] ?? 0) + 1
+    return counts
+}
+func empty() -> Table<String, Int> { [:] }
+func parsed(_ n: String) -> Result<Int, String> { Int.parse(n).mapError { _ in n } }
+func adding(_ map: Table<String, Int>, _ word: String) -> Result<Table<String, Int>, String> {
+    var all = map
+    all[word] = (all[word] ?? 0) + parsed(word)?
+    return .ok(all)
+}
+
+func brackets() {
+    var map: Table<String, Int> = ["b": 2, "a": 1, "c": 3]
+    map["b"] = 5
+    map["d"] = (map["a"] ?? 0) + 6
+    map["e"] = map.get("e", default: 40) + 1
+    print(text(map))
+    print(f"{map["b"]!r} {map["z"]!r} {map.get("a")!r} {map.get("z")!r} {map.get("z", default: 9)}")
+    print(f"{map.count} {map.isEmpty} {map.containsKey("a")} {map.containsKey("z")} {empty().isEmpty}")
+    if let found = map["c"] { print(found) }
+    guard let found = map["d"] else { return }
+    print(found + (map["nothing"] ?? 0))
+    match map["a"] { case .some(let n) => print(n); case nil => print("none") }
+    var lists: Table<Int, [Int]> = [1: [1], 2: []]
+    for i in 0..<4 { lists[i % 3] = (lists[i % 3] ?? []) + [i] }
+    lists[1] = (lists[1] ?? []).appending(9)
+    print(f"{lists[0]!r} {lists[1]!r} {lists[2]!r} {lists.count}")
+    var deep: Table<String, Table<String, Int>> = ["x": ["y": 1]]
+    deep["x"] = (deep["x"] ?? [:]).inserting(2, forKey: "z")
+    deep["w"] = ["v": 3]
+    print(f"{text(deep["x"] ?? [:])} {text(deep["w"] ?? [:])} {deep["x"]?.get("y")!r}")
+    var blank: Table<String, Int?> = ["n": nil]
+    blank["m"] = .some(1)
+    print(f"{blank["n"]!r} {blank["m"]!r} {blank["l"]!r}")
+}
+
+func methods() {
+    let map: Table<String, Int> = ["b": 2, "a": 1, "c": 3]
+    print(text(map.inserting(9, forKey: "a").inserting(4, forKey: "d")))
+    print(text(map.removing("a").removing("z")))
+    let other: Table<String, Int> = ["a": 7, "z": 8]
+    print(text(map.merging(other)))
+    print(text(map.merging(other) { old, new in old * 10 + new }))
+    print(text(map.merging([:]).merging(["n": 5]) { old, _ in old }))
+    let lists: Table<Int, [Int]> = [1: [1]]
+    print(lists.merging([1: [], 2: []]).map { entry in entry.1.count }.sum())
+    let marks: Table<Int, Int?> = [1: nil]
+    print(marks.merging([1: .some(1), 2: nil]).values().compactMap { n in n }.count)
+    print(text(map.mapValues { n in n * n }))
+    print(map.mapValues { n in f"<{n}>" }["b"] ?? "")
+    print(text(map.filter { key, n in key != "b" && n < 9 }))
+    print(f"{map.keys().sorted()!r} {map.values().sorted()!r}")
+    let entries = map.toArray().sorted(byKey: { entry in entry.0 })
+    print(f"{entries[0].0} {entries[2].1} {entries.count}")
+    print(map.map { entry in entry.1 }.sorted().map { n in f"{n}" }.join(","))
+    print(map.compactMap { entry in if entry.1 > 1 { .some(entry.0) } else { nil } }.sorted().join(","))
+    print(map.reduce(0) { sum, entry in sum + entry.1 })
+    print(f"{map.allSatisfy { entry in entry.1 > 0 }} {map.contains(where: { entry in entry.1 == 3 })}")
+    print(f"{map.contains(where: { entry in entry.0 == "q" })} {(map.first(where: { entry in entry.1 == 2 }))?.0!r}")
+    var seen = 0
+    map.forEach { entry in seen += entry.1 }
+    for (key, n) in map { seen += key.count * n }
+    for entry in map { if entry.1 == 2 { continue }; seen += 1 }
+    print(seen)
+    let cursor = map.iter()
+    var steps = 0
+    while cursor.next().isSome { steps += 1 }
+    print(f"{steps} {total(map)} {longest(map)}")
+    print(text(bump(bump(map, "a"), "new")))
+}
+
+func values() {
+    let map: Table<String, Int> = ["b": 2, "a": 1]
+    let same: Table<String, Int> = ["b": 2, "a": 1]
+    print(f"{map == same} {map != same} {map == same.inserting(3, forKey: "a")} {map == [:]}")
+    var one = map
+    let two = one
+    one["a"] = 10
+    print(f"{text(one)} / {text(two)}")
+    let single: Table<String, Int> = ["k": 1]
+    print(f"{single!r} {empty()!r} {json.encode(single)!r}")
+    let back: Result<Table<String, Int>, JsonError> = json.decode(#"{"q":1,"p":2}"#)
+    if case .ok(let read) = back { print(text(read)) }
+    let twice: Result<Table<String, Int>, JsonError> = json.decode(#"{"q":1,"q":2}"#)
+    print(f"{twice.isErr}")
+    let shelf = Shelf(name: "s", books: ["x": 1])
+    print(f"{shelf!r} {shelf == shelf.copy(books: ["x": 2])} {shelf.copy(books: shelf.books.inserting(5, forKey: "x")).books["x"]!r}")
+    print(json.encode(shelf).unwrapOr("bad"))
+    let room = Room()
+    room.seats["b"] = 2
+    room.seats["a"] = (room.seats["a"] ?? 0) + 5
+    print(text(room.seats))
+    let add = { (key: String) in one[key] = (one[key] ?? 0) + 1 }
+    add("a")
+    add("q")
+    print(text(one))
+    print(f"{adding(map, "4").map(text)!r} {adding(map, "no").map(text)!r}")
+    let pair: (Table<String, Int>, Int) = (["t": 1], 2)
+    let maybe: Table<String, Int>? = .some(["u": 3])
+    print(f"{text(pair.0)} {maybe?.get("u")!r} {(maybe ?? [:]).count}")
+}
+
+func shared() {
+    let counts: Mutex<Table<String, Int>> = Mutex(["a": 0])
+    withScope { scope in
+        for i in 0..<8 {
+            scope.spawn { counts.withLock { map in (map.inserting((map["a"] ?? 0) + i, forKey: "a"), ()) } }
+        }
+    }
+    print(text(counts.withLock { map in (map, map) }))
+    let map: Table<String, Int> = ["a": 1, "b": 2]
+    par let left = total(map)
+    par let right = map.count
+    print(left + right)
+}
+
+func main() {
+    brackets()
+    methods()
+    values()
+    shared()
+}

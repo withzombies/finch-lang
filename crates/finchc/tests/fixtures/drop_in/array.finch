@@ -1,0 +1,135 @@
+struct Line: Equatable, Hashable, Debug, Encode, Decode { let items: List<Int> }
+class Room { var items: List<Int> = [1, 2] }
+
+func text(_ list: List<Int>) -> String { list.map { n in f"{n}" }.join(" ") }
+func size<C: Container>(_ items: C) -> Int { items.count }
+func swapped<L: Indexed>(_ start: L) -> L {
+    var list = start
+    (list[0], list[1]) = (list[1], list[0])
+    return list
+}
+func total<S: Iterable>(_ items: S) -> Int where S.Item == Int {
+    var sum = 0
+    for item in items { sum += item }
+    return sum
+}
+func empty() -> List<Int> { [] }
+func small(_ n: Int) -> Result<Int, String> { if n < 5 { .ok(n) } else { .err(f"big {n}") } }
+func added(_ list: List<Int>, _ n: Int) -> Result<List<Int>, String> {
+    var all = list
+    all[0] = all[0] + small(n)?
+    return .ok(all)
+}
+
+func brackets() {
+    var list: List<Int> = [5, 3, 4]
+    list[0] = 7
+    list[1] += 10
+    list[2] -= list[0]
+    list += [8]
+    list = list + [1, 2]
+    print(f"{text(list)} {list[1]} {list.count} {list.isEmpty} {empty().isEmpty}")
+    print(f"{list.get(0)!r} {list.get(9)!r} {list.get(-1)!r} {list.first!r} {list.last!r} {empty().first!r} {empty().last!r}")
+    if let first = list.first { print(first) }
+    var lists: List<[Int]> = [[1], []]
+    for i in 0..<4 { lists[i % 2] = lists[i % 2] + [i] }
+    lists[1] = lists[1].appending(9)
+    lists[0] += [8, 9]
+    print(f"{lists[0]!r} {lists[1]!r}")
+    var grid: List<List<Int>> = [[1, 2], [3, 4]]
+    grid[1][0] = grid[0][1] * 10
+    grid[0][1] += 5
+    print(f"{text(grid[0])} | {text(grid[1])}")
+    (list[0], list[1]) = (list[1], list[0])
+    print(f"{text(list)} {text(swapped(list))}")
+}
+
+func methods() {
+    let list: List<Int> = [5, 3, 4, 3]
+    print(text(list.appending(6)))
+    print(text(list.appending(contentsOf: [6, 7])))
+    print(text(list.appending(contentsOf: []).appending(contentsOf: list)))
+    let lists: List<[Int]> = [[1]]
+    print(f"{lists.appending(contentsOf: [[], [2]]).appending([]).count} {lists.hasPrefix([])} {lists.hasSuffix([[]])}")
+    print(f"{text(list.inserting(9, at: 0))}/{text(list.inserting(9, at: 2))}/{text(list.inserting(9, at: 4))}")
+    print(f"{text(list.removing(at: 1))}/{text(list.removingFirst())}/{text(list.removingLast())}")
+    print(f"{text(list.replacing(at: 1, with: 8))} {text(list.updating(at: 2) { n in n * 2 })}")
+    print(f"{text(list.slice(1..<3))}/{text(list.prefix(2))}/{text(list.suffix(2))}/{text(list.dropFirst())}/{text(list.dropFirst(2))}/{text(list.dropLast())}/{text(list.dropLast(9))}")
+    print(f"{text(list.reversed())}/{text(list.sorted())}/{text(list.sorted(by: { a, b in a > b }))}/{text(list.sorted(byKey: { n in 0 - n }))}")
+    print(f"{text(list.filter { n in n > 3 })} {list.map { n in n * n }!r} {list.flatMap { n in [n, n] }!r}")
+    print(f"{list.compactMap { n in if n == 3 { nil } else { .some(f"{n}") } }!r} {list.reduce(1) { a, b in a * b }}")
+    print(f"{list.min()!r} {list.max()!r} {list.sum()} {empty().min()!r}")
+    print(f"{list.contains(4)} {list.contains(9)} {list.contains(where: { n in n > 4 })} {list.contains(where: { n in n > 5 })} {list.allSatisfy { n in n > 2 }}")
+    print(f"{list.first(where: { n in n < 5 })!r} {list.last(where: { n in n > 3 })!r}")
+    print(f"{list.firstIndex(of: 3)!r} {list.lastIndex(of: 3)!r} {list.firstIndex(of: 9)!r} {list.firstIndex(where: { n in n == 4 })!r} {list.lastIndex(where: { n in n == 5 })!r}")
+    print(f"{list.firstIndex(of: 3, in: 2..<4)!r} {list.lastIndex(of: 3, in: 0..<3)!r} {list.firstIndex(where: { n in n > 3 }, in: 1..<4)!r} {list.lastIndex(where: { n in n > 3 }, in: 0..<2)!r}")
+    print(f"{list.hasPrefix([5, 3])} {list.hasPrefix([3])} {list.hasSuffix([4, 3])} {list.hasSuffix([5])}")
+    if let (left, right) = list.splitOnce(separator: 3) { print(f"{text(left)}|{text(right)}") }
+    if let (left, right) = list.splitLast(separator: 3) { print(f"{text(left)}|{text(right)}") }
+    for (index, n) in list.enumerated() { if index == 1 { print(n) } }
+    let words: List<String> = ["a", "b"]
+    print(words.join("-"))
+    var seen = 0
+    list.forEach { n in seen += n }
+    for n in list { if n == 3 { continue }; seen += n * 10 }
+    for n in list.stream() { seen += n * 100 }
+    for n in list.buffer(capacity: 2) { seen += n * 1000 }
+    print(seen)
+    for n in list.latest() { seen = n }
+    print(seen)
+    let cursor = list.iter()
+    print(f"{cursor.next()!r} {cursor.next()!r} {size(list)} {total(list)} {list.toArray()!r}")
+    withScope { scope in
+        let held = list.cursor(in: scope)
+        print(f"{held.next()!r}")
+    }
+}
+
+func parallel() {
+    let list: List<Int> = [1, 2, 3, 4]
+    print(f"{list.parMap { n in n * 2 }.sorted()!r} {list.parMapOrdered(limit: 2) { n in n * 3 }!r}")
+    let sum = Atomic(0)
+    list.parEach { n in _ = sum.add(n) }
+    print(sum.read())
+    print(list.parReduce(identity: { 0 }, fold: { a, n in a + n }, merge: { a, b in a + b }))
+}
+
+func values() {
+    let list: List<Int> = [1, 2]
+    print(f"{list == [1, 2]} {list != [1, 2]} {list == [2, 1]} {list == []} {list < [1, 3]} {list < [1]}")
+    var one = list
+    let two = one
+    one[0] = 9
+    print(f"{text(one)} / {text(two)}")
+    print(f"{list!r} {empty()!r} {json.encode(list)!r}")
+    let back: Result<List<Int>, JsonError> = json.decode("[3,4]")
+    print(back.map(text).unwrapOr("bad"))
+    let line = Line(items: [1])
+    print(f"{line!r} {line == line.copy(items: [2])} {json.encode(line).unwrapOr("bad")}")
+    let lines: Set<Line> = [line, line]
+    let named: [List<Int>: Int] = [[1, 2]: 4]
+    print(f"{lines.count} {named[list]!r}")
+    let room = Room()
+    room.items[0] += 4
+    room.items += [3]
+    print(text(room.items))
+    let add = { (n: Int) in one += [n]; one[0] -= 1 }
+    add(5)
+    print(text(one))
+    print(f"{added(list, 4).map(text)!r} {added(list, 6).map(text)!r}")
+    let groups: [String: List<Int>] = ["g": [1, 2], "h": []]
+    let maybe: List<Int>? = .some([3])
+    print(f"{text(groups["g"] ?? [])} {(maybe ?? []).count} {maybe?.first!r} {maybe?.get(0)!r}")
+    let locked: Mutex<List<Int>> = Mutex([])
+    withScope { scope in
+        for i in 0..<8 { scope.spawn { locked.withLock { items in (items.appending(i), ()) } } }
+    }
+    print(locked.withLock { items in (items, items.sum()) })
+}
+
+func main() {
+    brackets()
+    methods()
+    parallel()
+    values()
+}

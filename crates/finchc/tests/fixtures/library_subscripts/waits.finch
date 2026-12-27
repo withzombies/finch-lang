@@ -1,4 +1,4 @@
-class Counted { var table: Map<String, Int>; let n: Int; let late: Int }
+class Counted { var table: Table<String, Int>; let n: Int; let late: Int }
 impl Counted {
     init(_ n: Int) {
         self.n = n
@@ -11,7 +11,7 @@ impl Counted {
 func slow(_ n: Int) -> Int { tasks.sleep(Duration.milliseconds(1)); return n }
 func main() {
     let m = Mutex(5)
-    var t: Map<String, Int> = ["a": 1]
+    var t: Table<String, Int> = ["a": 1]
     t["a"] = (t["a"] ?? 0) * 2 + m.withLock { x in (x + 1, x) }
     t["a"] = (t["a"] ?? 0) * 2 + slow(3)
     par let job = slow(4)
@@ -24,20 +24,20 @@ func main() {
     many = []
     t["c"] = (t["c"] ?? 0) * 1 + [1, 2].map { v in v + (t["a"] ?? 0) }.sum()
     print(f"{t["a"]!r} {t["b"]!r} {t["c"]!r} {Counted(3).table["a"]!r} {many.count}")
-    let made = { (name: String) -> Map<String, Int> in
-        var inner: Map<String, Int> = [name: 1]
+    let made = { (name: String) -> Table<String, Int> in
+        var inner: Table<String, Int> = [name: 1]
         inner[name] = (inner[name] ?? 0) + 1
         return inner
     }
     print(made("z")["z"] ?? 0)
     withScope { scope in
         scope.spawn {
-            var own: Map<String, Int> = [:]
+            var own: Table<String, Int> = [:]
             own["k"] = (own["k"] ?? 4) + slow(2)
             print(own["k"] ?? 0)
         }
     }
-    let start: Map<String, Int> = [:]
+    let start: Table<String, Int> = [:]
     let cell = Mutex(start)
     cell.withLock { x in var y = x; y["q"] = (y["q"] ?? 1) + 1; return (y, ()) }
     print(cell.withLock { x in (x, x["q"] ?? 0) })

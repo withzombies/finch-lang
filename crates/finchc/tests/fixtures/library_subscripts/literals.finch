@@ -1,8 +1,8 @@
-class Conf { let xs: List<Int> = [1, 2]; let m: Map<String, List<Int>> = ["a": [1]] }
+class Conf { let xs: List<Int> = [1, 2]; let m: Table<String, List<Int>> = ["a": [1]] }
 class Cell<T> { var xs: List<T> }
 enum Shape { case poly(List<Int>); case empty }
 func f(_ xs: List<Int>) -> Int { xs.count }
-func g(_ m: Map<String, Int>) -> Int { m.count }
+func g(_ m: Table<String, Int>) -> Int { m.count }
 func pick(_ b: Bool) -> List<Int> { if b { [1] } else { [2, 3] } }
 func may(_ b: Bool) -> List<Int>? { if b { .some([1]) } else { nil } }
 func res(_ b: Bool) -> Result<List<Int>, String> { if b { .ok([1]) } else { .err("x") } }
@@ -22,8 +22,8 @@ func main() {
     let made2 = { () -> List<Int> in if true { return [1] }; return [] }
     print(made2().count)
     let (a, b): (List<Int>, Int) = ([1, 2], 3); print(a.count + b)
-    let tup: (List<Int>, Map<Int, Int>) = ([], [1: 1]); print(tup.0.count + tup.1.count)
-    var m: Map<String, List<Int>> = [:]
+    let tup: (List<Int>, Table<Int, Int>) = ([], [1: 1]); print(tup.0.count + tup.1.count)
+    var m: Table<String, List<Int>> = [:]
     m["k"] = [1]; m["k"] = (m["k"] ?? []) + [2]; print((m["k"] ?? []).count)
     var sum = 0
     for x in m["k"] ?? [] { sum += x }
@@ -34,7 +34,7 @@ func main() {
     if let first = m["k"] { print(first[1]) }
     guard let second = m["k"] else { return }
     print(second.count)
-    let hop: Map<String, Map<String, Int>> = ["a": ["b": 1]]
+    let hop: Table<String, Table<String, Int>> = ["a": ["b": 1]]
     if let h = hop["a"] { print(h["b"] ?? 9) }
     print(m["k"]?.count ?? 0)
 }

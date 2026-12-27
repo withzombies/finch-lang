@@ -11,12 +11,34 @@ use common::{check_all, check_both};
 /// A dictionary that keeps its order and has a default, and a list that counts
 /// its changes. Both only use what every package can use.
 const TYPES: &str = include_str!("fixtures/library_subscripts/types.finch");
+/// The same two types, but written around `OrderedDict` and `Deque`.
+const WRAPPING: &str = include_str!("fixtures/library_subscripts/wrapping.finch");
 const FORMS: &str = include_str!("fixtures/library_subscripts/forms.finch");
 const LITERALS: &str = include_str!("fixtures/library_subscripts/literals.finch");
 const WAITS: &str = include_str!("fixtures/library_subscripts/waits.finch");
-const NATIVE: &str = "typealias Map<K: Hashable, V> = [K: V]\ntypealias List<T> = [T]\n";
-const LIBRARY: &str = "typealias Map<K: Hashable, V> = MyPersonalOrderedDefaultingDict<K, V>
+const NATIVE: &str = "typealias Table<K: Hashable, V> = [K: V]\ntypealias List<T> = [T]\n";
+const LIBRARY: &str = "typealias Table<K: Hashable, V> = MyPersonalOrderedDefaultingDict<K, V>
 typealias List<T> = Row<T>\n";
+
+const STANDARD: &str = "typealias Table<K: Hashable, V> = collections.OrderedDict<K, V>
+typealias List<T> = collections.Deque<T>\n";
+
+/// The types of a small library, those written around types of the standard
+/// library, and the latter themselves.
+fn libraries() -> [(&'static str, String); 3] {
+    [
+        ("library", format!("{TYPES}{LIBRARY}")),
+        ("wrapping", format!("{WRAPPING}{LIBRARY}")),
+        ("standard", STANDARD.to_owned()),
+    ]
+}
+
+/// The same, and before them the native types, whose output is the expected one.
+fn every_kind() -> Vec<(&'static str, String)> {
+    let mut kinds = vec![("native", NATIVE.to_owned())];
+    kinds.extend(libraries());
+    kinds
+}
 
 const PRINTED: &str = r#"  say v
   twice
@@ -57,16 +79,10 @@ some("ab!1")
 /// captured variables and fields of objects.
 #[test]
 fn a_program_prints_the_same_when_only_its_types_change() {
-    check_both(
-        "native",
-        &format!("import collections\n{NATIVE}{FORMS}"),
-        PRINTED,
-    );
-    check_both(
-        "library",
-        &format!("import collections\n{TYPES}{LIBRARY}{FORMS}"),
-        PRINTED,
-    );
+    for (name, types) in every_kind() {
+        let source = format!("import collections\n{types}{FORMS}");
+        check_both(name, &source, PRINTED);
+    }
 }
 
 /// Fields, payloads, arguments, results, tuples and generic initializers.
@@ -74,9 +90,9 @@ fn a_program_prints_the_same_when_only_its_types_change() {
 fn a_literal_becomes_the_type_that_is_written() {
     let printed =
         "2 1 0\n1\n6\n2\n3 1 0 1 1 2 1 2\nok(1) 1 2\n2\n1\n5\n1\n2\n12\n4\n4\n2\n2\n1\n2\n";
-    for types in [NATIVE.to_owned(), format!("{TYPES}{LIBRARY}")] {
+    for (name, types) in every_kind() {
         let source = format!("import collections\n{types}{LITERALS}");
-        check_both("literals", &source, printed);
+        check_both(name, &source, printed);
     }
 }
 
@@ -85,9 +101,9 @@ fn a_literal_becomes_the_type_that_is_written() {
 #[test]
 fn the_right_side_can_do_what_it_does_with_a_native_dictionary() {
     let printed = "some(17) some(90) some(94) some(11) 0\n2\n6\n2\n";
-    for types in [NATIVE.to_owned(), format!("{TYPES}{LIBRARY}")] {
+    for (name, types) in every_kind() {
         let imports = "import collections\nimport sync\nimport tasks\nimport time\n";
-        check_both("waits", &format!("{imports}{types}{WAITS}"), printed);
+        check_both(name, &format!("{imports}{types}{WAITS}"), printed);
     }
 }
 
@@ -123,35 +139,38 @@ const ITEMS: &[(&str, &str)] = &[
 /// A variable that starts with long lists, and a statement that changes one.
 const IN_PLACE: &[(&str, &str)] = &[
     (
-        "Map<Int, [ITEM]> = [0: long(VALUE)]",
+        "Table<Int, [ITEM]> = [0: long(VALUE)]",
         "x[0] = (x[0] ?? []) + [VALUE]",
     ),
     (
-        "Map<Int, [ITEM]> = [0: long(VALUE)]",
+        "Table<Int, [ITEM]> = [0: long(VALUE)]",
         "x[i % 2] = (x[i % 2] ?? []).appending(VALUE)",
     ),
     (
-        "Map<Int, [ITEM]> = [0: long(VALUE)]",
+        "Table<Int, [ITEM]> = [0: long(VALUE)]",
         "x[0] = x.get(0, default: []) + [VALUE]",
     ),
     (
-        "Map<Int, [ITEM]> = [0: long(VALUE)]",
+        "Table<Int, [ITEM]> = [0: long(VALUE)]",
         "x[0] = longer(x[0], VALUE)",
     ),
     (
-        "Map<Int, [ITEM]> = [0: long(VALUE)]",
+        "Table<Int, [ITEM]> = [0: long(VALUE)]",
         "x[0] = if let old = x[0] { old.appending(VALUE) } else { [VALUE] }",
     ),
     (
-        "Map<Int, [ITEM]> = [0: long(VALUE)]",
+        "Table<Int, [ITEM]> = [0: long(VALUE)]",
         "x[0] = match x[0] { case .some(let old) => old.appending(VALUE); case nil => [] }",
     ),
     (
-        "Map<String, [ITEM]> = [\"k0\": long(VALUE)]",
+        "Table<String, [ITEM]> = [\"k0\": long(VALUE)]",
         "x[f\"k{i % 1}\"] = (x[f\"k{i % 1}\"] ?? []) + [VALUE]",
     ),
-    ("Map<Int, ITEM> = numbered(long(VALUE))", "x[i] = VALUE"),
-    ("List<ITEM> = Row(items: long(VALUE))", "x[i] = VALUE"),
+    ("Table<Int, ITEM> = numbered(long(VALUE))", "x[i] = VALUE"),
+    (
+        "List<ITEM> = List<ITEM>.from(items: long(VALUE))",
+        "x[i] = VALUE",
+    ),
     ("List<[ITEM]> = [long(VALUE)]", "x[0] += [VALUE]"),
     (
         "List<[ITEM]> = [long(VALUE)]",
@@ -180,22 +199,21 @@ const IN_PLACE: &[(&str, &str)] = &[
 /// program if something does.
 #[test]
 fn a_list_grows_in_place_under_a_key_of_a_library_type() {
-    let mut source = format!("import collections\nimport testing\n{TYPES}{LIBRARY}");
-    source.push_str(
+    let mut program = String::from(
         "class Plain { let id: Int }
 let ended = Atomic(0)
 class Noisy { let id: Int }
 impl Drop for Noisy { func drop() { _ = ended.add(1) } }
 struct Shelf<T> { var items: [T]; let at: Int }
-struct Case<T> { var shelves: Map<String, [T]> }
+struct Case<T> { var shelves: Table<String, [T]> }
 func long<T>(_ item: T) -> [T] {
     var items: [T] = []
     for _ in 0..<40 { items = items.appending(item) }
     return items
 }
 func longer<T>(_ items: [T]?, _ item: T) -> [T] { (items ?? []).appending(item) }
-func numbered<T>(_ items: [T]) -> Map<Int, T> {
-    var all: Map<Int, T> = [:]
+func numbered<T>(_ items: [T]) -> Table<Int, T> {
+    var all: Table<Int, T> = [:]
     for item in items { all[all.count] = item }
     return all
 }
@@ -214,14 +232,17 @@ func numbered<T>(_ items: [T]) -> Map<Int, T> {
             let body = format!(
                 "func {name}() {{\n    testing.expectInPlace {{\n        let i = 7\n        var x: {start}\n        for i in 0..<6 {{ {statement} }}\n    }}\n}}\n"
             );
-            source.push_str(&body.replace("ITEM", ty).replace("VALUE", value));
+            program.push_str(&body.replace("ITEM", ty).replace("VALUE", value));
             calls.push_str(&format!("    {name}()\n"));
         }
     }
-    source.push_str(&format!(
+    program.push_str(&format!(
         "func main() {{\n{calls}    print(\"in place\")\n}}\n"
     ));
-    check_both("growth", &source, "in place\n");
+    for (name, types) in libraries() {
+        let source = format!("import collections\nimport testing\n{types}{program}");
+        check_both(name, &source, "in place\n");
+    }
 }
 
 /// The old value survives when something after the read can leave.
@@ -234,14 +255,14 @@ func more(_ xs: [Int]?, _ limit: Int) -> Result<[Int], String> {{
     let xs = (xs ?? []).appending(1)
     return if xs.count > limit {{ .err("full") }} else {{ .ok(xs) }}
 }}
-class Store {{ var rooms: Map<String, [Int]> = [:] }}
+class Store {{ var rooms: Table<String, [Int]> = [:] }}
 impl Store {{
     func add(_ limit: Int) -> Result<Int, String> {{
         self.rooms["a"] = more(self.rooms["a"], limit)?
         return .ok(self.rooms.count)
     }}
 }}
-actor Desk {{ var rooms: Map<String, [Int]> = [:] }}
+actor Desk {{ var rooms: Table<String, [Int]> = [:] }}
 impl Desk {{
     func add(_ n: Int) -> Int {{
         self.rooms["a"] = (self.rooms["a"] ?? []) + [n]
@@ -260,4 +281,33 @@ func main() {{
     );
     let expected = "ok(1) some([1])\nok(1) some([1, 1])\nerr(\"full\") some([1, 1])\nok(1) some([1, 1, 1])\n3\n";
     check_both("failure", &source, expected);
+}
+
+/// What the wrapping type has from the traits, and its order.
+#[test]
+fn a_type_around_an_ordered_dictionary_has_its_order_and_a_default() {
+    let source = format!(
+        r#"import collections
+import testing
+{WRAPPING}{LIBRARY}
+class Bird {{ let id: Int }}
+func main() {{
+    var seen: Table<String, Int> = MyPersonalOrderedDefaultingDict(fallback: .some(10))
+    for name in ["wren", "owl", "wren"] {{ seen[name] = (seen[name] ?? 0) + 1 }}
+    print(f"{{seen.count}} {{seen["wren"]!r}} {{seen["kite"]!r}} {{seen.containsKey("kite")}}")
+    seen = seen.merging(["ibis": 3, "owl": 5]) {{ old, new in old * new }}.inserting(1, forKey: "auk")
+    for (name, n) in seen.removing("wren") {{ print(f"{{name}} {{n}}") }}
+    var birds: [Bird] = []
+    for i in 0..<40 {{ birds = birds.appending(Bird(id: i)) }}
+    testing.expectInPlace {{
+        var flocks: Table<Int, [Bird]> = [1: []]
+        for bird in birds {{ flocks[1] = (flocks[1] ?? []) + [bird] }}
+        for bird in birds {{ flocks = flocks.merging([(1, [bird])]) {{ old, new in old + new }} }}
+        print(f"{{(flocks[1] ?? []).count}} {{flocks.count}}")
+    }}
+}}
+"#
+    );
+    let printed = "2 some(12) some(10) false\nowl 55\nibis 30\nauk 1\n80 1\n";
+    check_both("wrapping", &source, printed);
 }

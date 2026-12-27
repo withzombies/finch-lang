@@ -1,0 +1,44 @@
+struct MyPersonalOrderedDefaultingDict<K: Hashable, V> {
+    let fallback: V? = nil
+    let entries: collections.OrderedDict<K, V> = collections.OrderedDict<K, V>()
+    var count: Int { self.entries.count }
+}
+impl<K: Hashable, V> Keyed for MyPersonalOrderedDefaultingDict<K, V> {
+    func get(_ key: K) -> V? { if let found = self.entries[key] { .some(found) } else { self.fallback } }
+    func containsKey(_ key: K) -> Bool { self.entries.containsKey(key) }
+    func updating(_ key: K, _ change: (V?) -> V) -> MyPersonalOrderedDefaultingDict<K, V> {
+        let fallback = self.fallback
+        var entries = self.entries
+        entries[key] = change(if let old = entries[key] { .some(old) } else { fallback })
+        return self.copy(entries: entries)
+    }
+    func removing(_ key: K) -> MyPersonalOrderedDefaultingDict<K, V> {
+        let entries = self.entries.removing(key)
+        return self.copy(entries: entries)
+    }
+}
+impl<K: Hashable, V> KeyedLiteral for MyPersonalOrderedDefaultingDict<K, V> {
+    static func from(entries: [(K, V)]) -> MyPersonalOrderedDefaultingDict<K, V> {
+        MyPersonalOrderedDefaultingDict<K, V>().merging(entries)
+    }
+}
+impl<K: Hashable, V> Sequence for MyPersonalOrderedDefaultingDict<K, V> {
+    func iter() -> collections.EntryCursor<K, V> { self.entries.iter() }
+}
+struct Row<T> { let items: collections.Deque<T> = collections.Deque<T>(); let changes: Int = 0 }
+impl<T> Sequence for Row<T> { func iter() -> collections.SlotCursor<T> { self.items.iter() } }
+impl<T> Container for Row<T> { var count: Int { self.items.count } }
+impl<T> Indexed for Row<T> {
+    func item(at index: Int) -> T { self.items[index] }
+    func updating(at index: Int, _ change: (T) -> T) -> Row<T> {
+        var items = self.items
+        items[index] = change(items[index])
+        return self.copy(items: items, changes: self.changes + 1)
+    }
+}
+impl<T> ListLiteral for Row<T> {
+    static func from(items: [T]) -> Row<T> { Row(items: collections.Deque<T>.from(items: items)) }
+}
+impl<T> Addable for Row<T> {
+    func adding(_ other: Row<T>) -> Row<T> { self.copy(items: self.items + other.items) }
+}

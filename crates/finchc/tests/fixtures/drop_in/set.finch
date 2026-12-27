@@ -1,0 +1,75 @@
+struct Tags: Equatable, Hashable, Debug { let all: Bag<String> }
+class Room { var names: Bag<String> = ["a"] }
+
+func text(_ bag: Bag<String>) -> String { bag.toArray().sorted().join(" ") }
+func size<C: Container>(_ items: C) -> Int { items.count }
+func joined<S: Iterable>(_ items: S) -> Int where S.Item == String {
+    var sum = 0
+    for item in items { sum += item.count }
+    return sum
+}
+func empty() -> Bag<String> { [] }
+
+func methods() {
+    let bag: Bag<String> = ["b", "a", "c", "a"]
+    let other: Bag<String> = ["c", "dd"]
+    print(f"{text(bag)} {bag.count} {bag.isEmpty} {empty().isEmpty} {bag.contains("a")} {bag.contains("z")}")
+    print(text(bag.inserting("d").inserting("a")))
+    print(text(bag.removing("a").removing("z")))
+    print(text(bag.union(other)))
+    print(text(bag.intersection(other)))
+    print(text(bag.subtracting(other)))
+    print(text(bag.symmetricDifference(other)))
+    print(f"{bag.isSubset(of: bag.union(other))} {bag.isSubset(of: other)} {bag.isSuperset(of: other)} {bag.isDisjoint(with: other)} {bag.isDisjoint(with: ["x"])}")
+    print(text(bag.filter { item in item != "b" }))
+    print(text(unique(["z", "y", "z"])))
+    print(bag.map { item in item + "!" }.sorted().join(","))
+    print(bag.compactMap { item in if item > "a" { .some(item) } else { nil } }.sorted().join(","))
+    print(bag.reduce(0) { sum, item in sum + item.count })
+    print(f"{bag.allSatisfy { item in item.count == 1 }} {bag.contains(where: { item in item == "c" })} {bag.contains(where: { item in item == "q" })}")
+    print(f"{bag.first(where: { item in item == "b" })!r}")
+    var seen = 0
+    bag.forEach { item in seen += item.count }
+    for item in bag { if item == "a" { continue }; seen += 10 }
+    for item in bag.stream() { seen += item.count * 100 }
+    print(seen)
+    let cursor = bag.iter()
+    var steps = 0
+    while cursor.next().isSome { steps += 1 }
+    print(f"{steps} {size(bag)} {joined(other)}")
+}
+
+func values() {
+    let bag: Bag<String> = ["b", "a"]
+    print(f"{bag == ["b", "a"]} {bag != ["b", "a"]} {bag == ["b"]} {bag == []}")
+    var one = bag
+    let two = one
+    one = one.inserting("c")
+    print(f"{text(one)} / {text(two)}")
+    let single: Bag<String> = ["k"]
+    print(f"{single!r} {empty()!r}")
+    let tags = Tags(all: ["x"])
+    print(f"{tags!r} {tags == tags.copy(all: ["y"])}")
+    let kinds: Set<Tags> = [tags, tags]
+    let named: [Bag<String>: Int] = [single: 4]
+    print(f"{kinds.count} {named[["k"]]!r}")
+    let room = Room()
+    room.names = room.names.inserting("b")
+    print(text(room.names))
+    let add = { (name: String) in one = one.inserting(name) }
+    add("q")
+    print(text(one))
+    let groups: [String: Bag<String>] = ["g": ["x", "y"], "h": []]
+    let maybe: Bag<String>? = .some(["u"])
+    print(f"{text(groups["g"] ?? [])} {(maybe ?? []).count} {maybe?.contains("u")!r}")
+    let locked: Mutex<Bag<String>> = Mutex([])
+    withScope { scope in
+        for i in 0..<8 { scope.spawn { locked.withLock { bag in (bag.inserting(f"{i % 4}"), ()) } } }
+    }
+    print(text(locked.withLock { bag in (bag, bag) }))
+}
+
+func main() {
+    methods()
+    values()
+}

@@ -1,7 +1,7 @@
-# The same random program twice: once with native collections, once with types
-# written in Finch. Both must print the same, whatever the right side of an
-# assignment does. The native collections are the expected output. Every other
-# program is compiled for release.
+# The same random program three times: with native collections, with small types
+# written here, and with `OrderedDict` and `Deque` of the library. All must print
+# the same, whatever the right side of an assignment does. The native collections
+# are the expected output. Every other program is compiled for release.
 #
 #   python3 forms.py FINCHC RUNTIME FIRST COUNT [WORKERS]
 import random, re, subprocess, sys, tempfile, os
@@ -242,6 +242,10 @@ def library(text):
     return 'import collections\n' + TYPES + text.replace('MAP<', 'Table<').replace('LIST<', 'Row<')
 
 
+def standard(text):
+    return 'import collections\n' + text.replace('MAP<', 'collections.OrderedDict<').replace('LIST<', 'collections.Deque<')
+
+
 def output(folder, name, text, compiler, runtime, profile):
     path = os.path.join(folder, name + '.finch')
     with open(path, 'w') as file: file.write(text)
@@ -255,13 +259,16 @@ def check(seed, compiler, runtime):
     with tempfile.TemporaryDirectory() as folder:
         want = output(folder, 'native', native(text), compiler, runtime, profile)
         if want[0] != 0: return seed, 'skipped', want[2][:600]
-        got = output(folder, 'library', library(text), compiler, runtime, profile)
-    if got[0] != 0: return seed, 'failed', got[2][:900]
-    if want[1] == got[1]: return seed, 'same', ''
+        for types in (library, standard):
+            got = output(folder, types.__name__, types(text), compiler, runtime, profile)
+            if got[0] != 0: return seed, 'failed', f'{types.__name__}: {got[2][:900]}'
+            if want[1] != got[1]: break
+        else:
+            return seed, 'same', ''
     pairs = zip(want[1].splitlines(), got[1].splitlines())
     at = next((i for i, (a, b) in enumerate(pairs) if a != b), 0)
     lines = want[1].splitlines()
-    return seed, 'different', '\n'.join(lines[max(0, at - 4):at + 1] + ['--'] + got[1].splitlines()[at:at + 1])
+    return seed, 'different', '\n'.join(lines[max(0, at - 4):at + 1] + [f'-- {types.__name__}'] + got[1].splitlines()[at:at + 1])
 
 
 if __name__ == '__main__':
