@@ -78,11 +78,10 @@ impl Additive for Duration {
     }
 
     /// Returns `self` shortened by `other`, which `-` calls. Stops the
-    /// program if `other` is longer, as the subtraction of a `UInt` does.
+    /// program at that line if `other` is longer, as the subtraction of a `UInt` does.
     /// `subtractingClamped` gives `Duration.zero()` instead.
     func subtracting(_ other: Duration) -> Duration {
-        precondition(other.millis <= self.millis)
-        return Duration(millis: self.millis - other.millis)
+        Duration(millis: notNegative(self.millis - other.millis))
     }
 }
 

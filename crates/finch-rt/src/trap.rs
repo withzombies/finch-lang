@@ -152,7 +152,7 @@ pub(crate) fn nested_update() -> ! {
 pub(crate) fn below_zero(number: i64) -> ! {
     in_program(
         format_args!(
-            "a time.Duration cannot be negative, but received {number}. Write n.max(0) for at least zero"
+            "a time.Duration cannot be negative, but received {number}. For at least zero write n.max(0), or a.subtractingClamped(b) for a - b"
         ),
         crate::sched::traps::caller(),
     )

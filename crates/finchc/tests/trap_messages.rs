@@ -287,6 +287,10 @@ func left(until deadline: Int, now: Int) -> time.Duration {
     time.Duration.milliseconds(deadline - now)
 }
 
+func less<T: Additive>(_ a: T, _ b: T) -> T {
+    a - b
+}
+
 func main() {
     let n = 2 - process.args().count * 7
     match process.args().last ?? "" {
@@ -296,6 +300,8 @@ func main() {
         case "hours" => print(time.Duration.hours(n))
         case "scaled" => print(time.Duration.seconds(1).scaled(by: n))
         case "deadline" => print(left(until: 1, now: 6))
+        case "difference" => print(time.Duration.seconds(1) - time.Duration.seconds(3))
+        case "generic" => print(less(time.Duration.seconds(1), time.Duration.seconds(3)))
         case _ => print(time.Duration.milliseconds(n.max(0)))
     }
 }
@@ -311,12 +317,14 @@ fn a_negative_duration_names_the_line_of_the_program() {
             common::run_bounded(&mut command, Duration::from_secs(10))
         };
         for (flag, place) in [
-            ("milliseconds", "11:38"),
-            ("seconds", "12:33"),
-            ("minutes", "13:33"),
-            ("hours", "14:31"),
-            ("scaled", "15:32"),
+            ("milliseconds", "15:38"),
+            ("seconds", "16:33"),
+            ("minutes", "17:33"),
+            ("hours", "18:31"),
+            ("scaled", "19:32"),
             ("deadline", "5:5"),
+            ("difference", "21:36"),
+            ("generic", "9:5"),
         ] {
             let out = run(flag);
             let error = String::from_utf8_lossy(&out.stderr);
