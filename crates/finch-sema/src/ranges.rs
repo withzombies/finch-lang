@@ -56,6 +56,15 @@ pub(crate) fn report_walk(
     true
 }
 
+// The functions of `ranges` behind the method spelling.
+const VIEW: &str = "view";
+const ARRAY_VIEW: &str = "arrayView";
+const HALF_OPEN_VIEW: &str = "halfOpenView";
+const CLOSED_VIEW: &str = "closedView";
+const REVERSE_HALF_OPEN: &str = "reverseHalfOpen";
+const REVERSE_CLOSED: &str = "reverseClosed";
+const ANY_MATCH: &str = "anyMatch";
+
 /// Whether `caller` may use the method spelling of `ranges`: it imports the
 /// module, or it is the module or source of it. `names` are the caller's, as
 /// its tests or its ordinary code see them.
@@ -117,30 +126,34 @@ fn resolve(
     expected: Option<&Ty>,
 ) -> Option<DefId> {
     let ranges = ctx.modules.get(&owner)?;
-    let stream = receiver.nominal_def() == Some(WellKnown::Stream.def_id());
-    let is_view = |ty: &Ty, kind: &str| {
-        ty.nominal_def()
-            .is_some_and(|d| ranges.types.get(kind) == Some(&d))
-    };
-    let view = is_view(receiver, "View") || is_view(receiver, "ReversibleView");
+    let known = |ty: &Ty| ty.nominal_def().and_then(WellKnown::from_def_id);
     let function = match name {
         "view" if satisfies_trait(ctx, receiver, WellKnown::Sequence.def_id(), env) => {
             match receiver {
-                _ if expected.is_some_and(|t| is_view(t, "View")) => "view",
-                Ty::Array(_) => "arrayView",
-                Ty::Opaque { def, .. } if *def == WellKnown::Range.def_id() => "halfOpenView",
-                Ty::Opaque { def, .. } if *def == WellKnown::ClosedRange.def_id() => "closedView",
-                _ => "view",
+                _ if expected.and_then(known) == Some(WellKnown::View) => VIEW,
+                Ty::Array(_) => ARRAY_VIEW,
+                _ => match known(receiver) {
+                    Some(WellKnown::Range) => HALF_OPEN_VIEW,
+                    Some(WellKnown::ClosedRange) => CLOSED_VIEW,
+                    _ => VIEW,
+                },
             }
         }
         "reversed" if receiver.walked_range_element().is_some() => {
-            if receiver.nominal_def() == Some(WellKnown::Range.def_id()) {
-                "reverseHalfOpen"
+            if known(receiver) == Some(WellKnown::Range) {
+                REVERSE_HALF_OPEN
             } else {
-                "reverseClosed"
+                REVERSE_CLOSED
             }
         }
-        "any" if view || stream => "anyMatch",
+        "any"
+            if matches!(
+                known(receiver),
+                Some(WellKnown::View | WellKnown::ReversibleView | WellKnown::Stream)
+            ) =>
+        {
+            ANY_MATCH
+        }
         _ => return None,
     };
     ranges
@@ -153,4 +166,26 @@ fn resolve(
                 .get(id)
                 .is_some_and(|sig| sig.vis.is_pub() && sig.module_id == owner)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "loading a package looks its paths up on disk")]
+    fn every_adapter_is_a_public_function_of_ranges() {
+        crate::toolchain_names::assert_public(
+            ModuleId::STD_RANGES,
+            &[
+                VIEW,
+                ARRAY_VIEW,
+                HALF_OPEN_VIEW,
+                CLOSED_VIEW,
+                REVERSE_HALF_OPEN,
+                REVERSE_CLOSED,
+                ANY_MATCH,
+            ],
+        );
+    }
 }

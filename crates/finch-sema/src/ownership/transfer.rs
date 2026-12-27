@@ -273,7 +273,7 @@ impl<'a> Checker<'a> {
         if let Some(origin) = roots.iter().find_map(|root| match root {
             Origin::Borrow(BorrowKind::Traversal, id) => self
                 .local(*id)
-                .filter(|l| carries_response_body(self.ctx, &l.ty))
+                .filter(|l| carries_response_body(&l.ty))
                 .map(|l| l.span),
             _ => None,
         }) {

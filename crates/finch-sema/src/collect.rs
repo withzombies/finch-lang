@@ -1037,8 +1037,14 @@ impl SemaContext {
         self.defs
             .get(&id)
             .map(|d| d.name.clone())
-            // A program can meet a native signature without importing `time`.
-            .or_else(|| (id == WellKnown::Duration.def_id()).then(|| "time.Duration".to_owned()))
+            // A program can meet a native signature without importing `time`,
+            // or a library's signature without importing `http`.
+            .or_else(|| {
+                let mut declared = WellKnown::DECLARED_IN_FINCH.iter();
+                let (owner, name, _) = declared.find(|(.., known)| known.def_id() == id)?;
+                let (module, _) = crate::module_loader::embedded_stdlib_sources(*owner)?;
+                Some(format!("{module}.{name}"))
+            })
             .unwrap_or_else(|| format!("{id}"))
     }
 
@@ -1406,8 +1412,6 @@ pub fn collect_package<'src>(
         };
         let scope = ctx.modules.get(&mid);
         let is_source_of = |owner| scope.is_some_and(|m| m.is_toolchain_source_of(owner));
-        // The module `time`, also when its own files are being tested.
-        let declares_time = mid == ModuleId::STD_TIME || is_source_of(ModuleId::STD_TIME);
         let declares_forms =
             mid == ModuleId::STD_COLLECTIONS || is_source_of(ModuleId::STD_COLLECTIONS);
         for file in &lm.files {
@@ -1435,7 +1439,6 @@ pub fn collect_package<'src>(
                     kind,
                     params,
                     decl.span,
-                    declares_time,
                     bag,
                 );
                 if declares_forms && kind == DefKind::Trait {

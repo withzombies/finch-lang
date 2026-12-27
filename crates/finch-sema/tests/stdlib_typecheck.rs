@@ -1557,3 +1557,33 @@ func main() {
     assert_reject(program, "does not conform to `Show`");
     assert_reject(&program.replace("box.display()", "box.display"), "Show");
 }
+
+/// Only the declaration in `http` is lent to a callback, and only the views of
+/// `ranges` get its method `any`.
+#[test]
+fn a_type_of_the_program_named_like_a_library_type_has_ordinary_rules() {
+    assert_ok(
+        r#"import http
+import io
+class BodyReader { let size: Int }
+func lend<T>(_ run: (BodyReader) -> T) -> T { run(BodyReader(size: 3)) }
+func main() {
+    var saved: BodyReader? = nil
+    let kept = lend { reader in
+        saved = .some(reader)
+        return reader
+    }
+    print(kept.size)
+}"#,
+    );
+    let own_view = r#"import ranges
+struct View { let size: Int }
+func main() { print(View(size: 3).any { n in n == 3 }) }"#;
+    let out = check_source("test.finch", own_view);
+    let [error] = out.diagnostics.diagnostics() else {
+        panic!("{:?}", out.diagnostics.diagnostics());
+    };
+    let span = error.primary_span().unwrap();
+    assert_eq!(out.source_map.snippet(span), Some("any"), "{error:?}");
+    assert_ok("import ranges\nfunc main() { print([1, 3].view().any { n in n == 3 }) }");
+}

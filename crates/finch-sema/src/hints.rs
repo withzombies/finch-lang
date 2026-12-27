@@ -240,6 +240,10 @@ pub(crate) fn wrapping(payload: bool, optional: bool, nested: bool) -> Option<&'
     }
 }
 
+/// Functions of `strings` that take code units, and the encoding that
+/// `strings.decode` has for the bytes of each.
+const UNIT_DECODERS: [(&str, &str); 2] = [("decodeUtf16", "utf16"), ("decodeUtf32", "utf32")];
+
 /// Tailored cold-path diagnostic when a call argument's type mismatches the
 /// selected overload (e.g. a sibling 1-argument labeled overload accepts the
 /// actual type, a raw `[UInt8]` array was passed to `decodeUtf16`/`decodeUtf32`,
@@ -333,14 +337,9 @@ pub(crate) fn argument_mismatch(
 
     // 2. Raw `[UInt8]` bytes passed to `strings.decodeUtf16` / `strings.decodeUtf32`.
     if sig.module_id == ModuleId::STD_STRINGS
-        && matches!(sig.name.as_str(), "decodeUtf16" | "decodeUtf32")
         && *actual_ty == Ty::array(Ty::u8())
+        && let Some((_, code)) = UNIT_DECODERS.iter().find(|(name, _)| *name == sig.name)
     {
-        let code = if sig.name == "decodeUtf16" {
-            "utf16"
-        } else {
-            "utf32"
-        };
         return Some(
             Diagnostic::error(format!(
                 "expected `{}` code units, found `[UInt8]` bytes",
@@ -465,4 +464,18 @@ pub(crate) fn no_such_case(shown: &str, case: &str, span: Span) -> Diagnostic {
     Diagnostic::error(format!("type `{shown}` has no case `.{case}`"))
         .with_code(codes::E0352)
         .with_primary_label(span, "unknown enum case")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "loading a package looks its paths up on disk")]
+    fn every_unit_decoder_is_a_public_function_of_strings() {
+        crate::toolchain_names::assert_public(
+            ModuleId::STD_STRINGS,
+            &UNIT_DECODERS.map(|(name, _)| name),
+        );
+    }
 }

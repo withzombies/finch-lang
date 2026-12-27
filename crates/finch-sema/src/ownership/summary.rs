@@ -228,54 +228,34 @@ pub fn check_region_isolation(
     ctx.ownership_summaries = summaries;
 }
 
-pub(super) fn is_std_http_class(ctx: &SemaContext, ty: &Ty, expected_name: &str) -> bool {
-    match ty {
-        Ty::Class { def, .. } => ctx.classes.get(def).is_some_and(|class| {
-            class.name == expected_name
-                && ctx
-                    .modules
-                    .get(&class.module_id)
-                    .is_some_and(|m| m.is_toolchain_source_of(ModuleId::STD_HTTP))
-        }),
-        Ty::Opaque { def, .. } => ctx.opaques.get(def).is_some_and(|opaque| {
-            opaque.name == expected_name
-                && ctx
-                    .modules
-                    .get(&opaque.module_id)
-                    .is_some_and(|m| m.is_toolchain_source_of(ModuleId::STD_HTTP))
-        }),
-        _ => false,
-    }
-}
-
-// Only the checked standard module can create the loan. A local method
-// with the same spelling and a user-defined BodyReader has ordinary rules.
-pub(super) fn is_response_body(ctx: &SemaContext, ty: &Ty) -> bool {
-    is_std_http_class(ctx, ty, "BodyReader")
+/// Only `http` declares the type that a call lends to its callback. A
+/// `BodyReader` of the program has ordinary rules.
+fn is_response_body(ty: &Ty) -> bool {
+    ty.nominal_def() == Some(WellKnown::BodyReader.def_id())
 }
 
 /// Whether a callback that receives a `ty` borrows a body. A type of the program
 /// with a reader in one of its fields is an ordinary value: whoever puts a
 /// borrowed reader into one keeps the loan of that reader.
-pub(super) fn carries_response_body(ctx: &SemaContext, ty: &Ty) -> bool {
+pub(super) fn carries_response_body(ty: &Ty) -> bool {
     match ty {
-        Ty::Optional(t) | Ty::Set(t) | Ty::Array(t) => carries_response_body(ctx, t),
+        Ty::Optional(t) | Ty::Set(t) | Ty::Array(t) => carries_response_body(t),
         Ty::Result { ok: k, err: v } | Ty::Dict(k, v) => {
-            carries_response_body(ctx, k) || carries_response_body(ctx, v)
+            carries_response_body(k) || carries_response_body(v)
         }
-        Ty::Tuple(fields) => fields.iter().any(|f| carries_response_body(ctx, &f.ty)),
-        _ => is_response_body(ctx, ty),
+        Ty::Tuple(fields) => fields.iter().any(|f| carries_response_body(&f.ty)),
+        _ => is_response_body(ty),
     }
 }
 
-pub(super) fn response_body_loan_params(ctx: &SemaContext, fn_ty: &Ty) -> Vec<usize> {
+pub(super) fn response_body_loan_params(fn_ty: &Ty) -> Vec<usize> {
     let Ty::Fn { params, .. } = fn_ty else {
         return Vec::new();
     };
     params
         .iter()
         .enumerate()
-        .filter_map(|(idx, pty)| carries_response_body(ctx, pty).then_some(idx))
+        .filter_map(|(idx, pty)| carries_response_body(pty).then_some(idx))
         .collect()
 }
 
@@ -283,7 +263,7 @@ pub(super) fn takes_response_body_callback(ctx: &SemaContext, def: DefId) -> boo
     ctx.funcs.get(&def).is_some_and(|sig| {
         sig.params
             .iter()
-            .any(|p| !response_body_loan_params(ctx, &p.ty).is_empty())
+            .any(|p| !response_body_loan_params(&p.ty).is_empty())
     })
 }
 
@@ -302,7 +282,7 @@ pub(super) fn may_hold_borrow(
         return true;
     }
     if kind == BorrowKind::Traversal
-        && (is_response_body(ctx, ty)
+        && (is_response_body(ty)
             || crate::traits::satisfies_trait(ctx, ty, WellKnown::Cursor.def_id(), env))
     {
         return true;

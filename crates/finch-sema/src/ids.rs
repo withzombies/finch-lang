@@ -648,9 +648,25 @@ well_known! {
     Zero = 532,
     ZeroZeroMethod = 533,
     ArraySumMethod = 534,
+
+    // ---- Types that Finch code declares, see `DECLARED_IN_FINCH` ----
+    View = 535,
+    ReversibleView = 536,
+    BodyReader = 537,
 }
 
 impl WellKnown {
+    /// The types that the standard library declares in Finch and that the
+    /// compiler treats specially. Collection gives a declaration its fixed
+    /// identity here, by the module that owns it and its name. Every other
+    /// place compares identities.
+    pub const DECLARED_IN_FINCH: &[(ModuleId, &str, Self)] = &[
+        (ModuleId::STD_TIME, "Duration", Self::Duration),
+        (ModuleId::STD_RANGES, "View", Self::View),
+        (ModuleId::STD_RANGES, "ReversibleView", Self::ReversibleView),
+        (ModuleId::STD_HTTP, "BodyReader", Self::BodyReader),
+    ];
+
     pub const fn is_string_view(id: DefId) -> bool {
         matches!(
             Self::from_def_id(id),

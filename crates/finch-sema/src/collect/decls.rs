@@ -11,7 +11,6 @@ pub(super) fn register_type_stub(
     kind: DefKind,
     params: &[ast::GenericParam],
     span: Span,
-    declares_time: bool,
     bag: &mut DiagnosticBag,
 ) {
     refuse_builtin_name(ident, bag);
@@ -29,13 +28,15 @@ pub(super) fn register_type_stub(
         );
         return;
     }
-    // Native calls such as `tasks.sleep` name this type in their signatures.
-    let duration = WellKnown::Duration.def_id();
-    let id = if ident.name == "Duration" && declares_time && !ctx.defs.contains_key(&duration) {
-        duration
-    } else {
-        ctx.def_gen.next_id()
-    };
+    // The module itself, also when its own files are being tested.
+    let scope = ctx.modules.get(&mid);
+    let id = WellKnown::DECLARED_IN_FINCH
+        .iter()
+        .filter(|(_, name, _)| *name == ident.name)
+        .find(|(owner, ..)| scope.is_some_and(|m| m.is_toolchain_source_of(*owner)))
+        .map(|(.., known)| known.def_id())
+        .filter(|known| !ctx.defs.contains_key(known))
+        .unwrap_or_else(|| ctx.def_gen.next_id());
     let params = params.iter().map(|p| p.name.name.clone()).collect();
     ctx.type_params.insert(id, params);
     ctx.register_def(id, home, &ident.name, vis, kind, span);

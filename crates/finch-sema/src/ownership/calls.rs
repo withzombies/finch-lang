@@ -242,10 +242,9 @@ impl<'a> Checker<'a> {
             let cb = imported.and_then(|s| s.get(i));
             let moved = matches!(arg.kind, HirExprKind::Move { .. });
             let in_case = matches!(target, CallTarget::EnumVariant { .. });
-            let body_loans = response_body_loan_params(self.ctx, param.map_or(&arg.ty, |p| &p.ty));
+            let body_loans = response_body_loan_params(param.map_or(&arg.ty, |p| &p.ty));
             let with_body = !in_case
-                && (!body_loans.is_empty()
-                    || !response_body_loan_params(self.ctx, &arg.ty).is_empty());
+                && (!body_loans.is_empty() || !response_body_loan_params(&arg.ty).is_empty());
             if in_case {
                 self.callback = CallbackUse::EnumCase;
             } else if with_cursor || with_body {
@@ -428,7 +427,7 @@ impl<'a> Checker<'a> {
                         Ty::Fn { params, .. } => params.get(index),
                         _ => None,
                     })
-                    .is_some_and(|pty| carries_response_body(self.ctx, pty));
+                    .is_some_and(carries_response_body);
             let non_body_roots: Roots;
             let propagated_roots = if indirect_lends_body {
                 non_body_roots = roots
@@ -438,7 +437,7 @@ impl<'a> Checker<'a> {
                         !matches!(
                             r,
                             Origin::Borrow(BorrowKind::Traversal, id)
-                                if self.local(*id).is_some_and(|l| carries_response_body(self.ctx, &l.ty))
+                                if self.local(*id).is_some_and(|l| carries_response_body(&l.ty))
                         )
                     })
                     .collect();

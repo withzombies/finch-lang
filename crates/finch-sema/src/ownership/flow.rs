@@ -371,7 +371,7 @@ impl<'a> Checker<'a> {
                             ),
                     );
                 } else if callback != CallbackUse::EnumCase {
-                    let body_loans = response_body_loan_params(self.ctx, &expr.ty);
+                    let body_loans = response_body_loan_params(&expr.ty);
                     if !body_loans.is_empty() {
                         let safe = self.summary(*def_id).is_some_and(|s| {
                             body_loans.iter().all(|&loan| {
@@ -441,8 +441,7 @@ impl<'a> Checker<'a> {
                 let mut roots = Roots::new();
                 let saved_captures = self.borrowed_captures.clone();
                 let saved_outer = self.outer_captures.clone();
-                let is_loan =
-                    |ty| callback != CallbackUse::EnumCase && carries_response_body(self.ctx, ty);
+                let is_loan = |ty| callback != CallbackUse::EnumCase && carries_response_body(ty);
                 let lends_body = params.iter().any(|p| is_loan(&p.ty));
                 let lends = matches!(
                     callback,

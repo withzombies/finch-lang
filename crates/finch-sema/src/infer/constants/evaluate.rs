@@ -20,6 +20,13 @@ use crate::ty::{IntKind, Ty};
 const MAX_PARTS: usize = 10_000;
 /// Later passes walk a value recursively.
 const MAX_LEVELS: usize = 64;
+/// The constructors of `time.Duration` and the milliseconds of one unit.
+const DURATION_UNITS: [(&str, i128); 4] = [
+    ("milliseconds", 1),
+    ("seconds", 1_000),
+    ("minutes", 60_000),
+    ("hours", 3_600_000),
+];
 
 pub(super) enum Fault {
     /// Another diagnostic explains it.
@@ -344,14 +351,9 @@ impl Evaluator<'_> {
     fn duration_unit(&self, function: DefId) -> Option<i128> {
         let duration = WellKnown::Duration.def_id();
         let own = self.ctx.inherent_methods.get(&duration)?;
-        match self.ctx.funcs.get(&function)?.name.as_str() {
-            _ if !own.contains(&function) => None,
-            "milliseconds" => Some(1),
-            "seconds" => Some(1_000),
-            "minutes" => Some(60_000),
-            "hours" => Some(3_600_000),
-            _ => None,
-        }
+        let name = &self.ctx.funcs.get(&function)?.name;
+        let unit = DURATION_UNITS.iter().find(|(unit, _)| unit == name)?;
+        own.contains(&function).then_some(unit.1)
     }
 
     /// The same value that the Finch code of the unit computes.
@@ -577,5 +579,22 @@ fn arithmetic(op: BinaryOp, kind: IntKind, a: i128, b: i128) -> Result<i128, Str
         BinaryOp::WrapSub => Ok(kind.wrap_i128(a.wrapping_sub(b))),
         BinaryOp::WrapMul => Ok(kind.wrap_i128(a.wrapping_mul(b))),
         _ => Err("unsupported binary operation in constant expression".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::ModuleId;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "loading a package looks its paths up on disk")]
+    fn every_unit_is_a_public_function_of_duration() {
+        let names = DURATION_UNITS.map(|(name, _)| name);
+        let ctx = crate::toolchain_names::assert_public(ModuleId::STD_TIME, &names);
+        let own = &ctx.inherent_methods[&WellKnown::Duration.def_id()];
+        for name in names {
+            assert!(own.iter().any(|id| ctx.funcs[id].name == name), "{name}");
+        }
     }
 }
