@@ -1,12 +1,14 @@
 // Places for clients: exactly as many as the limit, and none is lost when
 // clients come and go quickly or while the server stops.
 
+import sync
+
 class Crowd {
     let limit: Int
     let here: Atomic<Int> = Atomic(0)
     let tooMany: Atomic<Int> = Atomic(0)
     let served: Atomic<Int> = Atomic(0)
-    let isFull: tasks.Cancellation = tasks.Cancellation()
+    let isFull: sync.Gate = sync.Gate()
 }
 
 impl HttpHandler for Crowd {
@@ -15,9 +17,9 @@ impl HttpHandler for Crowd {
         return scoped {
             let now = self.here.add(1)
             if now > self.limit { _ = self.tooMany.add(1) }
-            if now >= self.limit { self.isFull.cancel() }
+            if now >= self.limit { self.isFull.open() }
             if request.url.hasSuffix("/wait") {
-                httpWaitForSignal(self.isFull)
+                self.isFull.wait()
                 tasks.sleep(time.Duration.milliseconds(20))
             }
             return Response.ok("here")
@@ -107,7 +109,7 @@ func aClientAcceptedJustBeforeTheStopIsAnswered() {
     let crowd = Crowd(limit: 1)
     let passed = withSite(Limits(places: 1, graceMs: 5_000), crowd) { site in
         let link = site.open("GET /wait HTTP/1.1\r\nHost: b\r\n\r\n")?
-        httpWaitForSignal(crowd.isFull)
+        crowd.isFull.wait()
         site.stop.cancel()
         return .ok(restOf(link).hasSuffix("\r\n\r\nhere"))
     }

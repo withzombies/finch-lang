@@ -1,5 +1,7 @@
 // A request stops waiting when its task is cancelled, long before its own limit.
 
+import sync
+
 // Accepts connections in its backlog and never answers.
 func silentServer() -> Result<Listener, HttpError> {
     io.Listener.bind("127.0.0.1:0").mapError(httpLinkError)
@@ -52,10 +54,10 @@ func aRequestWithoutItsOwnLimitStopsAtTheDeadlineAroundIt() {
 func stopsDuringARequest() -> Result<Bool, HttpError> {
     let silent = silentServer()?
     let upstream = Request.get(f"http://127.0.0.1:{silent.localPort()}/").withTimeout(time.Duration.seconds(10))
-    let entered = tasks.Cancellation()
+    let entered = sync.Gate()
     let router = Router.builder()
         .get("/") { _ in
-            entered.cancel()
+            entered.open()
             return defaultClient().send(upstream).unwrapOr(Response.statusOnly(502))
         }
         .build()?
@@ -64,7 +66,7 @@ func stopsDuringARequest() -> Result<Bool, HttpError> {
     let page = Request.get(f"http://127.0.0.1:{server.localPort()}/").withTimeout(time.Duration.seconds(10))
     par let serving = server.serve(router, until: stop)
     par let reply = clientWithTransport(GreenHttp1Transport.direct()).send(page)
-    httpWaitForSignal(entered)
+    entered.wait()
     let started = rt_monotonic_micros()
     stop.cancel()
     serving?

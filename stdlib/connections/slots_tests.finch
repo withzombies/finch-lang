@@ -1,4 +1,7 @@
 // The bits of the free places, for a pool with more places than one number has bits.
+
+import sync
+
 @Test
 func poolKnowsItsFreePlacesAfterManyLoans() {
     let pool = fakePool(130)
@@ -25,12 +28,13 @@ func poolKnowsItsFreePlacesAfterManyLoans() {
     #expect(bits() == allFree && pool.core.inUse.read() == 0)
     // Every place can still be lent at the same time.
     let inside = Atomic(0)
+    let allAreInside = sync.Gate()
     withScope { scope in
         for _ in 0..<130 {
             scope.spawn {
                 let answer = pool.withConnection { c in
-                    _ = inside.add(1)
-                    while inside.read() < 130 { tasks.sleep(time.Duration.milliseconds(1)) }
+                    if inside.add(1) == 130 { allAreInside.open() }
+                    allAreInside.wait()
                     return .ok(c.id)
                 }
                 #expect(answer.isOk)

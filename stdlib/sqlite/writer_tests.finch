@@ -1,5 +1,7 @@
 // Writers of one file from many tasks, connections and pools.
 
+import sync
+
 // Runs `body` with a file in `folder` that has the table `t` and one row, 0.
 func withCounter(_ folder: String, _ body: (String, SqlitePool) -> Result<Void, sql.SqlError>) {
     let path = folder + "/writers.db"
@@ -76,22 +78,22 @@ func sqliteSingleWritesWaitForATransactionOfThePool() {
 func sqliteReadsDoNotWaitForAWriter() {
     let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         withCounter(folder.path()) { (_, pool) in
-            let begun = Atomic(0)
-            let read = Atomic(0)
+            let begun = sync.Gate()
+            let read = sync.Gate()
             withScope { scope in
                 scope.spawn {
                     let written = sql.withTransaction(pool) { tx in
                         _ = tx.execute("UPDATE t SET n = 1")?
-                        _ = begun.add(1)
-                        while read.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+                        begun.open()
+                        read.wait()
                         return .ok(())
                     }
                     #expect(written.isOk)
                 }
-                while begun.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+                begun.wait()
                 // The pool gives this read another connection. It sees the stored value.
                 let seen = tasks.withTimeout(time.Duration.seconds(2)) { counter(pool) }
-                _ = read.add(1)
+                read.open()
                 #expect(seen.ok() == .some(0))
             }
             return .ok(())
@@ -319,18 +321,18 @@ func sqliteTransactionAsTextIsUndone() -> Result<Void, sql.SqlError> {
 func sqliteWriterGivesUpAndSaysWhoHasTheTurn() {
     let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         withCounter(folder.path()) { (_, pool) in
-            let inside = Atomic(0)
-            let finish = Atomic(0)
+            let inside = sync.Gate()
+            let finish = sync.Gate()
             withScope { scope in
                 scope.spawn {
                     let answer = sql.withTransaction(pool) { tx in
-                        _ = inside.add(1)
-                        while finish.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+                        inside.open()
+                        finish.wait()
                         return counter(tx)
                     }
                     #expect(answer.isOk)
                 }
-                while inside.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+                inside.wait()
                 match pool.waitingAtMost(time.Duration.milliseconds(20)).execute("UPDATE t SET n = n + 1") {
                     case let .err(.busy(text)) => {
                         #expect(text.hasPrefix("waited 20 ms for the turn to write; in use by a transaction for "))
@@ -339,7 +341,7 @@ func sqliteWriterGivesUpAndSaysWhoHasTheTurn() {
                 }
                 // A read does not need the turn.
                 #expect(counter(pool.waitingAtMost(time.Duration.seconds(1))).isOk)
-                _ = finish.add(1)
+                finish.open()
             }
             return .ok(())
         }
@@ -367,16 +369,17 @@ func lateStatements(_ path: String) -> Result<Void, sql.SqlError> {
     for _ in 0..<50 {
         withScope { scope in
             let begun = Atomic(0)
+            let haveBegun = sync.Gate()
             let undone: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
                 for _ in 0..<4 {
                     scope.spawn {
                         for n in 0..<20 {
                             if tx.execute("INSERT INTO t VALUES (?)", params: [.int(n)]).isErr { _ = refused.add(1) }
-                            _ = begun.add(1)
+                            if begun.add(1) == 4 { haveBegun.open() }
                         }
                     }
                 }
-                while begun.read() < 4 { tasks.yieldNow() }
+                haveBegun.wait()
                 return .err(.decode("undo"))
             }
             #expect(undone == .err(.decode("undo")))

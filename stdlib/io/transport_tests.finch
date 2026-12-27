@@ -579,7 +579,7 @@ func recordingHasTheOrderInWhichTheLinkSent() {
     let recorder = recording(link)
     withScope { scope in
         scope.spawn { #expect(recorder.writeAll([1]).isOk) }
-        while recorder.writeTranscript().isEmpty { tasks.sleep(time.Duration.milliseconds(1)) }
+        #require(testing.eventually { !recorder.writeTranscript().isEmpty })
         #expect(recorder.writeAll([2]).isOk)
     }
     #expect(recorder.allBytesWritten() == link.sent.read())

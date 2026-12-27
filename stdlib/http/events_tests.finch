@@ -1,13 +1,16 @@
 // Event streams. Most of them are silent, since that is when a client that left
 // would hold a place, a task and a descriptor.
 
-func eventRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, HttpError> {
+import sync
+import testing
+
+func eventRouter(_ ends: Ends, _ go: sync.Gate) -> Result<Router, HttpError> {
     let silent = { (route: RoutedRequest) -> Answer in
         Answer.events { events in
             scoped {
                 _ = ends.bytes.add(1)
                 if route.pathParam("kind") == .some("greets") { events.send("hello")? }
-                while !go.isCancelled() { tasks.sleep(time.Duration.minutes(1)) }
+                go.wait()
                 return .ok(())
             } onExit: { _ = ends.count.add(1) }
         }
@@ -71,17 +74,11 @@ func eventRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, HttpE
 
 impl Ends {
     // Before a block runs, there is nothing to clean up.
-    func began(_ count: Int) -> Bool {
-        for _ in 0..<500 {
-            if self.bytes.read() == count { return true }
-            tasks.sleep(time.Duration.milliseconds(10))
-        }
-        return false
-    }
+    func began(_ count: Int) -> Bool { testing.eventually { self.bytes.read() == count } }
 }
 
-func withEvents(_ limits: Limits, _ body: (Site, Ends, tasks.Cancellation) -> Result<Bool, IOError>) -> Bool {
-    let (ends, go) = (Ends(), tasks.Cancellation())
+func withEvents(_ limits: Limits, _ body: (Site, Ends, sync.Gate) -> Result<Bool, IOError>) -> Bool {
+    let (ends, go) = (Ends(), sync.Gate())
     guard let router = eventRouter(ends, go).ok() else { return false }
     return withSite(limits, router) { site in body(site, ends, go) }
 }
@@ -219,7 +216,7 @@ func aSlowClientOfAStreamLosesItsPlace() {
 func aStreamThatEndsLeavesNothingBehind() {
     // The watcher ends with the block, so the one place is free again.
     let passed = withEvents(Limits(silenceMs: 20)) { site, _, go in
-        go.cancel()
+        go.open()
         for _ in 0..<20 { #expect((site.fetch(ask("/silent/greets"))?).complete()) }
         return .ok(site.serves())
     }

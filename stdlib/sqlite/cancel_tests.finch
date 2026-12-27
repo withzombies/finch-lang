@@ -1,18 +1,12 @@
 // A cancelled transaction is rolled back, and its connection stays. Without that a database in
 // memory would be lost.
 
-// Something has happened. Others wait for it without a guess about how long it takes.
-class Event { let isSet: Atomic<Int> = Atomic(0) }
-
-impl Event {
-    func set() { _ = self.isSet.add(1) }
-    func comes() { while self.isSet.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) } }
-}
+import sync
 
 // The connection of a block, for a task that began before it.
 class Shared {
     let connection: Mutex<SqliteDb?> = Mutex(nil)
-    let isThere: Event = Event()
+    let isThere: sync.Gate = sync.Gate()
 }
 
 func numbers<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Int], sql.SqlError> {
@@ -21,17 +15,17 @@ func numbers<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Int], sql.SqlError> {
 
 // Runs `work` and cancels it once it has called `ready`.
 func cancelled(_ work: (() -> Void) -> Void) {
-    let isReady = Event()
+    let isReady = sync.Gate()
     let stop = tasks.Cancellation()
     withScope { scope in
         scope.spawn {
             let ended: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
-                work { isReady.set() }
+                work { isReady.open() }
                 return .ok(())
             }
             #expect(ended == .err(.cancelled))
         }
-        isReady.comes()
+        isReady.wait()
         stop.cancel()
     }
 }
@@ -174,12 +168,12 @@ func aLateTaskCannotStoreAPartOfACancelledTransaction() {
     for round in 0..<40 {
         let db = #require(inMemory())
         #expect(db.execBatch("CREATE TABLE t (n INT)").isOk)
-        let hasBegun = Event()
+        let hasBegun = sync.Gate()
         let refused = Atomic(0)
         let shared = Shared()
         withScope { scope in
             scope.spawn {
-                shared.isThere.comes()
+                shared.isThere.wait()
                 guard let tx = shared.connection.read() else { return }
                 // Its statements begin before, during and after the cancellation.
                 for n in 1..<100_000 {
@@ -188,7 +182,7 @@ func aLateTaskCannotStoreAPartOfACancelledTransaction() {
                         _ = refused.add(1)
                         break
                     }
-                    if n == 1 + round { hasBegun.set() }
+                    if n == 1 + round { hasBegun.open() }
                     // The canceller can be a task of the same thread.
                     tasks.yieldNow()
                 }
@@ -197,8 +191,8 @@ func aLateTaskCannotStoreAPartOfACancelledTransaction() {
                 _ = sql.withTransaction(db) { tx in
                     _ = tx.execute("INSERT INTO t VALUES (0)")?
                     shared.connection.withLock { _ in (.some(tx), ()) }
-                    shared.isThere.set()
-                    hasBegun.comes()
+                    shared.isThere.open()
+                    hasBegun.wait()
                     ready()
                     forever()
                     return .ok(())

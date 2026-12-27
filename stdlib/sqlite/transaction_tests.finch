@@ -1,5 +1,7 @@
 // Transactions, error handling and pooled connections.
 
+import sync
+
 @Test
 func sqliteWithTransactionCommitsOnSuccess() {
     let db = #require(SqliteDb.openInMemory())
@@ -396,16 +398,16 @@ func sqliteSavepointsOfTwoTasksTakeTurns() -> Result<Void, sql.SqlError> {
                     let failed = sql.withTransaction(tx) { inner in
                         _ = inner.execute("INSERT INTO t VALUES (1)")?
                         // The second task now asks for its savepoint, and gets it only without the repair.
-                        _ = steps.reached.add(1)
-                        while steps.reached.read() < 2 { tasks.yieldNow() }
+                        steps.first.open()
+                        steps.second.wait()
                         for _ in 0..<500 { tasks.yieldNow() }
                         return Result<Int, sql.SqlError>.err(.closed)
                     }
                     #expect(failed == .err(.closed))
                     _ = steps.failed.add(1)
                 }
-                while steps.reached.read() < 1 { tasks.yieldNow() }
-                _ = steps.reached.add(1)
+                steps.first.wait()
+                steps.second.open()
                 let kept = sql.withTransaction(tx) { inner in
                     _ = inner.execute("INSERT INTO t VALUES (2)")?
                     // Without the repair, let the first task undo its savepoint now.
@@ -422,7 +424,9 @@ func sqliteSavepointsOfTwoTasksTakeTurns() -> Result<Void, sql.SqlError> {
 }
 
 class SavepointSteps {
-    let reached: Atomic<Int> = Atomic(0)
+    // The first task is in its block, and the second asks for one.
+    let first: sync.Gate = sync.Gate()
+    let second: sync.Gate = sync.Gate()
     let failed: Atomic<Int> = Atomic(0)
 }
 

@@ -1,6 +1,8 @@
 // Run accepted connections through a real http.Server. Raw sockets check the
 // wire bytes separately from this module's own client.
 
+import testing
+
 func withServer<T: Send>(
     _ route: (http.RoutedRequest) -> http.UpgradeReply, grace: time.Duration = time.Duration.seconds(3),
     limit: time.Duration = time.Duration.seconds(8),
@@ -245,7 +247,7 @@ func interruptedSendEndsOnlyAPartlyWrittenConnection() {
                     let _ = tasks.withCancellation(stuck) { line.send(bytes: large) }
                 }
                 // The first piece is out, so this frame holds the turn.
-                while line.wrote.read() == 0 { tasks.sleep(time.Duration.milliseconds(5)) }
+                #require(testing.eventually { line.wrote.read() > 0 })
                 let waited = tasks.withTimeout(time.Duration.milliseconds(100)) { line.send("behind") }
                 let usable = waited == .err(.expired) && !line.isClosed()
                 stuck.cancel()

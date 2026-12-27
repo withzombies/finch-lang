@@ -1,6 +1,8 @@
 // Statements that run through a pool: through proxies, from many tasks and after a
 // connection was lost.
 
+import sync
+
 @Test
 func pgPoolThroughLiveSocks5Proxy() {
     pgCheckProxiedAddress("10.1.2.3", endpoint: "10.1.2.3:5432")
@@ -166,25 +168,26 @@ func pgPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
     let cfg = PostgresConfig.connect(host: "pg-idle", port: 5432, user: "u", password: "", database: "db")
         .withDialer(connections.WireDialer.memory(net))
     let pool = PostgresPool.create(cfg, maxConnections: 1)
-    let restart = Atomic(0)
+    let restart = sync.Gate()
+    let hasEnded = sync.Gate()
     withScope { scope in
         scope.spawn {
             if case let .ok(raw) = listener.accept(), case let .ok(s) = servePgStartupRes(raw, opts, state) {
                 _ = readBackendMessage(s)
                 pgSendCmdComplete(s, "SELECT 0")
                 pgSendReady(s, status: 73)
-                while restart.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+                restart.wait()
                 // A server says why before it hangs up. Nobody asked for this message.
                 pgSendError(s, code: "57P01", msg: "terminating connection due to administrator command")
                 s.close()
-                _ = restart.add(1)
+                hasEnded.open()
             }
             if case let .ok(raw) = listener.accept() { servePgConnection(raw, opts, state) }
         }
         // Without parameters this is a single message.
         #expect(pool.execute("SELECT 1").isOk)
-        _ = restart.add(1)
-        while restart.read() < 2 { tasks.sleep(time.Duration.milliseconds(1)) }
+        restart.open()
+        hasEnded.wait()
         let name = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("name") })
         #expect(name == .ok("Ada"))
         #expect(pool.evictedCount() == 1 && pool.openedCount() == 2)

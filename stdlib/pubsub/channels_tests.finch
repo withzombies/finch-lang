@@ -1,5 +1,8 @@
 // Many subscribers on one connection: what they hear, and what is left when they go.
 
+import sync
+import testing
+
 @Test
 func aListenerHearsFromTheStartAndLeavesNothingBehind() {
     withFeed { feed, channels in
@@ -13,7 +16,7 @@ func aListenerHearsFromTheStartAndLeavesNothingBehind() {
             return .ok(seen)
         }
         #expect(seen == .ok([.refresh(.started), .message("wren"), .message("robin")]))
-        until("the connection ends") { feed.openConnections() == 0 }
+        #require(testing.eventually { feed.openConnections() == 0 })
         #expect(feed.opened.read() == 1)
         // The next one opens another connection, and that is a start for it.
         #expect(channels.events(feed, "birds") { events in for event in events { return event }; return .err(.closed) } == .ok(.refresh(.started)))
@@ -39,7 +42,7 @@ func manyListenersShareOneConnectionAndAllHearEverything() {
                         }
                     }
                 }
-                until("everybody listens") { ready.read() == count }
+                #require(testing.eventually { ready.read() == count })
                 for n in 0..<100 { for c in 0..<7 { feed.publish(f"c{c}", f"{n}") } }
             }
             #expect(right.read() == count)
@@ -63,10 +66,10 @@ func leavingCostsTheOthersNothing() {
                     _ = gone.add(1)
                 }
             }
-            until("everybody listens") { ready.read() == 50 }
+            #require(testing.eventually { ready.read() == 50 })
             for n in 0..<50 {
                 feed.publish("birds", f"{n}")
-                until("one more left") { gone.read() == n + 1 }
+                #require(testing.eventually { gone.read() == n + 1 })
             }
         }
         #expect(feed.opened.read() == 1)
@@ -77,7 +80,7 @@ func leavingCostsTheOthersNothing() {
 func aSlowLoopHoldsUpNobodyAndLearnsOfItsLoss() {
     withFeed { feed, channels in
         let ready: Atomic<Int> = Atomic(0)
-        let quickIsDone = tasks.Cancellation()
+        let quickIsDone = sync.Gate()
         withScope { scope in
             scope.spawn {
                 let slow = channels.events(feed, "birds") { events in
@@ -87,7 +90,7 @@ func aSlowLoopHoldsUpNobodyAndLearnsOfItsLoss() {
                         if case .refresh(_) = event { seen = seen.appending(event) }
                         if event == .refresh(.started) {
                             _ = ready.add(1)
-                            until("the quick one is done") { quickIsDone.isCancelled() }
+                            quickIsDone.wait()
                         }
                         if event == .message("2000") { return .ok(seen) }
                     }
@@ -98,9 +101,9 @@ func aSlowLoopHoldsUpNobodyAndLearnsOfItsLoss() {
             scope.spawn {
                 let quick = channels.events(feed, "birds") { events in follow(events, to: 2000) { _ in _ = ready.add(1) } }
                 #expect(quick.isOk)
-                quickIsDone.cancel()
+                quickIsDone.open()
             }
-            until("both listen") { ready.read() == 2 }
+            #require(testing.eventually { ready.read() == 2 })
             for n in 0...2000 {
                 feed.publish("birds", f"{n}")
                 // The quick one is quick, not unlimited.
@@ -146,9 +149,9 @@ func aCutTellsEverybodyOnEveryChannel() {
                     #expect(refreshes == .ok(2))
                 }
             }
-            until("everybody listens") { ready.read() == 60 }
+            #require(testing.eventually { ready.read() == 60 })
             feed.cut()
-            until("everybody listens again") { again.read() == 60 }
+            #require(testing.eventually { again.read() == 60 })
             for n in 0..<60 { feed.publish(f"c{n}", "0") }
         }
         #expect(feed.opened.read() == 2)
@@ -163,10 +166,10 @@ func aSilentServerIsLost() {
             follow(events, to: 1) { why in
                 if why == .started {
                     // It answers, so the connection stays.
-                    until("a sign of life") { feed.count(of: "?") >= 3 }
+                    #require(testing.eventually { feed.count(of: "?") >= 3 })
                     #expect(feed.opened.read() == 1)
                     _ = feed.isSilent.add(1)
-                    until("another connection") { feed.opened.read() == 2 }
+                    #require(testing.eventually { feed.opened.read() == 2 })
                     _ = feed.isSilent.add(-1)
                     feed.cut()
                 } else {
@@ -234,7 +237,7 @@ func closingEndsEverySubscriptionAlsoOnAnotherServer() {
                     #expect(ended == .err(.closed))
                 }
             }
-            until("everybody listens") { ready.read() == 3 }
+            #require(testing.eventually { ready.read() == 3 })
             #expect(feed.opened.read() == 2)
             channels.close()
         }

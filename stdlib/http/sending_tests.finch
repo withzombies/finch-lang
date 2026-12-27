@@ -1,23 +1,24 @@
 // Servers that answer early, send back what they receive, or cut the connection. Each
 // one is a raw socket, so it decides what is on the wire and when.
 
+import sync
 import tempfile
 
 struct RawSite {
     let url: String
     let client: Client<GreenHttp1Transport>
     // The client has its result, so the server may go.
-    let done: tasks.Cancellation
+    let done: sync.Gate
 }
 
 func withRawServer(
-    secure: Bool = false, _ serve: ((tls.SocketLink, io.Socket, tasks.Cancellation) -> Bool) & Send,
+    secure: Bool = false, _ serve: ((tls.SocketLink, io.Socket, sync.Gate) -> Bool) & Send,
     _ body: (RawSite) -> Bool
 ) -> Bool {
     let run = tasks.withTimeout(time.Duration.seconds(20)) { () -> Result<Bool, IOError> in
         guard let id = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok() else { return .ok(false) }
         return io.withListener("127.0.0.1:0") { listener in
-            let done = tasks.Cancellation()
+            let done = sync.Gate()
             par let served = { () -> Bool in
                 guard let socket = listener.accept().ok() else { return false }
                 return socket.use { open in
@@ -31,7 +32,7 @@ func withRawServer(
             let client = clientWithTransport(GreenHttp1Transport.direct().withTlsConfig(trust))
             let url = f"{if secure { "https" } else { "http" }}://127.0.0.1:{listener.localPort()}/"
             let passed = body(RawSite(url: url, client: client, done: done))
-            done.cancel()
+            done.open()
             return .ok(passed && served)
         }
     }
@@ -43,9 +44,9 @@ func say(_ link: tls.SocketLink, _ text: String) -> Bool { link.writeBytes(text.
 let early401 = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 13\r\nConnection: close\r\n\r\nsign in first"
 
 // Answers from the headers, then neither reads nor closes until the client is done.
-func refuseEarly(_ link: tls.SocketLink, _ socket: io.Socket, _ done: tasks.Cancellation) -> Bool {
+func refuseEarly(_ link: tls.SocketLink, _ socket: io.Socket, _ done: sync.Gate) -> Bool {
     let sent = link.read(maxBytes: 4096).isOk && say(link, early401)
-    httpWaitForSignal(done)
+    done.wait()
     return sent
 }
 
@@ -150,7 +151,7 @@ func aFailureThatIsNoAnswerStaysAnError() {
         file.writeString("x".repeating(100_000))?
         let path = file.path()
         let changed = withRawServer({ link, _, done in
-            httpWaitForSignal(done)
+            done.wait()
             return true
         }) { site in
             let plan = Request.put(site.url).withoutTimeout().withFile(path)

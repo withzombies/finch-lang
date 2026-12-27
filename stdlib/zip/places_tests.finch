@@ -81,7 +81,8 @@ func aFileThatClosesOrShrinksEndsTheArchive() {
 class Watched {
     let data: io.MemoryFile
     let open: Atomic<Int> = Atomic(0)
-    let isSilent: Atomic<Int> = Atomic(0)
+    // Whoever has the permit keeps the readers silent.
+    let answers: Semaphore = Semaphore(1)
 }
 
 class WatchedPart { let part: bytes.ByteReader; let source: Watched }
@@ -92,7 +93,7 @@ impl Drop for WatchedPart {
 
 impl io.ByteReader for WatchedPart {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        while self.source.isSilent.read() > 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+        self.source.answers.withPermit {}
         return self.part.read(maxBytes)
     }
 }
@@ -137,7 +138,7 @@ func readUntilCancelled(_ source: Watched) {
     let stopped: Result<Int, TimeoutError<ArchiveError>> = tasks.withTimeout(time.Duration.milliseconds(20)) {
         let input = reader(source)?
         _ = input.next()?
-        _ = source.isSilent.add(1)
+        source.answers.acquire()
         return .ok((input.read(10)?).count)
     }
     #expect(stopped == .err(.expired))
@@ -148,6 +149,6 @@ func aCancelledReadGivesThePlaceBack() {
     let source = Watched(data: io.MemoryFile(bytes: bundle(1)))
     readUntilCancelled(source)
     #expect(source.open.read() == 0)
-    _ = source.isSilent.add(-1)
+    source.answers.release()
     #expect(singAll(source) == .ok(1))
 }

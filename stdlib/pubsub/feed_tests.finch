@@ -132,22 +132,13 @@ func withFeed(_ limits: Limits = Limits(), cutAfter: Int = -1, _ body: ((Feed, C
                 let channels = Channels.with(limits)
                 body(feed, channels)
                 // The last subscriber has closed the connection.
-                until("the server sees the end") { feed.openConnections() == 0 }
+                #require(testing.eventually { feed.openConnections() == 0 })
                 listener.close()
             }
         }
         return .ok(())
     }
     #expect(ended == .ok(()))
-}
-
-func until(_ what: String, _ isTrue: () -> Bool) {
-    let start = time.elapsed()
-    while !isTrue() {
-        if time.elapsed()
-            .subtractingClamped(start) > time.Duration.seconds(30) { testing.fail(f"this never happened: {what}") }
-        tasks.sleep(time.Duration.milliseconds(1))
-    }
 }
 
 impl Channels {

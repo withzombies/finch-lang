@@ -2,6 +2,8 @@
 // what matters: complete, cut off, or a broken connection.
 
 import compress
+import sync
+import testing
 
 // What a client gets, and whether the connection ended without an error.
 struct Got { let text: String; let clean: Bool }
@@ -58,13 +60,7 @@ func some(_ count: Int) -> [UInt8] { "x".repeating(count).utf8.toArray() }
 class Ends { let count: Atomic<Int> = Atomic(0); let bytes: Atomic<Int> = Atomic(0); let lines: Calls = Calls() }
 
 impl Ends {
-    func reached(_ count: Int) -> Bool {
-        for _ in 0..<500 {
-            if self.count.read() == count { return true }
-            tasks.sleep(time.Duration.milliseconds(10))
-        }
-        return false
-    }
+    func reached(_ count: Int) -> Bool { testing.eventually { self.count.read() == count } }
 }
 
 func counting(_ ends: Ends) -> Answer {
@@ -75,7 +71,7 @@ func counting(_ ends: Ends) -> Answer {
     }
 }
 
-func streamRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, HttpError> {
+func streamRouter(_ ends: Ends, _ go: sync.Gate) -> Result<Router, HttpError> {
     let text = "text/plain"
     return Router.builder()
         .get("/quick") { _ in Response.ok("quick") }
@@ -99,7 +95,7 @@ func streamRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, Http
             Answer.stream(contentType: text) { out in
                 out.writeAll("first".utf8.toArray())?
                 out.flush()?
-                while !go.isCancelled() { tasks.sleep(time.Duration.milliseconds(5)) }
+                go.wait()
                 return out.writeAll("last".utf8.toArray())
             }
         }
@@ -163,9 +159,9 @@ func streamRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, Http
 }
 
 func withStreams(
-    _ limits: Limits, _ body: (Site, Ends, tasks.Cancellation) -> Result<Bool, IOError>
+    _ limits: Limits, _ body: (Site, Ends, sync.Gate) -> Result<Bool, IOError>
 ) -> Bool {
-    let (ends, go) = (Ends(), tasks.Cancellation())
+    let (ends, go) = (Ends(), sync.Gate())
     guard let router = streamRouter(ends, go).ok() else { return false }
     return withSite(limits, router) { site in body(site, ends, go) }
 }
@@ -229,7 +225,7 @@ func flushSendsWhatThereIs() {
         let link = site.open(ask("/waits"))?
         var text = ""
         while !text.contains("first") { text = text + textFrom(link)? }
-        go.cancel()
+        go.open()
         #expect(restOf(link) == "4\r\nlast\r\n0\r\n\r\n" && text.hasSuffix("\r\n\r\n5\r\nfirst\r\n"))
         return .ok(true)
     }
@@ -389,16 +385,10 @@ impl HttpHandler for Reporting {
 
 @Test
 func wrappersSeeTheEndOfAReply() {
-    let (ends, go) = (Ends(), tasks.Cancellation())
+    let (ends, go) = (Ends(), sync.Gate())
     let router = #require(streamRouter(ends, go).ok())
     let gate = Gate(permits: Semaphore(1))
-    let settled = { () -> Bool in
-        for _ in 0..<200 {
-            if gate.held.read() == 0 { return true }
-            tasks.sleep(time.Duration.milliseconds(10))
-        }
-        return false
-    }
+    let settled = { () -> Bool in testing.eventually { gate.held.read() == 0 } }
     let passed = withSite(Limits(places: 2, graceMs: 100), Reporting(inner: router, gate: gate, limitMs: 400)) { site in
         for (request, complete, lines) in [
             (ask("/count"), true, ["sent /count"]),
@@ -472,6 +462,6 @@ impl HttpHandler for StreamedRefusals {
 
 @Test
 func aStreamNeedsAConnection() {
-    let router = #require(streamRouter(Ends(), tasks.Cancellation()).ok())
+    let router = #require(streamRouter(Ends(), sync.Gate()).ok())
     #expect(router.handle(Request.get("/count")).status == 501 && router.handle(Request.get("/quick")).status == 200)
 }

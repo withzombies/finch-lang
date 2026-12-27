@@ -1,6 +1,7 @@
 // A cancelled reader must not lose records that have left the link.
 
 import io
+import sync
 import tasks
 import time
 
@@ -11,7 +12,7 @@ class LateLink {
     let write: (([UInt8]) -> Result<Void, IOError>) & Send
     let stop: Mutex<Cancellation?> = Mutex(nil)
     let isStuck: Atomic<Int> = Atomic(0)
-    let writers: Atomic<Int> = Atomic(0)
+    let isWriting: sync.Gate = sync.Gate()
     let gate: Semaphore = Semaphore(1)
 }
 
@@ -28,7 +29,7 @@ impl ByteReader for LateLink {
 impl ByteWriter for LateLink {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         if self.isStuck.read() > 0 {
-            _ = self.writers.add(1)
+            self.isWriting.open()
             self.gate.withPermit {}
         }
         let write = self.write
@@ -106,7 +107,7 @@ func aTimeLimitEndsATlsReadWhileAWriterIsStuck() {
     _ = link.isStuck.add(1)
     withScope { scope in
         scope.spawn { _ = client.writeAll([7]) }
-        while link.writers.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+        link.isWriting.wait()
         // The writer holds the turn now, and nothing arrives.
         #expect(tasks.withTimeout(time.Duration.milliseconds(20)) { client.read(8) }.isErr)
         #expect(server.writeAll([5, 6]).isOk)

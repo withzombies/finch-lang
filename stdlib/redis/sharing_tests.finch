@@ -1,6 +1,7 @@
 // Several tasks use one connection. Each must get the answer to its own command,
 // and a pool must not pass on what a caller changed.
 
+import sync
 import tasks
 
 // Answer every ECHO. Stop in the middle to let other tasks run.
@@ -134,18 +135,19 @@ func redisPoolClosesAConnectionThatACallerChanged() {
 func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
     let net = connections.MemoryNetwork.create()
     let hub = net.listen("db:6379")
-    let restart = Atomic(0)
+    let restart = sync.Gate()
+    let hasEnded = sync.Gate()
     withScope { scope in
         scope.spawn {
-            // The first connection ends once `restart` is set, and then sets it to 2.
+            // The first connection ends once `restart` opens.
             var first = true
             while case let .ok(server) = hub.accept() {
                 while readValue(from: server).isOk {
                     _ = server.writeAll("+PONG\r\n".utf8.toArray())
                     if first {
-                        while restart.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+                        restart.wait()
                         server.close()
-                        _ = restart.add(1)
+                        hasEnded.open()
                     }
                 }
                 first = false
@@ -153,8 +155,8 @@ func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
         }
         let pool = RedisPool.create(dbOver(net), maxConnections: 1)
         #expect(pool.ping() == .ok("PONG") && pool.idleCount() == 1)
-        _ = restart.add(1)
-        while restart.read() < 2 { tasks.sleep(time.Duration.milliseconds(1)) }
+        restart.open()
+        hasEnded.wait()
         #expect(pool.ping() == .ok("PONG"))
         #expect(pool.evictedCount() == 1 && pool.openedCount() == 2)
         pool.close()

@@ -1,5 +1,7 @@
 // Subscribers that are cancelled at any moment.
 
+import testing
+
 @Test
 func whoeverIsCancelledTheOthersMissNothingSilently() {
     withFeed { feed, channels in
@@ -30,16 +32,16 @@ func whoeverIsCancelledTheOthersMissNothingSilently() {
                 }
             }
             scope.spawn {
-                until("somebody listens") { listens.read() > 0 }
+                #require(testing.eventually { listens.read() > 0 })
                 for n in 0..<2000 {
                     feed.publish("c0", f"{n}")
                     tasks.yieldNow()
                 }
                 // The last ones can fall into a gap.
-                until("the last message") {
+                #require(testing.eventually {
                     feed.publish("c0", "2000")
                     return isDone.isCancelled()
-                }
+                })
             }
             let followed = channels.events(feed, "c0") { events in
                 follow(events, to: 2000) { _ in _ = listens.add(1) }
@@ -66,7 +68,7 @@ func theOnlyListenerCanBeCancelledAtAnyMoment() {
                     channels.events(feed, "birds") { events in for event in events { _ = event? }; return .ok(1) }
                 }
             }
-            until("the connection ends") { feed.openConnections() == 0 }
+            #require(testing.eventually { feed.openConnections() == 0 })
         }
         #expect(channels.events(feed, "birds") { events in for event in events { return event }; return .err(.closed) } == .ok(.refresh(.started)))
     }
@@ -90,7 +92,7 @@ func aCancelledListenerIsUnsubscribedWhileOthersStay() {
                         feed.publish("birds", "wren")
                     }
                     case .message(_) => {
-                        until("nobody listens to fish") { !feed.isListening(to: "fish") }
+                        #require(testing.eventually { !feed.isListening(to: "fish") })
                         return .ok(feed.isListening(to: "birds"))
                     }
                 }
@@ -121,7 +123,7 @@ func comingAndGoingOnOneChannelKeepsOneConnection() {
                 }
                 break
             }
-            until("nobody listens to door") { !feed.isListening(to: "door") }
+            #require(testing.eventually { !feed.isListening(to: "door") })
             return .ok(())
         }
         #expect(result == .ok(()))

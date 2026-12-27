@@ -1,5 +1,7 @@
 // Clients that take their messages slowly, or not at all.
 
+import sync
+
 struct Flood {
     let sent: Int
     let answer: Result<Message, WebSocketError>
@@ -8,12 +10,12 @@ struct Flood {
 class Seen { let flood: Mutex<Flood?> = Mutex(nil) }
 
 // The server sends `total` messages and receives meanwhile. Returns what it saw.
-// `client` gets the port and a signal for the end of the connection.
+// `client` gets the port and a gate for the end of the connection.
 func flood(
-    _ total: Int, bytes size: Int, pauseMs: Int = 0, everyMs: Int, _ client: (Int, tasks.Cancellation) -> Bool
+    _ total: Int, bytes size: Int, pauseMs: Int = 0, everyMs: Int, _ client: (Int, sync.Gate) -> Bool
 ) -> Flood? {
     let seen = Seen()
-    let ended = tasks.Cancellation()
+    let ended = sync.Gate()
     let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
         accept(r.request, options: AcceptOptions(pingInterval: .some(time.Duration.milliseconds(everyMs)))) { channel in
             let sender = channel.sender()?
@@ -29,7 +31,7 @@ func flood(
             let answer = channel.receive()
             let what = Flood(sent: sent, answer: answer)
             _ = seen.flood.update { _ in .some(what) }
-            ended.cancel()
+            ended.open()
             return .ok(())
         }
     }
@@ -59,10 +61,10 @@ func aSlowClientThatAlwaysReadsKeepsItsConnection() {
 }
 
 // Takes the connection and reads nothing until the server has ended it.
-func neverReads(_ port: Int, _ ended: tasks.Cancellation) -> Bool {
+func neverReads(_ port: Int, _ ended: sync.Gate) -> Bool {
     io.withConnection(f"127.0.0.1:{port}") { socket in
         socket.writeBytes(rawOpening().utf8.toArray())?
-        while !ended.isCancelled() { tasks.sleep(time.Duration.milliseconds(5)) }
+        ended.wait()
         return .ok(true)
     } == .ok(true)
 }

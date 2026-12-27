@@ -1,6 +1,7 @@
 // Error 1213 rolls back the whole transaction, and error 1205 usually only the statement. An
 // error packet does not say so, and the status flags of the next ping do.
 
+import sync
 import tasks
 import time
 
@@ -116,13 +117,13 @@ func mysqlImplicitCommitEndsTheBlockButLosesNothing() {
 @Test
 func mysqlBlockIsNotMarkedByTheTransactionOfAnotherTask() {
     onMyLedger { db, ledger in
-        let isOpen = Atomic(0)
-        let isAsking = Atomic(0)
+        let isOpen = sync.Gate()
+        let isAsking = sync.Gate()
         withScope { scope in
             scope.spawn {
                 let first = sql.withTransaction(db) { tx in
-                    _ = isOpen.add(1)
-                    while isAsking.read() == 0 { tasks.yieldNow() }
+                    isOpen.open()
+                    isAsking.wait()
                     // Time for the other task to reach the queue.
                     tasks.sleep(time.Duration.milliseconds(20))
                     return tx.execute("UPDATE a")
@@ -130,8 +131,8 @@ func mysqlBlockIsNotMarkedByTheTransactionOfAnotherTask() {
                 #expect(first.isOk)
             }
             scope.spawn {
-                while isOpen.read() == 0 { tasks.yieldNow() }
-                _ = isAsking.add(1)
+                isOpen.wait()
+                isAsking.open()
                 #expect(db.pinned { held in held.execute("UPDATE b") }.isOk)
             }
         }

@@ -1,6 +1,7 @@
 // Decisions after the headers. The clients are raw sockets, so each test
 // controls what has been sent when the server decides.
 
+import testing
 import time
 
 func post(_ path: String, _ headers: String, _ body: String = "") -> String {
@@ -327,13 +328,7 @@ func wrappersSeeTheWholeRequest() {
     let router = #require(intakeRouter().ok())
     for secure in [false, true] {
         let gate = Gate(permits: Semaphore(1))
-        let free = { () -> Bool in
-            for _ in 0..<200 {
-                if gate.held.read() == 0 { return true }
-                tasks.sleep(time.Duration.milliseconds(10))
-            }
-            return false
-        }
+        let free = { () -> Bool in testing.eventually { gate.held.read() == 0 } }
         let site = Limits(places: 3, graceMs: 100, secure: secure)
         let passed = withSite(site, Guard(inner: router, gate: gate, limitMs: 400)) { site in
             for (request, code, lines) in [
