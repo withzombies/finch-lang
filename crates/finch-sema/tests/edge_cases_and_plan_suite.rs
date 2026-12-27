@@ -1306,10 +1306,15 @@ pub struct Token {
 }
 impl Token {
     func secret(x: Int) -> Int { self.raw + x }
+    // Its own module can use a private method as a value.
+    pub func later(x: Int) -> Int {
+        let f = self.secret(x:)
+        return f(x)
+    }
 }
 "#;
 
-    let check_client = |client_src: &str, expected_msg: &str| {
+    let check_client = |client_src: &str, code: &str, expected_msg: &str, at: &str| {
         let out = check_package(
             &PackageInput {
                 package_name: "app".to_string(),
@@ -1335,45 +1340,66 @@ impl Token {
             !out.is_ok(),
             "expected failure with `{expected_msg}`, but succeeded for:\n{client_src}"
         );
+        // The private member is the only report, at its name. `Token.later`
+        // of the library uses its own private method as a value without one.
+        let found: Vec<_> = (out.diagnostics.diagnostics().iter())
+            .map(|d| {
+                let at = d.primary_span().and_then(|s| client_src.get(s.range()));
+                (d.code.map(|c| c.as_str()), d.message.as_str(), at)
+            })
+            .collect();
         assert!(
-            out.diagnostics
-                .diagnostics()
-                .iter()
-                .any(|d| d.code.map(|c| c.as_str()) == Some("E0339")
-                    && d.message.contains(expected_msg)),
-            "expected E0339 containing `{expected_msg}`, got: {:#?}",
-            out.diagnostics.diagnostics()
+            matches!(found[..], [(Some(c), message, Some(place))]
+                if c == code && message.contains(expected_msg) && place == at),
+            "expected {code} containing `{expected_msg}` at `{at}`, got: {found:#?}"
         );
     };
 
     // 1. Writing private `var` field on imported `pub class`.
     check_client(
         "import lib\nfunc bad(_ v: lib.Vault) { v.hidden = 9 }\n",
+        "E0339",
         "field `hidden` of class `Vault` is private",
+        "hidden",
     );
 
     // 2. Reading private computed property on imported `pub class`.
     check_client(
         "import lib\nfunc bad(_ v: lib.Vault) -> Int { v.secretProp }\n",
+        "E0339",
         "property `secretProp` of class `Vault` is private",
+        "secretProp",
     );
 
     // 3. Taking bound private inherent method `v.onlySecret` on imported `pub class`.
+    // A private method has the code of a private call, also as a value.
     check_client(
         "import lib\nfunc bad(_ v: lib.Vault) { let f = v.onlySecret; let _ = f() }\n",
+        "E0234",
         "method `onlySecret()` on `Vault` is private",
+        "onlySecret",
+    );
+    check_client(
+        "import lib\nfunc bad(_ v: lib.Vault) -> Int { v.onlySecret() }\n",
+        "E0234",
+        "method `onlySecret()` on `Vault` is private",
+        "v.onlySecret()",
     );
 
     // 4. Taking bound private method selector `t.secret(x:)` on imported `pub struct`.
     check_client(
         "import lib\nfunc bad(_ t: lib.Token) { let f = t.secret(x:); let _ = f(1) }\n",
+        "E0234",
         "method `secret(x:)` on `Token` is private",
+        "secret",
     );
 
     // 5. Optional-chaining private field `v?.hidden` on imported `pub class`.
     check_client(
         "import lib\nfunc bad(_ v: lib.Vault?) -> Int? { v?.hidden }\n",
+        "E0339",
         "field `hidden` of class `Vault` is private",
+        "hidden",
     );
 }
 

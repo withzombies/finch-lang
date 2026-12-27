@@ -157,9 +157,10 @@ impl FnChecker<'_> {
                         sig.callable_key,
                         self.ctx.display_ty(ty),
                     ))
-                    .with_code("E0339")
+                    .with_code("E0234")
                     .with_primary_label(*name_span, "private method"),
                 );
+                return HirExpr::error(span);
             }
             if let Some(owner) = &sig.owner_ty {
                 self.unify_into_subst(owner, ty, &mut subst);

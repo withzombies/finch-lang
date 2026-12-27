@@ -182,7 +182,7 @@ codes! {
     E0336, "An assignment target is immutable or not assignable.";
     E0337, "A value or member name is unknown here.";
     E0338, "A read-only property is assigned.";
-    E0339, "A field, property, binding, constant or method is private.";
+    E0339, "A field, property, binding or constant is private.";
     E0340, "An assignment goes through an immutable binding.";
     E0341, "A type has no field or member of this name.";
     E0342, "A type does not support this subscript.";

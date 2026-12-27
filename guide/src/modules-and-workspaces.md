@@ -80,6 +80,24 @@ from a second client.
 points to the private helper at the call site. Use `metrics.makeSample`
 to apply the library's rule.
 
+A method without `pub` is private in the same way, whether a client calls
+it or takes it as a value. Its own module can do both.
+
+```finch,ignore
+// src/lib.finch
+impl Sample {
+    func doubled() -> Int { self.value * 2 }
+    pub func twice() -> Int {
+        let double = self.doubled
+        return double()
+    }
+}
+```
+
+**Reject** `let double = sample.doubled` in `src/main.finch`. Finch reports
+`E0234` at the name `doubled`, as it does for the call `sample.doubled()`.
+The code for a private field, property or constant is `E0339`.
+
 For a module used only in inline tests, write
 [`@Test import`](testing-formatting-and-editors.md#test-only-imports). A file
 whose name ends in `_tests.finch` is [for tests as a whole](testing-formatting-and-editors.md#test-files).
