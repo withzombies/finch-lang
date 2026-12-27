@@ -683,6 +683,7 @@ impl FnChecker<'_> {
             };
             (arg, pattern)
         });
+        self.type_literal_sources(&sig, inputs.clone(), &mut subst, self_ty);
         let mut checked_args = self.infer_arguments(inputs, &sig.generics, &mut subst, self_ty);
         self.finish_call_result(optional_result, &mut subst);
 

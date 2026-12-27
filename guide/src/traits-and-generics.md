@@ -1216,7 +1216,9 @@ one. `x.get(k)` and `x.get(k, default: d)` count as reads of the entry too.
 A literal takes a library type only where the program writes one: for a
 variable, a parameter, a field or a result. `let list = [1, 2]` is an array.
 Nothing is converted, so a variable that holds an array does not become your
-type. The default of a struct field or a parameter is
+type. For a parameter that takes any sequence with known items, such as
+`merging(_:)`, a literal is an array or a dictionary with those items. So
+`rooms.merging(["attic": []])` needs no annotation. The default of a struct field or a parameter is
 [a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold) and cannot
 call `from`. Build an empty value there, such as `OrderedDefaults()`.
 

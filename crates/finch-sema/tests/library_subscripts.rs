@@ -200,6 +200,31 @@ impl Indexed for Both {
     );
 }
 
+/// The condition on the items of `S` says what a literal for it holds.
+#[test]
+fn a_literal_for_a_sequence_has_the_items_that_the_call_asks_for() {
+    let count =
+        "func count<S: Iterable, T>(_ items: S, of kind: T) -> Int where S.Item == T { 0 }\n";
+    accepted(&format!(
+        "{count}func test(_ table: OrderedDict<Int, [Int]>, _ line: Deque<Int?>, _ list: [Int]) -> Int {{
+    let all = table.merging([:]).merging([1: []]).merging([(2, [])]) {{ old, _ in old }}
+    let more = line.appending(contentsOf: [nil, .some(1)]).appending(contentsOf: [])
+    return all.count + more.count + count([1], of: 2) + count(list, of: 2)
+}}
+"
+    ));
+    let own =
+        "func own(_ line: Deque<String>) -> Int { line.appending(contentsOf: [\"a\", 3]).count }\n";
+    let found = errors(own);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let column = own.find('3').expect("the wrong item") + 1;
+    let place = format!("traits.finch:{}:{column}", TYPES.lines().count() + 1);
+    refused_with(
+        &found[0],
+        &["E0371", "expected `String`, found `Int`", &place],
+    );
+}
+
 /// A trait with the same name in a program gives no brackets.
 #[test]
 fn only_the_traits_of_the_module_count() {

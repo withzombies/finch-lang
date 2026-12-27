@@ -272,6 +272,53 @@ impl FnChecker<'_> {
         })
     }
 
+    /// `merging<S: Iterable>(_ other: S) where S.Item == (Key, Value)` says what a literal
+    /// for `other` holds. So `[]` and `[:]` have a type there, as for a native parameter.
+    pub(super) fn type_literal_sources<'b>(
+        &self,
+        sig: &FuncSig,
+        inputs: impl Iterator<Item = (&'b CallArg, &'b Ty)>,
+        subst: &mut HashMap<TypeParamId, Ty>,
+        self_ty: Option<&Ty>,
+    ) {
+        for (arg, parameter) in inputs {
+            let (Ty::Param { id, .. }, Some(form)) = (parameter, literal_form(&arg.value)) else {
+                continue;
+            };
+            if subst.contains_key(id) || sig.generics.iter().all(|g| g.id != *id) {
+                continue;
+            }
+            for condition in &sig.where_predicates {
+                let HirWherePredicate::Equal { lhs, rhs } = condition else {
+                    continue;
+                };
+                // `S.Item`, which is resolved to `S.Iter.Item`.
+                if !matches!(lhs, Ty::AssocProj { .. })
+                    || lhs.find_component(|part| part == parameter).is_none()
+                {
+                    continue;
+                }
+                let known = |ty: &Ty, subst: &HashMap<TypeParamId, Ty>| {
+                    let ty = ty.substitute(subst, self_ty);
+                    self.where_env.normalize(self.ctx, &ty)
+                };
+                let item = known(rhs, subst);
+                if item.contains_infer() || mentions_unbound_param(&item, &sig.generics) {
+                    continue;
+                }
+                let Some(source) = native_type(form, Ty::array(item.clone())) else {
+                    continue;
+                };
+                let mut chosen = subst.clone();
+                chosen.insert(*id, source);
+                if known(lhs, &chosen) == item {
+                    *subst = chosen;
+                    break;
+                }
+            }
+        }
+    }
+
     /// Call `from(items:)` or `from(entries:)` of `wanted` with a checked literal.
     pub(super) fn make_from_literal(&self, form: Form, wanted: &Ty, literal: HirExpr) -> HirExpr {
         let span = literal.span;
