@@ -84,7 +84,7 @@ func main() -> Result<Void, bignum.BigNumError> {
 2. [The type checker](../../crates/finch-sema/src/collect.rs) installs a
    private declaration in `bignum`. The compiler records the association
    of its resolved declaration with a typed operation ID.
-3. [MIR](../../crates/finch-mir/src/lower_hir/expr.rs) preserves the ID.
+3. [MIR](../../crates/finch-mir/src/lower_hir/calls.rs) preserves the ID.
    A local function or a Rust import goes through ordinary call lowering.
 4. [Code generation](../../crates/finch-codegen/src/lower/builtins.rs)
    checks the argument and result shapes before calling the C symbol.

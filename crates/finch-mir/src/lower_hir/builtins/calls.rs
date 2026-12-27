@@ -13,24 +13,6 @@ use super::super::fn_lower::FnLowerer;
 use crate::ir::{MirCallee, Operand, Place};
 
 impl FnLowerer<'_, '_> {
-    /// Evaluate an expression. `None` means that it diverged.
-    pub(in crate::lower_hir) fn eval(&mut self, expr: &HirExpr) -> Option<Operand> {
-        let value = self.lower_expr(expr);
-        self.is_live().then_some(value)
-    }
-
-    /// Append the values of `args` in source order.
-    pub(in crate::lower_hir) fn eval_all(
-        &mut self,
-        mut operands: Vec<Operand>,
-        args: &[HirExpr],
-    ) -> Option<Vec<Operand>> {
-        for (i, arg) in args.iter().enumerate() {
-            operands.push(self.eval_before(arg, &args[i + 1..])?);
-        }
-        Some(operands)
-    }
-
     /// [`Self::eval_all`] converting `time.Duration` parameters to milliseconds.
     pub(super) fn eval_call(
         &mut self,
