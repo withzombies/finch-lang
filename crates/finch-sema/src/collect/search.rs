@@ -2,8 +2,8 @@
 //! Positions stay in the receiver's original units, even on a bounded scan.
 
 use super::{
-    BuiltinOwner, Owner, SemaContext, Ty, WellKnown, arg, declare, func, handle, labeled, named,
-    signature,
+    BuiltinOwner, Implicit, Owner, SemaContext, Ty, WellKnown, arg, declare, func, handle, labeled,
+    named, signature,
 };
 
 impl SemaContext {
@@ -52,10 +52,13 @@ impl SemaContext {
                     } else {
                         Owner::Primitive(BuiltinOwner::Array)
                     };
-                    self.register_builtin(
-                        owner,
-                        signature(key.def_id(), name, params, Ty::optional(Ty::int())),
-                    );
+                    let row = signature(key.def_id(), name, params, Ty::optional(Ty::int()));
+                    let row = if by_test {
+                        row
+                    } else {
+                        row.implicit(Implicit::EqualItem)
+                    };
+                    self.register_builtin(owner, row);
                 }
             }
         }
@@ -71,10 +74,14 @@ impl SemaContext {
             ArraySuffixMethod "suffix"(count()) -> items();
             ArrayDropFirstMethod "dropFirst"(count().default_int(1)) -> items();
             ArrayDropLastMethod "dropLast"(count().default_int(1)) -> items();
-            ArrayHasPrefixMethod "hasPrefix"(arg("other", items())) -> Ty::Bool;
-            ArrayHasSuffixMethod "hasSuffix"(arg("other", items())) -> Ty::Bool;
-            ArraySplitOnceMethod "splitOnce"(named("separator", element.clone())) -> halves();
-            ArraySplitLastMethod "splitLast"(named("separator", element.clone())) -> halves();
+            ArrayHasPrefixMethod "hasPrefix"(arg("other", items())) -> Ty::Bool,
+                implicit(Implicit::EqualItem);
+            ArrayHasSuffixMethod "hasSuffix"(arg("other", items())) -> Ty::Bool,
+                implicit(Implicit::EqualItem);
+            ArraySplitOnceMethod "splitOnce"(named("separator", element.clone())) -> halves(),
+                implicit(Implicit::EqualItem);
+            ArraySplitLastMethod "splitLast"(named("separator", element.clone())) -> halves(),
+                implicit(Implicit::EqualItem);
         }
 
         let mapped = self.type_parameter("U", &[]);

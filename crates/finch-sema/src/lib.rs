@@ -224,6 +224,7 @@ impl PackageAnalysis {
                 .map(|(id, info)| (id, info.name))
                 .collect(),
             runtime_builtins: ctx.runtime_builtins,
+            runtime_symbols: ctx.runtime_symbols,
             rust_functions: ctx.rust_functions,
             rust_descriptors: ctx.rust_descriptors,
             type_facts: ctx.type_facts,

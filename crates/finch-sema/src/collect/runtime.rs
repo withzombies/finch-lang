@@ -1,8 +1,10 @@
 //! Typed runtime declarations visible inside trusted standard library modules.
 
+use finch_abi::symbols::*;
+
 use super::{
     ExitEffectSummary, ExitViolationKind, ExitViolationReason, IntKind, ModuleId, Owner,
-    SemaContext, Ty, Vis, WellKnown, arg, declare, func, handle, io_result, named,
+    SemaContext, Ty, Vis, WellKnown, arg, bytes, declare, func, handle, io_result, named,
     prelude::Sharing, scope, signature, stream,
 };
 
@@ -49,6 +51,7 @@ impl SemaContext {
 
     /// The trusted io module defines the public surface in Finch. Only its
     /// own source can see the primitive operations and the raw endpoint pair.
+    /// Each has the name of the runtime function that it calls.
     fn seed_udp_operations(&mut self, module: ModuleId) {
         let id = WellKnown::UdpSocket;
         self.seed_opaque(
@@ -62,38 +65,31 @@ impl SemaContext {
         );
         let socket = || handle(id, []);
         let receiver = || arg("socket", socket());
-        let bytes = || Ty::array(Ty::u8());
         let data = || arg("bytes", bytes());
         let endpoint = || arg("endpoint", Ty::String);
         let side = || arg("side", Ty::int());
         let refused = "UDP I/O is not permitted during cleanup";
         declare! { self, Owner::Private(module);
-            UdpBind "rt_finch_udp_bind"(endpoint()) -> io_result(socket()),
-                parks("rt_finch_udp_bind", refused);
-            UdpConnect "rt_finch_udp_connect"(endpoint()) -> io_result(socket()),
-                parks("rt_finch_udp_connect", refused);
-            UdpLocal "rt_finch_udp_local"(receiver()) -> io_result(Ty::String),
-                parks("rt_finch_udp_local", refused);
-            UdpPeer "rt_finch_udp_peer"(receiver()) -> io_result(Ty::String),
-                parks("rt_finch_udp_peer", refused);
-            UdpSend "rt_finch_udp_send"(receiver(), data()) -> io_result(Ty::Void),
-                parks("rt_finch_udp_send", refused);
-            UdpSendTo "rt_finch_udp_send_to"(receiver(), data(), endpoint())
-                -> io_result(Ty::Void), parks("rt_finch_udp_send_to", refused);
-            UdpReceive "rt_finch_udp_receive"(receiver(), arg("limit", Ty::int()))
+            UdpBind RT_FINCH_UDP_BIND(endpoint()) -> io_result(socket()), suspends(refused);
+            UdpConnect RT_FINCH_UDP_CONNECT(endpoint()) -> io_result(socket()), suspends(refused);
+            UdpLocal RT_FINCH_UDP_LOCAL(receiver()) -> io_result(Ty::String), suspends(refused);
+            UdpPeer RT_FINCH_UDP_PEER(receiver()) -> io_result(Ty::String), suspends(refused);
+            UdpSend RT_FINCH_UDP_SEND(receiver(), data()) -> io_result(Ty::Void), suspends(refused);
+            UdpSendTo RT_FINCH_UDP_SEND_TO(receiver(), data(), endpoint())
+                -> io_result(Ty::Void), suspends(refused);
+            UdpReceive RT_FINCH_UDP_RECEIVE(receiver(), arg("limit", Ty::int()))
                 -> io_result(Ty::tuple([bytes(), Ty::String])),
-                parks("rt_finch_udp_receive", refused);
-            UdpReceiveMany "rt_finch_udp_receive_many"(receiver(), arg("limit", Ty::int()))
+                suspends(refused);
+            UdpReceiveMany RT_FINCH_UDP_RECEIVE_MANY(receiver(), arg("limit", Ty::int()))
                 -> io_result(Ty::tuple([Ty::array(bytes()), Ty::array(Ty::String)])),
-                parks("rt_finch_udp_receive_many", refused);
-            UdpSetBuffer "rt_finch_udp_set_buffer"(receiver(), side(), arg("bytes", Ty::int()))
-                -> io_result(Ty::int()), parks("rt_finch_udp_set_buffer", refused);
-            UdpBuffer "rt_finch_udp_buffer"(receiver(), side()) -> io_result(Ty::int()),
-                parks("rt_finch_udp_buffer", refused);
-            UdpDropped "rt_finch_udp_dropped"(receiver()) -> io_result(Ty::int()),
-                parks("rt_finch_udp_dropped", refused);
-            UdpClose "rt_finch_udp_close"(receiver()) -> Ty::Void, exit_safe();
-            ListenerLocalEndpoint "rt_finch_listener_local_endpoint"(
+                suspends(refused);
+            UdpSetBuffer RT_FINCH_UDP_SET_BUFFER(receiver(), side(), arg("bytes", Ty::int()))
+                -> io_result(Ty::int()), suspends(refused);
+            UdpBuffer RT_FINCH_UDP_BUFFER(receiver(), side()) -> io_result(Ty::int()),
+                suspends(refused);
+            UdpDropped RT_FINCH_UDP_DROPPED(receiver()) -> io_result(Ty::int()), suspends(refused);
+            UdpClose RT_FINCH_UDP_CLOSE(receiver()) -> Ty::Void, exit_safe();
+            ListenerLocalEndpoint RT_FINCH_LISTENER_LOCAL_ENDPOINT(
                 arg("listener", handle(WellKnown::Listener, []))
             ) -> io_result(Ty::String), exit_safe();
         }
@@ -116,12 +112,12 @@ impl SemaContext {
         let shared = || handle(id, []);
         let refused = "file I/O can suspend the task";
         declare! { self, Owner::Private(module);
-            SharedFileOpen "rt_finch_file_open_read_only"(arg("path", Ty::String))
-                -> io_result(shared()), parks("rt_finch_file_open_read_only", refused);
-            SharedFileFromInput "rt_finch_file_from_input"(arg("input", Ty::int()))
+            SharedFileOpen RT_FINCH_FILE_OPEN_READ_ONLY(arg("path", Ty::String))
+                -> io_result(shared()), suspends(refused);
+            SharedFileFromInput RT_FINCH_FILE_FROM_INPUT(arg("input", Ty::int()))
                 -> io_result(shared());
-            SharedFileMetadata "rt_finch_file_metadata"(arg("file", shared()))
-                -> io_result(Ty::array(Ty::u8())), parks("rt_finch_file_metadata", refused);
+            SharedFileMetadata RT_FINCH_FILE_METADATA(arg("file", shared()))
+                -> io_result(Ty::array(Ty::u8())), suspends(refused);
         }
     }
 
@@ -130,11 +126,11 @@ impl SemaContext {
         let receiver = || arg("file", handle(WellKnown::SharedFile, []));
         let refused = "file I/O can suspend the task";
         declare! { self, Owner::Private(module);
-            SharedFileReader "rt_finch_file_reader_at"(receiver(), arg("offset", Ty::int()))
+            SharedFileReader RT_FINCH_FILE_READER_AT(receiver(), arg("offset", Ty::int()))
                 -> io_result(handle(WellKnown::Reader, [])),
-                parks("rt_finch_file_reader_at", refused);
-            SharedFileSize "rt_finch_file_size"(receiver()) -> io_result(Ty::int()),
-                parks("rt_finch_file_size", refused);
+                suspends(refused);
+            SharedFileSize RT_FINCH_FILE_SIZE(receiver()) -> io_result(Ty::int()),
+                suspends(refused);
         }
     }
 
@@ -143,7 +139,7 @@ impl SemaContext {
             SignalRegister "registerSignalCancel"(
                 arg("mask", Ty::int()),
                 arg("token", handle(WellKnown::Cancellation, [])),
-            ) -> Ty::int();
+            ) -> Ty::int(), runtime(RT_SIGNAL_REGISTER);
         }
     }
 
@@ -176,9 +172,9 @@ impl SemaContext {
         let read = self.type_parameter("T", &[WellKnown::Send]);
         declare! { self, Owner::Private(module);
             TaskScopedBind "bindScopedValue"(arg("key", Ty::int()), arg("value", bound.ty()))
-                -> Ty::int(), generic([bound]);
+                -> Ty::int(), runtime(RT_TASK_BIND), generic([bound]);
             TaskScopedRead "readScopedValue"(arg("key", Ty::int()), arg("value", read.ty()))
-                -> read.ty(), generic([read]);
+                -> read.ty(), runtime(RT_TASK_READ), generic([read]);
         }
     }
 
@@ -202,7 +198,8 @@ impl SemaContext {
             StreamFromPull "makePullStream"(
                 arg("open", func([scope()], cursor.ty())).retained(),
                 arg("next", func([cursor.ty()], Ty::optional(item.ty()))).retained(),
-            ) -> stream(item.ty()), generic([cursor, item]), exit_safe();
+            ) -> stream(item.ty()),
+                runtime(RT_STREAM_FROM_PULL), generic([cursor, item]), exit_safe();
         }
     }
 

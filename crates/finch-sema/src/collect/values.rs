@@ -1,9 +1,11 @@
 //! Primitive and container methods. Receiver parameters are bound by the checker.
 
+use finch_abi::symbols::*;
+
 use super::{
-    BuiltinOwner, ELEMENT_PARAM, IntKind, Owner, ParamSummary, SemaContext, Ty, VALUE_PARAM,
-    WellKnown, arg, declare, func, handle, labeled, named, placeholder, plain_enum, projection,
-    scope, signature, stream,
+    BuiltinOwner, ELEMENT_PARAM, Implicit, IntKind, Owner, ParamSummary, SemaContext, Ty,
+    VALUE_PARAM, WellKnown, arg, bytes, declare, func, handle, labeled, limit, named, placeholder,
+    plain_enum, projection, scope, signature, stream,
 };
 
 impl SemaContext {
@@ -22,7 +24,6 @@ impl SemaContext {
         let array = Owner::Primitive(BuiltinOwner::Array);
         let item = placeholder(ELEMENT_PARAM, "Element");
         let items = || Ty::array(item.ty());
-        let limit = || named("limit", Ty::int()).default_int(0);
 
         let mapped = self.type_parameter("U", &[]);
         let par_mapped = self.type_parameter("U", &[Send]);
@@ -41,7 +42,8 @@ impl SemaContext {
                     ..ParamSummary::default()
                 }),
             ) -> items();
-            ArrayContainsMethod "contains"(arg("value", item.ty())) -> Ty::Bool;
+            ArrayContainsMethod "contains"(arg("value", item.ty())) -> Ty::Bool,
+                implicit(Implicit::EqualItem);
             ArrayContainsWhereMethod "contains"(
                 labeled("where", "predicate", func([item.ty()], Ty::Bool)),
             ) -> Ty::Bool;
@@ -70,7 +72,7 @@ impl SemaContext {
                 step("identity", func([], total.ty())),
                 step("fold", func([total.ty(), item.ty()], total.ty())),
                 step("merge", func([total.ty(), total.ty()], total.ty())),
-            ) -> total.ty(),
+            ) -> total.ty(), runtime(RT_ARRAY_PAR_REDUCE),
                 generic([total]),
                 bound(item.ty(), Send),
                 spawns("Array.parReduce", "`Array.parReduce` spawns parallel worker tasks");
@@ -78,7 +80,7 @@ impl SemaContext {
                 limit(),
                 arg("body", func([item.ty()], Ty::Void))
                     .on_child_task("`Array.parEach` runs body concurrently across worker tasks"),
-            ) -> Ty::Void,
+            ) -> Ty::Void, runtime(RT_ARRAY_PAR_EACH),
                 bound(item.ty(), Send),
                 spawns("Array.parEach", "`Array.parEach` spawns parallel worker tasks");
         }
@@ -105,16 +107,16 @@ impl SemaContext {
                 labeled("with", "value", item.ty()),
             ) -> items();
             ArrayReversedMethod "reversed"() -> items();
-            ArraySortedMethod "sorted"() -> items();
+            ArraySortedMethod "sorted"() -> items(), implicit(Implicit::CompareItem);
             ArraySortedByMethod "sorted"(
                 labeled("by", "areInIncreasingOrder", func([item.ty(), item.ty()], Ty::Bool)),
             ) -> items();
             ArraySortedByKeyMethod "sorted"(
                 labeled("byKey", "key", func([item.ty()], key.ty())),
-            ) -> items(), generic([key]);
-            ArrayMinMethod "min"() -> Ty::optional(item.ty());
-            ArrayMaxMethod "max"() -> Ty::optional(item.ty());
-            ArraySumMethod "sum"() -> item.ty();
+            ) -> items(), implicit(Implicit::CompareReturned), generic([key]);
+            ArrayMinMethod "min"() -> Ty::optional(item.ty()), implicit(Implicit::CompareItem);
+            ArrayMaxMethod "max"() -> Ty::optional(item.ty()), implicit(Implicit::CompareItem);
+            ArraySumMethod "sum"() -> item.ty(), implicit(Implicit::SumItem);
             ArrayCompactMapMethod "compactMap"(
                 arg("transform", func([item.ty()], Ty::optional(compact.ty()))),
             ) -> Ty::array(compact.ty()), generic([compact]);
@@ -136,12 +138,13 @@ impl SemaContext {
         declare! { self, array;
             ArrayAllSatisfyMethod "allSatisfy"(arg("predicate", func([item.ty()], Ty::Bool)))
                 -> Ty::Bool;
-            ArrayJoinMethod "join"(arg("separator", Ty::String)) -> Ty::String;
+            ArrayJoinMethod "join"(arg("separator", Ty::String)) -> Ty::String,
+                runtime(RT_ARRAY_JOIN_STRINGS);
             ArrayCursorInMethod "cursor"(labeled("in", "scope", scope()))
                 -> projection(items(), WellKnown::Iterable, "Iter");
             ArrayBufferMethod "buffer"(named("capacity", Ty::int())) -> stream(item.ty()),
-                bound(item.ty(), Send), spawns("Array.stream", buffered);
-            ArrayLatestMethod "latest"() -> stream(item.ty()),
+                runtime(RT_STREAM_BUFFER), bound(item.ty(), Send), spawns("Array.stream", buffered);
+            ArrayLatestMethod "latest"() -> stream(item.ty()), runtime(RT_STREAM_LATEST),
                 bound(item.ty(), Send), spawns("Array.stream", buffered);
             ArrayStreamMethod "stream"() -> stream(item.ty()), exit_safe();
         }
@@ -186,11 +189,12 @@ impl SemaContext {
 
     fn seed_string_methods(&mut self) {
         let count = || arg("count", Ty::int());
-        let bytes = || Ty::array(Ty::u8());
         let scalar = || handle(WellKnown::UnicodeScalar, []);
         declare! { self, Owner::StaticPrimitive(BuiltinOwner::String);
-            StringFromUtf8Method "fromUtf8"(arg("bytes", bytes())) -> Ty::optional(Ty::String);
-            StringFromUtf8LossyMethod "fromUtf8Lossy"(arg("bytes", bytes())) -> Ty::String;
+            StringFromUtf8Method "fromUtf8"(arg("bytes", bytes())) -> Ty::optional(Ty::String),
+                runtime(RT_STRING_FROM_UTF8_ARRAY);
+            StringFromUtf8LossyMethod "fromUtf8Lossy"(arg("bytes", bytes())) -> Ty::String,
+                runtime(RT_STRING_FROM_UTF8_LOSSY_ARRAY);
             StringFromScalarsMethod "fromScalars"(arg("scalars", Ty::array(scalar())))
                 -> Ty::String;
         }
@@ -198,29 +202,34 @@ impl SemaContext {
             StringNormalizedMethod "normalized"(
                 arg("form", plain_enum(WellKnown::NormalizationForm)),
             ) -> Ty::String;
-            StringPrefixMethod "prefix"(count()) -> Ty::String;
+            StringPrefixMethod "prefix"(count()) -> Ty::String, runtime(RT_STRING_PREFIX);
             StringSliceUtf8Method "slice"(
                 labeled("utf8", "range", handle(WellKnown::Range, [Ty::int()])),
             ) -> Ty::optional(Ty::String);
-            StringSuffixMethod "suffix"(count()) -> Ty::String;
-            StringDropFirstMethod "dropFirst"(count().default_int(1)) -> Ty::String;
-            StringDropLastMethod "dropLast"(count().default_int(1)) -> Ty::String;
-            StringHasPrefixMethod "hasPrefix"(arg("prefix", Ty::String)) -> Ty::Bool;
-            StringHasSuffixMethod "hasSuffix"(arg("suffix", Ty::String)) -> Ty::Bool;
-            StringContainsMethod "contains"(arg("substring", Ty::String)) -> Ty::Bool;
+            StringSuffixMethod "suffix"(count()) -> Ty::String, runtime(RT_STRING_SUFFIX);
+            StringDropFirstMethod "dropFirst"(count().default_int(1)) -> Ty::String,
+                runtime(RT_STRING_DROP_FIRST);
+            StringDropLastMethod "dropLast"(count().default_int(1)) -> Ty::String,
+                runtime(RT_STRING_DROP_LAST);
+            StringHasPrefixMethod "hasPrefix"(arg("prefix", Ty::String)) -> Ty::Bool,
+                runtime(RT_STRING_HAS_PREFIX);
+            StringHasSuffixMethod "hasSuffix"(arg("suffix", Ty::String)) -> Ty::Bool,
+                runtime(RT_STRING_HAS_SUFFIX);
+            StringContainsMethod "contains"(arg("substring", Ty::String)) -> Ty::Bool,
+                runtime(RT_STRING_CONTAINS);
             StringByteOffsetOfMethod "byteOffset"(labeled("of", "substring", Ty::String))
-                -> Ty::optional(Ty::int());
-            StringTrimmedMethod "trimmed"() -> Ty::String;
-            StringLowercasedMethod "lowercased"() -> Ty::String;
-            StringUppercasedMethod "uppercased"() -> Ty::String;
+                -> Ty::optional(Ty::int()), runtime(RT_STRING_BYTE_OFFSET_OF);
+            StringTrimmedMethod "trimmed"() -> Ty::String, runtime(RT_STRING_TRIMMED);
+            StringLowercasedMethod "lowercased"() -> Ty::String, runtime(RT_STRING_LOWERCASED);
+            StringUppercasedMethod "uppercased"() -> Ty::String, runtime(RT_STRING_UPPERCASED);
             StringReplacingMethod "replacing"(
                 arg("target", Ty::String),
                 labeled("with", "replacement", Ty::String),
-            ) -> Ty::String;
+            ) -> Ty::String, runtime(RT_STRING_REPLACING);
             StringSplitSeparatorMethod "split"(named("separator", Ty::String))
-                -> Ty::array(Ty::String);
-            StringLinesMethod "lines"() -> Ty::array(Ty::String);
-            StringRepeatingMethod "repeating"(count()) -> Ty::String;
+                -> Ty::array(Ty::String), runtime(RT_STRING_SPLIT);
+            StringLinesMethod "lines"() -> Ty::array(Ty::String), runtime(RT_STRING_LINES);
+            StringRepeatingMethod "repeating"(count()) -> Ty::String, runtime(RT_STRING_REPEATING);
         }
     }
 
@@ -230,27 +239,29 @@ impl SemaContext {
         let same = || Ty::dict(key.ty(), value.ty());
         let mapped = self.type_parameter("U", &[]);
         declare! { self, Owner::Primitive(BuiltinOwner::Dict);
-            DictRemovingMethod "removing"(arg("key", key.ty())) -> same();
-            DictContainsKeyMethod "containsKey"(arg("key", key.ty())) -> Ty::Bool;
+            DictRemovingMethod "removing"(arg("key", key.ty())) -> same(),
+                implicit(Implicit::Lookup);
+            DictContainsKeyMethod "containsKey"(arg("key", key.ty())) -> Ty::Bool,
+                runtime(RT_DICT_CONTAINS_KEY), implicit(Implicit::Lookup);
             DictGetDefaultMethod "get"(
                 arg("key", key.ty()),
                 labeled("default", "fallback", value.ty()),
-            ) -> value.ty();
+            ) -> value.ty(), implicit(Implicit::Lookup);
             DictInsertingForKeyMethod "inserting"(
                 arg("value", value.ty()),
                 labeled("forKey", "key", key.ty()),
-            ) -> same();
-            DictMergingMethod "merging"(arg("other", same())) -> same();
+            ) -> same(), implicit(Implicit::Lookup);
+            DictMergingMethod "merging"(arg("other", same())) -> same(), implicit(Implicit::Lookup);
             DictMergingCombineMethod "merging"(
                 arg("other", same()),
                 arg("combine", func([value.ty(), value.ty()], value.ty())),
-            ) -> same();
+            ) -> same(), implicit(Implicit::Lookup);
             DictMapValuesMethod "mapValues"(arg("transform", func([value.ty()], mapped.ty())))
-                -> Ty::dict(key.ty(), mapped.ty()), generic([mapped]);
+                -> Ty::dict(key.ty(), mapped.ty()), implicit(Implicit::Lookup), generic([mapped]);
             DictFilterMethod "filter"(arg("predicate", func([key.ty(), value.ty()], Ty::Bool)))
-                -> same();
-            DictKeysMethod "keys"() -> Ty::array(key.ty());
-            DictValuesMethod "values"() -> Ty::array(value.ty());
+                -> same(), implicit(Implicit::Lookup);
+            DictKeysMethod "keys"() -> Ty::array(key.ty()), runtime(RT_DICT_KEYS_ARRAY);
+            DictValuesMethod "values"() -> Ty::array(value.ty()), runtime(RT_DICT_VALUES_ARRAY);
         }
     }
 
@@ -263,18 +274,28 @@ impl SemaContext {
         let item = placeholder(ELEMENT_PARAM, "Element");
         let same = || Ty::set(item.ty());
         declare! { self, Owner::Primitive(BuiltinOwner::Set);
-            SetContainsMethod "contains"(arg("value", item.ty())) -> Ty::Bool;
-            SetInsertingMethod "inserting"(arg("value", item.ty())) -> same();
-            SetRemovingMethod "removing"(arg("value", item.ty())) -> same();
-            SetUnionMethod "union"(arg("other", same())) -> same();
-            SetIntersectionMethod "intersection"(arg("other", same())) -> same();
-            SetSubtractingMethod "subtracting"(arg("other", same())) -> same();
-            SetSymmetricDifferenceMethod "symmetricDifference"(arg("other", same())) -> same();
-            SetIsSubsetOfMethod "isSubset"(labeled("of", "other", same())) -> Ty::Bool;
-            SetIsSupersetOfMethod "isSuperset"(labeled("of", "other", same())) -> Ty::Bool;
-            SetIsDisjointWithMethod "isDisjoint"(labeled("with", "other", same())) -> Ty::Bool;
-            SetFilterMethod "filter"(arg("predicate", func([item.ty()], Ty::Bool))) -> same();
-            SetToArrayMethod "toArray"() -> Ty::array(item.ty());
+            SetContainsMethod "contains"(arg("value", item.ty())) -> Ty::Bool,
+                runtime(RT_SET_CONTAINS), implicit(Implicit::Lookup);
+            SetInsertingMethod "inserting"(arg("value", item.ty())) -> same(),
+                implicit(Implicit::Lookup);
+            SetRemovingMethod "removing"(arg("value", item.ty())) -> same(),
+                implicit(Implicit::Lookup);
+            SetUnionMethod "union"(arg("other", same())) -> same(), implicit(Implicit::Lookup);
+            SetIntersectionMethod "intersection"(arg("other", same())) -> same(),
+                runtime(RT_SET_INTERSECTION), implicit(Implicit::Lookup);
+            SetSubtractingMethod "subtracting"(arg("other", same())) -> same(),
+                implicit(Implicit::Lookup);
+            SetSymmetricDifferenceMethod "symmetricDifference"(arg("other", same())) -> same(),
+                implicit(Implicit::Lookup);
+            SetIsSubsetOfMethod "isSubset"(labeled("of", "other", same())) -> Ty::Bool,
+                runtime(RT_SET_IS_SUBSET), implicit(Implicit::Lookup);
+            SetIsSupersetOfMethod "isSuperset"(labeled("of", "other", same())) -> Ty::Bool,
+                implicit(Implicit::Lookup);
+            SetIsDisjointWithMethod "isDisjoint"(labeled("with", "other", same())) -> Ty::Bool,
+                runtime(RT_SET_IS_DISJOINT), implicit(Implicit::Lookup);
+            SetFilterMethod "filter"(arg("predicate", func([item.ty()], Ty::Bool))) -> same(),
+                implicit(Implicit::Lookup);
+            SetToArrayMethod "toArray"() -> Ty::array(item.ty()), runtime(RT_SET_TO_ARRAY);
             SetStreamMethod "stream"() -> stream(item.ty()), exit_safe();
         }
     }

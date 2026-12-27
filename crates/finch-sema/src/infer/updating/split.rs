@@ -9,6 +9,7 @@
 
 use super::places::{is_native, is_plain, replace_reads, same_place};
 use super::{Expander, LibraryStep, Reach};
+use crate::collect::SemaContext;
 use crate::hir::{
     BinaryOp, FuncKind, HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind, UnaryOp,
 };
@@ -115,7 +116,7 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
                 for part in &mut *args {
                     self.inside(part)?;
                 }
-                if !is_native(target, args) {
+                if !is_native(self.expander.0.ctx, target, args) {
                     self.steps(true)?;
                 }
             }
@@ -189,7 +190,7 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
         if self.has_stepped {
             return self.in_place(expr);
         }
-        if !self.is_private && self.has_read && runs_program(&expr) {
+        if !self.is_private && self.has_read && runs_program(self.expander.0.ctx, &expr) {
             // It could change the collection, and then the old value is not
             // the one that was read before.
             return self.in_place(expr);
@@ -211,7 +212,7 @@ impl<'s, 'c, 'a> Split<'s, 'c, 'a> {
 
     /// Leave an expression where it is, in the function of the update.
     fn in_place(&mut self, mut expr: HirExpr) -> Option<HirExpr> {
-        if leaves(&expr) || (!self.can_run() && runs_program(&expr)) {
+        if leaves(&expr) || (!self.can_run() && runs_program(self.expander.0.ctx, &expr)) {
             return None;
         }
         // Nothing tells that the update calls its function only once.
@@ -371,9 +372,9 @@ fn captured(expr: &HirExpr, id: LocalId) -> bool {
 }
 
 /// Whether evaluating this can run code of the program.
-fn runs_program(expr: &HirExpr) -> bool {
+fn runs_program(ctx: &SemaContext, expr: &HirExpr) -> bool {
     any(expr, |part| match &part.kind {
-        HirExprKind::Call { target, args, .. } => !is_native(target, args),
+        HirExprKind::Call { target, args, .. } => !is_native(ctx, target, args),
         HirExprKind::Binary { op, lhs, .. } => {
             !matches!(op, BinaryOp::Coalesce) && !is_plain(&lhs.ty)
         }

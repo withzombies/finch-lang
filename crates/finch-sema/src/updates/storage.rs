@@ -59,12 +59,10 @@ pub fn keeps_old(
     collection: &Ty,
     declarations: &impl Declarations,
 ) -> Option<KeepsOld> {
+    // Every update of a table hashes and compares keys.
     let (Ty::Dict(key, _) | Ty::Set(key)) = collection else {
         return None;
     };
-    if !kind.hashes_keys() {
-        return None;
-    }
     foreign_key(key, declarations)
         .map(KeepsOld::Key)
         .or_else(|| {

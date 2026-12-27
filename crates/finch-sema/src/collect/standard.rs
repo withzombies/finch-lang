@@ -1,10 +1,11 @@
 //! Module-qualified functions and their task and cleanup effects.
 
 use finch_abi::CODEC_MAX_DEPTH;
+use finch_abi::symbols::*;
 
 use super::{
     ConstValue, HirGenericParam, ModuleId, Owner, SemaContext, Ty, WellKnown, arg, declare,
-    duration, func, handle, named, plain_enum, projection, signature, stream,
+    duration, func, handle, in_flight, limit, named, plain_enum, projection, signature, stream,
 };
 
 impl SemaContext {
@@ -40,6 +41,7 @@ impl SemaContext {
                 arg("limit", duration()),
                 arg("work", func([], Ty::result(timed.ty(), timed_error.ty()))).at_most_once(),
             ) -> wraps(&timed, WellKnown::TimeoutError, &timed_error),
+                runtime(RT_SCOPE_WITH_TIMEOUT),
                 stays([timed.ty(), timed_error.ty()], "the work runs on the calling task"),
                 generic([timed, timed_error]),
                 parks("tasks.withTimeout", "`tasks.withTimeout` waits on a timer"),
@@ -48,9 +50,9 @@ impl SemaContext {
                 arg("stop", handle(WellKnown::Cancellation, [])),
                 arg("body", func([], Ty::result(stopped.ty(), stopped_error.ty()))).at_most_once(),
             ) -> wraps(&stopped, WellKnown::CancellationError, &stopped_error),
-                generic([stopped, stopped_error]);
+                runtime(RT_TASKS_WITH_CANCELLATION_RUN), generic([stopped, stopped_error]);
             TasksParRace "parRace"(competitor("first"), competitor("second")) -> raced.ty(),
-                generic([raced]),
+                runtime(RT_TASKS_PAR_RACE), generic([raced]),
                 spawns("tasks.parRace", "`tasks.parRace` spawns competing child tasks"),
                 also_parks();
             TasksSleep "sleep"(arg("pause", duration())) -> Ty::Void,
@@ -168,8 +170,6 @@ impl SemaContext {
         let unique = self.type_parameter("T", &[Send]);
         let key = self.type_parameter("K", &[Hashable, Send]);
         let unique_output = self.type_parameter("U", &[Send]);
-        let limit = || named("limit", Ty::int()).default_int(0);
-        let in_flight = || named("maxInFlight", Ty::int()).default_int(0);
         let worker = |item: &HirGenericParam, output: &HirGenericParam| {
             let feeder = handle(Feeder, [item.ty()]);
             arg("worker", func([item.ty(), feeder], output.ty()))
@@ -183,7 +183,7 @@ impl SemaContext {
                 limit(),
                 in_flight(),
                 worker(&seed, &output),
-            ) -> stream(output.ty()),
+            ) -> stream(output.ty()), runtime(RT_STREAM_WORKLIST),
                 generic([seed, output]), spawns("streams.worklist", worklist);
             StreamsWorklistDedup "worklist"(
                 named("seeds", Ty::array(unique.ty())),

@@ -16,8 +16,8 @@ use finch_syntax::ast::{
 use crate::hints;
 use crate::hir::{
     ConstValue, ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind,
-    HirConformance, HirEnum, HirGenericParam, HirWherePredicate, MaxInvocations, ParamSummary,
-    PayloadDefault, SemaMetrics, SynthesizedStructOps, TypeFacts, Vis,
+    HirConformance, HirEnum, HirGenericParam, HirWherePredicate, Implicit, MaxInvocations,
+    ParamSummary, PayloadDefault, SemaMetrics, SynthesizedStructOps, TypeFacts, Vis,
 };
 use crate::ids::{CallableKey, DefId, DefIdGen, ModuleId, PackageId, TypeParamId, WellKnown};
 use crate::module_loader::{
@@ -41,8 +41,8 @@ pub use test_files::ModuleNames;
 
 pub(crate) use builtin::{ELEMENT_PARAM, VALUE_PARAM};
 use builtin::{
-    Owner, arg, declare, duration, func, handle, io_result, labeled, named, placeholder,
-    plain_enum, projection, scope, signature, stream,
+    Owner, arg, bytes, declare, duration, func, handle, in_flight, io_result, labeled, limit,
+    named, placeholder, plain_enum, projection, scope, signature, stream,
 };
 
 /// Classification of a collected declaration.
@@ -629,6 +629,10 @@ pub struct SemaContext {
     cursor_nominals: OnceLock<HashSet<DefId>>,
     /// Compiler-owned declarations seeded only into trusted scopes.
     pub runtime_builtins: HashMap<DefId, finch_abi::builtins::BuiltinId>,
+    /// The runtime function behind each built-in callable that is one call.
+    pub runtime_symbols: HashMap<DefId, &'static str>,
+    /// The witnesses that lowering a built-in callable calls.
+    pub(crate) implicit_calls: HashMap<DefId, Implicit>,
     /// The bridge supplies these symbols independently of the source spelling.
     pub rust_functions: std::collections::BTreeMap<String, crate::module_loader::RustFunctionAbi>,
     pub rust_descriptors: HashMap<DefId, String>,
@@ -919,6 +923,8 @@ impl SemaContext {
             transfer_conditional_params: HashMap::new(),
             cursor_nominals: OnceLock::new(),
             runtime_builtins: HashMap::new(),
+            runtime_symbols: HashMap::new(),
+            implicit_calls: HashMap::new(),
             rust_functions: Default::default(),
             rust_descriptors: HashMap::new(),
             callback_summaries: HashMap::new(),

@@ -87,14 +87,18 @@ impl FnLowerer<'_, '_> {
         if let Some(search) = Search::for_method(wk) {
             return self.lower_search(search, eval_rec, args, ret_ty, span);
         }
-        let result = if let Some(symbol) = calls::plain(wk) {
-            let receiver = eval_rec.into_iter().map(|(value, _)| value).collect();
-            self.eval_call(wk, receiver, args)
-                .map(|operands| self.call_runtime(symbol, operands, ret_ty, span))
-        } else if let Some(receiver) = eval_rec {
-            self.lower_method(wk, receiver, args, ret_ty, span)
-        } else {
-            self.lower_function(wk, args, type_args, ret_ty, span)
+        let symbol = self.ctx.package.runtime_symbols.get(&wk.def_id()).copied();
+        let result = match (symbol, eval_rec) {
+            (Some(symbol), Some(receiver)) if streams::takes_stream(symbol) => {
+                self.lower_stream_operation(wk, symbol, receiver, args, ret_ty, span)
+            }
+            (Some(symbol), receiver) => {
+                let receiver = receiver.into_iter().map(|(value, _)| value).collect();
+                self.eval_call(wk, receiver, args)
+                    .map(|operands| self.call_runtime(symbol, operands, ret_ty, span))
+            }
+            (None, Some(receiver)) => self.lower_method(wk, receiver, args, ret_ty, span),
+            (None, None) => self.lower_function(wk, args, type_args, ret_ty, span),
         };
         // Without a result the arguments diverged or the call was reported.
         result.unwrap_or_else(Operand::const_void)
@@ -111,9 +115,6 @@ impl FnLowerer<'_, '_> {
         use WellKnown::*;
         if let Some(kind) = UpdateKind::of_method(wk) {
             return Some(self.lower_update(kind, value, ret_ty, &Operands::Values(args), span));
-        }
-        if let Some(symbol) = streams::operation(wk) {
-            return self.lower_stream_operation(wk, symbol, (value, ty), args, ret_ty, span);
         }
         match wk {
             OptionalMapMethod

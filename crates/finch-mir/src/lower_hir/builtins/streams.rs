@@ -9,25 +9,21 @@ use super::super::iteration::walked_range;
 use super::super::types::{RES_ERR_TAG, RES_OK_TAG, int_const};
 use crate::ir::{LocalId, MirCallee, MirType, Operand, Place, Rvalue};
 
-/// The runtime function behind an operation on a stream. Arrays, sets and
-/// ranges convert to one first.
-pub(super) fn operation(wk: WellKnown) -> Option<&'static str> {
-    use WellKnown::*;
-    Some(match wk {
-        StreamBufferMethod | ArrayBufferMethod => RT_STREAM_BUFFER,
-        StreamLatestMethod | ArrayLatestMethod => RT_STREAM_LATEST,
-        StreamToArrayMethod => RT_STREAM_TO_ARRAY,
-        StreamMapMethod | StreamTryMapMethod => RT_STREAM_MAP,
-        StreamFilterMethod => RT_STREAM_FILTER,
-        StreamBatchedMethod | StreamBatchedTimedMethod => RT_STREAM_BATCHED,
-        StreamParMapMethod
-        | StreamParMapOrderedMethod
-        | StreamTryParMapMethod
-        | StreamTryParMapOrderedMethod => RT_STREAM_PAR_MAP,
-        StreamParEachMethod => RT_STREAM_PAR_EACH,
-        StreamParReduceMethod => RT_STREAM_PAR_REDUCE,
-        _ => return None,
-    })
+/// Whether this runtime function reads a stream, its first argument. An
+/// array, set or range converts to one first.
+pub(super) fn takes_stream(symbol: &str) -> bool {
+    matches!(
+        symbol,
+        RT_STREAM_BUFFER
+            | RT_STREAM_LATEST
+            | RT_STREAM_TO_ARRAY
+            | RT_STREAM_MAP
+            | RT_STREAM_FILTER
+            | RT_STREAM_BATCHED
+            | RT_STREAM_PAR_MAP
+            | RT_STREAM_PAR_EACH
+            | RT_STREAM_PAR_REDUCE
+    )
 }
 
 fn first_argument(ty: &Ty) -> Ty {

@@ -18,7 +18,7 @@ use crate::graph::Dependencies;
 use crate::hir::{
     BinaryOp, CallTarget, CheckKind, ExitEffectSummary, ExitViolationKind, ExitViolationReason,
     FuncKind, HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirModule,
-    HirPatternKind, HirStmt, HirStmtKind,
+    HirPatternKind, HirStmt, HirStmtKind, Implicit,
 };
 use crate::ids::{DefId, LocalId, ModuleId, WellKnown};
 use crate::isolation::has_unbounded_drop;
@@ -308,67 +308,32 @@ impl<'a> Effects<'a> {
                     self.insert_keys(key, count);
                 }
             }
-            // mapValues and filter insert retained keys into a fresh table.
-            (
-                DictContainsKeyMethod
-                | DictGetDefaultMethod
-                | DictRemovingMethod
-                | DictInsertingForKeyMethod
-                | DictMergingMethod
-                | DictMergingCombineMethod
-                | DictMapValuesMethod
-                | DictFilterMethod,
-                Some(Ty::Dict(key, _)),
-                _,
-            ) => {
-                self.lookup(key);
-            }
-            (
-                SetContainsMethod
-                | SetInsertingMethod
-                | SetRemovingMethod
-                | SetUnionMethod
-                | SetIntersectionMethod
-                | SetSubtractingMethod
-                | SetSymmetricDifferenceMethod
-                | SetIsSubsetOfMethod
-                | SetIsSupersetOfMethod
-                | SetIsDisjointWithMethod
-                | SetFilterMethod,
-                Some(Ty::Set(key)),
-                _,
-            ) => {
-                self.lookup(key);
-            }
-            (RangeContainsMethod | ClosedRangeContainsMethod, _, [value]) => {
-                self.witness(&value.ty, ComparableCompareMethod);
-            }
-            (ArraySortedMethod | ArrayMinMethod | ArrayMaxMethod, Some(Ty::Array(item)), _) => {
-                self.witness(item, ComparableCompareMethod)
-            }
-            (ArraySumMethod, Some(Ty::Array(item)), _) => {
-                self.operator_method(ZeroZeroMethod, item);
-                self.operator_method(AddableAddingMethod, item);
-            }
-            (ArraySortedByKeyMethod, _, [key]) => {
-                if let Ty::Fn { ret, .. } = &key.ty {
-                    self.witness(ret, ComparableCompareMethod);
+            _ => {}
+        }
+        if let Some(&calls) = self.ctx.implicit_calls.get(&method.def_id()) {
+            self.implicit_calls(calls, receiver, args);
+        }
+    }
+
+    fn implicit_calls(&mut self, calls: Implicit, receiver: Option<&Ty>, args: &[HirExpr]) {
+        let item = match receiver {
+            Some(Ty::Array(item) | Ty::Set(item) | Ty::Dict(item, _)) => item.as_ref(),
+            Some(range) if let Some(item) = range.range_element() => item,
+            _ => return,
+        };
+        match calls {
+            Implicit::Lookup => self.lookup(item),
+            Implicit::EqualItem => self.witness(item, WellKnown::EquatableEqualsMethod),
+            Implicit::CompareItem => self.witness(item, WellKnown::ComparableCompareMethod),
+            Implicit::CompareReturned => {
+                if let Some(Ty::Fn { ret, .. }) = args.last().map(|key| &key.ty) {
+                    self.witness(ret, WellKnown::ComparableCompareMethod);
                 }
             }
-            (
-                ArrayContainsMethod
-                | ArrayFirstIndexOfMethod
-                | ArrayFirstIndexOfInMethod
-                | ArrayLastIndexOfMethod
-                | ArrayLastIndexOfInMethod
-                | ArrayHasPrefixMethod
-                | ArrayHasSuffixMethod
-                | ArraySplitOnceMethod
-                | ArraySplitLastMethod,
-                Some(Ty::Array(item)),
-                _,
-            ) => self.witness(item, EquatableEqualsMethod),
-            _ => {}
+            Implicit::SumItem => {
+                self.operator_method(WellKnown::ZeroZeroMethod, item);
+                self.operator_method(WellKnown::AddableAddingMethod, item);
+            }
         }
     }
 

@@ -4,16 +4,18 @@
 
 use super::{
     BuiltinOwner, ConstValue, DefId, ExitEffectSummary, ExitViolationKind, ExitViolationReason,
-    FuncKind, FuncSig, HirGenericParam, HirWherePredicate, IntKind, MaxInvocations, ModuleId,
-    PackageId, ParamSig, ParamSummary, SemaContext, Span, Ty, TypeParamId, Vis, WellKnown,
+    FuncKind, FuncSig, HirGenericParam, HirWherePredicate, Implicit, IntKind, MaxInvocations,
+    ModuleId, PackageId, ParamSig, ParamSummary, SemaContext, Span, Ty, TypeParamId, Vis,
+    WellKnown,
 };
 
 /// Registers callables of one owner. A row reads like a declaration, and
 /// names its generics, bounds and effects by calling methods of [`Builtin`]:
 /// `ArrayGetMethod "get"(arg("index", Ty::int())) -> Ty::optional(item.ty());`
+/// The name is a literal or a constant.
 macro_rules! declare {
     ($ctx:ident, $owner:expr; $(
-        $id:ident $name:literal ($($param:expr),* $(,)?) -> $result:expr
+        $id:ident $name:tt ($($param:expr),* $(,)?) -> $result:expr
         $(, $call:ident($($value:expr),* $(,)?))*;
     )*) => {$(
         $ctx.register_builtin(
@@ -59,6 +61,17 @@ pub(super) fn labeled(label: &str, name: &str, ty: Ty) -> Parameter {
 
 pub(super) fn named(name: &str, ty: Ty) -> Parameter {
     labeled(name, name, ty)
+}
+
+/// How many tasks may work at once. 0 leaves the choice to the runtime.
+pub(super) fn limit() -> Parameter {
+    named("limit", Ty::int()).default_int(0)
+}
+
+/// How many items may be between the source and the consumer. 0 leaves the
+/// choice to the runtime.
+pub(super) fn in_flight() -> Parameter {
+    named("maxInFlight", Ty::int()).default_int(0)
 }
 
 impl Parameter {
@@ -108,6 +121,8 @@ pub(super) struct Builtin<'a> {
     result: Ty,
     effects: ExitEffectSummary,
     stays: Vec<Ty>,
+    symbol: Option<&'static str>,
+    implicit: Option<Implicit>,
 }
 
 pub(super) fn signature(id: DefId, name: &str, params: Vec<Parameter>, result: Ty) -> Builtin<'_> {
@@ -121,6 +136,8 @@ pub(super) fn signature(id: DefId, name: &str, params: Vec<Parameter>, result: T
         result,
         effects: ExitEffectSummary::default(),
         stays: Vec::new(),
+        symbol: None,
+        implicit: None,
     }
 }
 
@@ -195,6 +212,21 @@ impl Builtin<'_> {
         self
     }
 
+    /// The call is one call of this runtime function, with the receiver and
+    /// the arguments in source order. MIR may convert the receiver to a stream
+    /// and pass more arguments to a function that reads one. A row without a
+    /// symbol is lowered by its own code there.
+    pub(super) fn runtime(mut self, symbol: &'static str) -> Self {
+        self.symbol = Some(symbol);
+        self
+    }
+
+    /// Lowering also calls methods of the item or key type.
+    pub(super) fn implicit(mut self, calls: Implicit) -> Self {
+        self.implicit = Some(calls);
+        self
+    }
+
     pub(super) fn exit_safe(mut self) -> Self {
         self.effects.audited_safe = true;
         self
@@ -209,6 +241,12 @@ impl Builtin<'_> {
     pub(super) fn parks(self, callee: &str, detail: &str) -> Self {
         self.effect(ExitViolationKind::Parks, callee, detail)
             .also_parks()
+    }
+
+    /// [`Self::parks`] under the name of the declaration.
+    pub(super) fn suspends(self, detail: &str) -> Self {
+        let name = self.name;
+        self.parks(name, detail)
     }
 
     /// Calling `callee` can start a child task, as `detail` tells the user.
@@ -276,6 +314,10 @@ pub(super) fn duration() -> Ty {
         def: WellKnown::Duration.def_id(),
         args: Vec::new(),
     }
+}
+
+pub(super) fn bytes() -> Ty {
+    Ty::array(Ty::u8())
 }
 
 /// A standard enum without generic arguments, usually an error type.
@@ -387,6 +429,17 @@ impl SemaContext {
                 Span::DUMMY,
             )
         };
+        // A private row can carry the name of its runtime function.
+        let own_name = || match owner {
+            Private(_) => finch_abi::lookup_runtime_symbol(decl.name).map(|found| found.name),
+            _ => None,
+        };
+        if let Some(symbol) = decl.symbol.or_else(own_name) {
+            self.runtime_symbols.insert(def_id, symbol);
+        }
+        if let Some(calls) = decl.implicit {
+            self.implicit_calls.insert(def_id, calls);
+        }
         match owner {
             Free(_) | Private(_) => {
                 if let Some(module) = self.modules.get_mut(&module_id) {
@@ -485,5 +538,33 @@ mod tests {
         assert_eq!(merge().unchecked_crossing(), Some(item(&a)));
         assert_eq!(one().unchecked_crossing(), Some(item(&b)));
         assert_eq!(one().equal(item(&a), item(&b)).unchecked_crossing(), None);
+    }
+
+    /// `updates::keeps_old` takes this from the type of the collection.
+    #[test]
+    #[cfg_attr(miri, ignore = "loading a package looks its paths up on disk")]
+    fn every_update_of_a_table_and_of_no_array_looks_up_a_key() {
+        let input = crate::PackageInput::single_file("updates.finch", "func main() {}");
+        let target = crate::target_env_for(crate::SemaConfig::default().target);
+        let mut bag = finch_diagnostics::DiagnosticBag::new();
+        let ctx = SemaContext::new(&crate::module_loader::load_package(
+            &input, target, &mut bag,
+        ));
+        let mut updates = 0;
+        for (owner, methods) in &ctx.builtin_methods {
+            let is_table = matches!(owner, BuiltinOwner::Dict | BuiltinOwner::Set);
+            for id in methods {
+                let method = WellKnown::from_def_id(*id);
+                if method
+                    .and_then(crate::updates::UpdateKind::of_method)
+                    .is_some()
+                {
+                    let looks_up = ctx.implicit_calls.get(id) == Some(&Implicit::Lookup);
+                    assert_eq!(looks_up, is_table, "{method:?}");
+                    updates += 1;
+                }
+            }
+        }
+        assert_eq!(updates, 16);
     }
 }

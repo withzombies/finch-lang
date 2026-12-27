@@ -1,4 +1,7 @@
 //! Tests for the tables shared by lookup, effect analysis and the editor.
+use std::collections::BTreeSet;
+
+use finch_abi::lookup_runtime_symbol;
 use finch_sema::collect::SemaContext;
 use finch_sema::module_loader::load_package;
 use finch_sema::{
@@ -10,7 +13,7 @@ fn builtins() -> SemaContext {
     let input = PackageInput::single_file(
         "metadata.finch",
         "import tasks\nimport sync\nimport streams\nimport json\nimport fs\nimport io\n\
-         import time\nimport term\nimport process\nfunc main() {}",
+         import time\nimport term\nimport process\nimport iter\nimport ranges\nfunc main() {}",
     );
     let mut bag = DiagnosticBag::new();
     let loaded = load_package(
@@ -118,4 +121,114 @@ fn declared_exit_summaries_cover_task_spawning_builtins() {
         })
         .count();
     assert!(checked > 25, "only {checked} declarations start a task");
+}
+
+/// Methods and functions that MIR lowers with code of its own, in
+/// `finch-mir/src/lower_hir/builtins.rs` and `search.rs`. Every other
+/// built-in callable is one call of the runtime function that its row names.
+const LOWERED_INLINE: &str = "
+    ArrayAllSatisfyMethod ArrayAppendingContentsOfMethod ArrayAppendingMethod
+    ArrayCompactMapMethod ArrayContainsMethod ArrayContainsWhereMethod ArrayCursorInMethod
+    ArrayDropFirstMethod ArrayDropLastMethod ArrayEnumeratedMethod ArrayFilterMethod
+    ArrayFirstIndexOfInMethod ArrayFirstIndexOfMethod ArrayFirstIndexWhereInMethod
+    ArrayFirstIndexWhereMethod ArrayFirstWhereMethod ArrayFlatMapMethod ArrayForEachMethod
+    ArrayGetMethod ArrayHasPrefixMethod ArrayHasSuffixMethod ArrayInsertingAtMethod
+    ArrayLastIndexOfInMethod ArrayLastIndexOfMethod ArrayLastIndexWhereInMethod
+    ArrayLastIndexWhereMethod ArrayLastWhereMethod ArrayMapMethod ArrayMaxMethod
+    ArrayMinMethod ArrayParMapMethod ArrayParMapOrderedMethod ArrayPrefixMethod
+    ArrayReduceMethod ArrayRemovingAtMethod ArrayRemovingFirstMethod ArrayRemovingLastMethod
+    ArrayReplacingAtWithMethod ArrayReversedMethod ArraySliceMethod ArraySortedByKeyMethod
+    ArraySortedByMethod ArraySortedMethod ArraySplitLastMethod ArraySplitOnceMethod
+    ArrayStreamMethod ArraySuffixMethod ArraySumMethod Assert
+    ClosedRangeContainsMethod ClosedRangeExactCountMethod ClosedRangeStreamMethod
+    DictFilterMethod DictGetDefaultMethod DictInsertingForKeyMethod DictMapValuesMethod
+    DictMergingCombineMethod DictMergingMethod DictRemovingMethod Float64FromBitsMethod
+    Float64ToBitsMethod HasherCombineMethod HasherFinishMethod IntAbsMethod
+    IntCheckedAddMethod IntCheckedDivMethod IntCheckedMulMethod IntCheckedSubMethod
+    IntClampedToMethod IntMaxMethod IntMinMethod IntSatAbsMethod IntSatAddMethod
+    IntSatDivMethod IntSatMulMethod IntSatNegMethod IntSatPowMethod IntSatSubMethod
+    JsonDecode JsonDecodeInt JsonEncode JsonErrorPlace JsonQuote ListenerConnectionsMethod
+    MutexReadMethod MutexUpdateMethod MutexWithLockMethod OptionalAndThenMethod
+    OptionalMapMethod OptionalUnwrapOrMethod Precondition Print RangeContainsMethod
+    RangeExactCountMethod RangePosition RangeStreamMethod RangeValue ResultAndThenMethod
+    ResultErrMethod ResultMapErrorMethod ResultMapMethod ResultOkMethod ResultUnwrapOrMethod
+    ScalarViewToArrayMethod ScopeServeMethod ScopeSpawnMethod Scoped ScopedAcquire
+    SemaphoreTryAcquireMethod SemaphoreTryWithPermitMethod SemaphoreWithPermitMethod
+    SemaphoreWithPermitWithinMethod ServiceCallMethod SetFilterMethod SetFromMethod
+    SetInsertingMethod SetIsSupersetOfMethod SetRemovingMethod SetStreamMethod
+    SetSubtractingMethod SetSymmetricDifferenceMethod SetUnionMethod StreamStreamMethod
+    StreamsChain StreamsMerge StreamsMergeCollection StreamsWorklistDedup StreamsZip
+    StringByteOffsetOfInMethod StringFilterMethod StringFirstWhereMethod
+    StringFromScalarsMethod StringLastByteOffsetOfInMethod StringLastByteOffsetOfMethod
+    StringLastWhereMethod StringMapMethod StringNormalizedMethod StringSliceUtf8Method
+    StringSortedByMethod StringSortedMethod SyncWithLocks10 SyncWithLocks2 SyncWithLocks3
+    SyncWithLocks4 SyncWithLocks5 SyncWithLocks6 SyncWithLocks7 SyncWithLocks8
+    SyncWithLocks9 TasksSleep TasksWithPoolHandle TasksWithPoolLimit TasksYieldNow
+    UnicodeScalarFromIntMethod UnicodeScalarValueMethod Utf16ViewToArrayMethod
+    Utf32ViewToArrayMethod Utf8ViewFirstIndexOfInMethod Utf8ViewFirstIndexOfMethod
+    Utf8ViewFirstIndexWhereInMethod Utf8ViewFirstIndexWhereMethod
+    Utf8ViewLastIndexOfInMethod Utf8ViewLastIndexOfMethod Utf8ViewLastIndexWhereInMethod
+    Utf8ViewLastIndexWhereMethod Utf8ViewToArrayMethod WithScope
+";
+
+#[test]
+fn every_builtin_callable_names_its_runtime_function_or_is_lowered_inline() {
+    let ctx = builtins();
+    let without_symbol: BTreeSet<_> = ctx
+        .funcs
+        .iter()
+        .filter(|(id, sig)| {
+            sig.trait_def.is_none() && !sig.has_body && !ctx.runtime_symbols.contains_key(id)
+        })
+        .filter_map(|(id, _)| WellKnown::from_def_id(*id))
+        .map(|callable| format!("{callable:?}"))
+        .collect();
+    let inline = LOWERED_INLINE
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(without_symbol, inline);
+}
+
+#[test]
+fn a_private_row_has_the_name_of_the_runtime_function_that_it_calls() {
+    let ctx = builtins();
+    let mut private = 0;
+    for (id, sig) in &ctx.funcs {
+        if WellKnown::from_def_id(*id).is_some() && sig.name.starts_with("rt_") {
+            assert_eq!(ctx.runtime_symbols.get(id), Some(&sig.name.as_str()));
+            private += 1;
+        }
+    }
+    assert!(private >= 18, "only {private} private rows");
+}
+
+/// A runtime function that can park the task makes its declaration park, so
+/// an exit action cannot call it.
+#[test]
+fn a_declaration_parks_if_its_runtime_function_does() {
+    use WellKnown::*;
+    // These park only for the body that they run. All but the last start
+    // tasks, which an exit action may not do either.
+    let for_the_body = [
+        ArrayParEachMethod,
+        ArrayParReduceMethod,
+        StreamParEachMethod,
+        StreamParReduceMethod,
+        TasksWithCancellation,
+    ]
+    .map(WellKnown::def_id);
+    let ctx = builtins();
+    let mut parking = 0;
+    for (id, symbol) in &ctx.runtime_symbols {
+        let found = lookup_runtime_symbol(symbol);
+        let row = found.unwrap_or_else(|| panic!("`{symbol}` is not a runtime function"));
+        if row.parks {
+            let declared = ctx.exit_summaries[id].can_park;
+            let excepted = for_the_body.contains(id);
+            assert_ne!(declared, excepted, "{:?}", WellKnown::from_def_id(*id));
+            parking += 1;
+        }
+    }
+    assert!(parking > 45, "only {parking} declarations park");
 }

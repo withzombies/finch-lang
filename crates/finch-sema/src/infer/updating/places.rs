@@ -2,6 +2,7 @@
 
 use finch_diagnostics::Span;
 
+use crate::collect::SemaContext;
 use crate::hir::{
     AssignOp, BinaryOp, CallTarget, HirAssignTarget, HirExpr, HirExprKind, HirPattern,
     HirPatternKind, HirStmt, HirStmtKind, HirStringPart,
@@ -251,14 +252,15 @@ pub(super) fn replace_in_target(target: &mut HirAssignTarget, place: &HirExpr, n
 }
 
 /// Whether a call reaches no code of the program.
-pub(super) fn is_native(target: &CallTarget, args: &[HirExpr]) -> bool {
+pub(super) fn is_native(ctx: &SemaContext, target: &CallTarget, args: &[HirExpr]) -> bool {
     use CallTarget::{ClassInit, Direct, EnumVariant, NumericConversion, StructCopy, StructInit};
     match target {
         // A function that it gets, or the hash and equality of a key.
         Direct { def_id, .. } => {
-            WellKnown::from_def_id(*def_id).is_some_and(|method| {
-                crate::updates::UpdateKind::of_method(method).is_some_and(|k| !k.hashes_keys())
-            }) && !args.iter().any(|arg| matches!(arg.ty, Ty::Fn { .. }))
+            WellKnown::from_def_id(*def_id)
+                .is_some_and(|method| crate::updates::UpdateKind::of_method(method).is_some())
+                && !ctx.implicit_calls.contains_key(def_id)
+                && !args.iter().any(|arg| matches!(arg.ty, Ty::Fn { .. }))
         }
         // A default of a field sees no variable of this function.
         StructInit { .. }

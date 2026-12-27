@@ -1440,6 +1440,59 @@ impl Drop for Sub {
     );
 }
 
+/// The one error, with the text that its label marks and its notes.
+fn exit_error(src: &str) -> (String, String) {
+    let out = check_source("test.finch", src);
+    let [error] = out.diagnostics.diagnostics() else {
+        panic!("{:#?}", out.diagnostics.diagnostics());
+    };
+    assert_eq!(error.code.map(|code| code.as_str()), Some("E0432"));
+    let range = error.labels[0].span.range();
+    (src[range].to_owned(), error.notes.join("; "))
+}
+
+#[test]
+fn an_exit_action_cannot_wait_for_a_stream_or_a_feeder() {
+    let feeder = |action: &str| {
+        format!(
+            "import streams\nfunc walk() -> Stream<Int> {{\n    \
+             streams.worklist(seeds: [1]) {{ item, feeder in\n        \
+             scoped {{ item }} onExit: {action}\n    }}\n}}\n"
+        )
+    };
+    for (action, method) in [
+        ("{ _ = feeder.push(1) }", "a `Feeder` can wait"),
+        ("{ feeder.pushAll([1]) }", "a `Feeder` can wait"),
+    ] {
+        let (marked, notes) = exit_error(&feeder(action));
+        assert_eq!(marked, action);
+        assert!(notes.contains(method), "{notes}");
+    }
+    assert_ok(&feeder("{ feeder.close() }"));
+
+    let (marked, notes) = exit_error(
+        r#"
+func total(_ numbers: Stream<Int>) -> Int { numbers.toArray().count }
+func finish(_ numbers: Stream<Int>) {
+    scoped { assert(true) } onExit: { _ = total(numbers) }
+}
+"#,
+    );
+    assert_eq!(marked, "{ _ = total(numbers) }");
+    assert!(notes.contains("`Stream.toArray` may wait"), "{notes}");
+    assert!(notes.contains("Stream.toArray"), "{notes}");
+
+    assert_reject(
+        r#"
+class Held { let numbers: [Int] }
+impl Drop for Held {
+    func drop() { _ = self.numbers.stream().toArray() }
+}
+"#,
+        "can suspend/park",
+    );
+}
+
 #[test]
 fn meta_summary_roundtrip_compatibility_and_incremental_invalidation() {
     let v1 = assert_ok(

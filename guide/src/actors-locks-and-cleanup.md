@@ -75,6 +75,30 @@ To guarantee that cleanup always completes even during cancellation, the compile
 - Exit actions **cannot suspend, block on I/O or locks, or spawn child tasks**.
 - Calls to unknown dynamic targets inside `onExit:` are rejected at compile time.
 
+Reading a whole stream waits for its source, and a push to a
+[`Feeder`](stdlib/streams.md#feedert) can wait for `dedupBy:`. An exit action
+can close the feeder:
+
+```finch
+import streams
+
+func main() {
+    let seen = streams.worklist(seeds: [1]) { item, feeder in
+        scoped { item * 2 } onExit: { feeder.close() }
+    }
+    assert(seen.toArray() == [2])
+}
+```
+
+**Reject** `Stream.toArray`, `Feeder.push` and `Feeder.pushAll` in an exit
+action. Do that work in the body of `scoped`:
+
+```finch,compile_fail
+func finish(_ numbers: Stream<Int>) {
+    scoped { print("working") } onExit: { _ = numbers.toArray() }
+}
+```
+
 These checks follow the function selected by the argument labels. Passing
 `scoped(_:onExit:)` through a helper or assigning it to a local variable
 keeps the same restrictions on its second argument.

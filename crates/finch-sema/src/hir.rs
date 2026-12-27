@@ -377,6 +377,21 @@ impl From<&FuncSig> for DeclaredSignature {
     }
 }
 
+/// The trait methods that lowering a built-in method calls on its items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Implicit {
+    /// `hash(into:)` and `==` of the key.
+    Lookup,
+    /// `==` of the item.
+    EqualItem,
+    /// `compare(to:)` of the item.
+    CompareItem,
+    /// `compare(to:)` of what the function argument returns.
+    CompareReturned,
+    /// `zero()` and `+` of the item.
+    SumItem,
+}
+
 /// Complete semantic checking output for a package.
 #[derive(Debug, Clone)]
 pub struct TypedPackage {
@@ -400,6 +415,8 @@ pub struct TypedPackage {
     pub trait_modules: HashMap<DefId, String>,
     /// Trusted compiler-private declarations. Never inferred from a source spelling.
     pub runtime_builtins: HashMap<DefId, finch_abi::builtins::BuiltinId>,
+    /// The runtime function behind each built-in callable that is one call.
+    pub runtime_symbols: HashMap<DefId, &'static str>,
     /// The bridge supplies these symbols independently of the source spelling.
     pub rust_functions: std::collections::BTreeMap<String, crate::module_loader::RustFunctionAbi>,
     pub rust_descriptors: HashMap<DefId, String>,

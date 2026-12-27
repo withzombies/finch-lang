@@ -162,7 +162,8 @@ the parallel operations, `streams.worklist` and `streams.merge` use
 scoped tasks. `flushAfter:` also gives `batched` a producer
 so a deadline can flush a partial batch while the next read waits.
 [Their elements must be `Send`](#elements-that-cross-to-another-task).
-Keep these operations out of `onExit` and `Drop.drop()`.
+Keep these operations out of `onExit` and `Drop.drop()`. `toArray()` waits
+for its source, so it does not belong there either.
 
 ### Creating Streams with `.stream()`
 
@@ -199,7 +200,7 @@ func main() {
 | `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Consumes the entire stream concurrently across up to `limit` workers, draining all workers before returning. Requires `T: Send`. |
 | `batched` | `func batched(size: Int) -> Stream<[T]>` | No (parks) | Groups incoming items into arrays of up to `size` on the consumer's task. Flushes any remaining partial batch at end of stream. |
 | `batched` | `func batched(size: Int, flushAfter: time.Duration) -> Stream<[T]>` | No (spawns) | Also flushes a non-empty partial batch if `flushAfter` passes before it reaches `size`. Zero never waits for another item. Without this argument there is no time limit. Requires `T: Send`, whatever the time. |
-| `toArray` | `func toArray() -> [T]` | Yes | Drains the stream into an `[T]` array. |
+| `toArray` | `func toArray() -> [T]` | No (parks) | Drains the stream into an `[T]` array. It may wait for the source. |
 
 > **Collection bridges**: `Array<T>` also exposes `.buffer(capacity:)` and `.latest()` directly alongside `.stream()`.
 
@@ -377,6 +378,10 @@ Handle passed to each `worklist` worker for enqueueing newly discovered items. `
 | `push` | `func push(_ item: T) -> Bool` | Enqueues `item` if the worklist is still open (and `item`'s key has not been seen when `dedupBy:` is used); returns `true` if accepted. |
 | `pushAll` | `func pushAll(_ items: [T])` | Enqueues every item in `items` in order, skipping duplicates or closed-worklist rejections. |
 | `close` | `func close()` | Stops accepting newly pushed items so the worklist finishes after draining queued and active items. |
+
+A push can wait while `dedupBy:` or the comparison of a key runs. So an
+[exit action](../actors-locks-and-cleanup.md#static-checks-on-onexit) or a
+`drop()` cannot push. It can close the feeder, which never waits.
 
 ```finch
 import streams

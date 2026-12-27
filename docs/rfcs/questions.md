@@ -31,7 +31,7 @@ Ryan answered these on 26 December 2026.
 - **183.** Yes: the tests of the library are converted with that fix, in one commit of their own.
 - **184.** Yes: the generated initializer of a struct takes the first closure after the parentheses without its label, as a class and a function do. `copy` still names every field.
 - **185.** A private method is `E0234` when it is called and when it is used as a value. `E0339` stays for fields and constants. Built: the value is refused at the name of the method and has no further errors.
-- **186.** Yes: `Feeder.push`, `Feeder.pushAll` and `Stream.toArray` can wait, so `onExit:` and `drop` refuse them. `tasks.withCancellation` is not part of this. Not built yet.
+- **186.** Yes: `Feeder.push`, `Feeder.pushAll` and `Stream.toArray` can wait, so `onExit:` and `drop` refuse them. `tasks.withCancellation` is not part of this. Built.
 - **187.** Yes: only the parameters that a generic type stores must be `Send` for its holder to be `Send`, for a local and an imported type alike. Not built yet.
 - **188.** Yes: a warning of a build is coloured on a terminal, as an error and a warning of `check` are. Built: `finchc build`, `run` and `test` and the build path of `finch` print a warning in the colour of standard error, and as plain text into a pipe or with `NO_COLOR`.
 - **189.** Yes: the cache of `finchc` and its `--no-cache` go. The fingerprints of `finch` are the only cache. Built: `finchc` writes no `.finch-cache/meta` and refuses `--no-cache` as an unknown option. The comparison of two module summaries and its tests and proofs are in `finch-sema`.

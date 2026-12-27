@@ -65,30 +65,6 @@ impl UpdateKind {
             _ => return None,
         })
     }
-
-    /// Whether the update hashes and compares keys. A handwritten method can
-    /// then run, and it can read the variable that is being updated.
-    pub fn hashes_keys(self) -> bool {
-        match self {
-            Self::ArrayAppend
-            | Self::ArrayAppendAll
-            | Self::ArrayReplace
-            | Self::ArrayInsert
-            | Self::ArrayRemove
-            | Self::ArrayRemoveFirst
-            | Self::ArrayRemoveLast
-            | Self::StringJoin => false,
-            Self::DictInsert
-            | Self::DictRemove
-            | Self::DictMerge
-            | Self::DictCombine
-            | Self::SetInsert
-            | Self::SetRemove
-            | Self::SetUnion
-            | Self::SetSubtract
-            | Self::SetSymmetricDifference => true,
-        }
-    }
 }
 
 /// What an update adds or removes, in source order.

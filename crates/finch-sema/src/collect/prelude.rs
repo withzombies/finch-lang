@@ -1,5 +1,7 @@
 //! Prelude traits, standard types and the five unqualified functions.
 
+use finch_abi::symbols::*;
+
 use super::{
     DefId, DefKind, EnumCaseInfo, EnumInfo, ExitEffectSummary, HirGenericParam, MaxInvocations,
     ModuleId, ModuleScope, OpaqueInfo, Owner, PackageId, ParamSummary, SemaContext, Span,
@@ -497,6 +499,15 @@ impl SemaContext {
         );
         self.exit_summaries
             .insert(PoolCtor.def_id(), ExitEffectSummary::default());
+        // A constructor has no row of its own.
+        for (id, symbol) in [
+            (Atomic, RT_ATOMIC_NEW),
+            (Semaphore, RT_SEMAPHORE_NEW),
+            (Cancellation, RT_CANCELLATION_NEW),
+            (PoolCtor, RT_POOL_NEW),
+        ] {
+            self.runtime_symbols.insert(id.def_id(), symbol);
+        }
     }
 
     /// The five functions that need no import.
