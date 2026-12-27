@@ -3,7 +3,9 @@
 //! type says `& Send`. The error is at the use that crosses.
 #![allow(clippy::expect_used, clippy::panic)]
 
-use finch_sema::{SemaOutput, check_source};
+use finch_sema::{
+    PackageInput, SemaConfig, SemaOutput, SupportedTarget, check_package, check_source,
+};
 
 const COMMON: &str = r#"
 import tasks
@@ -256,4 +258,112 @@ fn a_stored_function_can_receive_a_plain_closure() {
         func plain(_ box: Box) -> Int { Custom(run: { n, next in let call = next.call\n return call(n) })
             .handle(1, next: Next(call: { n in spin(box) + n })) }",
     );
+}
+
+const TAGS: &str = "pub struct Tag<T> { pub let number: Int }
+pub class Chain<T> { pub let number: Int
+    pub let next: Chain<T>? }
+pub struct Full<T> { pub let value: T }
+pub enum Either<T> { case number(Int)
+    case value(T) }
+";
+
+const TWICE: &str = "par let a = read(owner)
+    par let b = read(owner)
+    return a + b";
+
+/// Checks an owner of a `stored` value against generic types that stand before
+/// it, after it and in another module, and returns each output with its source.
+fn with_owner(owner: &str, stored: &str, body: &str) -> Vec<(SemaOutput, String)> {
+    let source = |prefix: &str| {
+        format!(
+            "class Counter {{ var n: Int }}
+{owner} let stored: {prefix}{stored} }}
+func read(_ owner: Owner) -> Int {{ 1 }}
+func use(_ owner: Owner) -> Int {{ {body} }}
+"
+        )
+    };
+    let library = check_source("tags.finch", TAGS);
+    let target = SupportedTarget::MacOsArm64;
+    let summary = library
+        .emit_module_summary(library.package.root_module, target)
+        .expect("a summary");
+    let mut external = summary.to_external_module_summary();
+    external.module_name = "tags".into();
+    let imported = format!("import tags\n{}", source("tags."));
+    let mut app = PackageInput::single_file("app.finch", imported.clone());
+    app.external_modules.push(external);
+
+    let mut outputs = vec![(check_package(&app, SemaConfig::default()), imported)];
+    for local in [
+        format!("{TAGS}{}", source("")),
+        format!("{}{TAGS}", source("")),
+    ] {
+        outputs.push((check_source("app.finch", local.clone()), local));
+    }
+    outputs
+}
+
+/// The order of the declarations and the module they come from do not matter.
+#[test]
+fn an_argument_that_is_not_stored_does_not_keep_the_owner_on_its_task() {
+    let sent = "par let n = read(move owner)\n return n";
+    for (owner, stored, body) in [
+        ("class Owner {", "Tag<Counter>", TWICE),
+        ("class Owner {", "Chain<Counter>", TWICE),
+        ("class Owner {", "Tag<() -> Int>", TWICE),
+        // This one only changes owners.
+        ("class Owner { var n: Int\n", "Tag<() -> Int>", sent),
+    ] {
+        for (output, source) in with_owner(owner, stored, body) {
+            let errors = output.diagnostics.diagnostics();
+            assert!(output.is_ok(), "{source}\n{errors:#?}");
+        }
+    }
+}
+
+/// `Bin` is not `Send`, so the owner can only be handed over. It used to be
+/// refused if its declaration came first.
+#[test]
+fn a_private_owner_can_be_handed_over_wherever_its_parts_are_declared() {
+    let owner = "class Owner { let bin: Bin<() -> Int> }\n";
+    let bin = "class Bin<T> { var number: Int }\n";
+    let run = "func read(_ owner: Owner) -> Int { owner.bin.number }
+func use(_ owner: Owner) -> Int { par let n = read(move owner)\n return n }";
+    accept(&format!("{owner}{bin}{run}"));
+    accept(&format!("{bin}{owner}{run}"));
+    let full = bin.replace("number: Int", "number: Int\n let run: T");
+    let output = check(&format!("{owner}{full}{run}"));
+    let errors = output.diagnostics.diagnostics();
+    let codes: Vec<_> = errors.iter().filter_map(|e| e.code).collect();
+    assert_eq!(codes.len(), 1, "{errors:#?}");
+    assert_eq!(codes[0].as_str(), "E0418");
+}
+
+#[test]
+fn an_argument_that_is_stored_keeps_the_owner_on_its_task() {
+    for stored in ["Full<Counter>", "Either<Counter>"] {
+        for (output, source) in with_owner("class Owner {", stored, TWICE) {
+            let errors = output.diagnostics.diagnostics();
+            let found: Vec<_> = errors
+                .iter()
+                .map(|e| {
+                    (
+                        e.code.map(|c| c.to_string()),
+                        e.primary_span().map(|s| s.start.0),
+                    )
+                })
+                .collect();
+            let wanted: Vec<_> = source
+                .match_indices("owner)\n")
+                .map(|(at, _)| (Some("E0421".to_string()), Some(at as u32)))
+                .collect();
+            assert_eq!(wanted.len(), 2, "{source}");
+            assert_eq!(found, wanted, "{source}\n{errors:#?}");
+            let mut facts = output.package.type_facts.values();
+            let reason = "field `Owner.stored`: `Counter` is not `Send`";
+            assert!(facts.any(|f| f.non_send_reason.as_deref() == Some(reason)));
+        }
+    }
 }

@@ -342,24 +342,10 @@ fn can_transfer_in(
                 .map(|o| &o.facts)
                 .or_else(|| ctx.type_facts.get(def))
             {
-                if !facts.can_transfer {
-                    return false;
-                }
-                if let Some(cond_indices) = ctx.transfer_conditional_params.get(def) {
-                    return cond_indices.iter().all(|&idx| {
-                        args.get(idx)
-                            .is_none_or(|arg| can_transfer_in(ctx, env, arg, visiting))
-                    });
-                }
-                if facts.is_send {
-                    return facts.send_conditional_params.iter().all(|&idx| {
-                        args.get(idx)
-                            .is_none_or(|arg| can_transfer_in(ctx, env, arg, visiting))
-                    });
-                }
-                return args
-                    .iter()
-                    .all(|arg| can_transfer_in(ctx, env, arg, visiting));
+                let derived = ctx.transfer_conditional_params.get(def);
+                return facts.can_transfer
+                    && deciding_args(args, derived, Some(facts))
+                        .all(|arg| can_transfer_in(ctx, env, arg, visiting));
             }
             if ctx.implements_cursor(*def) {
                 return false;
@@ -368,15 +354,12 @@ fn can_transfer_in(
                 can_transfer_in(ctx, env, field, path)
             })
         }
-        Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => {
-            can_transfer_in(ctx, env, inner, visiting)
-        }
-        Ty::Dict(k, v) | Ty::Result { ok: k, err: v } => {
-            can_transfer_in(ctx, env, k, visiting) && can_transfer_in(ctx, env, v, visiting)
-        }
-        Ty::Tuple(fields) => fields
-            .iter()
-            .all(|f| can_transfer_in(ctx, env, &f.ty, visiting)),
+        Ty::Array(_)
+        | Ty::Set(_)
+        | Ty::Optional(_)
+        | Ty::Dict(..)
+        | Ty::Result { .. }
+        | Ty::Tuple(_) => norm.all_children(|part| can_transfer_in(ctx, env, part, visiting)),
         _ => false,
     }
 }

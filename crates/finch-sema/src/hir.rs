@@ -140,6 +140,15 @@ pub struct TypeFacts {
     pub cycle_path: Vec<String>,
 }
 
+impl TypeFacts {
+    /// Whether the type is `Send` with these arguments. Only the parameters
+    /// that it stores count.
+    pub fn is_send_for(&self, args: &[Ty], mut is_send: impl FnMut(&Ty) -> bool) -> bool {
+        let mut stored = self.send_conditional_params.iter();
+        self.is_send && stored.all(|&index| args.get(index).is_none_or(&mut is_send))
+    }
+}
+
 /// Maximum number of times a callback parameter may be invoked (`guide/src/functions-and-closures.md#closures`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]

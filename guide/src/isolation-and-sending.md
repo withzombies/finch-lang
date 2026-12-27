@@ -97,8 +97,7 @@ func main() {
 
 **Reject** the following call. Finch reports `E0421` at `nested` in
 `seats(nested)` because the parent could change the seat count during the
-child's read. A type argument that never appears in a stored field or
-enum payload does not carry a reference across the task boundary.
+child's read.
 
 ```finch,compile_fail
 struct Box<T> { let value: T }
@@ -111,6 +110,43 @@ func main() {
     let nested = Box<Box<Flight>>(value: inner)
     par let count = seats(nested)
     flight.remaining = 0
+    print(count)
+}
+```
+
+Only the type parameters that a generic type stores have to be `Send`. One
+that appears in no field or enum payload carries no reference across the task
+boundary. The rule is the same for a type of your own module and an imported
+one, and for a value that holds either. A `Ticket<Flight>` only names the kind of
+thing that was booked, so `Receipt` can be shared:
+
+```finch
+class Flight { var remaining: Int }
+struct Ticket<T> { let number: Int }
+class Receipt { let ticket: Ticket<Flight> }
+func number(_ receipt: Receipt) -> Int { receipt.ticket.number }
+
+func main() {
+    let receipt = Receipt(ticket: Ticket<Flight>(number: 7))
+    par let first = number(receipt)
+    par let second = number(receipt)
+    precondition(first == 7 && second == 7)
+}
+```
+
+**Reject** the same call once the ticket stores the flight. `E0421` is at
+`receipt` in `seats(receipt)`, and its note says that `Flight` has the mutable
+field `remaining`:
+
+```finch,compile_fail
+class Flight { var remaining: Int }
+struct Ticket<T> { let item: T }
+class Receipt { let ticket: Ticket<Flight> }
+func seats(_ receipt: Receipt) -> Int { receipt.ticket.item.remaining }
+
+func main() {
+    let receipt = Receipt(ticket: Ticket(item: Flight(remaining: 1)))
+    par let count = seats(receipt)
     print(count)
 }
 ```

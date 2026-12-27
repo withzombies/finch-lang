@@ -1070,11 +1070,9 @@ pub fn proof_type_facts_conditional_send_substitution_sound() {
         send_conditional_params: vec![0],
         ..TypeFacts::default()
     };
-    let concrete_send = facts.is_send
-        && facts
-            .send_conditional_params
-            .iter()
-            .all(|&idx| idx == 0 && arg_is_send);
+    // `Ty` drops itself recursively, which the proof does not need to follow.
+    let args = std::mem::ManuallyDrop::new([Ty::Bool]);
+    let concrete_send = facts.is_send_for(&*args, |_| arg_is_send);
     kani_assert(concrete_send == (other_field_send && arg_is_send));
 }
 

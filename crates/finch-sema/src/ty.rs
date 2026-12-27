@@ -709,6 +709,19 @@ impl Ty {
         }
     }
 
+    /// Whether `check` holds for each value that a collection, an optional, a
+    /// result or a tuple holds directly. It runs in declaration order and stops
+    /// at the first failure. The arguments of a declared type do not count,
+    /// since only its declaration knows whether it stores them.
+    pub fn all_children(&self, mut check: impl FnMut(&Self) -> bool) -> bool {
+        match self {
+            Self::Array(t) | Self::Set(t) | Self::Optional(t) => check(t),
+            Self::Dict(k, v) | Self::Result { ok: k, err: v } => check(k) && check(v),
+            Self::Tuple(fields) => fields.iter().all(|f| check(&f.ty)),
+            _ => true,
+        }
+    }
+
     /// Whether two tuples have the same labels, or two function types
     /// transfer the same values and make the same promise about tasks.
     /// Other pairs have nothing to compare.

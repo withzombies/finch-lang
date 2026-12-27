@@ -5,7 +5,7 @@
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{HirGenericParam, HirWherePredicate, bind_generics};
-use crate::isolation::{ReferenceSharing, class_sharing};
+use crate::isolation::{ReferenceSharing, class_sharing, mutable_field_reason};
 use crate::traits::satisfies_trait;
 use crate::visit::{visit_block, visit_expr};
 use crate::{
@@ -188,7 +188,7 @@ impl SemaContext {
                             .find(|f| f.name == field)
                             .map(|f| f.span);
                         return Some(TaskLocal {
-                            reason: format!("class `{}` has mutable field `{field}`", class.name),
+                            reason: mutable_field_reason(&class.name, field),
                             advice: "declare the field with `let`, keep shared state in an `actor` or a `Mutex`, or do this work in one task",
                             span: span.filter(|span| !span.is_dummy()),
                         });

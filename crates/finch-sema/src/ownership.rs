@@ -45,7 +45,7 @@ use crate::hir::{
     HirStmtKind, MaxInvocations, Vis,
 };
 use crate::ids::{ClosureId, DefId, LocalId, ModuleId, WellKnown};
-use crate::isolation::StoredFields;
+use crate::isolation::{StoredFields, deciding_args};
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 

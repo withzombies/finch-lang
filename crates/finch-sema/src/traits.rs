@@ -810,73 +810,57 @@ pub fn is_ty_send(ctx: &SemaContext, ty: &Ty, where_env: &WhereEnv) -> bool {
         // A plain function type admits mutable captures. `& Send` was checked
         // where the closure was converted to it.
         Ty::Fn { is_send, .. } => *is_send,
-        Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => {
-            is_ty_send(ctx, inner, where_env)
-        }
-        Ty::Dict(k, v) => is_ty_send(ctx, k, where_env) && is_ty_send(ctx, v, where_env),
-        Ty::Result { ok, err } => is_ty_send(ctx, ok, where_env) && is_ty_send(ctx, err, where_env),
-        Ty::Tuple(fields) => fields.iter().all(|f| is_ty_send(ctx, &f.ty, where_env)),
         Ty::Existential { is_send, .. } => *is_send,
         Ty::Param { .. } | Ty::AssocProj { .. } => {
             where_env.has_bound(ctx, &norm, WellKnown::Send.def_id())
         }
-        Ty::Struct { def, args }
-        | Ty::Class { def, args }
-        | Ty::Enum { def, args }
-        | Ty::Opaque { def, args } => {
-            if let Some(facts) = ctx.type_facts.get(def) {
-                if !facts.is_send {
-                    return false;
-                }
-                facts
-                    .send_conditional_params
-                    .iter()
-                    .all(|&idx| args.get(idx).is_none_or(|a| is_ty_send(ctx, a, where_env)))
-            } else {
-                // Before isolation pass computes user type_facts, derive on demand conservatively.
-                is_ty_send_visiting(ctx, &norm, where_env, &mut StoredFields::default())
-            }
+        Ty::Array(_)
+        | Ty::Set(_)
+        | Ty::Optional(_)
+        | Ty::Dict(..)
+        | Ty::Result { .. }
+        | Ty::Tuple(_)
+        | Ty::Struct { .. }
+        | Ty::Class { .. }
+        | Ty::Enum { .. }
+        | Ty::Opaque { .. } => {
+            is_ty_send_visiting(ctx, &norm, where_env, &mut StoredFields::default())
         }
         Ty::SelfTy | Ty::Infer(_) => false,
     }
 }
 
+/// A declared type answers from its facts. The isolation pass has not derived
+/// those of this package while its bodies are checked, so what the type stores
+/// decides until then.
 fn is_ty_send_visiting(
     ctx: &SemaContext,
     ty: &Ty,
     where_env: &WhereEnv,
     visiting: &mut StoredFields,
 ) -> bool {
-    if let Some((def, args)) = ty.declared() {
-        let check =
-            |field: &Ty, path: &mut StoredFields| is_ty_send_visiting(ctx, field, where_env, path);
-        return if let Some(c) = ctx.classes.get(&def) {
-            crate::isolation::class_sharing(ctx, c).allows(|| visiting.all(ctx, ty, check))
-        } else if let Some(o) = ctx.opaques.get(&def) {
-            o.facts.is_send
-                && o.facts
-                    .send_conditional_params
-                    .iter()
-                    .all(|&idx| args.get(idx).is_none_or(|arg| check(arg, visiting)))
-        } else {
-            visiting.all(ctx, ty, check)
-        };
-    }
+    let check =
+        |part: &Ty, path: &mut StoredFields| is_ty_send_visiting(ctx, part, where_env, path);
     match ty {
-        Ty::Array(i) | Ty::Set(i) | Ty::Optional(i) => {
-            is_ty_send_visiting(ctx, i, where_env, visiting)
+        Ty::Struct { def, args }
+        | Ty::Class { def, args }
+        | Ty::Enum { def, args }
+        | Ty::Opaque { def, args } => {
+            let handle = || ctx.opaques.get(def).map(|opaque| &opaque.facts);
+            if let Some(facts) = ctx.type_facts.get(def).or_else(handle) {
+                facts.is_send_for(args, |arg| check(arg, visiting))
+            } else if let Some(class) = ctx.classes.get(def) {
+                crate::isolation::class_sharing(ctx, class).allows(|| visiting.all(ctx, ty, check))
+            } else {
+                visiting.all(ctx, ty, check)
+            }
         }
-        Ty::Dict(k, v) => {
-            is_ty_send_visiting(ctx, k, where_env, visiting)
-                && is_ty_send_visiting(ctx, v, where_env, visiting)
-        }
-        Ty::Result { ok, err } => {
-            is_ty_send_visiting(ctx, ok, where_env, visiting)
-                && is_ty_send_visiting(ctx, err, where_env, visiting)
-        }
-        Ty::Tuple(fields) => fields
-            .iter()
-            .all(|f| is_ty_send_visiting(ctx, &f.ty, where_env, visiting)),
+        Ty::Array(_)
+        | Ty::Set(_)
+        | Ty::Optional(_)
+        | Ty::Dict(..)
+        | Ty::Result { .. }
+        | Ty::Tuple(_) => ty.all_children(|part| check(part, visiting)),
         _ => is_ty_send(ctx, ty, where_env),
     }
 }
@@ -888,75 +872,45 @@ pub fn satisfies_builtin_trait(
     wk: WellKnown,
     satisfies: impl Fn(&Ty, DefId) -> bool,
 ) -> bool {
+    let part = |part: &Ty| satisfies(part, wk.def_id());
     match wk {
         WellKnown::Display => match ty {
             // An error parameter can be `Never`, as in `TimeoutError<Never>`.
             Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Enum { args, .. } if ty.is_prelude_error() => args
-                .iter()
-                .all(|arg| satisfies(arg, WellKnown::Display.def_id())),
+            Ty::Enum { args, .. } if ty.is_prelude_error() => args.iter().all(part),
             _ => ty.is_unicode_scalar(),
         },
         WellKnown::Debug => match ty {
             _ if ty.is_unicode_scalar() || ty.is_range() => true,
-            Ty::Enum { args, .. } if ty.is_prelude_enum() => args
-                .iter()
-                .all(|arg| satisfies(arg, WellKnown::Debug.def_id())),
+            Ty::Enum { args, .. } if ty.is_prelude_enum() => args.iter().all(part),
             Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
-                satisfies(inner, WellKnown::Debug.def_id())
-            }
-            Ty::Dict(k, v) => {
-                satisfies(k, WellKnown::Debug.def_id()) && satisfies(v, WellKnown::Debug.def_id())
-            }
-            Ty::Result { ok, err } => {
-                satisfies(ok, WellKnown::Debug.def_id())
-                    && satisfies(err, WellKnown::Debug.def_id())
+            Ty::Optional(_) | Ty::Array(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Result { .. } => {
+                ty.all_children(part)
             }
             _ => false,
         },
         WellKnown::Equatable => match ty {
             Ty::Void | Ty::Never | Ty::String => true,
             _ if ty.has_scalar_equality() => true,
-            Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
-                satisfies(inner, WellKnown::Equatable.def_id())
-            }
-            Ty::Dict(k, v) => {
-                satisfies(k, WellKnown::Equatable.def_id())
-                    && satisfies(v, WellKnown::Equatable.def_id())
-            }
-            Ty::Result { ok, err } => {
-                satisfies(ok, WellKnown::Equatable.def_id())
-                    && satisfies(err, WellKnown::Equatable.def_id())
-            }
+            Ty::Optional(_)
+            | Ty::Array(_)
+            | Ty::Set(_)
+            | Ty::Dict(..)
+            | Ty::Result { .. }
+            | Ty::Tuple(_) => ty.all_children(part),
             // Prelude cases have only primitive fields, other prelude errors
             // or a payload supplied by a type argument.
-            Ty::Enum { args, .. } if ty.is_prelude_enum() => args
-                .iter()
-                .all(|arg| satisfies(arg, WellKnown::Equatable.def_id())),
-            Ty::Tuple(fields) => fields
-                .iter()
-                .all(|f| satisfies(&f.ty, WellKnown::Equatable.def_id())),
+            Ty::Enum { args, .. } if ty.is_prelude_enum() => args.iter().all(part),
             _ => false,
         },
         WellKnown::Hashable => match ty {
             Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
-                satisfies(inner, WellKnown::Hashable.def_id())
-            }
-            Ty::Tuple(fields) => fields
-                .iter()
-                .all(|f| satisfies(&f.ty, WellKnown::Hashable.def_id())),
+            Ty::Optional(_) | Ty::Array(_) | Ty::Set(_) | Ty::Tuple(_) => ty.all_children(part),
             _ => false,
         },
         WellKnown::Comparable => match ty {
             Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Optional(inner) | Ty::Array(inner) => {
-                satisfies(inner, WellKnown::Comparable.def_id())
-            }
-            Ty::Tuple(fields) => fields
-                .iter()
-                .all(|f| satisfies(&f.ty, WellKnown::Comparable.def_id())),
+            Ty::Optional(_) | Ty::Array(_) | Ty::Tuple(_) => ty.all_children(part),
             _ => false,
         },
         WellKnown::Addable
@@ -968,8 +922,8 @@ pub fn satisfies_builtin_trait(
         | WellKnown::Zero => crate::operators::builtin(wk, ty),
         WellKnown::Encode | WellKnown::Decode => match ty {
             Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Optional(inner) | Ty::Array(inner) => satisfies(inner, wk.def_id()),
-            Ty::Dict(k, v) => *k.as_ref() == Ty::String && satisfies(v, wk.def_id()),
+            Ty::Optional(_) | Ty::Array(_) => ty.all_children(part),
+            Ty::Dict(k, v) => *k.as_ref() == Ty::String && part(v),
             _ => false,
         },
         WellKnown::Cursor => is_iter_projection(ty),
