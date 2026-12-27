@@ -5,7 +5,12 @@ set -eu
 cd "$(dirname "$0")/.."
 prefix=${1:-${CARGO_INSTALL_ROOT:-${CARGO_HOME:-"$HOME/.cargo"}}}
 target=${CARGO_TARGET_DIR:-"$PWD/target"}
-cargo build --locked --release --target-dir "$target" -p finch-rt
+# Build everything first. A tool refuses the runtime of another version, so the
+# time between the first and the last new file has to be short. Each package is
+# built alone, as cargo install does it, and that finds it finished below.
+for package in finch-rt finch-pkg finchc finch-lsp; do
+    cargo build --locked --release --target-dir "$target" -p "$package"
+done
 mkdir -p "$prefix/lib"
 prefix=$(cd "$prefix" && pwd)
 # Publish a complete library even if an editor is building at the same time.
