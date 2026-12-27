@@ -703,8 +703,8 @@
   {
     "id": "abi-misses-header",
     "path": "crates/finch-codegen/src/abi.rs",
-    "before": "let stride = align_up(OUTCOME_HEADER_SIZE + capacity, 16);",
-    "after": "let stride = align_up(capacity, 16);",
+    "before": "let stride = align_up(OUTCOME_HEADER_SIZE + capacity, OUTCOME_ALIGN);",
+    "after": "let stride = align_up(capacity, OUTCOME_ALIGN);",
     "harness": "kani_proofs::proof_three_exit_outcome_header_layout",
     "expect": "aggregate stride truncates a payload"
   },
