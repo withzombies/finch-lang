@@ -27,7 +27,6 @@ use finch_codegen::{
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
 use finch_lint::{LintConfig, analyze_modules, fixes::FixPlan};
 use finch_mir::format_module;
-use finch_sema::hir::HirTestCase;
 use finch_sema::{
     ImportGraph, PackageInput, SemaConfig, SemaOutput, TypedPackage, analyze_loaded_package,
     check_package_for, module_loader, target_env_for,
@@ -46,6 +45,7 @@ use crate::live::ScopedDir;
 use crate::project::{LoadedProject, ProjectError, ProjectKind, load_project, load_project_for};
 use crate::runtime_locator::{RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
 use crate::scaffold::ScaffoldError;
+use crate::testing::TestCase;
 
 /// Result of running `finchc check`.
 #[derive(Debug)]
@@ -74,7 +74,7 @@ pub struct BuildOutcome {
     /// The hash seed in the executable, unless it draws one at each start.
     pub hash_seed: Option<u64>,
     /// Selected test names in harness order, empty for normal builds.
-    pub test_cases: Vec<HirTestCase>,
+    pub test_cases: Vec<TestCase>,
     pub target: SupportedTarget,
     pub linked: LinkedExecutable,
     pub runtime_lib: PathBuf,
@@ -362,14 +362,20 @@ pub fn lint(args: &LintArgs) -> Result<LintOutcome, DriverError> {
 
 /// A successful type check can still carry actionable source diagnostics.
 pub fn report_warnings(output: &SemaOutput, color: ColorMode) {
-    if output.diagnostics.warning_count() != 0 {
-        let text =
-            DiagnosticEmitter::new(&output.source_map, color).render_bag(&output.diagnostics);
-        eprint!("{text}");
-        if !text.ends_with('\n') {
-            eprintln!();
-        }
+    eprint!("{}", render_warnings(output, color));
+}
+
+/// The text of the warnings in full lines, or nothing if there are none.
+pub fn render_warnings(output: &SemaOutput, color: ColorMode) -> String {
+    if output.diagnostics.warning_count() == 0 {
+        return String::new();
     }
+    let emitter = DiagnosticEmitter::new(&output.source_map, color);
+    let mut text = emitter.render_bag(&output.diagnostics);
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 /// Runs the full compilation pipeline and links a standalone executable (`finchc build`).
@@ -392,6 +398,7 @@ fn build_filtered(
     report_warnings(&checked.sema, ColorMode::Plain);
     checked.sema.package.filter_tests(filters);
     let test_cases = checked.sema.package.test_cases();
+    let test_cases = test_cases.into_iter().map(TestCase::from).collect();
 
     // If the user explicitly passed `--runtime-lib <path>`, validate it immediately
     // after semantic checking so missing explicit runtime libraries surface a clean

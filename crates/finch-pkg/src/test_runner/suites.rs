@@ -1,0 +1,318 @@
+//! Build the test programs of a package, several at the same time.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::{fs, thread};
+
+use finch_diagnostics::ColorMode;
+use finch_sema::ImportGraph;
+use finchc::DriverError;
+use finchc::backend::Product as BackendProduct;
+use finchc::driver::render_warnings;
+use finchc::live::ScopedDir;
+use finchc::testing::TestCase;
+use serde::{Deserialize, Serialize};
+
+use super::Suite;
+use crate::linker::fingerprint::{self, Product};
+use crate::linker::program::{Compiled, Plan, Programs, Progress};
+use crate::linker::{
+    BuildConfig, BuildError, ResolvedRustBinding, assemble_binary_package_input,
+    assemble_integration_test_input, assemble_library_package_input, run_sema_checked,
+};
+use crate::test_support;
+use crate::workspace::{PackageInfo, Workspace};
+
+/// The most suites that are built at the same time. A small one takes 200 MB of
+/// memory and one with 500 tests 650 MB. More than this gains nothing, because
+/// the largest suite of a package takes most of the time.
+const MOST_BUILDS: usize = 4;
+
+/// A suite before it is built.
+struct SuitePlan {
+    program: Plan,
+    graph: ImportGraph,
+    is_integration: bool,
+    /// Names the suite after `Running`, and in the list of failures.
+    label: String,
+    /// Names it after `Compiling`.
+    described: String,
+}
+
+/// A suite that can run.
+pub(super) struct BuiltSuite {
+    pub(super) label: String,
+    /// Absent if no test in it matches the filter.
+    pub(super) program: Option<PathBuf>,
+    pub(super) about: About,
+}
+
+/// What the runner needs besides the program. It is stored beside it.
+#[derive(Serialize, Deserialize)]
+pub(super) struct About {
+    pub(super) tests: Vec<TestCase>,
+    pub(super) hash_seed: Option<u64>,
+    /// As they were printed. Each run shows them, also one that compiles nothing.
+    warnings: String,
+}
+
+/// What all suites of one command share.
+pub(super) struct Suites<'a> {
+    ws: &'a Workspace,
+    config: &'a BuildConfig,
+    name_filters: &'a [String],
+    jobs: usize,
+    rust_cache: BTreeMap<String, ResolvedRustBinding>,
+    programs: Programs<'a>,
+    /// Holds the programs that this command runs. It lies beside them, so that
+    /// a link is enough.
+    folder: ScopedDir,
+}
+
+impl<'a> Suites<'a> {
+    pub(super) fn new(
+        ws: &'a Workspace,
+        config: &'a BuildConfig,
+        name_filters: &'a [String],
+        jobs: Option<usize>,
+    ) -> Result<Self, BuildError> {
+        let cores = || thread::available_parallelism().map_or(1, usize::from);
+        let programs = Programs::new(ws, config);
+        Ok(Self {
+            ws,
+            config,
+            name_filters,
+            jobs: jobs.unwrap_or_else(cores).min(MOST_BUILDS),
+            rust_cache: BTreeMap::new(),
+            folder: ScopedDir::create_in(programs.deps_dir(), ".finch-test-")?,
+            programs,
+        })
+    }
+
+    /// Build all suites of `pkg`. What this prints is the same for any number
+    /// of jobs, and so is the error if several suites have one.
+    pub(super) fn build(
+        &mut self,
+        pkg: &PackageInfo,
+        suites: &[Suite<'_>],
+    ) -> Result<Vec<BuiltSuite>, BuildError> {
+        let plans = suites.iter().map(|suite| self.plan(pkg, suite));
+        let plans = plans.collect::<Result<Vec<_>, _>>()?;
+        let this = &*self;
+        let next = AtomicUsize::new(0);
+        let has_failed = AtomicBool::new(false);
+        let speaker = Speaker::new(plans.len());
+        let results = Mutex::new(plans.iter().map(|_| None).collect::<Vec<_>>());
+        let work = || {
+            // Suites start in their order. So all before a failed one have a
+            // result, and the first error is the one that a single job finds.
+            while !has_failed.load(Ordering::Relaxed) {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(plan) = plans.get(index) else { break };
+                let result = this.build_one(plan, &|text| speaker.say(index, text));
+                match &result {
+                    Ok(_) => speaker.finish(index),
+                    Err(_) => has_failed.store(true, Ordering::Relaxed),
+                }
+                results.lock().unwrap_or_else(PoisonError::into_inner)[index] = Some(result);
+            }
+        };
+        thread::scope(|scope| {
+            for _ in 0..this.jobs.min(plans.len()) {
+                // As large as that of the main thread, which compiles elsewhere.
+                let builder = thread::Builder::new().stack_size(8 << 20);
+                if let Err(error) = builder.spawn_scoped(scope, work) {
+                    has_failed.store(true, Ordering::Relaxed);
+                    return Err(DriverError::io("start a thread for", this.folder.path())(
+                        error,
+                    ));
+                }
+            }
+            Ok(())
+        })?;
+        let results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
+        results.into_iter().flatten().collect()
+    }
+
+    fn plan(&mut self, pkg: &PackageInfo, suite: &Suite<'_>) -> Result<SuitePlan, BuildError> {
+        let (ws, name) = (self.ws, &pkg.name);
+        let cache = &mut self.rust_cache;
+        let (described, executable, graph, (input, bindings)) = match suite {
+            Suite::Library => (
+                "unittests src/lib.finch".to_owned(),
+                format!("{name}_unittests_lib"),
+                ImportGraph::Tests,
+                assemble_library_package_input(ws, pkg, cache, ImportGraph::Tests)?,
+            ),
+            Suite::Binary(bin) => {
+                let (described, executable, graph) =
+                    if pkg.targets.lib.is_none() && bin.is_default_main {
+                        (
+                            "unittests src/main.finch".to_owned(),
+                            format!("{name}_unittests_main"),
+                            ImportGraph::Tests,
+                        )
+                    } else {
+                        (
+                            format!("unittests bin `{}`", bin.name),
+                            format!("{name}_unittests_bin_{}", bin.name),
+                            // The library's own suite runs its tests.
+                            ImportGraph::RootModuleTests,
+                        )
+                    };
+                let input = assemble_binary_package_input(ws, pkg, bin, cache, graph)?;
+                (described, executable, graph, input)
+            }
+            Suite::Integration(test) => (
+                format!("tests/{}.finch", test.name),
+                format!("{name}_itest_{}", test.name),
+                ImportGraph::Tests,
+                assemble_integration_test_input(ws, pkg, test, cache)?,
+            ),
+        };
+        // One test by its name must not replace the program with all of them.
+        let executable = match self.name_filters {
+            [] => executable,
+            _ => format!("{executable}--selected"),
+        };
+        let product = Product::Tests(fingerprint::Suite {
+            name: &executable,
+            graph,
+            name_filters: self.name_filters,
+        });
+        // The input holds the sources of every library that the suite uses.
+        let upstream = BTreeMap::new();
+        let source_key = fingerprint::compute(
+            pkg,
+            product,
+            &input,
+            ws.target,
+            self.config,
+            &upstream,
+            &bindings,
+        )?;
+        Ok(SuitePlan {
+            label: format!("{described} ({name})"),
+            described: format!("{name} ({described})"),
+            graph,
+            is_integration: matches!(suite, Suite::Integration(_)),
+            program: Plan {
+                output: self.programs.deps_dir().join(&executable),
+                name: executable,
+                input,
+                bindings,
+                source_key,
+            },
+        })
+    }
+
+    fn build_one(&self, plan: &SuitePlan, say: &dyn Fn(&str)) -> Result<BuiltSuite, BuildError> {
+        let described = &plan.described;
+        let progress = |progress| match progress {
+            Progress::Fresh if self.config.verbose => say(&format!("       Fresh {described}\n")),
+            Progress::Linking => say(&format!("     Linking {described}\n")),
+            Progress::Compiling => say(&format!("   Compiling {described}\n")),
+            // Nobody gets this program, so what is in it needs no notice.
+            Progress::Fresh | Progress::Packing(_) => {}
+        };
+        let mut has_warned = false;
+        let built = self.programs.build(&plan.program, &progress, || {
+            has_warned = true;
+            self.compile(plan, say)
+        })?;
+        if !has_warned {
+            say(&built.about.warnings);
+        }
+        let program = if built.has_program {
+            Some(self.hold(&plan.program)?)
+        } else {
+            None
+        };
+        Ok(BuiltSuite {
+            label: plan.label.clone(),
+            program,
+            about: built.about,
+        })
+    }
+
+    /// Check every test of the suite, then generate code for the selected ones.
+    fn compile(&self, plan: &SuitePlan, say: &dyn Fn(&str)) -> Result<Compiled<About>, BuildError> {
+        let target = self.ws.target;
+        let mut sema = run_sema_checked(&plan.program.input, target, plan.graph)?;
+        let warnings = render_warnings(&sema, ColorMode::Plain);
+        say(&warnings);
+        if plan.is_integration {
+            test_support::refuse_tests(&sema)?;
+        }
+        sema.package.filter_tests(self.name_filters);
+        let tests = sema.package.test_cases();
+        let tests: Vec<_> = tests.into_iter().map(TestCase::from).collect();
+        let object = if tests.is_empty() {
+            None
+        } else {
+            let program = BackendProduct::Tests.lower(sema, target, self.config.release)?;
+            Some(program.emit()?)
+        };
+        let hash_seed = object.as_ref().and_then(|object| object.hash_seed);
+        Ok(Compiled {
+            object: object.map(|object| object.object_bytes),
+            about: About {
+                tests,
+                hash_seed,
+                warnings,
+            },
+        })
+    }
+
+    /// Give this command its own name for the program. Another command can
+    /// then build the suite again while the cases of this one still start.
+    fn hold(&self, program: &Plan) -> Result<PathBuf, BuildError> {
+        let held = self.folder.path().join(&program.name);
+        // Some file systems have no such links.
+        fs::hard_link(&program.output, &held)
+            .or_else(|_| fs::copy(&program.output, &held).map(drop))
+            .map_err(DriverError::io("make a link for the test program", &held))?;
+        Ok(held)
+    }
+}
+
+/// Prints what the suites say, suite after suite. The first one that has not
+/// ended speaks at once, and the others when it is their turn.
+struct Speaker(Mutex<Turns>);
+
+struct Turns {
+    current: usize,
+    waiting: Vec<(String, bool)>,
+}
+
+impl Speaker {
+    fn new(suites: usize) -> Self {
+        Self(Mutex::new(Turns {
+            current: 0,
+            waiting: vec![(String::new(), false); suites],
+        }))
+    }
+
+    fn say(&self, suite: usize, text: &str) {
+        let mut turns = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if suite == turns.current {
+            eprint!("{text}");
+        } else {
+            turns.waiting[suite].0.push_str(text);
+        }
+    }
+
+    /// Nobody speaks after a suite that failed, because it never ends here.
+    fn finish(&self, suite: usize) {
+        let mut turns = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.waiting[suite].1 = true;
+        while turns.waiting.get(turns.current).is_some_and(|turn| turn.1) {
+            turns.current += 1;
+            if let Some((text, _)) = turns.waiting.get(turns.current) {
+                eprint!("{text}");
+            }
+        }
+    }
+}

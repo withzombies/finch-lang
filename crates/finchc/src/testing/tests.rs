@@ -5,10 +5,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
 
-use finch_diagnostics::Span;
-use finch_sema::ids::DefId;
-use finch_syntax::ast::TestOptions;
-
 /// A program that sources `body` with `$case` set, then writes the records of
 /// a case that passed.
 fn program(folder: &ScopedDir, body: &str) -> std::path::PathBuf {
@@ -28,11 +24,9 @@ started $case
     path
 }
 
-fn cases(options: &[TestOptions]) -> Vec<HirTestCase> {
-    let case = |(index, options): (usize, &TestOptions)| HirTestCase {
-        def_id: DefId(0),
+fn cases(options: &[TestOptions]) -> Vec<TestCase> {
+    let case = |(index, options): (usize, &TestOptions)| TestCase {
         name: format!("case{index}"),
-        span: Span::DUMMY,
         options: options.clone(),
     };
     options.iter().enumerate().map(case).collect()

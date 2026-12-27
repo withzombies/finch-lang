@@ -282,7 +282,7 @@ pub struct TestCase {
 }
 
 /// What `@Test(...)` tells the runner about each case of a test.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestOptions {
     /// It measures real time, so nothing else may run beside it.
     pub alone: bool,

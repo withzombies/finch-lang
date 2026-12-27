@@ -810,6 +810,7 @@ name = "finch-syntax"
 version = "0.1.0"
 dependencies = [
  "finch-diagnostics",
+ "serde",
  "unicode-segmentation",
 ]
 

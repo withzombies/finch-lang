@@ -17,6 +17,8 @@ use std::thread;
 use std::time::Duration;
 
 use finch_sema::hir::HirTestCase;
+use finch_syntax::ast::TestOptions;
+use serde::{Deserialize, Serialize};
 
 pub use outcome::Outcome;
 pub use report::Tally;
@@ -40,6 +42,23 @@ pub struct RunOptions {
     pub seed: Option<u64>,
     /// How many tries each of them makes, instead of its own number.
     pub tries: Option<u64>,
+}
+
+/// What the runner has to know about a case. Its place in the list is its
+/// number in the program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestCase {
+    pub name: String,
+    pub options: TestOptions,
+}
+
+impl From<HirTestCase> for TestCase {
+    fn from(case: HirTestCase) -> Self {
+        Self {
+            name: case.name,
+            options: case.options,
+        }
+    }
 }
 
 /// What became of one run of a case.
@@ -78,7 +97,7 @@ pub struct CaseReport<'a> {
 pub fn run_cases(
     program: &Path,
     folder: &ScopedDir,
-    cases: &[HirTestCase],
+    cases: &[TestCase],
     options: &RunOptions,
     report: impl FnMut(CaseReport<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -192,7 +211,7 @@ struct Pending {
 
 /// Results that wait for an earlier case. Only a failure keeps its output.
 struct Results<'a, R> {
-    cases: &'a [HirTestCase],
+    cases: &'a [TestCase],
     repeat: usize,
     pending: Vec<Pending>,
     next: usize,
