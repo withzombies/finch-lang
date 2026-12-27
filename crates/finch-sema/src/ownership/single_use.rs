@@ -104,15 +104,13 @@ impl Checker<'_> {
         let ctx = self.ctx;
         if contains_callback(roots)
             && let Some(targets) = self.call_targets()
+            && let Some(id) = targets.resolve(ctx, target, Some(callee), args).def
+            && ctx
+                .funcs
+                .get(&id)
+                .is_some_and(|sig| sig.owner_ty.is_some() && !sig.is_static)
         {
-            if let Some(id) = targets.resolve(ctx, target, Some(callee), args).def
-                && ctx
-                    .funcs
-                    .get(&id)
-                    .is_some_and(|sig| sig.owner_ty.is_some() && !sig.is_static)
-            {
-                return receiver_limit(self.summary(id), Some(id));
-            }
+            return receiver_limit(self.summary(id), Some(id));
         }
         MaxInvocations::ZeroOrOne
     }

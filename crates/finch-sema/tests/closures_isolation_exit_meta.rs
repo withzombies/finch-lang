@@ -1443,9 +1443,9 @@ impl Drop for Sub {
 /// The one error, with the text that its label marks and its notes.
 fn exit_error(src: &str) -> (String, String) {
     let out = check_source("test.finch", src);
-    let [error] = out.diagnostics.diagnostics() else {
-        panic!("{:#?}", out.diagnostics.diagnostics());
-    };
+    let errors = out.diagnostics.diagnostics();
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    let error = &errors[0];
     assert_eq!(error.code.map(|code| code.as_str()), Some("E0432"));
     let range = error.labels[0].span.range();
     (src[range].to_owned(), error.notes.join("; "))
@@ -2524,7 +2524,7 @@ fn summary_of(
     name: &str,
     source: &str,
     external_modules: Vec<finch_sema::ExternalModuleSummary>,
-) -> finch_sema::ExternalModuleSummary {
+) -> Option<finch_sema::ExternalModuleSummary> {
     let out = check_package(
         &PackageInput {
             package_name: name.to_string(),
@@ -2541,12 +2541,10 @@ fn summary_of(
     );
     assert!(out.is_ok(), "{:#?}", out.diagnostics.diagnostics());
     let target = SupportedTarget::MacOsArm64;
-    let summary = out
-        .emit_module_summary(out.package.root_module, target)
-        .unwrap();
-    let parsed = ModuleSummary::from_json(&summary.to_json().unwrap()).unwrap();
-    parsed.verify_compatibility(target).unwrap();
-    parsed.to_external_module_summary()
+    let summary = out.emit_module_summary(out.package.root_module, target)?;
+    let parsed = ModuleSummary::from_json(&summary.to_json().ok()?).ok()?;
+    parsed.verify_compatibility(target).ok()?;
+    Some(parsed.to_external_module_summary())
 }
 
 /// Two loaded modules each declare a trait `Shape`. A third module's summary
@@ -2558,12 +2556,14 @@ fn a_summary_names_the_trait_of_the_module_it_was_compiled_against() {
         "alpha",
         "pub trait Shape { func sides() -> Int }\n",
         Vec::new(),
-    );
+    )
+    .unwrap();
     let beta = summary_of(
         "beta",
         "pub trait Shape { func corners() -> Int }\n",
         Vec::new(),
-    );
+    )
+    .unwrap();
     let gamma = summary_of(
         "gamma",
         r#"
@@ -2577,7 +2577,8 @@ pub func depthOf<T: Solid>(_ solid: T) -> Int { return solid.depth() }
 pub func depthOfAny(_ solid: any Solid) -> Int { return solid.depth() }
 "#,
         vec![alpha.clone()],
-    );
+    )
+    .unwrap();
     let check = |source: &str, externals: Vec<finch_sema::ExternalModuleSummary>| {
         check_package(
             &PackageInput {

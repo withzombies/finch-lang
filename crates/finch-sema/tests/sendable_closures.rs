@@ -2,6 +2,7 @@
 //! can be stored, returned and called from any number of tasks.
 #![allow(clippy::expect_used)]
 
+use finch_diagnostics::Diagnostic;
 use finch_sema::{SemaOutput, check_source};
 
 const HOOK: &str = r#"
@@ -297,11 +298,14 @@ fn only_send_can_follow_a_function_type() {
 fn error_with(body: &str, code: &str) -> (String, String, Vec<String>, Vec<String>) {
     let output = check(body);
     let source = format!("{HOOK}{body}\n");
-    let mut found = (output.diagnostics.diagnostics().iter())
-        .filter(|d| d.code.as_ref().is_some_and(|c| c.to_string() == code));
-    let (Some(error), None) = (found.next(), found.next()) else {
-        panic!("{body}\n{:#?}", output.diagnostics.diagnostics());
-    };
+    let errors = output.diagnostics.diagnostics();
+    let has_code = |d: &&Diagnostic| d.code.is_some_and(|c| c.as_str() == code);
+    assert_eq!(
+        errors.iter().filter(has_code).count(),
+        1,
+        "{body}\n{errors:#?}"
+    );
+    let error = errors.iter().find(has_code).expect("one error");
     let at = error.primary_span().and_then(|s| source.get(s.range()));
     (
         error.message.clone(),
