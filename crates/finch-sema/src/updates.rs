@@ -8,14 +8,15 @@
 
 use finch_diagnostics::Span;
 
-use crate::hir::{BinaryOp, CallTarget, HirExpr, HirExprKind, HirStmt, HirStmtKind, HirStringPart};
-use crate::visit::{Visitor, visit_expr};
+use crate::hir::{BinaryOp, CallTarget, HirExpr, HirExprKind, HirStringPart};
 use crate::{LocalId, Ty, WellKnown};
 
 mod calls;
+mod names;
 mod storage;
 
 pub use calls::{Expansion, call_inputs, expansion, input_names, single_expression};
+pub use names::Names;
 pub use storage::{Declarations, KeepsOld, foreign_key, keeps_old};
 
 /// An operation that returns an updated copy of its receiver.
@@ -315,21 +316,12 @@ pub fn source(expr: &HirExpr) -> Option<Source> {
     place(expr).filter(|found| !found.in_class)
 }
 
-/// Whether evaluating `expr` can assign a local variable or move one away.
+/// Whether evaluating `expr` can assign a variable around it or move one away.
+/// Nobody else sees what it does with its own variables.
 pub fn assigns_locals(expr: &HirExpr) -> bool {
-    struct Assignments(bool);
-    impl Visitor<'_> for Assignments {
-        fn statement(&mut self, statement: &HirStmt) {
-            self.0 |= matches!(statement.kind, HirStmtKind::Assign { .. });
-        }
-        fn expression(&mut self, expr: &HirExpr) -> bool {
-            self.0 |= matches!(expr.kind, HirExprKind::Move { .. });
-            !self.0
-        }
-    }
-    let mut found = Assignments(false);
-    visit_expr(expr, &mut found);
-    found.0
+    let names = Names::of(expr);
+    let own = |id: &Option<LocalId>| id.is_some_and(|id| names.declared.contains(&id));
+    !names.changed.iter().all(own)
 }
 
 /// Whether evaluating `expr` reads a local variable on every path.

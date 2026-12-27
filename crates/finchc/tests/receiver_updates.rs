@@ -365,3 +365,28 @@ fn a_field_that_is_read_later_keeps_its_value() {
 ";
     check_all("later_reads", LATER_READS, expected);
 }
+
+/// What a closure does with its own variables changes nothing around the call.
+#[test]
+fn a_closure_with_a_variable_of_its_own_updates_in_place() {
+    let place = "    testing.expectInPlace {
+        let i = 7
+        var x: [Bag<TYPE>] = [bag(VALUE)]
+        for i in 0..<4 {
+            x = changing(x) { old in
+                var next = old
+                next = next.FORM(VALUE, i)
+                return next
+            }
+        }
+    }
+";
+    let helper = "func changing<T>(_ items: [T], _ change: (T) -> T) -> [T] {
+    var items = items
+    items[0] = change(items[0])
+    return items
+}
+";
+    let source = updates(place, "waits") + helper;
+    check_both("own_variables", &source, "in place\n");
+}
