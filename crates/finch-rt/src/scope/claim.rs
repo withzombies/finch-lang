@@ -121,7 +121,7 @@ struct Header([u8; 32]);
 
 /// Storage for one call. Its address stays fixed until the child returns.
 #[repr(C)]
-pub(crate) struct Frame<S> {
+pub struct Frame<S> {
     pub(crate) call: Call,
     scope: S,
     word: usize,

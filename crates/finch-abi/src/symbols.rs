@@ -9,8 +9,9 @@ use crate::builtins::Scalar::{self, F64, I8, I32, I64, Pointer as Ptr};
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeSymbol {
     pub name: &'static str,
-    /// Parameters and results in the C calling convention. Codegen expands a
-    /// call to an operation without a signature here, or infers one from it.
+    /// Parameters and results in the C calling convention. An inline
+    /// operation has none. For the two channel functions codegen infers one
+    /// from the call.
     pub signature: Option<(&'static [Scalar], &'static [Scalar])>,
     /// May the call park the task?
     pub parks: bool,
@@ -108,7 +109,6 @@ runtime_symbols! {
 
     // Memory / ARC / Weak / Cycle Collection / Outcomes
     RT_ALLOC_OBJ(Ptr) -> Ptr = "rt_alloc_obj";
-    RT_DEALLOC_OBJ(Ptr) = "rt_dealloc_obj";
     RT_RC_INC(Ptr) = "rt_rc_inc";
     RT_RC_DEC(Ptr) = "rt_rc_dec";
     RT_RC_DEC_ACYCLIC(Ptr) = "rt_rc_dec_acyclic";
@@ -117,7 +117,6 @@ runtime_symbols! {
     RT_MAKE_SHARED(Ptr) = "rt_make_shared";
     RT_MAKE_SHARED_LEAVES(Ptr) = "rt_make_shared_leaves";
     RT_FLUSH_SUSPECTS(Ptr) -> I64 = "rt_flush_suspects";
-    RT_COLLECT_CYCLES(Ptr) -> I64 = "rt_collect_cycles";
     RT_WEAK_STORE(Ptr, Ptr) = "rt_weak_store";
     RT_WEAK_LOAD(Ptr) -> Ptr = "rt_weak_load";
     RT_WEAK_CLEAR(Ptr) = "rt_weak_clear";
@@ -129,29 +128,26 @@ runtime_symbols! {
     /// Finch executables import this versioned entry point so the linker
     /// rejects stale objects after a change to the runtime ABI.
     RT_RUNTIME_MAIN(I32, Ptr, Ptr, I8, I64) -> I32 = crate::runtime_abi!(entry);
-    RT_STACK_REMAINING() -> Ptr = "rt_stack_remaining";
+    RT_STACK_REMAINING() -> I64 = "rt_stack_remaining";
     /// Must a function that can call itself report a cancellation?
     RT_STACK_STOPS() -> I8 = "rt_stack_stops";
     /// The last argument is the frame record of the function that waits.
-    RT_STACK_CALL(Ptr, Ptr, Ptr, Ptr) = "rt_stack_call", parks;
+    RT_STACK_CALL(I64, Ptr, Ptr, Ptr) = "rt_stack_call", parks;
     /// Where a loop finds out whether it has to call [`RT_POLL_CHECK`].
     RT_POLL_WORD() -> Ptr = "rt_poll_word";
     RT_POLL_CHECK(Ptr) -> I8 = "rt_poll_check", parks;
     RT_YIELD_NOW(Ptr) -> I8 = "rt_yield_now", parks;
     RT_SLEEP_MS(Ptr, I64) -> I8 = "rt_sleep_ms", parks;
     RT_SCOPE_BEGIN(Ptr) -> Ptr = "rt_scope_begin";
-    RT_SCOPE_SPAWN = "rt_scope_spawn", parks;
     RT_SIGNAL_REGISTER(I64, Ptr) -> I64 = "rt_signal_register";
     RT_TASK_BIND(I64, Ptr, Ptr) -> I64 = "rt_task_bind";
     RT_TASK_READ(I64, Ptr, Ptr, Ptr) = "rt_task_read";
-    RT_TASK_JOIN = "rt_task_join", parks;
     /// The scope boxes the error without another retain.
     RT_SCOPE_SIGNAL_ERR(Ptr, I64, I64) = "rt_scope_signal_err", takes(1);
     RT_SCOPE_CANCEL(Ptr) = "rt_scope_cancel";
     RT_SCOPE_HOLD_NEXT(Ptr) = "rt_scope_hold_next";
     RT_SCOPE_DRAIN(Ptr, Ptr) -> I8 = "rt_scope_drain", parks;
     RT_SCOPE_END(Ptr) = "rt_scope_end";
-    RT_SCOPE_WITH_TIMEOUT = "rt_scope_with_timeout", parks;
     RT_SCOPED_MASK_SET(Ptr, I8) -> I8 = "rt_scoped_mask_set";
     /// Begin (1) or end (0) the `==` or `hash` of a key.
     RT_KEY_CALLBACK_SET(I8) = "rt_key_callback_set";
@@ -166,7 +162,6 @@ runtime_symbols! {
     RT_RUST_TIMER_CANCEL(I64) = "rt_rust_timer_cancel";
     RT_RUST_SUBMIT(I64, Ptr) -> I32 = "rt_rust_submit";
     RT_FFI_CALL_JOINED(Ptr, Ptr) -> I32 = "rt_ffi_call_joined", parks;
-    RT_FFI_CALL_BLOCKING = "rt_ffi_call_blocking", parks;
     RT_BUFFER_BORROW_PIN(Ptr) = "rt_buffer_borrow_pin";
     RT_BUFFER_BORROW_UNPIN(Ptr) = "rt_buffer_borrow_unpin";
 
@@ -215,7 +210,6 @@ runtime_symbols! {
     RT_ARRAY_SET(Ptr, I64, Ptr) -> Ptr = "rt_array_set", takes(0);
     RT_ARRAY_PUSH(Ptr, Ptr, Ptr) -> Ptr = "rt_array_push", takes(0);
     RT_ARRAY_APPEND_ALL(Ptr, Ptr) -> Ptr = "rt_array_append_all", takes(0);
-    RT_ARRAY_POP = "rt_array_pop", takes(0);
     RT_ARRAY_INSERT(Ptr, Ptr, Ptr, I64) -> Ptr = "rt_array_insert", takes(0);
     RT_ARRAY_REMOVE(Ptr, I64) -> Ptr = "rt_array_remove", takes(0);
     RT_ARRAY_SLICE(Ptr, I64, I64) -> Ptr = "rt_array_slice";
@@ -277,27 +271,20 @@ runtime_symbols! {
     RT_SEMAPHORE_RELEASE(Ptr) = "rt_semaphore_release";
     RT_SERVICE_NEW(I64) -> Ptr = "rt_service_new";
     RT_MODULE_SERVICE(Ptr, I64) -> Ptr = "rt_module_service";
-    RT_SERVICE_SERVE = "rt_service_serve", parks;
-    RT_SERVICE_CALL = "rt_service_call", parks;
-    RT_SERVICE_CLOSE = "rt_service_close";
-    RT_SERVICE_SERVE_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_serve_closure", parks;
+    RT_SERVICE_SERVE_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, I64, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_serve_closure", parks;
     RT_SERVICE_CALL_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_call_closure", parks;
-    RT_CHANNEL_NEW = "rt_channel_new";
     RT_CHANNEL_SEND = "rt_channel_send", parks;
     RT_CHANNEL_RECV = "rt_channel_recv", parks;
-    RT_CHANNEL_CLOSE = "rt_channel_close";
     RT_ALLOC_RAW(I64) -> Ptr = "rt_alloc_raw";
     RT_FREE_RAW(Ptr, I64) = "rt_free_raw";
     RT_SCOPE_SPAWN_CLOSURE_VOID(Ptr, Ptr, Ptr) -> I8 = "rt_scope_spawn_closure_void";
-    RT_PAR_SPAWN_RAW(Ptr, Ptr, Ptr, Ptr, I8) -> Ptr = "rt_par_spawn_raw";
     RT_PAR_SPAWN_OWNED(Ptr, Ptr, Ptr, Ptr, Ptr, I8) -> Ptr = "rt_par_spawn_owned";
-    RT_PAR_INLINE_OWNED(Ptr, I8, Ptr, Ptr) -> Ptr = "rt_par_inline_owned";
+    RT_PAR_INLINE_OWNED(Ptr, I8, I64, Ptr) -> Ptr = "rt_par_inline_owned";
     RT_SCOPE_CLAIM_NEXT(Ptr) -> Ptr = "rt_scope_claim_next";
     RT_PAR_CLAIM(Ptr) -> Ptr = "rt_par_claim";
     RT_CLAIM_FINISH(Ptr, I8) = "rt_claim_finish";
-    RT_SCOPE_SIGNAL_OWNED_ERR(Ptr, Ptr, Ptr) = "rt_scope_signal_owned_err";
+    RT_SCOPE_SIGNAL_OWNED_ERR(Ptr, I64, Ptr) = "rt_scope_signal_owned_err";
     RT_PAR_JOIN_OWNED(Ptr, Ptr) -> I8 = "rt_par_join_owned", parks;
-    RT_PAR_JOIN_RAW(Ptr, Ptr) -> I8 = "rt_par_join_raw", parks;
     RT_TIMEOUT_CALL_THREE_EXIT(I64, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_timeout_call_three_exit", parks;
 
     // ARC-managed Files and Sockets (`rt_finch_*`)
@@ -390,22 +377,19 @@ runtime_symbols! {
     // (`crate::tbb` documents handle type IDs, thunk ABIs, and `+0`/`+1` rules)
     RT_POOL_NEW(I64) -> Ptr = "rt_pool_new";
     RT_POOL_LIMIT(Ptr) -> I64 = "rt_pool_limit";
-    RT_POOL_CURRENT() -> Ptr = "rt_pool_current";
     RT_POOL_PUSH_AMBIENT(Ptr) -> Ptr = "rt_pool_push_ambient";
     RT_POOL_POP_AMBIENT(Ptr) = "rt_pool_pop_ambient";
     RT_POOL_ADMIT_SIBLING(Ptr, I8) -> I8 = "rt_pool_admit_sibling", parks;
-    RT_POOL_TRY_ACQUIRE_SIBLING() -> Ptr = "rt_pool_try_acquire_sibling", parks;
     RT_POOL_SIBLING_ENTER(Ptr) = "rt_pool_sibling_enter";
     RT_POOL_RELEASE_SIBLING(Ptr) = "rt_pool_release_sibling";
     RT_POOL_ABANDON_SIBLING(Ptr) = "rt_pool_abandon_sibling";
     RT_STREAM_OPEN_CURSOR(Ptr, Ptr) -> Ptr = "rt_stream_open_cursor";
     RT_STREAM_CURSOR_NEXT(Ptr, Ptr, Ptr) -> I8 = "rt_stream_cursor_next", parks;
     RT_STREAM_CURSOR_CLOSE(Ptr) = "rt_stream_cursor_close";
-    RT_STREAM_EMPTY() -> Ptr = "rt_stream_empty";
     RT_STREAM_FROM_ARRAY(Ptr, Ptr) -> Ptr = "rt_stream_from_array";
     RT_STREAM_FROM_SET(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_set";
     RT_STREAM_FROM_RANGE(I64, I64, I8, I8, I8) -> Ptr = "rt_stream_from_range";
-    RT_STREAM_FROM_PULL(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_pull";
+    RT_STREAM_FROM_PULL(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, I64) -> Ptr = "rt_stream_from_pull";
     RT_STREAM_MAP(Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_map";
     RT_STREAM_FILTER(Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_filter";
     RT_STREAM_CHAIN(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_chain";
@@ -435,10 +419,21 @@ runtime_symbols! {
 }
 
 runtime_symbols! {
-    /// Pseudo-operations emitted as MIR runtime calls and expanded inline by codegen
-    /// (not linkable C functions in `libfinch_rt.a`).
+    /// Operations that MIR writes as runtime calls and codegen expands into
+    /// calls of other rows. A program imports none of them and a runtime
+    /// archive need not export them.
     INLINE_RUNTIME_SYMBOLS, inline;
 
+    /// A child task, with or without a result.
+    RT_SCOPE_SPAWN = "rt_scope_spawn", parks;
+    /// Claim a child and wait for its result.
+    RT_TASK_JOIN = "rt_task_join", parks;
+    /// A body with a deadline and its three exits.
+    RT_SCOPE_WITH_TIMEOUT = "rt_scope_with_timeout", parks;
+    /// Start a service from its factory closure.
+    RT_SERVICE_SERVE = "rt_service_serve", parks;
+    /// Run a closure on the state of a service.
+    RT_SERVICE_CALL = "rt_service_call", parks;
     /// Codegen expands this into a read of the boxed error.
     RT_UNPACK_PAR_ERR = "rt_unpack_par_err";
     /// Codegen passes the two halves of the closure to
@@ -459,6 +454,11 @@ pub const TEST_DRAWS_ENV: &str = "FINCH_INTERNAL_TEST_DRAWS";
 /// The declaration of a runtime function or inline pseudo-operation.
 pub fn lookup_runtime_symbol(name: &str) -> Option<&'static RuntimeSymbol> {
     exported(name).or_else(|| inline(name))
+}
+
+/// Does codegen expand this operation in place of importing a function?
+pub fn is_inline(name: &str) -> bool {
+    inline(name).is_some()
 }
 
 /// Does the claim on this argument pass to the runtime?
@@ -503,13 +503,42 @@ mod tests {
                 sym.name
             );
         }
-        assert!(
-            ALL_RUNTIME_SYMBOLS
-                .iter()
-                .all(|sym| sym.name != RT_UNPACK_PAR_ERR)
-        );
-        assert!(lookup_runtime_symbol(RT_UNPACK_PAR_ERR).is_some());
         assert!(lookup_runtime_symbol("rt_file_open").is_none());
+    }
+
+    /// An inline operation is found by name, is never in the list a runtime
+    /// archive has to export and has no C signature. Every exported function
+    /// but the two of the channel has one.
+    #[test]
+    fn inline_operations_are_apart_from_the_exported_functions() {
+        let inline = [
+            RT_SCOPE_SPAWN,
+            RT_TASK_JOIN,
+            RT_SCOPE_WITH_TIMEOUT,
+            RT_SERVICE_SERVE,
+            RT_SERVICE_CALL,
+            RT_UNPACK_PAR_ERR,
+            RT_TEST_AFTERWARDS,
+        ];
+        let listed: Vec<_> = INLINE_RUNTIME_SYMBOLS.iter().map(|sym| sym.name).collect();
+        assert_eq!(listed, inline);
+        for sym in INLINE_RUNTIME_SYMBOLS {
+            assert!(is_inline(sym.name), "{}", sym.name);
+            assert!(sym.signature.is_none(), "{}", sym.name);
+            assert!(lookup_runtime_symbol(sym.name).is_some(), "{}", sym.name);
+            // The read of an error and the note of a cleanup action never wait.
+            let waits = ![RT_UNPACK_PAR_ERR, RT_TEST_AFTERWARDS].contains(&sym.name);
+            assert_eq!(sym.parks, waits, "{}", sym.name);
+        }
+        let unsigned: Vec<_> = ALL_RUNTIME_SYMBOLS
+            .iter()
+            .filter(|sym| sym.signature.is_none())
+            .map(|sym| sym.name)
+            .collect();
+        assert_eq!(unsigned, [RT_CHANNEL_SEND, RT_CHANNEL_RECV]);
+        for sym in ALL_RUNTIME_SYMBOLS {
+            assert!(!is_inline(sym.name), "{}", sym.name);
+        }
     }
 
     #[test]

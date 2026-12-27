@@ -1108,7 +1108,7 @@ pub unsafe extern "C" fn rt_service_call(
     }
 }
 
-/// Closes `service` (`finch_abi::symbols::RT_SERVICE_CLOSE`).
+/// Closes `service`. Compiled code does not call it.
 ///
 /// # Safety
 /// `service` must be a valid live `RtService` pointer.

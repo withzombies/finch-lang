@@ -56,7 +56,7 @@ pub use status::{
     STACK_ALIGNMENT_BYTES,
 };
 pub use symbols::{
-    ALL_RUNTIME_SYMBOLS, INLINE_RUNTIME_SYMBOLS, RuntimeSymbol, lookup_runtime_symbol,
+    ALL_RUNTIME_SYMBOLS, INLINE_RUNTIME_SYMBOLS, RuntimeSymbol, is_inline, lookup_runtime_symbol,
 };
 pub use target::{ObjectFormat, PollerKind, SupportedTarget, TargetError};
 pub use tbb::{

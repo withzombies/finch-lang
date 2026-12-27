@@ -493,16 +493,17 @@ impl<'a> ModuleCodegen<'a> {
                                 rust_bridge::declare(self, name, abi)?;
                                 continue;
                             }
-                            if runtime && name == finch_abi::symbols::RT_UNPACK_PAR_ERR {
-                                // Expanded inline into an outcome error load during terminator lowering.
+                            if runtime && finch_abi::is_inline(name) {
+                                // Terminator lowering expands the operation
+                                // into calls of other functions.
                                 continue;
                             }
                             let sig =
                                 match known_runtime_signature(name, default_call_conv(self.target))
                                 {
                                     Some(sig) => sig,
-                                    // Polymorphic runtime operations and the par error
-                                    // pseudo-call expand during terminator lowering.
+                                    // The two channel functions and a foreign
+                                    // function take their signature from the call.
                                     None if runtime
                                         && finch_abi::lookup_runtime_symbol(name).is_none() =>
                                     {
@@ -691,5 +692,51 @@ mod tests {
             mir.add_function(b.finish());
         }
         assert_eq!(string_literals(&mir), ["z", "α", "a"]);
+    }
+
+    /// Codegen expands an inline operation into calls of other functions, so
+    /// the object names those and never the operation. A join was once
+    /// imported under its own name as well, which a runtime had to export.
+    #[test]
+    fn an_inline_operation_is_expanded_and_never_imported() {
+        let mut mir = MirModule::new("join");
+        let mut main = MirBuilder::new_function(
+            mir.next_func_id(),
+            "finch_main",
+            vec![],
+            MirType::Void,
+            Span::DUMMY,
+        );
+        main.func_mut().is_cancellable = false;
+        let next = main.new_block();
+        main.call(
+            MirCallee::runtime(symbols::RT_TASK_JOIN),
+            vec![Operand::const_i64(0)],
+            None,
+            next,
+            None,
+            None,
+            false,
+            Span::DUMMY,
+        );
+        main.switch_to_block(next);
+        main.ret(Span::DUMMY);
+        mir.entry_fn = Some(mir.add_function(main.finish()));
+
+        let object = match crate::CodegenOptions::host()
+            .and_then(|options| crate::compile_module(&mir, &options))
+        {
+            Ok(object) => object.object_bytes,
+            Err(error) => panic!("{error}"),
+        };
+        let names = |name: &str| {
+            object
+                .windows(name.len())
+                .any(|bytes| bytes == name.as_bytes())
+        };
+        assert!(symbols::is_inline(symbols::RT_TASK_JOIN));
+        assert!(!names(symbols::RT_TASK_JOIN));
+        assert!(names(symbols::RT_PAR_CLAIM));
+        assert!(names(symbols::RT_PAR_JOIN_OWNED));
     }
 }

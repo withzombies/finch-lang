@@ -9,7 +9,7 @@
     clippy::unreachable
 )]
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
@@ -19,14 +19,13 @@ use std::time::Duration;
 use finch_abi::symbols;
 use finch_abi::{BufferHeader, ObjHeader};
 use finch_rt::arc::{
-    live_allocations, rt_alloc_obj, rt_collect_cycles, rt_dealloc_obj, rt_flush_suspects,
-    rt_make_shared, rt_make_shared_leaves, rt_outcome_free, rt_outcome_new, rt_rc_dec,
-    rt_rc_dec_acyclic, rt_rc_dec_cyclic, rt_rc_inc, rt_rc_is_unique, rt_weak_clear,
-    rt_weak_destroy, rt_weak_load, rt_weak_store,
+    live_allocations, rt_alloc_obj, rt_flush_suspects, rt_make_shared, rt_make_shared_leaves,
+    rt_outcome_free, rt_outcome_new, rt_rc_dec, rt_rc_dec_acyclic, rt_rc_dec_cyclic, rt_rc_inc,
+    rt_rc_is_unique, rt_weak_clear, rt_weak_destroy, rt_weak_load, rt_weak_store,
 };
 use finch_rt::collections::{
     array_elem_ops_copy, rt_array_append_all, rt_array_get, rt_array_insert, rt_array_len,
-    rt_array_new, rt_array_pop, rt_array_push, rt_array_remove, rt_array_set, rt_array_slice,
+    rt_array_new, rt_array_push, rt_array_remove, rt_array_set, rt_array_slice,
     rt_buffer_borrow_pin, rt_buffer_borrow_unpin, rt_dict_get, rt_dict_insert, rt_dict_len,
     rt_dict_merge, rt_dict_new, rt_dict_remove, rt_set_contains, rt_set_insert,
     rt_set_intersection, rt_set_len, rt_set_new, rt_set_remove, rt_set_subtracting,
@@ -41,8 +40,8 @@ use finch_rt::core_io::{
     rt_print_u64,
 };
 use finch_rt::ffi::{
-    rt_ffi_call, rt_ffi_call_async, rt_ffi_call_blocking, rt_ffi_call_joined, rt_rust_submit,
-    rt_rust_timer_after, rt_rust_timer_cancel,
+    rt_ffi_call, rt_ffi_call_async, rt_ffi_call_joined, rt_rust_submit, rt_rust_timer_after,
+    rt_rust_timer_cancel,
 };
 use finch_rt::io::{IoError, Listener, Socket};
 use finch_rt::sched::{
@@ -53,17 +52,18 @@ use finch_rt::sched::{
 use finch_rt::scope::{
     BodyOutcome, Scope, ScopeExitOutcome, TimeoutError, WithTimeoutOutcome, rt_scope_begin,
     rt_scope_cancel, rt_scope_drain, rt_scope_end, rt_scope_hold_next, rt_scope_signal_err,
-    rt_scope_spawn, rt_scope_with_timeout, rt_task_join, with_timeout,
+    with_timeout,
 };
 use finch_rt::sync::{
     Channel, ChannelRecvError, Interruption, Mutex, Service, rt_atomic_add, rt_atomic_fetch_add,
-    rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_channel_close, rt_channel_new,
-    rt_channel_recv, rt_channel_send, rt_mutex_init, rt_mutex_lock, rt_mutex_lock_multi,
-    rt_mutex_unlock, rt_mutex_unlock_multi, rt_semaphore_acquire, rt_semaphore_acquire_within,
-    rt_semaphore_new, rt_semaphore_release, rt_semaphore_try_acquire, rt_service_call,
-    rt_service_close, rt_service_new, rt_service_serve, run_in_fresh_task, scheduler_hooks,
-    with_locks_2,
+    rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_channel_recv, rt_channel_send,
+    rt_mutex_init, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_unlock, rt_mutex_unlock_multi,
+    rt_semaphore_acquire, rt_semaphore_acquire_within, rt_semaphore_new, rt_semaphore_release,
+    rt_semaphore_try_acquire, rt_service_new, run_in_fresh_task, scheduler_hooks, with_locks_2,
 };
+
+#[macro_use]
+mod abi_shape;
 
 static RUNTIME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -80,1171 +80,380 @@ fn read_exact_buf(sock: &Socket, buf: &mut [u8]) {
     }
 }
 
+/// Every function that a runtime archive has to export has the C shape of its
+/// row in the compiler's table. The shape comes from the type of the function.
 #[test]
 fn all_abi_runtime_symbols_are_exported_and_resolvable() {
-    unsafe extern "C" {
-        fn rt_scope_claim_next();
-        fn rt_par_claim();
-        fn rt_claim_finish();
+    let mut checked = HashSet::new();
+    let mut differing = Vec::new();
+    let mut check = |path: &'static str, shape: abi_shape::Shape| {
+        // `rt_x` of `finch_rt::a::rt_x`.
+        let name = match path.rsplit("::").next().unwrap_or(path).trim() {
+            // The linker name of the entry point carries the version of the ABI.
+            "rt_runtime_main" => symbols::RT_RUNTIME_MAIN,
+            name => name,
+        };
+        let row = symbols::lookup_runtime_symbol(name)
+            .unwrap_or_else(|| panic!("`{name}` has no row in the symbol table"));
+        assert!(!symbols::is_inline(name), "`{name}` is an inline operation");
+        assert_ne!(shape.address, 0, "`{name}` resolved to null");
+        match row.signature {
+            Some((params, results)) => {
+                let row = (params.to_vec(), results.to_vec());
+                if row != shape.signature() {
+                    differing.push(format!(
+                        "{name}: row {row:?}, function {:?}",
+                        shape.signature()
+                    ));
+                }
+            }
+            // Codegen takes the signature of the two channel functions from
+            // the call.
+            None => assert!(
+                [symbols::RT_CHANNEL_SEND, symbols::RT_CHANNEL_RECV].contains(&name),
+                "the row of `{name}` has no signature"
+            ),
+        }
+        assert!(checked.insert(row.name), "`{name}` is checked twice");
+    };
+    macro_rules! check {
+        ($arity:tt; $($function:expr),+ $(,)?) => {
+            $(check(stringify!($function), shape!($arity; $function));)+
+        };
     }
-    let exported = [
-        (
-            symbols::RT_SIGNAL_REGISTER,
-            finch_rt::scope::cancellation::rt_signal_register as *const () as usize,
-        ),
-        (
-            symbols::RT_TASK_BIND,
-            finch_rt::scope::context::rt_task_bind as *const () as usize,
-        ),
-        (
-            symbols::RT_TASK_READ,
-            finch_rt::scope::context::rt_task_read as *const () as usize,
-        ),
-        (
-            symbols::RT_TEST_CASE_INDEX,
-            finch_rt::core_io::rt_test_case_index as *const () as usize,
-        ),
-        (
-            symbols::RT_TEST_CASE_PROGRESS,
-            finch_rt::test_log::rt_test_case_progress as *const () as usize,
-        ),
-        (
-            symbols::RT_TEST_CASE_BEGIN,
-            finch_rt::test_case::rt_test_case_begin as *const () as usize,
-        ),
-        (
-            symbols::RT_TEST_CASE_END,
-            finch_rt::test_case::rt_test_case_end as *const () as usize,
-        ),
-        (
-            symbols::RT_TEST_NOTE,
-            finch_rt::test_case::rt_test_note as *const () as usize,
-        ),
-        (
-            symbols::RT_TEST_AFTERWARDS_CLOSURE,
-            finch_rt::test_case::rt_test_afterwards_closure as *const () as usize,
-        ),
-        (
-            symbols::RT_TEST_REQUIRE,
-            finch_rt::test_case::rt_test_require as *const () as usize,
-        ),
-        (
-            symbols::RT_CONSTANT_KEEP,
-            finch_rt::arc::constant::rt_constant_keep as *const () as usize,
-        ),
-        (
-            symbols::RT_MODULE_ATOMIC,
-            finch_rt::sync::atomic::rt_module_atomic as *const () as usize,
-        ),
-        (
-            symbols::RT_MODULE_SERVICE,
-            finch_rt::sync::service::rt_module_service as *const () as usize,
-        ),
-        (
-            symbols::RT_MUTEX_DESTROY,
-            finch_rt::sync::mutex::rt_mutex_destroy as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_CLUSTER_AT,
-            finch_rt::collections::string::rt_string_cluster_at as *const () as usize,
-        ),
-        // Core (7)
-        (symbols::RT_PRINT_I64, rt_print_i64 as *const () as usize),
-        (symbols::RT_PRINT_U64, rt_print_u64 as *const () as usize),
-        (symbols::RT_PRINT_F64, rt_print_f64 as *const () as usize),
-        (symbols::RT_PRINT_STR, rt_print_str as *const () as usize),
-        (symbols::RT_PRINT_BOOL, rt_print_bool as *const () as usize),
-        (
-            symbols::RT_ASSERT_FAIL,
-            rt_assert_fail as *const () as usize,
-        ),
-        (
-            symbols::RT_PRECONDITION_FAIL,
-            rt_precondition_fail as *const () as usize,
-        ),
-        // Memory (17)
-        (symbols::RT_ALLOC_OBJ, rt_alloc_obj as *const () as usize),
-        (
-            symbols::RT_DEALLOC_OBJ,
-            rt_dealloc_obj as *const () as usize,
-        ),
-        (symbols::RT_RC_INC, rt_rc_inc as *const () as usize),
-        (symbols::RT_RC_DEC, rt_rc_dec as *const () as usize),
-        (
-            symbols::RT_RC_DEC_ACYCLIC,
-            rt_rc_dec_acyclic as *const () as usize,
-        ),
-        (
-            symbols::RT_RC_DEC_CYCLIC,
-            rt_rc_dec_cyclic as *const () as usize,
-        ),
-        (
-            symbols::RT_RC_IS_UNIQUE,
-            rt_rc_is_unique as *const () as usize,
-        ),
-        (
-            symbols::RT_MAKE_SHARED,
-            rt_make_shared as *const () as usize,
-        ),
-        (
-            symbols::RT_MAKE_SHARED_LEAVES,
-            rt_make_shared_leaves as *const () as usize,
-        ),
-        (
-            symbols::RT_FLUSH_SUSPECTS,
-            rt_flush_suspects as *const () as usize,
-        ),
-        (
-            symbols::RT_COLLECT_CYCLES,
-            rt_collect_cycles as *const () as usize,
-        ),
-        (symbols::RT_WEAK_STORE, rt_weak_store as *const () as usize),
-        (symbols::RT_WEAK_LOAD, rt_weak_load as *const () as usize),
-        (symbols::RT_WEAK_CLEAR, rt_weak_clear as *const () as usize),
-        (
-            symbols::RT_WEAK_DESTROY,
-            rt_weak_destroy as *const () as usize,
-        ),
-        (
-            symbols::RT_OUTCOME_NEW,
-            rt_outcome_new as *const () as usize,
-        ),
-        (
-            symbols::RT_OUTCOME_FREE,
-            rt_outcome_free as *const () as usize,
-        ),
-        // Scheduler (15)
-        (
-            symbols::RT_RUNTIME_MAIN,
-            rt_runtime_main as *const () as usize,
-        ),
-        (
-            symbols::RT_STACK_REMAINING,
-            rt_stack_remaining as *const () as usize,
-        ),
-        (
-            symbols::RT_STACK_STOPS,
-            rt_stack_stops as *const () as usize,
-        ),
-        (symbols::RT_STACK_CALL, rt_stack_call as *const () as usize),
-        (symbols::RT_POLL_WORD, rt_poll_word as *const () as usize),
-        (symbols::RT_POLL_CHECK, rt_poll_check as *const () as usize),
-        (symbols::RT_YIELD_NOW, rt_yield_now as *const () as usize),
-        (symbols::RT_SLEEP_MS, rt_sleep_ms as *const () as usize),
-        (
-            symbols::RT_SCOPE_BEGIN,
-            rt_scope_begin as *const () as usize,
-        ),
-        (
-            symbols::RT_SCOPE_SPAWN,
-            rt_scope_spawn as *const () as usize,
-        ),
-        (symbols::RT_TASK_JOIN, rt_task_join as *const () as usize),
-        (
-            symbols::RT_SCOPE_SIGNAL_ERR,
-            rt_scope_signal_err as *const () as usize,
-        ),
-        (
-            symbols::RT_SCOPE_CANCEL,
-            rt_scope_cancel as *const () as usize,
-        ),
-        (
-            symbols::RT_SCOPE_DRAIN,
-            rt_scope_drain as *const () as usize,
-        ),
-        (
-            symbols::RT_SCOPE_HOLD_NEXT,
-            rt_scope_hold_next as *const () as usize,
-        ),
-        (symbols::RT_SCOPE_END, rt_scope_end as *const () as usize),
-        (
-            symbols::RT_SCOPE_WITH_TIMEOUT,
-            rt_scope_with_timeout as *const () as usize,
-        ),
-        (
-            symbols::RT_SCOPED_MASK_SET,
-            rt_scoped_mask_set as *const () as usize,
-        ),
-        (
-            symbols::RT_KEY_CALLBACK_SET,
-            finch_rt::sched::rt_key_callback_set as *const () as usize,
-        ),
-        (
-            symbols::RT_HELD_CANCEL,
-            finch_rt::sched::rt_held_cancel as *const () as usize,
-        ),
-        (
-            symbols::RT_CANCEL_IS_REQUESTED,
-            rt_cancel_is_requested as *const () as usize,
-        ),
-        // FFI
-        (
-            symbols::RT_RUST_TIMER_AFTER,
-            rt_rust_timer_after as *const () as usize,
-        ),
-        (
-            symbols::RT_RUST_TIMER_CANCEL,
-            rt_rust_timer_cancel as *const () as usize,
-        ),
-        (
-            symbols::RT_RUST_SUBMIT,
-            rt_rust_submit as *const () as usize,
-        ),
-        (symbols::RT_FFI_CALL, rt_ffi_call as *const () as usize),
-        (
-            symbols::RT_FFI_CALL_ASYNC,
-            rt_ffi_call_async as *const () as usize,
-        ),
-        (
-            symbols::RT_FFI_CALL_JOINED,
-            rt_ffi_call_joined as *const () as usize,
-        ),
-        (
-            symbols::RT_FFI_CALL_BLOCKING,
-            rt_ffi_call_blocking as *const () as usize,
-        ),
-        (
-            symbols::RT_BUFFER_BORROW_PIN,
-            rt_buffer_borrow_pin as *const () as usize,
-        ),
-        (
-            symbols::RT_BUFFER_BORROW_UNPIN,
-            rt_buffer_borrow_unpin as *const () as usize,
-        ),
-        // Strings (14)
-        (
-            symbols::RT_STRING_FROM_UTF8,
-            rt_string_from_utf8 as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_BYTE_LEN,
-            rt_string_byte_len as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_BYTE_AT,
-            finch_rt::collections::string::rt_string_byte_at as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_BYTES_PTR,
-            rt_string_bytes_ptr as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_CONCAT,
-            rt_string_concat as *const () as usize,
-        ),
-        (symbols::RT_STRING_EQ, rt_string_eq as *const () as usize),
-        (symbols::RT_STRING_CMP, rt_string_cmp as *const () as usize),
-        (
-            symbols::RT_STRING_HASH,
-            rt_string_hash as *const () as usize,
-        ),
-        (
-            symbols::RT_HASH_WORD,
-            finch_rt::collections::rt_hash_word as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_CLUSTER_COUNT,
-            rt_string_cluster_count as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_PREFIX,
-            rt_string_prefix as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_SUFFIX,
-            rt_string_suffix as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_SLICE_UTF8,
-            rt_string_slice_utf8 as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_FROM_UTF8_ARRAY,
-            rt_string_from_utf8_array as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_FROM_UTF8_LOSSY_ARRAY,
-            rt_string_from_utf8_lossy_array as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_NORMALIZE,
-            rt_string_normalize as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_FROM_I64,
-            rt_string_from_i64 as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_FROM_BOOL,
-            rt_string_from_bool as *const () as usize,
-        ),
-        // Collections (17)
-        (symbols::RT_ARRAY_NEW, rt_array_new as *const () as usize),
-        (symbols::RT_ARRAY_LEN, rt_array_len as *const () as usize),
-        (
-            symbols::RT_ARRAY_SAME_BYTES,
-            finch_rt::collections::rt_array_same_bytes as *const () as usize,
-        ),
-        (symbols::RT_ARRAY_GET, rt_array_get as *const () as usize),
-        (symbols::RT_ARRAY_SET, rt_array_set as *const () as usize),
-        (symbols::RT_ARRAY_PUSH, rt_array_push as *const () as usize),
-        (
-            symbols::RT_ARRAY_APPEND_ALL,
-            rt_array_append_all as *const () as usize,
-        ),
-        (symbols::RT_ARRAY_POP, rt_array_pop as *const () as usize),
-        (
-            symbols::RT_ARRAY_INSERT,
-            rt_array_insert as *const () as usize,
-        ),
-        (
-            symbols::RT_ARRAY_REMOVE,
-            rt_array_remove as *const () as usize,
-        ),
-        (
-            symbols::RT_ARRAY_SLICE,
-            rt_array_slice as *const () as usize,
-        ),
-        (symbols::RT_DICT_NEW, rt_dict_new as *const () as usize),
-        (symbols::RT_DICT_LEN, rt_dict_len as *const () as usize),
-        (symbols::RT_DICT_GET, rt_dict_get as *const () as usize),
-        (
-            symbols::RT_DICT_INSERT,
-            rt_dict_insert as *const () as usize,
-        ),
-        (
-            symbols::RT_DICT_REMOVE,
-            rt_dict_remove as *const () as usize,
-        ),
-        (symbols::RT_SET_NEW, rt_set_new as *const () as usize),
-        (symbols::RT_SET_LEN, rt_set_len as *const () as usize),
-        (
-            symbols::RT_SET_CONTAINS,
-            rt_set_contains as *const () as usize,
-        ),
-        (symbols::RT_SET_INSERT, rt_set_insert as *const () as usize),
-        (symbols::RT_SET_REMOVE, rt_set_remove as *const () as usize),
-        (symbols::RT_DICT_MERGE, rt_dict_merge as *const () as usize),
-        (symbols::RT_SET_UNION, rt_set_union as *const () as usize),
-        (
-            symbols::RT_SET_INTERSECTION,
-            rt_set_intersection as *const () as usize,
-        ),
-        (
-            symbols::RT_SET_SUBTRACTING,
-            rt_set_subtracting as *const () as usize,
-        ),
-        (
-            symbols::RT_SET_SYMMETRIC_DIFFERENCE,
-            rt_set_symmetric_difference as *const () as usize,
-        ),
-        // Sync (22)
-        (symbols::RT_ATOMIC_NEW, rt_atomic_new as *const () as usize),
-        (
-            symbols::RT_ATOMIC_READ,
-            rt_atomic_read as *const () as usize,
-        ),
-        (
-            symbols::RT_ATOMIC_STORE,
-            rt_atomic_store as *const () as usize,
-        ),
-        (symbols::RT_ATOMIC_ADD, rt_atomic_add as *const () as usize),
-        (
-            symbols::RT_ATOMIC_FETCH_ADD,
-            rt_atomic_fetch_add as *const () as usize,
-        ),
-        (symbols::RT_MUTEX_INIT, rt_mutex_init as *const () as usize),
-        (
-            symbols::RT_MUTEX_ADDRESS,
-            finch_rt::sync::rt_mutex_address as *const () as usize,
-        ),
-        (symbols::RT_MUTEX_LOCK, rt_mutex_lock as *const () as usize),
-        (
-            symbols::RT_MUTEX_UNLOCK,
-            rt_mutex_unlock as *const () as usize,
-        ),
-        (
-            symbols::RT_MUTEX_LOCK_MULTI,
-            rt_mutex_lock_multi as *const () as usize,
-        ),
-        (
-            symbols::RT_MUTEX_UNLOCK_MULTI,
-            rt_mutex_unlock_multi as *const () as usize,
-        ),
-        (
-            symbols::RT_SEMAPHORE_NEW,
-            rt_semaphore_new as *const () as usize,
-        ),
-        (
-            symbols::RT_SEMAPHORE_ACQUIRE,
-            rt_semaphore_acquire as *const () as usize,
-        ),
-        (
-            symbols::RT_SEMAPHORE_ACQUIRE_WITHIN,
-            rt_semaphore_acquire_within as *const () as usize,
-        ),
-        (
-            symbols::RT_SEMAPHORE_TRY_ACQUIRE,
-            rt_semaphore_try_acquire as *const () as usize,
-        ),
-        (
-            symbols::RT_SEMAPHORE_RELEASE,
-            rt_semaphore_release as *const () as usize,
-        ),
-        (
-            symbols::RT_ACTOR_ENTER,
-            finch_rt::sync::rt_actor_enter as *const () as usize,
-        ),
-        (
-            symbols::RT_ACTOR_EXIT,
-            finch_rt::sync::rt_actor_exit as *const () as usize,
-        ),
-        (
-            symbols::RT_ACTOR_INLINE_ENTER,
-            finch_rt::sync::rt_actor_inline_enter as *const () as usize,
-        ),
-        (
-            symbols::RT_ACTOR_INLINE_EXIT,
-            finch_rt::sync::rt_actor_inline_exit as *const () as usize,
-        ),
-        (
-            symbols::RT_SERVICE_NEW,
-            rt_service_new as *const () as usize,
-        ),
-        (
-            symbols::RT_SERVICE_SERVE,
-            rt_service_serve as *const () as usize,
-        ),
-        (
-            symbols::RT_SERVICE_CALL,
-            rt_service_call as *const () as usize,
-        ),
-        (
-            symbols::RT_SERVICE_CLOSE,
-            rt_service_close as *const () as usize,
-        ),
-        (
-            symbols::RT_CHANNEL_NEW,
-            rt_channel_new as *const () as usize,
-        ),
-        (
-            symbols::RT_CHANNEL_SEND,
-            rt_channel_send as *const () as usize,
-        ),
-        (
-            symbols::RT_CHANNEL_RECV,
-            rt_channel_recv as *const () as usize,
-        ),
-        (
-            symbols::RT_CHANNEL_CLOSE,
-            rt_channel_close as *const () as usize,
-        ),
-        // Strings (additional)
-        (
-            symbols::RT_STRING_SCALAR_COUNT,
-            finch_rt::collections::string::rt_string_scalar_count as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_HAS_PREFIX,
-            finch_rt::collections::string::rt_string_has_prefix as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_HAS_SUFFIX,
-            finch_rt::collections::string::rt_string_has_suffix as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_CONTAINS,
-            finch_rt::collections::string::rt_string_contains as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_BYTE_OFFSET_OF,
-            finch_rt::collections::string::rt_string_byte_offset_of as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_TRIMMED,
-            finch_rt::collections::string::rt_string_trimmed as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_LOWERCASED,
-            finch_rt::collections::string::rt_string_lowercased as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_UPPERCASED,
-            finch_rt::collections::string::rt_string_uppercased as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_LINES,
-            finch_rt::collections::string::rt_string_lines as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_UTF8_TO_ARRAY,
-            finch_rt::collections::string::rt_string_utf8_to_array as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_SCALARS_TO_ARRAY,
-            finch_rt::collections::string::rt_string_scalars_to_array as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_REPLACING,
-            finch_rt::collections::string::rt_string_replacing as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_DROP_FIRST,
-            finch_rt::collections::string::rt_string_drop_first as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_DROP_LAST,
-            finch_rt::collections::string::rt_string_drop_last as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_REPEATING,
-            finch_rt::collections::string::rt_string_repeating as *const () as usize,
-        ),
-        (
-            symbols::RT_STRING_SPLIT,
-            finch_rt::collections::string::rt_string_split as *const () as usize,
-        ),
-        // Collections & Key Callbacks (additional)
-        (
-            symbols::RT_ARRAY_JOIN_STRINGS,
-            finch_rt::collections::string::rt_array_join_strings as *const () as usize,
-        ),
-        (
-            symbols::RT_ARRAY_DATA_PTR,
-            finch_rt::collections::array::rt_array_data_ptr as *const () as usize,
-        ),
-        (
-            symbols::RT_DICT_CONTAINS_KEY,
-            finch_rt::collections::dict::rt_dict_contains_key as *const () as usize,
-        ),
-        (
-            symbols::RT_DICT_KEYS_ARRAY,
-            finch_rt::collections::dict::rt_dict_keys_array as *const () as usize,
-        ),
-        (
-            symbols::RT_DICT_VALUES_ARRAY,
-            finch_rt::collections::dict::rt_dict_values_array as *const () as usize,
-        ),
-        (
-            symbols::RT_SET_TO_ARRAY,
-            finch_rt::collections::set::rt_set_to_array as *const () as usize,
-        ),
-        (
-            symbols::RT_SET_IS_SUBSET,
-            finch_rt::collections::set::rt_set_is_subset as *const () as usize,
-        ),
-        (
-            symbols::RT_SET_IS_DISJOINT,
-            finch_rt::collections::set::rt_set_is_disjoint as *const () as usize,
-        ),
-        (
-            symbols::RT_KEY_HASH_STRING,
-            finch_rt::collections::keys::rt_key_hash_string as *const () as usize,
-        ),
-        (
-            symbols::RT_KEY_EQ_STRING,
-            finch_rt::collections::keys::rt_key_eq_string as *const () as usize,
-        ),
-        (
-            symbols::RT_KEY_HASH_U8,
-            finch_rt::collections::keys::rt_key_hash_u8 as *const () as usize,
-        ),
-        (
-            symbols::RT_KEY_EQ_U8,
-            finch_rt::collections::keys::rt_key_eq_u8 as *const () as usize,
-        ),
-        (
-            symbols::RT_KEY_HASH_U32,
-            finch_rt::collections::keys::rt_key_hash_u32 as *const () as usize,
-        ),
-        (
-            symbols::RT_KEY_EQ_U32,
-            finch_rt::collections::keys::rt_key_eq_u32 as *const () as usize,
-        ),
-        (
-            symbols::RT_KEY_HASH_I64,
-            finch_rt::collections::keys::rt_key_hash_i64 as *const () as usize,
-        ),
-        (
-            symbols::RT_KEY_EQ_I64,
-            finch_rt::collections::keys::rt_key_eq_i64 as *const () as usize,
-        ),
-        // Tasks and services (additional)
-        (
-            symbols::RT_SERVICE_SERVE_CLOSURE,
-            finch_rt::sync::rt_service_serve_closure as *const () as usize,
-        ),
-        (
-            symbols::RT_SERVICE_CALL_CLOSURE,
-            finch_rt::sync::rt_service_call_closure as *const () as usize,
-        ),
-        (
-            symbols::RT_ALLOC_RAW,
-            finch_rt::scope::scope::rt_alloc_raw as *const () as usize,
-        ),
-        (
-            symbols::RT_FREE_RAW,
-            finch_rt::scope::scope::rt_free_raw as *const () as usize,
-        ),
-        (
-            symbols::RT_SCOPE_SPAWN_CLOSURE_VOID,
-            finch_rt::scope::scope::rt_scope_spawn_closure_void as *const () as usize,
-        ),
-        (
-            symbols::RT_PAR_SPAWN_RAW,
-            finch_rt::scope::scope::rt_par_spawn_raw as *const () as usize,
-        ),
-        (
-            symbols::RT_PAR_SPAWN_OWNED,
-            finch_rt::scope::owned_par::rt_par_spawn_owned as *const () as usize,
-        ),
-        (
-            symbols::RT_PAR_INLINE_OWNED,
-            finch_rt::scope::owned_par::rt_par_inline_owned as *const () as usize,
-        ),
-        (
-            symbols::RT_SCOPE_CLAIM_NEXT,
-            rt_scope_claim_next as *const () as usize,
-        ),
-        (symbols::RT_PAR_CLAIM, rt_par_claim as *const () as usize),
-        (
-            symbols::RT_CLAIM_FINISH,
-            rt_claim_finish as *const () as usize,
-        ),
-        (
-            symbols::RT_SCOPE_SIGNAL_OWNED_ERR,
-            finch_rt::scope::owned_par::rt_scope_signal_owned_err as *const () as usize,
-        ),
-        (
-            symbols::RT_PAR_JOIN_OWNED,
-            finch_rt::scope::owned_par::rt_par_join_owned as *const () as usize,
-        ),
-        (
-            symbols::RT_PAR_JOIN_RAW,
-            finch_rt::scope::scope::rt_par_join_raw as *const () as usize,
-        ),
-        (
-            symbols::RT_TIMEOUT_CALL_THREE_EXIT,
-            finch_rt::scope::rt_timeout_call_three_exit as *const () as usize,
-        ),
-        // ARC-managed Files and Sockets (`rt_finch_*`)
-        (
-            symbols::RT_FINCH_LISTENER_BIND,
-            finch_rt::io::rt_finch_listener_bind as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_LISTENER_ACCEPT,
-            finch_rt::io::rt_finch_listener_accept as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_BIND,
-            finch_rt::io::rt_finch_udp_bind as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_CONNECT,
-            finch_rt::io::rt_finch_udp_connect as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_LOCAL,
-            finch_rt::io::rt_finch_udp_local as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_PEER,
-            finch_rt::io::rt_finch_udp_peer as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_RECEIVE_MANY,
-            finch_rt::io::rt_finch_udp_receive_many as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_SET_BUFFER,
-            finch_rt::io::rt_finch_udp_set_buffer as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_BUFFER,
-            finch_rt::io::rt_finch_udp_buffer as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_DROPPED,
-            finch_rt::io::rt_finch_udp_dropped as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_CONNECT,
-            finch_rt::io::rt_finch_socket_connect as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_PEER_ENDPOINT,
-            finch_rt::io::rt_finch_socket_peer_endpoint as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_FINISH,
-            finch_rt::io::rt_finch_socket_finish as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_READ_BYTE,
-            finch_rt::io::rt_finch_socket_read_byte as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_READ_LINE,
-            finch_rt::io::rt_finch_socket_read_line as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_OPEN,
-            finch_rt::io::rt_finch_file_open as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_OPEN_READ_ONLY,
-            finch_rt::io::rt_finch_file_open_read_only as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_READ_LINE,
-            finch_rt::io::rt_finch_file_read_line as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_READ_ALL,
-            finch_rt::io::rt_finch_file_read_all as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_READER,
-            finch_rt::io::rt_finch_file_reader as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_READER_AT,
-            finch_rt::io::rt_finch_file_reader_at as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_SIZE,
-            finch_rt::io::rt_finch_file_size as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_FROM_INPUT,
-            finch_rt::io::rt_finch_file_from_input as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_METADATA,
-            finch_rt::io::rt_finch_file_metadata as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_READER_READ_LINE,
-            finch_rt::io::rt_finch_reader_read_line as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_CONNECT_HOST,
-            finch_rt::io::rt_finch_socket_connect_host as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_READ,
-            finch_rt::io::rt_finch_socket_read as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_RECEIVE,
-            finch_rt::io::rt_finch_udp_receive as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_READER_READ_BYTES,
-            finch_rt::io::rt_finch_reader_read_bytes as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_SEND_TO,
-            finch_rt::io::rt_finch_udp_send_to as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_SEND,
-            finch_rt::io::rt_finch_udp_send as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_WRITE_ALL,
-            finch_rt::io::rt_finch_socket_write_all as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_WRITE_BYTES,
-            finch_rt::io::rt_finch_socket_write_bytes as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_WRITE_ALL,
-            finch_rt::io::rt_finch_file_write_all as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_WRITE_BYTES,
-            finch_rt::io::rt_finch_file_write_bytes as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_LISTENER_LOCAL_PORT,
-            finch_rt::io::rt_finch_listener_local_port as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_LISTENER_LOCAL_ENDPOINT,
-            finch_rt::io::rt_finch_listener_local_endpoint as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_LISTENER_CLOSE,
-            finch_rt::io::rt_finch_listener_close as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_UDP_CLOSE,
-            finch_rt::io::rt_finch_udp_close as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_IS_QUIET,
-            finch_rt::io::rt_finch_socket_is_quiet as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_UNCONFIRMED,
-            finch_rt::io::rt_finch_socket_unconfirmed as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_CLOSE,
-            finch_rt::io::rt_finch_socket_close as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_SOCKET_RESET,
-            finch_rt::io::rt_finch_socket_reset as *const () as usize,
-        ),
-        (
-            symbols::RT_FINCH_FILE_CLOSE,
-            finch_rt::io::rt_finch_file_close as *const () as usize,
-        ),
-        // Codecs (JSON)
-        (
-            symbols::RT_CODEC_JSON_QUOTE,
-            finch_rt::codec::rt_codec_json_quote as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_FINISH,
-            finch_rt::codec::rt_codec_enc_finish as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_NEW,
-            finch_rt::codec::rt_codec_enc_new as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_FIELD_END,
-            finch_rt::codec::rt_codec_enc_field_end as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_LIST_ELEM,
-            finch_rt::codec::rt_codec_enc_list_elem as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_FREE,
-            finch_rt::codec::rt_codec_enc_free as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_FREE,
-            finch_rt::codec::rt_codec_dec_free as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_IS_NULL,
-            finch_rt::codec::rt_codec_dec_is_null as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_PLACE,
-            finch_rt::codec::rt_codec_dec_place as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_PATH,
-            finch_rt::codec::rt_codec_dec_path as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_UNKNOWN_PATH,
-            finch_rt::codec::rt_codec_dec_unknown_path as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_JSON_DUPLICATE_PATH,
-            finch_rt::codec::rt_codec_json_duplicate_path as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_REC_FIELD_DECODER,
-            finch_rt::codec::rt_codec_rec_field_decoder as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_REC_KEYS,
-            finch_rt::codec::rt_codec_rec_keys as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_LIST_ELEM,
-            finch_rt::codec::rt_codec_dec_list_elem as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_MAP_KEY,
-            finch_rt::codec::rt_codec_dec_map_key as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_MAP_VAL,
-            finch_rt::codec::rt_codec_dec_map_val as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_BEGIN_RECORD,
-            finch_rt::codec::rt_codec_enc_begin_record as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_FIELD_KEY,
-            finch_rt::codec::rt_codec_enc_field_key as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_STRING,
-            finch_rt::codec::rt_codec_enc_string as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_END_RECORD,
-            finch_rt::codec::rt_codec_enc_end_record as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_BEGIN_LIST,
-            finch_rt::codec::rt_codec_enc_begin_list as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_END_LIST,
-            finch_rt::codec::rt_codec_enc_end_list as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_NULL,
-            finch_rt::codec::rt_codec_enc_null as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_CHECK_UNKNOWN,
-            finch_rt::codec::rt_codec_dec_check_unknown as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_INTEGER,
-            finch_rt::codec::rt_codec_enc_integer as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_UNSIGNED,
-            finch_rt::codec::rt_codec_enc_unsigned as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_FLOAT,
-            finch_rt::codec::rt_codec_enc_float as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_ENC_BOOLEAN,
-            finch_rt::codec::rt_codec_enc_boolean as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_PARSE_JSON,
-            finch_rt::codec::rt_codec_parse_json as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_INTEGER,
-            finch_rt::codec::rt_codec_dec_integer as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_UNSIGNED,
-            finch_rt::codec::rt_codec_dec_unsigned as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_FLOAT,
-            finch_rt::codec::rt_codec_dec_float as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_STRING,
-            finch_rt::codec::rt_codec_dec_string as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_BOOLEAN,
-            finch_rt::codec::rt_codec_dec_boolean as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_LIST_LEN,
-            finch_rt::codec::rt_codec_dec_list_len as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_MAP_LEN,
-            finch_rt::codec::rt_codec_dec_map_len as *const () as usize,
-        ),
-        (
-            symbols::RT_CODEC_DEC_RECORD,
-            finch_rt::codec::rt_codec_dec_record as *const () as usize,
-        ),
-        // Parallel engine (42)
-        (
-            symbols::RT_POOL_NEW,
-            finch_rt::scope::pool::rt_pool_new as *const () as usize,
-        ),
-        (
-            symbols::RT_POOL_LIMIT,
-            finch_rt::scope::pool::rt_pool_limit as *const () as usize,
-        ),
-        (
-            symbols::RT_POOL_CURRENT,
-            finch_rt::scope::pool::rt_pool_current as *const () as usize,
-        ),
-        (
-            symbols::RT_POOL_PUSH_AMBIENT,
-            finch_rt::scope::pool::rt_pool_push_ambient as *const () as usize,
-        ),
-        (
-            symbols::RT_POOL_POP_AMBIENT,
-            finch_rt::scope::pool::rt_pool_pop_ambient as *const () as usize,
-        ),
-        (
-            symbols::RT_POOL_ADMIT_SIBLING,
-            finch_rt::scope::pool::rt_pool_admit_sibling as *const () as usize,
-        ),
-        (
-            symbols::RT_POOL_TRY_ACQUIRE_SIBLING,
-            finch_rt::scope::pool::rt_pool_try_acquire_sibling as *const () as usize,
-        ),
-        (
-            symbols::RT_POOL_SIBLING_ENTER,
-            finch_rt::scope::pool::rt_pool_sibling_enter as *const () as usize,
-        ),
-        (
-            symbols::RT_POOL_RELEASE_SIBLING,
-            finch_rt::scope::pool::rt_pool_release_sibling as *const () as usize,
-        ),
-        (
-            symbols::RT_POOL_ABANDON_SIBLING,
-            finch_rt::scope::pool::rt_pool_abandon_sibling as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_OPEN_CURSOR,
-            finch_rt::stream::rt_stream_open_cursor as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_CURSOR_NEXT,
-            finch_rt::stream::rt_stream_cursor_next as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_CURSOR_CLOSE,
-            finch_rt::stream::rt_stream_cursor_close as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_EMPTY,
-            finch_rt::stream::lazy::rt_stream_empty as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_FROM_ARRAY,
-            finch_rt::stream::lazy::rt_stream_from_array as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_FROM_SET,
-            finch_rt::stream::lazy::rt_stream_from_set as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_FROM_RANGE,
-            finch_rt::stream::lazy::rt_stream_from_range as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_FROM_PULL,
-            finch_rt::stream::pull_source::rt_stream_from_pull as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_MAP,
-            finch_rt::stream::lazy::rt_stream_map as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_FILTER,
-            finch_rt::stream::lazy::rt_stream_filter as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_CHAIN,
-            finch_rt::stream::lazy::rt_stream_chain as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_ZIP,
-            finch_rt::stream::lazy::rt_stream_zip as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_BATCHED,
-            finch_rt::stream::lazy::rt_stream_batched as *const () as usize,
-        ),
-        (
-            symbols::RT_LISTENER_CONNECTIONS_STREAM,
-            finch_rt::stream::lazy::rt_listener_connections_stream as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_BUFFER,
-            finch_rt::stream::par_stage::rt_stream_buffer as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_LATEST,
-            finch_rt::stream::par_stage::rt_stream_latest as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_MERGE_TWO,
-            finch_rt::stream::merge_buf::rt_stream_merge_two as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_MERGE_ARRAY,
-            finch_rt::stream::merge_buf::rt_stream_merge_array as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_PAR_MAP,
-            finch_rt::stream::par_stage::rt_stream_par_map as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_TO_ARRAY,
-            finch_rt::stream::rt_stream_to_array as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_PAR_EACH,
-            finch_rt::stream::par_stage::rt_stream_par_each as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_PAR_REDUCE,
-            finch_rt::stream::par_stage::rt_stream_par_reduce as *const () as usize,
-        ),
-        (
-            symbols::RT_STREAM_WORKLIST,
-            finch_rt::stream::worklist::rt_stream_worklist as *const () as usize,
-        ),
-        (
-            symbols::RT_FEEDER_PUSH,
-            finch_rt::stream::worklist::rt_feeder_push as *const () as usize,
-        ),
-        (
-            symbols::RT_FEEDER_PUSH_ALL,
-            finch_rt::stream::worklist::rt_feeder_push_all as *const () as usize,
-        ),
-        (
-            symbols::RT_FEEDER_CLOSE,
-            finch_rt::stream::worklist::rt_feeder_close as *const () as usize,
-        ),
-        (
-            symbols::RT_ARRAY_PAR_MAP,
-            finch_rt::collections::array_par::rt_array_par_map as *const () as usize,
-        ),
-        (
-            symbols::RT_ARRAY_PAR_EACH,
-            finch_rt::collections::array_par::rt_array_par_each as *const () as usize,
-        ),
-        (
-            symbols::RT_ARRAY_PAR_REDUCE,
-            finch_rt::collections::array_par::rt_array_par_reduce as *const () as usize,
-        ),
-        (
-            symbols::RT_TASKS_PAR_RACE,
-            finch_rt::scope::race::rt_tasks_par_race as *const () as usize,
-        ),
-        (
-            symbols::RT_CANCELLATION_NEW,
-            finch_rt::scope::cancellation::rt_cancellation_new as *const () as usize,
-        ),
-        (
-            symbols::RT_CANCELLATION_CANCEL,
-            finch_rt::scope::cancellation::rt_cancellation_cancel as *const () as usize,
-        ),
-        (
-            symbols::RT_CANCELLATION_IS_CANCELLED,
-            finch_rt::scope::cancellation::rt_cancellation_is_cancelled as *const () as usize,
-        ),
-        (
-            symbols::RT_TASKS_WITH_CANCELLATION_RUN,
-            finch_rt::scope::cancellation::rt_tasks_with_cancellation_run as *const () as usize,
-        ),
-    ];
 
-    assert_eq!(exported.len(), symbols::ALL_RUNTIME_SYMBOLS.len());
-    let exported_map: HashMap<&str, usize> = exported.into_iter().collect();
-    assert_eq!(exported_map.len(), symbols::ALL_RUNTIME_SYMBOLS.len());
+    check!(0;
+        rt_stack_remaining,
+        rt_stack_stops,
+        rt_poll_word,
+        finch_rt::sched::rt_held_cancel,
+        finch_rt::sync::rt_actor_inline_enter,
+        finch_rt::sync::rt_actor_inline_exit,
+        finch_rt::scope::cancellation::rt_cancellation_new,
+    );
+    check!(1;
+        finch_rt::core_io::rt_test_case_index,
+        finch_rt::test_log::rt_test_case_progress,
+        finch_rt::test_case::rt_test_case_end,
+        finch_rt::sync::mutex::rt_mutex_destroy,
+        rt_print_i64,
+        rt_print_u64,
+        rt_print_f64,
+        rt_print_str,
+        rt_print_bool,
+        rt_alloc_obj,
+        rt_rc_inc,
+        rt_rc_dec,
+        rt_rc_dec_acyclic,
+        rt_rc_dec_cyclic,
+        rt_rc_is_unique,
+        rt_make_shared,
+        rt_make_shared_leaves,
+        rt_flush_suspects,
+        rt_weak_load,
+        rt_weak_clear,
+        rt_weak_destroy,
+        rt_outcome_new,
+        rt_outcome_free,
+        rt_poll_check,
+        rt_yield_now,
+        rt_scope_begin,
+        rt_scope_cancel,
+        rt_scope_hold_next,
+        rt_scope_end,
+        finch_rt::sched::rt_key_callback_set,
+        rt_cancel_is_requested,
+        rt_rust_timer_cancel,
+        rt_buffer_borrow_pin,
+        rt_buffer_borrow_unpin,
+        rt_string_byte_len,
+        rt_string_bytes_ptr,
+        finch_rt::collections::rt_hash_word,
+        rt_string_cluster_count,
+        rt_string_from_utf8_lossy_array,
+        rt_string_from_i64,
+        rt_string_from_bool,
+        rt_array_len,
+        rt_dict_len,
+        rt_set_len,
+        rt_atomic_new,
+        rt_atomic_read,
+        rt_mutex_init,
+        finch_rt::sync::rt_mutex_address,
+        rt_mutex_unlock,
+        rt_semaphore_new,
+        rt_semaphore_acquire,
+        rt_semaphore_try_acquire,
+        rt_semaphore_release,
+        finch_rt::sync::rt_actor_exit,
+        rt_service_new,
+        finch_rt::collections::string::rt_string_scalar_count,
+        finch_rt::collections::string::rt_string_trimmed,
+        finch_rt::collections::string::rt_string_lowercased,
+        finch_rt::collections::string::rt_string_uppercased,
+        finch_rt::collections::string::rt_string_lines,
+        finch_rt::collections::string::rt_string_utf8_to_array,
+        finch_rt::collections::string::rt_string_scalars_to_array,
+        finch_rt::collections::array::rt_array_data_ptr,
+        finch_rt::collections::dict::rt_dict_keys_array,
+        finch_rt::collections::dict::rt_dict_values_array,
+        finch_rt::collections::set::rt_set_to_array,
+        finch_rt::scope::scope::rt_alloc_raw,
+        finch_rt::scope::rt_scope_claim_next,
+        finch_rt::scope::rt_par_claim,
+        finch_rt::io::rt_finch_listener_local_port,
+        finch_rt::io::rt_finch_listener_close,
+        finch_rt::io::rt_finch_udp_close,
+        finch_rt::io::rt_finch_socket_is_quiet,
+        finch_rt::io::rt_finch_socket_unconfirmed,
+        finch_rt::io::rt_finch_socket_close,
+        finch_rt::io::rt_finch_socket_reset,
+        finch_rt::io::rt_finch_file_close,
+        finch_rt::codec::rt_codec_json_quote,
+        finch_rt::codec::rt_codec_enc_finish,
+        finch_rt::codec::rt_codec_enc_field_end,
+        finch_rt::codec::rt_codec_enc_list_elem,
+        finch_rt::codec::rt_codec_enc_free,
+        finch_rt::codec::rt_codec_dec_free,
+        finch_rt::codec::rt_codec_dec_is_null,
+        finch_rt::codec::rt_codec_dec_unknown_path,
+        finch_rt::codec::rt_codec_json_duplicate_path,
+        finch_rt::codec::rt_codec_rec_keys,
+        finch_rt::scope::pool::rt_pool_new,
+        finch_rt::scope::pool::rt_pool_limit,
+        finch_rt::scope::pool::rt_pool_push_ambient,
+        finch_rt::scope::pool::rt_pool_pop_ambient,
+        finch_rt::scope::pool::rt_pool_sibling_enter,
+        finch_rt::scope::pool::rt_pool_release_sibling,
+        finch_rt::scope::pool::rt_pool_abandon_sibling,
+        finch_rt::stream::rt_stream_cursor_close,
+        finch_rt::stream::worklist::rt_feeder_close,
+        finch_rt::scope::cancellation::rt_cancellation_cancel,
+        finch_rt::scope::cancellation::rt_cancellation_is_cancelled,
+    );
+    check!(2;
+        finch_rt::test_case::rt_test_case_begin,
+        finch_rt::scope::cancellation::rt_signal_register,
+        finch_rt::test_case::rt_test_afterwards_closure,
+        finch_rt::arc::constant::rt_constant_keep,
+        finch_rt::sync::atomic::rt_module_atomic,
+        finch_rt::sync::service::rt_module_service,
+        finch_rt::collections::string::rt_string_cluster_at,
+        rt_weak_store,
+        rt_sleep_ms,
+        rt_scope_drain,
+        rt_scoped_mask_set,
+        rt_rust_submit,
+        rt_ffi_call,
+        rt_ffi_call_async,
+        rt_ffi_call_joined,
+        finch_rt::collections::string::rt_string_byte_at,
+        rt_string_concat,
+        rt_string_eq,
+        rt_string_cmp,
+        rt_string_prefix,
+        rt_string_suffix,
+        rt_string_from_utf8_array,
+        rt_string_normalize,
+        rt_array_new,
+        finch_rt::collections::rt_array_same_bytes,
+        rt_array_append_all,
+        rt_array_remove,
+        rt_dict_new,
+        rt_dict_remove,
+        rt_set_new,
+        rt_set_contains,
+        rt_set_remove,
+        rt_dict_merge,
+        rt_set_union,
+        rt_set_intersection,
+        rt_set_subtracting,
+        rt_set_symmetric_difference,
+        rt_atomic_store,
+        rt_atomic_add,
+        rt_atomic_fetch_add,
+        rt_mutex_unlock_multi,
+        rt_semaphore_acquire_within,
+        rt_channel_recv,
+        finch_rt::collections::string::rt_string_has_prefix,
+        finch_rt::collections::string::rt_string_has_suffix,
+        finch_rt::collections::string::rt_string_contains,
+        finch_rt::collections::string::rt_string_drop_first,
+        finch_rt::collections::string::rt_string_drop_last,
+        finch_rt::collections::string::rt_string_repeating,
+        finch_rt::collections::string::rt_string_split,
+        finch_rt::collections::string::rt_array_join_strings,
+        finch_rt::collections::dict::rt_dict_contains_key,
+        finch_rt::collections::set::rt_set_is_subset,
+        finch_rt::collections::set::rt_set_is_disjoint,
+        finch_rt::collections::keys::rt_key_eq_string,
+        finch_rt::collections::keys::rt_key_eq_u8,
+        finch_rt::collections::keys::rt_key_eq_u32,
+        finch_rt::collections::keys::rt_key_eq_i64,
+        finch_rt::scope::scope::rt_free_raw,
+        finch_rt::scope::rt_claim_finish,
+        finch_rt::scope::owned_par::rt_par_join_owned,
+        finch_rt::codec::rt_codec_enc_new,
+        finch_rt::codec::rt_codec_dec_place,
+        finch_rt::codec::rt_codec_dec_path,
+        finch_rt::codec::rt_codec_rec_field_decoder,
+        finch_rt::codec::rt_codec_dec_list_elem,
+        finch_rt::codec::rt_codec_dec_map_key,
+        finch_rt::codec::rt_codec_dec_map_val,
+        finch_rt::codec::rt_codec_enc_end_record,
+        finch_rt::codec::rt_codec_enc_begin_list,
+        finch_rt::codec::rt_codec_enc_end_list,
+        finch_rt::codec::rt_codec_enc_null,
+        finch_rt::codec::rt_codec_dec_check_unknown,
+        finch_rt::scope::pool::rt_pool_admit_sibling,
+        finch_rt::stream::rt_stream_open_cursor,
+        finch_rt::stream::lazy::rt_stream_from_array,
+        finch_rt::stream::par_stage::rt_stream_latest,
+        finch_rt::stream::merge_buf::rt_stream_merge_array,
+        finch_rt::stream::worklist::rt_feeder_push,
+        finch_rt::stream::worklist::rt_feeder_push_all,
+    );
+    check!(3;
+        finch_rt::scope::context::rt_task_bind,
+        rt_scope_signal_err,
+        rt_rust_timer_after,
+        rt_string_from_utf8,
+        rt_string_hash,
+        rt_array_get,
+        rt_array_set,
+        rt_array_push,
+        rt_array_slice,
+        rt_dict_get,
+        rt_set_insert,
+        rt_mutex_lock,
+        finch_rt::sync::rt_actor_enter,
+        rt_channel_send,
+        finch_rt::collections::string::rt_string_byte_offset_of,
+        finch_rt::collections::string::rt_string_replacing,
+        finch_rt::collections::keys::rt_key_hash_string,
+        finch_rt::collections::keys::rt_key_hash_u8,
+        finch_rt::collections::keys::rt_key_hash_u32,
+        finch_rt::collections::keys::rt_key_hash_i64,
+        finch_rt::scope::scope::rt_scope_spawn_closure_void,
+        finch_rt::scope::owned_par::rt_scope_signal_owned_err,
+        finch_rt::io::rt_finch_listener_bind,
+        finch_rt::io::rt_finch_listener_accept,
+        finch_rt::io::rt_finch_udp_bind,
+        finch_rt::io::rt_finch_udp_connect,
+        finch_rt::io::rt_finch_udp_local,
+        finch_rt::io::rt_finch_udp_peer,
+        finch_rt::io::rt_finch_udp_dropped,
+        finch_rt::io::rt_finch_socket_connect,
+        finch_rt::io::rt_finch_socket_peer_endpoint,
+        finch_rt::io::rt_finch_socket_finish,
+        finch_rt::io::rt_finch_socket_read_byte,
+        finch_rt::io::rt_finch_socket_read_line,
+        finch_rt::io::rt_finch_file_open,
+        finch_rt::io::rt_finch_file_open_read_only,
+        finch_rt::io::rt_finch_file_read_line,
+        finch_rt::io::rt_finch_file_read_all,
+        finch_rt::io::rt_finch_file_reader,
+        finch_rt::io::rt_finch_file_size,
+        finch_rt::io::rt_finch_file_from_input,
+        finch_rt::io::rt_finch_file_metadata,
+        finch_rt::io::rt_finch_reader_read_line,
+        finch_rt::io::rt_finch_listener_local_endpoint,
+        finch_rt::codec::rt_codec_enc_begin_record,
+        finch_rt::codec::rt_codec_enc_field_key,
+        finch_rt::codec::rt_codec_enc_string,
+        finch_rt::codec::rt_codec_enc_integer,
+        finch_rt::codec::rt_codec_enc_unsigned,
+        finch_rt::codec::rt_codec_enc_float,
+        finch_rt::codec::rt_codec_enc_boolean,
+        finch_rt::codec::rt_codec_dec_integer,
+        finch_rt::codec::rt_codec_dec_unsigned,
+        finch_rt::codec::rt_codec_dec_float,
+        finch_rt::codec::rt_codec_dec_string,
+        finch_rt::codec::rt_codec_dec_boolean,
+        finch_rt::codec::rt_codec_dec_list_len,
+        finch_rt::codec::rt_codec_dec_map_len,
+        finch_rt::stream::rt_stream_cursor_next,
+        finch_rt::stream::lazy::rt_stream_from_set,
+        finch_rt::stream::lazy::rt_stream_chain,
+        finch_rt::stream::lazy::rt_listener_connections_stream,
+        finch_rt::stream::par_stage::rt_stream_buffer,
+        finch_rt::stream::merge_buf::rt_stream_merge_two,
+        finch_rt::scope::cancellation::rt_tasks_with_cancellation_run,
+    );
+    check!(4;
+        finch_rt::scope::context::rt_task_read,
+        rt_stack_call,
+        finch_rt::test_case::rt_test_note,
+        finch_rt::test_case::rt_test_require,
+        rt_string_slice_utf8,
+        rt_array_insert,
+        rt_dict_insert,
+        rt_mutex_lock_multi,
+        finch_rt::scope::owned_par::rt_par_inline_owned,
+        finch_rt::io::rt_finch_udp_receive_many,
+        finch_rt::io::rt_finch_udp_buffer,
+        finch_rt::io::rt_finch_file_reader_at,
+        finch_rt::io::rt_finch_socket_read,
+        finch_rt::io::rt_finch_udp_receive,
+        finch_rt::io::rt_finch_reader_read_bytes,
+        finch_rt::io::rt_finch_udp_send,
+        finch_rt::io::rt_finch_socket_write_all,
+        finch_rt::io::rt_finch_socket_write_bytes,
+        finch_rt::io::rt_finch_file_write_all,
+        finch_rt::io::rt_finch_file_write_bytes,
+        finch_rt::codec::rt_codec_parse_json,
+        finch_rt::codec::rt_codec_dec_record,
+        finch_rt::stream::lazy::rt_stream_filter,
+        finch_rt::stream::rt_stream_to_array,
+    );
+    check!(5;
+        rt_assert_fail,
+        rt_precondition_fail,
+        rt_runtime_main,
+        finch_rt::scope::rt_timeout_call_three_exit,
+        finch_rt::io::rt_finch_udp_set_buffer,
+        finch_rt::io::rt_finch_socket_connect_host,
+        finch_rt::io::rt_finch_udp_send_to,
+        finch_rt::stream::lazy::rt_stream_from_range,
+        finch_rt::stream::lazy::rt_stream_map,
+        finch_rt::stream::lazy::rt_stream_batched,
+        finch_rt::stream::par_stage::rt_stream_par_each,
+        finch_rt::collections::array_par::rt_array_par_each,
+    );
+    check!(6;
+        finch_rt::sync::rt_service_call_closure,
+        finch_rt::scope::owned_par::rt_par_spawn_owned,
+        finch_rt::stream::lazy::rt_stream_zip,
+        finch_rt::scope::race::rt_tasks_par_race,
+    );
+    check!(8;
+        finch_rt::stream::pull_source::rt_stream_from_pull,
+        finch_rt::stream::par_stage::rt_stream_par_map,
+    );
+    check!(9;
+        finch_rt::collections::array_par::rt_array_par_map,
+    );
+    check!(10;
+        finch_rt::sync::rt_service_serve_closure,
+        finch_rt::stream::worklist::rt_stream_worklist,
+    );
+    check!(11;
+        finch_rt::stream::par_stage::rt_stream_par_reduce,
+        finch_rt::collections::array_par::rt_array_par_reduce,
+    );
 
+    assert!(
+        differing.is_empty(),
+        "rows that differ from their functions:\n{}",
+        differing.join("\n")
+    );
+    assert_eq!(checked.len(), symbols::ALL_RUNTIME_SYMBOLS.len());
     for sym in symbols::ALL_RUNTIME_SYMBOLS {
-        let addr = *exported_map
-            .get(sym.name)
-            .unwrap_or_else(|| panic!("missing exported runtime symbol `{}`", sym.name));
-        assert_ne!(addr, 0, "symbol `{}` resolved to null", sym.name);
+        assert!(
+            checked.contains(sym.name),
+            "missing exported runtime symbol `{}`",
+            sym.name
+        );
 
         // Also confirm dynamic lookup via `dlsym` succeeds when exported in this image.
         let cname = CString::new(sym.name).expect("valid C symbol name");

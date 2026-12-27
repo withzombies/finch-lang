@@ -270,8 +270,8 @@ pub(crate) unsafe fn channel_ref<'a>(channel: *const RtChannel) -> Option<&'a Ch
     unsafe { handle_ref::<Channel<RawPayload>>(channel, &CHANNEL_DESC) }
 }
 
-/// Allocates a new internal `Channel` with `capacity` slots (`0` = rendezvous)
-/// (`finch_abi::symbols::RT_CHANNEL_NEW`).
+/// Allocates a new internal `Channel` with `capacity` slots (`0` = rendezvous).
+/// Compiled code does not call it.
 // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_channel_new(capacity: usize) -> *mut RtChannel {
@@ -347,8 +347,8 @@ pub unsafe extern "C" fn rt_channel_recv(channel: *mut RtChannel, out_word: *mut
     }
 }
 
-/// Closes `channel`, waking all waiting senders and receivers
-/// (`finch_abi::symbols::RT_CHANNEL_CLOSE`).
+/// Closes `channel`, waking all waiting senders and receivers. Compiled code
+/// does not call it.
 ///
 /// # Safety
 /// `channel` must be null or a valid live pointer returned by `rt_channel_new`.

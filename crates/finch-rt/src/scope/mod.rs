@@ -19,6 +19,7 @@ pub mod timeout;
 pub use cancellation::{
     BodyOutcome, Cancellation, CancellationError, WithCancellationOutcome, with_cancellation,
 };
+pub use claim::{rt_claim_finish, rt_par_claim, rt_scope_claim_next};
 pub use scope::{
     ChildContext, ChildHandle, ChildOutcome, JoinOutcome, Payload, RtChild, RtChildEntryFn,
     RtScope, Scope, ScopeExitOutcome, SecondaryErrorInfo, rt_scope_begin, rt_scope_cancel,

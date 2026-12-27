@@ -837,3 +837,64 @@ fn write_checked(
     fb.switch_to_block(write);
     call.finish_from(fl, fb, result)
 }
+
+#[cfg(test)]
+mod tests {
+    use finch_abi::ALL_RUNTIME_SYMBOLS;
+    use finch_abi::builtins::Scalar;
+
+    use super::*;
+
+    /// Functions that return an `I32` and end in a pointer for another
+    /// reason: the code of a foreign call or of a submission, and an order.
+    const OTHER_CODES: [&str; 5] = [
+        RT_FFI_CALL,
+        RT_FFI_CALL_ASYNC,
+        RT_FFI_CALL_JOINED,
+        RT_RUST_SUBMIT,
+        RT_STRING_CMP,
+    ];
+
+    /// A checked call passes its words, then where the result goes if it has
+    /// one, then where the message goes, and reads an `I32`. The plan and the
+    /// row of the function state that apart, so compare them for every row.
+    #[test]
+    fn a_checked_plan_agrees_with_the_pointers_of_its_row() {
+        let mut checked = 0;
+        for row in ALL_RUNTIME_SYMBOLS {
+            let Some((params, results)) = row.signature else {
+                continue;
+            };
+            let ends_in = |pointers: usize| {
+                params.len() > pointers
+                    && params
+                        .iter()
+                        .rev()
+                        .take(pointers)
+                        .all(|kind| *kind == Scalar::Pointer)
+            };
+            let name = row.name;
+            // No checked plan depends on the number of words.
+            match plan(name, 0) {
+                Some((args, Reply::Checked(..))) => {
+                    let pointers = match args {
+                        [Arg::Words, Arg::Message] => 1,
+                        [Arg::Words, Arg::Out, Arg::Message] => 2,
+                        _ => panic!("{name} has a checked plan of another form"),
+                    };
+                    assert_eq!(results, [Scalar::I32], "{name}");
+                    assert!(
+                        ends_in(pointers),
+                        "{name} needs {pointers} pointers: {params:?}"
+                    );
+                    checked += 1;
+                }
+                _ => assert!(
+                    results != [Scalar::I32] || !ends_in(1) || OTHER_CODES.contains(&name),
+                    "{name} looks like a checked call and has no checked plan"
+                ),
+            }
+        }
+        assert_eq!(checked, 57, "checked calls in the symbol table");
+    }
+}

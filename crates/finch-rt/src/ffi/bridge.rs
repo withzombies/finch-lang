@@ -218,7 +218,7 @@ pub unsafe extern "C" fn rt_ffi_call(thunk: Option<NativeThunkFn>, arg: *mut c_v
     outcome.status
 }
 
-/// Blocking foreign-call C ABI entry point (`finch_abi::symbols::RT_FFI_CALL_BLOCKING`).
+/// Blocking foreign-call C ABI entry point. Compiled code does not call it.
 ///
 /// Offloads `thunk(arg)` to the runtime's bounded blocking pool and parks the calling
 /// green thread until completion or cancellation. Native callers without a
