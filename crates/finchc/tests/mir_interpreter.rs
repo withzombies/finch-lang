@@ -63,6 +63,25 @@ func main() {
     );
 }
 
+/// Both backends take the text of a trap from one table.
+#[test]
+fn traps_read_the_same_in_both_backends() {
+    let float = "func whole(_ x: Float64) -> Int {\n    Int(x)\n}\nfunc main() {\n    print(whole(1.0e30))\n}\n";
+    let division = "func ratio(_ a: Int, _ b: Int) -> Int {\n    a / b\n}\nfunc main() {\n    print(ratio(Int.min, -1))\n}\n";
+    for (source, message) in [
+        (float, "number does not fit the integer type"),
+        (division, "integer overflow"),
+    ] {
+        let out = interpret(source, &[]);
+        assert!(!out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.lines().any(|line| line.ends_with(message)),
+            "{stderr}"
+        );
+    }
+}
+
 #[test]
 fn formatted_fields_use_the_same_rules_in_mir_and_native_programs() {
     let source = r#"

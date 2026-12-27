@@ -407,8 +407,8 @@ pub fn format_rvalue(module: &MirModule, rv: &Rvalue) -> String {
                     return format!("IntCast<{}{to_bits}>({operand})", sign(*to_signed));
                 }
                 UnaryOp::IntToFloat => "IntToFloat",
-                UnaryOp::FloatToInt { to_bits, to_signed } => {
-                    return format!("FloatToInt<{}{to_bits}>({operand})", sign(*to_signed));
+                UnaryOp::FloatToInt { to_signed } => {
+                    return format!("FloatToInt<{}64>({operand})", sign(*to_signed));
                 }
                 UnaryOp::FloatToBits => "FloatToBits",
                 UnaryOp::BitsToFloat => "BitsToFloat",
@@ -576,7 +576,8 @@ pub fn format_terminator(module: &MirModule, term: &Terminator) -> String {
                 TrapReason::Unreachable => "unreachable".to_owned(),
                 TrapReason::ForceUnwrapNil => "force_unwrap_nil".to_owned(),
                 TrapReason::ConversionOutOfRange => "conversion_out_of_range".to_owned(),
-                TrapReason::Custom(msg) => format!("{msg:?}"),
+                TrapReason::ConsumedClosure => "consumed_closure".to_owned(),
+                TrapReason::EmptyField => "empty_field".to_owned(),
             };
             format!("trap({r})")
         }

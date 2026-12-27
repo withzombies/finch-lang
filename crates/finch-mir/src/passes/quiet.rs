@@ -168,8 +168,7 @@ fn forbid_cancellation(func: &mut MirFunction, region: &BTreeSet<BlockId>) {
         let span = *span;
         let stop = *stop.get_or_insert_with(|| {
             let block = func.add_block();
-            let reason = "a call was cancelled while its field had no value";
-            let reason = TrapReason::Custom(reason.into());
+            let reason = TrapReason::EmptyField;
             let trap = TerminatorKind::Trap { reason };
             func.blocks[block.index()].terminator = Some(Terminator::new(trap, span));
             block

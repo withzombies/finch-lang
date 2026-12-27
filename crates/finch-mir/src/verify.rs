@@ -291,9 +291,11 @@ pub fn verify_function(module: &MirModule, func: &MirFunction) -> Result<(), Vec
     report.finish()
 }
 
+/// Can a value of type `actual` be stored where `expected` is declared?
+///
 /// A closure can drop its Send guarantee. A boxed value can drop that or trailing bounds without
 /// changing its slot layout. Other conversions must explicitly box again.
-pub(crate) fn compatible_value(expected: &MirType, actual: &MirType) -> bool {
+pub fn compatible_value(expected: &MirType, actual: &MirType) -> bool {
     match (expected, actual) {
         (
             MirType::Existential { traits, is_send },

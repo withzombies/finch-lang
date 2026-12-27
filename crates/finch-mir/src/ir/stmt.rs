@@ -25,10 +25,9 @@ pub enum UnaryOp {
     },
     /// Convert integer to `Float64`.
     IntToFloat,
-    /// Convert `Float64` to integer.
+    /// Convert `Float64` to a 64-bit integer. A checked integer conversion
+    /// narrows the result afterwards.
     FloatToInt {
-        /// Target bit width.
-        to_bits: u8,
         /// Target signedness.
         to_signed: bool,
     },

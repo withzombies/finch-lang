@@ -11,6 +11,9 @@ use finch_mir::{
     run_module_pipeline,
 };
 
+/// A trap of Finch carries its reason from the trap table as its code.
+const INVALID_STATUS_TRAP: &str = "trap user10";
+
 #[test]
 fn clif_snapshot_checked_vs_wrapping_arithmetic() {
     let mut m = MirModule::new("arith_clif");
@@ -441,7 +444,7 @@ fn clif_snapshot_witness_indirect_call_and_heap_outcomes() {
         "expected rt_outcome_free:\n{clif}"
     );
     assert!(
-        clif.contains("trap user1"),
+        clif.contains(INVALID_STATUS_TRAP),
         "expected invalid CallStatus trap:\n{clif}"
     );
 }
@@ -694,7 +697,9 @@ fn clif_snapshot_void_dest_runtime_call_dispatches_cancel_status() {
         "expected rt_semaphore_acquire call:\n{clif}"
     );
     assert!(
-        clif.contains("icmp eq") && clif.contains("icmp.i8 eq") && clif.contains("trap user1"),
+        clif.contains("icmp eq")
+            && clif.contains("icmp.i8 eq")
+            && clif.contains(INVALID_STATUS_TRAP),
         "expected CallStatus dispatch and invalid status trap for Void-dest acquire:\n{clif}"
     );
 }

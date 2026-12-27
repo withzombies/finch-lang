@@ -3,6 +3,7 @@
 //! build's overflow settings. Even UInt64 multiplication fits in 128 raw bits.
 use crate::value::Value;
 use crate::{Eval, invalid, trap};
+use finch_abi::traps;
 use finch_mir::{BinaryOp, MirType, UnaryOp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +53,7 @@ impl Integer {
     fn checked(self, value: i128) -> Eval<Value> {
         let result = Self::cast(value, self.bits, self.signed)?;
         if result.value != value {
-            return Err(trap("integer overflow"));
+            return Err(trap(traps::message(traps::OVERFLOW)));
         }
         Ok(Value::Int(result))
     }
@@ -78,13 +79,16 @@ impl Integer {
         match op {
             Add => self.checked(a + b),
             Sub => self.checked(a - b),
-            Mul => self.checked(a.checked_mul(b).ok_or_else(|| trap("integer overflow"))?),
+            Mul => self.checked(
+                a.checked_mul(b)
+                    .ok_or_else(|| trap(traps::message(traps::OVERFLOW)))?,
+            ),
             Div | Rem => {
                 if b == 0 {
-                    return Err(trap("division by zero"));
+                    return Err(trap(traps::message(traps::DIVISION_BY_ZERO)));
                 }
                 if self.signed && a == -(1_i128 << (self.bits - 1)) && b == -1 {
-                    return Err(trap("integer overflow in division or remainder"));
+                    return Err(trap(traps::message(traps::OVERFLOW)));
                 }
                 self.checked(if op == Div { a / b } else { a % b })
             }
@@ -131,16 +135,16 @@ pub(crate) fn unary(op: UnaryOp, value: Value) -> Eval<Value> {
             Ok(Int(Integer::cast(v.discriminant()?, to_bits, to_signed)?))
         }
         (IntToFloat, Int(i)) => Ok(Float(i.value as f64)),
-        (FloatToInt { to_bits, to_signed }, Float(f)) => {
+        (FloatToInt { to_signed }, Float(f)) => {
             // MIR converts to i64/u64 before narrowing. Source-level range
             // guards precede the cast when an exact conversion is required.
             let n = f.trunc();
             let width = 1_i128 << if to_signed { 63 } else { 64 };
             let min = if to_signed { -width } else { 0 };
             if !n.is_finite() || n < min as f64 || n >= width as f64 {
-                return Err(trap("invalid floating-point to integer conversion"));
+                return Err(trap(traps::message(traps::CONVERSION)));
             }
-            Ok(Int(Integer::cast(n as i128, to_bits, to_signed)?))
+            Ok(Int(Integer::cast(n as i128, 64, to_signed)?))
         }
         (FloatToBits, Float(f)) => Ok(Int(Integer::cast(f.to_bits().into(), 64, false)?)),
         (BitsToFloat, Int(i)) if i.bits == 64 => Ok(Float(f64::from_bits(i.value as u64))),

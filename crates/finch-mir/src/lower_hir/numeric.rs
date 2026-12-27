@@ -46,7 +46,6 @@ impl FnLowerer<'_, '_> {
                 let value = self.scalar_cast(
                     value,
                     UnaryOp::FloatToInt {
-                        to_bits: 64,
                         to_signed: to.is_signed(),
                     },
                     int_kind_to_mir(wide),

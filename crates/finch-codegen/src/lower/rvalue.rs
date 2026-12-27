@@ -363,18 +363,11 @@ fn lower_unary(
             _ => Err(fl.invalid(format!("IntToFloat applied to non-integer {ty:?}"), span)),
         },
 
-        UnaryOp::FloatToInt { to_bits, to_signed } => {
-            let wide = if to_signed {
-                fb.ins().fcvt_to_sint(types::I64, v)
-            } else {
-                fb.ins().fcvt_to_uint(types::I64, v)
-            };
-            if to_bits == 64 {
-                Ok(wide)
-            } else {
-                Ok(fb.ins().ireduce(int_clif_ty(to_bits), wide))
-            }
-        }
+        UnaryOp::FloatToInt { to_signed } => Ok(if to_signed {
+            fb.ins().fcvt_to_sint(types::I64, v)
+        } else {
+            fb.ins().fcvt_to_uint(types::I64, v)
+        }),
 
         UnaryOp::FloatToBits => Ok(fb.ins().bitcast(types::I64, MemFlagsData::new(), v)),
 

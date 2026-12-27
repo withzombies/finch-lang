@@ -24,7 +24,6 @@ use super::code_module::FUNCTIONS;
 use super::debug::Locations;
 use super::emit::CallSites;
 use super::stack::named as reloc_target;
-use super::term;
 use crate::CodegenError;
 
 /// Which calls of a function get a row.
@@ -54,19 +53,17 @@ impl<F> Default for TrapTable<F> {
     }
 }
 
+/// A trap that only Finch raises carries its reason as its code.
 fn trap_reason(code: TrapCode) -> Option<u32> {
     Some(match code {
         TrapCode::INTEGER_OVERFLOW => traps::OVERFLOW,
         TrapCode::INTEGER_DIVISION_BY_ZERO => traps::DIVISION_BY_ZERO,
-        TrapCode::BAD_CONVERSION_TO_INTEGER | term::TRAP_CONVERSION => traps::CONVERSION,
+        TrapCode::BAD_CONVERSION_TO_INTEGER => traps::CONVERSION,
         TrapCode::HEAP_OUT_OF_BOUNDS => traps::INDEX,
-        term::TRAP_NIL => traps::NIL,
-        term::TRAP_CUSTOM => traps::CONSUMED,
-        term::TRAP_ASSERTION_FAILED => traps::ASSERTION,
-        term::TRAP_PRECONDITION_FAILED => traps::PRECONDITION,
-        term::TRAP_UNREACHABLE => traps::UNREACHABLE,
-        term::TRAP_INVALID_CALL_STATUS => traps::CALL_STATUS,
-        _ => return None,
+        code => {
+            let raw = code.as_raw().get();
+            TrapCode::user(raw).map(|_| u32::from(raw))?
+        }
     })
 }
 

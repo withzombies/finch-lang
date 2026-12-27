@@ -63,6 +63,9 @@ pub const CALL_STATUS: u32 = 10;
 pub const CALL: u32 = 11;
 /// A return address inside the standard library.
 pub const LIBRARY_CALL: u32 = 12;
+/// A call was cancelled while its field had no value. The compiler rules this
+/// out, and going on would be worse than stopping.
+pub const EMPTY_FIELD: u32 = 14;
 /// The return address in the code that starts a function on a new stack. Its
 /// own caller is the runtime, which knows where the function was called.
 pub const NEW_STACK: u32 = 13;
@@ -128,6 +131,7 @@ pub const fn message(reason: u32) -> &'static str {
         PRECONDITION => "precondition failed",
         UNREACHABLE => "unreachable code",
         CALL_STATUS => "invalid call status",
+        EMPTY_FIELD => "a call was cancelled while its field had no value",
         _ => "illegal instruction",
     }
 }

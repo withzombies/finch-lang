@@ -9,7 +9,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, Switch};
 use finch_abi::{
     CallStatus, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET, OUTCOME_HEADER_SIZE,
-    OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_STATUS_OFFSET, symbols,
+    OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_STATUS_OFFSET, symbols, traps,
 };
 use finch_diagnostics::Span;
 use finch_mir::{
@@ -38,28 +38,30 @@ mod tasks;
 pub(crate) use runtime::{Arg, plan};
 pub(super) use tasks::ParThunkEntry;
 
-/// Non-zero user trap codes for Finch-specific runtime traps.
-pub const TRAP_INVALID_CALL_STATUS: TrapCode = TrapCode::unwrap_user(1);
-pub const TRAP_ASSERTION_FAILED: TrapCode = TrapCode::unwrap_user(2);
-pub const TRAP_PRECONDITION_FAILED: TrapCode = TrapCode::unwrap_user(3);
-pub const TRAP_UNREACHABLE: TrapCode = TrapCode::unwrap_user(4);
-pub const TRAP_CUSTOM: TrapCode = TrapCode::unwrap_user(5);
-pub const TRAP_NIL: TrapCode = TrapCode::unwrap_user(6);
-pub const TRAP_CONVERSION: TrapCode = TrapCode::unwrap_user(7);
+/// A reason of the trap table as the code of a Cranelift trap. The codes
+/// that Cranelift keeps for itself start at 251.
+const fn user(reason: u32) -> TrapCode {
+    TrapCode::unwrap_user(reason as u8)
+}
 
-/// Maps a MIR [`TrapReason`] to a Cranelift [`TrapCode`].
+/// Traps that only Finch raises. Each carries its reason from
+/// [`finch_abi::traps`], so the trap table needs no second list.
+pub const TRAP_INVALID_CALL_STATUS: TrapCode = user(traps::CALL_STATUS);
+pub const TRAP_ASSERTION_FAILED: TrapCode = user(traps::ASSERTION);
+pub const TRAP_PRECONDITION_FAILED: TrapCode = user(traps::PRECONDITION);
+pub const TRAP_UNREACHABLE: TrapCode = user(traps::UNREACHABLE);
+pub const TRAP_CONSUMED: TrapCode = user(traps::CONSUMED);
+pub const TRAP_NIL: TrapCode = user(traps::NIL);
+pub const TRAP_CONVERSION: TrapCode = user(traps::CONVERSION);
+
+/// Maps a MIR [`TrapReason`] to a Cranelift [`TrapCode`]. Three reasons use
+/// the code that Cranelift's own checked instructions raise.
 pub const fn trap_code_for_reason(reason: &TrapReason) -> TrapCode {
     match reason {
         TrapReason::IntegerOverflow => TrapCode::INTEGER_OVERFLOW,
         TrapReason::DivisionByZero => TrapCode::INTEGER_DIVISION_BY_ZERO,
         TrapReason::IndexOutOfBounds => TrapCode::HEAP_OUT_OF_BOUNDS,
-        TrapReason::InvalidCallStatus => TRAP_INVALID_CALL_STATUS,
-        TrapReason::AssertionFailed => TRAP_ASSERTION_FAILED,
-        TrapReason::PreconditionFailed => TRAP_PRECONDITION_FAILED,
-        TrapReason::Unreachable => TRAP_UNREACHABLE,
-        TrapReason::ForceUnwrapNil => TRAP_NIL,
-        TrapReason::ConversionOutOfRange => TRAP_CONVERSION,
-        TrapReason::Custom(_) => TRAP_CUSTOM,
+        other => user(other.code()),
     }
 }
 

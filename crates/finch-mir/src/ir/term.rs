@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use finch_abi::symbols;
+use finch_abi::{symbols, traps};
 use finch_diagnostics::Span;
 
 use crate::ir::MirModule;
@@ -175,7 +175,7 @@ impl MirCallee {
 }
 
 /// Reason attached to [`TerminatorKind::Trap`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrapReason {
     /// Checked integer arithmetic overflow (`+`, `-`, `*`, unary `-`).
     IntegerOverflow,
@@ -195,8 +195,31 @@ pub enum TrapReason {
     ForceUnwrapNil,
     /// A checked integer conversion would lose bits.
     ConversionOutOfRange,
-    /// Custom diagnostic trap reason.
-    Custom(String),
+    /// A closure that consumes its captures was called a second time.
+    ConsumedClosure,
+    /// A call was cancelled while the field that it changes had no value.
+    EmptyField,
+}
+
+impl TrapReason {
+    /// The reason as the trap table records it. [`traps::message`] gives its
+    /// text, for native programs and for the interpreter.
+    #[must_use]
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::IntegerOverflow => traps::OVERFLOW,
+            Self::DivisionByZero => traps::DIVISION_BY_ZERO,
+            Self::IndexOutOfBounds => traps::INDEX,
+            Self::InvalidCallStatus => traps::CALL_STATUS,
+            Self::AssertionFailed => traps::ASSERTION,
+            Self::PreconditionFailed => traps::PRECONDITION,
+            Self::Unreachable => traps::UNREACHABLE,
+            Self::ForceUnwrapNil => traps::NIL,
+            Self::ConversionOutOfRange => traps::CONVERSION,
+            Self::ConsumedClosure => traps::CONSUMED,
+            Self::EmptyField => traps::EMPTY_FIELD,
+        }
+    }
 }
 
 /// Control-flow terminator ending a [`BasicBlock`](crate::ir::BasicBlock).

@@ -1,8 +1,7 @@
 //! Explicit call stack, including calls made by final release. The parent
 //! stays at its call instruction until the child chooses a continuation.
-use finch_mir::{
-    FuncId, LocalId, MirCallee, MirModule, MirType, TerminatorKind, TrapReason, format_type,
-};
+use finch_abi::traps;
+use finch_mir::{FuncId, LocalId, MirCallee, MirModule, MirType, TerminatorKind, format_type};
 use std::collections::VecDeque;
 
 use crate::frame::{Frame, Position};
@@ -249,7 +248,9 @@ impl<'m> Machine<'m> {
                     Outcome::Error(value)
                 }
                 TerminatorKind::PropagateCancel => Outcome::Cancelled,
-                TerminatorKind::Trap { reason } => return Err(trap_reason(reason)),
+                TerminatorKind::Trap { reason } => {
+                    return Err(trap(traps::message(reason.code())));
+                }
                 TerminatorKind::Unreachable => return Err(invalid("entered an unreachable block")),
             };
             frame.check_exit(&self.heap)?;
@@ -379,7 +380,7 @@ impl<'m> Machine<'m> {
         // A missing destination deliberately discards the result. An
         // explicit Void slot is real storage and must match the signature.
         if let Some(ty) = expected
-            && !compatible(ty, &target.return_ty)
+            && !finch_mir::compatible_value(ty, &target.return_ty)
         {
             return Err(invalid(format!(
                 "{} returns {}, but the result slot expects {}",
@@ -422,34 +423,6 @@ impl<'m> Machine<'m> {
             }
         }
     }
-}
-
-fn compatible(dest: &MirType, source: &MirType) -> bool {
-    match (dest, source) {
-        (
-            MirType::Existential { traits, is_send },
-            MirType::Existential {
-                traits: actual,
-                is_send: send,
-            },
-        ) => (!is_send || *send) && actual.starts_with(traits),
-        _ => dest == source,
-    }
-}
-
-fn trap_reason(reason: &TrapReason) -> Fault {
-    trap(match reason {
-        TrapReason::IntegerOverflow => "integer overflow",
-        TrapReason::DivisionByZero => "division by zero",
-        TrapReason::IndexOutOfBounds => "index out of bounds",
-        TrapReason::InvalidCallStatus => "invalid call status",
-        TrapReason::AssertionFailed => "assertion failed",
-        TrapReason::PreconditionFailed => "precondition failed",
-        TrapReason::Unreachable => "unreachable branch",
-        TrapReason::ForceUnwrapNil => "force unwrap of nil",
-        TrapReason::ConversionOutOfRange => "number does not fit the integer type",
-        TrapReason::Custom(message) => message,
-    })
 }
 
 /// Does a function borrow its receiver or its environment?

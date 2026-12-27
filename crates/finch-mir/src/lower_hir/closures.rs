@@ -365,10 +365,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let saved = self.read_projected_place(field.clone(), MirType::Enum(optional), None, span);
         let (full, empty) = self.b.branch_on_tag(saved, OPT_SOME_TAG, span);
         self.b.switch_to_block(empty);
-        self.b.trap(
-            TrapReason::Custom("consuming closure already invoked".to_owned()),
-            span,
-        );
+        self.b.trap(TrapReason::ConsumedClosure, span);
         self.b.switch_to_block(full);
         let value = self.take_payload(saved, OPT_SOME_TAG, ty, span);
         if boxed && let LocalBinding::MutableBox { box_local, .. } = self.ensure_local(id, span) {

@@ -3,10 +3,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use finch_abi::builtins::BuiltinId;
+use finch_abi::traps;
 use finch_interp::{Execution, FailureKind, Options, run};
 use finch_mir::{
-    AggregateKind, BlockId, ClassKind, EnumVariantDef, FuncId, LocalId, MirBuilder, MirCallee,
-    MirConst, MirModule, MirType, Operand, Place, Rvalue, Span,
+    AggregateKind, BlockId, ClassKind, ClosureAbi, EnumVariantDef, FuncId, LocalId, MirBuilder,
+    MirCallee, MirConst, MirModule, MirType, Operand, Place, Rvalue, Span, TrapReason,
 };
 
 const S: Span = Span::DUMMY;
@@ -92,6 +93,95 @@ fn distinguishes_discard_from_void_in_the_iterator_regression() {
         assert_eq!(result.status, Ok(0));
         assert_eq!(result.stats.allocations, 1);
     }
+}
+
+/// The interpreter asks the verifier's question about a call result. Its own
+/// narrower copy called the first module invalid. The verifier wants a new
+/// closure promoted before it is shareable, and the interpreter cannot promote,
+/// so the module is built by hand. The second module reaches a trap whose text
+/// comes from the table that native programs use. The third stores a plain
+/// closure in a shareable slot, which stays an error.
+#[test]
+fn a_shareable_closure_is_returned_into_a_plain_closure_slot() {
+    let closure = |is_send| MirType::Closure {
+        abi: ClosureAbi::Direct,
+        params: vec![MirType::i64()],
+        ret: Box::new(MirType::i64()),
+        is_send,
+    };
+    let build = |expected: i128, made: bool, slot: bool| {
+        let mut m = MirModule::new("plain_slot");
+        let params = vec![(None, MirType::RawPtr, S), (None, MirType::i64(), S)];
+        let mut step =
+            MirBuilder::new_function(m.next_func_id(), "step", params, MirType::i64(), S);
+        step.func_mut().is_cancellable = false;
+        let n = step.func().params[1];
+        step.assign(RETURN, Rvalue::Use(Operand::copy_local(n)), S);
+        step.ret(S);
+        let func = m.add_function(step.finish());
+
+        let mut make = MirBuilder::new_function(m.next_func_id(), "make", vec![], closure(made), S);
+        make.func_mut().is_cancellable = false;
+        let captures = vec![];
+        make.assign(RETURN, Rvalue::AllocClosure { func, captures }, S);
+        make.ret(S);
+        let make = m.add_function(make.finish());
+
+        let mut b = start();
+        b.func_mut().is_cancellable = false;
+        let plain = b.new_temp(closure(slot), None, S);
+        let result = b.new_temp(MirType::i64(), None, S);
+        let (made, called, good, bad) =
+            (b.new_block(), b.new_block(), b.new_block(), b.new_block());
+        let slot = Some(Place::local(plain));
+        b.call(
+            MirCallee::Direct(make),
+            vec![],
+            slot,
+            made,
+            None,
+            None,
+            false,
+            S,
+        );
+        b.switch_to_block(made);
+        b.call(
+            MirCallee::Closure(Place::local(plain)),
+            vec![Operand::const_i64(41)],
+            Some(Place::local(result)),
+            called,
+            None,
+            None,
+            false,
+            S,
+        );
+        b.switch_to_block(called);
+        b.rc_dec(plain, false, S);
+        b.switch_int(Operand::copy_local(result), vec![(expected, good)], bad, S);
+        b.switch_to_block(bad);
+        b.trap(TrapReason::Unreachable, S);
+        b.switch_to_block(good);
+        b.ret(S);
+        m.entry_fn = Some(m.add_function(b.finish()));
+        m
+    };
+    assert!(finch_mir::compatible_value(&closure(false), &closure(true)));
+    assert!(!finch_mir::compatible_value(
+        &closure(true),
+        &closure(false)
+    ));
+    let run = |module| run(&module, &Options::default());
+    assert_eq!(run(build(41, true, false)).status, Ok(0));
+    rejects(
+        run(build(40, true, false)),
+        FailureKind::Trap,
+        traps::message(traps::UNREACHABLE),
+    );
+    rejects(
+        run(build(41, false, true)),
+        FailureKind::InvalidMir,
+        "result slot expects",
+    );
 }
 
 #[test]
