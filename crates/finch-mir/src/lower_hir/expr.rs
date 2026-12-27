@@ -6,7 +6,9 @@ use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::hir::{BinaryOp as AstBinOp, HirField, UnaryOp as AstUnOp};
 use finch_sema::updates::{self, Operands, UpdateKind, update};
-use finch_sema::{CallTarget, ConstValue, DefId, HirExpr, HirExprKind, Ty, WellKnown};
+use finch_sema::{
+    BuiltinProperty, CallTarget, ConstValue, DefId, HirExpr, HirExprKind, Ty, WellKnown,
+};
 
 use crate::ir::{
     AggregateKind, BinaryOp, BlockId, LocalId, MirCallee, MirConst, MirType, Operand, Place,
@@ -218,9 +220,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             HirExprKind::FieldAccess {
                 receiver,
                 field_index,
-                field_name,
+                builtin,
                 is_class_field,
                 is_weak,
+                ..
             } => {
                 if let Some(field) = self.init_field_slot(receiver, *field_index) {
                     if !*is_weak {
@@ -235,20 +238,18 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     return Operand::move_local(self.read_projected_place(place, ty, None, span));
                 }
                 let ty = self.resolve_ty(&receiver.ty);
-                if matches!(field_name.as_str(), "count" | "isEmpty")
+                if let Some(BuiltinProperty::Count | BuiltinProperty::IsEmpty) = builtin
                     && let Ty::Opaque { def, .. } = &ty
                     && WellKnown::is_string_view(*def)
                     && let Some(text) = self.viewed_text(receiver)
                 {
                     let text = Operand::Copy(text);
-                    return self.lower_view_size(*def, text, field_name == "isEmpty", span);
+                    let empty = *builtin == Some(BuiltinProperty::IsEmpty);
+                    return self.lower_view_size(*def, text, empty, span);
                 }
                 // Nothing runs between finding a value and reading one of
                 // these from it, so its owner can keep the only claim.
-                let looks_inside = matches!(
-                    field_name.as_str(),
-                    "count" | "isEmpty" | "isSome" | "isNone" | "isOk" | "isErr" | "first" | "last"
-                );
+                let looks_inside = builtin.is_some_and(BuiltinProperty::reads_in_place);
                 let stored = if looks_inside && !*is_weak {
                     self.stored_place(receiver)
                 } else {
@@ -261,18 +262,21 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     }
                     None => self.eval_receiver(receiver),
                 };
-                let Some(rec) = rec else {
+                let Some((rec_op, rec_ty)) = rec else {
                     return Operand::const_void();
                 };
-                self.lower_field_access(
-                    rec,
-                    *field_index,
-                    field_name,
-                    *is_class_field,
-                    *is_weak,
-                    &expr.ty,
-                    span,
-                )
+                match *builtin {
+                    Some(property) => self.lower_builtin_property(property, rec_op, &rec_ty, span),
+                    None => self.lower_stored_field(
+                        rec_op,
+                        &rec_ty,
+                        *field_index,
+                        *is_class_field,
+                        *is_weak,
+                        &expr.ty,
+                        span,
+                    ),
+                }
             }
             HirExprKind::ComputedPropAccess { receiver, prop_def } => {
                 let Some((op, ty)) = self.eval_receiver(receiver) else {
@@ -754,22 +758,55 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.lower_size_property(text, symbol, empty, span)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn lower_field_access(
+    /// Read a property that the compiler supplies. Sema chose it for the
+    /// type of the receiver.
+    fn lower_builtin_property(
         &mut self,
-        (rec_op, rec_ty): (Operand, Ty),
-        field_index: usize,
-        field_name: &str,
-        is_class_field: bool,
-        is_weak: bool,
-        expr_ty: &Ty,
+        property: BuiltinProperty,
+        rec_op: Operand,
+        rec_ty: &Ty,
         span: Span,
     ) -> Operand {
-        match (&rec_ty, field_name) {
-            (Ty::Opaque { def, .. }, "isEmpty")
-                if *def == WellKnown::Range.def_id() || *def == WellKnown::ClosedRange.def_id() =>
-            {
-                let range = self.inspect_value(rec_op, &rec_ty, span);
+        match property {
+            BuiltinProperty::Count => self.lower_size(rec_op, rec_ty, false, span),
+            BuiltinProperty::IsEmpty => self.lower_size(rec_op, rec_ty, true, span),
+            BuiltinProperty::Utf8
+            | BuiltinProperty::Utf16
+            | BuiltinProperty::Utf32
+            | BuiltinProperty::Scalars => {
+                let sid = self.ctx.ensure_string_view_struct();
+                let value = Rvalue::Aggregate {
+                    kind: AggregateKind::Struct(sid),
+                    operands: vec![rec_op],
+                };
+                let out = self
+                    .b
+                    .compute_as("str_view", MirType::Struct(sid), value, span);
+                Operand::move_local(out)
+            }
+            BuiltinProperty::Float(test) => self.lower_float64_classify(rec_op, test, span),
+            BuiltinProperty::IsSome => self.lower_tag_test(rec_op, rec_ty, OPT_SOME_TAG, span),
+            BuiltinProperty::IsNone => self.lower_tag_test(rec_op, rec_ty, OPT_NONE_TAG, span),
+            BuiltinProperty::IsOk => self.lower_tag_test(rec_op, rec_ty, RES_OK_TAG, span),
+            BuiltinProperty::IsErr => self.lower_tag_test(rec_op, rec_ty, RES_ERR_TAG, span),
+            BuiltinProperty::First => self.lower_array_edge(rec_op, rec_ty, false, span),
+            BuiltinProperty::Last => self.lower_array_edge(rec_op, rec_ty, true, span),
+        }
+    }
+
+    /// `count` or `isEmpty` of a collection, a string, a view of a string
+    /// or, for `isEmpty`, a range of integers.
+    fn lower_size(&mut self, rec_op: Operand, rec_ty: &Ty, empty: bool, span: Span) -> Operand {
+        let symbol = match rec_ty {
+            Ty::Opaque { def, .. } if WellKnown::is_string_view(*def) => {
+                let view = self.inspect_value(rec_op, rec_ty, span);
+                let text = Operand::Copy(view.place.clone().field(0));
+                let result = self.lower_view_size(*def, text, empty, span);
+                self.end_inspection(&view, span);
+                return result;
+            }
+            Ty::Opaque { def, .. } => {
+                let range = self.inspect_value(rec_op, rec_ty, span);
                 let end = |index| Operand::Copy(range.place.clone().field(index));
                 let out = self.b.test(
                     if *def == WellKnown::Range.def_id() {
@@ -783,131 +820,101 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 );
                 return Operand::move_local(out);
             }
+            Ty::Array(_) => symbols::RT_ARRAY_LEN,
+            Ty::Set(_) => symbols::RT_SET_LEN,
+            Ty::Dict(..) => symbols::RT_DICT_LEN,
+            _ if empty => symbols::RT_STRING_BYTE_LEN,
+            _ => symbols::RT_STRING_CLUSTER_COUNT,
+        };
+        self.lower_size_property(rec_op, symbol, empty, span)
+    }
 
-            (Ty::String | Ty::Array(_) | Ty::Dict(..) | Ty::Set(_), "count" | "isEmpty") => {
-                let empty = field_name == "isEmpty";
-                let symbol = match rec_ty {
-                    Ty::Array(_) => symbols::RT_ARRAY_LEN,
-                    Ty::Set(_) => symbols::RT_SET_LEN,
-                    Ty::Dict(..) => symbols::RT_DICT_LEN,
-                    _ if empty => symbols::RT_STRING_BYTE_LEN,
-                    _ => symbols::RT_STRING_CLUSTER_COUNT,
-                };
-                return self.lower_size_property(rec_op, symbol, empty, span);
-            }
-            (Ty::String, "utf8" | "utf16" | "utf32" | "scalars") => {
-                let sid = self.ctx.ensure_string_view_struct();
-                let value = Rvalue::Aggregate {
-                    kind: AggregateKind::Struct(sid),
-                    operands: vec![rec_op],
-                };
-                let out = self
-                    .b
-                    .compute_as("str_view", MirType::Struct(sid), value, span);
-                return Operand::move_local(out);
-            }
-            (Ty::Float64, "isNaN" | "isInfinite" | "isFinite" | "isSignNegative") => {
-                return self.lower_float64_classify(rec_op, field_name, span);
-            }
-            (Ty::Optional(_), "isSome" | "isNone") | (Ty::Result { .. }, "isOk" | "isErr") => {
-                let value = self.inspect_value(rec_op, &rec_ty, span);
-                let discr = self.b.tag(value.place.clone(), span);
-                self.end_inspection(&value, span);
-                let tag = match field_name {
-                    "isSome" => OPT_SOME_TAG,
-                    "isNone" => OPT_NONE_TAG,
-                    "isOk" => RES_OK_TAG,
-                    _ => RES_ERR_TAG,
-                };
-                let out = self.b.test(
-                    BinaryOp::Eq,
-                    Operand::move_local(discr),
-                    Operand::const_i64(i64::from(tag)),
-                    span,
-                );
-                return Operand::move_local(out);
-            }
-            (Ty::Array(elem_ty), "first" | "last") => {
-                let array = match rec_op {
-                    Operand::Copy(place) if !place.is_local() => Inspected::stored(place),
-                    _ => {
-                        let ty = self.ctx.lower_ty(&rec_ty);
-                        self.hold_value(rec_op, ty, None, span)
-                    }
-                };
-                let len = self.b.array_length(array.place.clone(), span);
-                let is_empty = self.b.test(
-                    BinaryOp::Eq,
-                    Operand::copy_local(len),
-                    Operand::const_i64(0),
-                    span,
-                );
-                let opt_eid = self.ctx.ensure_optional_enum(elem_ty);
-                let out = self
-                    .b
-                    .new_temp(MirType::Enum(opt_eid), Some("arr_edge".into()), span);
-                let bb_none = self.b.new_block();
-                let bb_some = self.b.new_block();
-                let bb_join = self.b.new_block();
-                self.b
-                    .branch(Operand::move_local(is_empty), bb_none, bb_some, span);
-
-                self.b.switch_to_block(bb_none);
-                self.b
-                    .set_variant(out, opt_eid, OPT_NONE_TAG, Vec::new(), span);
-                self.b.goto(bb_join, span);
-
-                self.b.switch_to_block(bb_some);
-                let idx = self.b.new_temp(MirType::i64(), None, span);
-                if field_name == "first" {
-                    self.b.set(idx, Operand::const_i64(0), span);
-                } else {
-                    self.b.assign(
-                        idx,
-                        Rvalue::binary(
-                            BinaryOp::Sub,
-                            Operand::copy_local(len),
-                            Operand::const_i64(1),
-                        ),
-                        span,
-                    );
-                }
-                let elem_mty = self.ctx.lower_ty(elem_ty);
-                let elem_val = self.b.array_item(array.place.clone(), idx, elem_mty, span);
-                self.b.set_variant(
-                    out,
-                    opt_eid,
-                    OPT_SOME_TAG,
-                    vec![Operand::move_local(elem_val)],
-                    span,
-                );
-                self.b.goto(bb_join, span);
-
-                self.b.switch_to_block(bb_join);
-                // The selected value has its own reference. A temporary
-                // array must not keep its other elements alive.
-                self.end_inspection(&array, span);
-                return Operand::move_local(out);
-            }
-            (Ty::Opaque { def, .. }, "count" | "isEmpty") if WellKnown::is_string_view(*def) => {
-                let view = self.inspect_value(rec_op, &rec_ty, span);
-                let text = Operand::Copy(view.place.clone().field(0));
-                let result = self.lower_view_size(*def, text, field_name == "isEmpty", span);
-                self.end_inspection(&view, span);
-                return result;
-            }
-            _ => {}
-        }
-
-        self.lower_stored_field(
-            rec_op,
-            &rec_ty,
-            field_index,
-            is_class_field,
-            is_weak,
-            expr_ty,
+    /// Whether an optional or a result holds the case with this tag.
+    fn lower_tag_test(&mut self, rec_op: Operand, rec_ty: &Ty, tag: u32, span: Span) -> Operand {
+        let value = self.inspect_value(rec_op, rec_ty, span);
+        let discr = self.b.tag(value.place.clone(), span);
+        self.end_inspection(&value, span);
+        let out = self.b.test(
+            BinaryOp::Eq,
+            Operand::move_local(discr),
+            Operand::const_i64(i64::from(tag)),
             span,
-        )
+        );
+        Operand::move_local(out)
+    }
+
+    /// The first or the last element of an array, or `nil` for an empty one.
+    fn lower_array_edge(
+        &mut self,
+        rec_op: Operand,
+        rec_ty: &Ty,
+        last: bool,
+        span: Span,
+    ) -> Operand {
+        let Ty::Array(elem_ty) = rec_ty else {
+            self.emit_internal_error("only an array has a first and a last element", span);
+            return Operand::const_void();
+        };
+        let array = match rec_op {
+            Operand::Copy(place) if !place.is_local() => Inspected::stored(place),
+            _ => {
+                let ty = self.ctx.lower_ty(rec_ty);
+                self.hold_value(rec_op, ty, None, span)
+            }
+        };
+        let len = self.b.array_length(array.place.clone(), span);
+        let is_empty = self.b.test(
+            BinaryOp::Eq,
+            Operand::copy_local(len),
+            Operand::const_i64(0),
+            span,
+        );
+        let opt_eid = self.ctx.ensure_optional_enum(elem_ty);
+        let out = self
+            .b
+            .new_temp(MirType::Enum(opt_eid), Some("arr_edge".into()), span);
+        let bb_none = self.b.new_block();
+        let bb_some = self.b.new_block();
+        let bb_join = self.b.new_block();
+        self.b
+            .branch(Operand::move_local(is_empty), bb_none, bb_some, span);
+
+        self.b.switch_to_block(bb_none);
+        self.b
+            .set_variant(out, opt_eid, OPT_NONE_TAG, Vec::new(), span);
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_some);
+        let idx = self.b.new_temp(MirType::i64(), None, span);
+        if last {
+            self.b.assign(
+                idx,
+                Rvalue::binary(
+                    BinaryOp::Sub,
+                    Operand::copy_local(len),
+                    Operand::const_i64(1),
+                ),
+                span,
+            );
+        } else {
+            self.b.set(idx, Operand::const_i64(0), span);
+        }
+        let elem_mty = self.ctx.lower_ty(elem_ty);
+        let elem_val = self.b.array_item(array.place.clone(), idx, elem_mty, span);
+        self.b.set_variant(
+            out,
+            opt_eid,
+            OPT_SOME_TAG,
+            vec![Operand::move_local(elem_val)],
+            span,
+        );
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_join);
+        // The selected value has its own reference. A temporary
+        // array must not keep its other elements alive.
+        self.end_inspection(&array, span);
+        Operand::move_local(out)
     }
 
     #[allow(clippy::too_many_arguments)]

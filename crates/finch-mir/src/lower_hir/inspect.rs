@@ -7,7 +7,7 @@
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::updates;
-use finch_sema::{HirExpr, HirExprKind, Ty, WellKnown};
+use finch_sema::{BuiltinProperty, HirExpr, HirExprKind, Ty, WellKnown};
 
 use super::fn_lower::{FnLowerer, LocalBinding};
 use crate::ir::{LocalId, MirType, Operand, Place};
@@ -23,13 +23,9 @@ fn only_reads(expr: &HirExpr) -> bool {
         }
         HirExprKind::FieldAccess {
             receiver,
-            field_name,
+            builtin: Some(BuiltinProperty::Count),
             ..
-        } if field_name == "count"
-            && !matches!(receiver.ty, Ty::Struct { .. } | Ty::Class { .. }) =>
-        {
-            updates::place(receiver).is_some()
-        }
+        } => updates::place(receiver).is_some(),
         _ => updates::place(expr).is_some(),
     }
 }

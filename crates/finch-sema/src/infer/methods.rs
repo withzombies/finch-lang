@@ -1,5 +1,6 @@
 //! Instance method, optional chaining, struct copy, and built-in method checking.
 
+use super::properties::BuiltinProperty;
 use super::*;
 
 impl FnChecker<'_> {
@@ -855,22 +856,12 @@ fn element_requirement(method: DefId) -> Option<(WellKnown, &'static str, &'stat
 }
 
 pub(super) fn presence_test(value: HirExpr, is_some: bool, span: Span) -> HirExpr {
-    let (field_index, name) = if is_some {
-        (0, "isSome")
+    let property = if is_some {
+        BuiltinProperty::IsSome
     } else {
-        (1, "isNone")
+        BuiltinProperty::IsNone
     };
-    HirExpr {
-        kind: HirExprKind::FieldAccess {
-            receiver: Box::new(value),
-            field_index,
-            field_name: name.to_string(),
-            is_class_field: false,
-            is_weak: false,
-        },
-        ty: Ty::Bool,
-        span,
-    }
+    property.read(Box::new(value), Ty::Bool, span)
 }
 
 /// `+` and `+=` with an array on the left and something else on the right. One

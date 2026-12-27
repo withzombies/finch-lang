@@ -3,7 +3,7 @@
 //! have side effects, even if two expressions look the same.
 
 use finch_sema::hir::HirCondition;
-use finch_sema::{HirExpr, HirExprKind as Expr, Ty, WellKnown};
+use finch_sema::{BuiltinProperty, HirExpr, HirExprKind as Expr, Ty};
 use finch_syntax::ast::BinaryOp as Op;
 
 use super::LintContext;
@@ -109,20 +109,12 @@ fn empty(e: &HirExpr, op: Op, lhs: &HirExpr, rhs: &HirExpr, ctx: &mut LintContex
         _ => return,
     };
     let Expr::FieldAccess {
-        receiver,
-        field_name,
+        builtin: Some(BuiltinProperty::Count),
         ..
     } = &count.kind
     else {
         return;
     };
-    let builtin = matches!(
-        receiver.ty,
-        Ty::String | Ty::Array(_) | Ty::Dict(..) | Ty::Set(_)
-    ) || matches!(receiver.ty, Ty::Opaque { def, .. } if WellKnown::is_string_view(def));
-    if !builtin || field_name != "count" {
-        return;
-    }
     // Reuse the access as written, including grouping on the receiver.
     let Some(base) = ctx
         .source_map

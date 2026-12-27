@@ -13,6 +13,7 @@ use crate::first_stores::FirstStore;
 use crate::ids::{
     CallableKey, ClosureId, ConformanceId, DefId, LocalId, ModuleId, PackageId, TypeParamId,
 };
+use crate::infer::properties::BuiltinProperty;
 use crate::ty::{IntKind, Ty};
 
 /// Visibility of a semantic declaration.
@@ -1327,6 +1328,9 @@ pub enum HirExprKind {
         receiver: Box<HirExpr>,
         field_index: usize,
         field_name: String,
+        /// Set for a property that the compiler supplies, such as `count`.
+        /// The index then only tells two properties of one receiver apart.
+        builtin: Option<BuiltinProperty>,
         is_class_field: bool,
         is_weak: bool,
     },

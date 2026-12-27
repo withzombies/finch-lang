@@ -19,6 +19,7 @@ pub(super) fn store(place: HirExpr, value: HirExpr, span: Span) -> Option<HirStm
             receiver,
             field_index,
             field_name,
+            builtin: _,
             is_class_field,
             is_weak,
         } => HirAssignTarget::Field {
@@ -79,6 +80,7 @@ pub(super) fn read(target: &HirAssignTarget, ty: &Ty, span: Span) -> HirExpr {
             receiver: receiver.clone(),
             field_index: *field_index,
             field_name: field_name.clone(),
+            builtin: None,
             is_class_field: *is_class_field,
             is_weak: *is_weak,
         },

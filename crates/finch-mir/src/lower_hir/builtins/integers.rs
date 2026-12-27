@@ -26,7 +26,7 @@ fn copy(value: LocalId) -> Rvalue {
 
 impl FnLowerer<'_, '_> {
     /// Compare with a literal or combine a value with one.
-    fn with_literal(
+    pub(in crate::lower_hir) fn with_literal(
         &mut self,
         op: BinaryOp,
         lhs: LocalId,
@@ -429,30 +429,5 @@ impl FnLowerer<'_, '_> {
         self.b.goto(done, span);
         self.b.switch_to_block(done);
         Some(Operand::move_local(out))
-    }
-
-    /// Classify an IEEE-754 number from its bits.
-    pub(in crate::lower_hir) fn lower_float64_classify(
-        &mut self,
-        value: Operand,
-        test: &str,
-        span: Span,
-    ) -> Operand {
-        const EXPONENT: u64 = 0x7FF0_0000_0000_0000;
-        let bits = Rvalue::UnaryOp {
-            op: UnaryOp::FloatToBits,
-            operand: value,
-        };
-        let bits = self.b.compute(MirType::u64(), bits, span);
-        let (mask, op, limit) = match test {
-            "isSignNegative" => (1 << 63, BinaryOp::Ne, 0),
-            "isNaN" => (i64::MAX as u64, BinaryOp::Gt, EXPONENT),
-            "isInfinite" => (i64::MAX as u64, BinaryOp::Eq, EXPONENT),
-            _ => (i64::MAX as u64, BinaryOp::Lt, EXPONENT),
-        };
-        let kind = IntKind::UInt;
-        let bits = self.with_literal(BinaryOp::BitAnd, bits, kind, i128::from(mask), span);
-        let found = self.with_literal(op, bits, kind, i128::from(limit), span);
-        Operand::move_local(found)
     }
 }

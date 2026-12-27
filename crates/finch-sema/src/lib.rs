@@ -62,6 +62,7 @@ pub use ids::{
     CallableKey, ClosureId, ConformanceId, DefId, LocalId, ModuleId, PackageId, TypeParamId,
     WellKnown,
 };
+pub use infer::properties::{BuiltinProperty, FloatTest};
 pub use meta::{MetaError, ModuleSummary};
 pub use module_loader::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTraitSummary,

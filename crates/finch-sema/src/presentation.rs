@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::collect::{DefKind, FuncSig, ParamSig, SemaContext};
-use crate::{DefId, FuncKind, Ty, WellKnown};
+use crate::infer::properties::{BuiltinProperty, RANGE_BOUNDS, range_bound};
+use crate::{DefId, FuncKind, Ty};
 
 const NATIVE_DOCS_TSV: &str = include_str!("../../../stdlib/native-docs.tsv");
 
@@ -46,6 +47,12 @@ pub fn native_doc_for_enum_case(enum_name: &str, case_name: &str) -> Option<&'st
 /// Looks up a curated explanation in `stdlib/native-docs.tsv` for a compiler-seeded
 /// [`DefId`] (types, traits, associated types, methods, and module functions).
 pub fn native_doc_for_def(ctx: &SemaContext, def_id: DefId) -> Option<&'static str> {
+    native_doc(&native_doc_key_for_def(ctx, def_id)?)
+}
+
+/// The surface key of a compiler-seeded [`DefId`] in `stdlib/native-docs.tsv`,
+/// whether or not the file has a row for it.
+pub fn native_doc_key_for_def(ctx: &SemaContext, def_id: DefId) -> Option<String> {
     let def = ctx.defs.get(&def_id)?;
     if !def.span.is_dummy() {
         return None;
@@ -56,13 +63,13 @@ pub fn native_doc_for_def(ctx: &SemaContext, def_id: DefId) -> Option<&'static s
         | DefKind::Opaque
         | DefKind::Trait
         | DefKind::Enum
-        | DefKind::TypeAlias => native_doc(&def.name),
+        | DefKind::TypeAlias => Some(def.name.clone()),
         DefKind::AssocType => {
             let tr = ctx
                 .traits
                 .values()
                 .find(|t| t.assoc_types.iter().any(|a| a.def_id == def_id))?;
-            native_doc(&format!("{}.{}", tr.name, def.name))
+            Some(format!("{}.{}", tr.name, def.name))
         }
         DefKind::FreeFunc
         | DefKind::Init
@@ -82,7 +89,7 @@ pub fn native_doc_for_def(ctx: &SemaContext, def_id: DefId) -> Option<&'static s
                         .find_map(|(&bucket, ids)| ids.contains(&def_id).then_some(bucket))
                 })
                 .or_else(|| ctx.modules.get(&def.module_id).map(|m| m.name.as_str()))?;
-            native_doc(&format!("{owner}.{}", def.name))
+            Some(format!("{owner}.{}", def.name))
         }
         _ => None,
     }
@@ -174,133 +181,24 @@ pub fn format_func_sig(ctx: &SemaContext, sig: &FuncSig) -> String {
     out
 }
 
+/// What the bounds of a range say, in the order of [`RANGE_BOUNDS`].
+const RANGE_BOUND_DOCS: [&str; 2] = [
+    "The bound before the operator, exactly as written.",
+    "The bound after the operator, exactly as written. `...` includes it and `..<` does not.",
+];
+
 /// Returns built-in property definitions `(name, type_display, doc)` for `ty`.
 pub fn builtin_properties_for_ty(
     ctx: &SemaContext,
     ty: &Ty,
 ) -> Vec<(String, String, &'static str)> {
-    let item = |elem: &Ty| format!("{}?", ctx.display_ty(elem));
-    let bound: String;
-    let range: [(&str, &str, &'static str); 3];
-    let properties: &[(&str, &str, &'static str)] = match ty {
-        Ty::String => &[
-            (
-                "count",
-                "Int",
-                "Number of extended grapheme clusters in this string.",
-            ),
-            (
-                "isEmpty",
-                "Bool",
-                "Returns `true` if the string has zero bytes.",
-            ),
-            ("utf8", "Utf8View", "UTF-8 byte view of the string."),
-            (
-                "utf16",
-                "Utf16View",
-                "UTF-16 code units. Supplementary scalars occupy two units.",
-            ),
-            (
-                "utf32",
-                "Utf32View",
-                "UTF-32 code units, one per Unicode scalar.",
-            ),
-            (
-                "scalars",
-                "ScalarView",
-                "Unicode scalar value view of the string.",
-            ),
-        ],
-        Ty::Array(elem) => &[
-            ("count", "Int", "Number of elements in the array."),
-            ("isEmpty", "Bool", "Returns `true` if the array is empty."),
-            (
-                "first",
-                &item(elem),
-                "First element of the array, or `nil` if empty.",
-            ),
-            (
-                "last",
-                &item(elem),
-                "Last element of the array, or `nil` if empty.",
-            ),
-        ],
-        Ty::Dict(_, _) | Ty::Set(_) => &[
-            ("count", "Int", "Number of entries in the collection."),
-            (
-                "isEmpty",
-                "Bool",
-                "Returns `true` if the collection is empty.",
-            ),
-        ],
-        Ty::Optional(_) => &[
-            (
-                "isSome",
-                "Bool",
-                "Returns `true` if the optional holds a value.",
-            ),
-            ("isNone", "Bool", "Returns `true` if the optional is `nil`."),
-        ],
-        Ty::Result { .. } => &[
-            ("isOk", "Bool", "Returns `true` if this result is `.ok`."),
-            ("isErr", "Bool", "Returns `true` if this result is `.err`."),
-        ],
-        Ty::Float64 => &[
-            (
-                "isNaN",
-                "Bool",
-                native_doc("Float64.isNaN")
-                    .unwrap_or("Tests for a NaN, which compares unequal even to itself."),
-            ),
-            (
-                "isInfinite",
-                "Bool",
-                native_doc("Float64.isInfinite").unwrap_or("Checks for positive or negative infinity."),
-            ),
-            (
-                "isFinite",
-                "Bool",
-                native_doc("Float64.isFinite").unwrap_or(
-                    "Returns `true` for finite values, including signed zeros and subnormal numbers.",
-                ),
-            ),
-            (
-                "isSignNegative",
-                "Bool",
-                native_doc("Float64.isSignNegative")
-                    .unwrap_or("Tests the sign bit, including on negative zero and NaNs."),
-            ),
-        ],
-        Ty::Opaque { def, .. } if WellKnown::is_string_view(*def) => &[
-            ("count", "Int", "Number of units in this view."),
-            ("isEmpty", "Bool", "Returns `true` if this view is empty."),
-        ],
-        Ty::Opaque { args, .. } if ty.is_range() => {
-            bound = args.first().map_or_else(String::new, |t| ctx.display_ty(t));
-            range = [
-                (
-                    "lowerBound",
-                    bound.as_str(),
-                    "The bound before the operator, exactly as written.",
-                ),
-                (
-                    "upperBound",
-                    bound.as_str(),
-                    "The bound after the operator, exactly as written. `...` includes it and `..<` does not.",
-                ),
-                (
-                    "isEmpty",
-                    "Bool",
-                    "Returns `true` if a range of integers contains no value.",
-                ),
-            ];
-            let integers = matches!(args.first(), Some(Ty::Int(_)));
-            &range[..if integers { 3 } else { 2 }]
-        }
-        _ => &[],
-    };
-    properties
-        .iter()
-        .map(|&(name, ty, doc)| (name.to_owned(), ty.to_owned(), doc))
-        .collect()
+    let bounds = range_bound(ty).into_iter().flat_map(|bound| {
+        let stored = RANGE_BOUNDS.into_iter().zip(RANGE_BOUND_DOCS);
+        stored.map(|(name, doc)| (name.to_owned(), ctx.display_ty(bound), doc))
+    });
+    let builtin = BuiltinProperty::all_for(ty).map(|property| {
+        let shown = ctx.display_ty(&property.ty(ty));
+        (property.name().to_owned(), shown, property.doc(ty))
+    });
+    bounds.chain(builtin).collect()
 }

@@ -4,7 +4,9 @@
 //! (`guide/src/stdlib/prelude.md#comparable-and-ordering`).
 
 use finch_diagnostics::Span;
+use finch_sema::{FloatTest, IntKind};
 
+use super::fn_lower::FnLowerer;
 use crate::builder::MirBuilder;
 use crate::ir::{BinaryOp, LocalId, MirConst, MirType, Operand, Rvalue, UnaryOp};
 
@@ -99,4 +101,32 @@ pub(super) fn hash_word(b: &mut MirBuilder, value: Operand, span: Span) -> Local
     let nan = Rvalue::Use(Operand::const_u64(ANY_NAN));
     b.choose(word, blocks, (nan, bits), span);
     word
+}
+
+impl FnLowerer<'_, '_> {
+    /// Classify an IEEE-754 number from its bits.
+    pub(super) fn lower_float64_classify(
+        &mut self,
+        value: Operand,
+        test: FloatTest,
+        span: Span,
+    ) -> Operand {
+        const EXPONENT: u64 = 0x7FF0_0000_0000_0000;
+        const MAGNITUDE: u64 = i64::MAX as u64;
+        let bits = Rvalue::UnaryOp {
+            op: UnaryOp::FloatToBits,
+            operand: value,
+        };
+        let bits = self.b.compute(MirType::u64(), bits, span);
+        let (mask, op, limit) = match test {
+            FloatTest::IsSignNegative => (1 << 63, BinaryOp::Ne, 0),
+            FloatTest::IsNaN => (MAGNITUDE, BinaryOp::Gt, EXPONENT),
+            FloatTest::IsInfinite => (MAGNITUDE, BinaryOp::Eq, EXPONENT),
+            FloatTest::IsFinite => (MAGNITUDE, BinaryOp::Lt, EXPONENT),
+        };
+        let kind = IntKind::UInt;
+        let bits = self.with_literal(BinaryOp::BitAnd, bits, kind, i128::from(mask), span);
+        let found = self.with_literal(op, bits, kind, i128::from(limit), span);
+        Operand::move_local(found)
+    }
 }

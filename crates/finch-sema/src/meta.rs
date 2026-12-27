@@ -1308,6 +1308,7 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
             receiver,
             field_index,
             field_name,
+            builtin,
             is_class_field,
             is_weak,
         } => {
@@ -1315,6 +1316,7 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
             hash_expr(receiver, scopes, h);
             field_index.hash(h);
             field_name.hash(h);
+            builtin.hash(h);
             is_class_field.hash(h);
             is_weak.hash(h);
         }

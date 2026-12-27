@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use finch_diagnostics::Span;
 use finch_sema::visit::Visitor;
 use finch_sema::{
-    HirBlock, HirExpr, HirExprKind as Expr, HirFunction, HirPatternKind, HirStmt, HirStmtKind,
-    LocalId, Ty, WellKnown,
+    BuiltinProperty, HirBlock, HirExpr, HirExprKind as Expr, HirFunction, HirPatternKind, HirStmt,
+    HirStmtKind, LocalId, Ty, WellKnown,
 };
 use finch_syntax::ast::UnaryOp;
 
@@ -276,16 +276,18 @@ impl Returns<'_> {
             // `(item, other.isSome)` and lookalike user fields stay quiet.
             Expr::FieldAccess {
                 receiver,
-                field_name,
+                builtin:
+                    Some(
+                        BuiltinProperty::IsSome
+                        | BuiltinProperty::IsNone
+                        | BuiltinProperty::IsOk
+                        | BuiltinProperty::IsErr,
+                    ),
                 ..
-            } if matches!(field_name.as_str(), "isSome" | "isNone" | "isOk" | "isErr")
-                && matches!(receiver.ty, Ty::Optional(_) | Ty::Result { .. }) =>
-            {
-                match receiver.kind {
-                    Expr::Local(id) => Some(id),
-                    _ => None,
-                }
-            }
+            } => match receiver.kind {
+                Expr::Local(id) => Some(id),
+                _ => None,
+            },
             _ => None,
         }
     }

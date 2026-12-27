@@ -3493,3 +3493,66 @@ fn function_text<'a>(dump: &'a str, name: &str) -> &'a str {
     let (_, body) = dump.split_once(&format!("fn {name}")).expect("function");
     body.split_once("\n  fn ").map_or(body, |(body, _)| body)
 }
+
+/// Sema says which reads are properties that the compiler supplies. A field
+/// that only has the name of one is read from where it is stored.
+#[test]
+fn a_field_named_like_a_builtin_property_is_read_as_a_field() {
+    let (_, dump) = lower_ok(
+        r#"
+struct Tally {
+    var count: Int
+    var isEmpty: Bool
+    var first: Int?
+    var last: Int?
+    var isSome: Bool
+    var isNone: Bool
+    var isOk: Bool
+    var isErr: Bool
+}
+
+func fields(_ tally: Tally) -> Int {
+    var sum = tally.count + (tally.first ?? 0) + (tally.last ?? 0)
+    if tally.isEmpty || tally.isSome || tally.isNone || tally.isOk || tally.isErr {
+        sum = sum + 1
+    }
+    return sum
+}
+
+func builtins(_ items: [Int], _ name: String?) -> Int {
+    var sum = items.count + (items.first ?? 0) + (items.last ?? 0)
+    if items.isEmpty || name.isSome {
+        sum = sum + 1
+    }
+    return sum
+}
+
+func main() {
+    let tally = Tally(
+        count: 1, isEmpty: false, first: nil, last: .some(2),
+        isSome: true, isNone: false, isOk: false, isErr: false
+    )
+    print(fields(tally) + builtins([3], nil))
+}
+"#,
+    );
+    let section = |name: &str| {
+        let (_, rest) = dump.split_once(&format!("fn {name}$")).expect(name);
+        rest.split("\n  fn ").next().expect(name)
+    };
+    let fields = section("fields");
+    for index in 0..8 {
+        assert!(
+            fields.contains(&format!("Copy(_1.{index})"))
+                || fields.contains(&format!("Discriminant(_1.{index})")),
+            "field {index} is read in place:\n{fields}"
+        );
+    }
+    for native in ["rt_array_len", "rt_string", "arr_edge"] {
+        assert!(!fields.contains(native), "{native} in:\n{fields}");
+    }
+    let builtins = section("builtins");
+    assert_eq!(builtins.matches("// arr_edge").count(), 2, "{builtins}");
+    assert!(builtins.contains("rt_array_len(Copy(_1))"), "{builtins}");
+    assert!(builtins.contains("Discriminant(_2)"), "{builtins}");
+}

@@ -12,6 +12,7 @@ use crate::hir::{
     NumericConversion, UnaryOp,
 };
 use crate::ids::{DefId, WellKnown};
+use crate::infer::properties::BuiltinProperty;
 use crate::language_forms::FormTrait;
 use crate::ty::{IntKind, Ty};
 
@@ -125,11 +126,13 @@ impl Evaluator<'_> {
             // `x == nil`, see `presence_test`.
             HirExprKind::FieldAccess {
                 receiver,
-                field_index,
+                builtin: Some(test @ (BuiltinProperty::IsSome | BuiltinProperty::IsNone)),
                 ..
-            } if matches!(receiver.ty, Ty::Optional(_)) => {
+            } => {
                 let absent = self.value(receiver, level)? == ConstValue::Nil;
-                Ok(ConstValue::Bool(absent == (*field_index == 1)))
+                Ok(ConstValue::Bool(
+                    absent == (*test == BuiltinProperty::IsNone),
+                ))
             }
             HirExprKind::Call {
                 receiver,
