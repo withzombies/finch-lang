@@ -7,6 +7,7 @@
 //! Runs structural and forward abstract-interpretation checks over the CFG
 //! before Cranelift lowering, rejecting:
 //! - Closure entries, arguments and call edges with incompatible calling conventions.
+//! - A type that is marked as `Send` and holds something that is not.
 //! - A call that writes its result into a slot with an incompatible type.
 //! - Uninitialized or post-move reads (`Use`, `Copy`, `Move`, `RcInc`, `RcDec`).
 //! - Live owned ARC slots leaked at `Return`, `PropagateError`, `PropagateCancel`,
@@ -30,6 +31,7 @@ mod ends;
 mod flow;
 pub(crate) mod grants;
 mod quiet;
+mod sharing;
 mod state;
 mod storage;
 mod structure;
@@ -264,6 +266,7 @@ pub fn verify_module(module: &MirModule) -> Result<(), Vec<VerifyError>> {
     {
         report.invalid("process entry point does not reference a function in this module");
     }
+    sharing::check(module, &mut report);
     borrows::check_entries(module, &mut report);
     borrows::check_stops(module, &mut report);
     for func in &module.functions {

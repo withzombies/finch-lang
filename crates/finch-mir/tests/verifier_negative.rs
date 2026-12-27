@@ -1176,3 +1176,48 @@ fn a_void_slot_cannot_swallow_an_owned_value() {
         "{errors:?}"
     );
 }
+
+/// The runtime publishes a shared object without looking at its fields, so a
+/// wrong mark would let two tasks change a count that is not atomic.
+#[test]
+fn a_type_marked_as_send_holds_only_what_tasks_can_share() {
+    let span = Span::DUMMY;
+    let rejects = |kind: ClassKind, field: fn(MirType) -> FieldDef| {
+        let mut m = MirModule::new("marks");
+        let count = vec![FieldDef::mutable("n", MirType::i64())];
+        let private = m.add_class(
+            "Counter",
+            count,
+            false,
+            false,
+            false,
+            false,
+            ClassKind::User,
+            span,
+        );
+        assert!(verify_module(&m).is_ok());
+        let fields = vec![field(MirType::Class(private))];
+        m.add_class("Hold", fields, false, false, false, true, kind, span);
+        verify_module(&m).is_err()
+    };
+    let fixed: fn(MirType) -> FieldDef = |ty| FieldDef::immutable("value", ty);
+    assert!(rejects(ClassKind::User, fixed));
+    assert!(!rejects(ClassKind::Actor, fixed), "a turn protects it");
+
+    let numbers: fn(MirType) -> FieldDef = |_| FieldDef::immutable("n", MirType::i64());
+    assert!(!rejects(ClassKind::User, numbers));
+    let changing: fn(MirType) -> FieldDef = |_| FieldDef::mutable("n", MirType::i64());
+    assert!(rejects(ClassKind::User, changing));
+    assert!(
+        !rejects(ClassKind::MutexStorage, changing),
+        "a lock protects it"
+    );
+
+    let mut m = MirModule::new("values");
+    let raw = || FieldDef::immutable("at", MirType::RawPtr);
+    m.add_struct("View", vec![raw()], true, false, false, span);
+    let case = EnumVariantDef::new(0, "at", vec![MirType::RawPtr]);
+    m.add_enum("Either", vec![case], true, false, false, span);
+    let errors = verify_module(&m).expect_err("two values that hold an address");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+}
