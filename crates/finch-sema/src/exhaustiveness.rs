@@ -7,6 +7,7 @@
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
+use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{HirEnumCase, HirMatchArm, HirPatLiteral, HirPattern, HirPatternKind};
 use crate::ids::{DefId, WellKnown};
@@ -40,14 +41,58 @@ enum Pat {
     Or(Vec<Pat>),
 }
 
+/// A case of an enum type and the types of its payload.
+type CaseOf<'a> = (&'a HirEnumCase, Vec<Ty>);
+
+/// The declarations and the `where` clauses in force at the pattern. Every
+/// type the check derives goes through `normal`, because the payload of a
+/// case can be declared as an associated type (`case one(S.Item)`) and only
+/// the enum behind that name has cases to count.
+#[derive(Clone, Copy)]
+struct Space<'a> {
+    ctx: &'a SemaContext,
+    env: &'a WhereEnv,
+}
+
+impl<'a> Space<'a> {
+    fn normal(&self, ty: &Ty) -> Ty {
+        self.env.normalize(self.ctx, ty)
+    }
+
+    /// The enum of a type that is already normal, and each of its cases
+    /// with its payload types, normal like every type in the check.
+    fn enum_cases(&self, ty: &Ty) -> Option<(DefId, Vec<CaseOf<'a>>)> {
+        let cases = self.ctx.enum_cases(ty)?;
+        let normal = |c| {
+            let payload = cases.payload(c);
+            (c, payload.iter().map(|ty| self.normal(ty)).collect())
+        };
+        Some((cases.def, cases.iter().map(normal).collect()))
+    }
+}
+
+/// Why a pattern has no place in the matrix.
+enum NotLowered {
+    /// The pattern or its type has an error that is already reported.
+    Reported,
+    /// A case pattern whose type shows no such enum, with nothing reported.
+    /// No program should reach this. Coverage is then unknown, and the
+    /// callers refuse the pattern instead of taking it as total.
+    Unknown,
+}
+
 /// Checks a typed `match` expression for unreachable arms and missing cases.
+/// `env` holds the `where` clauses of the enclosing function.
 pub fn check_match_exhaustiveness(
     ctx: &SemaContext,
+    env: &WhereEnv,
     subject_ty: &Ty,
     arms: &[HirMatchArm],
     match_span: Span,
     bag: &mut DiagnosticBag,
 ) {
+    let ctx = Space { ctx, env };
+    let subject_ty = &ctx.normal(subject_ty);
     if subject_ty.is_error() {
         return;
     }
@@ -55,8 +100,20 @@ pub fn check_match_exhaustiveness(
     let mut matrix: Vec<Vec<Pat>> = Vec::new();
 
     for arm in arms {
-        let Some(pat) = lower_pat(&arm.pattern, subject_ty, ctx) else {
-            return;
+        let pat = match lower_pat(&arm.pattern, subject_ty, ctx) {
+            Ok(pat) => pat,
+            Err(NotLowered::Reported) => return,
+            Err(NotLowered::Unknown) => {
+                bag.emit(
+                    Diagnostic::error(format!(
+                        "cannot tell which values of `{}` this pattern matches",
+                        ctx.ctx.display_ty(subject_ty)
+                    ))
+                    .with_code("E0311")
+                    .with_primary_label(arm.pattern.span, "the cases of its type are not known"),
+                );
+                return;
+            }
         };
         let row = vec![pat.clone()];
 
@@ -89,7 +146,7 @@ pub fn check_match_exhaustiveness(
         bag.emit(
             Diagnostic::error(format!(
                 "non-exhaustive `match` on `{}`: missing pattern `{rendered}`",
-                ctx.display_ty(subject_ty)
+                ctx.ctx.display_ty(subject_ty)
             ))
             .with_code("E0311")
             .with_primary_label(match_span, format!("missing case `{rendered}`")),
@@ -100,15 +157,17 @@ pub fn check_match_exhaustiveness(
 /// Checks that the pattern of a `let`, `var` or `for` matches every value of
 /// `ty`. These statements bind without a test and have no other branch to
 /// take, so a pattern that can fail is refused here. `keyword` names the
-/// statement in the message.
+/// statement in the message and `env` holds the `where` clauses of the
+/// enclosing function.
 pub fn check_irrefutable_pattern(
     ctx: &SemaContext,
+    env: &WhereEnv,
     ty: &Ty,
     pattern: &HirPattern,
     keyword: &str,
     bag: &mut DiagnosticBag,
 ) {
-    let Some(unmatched) = unmatched_value(ctx, ty, pattern) else {
+    let Some(unmatched) = unmatched_value(ctx, env, ty, pattern) else {
         return;
     };
     // An open type such as `Int` has no case to name, and neither has a
@@ -148,13 +207,26 @@ pub fn check_irrefutable_pattern(
 
 /// A value of `ty` that `pattern` does not match, written as a pattern, or
 /// `None` if the pattern matches every value. A pattern or type that already
-/// has an error gives `None`.
-pub fn unmatched_value(ctx: &SemaContext, ty: &Ty, pattern: &HirPattern) -> Option<String> {
+/// has an error gives `None`. A pattern whose coverage cannot be decided
+/// gives `_`: it is not known to match everything.
+pub fn unmatched_value(
+    ctx: &SemaContext,
+    env: &WhereEnv,
+    ty: &Ty,
+    pattern: &HirPattern,
+) -> Option<String> {
+    let ctx = Space { ctx, env };
+    let ty = &ctx.normal(ty);
     if ty.is_error() {
         return None;
     }
+    let pat = match lower_pat(pattern, ty, ctx) {
+        Ok(pat) => pat,
+        Err(NotLowered::Reported) => return None,
+        Err(NotLowered::Unknown) => return Some("_".to_string()),
+    };
     let mut matrix = Vec::new();
-    push_expanded_rows(&mut matrix, vec![lower_pat(pattern, ty, ctx)?]);
+    push_expanded_rows(&mut matrix, vec![pat]);
     let witness = find_witness(ctx, &matrix, &[Pat::Wild], std::slice::from_ref(ty))?;
     Some(
         witness
@@ -166,16 +238,17 @@ pub fn unmatched_value(ctx: &SemaContext, ty: &Ty, pattern: &HirPattern) -> Opti
 /// Patterns with arity errors still have HIR so the arm body can be
 /// checked. They cannot be compared for coverage: specializing a row must
 /// produce exactly one type for every subpattern, including nested ones.
-fn lower_pat(p: &HirPattern, ty: &Ty, ctx: &SemaContext) -> Option<Pat> {
+/// `ty` is normal, and so is the type of every subpattern.
+fn lower_pat(p: &HirPattern, ty: &Ty, ctx: Space<'_>) -> Result<Pat, NotLowered> {
     let (ctor, args) = match &p.kind {
-        HirPatternKind::Wildcard | HirPatternKind::Binding(_) => return Some(Pat::Wild),
-        HirPatternKind::Error => return None,
+        HirPatternKind::Wildcard | HirPatternKind::Binding(_) => return Ok(Pat::Wild),
+        HirPatternKind::Error => return Err(NotLowered::Reported),
         HirPatternKind::Or(alts) => {
             let alts = alts
                 .iter()
                 .map(|a| lower_pat(a, ty, ctx))
-                .collect::<Option<_>>()?;
-            return Some(Pat::Or(alts));
+                .collect::<Result<_, _>>()?;
+            return Ok(Pat::Or(alts));
         }
         HirPatternKind::Tuple(elems) => (Ctor::Tuple(elems.len()), elems),
         HirPatternKind::Literal(lit) => {
@@ -188,11 +261,12 @@ fn lower_pat(p: &HirPattern, ty: &Ty, ctx: &SemaContext) -> Option<Pat> {
                 }
                 HirPatLiteral::Nil => {
                     let def = WellKnown::Optional.def_id();
-                    enum_ctor(def, ctx.enums.get(&def)?.cases.first()?)
+                    let none = ctx.ctx.enums.get(&def).and_then(|e| e.cases.first());
+                    enum_ctor(def, none.ok_or(NotLowered::Unknown)?)
                 }
                 other => Ctor::Literal(other.clone()),
             };
-            return Some(Pat::Ctor(ctor, vec![]));
+            return Ok(Pat::Ctor(ctor, vec![]));
         }
         HirPatternKind::EnumCase {
             enum_def,
@@ -209,16 +283,35 @@ fn lower_pat(p: &HirPattern, ty: &Ty, ctx: &SemaContext) -> Option<Pat> {
             args,
         ),
     };
+    if ty.is_error() {
+        return Err(NotLowered::Reported);
+    }
+    if let Ctor::EnumCase { enum_def, tag, .. } = &ctor
+        && declared_case(ctx, ty, *enum_def, *tag).is_none()
+    {
+        return Err(NotLowered::Unknown);
+    }
     let fields = ctor_sub_tys(ctx, ty, &ctor);
     if args.len() != fields.len() {
-        return None;
+        // The wrong number of payload patterns is reported with the pattern.
+        return Err(NotLowered::Reported);
     }
     let children = args
         .iter()
         .zip(&fields)
         .map(|(arg, field)| lower_pat(arg, field, ctx))
-        .collect::<Option<_>>()?;
-    Some(Pat::Ctor(ctor, children))
+        .collect::<Result<_, _>>()?;
+    Ok(Pat::Ctor(ctor, children))
+}
+
+/// The payload types of the case `tag` of `enum_def`, if `ty` is that enum.
+fn declared_case(ctx: Space<'_>, ty: &Ty, enum_def: DefId, tag: u32) -> Option<Vec<Ty>> {
+    let (def, cases) = ctx.enum_cases(ty)?;
+    if def != enum_def {
+        return None;
+    }
+    let (_, payload) = cases.into_iter().find(|(c, _)| c.tag == tag)?;
+    Some(payload)
 }
 
 fn push_expanded_rows(matrix: &mut Vec<Vec<Pat>>, row: Vec<Pat>) {
@@ -237,7 +330,7 @@ fn push_expanded_rows(matrix: &mut Vec<Vec<Pat>>, row: Vec<Pat>) {
 }
 
 /// Returns all constructors of a closed type `ty`, or `None` if `ty` is an open domain.
-fn all_constructors(ctx: &SemaContext, ty: &Ty) -> Option<Vec<(Ctor, Vec<Ty>)>> {
+fn all_constructors(ctx: Space<'_>, ty: &Ty) -> Option<Vec<(Ctor, Vec<Ty>)>> {
     match ty {
         Ty::Void => Some(vec![(Ctor::Tuple(0), vec![])]),
         Ty::Bool => Some(vec![
@@ -251,10 +344,10 @@ fn all_constructors(ctx: &SemaContext, ty: &Ty) -> Option<Vec<(Ctor, Vec<Ty>)>> 
         // An enum is closed, including `Never` with no case. Structs, classes,
         // ints, floats, strings, arrays, dicts, etc. are open domains for match.
         _ => {
-            let cases = ctx.enum_cases(ty)?;
+            let (def, cases) = ctx.enum_cases(ty)?;
             let ctors = cases
-                .iter()
-                .map(|c| (enum_ctor(cases.def, c), cases.payload(c)));
+                .into_iter()
+                .map(|(c, payload)| (enum_ctor(def, c), payload));
             Some(ctors.collect())
         }
     }
@@ -277,18 +370,11 @@ fn ctor_arity(c: &Ctor) -> usize {
     }
 }
 
-fn ctor_sub_tys(ctx: &SemaContext, ty: &Ty, c: &Ctor) -> Vec<Ty> {
+fn ctor_sub_tys(ctx: Space<'_>, ty: &Ty, c: &Ctor) -> Vec<Ty> {
     match c {
-        Ctor::EnumCase { enum_def, tag, .. } => ctx
-            .enum_cases(ty)
-            .filter(|cases| cases.def == *enum_def)
-            .and_then(|cases| {
-                cases
-                    .iter()
-                    .find(|c| c.tag == *tag)
-                    .map(|c| cases.payload(c))
-            })
-            .unwrap_or_default(),
+        Ctor::EnumCase { enum_def, tag, .. } => {
+            declared_case(ctx, ty, *enum_def, *tag).unwrap_or_default()
+        }
         Ctor::Tuple(n) => match ty {
             Ty::Tuple(fields) => fields.iter().map(|f| f.ty.clone()).collect(),
             _ => vec![Ty::Error; *n],
@@ -356,11 +442,11 @@ fn default_matrix(matrix: &[Vec<Pat>]) -> Vec<Vec<Pat>> {
     out
 }
 
-fn is_useful(ctx: &SemaContext, matrix: &[Vec<Pat>], row: &[Pat], tys: &[Ty]) -> bool {
+fn is_useful(ctx: Space<'_>, matrix: &[Vec<Pat>], row: &[Pat], tys: &[Ty]) -> bool {
     find_witness(ctx, matrix, row, tys).is_some()
 }
 
-fn is_uninhabited(ctx: &SemaContext, ty: &Ty, depth: usize) -> bool {
+fn is_uninhabited(ctx: Space<'_>, ty: &Ty, depth: usize) -> bool {
     if depth > 12 {
         return false;
     }
@@ -368,23 +454,17 @@ fn is_uninhabited(ctx: &SemaContext, ty: &Ty, depth: usize) -> bool {
         Ty::Tuple(fields) => fields.iter().any(|f| is_uninhabited(ctx, &f.ty, depth + 1)),
         // An enum has a value only if some case has one for every payload.
         // `Never` has no case and `.none` has no payload.
-        _ => ctx.enum_cases(ty).is_some_and(|cases| {
-            cases.iter().all(|c| {
-                let payload = cases.payload(c);
-                payload.iter().any(|p| is_uninhabited(ctx, p, depth + 1))
-            })
+        _ => ctx.enum_cases(ty).is_some_and(|(_, cases)| {
+            cases
+                .iter()
+                .all(|(_, payload)| payload.iter().any(|p| is_uninhabited(ctx, p, depth + 1)))
         }),
     }
 }
 
 /// Maranget's `U_rec`: returns `Some(witness_row)` if `row` matches at least one
 /// value not matched by `matrix`, or `None` if `row` is completely covered.
-fn find_witness(
-    ctx: &SemaContext,
-    matrix: &[Vec<Pat>],
-    row: &[Pat],
-    tys: &[Ty],
-) -> Option<Vec<Pat>> {
+fn find_witness(ctx: Space<'_>, matrix: &[Vec<Pat>], row: &[Pat], tys: &[Ty]) -> Option<Vec<Pat>> {
     if row.is_empty() {
         return if matrix.is_empty() {
             Some(Vec::new())

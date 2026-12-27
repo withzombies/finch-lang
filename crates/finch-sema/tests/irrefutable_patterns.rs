@@ -23,7 +23,12 @@ func certain() -> Result<Int, Never> { .ok(7) }
 /// message is `message` and whose primary label covers exactly `pattern`.
 fn reject(body: &str, pattern: &str, message: &str) {
     let source = format!("{TYPES}func run(_ items: [Result<Int, String>]) {{\n{body}\n}}\n");
-    let output = check_source("refutable.finch", source.as_str());
+    reject_source(&source, body, pattern, message);
+}
+
+/// As `reject`, for a whole file. `body` is the part shown when it fails.
+fn reject_source(source: &str, body: &str, pattern: &str, message: &str) {
+    let output = check_source("refutable.finch", source);
     let errors: Vec<_> = output
         .diagnostics
         .diagnostics()
@@ -206,6 +211,160 @@ fn alternatives_that_cover_every_case_are_accepted() {
     accept("let .some(_) | .none = Optional.some(1)");
     accept("let .ok(_) | .err(_) = items[0]");
     accept("for .circle(k) | .square(k) in [Shape.circle(1), Shape.square(2)] { print(f\"{k}\") }");
+}
+
+/// The payload of `Wrap.one` and `Two.item` is declared as an associated
+/// type. The check has to read it as the type the implementation gives,
+/// at every depth, like the pattern check itself.
+const PROJECTED: &str = r#"
+trait Source {
+    associatedtype Item
+    func next() -> Self.Item
+}
+enum Wrap<S: Source> { case one(S.Item) }
+enum Two<S: Source> {
+    case item(S.Item)
+    case stop
+}
+enum Light {
+    case red
+    case amber
+    case green
+}
+struct Fallible { let n: Int }
+impl Source for Fallible { func next() -> Result<Int, String> { .err("bad") } }
+struct Maybe { let n: Int }
+impl Source for Maybe { func next() -> Int? { nil } }
+struct Lights { let n: Int }
+impl Source for Lights { func next() -> Light { .red } }
+struct Endless { let n: Int }
+impl Source for Endless { func next() -> Never { while true {} } }
+"#;
+
+fn reject_projected(declaration: &str, pattern: &str, message: &str) {
+    let source = format!("{PROJECTED}{declaration}\n");
+    reject_source(&source, declaration, pattern, message);
+}
+
+fn accept_projected(declaration: &str) {
+    let source = format!("{PROJECTED}{declaration}\n");
+    let output = check_source("total.finch", source);
+    assert!(output.is_ok(), "{declaration}\n{:#?}", output.diagnostics);
+}
+
+/// These three compiled: the payload type `Fallible.Item` showed no cases,
+/// so the nested `.ok(x)` could not be compared and counted as total.
+#[test]
+fn a_case_under_an_associated_type_payload_is_refused() {
+    reject_projected(
+        "func run(_ w: Wrap<Fallible>) {\nlet .one(.ok(x)) = w\nprint(f\"{x}\")\n}",
+        ".one(.ok(x))",
+        "`let` pattern does not match `.one(.err(_))`",
+    );
+    reject_projected(
+        "func run(_ ws: [Wrap<Maybe>]) {\nfor .one(.some(x)) in ws { print(f\"{x}\") }\n}",
+        ".one(.some(x))",
+        "`for` pattern does not match `.one(.none)`",
+    );
+    reject_projected(
+        "func open<S: Source>(_ w: Wrap<S>) -> Int where S.Item == Result<Int, String> {\n\
+         let .one(.ok(x)) = w\nreturn x\n}",
+        ".one(.ok(x))",
+        "`let` pattern does not match `.one(.err(_))`",
+    );
+    reject_projected(
+        "func run(_ w: Wrap<Fallible>) {\nvar .one(.ok(x)) = w\nx += 1\nprint(f\"{x}\")\n}",
+        ".one(.ok(x))",
+        "`var` pattern does not match `.one(.err(_))`",
+    );
+    reject_projected(
+        "func run(_ pairs: [(Int, Wrap<Maybe>)]) {\n\
+         for (i, .one(.some(x))) in pairs { print(f\"{i} {x}\") }\n}",
+        "(i, .one(.some(x)))",
+        "`for` pattern does not match `(_, .one(.none))`",
+    );
+}
+
+/// The message names the case that is missing under the payload, not the
+/// case that is written.
+#[test]
+fn the_missing_case_under_an_associated_type_payload_is_named() {
+    reject_projected(
+        "func run(_ w: Wrap<Lights>) {\nlet .one(.red) = w\n}",
+        ".one(.red)",
+        "`let` pattern does not match `.one(.amber)`",
+    );
+    reject_projected(
+        "func run(_ w: Wrap<Lights>) {\nlet .one(.red | .green) = w\n}",
+        ".one(.red | .green)",
+        "`let` pattern does not match `.one(.amber)`",
+    );
+    reject_projected(
+        "func run(_ t: Two<Lights>) {\nlet .stop = t\n}",
+        ".stop",
+        "`let` pattern does not match `.item(_)`",
+    );
+}
+
+#[test]
+fn a_total_pattern_under_an_associated_type_payload_is_accepted() {
+    accept_projected("func run(_ w: Wrap<Lights>) {\nlet .one(.red | .amber | .green) = w\n}");
+    accept_projected("func run(_ w: Wrap<Lights>) {\nlet .one(l) = w\nlet _ = l\n}");
+    accept_projected(
+        "func run(_ w: Wrap<Maybe>) {\nlet .one(.some(_) | .none) = w\n\
+         for .one(.some(_)) | .one(nil) in [w] { print(\"item\") }\n}",
+    );
+    accept_projected(
+        "func open<S: Source>(_ w: Wrap<S>) -> Int where S.Item == Result<Int, Never> {\n\
+         let .one(.ok(x)) = w\nreturn x\n}",
+    );
+    // An associated type that nothing fixes has no cases to miss.
+    accept_projected(
+        "func keep<S: Source>(_ w: Wrap<S>) -> S.Item {\nlet .one(x) = w\nreturn x\n}",
+    );
+}
+
+/// `Endless.Item` is `Never`, so `.item` of a `Two<Endless>` has no value
+/// and `.stop` is the only case left.
+#[test]
+fn a_case_whose_associated_type_payload_is_never_has_no_value() {
+    accept_projected("func run(_ t: Two<Endless>) {\nlet .stop = t\n}");
+    accept_projected(
+        "func run(_ ts: [Result<Int, Wrap<Endless>>]) {\nfor .ok(v) in ts { print(f\"{v}\") }\n}",
+    );
+    reject_projected(
+        "func run(_ ts: [Result<Int, Two<Endless>>]) {\nfor .ok(v) in ts { print(f\"{v}\") }\n}",
+        ".ok(v)",
+        "`for` pattern does not match `.err(_)`",
+    );
+}
+
+/// `match` counts the cases under such a payload in the same way.
+#[test]
+fn match_counts_the_cases_under_an_associated_type_payload() {
+    let missing = format!(
+        "{PROJECTED}func run(_ w: Wrap<Fallible>) -> Int {{\nmatch w {{ case .one(.ok(x)) => x }}\n}}\n"
+    );
+    let output = check_source("missing.finch", missing);
+    let errors: Vec<_> = output
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| (d.code.map(|c| c.as_str()), d.message.as_str()))
+        .collect();
+    assert_eq!(
+        errors,
+        [(
+            Some("E0311"),
+            "non-exhaustive `match` on `Wrap<Fallible>`: missing pattern `.one(.err(_))`"
+        )]
+    );
+    accept_projected(
+        "func run(_ w: Wrap<Fallible>) -> Int {\n\
+         match w { case .one(.ok(x)) => x case .one(.err(_)) => 0 }\n}",
+    );
+    accept_projected("func run(_ t: Two<Endless>) -> Int {\nmatch t { case .stop => 0 }\n}");
 }
 
 /// A pattern that already has an error gets that error and no second one.

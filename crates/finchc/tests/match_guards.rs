@@ -350,3 +350,59 @@ func main() {
         "1 2 4 four 6 7 10 ten 11\nlight 8 9\nx\ny\n387\n",
     );
 }
+
+/// The payload of `Wrap.one` and `Two.item` is the associated type of the
+/// source. A pattern that names every case of that type binds, and a case
+/// whose payload is `Never` does not have to be named.
+#[test]
+fn a_statement_binds_through_a_payload_that_is_an_associated_type() {
+    let source = r#"
+trait Source {
+    associatedtype Item
+    func next() -> Self.Item
+}
+enum Wrap<S: Source> { case one(S.Item) }
+enum Two<S: Source> {
+    case item(S.Item)
+    case stop
+}
+enum Light {
+    case red
+    case amber
+    case green
+}
+struct Lights { let n: Int }
+impl Source for Lights { func next() -> Light { .amber } }
+struct Certain { let n: Int }
+impl Source for Certain { func next() -> Result<Int, Never> { .ok(self.n) } }
+struct Endless { let n: Int }
+impl Source for Endless { func next() -> Never { while true {} } }
+func open<S: Source>(_ w: Wrap<S>) -> Int where S.Item == Result<Int, Never> {
+    let .one(.ok(x)) = w
+    return x
+}
+func main() {
+    let w: Wrap<Lights> = .one(Lights(n: 1).next())
+    let .one(.red | .amber | .green) = w
+    let .one(light) = w
+    let name = match light {
+        case .red => "red"
+        case .amber => "amber"
+        case .green => "green"
+    }
+    let c: Wrap<Certain> = .one(Certain(n: 7).next())
+    let .one(.ok(seven)) = c
+    let t: Two<Endless> = .stop
+    let .stop = t
+    var total = 0
+    for .one(.ok(n)) in [c, c] { total += n }
+    for .stop in [t, t] { total += 1 }
+    print(f"{name} {seven} {open(c)} {total}")
+}
+"#;
+    compare(
+        "total_patterns_under_associated_type",
+        source,
+        "amber 7 7 16\n",
+    );
+}

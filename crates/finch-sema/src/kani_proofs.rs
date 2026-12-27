@@ -11,8 +11,9 @@ use std::collections::HashMap;
 use finch_diagnostics::{DiagnosticBag, Span};
 use finch_syntax::TargetEnv;
 
+use crate::assoc::WhereEnv;
 use crate::collect::{FuncSig, ParamSig, SemaContext};
-use crate::exhaustiveness::check_match_exhaustiveness;
+use crate::exhaustiveness::{check_match_exhaustiveness, unmatched_value};
 use crate::hir::{
     ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind, HirExpr, HirExprKind,
     HirMatchArm, HirPatLiteral, HirPattern, HirPatternKind, MaxInvocations, TypeFacts, Vis,
@@ -1633,7 +1634,14 @@ fn make_arm(kind: HirPatternKind, ty: Ty, has_guard: bool) -> HirMatchArm {
 pub fn smoke_exhaustiveness_never_zero_arms_is_exhaustive() {
     let ctx = empty_sema_ctx();
     let mut bag = DiagnosticBag::new();
-    check_match_exhaustiveness(&ctx, &Ty::Never, &[], Span::DUMMY, &mut bag);
+    check_match_exhaustiveness(
+        &ctx,
+        &WhereEnv::default(),
+        &Ty::Never,
+        &[],
+        Span::DUMMY,
+        &mut bag,
+    );
     kani_assert(!bag.has_errors());
 }
 
@@ -1657,7 +1665,14 @@ pub fn smoke_exhaustiveness_bool_requires_both_true_and_false() {
         ));
     }
     let mut bag = DiagnosticBag::new();
-    check_match_exhaustiveness(&ctx, &Ty::Bool, &arms, Span::DUMMY, &mut bag);
+    check_match_exhaustiveness(
+        &ctx,
+        &WhereEnv::default(),
+        &Ty::Bool,
+        &arms,
+        Span::DUMMY,
+        &mut bag,
+    );
     kani_assert(bag.has_errors() != (cover_true && cover_false));
 }
 
@@ -1691,7 +1706,14 @@ pub fn smoke_exhaustiveness_optional_requires_some_and_nil() {
         ));
     }
     let mut bag = DiagnosticBag::new();
-    check_match_exhaustiveness(&ctx, &opt_ty, &arms, Span::DUMMY, &mut bag);
+    check_match_exhaustiveness(
+        &ctx,
+        &WhereEnv::default(),
+        &opt_ty,
+        &arms,
+        Span::DUMMY,
+        &mut bag,
+    );
     kani_assert(bag.has_errors() != (cover_some && cover_nil));
 }
 
@@ -1734,7 +1756,14 @@ pub fn smoke_exhaustiveness_result_requires_ok_and_err() {
         ));
     }
     let mut bag = DiagnosticBag::new();
-    check_match_exhaustiveness(&ctx, &res_ty, &arms, Span::DUMMY, &mut bag);
+    check_match_exhaustiveness(
+        &ctx,
+        &WhereEnv::default(),
+        &res_ty,
+        &arms,
+        Span::DUMMY,
+        &mut bag,
+    );
     kani_assert(bag.has_errors() != (cover_ok && cover_err));
 }
 
@@ -1756,7 +1785,14 @@ pub fn smoke_exhaustiveness_result_with_never_err_only_needs_ok() {
         false,
     )];
     let mut bag = DiagnosticBag::new();
-    check_match_exhaustiveness(&ctx, &res_ty, &arms, Span::DUMMY, &mut bag);
+    check_match_exhaustiveness(
+        &ctx,
+        &WhereEnv::default(),
+        &res_ty,
+        &arms,
+        Span::DUMMY,
+        &mut bag,
+    );
     kani_assert(!bag.has_errors());
 }
 
@@ -1775,13 +1811,43 @@ pub fn smoke_exhaustiveness_guarded_arm_never_guarantees_coverage() {
         ),
     ];
     let mut bag = DiagnosticBag::new();
-    check_match_exhaustiveness(&ctx, &Ty::Bool, &arms, Span::DUMMY, &mut bag);
+    check_match_exhaustiveness(
+        &ctx,
+        &WhereEnv::default(),
+        &Ty::Bool,
+        &arms,
+        Span::DUMMY,
+        &mut bag,
+    );
     kani_assert(bag.has_errors());
     kani_assert(
         bag.diagnostics()
             .iter()
             .any(|d| d.code.as_ref().map(|c| c.0) == Some("E0311")),
     );
+}
+
+/// A case pattern against a type that shows no such enum, with no error
+/// reported, has unknown coverage. Neither check may take it as total.
+pub fn smoke_exhaustiveness_case_of_a_type_without_cases_is_never_total() {
+    let ctx = empty_sema_ctx();
+    let some = HirPatternKind::EnumCase {
+        enum_def: WellKnown::Optional.def_id(),
+        tag: 1,
+        case_name: "some".to_string(),
+        args: vec![HirPattern {
+            kind: HirPatternKind::Wildcard,
+            ty: Ty::int(),
+            span: Span::DUMMY,
+        }],
+    };
+    let arm = make_arm(some, Ty::int(), false);
+    let env = WhereEnv::default();
+    kani_assert(unmatched_value(&ctx, &env, &Ty::int(), &arm.pattern).is_some());
+    kani_assert(unmatched_value(&ctx, &env, &Ty::Error, &arm.pattern).is_none());
+    let mut bag = DiagnosticBag::new();
+    check_match_exhaustiveness(&ctx, &env, &Ty::int(), &[arm], Span::DUMMY, &mut bag);
+    kani_assert(bag.has_errors());
 }
 
 pub fn smoke_exhaustiveness_duplicate_arm_reported_unreachable() {
@@ -1795,7 +1861,14 @@ pub fn smoke_exhaustiveness_duplicate_arm_reported_unreachable() {
         ),
     ];
     let mut bag = DiagnosticBag::new();
-    check_match_exhaustiveness(&ctx, &Ty::Bool, &arms, Span::DUMMY, &mut bag);
+    check_match_exhaustiveness(
+        &ctx,
+        &WhereEnv::default(),
+        &Ty::Bool,
+        &arms,
+        Span::DUMMY,
+        &mut bag,
+    );
     kani_assert(bag.has_errors());
     kani_assert(
         bag.diagnostics()
@@ -1959,7 +2032,7 @@ mod tests {
             smoke_well_known_exit_safety_disjoint_from_park_and_spawn();
             proof_max_invocations_seq_and_branch_algebra();
 
-            // Group 7: Exhaustiveness Checking (7)
+            // Group 7: Exhaustiveness Checking (8)
             smoke_exhaustiveness_never_zero_arms_is_exhaustive();
             smoke_exhaustiveness_bool_requires_both_true_and_false();
             smoke_exhaustiveness_optional_requires_some_and_nil();
@@ -1967,6 +2040,7 @@ mod tests {
             smoke_exhaustiveness_result_with_never_err_only_needs_ok();
             smoke_exhaustiveness_guarded_arm_never_guarantees_coverage();
             smoke_exhaustiveness_duplicate_arm_reported_unreachable();
+            smoke_exhaustiveness_case_of_a_type_without_cases_is_never_total();
 
             // Group 8: Unified Stdlib Registry (4)
             smoke_stdlib_module_ids_unique_and_below_first_user();

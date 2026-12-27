@@ -619,6 +619,31 @@ func main() {
 }
 ```
 
+The rule looks through a payload that is declared as an associated type. The
+cases counted are those of the type the implementation gives, or of the type
+a `where` clause names. Here `Lines.Item` is `Result<String, String>`, so
+`.one(.ok(text))` leaves `.one(.err(_))` out:
+
+```finch,compile_fail
+trait Source {
+    associatedtype Item
+    func next() -> Self.Item
+}
+
+enum Wrap<S: Source> { case one(S.Item) }
+
+struct Lines { let path: String }
+
+impl Source for Lines {
+    func next() -> Result<String, String> { .err("closed") }
+}
+
+func text(_ wrapped: Wrap<Lines>) -> String {
+    let .one(.ok(text)) = wrapped
+    return text
+}
+```
+
 ## Optionals (`T?`)
 
 Finch has no null references for ordinary types. A value that might be absent is written `T?` (shorthand for `Optional<T>`), which is an enum with two cases: `.some(T)` and `.none` (also written `nil`):

@@ -739,10 +739,11 @@ impl FnChecker<'_> {
                     arm_ty = None;
                 }
 
-                // Use the same concrete subject as check_subpattern. A where
-                // clause can identify an associated type with a payload enum.
-                let subject_ty = self.where_env.normalize(self.ctx, &hsubj.ty);
-                check_match_exhaustiveness(self.ctx, &subject_ty, &harms, span, self.bag);
+                // The check reads the subject and every payload as
+                // check_subpattern does. A where clause can identify an
+                // associated type with a payload enum.
+                let env = &self.where_env;
+                check_match_exhaustiveness(self.ctx, env, &hsubj.ty, &harms, span, self.bag);
 
                 let final_ty = if hsubj.ty.is_never()
                     || (!harms.is_empty() && harms.iter().all(|arm| arm.body.ty.is_never()))

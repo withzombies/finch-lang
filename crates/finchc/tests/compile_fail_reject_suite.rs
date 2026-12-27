@@ -670,6 +670,98 @@ func main() {
     );
 }
 
+/// The payload of `Wrap.one` is declared as the associated type `S.Item`.
+/// These compiled, because the cases under such a payload were not counted,
+/// and then trapped or read a payload that was not there.
+#[test]
+fn reject_pattern_that_can_fail_under_an_associated_type_payload() {
+    assert_compile_fails(
+        "let_under_associated_type",
+        r#"
+trait Source { associatedtype Item
+    func next() -> Self.Item }
+enum Wrap<S: Source> { case one(S.Item) }
+struct Ring { let n: Int }
+impl Source for Ring { func next() -> Result<Int, String> { .err("bad") } }
+func main() {
+    let w: Wrap<Ring> = .one(.err("bad"))
+    let .one(.ok(x)) = w
+    print(f"{x}")
+}
+"#,
+        &[
+            "error[E0312]: `let` pattern does not match `.one(.err(_))`",
+            "let_under_associated_type.finch:9:9",
+            "missing case `.one(.err(_))`",
+            "`guard case let`",
+        ],
+    );
+    assert_compile_fails(
+        "for_under_associated_type",
+        r#"
+trait Source { associatedtype Item
+    func next() -> Self.Item }
+enum Wrap<S: Source> { case one(S.Item) }
+struct Ring { let n: Int }
+impl Source for Ring { func next() -> Int? { nil } }
+func main() {
+    let none: Int? = nil
+    let ws: [Wrap<Ring>] = [.one(none)]
+    for .one(.some(x)) in ws { print(f"for {x}") }
+    print("after")
+}
+"#,
+        &[
+            "error[E0312]: `for` pattern does not match `.one(.none)`",
+            "for_under_associated_type.finch:10:9",
+            "`if case let`",
+        ],
+    );
+    assert_compile_fails(
+        "let_under_where_clause",
+        r#"
+trait Source { associatedtype Item
+    func next() -> Self.Item }
+enum Wrap<S: Source> { case one(S.Item) }
+struct Ring { let n: Int }
+impl Source for Ring { func next() -> Result<Int, String> { .err("bad") } }
+func open<S: Source>(_ w: Wrap<S>) -> Int where S.Item == Result<Int, String> {
+    let .one(.ok(x)) = w
+    return x
+}
+func main() {
+    let w: Wrap<Ring> = .one(.err("bad"))
+    print(f"{open(w)}")
+}
+"#,
+        &[
+            "error[E0312]: `let` pattern does not match `.one(.err(_))`",
+            "let_under_where_clause.finch:8:9",
+        ],
+    );
+    assert_compile_fails(
+        "match_under_associated_type",
+        r#"
+trait Source { associatedtype Item
+    func next() -> Self.Item }
+enum Wrap<S: Source> { case one(S.Item) }
+struct Ring { let n: Int }
+impl Source for Ring { func next() -> Result<Int, String> { .err("bad") } }
+func main() {
+    let w: Wrap<Ring> = .one(.err("bad"))
+    let n = match w {
+        case .one(.ok(x)) => x
+    }
+    print(f"{n}")
+}
+"#,
+        &[
+            "error[E0311]: non-exhaustive `match` on `Wrap<Ring>`: missing pattern `.one(.err(_))`",
+            "match_under_associated_type.finch:9:13",
+        ],
+    );
+}
+
 #[test]
 fn reject_guard_let_else_falling_through() {
     assert_compile_fails(

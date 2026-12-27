@@ -430,9 +430,7 @@ impl FnChecker<'_> {
     /// Refuse a `let`, `var` or `for` pattern that can fail. These bind
     /// without a test, so MIR would read a payload that is not there.
     fn check_always_matches(&mut self, pattern: &HirPattern, ty: &Ty, keyword: &str) {
-        // Use the same concrete subject as check_subpattern, as `match` does.
-        let ty = self.where_env.normalize(self.ctx, ty);
-        check_irrefutable_pattern(self.ctx, &ty, pattern, keyword, self.bag);
+        check_irrefutable_pattern(self.ctx, &self.where_env, ty, pattern, keyword, self.bag);
     }
 
     pub(super) fn check_conditions(&mut self, conditions: &[IfCondition]) -> Vec<HirCondition> {
