@@ -1,7 +1,7 @@
 //! Runtime calls whose C signature needs more than the MIR arguments: values
 //! passed by address, tables that describe an element type, callbacks and
-//! result slots. [`plan`] states each of them once. The descriptor table
-//! reads the same plans to find the element types that a module needs.
+//! result slots. [`plan`] states each of them once. Lowering asks
+//! `ModuleCodegen` for a table the first time a plan passes one.
 
 use std::mem::offset_of;
 
