@@ -326,11 +326,11 @@ Step 1 is useful alone. On PostgreSQL its `INSERT` would still need casts for da
 
 ## Unresolved questions
 
-- **184. Should `insertRows` be a method of `SqlExecutor` for all databases, where PostgreSQL uses `COPY`?** I recommend yes. It is the main decision here. The other choice is `postgres` only.
-- **185. Should the call take any items and a block that makes the row, as its only form?** I recommend yes.
-- **186. Should values travel as text and not in binary?** I recommend yes.
-- **187. Should reading stay with `withRows`, without a `COPY TO STDOUT`?** I recommend yes, until somebody needs CSV from the server.
-- **188. Should an import into a table with row-level security return the server's error, and not change to `INSERT` silently?** I recommend yes.
+- **200. Should `insertRows` be a method of `SqlExecutor` for all databases, where PostgreSQL uses `COPY`?** I recommend yes. It is the main decision here. The other choice is `postgres` only.
+- **201. Should the call take any items and a block that makes the row, as its only form?** I recommend yes.
+- **202. Should values travel as text and not in binary?** I recommend yes.
+- **203. Should reading stay with `withRows`, without a `COPY TO STDOUT`?** I recommend yes, until somebody needs CSV from the server.
+- **204. Should an import into a table with row-level security return the server's error, and not change to `INSERT` silently?** I recommend yes.
 
 ## Future possibilities
 
