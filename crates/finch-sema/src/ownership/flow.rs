@@ -375,26 +375,11 @@ impl<'a> Checker<'a> {
                     if !body_loans.is_empty() {
                         let safe = self.summary(*def_id).is_some_and(|s| {
                             body_loans.iter().all(|&loan| {
-                                s.params.get(loan).is_some_and(|p| {
-                                    !p.returned && !p.may_retain() && p.required.is_none()
-                                })
+                                s.params.get(loan).is_some_and(InputEffect::stays_in_call)
                             })
                         });
                         if !safe {
-                            self.emit(
-                                expr.span,
-                                "E0444",
-                                Diagnostic::error(
-                                    "cannot prove this callback keeps the borrowed HTTP body inside the block",
-                                )
-                                .with_primary_label(
-                                    expr.span,
-                                    "the callback may return or retain its reader",
-                                )
-                                .with_help(
-                                    "use an inline callback that reads without saving the body",
-                                ),
-                            );
+                            self.loan_escape_unproven(CallbackUse::WithResponseBody, expr.span);
                         }
                     }
                 }
@@ -417,7 +402,7 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .map(|r| self.expr(r, state))
                     .unwrap_or_default();
-                if summary.is_some_and(|s| s.retains_receiver || !s.receiver_stored_in.is_empty()) {
+                if summary.is_some_and(|s| s.receiver.may_retain()) {
                     self.retain(&rec, expr.span, state);
                 }
                 // A bound method can run its receiver's callback more than
@@ -662,10 +647,10 @@ impl<'a> Checker<'a> {
                     single_use::receiver_limit(summary, Some(*prop_def)),
                     state,
                 );
-                if summary.is_some_and(|s| s.retains_receiver) {
+                if summary.is_some_and(|s| s.receiver.retained) {
                     self.retain(&rec, expr.span, state);
                 }
-                if summary.is_none_or(|e| e.returns_receiver) {
+                if summary.is_none_or(|e| e.receiver.returned) {
                     result.extend(rec);
                 }
                 if self.ctx.is_actor(&receiver.ty) || summary.is_some_and(|s| s.shared_result) {

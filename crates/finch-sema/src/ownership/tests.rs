@@ -261,7 +261,7 @@ func read(_ flight: Flight) -> Int { flight.remaining }
 
 #[test]
 fn other_effects_can_grow_after_a_move_has_stabilized() {
-    use stores::Owner::{Argument, Receiver};
+    use Slot::{Argument, Receiver};
 
     let mut summary = OwnershipSummary::empty(2);
     summary.params[0].required = Some(Span::DUMMY);
@@ -279,7 +279,7 @@ fn other_effects_can_grow_after_a_move_has_stabilized() {
 
     next.params[1].invocations = MaxInvocations::ZeroOrOne;
     assert!(summary.merge(&next));
-    next.receiver_invocations = MaxInvocations::Many;
+    next.receiver.invocations = MaxInvocations::Many;
     assert!(summary.merge(&next));
     next.shared_result = true;
     assert!(summary.merge(&next));
@@ -287,6 +287,6 @@ fn other_effects_can_grow_after_a_move_has_stabilized() {
     assert!(!summary.merge(&next));
     assert_eq!(summary.params[0].required, Some(Span::DUMMY));
     assert_eq!(summary.params[1].invocations, MaxInvocations::ZeroOrOne);
-    assert_eq!(summary.receiver_invocations, MaxInvocations::Many);
+    assert_eq!(summary.receiver.invocations, MaxInvocations::Many);
     assert!(summary.shared_result);
 }

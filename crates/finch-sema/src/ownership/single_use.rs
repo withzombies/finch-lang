@@ -57,7 +57,7 @@ pub(super) fn receiver_limit(
     def: Option<DefId>,
 ) -> MaxInvocations {
     match summary {
-        Some(s) if !s.retains_receiver => s.receiver_invocations,
+        Some(s) if !s.receiver.retained => s.receiver.invocations,
         None if def.and_then(WellKnown::from_def_id).is_some() => MaxInvocations::Zero,
         _ => MaxInvocations::Many,
     }
@@ -101,15 +101,12 @@ impl Checker<'_> {
         target: &CallTarget,
         args: &[HirExpr],
     ) -> MaxInvocations {
+        let ctx = self.ctx;
         if contains_callback(roots)
-            && let Some(body) = &self.func.body
+            && let Some(targets) = self.call_targets()
         {
-            let targets = self.callback_targets.get_or_insert_with(|| {
-                crate::closures::CallTargets::collect(self.ctx, self.func, body, self.env)
-            });
-            if let Some(id) = targets.resolve(self.ctx, target, Some(callee), args).def
-                && self
-                    .ctx
+            if let Some(id) = targets.resolve(ctx, target, Some(callee), args).def
+                && ctx
                     .funcs
                     .get(&id)
                     .is_some_and(|sig| sig.owner_ty.is_some() && !sig.is_static)
@@ -136,11 +133,9 @@ impl Checker<'_> {
                 .entry(origin)
                 .or_insert(MaxInvocations::Zero);
             *count = count.seq(step);
-            if let Some(effect) = self.effect(id) {
-                effect.invocations = effect.invocations.branch_max(*count);
-            } else if self.local(id).is_some_and(|l| l.is_self) {
-                let calls = &mut self.effects.receiver_invocations;
-                *calls = calls.branch_max(*count);
+            let count = *count;
+            if let Some(effect) = self.effect_of(id) {
+                effect.invocations = effect.invocations.branch_max(count);
             }
         }
     }

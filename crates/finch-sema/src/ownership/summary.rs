@@ -185,14 +185,6 @@ pub fn check_region_isolation(
                 && f.owner_ty.as_ref().is_some_and(|ty| ctx.is_actor(ty));
             let env = actor_boundary.then(|| ctx.where_env_for(f).into_owned());
             for (i, (p, effect)) in f.params.iter_mut().zip(&effects.params).enumerate() {
-                if let Some(summary) = ctx
-                    .callback_summaries
-                    .get_mut(&f.def_id)
-                    .and_then(|v| v.get_mut(i))
-                {
-                    summary.returns_reference = effect.returned;
-                    summary.retains_reference = effect.may_retain();
-                }
                 let actor_input = env
                     .as_ref()
                     .is_some_and(|env| p.ty.is_noncopyable() || !is_ty_send(ctx, &p.ty, env));

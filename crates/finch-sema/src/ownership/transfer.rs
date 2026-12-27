@@ -139,6 +139,25 @@ impl<'a> Checker<'a> {
         state.borrowed.remove(&local);
     }
 
+    pub(super) fn slot_of(&self, local: LocalId) -> Option<Slot> {
+        let param = self.func.params.iter().position(|p| p.local_id == local);
+        param.map(Slot::Argument).or_else(|| {
+            self.local(local)
+                .is_some_and(|l| l.is_self)
+                .then_some(Slot::Receiver)
+        })
+    }
+
+    /// The summary entry of a parameter or of `self`.
+    pub(super) fn effect_of(&mut self, local: LocalId) -> Option<&mut InputEffect> {
+        match self.slot_of(local)? {
+            Slot::Argument(index) => self.effects.params.get_mut(index),
+            Slot::Receiver => Some(&mut self.effects.receiver),
+        }
+    }
+
+    /// The entry of a parameter alone. Only a parameter can be demanded
+    /// with `move` or published.
     pub(super) fn effect(&mut self, local: LocalId) -> Option<&mut InputEffect> {
         let index = self.func.params.iter().position(|p| p.local_id == local)?;
         self.effects.params.get_mut(index)
@@ -148,8 +167,7 @@ impl<'a> Checker<'a> {
         for &root in roots {
             match root {
                 Origin::Input(id) => {
-                    if let Some(effect) = self.effect(id) { effect.crosses_task = true; }
-                    else if self.local(id).is_some_and(|l| l.is_self) { self.effects.receiver_crosses_task = true; }
+                    if let Some(effect) = self.effect_of(id) { effect.crosses_task = true; }
                 }
                 Origin::LocalRecipe(..) => self.emit(span, "E0445", Diagnostic::error(
                     "a stream with a task-local source or callback cannot be shared across tasks"
@@ -218,6 +236,36 @@ impl<'a> Checker<'a> {
                 .with_help("finish the work inside the scope and return its result"),
             );
         }
+    }
+
+    /// The call targets of this body, collected at the first indirect call.
+    pub(super) fn call_targets(&mut self) -> Option<&mut crate::closures::CallTargets> {
+        let body = self.func.body.as_ref()?;
+        Some(self.callback_targets.get_or_insert_with(|| {
+            crate::closures::CallTargets::collect(self.ctx, self.func, body, self.env)
+        }))
+    }
+
+    /// A callback that is not written at the call must be known to keep a
+    /// lent HTTP body or cursor to itself. Any other `lent` is a cursor.
+    pub(super) fn loan_escape_unproven(&mut self, lent: CallbackUse, span: Span) {
+        let (message, label, help) = if lent == CallbackUse::WithResponseBody {
+            (
+                "cannot prove this callback keeps the borrowed HTTP body inside the block",
+                "the callback may return or retain its reader",
+                "use an inline callback that reads without saving the body",
+            )
+        } else {
+            (
+                "cannot prove this callback keeps the borrowed cursor inside its traversal",
+                "the callback may return or retain its argument",
+                "use an inline callback that reads an item without saving the cursor",
+            )
+        };
+        let diagnostic = Diagnostic::error(message)
+            .with_primary_label(span, label)
+            .with_help(help);
+        self.emit(span, "E0444", diagnostic);
     }
 
     pub(super) fn check_borrow_escape(&mut self, roots: &Roots, span: Span) {
@@ -299,12 +347,10 @@ impl<'a> Checker<'a> {
         self.effects.local_recipe |= roots.iter().any(|r| matches!(r, Origin::LocalRecipe(..)));
         self.effects.private_capture |= roots.iter().any(|r| matches!(r, Origin::LocalCapture(..)));
         for &r in roots {
-            if let Origin::Input(local) = r {
-                if let Some(effect) = self.effect(local) {
-                    effect.returned = true;
-                } else if self.local(local).is_some_and(|l| l.is_self) {
-                    self.effects.returns_receiver = true;
-                }
+            if let Origin::Input(local) = r
+                && let Some(effect) = self.effect_of(local)
+            {
+                effect.returned = true;
             }
             if matches!(r, Origin::ActorState | Origin::Global)
                 || (owners.contains(&r) && state.retained.contains_key(&r))
@@ -318,12 +364,10 @@ impl<'a> Checker<'a> {
         self.check_borrow_escape(roots, span);
         state.retain(roots, span);
         for &r in roots {
-            if let Origin::Input(local) = r {
-                if let Some(effect) = self.effect(local) {
-                    effect.retained = true;
-                } else if self.local(local).is_some_and(|l| l.is_self) {
-                    self.effects.retains_receiver = true;
-                }
+            if let Origin::Input(local) = r
+                && let Some(effect) = self.effect_of(local)
+            {
+                effect.retained = true;
             }
         }
     }

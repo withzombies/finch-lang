@@ -491,11 +491,16 @@ pub func dispatch(_ f: Flight) -> Int {
             .iter()
             .any(|t| t.name == "Desk" && t.kind == finch_sema::meta::MetaTypeKind::Actor)
     );
+    // The effects of an input are private to the checker. Read the exported form.
+    let returns_first_input = |f: &finch_sema::meta::MetaFuncEntry| {
+        serde_json::to_value(&f.ownership_summary)
+            .is_ok_and(|effects| effects["params"][0]["returned"] == true)
+    };
     assert!(
         summary
             .functions
             .iter()
-            .any(|f| f.name == "echo" && f.callback_summaries[0].returns_reference)
+            .any(|f| f.name == "echo" && returns_first_input(f))
     );
     assert!(
         summary

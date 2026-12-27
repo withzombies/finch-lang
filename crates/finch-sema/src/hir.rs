@@ -187,12 +187,6 @@ pub enum ShareRequirement {
 /// Inferred interprocedural summary for one function/method parameter (`guide/src/functions-and-closures.md#closures`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ParamSummary {
-    /// True when the result can reach an identity reachable from this input.
-    #[serde(default)]
-    pub returns_reference: bool,
-    /// True when the callee can leave an alias in independently reachable storage.
-    #[serde(default)]
-    pub retains_reference: bool,
     /// Whether a closure passed to this parameter can outlive the call.
     pub escapes: bool,
     /// Whether a closure or value passed here can run on / cross to another task.

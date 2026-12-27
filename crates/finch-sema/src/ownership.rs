@@ -198,6 +198,15 @@ fn merge_origins(into: &mut Origins, from: Origins) {
     }
 }
 
+/// An input of a call. A method has a distinct receiver beside its
+/// parameters. The slots survive serialization, and their order is the order
+/// in which a call applies the stores of a summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+enum Slot {
+    Argument(usize),
+    Receiver,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct InputEffect {
     // A declaration records its ownership requirement on the parameter.
@@ -210,7 +219,7 @@ struct InputEffect {
     /// A write through another parameter attaches this input to that
     /// particular owner. A call can resolve the owner to a fresh local.
     #[serde(default)]
-    stored_in: BTreeSet<stores::Owner>,
+    stored_in: BTreeSet<Slot>,
     crosses_task: bool,
     #[serde(default)]
     invocations: MaxInvocations,
@@ -267,6 +276,12 @@ impl InputEffect {
     fn may_retain(&self) -> bool {
         self.retained || !self.stored_in.is_empty()
     }
+
+    /// A callback with this effect on a lent argument keeps the loan inside
+    /// its own call.
+    fn stays_in_call(&self) -> bool {
+        !self.returned && !self.may_retain() && self.required.is_none()
+    }
 }
 
 /// Ownership facts exported with an inferred function signature. A call
@@ -278,17 +293,14 @@ pub struct OwnershipSummary {
     params: Vec<InputEffect>,
     #[serde(default)]
     scope_loans: BTreeSet<ScopeLoan>,
+    /// The receiver is an input like any parameter, but a body never demands
+    /// or publishes it: `required` and `published` stay unset. Its
+    /// `invocations` count the calls of a callback in a stored field, which
+    /// the caller must account for even when no callback argument is visible.
     #[serde(default)]
-    receiver_stored_in: BTreeSet<stores::Owner>,
+    receiver: InputEffect,
     #[serde(default)]
-    result_stored_in: BTreeSet<stores::Owner>,
-    returns_receiver: bool,
-    retains_receiver: bool,
-    receiver_crosses_task: bool,
-    /// An ordinary method may invoke a callback in a stored field. Its caller
-    /// must account for those calls even when no callback argument is visible.
-    #[serde(default)]
-    receiver_invocations: MaxInvocations,
+    result_stored_in: BTreeSet<Slot>,
     /// A result can have owners unrelated to the arguments, e.g. a global
     /// handle or a reference copied out of an actor's private storage.
     shared_result: bool,
@@ -299,15 +311,13 @@ pub struct OwnershipSummary {
 
 impl OwnershipSummary {
     fn empty(params: usize) -> Self {
+        let unused = InputEffect {
+            invocations: MaxInvocations::Zero,
+            ..InputEffect::default()
+        };
         Self {
-            params: vec![
-                InputEffect {
-                    invocations: MaxInvocations::Zero,
-                    ..InputEffect::default()
-                };
-                params
-            ],
-            receiver_invocations: MaxInvocations::Zero,
+            params: vec![unused.clone(); params],
+            receiver: unused,
             ..Self::default()
         }
     }
@@ -317,17 +327,14 @@ impl OwnershipSummary {
     /// Calls may still borrow them, but no later exclusive handoff may rely
     /// on a missing proof that the call left no other references.
     pub(crate) fn unknown_external(params: usize) -> Self {
+        let kept = InputEffect {
+            returned: true,
+            retained: true,
+            ..InputEffect::default()
+        };
         Self {
-            params: vec![
-                InputEffect {
-                    returned: true,
-                    retained: true,
-                    ..InputEffect::default()
-                };
-                params
-            ],
-            returns_receiver: true,
-            retains_receiver: true,
+            params: vec![kept.clone(); params],
+            receiver: kept,
             shared_result: true,
             ..Self::default()
         }
@@ -347,13 +354,9 @@ impl OwnershipSummary {
 
     fn merge(&mut self, more: &Self) -> bool {
         let mut changed = merge_set(&mut self.scope_loans, &more.scope_loans);
-        changed |= merge_set(&mut self.receiver_stored_in, &more.receiver_stored_in);
         changed |= merge_set(&mut self.result_stored_in, &more.result_stored_in);
-        changed |= merge_bound(&mut self.receiver_invocations, more.receiver_invocations);
         changed |= Self::merge_params(&mut self.params, &more.params);
-        changed |= merge_flag(&mut self.returns_receiver, more.returns_receiver);
-        changed |= merge_flag(&mut self.retains_receiver, more.retains_receiver);
-        changed |= merge_flag(&mut self.receiver_crosses_task, more.receiver_crosses_task);
+        changed |= self.receiver.merge(&more.receiver);
         changed |= merge_flag(&mut self.shared_result, more.shared_result);
         changed |= merge_flag(&mut self.published_result, more.published_result);
         changed |= merge_flag(&mut self.local_recipe, more.local_recipe);

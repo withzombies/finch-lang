@@ -1,17 +1,9 @@
 //! A reference in a field points from the owner to the stored object.
 //! Sharing a fixed counter does not make its two private owners aliases.
 
-use super::{Checker, LocalId, Origin, OwnershipSummary, Roots, State, Ty};
+use super::{Checker, LocalId, Origin, OwnershipSummary, Roots, Slot, State, Ty};
 use finch_diagnostics::Span;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-/// Parameter slots survive serialization. A method has a distinct receiver.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(super) enum Owner {
-    Argument(usize),
-    Receiver,
-}
 
 impl State {
     fn record_field_owners(&mut self, owners: &Roots, stored: &Roots, at: Span) {
@@ -36,7 +28,7 @@ impl State {
 }
 
 impl Checker<'_> {
-    fn field_owner(&self, id: LocalId) -> Option<Owner> {
+    fn field_owner(&self, id: LocalId) -> Option<Slot> {
         let local = self.local(id)?;
         // The field can belong to a projected element of an aggregate
         // or to the concrete receiver behind a generic parameter.
@@ -46,14 +38,7 @@ impl Checker<'_> {
         {
             return None;
         }
-        if local.is_self {
-            return Some(Owner::Receiver);
-        }
-        self.func
-            .params
-            .iter()
-            .position(|p| p.local_id == id)
-            .map(Owner::Argument)
+        self.slot_of(id)
     }
 
     /// A helper can create a fresh object, install it in a caller's
@@ -141,9 +126,9 @@ impl Checker<'_> {
                             effect.published = true;
                             effect.retained = true;
                         }
-                    } else if self.local(id).is_some_and(|l| l.is_self) {
+                    } else if self.slot_of(id) == Some(Slot::Receiver) {
                         independent |= !private_class;
-                        self.effects.receiver_stored_in.extend(&destinations);
+                        self.effects.receiver.stored_in.extend(&destinations);
                     } else {
                         independent = true;
                     }
@@ -178,13 +163,13 @@ impl Checker<'_> {
             .enumerate()
             .filter_map(|(i, effect)| actuals.get(&i).map(|value| (value, &effect.stored_in)));
         for (stored, destinations) in inputs.chain([
-            (receiver, &summary.receiver_stored_in),
+            (receiver, &summary.receiver.stored_in),
             (&*result, &summary.result_stored_in),
         ]) {
             for destination in destinations {
                 let target = match destination {
-                    Owner::Argument(i) => actuals.get(i),
-                    Owner::Receiver => Some(receiver),
+                    Slot::Argument(i) => actuals.get(i),
+                    Slot::Receiver => Some(receiver),
                 };
                 let owners: Roots = target
                     .into_iter()

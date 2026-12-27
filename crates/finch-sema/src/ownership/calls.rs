@@ -48,11 +48,9 @@ impl<'a> Checker<'a> {
             if !matches!(target, CallTarget::Indirect) {
                 return None;
             }
-            let body = self.func.body.as_ref()?;
-            let targets = self.callback_targets.get_or_insert_with(|| {
-                crate::closures::CallTargets::collect(self.ctx, self.func, body, self.env)
-            });
-            let def = targets.resolve(self.ctx, target, callee, args).def?;
+            let ctx = self.ctx;
+            let targets = self.call_targets()?;
+            let def = targets.resolve(ctx, target, callee, args).def?;
             let sig = self.ctx.funcs.get(&def)?;
             (sig.kind == FuncKind::Free
                 && WellKnown::from_def_id(def).is_none()
@@ -121,11 +119,11 @@ impl<'a> Checker<'a> {
         let concurrent = wk
             .and_then(|w| self.ctx.exit_summaries.get(&w.def_id()))
             .is_some_and(|s| s.can_spawn);
-        if concurrent || summary.is_some_and(|s| s.receiver_crosses_task) {
+        if concurrent || summary.is_some_and(|s| s.receiver.crosses_task) {
             self.check_task_boundary(&rec, expr.span);
         }
         if let Some(receiver) = receiver
-            && summary.is_some_and(|s| s.receiver_crosses_task)
+            && summary.is_some_and(|s| s.receiver.crosses_task)
         {
             let owner = sig.and_then(|s| s.owner_ty.as_ref());
             self.check_generic_source(owner, &receiver.ty, receiver.span);
@@ -136,7 +134,7 @@ impl<'a> Checker<'a> {
                 target,
                 CallTarget::GenericTrait { .. } | CallTarget::ExistentialWitness { .. }
             );
-        if summary.is_some_and(|s| s.retains_receiver)
+        if summary.is_some_and(|s| s.receiver.retained)
             || (missing_witness && args.iter().any(|arg| self.references.carries(&arg.ty)))
         {
             self.retain(&rec, expr.span, state);
@@ -185,7 +183,7 @@ impl<'a> Checker<'a> {
         } else if !actor
             && rust.is_none()
             && wk != Some(WellKnown::ScopeServeMethod)
-            && summary.is_none_or(|s| s.returns_receiver)
+            && summary.is_none_or(|s| s.receiver.returned)
         {
             result.extend(&rec);
         }
@@ -228,7 +226,7 @@ impl<'a> Checker<'a> {
             .map(|s| &s.scope_loans)
             .filter(|loans| !loans.is_empty());
         let stores = summary.filter(|s| {
-            !s.receiver_stored_in.is_empty()
+            !s.receiver.stored_in.is_empty()
                 || !s.result_stored_in.is_empty()
                 || s.params.iter().any(|p| !p.stored_in.is_empty())
         });
@@ -266,9 +264,7 @@ impl<'a> Checker<'a> {
                         HirExprKind::FuncRef { def_id, .. } => self
                             .summary(def_id)
                             .and_then(|s| s.params.first())
-                            .is_some_and(|p| {
-                                !p.returned && !p.may_retain() && p.required.is_none()
-                            }),
+                            .is_some_and(InputEffect::stays_in_call),
                         _ => false,
                     }
                 } else {
@@ -281,14 +277,13 @@ impl<'a> Checker<'a> {
                         _ => false,
                     }
                 };
-                if !safe && with_body {
-                    self.emit(arg.span, "E0444", Diagnostic::error("cannot prove this callback keeps the borrowed HTTP body inside the block")
-                        .with_primary_label(arg.span, "the callback may return or retain its reader")
-                        .with_help("use an inline callback that reads without saving the body"));
-                } else if !safe {
-                    self.emit(arg.span, "E0444", Diagnostic::error("cannot prove this callback keeps the borrowed cursor inside its traversal")
-                        .with_primary_label(arg.span, "the callback may return or retain its argument")
-                        .with_help("use an inline callback that reads an item without saving the cursor"));
+                if !safe {
+                    let lent = if with_body {
+                        CallbackUse::WithResponseBody
+                    } else {
+                        CallbackUse::WithCursor
+                    };
+                    self.loan_escape_unproven(lent, arg.span);
                 }
             } else if def == Some(WellKnown::StreamFromPull.def_id()) && i == 0 {
                 self.callback = CallbackUse::CursorFactory;
@@ -322,14 +317,12 @@ impl<'a> Checker<'a> {
             }
             let roots = self.expr(arg, state);
             if !aggregate && single_use::tracks_callback(&roots, state) {
+                let ctx = self.ctx;
                 let contract = if cb.is_none()
                     && matches!(target, CallTarget::Indirect)
-                    && let Some(body) = &self.func.body
+                    && let Some(targets) = self.call_targets()
                 {
-                    let targets = self.callback_targets.get_or_insert_with(|| {
-                        crate::closures::CallTargets::collect(self.ctx, self.func, body, self.env)
-                    });
-                    Some(targets.resolve(self.ctx, target, callee, args))
+                    Some(targets.resolve(ctx, target, callee, args))
                 } else {
                     None
                 };
@@ -424,10 +417,7 @@ impl<'a> Checker<'a> {
                 && !aggregate
                 && def.is_none_or(|id| WellKnown::from_def_id(id).is_none());
             let returned = effect.map(|e| e.returned).unwrap_or_else(|| {
-                cb.is_some_and(|c| c.returns_reference)
-                    || unknown
-                    || aggregate
-                    || def.is_some_and(|id| WellKnown::from_def_id(id).is_some())
+                unknown || aggregate || def.is_some_and(|id| WellKnown::from_def_id(id).is_some())
             });
             // Every callback parameter carrying a scoped `BodyReader` is verified
             // at creation not to retain or return that borrowed reader.
@@ -471,8 +461,6 @@ impl<'a> Checker<'a> {
             let retained = wk == Some(WellKnown::Mutex)
                 || (lock_write && matches!(arg.ty, Ty::Fn { .. }))
                 || effect.is_some_and(|e| e.retained)
-                || (cb.is_some_and(|c| c.retains_reference)
-                    && effect.is_none_or(|e| e.stored_in.is_empty()))
                 || missing_witness
                 || (unknown && cb.is_none());
             // Every Scope parameter is borrowed. Its implementation cannot
@@ -518,8 +506,8 @@ impl<'a> Checker<'a> {
                 expr.span.end.raw(),
             ));
         }
-        if summary.is_some_and(|s| s.shared_result || (aggregate && s.retains_receiver))
-            || (actor_method && summary.is_none_or(|s| !s.returns_receiver))
+        if summary.is_some_and(|s| s.shared_result || (aggregate && s.receiver.retained))
+            || (actor_method && summary.is_none_or(|s| !s.receiver.returned))
         {
             state.retain(&result, expr.span);
         }
@@ -529,7 +517,7 @@ impl<'a> Checker<'a> {
             // the receiver or in another possible return path.
             state.published.insert(fresh(expr.span), expr.span);
         }
-        if actor_method && summary.is_some_and(|s| s.returns_receiver) {
+        if actor_method && summary.is_some_and(|s| s.receiver.returned) {
             result.extend(rec);
         }
         state.arguments = saved_arguments;

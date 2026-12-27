@@ -43,7 +43,9 @@ use crate::ty::Ty;
 /// Version 10 names the owner of a method or constant and each trait by
 /// declaration, where older summaries wrote the name alone.
 /// Version 11 writes a `nil` pattern as the `.none` case in a body template.
-pub const META_FORMAT_VERSION: u32 = 11;
+/// Version 12 records the receiver of a method as one input of its ownership
+/// summary. Only that summary says whether a call returns or keeps an input.
+pub const META_FORMAT_VERSION: u32 = 12;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 

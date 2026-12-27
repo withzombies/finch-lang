@@ -1,21 +1,31 @@
 //! A helper can return before children it started on a caller's scope.
 //! Export the pair of inputs, never a local identifier from another body.
 
-use super::{BorrowKind, Checker, Origin, Roots, State};
+use super::{BorrowKind, Checker, Origin, Roots, Slot, State};
 use finch_diagnostics::Span;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-enum Source {
-    Receiver,
-    Argument(usize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ScopeLoan {
     supervisor: usize,
-    source: Source,
+    source: Slot,
+}
+
+/// A call attaches the receiver's loan to a supervisor before those of the
+/// arguments. The first report at a call site is the one the user sees.
+impl Ord for ScopeLoan {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let key = |loan: &Self| (loan.supervisor, loan.source != Slot::Receiver, loan.source);
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for ScopeLoan {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Checker<'_> {
@@ -39,13 +49,7 @@ impl Checker<'_> {
                     let Origin::Input(input) = value else {
                         continue;
                     };
-                    let source = if let Some(i) =
-                        self.func.params.iter().position(|p| p.local_id == input)
-                    {
-                        Source::Argument(i)
-                    } else if self.local(input).is_some_and(|l| l.is_self) {
-                        Source::Receiver
-                    } else {
+                    let Some(source) = self.slot_of(input) else {
                         continue;
                     };
                     self.effects
@@ -116,8 +120,8 @@ impl Checker<'_> {
     ) {
         for loan in loans {
             let values = match loan.source {
-                Source::Receiver => receiver,
-                Source::Argument(i) => {
+                Slot::Receiver => receiver,
+                Slot::Argument(i) => {
                     let Some(roots) = actuals.get(&i) else {
                         continue;
                     };
@@ -130,5 +134,31 @@ impl Checker<'_> {
                 self.retain(values, span, state);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScopeLoan, Slot};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_call_forwards_the_loan_of_the_receiver_before_those_of_the_arguments() {
+        let loan = |supervisor, source| ScopeLoan { supervisor, source };
+        let loans = BTreeSet::from([
+            loan(1, Slot::Receiver),
+            loan(0, Slot::Argument(2)),
+            loan(0, Slot::Argument(1)),
+            loan(0, Slot::Receiver),
+        ]);
+        assert_eq!(
+            loans.into_iter().collect::<Vec<_>>(),
+            [
+                loan(0, Slot::Receiver),
+                loan(0, Slot::Argument(1)),
+                loan(0, Slot::Argument(2)),
+                loan(1, Slot::Receiver),
+            ]
+        );
     }
 }
