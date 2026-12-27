@@ -123,6 +123,7 @@ mod tests {
     /// A registry crate has neither `path` nor `adapter` in `finch.toml`.
     /// Its items are found where Cargo keeps the crate.
     #[test]
+    #[cfg_attr(miri, ignore)] // Writes a crate to a temporary folder, which Miri isolates.
     fn a_registry_crate_has_locations() {
         let tmp = tempfile::TempDir::new().unwrap();
         let dir = tmp.path().join("registry/gauge-1.0.0");

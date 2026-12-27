@@ -354,6 +354,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // Reads the sources of the crates, which Miri isolates.
     fn catalog_lists_exactly_the_codes_the_crates_write() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
