@@ -133,6 +133,7 @@ impl Literal {
 
         self.old.report(cursor, close_start, bag);
         if !closed {
+            cursor.faults.unterminated = true;
             bag.emit(
                 Diagnostic::error("unterminated string literal")
                     .with_code("E0003")
@@ -252,6 +253,7 @@ impl Literal {
 
         let indent = closing_indent.unwrap_or_else(|| {
             close_start = cursor.pos();
+            cursor.faults.unterminated = true;
             bag.emit(
                 Diagnostic::error("unterminated multi-line string literal")
                     .with_code("E0003")

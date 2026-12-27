@@ -1199,8 +1199,8 @@ fn ambiguous_match_range_and_else_each_get_one_actionable_error() {
     assert_eq!(&src[errors[1].primary_span().unwrap().range()], "else");
     let fix = &errors[1].suggestions[0];
     assert!(fix.message.contains("case _ =>"));
-    assert_eq!(fix.replacement.as_deref(), Some("case _"));
-    assert_eq!(&src[fix.span.unwrap().range()], "else");
+    assert_eq!(fix.edits[0].text, "case _");
+    assert_eq!(&src[fix.edits[0].span.range()], "else");
     assert_eq!(arms.len(), 2);
     assert_eq!(&src[arms[0].span.range()], "case 6 => .second");
     assert!(matches!(arms[1].pattern.kind, PatternKind::Error));

@@ -117,14 +117,12 @@ pub struct TextEdit {
 pub struct Suggestion {
     /// Human-readable guidance rendered under `= help:`.
     pub message: String,
-    /// Optional span targeted by a suggested replacement.
-    pub span: Option<Span>,
-    /// Optional replacement source text.
-    pub replacement: Option<String>,
-    /// Changes in source order that a tool may make without asking. Only
-    /// [`Suggestion::safe_fix`] fills this in, for an error that has exactly
-    /// one repair with exactly one meaning. A `replacement` is just advice.
+    /// The suggested changes in source order. Plain help has none.
     pub edits: Vec<TextEdit>,
+    /// A tool may make the changes without asking. Only
+    /// [`Suggestion::safe_fix`] sets this, for an error that has exactly one
+    /// repair with exactly one meaning. Other edits are just advice.
+    pub safe: bool,
 }
 
 impl Suggestion {
@@ -132,27 +130,27 @@ impl Suggestion {
     pub fn help(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            span: None,
-            replacement: None,
             edits: Vec::new(),
+            safe: false,
         }
     }
 
     /// Creates a suggestion that `finch lint --fix` and the editor may apply.
     pub fn safe_fix(message: impl Into<String>, edits: Vec<TextEdit>) -> Self {
         Self {
+            message: message.into(),
             edits,
-            ..Self::help(message)
+            safe: true,
         }
     }
 
     /// Creates a code-replacement suggestion for `span`.
     pub fn replace(span: Span, replacement: impl Into<String>, message: impl Into<String>) -> Self {
+        let text = replacement.into();
         Self {
             message: message.into(),
-            span: Some(span),
-            replacement: Some(replacement.into()),
-            edits: Vec::new(),
+            edits: vec![TextEdit { span, text }],
+            safe: false,
         }
     }
 }
@@ -203,22 +201,23 @@ impl Diagnostic {
         self
     }
 
-    /// Attaches a source label.
+    /// Attaches a source label. A dummy span names no source, so its label
+    /// is left out.
     pub fn with_label(mut self, label: Label) -> Self {
-        self.labels.push(label);
+        if !label.span.is_dummy() {
+            self.labels.push(label);
+        }
         self
     }
 
-    /// Attaches a primary source label with message.
-    pub fn with_primary_label(mut self, span: Span, message: impl Into<String>) -> Self {
-        self.labels.push(Label::primary(span, message));
-        self
+    /// Attaches a primary source label with message, unless `span` is dummy.
+    pub fn with_primary_label(self, span: Span, message: impl Into<String>) -> Self {
+        self.with_label(Label::primary(span, message))
     }
 
-    /// Attaches a secondary source label with message.
-    pub fn with_secondary_label(mut self, span: Span, message: impl Into<String>) -> Self {
-        self.labels.push(Label::secondary(span, message));
-        self
+    /// Attaches a secondary source label with message, unless `span` is dummy.
+    pub fn with_secondary_label(self, span: Span, message: impl Into<String>) -> Self {
+        self.with_label(Label::secondary(span, message))
     }
 
     /// Attaches an explanatory note.
@@ -243,6 +242,7 @@ impl Diagnostic {
     pub fn safe_edits(&self) -> Option<&[TextEdit]> {
         self.suggestions
             .iter()
+            .filter(|s| s.safe)
             .map(|s| s.edits.as_slice())
             .find(|edits| !edits.is_empty())
     }
@@ -400,6 +400,38 @@ mod tests {
         assert!(bag.has_errors());
         assert_eq!(bag.error_count(), 1);
         assert_eq!(bag.len(), 2);
+    }
+
+    #[test]
+    fn a_dummy_span_adds_no_label() {
+        let real = Span::from_offsets(FileId::new(0), 2, 5);
+        let diag = Diagnostic::error("no place")
+            .with_primary_label(Span::DUMMY, "nowhere")
+            .with_secondary_label(Span::DUMMY, "nowhere")
+            .with_label(Label::primary(Span::DUMMY, "nowhere"));
+        assert!(diag.labels.is_empty());
+        assert_eq!(diag.primary_span(), None);
+        let diag = diag.with_secondary_label(real, "here");
+        assert_eq!(diag.labels.len(), 1);
+        assert_eq!(diag.primary_span(), Some(real));
+    }
+
+    #[test]
+    fn only_a_safe_fix_gives_edits_to_apply() {
+        let span = Span::from_offsets(FileId::new(0), 2, 5);
+        let edit = TextEdit {
+            span,
+            text: "case _".to_owned(),
+        };
+        let advice = Suggestion::replace(span, "case _", "write `case _`");
+        assert_eq!(advice.edits, vec![edit.clone()]);
+        assert!(!advice.safe);
+        let advised = Diagnostic::error("advice")
+            .with_help("plain")
+            .with_suggestion(advice);
+        assert_eq!(advised.safe_edits(), None);
+        let fixed = advised.with_suggestion(Suggestion::safe_fix("fix", vec![edit.clone()]));
+        assert_eq!(fixed.safe_edits(), Some(&[edit][..]));
     }
 
     #[test]

@@ -50,14 +50,13 @@ impl OldFields {
         let outermost = !std::mem::replace(&mut cursor.in_old_field, true);
         let mut inner = DiagnosticBag::new();
         let mut tokens = Vec::new();
+        // The faults of this field alone, as `inner` holds its errors alone.
+        let before = std::mem::take(&mut cursor.faults);
         let close = lex_loop(cursor, &mut tokens, &mut inner, Mode::OldField);
-        let has = |code: &str| {
-            let mut found = inner.diagnostics().iter();
-            found.any(|d| d.code.as_ref().is_some_and(|c| c.as_str() == code))
-        };
+        let faults = std::mem::replace(&mut cursor.faults, before);
         // Input that is nested too deeply has been skipped to its end.
-        let unclosed = has("E0003") && !has("E0126");
-        self.irregular |= unclosed || has("E0014");
+        let unclosed = faults.unterminated && !faults.too_deep;
+        self.irregular |= unclosed || faults.field;
         if outermost {
             cursor.in_old_field = false;
             if unclosed {
@@ -66,6 +65,7 @@ impl OldFields {
                 return None;
             }
         }
+        cursor.faults.add(faults);
         bag.extend(inner);
         self.uses.push((escape, cursor.pos()));
         Some(FieldTokens {
@@ -77,10 +77,11 @@ impl OldFields {
 
     /// Emit the error once the string ends. `text_end` is the offset of the
     /// closing quote.
-    pub(super) fn report(&self, cursor: &Cursor<'_>, text_end: usize, bag: &mut DiagnosticBag) {
+    pub(super) fn report(&self, cursor: &mut Cursor<'_>, text_end: usize, bag: &mut DiagnosticBag) {
         let Some(&(first, first_end)) = self.uses.first() else {
             return;
         };
+        cursor.faults.field = true;
         let backslash = format!("\\{}(", "#".repeat(self.hashes));
         let label = if self.formatted {
             "write the value in braces"

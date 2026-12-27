@@ -212,9 +212,7 @@ fn report(sources: &SourceMap, failure: &Failure, color: ColorMode) {
     let mut diagnostic = Diagnostic::error(format!("{category}: {}", failure.message));
     if let Some((site, callers)) = failure.stack.split_first() {
         let location = format!("{} {}", site.function, site.block);
-        if !site.span.is_dummy() {
-            diagnostic = diagnostic.with_primary_label(site.span, location.clone());
-        }
+        diagnostic = diagnostic.with_primary_label(site.span, location.clone());
         diagnostic = diagnostic.with_note(format!("{location}: {}", site.instruction));
         for caller in callers {
             let loc = sources

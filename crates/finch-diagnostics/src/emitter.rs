@@ -143,13 +143,13 @@ impl<'a> DiagnosticEmitter<'a> {
         // 4. Suggestions / Help
         for suggestion in &diag.suggestions {
             self.write_footer_line(out, gutter, Severity::Help, "help", &suggestion.message);
-            if let Some(replacement) = &suggestion.replacement {
-                let loc_suffix = suggestion
-                    .span
-                    .and_then(|s| self.source_map.lookup_span_start(s))
+            if let ([edit], false) = (suggestion.edits.as_slice(), suggestion.safe) {
+                let loc_suffix = self
+                    .source_map
+                    .lookup_span_start(edit.span)
                     .map(|(file, lc)| format!(" at {}:{}:{}", file.name(), lc.line, lc.col))
                     .unwrap_or_default();
-                let rendered = format!("try `{replacement}`{loc_suffix}");
+                let rendered = format!("try `{}`{loc_suffix}", edit.text);
                 self.write_footer_line(out, gutter, Severity::Help, "help", &rendered);
             }
         }

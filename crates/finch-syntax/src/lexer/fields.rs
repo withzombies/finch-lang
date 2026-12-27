@@ -49,7 +49,8 @@ pub(super) fn trailing_closure_label(tokens: &[Token], cursor: &Cursor<'_>) -> b
         .is_some_and(|s| s.trim_start().starts_with('{'))
 }
 
-pub(super) fn missing_brace(cursor: &Cursor<'_>, bag: &mut DiagnosticBag) {
+pub(super) fn missing_brace(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) {
+    cursor.faults.field = true;
     bag.emit(
         Diagnostic::error("unterminated f-string field")
             .with_code("E0014")
@@ -67,6 +68,7 @@ pub(super) fn literal_brace(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) ->
     }
     if cursor.eat('}') {
         if !cursor.eat('}') {
+            cursor.faults.field = true;
             bag.emit(
                 Diagnostic::error("unmatched `}` in f-string")
                     .with_code("E0014")

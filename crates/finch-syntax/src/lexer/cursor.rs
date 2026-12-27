@@ -2,6 +2,27 @@
 
 use finch_diagnostics::{BytePos, FileId, Span};
 
+/// What went wrong in the input read so far. The reader of an old `\(`
+/// field asks this of its own stretch of input.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Faults {
+    /// A string or an old field has no end.
+    pub unterminated: bool,
+    /// The nesting limit was reached and the rest of the input skipped.
+    pub too_deep: bool,
+    /// A brace field is malformed, or a string uses an old field.
+    pub field: bool,
+}
+
+impl Faults {
+    /// Add the faults of a stretch that was read apart.
+    pub(super) fn add(&mut self, inner: Self) {
+        self.unterminated |= inner.unterminated;
+        self.too_deep |= inner.too_deep;
+        self.field |= inner.field;
+    }
+}
+
 /// UTF-8 character cursor over a single source file's text.
 #[derive(Debug, Clone)]
 pub struct Cursor<'a> {
@@ -11,6 +32,7 @@ pub struct Cursor<'a> {
     pub(super) nesting: usize,
     /// Inside `\(...)`, which the outermost use may have to read again.
     pub(super) in_old_field: bool,
+    pub(super) faults: Faults,
 }
 
 impl<'a> Cursor<'a> {
@@ -22,6 +44,7 @@ impl<'a> Cursor<'a> {
             pos: 0,
             nesting: 0,
             in_old_field: false,
+            faults: Faults::default(),
         }
     }
 

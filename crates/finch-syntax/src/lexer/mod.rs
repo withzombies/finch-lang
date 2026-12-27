@@ -52,6 +52,7 @@ fn lex_loop(
     if cursor.nesting >= crate::MAX_NESTING {
         let span = cursor.span_from(cursor.pos());
         bag.emit(crate::too_deep(span));
+        cursor.faults.too_deep = true;
         cursor.eat_while(|_| true);
         return span;
     }
@@ -75,6 +76,7 @@ fn lex_tokens(
         let start = cursor.pos();
         let Some(ch) = cursor.peek() else {
             if mode == Mode::OldField {
+                cursor.faults.unterminated = true;
                 bag.emit(
                     Diagnostic::error("unterminated string interpolation; expected `)`")
                         .with_code("E0003")
