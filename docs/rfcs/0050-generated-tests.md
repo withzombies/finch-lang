@@ -1,6 +1,6 @@
 # RFC 0050: Tests that find what nobody thought of
 
-**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. Not implemented yet. It begins when steps 4 and 5 of RFC 0047 are on `main`. *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. *Changed on the same day:* the section on [mutation tests](#mutation-tests) has an interface for changes and a catalog of known ones, as Ryan asked. Questions 214 to 217 are open. Not implemented yet. It begins when steps 4 and 5 of RFC 0047 are on `main`. *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
 
 ## Summary
 
@@ -270,14 +270,83 @@ One text file for each, in `tests/failures/SUITE/TEST-N.txt`. If the test draws 
 
 ### Mutation tests
 
-**Which changes.** Six at first: `<` and `<=`, `>` and `>=`, `==` and `!=`, `+` and `-`, the left side of `&&` or `||` negated. Later: a call without a result left out, and a function that returns `nil`, `false`, zero or empty at once.
+Ryan: "for mutate we probably want a first class finch code mutation api so it works well. id like to not drive it with an llm but instead a bunch of well known transforms".
 
-**Where.** The compiler chooses them on the **typed tree**. There every operator is one that a person wrote, with its line and types. MIR has many more: checks of an index, of an overflow, of a loop. Changing those gives messages that nobody can act on. A generic function counts once and not for each type.
+So there are two parts. A small **interface** changes Finch code and is always right about types. A **catalog** of known transforms uses it. There is no model and no chance in it: the same source gives the same changes with the same names.
 
-**Compile once.** Both results are computed, and a call picks one:
+**The interface** is a crate of the compiler, `finch-mutate`. A transform looks at one place of the typed tree and says what else could stand there:
+
+```rust
+pub trait Transform: Sync {
+    /// `border`, as the report and `// finch-mutate: allow(border)` name it.
+    const NAME: &'static str;
+    /// Every other form of `here`. None if the transform has nothing to say.
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>);
+}
+
+impl Transform for Border {
+    const NAME: &'static str = "border";
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
+        match here.binary() {
+            Some((Lt, a, b)) => make.either(Le, a, b),
+            Some((Gt, a, b)) => make.either(Ge, a, b),
+            _ => {}
+        }
+    }
+}
+```
+
+| A transform says | `finch-mutate` does |
+| --- | --- |
+| What could stand here | Gives it a number, a line and its text in Finch, such as `a < b` could be `<=` |
+| Same operands, other operator | Computes both, and notes whether they ever differed |
+| This may be left out, or be a fixed value | Runs one of the two, and notes whether a test came here |
+| Nothing about types | Builds only forms with the type of the place, through the same resolver as written code |
+
+- **`Place`** shows expressions, statements, conditions and arms that a person wrote. Code that the compiler added, such as a derived `copy`, is no place. It also hides how the tree stores them: `a + b` of numbers and `a + b` through a trait look the same to a transform.
+- **The order matters.** Changes are made when the types are known and *before* the checks of ownership, tasks and exhaustive matches. So each form passes the same checks as written code. A form that fails one is dropped, and `--list` shows it with the reason. A mutant is always a program that you could have written.
+- **Operands run once, in the order of the source.** `&&`, `||` and `??` keep running their right side only when needed.
+- **A new transform** is one `impl` and one line in the catalog. The report, `allow`, `--only`, the guide's table and its test come from there.
+
+**The catalog.** Every row is known from at least one of [PIT](https://pitest.org/quickstart/mutators/), [Stryker](https://stryker-mutator.io/docs/mutation-testing-elements/supported-mutators/), [cargo-mutants](https://mutants.rs/mutants.html), [Mull](https://mull.readthedocs.io/en/latest/SupportedMutations.html), [Infection](https://infection.github.io/guide/mutators.html) and [Google](https://arxiv.org/html/2102.11378v2), except where it says *Finch*.
+
+| Name | Change | Known from |
+| --- | --- | --- |
+| `border` | `<` and `<=`, `>` and `>=` | PIT, Stryker, Mull, Infection |
+| `equal` | `==` and `!=` | All |
+| `opposite` | `<` and `>=`, `>` and `<=` | PIT, Stryker, Mull, Infection |
+| `arithmetic` | `+` and `-`, `*` and `/`, `%` to `*`, also in `+=` and `&+` | All |
+| `bits` | `&` and `\|`, `^` to `&`, `<<` and `>>` | PIT, cargo-mutants, Mull, Infection |
+| `sign` | `-a` to `a`, `!a` to `a` | PIT, Stryker, cargo-mutants |
+| `logic` | `&&` and `\|\|` | Stryker, cargo-mutants, Infection |
+| `condition` | The condition of an `if` or `guard`, or of a match arm: always true, always false | PIT, Stryker, cargo-mutants, Google |
+| `call` | Leave out a call whose result nobody uses | PIT, Mull, Google |
+| `store` | Leave out an assignment | Google |
+| `result` | A function returns `nil`, `false`, `0`, `""` or `[]` at once | PIT, cargo-mutants, Infection |
+| `loop` | A loop runs no round | Infection |
+| `fallback` | `a ?? b` always gives `b` | Infection, similar |
+| `pair` | `min` and `max`, `any` and `all`, `first` and `last`, `hasPrefix` and `hasSuffix`; leave out `sorted()`, `reversed()`, `filter { }` | Stryker, Infection |
+| `range` | `..<` and `...` | *Finch* |
+| `number` | A written number plus one | PIT (off), Infection |
+| `text` | A written text becomes empty | Stryker |
+
+**Fifteen run by default. `number` and `text` do not**, since a changed message or size is rarely worth a test. `--only border,call` picks some, `--also number` adds one. These are explicit lists and nothing guesses.
+
+**Left out on purpose:** `==` to `<`, which cargo-mutants [found too prone to false alarms](https://mutants.rs/mutants.html). Inserting `abs`, which Google left out as mostly useless. Changing regular expressions, which needs a second language. Leaving out `move`, `withLock` or a permit: whether a test notices is then chance, and `finch` checks most of it already.
+
+**Where nothing is changed.** Google got from 15% useful entries to 89%, mostly by [leaving out such code](https://arxiv.org/html/2102.11378v2): logging, time measurement and settings. Finch does it by a fixed list of declarations and not by names or patterns: calls of `log` and `print`, the text of `precondition` and `assert`, `Display` and `Debug`, capacities given to a collection, and all tests. The guide shows this list.
+
+**Fewer entries for one line.** All forms run. The report shows one entry for each line, the first in the order of the catalog that no test noticed, and `--all` shows the rest.
+
+**Where.** The **typed tree** has every operator that a person wrote, with its line and types. MIR has many more: checks of an index, of an overflow, of a loop. Changing those gives messages that nobody can act on. A generic function counts once and not for each type.
+
+**A second use.** Every form is a valid program by construction, so the catalog also tests the compiler: apply each form to each file of the library, and ask that it compiles and that debug, release and the interpreter agree. This replaces nothing in `test-compiler.py`, which breaks programs on purpose.
+
+**Compile once.** For two operators on the same operands both results are computed, and a call picks one. Everything else asks first:
 
 ```finch,ignore
 let small = a < b        // becomes: pick(17, a < b, a <= b)
+log.flush()              // becomes: if keeps(18) { log.flush() }
 ```
 
 `pick` gives the first result, unless the runner chose number 17 for this process.
@@ -294,7 +363,7 @@ let small = a < b        // becomes: pick(17, a < b, a <= b)
 | --- | --- |
 | `finch test` | `--seed`, `--tries` |
 | `finch fuzz [name]` | `--for`, `--seed`, `--limit`, `--memory` |
-| `finch mutate [path]` | `--changed <branch>`, `--deny-missed` |
+| `finch mutate [path]` | `--changed <branch>`, `--deny-missed`, `--only`, `--also`, `--all`, `--list` |
 
 All take `-p`, `--workspace`, `--lib`, `--test` and `--jobs` as `finch test` does. `finchc test` runs property tests in a single file, and has no `fuzz` and no `mutate`.
 
@@ -376,15 +445,15 @@ def test_links(a, b): ...
 - Counters: the same blocks on arm64 and x64, and an ordinary build without one byte of them.
 - Fuzzing against tries by chance, for equal numbers of tries, on five parsers. **It stops the plan for `finch fuzz`** if it reaches no more, or finds nothing in all parsers of the library in a night on one machine.
 - `finch mutate`: with number *none*, each test does what it did before. The tests that were left out because the value never differed run anyway, once, and must pass. **One that fails stops this design.**
-- Two people act on the list for one package each. If more than half of the entries are useless to them, change the six kinds first.
+- Two people act on the list for one package each. If more than half of the entries are useless to them, change the catalog first.
 
 ## Plan
 
 | Step | Work | Go on when |
 | --- | --- | --- |
 | 1 | `testing.Draw`, a test with a `Draw`, fixed seed, failures made smaller, also after a trap. `@Test(tries:)`, `--seed`, `--tries`. Ranges in `@Test(arguments: 1...24)` | The bug above is found and small, and three of the tests with seeds are rewritten and shorter |
-| 2 | `finch mutate` for a package, with the six kinds, limits and `allow` | Two people used the list, see above |
-| 3 | `finch mutate --changed`, and leaving out calls and results | |
+| 2 | The crate `finch-mutate` with its interface, and `finch mutate` for a package with `border`, `equal`, `opposite`, `arithmetic`, `logic` and `condition`, limits and `allow` | Every form compiles for the whole library. Two people used the list, see above |
+| 3 | `finch mutate --changed`, and the rest of the catalog, each with its share of useful entries for three packages | A kind of which more than half is useless leaves the default |
 | 4 | Saved failures in `tests/failures/`, and `finch fuzz` with coverage, constants, limits and `target/fuzz/` | It finds something in the library in a night |
 
 Step 1 is useful alone, and needs steps 4 and 5 of RFC 0047, a process for each test and the way to a failure. Step 2 needs only the processes. Without step 4, a failure of `--seed 7` is kept by writing a test.
@@ -404,6 +473,11 @@ Step 1 is useful alone, and needs steps 4 and 5 of RFC 0047, a process for each 
 - **211. Should `finch mutate` only report, without a score, and fail only with `--deny-missed`?** **Answered** on 27 December 2026: yes. A required score makes people write tests for lines that need none.
 - **212. Should fuzzing come last, and only be built if steps 1 to 3 are used?** **Answered** on 27 December 2026: yes. If untrusted input is your main worry, take step 4 before step 2. Leaving it out for good loses the least of the three.
 - **213. If we build it, should the engine be our own and not LibAFL or libFuzzer?** **Answered** on 27 December 2026: yes. The other answer brings better ways to change bytes, and loses the choices, or most of what we would save.
+
+- **214. Should the interface be a crate of the compiler, and not a module that programs import?** Recommended: yes. A public module would fix the shape of the syntax tree for every Finch program, and it has one user today. If tools in Finch are wanted, such as a formatter or a code generator, that is a module `finch.syntax` with an RFC of its own.
+- **215. Should packages be able to add transforms of their own?** Recommended: not at first. When somebody needs it, a pair of Finch expressions can say it, checked by the compiler: `@Mutation func cents(_ a: Money, _ b: Money) -> Money { testing.either(a + b, a - b) }`. Such a pair needs nothing new in the interface.
+- **216. Should fifteen kinds run by default, and `number` and `text` only when asked for?** Recommended: yes. The other answer finds a few more missing tests, in a list about messages and sizes.
+- **217. Should code without effect on a result, such as logging, be left out by a fixed list of declarations?** Recommended: yes. The other answer lists every log line that no test reads. A rule that recognizes such code by its name would be a guess.
 
 ## Future possibilities
 
@@ -459,6 +533,8 @@ A run took 1.3 to 2.5 s on one core. All 3.6 million tries ended without a trap.
 I ran the tests that were left out because the value never differed. **None failed.** The limit was one of time here, and not of rounds. For `toml` the list says that no module test has a wrong time zone offset or a line end of `\r\n` in most places. I tried 21 dates by hand, and the code was right. The [conformance suite](../../stress/stdlib/conformance/README.md) also tests TOML, and was not counted. I did not count how many entries can never matter.
 
 670 s for changing the text is the time of one build times the number of changes. 80 s is an eighth of that. Neither was run.
+
+**Not measured:** the catalog beyond the six kinds, and how many of its entries are useful in Finch code. The numbers of Google are for other languages. The interface is a design, and its Rust above has not been compiled.
 
 **Only read:** the runner, the lowering, and all other tools. Of the study on property tests we read the abstract, and of the papers on mutation too.
 
