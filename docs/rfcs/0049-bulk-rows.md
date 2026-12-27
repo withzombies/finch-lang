@@ -337,6 +337,18 @@ Step 1 is useful alone. On PostgreSQL its `INSERT` would still need casts for da
 - **A cursor over an open file is not `Send`.** So the guide imports a file in parts, with one `insertRows` for each and one
   `withTransaction` around them.
 
+### Times of the finished version
+
+100,000 rows of 4 columns, two runs each on 27 December 2026. Another build was running on the machine, so the numbers are rough.
+
+| Database | `execBatchTransactional` | `insertRows` |
+| --- | --- | --- |
+| PostgreSQL 19.0 | 982 and 1,004 ms | 160 and 174 ms |
+| MySQL 8.4 | 8,483 and 13,020 ms | 8,047 and 10,513 ms |
+| SQLite, in a file | 128 and 108 ms | 98 and 121 ms |
+
+The table had no date, unlike that of the prototype.
+
 ## Unresolved questions
 
 - **200. Should `insertRows` be a method of `SqlExecutor` for all databases, where PostgreSQL uses `COPY`?** **Answered** on 27 December 2026: yes. It is the main decision here. The other choice is `postgres` only.

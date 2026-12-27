@@ -297,8 +297,8 @@ The library quotes the names. Write them exactly as the database has them, and a
 `schema: "archive"` for a table in another schema. A block with its own error type needs `mapError:`,
 as for `withRows`.
 
-PostgreSQL gets the rows with `COPY`, which is about ten times as fast as one `INSERT` for each
-row. SQLite, MySQL and `MockSqlDb` get `INSERT` in a transaction, so there `insertRows` is as fast as
+PostgreSQL gets the rows with `COPY`, which was 6 to 10 times as fast as one `INSERT` for each
+row when we measured it. SQLite, MySQL and `MockSqlDb` get `INSERT` in a transaction, so there `insertRows` is as fast as
 `execBatchTransactional`.
 
 | You want to | Call |
