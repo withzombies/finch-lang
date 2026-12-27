@@ -545,8 +545,7 @@ impl FnChecker<'_> {
             && let Some(owner) = property.private_to
         {
             let what = if stored { "field" } else { "property" };
-            let class = matches!(ty, Ty::Class { .. });
-            let kind = if class { "class" } else { "struct" };
+            let kind = self.ctx.type_keyword(owner);
             let owner = self.ctx.def_name(owner);
             self.bag.emit(
                 Diagnostic::error(format!("{what} `{name}` of {kind} `{owner}` is private"))

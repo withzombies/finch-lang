@@ -295,7 +295,7 @@ impl FnChecker<'_> {
         let name = self.ctx.def_name(def);
         let wildcard = (HirAssignTarget::Wildcard, Ty::Error);
         let Some(property) = properties::declared(self.ctx, &ty, &field.name) else {
-            let kind = if is_class { "class" } else { "type" };
+            let kind = self.ctx.type_keyword(def);
             self.bag.emit(
                 Diagnostic::error(format!(
                     "{kind} `{}` has no field `{}`",

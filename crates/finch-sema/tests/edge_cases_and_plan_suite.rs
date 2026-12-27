@@ -1315,6 +1315,13 @@ impl Vault {
 pub struct Purse {
     var coins: Int = 0
 }
+pub actor Desk {
+    let seats: Int
+    var free: Bool { self.seats > 0 }
+}
+impl Desk {
+    pub func open() -> Desk { Desk(seats: 4) }
+}
 pub struct Token {
     let raw: Int = 0
 }
@@ -1399,6 +1406,23 @@ impl Token {
         "property `secretProp` of class `Vault` is private",
         "secretProp",
     );
+    // An actor is named as one, not as the class that it resembles.
+    check_client(
+        "import lib\nfunc bad(_ d: lib.Desk) -> Bool { d.free }\n",
+        "E0339",
+        "property `free` of actor `Desk` is private",
+        "free",
+    );
+
+    // An assignment to a field that does not exist names the type in the same way.
+    for (receiver, message) in [
+        ("lib.Vault", "class `Vault` has no field `lost`"),
+        ("lib.Purse", "struct `Purse` has no field `lost`"),
+        ("lib.Desk", "actor `Desk` has no field `lost`"),
+    ] {
+        let client = format!("import lib\nfunc bad(_ it: {receiver}) {{ it.lost = 1 }}\n");
+        check_client(&client, "E0341", message, "lost");
+    }
 
     // 3. Taking bound private inherent method `v.onlySecret` on imported `pub class`.
     // A private method has the code of a private call, also as a value.
