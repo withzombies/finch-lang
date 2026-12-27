@@ -6,7 +6,7 @@
 //     host: "::1", port: 5432, user: "reader", password: "", database: "birds"
 // )
 // precondition(db.endpoint() == "[::1]:5432")
-// precondition(db.database == "birds")
+// precondition(postgres.PostgresConfig.parse("postgres://reader@[::1]/birds").map { c in c.endpoint() } == .ok("[::1]:5432"))
 // ```
 
 import bytes
@@ -61,6 +61,17 @@ impl PostgresConfig {
         )
     }
 
+    /// Reads a URL such as `postgres://ada:pw@db.example.com/birds?sslmode=verify-full`. The scheme
+    /// is `postgres` or `postgresql`. The port is 5432 if there is none, and the server takes the
+    /// user name for a database that is missing.
+    ///
+    /// `sslmode` is `disable`, or `require`, `verify-ca` or `verify-full`, which **all check the
+    /// certificate and the host name**. Without it there is no TLS. Use `withTls` for an authority
+    /// of your own. Anything else in the URL is a `.connection` error, which never shows the URL.
+    pub static func parse(_ url: String) -> Result<PostgresConfig, sql.SqlError> {
+        readPostgresUrl(url).mapError { why in .connection(f"the PostgreSQL URL is not usable: {why}") }
+    }
+
     /// Returns a copy dialed through `dialer` (e.g. SOCKS5, HTTP CONNECT, or memory).
     pub func withDialer(_ dialer: connections.WireDialer) -> PostgresConfig {
         self.copy(dialer: dialer)
@@ -76,6 +87,21 @@ impl PostgresConfig {
     pub func endpoint() -> String {
         io.HostPort.of(self.host, port: self.port).map { pair in pair.format() }.unwrapOr(f"{self.host}:{self.port}")
     }
+}
+
+// https://www.postgresql.org/docs/18/libpq-connect.html#LIBPQ-CONNSTRING-URIS
+func readPostgresUrl(_ text: String) -> Result<PostgresConfig, String> {
+    let url = connections.ServerUrl.parse(
+        text, schemes: ["postgres", "postgresql"], port: 5432, parameters: ["sslmode", "channel_binding"])?
+    let tls = url.tls("sslmode", off: "disable", mayBePlain: ["allow", "prefer"], checked: ["verify-full", "verify-ca", "require"])?
+    if let binding = url.parameter("channel_binding"), binding != "disable" {
+        return .err("only channel_binding=disable is supported. Remove it, and write sslmode=verify-full to check the server by its certificate")
+    }
+    let user = url.user ?? ""
+    if user.isEmpty { return .err("it names no user") }
+    return .ok(PostgresConfig.connect(
+        host: url.host, port: url.port, user: user, password: url.password ?? "", database: url.name
+    ).withTls(tls))
 }
 
 /// A PostgreSQL v3.0 connection (`Send`, implementing `sql.SqlExecutor`). Tasks can

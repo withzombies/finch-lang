@@ -1,0 +1,54 @@
+// The URL of a PostgreSQL server, as services hand it out.
+
+func pgRead(_ text: String) -> (String, String, String, String, Bool)? {
+    PostgresConfig.parse(text).map { c in (c.endpoint(), c.user, c.password, c.database, c.tls.mode == .require) }.ok()
+}
+
+func pgRefused(_ text: String) -> String {
+    match PostgresConfig.parse(text) {
+        case let .err(.connection(why)) if why.hasPrefix("the PostgreSQL URL is not usable: ") && !why.contains("secret") => why
+        case _ => ""
+    }
+}
+
+// https://github.com/postgres/postgres/blob/f67393857971a74cdbf3335e8231ee9c2a973598/src/interfaces/libpq/t/001_uri.pl#L15
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/sqlx-postgres/src/options/parse.rs#L276
+@Test
+func pgUrlBecomesAConfiguration() {
+    let cases: [(String, (String, String, String, String, Bool))] = [
+        ("postgres://ada:pw@host/birds", ("host:5432", "ada", "pw", "birds", false)),
+        ("postgresql://ada:pw@host:12345/birds", ("host:12345", "ada", "pw", "birds", false)),
+        // The server takes the user name for a database that is missing.
+        ("postgres://ada@host", ("host:5432", "ada", "", "", false)),
+        ("postgres://ada%40b:p%40ss%2Fw%23%3F%25%3A@[2001:db8::7]/a%2Fb", ("[2001:db8::7]:5432", "ada@b", "p@ss/w#?%:", "a/b", false)),
+        ("postgres://ada:pw@host/birds?sslmode=disable&channel_binding=disable", ("host:5432", "ada", "pw", "birds", false)),
+        ("postgres://ada:pw@host/birds?sslmode=require", ("host:5432", "ada", "pw", "birds", true)),
+        ("postgres://ada:pw@host/birds?sslmode=verify-ca", ("host:5432", "ada", "pw", "birds", true)),
+        ("postgres://ada:pw@host/birds?sslmode=verify-full", ("host:5432", "ada", "pw", "birds", true)),
+    ]
+    for (text, want) in cases { #expect(pgRead(text) == .some(want)) }
+    let config = #require(PostgresConfig.parse("postgres://ada:secret@host/birds?sslmode=require"))
+    #expect(config.tls.serverName == "host" && !f"{config!r}".contains("secret"))
+    #expect(config.withTls(connections.WireTlsPolicy.disabled()).tls.mode == .disable)
+}
+
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg-connection-string/test/parse.ts#L285
+// https://github.com/jackc/pgx/blob/f983d5bc589a32568a647b1360d92a338dfceb82/pgconn/config_test.go
+@Test
+func pgUrlThatCannotBeKeptIsRefused() {
+    let cases: [(String, String)] = [
+        ("mysql://ada:secret@host/birds", "postgres:// or postgresql://"),
+        ("postgres://host/birds", "no user"),
+        ("postgres://:secret@host/birds", "no user"),
+        ("postgres://ada:secret@/birds?host=/var/run", "no host"),
+        ("postgres://ada:secret@a,b/birds", "several hosts"),
+        ("postgres://ada:secret@host/birds?sslmode=prefer", "sslmode=prefer is not supported"),
+        ("postgres://ada:secret@host/birds?sslmode=allow", "Write sslmode=verify-full for TLS, or sslmode=disable"),
+        ("postgres://ada:secret@host/birds?sslmode=no-verify", "Known are disable, verify-full, verify-ca, require"),
+        ("postgres://ada:secret@host/birds?sslmode=require&channel_binding=require", "only channel_binding=disable is supported"),
+        ("postgres://ada:secret@host/birds?sslmode=require&sslmode=disable", "sslmode appears twice"),
+        ("postgres://ada:secret@host/birds?sslmode=verify-full&sslrootcert=a.crt", "\"sslrootcert\". Known are sslmode, channel_binding"),
+        ("postgres://ada@host/birds?ssl=true&password=secret", "\"ssl\", \"password\""),
+    ]
+    for (text, want) in cases { #expect(pgRefused(text).contains(want)) }
+}

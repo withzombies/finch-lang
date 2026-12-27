@@ -385,6 +385,7 @@ standard_modules! {
         "redis/store_tests",
         "redis/connection_tests",
         "redis/tls_tests",
+        "redis/url_tests",
         "redis/sharing_tests",
         "redis/kit_tests",
         "redis/wire_tests",
@@ -415,6 +416,7 @@ standard_modules! {
         "postgres/damage_tests",
         "postgres/batch_tests",
         "postgres/stored_tests",
+        "postgres/url_tests",
     ],
     "connections" => STD_CONNECTIONS [
         "connections/connections",
@@ -489,6 +491,7 @@ standard_modules! {
         "mysql/ended_transaction_tests",
         "mysql/batch_tests",
         "mysql/stored_tests",
+        "mysql/url_tests",
         "mysql/kit_tests",
         "mysql/peer_tests",
         "mysql/login_tests",

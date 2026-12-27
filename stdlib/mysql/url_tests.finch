@@ -1,0 +1,42 @@
+// The URL of a MySQL or MariaDB server, as services hand it out.
+
+func myRead(_ text: String) -> (String, String, String, String, Bool)? {
+    MySqlConfig.parse(text).map { c in (c.endpoint(), c.user, c.password, c.database, c.tls.mode == .require) }.ok()
+}
+
+// https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/sqlx-mysql/src/options/parse.rs#L216
+@Test
+func myUrlBecomesAConfiguration() {
+    let cases: [(String, (String, String, String, String, Bool))] = [
+        ("mysql://ada:pw@host/birds", ("host:3306", "ada", "pw", "birds", false)),
+        ("mysql://ada:@host:25060", ("host:25060", "ada", "", "", false)),
+        ("mysql://ada:p%40ss%2F@[2001:db8::1]:3307/world%5Fx", ("[2001:db8::1]:3307", "ada", "p@ss/", "world_x", false)),
+        ("mysql://ada:pw@host/birds?ssl-mode=DISABLED", ("host:3306", "ada", "pw", "birds", false)),
+        ("mysql://ada:pw@host/birds?ssl-mode=REQUIRED", ("host:3306", "ada", "pw", "birds", true)),
+        ("mysql://ada:pw@host/birds?ssl-mode=required", ("host:3306", "ada", "pw", "birds", true)),
+        ("mysql://ada:pw@host/birds?ssl-mode=VERIFY_CA", ("host:3306", "ada", "pw", "birds", true)),
+        ("mysql://ada:pw@host/birds?ssl-mode=VERIFY_IDENTITY", ("host:3306", "ada", "pw", "birds", true)),
+    ]
+    for (text, want) in cases { #expect(myRead(text) == .some(want)) }
+    let config = #require(MySqlConfig.parse("mysql://ada:secret@host/birds?ssl-mode=REQUIRED"))
+    #expect(config.tls.serverName == "host" && !f"{config!r}".contains("secret"))
+}
+
+@Test
+func myUrlThatCannotBeKeptIsRefused() {
+    let cases: [(String, String)] = [
+        ("mariadb://ada:secret@host/birds", "must start with mysql://"),
+        ("mysql://host/birds", "no user"),
+        // The password has an unescaped @.
+        // https://github.com/launchbadge/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/sqlx-mysql/src/options/parse.rs#L183
+        ("mysql://ada:p@secret@host/birds", "%40"),
+        ("mysql://ada:secret@(/tmp/my.sock)/birds", "host"),
+        ("mysql://ada:secret@host/birds?ssl-mode=PREFERRED", "Write ssl-mode=VERIFY_IDENTITY for TLS, or ssl-mode=DISABLED"),
+        ("mysql://ada:secret@host/birds?ssl-mode=1", "Known are DISABLED, VERIFY_IDENTITY, VERIFY_CA, REQUIRED"),
+        ("mysql://ada:secret@host/birds?sslaccept=strict", "\"sslaccept\". Known are ssl-mode"),
+    ]
+    for (text, want) in cases {
+        let why = match MySqlConfig.parse(text) { case let .err(.connection(why)) => why; case _ => "" }
+        #expect(why.contains(want) && why.hasPrefix("the MySQL URL is not usable: ") && !why.contains("secret"))
+    }
+}

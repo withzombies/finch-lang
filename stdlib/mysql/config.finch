@@ -5,6 +5,7 @@
 //     host: "::1", port: 3306, user: "reader", password: "", database: "birds"
 // )
 // precondition(db.endpoint() == "[::1]:3306")
+// precondition(mysql.MySqlConfig.parse("mysql://reader@[::1]/birds").map { c in c.endpoint() } == .ok("[::1]:3306"))
 // ```
 
 import io
@@ -57,6 +58,17 @@ impl MySqlConfig {
         )
     }
 
+    /// Reads a URL such as `mysql://ada:pw@db.example.com/birds?ssl-mode=VERIFY_IDENTITY`, also for
+    /// MariaDB. The port is 3306 if there is none. Without a path no database is selected.
+    ///
+    /// `ssl-mode` is `DISABLED`, or `REQUIRED`, `VERIFY_CA` or `VERIFY_IDENTITY`, which **all check
+    /// the certificate and the host name**. Without it there is no TLS. Use `withTls` for an
+    /// authority of your own. Anything else in the URL is a `.connection` error, which never shows
+    /// the URL.
+    pub static func parse(_ url: String) -> Result<MySqlConfig, sql.SqlError> {
+        readMySqlUrl(url).mapError { why in .connection(f"the MySQL URL is not usable: {why}") }
+    }
+
     /// Returns a copy dialed through `dialer` (e.g. SOCKS5, HTTP CONNECT, or memory).
     pub func withDialer(_ dialer: connections.WireDialer) -> MySqlConfig {
         self.copy(dialer: dialer)
@@ -80,4 +92,16 @@ impl MySqlConfig {
     pub func endpoint() -> String {
         io.HostPort.of(self.host, port: self.port).map { pair in pair.format() }.unwrapOr(f"{self.host}:{self.port}")
     }
+}
+
+// https://dev.mysql.com/doc/refman/8.4/en/connecting-using-uri-or-key-value-pairs.html
+func readMySqlUrl(_ text: String) -> Result<MySqlConfig, String> {
+    let url = connections.ServerUrl.parse(text, schemes: ["mysql"], port: 3306, parameters: ["ssl-mode"])?
+    let checked = ["VERIFY_IDENTITY", "VERIFY_CA", "REQUIRED"]
+    let tls = url.tls("ssl-mode", off: "DISABLED", mayBePlain: ["PREFERRED"], checked: checked)?
+    let user = url.user ?? ""
+    if user.isEmpty { return .err("it names no user") }
+    return .ok(MySqlConfig.connect(
+        host: url.host, port: url.port, user: user, password: url.password ?? "", database: url.name
+    ).withTls(tls))
 }
