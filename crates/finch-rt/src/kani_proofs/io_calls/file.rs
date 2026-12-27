@@ -196,34 +196,29 @@ fn write(omitted: bool) {
     let file = new_handle(&FILE, source);
     let line = string_from_str("A");
     let mut error = dangling_mut();
-    let mut receipt = u64::MAX;
-    let out = if omitted {
-        null_mut()
-    } else {
-        &raw mut receipt
-    };
+    let out = if omitted { null_mut() } else { &raw mut error };
     // SAFETY: Lend the file and text through the write. The optional
-    // receipt and error point at disjoint writable words.
+    // place for an error is a writable word.
     unsafe {
         assert!(
-            rt_finch_file_write_all(file, line, out, &mut error) == STATUS_OK,
+            rt_finch_file_write_all(file, line, out) == STATUS_OK,
             "a borrowed line can be written"
         );
         assert!(
-            receipt == if omitted { u64::MAX } else { 0 } && error == dangling_mut(),
-            "write publishes Void only"
+            error == dangling_mut(),
+            "a write that works reports nothing"
         );
         assert!(
             cursor.position() == 1,
-            "declining a write receipt still writes the data"
+            "a write needs no place for an error"
         );
         release_string(line);
         release_file(file);
     }
     #[cfg(kani)]
     {
-        kani::cover!(omitted, "write without receipt");
-        kani::cover!(!omitted, "write with receipt");
+        kani::cover!(omitted, "write without a place for an error");
+        kani::cover!(!omitted, "write with a place for an error");
     }
 }
 
@@ -375,7 +370,7 @@ pub(super) fn smoke() {
 
 #[cfg(not(kani))]
 #[test]
-fn writes_binary_even_without_a_receipt() {
+fn writes_bytes_that_are_not_text() {
     use std::io::{Read, Seek};
     let (source, mut cursor) = fixture();
     let bytes = [0xff, 0];
@@ -386,7 +381,7 @@ fn writes_binary_even_without_a_receipt() {
     unsafe {
         let file = new_handle(&FILE, source);
         assert_eq!(
-            rt_finch_file_write_bytes(file, input.cast(), null_mut(), &mut error),
+            rt_finch_file_write_bytes(file, input, &mut error),
             STATUS_OK
         );
         assert_eq!(error, dangling_mut());

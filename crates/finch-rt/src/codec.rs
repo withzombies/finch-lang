@@ -170,7 +170,7 @@ unsafe fn refuse_depth(max_depth: usize, out_err_msg: *mut *mut BufferHeader) ->
 /// Allocates a new runtime JSON encoder.
 /// It refuses to open more than `max_depth` records and lists at once.
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_codec_enc_new(_unused: u8, max_depth: i64) -> *mut RtCodecEncoder {
+pub extern "C" fn rt_codec_enc_new(max_depth: i64) -> *mut RtCodecEncoder {
     let mut encoder = RtCodecEncoder::with_capacity(FIRST_CAPACITY);
     encoder.max_depth = depth_limit(max_depth);
     Box::into_raw(Box::new(encoder))
@@ -352,7 +352,7 @@ pub unsafe extern "C" fn rt_codec_enc_string(
 // KANI: proof_codec_encoder_lifecycle_and_null_guards
 pub unsafe extern "C" fn rt_codec_enc_boolean(
     enc: *mut RtCodecEncoder,
-    value: u8,
+    value: bool,
     _out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if enc.is_null() {
@@ -361,7 +361,7 @@ pub unsafe extern "C" fn rt_codec_enc_boolean(
     // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
     // KANI: proof_codec_encoder_lifecycle_and_null_guards
     let e = unsafe { &mut *enc };
-    e.buf.push_str(if value != 0 { "true" } else { "false" });
+    e.buf.push_str(if value { "true" } else { "false" });
     ENC_OK
 }
 
@@ -1030,14 +1030,14 @@ unsafe fn decode_scalar<T: Copy>(
 // KANI: proof_codec_boolean_output
 pub unsafe extern "C" fn rt_codec_dec_boolean(
     dec: *mut RtCodecHandle,
-    out_val: *mut u8,
+    out_val: *mut bool,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: The caller lends a live decoder or null and optional writable slots.
     // KANI: proof_codec_boolean_output
     unsafe {
         decode_scalar(dec, out_val, out_err_msg, "Bool", |node| match node {
-            CodecNode::Bool(value) => Some(u8::from(*value)),
+            CodecNode::Bool(value) => Some(*value),
             _ => None,
         })
     }
@@ -1182,19 +1182,19 @@ pub unsafe extern "C" fn rt_codec_dec_map_val(
     doc.child(indexed(fields, index).map(|field| field.value))
 }
 
-/// Returns `1` if `dec` currently points at JSON/Tiny `null`, `0` otherwise.
+/// Whether `dec` currently points at JSON/Tiny `null`.
 ///
 /// # Safety
 /// `dec` must be null or a live `RtCodecHandle`.
 #[unsafe(no_mangle)]
 // KANI: proof_codec_null_outputs
-pub unsafe extern "C" fn rt_codec_dec_is_null(dec: *mut RtCodecHandle) -> u8 {
+pub unsafe extern "C" fn rt_codec_dec_is_null(dec: *mut RtCodecHandle) -> bool {
     // SAFETY: The caller keeps this handle's root live for the read.
     // KANI: proof_codec_null_outputs
     let Some((doc, node)) = (unsafe { decoder(&dec) }) else {
-        return 0;
+        return false;
     };
-    u8::from(matches!(doc.tree.nodes.get(node), Some(CodecNode::Null)))
+    matches!(doc.tree.nodes.get(node), Some(CodecNode::Null))
 }
 
 /// Looks up `name` in `rec`, marks `name` as visited, and returns a child `Decoder` handle
@@ -1381,7 +1381,7 @@ mod tests {
     fn a_small_record_fits_the_first_buffer() {
         // SAFETY: The encoder is new, used by one thread and freed once.
         unsafe {
-            let enc = rt_codec_enc_new(0, CODEC_MAX_DEPTH);
+            let enc = rt_codec_enc_new(CODEC_MAX_DEPTH);
             let name = alloc_finch_str("name");
             let no_error = std::ptr::null_mut();
             rt_codec_enc_begin_record(enc, name, no_error);
@@ -1405,7 +1405,7 @@ mod tests {
         let mut out_err: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
         let mut out_int: i64 = 0;
         let mut out_str: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
-        let mut out_bool: u8 = 0;
+        let mut out_bool = false;
 
         // SAFETY: Null decoder handles and valid out pointers are explicitly supported.
         unsafe {
@@ -1438,7 +1438,7 @@ mod tests {
             );
             crate::arc::header::rt_rc_dec(out_err.cast());
             out_err = EMPTY_BUFFER_HANDLE;
-            assert_eq!(rt_codec_dec_is_null(std::ptr::null_mut()), 0);
+            assert!(!rt_codec_dec_is_null(std::ptr::null_mut()));
             assert!(
                 rt_codec_rec_field_decoder(std::ptr::null_mut(), EMPTY_BUFFER_HANDLE).is_null()
             );
@@ -1488,7 +1488,7 @@ mod tests {
             let key_x = string_from_str("x");
             let x_dec = rt_codec_rec_field_decoder(rec, key_x);
             assert!(!x_dec.is_null());
-            assert_eq!(rt_codec_dec_is_null(x_dec), 0);
+            assert!(!rt_codec_dec_is_null(x_dec));
             assert_eq!(
                 rt_codec_dec_integer(x_dec, &mut int_val, &mut err_msg),
                 DEC_OK
@@ -1513,7 +1513,7 @@ mod tests {
         let mut err_msg: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
         // SAFETY: All codec encoder/decoder handles and output slots are valid and freed once.
         unsafe {
-            let enc = rt_codec_enc_new(0, CODEC_MAX_DEPTH);
+            let enc = rt_codec_enc_new(CODEC_MAX_DEPTH);
             assert_eq!(rt_codec_enc_begin_list(enc, &mut err_msg), ENC_OK);
             rt_codec_enc_list_elem(enc);
             assert_eq!(rt_codec_enc_float(enc, 1.5, &mut err_msg), ENC_OK);

@@ -191,7 +191,7 @@ fn unexpected_string_output(_: &str) -> *mut BufferHeader {
     kani::stub(crate::collections::string::string_from_str, unexpected_string_output)
 )]
 pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
-    let flag: u8 = kani::any();
+    let flag: bool = kani::any();
 
     // SAFETY: Null encoder handles are explicitly guarded; live encoder is freed once.
     unsafe {
@@ -216,12 +216,12 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
         assert_eq!(rt_codec_enc_float(null_enc, 1.0, core::ptr::null_mut()), 0);
         rt_codec_enc_free(null_enc);
 
-        let enc = rt_codec_enc_new(0, 1);
+        let enc = rt_codec_enc_new(1);
         assert!(!enc.is_null());
         assert_eq!(rt_codec_enc_boolean(enc, flag, core::ptr::null_mut()), -1);
         assert_eq!(rt_codec_enc_null(enc, core::ptr::null_mut()), -1);
         rt_codec_enc_field_end(enc);
-        let expected_len = (if flag != 0 { 4 } else { 5 }) + 4;
+        let expected_len = (if flag { 4 } else { 5 }) + 4;
         assert_eq!(encoder_buffer(&*enc).len(), expected_len);
         // Exercise both phases on one allocation under native tests and Miri.
         // CBMC checks the list calls separately to bound heap growth.
@@ -286,7 +286,7 @@ unsafe fn check_list_fields(enc: *mut RtCodecEncoder, expected_len: usize) {
     kani::stub(crate::collections::string::string_from_str, unexpected_string_output)
 )]
 pub(super) fn proof_codec_encoder_float() {
-    let enc = rt_codec_enc_new(0, 1);
+    let enc = rt_codec_enc_new(1);
     // SAFETY: Each write borrows the live encoder, and errors are declined.
     unsafe {
         assert_eq!(rt_codec_enc_float(enc, -0.0, core::ptr::null_mut()), -1);

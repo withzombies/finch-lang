@@ -278,20 +278,10 @@ mod tests {
 
     use super::*;
 
-    /// Functions that return an `I32` and end in a pointer for another
-    /// reason: the code of a foreign call or of a submission, and an order.
-    const OTHER_CODES: [&str; 5] = [
-        RT_FFI_CALL,
-        RT_FFI_CALL_ASYNC,
-        RT_FFI_CALL_JOINED,
-        RT_RUST_SUBMIT,
-        RT_STRING_CMP,
-    ];
-
     /// A row that says how its call fails gets a checked plan: the words,
     /// then where the result goes if the row has a second pointer for it,
-    /// then where the message goes. No other row gets one, and one that
-    /// returns an `I32` and ends in a pointer is known to mean something else.
+    /// then where the message goes. No other row gets one, and no other row
+    /// returns an `I32` and ends in a slot for text.
     #[test]
     fn every_row_that_fails_gets_a_checked_plan() {
         let mut checked = 0;
@@ -306,8 +296,9 @@ mod tests {
                         .iter()
                         .rev()
                         .take(pointers)
-                        .all(|kind| *kind == Scalar::Pointer)
+                        .all(|kind| matches!(kind, Scalar::Slot(_) | Scalar::Pointer))
             };
+            let message = params.last() == Some(&Scalar::Slot(&Scalar::Buffer));
             let name = row.name;
             let Some(failure) = row.fails else {
                 for words in 0..=params.len() {
@@ -317,13 +308,13 @@ mod tests {
                     );
                 }
                 assert!(
-                    results != [Scalar::I32] || !ends_in(1) || OTHER_CODES.contains(&name),
+                    results != [Scalar::I32] || !message,
                     "{name} looks like a checked call and does not say how it fails"
                 );
                 continue;
             };
             assert_eq!(results, [Scalar::I32], "{name}");
-            assert!(ends_in(1), "{name} needs a pointer for the message");
+            assert!(message, "{name} needs a slot for the message");
             let planned = |words| match plan(name, words) {
                 Some((args, Reply::Checked(found, _))) => {
                     assert_eq!(found, failure, "{name}");

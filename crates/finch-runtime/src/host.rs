@@ -14,12 +14,12 @@ unsafe extern "C" {
     pub(crate) safe fn cancel_timer(id: u64);
     #[link_name = "rt_rust_submit"]
     pub(crate) safe fn submit(key: u64, run: Callback) -> i32;
-    fn rt_cancel_is_requested(task: *mut core::ffi::c_void) -> u8;
+    fn rt_cancel_is_requested(task: *mut core::ffi::c_void) -> bool;
 }
 
 pub(crate) fn cancelled() -> bool {
     // SAFETY: A null task selects the current Finch task. The runtime
     // neither reads a foreign pointer nor retains one across this call.
     // KANI: proof_current_task_cancellation
-    unsafe { rt_cancel_is_requested(core::ptr::null_mut()) != 0 }
+    unsafe { rt_cancel_is_requested(core::ptr::null_mut()) }
 }

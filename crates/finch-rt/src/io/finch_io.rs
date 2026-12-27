@@ -171,34 +171,49 @@ pub(super) mod call {
         Some((resource, Reply { ok, error }))
     }
 
-    /// Borrow a string or byte array for a complete write. Only the
-    /// receipt is optional. A declined receipt still writes the data.
+    /// A request that has nothing to return but an error.
+    ///
+    /// # Safety
+    /// The handle is null or live throughout the argument borrow.
+    /// A non-null destination is exclusively writable for one error.
+    // KANI: proof_io_file_write
+    pub(super) unsafe fn effect<'a, H>(
+        handle: &'a *mut ObjHeader,
+        desc: &'static HandleDesc<H>,
+        error: &'a *mut *mut BufferHeader,
+    ) -> Option<(&'a H, Reply<'a, ()>)> {
+        const NOWHERE: *mut () = std::ptr::null_mut();
+        // SAFETY: The caller holds the handle and lends the slot. There is
+        // no other destination.
+        // KANI: proof_io_file_write
+        unsafe { request(handle, desc, &NOWHERE, error) }
+    }
+
+    /// Borrow a string or byte array for a complete write. Only the place
+    /// for an error is optional. The write does not depend on it.
     ///
     /// # Safety
     /// The resource is null or live. The input is null or an immutable,
-    /// live Finch string or byte array for the call. Each non-null
-    /// destination is exclusively writable for one result.
+    /// live Finch string or byte array for the call. A non-null destination
+    /// is exclusively writable for one error.
     // KANI: proof_io_file_write
     pub(super) unsafe fn write<H>(
         handle: *mut ObjHeader,
         desc: &'static HandleDesc<H>,
-        bytes: *const ObjHeader,
-        ok: *mut u64,
+        bytes: *const BufferHeader,
         error: *mut *mut BufferHeader,
         write_all: impl FnOnce(&H, &[u8]) -> Result<(), IoError>,
     ) -> i32 {
+        let bytes = bytes.cast();
         // SAFETY: All argument slots are local. Their resource and
-        // buffer stay borrowed and the destinations stay writable.
+        // buffer stay borrowed and the destination stays writable.
         // KANI: proof_io_file_write
-        let (Some((resource, reply)), input) = (unsafe {
-            (
-                request(&handle, desc, &ok, &error),
-                Input::from_slot(&bytes),
-            )
-        }) else {
+        let (Some((resource, reply)), input) =
+            (unsafe { (effect(&handle, desc, &error), Input::from_slot(&bytes)) })
+        else {
             return IOERR_CLOSED;
         };
-        reply.finish(write_all(resource, input.bytes()), |()| 0)
+        reply.finish(write_all(resource, input.bytes()), |()| ())
     }
 
     /// # Safety
@@ -547,19 +562,18 @@ pub unsafe extern "C" fn rt_finch_socket_read_line(
 /// # Safety
 /// - `sock` must be null or a live `Socket` handle.
 /// - `text` must be null or a valid live Finch `String` handle.
-/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+/// - `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_socket
 #[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_write_all(
     sock: *mut ObjHeader,
     text: *const BufferHeader,
-    out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: String bytes stay borrowed throughout the delegated call.
     // KANI: proof_io_absent_socket
-    unsafe { rt_finch_socket_write_bytes(sock, text.cast(), out_ok, out_err_msg) }
+    unsafe { rt_finch_socket_write_bytes(sock, text, out_err_msg) }
 }
 
 /// Writes all raw bytes of `bytes` (`[UInt8]` or `String`) to `sock`.
@@ -567,43 +581,40 @@ pub unsafe extern "C" fn rt_finch_socket_write_all(
 /// # Safety
 /// - `sock` must be null or a live `Socket` handle.
 /// - `bytes` must be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
-/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+/// - `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_socket
 #[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_write_bytes(
     sock: *mut ObjHeader,
-    bytes: *const finch_abi::ObjHeader,
-    out_ok: *mut u64,
+    bytes: *const BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: The caller retains the handle and input through the
-    // write and lends each selected output exclusively.
+    // write and lends the slot for the error exclusively.
     // KANI: proof_io_absent_socket
-    unsafe { call::write(sock, &SOCKET, bytes, out_ok, out_err_msg, Socket::write_all) }
+    unsafe { call::write(sock, &SOCKET, bytes, out_err_msg, Socket::write_all) }
 }
 
 /// Ends the sending direction of `sock` after the writes that wait now.
 ///
 /// # Safety
 /// - `sock` must be null or a live `Socket` handle.
-/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+/// - `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_absent_socket
 #[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_finish(
     sock: *mut ObjHeader,
-    out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: The caller holds the resource through this call and
-    // lends each selected output slot exclusively.
+    // lends the slot for the error exclusively.
     // KANI: proof_io_absent_socket
-    let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })
-    else {
+    let Some((resource, reply)) = (unsafe { call::effect(&sock, &SOCKET, &out_err_msg) }) else {
         return IOERR_CLOSED;
     };
-    reply.finish(resource.finish(), |()| 0)
+    reply.finish(resource.finish(), |()| ())
 }
 
 /// Closes `sock` idempotently without parking (exit-action safe).
@@ -783,19 +794,18 @@ pub unsafe extern "C" fn rt_finch_file_read_all(
 /// # Safety
 /// - `file` must be null or a live `File` handle.
 /// - `text` must be null or a valid live Finch `String` handle.
-/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+/// - `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_file_write
 #[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_write_all(
     file: *mut ObjHeader,
     text: *const BufferHeader,
-    out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: String bytes stay borrowed throughout the delegated call.
     // KANI: proof_io_file_write
-    unsafe { rt_finch_file_write_bytes(file, text.cast(), out_ok, out_err_msg) }
+    unsafe { rt_finch_file_write_bytes(file, text, out_err_msg) }
 }
 
 /// Writes all raw bytes of `bytes` (`[UInt8]` or `String`) to `file`.
@@ -803,20 +813,19 @@ pub unsafe extern "C" fn rt_finch_file_write_all(
 /// # Safety
 /// - `file` must be null or a live `File` handle.
 /// - `bytes` must be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
-/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+/// - `out_err_msg`, if non-null, must point to writable aligned storage.
 // KANI: proof_io_file_write
 #[runtime(parks, fails(Io))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_write_bytes(
     file: *mut ObjHeader,
-    bytes: *const finch_abi::ObjHeader,
-    out_ok: *mut u64,
+    bytes: *const BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: The caller retains the handle and input through the
-    // write and lends each selected output exclusively.
+    // write and lends the slot for the error exclusively.
     // KANI: proof_io_file_write
-    unsafe { call::write(file, &FILE, bytes, out_ok, out_err_msg, File::write_all) }
+    unsafe { call::write(file, &FILE, bytes, out_err_msg, File::write_all) }
 }
 
 /// Creates an independent positional [`FileReader`] cursor on `file`.

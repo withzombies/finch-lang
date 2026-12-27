@@ -82,7 +82,7 @@ fn absent_file(omitted: bool) {
             "a missing file has no metadata"
         );
         assert_eq!(
-            rt_finch_file_write_all(null_mut(), null(), &mut count, &mut error),
+            rt_finch_file_write_all(null_mut(), null(), &mut error),
             IOERR_CLOSED
         );
         let limit = if omitted { i64::MAX } else { 0 };
@@ -194,11 +194,11 @@ fn absent_socket(limit: i64) {
             IOERR_CLOSED
         );
         assert_eq!(
-            rt_finch_socket_write_all(null_mut(), null(), &mut count, &mut error),
+            rt_finch_socket_write_all(null_mut(), null(), &mut error),
             IOERR_CLOSED
         );
         assert!(
-            rt_finch_socket_finish(null_mut(), &mut count, &mut error) == IOERR_CLOSED,
+            rt_finch_socket_finish(null_mut(), &mut error) == IOERR_CLOSED,
             "a missing socket has no direction to end"
         );
         assert_eq!(

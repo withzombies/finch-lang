@@ -12,6 +12,7 @@ use super::claim::{Claimed, Compiled, Place, Runner, take_child};
 use super::origins;
 use std::any::Any;
 use std::cell::Cell;
+use std::ffi::c_void;
 use std::sync::{Arc, Mutex, Weak};
 
 use finch_abi::CallStatus;
@@ -1547,8 +1548,8 @@ pub unsafe extern "C" fn rt_task_join(
     }
 }
 
-/// Signals a `par let ...?` failure (`finch_abi::symbols::RT_SCOPE_SIGNAL_ERR`).
-/// The scope boxes the error without another retain.
+/// Signals a failure without a cleanup for its payload. Compiled code gives the
+/// scope an owned error with [`rt_scope_signal_owned_err`](super::rt_scope_signal_owned_err).
 ///
 /// If `child_id == 0`, signals a parent-originated propagated error with
 /// `err_payload`. Otherwise signals a child-originated failure immediately
@@ -1557,8 +1558,6 @@ pub unsafe extern "C" fn rt_task_join(
 /// # Safety
 /// `scope` must be a valid live pointer returned by `rt_scope_begin`.
 // KANI: proof_scope_c_abi_handle_and_null_guards
-#[runtime(takes(1))]
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_signal_err(
     scope: *mut RtScope,
     child_id: u64,
@@ -1603,11 +1602,11 @@ pub unsafe extern "C" fn rt_scope_cancel(scope: *mut RtScope) {
 ///
 /// # Safety
 /// - `scope` must be a valid live pointer returned by `rt_scope_begin`.
-/// - `out_err`, if non-null, must point to writable aligned `usize` storage.
+/// - `out_err`, if non-null, must point to writable storage for an address.
 // KANI: proof_scope_c_abi_handle_and_null_guards
 #[runtime(parks)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_scope_drain(scope: *mut RtScope, out_err: *mut usize) -> u8 {
+pub unsafe extern "C" fn rt_scope_drain(scope: *mut RtScope, out_err: *mut *mut c_void) -> u8 {
     if scope.is_null() {
         return CallStatus::Ok.as_u8();
     }
@@ -1617,12 +1616,13 @@ pub unsafe extern "C" fn rt_scope_drain(scope: *mut RtScope, out_err: *mut usize
     match scope_ref.drain() {
         ScopeExitOutcome::Normal => CallStatus::Ok.as_u8(),
         ScopeExitOutcome::Error(payload) => {
+            // The payload is the address of a box that only compiled code opens.
             // No destination means a discarded failure. Keep the raw
             // payload armed so its type-specific destructor runs here.
             if !out_err.is_null() {
                 // SAFETY: The caller supplied a valid, exclusive word.
                 // KANI: proof_scope_c_abi_handle_and_null_guards
-                unsafe { write_opt_usize(out_err, payload.into_raw_word()) };
+                unsafe { out_err.write(std::ptr::without_provenance_mut(payload.into_raw_word())) };
             }
             CallStatus::Err.as_u8()
         }

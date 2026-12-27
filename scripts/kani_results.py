@@ -349,7 +349,7 @@ REQUIRED = {
     "finch-runtime": {
         "kani_proofs::proof_callback_key_transition": 3,
         "kani_proofs::host::proof_host_registration": 7,
-        "kani_proofs::host::proof_current_task_cancellation": 3,
+        "kani_proofs::host::proof_current_task_cancellation": 2,
         "kani_proofs::proof_callback_keys_never_wrap": 3,
         "kani_proofs::proof_single_delivery_and_waker_replacement": 6,
     },

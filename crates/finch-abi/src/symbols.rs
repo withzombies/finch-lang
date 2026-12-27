@@ -5,7 +5,9 @@
 //! of the exported functions are generated from `finch-rt`. Only an operation
 //! without a function is written here.
 
-use crate::builtins::Scalar::{self, F64, I8, I32, I64, Pointer as Ptr};
+use crate::builtins::Scalar::{
+    self, Bool, Buffer, F64, I8, I32, I64, Object, Pointer as Ptr, Slot,
+};
 use crate::status::Failure::{self, Io, Syntax, Tag, UnknownKey};
 
 /// The signature and effects of one runtime function.
@@ -79,14 +81,14 @@ impl RuntimeSymbol {
 
 macro_rules! runtime_symbols {
     ($(#[$about:meta])* $list:ident, $find:ident;
-        $($(#[$doc:meta])* $symbol:ident $(($($param:ident),*) $(-> $result:ident)?)?
+        $($(#[$doc:meta])* $symbol:ident $(($($param:ident $(($of:expr))?),*) $(-> $result:ident $(($to:expr))?)?)?
             = $name:expr $(, $effect:ident $(($fact:expr))?)*;)+
     ) => {
         $($(#[$doc])* pub const $symbol: &str = $name;)+
 
         $(#[$about])*
         pub const $list: &[RuntimeSymbol] = &[$(
-            RuntimeSymbol::new($symbol, runtime_symbols!(@signature $(($($param),*) $(-> $result)?)?))
+            RuntimeSymbol::new($symbol, runtime_symbols!(@signature $(($($param $(($of))?),*) $(-> $result $(($to))?)?)?))
                 $(.$effect($($fact)?))*,
         )+];
 
@@ -100,7 +102,9 @@ macro_rules! runtime_symbols {
             $list.get(row as usize)
         }
     };
-    (@signature ($($param:ident),*) $(-> $result:ident)?) => { Some((&[$($param),*], &[$($result)?])) };
+    (@signature ($($param:ident $(($of:expr))?),*) $(-> $result:ident $(($to:expr))?)?) => {
+        Some((&[$($param $(($of))?),*], &[$($result $(($to))?)?]))
+    };
     (@signature) => { None };
 }
 
@@ -128,6 +132,8 @@ runtime_symbols! {
     RT_SERVICE_SERVE = "rt_service_serve", parks;
     /// Run a closure on the state of a service.
     RT_SERVICE_CALL = "rt_service_call", parks;
+    /// Box the error of a child, argument 1, and give it to the scope.
+    RT_SCOPE_SIGNAL_ERR = "rt_scope_signal_err", takes(1);
     /// Codegen expands this into a read of the boxed error.
     RT_UNPACK_PAR_ERR = "rt_unpack_par_err";
     /// Codegen passes the two halves of the closure to
@@ -211,6 +217,7 @@ mod tests {
             RT_SCOPE_WITH_TIMEOUT,
             RT_SERVICE_SERVE,
             RT_SERVICE_CALL,
+            RT_SCOPE_SIGNAL_ERR,
             RT_UNPACK_PAR_ERR,
             RT_TEST_AFTERWARDS,
         ];
@@ -220,9 +227,9 @@ mod tests {
             assert!(is_inline(sym.name), "{}", sym.name);
             assert!(sym.signature.is_none(), "{}", sym.name);
             assert!(lookup_runtime_symbol(sym.name).is_some(), "{}", sym.name);
-            // The read of an error and the note of a cleanup action never wait.
-            let waits = ![RT_UNPACK_PAR_ERR, RT_TEST_AFTERWARDS].contains(&sym.name);
-            assert_eq!(sym.parks, waits, "{}", sym.name);
+            // The two that move an error and the note of a cleanup action never wait.
+            let stays = [RT_SCOPE_SIGNAL_ERR, RT_UNPACK_PAR_ERR, RT_TEST_AFTERWARDS];
+            assert_eq!(sym.parks, !stays.contains(&sym.name), "{}", sym.name);
         }
         for sym in ALL_RUNTIME_SYMBOLS {
             assert!(sym.signature.is_some(), "{}", sym.name);

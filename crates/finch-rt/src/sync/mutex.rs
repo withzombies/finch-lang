@@ -9,6 +9,7 @@ pub use super::multi_lock::{
     with_locks_9, with_locks_10, with_locks_slice,
 };
 use std::cell::Cell;
+use std::ffi::c_void;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex as StdMutex, TryLockError};
 
@@ -856,11 +857,12 @@ pub unsafe extern "C" fn rt_mutex_init(mutex: *mut RtMutex) {
     unsafe { (&raw mut (*mutex).core).write(RawMutexCore::new()) };
 }
 
-/// The address of a mutex as a plain word, for a list of several
-/// (`finch_abi::symbols::RT_MUTEX_ADDRESS`). It is no claim.
+/// The address of a mutex, for a list of several
+/// (`finch_abi::symbols::RT_MUTEX_ADDRESS`). It is no claim, so its type does
+/// not name a counted object.
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_mutex_address(mutex: *mut RtMutex) -> *mut RtMutex {
-    mutex
+pub extern "C" fn rt_mutex_address(mutex: *mut RtMutex) -> *mut c_void {
+    mutex.cast()
 }
 
 /// The place in the source that takes a lock, for the report of a deadlock.

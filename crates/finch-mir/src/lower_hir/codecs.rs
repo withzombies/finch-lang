@@ -94,7 +94,7 @@ impl FnLowerer<'_, '_> {
         let handle = self.b.new_temp(handle_ty, Some("codec_enc".into()), span);
         self.emit_runtime_call(
             symbols::RT_CODEC_ENC_NEW,
-            vec![Operand::const_bool(false), max_depth],
+            vec![max_depth],
             Some(Place::local(handle)),
             span,
         );

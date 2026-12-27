@@ -220,11 +220,11 @@ pub(crate) fn c_parameter(ty: types::Type, signed: bool) -> AbiParam {
 /// follows from the call.
 pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signature> {
     let lower = |slot: &Scalar| match slot {
-        Scalar::I8 => types::I8,
+        Scalar::Bool | Scalar::I8 => types::I8,
         Scalar::I32 => types::I32,
         Scalar::I64 => types::I64,
         Scalar::F64 => types::F64,
-        Scalar::Pointer => PTR_CLIF_TYPE,
+        Scalar::Buffer | Scalar::Object | Scalar::Slot(_) | Scalar::Pointer => PTR_CLIF_TYPE,
     };
     let make = |params: &[Scalar], results: &[Scalar]| Signature {
         // The runtime uses narrow slots only for booleans and unsigned bytes.

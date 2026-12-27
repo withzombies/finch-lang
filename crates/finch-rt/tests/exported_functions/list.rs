@@ -87,7 +87,7 @@ exported_functions! {
     "rt_codec_enc_free", 1, finch_rt::codec::rt_codec_enc_free;
     "rt_codec_enc_integer", 3, finch_rt::codec::rt_codec_enc_integer;
     "rt_codec_enc_list_elem", 1, finch_rt::codec::rt_codec_enc_list_elem;
-    "rt_codec_enc_new", 2, finch_rt::codec::rt_codec_enc_new;
+    "rt_codec_enc_new", 1, finch_rt::codec::rt_codec_enc_new;
     "rt_codec_enc_null", 2, finch_rt::codec::rt_codec_enc_null;
     "rt_codec_enc_string", 3, finch_rt::codec::rt_codec_enc_string;
     "rt_codec_enc_unsigned", 3, finch_rt::codec::rt_codec_enc_unsigned;
@@ -158,8 +158,8 @@ exported_functions! {
     "rt_finch_file_reader", 3, finch_rt::io::finch_io::rt_finch_file_reader;
     "rt_finch_file_reader_at", 4, finch_rt::io::finch_io::rt_finch_file_reader_at;
     "rt_finch_file_size", 3, finch_rt::io::finch_io::rt_finch_file_size;
-    "rt_finch_file_write_all", 4, finch_rt::io::finch_io::rt_finch_file_write_all;
-    "rt_finch_file_write_bytes", 4, finch_rt::io::finch_io::rt_finch_file_write_bytes;
+    "rt_finch_file_write_all", 3, finch_rt::io::finch_io::rt_finch_file_write_all;
+    "rt_finch_file_write_bytes", 3, finch_rt::io::finch_io::rt_finch_file_write_bytes;
     "rt_finch_listener_accept", 3, finch_rt::io::finch_io::rt_finch_listener_accept;
     "rt_finch_listener_bind", 3, finch_rt::io::finch_io::rt_finch_listener_bind;
     "rt_finch_listener_close", 1, finch_rt::io::finch_io::rt_finch_listener_close;
@@ -170,7 +170,7 @@ exported_functions! {
     "rt_finch_socket_close", 1, finch_rt::io::finch_io::rt_finch_socket_close;
     "rt_finch_socket_connect", 3, finch_rt::io::finch_io::rt_finch_socket_connect;
     "rt_finch_socket_connect_host", 5, finch_rt::io::finch_io::rt_finch_socket_connect_host;
-    "rt_finch_socket_finish", 3, finch_rt::io::finch_io::rt_finch_socket_finish;
+    "rt_finch_socket_finish", 2, finch_rt::io::finch_io::rt_finch_socket_finish;
     "rt_finch_socket_is_quiet", 1, finch_rt::io::finch_io::rt_finch_socket_is_quiet;
     "rt_finch_socket_peer_endpoint", 3, finch_rt::io::finch_io::rt_finch_socket_peer_endpoint;
     "rt_finch_socket_read", 4, finch_rt::io::finch_io::rt_finch_socket_read;
@@ -178,8 +178,8 @@ exported_functions! {
     "rt_finch_socket_read_line", 3, finch_rt::io::finch_io::rt_finch_socket_read_line;
     "rt_finch_socket_reset", 1, finch_rt::io::finch_io::rt_finch_socket_reset;
     "rt_finch_socket_unconfirmed", 1, finch_rt::io::finch_io::rt_finch_socket_unconfirmed;
-    "rt_finch_socket_write_all", 4, finch_rt::io::finch_io::rt_finch_socket_write_all;
-    "rt_finch_socket_write_bytes", 4, finch_rt::io::finch_io::rt_finch_socket_write_bytes;
+    "rt_finch_socket_write_all", 3, finch_rt::io::finch_io::rt_finch_socket_write_all;
+    "rt_finch_socket_write_bytes", 3, finch_rt::io::finch_io::rt_finch_socket_write_bytes;
     "rt_finch_udp_bind", 3, finch_rt::io::rt_finch_udp_bind;
     "rt_finch_udp_buffer", 4, finch_rt::io::rt_finch_udp_buffer;
     "rt_finch_udp_close", 1, finch_rt::io::rt_finch_udp_close;
@@ -189,8 +189,8 @@ exported_functions! {
     "rt_finch_udp_peer", 3, finch_rt::io::rt_finch_udp_peer;
     "rt_finch_udp_receive", 4, finch_rt::io::rt_finch_udp_receive;
     "rt_finch_udp_receive_many", 4, finch_rt::io::rt_finch_udp_receive_many;
-    "rt_finch_udp_send", 4, finch_rt::io::rt_finch_udp_send;
-    "rt_finch_udp_send_to", 5, finch_rt::io::rt_finch_udp_send_to;
+    "rt_finch_udp_send", 3, finch_rt::io::rt_finch_udp_send;
+    "rt_finch_udp_send_to", 4, finch_rt::io::rt_finch_udp_send_to;
     "rt_finch_udp_set_buffer", 5, finch_rt::io::rt_finch_udp_set_buffer;
     "rt_flush_suspects", 1, finch_rt::arc::cycles::rt_flush_suspects;
     "rt_format_float", 5, finch_rt::batteries::format_rt::rt_format_float;
@@ -381,7 +381,6 @@ exported_functions! {
     "rt_scope_drain", 2, finch_rt::scope::scope::rt_scope_drain;
     "rt_scope_end", 1, finch_rt::scope::scope::rt_scope_end;
     "rt_scope_hold_next", 1, finch_rt::scope::scope::rt_scope_hold_next;
-    "rt_scope_signal_err", 3, finch_rt::scope::scope::rt_scope_signal_err;
     "rt_scope_signal_owned_err", 3, finch_rt::scope::owned_par::rt_scope_signal_owned_err;
     "rt_scope_spawn_closure_void", 3, finch_rt::scope::scope::rt_scope_spawn_closure_void;
     "rt_scoped_mask_set", 2, finch_rt::sched::worker::rt_scoped_mask_set;

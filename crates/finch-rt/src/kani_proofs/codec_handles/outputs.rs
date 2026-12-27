@@ -50,10 +50,10 @@ fn boolean(accepted: bool, flag: bool) {
         CodecNode::Null
     };
     let root = RtCodecHandle::parsed_fixture(tree(node), 0);
-    let mut byte = 7;
+    let mut byte = 7_u8;
     // SAFETY: The root is live and the result is a local byte.
     let status = unsafe {
-        let status = rt_codec_dec_boolean(root, &raw mut byte, null_mut());
+        let status = rt_codec_dec_boolean(root, (&raw mut byte).cast(), null_mut());
         rt_codec_dec_free(root);
         status
     };

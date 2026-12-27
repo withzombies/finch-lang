@@ -493,7 +493,7 @@
     "file-lease-closes-during-read"
   ],
   "kani_proofs::io_calls::file::proof_io_file_write": [
-    "io-write-count-instead-of-void"
+    "io-write-skips-the-data"
   ],
   "kani_proofs::io_calls::proof_io_absent_file": [
     "io-reader-created-from-missing-file",

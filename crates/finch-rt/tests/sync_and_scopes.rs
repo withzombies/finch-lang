@@ -704,7 +704,7 @@ fn c_abi_scope_lifecycle_and_error_propagation() {
             let mut val: usize = 0;
             assert_eq!(rt_task_join(scope, c1, &mut val), CallStatus::Ok.as_u8());
             assert_eq!(val, 42);
-            let mut err_out: usize = 0;
+            let mut err_out = std::ptr::null_mut();
             assert_eq!(rt_scope_drain(scope, &mut err_out), CallStatus::Ok.as_u8());
             rt_scope_end(scope);
 
@@ -717,14 +717,14 @@ fn c_abi_scope_lifecycle_and_error_propagation() {
                 1,
             );
             assert!(!c2.is_null());
-            let mut err_word: usize = 0;
+            let mut err_word = std::ptr::null_mut();
             // Drain waits for `c2` and reports its propagated error.
             let _ = rt_task_join(scope2, c2, std::ptr::null_mut());
             assert_eq!(
                 rt_scope_drain(scope2, &mut err_word),
                 CallStatus::Err.as_u8()
             );
-            assert_eq!(err_word, 99);
+            assert_eq!(err_word.addr(), 99);
             rt_scope_cancel(scope2);
             rt_scope_end(scope2);
         }

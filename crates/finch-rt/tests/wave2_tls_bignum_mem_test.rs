@@ -527,13 +527,11 @@ fn finch_io_write_bytes_null_guards_and_file_roundtrip() {
     let raw_non_utf8 = OwnedHandle::from_bytes(&[0x00, 0xFF, 0xFE, 0x16, 0x03, 0x01, 0xDE, 0xAD]);
 
     // Null handle guards return IOERR_CLOSED (0).
-    let mut out_ok = 0u64;
     let mut out_err: *mut BufferHeader = core::ptr::null_mut();
     let sock_rc = unsafe {
         rt_finch_socket_write_bytes(
             core::ptr::null_mut(),
-            raw_non_utf8.as_ptr(),
-            &mut out_ok,
+            raw_non_utf8.as_ptr().cast(),
             &mut out_err,
         )
     };
@@ -541,8 +539,7 @@ fn finch_io_write_bytes_null_guards_and_file_roundtrip() {
     let file_rc = unsafe {
         rt_finch_file_write_bytes(
             core::ptr::null_mut(),
-            raw_non_utf8.as_ptr(),
-            &mut out_ok,
+            raw_non_utf8.as_ptr().cast(),
             &mut out_err,
         )
     };
@@ -565,9 +562,8 @@ fn finch_io_write_bytes_null_guards_and_file_roundtrip() {
     };
     assert_eq!(open_rc, -1); // STATUS_OK == -1
     assert!(!file_ptr.is_null());
-    let wr_rc = unsafe {
-        rt_finch_file_write_bytes(file_ptr, raw_non_utf8.as_ptr(), &mut out_ok, &mut out_err)
-    };
+    let wr_rc =
+        unsafe { rt_finch_file_write_bytes(file_ptr, raw_non_utf8.as_ptr().cast(), &mut out_err) };
     assert_eq!(wr_rc, -1); // STATUS_OK == -1
     // SAFETY: open produced one owned handle. Close is idempotent and
     // the final release drops its wrapper.

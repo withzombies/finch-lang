@@ -76,9 +76,12 @@ fn table_of(runtime: &str) -> Result<String, String> {
 #[test]
 fn a_signature_and_its_facts_make_a_row() {
     let runtime = r#"
+        pub struct Object { header: ObjHeader, size: i64 }
         type Handle = *mut Object;
         #[unsafe(no_mangle)]
         pub extern "C" fn rt_b(size: usize, call: Option<extern "C" fn(u64)>) {}
+        #[unsafe(no_mangle)]
+        pub extern "C" fn rt_d(text: *const BufferHeader, raw: *mut Raw, byte: u8) -> bool { true }
         #[runtime(parks, takes(0), fails(Io))]
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn rt_a(object: Handle, line: u32, message: *mut Handle) -> i32 { 0 }
@@ -96,9 +99,11 @@ fn a_signature_and_its_facts_make_a_row() {
         }
     "#;
     let expected = concat!(
-        r#"RT_A(Ptr, I32, Ptr) -> I32 = "rt_a", parks, takes(0), fails(Io);"#,
+        r#"RT_A(Object, I32, Slot(&Object)) -> I32 = "rt_a", parks, takes(0), fails(Io);"#,
         "\n",
         r#"RT_B(I64, Ptr) = "rt_b";"#,
+        "\n",
+        r#"RT_D(Buffer, Ptr, I8) -> Bool = "rt_d";"#,
         "\n",
         r#"rt_c ["a", "b"] (Text, Int as at, Optional(&Int) as most) -> "#,
         r#"Fallible(&Optional(&Tuple(&[Tuple(&[Int, Bytes]), Tuple(&[Bool, Text])]))), "#,

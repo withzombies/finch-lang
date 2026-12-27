@@ -16,7 +16,7 @@ static LOG: OnceLock<io::Result<Option<File>>> = OnceLock::new();
 /// successful return. A failed write tells the generated harness to stop
 /// before running the case. Without a log nobody asked for one.
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_test_case_progress(index: i64) -> u8 {
+pub extern "C" fn rt_test_case_progress(index: i64) -> bool {
     let log = LOG.get_or_init(|| {
         std::env::var_os(finch_abi::symbols::TEST_CASE_PROGRESS_ENV)
             .map(|path| File::options().append(true).open(path))
@@ -29,9 +29,9 @@ pub extern "C" fn rt_test_case_progress(index: i64) -> u8 {
     };
     if let Err(reason) = written {
         let _ = writeln!(io::stderr(), "could not record test progress: {reason}");
-        return 0;
+        return false;
     }
-    1
+    true
 }
 
 /// Tell the runner about the running case. A program without one has no log.

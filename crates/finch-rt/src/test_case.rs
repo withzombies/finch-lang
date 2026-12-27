@@ -190,7 +190,7 @@ pub extern "C" fn rt_test_case_begin(limit_ms: i64, tries: i64) {
 /// judge it. `completed` tells whether the test returned.
 #[runtime(parks)]
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
+pub extern "C" fn rt_test_case_end(completed: bool) -> i64 {
     let boundary = cases()
         .current
         .as_ref()
@@ -198,7 +198,7 @@ pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
     // A child can still fail while the boundary drains.
     let mut outer = boundary.and_then(|boundary| boundary.finish_boundary());
     if let Some(case) = cases().current.as_mut() {
-        if completed == 0 && outer.is_none() && !case.failed && !case.skipped && !case.left_out {
+        if !completed && outer.is_none() && !case.failed && !case.skipped && !case.left_out {
             // No failure asked for this. Never report it as a success.
             case.note("the test was cancelled");
         }
@@ -505,7 +505,7 @@ mod tests {
         rt_test_case_begin(0, 0);
         cases().current.as_mut().unwrap().afterwards = vec![action(first), action(second)];
         assert_eq!(RELEASED.load(Ordering::Relaxed), 0);
-        assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
+        assert_eq!(rt_test_case_end(true), Verdict::Failed as i64);
         assert_eq!(*RAN.lock().unwrap(), ["second", "first"]);
         assert_eq!(RELEASED.load(Ordering::Relaxed), 2);
         // An action that never starts releases its captures itself.
@@ -534,28 +534,28 @@ mod tests {
         }
         assert!(is_ending());
         // A test that returned all the same has still failed.
-        assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
+        assert_eq!(rt_test_case_end(true), Verdict::Failed as i64);
 
         // Zero means no limit here, since no scheduler could end the case.
         rt_test_case_begin(0, 0);
         assert!(!is_ending());
-        assert_eq!(rt_test_case_end(1), Verdict::Passed as i64);
+        assert_eq!(rt_test_case_end(true), Verdict::Passed as i64);
         rt_test_case_begin(0, 0);
-        assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
+        assert_eq!(rt_test_case_end(false), Verdict::Failed as i64);
         // A failure wins over a skip, and the first reason stays.
         rt_test_case_begin(0, 0);
         assert_eq!(
             end_case(|case| case.skip("no server", false)),
             Err(Elsewhere::ForeignTask)
         );
-        assert_eq!(rt_test_case_end(0), Verdict::Skipped as i64);
+        assert_eq!(rt_test_case_end(false), Verdict::Skipped as i64);
         rt_test_case_begin(0, 0);
         assert_eq!(note("before"), Ok(()));
         assert_eq!(
             end_case(|case| case.skip("no server", false)),
             Err(Elsewhere::ForeignTask)
         );
-        assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
+        assert_eq!(rt_test_case_end(false), Verdict::Failed as i64);
         cleanup_runs_backwards_and_owns_its_captures();
         assert_eq!(note("after the last case"), Err(Elsewhere::Program));
 
@@ -570,6 +570,6 @@ mod tests {
         assert!(!is_ending(), "the limit of an earlier case");
         expire(begun, &limit);
         assert!(is_ending());
-        assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
+        assert_eq!(rt_test_case_end(true), Verdict::Failed as i64);
     }
 }

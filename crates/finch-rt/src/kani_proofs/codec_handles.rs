@@ -254,8 +254,11 @@ fn absent_handle(skip: bool) {
         assert!(rt_codec_rec_field_decoder(null_mut(), EMPTY_BUFFER_HANDLE).is_null());
         assert!(rt_codec_rec_keys(null_mut()).is_null());
         assert_eq!(rt_codec_dec_check_unknown(null_mut(), null_mut()), -1);
-        assert_eq!(rt_codec_dec_is_null(null_mut()), 0);
-        assert_eq!(rt_codec_dec_boolean(null_mut(), bool_out, null_mut()), 3);
+        assert!(!rt_codec_dec_is_null(null_mut()));
+        assert_eq!(
+            rt_codec_dec_boolean(null_mut(), bool_out.cast(), null_mut()),
+            3
+        );
         assert_eq!(rt_codec_dec_string(null_mut(), str_out, null_mut()), 3);
     }
     assert!(value == 7 && text == std::ptr::dangling_mut());

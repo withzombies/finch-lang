@@ -7,16 +7,43 @@
 //! writes no signature of its own.
 
 use finch_abi::builtins::Scalar;
+use finch_abi::{BufferHeader, ObjHeader};
+use finch_rt::sync::RtMutex;
+use std::any::TypeId;
 
 /// A Rust type that one C argument or result carries.
 pub trait CScalar {
-    const KIND: Scalar;
+    fn kind() -> Scalar;
+}
+
+/// What an address of a `T` is. A type that is missing here is an address of
+/// nothing in particular, and then the row of its function differs.
+fn address_of<T: 'static>() -> Scalar {
+    macro_rules! find {
+        ($($($ty:ty),+ => $kind:expr;)+) => {
+            [$($((TypeId::of::<$ty>(), $kind),)+)+]
+        };
+    }
+    let known = find! {
+        BufferHeader => Scalar::Buffer;
+        ObjHeader, RtMutex => Scalar::Object;
+        *mut BufferHeader => Scalar::Slot(&Scalar::Buffer);
+        *mut ObjHeader, *mut RtMutex => Scalar::Slot(&Scalar::Object);
+        i64, u64, isize, usize => Scalar::Slot(&Scalar::I64);
+        i32, u32 => Scalar::Slot(&Scalar::I32);
+        bool => Scalar::Slot(&Scalar::Bool);
+        f64 => Scalar::Slot(&Scalar::F64);
+    };
+    let found = known.iter().find(|(id, _)| *id == TypeId::of::<T>());
+    found.map_or(Scalar::Pointer, |(_, kind)| *kind)
 }
 
 macro_rules! kinds {
     ($($kind:ident: $($ty:ty),+;)+) => {
         $($(impl CScalar for $ty {
-            const KIND: Scalar = Scalar::$kind;
+            fn kind() -> Scalar {
+                Scalar::$kind
+            }
         })+)+
     };
 }
@@ -24,22 +51,29 @@ macro_rules! kinds {
 kinds! {
     I64: i64, u64, isize, usize;
     I32: i32, u32;
-    // A boolean, a byte and an enum with `repr(u8)`.
-    I8: u8, bool, finch_abi::tbb::SiblingAdmission;
+    Bool: bool;
+    // A byte and an enum with `repr(u8)`.
+    I8: u8, finch_abi::tbb::SiblingAdmission;
     F64: f64;
 }
 
 // A pointer to a slice or a trait object is two words, so `T` has a size.
-impl<T> CScalar for *const T {
-    const KIND: Scalar = Scalar::Pointer;
+impl<T: 'static> CScalar for *const T {
+    fn kind() -> Scalar {
+        address_of::<T>()
+    }
 }
 
-impl<T> CScalar for *mut T {
-    const KIND: Scalar = Scalar::Pointer;
+impl<T: 'static> CScalar for *mut T {
+    fn kind() -> Scalar {
+        address_of::<T>()
+    }
 }
 
-impl<T> CScalar for &T {
-    const KIND: Scalar = Scalar::Pointer;
+impl<T: 'static> CScalar for &T {
+    fn kind() -> Scalar {
+        address_of::<T>()
+    }
 }
 
 /// What a C function returns.
@@ -55,7 +89,7 @@ impl CResult for () {
 
 impl<T: CScalar> CResult for T {
     fn results() -> Vec<Scalar> {
-        vec![T::KIND]
+        vec![T::kind()]
     }
 }
 
@@ -103,22 +137,30 @@ macro_rules! arities {
         $(
             // A callback is a pointer, and so is an optional one.
             impl<$($arg,)* R> CScalar for unsafe extern "C" fn($($arg),*) -> R {
-                const KIND: Scalar = Scalar::Pointer;
+                fn kind() -> Scalar {
+                    Scalar::Pointer
+                }
             }
             impl<$($arg,)* R> CScalar for extern "C" fn($($arg),*) -> R {
-                const KIND: Scalar = Scalar::Pointer;
+                fn kind() -> Scalar {
+                    Scalar::Pointer
+                }
             }
             impl<$($arg,)* R> CScalar for Option<unsafe extern "C" fn($($arg),*) -> R> {
-                const KIND: Scalar = Scalar::Pointer;
+                fn kind() -> Scalar {
+                    Scalar::Pointer
+                }
             }
             impl<$($arg,)* R> CScalar for Option<extern "C" fn($($arg),*) -> R> {
-                const KIND: Scalar = Scalar::Pointer;
+                fn kind() -> Scalar {
+                    Scalar::Pointer
+                }
             }
 
             impl<$($arg: CScalar,)* R: CResult> CFunction for unsafe extern "C" fn($($arg),*) -> R {
                 fn shape(self) -> Shape {
                     Shape {
-                        params: vec![$($arg::KIND),*],
+                        params: vec![$($arg::kind()),*],
                         results: R::results(),
                         address: self as usize,
                     }

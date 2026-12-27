@@ -1228,7 +1228,10 @@ fn joined_foreign_calls_keep_borrows_through_cancellation_and_queue_pressure() {
         "borrow returned before worker finished: {early:?}"
     );
     for _ in &pending {
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), (0, 42, 1));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (0, 42, true)
+        );
     }
     for (h, request) in &pending {
         assert_eq!(h.join_blocking(), TaskTerminal::Completed);
@@ -1351,7 +1354,7 @@ unsafe extern "C" fn sample_finch_main() -> i32 {
     // Exercise C ABI scheduler helpers from inside the root green thread.
     // SAFETY: C ABI helpers accept null task pointers and resolve current task from TLS.
     unsafe {
-        assert_eq!(rt_cancel_is_requested(std::ptr::null_mut()), 0);
+        assert!(!rt_cancel_is_requested(std::ptr::null_mut()));
         assert_eq!(rt_yield_now(std::ptr::null_mut()), CallStatus::Ok.as_u8());
         assert_eq!(rt_sleep_ms(std::ptr::null_mut(), 2), CallStatus::Ok.as_u8());
         assert_eq!(rt_scoped_mask_set(std::ptr::null_mut(), 1), 0);

@@ -1754,15 +1754,15 @@ pub(crate) fn cancellation_pending() -> bool {
     })
 }
 
-/// Returns `1` for unmasked cancellation or an expired request budget.
+/// Whether there is unmasked cancellation or an expired request budget.
 /// A native wait can observe the deadline before the timer callback runs.
 ///
 /// # Safety
 /// `_task` may be null or a valid task pointer.
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> u8 {
-    u8::from(cancellation_pending())
+pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> bool {
+    cancellation_pending()
 }
 
 #[cfg(test)]
@@ -2018,7 +2018,7 @@ mod tests {
         unsafe {
             assert_eq!(rt_runtime_main(0, std::ptr::null(), None, 0, 0), 0);
             assert_eq!(rt_scoped_mask_set(std::ptr::null_mut(), 1), 0);
-            assert_eq!(rt_cancel_is_requested(std::ptr::null_mut()), 0);
+            assert!(!rt_cancel_is_requested(std::ptr::null_mut()));
         }
     }
 

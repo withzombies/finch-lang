@@ -16,7 +16,7 @@ thread_local! {
     pub(crate) static TOKEN: Cell<u64> = const { Cell::new(1 << 63) };
     pub(crate) static STATUS: Cell<i32> = const { Cell::new(0) };
     pub(crate) static SUBMITTED: Cell<Option<u64>> = const { Cell::new(None) };
-    pub(crate) static CANCELLED: Cell<u8> = const { Cell::new(0) };
+    pub(crate) static CANCELLED: Cell<bool> = const { Cell::new(false) };
     pub(crate) static CURRENT_TASK: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
@@ -60,7 +60,7 @@ pub(crate) extern "C" fn rt_rust_submit(key: u64, run: Callback) -> i32 {
 // SAFETY: Only the test executable exports this hook. The pointer is never read.
 // KANI: proof_current_task_cancellation
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn rt_cancel_is_requested(task: *mut core::ffi::c_void) -> u8 {
+pub(crate) extern "C" fn rt_cancel_is_requested(task: *mut core::ffi::c_void) -> bool {
     CURRENT_TASK.set(Some(task.is_null()));
     CANCELLED.get()
 }

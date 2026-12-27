@@ -1610,7 +1610,7 @@
   {
     "id": "sdk-skip-task-query",
     "path": "crates/finch-runtime/src/host.rs",
-    "before": "unsafe { rt_cancel_is_requested(core::ptr::null_mut()) != 0 }",
+    "before": "unsafe { rt_cancel_is_requested(core::ptr::null_mut()) }",
     "after": "false",
     "harness": "kani_proofs::host::proof_current_task_cancellation",
     "expect": "query the current task with a null selector"
@@ -1618,8 +1618,8 @@
   {
     "id": "sdk-invert-cancellation",
     "path": "crates/finch-runtime/src/host.rs",
-    "before": "rt_cancel_is_requested(core::ptr::null_mut()) != 0",
-    "after": "rt_cancel_is_requested(core::ptr::null_mut()) == 0",
+    "before": "unsafe { rt_cancel_is_requested(core::ptr::null_mut()) }",
+    "after": "!unsafe { rt_cancel_is_requested(core::ptr::null_mut()) }",
     "harness": "kani_proofs::host::proof_current_task_cancellation",
     "expect": "preserve the host cancellation flag"
   },
@@ -3497,8 +3497,8 @@
   {
     "id": "io-missing-socket-finish",
     "path": "crates/finch-rt/src/io/finch_io.rs",
-    "before": "let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    reply.finish(resource.finish()",
-    "after": "let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_OTHER;\n    };\n    reply.finish(resource.finish()",
+    "before": "let Some((resource, reply)) = (unsafe { call::effect(&sock, &SOCKET, &out_err_msg) }) else {\n        return IOERR_CLOSED;\n    };\n    reply.finish(resource.finish()",
+    "after": "let Some((resource, reply)) = (unsafe { call::effect(&sock, &SOCKET, &out_err_msg) }) else {\n        return IOERR_OTHER;\n    };\n    reply.finish(resource.finish()",
     "harness": "kani_proofs::io_calls::proof_io_absent_socket",
     "expect": "a missing socket has no direction to end"
   },
@@ -3583,12 +3583,12 @@
     "expect": "read-only open requires a recipient and reports missing paths"
   },
   {
-    "id": "io-write-count-instead-of-void",
+    "id": "io-write-skips-the-data",
     "path": "crates/finch-rt/src/io/finch_io.rs",
-    "before": "reply.finish(write_all(resource, input.bytes()), |()| 0)",
-    "after": "reply.finish(write_all(resource, input.bytes()), |()| input.bytes().len() as u64)",
+    "before": "reply.finish(write_all(resource, input.bytes()), |()| ())",
+    "after": "reply.finish(Ok(drop((resource, write_all, input))), |()| ())",
     "harness": "kani_proofs::io_calls::file::proof_io_file_write",
-    "expect": "write publishes Void only"
+    "expect": "a write needs no place for an error"
   },
   {
     "id": "io-declined-read-skips-consumption",
@@ -3806,8 +3806,8 @@
   {
     "id": "codec-boolean-inverted",
     "path": "crates/finch-rt/src/codec.rs",
-    "before": "CodecNode::Bool(value) => Some(u8::from(*value)),",
-    "after": "CodecNode::Bool(value) => Some(u8::from(!*value)),",
+    "before": "CodecNode::Bool(value) => Some(*value),",
+    "after": "CodecNode::Bool(value) => Some(!*value),",
     "harness": "kani_proofs::codec_handles::outputs::proof_codec_boolean_output",
     "expect": "only a Boolean overwrites the result with its ABI byte"
   },

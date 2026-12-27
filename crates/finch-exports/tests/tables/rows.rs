@@ -68,11 +68,14 @@ fn symbol(source: &Source, export: &Export, facts: &[Fact]) -> Result<(String, u
     for (name, argument) in &export.arguments {
         let scalar = match argument {
             Argument::Type(ty) => source.scalar(ty),
-            Argument::Kind(kind) => c_kind(&kind.to_string()),
+            Argument::Kind(kind) => c_kind(&kind.to_string()).map(String::from),
         };
         params.push(scalar.map_err(|e| fail(format!("argument `{name}`: {e}")))?);
     }
-    params.extend(export.slots.iter().flatten().map(|_| "Ptr"));
+    for (name, ty) in export.slots.iter().flatten() {
+        let slot = source.address(ty);
+        params.push(slot.map_err(|e| fail(format!("slot `{name}`: {e}")))?);
+    }
     let result = export.result.as_ref().map(|ty| source.scalar(ty));
     let result = result
         .transpose()
@@ -81,7 +84,7 @@ fn symbol(source: &Source, export: &Export, facts: &[Fact]) -> Result<(String, u
     let mut row = format!("RT_{}(", export.name["rt_".len()..].to_uppercase());
     row += &params.join(", ");
     row.push(')');
-    if let Some(result) = result {
+    if let Some(result) = &result {
         row = format!("{row} -> {result}");
     }
     row = match export.linked_as {
@@ -107,7 +110,8 @@ fn symbol(source: &Source, export: &Export, facts: &[Fact]) -> Result<(String, u
                 row = format!("{row}, takes({index})");
             }
             ("fails", [case]) => {
-                if result != Some("I32") || params.last() != Some(&"Ptr") {
+                let slot = params.last().is_some_and(|last| last.starts_with("Slot("));
+                if result.as_deref() != Some("I32") || !slot {
                     let what = "a checked call returns an i32 and ends with the message";
                     return Err(fail(what.into()));
                 }
@@ -125,8 +129,8 @@ fn c_kind(kind: &str) -> Result<&'static str, String> {
         "i64" | "u64" => Ok("I64"),
         "u8" | "flag" | "present" => Ok("I8"),
         "f64" => Ok("F64"),
-        "udp" => Ok("Ptr"),
-        _ => finch_kind(kind).map(|_| "Ptr"),
+        "udp" => Ok("Object"),
+        _ => finch_kind(kind).map(|_| "Object"),
     }
 }
 

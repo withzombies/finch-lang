@@ -14,9 +14,9 @@ use std::{cell::Cell, io::ErrorKind};
 #[cfg_attr(not(kani), test)]
 fn proof_current_task_cancellation() {
     #[cfg(kani)]
-    let inputs = [kani::any::<u8>()];
+    let inputs = [kani::any::<bool>()];
     #[cfg(not(kani))]
-    let inputs = [0, 1, 2, 255];
+    let inputs = [false, true];
     for flag in inputs {
         host::CURRENT_TASK.set(None);
         host::CANCELLED.set(flag);
@@ -25,12 +25,11 @@ fn proof_current_task_cancellation() {
             host::CURRENT_TASK.get() == Some(true),
             "query the current task with a null selector"
         );
-        assert!(stopped == (flag > 0), "preserve the host cancellation flag");
+        assert!(stopped == flag, "preserve the host cancellation flag");
         #[cfg(kani)]
         {
             kani::cover!(!stopped);
-            kani::cover!(flag == 1 && stopped);
-            kani::cover!(flag == 255 && stopped);
+            kani::cover!(stopped);
         }
     }
 }

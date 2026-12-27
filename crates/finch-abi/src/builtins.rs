@@ -36,12 +36,24 @@ pub enum Ownership {
     Owned,
 }
 
+/// What one argument or result of a C function is. Several are the same in
+/// a register. The compiler checks each call by these, because nothing else
+/// tells an address from a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scalar {
+    /// 0 or 1.
+    Bool,
     I8,
     I32,
     I64,
     F64,
+    /// A string, an array, a dictionary or a set.
+    Buffer,
+    /// Any counted object. A buffer is one too.
+    Object,
+    /// The address of memory for values of this kind.
+    Slot(&'static Scalar),
+    /// Any other address. It has no count.
     Pointer,
 }
 
@@ -76,7 +88,7 @@ impl Type {
             | Type::ExclusiveBytes
             | Type::Utf16Units
             | Type::Utf32Units
-            | Type::Scalars => slots.push(Scalar::Pointer),
+            | Type::Scalars => slots.push(Scalar::Object),
             Type::Optional(t) | Type::Fallible(t) => {
                 slots.push(Scalar::I8);
                 t.flatten(slots);
@@ -168,20 +180,27 @@ impl Builtin {
     /// Scalar results return directly. Optional and Result return an i8
     /// presence flag or status respectively. Tuples return via output
     /// pointers. Each field gets its own slot, with no native Rust layout.
+    /// The address of a flag is one of a byte, which no kind names.
     pub fn signature(self) -> (Vec<Scalar>, Vec<Scalar>) {
         let mut args = Vec::new();
         for p in self.params {
             p.ty.flatten(&mut args);
         }
+        let slot = |value: &Scalar| match value {
+            Scalar::I64 => Scalar::Slot(&Scalar::I64),
+            Scalar::F64 => Scalar::Slot(&Scalar::F64),
+            Scalar::Object => Scalar::Slot(&Scalar::Object),
+            _ => Scalar::Pointer,
+        };
         let mut outputs = Vec::new();
         self.result.flatten(&mut outputs);
         match self.result {
             Type::Optional(_) | Type::Fallible(_) => {
-                args.extend(std::iter::repeat_n(Scalar::Pointer, outputs.len() - 1));
+                args.extend(outputs.iter().skip(1).map(slot));
                 outputs.truncate(1);
             }
             Type::Tuple(_) => {
-                args.extend(std::iter::repeat_n(Scalar::Pointer, outputs.len()));
+                args.extend(outputs.iter().map(slot));
                 outputs.clear();
             }
             _ => {}
@@ -297,7 +316,7 @@ mod tests {
         assert_eq!(
             BuiltinId::rt_bignum_parse_radix.declaration().signature(),
             (
-                vec![Scalar::Pointer, Scalar::I64, Scalar::Pointer],
+                vec![Scalar::Object, Scalar::I64, Scalar::Slot(&Scalar::Object)],
                 vec![Scalar::I8]
             )
         );

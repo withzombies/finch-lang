@@ -4,7 +4,7 @@
 //! count. An export that it cannot read in full is an error.
 
 use proc_macro2::{Span, TokenStream, TokenTree};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use syn::parse::{ParseStream, Parser};
@@ -126,6 +126,8 @@ pub struct Source {
     target: Target,
     pub exports: BTreeMap<String, Export>,
     aliases: BTreeMap<String, Vec<(PathBuf, Alias)>>,
+    /// The structs that start with the header of a counted object.
+    objects: BTreeSet<String>,
 }
 
 /// A module that the walk is in.
@@ -169,6 +171,7 @@ impl Source {
             target,
             exports: BTreeMap::new(),
             aliases: BTreeMap::new(),
+            objects: BTreeSet::new(),
         }
     }
 
@@ -197,6 +200,7 @@ impl Source {
             Item::Impl(i) => &i.attrs,
             Item::Macro(i) => &i.attrs,
             Item::Mod(i) => &i.attrs,
+            Item::Struct(i) => &i.attrs,
             Item::Trait(i) => &i.attrs,
             Item::Type(i) => &i.attrs,
             // Nothing in the others is a function with a body. An exported
@@ -218,6 +222,12 @@ impl Source {
                 for attr in item.attrs.iter().filter(|a| a.path().is_ident("repr")) {
                     let size = attr.parse_args::<Ident>().map_err(|e| place(text(e)))?;
                     self.alias(module, &item.ident, Alias::Enum(size.to_string()));
+                }
+            }
+            Item::Struct(item) => {
+                let first = item.fields.iter().next().map(|field| &field.ty);
+                if matches!(first, Some(Type::Path(path)) if path.path.is_ident("ObjHeader")) {
+                    self.objects.insert(item.ident.to_string());
                 }
             }
             Item::Fn(function) => {
@@ -309,12 +319,12 @@ impl Source {
     }
 
     /// The C type of one argument or result, in the words of `symbols.rs`.
-    pub fn scalar(&self, ty: &Type) -> Result<&'static str, String> {
+    pub fn scalar(&self, ty: &Type) -> Result<String, String> {
         let one_value = || "this type is not one C value".to_owned();
         match ty {
-            Type::Ptr(pointer) => self.thin(&pointer.elem),
-            Type::Reference(reference) => self.thin(&reference.elem),
-            Type::FnPtr(_) => Ok("Ptr"),
+            Type::Ptr(pointer) => self.address(&pointer.elem),
+            Type::Reference(reference) => self.address(&reference.elem),
+            Type::FnPtr(_) => Ok("Ptr".into()),
             Type::Paren(inner) => self.scalar(&inner.elem),
             Type::Group(inner) => self.scalar(&inner.elem),
             Type::Path(path) => {
@@ -324,7 +334,7 @@ impl Source {
                     && let Some(syn::GenericArgument::Type(inner)) = arguments.args.first()
                     && self.is_function(inner)
                 {
-                    return Ok("Ptr");
+                    return Ok("Ptr".into());
                 }
                 self.named(&last.ident.to_string())
             }
@@ -332,17 +342,46 @@ impl Source {
         }
     }
 
-    /// A pointer to a slice, to text or to a trait object is two words.
-    fn thin(&self, target: &Type) -> Result<&'static str, String> {
-        let wide = match target {
-            Type::Slice(_) | Type::TraitObject(_) => true,
-            Type::Path(path) => path.path.is_ident("str"),
-            _ => false,
+    /// A pointer to a slice, to text or to a trait object is two words. What
+    /// another one points to says whether it is a counted object, memory for
+    /// one value or an address that C knows nothing about.
+    pub fn address(&self, target: &Type) -> Result<String, String> {
+        let name = match target {
+            Type::Slice(_) | Type::TraitObject(_) => Some("str".into()),
+            Type::Path(path) => path.path.segments.last().map(|last| last.ident.to_string()),
+            _ => None,
         };
-        if wide {
-            return Err("this pointer is not one C value".into());
-        }
-        Ok("Ptr")
+        let name = name.unwrap_or_default();
+        Ok(match name.as_str() {
+            "str" => return Err("this pointer is not one C value".into()),
+            "BufferHeader" => "Buffer".into(),
+            // A byte is how these functions name memory of any type.
+            "u8" => "Ptr".into(),
+            _ if self.is_object(&name) => "Object".into(),
+            _ => match self.scalar(target) {
+                Ok(value) if value != "Ptr" => format!("Slot(&{value})"),
+                _ => "Ptr".into(),
+            },
+        })
+    }
+
+    /// Whether this is a struct that starts with the header of a counted
+    /// object, or another name of one.
+    fn is_object(&self, name: &str) -> bool {
+        let meaning = |(_, alias): &(PathBuf, Alias)| {
+            let Alias::Type(ty) = alias else {
+                return false;
+            };
+            let Type::Path(path) = &**ty else {
+                return false;
+            };
+            let last = path.path.segments.last();
+            last.is_some_and(|last| self.is_object(&last.ident.to_string()))
+        };
+        let aliases = self.aliases.get(name);
+        name == "ObjHeader"
+            || self.objects.contains(name)
+            || aliases.is_some_and(|aliases| aliases.iter().all(meaning))
     }
 
     fn is_function(&self, ty: &Type) -> bool {
@@ -358,12 +397,13 @@ impl Source {
         })
     }
 
-    fn named(&self, name: &str) -> Result<&'static str, String> {
+    fn named(&self, name: &str) -> Result<String, String> {
         match name {
-            "i64" | "u64" | "isize" | "usize" => return Ok("I64"),
-            "i32" | "u32" => return Ok("I32"),
-            "u8" | "bool" => return Ok("I8"),
-            "f64" => return Ok("F64"),
+            "i64" | "u64" | "isize" | "usize" => return Ok("I64".into()),
+            "i32" | "u32" => return Ok("I32".into()),
+            "u8" => return Ok("I8".into()),
+            "bool" => return Ok("Bool".into()),
+            "f64" => return Ok("F64".into()),
             _ => {}
         }
         let mut meaning = None;

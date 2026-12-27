@@ -134,8 +134,8 @@ fn list_aliases_survive_first_last_and_invalid_index_lookups() {
         let a = rt_codec_dec_list_elem(root, 1);
         let b = rt_codec_dec_list_elem(root, 2);
         assert!(!a.is_null() && !b.is_null() && a != b);
-        assert_eq!(rt_codec_dec_is_null(a), 1);
-        assert_eq!(rt_codec_dec_is_null(b), 1);
+        assert!(rt_codec_dec_is_null(a));
+        assert!(rt_codec_dec_is_null(b));
         assert_eq!(rt_codec_dec_list_elem(root, 0), inner);
         assert_eq!(rt_codec_dec_list_elem(inner, 0), first);
         let mut value = -1;

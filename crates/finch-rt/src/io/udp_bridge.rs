@@ -61,22 +61,16 @@ fn peer(socket: Option<&UdpSocket>, ok: &mut Buffer, err: &mut Buffer) -> i32 {
     finish(address.map(|a| string_from_str(&a.to_string())), ok, err)
 }
 
-fn send(socket: Option<&UdpSocket>, bytes: &[u8], ok: &mut u64, err: &mut Buffer) -> i32 {
+fn send(socket: Option<&UdpSocket>, bytes: &[u8], err: &mut Buffer) -> i32 {
     let sent = socket.ok_or(IoError::Closed).and_then(|s| s.send(bytes));
-    finish(sent.map(|()| 0), ok, err)
+    finish(sent, &mut (), err)
 }
 
-fn send_to(
-    socket: Option<&UdpSocket>,
-    bytes: &[u8],
-    to: Text<'_>,
-    ok: &mut u64,
-    err: &mut Buffer,
-) -> i32 {
+fn send_to(socket: Option<&UdpSocket>, bytes: &[u8], to: Text<'_>, err: &mut Buffer) -> i32 {
     let sent = socket
         .ok_or(IoError::Closed)
         .and_then(|s| s.send_to(bytes, endpoint(to)?));
-    finish(sent.map(|()| 0), ok, err)
+    finish(sent, &mut (), err)
 }
 
 fn receive(socket: Option<&UdpSocket>, limit: i64, ok: &mut Packet, err: &mut Buffer) -> i32 {
@@ -220,12 +214,12 @@ buffer_export! {
 buffer_export! {
     #[runtime(parks, fails(Io))]
     fn rt_finch_udp_send(socket: udp, data: bytes)
-        out(ok: u64, err: Buffer) -> i32 => send, IOERR_OTHER;
+        out(err: Buffer) -> i32 => send, IOERR_OTHER;
 }
 buffer_export! {
     #[runtime(parks, fails(Io))]
     fn rt_finch_udp_send_to(socket: udp, data: bytes, to: text)
-        out(ok: u64, err: Buffer) -> i32 => send_to, IOERR_OTHER;
+        out(err: Buffer) -> i32 => send_to, IOERR_OTHER;
 }
 buffer_export! {
     #[runtime(parks, fails(Io))]

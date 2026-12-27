@@ -946,7 +946,7 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
         {
             // Exercise the full unsigned range. Reject signed narrowing
             // without writing the destination or leaking.
-            let numbers = rt_codec_enc_new(0, 1);
+            let numbers = rt_codec_enc_new(1);
             let mut err = EMPTY_BUFFER_HANDLE;
             assert_eq!(rt_codec_enc_unsigned(numbers, u64::MAX, &mut err), -1);
             let text = rt_codec_enc_finish(numbers);
@@ -971,7 +971,7 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
             let k_opt = string_from_str("opt");
             let v_name = string_from_str("finch");
 
-            let enc = rt_codec_enc_new(0, 1);
+            let enc = rt_codec_enc_new(1);
             let mut enc_err: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
             assert_eq!(rt_codec_enc_begin_record(enc, rec_name, &mut enc_err), -1);
             assert_eq!(rt_codec_enc_field_key(enc, k_id, &mut enc_err), -1);
@@ -981,7 +981,7 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
             assert_eq!(rt_codec_enc_string(enc, v_name, &mut enc_err), -1);
             rt_codec_enc_field_end(enc);
             assert_eq!(rt_codec_enc_field_key(enc, k_ok, &mut enc_err), -1);
-            assert_eq!(rt_codec_enc_boolean(enc, 1, &mut enc_err), -1);
+            assert_eq!(rt_codec_enc_boolean(enc, true, &mut enc_err), -1);
             rt_codec_enc_field_end(enc);
             assert_eq!(rt_codec_enc_field_key(enc, k_opt, &mut enc_err), -1);
             assert_eq!(rt_codec_enc_null(enc, &mut enc_err), -1);
@@ -1010,13 +1010,13 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
             assert_eq!(string_as_str(out_s), "finch");
             rt_rc_dec(out_s.cast::<ObjHeader>());
 
-            let mut out_b = 0u8;
+            let mut out_b = false;
             let d_ok = rt_codec_rec_field_decoder(rec, k_ok);
             assert_eq!(rt_codec_dec_boolean(d_ok, &mut out_b, &mut err), -1);
-            assert_eq!(out_b, 1);
+            assert!(out_b);
 
             let d_opt = rt_codec_rec_field_decoder(rec, k_opt);
-            assert_eq!(rt_codec_dec_is_null(d_opt), 1);
+            assert!(rt_codec_dec_is_null(d_opt));
 
             assert_eq!(rt_codec_dec_check_unknown(root, &mut err), -1);
             rt_codec_dec_free(root);
