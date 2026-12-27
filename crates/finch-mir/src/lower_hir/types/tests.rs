@@ -7,6 +7,7 @@ use crate::lower_hir::iteration::cursor_source;
 /// The checker gives the same answers through `lookup_assoc_binding`. See the
 /// test of this name in `finch-sema/tests/sequence_and_cursor.rs`.
 #[test]
+#[cfg_attr(miri, ignore = "loading a package looks its paths up on disk")]
 fn each_iteration_trait_names_the_same_cursor() {
     let source = r#"
 class Countdown { var left: Int }
