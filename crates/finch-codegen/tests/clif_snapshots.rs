@@ -4,9 +4,9 @@ use finch_abi::{TypeFlags, symbols};
 use finch_codegen::{CodegenOptions, EntryMode, dump_clif, dump_clif_with_options};
 use finch_diagnostics::Span;
 use finch_mir::{
-    AggregateKind, BinaryOp, Borrow, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta,
-    HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, PipelineOptions,
-    Place, Rvalue, TraitId, run_module_passes, run_module_pipeline,
+    AggregateKind, BinaryOp, Borrow, ClassKind, EnumVariantDef, FieldDef, FuncId, HandoffArg,
+    HandoffMeta, HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand,
+    PipelineOptions, Place, Rvalue, TraitId, run_module_passes, run_module_pipeline,
 };
 
 /// A trap of Finch carries its reason from the trap table as its code.
@@ -1057,4 +1057,63 @@ fn a_new_closure_is_refused_unless_the_module_lends_environments() {
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
+}
+
+/// The tag of an enum is a number. The interpreter refuses any other
+/// destination, and native code must not guess a width for one.
+#[test]
+fn a_discriminant_needs_an_integer_destination() {
+    use finch_diagnostics::{BytePos, FileId};
+    let at = Span::new(FileId::new(0), BytePos::new(7), BytePos::new(12));
+    let build = |destination: MirType| {
+        let mut m = MirModule::new("discriminant");
+        let choice = m.add_enum(
+            "Choice",
+            vec![
+                EnumVariantDef::new(0, "left", vec![]),
+                EnumVariantDef::new(1, "right", vec![MirType::i64()]),
+            ],
+            true,
+            false,
+            false,
+            Span::DUMMY,
+        );
+        let mut b = MirBuilder::new_function(
+            FuncId::new(0),
+            "tag_of",
+            vec![(Some("value".into()), MirType::Enum(choice), Span::DUMMY)],
+            destination,
+            Span::DUMMY,
+        );
+        b.func_mut().is_cancellable = false;
+        b.assign(
+            LocalId::RETURN_PLACE,
+            Rvalue::Discriminant(Place::local(LocalId::new(1))),
+            at,
+        );
+        b.ret(Span::DUMMY);
+        m.add_function(b.finish());
+        m
+    };
+
+    for (ty, resize) in [
+        (MirType::u8(), "ireduce.i8"),
+        (MirType::i64(), "uextend.i64"),
+    ] {
+        let clif = dump_clif(&build(ty)).expect("an integer takes the tag");
+        assert!(clif.contains(resize), "expected {resize}:\n{clif}");
+    }
+
+    let error = dump_clif(&build(MirType::Bool)).expect_err("a Bool is not a tag");
+    let finch_codegen::CodegenError::InvalidMir {
+        function,
+        message,
+        span,
+    } = error
+    else {
+        panic!("expected invalid MIR, got {error}");
+    };
+    assert_eq!(function, "tag_of");
+    assert_eq!(message, "discriminant requires an integer destination");
+    assert_eq!(span, at);
 }

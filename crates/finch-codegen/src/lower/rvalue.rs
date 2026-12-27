@@ -142,16 +142,11 @@ pub fn lower_assign_rvalue(
             } else {
                 return Err(fl.invalid("enum place for Discriminant is not addressable", span));
             };
-            // Match the destination local's integer width (e.g. `Int32`/`UInt32` or `Int`/`I64`).
-            let dest_ty = fl
-                .cg
-                .mir
-                .place_ty(fl.mir_fn, dest)
-                .unwrap_or(MirType::u32());
-            let final_tag = match dest_ty {
-                MirType::Int { bits, .. } => resize_int(fb, tag_val, 32, false, bits),
-                _ => tag_val,
+            // The tag takes the width of the integer that receives it.
+            let Some(MirType::Int { bits, .. }) = fl.cg.mir.place_ty(fl.mir_fn, dest) else {
+                return Err(fl.invalid("discriminant requires an integer destination", span));
             };
+            let final_tag = resize_int(fb, tag_val, 32, false, bits);
             fl.write_place(fb, dest, LoweredValue::Scalar(final_tag), span)
         }
 
