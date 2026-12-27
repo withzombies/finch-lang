@@ -998,6 +998,7 @@ pub(super) fn proof_service_outcome_buffer_and_out_ptr_bounds() {
 )]
 pub(super) fn proof_service_raw_state_and_owned_env_lifecycle() {
     use crate::stream::thunk::Closure;
+    use finch_abi::RtNullaryThunk;
     unsafe extern "C" fn unused(_: *mut u8, _: *mut u8) -> u8 {
         CallStatus::Cancel.as_u8()
     }
@@ -1029,7 +1030,7 @@ pub(super) fn proof_service_raw_state_and_owned_env_lifecycle() {
     };
     // SAFETY: One of the two claims belongs to the uninvoked closure.
     // The other keeps the stack header alive through the assertion.
-    drop(unsafe { Closure::from_owned(unused as *const (), ptr) });
+    drop(unsafe { Closure::<RtNullaryThunk>::from_owned(unused, ptr) });
     assert_eq!(
         env.raw_count_word(Ordering::Relaxed),
         if has_env { -1 } else { -2 }

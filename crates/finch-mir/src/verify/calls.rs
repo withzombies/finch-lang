@@ -16,7 +16,9 @@ use finch_abi::symbols::{RuntimeSymbol, is_inline, lookup_runtime_symbol};
 
 use crate::ir::{MirCallee, MirFunction, MirModule, MirType, Operand, Place};
 use crate::pretty::format_type;
-use crate::runtime_plan::{Arg, Of, Reply, is_leaf, plan};
+use crate::runtime_plan::{Arg, Of, Passed, Reply, is_leaf, plan};
+
+use super::compatible_value;
 
 type Check = Result<(), String>;
 
@@ -89,7 +91,12 @@ fn is_kind(module: &MirModule, kind: Scalar, ty: &MirType) -> bool {
             MirType::OpaqueHandle(id) => counted(*id),
             _ => is_kind(module, Scalar::Buffer, ty),
         },
-        Scalar::Slot(_) | Scalar::Pointer => match ty {
+        Scalar::Slot(_)
+        | Scalar::Elems
+        | Scalar::Members
+        | Scalar::Entries
+        | Scalar::Code(_)
+        | Scalar::Pointer => match ty {
             MirType::RawPtr | MirType::FnPtr { .. } => true,
             MirType::OpaqueHandle(id) => !counted(*id),
             _ => false,
@@ -177,7 +184,9 @@ impl Call<'_> {
                 | Arg::Address(index)
                 | Arg::Data(index)
                 | Arg::Cell(index)
-                | Arg::Callback(index) => index..index + 1,
+                | Arg::Source(index)
+                | Arg::Body(index)
+                | Arg::Callback(index, ..) => index..index + 1,
                 _ => {
                     self.added(*arg, reply, &mut params)?;
                     continue;
@@ -213,9 +222,24 @@ impl Call<'_> {
                     && matches!(ty, MirType::Array(item) if **item == MirType::RawPtr)
             }
             Arg::Cell(_) => param == Scalar::Pointer && is_kind(self.module, Scalar::I64, ty),
-            // The function and its environment.
-            Arg::Callback(_) => {
-                param == Scalar::Pointer && params.take()? == Scalar::Pointer && ty.is_closure()
+            Arg::Source(_) => match ty {
+                MirType::Stream(_) => param == Scalar::Object,
+                MirType::Array(_) => param == Scalar::Buffer,
+                _ => false,
+            },
+            // The function and what it gets first or second: its context or
+            // its environment.
+            Arg::Body(_) => {
+                param == Scalar::Code(1)
+                    && params.take()? == Scalar::Pointer
+                    && matches!(ty, MirType::Closure { params, .. } if params.is_empty())
+            }
+            Arg::Callback(_, takes, gives) => {
+                self.callback(ty, takes, gives)?;
+                // The thunk also takes the outcome and the environment.
+                let arity = u8::try_from(takes.len() + 2).ok();
+                arity.is_some_and(|arity| param == Scalar::Code(arity))
+                    && params.take()? == Scalar::Pointer
             }
             _ => is_kind(self.module, param, ty),
         };
@@ -226,19 +250,62 @@ impl Call<'_> {
         Err(format!("argument {index} is a {param:?}, not `{ty}`"))
     }
 
+    /// The runtime reads and writes the memory for the arguments and the
+    /// result of a closure by the tables in the plan, so the closure has to
+    /// have the types of the plan.
+    fn callback(&self, ty: &MirType, takes: &[Passed], gives: Passed) -> Check {
+        let MirType::Closure { params, ret, .. } = ty else {
+            return Err(format!("`{}` is not a closure", self.name(ty)));
+        };
+        let of = |of: Of| of.ty(|index| self.args.get(index).map(|ty| &**ty), self.dest);
+        // A value looks the same with and without its `& Send` promise.
+        let same = |expected: Option<&MirType>, ty: &MirType| {
+            expected.is_some_and(|expected| {
+                compatible_value(expected, ty) || compatible_value(ty, expected)
+            })
+        };
+        let is = |passed: Passed, ty: &MirType| match passed {
+            Passed::Value(value) => same(of(value), ty),
+            Passed::Optional(value) => match ty {
+                MirType::Enum(id) => {
+                    let payload = self.module.optional_payload(*id);
+                    payload.is_some_and(|payload| same(of(value), payload))
+                }
+                _ => false,
+            },
+            Passed::Word(kind) => is_kind(self.module, kind, ty),
+            Passed::Nothing => ty.is_void(),
+        };
+        if params.len() == takes.len()
+            && (takes.iter().zip(params)).all(|(passed, ty)| is(*passed, ty))
+            && is(gives, ret)
+        {
+            return Ok(());
+        }
+        let ty = self.name(ty);
+        Err(format!(
+            "the callback `{ty}` does not take {takes:?} and return {gives:?}"
+        ))
+    }
+
     /// An argument that codegen adds.
     fn added(&self, arg: Arg, reply: Reply, params: &mut Params) -> Check {
-        use Scalar::{Bool, I32, I64, Pointer, Slot};
+        use Scalar::{Bool, Code, Elems, Entries, I32, I64, Members, Pointer, Slot};
         let param = params.take()?;
         let known = |of: Of| {
             let ty = of.ty(|index| self.args.get(index).map(|ty| &**ty), self.dest);
             ty.is_some()
         };
         let fits = match arg {
-            Arg::Elems(of) | Arg::Members(of) | Arg::Entries(of) => param == Pointer && known(of),
+            Arg::Elems(of) => param == Elems && known(of),
+            Arg::Members(of) => param == Members && known(of),
+            Arg::Entries(of) => param == Entries && known(of),
             Arg::Cyclic(of) => param == Bool && known(of),
             Arg::SecondOffset | Arg::ItemOffset => param == I64,
-            Arg::Accept | Arg::Null | Arg::Found => param == Pointer,
+            Arg::Accept => param == Code(2),
+            // No key, so no code, no environment and no table for one.
+            Arg::Null => matches!(param, Code(_) | Pointer | Members),
+            Arg::Found => param == Pointer,
             Arg::Site => param == Pointer && params.take()? == I64,
             Arg::FileLine => param == Pointer && params.take()? == I64 && params.take()? == I32,
             Arg::Message => param == Slot(&Scalar::Buffer),

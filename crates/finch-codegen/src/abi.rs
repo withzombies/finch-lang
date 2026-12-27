@@ -224,7 +224,14 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         Scalar::I32 => types::I32,
         Scalar::I64 => types::I64,
         Scalar::F64 => types::F64,
-        Scalar::Buffer | Scalar::Object | Scalar::Slot(_) | Scalar::Pointer => PTR_CLIF_TYPE,
+        Scalar::Buffer
+        | Scalar::Object
+        | Scalar::Slot(_)
+        | Scalar::Elems
+        | Scalar::Members
+        | Scalar::Entries
+        | Scalar::Code(_)
+        | Scalar::Pointer => PTR_CLIF_TYPE,
     };
     let make = |params: &[Scalar], results: &[Scalar]| Signature {
         // The runtime uses narrow slots only for booleans and unsigned bytes.

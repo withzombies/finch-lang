@@ -253,3 +253,62 @@ fn a_builtin_takes_the_types_that_it_declares() {
         "`rt_term_escape` returns a Text, not `[UInt8]`",
     );
 }
+
+fn stream(item: MirType) -> MirType {
+    MirType::Stream(Box::new(item))
+}
+
+fn closure(params: &[MirType], ret: MirType) -> MirType {
+    MirType::Closure {
+        params: params.to_vec(),
+        ret: Box::new(ret),
+        is_send: true,
+    }
+}
+
+/// The runtime makes room for what a closure takes and returns from the
+/// tables of the call, so a closure of other types would write past it.
+#[test]
+fn a_callback_has_the_types_that_the_runtime_makes_room_for() {
+    let int = MirType::i64;
+    let text = || MirType::String;
+    let map = MirCallee::runtime(RT_STREAM_MAP);
+    let call = |f| [stream(int()), f];
+    let texts = || Some(stream(text()));
+    assert_accepted(map.clone(), &call(closure(&[int()], text())), texts());
+    for (f, shown) in [
+        (closure(&[int()], int()), "(Int) -> Int"),
+        (closure(&[text()], text()), "(String) -> String"),
+        (closure(&[], text()), "() -> String"),
+        (closure(&[int(), int()], text()), "(Int, Int) -> String"),
+    ] {
+        let found = refusal(&MirModule::default(), map.clone(), &call(f), texts());
+        let found = found.expect("the closure has other types");
+        assert!(
+            found.starts_with("call of `rt_stream_map`: the callback `") && found.contains(shown),
+            "{found}"
+        );
+    }
+
+    let keep = MirCallee::runtime(RT_STREAM_FILTER);
+    let ints = || Some(stream(int()));
+    let test = |ret| call(closure(&[int()], ret));
+    assert_accepted(keep.clone(), &test(MirType::Bool), ints());
+    assert!(refusal(&MirModule::default(), keep, &test(int()), ints()).is_some());
+}
+
+/// An array and a stream are both objects with items. The runtime reads the
+/// source of a stream as a handle and would find none in an array.
+#[test]
+fn a_stream_operation_takes_a_stream() {
+    let ints = || MirType::array(MirType::i64());
+    let latest = MirCallee::runtime(RT_STREAM_LATEST);
+    let out = || Some(stream(MirType::i64()));
+    assert_accepted(latest.clone(), &[stream(MirType::i64())], out());
+    assert_refused(
+        latest,
+        &[ints()],
+        out(),
+        "call of `rt_stream_latest`: argument 0 is a Object, not `[Int]`",
+    );
+}

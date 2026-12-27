@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use finch_abi::{BufferHeader, CallStatus};
+use finch_abi::{BufferHeader, CallStatus, RtBinaryThunk, RtNullaryThunk, RtUnaryThunk};
 
 use shares::Shares;
 
@@ -105,9 +105,16 @@ mod claim_tests;
 pub(crate) mod shares;
 
 enum JobKind {
-    Map { f: Closure, out_ops: ElemOps },
-    Each { f: Closure },
-    Reduce { red: Reducer },
+    Map {
+        f: Closure<RtUnaryThunk>,
+        out_ops: ElemOps,
+    },
+    Each {
+        f: Closure<RtUnaryThunk>,
+    },
+    Reduce {
+        red: Reducer,
+    },
 }
 
 /// Items that one worker processes in order.
@@ -365,7 +372,7 @@ pub unsafe extern "C" fn rt_array_par_map(
     arr: *const BufferHeader,
     limit: i64,
     ordered: bool,
-    fn_ptr: *const (),
+    fn_ptr: Option<RtUnaryThunk>,
     env_ptr: *mut u8,
     in_ops: *const ElemOps,
     out_ops: *const ElemOps,
@@ -416,7 +423,7 @@ pub unsafe extern "C" fn rt_array_par_map(
 pub unsafe extern "C" fn rt_array_par_each(
     arr: *const BufferHeader,
     limit: i64,
-    fn_ptr: *const (),
+    fn_ptr: Option<RtUnaryThunk>,
     env_ptr: *mut u8,
     in_ops: *const ElemOps,
 ) -> u8 {
@@ -447,11 +454,11 @@ pub unsafe extern "C" fn rt_array_par_each(
 pub unsafe extern "C" fn rt_array_par_reduce(
     arr: *const BufferHeader,
     limit: i64,
-    id_fn: *const (),
+    id_fn: Option<RtNullaryThunk>,
     id_env: *mut u8,
-    fold_fn: *const (),
+    fold_fn: Option<RtBinaryThunk>,
     fold_env: *mut u8,
-    merge_fn: *const (),
+    merge_fn: Option<RtBinaryThunk>,
     merge_env: *mut u8,
     in_ops: *const ElemOps,
     acc_ops: *const ElemOps,

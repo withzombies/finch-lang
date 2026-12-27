@@ -29,7 +29,9 @@ so write the type that is true.
 | `*mut BufferHeader` | A string, an array, a dictionary or a set |
 | `*mut ObjHeader`, or a struct that starts with one | A counted object |
 | `*mut T`, where `T` is one of these or a number | Memory for a value of that kind |
-| Any other pointer or a function | An address without a count |
+| `*const ElemOps`, `SetOps` or `DictOps` | The operations of an element, a set or a dictionary |
+| A function, or `Option` of one | Code with that number of parameters |
+| Any other pointer | An address without a count |
 
 A function for the standard library also names the Finch types. Its
 arguments have a kind, such as `text`, `raw_bytes` or `flag`, and its results

@@ -385,10 +385,10 @@ fn three_stage_pipeline(pool_limit: i64) {
             seeds,
             0,
             0,
-            identity_key as *const (),
+            Some(identity_key),
             core::ptr::null_mut(),
             &raw const set_ops,
-            tree_worker as *const (),
+            Some(tree_worker),
             core::ptr::null_mut(),
             &I64_OPS,
             &I64_OPS,
@@ -400,7 +400,7 @@ fn three_stage_pipeline(pool_limit: i64) {
             0,
             0,
             false,
-            times_ten as *const (),
+            Some(times_ten),
             core::ptr::null_mut(),
             &I64_OPS,
             &I64_OPS,
@@ -412,7 +412,7 @@ fn three_stage_pipeline(pool_limit: i64) {
             0,
             0,
             false,
-            plus_one as *const (),
+            Some(plus_one),
             core::ptr::null_mut(),
             &I64_OPS,
             &I64_OPS,
@@ -466,7 +466,7 @@ fn par_map_ordered_preserves_exact_input_order_under_out_of_order_completion() {
                 8,
                 0,
                 true,
-                sleepy_square as *const (),
+                Some(sleepy_square),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -490,7 +490,7 @@ fn par_map_unordered_emits_every_element_once() {
                 6,
                 3,
                 false,
-                times_ten as *const (),
+                Some(times_ten),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -513,18 +513,12 @@ fn lazy_map_filter_chain_zip_compose() {
         let a = rt_stream_from_range(0, 5, false, 64, true);
         let b = rt_stream_from_range(10, 12, true, 64, true);
         let chained = unsafe { rt_stream_chain(a, b, &I64_OPS) };
-        let evens = unsafe {
-            rt_stream_filter(
-                chained,
-                is_even as *const (),
-                core::ptr::null_mut(),
-                &I64_OPS,
-            )
-        };
+        let evens =
+            unsafe { rt_stream_filter(chained, Some(is_even), core::ptr::null_mut(), &I64_OPS) };
         let mapped = unsafe {
             rt_stream_map(
                 evens,
-                plus_one as *const (),
+                Some(plus_one),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -599,7 +593,7 @@ fn batched_by_size_and_by_timeout_flush() {
         let slow = unsafe {
             rt_stream_map(
                 slow_src,
-                slow_ident as *const (),
+                Some(slow_ident),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -630,7 +624,7 @@ fn buffer_applies_backpressure_and_close_stops_producer() {
         let counted = unsafe {
             rt_stream_map(
                 src,
-                count_produced as *const (),
+                Some(count_produced),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -666,7 +660,7 @@ fn latest_coalesces_unread_snapshots_without_leaking() {
         let strings = unsafe {
             rt_stream_map(
                 src,
-                int_to_string as *const (),
+                Some(int_to_string),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &RC_OPS,
@@ -676,7 +670,7 @@ fn latest_coalesces_unread_snapshots_without_leaking() {
         let lens = unsafe {
             rt_stream_map(
                 latest,
-                string_len as *const (),
+                Some(string_len),
                 core::ptr::null_mut(),
                 &RC_OPS,
                 &I64_OPS,
@@ -710,7 +704,7 @@ fn merge_is_fair_without_head_of_line_blocking() {
         let slow = unsafe {
             rt_stream_map(
                 slow_src,
-                slow_ident as *const (),
+                Some(slow_ident),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -753,10 +747,10 @@ fn worklist_cursor_early_close_drains_promptly() {
                 seeds,
                 4,
                 8,
-                core::ptr::null(),
+                None,
                 core::ptr::null_mut(),
                 core::ptr::null(),
-                endless_worker as *const (),
+                Some(endless_worker),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -789,11 +783,11 @@ fn par_reduce_sums_one_hundred_thousand_elements() {
             rt_array_par_reduce(
                 arr,
                 8,
-                zero as *const (),
+                Some(zero),
                 core::ptr::null_mut(),
-                add_fold as *const (),
+                Some(add_fold),
                 core::ptr::null_mut(),
-                add_fold as *const (),
+                Some(add_fold),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -809,11 +803,11 @@ fn par_reduce_sums_one_hundred_thousand_elements() {
             rt_stream_par_reduce(
                 s,
                 4,
-                zero as *const (),
+                Some(zero),
                 core::ptr::null_mut(),
-                add_fold as *const (),
+                Some(add_fold),
                 core::ptr::null_mut(),
-                add_fold as *const (),
+                Some(add_fold),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -829,11 +823,11 @@ fn par_reduce_sums_one_hundred_thousand_elements() {
             rt_array_par_reduce(
                 empty,
                 0,
-                zero as *const (),
+                Some(zero),
                 core::ptr::null_mut(),
-                add_fold as *const (),
+                Some(add_fold),
                 core::ptr::null_mut(),
-                add_fold as *const (),
+                Some(add_fold),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -851,13 +845,7 @@ fn par_each_visits_every_element_within_limit() {
     leak_checked(|| {
         let arr = i64_array(0..500);
         let st = unsafe {
-            rt_array_par_each(
-                arr,
-                4,
-                record_each as *const (),
-                core::ptr::null_mut(),
-                &I64_OPS,
-            )
+            rt_array_par_each(arr, 4, Some(record_each), core::ptr::null_mut(), &I64_OPS)
         };
         assert_eq!(st, 0);
         assert_eq!(CALLS.load(Ordering::SeqCst), 500);
@@ -865,15 +853,8 @@ fn par_each_visits_every_element_within_limit() {
 
         CALLS.store(0, Ordering::SeqCst);
         let s = rt_stream_from_range(0, 300, false, 64, true);
-        let st2 = unsafe {
-            rt_stream_par_each(
-                s,
-                3,
-                record_each as *const (),
-                core::ptr::null_mut(),
-                &I64_OPS,
-            )
-        };
+        let st2 =
+            unsafe { rt_stream_par_each(s, 3, Some(record_each), core::ptr::null_mut(), &I64_OPS) };
         assert_eq!(st2, 0);
         assert_eq!(CALLS.load(Ordering::SeqCst), 300);
         release(s);
@@ -891,7 +872,7 @@ fn array_par_map_ordered_and_unordered_with_arc_elements() {
                 arr,
                 8,
                 true,
-                times_ten as *const (),
+                Some(times_ten),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -912,7 +893,7 @@ fn array_par_map_ordered_and_unordered_with_arc_elements() {
                 arr,
                 8,
                 false,
-                int_to_string as *const (),
+                Some(int_to_string),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &RC_OPS,
@@ -934,7 +915,7 @@ fn array_par_map_ordered_and_unordered_with_arc_elements() {
                 arr,
                 0,
                 true,
-                plus_one as *const (),
+                Some(plus_one),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 &I64_OPS,
@@ -964,9 +945,9 @@ fn par_race_returns_first_finisher_and_cancels_loser() {
         let t0 = Instant::now();
         let st = unsafe {
             rt_tasks_par_race(
-                slow_loser as *const (),
+                Some(slow_loser),
                 core::ptr::null_mut(),
-                fast_one as *const (),
+                Some(fast_one),
                 core::ptr::null_mut(),
                 &I64_OPS,
                 (&raw mut out).cast(),

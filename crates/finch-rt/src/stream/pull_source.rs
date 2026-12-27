@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use finch_abi::ObjHeader;
+use finch_abi::{ObjHeader, RtUnaryThunk};
 
 use super::elem_box::{ElemBox, read_ops};
 use super::pipe::Pull;
@@ -60,8 +60,8 @@ impl OptionalLayout {
 }
 
 struct Recipe {
-    open: Closure,
-    step: Arc<Closure>,
+    open: Closure<RtUnaryThunk>,
+    step: Arc<Closure<RtUnaryThunk>>,
     cursor: ElemOps,
     layout: OptionalLayout,
 }
@@ -71,7 +71,7 @@ struct Traversal {
     // wrapper. A deferred second source may borrow this stable scope address.
     cursor: Option<ElemBox>,
     scope: Arc<RtScope>,
-    step: Arc<Closure>,
+    step: Arc<Closure<RtUnaryThunk>>,
     layout: OptionalLayout,
     cancelled: bool,
 }
@@ -133,9 +133,9 @@ impl Cursor for Traversal {
 // KANI: proof_stream_pull_factory
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stream_from_pull(
-    open_fn: *const (),
+    open_fn: Option<RtUnaryThunk>,
     open_env: *mut u8,
-    step_fn: *const (),
+    step_fn: Option<RtUnaryThunk>,
     step_env: *mut u8,
     cursor_ops: *const ElemOps,
     optional_ops: *const ElemOps,
@@ -234,9 +234,9 @@ mod tests {
         // above for one borrowed cursor address and one optional Int.
         let handle = unsafe {
             rt_stream_from_pull(
-                open as *const (),
+                Some(open),
                 std::ptr::null_mut(),
-                step as *const (),
+                Some(step),
                 std::ptr::null_mut(),
                 &cursor_ops,
                 &optional_ops,

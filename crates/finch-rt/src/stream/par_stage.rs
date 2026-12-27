@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use finch_abi::{CallStatus, ObjHeader};
+use finch_abi::{CallStatus, ObjHeader, RtBinaryThunk, RtNullaryThunk, RtUnaryThunk};
 
 use crate::collections::array::ElemOps;
 use crate::scope::pool::{PoolInner, acquire_slot, current_pool};
@@ -224,7 +224,7 @@ impl Drop for OutWriter {
 /// `parMap` / `parMapOrdered` / `parEach` stage recipe.
 pub(crate) struct ParMapSource {
     pub(crate) up: SourceRef,
-    pub(crate) f: Arc<Closure>,
+    pub(crate) f: Arc<Closure<RtUnaryThunk>>,
     pub(crate) limit: i64,
     pub(crate) max_in_flight: i64,
     pub(crate) ordered: bool,
@@ -317,7 +317,7 @@ fn par_map_feeder(
 #[derive(Clone)]
 struct ParMapWorker {
     writer: Arc<OutWriter>,
-    f: Arc<Closure>,
+    f: Arc<Closure<RtUnaryThunk>>,
     out_ops: ElemOps,
     pool: Option<Arc<PoolInner>>,
     control: Arc<StageCtl>,
@@ -468,7 +468,7 @@ pub unsafe extern "C" fn rt_stream_par_map(
     limit: i64,
     max_in_flight: i64,
     ordered: bool,
-    fn_ptr: *const (),
+    fn_ptr: Option<RtUnaryThunk>,
     env_ptr: *mut u8,
     in_ops: *const ElemOps,
     out_ops: *const ElemOps,
@@ -536,7 +536,7 @@ fn drain_source(src: &SourceRef) -> CallStatus {
 pub unsafe extern "C" fn rt_stream_par_each(
     stream: *mut ObjHeader,
     limit: i64,
-    fn_ptr: *const (),
+    fn_ptr: Option<RtUnaryThunk>,
     env_ptr: *mut u8,
     in_ops: *const ElemOps,
 ) -> u8 {
@@ -571,9 +571,9 @@ pub unsafe extern "C" fn rt_stream_par_each(
 
 /// Captured `identity` / `fold` / `merge` closures of a parallel reduction.
 pub(crate) struct Reducer {
-    pub(crate) id: Closure,
-    pub(crate) fold: Closure,
-    pub(crate) merge: Closure,
+    pub(crate) id: Closure<RtNullaryThunk>,
+    pub(crate) fold: Closure<RtBinaryThunk>,
+    pub(crate) merge: Closure<RtBinaryThunk>,
     pub(crate) acc_ops: ElemOps,
 }
 
@@ -581,12 +581,12 @@ impl Reducer {
     /// Captures three borrowed closures; `None` if any thunk is null.
     ///
     /// # Safety
-    /// Each `(fn, env)` pair must satisfy [`Closure::capture`] for its arity.
+    /// Each `(fn, env)` pair must satisfy [`Closure::capture`].
     // KANI: proof_stream_par_stage_sizing
     pub(crate) unsafe fn capture(
-        id: (*const (), *mut u8),
-        fold: (*const (), *mut u8),
-        merge: (*const (), *mut u8),
+        id: (Option<RtNullaryThunk>, *mut u8),
+        fold: (Option<RtBinaryThunk>, *mut u8),
+        merge: (Option<RtBinaryThunk>, *mut u8),
         acc_ops: ElemOps,
     ) -> Option<Self> {
         // SAFETY: Forwarded caller contract.
@@ -811,11 +811,11 @@ pub(crate) unsafe fn finish_reduce(r: Result<ElemBox, ()>, out_acc: *mut u8) -> 
 pub unsafe extern "C" fn rt_stream_par_reduce(
     stream: *mut ObjHeader,
     limit: i64,
-    id_fn: *const (),
+    id_fn: Option<RtNullaryThunk>,
     id_env: *mut u8,
-    fold_fn: *const (),
+    fold_fn: Option<RtBinaryThunk>,
     fold_env: *mut u8,
-    merge_fn: *const (),
+    merge_fn: Option<RtBinaryThunk>,
     merge_env: *mut u8,
     in_ops: *const ElemOps,
     acc_ops: *const ElemOps,

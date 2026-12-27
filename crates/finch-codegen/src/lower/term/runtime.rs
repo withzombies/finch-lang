@@ -16,7 +16,7 @@ use finch_abi::status::{
 use finch_abi::symbols::*;
 use finch_mir::runtime_plan::{Arg, Of, Reply, Width, plan};
 use finch_mir::{
-    EnumDef, EnumShape, FuncId, MirConst, MirModule, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand,
+    EnumDef, EnumShape, FuncId, MirConst, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand,
     RES_ERR_TAG, RES_OK_TAG,
 };
 
@@ -199,10 +199,6 @@ fn planned(
     call: &Call<'_>,
 ) -> Result<(), CodegenError> {
     let span = call.span;
-    if name == RT_STREAM_FROM_PULL && !valid_factory(fl.cg.mir, call) {
-        let message = "a stream factory must open a cursor and step it to an optional item";
-        return Err(fl.invalid(message, span));
-    }
     let known = |fl: &FuncLowering<'_, '_, '_>, of: Of| {
         of.ty(
             |index| call.args.get(index).map(|(_, ty)| ty),
@@ -232,7 +228,7 @@ fn planned(
                 }
                 continue;
             }
-            Arg::Word(index) => call.word(fl, index)?,
+            Arg::Word(index) | Arg::Source(index) => call.word(fl, index)?,
             Arg::Address(index) => {
                 let Some((value, ty)) = call.args.get(index) else {
                     return Err(fl.invalid(format!("{name} needs argument {index}"), span));
@@ -266,7 +262,7 @@ fn planned(
                 let cyclic = known(fl, of)?.reaches_cycle(fl.cg.mir);
                 fb.ins().iconst(types::I8, i64::from(cyclic))
             }
-            Arg::Callback(index) => {
+            Arg::Callback(index, ..) => {
                 let Some((value, ty)) = call.args.get(index) else {
                     return Err(fl.invalid(format!("{name} needs callback {index}"), span));
                 };
@@ -300,8 +296,8 @@ fn planned(
                 args.extend(fl.cg.file_line(fb, span)?);
                 continue;
             }
-            Arg::Cell(_) => {
-                let message = format!("{name} needs the cell of a declaration");
+            Arg::Cell(_) | Arg::Body(_) => {
+                let message = format!("{name} has a lowering of its own");
                 return Err(fl.invalid(message, span));
             }
             Arg::Null => fb.ins().iconst(PTR_CLIF_TYPE, 0),
@@ -341,41 +337,6 @@ fn planned(
         }
         _ => Err(fl.invalid(format!("{name} has no result to read"), span)),
     }
-}
-
-/// The factory's cursor goes back into the step function, whose optional
-/// result holds an item of the stream.
-fn valid_factory(module: &MirModule, call: &Call<'_>) -> bool {
-    let (
-        [
-            (
-                _,
-                MirType::Closure {
-                    params: open,
-                    ret: cursor,
-                    ..
-                },
-            ),
-            (
-                _,
-                MirType::Closure {
-                    params: step,
-                    ret: item,
-                    ..
-                },
-            ),
-        ],
-        MirType::Stream(expected),
-    ) = (call.args, &call.ty)
-    else {
-        return false;
-    };
-    let MirType::Enum(id) = **item else {
-        return false;
-    };
-    open.len() == 1
-        && step.as_slice() == std::slice::from_ref(&**cursor)
-        && module.optional_payload(id) == Some(&**expected)
 }
 
 /// The value that the runtime writes: the result itself or what `.some` or

@@ -94,7 +94,9 @@ fn a_parallel_map_shares_its_input_and_its_result() {
         for ordered in [false, true] {
             let seen = with_internal_scope(|scope| {
                 // SAFETY: The unary thunk has no environment.
-                let f = unsafe { Closure::capture(describe as *const (), core::ptr::null_mut()) };
+                let f = unsafe {
+                    Closure::<RtUnaryThunk>::capture(Some(describe), core::ptr::null_mut())
+                };
                 let map = ParMapSource {
                     up: source(),
                     f: Arc::new(f.ok_or(())?),
@@ -155,9 +157,9 @@ fn a_reduction_worker_shares_its_total() {
         // so there is nothing to merge.
         let reducer = unsafe {
             Reducer::capture(
-                (identity as *const (), none),
-                (keep_total as *const (), none),
-                (keep_total as *const (), none),
+                (Some(identity), none),
+                (Some(keep_total), none),
+                (Some(keep_total), none),
                 array_elem_ops_rc(),
             )
         };

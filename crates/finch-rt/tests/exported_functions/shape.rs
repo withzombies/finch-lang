@@ -7,6 +7,7 @@
 //! writes no signature of its own.
 
 use finch_abi::builtins::Scalar;
+use finch_abi::collections::{DictOps, ElemOps, SetOps};
 use finch_abi::{BufferHeader, ObjHeader};
 use finch_rt::sync::RtMutex;
 use std::any::TypeId;
@@ -33,6 +34,9 @@ fn address_of<T: 'static>() -> Scalar {
         i32, u32 => Scalar::Slot(&Scalar::I32);
         bool => Scalar::Slot(&Scalar::Bool);
         f64 => Scalar::Slot(&Scalar::F64);
+        ElemOps => Scalar::Elems;
+        SetOps => Scalar::Members;
+        DictOps => Scalar::Entries;
     };
     let found = known.iter().find(|(id, _)| *id == TypeId::of::<T>());
     found.map_or(Scalar::Pointer, |(_, kind)| *kind)
@@ -135,25 +139,25 @@ pub fn of<F: CFunction>(function: F) -> Shape {
 macro_rules! arities {
     ($(($($arg:ident),*);)+) => {
         $(
-            // A callback is a pointer, and so is an optional one.
+            // An optional callback is one that can be null.
             impl<$($arg,)* R> CScalar for unsafe extern "C" fn($($arg),*) -> R {
                 fn kind() -> Scalar {
-                    Scalar::Pointer
+                    Scalar::Code(<[&str]>::len(&[$(stringify!($arg)),*]) as u8)
                 }
             }
             impl<$($arg,)* R> CScalar for extern "C" fn($($arg),*) -> R {
                 fn kind() -> Scalar {
-                    Scalar::Pointer
+                    Scalar::Code(<[&str]>::len(&[$(stringify!($arg)),*]) as u8)
                 }
             }
             impl<$($arg,)* R> CScalar for Option<unsafe extern "C" fn($($arg),*) -> R> {
                 fn kind() -> Scalar {
-                    Scalar::Pointer
+                    Scalar::Code(<[&str]>::len(&[$(stringify!($arg)),*]) as u8)
                 }
             }
             impl<$($arg,)* R> CScalar for Option<extern "C" fn($($arg),*) -> R> {
                 fn kind() -> Scalar {
-                    Scalar::Pointer
+                    Scalar::Code(<[&str]>::len(&[$(stringify!($arg)),*]) as u8)
                 }
             }
 

@@ -324,7 +324,7 @@ impl Source {
         match ty {
             Type::Ptr(pointer) => self.address(&pointer.elem),
             Type::Reference(reference) => self.address(&reference.elem),
-            Type::FnPtr(_) => Ok("Ptr".into()),
+            Type::FnPtr(function) => Ok(format!("Code({})", function.inputs.len())),
             Type::Paren(inner) => self.scalar(&inner.elem),
             Type::Group(inner) => self.scalar(&inner.elem),
             Type::Path(path) => {
@@ -332,9 +332,10 @@ impl Source {
                 if last.ident == "Option"
                     && let syn::PathArguments::AngleBracketed(arguments) = &last.arguments
                     && let Some(syn::GenericArgument::Type(inner)) = arguments.args.first()
-                    && self.is_function(inner)
+                    && let Ok(code) = self.scalar(inner)
+                    && code.starts_with("Code(")
                 {
-                    return Ok("Ptr".into());
+                    return Ok(code);
                 }
                 self.named(&last.ident.to_string())
             }
@@ -355,11 +356,16 @@ impl Source {
         Ok(match name.as_str() {
             "str" => return Err("this pointer is not one C value".into()),
             "BufferHeader" => "Buffer".into(),
+            "ElemOps" => "Elems".into(),
+            "SetOps" => "Members".into(),
+            "DictOps" => "Entries".into(),
             // A byte is how these functions name memory of any type.
             "u8" => "Ptr".into(),
             _ if self.is_object(&name) => "Object".into(),
             _ => match self.scalar(target) {
-                Ok(value) if value != "Ptr" => format!("Slot(&{value})"),
+                Ok(value) if value != "Ptr" && !value.starts_with("Code(") => {
+                    format!("Slot(&{value})")
+                }
                 _ => "Ptr".into(),
             },
         })
@@ -382,19 +388,6 @@ impl Source {
         name == "ObjHeader"
             || self.objects.contains(name)
             || aliases.is_some_and(|aliases| aliases.iter().all(meaning))
-    }
-
-    fn is_function(&self, ty: &Type) -> bool {
-        let Type::Path(path) = ty else {
-            return matches!(ty, Type::FnPtr(_));
-        };
-        let name = path.path.segments.last().map(|last| last.ident.to_string());
-        let known = name.and_then(|name| self.aliases.get(&name));
-        known.is_some_and(|known| {
-            known
-                .iter()
-                .all(|(_, alias)| matches!(alias, Alias::Type(ty) if self.is_function(ty)))
-        })
     }
 
     fn named(&self, name: &str) -> Result<String, String> {

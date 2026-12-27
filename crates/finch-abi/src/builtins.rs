@@ -53,6 +53,14 @@ pub enum Scalar {
     Object,
     /// The address of memory for values of this kind.
     Slot(&'static Scalar),
+    /// The address of the operations of an element, a set or a dictionary:
+    /// one of the records in [`crate::collections`].
+    Elems,
+    Members,
+    Entries,
+    /// The address of a C function with this many parameters. It can be null
+    /// if the function that takes it says so.
+    Code(u8),
     /// Any other address. It has no count.
     Pointer,
 }

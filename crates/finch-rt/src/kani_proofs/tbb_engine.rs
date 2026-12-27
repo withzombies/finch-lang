@@ -744,20 +744,55 @@ pub(super) fn proof_stream_thunk_env_claims() {
     let x: i64 = kani::any();
     let y: i64 = kani::any();
 
+    // SAFETY: All successful thunks in this fixture write one complete i64.
+    let read_int = |value: ElemBox| unsafe { value.read_prefix::<i64>() };
+    match arity {
+        0 => {
+            let code: RtNullaryThunk = if cancel { thunk0_cancel } else { thunk0_ok };
+            check_env_claims(with_env, code, |closure| {
+                let r = closure.call0(I64_OPS);
+                if cancel {
+                    assert!(r.is_err());
+                } else {
+                    assert!(r.is_ok_and(|b| read_int(b) == Some(42)));
+                }
+            });
+        }
+        1 => check_env_claims(with_env, thunk1_inc as RtUnaryThunk, |closure| {
+            let r = closure.call1(ElemBox::scalar(x), I64_OPS);
+            assert!(r.is_ok_and(|b| read_int(b) == Some(x.wrapping_add(1))));
+        }),
+        2 => check_env_claims(with_env, thunk2_sum as RtBinaryThunk, |closure| {
+            let r = closure.call2(ElemBox::scalar(x), ElemBox::scalar(y), I64_OPS);
+            assert!(r.is_ok_and(|b| read_int(b) == Some(x.wrapping_add(y))));
+        }),
+        _ => check_env_claims(
+            with_env,
+            thunk1_consume_counted as RtUnaryThunk,
+            |closure| {
+                let (r0, l0) = (retains(), releases());
+                let raw = [0u8; 16];
+                // SAFETY: `raw` holds 16 initialized bytes.
+                let arg = unsafe { ElemBox::from_borrowed(raw.as_ptr(), COUNTED16_OPS) };
+                let r = closure.call1(arg, I64_OPS);
+                assert!(r.is_ok_and(|b| read_int(b) == Some(7)));
+                // One retain (borrowed copy) and exactly one release (by the callee).
+                assert_eq!(retains(), r0 + 1);
+                assert_eq!(releases(), l0 + 1);
+            },
+        ),
+    }
+}
+
+/// Counts the claims on the environment before, during and after one call.
+fn check_env_claims<F>(with_env: bool, code: F, call: impl FnOnce(&Closure<F>)) {
     let env = new_env_object(with_env);
-    // SAFETY: A null thunk is rejected before `env` is touched.
-    assert!(unsafe { Closure::capture(core::ptr::null(), env) }.is_none());
+    // SAFETY: A missing thunk is rejected before `env` is touched.
+    assert!(unsafe { Closure::<F>::capture(None, env) }.is_none());
     assert_eq!(env_count(env), usize::from(with_env));
 
-    let fp: *const () = match (arity, cancel) {
-        (0, false) => thunk0_ok as RtNullaryThunk as *const (),
-        (0, true) => thunk0_cancel as RtNullaryThunk as *const (),
-        (1, _) => thunk1_inc as RtUnaryThunk as *const (),
-        (2, _) => thunk2_sum as RtBinaryThunk as *const (),
-        _ => thunk1_consume_counted as RtUnaryThunk as *const (),
-    };
-    // SAFETY: `fp` matches the arity invoked below; `env` is null or live.
-    let closure = unsafe { Closure::capture(fp, env) };
+    // SAFETY: The code has the slot types used by `call`. `env` is null or live.
+    let closure = unsafe { Closure::capture(Some(code), env) };
     assert!(closure.is_some());
     let Some(closure) = closure else {
         free_env(env);
@@ -768,38 +803,7 @@ pub(super) fn proof_stream_thunk_env_claims() {
         // SAFETY: `env` is live.
         assert!(unsafe { (*env.cast::<ObjHeader>()).is_shared(Ordering::Acquire) });
     }
-
-    let (r0, l0) = (retains(), releases());
-    // SAFETY: All successful thunks in this fixture write one complete i64.
-    let read_int = |value: ElemBox| unsafe { value.read_prefix::<i64>() };
-    match arity {
-        0 => {
-            let r = closure.call0(I64_OPS);
-            if cancel {
-                assert!(r.is_err());
-            } else {
-                assert!(r.is_ok_and(|b| read_int(b) == Some(42)));
-            }
-        }
-        1 => {
-            let r = closure.call1(ElemBox::scalar(x), I64_OPS);
-            assert!(r.is_ok_and(|b| read_int(b) == Some(x.wrapping_add(1))));
-        }
-        2 => {
-            let r = closure.call2(ElemBox::scalar(x), ElemBox::scalar(y), I64_OPS);
-            assert!(r.is_ok_and(|b| read_int(b) == Some(x.wrapping_add(y))));
-        }
-        _ => {
-            let raw = [0u8; 16];
-            // SAFETY: `raw` holds 16 initialized bytes.
-            let arg = unsafe { ElemBox::from_borrowed(raw.as_ptr(), COUNTED16_OPS) };
-            let r = closure.call1(arg, I64_OPS);
-            assert!(r.is_ok_and(|b| read_int(b) == Some(7)));
-            // One retain (borrowed copy) and exactly one release (by the callee).
-            assert_eq!(retains(), r0 + 1);
-            assert_eq!(releases(), l0 + 1);
-        }
-    }
+    call(&closure);
     // Every call's env retain was consumed by the callee.
     assert_eq!(env_count(env), 2 * usize::from(with_env));
     drop(closure);
@@ -851,7 +855,8 @@ pub(super) fn proof_stream_predicate_result() {
 
 fn check_predicate(input: i64) {
     // SAFETY: This is a unary i64 -> Bool thunk without a capture.
-    let closure = unsafe { Closure::capture(predicate as *const (), core::ptr::null_mut()) };
+    let closure =
+        unsafe { Closure::<RtUnaryThunk>::capture(Some(predicate), core::ptr::null_mut()) };
     assert!(closure.is_some(), "a valid predicate must be captured");
     let Some(closure) = closure else {
         return;
@@ -2054,10 +2059,10 @@ fn lifecycle_merge_worklist_par_race() {
             core::ptr::null(),
             0,
             0,
-            core::ptr::null(),
+            None,
             core::ptr::null_mut(),
             core::ptr::null(),
-            core::ptr::null(),
+            None,
             core::ptr::null_mut(),
             &I64_OPS,
             &I64_OPS,
@@ -2074,7 +2079,7 @@ fn lifecycle_merge_worklist_par_race() {
             core::ptr::null(),
             0,
             kani::any(),
-            core::ptr::null(),
+            None,
             core::ptr::null_mut(),
             &I64_OPS,
             &I64_OPS,
@@ -2087,7 +2092,7 @@ fn lifecycle_merge_worklist_par_race() {
             core::ptr::null(),
             0,
             false,
-            core::ptr::null(),
+            None,
             core::ptr::null_mut(),
             &I64_OPS,
             &I64_OPS,
@@ -2101,18 +2106,14 @@ fn lifecycle_merge_worklist_par_race() {
     let with_env: bool = kani::any();
     let a_valid: bool = kani::any();
     let env = new_env_object(with_env);
-    let fa: *const () = if a_valid {
-        thunk0_ok as RtNullaryThunk as *const ()
-    } else {
-        core::ptr::null()
-    };
+    let fa: Option<RtNullaryThunk> = if a_valid { Some(thunk0_ok) } else { None };
     let mut out: i64 = 3;
     // SAFETY: `fa` is null or a valid nullary thunk; `env` null or live.
     let st = unsafe {
         rt_tasks_par_race(
             fa,
             env,
-            core::ptr::null(),
+            None,
             core::ptr::null_mut(),
             &I64_OPS,
             (&raw mut out).cast::<u8>(),

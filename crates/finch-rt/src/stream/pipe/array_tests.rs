@@ -149,7 +149,7 @@ fn the_two_array_abis_agree_on_null_slots_and_distinguish_empty_from_cancel() {
                 ptr::null(),
                 1,
                 true,
-                ptr::null(),
+                None,
                 ptr::null_mut(),
                 &ops,
                 &ops,

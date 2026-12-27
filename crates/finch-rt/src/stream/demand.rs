@@ -178,7 +178,7 @@ mod tests {
     use crate::stream::thunk::Closure;
     use crate::stream::{Cursor, OpenCtx, Source, with_internal_scope};
     use crate::sync::bridge::run_in_fresh_task;
-    use finch_abi::CallStatus;
+    use finch_abi::{CallStatus, RtUnaryThunk};
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone)]
@@ -209,8 +209,10 @@ mod tests {
                     let gate = Arc::new(Mutex::new(()));
                     let pause = gate.lock().unwrap();
                     // SAFETY: The unary thunk captures no environment.
-                    let f = unsafe { Closure::capture(cancel as *const (), core::ptr::null_mut()) }
-                        .unwrap();
+                    let f = unsafe {
+                        Closure::<RtUnaryThunk>::capture(Some(cancel), core::ptr::null_mut())
+                    }
+                    .unwrap();
                     let map = ParMapSource {
                         up: crate::stream::SourceRef::new(Arc::new(PausedSource(
                             Arc::clone(&gate),

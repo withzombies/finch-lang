@@ -6,7 +6,8 @@
 //! without a function is written here.
 
 use crate::builtins::Scalar::{
-    self, Bool, Buffer, F64, I8, I32, I64, Object, Pointer as Ptr, Slot,
+    self, Bool, Buffer, Code, Elems, Entries, F64, I8, I32, I64, Members, Object, Pointer as Ptr,
+    Slot,
 };
 use crate::status::Failure::{self, Io, Syntax, Tag, UnknownKey};
 

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use finch_abi::CallStatus;
+use finch_abi::{CallStatus, RtNullaryThunk};
 
 use crate::collections::array::ElemOps;
 use crate::scope::scope::Scope;
@@ -28,7 +28,11 @@ struct RaceState {
 
 /// Runs two zero-argument closures as racing children; returns the winner's
 /// value or `Err` if neither produced one (both cancelled / caller interrupted).
-fn race(a: Closure, b: Closure, out_ops: ElemOps) -> Result<ElemBox, ()> {
+fn race(
+    a: Closure<RtNullaryThunk>,
+    b: Closure<RtNullaryThunk>,
+    out_ops: ElemOps,
+) -> Result<ElemBox, ()> {
     let _external_wake = crate::sync::actor::waits::interruptible();
     let scope = Scope::begin_boundary(None).map_err(|_| ())?;
     let state = Arc::new(Monitor::new(RaceState::default()));
@@ -92,9 +96,9 @@ fn race(a: Closure, b: Closure, out_ops: ElemOps) -> Result<ElemBox, ()> {
 #[runtime(parks)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_tasks_par_race(
-    fn_a: *const (),
+    fn_a: Option<RtNullaryThunk>,
     env_a: *mut u8,
-    fn_b: *const (),
+    fn_b: Option<RtNullaryThunk>,
     env_b: *mut u8,
     out_ops: *const ElemOps,
     out_val: *mut u8,

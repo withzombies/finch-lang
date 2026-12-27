@@ -147,7 +147,7 @@ CALLER_CHECKS = {
         "arc::destroy::destroy_object_hooks_and_free",
         "arc::destroy::destroy_object_hooks_and_free_with_visitor",
         "arc::destroy::destroy_single_object",
-        "stream::thunk::Closure::from_owned",
+        "stream::thunk::Closure::<F>::from_owned",
     },
 }
 

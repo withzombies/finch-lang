@@ -63,7 +63,7 @@ pub unsafe extern "C" fn rt_service_serve_closure(
 ) -> u8 {
     // SAFETY: Caller transfers the capture even if startup is rejected.
     // KANI: proof_service_raw_state_and_owned_env_lifecycle
-    let factory = unsafe { Closure::from_owned(factory as *const (), env) };
+    let factory = unsafe { Closure::from_owned(factory, env) };
     let outcome = if service.is_null() || scope.is_null() {
         Err(StartupError::Service(ServiceError::Unavailable))
     } else {
@@ -137,7 +137,7 @@ pub unsafe extern "C" fn rt_service_call_closure(
 ) -> u8 {
     // SAFETY: Caller transfers the capture even for rejected calls.
     // KANI: proof_service_raw_state_and_owned_env_lifecycle
-    let work = unsafe { Closure::from_owned(work as *const (), env) };
+    let work = unsafe { Closure::from_owned(work, env) };
     let outcome = if service.is_null() {
         Err(ServiceCallError::Service(ServiceError::Unavailable))
     } else {

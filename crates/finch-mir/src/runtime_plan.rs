@@ -4,14 +4,14 @@
 //! Codegen lowers a call from its plan, and the verifier compares the plan
 //! and the types of the call with the signature of the function.
 
-use finch_abi::builtins::Type;
+use finch_abi::builtins::{Scalar, Type};
 use finch_abi::status::Failure;
 use finch_abi::symbols::*;
 
 use crate::ir::MirType;
 
 /// A type that a call names through its arguments or its result.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Of {
     Arg(usize),
     /// What an array, set or stream argument holds.
@@ -68,6 +68,19 @@ pub fn is_leaf(expected: Type, actual: &MirType) -> bool {
     }
 }
 
+/// What the runtime hands to a callback, or what it takes back from one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passed {
+    /// A value of this type. The runtime sizes its memory from the table of
+    /// the type, which the same plan passes.
+    Value(Of),
+    /// `nil` or a value of this type.
+    Optional(Of),
+    /// One word that the runtime itself makes or reads.
+    Word(Scalar),
+    Nothing,
+}
+
 /// What the runtime receives in the place of one or two C arguments.
 #[derive(Debug, Clone, Copy)]
 pub enum Arg {
@@ -75,6 +88,10 @@ pub enum Arg {
     Words,
     /// One MIR argument, unchanged.
     Word(usize),
+    /// One MIR argument, unchanged, that supplies the items: a stream, or an
+    /// array if the function takes a buffer. In any other object the runtime
+    /// would find no items.
+    Source(usize),
     /// The address of a copy of an argument.
     Address(usize),
     /// The elements of an array of handles.
@@ -88,7 +105,10 @@ pub enum Arg {
     /// Whether values of this type can be part of a cycle.
     Cyclic(Of),
     /// A function that takes its arguments by address, and its environment.
-    Callback(usize),
+    /// The closure has these parameters and this result.
+    Callback(usize, &'static [Passed], Passed),
+    /// The function that calls a closure without parameters, and its context.
+    Body(usize),
     /// The function that accepts the next connection of a listener.
     Accept,
     /// The offset of the second item in a pair and of the item in `.some`.
@@ -141,7 +161,10 @@ pub enum Width {
 pub fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
     use Arg::*;
     use Of::{Item, ResultItem, Returned};
+    use Passed::{Nothing, Optional as Maybe, Value as The, Word as Made};
     use Reply::*;
+    /// A worker gets an item and the feeder for more of them.
+    const WORK: &[Passed] = &[The(Item(0)), Made(Scalar::Object)];
     let spelled: (&'static [Arg], Reply) = match name {
         // A failed check: its text, then where the check is.
         RT_ASSERT_FAIL | RT_PRECONDITION_FAIL => (&[Words, FileLine], Value),
@@ -152,7 +175,7 @@ pub fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         // Codegen makes these calls by hand, around a check of its own.
         RT_ACTOR_ENTER => (&[Word(0), Site], Status),
         RT_SCOPE_DRAIN => (&[Word(0), Out], Status),
-        RT_TASKS_WITH_CANCELLATION_RUN => (&[Word(0), Callback(1)], Boundary),
+        RT_TASKS_WITH_CANCELLATION_RUN => (&[Word(0), Body(1)], Boundary),
         RT_MODULE_ATOMIC | RT_MODULE_SERVICE | RT_CONSTANT_KEEP => (&[Cell(0), Word(1)], Value),
         RT_ARRAY_NEW => (&[Word(0), Elems(ResultItem)], Value),
         RT_SET_NEW => (&[Word(0), Members(ResultItem)], Value),
@@ -177,15 +200,23 @@ pub fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
 
         RT_TASK_BIND => (&[Word(0), Address(1), Elems(Of::Arg(1))], Value),
         RT_TASK_READ => (&[Word(0), Address(1), Elems(Of::Arg(1)), Out], Filled),
-        RT_TASKS_PAR_RACE => (&[Callback(0), Callback(1), Elems(Of::Result), Out], Status),
+        RT_TASKS_PAR_RACE => (
+            &[
+                Callback(0, &[], The(Of::Result)),
+                Callback(1, &[], The(Of::Result)),
+                Elems(Of::Result),
+                Out,
+            ],
+            Status,
+        ),
 
         RT_STREAM_CURSOR_NEXT => (&[Word(0), Found, Out], Next),
-        RT_STREAM_FROM_ARRAY | RT_STREAM_LATEST => (&[Word(0), Elems(Item(0))], Value),
+        RT_STREAM_FROM_ARRAY | RT_STREAM_LATEST => (&[Source(0), Elems(Item(0))], Value),
         RT_STREAM_FROM_SET => (&[Word(0), Members(Item(0)), Elems(Item(0))], Value),
         RT_STREAM_FROM_PULL => (
             &[
-                Callback(0),
-                Callback(1),
+                Callback(0, &[Made(Scalar::Pointer)], The(Returned(0))),
+                Callback(1, &[The(Returned(0))], Maybe(ResultItem)),
                 Elems(Returned(0)),
                 Elems(Returned(1)),
                 Elems(ResultItem),
@@ -194,16 +225,30 @@ pub fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
             Value,
         ),
         RT_STREAM_MAP => (
-            &[Word(0), Callback(1), Elems(Item(0)), Elems(ResultItem)],
+            &[
+                Source(0),
+                Callback(1, &[The(Item(0))], The(ResultItem)),
+                Elems(Item(0)),
+                Elems(ResultItem),
+            ],
             Value,
         ),
-        RT_STREAM_FILTER => (&[Word(0), Callback(1), Elems(Item(0))], Value),
-        RT_STREAM_CHAIN | RT_STREAM_MERGE_TWO => (&[Word(0), Word(1), Elems(ResultItem)], Value),
-        RT_STREAM_MERGE_ARRAY => (&[Word(0), Elems(ResultItem)], Value),
+        RT_STREAM_FILTER => (
+            &[
+                Source(0),
+                Callback(1, &[The(Item(0))], Made(Scalar::Bool)),
+                Elems(Item(0)),
+            ],
+            Value,
+        ),
+        RT_STREAM_CHAIN | RT_STREAM_MERGE_TWO => {
+            (&[Source(0), Source(1), Elems(ResultItem)], Value)
+        }
+        RT_STREAM_MERGE_ARRAY => (&[Source(0), Elems(ResultItem)], Value),
         RT_STREAM_ZIP => (
             &[
-                Word(0),
-                Word(1),
+                Source(0),
+                Source(1),
                 Elems(Item(0)),
                 Elems(Item(1)),
                 Elems(ResultItem),
@@ -211,31 +256,40 @@ pub fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
             ],
             Value,
         ),
-        RT_STREAM_BATCHED => (&[Words, Elems(Item(0)), Cyclic(Item(0))], Value),
-        RT_STREAM_BUFFER => (&[Words, Elems(Item(0))], Value),
+        RT_STREAM_BATCHED => (
+            &[Source(0), Word(1), Word(2), Elems(Item(0)), Cyclic(Item(0))],
+            Value,
+        ),
+        RT_STREAM_BUFFER => (&[Source(0), Word(1), Elems(Item(0))], Value),
         RT_STREAM_PAR_MAP => (
             &[
-                Word(0),
+                Source(0),
                 Word(1),
                 Word(2),
                 Word(3),
-                Callback(4),
+                Callback(4, &[The(Item(0))], The(ResultItem)),
                 Elems(Item(0)),
                 Elems(ResultItem),
             ],
             Value,
         ),
-        RT_STREAM_TO_ARRAY => (&[Word(0), Elems(Item(0)), Cyclic(Item(0)), Out], Status),
-        RT_STREAM_PAR_EACH | RT_ARRAY_PAR_EACH => {
-            (&[Word(0), Word(1), Callback(2), Elems(Item(0))], Status)
-        }
+        RT_STREAM_TO_ARRAY => (&[Source(0), Elems(Item(0)), Cyclic(Item(0)), Out], Status),
+        RT_STREAM_PAR_EACH | RT_ARRAY_PAR_EACH => (
+            &[
+                Source(0),
+                Word(1),
+                Callback(2, &[The(Item(0))], Nothing),
+                Elems(Item(0)),
+            ],
+            Status,
+        ),
         RT_STREAM_PAR_REDUCE | RT_ARRAY_PAR_REDUCE => (
             &[
-                Word(0),
+                Source(0),
                 Word(1),
-                Callback(2),
-                Callback(3),
-                Callback(4),
+                Callback(2, &[], The(Of::Result)),
+                Callback(3, &[The(Of::Result), The(Item(0))], The(Of::Result)),
+                Callback(4, &[The(Of::Result), The(Of::Result)], The(Of::Result)),
                 Elems(Item(0)),
                 Elems(Of::Result),
                 Out,
@@ -244,10 +298,10 @@ pub fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         ),
         RT_ARRAY_PAR_MAP => (
             &[
-                Word(0),
+                Source(0),
                 Word(1),
                 Word(2),
-                Callback(3),
+                Callback(3, &[The(Item(0))], The(ResultItem)),
                 Elems(Item(0)),
                 Elems(ResultItem),
                 Cyclic(ResultItem),
@@ -258,12 +312,12 @@ pub fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         // With a key for each item, the worklist drops duplicates.
         RT_STREAM_WORKLIST if args == 5 => (
             &[
-                Word(0),
+                Source(0),
                 Word(1),
                 Word(2),
-                Callback(3),
+                Callback(3, &[The(Item(0))], The(Returned(3))),
                 Members(Returned(3)),
-                Callback(4),
+                Callback(4, WORK, The(ResultItem)),
                 Elems(Item(0)),
                 Elems(ResultItem),
             ],
@@ -271,13 +325,13 @@ pub fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         ),
         RT_STREAM_WORKLIST => (
             &[
-                Word(0),
+                Source(0),
                 Word(1),
                 Word(2),
                 Null,
                 Null,
                 Null,
-                Callback(3),
+                Callback(3, WORK, The(ResultItem)),
                 Elems(Item(0)),
                 Elems(ResultItem),
             ],
@@ -382,5 +436,36 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 57, "checked calls in the symbol table");
+    }
+
+    /// The runtime gets memory for what a callback takes and returns, and it
+    /// has only the tables of the same call to size and release that memory.
+    #[test]
+    fn a_callback_passes_only_types_that_the_call_describes() {
+        let mut callbacks = 0;
+        for row in ALL_RUNTIME_SYMBOLS {
+            for words in 0..=16 {
+                let Some((args, _)) = plan(row.name, words) else {
+                    continue;
+                };
+                let described = |of: Of| {
+                    let table =
+                        |arg: &Arg| matches!(arg, Arg::Elems(ty) | Arg::Members(ty) if *ty == of);
+                    args.iter().any(table)
+                };
+                for arg in args {
+                    let Arg::Callback(_, takes, gives) = arg else {
+                        continue;
+                    };
+                    callbacks += 1;
+                    for passed in takes.iter().chain([gives]) {
+                        if let Passed::Value(of) | Passed::Optional(of) = passed {
+                            assert!(described(*of), "{}: no table for {of:?}", row.name);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(callbacks > 0);
     }
 }

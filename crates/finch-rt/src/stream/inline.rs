@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use finch_abi::ObjHeader;
+use finch_abi::{ObjHeader, RtUnaryThunk};
 
 use super::elem_box::ElemBox;
 use super::lazy::batch_full;
@@ -22,8 +22,8 @@ use crate::sched::worker::interrupted_at_poll;
 mod tests;
 
 pub(super) enum Op {
-    Map(Arc<Closure>, ElemOps),
-    Filter(Arc<Closure>),
+    Map(Arc<Closure<RtUnaryThunk>>, ElemOps),
+    Filter(Arc<Closure<RtUnaryThunk>>),
     Chain(SourceRef),
     Zip(SourceRef, ElemOps, usize),
     Batch(usize, super::lazy::BatchLayout, bool),
@@ -78,8 +78,8 @@ struct Frame {
 enum Step {
     Done,
     Leaf(Box<dyn Cursor>),
-    Map(usize, Arc<Closure>, ElemOps),
-    Filter(usize, Arc<Closure>),
+    Map(usize, Arc<Closure<RtUnaryThunk>>, ElemOps),
+    Filter(usize, Arc<Closure<RtUnaryThunk>>),
     Chain(usize, Vec<SourceRef>),
     Zip(usize, Box<Zip>),
     Batch(usize, Box<Batch>),

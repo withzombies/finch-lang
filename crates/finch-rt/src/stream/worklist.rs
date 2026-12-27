@@ -18,7 +18,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use finch_abi::{BufferHeader, FEEDER_TYPE_ID, ObjHeader};
+use finch_abi::{BufferHeader, FEEDER_TYPE_ID, ObjHeader, RtBinaryThunk, RtUnaryThunk};
 
 use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_owned_handle};
 use crate::collections::array::{ElemOps, array_elem_ops_rc, rt_array_get, rt_array_len};
@@ -71,7 +71,7 @@ type DedupShard = Padded<Mutex<HashMap<u64, Vec<ElemBox>>>>;
 
 /// 32-shard hash-striped set of owned keys.
 struct DedupSet {
-    key_fn: Arc<Closure>,
+    key_fn: Arc<Closure<RtUnaryThunk>>,
     set_ops: SetOps,
     shards: Vec<DedupShard>,
 }
@@ -194,8 +194,8 @@ struct WorklistSource {
     seeds: Arc<ArraySource>,
     limit: i64,
     max_in_flight: i64,
-    key: Option<(Arc<Closure>, SetOps)>,
-    worker: Arc<Closure>,
+    key: Option<(Arc<Closure<RtUnaryThunk>>, SetOps)>,
+    worker: Arc<Closure<RtBinaryThunk>>,
     item_ops: ElemOps,
     out_ops: ElemOps,
     pool: Option<Arc<PoolInner>>,
@@ -236,7 +236,7 @@ struct WorklistWorkers {
     shared: Arc<WorklistShared>,
     ctx: OpenCtx,
     feeder: OwnedHandle,
-    worker: Arc<Closure>,
+    worker: Arc<Closure<RtBinaryThunk>>,
     out_ops: ElemOps,
     pool: Option<Arc<PoolInner>>,
 }
@@ -298,7 +298,7 @@ impl WorklistWorkers {
 fn worklist_worker(
     shared: &Arc<WorklistShared>,
     feeder: &OwnedHandle,
-    worker: &Closure,
+    worker: &Closure<RtBinaryThunk>,
     out_ops: ElemOps,
     pool: Option<&Arc<PoolInner>>,
 ) {
@@ -480,10 +480,10 @@ pub unsafe extern "C" fn rt_stream_worklist(
     seeds_arr: *const BufferHeader,
     limit: i64,
     max_in_flight: i64,
-    key_fn: *const (),
+    key_fn: Option<RtUnaryThunk>,
     key_env: *mut u8,
     key_set_ops: *const SetOps,
-    worker_fn: *const (),
+    worker_fn: Option<RtBinaryThunk>,
     worker_env: *mut u8,
     item_ops: *const ElemOps,
     out_ops: *const ElemOps,
@@ -501,7 +501,7 @@ pub unsafe extern "C" fn rt_stream_worklist(
     let Some(worker) = (unsafe { Closure::capture(worker_fn, worker_env) }) else {
         return crate::stream::lazy::rt_stream_empty();
     };
-    let key = if key_fn.is_null() || key_set_ops.is_null() {
+    let key = if key_set_ops.is_null() {
         None
     } else {
         // SAFETY: Caller guarantees `key_set_ops` is readable and the key
@@ -632,7 +632,8 @@ mod tests {
     fn comparisons_of_keys_in_one_shard_overlap() {
         // SAFETY: The thunk has the type of a key function and no environment.
         // KANI: proof_worklist_dedup_and_termination
-        let key_fn = unsafe { Closure::capture(identity as *const (), core::ptr::null_mut()) };
+        let key_fn =
+            unsafe { Closure::<RtUnaryThunk>::capture(Some(identity), core::ptr::null_mut()) };
         let set = DedupSet {
             key_fn: Arc::new(key_fn.unwrap()),
             set_ops: SetOps {

@@ -79,7 +79,8 @@ fn a_signature_and_its_facts_make_a_row() {
         pub struct Object { header: ObjHeader, size: i64 }
         type Handle = *mut Object;
         #[unsafe(no_mangle)]
-        pub extern "C" fn rt_b(size: usize, call: Option<extern "C" fn(u64)>) {}
+        pub extern "C" fn rt_b(size: usize, call: Option<Call>, one: *const ElemOps) {}
+        type Call = unsafe extern "C" fn(u64, *mut u8) -> u8;
         #[unsafe(no_mangle)]
         pub extern "C" fn rt_d(text: *const BufferHeader, raw: *mut Raw, byte: u8) -> bool { true }
         #[runtime(parks, takes(0), fails(Io))]
@@ -101,7 +102,7 @@ fn a_signature_and_its_facts_make_a_row() {
     let expected = concat!(
         r#"RT_A(Object, I32, Slot(&Object)) -> I32 = "rt_a", parks, takes(0), fails(Io);"#,
         "\n",
-        r#"RT_B(I64, Ptr) = "rt_b";"#,
+        r#"RT_B(I64, Code(2), Elems) = "rt_b";"#,
         "\n",
         r#"RT_D(Buffer, Ptr, I8) -> Bool = "rt_d";"#,
         "\n",

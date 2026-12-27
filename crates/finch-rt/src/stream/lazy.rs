@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use finch_abi::{BufferHeader, ObjHeader, RtAcceptThunk};
+use finch_abi::{BufferHeader, ObjHeader, RtAcceptThunk, RtUnaryThunk};
 
 use crate::arc::rt_handle::OwnedHandle;
 use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
@@ -287,7 +287,7 @@ fn empty_stream() -> *mut ObjHeader {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stream_map(
     upstream: *mut ObjHeader,
-    fn_ptr: *const (),
+    fn_ptr: Option<RtUnaryThunk>,
     env_ptr: *mut u8,
     in_ops: *const ElemOps,
     out_ops: *const ElemOps,
@@ -320,7 +320,7 @@ pub unsafe extern "C" fn rt_stream_map(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stream_filter(
     upstream: *mut ObjHeader,
-    fn_ptr: *const (),
+    fn_ptr: Option<RtUnaryThunk>,
     env_ptr: *mut u8,
     elem_ops: *const ElemOps,
 ) -> *mut ObjHeader {
