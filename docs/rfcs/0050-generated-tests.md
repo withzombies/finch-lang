@@ -1,6 +1,6 @@
 # RFC 0050: Tests that find what nobody thought of
 
-**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. *Changed on the same day:* the section on [mutation tests](#mutation-tests) has an interface for changes and a catalog of known ones, as Ryan asked. Questions 214 to 217 are open. Not implemented yet. It begins when steps 4 and 5 of RFC 0047 are on `main`. *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. *Changed on the same day:* the section on [mutation tests](#mutation-tests) has an interface for changes and a catalog of known ones, as Ryan asked. Questions 214 to 217 are answered too. Not implemented yet. It begins when steps 4 and 5 of RFC 0047 are on `main`. *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
 
 ## Summary
 
@@ -310,27 +310,42 @@ impl Transform for Border {
 
 **The catalog.** Every row is known from at least one of [PIT](https://pitest.org/quickstart/mutators/), [Stryker](https://stryker-mutator.io/docs/mutation-testing-elements/supported-mutators/), [cargo-mutants](https://mutants.rs/mutants.html), [Mull](https://mull.readthedocs.io/en/latest/SupportedMutations.html), [Infection](https://infection.github.io/guide/mutators.html) and [Google](https://arxiv.org/html/2102.11378v2), except where it says *Finch*.
 
-| Name | Change | Known from |
-| --- | --- | --- |
-| `border` | `<` and `<=`, `>` and `>=` | PIT, Stryker, Mull, Infection |
-| `equal` | `==` and `!=` | All |
-| `opposite` | `<` and `>=`, `>` and `<=` | PIT, Stryker, Mull, Infection |
-| `arithmetic` | `+` and `-`, `*` and `/`, `%` to `*`, also in `+=` and `&+` | All |
-| `bits` | `&` and `\|`, `^` to `&`, `<<` and `>>` | PIT, cargo-mutants, Mull, Infection |
-| `sign` | `-a` to `a`, `!a` to `a` | PIT, Stryker, cargo-mutants |
-| `logic` | `&&` and `\|\|` | Stryker, cargo-mutants, Infection |
-| `condition` | The condition of an `if` or `guard`, or of a match arm: always true, always false | PIT, Stryker, cargo-mutants, Google |
-| `call` | Leave out a call whose result nobody uses | PIT, Mull, Google |
-| `store` | Leave out an assignment | Google |
-| `result` | A function returns `nil`, `false`, `0`, `""` or `[]` at once | PIT, cargo-mutants, Infection |
-| `loop` | A loop runs no round | Infection |
-| `fallback` | `a ?? b` always gives `b` | Infection, similar |
-| `pair` | `min` and `max`, `any` and `all`, `first` and `last`, `hasPrefix` and `hasSuffix`; leave out `sorted()`, `reversed()`, `filter { }` | Stryker, Infection |
-| `range` | `..<` and `...` | *Finch* |
-| `number` | A written number plus one | PIT (off), Infection |
-| `text` | A written text becomes empty | Stryker |
+| Name | Change | Known from | Runs |
+| --- | --- | --- | --- |
+| `border` | `<` and `<=`, `>` and `>=` | PIT, Stryker, Mull, Infection | yes |
+| `equal` | `==` and `!=` | All | yes |
+| `opposite` | `<` and `>=`, `>` and `<=` | PIT, Stryker, Mull, Infection | yes |
+| `order` | `.less` and `.greater` as the result of a comparison | Infection | yes |
+| `arithmetic` | `+` and `-`, `*` and `/`, `%` to `*`, also in `+=` and `&+` | All | yes |
+| `bits` | `&` and `\|`, `^` to `&`, `<<` and `>>` | PIT, cargo-mutants, Mull, Infection | yes |
+| `sign` | `-a` to `a`, `!a` to `a` | PIT, Stryker, cargo-mutants | yes |
+| `wrap` | `+` to `&+`: an overflow goes unnoticed | Stryker for .NET, similar | asked |
+| `logic` | `&&` and `\|\|` | Stryker, cargo-mutants, Infection | yes |
+| `side` | `a && b` to `a` or `b`, the same for `\|\|` | Google | yes |
+| `condition` | The condition of an `if` or `guard`, or of a match arm: always true, always false | PIT, Stryker, cargo-mutants, Google | yes |
+| `flag` | `true` and `false`, where written | Stryker, Infection | yes |
+| `missing` | `if let` and `guard let` find `nil` | *Finch* | asked |
+| `fallback` | `a ?? b` and `a.unwrapOr(b)` always give `b` | Infection, similar | yes |
+| `branch` | The block of an `if` or `else` is empty | Stryker | yes |
+| `arm` | Leave out a match arm, if `_` can take over | cargo-mutants | yes |
+| `loop` | A loop runs no round | Infection | yes |
+| `once` | A loop runs one round at most | *Finch* | asked |
+| `jump` | `break` and `continue` | Infection | yes |
+| `range` | `..<` and `...` | *Finch* | yes |
+| `call` | Leave out a call whose result nobody uses | PIT, Mull, Google | yes |
+| `store` | Leave out an assignment | Google | yes |
+| `cleanup` | Leave out the block of `onExit` | Infection, for `finally` | yes |
+| `result` | A function returns `nil`, `false`, `0`, `""`, `[]` or `.ok` of these at once | PIT, cargo-mutants, Infection | yes |
+| `argument` | A call becomes one of its arguments of the same type | PIT (off) | asked |
+| `receiver` | `name.trimmed()` to `name` | PIT (off), Infection | asked |
+| `swap` | Two arguments of the same type change places | *Finch* | asked |
+| `pair` | `min` and `max`, `any` and `all`, `first` and `last`, `prefix` and `suffix`, `hasPrefix` and `hasSuffix`, `floor` and `ceil`, `union` and `intersection`, `lowercased` and `uppercased`; leave out `sorted()`, `reversed()`, `filter { }` | Stryker, Infection | yes |
+| `item` | Leave out one item of a written array, dictionary or set | Infection, similar in Stryker | yes |
+| `field` | Leave out one change in `copy(...)` | cargo-mutants | yes |
+| `number` | A written number plus one, minus one, or zero | PIT (off), Infection | asked |
+| `text` | A written text becomes empty, an empty one `"?"` | Stryker | asked |
 
-**Fifteen run by default. `number` and `text` do not**, since a changed message or size is rarely worth a test. `--only border,call` picks some, `--also number` adds one. These are explicit lists and nothing guesses.
+**Twenty-four kinds run by default, and eight when asked for:** `--also number,swap` adds some, `--only border,call` picks some. *Asked* are kinds that another tool leaves off, that are new here, or that mostly change messages and sizes. The share of useful entries decides later which ones move. These are explicit lists and nothing guesses.
 
 **Left out on purpose:** `==` to `<`, which cargo-mutants [found too prone to false alarms](https://mutants.rs/mutants.html). Inserting `abs`, which Google left out as mostly useless. Changing regular expressions, which needs a second language. Leaving out `move`, `withLock` or a permit: whether a test notices is then chance, and `finch` checks most of it already.
 
@@ -339,6 +354,12 @@ impl Transform for Border {
 **Fewer entries for one line.** All forms run. The report shows one entry for each line, the first in the order of the catalog that no test noticed, and `--all` shows the rest.
 
 **Where.** The **typed tree** has every operator that a person wrote, with its line and types. MIR has many more: checks of an index, of an overflow, of a loop. Changing those gives messages that nobody can act on. A generic function counts once and not for each type.
+
+**From inside to outside.** Ryan prefers APIs that programs can use. The interface starts inside the compiler, because the tree is changing now and one user is too few to settle its shape. It is written so that it can move out:
+
+- `Place` and `Make` speak of Finch, such as "a comparison", "an arm" or "the text of this expression". No type of the compiler appears in them.
+- They read, change and print code. Nothing in them is about tests.
+- When `finch mutate` has used them for the whole catalog, an RFC proposes the same interface as a module for Finch programs. Then packages can bring their own kinds, and tools such as code generators and repairs can use it as well. `lint --fix` is the second user to try it with.
 
 **A second use.** Every form is a valid program by construction, so the catalog also tests the compiler: apply each form to each file of the library, and ask that it compiles and that debug, release and the interpreter agree. This replaces nothing in `test-compiler.py`, which breaks programs on purpose.
 
@@ -452,9 +473,10 @@ def test_links(a, b): ...
 | Step | Work | Go on when |
 | --- | --- | --- |
 | 1 | `testing.Draw`, a test with a `Draw`, fixed seed, failures made smaller, also after a trap. `@Test(tries:)`, `--seed`, `--tries`. Ranges in `@Test(arguments: 1...24)` | The bug above is found and small, and three of the tests with seeds are rewritten and shorter |
-| 2 | The crate `finch-mutate` with its interface, and `finch mutate` for a package with `border`, `equal`, `opposite`, `arithmetic`, `logic` and `condition`, limits and `allow` | Every form compiles for the whole library. Two people used the list, see above |
-| 3 | `finch mutate --changed`, and the rest of the catalog, each with its share of useful entries for three packages | A kind of which more than half is useless leaves the default |
+| 2 | The crate `finch-mutate` with its interface, and `finch mutate` for a package with the twelve kinds for operators, conditions and written values (`border`, `equal`, `opposite`, `arithmetic`, `bits`, `sign`, `logic`, `side`, `condition`, `flag`, `range`, `number`), limits and `allow` | Every form compiles for the whole library. Two people used the list, see above |
+| 3 | `finch mutate --changed`, and the other twenty kinds, each with its share of useful entries for three packages | A kind of which more than half is useless leaves the default |
 | 4 | Saved failures in `tests/failures/`, and `finch fuzz` with coverage, constants, limits and `target/fuzz/` | It finds something in the library in a night |
+| 5 | An RFC for the interface as a module of Finch, and kinds of a package's own | The catalog is complete and `lint --fix` works through the same interface |
 
 Step 1 is useful alone, and needs steps 4 and 5 of RFC 0047, a process for each test and the way to a failure. Step 2 needs only the processes. Without step 4, a failure of `--seed 7` is kept by writing a test.
 
@@ -474,10 +496,10 @@ Step 1 is useful alone, and needs steps 4 and 5 of RFC 0047, a process for each 
 - **212. Should fuzzing come last, and only be built if steps 1 to 3 are used?** **Answered** on 27 December 2026: yes. If untrusted input is your main worry, take step 4 before step 2. Leaving it out for good loses the least of the three.
 - **213. If we build it, should the engine be our own and not LibAFL or libFuzzer?** **Answered** on 27 December 2026: yes. The other answer brings better ways to change bytes, and loses the choices, or most of what we would save.
 
-- **214. Should the interface be a crate of the compiler, and not a module that programs import?** Recommended: yes. A public module would fix the shape of the syntax tree for every Finch program, and it has one user today. If tools in Finch are wanted, such as a formatter or a code generator, that is a module `finch.syntax` with an RFC of its own.
-- **215. Should packages be able to add transforms of their own?** Recommended: not at first. When somebody needs it, a pair of Finch expressions can say it, checked by the compiler: `@Mutation func cents(_ a: Money, _ b: Money) -> Money { testing.either(a + b, a - b) }`. Such a pair needs nothing new in the interface.
-- **216. Should fifteen kinds run by default, and `number` and `text` only when asked for?** Recommended: yes. The other answer finds a few more missing tests, in a list about messages and sizes.
-- **217. Should code without effect on a result, such as logging, be left out by a fixed list of declarations?** Recommended: yes. The other answer lists every log line that no test reads. A rule that recognizes such code by its name would be a guess.
+- **214. Should the interface be a crate of the compiler, and not a module that programs import?** **Answered** on 27 December 2026: inside for now, but Ryan prefers an interface that programs can use. So it is written to move out, and step 5 proposes the module.
+- **215. Should packages be able to add transforms of their own at first?** **Answered** on 27 December 2026: not at first. They come with step 5. A pair of Finch expressions may be enough for many: `@Mutation func cents(_ a: Money, _ b: Money) -> Money { testing.either(a + b, a - b) }`.
+- **216. Should most kinds run by default, and noisy ones only when asked for?** **Answered** on 27 December 2026: yes, and with more kinds. The catalog grew from 17 to 32.
+- **217. Should code without effect on a result, such as logging, be left out by a fixed list of declarations?** **Answered** on 27 December 2026: yes. The other answer lists every log line that no test reads. A rule that recognizes such code by its name would be a guess.
 
 ## Future possibilities
 
