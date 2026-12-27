@@ -17,6 +17,7 @@ use crate::ty::{TupleFieldTy, Ty};
 
 mod explain;
 mod methods;
+pub(crate) use methods::renamed;
 
 /// Checks all trait conformances (handwritten + compiler-synthesized):
 /// - Orphan / package coherence rule (preserving original nominal owner through `typealias`)
@@ -768,26 +769,22 @@ fn is_ty_send_visiting(
     where_env: &WhereEnv,
     visiting: &mut StoredFields,
 ) -> bool {
+    if let Some((def, args)) = ty.declared() {
+        let check =
+            |field: &Ty, path: &mut StoredFields| is_ty_send_visiting(ctx, field, where_env, path);
+        return if let Some(c) = ctx.classes.get(&def) {
+            crate::isolation::class_sharing(ctx, c).allows(|| visiting.all(ctx, ty, check))
+        } else if let Some(o) = ctx.opaques.get(&def) {
+            o.facts.is_send
+                && o.facts
+                    .send_conditional_params
+                    .iter()
+                    .all(|&idx| args.get(idx).is_none_or(|arg| check(arg, visiting)))
+        } else {
+            visiting.all(ctx, ty, check)
+        };
+    }
     match ty {
-        Ty::Struct { def, args }
-        | Ty::Class { def, args }
-        | Ty::Enum { def, args }
-        | Ty::Opaque { def, args } => {
-            let check = |field: &Ty, path: &mut StoredFields| {
-                is_ty_send_visiting(ctx, field, where_env, path)
-            };
-            if let Some(c) = ctx.classes.get(def) {
-                crate::isolation::class_sharing(ctx, c).allows(|| visiting.all(ctx, ty, check))
-            } else if let Some(o) = ctx.opaques.get(def) {
-                o.facts.is_send
-                    && o.facts
-                        .send_conditional_params
-                        .iter()
-                        .all(|&idx| args.get(idx).is_none_or(|arg| check(arg, visiting)))
-            } else {
-                visiting.all(ctx, ty, check)
-            }
-        }
         Ty::Array(i) | Ty::Set(i) | Ty::Optional(i) => {
             is_ty_send_visiting(ctx, i, where_env, visiting)
         }

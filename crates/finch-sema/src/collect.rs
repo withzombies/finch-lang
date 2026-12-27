@@ -1135,13 +1135,9 @@ impl SemaContext {
     pub(crate) fn plain_nominal_alias(&self, id: DefId) -> DefId {
         if let Some(alias) = self.type_aliases.get(&id)
             && alias.generics.is_empty()
-            && let Ty::Struct { def, args }
-            | Ty::Class { def, args }
-            | Ty::Enum { def, args }
-            | Ty::Opaque { def, args } = &alias.target
-            && args.is_empty()
+            && let Some((def, [])) = alias.target.declared()
         {
-            return *def;
+            return def;
         }
         id
     }

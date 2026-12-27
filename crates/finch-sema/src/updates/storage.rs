@@ -2,10 +2,10 @@
 //! runs. The variable that held it is empty until the result is stored, so
 //! no user method that could read it may run in between.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::UpdateKind;
-use crate::hir::{HirClass, HirEnum, HirField, HirGenericParam, HirStruct};
+use crate::hir::{HirClass, HirEnum, HirField, HirGenericParam, HirStruct, bind_generics};
 use crate::{DefId, Ty, WellKnown};
 
 /// The declarations behind nominal types. Lowering and lint index them
@@ -155,8 +155,7 @@ fn stored_types(ty: &Ty, all: &impl Declarations) -> Option<Vec<Stored>> {
         }
         _ => return None,
     };
-    let params = generics.iter().map(|param| param.id);
-    let subst: HashMap<_, _> = params.zip(args.iter().cloned()).collect();
+    let subst = bind_generics(generics, args);
     Some(
         stored
             .into_iter()

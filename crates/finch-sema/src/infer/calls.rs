@@ -643,9 +643,7 @@ impl FnChecker<'_> {
         ) {
             return HirExpr::error(span);
         }
-        for (gp, a) in sig.generics.iter().zip(explicit_type_args.iter()) {
-            subst.insert(gp.id, a.clone());
-        }
+        subst.extend(bind_generics(&sig.generics, explicit_type_args));
 
         let optional_result = self.seed_call_result(expected, &sig.ret_ty, &mut subst);
 

@@ -282,6 +282,59 @@ func main() {
     );
 }
 
+/// The owner of a method can be `T?` or `Result<T, E>`. Its body is lowered
+/// once for each owner, with the parameters of the implementation bound.
+#[test]
+fn methods_of_optional_and_result_owners_are_lowered_for_each_owner() {
+    let src = r#"
+trait Labeled { func label() -> String }
+impl Labeled for Int { func label() -> String { "int" } }
+impl Labeled for String { func label() -> String { "text" } }
+impl<T: Labeled> Labeled for T? {
+    func label() -> String {
+        if let value = self { return value.label() }
+        return "none"
+    }
+}
+impl<T: Labeled, E: Labeled> Labeled for Result<T, E> {
+    func label() -> String {
+        match self {
+            case .ok(let value) => value.label()
+            case .err(let error) => error.label()
+        }
+    }
+}
+
+func main() {
+    let number: Int? = .some(3)
+    let text: String? = nil
+    let outcome: Result<Int, String> = .err("late")
+    let nested: Result<Int?, String> = .ok(nil)
+    print(number.label())
+    print(text.label())
+    print(outcome.label())
+    print(nested.label())
+}
+"#;
+    let (_, dump) = lower_ok(src);
+    // Symbols end in a declaration number, so compare the receivers.
+    let mut owners: Vec<_> = (dump.lines())
+        .filter_map(|line| line.trim_start().strip_prefix("fn label$"))
+        .filter_map(|line| line.split_once("_1: ")?.1.split_once(" /* self */"))
+        .map(|(owner, _)| owner)
+        .collect();
+    owners.sort_unstable();
+    let expected = [
+        "Int",
+        "Optional<Int>",
+        "Optional<String>",
+        "Result<Int, String>",
+        "Result<Int?, String>",
+        "String",
+    ];
+    assert_eq!(owners, expected, "{dump}");
+}
+
 #[test]
 fn t08_handwritten_trait_impl_default_body_and_associated_type() {
     let src = r#"

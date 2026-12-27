@@ -1,6 +1,7 @@
 //! Type expression, path, generic parameter, and `where`-clause resolution.
 
 use super::*;
+use crate::hir::bind_generics;
 use crate::ty::{BuiltinType, TypeNames};
 
 /// Generic parameters that a declaration can name, with their inline bounds.
@@ -794,10 +795,7 @@ pub fn instantiate_nominal(
         }
         DefKind::TypeAlias => {
             if let Some(ta) = ctx.type_aliases.get(&def_id) {
-                let mut subst = HashMap::new();
-                for (gp, arg) in ta.generics.iter().zip(args) {
-                    subst.insert(gp.id, arg);
-                }
+                let subst = bind_generics(&ta.generics, &args);
                 if !subst.is_empty() && !ta.target.fits_expansion(Some(&subst), None) {
                     bag.emit(crate::ty::expansion_error(span));
                     return Ty::Error;

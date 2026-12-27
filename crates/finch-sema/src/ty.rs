@@ -608,6 +608,30 @@ impl Ty {
         }
     }
 
+    /// The declaration and arguments of a struct, class, enum or opaque type.
+    /// `T?`, `Result<T, E>` and `Never` have variants of their own and are not
+    /// answered here, unlike in [`Self::nominal_def`].
+    pub fn declared(&self) -> Option<(DefId, &[Self])> {
+        match self {
+            Self::Struct { def, args }
+            | Self::Class { def, args }
+            | Self::Enum { def, args }
+            | Self::Opaque { def, args } => Some((*def, args)),
+            _ => None,
+        }
+    }
+
+    /// The same declared type with other arguments. Any other type is unchanged.
+    fn with_args(&self, args: Vec<Self>) -> Self {
+        match self {
+            Self::Struct { def, .. } => Self::Struct { def: *def, args },
+            Self::Class { def, .. } => Self::Class { def: *def, args },
+            Self::Enum { def, .. } => Self::Enum { def: *def, args },
+            Self::Opaque { def, .. } => Self::Opaque { def: *def, args },
+            _ => self.clone(),
+        }
+    }
+
     /// The arguments of a nominal type, in the order of its parameters.
     pub fn nominal_args(&self) -> Vec<Self> {
         match self {
@@ -835,22 +859,10 @@ impl Ty {
                     })
                     .collect(),
             ),
-            Self::Struct { def, args } => Self::Struct {
-                def: *def,
-                args: args.iter().map(&mut map).collect(),
-            },
-            Self::Class { def, args } => Self::Class {
-                def: *def,
-                args: args.iter().map(&mut map).collect(),
-            },
-            Self::Enum { def, args } => Self::Enum {
-                def: *def,
-                args: args.iter().map(&mut map).collect(),
-            },
-            Self::Opaque { def, args } => Self::Opaque {
-                def: *def,
-                args: args.iter().map(&mut map).collect(),
-            },
+            Self::Struct { args, .. }
+            | Self::Class { args, .. }
+            | Self::Enum { args, .. }
+            | Self::Opaque { args, .. } => self.with_args(args.iter().map(&mut map).collect()),
             Self::AssocProj {
                 base,
                 trait_def,

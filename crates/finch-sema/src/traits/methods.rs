@@ -218,7 +218,7 @@ fn static_mismatch(req: &FuncSig, method: &FuncSig) -> Diagnostic {
 }
 
 /// The type parameters of a requirement, in the names of the implementing method.
-fn renamed(req: &FuncSig, method: &FuncSig) -> HashMap<TypeParamId, Ty> {
+pub(crate) fn renamed(req: &FuncSig, method: &FuncSig) -> HashMap<TypeParamId, Ty> {
     let names = req.generics.iter().zip(&method.generics);
     names.map(|(r, m)| (r.id, m.ty())).collect()
 }

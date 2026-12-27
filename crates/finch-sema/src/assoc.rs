@@ -598,8 +598,7 @@ pub fn infer_assoc_bindings(
         // Method-local type parameter IDs that may NOT escape into associated type bindings.
         let method_tps: HashSet<TypeParamId> = impl_sig.generics.iter().map(|g| g.id).collect();
         // Align method type parameters by position: req_tp -> impl_tp.
-        let paired = req_sig.generics.iter().zip(&impl_sig.generics);
-        let req_to_impl_tp: HashMap<_, _> = paired.map(|(rp, ip)| (rp.id, ip.ty())).collect();
+        let req_to_impl_tp = crate::traits::renamed(req_sig, impl_sig);
 
         // Pair parameters and return type structurally.
         for (rp, ip) in req_sig.params.iter().zip(impl_sig.params.iter()) {

@@ -4,7 +4,7 @@
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
-use crate::hir::{HirGenericParam, HirWherePredicate};
+use crate::hir::{HirGenericParam, HirWherePredicate, bind_generics};
 use crate::isolation::{ReferenceSharing, class_sharing};
 use crate::traits::satisfies_trait;
 use crate::visit::{visit_block, visit_expr};
@@ -142,10 +142,6 @@ impl SemaContext {
                 span: None,
             })
         };
-        let bind = |generics: &[HirGenericParam], args: &[Ty]| -> HashMap<_, _> {
-            let ids = generics.iter().map(|p| p.id);
-            ids.zip(args.iter().cloned()).collect()
-        };
         let name = self.display_ty(&ty);
         let (owner, fields, subst) = match &ty {
             Ty::Fn { .. } => {
@@ -189,15 +185,23 @@ impl SemaContext {
                     }
                     ReferenceSharing::Isolated | ReferenceSharing::CheckFields => {}
                 }
-                (&class.name, &class.fields, bind(&class.generics, args))
+                (
+                    &class.name,
+                    &class.fields,
+                    bind_generics(&class.generics, args),
+                )
             }
             Ty::Struct { def, args } => {
                 let value = self.structs.get(def)?;
-                (&value.name, &value.fields, bind(&value.generics, args))
+                (
+                    &value.name,
+                    &value.fields,
+                    bind_generics(&value.generics, args),
+                )
             }
             Ty::Enum { def, args } => {
                 let choice = self.enums.get(def)?;
-                let subst = bind(&choice.generics, args);
+                let subst = bind_generics(&choice.generics, args);
                 let mut payloads = choice.cases.iter().flat_map(|case| &case.payload);
                 return payloads.find_map(|payload| {
                     self.task_local_part(&payload.substitute(&subst, None), env, visited)

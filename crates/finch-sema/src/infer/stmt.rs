@@ -771,23 +771,16 @@ impl FnChecker<'_> {
                 receiver,
                 field_index,
                 ..
-            } => match self.where_env.normalize(self.ctx, &receiver.ty) {
-                Ty::Class { def, .. } => self
-                    .ctx
-                    .classes
-                    .get(&def)
-                    .and_then(|class| class.fields.get(*field_index))
-                    .is_some_and(|field| field.is_var),
-                Ty::Struct { def, .. } => {
-                    self.ctx
-                        .structs
-                        .get(&def)
-                        .and_then(|record| record.fields.get(*field_index))
-                        .is_some_and(|field| field.is_var)
-                        && self.check_mutable_value_path(receiver)
-                }
-                _ => false,
-            },
+            } => {
+                let owner = self.where_env.normalize(self.ctx, &receiver.ty);
+                let (Ty::Class { def, .. } | Ty::Struct { def, .. }) = &owner else {
+                    return false;
+                };
+                let field = self.ctx.stored_fields(*def).get(*field_index);
+                field.is_some_and(|field| field.is_var)
+                    && (matches!(owner, Ty::Class { .. })
+                        || self.check_mutable_value_path(receiver))
+            }
             HirExprKind::Index {
                 receiver,
                 is_dict: false,

@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::hir::{ConstValue, HirExpr};
+use finch_sema::hir::{ConstValue, HirExpr, bind_generics};
+use finch_sema::updates::Declarations;
 use finch_sema::{DefId, FuncKind, HirFunction, Ty, TypeParamId, WellKnown};
 
 use crate::builder::MirBuilder;
@@ -693,28 +694,14 @@ impl<'pkg> LowerCtx<'pkg> {
         }
     }
 
+    /// The arguments of a struct, class or enum for the parameters of its
+    /// declaration. `T?` and `Result<T, E>` bind those of the prelude enums.
+    /// An opaque type has no declaration here and binds nothing.
     pub(super) fn build_owner_subst(&self, ty: &Ty) -> HashMap<TypeParamId, Ty> {
         let Some(id) = ty.nominal_def() else {
             return HashMap::new();
         };
-        let params = match ty {
-            Ty::Struct { .. } => self.structs.get(&id).map(|s| &s.generics),
-            Ty::Class { .. } => self.classes.get(&id).map(|c| &c.generics),
-            _ => self.enums.get(&id).map(|e| &e.generics),
-        };
-        let Some(params) = params else {
-            return HashMap::new();
-        };
-        let args = match ty {
-            Ty::Struct { args, .. } | Ty::Class { args, .. } | Ty::Enum { args, .. } => {
-                args.iter().collect()
-            }
-            Ty::Optional(some) => vec![some.as_ref()],
-            Ty::Result { ok, err } => vec![ok.as_ref(), err.as_ref()],
-            _ => Vec::new(),
-        };
-        let params = params.iter().map(|param| param.id);
-        params.zip(args.into_iter().cloned()).collect()
+        bind_generics(Declarations::generics(self, id), &ty.nominal_args())
     }
 
     /// Builds the full `TypeParamId -> Ty` substitution map for a `HirFunction`.
@@ -732,35 +719,11 @@ impl<'pkg> LowerCtx<'pkg> {
                 subst = finch_sema::traits::match_conformance_head(&imp.target_ty, ot)
                     .unwrap_or_default();
             }
-            if let Some(nom) = ot.nominal_def() {
-                if let Some(s) = self.structs.get(&nom)
-                    && let Ty::Struct { args, .. } = ot
-                {
-                    for (gp, a) in s.generics.iter().zip(args.iter()) {
-                        subst.insert(gp.id, a.clone());
-                    }
-                }
-                if let Some(c) = self.classes.get(&nom)
-                    && let Ty::Class { args, .. } = ot
-                {
-                    for (gp, a) in c.generics.iter().zip(args.iter()) {
-                        subst.insert(gp.id, a.clone());
-                    }
-                }
-                if let Some(e) = self.enums.get(&nom)
-                    && let Ty::Enum { args, .. } = ot
-                {
-                    for (gp, a) in e.generics.iter().zip(args.iter()) {
-                        subst.insert(gp.id, a.clone());
-                    }
-                }
-            }
+            subst.extend(self.build_owner_subst(ot));
         }
 
         // 2. Function's own generic parameters from `type_args`.
-        for (gp, arg) in hf.generics.iter().zip(type_args.iter()) {
-            subst.insert(gp.id, arg.clone());
-        }
+        subst.extend(bind_generics(&hf.generics, type_args));
 
         subst
     }

@@ -166,13 +166,9 @@ impl Flow {
     }
 }
 
+/// A struct, class or enum. An opaque type declares no stored parts to follow.
 fn nominal(ty: &Ty) -> Option<(DefId, &[Ty])> {
-    match ty {
-        Ty::Class { def, args } | Ty::Struct { def, args } | Ty::Enum { def, args } => {
-            Some((*def, args))
-        }
-        _ => None,
-    }
+    (ty.declared()).filter(|_| !matches!(ty, Ty::Opaque { .. }))
 }
 
 pub(crate) fn check(
