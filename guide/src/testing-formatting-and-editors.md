@@ -604,7 +604,8 @@ others, one at a time. Both go together with `arguments:`, in any order.
 [`tempfile`](stdlib/fs-and-process.md) uses it. The runner removes it, and it stops
 every process that the case started, also after a failure or Ctrl-C.
 
-A case has no terminal and no input. Two cases can still meet outside of their
+A case that prints more than 64 MiB is stopped and has failed. It has no
+terminal and no input. Two cases can still meet outside of their
 processes, for example at a fixed port or a table of a database. Bind port 0,
 and give each case a table of its own.
 

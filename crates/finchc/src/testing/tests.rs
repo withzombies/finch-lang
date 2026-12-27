@@ -203,3 +203,36 @@ fn a_report_that_cannot_be_written_ends_the_run() {
     assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     assert!(started.elapsed().as_secs() < 30);
 }
+
+#[test]
+fn a_case_that_writes_without_end_is_stopped() {
+    let started = Instant::now();
+    let body = r#"
+case $case in
+1) echo first; yes ;;
+2) yes >> "$log" ;;
+3) yes | head -c 70000000 ;;
+esac"#;
+    let reports = run(body, &[TestOptions::default(); 4], jobs(4));
+    let reasons = |what| {
+        let why = format!("the test {what} more than 64 MiB, so its process was stopped");
+        Outcome::Failed(vec![why])
+    };
+    let outcomes: Vec<_> = reports
+        .iter()
+        .map(|(_, outcome, _)| outcome.clone())
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            reasons("printed"),
+            reasons("recorded"),
+            // Done before anybody looked, perhaps.
+            reasons("printed"),
+            Outcome::Passed
+        ]
+    );
+    // The report shows the end only.
+    assert_eq!(reports[0].2.len(), 1 << 20);
+    assert!(started.elapsed().as_secs() < 30);
+}

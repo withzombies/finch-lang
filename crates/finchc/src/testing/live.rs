@@ -3,8 +3,8 @@
 //!
 //! Each case leads a process group, so the processes that it started can be
 //! stopped with it. For the same reason a Ctrl-C in the terminal reaches only
-//! the runner, which has to pass it on. One thread watches for such a signal
-//! and for the next limit until the program ends.
+//! the runner, which has to pass it on. One thread watches for such a signal,
+//! for the next limit and for the size of the output until the program ends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -40,6 +40,16 @@ struct Started {
     /// When the process has to be gone.
     end: Instant,
     was_late: bool,
+    /// What the case prints and what it records.
+    files: [PathBuf; 2],
+}
+
+/// A case that writes without end must not fill the disk. This is no limit of
+/// the process, which would also hold for the files of the test itself.
+pub(super) const FILE_LIMIT: u64 = 64 << 20;
+
+pub(super) fn is_too_large(file: &Path) -> bool {
+    fs::metadata(file).is_ok_and(|file| file.len() > FILE_LIMIT)
 }
 
 static LIVE: Mutex<Live> = Mutex::new(Live {
@@ -70,6 +80,15 @@ impl Live {
         }
         next
     }
+
+    /// Whoever reads the files later says why the case ended.
+    fn stop_large_cases(&self) {
+        for (&leader, case) in &self.cases {
+            if case.files.iter().any(|file| is_too_large(file)) {
+                stop_group(leader);
+            }
+        }
+    }
 }
 
 /// Stop a case with everything that it started. The group may be empty.
@@ -88,7 +107,12 @@ pub(super) struct Ended {
 
 /// Run a program as the leader of a new group and stop what it leaves behind.
 /// `folder` is the one of the whole run.
-pub(super) fn run(folder: &Path, command: &mut Command, time: Duration) -> io::Result<Ended> {
+pub(super) fn run(
+    folder: &Path,
+    files: [PathBuf; 2],
+    command: &mut Command,
+    time: Duration,
+) -> io::Result<Ended> {
     unless_ending(live()).starting += 1;
     let child = command.process_group(0).spawn();
     {
@@ -99,6 +123,7 @@ pub(super) fn run(folder: &Path, command: &mut Command, time: Duration) -> io::R
                 folder: folder.to_owned(),
                 end: Instant::now() + time,
                 was_late: false,
+                files,
             };
             live.cases.insert(child.id(), started);
             if live.ending {
@@ -251,7 +276,8 @@ fn handle(signal: Signal) -> io::Result<()> {
 }
 
 fn watch_over() {
-    // Nobody notices this delay after a Ctrl-C, and it costs nothing.
+    // Nobody notices this delay after a Ctrl-C, and it costs nothing. In this
+    // time a case can write a few hundred MiB at most.
     const LOOK: Duration = Duration::from_millis(50);
     let mut live = live();
     loop {
@@ -259,6 +285,7 @@ fn watch_over() {
             end_by(live, signal);
         }
         let next = live.stop_late_cases();
+        live.stop_large_cases();
         let wait = next.map_or(LOOK, |next| {
             next.saturating_duration_since(Instant::now()).min(LOOK)
         });

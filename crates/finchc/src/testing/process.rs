@@ -91,7 +91,8 @@ impl CaseFiles {
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .stderr(output);
-        let ended = live::run(folder, &mut command, limit + GRACE)?;
+        let files = [self.output.clone(), self.log.clone()];
+        let ended = live::run(folder, files, &mut command, limit + GRACE)?;
         let late = ended.was_late.then(|| {
             format!(
                 "the test did not end within {} seconds after its limit of {}, so its process was stopped",
@@ -99,8 +100,17 @@ impl CaseFiles {
                 limit_text(options.limit_ms)
             )
         });
+        // Look at the size and not at who ended the process. A case that is done
+        // before the runner looks has to get the same answer.
+        let too_large = [(&self.output, "printed"), (&self.log, "recorded")]
+            .into_iter()
+            .find(|(file, _)| live::is_too_large(file))
+            .map(|(_, what)| {
+                let most = live::FILE_LIMIT >> 20;
+                format!("the test {what} more than {most} MiB, so its process was stopped")
+            });
         let log = last_bytes(&self.log, LOG_LIMIT)?;
-        let outcome = Outcome::read(index, &log, ended.status, late);
+        let outcome = Outcome::read(index, &log, ended.status, too_large.or(late));
         let output = match outcome {
             Outcome::Failed(_) => {
                 String::from_utf8_lossy(&last_bytes(&self.output, OUTPUT_LIMIT)?).into_owned()

@@ -41,7 +41,7 @@ impl Outcome {
             })]);
         };
         let mut reasons = records.reasons;
-        if status.success() && records.finished && reasons.is_empty() {
+        if stopped.is_none() && status.success() && records.finished && reasons.is_empty() {
             return records.skipped.map_or(Self::Passed, Self::Skipped);
         }
         // A failed check says enough, but a signal comes on top of it.
