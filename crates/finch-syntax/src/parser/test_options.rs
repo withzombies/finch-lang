@@ -1,4 +1,4 @@
-//! The options in `@Test(arguments: [...], limit: .minutes(5), alone: true)`.
+//! The options in `@Test(arguments: [...], limit: .minutes(5), sharing: "x")`.
 //! The runner needs them before the test starts, so they are literals.
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
@@ -44,6 +44,20 @@ impl Parser<'_> {
                 break;
             }
         }
+        let place = |name| seen.iter().find(|label| label.name == name);
+        if written.options.alone
+            && written.options.sharing.is_some()
+            && let (Some(alone), Some(sharing)) = (place("alone"), place("sharing"))
+        {
+            bag.emit(
+                option_error("`alone: true` already keeps every other case away")
+                    .with_primary_label(sharing.span, "so this adds nothing")
+                    .with_secondary_label(alone.span, "no other case runs beside this one")
+                    .with_help(
+                        "keep `alone: true` if the case measures real time, and otherwise keep `sharing:`",
+                    ),
+            );
+        }
         let end = self.expect(&TokenKind::RParen, bag).unwrap_or(end);
         self.grouping_depth = self.grouping_depth.saturating_sub(1);
         (written, end)
@@ -66,6 +80,13 @@ impl WrittenOptions {
             }
             ("alone", _) => option_error("`alone` is `true` or `false`")
                 .with_primary_label(span, "the runner reads this before the test starts"),
+            ("sharing", ExprKind::StringLit(name)) if !name.trim().is_empty() => {
+                self.options.sharing = Some(name);
+                return;
+            }
+            ("sharing", _) => option_error("`sharing` is a text that is not empty")
+                .with_primary_label(span, "the runner reads this before the test starts")
+                .with_help("name what the cases share, as in `sharing: \"postgres\"`"),
             ("limit", value) => match limit(&value) {
                 Some(limit) => {
                     self.options.limit_ms = limit;
@@ -75,8 +96,10 @@ impl WrittenOptions {
                     .with_primary_label(span, "the runner reads this before the test starts")
                     .with_help("write a number, as in `.seconds(90)` or `.minutes(5)`"),
             },
-            _ => option_error("unknown test option")
-                .with_primary_label(label.span, "expected `arguments:`, `limit:` or `alone:`"),
+            _ => option_error("unknown test option").with_primary_label(
+                label.span,
+                "expected `arguments:`, `limit:`, `sharing:` or `alone:`",
+            ),
         };
         bag.emit(refused);
     }

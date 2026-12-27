@@ -35,7 +35,7 @@ const LOG_LIMIT: u64 = 16 << 20;
 pub(super) fn run_case(
     program: &Path,
     index: usize,
-    options: TestOptions,
+    options: &TestOptions,
     folder: &Path,
 ) -> Finished {
     let files = CaseFiles::new(folder);
@@ -72,7 +72,7 @@ impl CaseFiles {
         folder: &Path,
         program: &Path,
         index: usize,
-        options: TestOptions,
+        options: &TestOptions,
     ) -> io::Result<Finished> {
         fs::create_dir(&self.temporary)?;
         File::create_new(&self.log)?;

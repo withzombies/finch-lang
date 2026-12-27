@@ -770,15 +770,30 @@ func twoTicksAreFarApart() {
     tasks.sleep(time.Duration.milliseconds(20))
     #expect(time.elapsed() - start < time.Duration.seconds(2))
 }
+
+@Test(arguments: ["wren", "robin"], sharing: "postgres")
+func theTableOfBirdsKeeps(_ name: String) {
+    #expect(name.count > 3)
+}
 ```
 
 `limit:` takes `.milliseconds`, `.seconds`, `.minutes` or `.hours`, up to one
 day. Cases with `alone: true` run after all others, one at a time. Use it for a
-case that measures real time, and for cases that **share something outside of the
-program**, such as a table of a database server or a file with a fixed name. Without it
-they run side by side and fail at random, also the cases of one test with `arguments:`.
-A name of its own for each case, such as a new table, keeps them fast instead. Both
-options go together with `arguments:`, in any order.
+case that measures real time.
+
+**Cases that share something outside of the program need `sharing:`**, for example
+those that use one table of a database server or a file with a fixed name. Side by side
+they fail at random. Cases with the same text after `sharing:` never run at the same
+time, also those of one test with `arguments:` and the runs of `--repeat`. All others
+run beside them. Without a shared name, such as with a new table for each case, they
+stay faster.
+
+This holds for the cases of one program. Suites run one after the other, so the cases of
+two suites cannot meet either. Two `finch test` commands at the same time know nothing
+of each other, and `sharing:` cannot help there.
+
+All options go together, in any order. Only `alone: true` with `sharing:` is an error,
+because it already keeps every other case away.
 
 `TMPDIR` names an empty folder that belongs to the case, and
 [`tempfile`](stdlib/fs-and-process.md) uses it. The runner removes it, and it stops
@@ -787,13 +802,22 @@ every process that the case started, also after a failure or Ctrl-C.
 A case that prints more than 64 MiB is stopped and has failed. It has no
 terminal and no input. Two cases can still meet outside of their
 processes, for example at a fixed port or a table of a database. Bind port 0,
-and give each case a table of its own.
+and give each case a table of its own or use `sharing:`.
 
 **Reject** a limit that is no time.
 
 ```finch,compile_fail
 @Test(limit: 5)
 func fetchesAPage() {
+    #expect(true)
+}
+```
+
+**Reject** a shared thing without a name.
+
+```finch,compile_fail
+@Test(sharing: "")
+func addsABird() {
     #expect(true)
 }
 ```

@@ -792,7 +792,7 @@ pub(super) fn collect_test_cases(
             is_test: true,
             test_attr_span: f.test_attr_span,
             test_cases: Vec::new(),
-            test_options: f.test_options,
+            test_options: f.test_options.clone(),
             vis: ast::Visibility::Private,
             is_static: false,
             is_property: false,
@@ -1265,7 +1265,7 @@ pub(super) fn collect_func_sig(
         FuncSig {
             vis,
             is_test: f.is_test,
-            test_options: f.test_options,
+            test_options: f.test_options.clone(),
             is_static: f.is_static,
             owner_def,
             owner_ty,

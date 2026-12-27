@@ -677,7 +677,7 @@ fn check_callable(
         callable_key: sig.callable_key,
         vis: sig.vis,
         is_test: sig.is_test,
-        test_options: sig.test_options,
+        test_options: sig.test_options.clone(),
         is_static: sig.is_static,
         owner_ty: sig.owner_ty,
         trait_def: sig.trait_def,

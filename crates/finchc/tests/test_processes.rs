@@ -157,6 +157,34 @@ func turn(_ name: String) {
 }
 
 #[test]
+fn cases_that_share_a_name_never_overlap() {
+    let project = Project::new(
+        r#"import fs
+import process
+import tasks
+import time
+
+func turn(_ name: String, _ n: Int) {
+    let shared = #require(process.envVar("SHARED"))
+    #require(fs.createDir(f"{shared}/{name}"))
+    tasks.sleep(time.Duration.milliseconds(50))
+    #require(fs.removeDir(f"{shared}/{name}"))
+    #require(fs.append(shared + "/log", f"{name} {n}\n"))
+}
+@Test func free() { #expect(true) }
+@Test(arguments: [1, 2, 3], limit: .seconds(50), sharing: "postgres") func rows(_ n: Int) { turn("postgres", n) }
+@Test(sharing: "postgres") func another() { turn("postgres", 4) }
+@Test(sharing: "mysql", alone: false) func other() { turn("mysql", 1) }
+"#,
+    );
+    let several = project.run(&["--jobs", "6", "--repeat", "3"]);
+    assert_eq!(several.2, Some(0), "{}\n{}", several.0, several.1);
+    assert_eq!(project.shared("log").unwrap().lines().count(), 15);
+    // The report is the same as that of one job.
+    assert_eq!(project.run(&["--jobs", "1", "--repeat", "3"]), several);
+}
+
+#[test]
 fn a_case_that_ends_its_program_has_failed() {
     let project = Project::new(
         r#"import process
@@ -285,7 +313,19 @@ fn options_that_the_runner_cannot_read_are_refused_at_their_place() {
         (
             "(slow: true)",
             7,
-            "expected `arguments:`, `limit:` or `alone:`",
+            "expected `arguments:`, `limit:`, `sharing:` or `alone:`",
+        ),
+        (
+            "(sharing: \"\")",
+            16,
+            "`sharing` is a text that is not empty",
+        ),
+        ("(sharing: 1)", 16, "name what the cases share"),
+        ("(sharing: f\"{1}\")", 16, "`sharing` is a text"),
+        (
+            "(sharing: \"db\", alone: true)",
+            7,
+            "keep `alone: true` if the case measures real time, and otherwise keep `sharing:`",
         ),
         ("(arguments: [])", 18, "require a nonempty array literal"),
     ] {

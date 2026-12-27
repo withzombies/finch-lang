@@ -29,11 +29,11 @@ started $case
 }
 
 fn cases(options: &[TestOptions]) -> Vec<HirTestCase> {
-    let case = |(index, &options): (usize, _)| HirTestCase {
+    let case = |(index, options): (usize, &TestOptions)| HirTestCase {
         def_id: DefId(0),
         name: format!("case{index}"),
         span: Span::DUMMY,
-        options,
+        options: options.clone(),
     };
     options.iter().enumerate().map(case).collect()
 }
@@ -113,7 +113,7 @@ fn a_case_that_ends_leaves_no_process_behind() {
         "sleep 60 & echo $! >> '{}'\n[ $case = 1 ] || exit 1",
         children.display()
     );
-    let reports = run(&body, &[TestOptions::default(); 2], jobs(2));
+    let reports = run(&body, &vec![TestOptions::default(); 2], jobs(2));
     assert_eq!(reports[0].1, Outcome::Passed);
     assert!(matches!(reports[1].1, Outcome::Failed(_)));
     let children = fs::read_to_string(children).unwrap();
@@ -152,7 +152,7 @@ fn repeated_runs_make_one_report() {
     run_cases(
         &program,
         &folder,
-        &cases(&[TestOptions::default(); 2]),
+        &cases(&vec![TestOptions::default(); 2]),
         &how,
         |case| {
             reports.push((case.runs, case.failed_runs, case.output));
@@ -174,7 +174,7 @@ fn a_program_that_cannot_start_fails_each_case() {
     run_cases(
         &missing,
         &folder,
-        &cases(&[TestOptions::default(); 3]),
+        &cases(&vec![TestOptions::default(); 3]),
         &jobs(2),
         |case| {
             assert!(
@@ -196,7 +196,7 @@ fn a_report_that_cannot_be_written_ends_the_run() {
     let refused = run_cases(
         &program,
         &folder,
-        &cases(&[TestOptions::default(); 6]),
+        &cases(&vec![TestOptions::default(); 6]),
         &jobs(2),
         |_| Err(io::ErrorKind::BrokenPipe.into()),
     );
@@ -213,7 +213,7 @@ case $case in
 2) yes >> "$log" ;;
 3) yes | head -c 70000000 ;;
 esac"#;
-    let reports = run(body, &[TestOptions::default(); 4], jobs(4));
+    let reports = run(body, &vec![TestOptions::default(); 4], jobs(4));
     let reasons = |what| {
         let why = format!("the test {what} more than 64 MiB, so its process was stopped");
         Outcome::Failed(vec![why])
@@ -235,4 +235,48 @@ esac"#;
     // The report shows the end only.
     assert_eq!(reports[0].2.len(), 1 << 20);
     assert!(started.elapsed().as_secs() < 30);
+}
+
+#[test]
+fn cases_that_share_a_name_take_turns_beside_the_others() {
+    let folder = tempfile::tempdir().unwrap();
+    let place = folder.path().display();
+    // Cases 1 and 2 share one name, 3 and 4 another one. A run fails if it
+    // finds the lock of its name. The first runs of 1, 3 and 5 wait until all
+    // three have begun, so they only pass if they run at the same time.
+    let body = format!(
+        r#"cd '{place}'
+name=$(((case + 1) / 2))
+mkdir lock$name || exit 9
+echo begun >> begun$case
+tries=0
+case $case in 1|3|5)
+  until [ -e begun1 ] && [ -e begun3 ] && [ -e begun5 ]; do
+    tries=$((tries + 1)); [ $tries -lt 600 ] || exit 8
+    sleep 0.05
+  done
+esac
+sleep 0.02
+rmdir lock$name"#
+    );
+    let sharing = |name: &str| TestOptions {
+        sharing: Some(name.to_owned()),
+        ..TestOptions::default()
+    };
+    let options = [
+        sharing("postgres"),
+        sharing("postgres"),
+        sharing("mysql"),
+        sharing("mysql"),
+        sharing("a file"),
+    ];
+    let how = RunOptions {
+        repeat: Some(4),
+        ..jobs(8)
+    };
+    let reports = run(&body, &options, how);
+    let expected: Vec<_> = (0..5)
+        .map(|index| (format!("case{index}"), Outcome::Passed, String::new()))
+        .collect();
+    assert_eq!(reports, expected);
 }

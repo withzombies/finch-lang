@@ -282,10 +282,12 @@ pub struct TestCase {
 }
 
 /// What `@Test(...)` tells the runner about each case of a test.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestOptions {
     /// It measures real time, so nothing else may run beside it.
     pub alone: bool,
+    /// What it shares with others. Cases with the same name never overlap.
+    pub sharing: Option<String>,
     pub limit_ms: u64,
 }
 
@@ -293,6 +295,7 @@ impl Default for TestOptions {
     fn default() -> Self {
         Self {
             alone: false,
+            sharing: None,
             limit_ms: 60_000,
         }
     }

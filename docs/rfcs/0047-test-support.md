@@ -303,7 +303,8 @@ No annotation, and no hidden argument. [The runtime already walks up the frames]
 ### Running
 
 - **A process for each case, as many at a time as there are cores.** `--jobs 1` runs one after the other. `--serial`, many cases in one process, goes. A case can then never see what another one left in a module, in the environment or in the working directory.
-- **`@Test(alone: true)`** is for a case that measures real time. Such cases run after all others, one at a time. We know of about a dozen that need it, see below. A test whose tables have fixed names in a shared database can use it too.
+- **`@Test(alone: true)`** is for a case that measures real time. Such cases run after all others, one at a time. We know of about a dozen that need it, see below.
+- **`@Test(sharing: "postgres")`** is for cases that share something outside of the program, such as a table with a fixed name. Cases with the same text never run at the same time, also not the rows of `arguments:` or the runs of `--repeat`. All others run beside them. It holds within one `finch test`. Together with `alone: true` it is an error.
 - An empty Finch program takes about 33 million instructions on macOS, against 9 million for `/usr/bin/true`.
 - Results appear in the order of the source. Only a failed case shows what it printed. The failures are repeated at the end.
 - **A limit of 60 seconds for each case.** `@Test(limit: .minutes(5))` changes it. At the limit the case is cancelled, so that it can clean up, and it is stopped 5 seconds later.
@@ -354,7 +355,7 @@ Records, `Answers` and `Gate` can be used by many tasks. No test shares anything
 - **Two forms to choose from.** The guide needs one sentence: use `#require` if the next line makes no sense without it.
 - **A process for each case costs more in all** when cases are tiny.
 - **Some tests fail when others run beside them.** 11 of 1,420 in `finch-wisps` did in our trial, on a busy machine. Somebody has to mark or repair them.
-- **Tests that share a real database with fixed table names collide.** Those of `wisp_orm` do, and need a database each or `alone`. We had no server to try it.
+- **Tests that share a real database with fixed table names collide.** Those of `wisp_orm` do, and need a database each or `sharing:`. We had no server to try it.
 - **Two operations of `testing` belong to the current test** and not to an argument: `afterwards` and `skip`. A parameter would have to go through every helper.
 
 ## Rationale and alternatives
@@ -491,6 +492,7 @@ Steps 1 to 4 are most of the gain. Step 9 has the fewest users, and `forAll` can
 - **166. Should a test have a limit of 60 seconds unless it names another one?** **Answered** on 26 December 2026: yes.
 - **167. Should an unexpected call of the library's doubles end the test, and no longer return an error?** **Answered** on 26 December 2026: yes.
 - **168. Should `testing.forAll` come with a fixed seed, as the last step?** **Answered** on 26 December 2026: yes. Leaving it out costs the least of all.
+- **218. Should `@Test(sharing: "postgres")` keep only the cases with the same name apart, where `alone: true` keeps away every case?** **Answered** on 27 December 2026: yes. Cases that share a table fail at random side by side, and with `alone` they wait for all others too.
 
 ## Future possibilities
 

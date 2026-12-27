@@ -5,12 +5,13 @@
 pub(crate) mod live;
 mod outcome;
 mod process;
+mod queue;
 mod report;
 
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ pub use outcome::Outcome;
 pub use report::Tally;
 
 use process::Finished;
+use queue::Queue;
 
 /// What `finch test` and `finchc test` let the user choose about a run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -67,40 +69,52 @@ pub fn run_cases(
         let selected = cases.iter().enumerate();
         let selected = selected.filter(|(_, case)| case.options.alone == alone);
         // The runs of a case stand side by side, which finds more races.
-        let runs: Vec<usize> = selected
-            .flat_map(|(index, _)| std::iter::repeat_n(index, repeat))
-            .collect();
-        run_beside(folder.path(), &runs, jobs, &mut results, |index| {
-            process::run_case(program, index, cases[index].options, folder.path())
-        })?;
+        let runs = selected.flat_map(|(index, case)| {
+            // One job keeps the order of the cases, since nothing can overlap.
+            let name = case.options.sharing.as_deref().filter(|_| jobs > 1);
+            std::iter::repeat_n((index, name), repeat)
+        });
+        run_beside(
+            folder.path(),
+            Queue::new(runs),
+            jobs,
+            &mut results,
+            |index| process::run_case(program, index, &cases[index].options, folder.path()),
+        )?;
     }
     Ok(())
 }
 
-/// Call `run` for each of `runs`, up to `jobs` at a time.
+/// Call `run` for each case in `queue`, up to `jobs` at a time.
 fn run_beside<R: FnMut(CaseReport<'_>) -> io::Result<()>>(
     folder: &Path,
-    runs: &[usize],
+    queue: Queue,
     jobs: usize,
     results: &mut Results<'_, R>,
     run: impl Fn(usize) -> Finished + Sync,
 ) -> io::Result<()> {
-    let next = AtomicUsize::new(0);
+    let workers = jobs.min(queue.len());
+    let queue = Mutex::new(queue);
+    let queue = || queue.lock().unwrap_or_else(PoisonError::into_inner);
     let (send, receive) = mpsc::channel();
     thread::scope(|scope| {
         let work = || {
             let send = send.clone();
-            let (next, run) = (&next, &run);
+            let (queue, run) = (&queue, &run);
             move || {
-                while let Some(&index) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if send.send((index, run(index))).is_err() {
+                // In the head of the loop, the lock would be held through its body.
+                let next = |ended| queue().next(ended);
+                let mut turn = None;
+                while let Some(next) = next(turn) {
+                    turn = next.turn;
+                    if send.send((next.case, run(next.case))).is_err() {
                         break;
                     }
                 }
             }
         };
         let mut done = Ok(());
-        for _ in 0..jobs.min(runs.len()) {
+        for _ in 0..workers {
             if let Err(error) = thread::Builder::new().spawn_scoped(scope, work()) {
                 done = Err(error);
                 break;
@@ -115,7 +129,7 @@ fn run_beside<R: FnMut(CaseReport<'_>) -> io::Result<()>>(
         if done.is_err() {
             // Nobody reads the other results. A worker may be about to start
             // one more case, so ask again until all workers have ended.
-            next.store(runs.len(), Ordering::Relaxed);
+            queue().clear();
             while receive.recv_timeout(Duration::from_millis(10))
                 != Err(RecvTimeoutError::Disconnected)
             {

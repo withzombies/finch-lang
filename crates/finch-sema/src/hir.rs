@@ -416,7 +416,7 @@ impl TypedPackage {
                 def_id: f.def_id,
                 name: f.name.clone(),
                 span: f.span,
-                options: f.test_options,
+                options: f.test_options.clone(),
             })
             .collect();
         tests.sort_by_key(|test| test.def_id);
