@@ -4323,8 +4323,8 @@
   {
     "id": "set-subtract-keeps-claim",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "let rest = select([[lhs, rhs]], false);\n        rt_rc_dec(lhs.cast());",
-    "after": "let rest = select([[lhs, rhs]], false);",
+    "before": "copies::record(buffer_len(rest));\n        }\n        rt_rc_dec(lhs.cast());",
+    "after": "copies::record(buffer_len(rest));\n        }",
     "harness": "kani_proofs::set::algebra::proof_set_subtract_larger",
     "expect": "release the consumed claim once",
     "related": [

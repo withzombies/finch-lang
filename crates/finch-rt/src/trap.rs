@@ -9,13 +9,19 @@
 #[inline(never)]
 pub(crate) fn stop(message: &str) -> ! {
     use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "{message}");
+    // Most proofs that release an object can reach this. Kani would follow the
+    // whole way to the output, and what it proves ends here.
+    if !cfg!(kani) {
+        let _ = writeln!(std::io::stderr(), "{message}");
+    }
     recorded(message)
 }
 
 /// Stop after the message is printed.
 fn recorded(message: &str) -> ! {
-    crate::test_log::record(finch_abi::test_case::RecordKind::Stopped, message);
+    if !cfg!(kani) {
+        crate::test_log::record(finch_abi::test_case::RecordKind::Stopped, message);
+    }
     std::process::abort();
 }
 
