@@ -497,27 +497,38 @@ fn check_binding(
     checker.standalone(init, expected)
 }
 
+/// The default of a field can rely on the bounds of its type.
+fn check_field_default(
+    ctx: &mut SemaContext,
+    module: ModuleId,
+    (generics, conditions): (&[HirGenericParam], &[HirWherePredicate]),
+    (default, ty): (&Expr, &Ty),
+    bag: &mut DiagnosticBag,
+) -> HirExpr {
+    ctx.look_from(default.span, false);
+    let bounds = WhereEnv::build(ctx, generics, conditions, default.span, bag);
+    let mut checker = FnChecker::new(ctx, module, bag);
+    checker.where_env = bounds;
+    checker.type_params = generics.iter().collect();
+    checker.standalone(default, Some(ty))
+}
+
 /// The default of a class field runs for each new object, so any expression
-/// is allowed, and it can rely on the bounds of the class. Those of structs are
-/// constants and were checked with them.
+/// is allowed. Those of structs are constants and were checked with them.
 fn check_class_fields(
     ctx: &mut SemaContext,
     mid: ModuleId,
-    (generics, conditions): (&[HirGenericParam], &[HirWherePredicate]),
+    bounds: (&[HirGenericParam], &[HirWherePredicate]),
     fields: Vec<FieldInfo>,
     bag: &mut DiagnosticBag,
 ) -> Vec<HirField> {
     fields
         .into_iter()
         .map(|f| {
-            let default_expr = f.default_expr.as_ref().map(|e| {
-                ctx.look_from(e.span, false);
-                let bounds = WhereEnv::build(ctx, generics, conditions, f.span, bag);
-                let mut checker = FnChecker::new(ctx, mid, bag);
-                checker.where_env = bounds;
-                checker.type_params = generics.iter().collect();
-                checker.standalone(e, Some(&f.ty))
-            });
+            let default_expr = f
+                .default_expr
+                .as_ref()
+                .map(|e| check_field_default(ctx, mid, bounds, (e, &f.ty), bag));
             if f.ty.is_noncopyable()
                 && let Some(default) = &default_expr
                 && !crate::noncopyable::fresh_storage(default)

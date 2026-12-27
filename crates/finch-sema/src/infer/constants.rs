@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
-use super::check_standalone_expr;
+use super::{check_field_default, check_standalone_expr};
 use crate::collect::SemaContext;
 use crate::hir::{CallTarget, FuncKind, HirExpr, HirExprKind, HirModuleLet};
 use crate::ids::{DefId, ModuleId, WellKnown};
@@ -130,6 +130,7 @@ fn check_fields(
     for id in ids {
         let declared = &ctx.structs[&id];
         let module = declared.module_id;
+        let (generics, conditions) = (declared.generics.clone(), declared.where_predicates.clone());
         let fields: Vec<_> = declared
             .fields
             .iter()
@@ -137,7 +138,14 @@ fn check_fields(
             .collect();
         let defaults = fields.into_iter().map(|(default, ty)| {
             let default = default?;
-            Some(check_standalone_expr(ctx, module, &default, Some(&ty), bag))
+            let bounds = (&generics[..], &conditions[..]);
+            Some(check_field_default(
+                ctx,
+                module,
+                bounds,
+                (&default, &ty),
+                bag,
+            ))
         });
         checked.insert(id, defaults.collect());
     }

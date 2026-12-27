@@ -230,3 +230,24 @@ fn the_condition_of_an_imported_type_holds() {
         }
     }
 }
+
+#[test]
+fn a_default_of_a_field_can_rely_on_the_bounds_of_the_type() {
+    let few = "struct Few<K: Hashable> { let keys: [K: Int] = [:] }\n";
+    accepted(&format!(
+        "{few}struct Pair<T: Hashable> {{ let few: Few<T> = Few() }}"
+    ));
+    accepted(&format!(
+        "{few}struct Pair<T: Hashable> {{ let few: Few<T> = Few<T>() }}"
+    ));
+    // Without the bound the default is refused, as it is anywhere else.
+    let unmet = errors(&format!(
+        "{few}struct Pair<T> {{ let few: Few<Int> = Few<T>() }}"
+    ));
+    assert_eq!(
+        unmet.first().map(String::as_str),
+        Some(
+            "2 error[E0368]: type `T` does not satisfy required bound `Hashable` for parameter `K` of `Few`"
+        ),
+    );
+}
