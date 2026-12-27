@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, Suggestion, TextEdit, codes};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, Suggestion, codes};
 use finch_syntax::ast::{
     self, AssignOp, AssignTarget, BinaryOp, Block, CallArg, Expr, ExprKind, IfCondition,
     OptionalMember, PatLiteral, Pattern, SelectorLabel, Stmt, StmtKind, TypeExpr,
@@ -28,21 +28,20 @@ use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,
 };
 use crate::resolve::{
-    FreeCallResolution, LabelForm, LabelSlot, emit_label_form_mismatch, emit_label_mismatch,
-    match_arguments, match_call_arguments, resolve_qualified_call, resolve_selector_in_list,
-    resolve_unqualified_call,
+    LabelForm, LabelSlot, emit_label_form_mismatch, emit_label_mismatch, match_arguments,
+    match_call_arguments, resolve_selector_in_list,
 };
 use crate::traits::{
     TraitMethod, builtin_iterable_item, check_existential_object_safety, find_conformance,
     lookup_trait_method_on_ty, satisfies_trait,
 };
 use crate::ty::{BuiltinOwner, IntKind, TupleFieldTy, Ty};
-use crate::type_bounds::Unmet;
 use crate::visit::mutable::{visit_block, visit_expr};
 use crate::visit::statement_diverges;
 use methods::{array_operand_error, supports_operator};
 use results::CallContext;
 
+mod assignability;
 mod assignment;
 mod calls;
 mod checks;
@@ -61,6 +60,7 @@ mod or_patterns;
 mod patterns;
 pub(crate) mod properties;
 mod results;
+mod signatures;
 mod static_calls;
 mod static_constants;
 mod stmt;

@@ -4,7 +4,7 @@ use finch_diagnostics::{Diagnostic, Span, codes};
 use finch_syntax::ast::{BinaryOp, Expr, ExprKind};
 
 use super::FnChecker;
-use super::calls::is_absent_literal;
+use super::assignability::is_absent_literal;
 use super::methods::{array_operand_error, presence_test, supports_operator};
 use crate::hir::{CallTarget, HirExpr, HirExprKind};
 use crate::ids::WellKnown;

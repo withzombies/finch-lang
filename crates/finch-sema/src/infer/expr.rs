@@ -1,4 +1,4 @@
-//! Expression, operator, literal, field, index, and propagation type checking.
+//! Expressions, literals, indexes and `?`, with the conversion to an expected type.
 
 use std::collections::HashMap;
 
