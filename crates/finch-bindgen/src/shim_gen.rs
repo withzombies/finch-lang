@@ -5,9 +5,9 @@ use core::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::call_abi::WrapperParams;
+use crate::call_abi::{CType, WrapperParams};
 use crate::error::BindgenError;
-use crate::inventory::{ReceiverKind, RustType, read_cargo_package_metadata};
+use crate::inventory::{ReceiverKind, RustFunctionItem, RustType, read_cargo_package_metadata};
 use crate::manifest::RustPackageConfig;
 use crate::naming::MappedPackage;
 use crate::rust_lock::CargoPolicy;
@@ -532,7 +532,8 @@ fn entry_proof(summary: &ExportedFunctionSummary) -> Option<&'static str> {
     }
     // Pure value calls have no unsafe precondition. Opaque constructors
     // *return* a raw pointer, but do not dereference one.
-    crate::call_abi::signature(summary)
+    summary
+        .call
         .params
         .contains(&finch_sema::module_loader::RustSlot::Pointer)
         .then_some("proof_shim_output")
@@ -565,6 +566,108 @@ fn emit_handle_argument(
     ));
 }
 
+/// The C side of one wrapper: its parameter list and return type, and the
+/// statements that turn the parameters into the Rust call and its result into
+/// the return value. The binding summary takes its call contract from here and
+/// the wrapper its text, so the two cannot differ.
+pub(crate) struct Wrapper {
+    params: WrapperParams,
+    ret: Option<CType>,
+    prelude_stmts: Vec<String>,
+    call_expr: String,
+    ret_body: Vec<String>,
+}
+
+impl Wrapper {
+    pub(crate) fn of(package_name: &str, func: &RustFunctionItem) -> Result<Self, BindgenError> {
+        let mut c_params = WrapperParams::default();
+        let mut prelude_stmts: Vec<String> = Vec::new();
+        let mut call_args: Vec<String> = Vec::new();
+
+        let require_owner = || {
+            func.owner_type
+                .as_deref()
+                .ok_or_else(|| BindgenError::InvalidContract {
+                    package: package_name.to_string(),
+                    message: format!(
+                        "method `{}` has a receiver ({:?}) but no owner type",
+                        func.rust_path, func.receiver
+                    ),
+                })
+        };
+
+        // 1. Receiver parameter (if instance method).
+        if func.receiver != ReceiverKind::None {
+            let owner = require_owner()?;
+            c_params.push(
+                "self_ptr",
+                CType::handle(func.receiver == ReceiverKind::SharedRef),
+            );
+            emit_handle_argument(
+                &mut prelude_stmts,
+                func.receiver,
+                &format!("::{TARGET_IDENT}::{owner}"),
+                "self_ptr",
+                "__finch_self",
+            );
+        }
+
+        // 2. Non-receiver parameters.
+        for (idx, param) in func.params.iter().enumerate() {
+            let cname = format!("arg_{idx}");
+            emit_param_marshaling(
+                &cname,
+                &param.ty,
+                &mut c_params,
+                &mut prelude_stmts,
+                &mut call_args,
+            );
+        }
+
+        // 3. Return out-parameters and C return type.
+        let (ret, ret_body) = emit_return_marshaling(&func.return_type, &mut c_params);
+
+        // 4. Construct target Rust call expression.
+        let call_expr = match (&func.owner_type, func.receiver) {
+            (Some(_), ReceiverKind::SharedRef | ReceiverKind::MutRef | ReceiverKind::ByValue) => {
+                format!("__finch_self.{}({})", func.item_name, call_args.join(", "))
+            }
+            (Some(owner), ReceiverKind::None) => {
+                format!(
+                    "::{TARGET_IDENT}::{owner}::{}({})",
+                    func.item_name,
+                    call_args.join(", ")
+                )
+            }
+            (None, _) => {
+                format!(
+                    "::{TARGET_IDENT}::{}({})",
+                    func.rust_path,
+                    call_args.join(", ")
+                )
+            }
+        };
+        Ok(Self {
+            params: c_params,
+            ret,
+            prelude_stmts,
+            call_expr,
+            ret_body,
+        })
+    }
+
+    /// The slots that codegen passes to this wrapper.
+    pub(crate) fn signature(
+        &self,
+        execution: ExecutionMode,
+        receiver: Option<crate::ReceiverOwnership>,
+        params: &[crate::ExportedParamSummary],
+    ) -> finch_sema::module_loader::RustFunctionAbi {
+        self.params
+            .signature(self.ret.as_ref(), execution, receiver, params)
+    }
+}
+
 fn emit_function_shim(
     out: &mut String,
     package_name: &str,
@@ -573,77 +676,30 @@ fn emit_function_shim(
 ) -> Result<(), BindgenError> {
     let c_symbol = &summary.c_symbol;
     let func = &mapped_fn.rust;
-    let mut c_params = WrapperParams::default();
-    let mut prelude_stmts: Vec<String> = Vec::new();
-    let mut call_args: Vec<String> = Vec::new();
-
-    let require_owner = || {
-        func.owner_type
-            .as_deref()
-            .ok_or_else(|| BindgenError::InvalidContract {
-                package: package_name.to_string(),
-                message: format!(
-                    "method `{}` has a receiver ({:?}) but no owner type",
-                    func.rust_path, func.receiver
-                ),
-            })
-    };
-
-    // 1. Receiver parameter (if instance method).
-    if func.receiver != ReceiverKind::None {
-        let owner = require_owner()?;
-        c_params.push(
-            "self_ptr",
-            if func.receiver == ReceiverKind::SharedRef {
-                "*const u8"
-            } else {
-                "*mut u8"
-            },
-        );
-        emit_handle_argument(
-            &mut prelude_stmts,
-            func.receiver,
-            &format!("::{TARGET_IDENT}::{owner}"),
-            "self_ptr",
-            "__finch_self",
-        );
+    let wrapper = Wrapper::of(package_name, func)?;
+    // A summary of another package's function would send codegen other slots.
+    let contract = wrapper.signature(
+        summary.execution_mode,
+        summary.receiver_ownership,
+        &summary.params,
+    );
+    if contract != summary.call {
+        return Err(BindgenError::InvalidContract {
+            package: package_name.to_owned(),
+            message: format!(
+                "generated C signature for `{}` differs from its Finch binding",
+                summary.rust_path
+            ),
+        });
     }
-
-    // 2. Non-receiver parameters.
-    for (idx, param) in func.params.iter().enumerate() {
-        let cname = format!("arg_{idx}");
-        emit_param_marshaling(
-            &cname,
-            &param.ty,
-            &mut c_params,
-            &mut prelude_stmts,
-            &mut call_args,
-        );
-    }
-
-    // 3. Return out-parameters and C return type.
-    let (c_ret_ty, ret_body) = emit_return_marshaling(&func.return_type, &mut c_params);
-
-    // 4. Construct target Rust call expression.
-    let call_expr = match (&func.owner_type, func.receiver) {
-        (Some(_), ReceiverKind::SharedRef | ReceiverKind::MutRef | ReceiverKind::ByValue) => {
-            format!("__finch_self.{}({})", func.item_name, call_args.join(", "))
-        }
-        (Some(owner), ReceiverKind::None) => {
-            format!(
-                "::{TARGET_IDENT}::{owner}::{}({})",
-                func.item_name,
-                call_args.join(", ")
-            )
-        }
-        (None, _) => {
-            format!(
-                "::{TARGET_IDENT}::{}({})",
-                func.rust_path,
-                call_args.join(", ")
-            )
-        }
-    };
+    let Wrapper {
+        params: c_params,
+        ret,
+        prelude_stmts,
+        call_expr,
+        ret_body,
+    } = wrapper;
+    let c_ret_ty = ret.map_or_else(|| "()".to_string(), |ty| ty.to_string());
 
     // 5. Emit the shim function.
     let _ = writeln!(out, "/// C-ABI shim for `{}`.", func.rust_path);
@@ -667,7 +723,7 @@ fn emit_function_shim(
     } else {
         ""
     };
-    let mut params = c_params.checked_declaration(package_name, summary, &c_ret_ty)?;
+    let mut params = c_params.declaration();
     let is_async = summary.execution_mode.is_async();
     let ret_sig = if is_async {
         let frame = "__finch_frame: *mut __finch_future_abi::FutureStep";
@@ -773,14 +829,15 @@ fn emit_param_marshaling(
     prelude_stmts: &mut Vec<String>,
     call_args: &mut Vec<String>,
 ) {
+    if let Some(scalar) = CType::scalar(ty) {
+        c_params.push(cname, scalar);
+        call_args.push(cname.to_string());
+        return;
+    }
     match ty {
-        scalar if scalar.is_scalar() => {
-            c_params.push(cname, ty);
-            call_args.push(cname.to_string());
-        }
         RustType::StrRef | RustType::StringOwned | RustType::ByteSliceRef | RustType::VecU8 => {
-            c_params.push(format!("{cname}_ptr"), "*const u8");
-            c_params.push(format!("{cname}_len"), "usize");
+            c_params.push(format!("{cname}_ptr"), CType::pointer("*const u8"));
+            c_params.push(format!("{cname}_len"), CType::len());
             let helper = if matches!(ty, RustType::StrRef | RustType::StringOwned) {
                 "text"
             } else {
@@ -807,14 +864,7 @@ fn emit_param_marshaling(
                 RustType::OpaqueMutRef(_) => ReceiverKind::MutRef,
                 _ => ReceiverKind::ByValue,
             };
-            c_params.push(
-                cname,
-                if kind == ReceiverKind::SharedRef {
-                    "*const u8"
-                } else {
-                    "*mut u8"
-                },
-            );
+            c_params.push(cname, CType::handle(kind == ReceiverKind::SharedRef));
             emit_handle_argument(
                 prelude_stmts,
                 kind,
@@ -825,7 +875,7 @@ fn emit_param_marshaling(
             call_args.push(cname.to_string());
         }
         RustType::Option(inner) => {
-            c_params.push(format!("{cname}_has"), "u8");
+            c_params.push(format!("{cname}_has"), CType::flag());
             let mut inner_prelude = Vec::new();
             let mut inner_args = Vec::new();
             let inner_name = format!("{cname}_val");
@@ -849,7 +899,7 @@ fn emit_param_marshaling(
         }
         _ => {
             // Unreachable after `inventory::resolve_exports` validation.
-            c_params.push(cname, "*mut u8");
+            c_params.push(cname, CType::handle(false));
             call_args.push(cname.to_string());
         }
     }
@@ -909,89 +959,78 @@ fn emit_optional_write(out_ptr: &str, ty: &RustType, value: &str) -> Vec<String>
     ]
 }
 
+/// The out-parameter for a leaf value: a pointer to its C type. `()` has none.
+fn push_out(c_params: &mut WrapperParams, name: &str, ty: &RustType) {
+    if let Some(c_ty) = leaf_c_type(ty) {
+        c_params.push(name, CType::pointer(format!("*mut {c_ty}")));
+    }
+}
+
 fn emit_return_marshaling(
     ret_ty: &RustType,
     c_params: &mut WrapperParams,
-) -> (String, Vec<String>) {
+) -> (Option<CType>, Vec<String>) {
+    if let Some(scalar) = CType::scalar(ret_ty) {
+        return (Some(scalar), vec!["__finch_res".to_string()]);
+    }
     match ret_ty {
-        RustType::Unit => ("()".to_string(), vec!["__finch_res".to_string()]),
-        scalar if scalar.is_scalar() => (ret_ty.to_string(), vec!["__finch_res".to_string()]),
+        RustType::Unit => (None, vec!["__finch_res".to_string()]),
         RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => {
-            c_params.push("out_ret", "*mut FinchOwnedBuf");
-            let body = emit_out_write("out_ret", ret_ty, "__finch_res");
-            ("()".to_string(), body)
+            push_out(c_params, "out_ret", ret_ty);
+            (None, emit_out_write("out_ret", ret_ty, "__finch_res"))
         }
         RustType::Opaque(_) => (
-            "*mut u8".to_string(),
+            Some(CType::handle(false)),
             vec![marshal_leaf_expr(ret_ty, "__finch_res")],
         ),
         RustType::Option(inner) => {
-            if let Some(c_ty) = leaf_c_type(inner) {
-                c_params.push("out_some", format!("*mut {c_ty}"));
-            }
+            push_out(c_params, "out_some", inner);
             (
-                "u8".to_string(),
+                Some(CType::flag()),
                 emit_optional_write("out_some", inner, "__finch_res"),
             )
         }
-        RustType::Result { ok, err } => match ok.as_ref() {
-            RustType::Option(ok_inner) => {
-                c_params.push("out_ok_has", "*mut u8");
-                if let Some(c_ty) = leaf_c_type(ok_inner) {
-                    c_params.push("out_ok", format!("*mut {c_ty}"));
-                }
-                if let Some(e_ty) = leaf_c_type(err) {
-                    c_params.push("out_err", format!("*mut {e_ty}"));
-                }
-                let mut body = vec!["match __finch_res {".to_string()];
-                body.push("    ::core::result::Result::Ok(opt_v) => {".to_string());
-                body.push(
-                    "        if out_ok_has.is_null() { ::std::process::abort(); }".to_string(),
-                );
-                body.push("        let has = {".into());
+        RustType::Result { ok, err } => {
+            // Both shapes return the tag and write one side. An optional Ok
+            // has a presence slot before its payload.
+            let (binding, ok_body) = if let RustType::Option(ok_inner) = ok.as_ref() {
+                c_params.push("out_ok_has", CType::pointer("*mut u8"));
+                push_out(c_params, "out_ok", ok_inner);
+                let mut body = vec![
+                    "if out_ok_has.is_null() { ::std::process::abort(); }".to_string(),
+                    "let has = {".into(),
+                ];
                 for line in emit_optional_write("out_ok", ok_inner, "opt_v") {
-                    body.push(format!("            {line}"));
+                    body.push(format!("    {line}"));
                 }
-                body.push("        };".into());
-                body.push("        // SAFETY: Ok selects a writable presence slot.".into());
-                body.push("        // KANI: proof_shim_output".into());
-                body.push("        unsafe { __finch_output::write(out_ok_has, has) };".into());
-                body.push("        0u8".to_string());
+                body.push("};".into());
+                body.push("// SAFETY: Ok selects a writable presence slot.".into());
+                body.push("// KANI: proof_shim_output".into());
+                body.push("unsafe { __finch_output::write(out_ok_has, has) };".into());
+                ("opt_v", body)
+            } else {
+                push_out(c_params, "out_ok", ok);
+                ("v", emit_out_write("out_ok", ok, "v"))
+            };
+            push_out(c_params, "out_err", err);
+            let mut body = vec!["match __finch_res {".to_string()];
+            for (arm, lines, tag) in [
+                (format!("Ok({binding})"), ok_body, "0u8"),
+                (
+                    "Err(e)".to_string(),
+                    emit_out_write("out_err", err, "e"),
+                    "1u8",
+                ),
+            ] {
+                body.push(format!("    ::core::result::Result::{arm} => {{"));
+                body.extend(lines.iter().map(|line| format!("        {line}")));
+                body.push(format!("        {tag}"));
                 body.push("    }".to_string());
-                body.push("    ::core::result::Result::Err(e) => {".to_string());
-                for line in emit_out_write("out_err", err, "e") {
-                    body.push(format!("        {line}"));
-                }
-                body.push("        1u8".to_string());
-                body.push("    }".to_string());
-                body.push("}".to_string());
-                ("u8".to_string(), body)
             }
-            _ => {
-                if let Some(ok_ty) = leaf_c_type(ok) {
-                    c_params.push("out_ok", format!("*mut {ok_ty}"));
-                }
-                if let Some(err_ty) = leaf_c_type(err) {
-                    c_params.push("out_err", format!("*mut {err_ty}"));
-                }
-                let mut body = vec!["match __finch_res {".to_string()];
-                body.push("    ::core::result::Result::Ok(v) => {".to_string());
-                for line in emit_out_write("out_ok", ok, "v") {
-                    body.push(format!("        {line}"));
-                }
-                body.push("        0u8".to_string());
-                body.push("    }".to_string());
-                body.push("    ::core::result::Result::Err(e) => {".to_string());
-                for line in emit_out_write("out_err", err, "e") {
-                    body.push(format!("        {line}"));
-                }
-                body.push("        1u8".to_string());
-                body.push("    }".to_string());
-                body.push("}".to_string());
-                ("u8".to_string(), body)
-            }
-        },
-        _ => ("()".to_string(), vec!["let _ = __finch_res;".to_string()]),
+            body.push("}".to_string());
+            (Some(CType::flag()), body)
+        }
+        _ => (None, vec!["let _ = __finch_res;".to_string()]),
     }
 }
 
@@ -1079,7 +1118,7 @@ send_types = ["Handle"]
             .iter_mut()
             .find(|f| f.rust_path == "first_word")
             .unwrap();
-        first_word.params[0].finch_type = crate::inventory::FinchType::Int;
+        first_word.call.params = vec![finch_sema::module_loader::RustSlot::I64];
         let mismatch =
             generate_shim_crate(&m.rust["demo"], &mapped, &wrong, &ShimGenOptions::default());
         assert!(matches!(

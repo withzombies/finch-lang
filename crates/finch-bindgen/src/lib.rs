@@ -39,10 +39,9 @@ pub use naming::{
     map_package_names, snake_to_camel,
 };
 pub use rust_dep::{ResolvedRustDep, RustImport};
-pub use rust_lock::CargoPolicy;
+pub use rust_lock::{CargoPolicy, build_generated_wrapper_staticlib};
 pub use sema_bridge::{
-    binding_summary_to_external_module, build_generated_wrapper_staticlib, finch_type_to_sema_ty,
-    generate_rust_external_module,
+    binding_summary_to_external_module, finch_type_to_sema_ty, generate_rust_external_module,
 };
 pub use shim_gen::{GeneratedShimCrate, ShimGenOptions, generate_shim_crate};
 pub use summary::{

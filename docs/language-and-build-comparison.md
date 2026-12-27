@@ -204,7 +204,7 @@ with a populated Cargo cache and `CARGO_NET_OFFLINE=true`. I ran
 In all three, Crossterm reached `smallvec` through `parking_lot` and
 `parking_lot_core`. Both generated wrappers agreed with each other.
 The difference was between the standalone adapter and the app build.
-The [wrapper builder](../crates/finch-bindgen/src/sema_bridge.rs) invokes Cargo
+The [wrapper builder](../crates/finch-bindgen/src/rust_lock.rs) invokes Cargo
 in separate roots under `.finch-cache`. Each gets its own dependency resolution.
 Pinning the direct Rust crate leaves transitive versions open in a fresh wrapper.
 A durable application lock needs to describe the graphs the app actually links.

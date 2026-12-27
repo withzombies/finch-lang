@@ -1,152 +1,128 @@
-//! The binding summary determines both sides of the call. Expand the Finch
-//! surface signature once, including the receiver, presence flags, lengths
-//! and trailing out-pointers. Keep Rust integer signedness through codegen.
+//! The wrapper's C parameter list determines both sides of the call. The
+//! shim generator builds it once from the Rust types, with the receiver,
+//! presence flags, lengths and trailing out-pointers. The wrapper prints its
+//! declaration from the list and codegen passes the slots of the same list.
+//! Keep Rust integer signedness through codegen.
 
-use crate::inventory::FinchType;
+use core::fmt;
+
+use crate::inventory::RustType;
 use crate::summary::{
-    ExportedFunctionSummary, ParamOwnership as Param, ReceiverOwnership as Receiver,
+    ExecutionMode, ExportedParamSummary, ParamOwnership as Param, ReceiverOwnership as Receiver,
 };
 use finch_sema::module_loader::{RustFunctionAbi, RustSlot as Slot};
 
-pub(crate) fn signature(function: &ExportedFunctionSummary) -> RustFunctionAbi {
-    let mut call = RustFunctionAbi {
-        execution: function.execution_mode,
-        ..Default::default()
-    };
-    if let Some(receiver) = function.receiver_ownership {
-        call.params.push(Slot::Pointer);
-        match receiver {
-            Receiver::Consumed => call.consumed.push(0),
-            Receiver::BorrowedMut => call.exclusive.push(0),
-            _ => {}
-        }
-    }
-    let base = usize::from(function.receiver_ownership.is_some());
-    for (index, param) in function.params.iter().enumerate() {
-        match param.ownership {
-            Param::ConsumedHandle => call.consumed.push(base + index),
-            Param::BorrowedHandleMut => call.exclusive.push(base + index),
-            _ => {}
-        }
-        let leaf = if let FinchType::Optional(inner) = &param.finch_type {
-            call.params.push(Slot::U8);
-            inner.as_ref()
-        } else {
-            &param.finch_type
+/// One C parameter or return type: the machine slot that codegen passes and
+/// the Rust type that the wrapper declares for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CType {
+    slot: Slot,
+    text: String,
+}
+
+impl CType {
+    /// A fixed-width value passed in a register, or `None` for another type.
+    pub(crate) fn scalar(ty: &RustType) -> Option<Self> {
+        let slot = match ty {
+            RustType::I8 => Slot::I8,
+            RustType::I16 => Slot::I16,
+            RustType::I32 => Slot::I32,
+            RustType::I64 | RustType::Isize => Slot::I64,
+            RustType::U8 => Slot::U8,
+            RustType::U16 => Slot::U16,
+            RustType::U32 => Slot::U32,
+            RustType::U64 | RustType::Usize => Slot::U64,
+            RustType::Bool => Slot::Bool,
+            RustType::F64 => Slot::F64,
+            _ => return None,
         };
-        if matches!(leaf, FinchType::String | FinchType::Bytes) {
-            call.params.extend([Slot::Pointer, Slot::U64]);
-        } else {
-            call.params.extend(direct(leaf));
+        Some(Self {
+            slot,
+            text: ty.to_string(),
+        })
+    }
+
+    /// A raw pointer, written in full: `*const u8` or `*mut FinchOwnedBuf`.
+    pub(crate) fn pointer(text: impl Into<String>) -> Self {
+        Self {
+            slot: Slot::Pointer,
+            text: text.into(),
         }
     }
-    call.result = match &function.return_type {
-        FinchType::String | FinchType::Bytes => {
-            call.params.push(Slot::Pointer);
-            None
-        }
-        FinchType::Optional(inner) => {
-            output(&mut call.params, inner);
-            Some(Slot::U8)
-        }
-        FinchType::Result { ok, err } => {
-            output(&mut call.params, ok);
-            output(&mut call.params, err);
-            Some(Slot::U8)
-        }
-        leaf => direct(leaf),
-    };
-    call
-}
 
-fn output(params: &mut Vec<Slot>, ty: &FinchType) {
-    match ty {
-        FinchType::Void => {}
-        FinchType::Optional(inner) => {
-            params.push(Slot::Pointer);
-            output(params, inner);
+    /// The opaque handle of a shared borrow, or of an exclusive or owned one.
+    pub(crate) fn handle(shared: bool) -> Self {
+        Self::pointer(if shared { "*const u8" } else { "*mut u8" })
+    }
+
+    /// The byte length that follows the pointer of a span.
+    pub(crate) fn len() -> Self {
+        Self {
+            slot: Slot::U64,
+            text: "usize".into(),
         }
-        _ => params.push(Slot::Pointer),
+    }
+
+    /// The presence flag before an optional argument, and the returned tag.
+    pub(crate) fn flag() -> Self {
+        Self {
+            slot: Slot::U8,
+            text: "u8".into(),
+        }
     }
 }
 
-fn direct(ty: &FinchType) -> Option<Slot> {
-    Some(match ty {
-        FinchType::Int8 => Slot::I8,
-        FinchType::Int16 => Slot::I16,
-        FinchType::Int32 => Slot::I32,
-        FinchType::Int => Slot::I64,
-        FinchType::UInt8 => Slot::U8,
-        FinchType::UInt16 => Slot::U16,
-        FinchType::UInt32 => Slot::U32,
-        FinchType::UInt => Slot::U64,
-        FinchType::Bool => Slot::Bool,
-        FinchType::Float64 => Slot::F64,
-        FinchType::Opaque(_) => Slot::Pointer,
-        FinchType::Void
-        | FinchType::String
-        | FinchType::Bytes
-        | FinchType::Optional(_)
-        | FinchType::Result { .. } => return None,
-    })
+impl fmt::Display for CType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
 }
-/// Parameters are kept as name/type pairs until the wrapper agrees with the
-/// contract used by codegen. Do this before writing any generated source.
-#[derive(Default)]
-pub(crate) struct WrapperParams(Vec<(String, String)>);
+
+/// The wrapper's parameters in call order.
+#[derive(Debug, Default)]
+pub(crate) struct WrapperParams(Vec<(String, CType)>);
 
 impl WrapperParams {
-    pub(crate) fn push(&mut self, name: impl Into<String>, ty: impl ToString) {
-        self.0.push((name.into(), ty.to_string()));
+    pub(crate) fn push(&mut self, name: impl Into<String>, ty: CType) {
+        self.0.push((name.into(), ty));
     }
 
-    pub(crate) fn checked_declaration(
-        self,
-        package: &str,
-        function: &ExportedFunctionSummary,
-        ret: &str,
-    ) -> Result<String, crate::BindgenError> {
-        let contract = signature(function);
-        let inputs_match = self.0.len() == contract.params.len()
-            && self
-                .0
-                .iter()
-                .zip(&contract.params)
-                .all(|((_, ty), &slot)| matches_slot(ty, slot));
-        let result_matches = match contract.result {
-            Some(slot) => matches_slot(ret, slot),
-            None => ret == "()",
-        };
-        if !inputs_match || !result_matches {
-            return Err(crate::BindgenError::InvalidContract {
-                package: package.to_owned(),
-                message: format!(
-                    "generated C signature for `{}` differs from its Finch binding",
-                    function.rust_path
-                ),
-            });
-        }
-        Ok(self
-            .0
-            .into_iter()
+    pub(crate) fn declaration(&self) -> String {
+        self.0
+            .iter()
             .map(|(name, ty)| format!("{name}: {ty}"))
             .collect::<Vec<_>>()
-            .join(", "))
+            .join(", ")
     }
-}
 
-fn matches_slot(rust_ty: &str, slot: Slot) -> bool {
-    match slot {
-        Slot::I8 => rust_ty == "i8",
-        Slot::I16 => rust_ty == "i16",
-        Slot::I32 => rust_ty == "i32",
-        Slot::I64 => matches!(rust_ty, "isize" | "i64"),
-        Slot::U8 => rust_ty == "u8",
-        Slot::U16 => rust_ty == "u16",
-        Slot::U32 => rust_ty == "u32",
-        Slot::U64 => matches!(rust_ty, "usize" | "u64"),
-        Slot::Bool => rust_ty == "bool",
-        Slot::F64 => rust_ty == "f64",
-        Slot::Pointer => rust_ty.starts_with("*mut ") || rust_ty.starts_with("*const "),
+    /// What codegen passes for these parameters. Argument positions of the
+    /// consumed and exclusive handles include the receiver.
+    pub(crate) fn signature(
+        &self,
+        result: Option<&CType>,
+        execution: ExecutionMode,
+        receiver: Option<Receiver>,
+        params: &[ExportedParamSummary],
+    ) -> RustFunctionAbi {
+        let mut call = RustFunctionAbi {
+            execution,
+            params: self.0.iter().map(|(_, ty)| ty.slot).collect(),
+            result: result.map(|ty| ty.slot),
+            ..Default::default()
+        };
+        match receiver {
+            Some(Receiver::Consumed) => call.consumed.push(0),
+            Some(Receiver::BorrowedMut) => call.exclusive.push(0),
+            _ => {}
+        }
+        let base = usize::from(receiver.is_some());
+        for (index, param) in params.iter().enumerate() {
+            match param.ownership {
+                Param::ConsumedHandle => call.consumed.push(base + index),
+                Param::BorrowedHandleMut => call.exclusive.push(base + index),
+                _ => {}
+            }
+        }
+        call
     }
 }

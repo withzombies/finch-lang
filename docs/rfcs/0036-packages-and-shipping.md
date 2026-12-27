@@ -120,7 +120,7 @@ The commits already fix what is built. The hash is there because git names commi
 
 **Rust parts.** The path in `[rust.rtc]` is inside the fetched copy, and Cargo builds it in the project's own `.finch-cache`. Three things have to change:
 
-- **A lock.** Each wrapper is a Cargo project of its own without a lasting lock, and [`sema_bridge.rs:330`](../../crates/finch-bindgen/src/sema_bridge.rs) goes online if offline fails. Finch's comparison found two versions of one crate that way. The wrappers become one Cargo workspace, its lock is kept in the project as `finch-rust.lock`, `finch fetch` fills Cargo's cache, and `finch build` runs Cargo with `--locked`.
+- **A lock.** Each wrapper is a Cargo project of its own without a lasting lock, and [the wrapper build](../../crates/finch-bindgen/src/rust_lock.rs) goes online if offline fails. Finch's comparison found two versions of one crate that way. The wrappers become one Cargo workspace, its lock is kept in the project as `finch-rust.lock`, `finch fetch` fills Cargo's cache, and `finch build` runs Cargo with `--locked`.
 - **Names private to a package.** Two packages that both have `[rust.native]` do not link today: ``conflicting `[rust.native]` imports in one program. Use distinct aliases``. Nobody can do that in two fetched libraries. The name of a wrapper must contain that of its package.
 - **Permission**, as shown above. It also holds for `finch check` and the editor. It is for one package, and also needed if another library brought it in.
 

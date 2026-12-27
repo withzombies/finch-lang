@@ -7,12 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::GeneratedPackageBinding;
 use crate::error::BindgenError;
 use crate::shim_gen::{GeneratedShimCrate, write_if_changed};
 use finch_abi::SupportedTarget;
@@ -341,6 +342,118 @@ fn render(entries: &BTreeMap<LockedCrate, BTreeSet<String>>) -> String {
         }
     }
     text
+}
+
+/// Builds the generated wrapper with Cargo's dependency tracking. A Finch
+/// signature does not describe every Rust input, such as a sibling path
+/// dependency, an included data file, or the output of a build script.
+pub fn build_generated_wrapper_staticlib(
+    binding: &GeneratedPackageBinding,
+    target: SupportedTarget,
+    cache_dir: &Path,
+    release: bool,
+) -> Result<PathBuf, BindgenError> {
+    let rust_cache_root = cache_dir.join("rust");
+    let shim_dir = rust_cache_root.join(&binding.shim_crate.shim_crate_name);
+    let target_dir = rust_cache_root.join("target");
+
+    let profile_dir = if release { "release" } else { "debug" };
+    let is_host_target = SupportedTarget::host().is_ok_and(|host| host == target);
+    let archive_name = format!("lib{}.a", binding.shim_crate.shim_crate_name);
+    let archive_path = if is_host_target {
+        target_dir.join(profile_dir).join(&archive_name)
+    } else {
+        target_dir
+            .join(target.canonical_triple())
+            .join(profile_dir)
+            .join(&archive_name)
+    };
+
+    // Preserve file timestamps so Cargo can reuse an unchanged build.
+    binding.shim_crate.write_to_dir(&shim_dir)?;
+
+    let cargo_manifest = shim_dir.join("Cargo.toml");
+    let alias = &binding.summary.package_name;
+    let run = |mode: &[&str]| {
+        let mut cargo = Command::new("cargo");
+        cargo
+            .arg("build")
+            .arg("--manifest-path")
+            .arg(&cargo_manifest);
+        cargo.arg("--target-dir").arg(&target_dir).args(mode);
+        if release {
+            cargo.arg("--release");
+        }
+        if !is_host_target {
+            cargo.arg("--target").arg(target.canonical_triple());
+        }
+        cargo
+            .output()
+            .map_err(|err| BindgenError::WrapperBuildFailed {
+                package: alias.clone(),
+                manifest_path: cargo_manifest.clone(),
+                status_code: None,
+                stdout: String::new(),
+                stderr: format!("failed to spawn `cargo`: {err}"),
+            })
+    };
+    let says = |output: &Output, words: &[&str]| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        !output.status.success() && words.iter().any(|word| stderr.contains(word))
+    };
+
+    let policy = &binding.cargo;
+    let output = if policy.is_enforced() {
+        let mode: &[&str] = if policy.is_offline() {
+            &["--locked", "--offline"]
+        } else {
+            &["--locked"]
+        };
+        // The wrapper's own lock from the last build usually still fits.
+        let mut output = None;
+        if policy.check(&shim_dir, alias).is_ok() {
+            output = Some(run(mode)?).filter(|output| !says(output, &["--locked"]));
+        }
+        match output {
+            Some(output) => output,
+            None => {
+                policy.prepare(&shim_dir, alias, target)?;
+                run(mode)?
+            }
+        }
+    } else if policy.is_offline() {
+        run(&["--offline"])?
+    } else if binding.prefer_offline {
+        // Go online only for a crate that is not cached. A build that fails
+        // to compile would fail again, so this is narrower than the retry
+        // of `cargo metadata` in `registry::resolve`.
+        match run(&["--offline"])? {
+            output if says(&output, &["offline", "no matching package named"]) => run(&[])?,
+            output => output,
+        }
+    } else {
+        run(&[])?
+    };
+
+    if !output.status.success() {
+        return Err(BindgenError::WrapperBuildFailed {
+            package: binding.summary.package_name.clone(),
+            manifest_path: cargo_manifest,
+            status_code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+
+    if !archive_path.is_file() {
+        return Err(BindgenError::Io {
+            path: archive_path,
+            message: "cargo build succeeded but expected staticlib archive was not produced"
+                .to_string(),
+        });
+    }
+
+    Ok(archive_path)
 }
 
 #[cfg(test)]

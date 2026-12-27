@@ -96,6 +96,10 @@ pub struct ExportedFunctionSummary {
     pub return_type: FinchType,
     /// Native stack, joined pool, or green task polling a future.
     pub execution_mode: ExecutionMode,
+    /// The slots of the wrapper's C signature, taken from the parameter list
+    /// that the wrapper is written from. The package's free shim is added
+    /// when the module is handed to the compiler.
+    pub call: finch_sema::module_loader::RustFunctionAbi,
 }
 
 /// Hint for a public Rust item that was NOT included in `[rust.<pkg>].exports`,
@@ -238,6 +242,11 @@ impl BindingPackageSummary {
                 });
             }
 
+            let call = crate::shim_gen::Wrapper::of(pkg, &func.rust)?.signature(
+                execution_mode,
+                receiver_ownership,
+                &params,
+            );
             functions.push(ExportedFunctionSummary {
                 finch_name: func.finch_name.clone(),
                 owner_type: func.owner_finch_type.clone(),
@@ -248,6 +257,7 @@ impl BindingPackageSummary {
                 params,
                 return_type,
                 execution_mode,
+                call,
             });
         }
 

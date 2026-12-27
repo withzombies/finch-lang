@@ -1,10 +1,10 @@
 //! Bridge between `finch-bindgen` (`BindingPackageSummary`, `shim_gen`) and
-//! `finch-sema` (`ExternalModuleSummary`), plus cached `cargo build` wrapper
-//! staticlib compilation (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, historical design archive: `book/plan.md`).
+//! `finch-sema` (`ExternalModuleSummary`)
+//! (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, historical design archive: `book/plan.md`).
+//! `rust_lock` builds the wrapper with Cargo.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
 
 use finch_abi::SupportedTarget;
 use finch_sema::{
@@ -165,7 +165,7 @@ fn rust_abi(summary: &BindingPackageSummary) -> finch_sema::module_loader::RustM
             .insert(ty.finch_name.clone(), ty.type_desc_symbol.clone());
     }
     for function in &summary.functions {
-        let mut call = crate::call_abi::signature(function);
+        let mut call = function.call.clone();
         call.free_buffer = summary.free_buf_symbol.clone();
         abi.functions.insert(function.c_symbol.clone(), call);
     }
@@ -224,116 +224,6 @@ pub fn generate_rust_external_module(
     Ok((binding, external))
 }
 
-/// Builds the generated wrapper with Cargo's dependency tracking. A Finch
-/// signature does not describe every Rust input, such as a sibling path
-/// dependency, an included data file, or the output of a build script.
-pub fn build_generated_wrapper_staticlib(
-    binding: &GeneratedPackageBinding,
-    target: SupportedTarget,
-    cache_dir: &Path,
-    release: bool,
-) -> Result<PathBuf, BindgenError> {
-    let rust_cache_root = cache_dir.join("rust");
-    let shim_dir = rust_cache_root.join(&binding.shim_crate.shim_crate_name);
-    let target_dir = rust_cache_root.join("target");
-
-    let profile_dir = if release { "release" } else { "debug" };
-    let is_host_target = SupportedTarget::host().is_ok_and(|host| host == target);
-    let archive_name = format!("lib{}.a", binding.shim_crate.shim_crate_name);
-    let archive_path = if is_host_target {
-        target_dir.join(profile_dir).join(&archive_name)
-    } else {
-        target_dir
-            .join(target.canonical_triple())
-            .join(profile_dir)
-            .join(&archive_name)
-    };
-
-    // Preserve file timestamps so Cargo can reuse an unchanged build.
-    binding.shim_crate.write_to_dir(&shim_dir)?;
-
-    let cargo_manifest = shim_dir.join("Cargo.toml");
-    let alias = &binding.summary.package_name;
-    let run = |mode: &[&str]| {
-        let mut cargo = Command::new("cargo");
-        cargo
-            .arg("build")
-            .arg("--manifest-path")
-            .arg(&cargo_manifest);
-        cargo.arg("--target-dir").arg(&target_dir).args(mode);
-        if release {
-            cargo.arg("--release");
-        }
-        if !is_host_target {
-            cargo.arg("--target").arg(target.canonical_triple());
-        }
-        cargo
-            .output()
-            .map_err(|err| BindgenError::WrapperBuildFailed {
-                package: alias.clone(),
-                manifest_path: cargo_manifest.clone(),
-                status_code: None,
-                stdout: String::new(),
-                stderr: format!("failed to spawn `cargo`: {err}"),
-            })
-    };
-    let says = |output: &Output, words: &[&str]| {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        !output.status.success() && words.iter().any(|word| stderr.contains(word))
-    };
-
-    let policy = &binding.cargo;
-    let output = if policy.is_enforced() {
-        let mode: &[&str] = if policy.is_offline() {
-            &["--locked", "--offline"]
-        } else {
-            &["--locked"]
-        };
-        // The wrapper's own lock from the last build usually still fits.
-        let mut output = None;
-        if policy.check(&shim_dir, alias).is_ok() {
-            output = Some(run(mode)?).filter(|output| !says(output, &["--locked"]));
-        }
-        match output {
-            Some(output) => output,
-            None => {
-                policy.prepare(&shim_dir, alias, target)?;
-                run(mode)?
-            }
-        }
-    } else if policy.is_offline() {
-        run(&["--offline"])?
-    } else if binding.prefer_offline {
-        // Go online only for a crate that is not cached.
-        match run(&["--offline"])? {
-            output if says(&output, &["offline", "no matching package named"]) => run(&[])?,
-            output => output,
-        }
-    } else {
-        run(&[])?
-    };
-
-    if !output.status.success() {
-        return Err(BindgenError::WrapperBuildFailed {
-            package: binding.summary.package_name.clone(),
-            manifest_path: cargo_manifest,
-            status_code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        });
-    }
-
-    if !archive_path.is_file() {
-        return Err(BindgenError::Io {
-            path: archive_path,
-            message: "cargo build succeeded but expected staticlib archive was not produced"
-                .to_string(),
-        });
-    }
-
-    Ok(archive_path)
-}
-
 /// Allocates a deterministic high-range synthetic [`DefId`] for an opaque Rust
 /// type so it never collides with `WellKnown` or low user `DefId`s.
 fn synthetic_opaque_def_id(type_id: u64) -> DefId {
@@ -353,8 +243,10 @@ fn fnv1a64_str(s: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_generated_wrapper_staticlib;
     use finch_sema::{ModuleInput, PackageInput, SemaConfig, check_package};
     use std::fs;
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     use crate::manifest::ExportPolicy;

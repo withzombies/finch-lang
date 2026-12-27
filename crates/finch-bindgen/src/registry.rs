@@ -104,7 +104,9 @@ path = "lib.rs"
 
     options.cargo.seed(dir.path())?;
     // An editor or repeated check of a cached import needs no network.
-    // The fallback still respects Cargo's offline configuration.
+    // The fallback still respects Cargo's offline configuration. The query
+    // is cheap, so any failure is asked again online. The wrapper build in
+    // `rust_lock` retries only when Cargo names a crate that is not cached.
     let ask = |offline: bool| {
         metadata(&manifest, target, offline)
             .map_err(|e| error(format!("cannot run cargo metadata: {e}")))
