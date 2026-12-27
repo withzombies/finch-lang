@@ -345,11 +345,17 @@ fn a_negative_duration_names_the_line_of_the_program() {
 const DEQUE: &str = r#"import collections
 import process
 
+func item<L: collections.Indexed>(_ line: L) -> L.Item { line[2] }
+
 func main() {
     let args = process.args()
     let line = collections.Deque<Int>.from(items: [5, 6, 7]).removingFirst()
     let wrong = if args.contains("negative") { -1 } else { line.count }
     print(line.item(at: 0))
+    if args.contains("brackets") { print(line[wrong]) }
+    if args.contains("change") { var other = line; other[wrong] = 1; print(other.count) }
+    if args.contains("remove") { print(line.removing(at: wrong).count) }
+    if args.contains("generic") { print(item(line)) }
     print(line.item(at: wrong))
 }
 "#;
@@ -358,12 +364,24 @@ func main() {
 fn a_wrong_index_of_a_deque_is_named_like_one_of_an_array() {
     for release in [false, true] {
         let (_directory, binary) = common::build_finch_profile("deque_index", DEQUE, release);
-        for (flag, index) in [("negative", usize::MAX), ("end", 2)] {
+        for (flag, index, place) in [
+            ("negative", usize::MAX, "15:11"),
+            ("end", 2, "15:11"),
+            ("brackets", 2, "11:42"),
+            ("change", 2, "12:52"),
+            ("remove", 2, "13:40"),
+            ("generic", 2, "4:58"),
+        ] {
             let mut command = Command::new(&binary);
             let out = common::run_bounded(command.arg(flag), Duration::from_secs(60));
             let error = String::from_utf8_lossy(&out.stderr);
             let cause = format!("array index {index} out of bounds for length 2");
-            assert!(error.contains(&cause), "{flag} release={release}: {error}");
+            assert!(
+                error.contains(&cause)
+                    && error.contains(&format!(".finch:{place}\n"))
+                    && !error.contains("stdlib/"),
+                "{flag} release={release}: {error}"
+            );
             assert!(!out.status.success(), "{flag}");
             assert_eq!(String::from_utf8_lossy(&out.stdout), "6\n", "{flag}");
         }

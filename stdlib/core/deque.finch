@@ -81,7 +81,7 @@ impl<T> Deque<T> {
     /// Removes the item at `index`. The items between it and the nearer end move by one
     /// place. Traps outside the deque.
     pub func removing(at index: Int) -> Deque<T> {
-        precondition(index >= 0 && index < self.size)
+        _ = self.place(of: index)
         if index < self.size / 2 { return self.moving(from: index, to: 0).removingFirst() }
         return self.moving(from: index, to: self.size - 1).removingLast()
     }

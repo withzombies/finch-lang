@@ -33,16 +33,12 @@ pub(crate) fn format_size() -> ! {
     std::process::abort();
 }
 
-/// Print the mistake before looking for its line. If the lookup fails, the
-/// message is still complete.
+/// Name the line that called the runtime. If a library file of
+/// [`finch_abi::traps::NAMES_PROGRAM`] did, name the program's line instead.
 #[cold]
 #[inline(never)]
 pub(crate) fn at_caller(message: std::fmt::Arguments<'_>) -> ! {
-    use std::io::Write;
-    let mut error = std::io::stderr().lock();
-    let _ = write!(error, "finch runtime trap: {message}");
-    let line = crate::sched::traps::caller().map(|caller| caller.line());
-    finish(error, message, line)
+    in_program(message, crate::sched::traps::caller())
 }
 
 /// Add the line to a message that is printed already, and stop.
@@ -124,6 +120,8 @@ pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
 }
 
 /// The mistake shows inside the library, so name the line of the program.
+/// Print the mistake before going up the stack. If that fails, the message is
+/// still complete.
 fn in_program(
     message: impl std::fmt::Display,
     caller: Option<crate::sched::traps::Caller<'static>>,

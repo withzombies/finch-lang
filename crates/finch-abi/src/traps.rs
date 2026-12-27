@@ -62,8 +62,10 @@ pub const LIBRARY_CALL: u32 = 12;
 /// Where the standard library lives in the names of its source files.
 pub const LIBRARY_DIR: &str = "stdlib/";
 /// Library files whose callers list their return addresses: the turns of a
-/// key, `Combinable`, the factories of `Duration` and the end of a test.
-pub const NAMES_PROGRAM: [&str; 4] = [
+/// key, `Combinable`, the factories of `Duration`, the end of a test and an
+/// index of a collection written in Finch.
+pub const NAMES_PROGRAM: [&str; 5] = [
+    "stdlib/core/deque.finch",
     "stdlib/sync/",
     "stdlib/tasks/tasks.finch",
     "stdlib/time/duration.finch",
