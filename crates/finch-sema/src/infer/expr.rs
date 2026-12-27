@@ -141,6 +141,13 @@ impl FnChecker<'_> {
         let span = expr.span;
         let literal = self.literal_hint(expr, expected);
         let expected = literal.as_ref().or(expected);
+        // A guard with `if let` would read better, but the Miri that CI pins
+        // does not compile one.
+        if matches!(expr.kind, ExprKind::ArrayLit(_) | ExprKind::DictLit(_))
+            && let Some(value) = self.library_literal(expr, expected)
+        {
+            return value;
+        }
         match &expr.kind {
             ExprKind::Grouped(inner) => self.check_expr(inner, expected),
             ExprKind::IntLit { value, .. } => {
@@ -419,11 +426,6 @@ impl FnChecker<'_> {
                     ty: Ty::Tuple(field_tys),
                     span,
                 }
-            }
-            ExprKind::ArrayLit(_) | ExprKind::DictLit(_)
-                if let Some(value) = self.library_literal(expr, expected) =>
-            {
-                value
             }
             ExprKind::ArrayLit(elems) => {
                 let exp_elem = match expected {
