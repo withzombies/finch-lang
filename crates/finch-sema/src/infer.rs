@@ -7,8 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, Suggestion, TextEdit, codes};
 use finch_syntax::ast::{
     self, AssignOp, AssignTarget, BinaryOp, Block, CallArg, Expr, ExprKind, IfCondition,
-    OptionalMember, PatLiteral, Pattern, SelectorLabel, Stmt, StmtKind, StringPart, TypeExpr,
-    UnaryOp,
+    OptionalMember, PatLiteral, Pattern, SelectorLabel, Stmt, StmtKind, TypeExpr,
 };
 
 use crate::assoc::WhereEnv;
@@ -17,13 +16,13 @@ use crate::collect::{
     TypeScope, VALUE_PARAM, resolve_type_expr,
 };
 use crate::definite_init::check_function_definite_init;
-use crate::exhaustiveness::{check_irrefutable_pattern, check_match_exhaustiveness};
+use crate::exhaustiveness::check_irrefutable_pattern;
 use crate::hints::{self, WithHint};
 use crate::hir::{
     CallNames, CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClosureCapture,
     HirCondition, HirEnumCase, HirExpr, HirExprKind, HirFunction, HirGenericParam, HirLocal,
-    HirMatchArm, HirParam, HirPatLiteral, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
-    HirStringPart, HirWherePredicate, NumericConversion, bind_generics,
+    HirParam, HirPatLiteral, HirPattern, HirPatternKind, HirStmt, HirStmtKind, HirWherePredicate,
+    NumericConversion, bind_generics,
 };
 use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,
@@ -41,8 +40,7 @@ use crate::ty::{BuiltinOwner, IntKind, TupleFieldTy, Ty};
 use crate::type_bounds::Unmet;
 use crate::visit::mutable::{visit_block, visit_expr};
 use crate::visit::statement_diverges;
-use calls::is_absent_literal;
-use methods::{array_operand_error, presence_test, supports_operator};
+use methods::{array_operand_error, supports_operator};
 use results::CallContext;
 
 mod assignment;
@@ -55,8 +53,10 @@ mod constructors;
 mod expr;
 mod function_values;
 mod making;
+mod members;
 mod methods;
 mod modules;
+mod operators;
 mod or_patterns;
 mod patterns;
 pub(crate) mod properties;
