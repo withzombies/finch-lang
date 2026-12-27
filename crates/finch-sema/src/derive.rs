@@ -56,8 +56,8 @@ pub fn expand_synthesized_traits(
             where_predicates: s.where_predicates.clone(),
         };
         // Enforce `Decode` record eligibility (`guide/src/stdlib/codecs.md#synthesis--decoding-rules`).
-        let eligible = |ctx: &mut SemaContext, wk, span, bag: &mut DiagnosticBag| {
-            wk != WellKnown::Decode || check_decode_eligibility(ctx, &s, span, bag)
+        let eligible = |_: &mut SemaContext, wk, span, bag: &mut DiagnosticBag| {
+            wk != WellKnown::Decode || check_decode_eligibility(&s, span, bag)
         };
         let paths = &s.synthesized_trait_paths;
         synthesize(ctx, &owner, paths, eligible, bag, &mut pending);
@@ -211,7 +211,6 @@ fn requested_trait(
 /// - Every stored field must be visible at the struct's visibility level
 ///   (for `pub struct`, every stored field must be `pub` even if it has a default!).
 fn check_decode_eligibility(
-    ctx: &SemaContext,
     s: &crate::collect::StructInfo,
     trait_span: Span,
     bag: &mut DiagnosticBag,
@@ -254,7 +253,6 @@ fn check_decode_eligibility(
                 )
                 .with_help("use a separate input record or write a handwritten `impl Decode`"),
             );
-            let _ = ctx;
             return false;
         }
     }

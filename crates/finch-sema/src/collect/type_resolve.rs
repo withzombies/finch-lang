@@ -512,7 +512,7 @@ pub(super) fn resolve_type_path(
     if segments.len() == 1
         && let Some(tdef) = in_trait
         && let Some(tinfo) = ctx.traits.get(&tdef)
-        && tinfo.assoc_types.iter().any(|a| a.name == first_name)
+        && tinfo.assoc_type(first_name).is_some()
     {
         return Ty::AssocProj {
             base: Box::new(self_ty.cloned().unwrap_or(Ty::SelfTy)),
@@ -657,7 +657,7 @@ pub(super) fn find_assoc_trait_for_base(
             ..
         } => {
             if let Some(tinfo) = ctx.traits.get(trait_def)
-                && let Some(ainfo) = tinfo.assoc_types.iter().find(|a| a.name == *prev_assoc)
+                && let Some(ainfo) = tinfo.assoc_type(prev_assoc)
             {
                 for &b in &ainfo.bounds {
                     collect_traits_with_assoc(ctx, b, assoc_name, &mut candidate_traits);
@@ -691,7 +691,7 @@ pub(super) fn find_assoc_trait_for_base(
             if candidate_traits.is_empty() {
                 // An alias is resolved before any implementation is known.
                 for tinfo in ctx.traits.values() {
-                    if tinfo.assoc_types.iter().any(|a| a.name == assoc_name) {
+                    if tinfo.assoc_type(assoc_name).is_some() {
                         candidate_traits.push(tinfo.def_id);
                     }
                 }
@@ -756,7 +756,7 @@ pub(super) fn collect_traits_with_assoc(
             || ctx
                 .traits
                 .get(&id)
-                .is_some_and(|info| info.assoc_types.iter().any(|a| a.name == assoc_name))
+                .is_some_and(|info| info.assoc_type(assoc_name).is_some())
         {
             out.push(id);
         }

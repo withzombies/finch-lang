@@ -295,9 +295,7 @@ pub(crate) fn argument_mismatch(
                 }
                 let first = other.params.first()?;
                 let label = first.ext_label.as_deref()?;
-                let rest_defaulted = other.params[1..]
-                    .iter()
-                    .all(|p| p.default_expr.is_some() || p.default_const.is_some());
+                let rest_defaulted = other.params[1..].iter().all(|p| p.has_default());
                 if !rest_defaulted || first.is_variadic {
                     return None;
                 }

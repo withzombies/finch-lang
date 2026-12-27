@@ -154,7 +154,7 @@ pub fn memberwise_params<'a>(
         .filter(|f| is_visible_from(f.vis, owner, from_module))
         .map(|f| {
             let optional = match op {
-                MemberwiseOp::Init => f.default_expr.is_some() || f.default_const.is_some(),
+                MemberwiseOp::Init => f.has_default(),
                 MemberwiseOp::Copy => true,
             };
             let default = if optional { " = ..." } else { "" };

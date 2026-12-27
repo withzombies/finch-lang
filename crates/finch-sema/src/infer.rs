@@ -13,8 +13,8 @@ use finch_syntax::ast::{
 
 use crate::assoc::WhereEnv;
 use crate::collect::{
-    ComputedPropInfo, ELEMENT_PARAM, FieldInfo, FuncSig, FunctionBodies, Reported, SemaContext,
-    TypeLookup, TypeParams, TypeScope, VALUE_PARAM, generic_args, resolve_type_expr,
+    ELEMENT_PARAM, FieldInfo, FuncSig, FunctionBodies, Reported, SemaContext, TypeLookup,
+    TypeParams, TypeScope, VALUE_PARAM, generic_args, resolve_type_expr,
 };
 use crate::definite_init::check_function_definite_init;
 use crate::exhaustiveness::{check_irrefutable_pattern, check_match_exhaustiveness};
@@ -562,13 +562,13 @@ fn check_class_fields(
 
 fn hir_field(f: FieldInfo, default_expr: Option<HirExpr>) -> HirField {
     HirField {
+        has_default: f.has_default(),
         index: f.index,
         name: f.name,
         vis: f.vis,
         is_var: f.is_var,
         is_weak: f.is_weak,
         ty: f.ty,
-        has_default: f.default_expr.is_some() || f.default_const.is_some(),
         default_const: f.default_const,
         default_expr,
         span: f.span,
@@ -639,7 +639,7 @@ fn check_callable(
             is_sending: p.is_sending,
             move_origin: None,
             is_variadic: p.is_variadic,
-            has_default: p.default_expr.is_some() || p.default_const.is_some(),
+            has_default: p.has_default(),
             default_const: p.default_const.clone(),
             span: p.span,
         });

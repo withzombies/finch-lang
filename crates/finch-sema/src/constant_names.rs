@@ -90,9 +90,7 @@ fn check_functions(
 }
 
 fn needs_no_argument(sig: &FuncSig) -> bool {
-    sig.params
-        .iter()
-        .all(|p| p.default_expr.is_some() || p.default_const.is_some() || p.is_variadic)
+    sig.params.iter().all(|p| p.has_default() || p.is_variadic)
 }
 
 fn case_span(ctx: &SemaContext, owner: DefId, name: &str) -> Option<Span> {

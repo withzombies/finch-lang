@@ -5,8 +5,10 @@ use super::{Item, Kind, Module};
 use finch_sema::{
     ConstValue, DefId, IntKind, Ty, TypeParamId, WellKnown,
     collect::{DefInfo, FuncSig, SemaContext},
-    hir::{HirGenericParam, HirWherePredicate},
-    presentation::{builtin_properties_for_ty, format_func_sig, parse_native_docs},
+    presentation::{
+        builtin_properties_for_ty, format_func_sig, format_generics, format_where,
+        parse_native_docs,
+    },
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -31,38 +33,27 @@ pub(super) fn bounds(ctx: &SemaContext, ids: &[DefId]) -> String {
     format!(": {}", names.join(" & "))
 }
 
-fn params(ctx: &SemaContext, generics: &[HirGenericParam]) -> String {
-    if generics.is_empty() {
-        return String::new();
-    }
-    let names = generics
-        .iter()
-        .map(|p| format!("{}{}", p.name, bounds(ctx, &p.bounds)))
-        .collect::<Vec<_>>();
-    format!("<{}>", names.join(", "))
-}
-
 pub(super) fn type_signature(ctx: &SemaContext, def: &DefInfo) -> String {
     let name = &def.name;
     let id = &def.id;
     if let Some(t) = ctx.traits.get(id) {
         format!(
             "pub trait {name}{}{}",
-            params(ctx, &t.generics),
+            format_generics(ctx, &t.generics),
             bounds(ctx, &t.supertraits)
         )
     } else if let Some(e) = ctx.enums.get(id) {
-        format!("pub enum {name}{}", params(ctx, &e.generics))
+        format!("pub enum {name}{}", format_generics(ctx, &e.generics))
     } else if let Some(alias) = ctx.type_aliases.get(id) {
         format!(
             "pub typealias {name}{} = {}",
-            params(ctx, &alias.generics),
+            format_generics(ctx, &alias.generics),
             ctx.display_ty(&alias.target)
         )
     } else if *id == WellKnown::Atomic.def_id() {
         "Atomic<Int>".to_owned()
     } else if let Some(h) = ctx.opaques.get(id) {
-        format!("{name}{}", params(ctx, &h.generics))
+        format!("{name}{}", format_generics(ctx, &h.generics))
     } else {
         name.clone()
     }
@@ -78,21 +69,7 @@ pub(super) fn signature(ctx: &SemaContext, sig: &FuncSig) -> String {
         };
         signature = signature.replacen(" = ...", &format!(" = {value}"), 1);
     }
-    if !sig.where_predicates.is_empty() {
-        let clauses = sig
-            .where_predicates
-            .iter()
-            .map(|c| match c {
-                HirWherePredicate::Equal { lhs, rhs } => {
-                    format!("{} == {}", ctx.display_ty(lhs), ctx.display_ty(rhs))
-                }
-                HirWherePredicate::Bound { ty, trait_def } => {
-                    format!("{}: {}", ctx.display_ty(ty), ctx.def_name(*trait_def))
-                }
-            })
-            .collect::<Vec<_>>();
-        signature.push_str(&format!(" where {}", clauses.join(", ")));
-    }
+    signature.push_str(&format_where(ctx, &sig.where_predicates));
     signature
 }
 

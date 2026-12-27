@@ -20,9 +20,7 @@ pub(super) fn required_arguments(
         let inits = inits.filter(|sig| is_visible(sig.module_id, sig.vis));
         let needed = inits.map(|sig| {
             let params = sig.params.iter();
-            let params = params.filter(|p| {
-                p.default_expr.is_none() && p.default_const.is_none() && !p.is_variadic
-            });
+            let params = params.filter(|p| !p.has_default() && !p.is_variadic);
             params.map(|p| p.ext_label.as_deref()).collect::<Vec<_>>()
         });
         return needed.min_by_key(Vec::len);
@@ -35,7 +33,7 @@ pub(super) fn required_arguments(
     };
     is_visible(home, vis).then(|| {
         let fields = ctx.stored_fields(def).iter();
-        let needed = fields.filter(|f| f.default_expr.is_none() && f.default_const.is_none());
+        let needed = fields.filter(|f| !f.has_default());
         needed.map(|f| Some(f.name.as_str())).collect()
     })
 }

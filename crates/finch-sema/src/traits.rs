@@ -636,13 +636,7 @@ pub fn match_applicable_conformance(
     }
     for predicate in &conf.where_predicates {
         let apply = |ty: &Ty| ty.substitute(&subst, Some(receiver));
-        let valid = match predicate {
-            crate::hir::HirWherePredicate::Equal { lhs, rhs } => equal(&apply(lhs), &apply(rhs)),
-            crate::hir::HirWherePredicate::Bound { ty, trait_def } => {
-                satisfies(&apply(ty), *trait_def)
-            }
-        };
-        if !valid {
+        if !predicate.holds(apply, &satisfies, &equal) {
             return None;
         }
     }

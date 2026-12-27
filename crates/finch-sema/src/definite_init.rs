@@ -10,7 +10,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use crate::collect::{FieldInfo, SemaContext};
 use crate::first_stores::FirstStores;
 use crate::hir::{
-    FuncKind, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction,
+    FuncKind, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction, HirLocal,
     HirPattern, HirStmt, HirStmtKind,
 };
 use crate::ids::LocalId;
@@ -96,9 +96,6 @@ impl FlowState {
 struct InitChecker<'a> {
     ctx: &'a SemaContext,
     func: &'a HirFunction,
-    local_is_var: HashMap<LocalId, bool>,
-    local_is_param: HashMap<LocalId, bool>,
-    local_names: HashMap<LocalId, String>,
     self_local: Option<LocalId>,
     init_fields: Vec<FieldInfo>,
     is_init: bool,
@@ -131,16 +128,10 @@ pub(crate) fn check_function_definite_init(
         _ => Vec::new(),
     };
 
-    let mut local_is_var = HashMap::new();
-    let mut local_is_param = HashMap::new();
-    let mut local_names = HashMap::new();
     let mut self_local = None;
     let mut initial_locals = HashMap::new();
 
     for loc in &func.locals {
-        local_is_var.insert(loc.id, loc.is_var);
-        local_is_param.insert(loc.id, loc.is_param);
-        local_names.insert(loc.id, loc.name.clone());
         if loc.is_self {
             self_local = Some(loc.id);
         }
@@ -154,7 +145,7 @@ pub(crate) fn check_function_definite_init(
     let self_fields: Vec<InitState> = init_fields
         .iter()
         .map(|f| {
-            if f.default_expr.is_some() {
+            if f.has_default() {
                 InitState::Init
             } else {
                 InitState::Uninit
@@ -175,9 +166,6 @@ pub(crate) fn check_function_definite_init(
     let mut checker = InitChecker {
         ctx,
         func,
-        local_is_var,
-        local_is_param,
-        local_names,
         self_local,
         init_fields,
         is_init,
@@ -296,10 +284,11 @@ impl<'a> InitChecker<'a> {
                 }
                 self.check_expr(value, state);
                 if !diverges {
-                    self.check_assign_target_write(target, stmt.span, state);
+                    // The read of a compound assignment has walked the operands.
+                    self.check_assign_target_write(target, stmt.span, state, is_compound);
                     if self.is_init
                         && state.completed.is_empty()
-                        && self.first_uninit_self_field(state).is_none()
+                        && self.missing_self_fields(state).next().is_none()
                     {
                         state.completed.insert(stmt.span);
                     }
@@ -480,17 +469,7 @@ impl<'a> InitChecker<'a> {
                 ..
             } => {
                 if self.is_init && self.is_self_expr(receiver) {
-                    if let Some(st) = state.self_fields.get(*field_index)
-                        && !st.is_definitely_init()
-                    {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "field `self.{field_name}` used before being initialized"
-                            ))
-                            .with_code("E0323")
-                            .with_primary_label(span, "read before initialization"),
-                        );
-                    }
+                    self.read_self_field(*field_index, field_name, span, state);
                 } else {
                     self.check_expr(receiver, state);
                 }
@@ -510,21 +489,20 @@ impl<'a> InitChecker<'a> {
         }
     }
 
+    /// Stores to the target. `operands_checked` says that a read of the same
+    /// target has already visited its receiver and index expressions.
     fn check_assign_target_write(
         &mut self,
         target: &HirAssignTarget,
         span: Span,
         state: &mut FlowState,
+        operands_checked: bool,
     ) {
         match target {
             HirAssignTarget::Local(loc) => {
-                let is_var = self.local_is_var.get(loc).copied().unwrap_or(false);
-                let is_param = self.local_is_param.get(loc).copied().unwrap_or(false);
-                let name = self
-                    .local_names
-                    .get(loc)
-                    .cloned()
-                    .unwrap_or_else(|| format!("{loc}"));
+                let is_var = self.local(*loc).is_some_and(|l| l.is_var);
+                let is_param = self.local(*loc).is_some_and(|l| l.is_param);
+                let name = self.local_name(*loc);
                 let prev = state.locals.get(loc).copied().unwrap_or(InitState::Uninit);
                 if is_param {
                     self.bag.emit(
@@ -563,7 +541,7 @@ impl<'a> InitChecker<'a> {
                             .copied()
                             .unwrap_or(InitState::Uninit);
                         if !finfo.is_var && prev.may_be_init() {
-                            let note = if finfo.default_expr.is_some() {
+                            let note = if finfo.has_default() {
                                 format!(
                                     "`let {field_name}` was already initialized by its declaration default"
                                 )
@@ -584,19 +562,21 @@ impl<'a> InitChecker<'a> {
                             *slot = InitState::Init;
                         }
                     }
-                } else {
+                } else if !operands_checked {
                     self.check_expr(receiver, state);
                 }
             }
             HirAssignTarget::Index {
                 receiver, index, ..
             } => {
-                self.check_expr(receiver, state);
-                self.check_expr(index, state);
+                if !operands_checked {
+                    self.check_expr(receiver, state);
+                    self.check_expr(index, state);
+                }
             }
             HirAssignTarget::Tuple(elems) => {
                 for e in elems {
-                    self.check_assign_target_write(e, span, state);
+                    self.check_assign_target_write(e, span, state, operands_checked);
                 }
             }
             HirAssignTarget::Wildcard => {}
@@ -628,7 +608,7 @@ impl<'a> InitChecker<'a> {
             HirExprKind::Local(loc) | HirExprKind::Move { local: loc, .. } => {
                 if self.is_init && Some(*loc) == self.self_local {
                     // Bare `self` used outside direct `self.field` access -> check ALL fields initialized!
-                    if let Some(missing) = self.first_uninit_self_field(state) {
+                    if let Some(missing) = self.use_whole_self(expr.span, state) {
                         self.bag.emit(
                             Diagnostic::error(format!(
                                 "cannot use `self` before all stored fields are initialized (missing `{missing}`)"
@@ -639,9 +619,6 @@ impl<'a> InitChecker<'a> {
                                 format!("partially initialized `self` escapes here (`{missing}` not yet initialized)"),
                             ),
                         );
-                    } else {
-                        self.self_builds.record_use(&state.completed, expr.span);
-                        self.check_actor_init_escape(expr.span);
                     }
                 } else {
                     self.check_local_read(*loc, expr.span, state);
@@ -654,17 +631,7 @@ impl<'a> InitChecker<'a> {
                 ..
             } => {
                 if self.is_init && self.is_self_expr(receiver) {
-                    if let Some(st) = state.self_fields.get(*field_index)
-                        && !st.is_definitely_init()
-                    {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "stored field `self.{field_name}` read before initialization"
-                            ))
-                            .with_code("E0323")
-                            .with_primary_label(expr.span, "field may not be initialized here"),
-                        );
-                    }
+                    self.read_self_field(*field_index, field_name, expr.span, state);
                 } else {
                     self.check_expr(receiver, state);
                 }
@@ -736,7 +703,6 @@ impl<'a> InitChecker<'a> {
             }
             HirExprKind::Closure {
                 captures,
-                locals,
                 ret_ty,
                 body,
                 ..
@@ -744,7 +710,7 @@ impl<'a> InitChecker<'a> {
                 // Capturing `self` inside `init` before all fields are initialized is forbidden!
                 for cap in captures {
                     if self.is_init && Some(cap.local) == self.self_local {
-                        if let Some(missing) = self.first_uninit_self_field(state) {
+                        if let Some(missing) = self.use_whole_self(cap.span, state) {
                             self.bag.emit(
                                 Diagnostic::error(format!(
                                     "cannot capture partially initialized `self` in closure (missing `{missing}`)"
@@ -752,20 +718,14 @@ impl<'a> InitChecker<'a> {
                                 .with_code("E0326")
                                 .with_primary_label(expr.span, "closure captures `self` before all fields are initialized"),
                             );
-                        } else {
-                            self.self_builds.record_use(&state.completed, cap.span);
-                            self.check_actor_init_escape(cap.span);
                         }
                     } else {
                         self.check_local_read(cap.local, cap.span, state);
                     }
                 }
-                let mut inner_state = state.clone();
-                for loc in locals {
-                    if loc.is_param {
-                        inner_state.locals.insert(loc.id, InitState::Init);
-                    }
-                }
+                // The parameters of a closure are locals of the function, and
+                // so were marked before its body was entered.
+                let inner_state = state.clone();
                 let saved_is_init = self.is_init;
                 self.is_init = false;
                 self.check_callable_body(body, inner_state, ret_ty, expr.span, None);
@@ -842,11 +802,7 @@ impl<'a> InitChecker<'a> {
         if let Some(st) = state.locals.get(&loc)
             && !st.is_definitely_init()
         {
-            let name = self
-                .local_names
-                .get(&loc)
-                .cloned()
-                .unwrap_or_else(|| format!("{loc}"));
+            let name = self.local_name(loc);
             self.bag.emit(
                 Diagnostic::error(format!("variable `{name}` used before being initialized"))
                     .with_code("E0327")
@@ -862,31 +818,51 @@ impl<'a> InitChecker<'a> {
         matches!(expr.kind, HirExprKind::Local(loc) if Some(loc) == self.self_local)
     }
 
-    fn first_uninit_self_field(&self, state: &FlowState) -> Option<String> {
-        for (idx, st) in state.self_fields.iter().enumerate() {
-            if !st.is_definitely_init() {
-                return Some(
-                    self.init_fields
-                        .get(idx)
-                        .map(|f| f.name.clone())
-                        .unwrap_or_else(|| format!("field#{idx}")),
-                );
-            }
+    fn local(&self, id: LocalId) -> Option<&'a HirLocal> {
+        self.func.locals.get(id.index())
+    }
+
+    fn local_name(&self, id: LocalId) -> String {
+        self.local(id)
+            .map_or_else(|| format!("{id}"), |local| local.name.clone())
+    }
+
+    /// The stored fields that some path to here leaves without a value.
+    fn missing_self_fields<'s>(&'s self, state: &'s FlowState) -> impl Iterator<Item = &'s str> {
+        let fields = self.init_fields.iter().zip(&state.self_fields);
+        fields
+            .filter(|(_, state)| !state.is_definitely_init())
+            .map(|(field, _)| field.name.as_str())
+    }
+
+    /// A read of `self.name` in an initializer needs its value on every path.
+    fn read_self_field(&mut self, index: usize, name: &str, span: Span, state: &FlowState) {
+        if let Some(field) = state.self_fields.get(index)
+            && !field.is_definitely_init()
+        {
+            self.bag.emit(
+                Diagnostic::error(format!(
+                    "stored field `self.{name}` read before initialization"
+                ))
+                .with_code("E0323")
+                .with_primary_label(span, "field may not be initialized here"),
+            );
         }
-        None
+    }
+
+    /// A use of the whole `self` in an initializer. Names a field that is
+    /// still missing, and otherwise records the use.
+    fn use_whole_self(&mut self, span: Span, state: &FlowState) -> Option<String> {
+        let missing = self.missing_self_fields(state).next().map(str::to_owned);
+        if missing.is_none() {
+            self.self_builds.record_use(&state.completed, span);
+            self.check_actor_init_escape(span);
+        }
+        missing
     }
 
     fn check_all_self_fields_init(&mut self, state: &FlowState, span: Span) {
-        let mut missing = Vec::new();
-        let mut reported_set = HashSet::new();
-        for (idx, st) in state.self_fields.iter().enumerate() {
-            if !st.is_definitely_init()
-                && let Some(f) = self.init_fields.get(idx)
-                && reported_set.insert(idx)
-            {
-                missing.push(f.name.clone());
-            }
-        }
+        let missing: Vec<&str> = self.missing_self_fields(state).collect();
         if !missing.is_empty() {
             let owner_name = self
                 .func

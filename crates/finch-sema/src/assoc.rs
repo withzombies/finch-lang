@@ -21,8 +21,6 @@ pub const MAX_PROJECTION_WORK: usize = 128;
 /// `B.Iter.Item: Send` regardless of clause order).
 #[derive(Debug, Clone, Default)]
 pub struct WhereEnv {
-    /// Generic type parameter bounds declared inline (`<T: Scored & Send>`).
-    pub param_bounds: HashMap<TypeParamId, Vec<DefId>>,
     /// Equivalence classes mapping each interned type index to its representative.
     types: Vec<Ty>,
     index_of: HashMap<Ty, usize>,
@@ -37,6 +35,7 @@ impl WhereEnv {
     /// Inference, ownership, and capture checks must all see the same
     /// enclosing bounds. In particular an associated type equality on an
     /// impl is available when checking every method body in that impl.
+    /// List a new input in `is_trivial_for` too, or its fast path skips it.
     pub(crate) fn for_signature(ctx: &SemaContext, sig: &FuncSig, bag: &mut DiagnosticBag) -> Self {
         let outer = sig.impl_id.and_then(|id| ctx.impls.get(&id));
         let predicates = outer.into_iter().flat_map(|imp| &imp.where_predicates);
@@ -108,7 +107,6 @@ impl WhereEnv {
     ) -> Self {
         let mut env = Self::default();
         for gp in generics {
-            env.param_bounds.insert(gp.id, gp.bounds.clone());
             let pty = Ty::Param {
                 id: gp.id,
                 name: gp.name.clone(),
@@ -145,7 +143,7 @@ impl WhereEnv {
                 ..
             } = &ty
                 && let Some(tinfo) = ctx.traits.get(trait_def)
-                && let Some(ainfo) = tinfo.assoc_types.iter().find(|a| a.name == *assoc_name)
+                && let Some(ainfo) = tinfo.assoc_type(assoc_name)
             {
                 let idx = env.intern(ty.clone());
                 for &b in &ainfo.bounds {
@@ -296,20 +294,13 @@ impl WhereEnv {
                 out.extend(set.iter().copied());
             }
         }
-        if let Ty::Param { id, .. } = norm.as_ref()
-            && let Some(bounds) = self.param_bounds.get(id)
-        {
-            for &bound in bounds {
-                add_supertraits(ctx, &mut out, bound);
-            }
-        }
         if let Ty::AssocProj {
             trait_def,
             assoc_name,
             ..
         } = norm.as_ref()
             && let Some(tinfo) = ctx.traits.get(trait_def)
-            && let Some(ainfo) = tinfo.assoc_types.iter().find(|a| a.name == *assoc_name)
+            && let Some(ainfo) = tinfo.assoc_type(assoc_name)
         {
             // A bound on C.Transport implies the methods of every
             // supertrait, even when C has no concrete associated type yet.
@@ -332,12 +323,7 @@ impl WhereEnv {
     /// Normalizes associated type projections using known conformances and `where` equalities,
     /// with cycle detection and bounded work limit (`guide/src/getting-started.md#running-single-file-scripts-with-finchc`).
     pub fn normalize(&self, ctx: &SemaContext, ty: &Ty) -> Ty {
-        if !ty.mentions_assoc_proj() {
-            return ty.clone();
-        }
-        let mut in_progress = HashSet::new();
-        let mut work = 0usize;
-        self.normalize_unified(ctx, ty, &mut in_progress, &mut work, None)
+        self.normalize_cow(ctx, ty).into_owned()
     }
 
     /// Normalizes with explicit diagnostic reporting for projection cycles or exhausted work limit.

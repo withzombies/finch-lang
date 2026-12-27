@@ -240,23 +240,11 @@ impl FnChecker<'_> {
                 }
             }
             StmtKind::Break => {
-                if !self.in_loop {
-                    self.bag.emit(
-                        Diagnostic::error("`break` is only allowed inside a loop")
-                            .with_code(codes::E0333)
-                            .with_primary_label(stmt.span, "outside of any loop"),
-                    );
-                }
+                self.require_loop("break", stmt.span);
                 HirStmtKind::Break
             }
             StmtKind::Continue => {
-                if !self.in_loop {
-                    self.bag.emit(
-                        Diagnostic::error("`continue` is only allowed inside a loop")
-                            .with_code(codes::E0333)
-                            .with_primary_label(stmt.span, "outside of any loop"),
-                    );
-                }
+                self.require_loop("continue", stmt.span);
                 HirStmtKind::Continue
             }
             StmtKind::Expr { expr, .. } => {
@@ -281,35 +269,32 @@ impl FnChecker<'_> {
         })
     }
 
-    /// A stored field that an assignment replaces. `receiver` is the source
-    /// of the checked `owner`.
+    /// `break` and `continue` leave or repeat the nearest loop.
+    fn require_loop(&mut self, keyword: &str, span: Span) {
+        if !self.in_loop {
+            self.bag.emit(
+                Diagnostic::error(format!("`{keyword}` is only allowed inside a loop"))
+                    .with_code(codes::E0333)
+                    .with_primary_label(span, "outside of any loop"),
+            );
+        }
+    }
+
+    /// A stored field that an assignment replaces, found and checked as a
+    /// read finds it. `receiver` is the source of the checked `owner`.
     pub(super) fn check_field_target(
         &mut self,
         receiver: &Expr,
         field: &ast::Ident,
         owner: HirExpr,
         def: DefId,
-        args: &[Ty],
         span: Span,
     ) -> (HirAssignTarget, Ty) {
         let ty = self.where_env.normalize(self.ctx, &owner.ty);
         let is_class = matches!(ty, Ty::Class { .. });
         let name = self.ctx.def_name(def);
         let wildcard = (HirAssignTarget::Wildcard, Ty::Error);
-        let is_named = |property: &ComputedPropInfo| property.name == field.name;
-        if self.ctx.computed_properties(def).iter().any(is_named) {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "cannot assign to read-only computed property `{name}.{}`",
-                    field.name
-                ))
-                .with_code(codes::E0338)
-                .with_primary_label(field.span, "computed properties have no setter"),
-            );
-            return wildcard;
-        }
-        let mut stored = self.ctx.stored_fields(def).iter();
-        let Some(info) = stored.find(|f| f.name == field.name).cloned() else {
+        let Some(property) = properties::declared(self.ctx, &ty, &field.name) else {
             let kind = if is_class { "class" } else { "type" };
             self.bag.emit(
                 Diagnostic::error(format!(
@@ -322,21 +307,23 @@ impl FnChecker<'_> {
             );
             return wildcard;
         };
-        if self.ctx.is_actor(&ty) {
-            self.check_actor_field(&owner, &info.name, field.span);
-        }
-        let declared_in = self.ctx.def_module(def);
-        if declared_in.is_none_or(|module| !self.ctx.can_see(info.vis, module, self.module_id)) {
-            let kind = if is_class { "class " } else { "" };
+        let Some((index, is_weak)) = property.stored_field() else {
             self.bag.emit(
                 Diagnostic::error(format!(
-                    "field `{}` of {kind}`{name}` is private",
-                    info.name
+                    "cannot assign to read-only computed property `{name}.{}`",
+                    field.name
                 ))
-                .with_code(codes::E0339)
-                .with_primary_label(field.span, "private field"),
+                .with_code(codes::E0338)
+                .with_primary_label(field.span, "computed properties have no setter"),
             );
-        }
+            return wildcard;
+        };
+        self.check_property_access(&property, &owner, &ty, field);
+        let is_var = self
+            .ctx
+            .stored_fields(def)
+            .get(index)
+            .is_some_and(|f| f.is_var);
         // `init` stores each field for the first time. A class `var` field
         // can change through a `let` binding. A struct is replaced instead.
         let is_self = matches!(receiver.kind, ExprKind::SelfVal);
@@ -351,7 +338,7 @@ impl FnChecker<'_> {
                 span,
                 "return a replacement using `self.copy(...)` instead",
             ))
-        } else if !info.is_var {
+        } else if !is_var {
             let on = if is_class {
                 format!(" on class `{name}`")
             } else {
@@ -384,15 +371,14 @@ impl FnChecker<'_> {
                     .with_primary_label(span, label),
             );
         }
-        let subst = bind_generics(self.ctx.nominal_generics(def), args);
         let target = HirAssignTarget::Field {
             receiver: Box::new(owner),
-            field_index: info.index,
-            field_name: info.name,
+            field_index: index,
+            field_name: field.name.clone(),
             is_class_field: is_class,
-            is_weak: is_class && info.is_weak,
+            is_weak,
         };
-        (target, info.ty.substitute(&subst, None))
+        (target, property.ty)
     }
 
     /// The pattern and value of a `let` or `var`.
@@ -673,8 +659,8 @@ impl FnChecker<'_> {
                 let rec_hir = self.check_expr(receiver, None);
                 let rec_ty = self.where_env.normalize(self.ctx, &rec_hir.ty);
                 match &rec_ty {
-                    Ty::Struct { def, args } | Ty::Class { def, args } => {
-                        self.check_field_target(receiver, field, rec_hir, *def, args, expr.span)
+                    Ty::Struct { def, .. } | Ty::Class { def, .. } => {
+                        self.check_field_target(receiver, field, rec_hir, *def, expr.span)
                     }
                     Ty::Error => (HirAssignTarget::Wildcard, Ty::Error),
                     _ => {

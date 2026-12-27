@@ -1312,6 +1312,9 @@ impl Vault {
     func secret(x: Int) -> Int { self.hidden + x }
     pub func publicOp() -> Int { self.hidden }
 }
+pub struct Purse {
+    var coins: Int = 0
+}
 pub struct Token {
     let raw: Int = 0
 }
@@ -1372,6 +1375,21 @@ impl Token {
         "E0339",
         "field `hidden` of class `Vault` is private",
         "hidden",
+    );
+
+    // A write finds the field as a read does, and names a struct as one.
+    check_client(
+        "import lib\nfunc bad() { var p = lib.Purse()\n p.coins = 3 }\n",
+        "E0339",
+        "field `coins` of struct `Purse` is private",
+        "coins",
+    );
+    // A computed property has no setter, private or not: that is the one report.
+    check_client(
+        "import lib\nfunc bad(_ v: lib.Vault) { v.secretProp = 9 }\n",
+        "E0338",
+        "cannot assign to read-only computed property `Vault.secretProp`",
+        "secretProp",
     );
 
     // 2. Reading private computed property on imported `pub class`.

@@ -163,11 +163,7 @@ pub(crate) fn align_arg_param_indices(
     if sig.params.len() != num_sums {
         return None;
     }
-    let is_default: Vec<bool> = sig
-        .params
-        .iter()
-        .map(|p| p.default_expr.is_some() || p.default_const.is_some())
-        .collect();
+    let is_default: Vec<bool> = sig.params.iter().map(|p| p.has_default()).collect();
     fn rec(
         params: &[crate::collect::ParamSig],
         is_default: &[bool],

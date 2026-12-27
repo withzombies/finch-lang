@@ -607,6 +607,36 @@ pub enum HirWherePredicate {
     Bound { ty: Ty, trait_def: DefId },
 }
 
+impl HirWherePredicate {
+    /// The same condition with each of its types replaced.
+    pub fn map_types(&self, mut f: impl FnMut(&Ty) -> Ty) -> Self {
+        match self {
+            Self::Equal { lhs, rhs } => Self::Equal {
+                lhs: f(lhs),
+                rhs: f(rhs),
+            },
+            Self::Bound { ty, trait_def } => Self::Bound {
+                ty: f(ty),
+                trait_def: *trait_def,
+            },
+        }
+    }
+
+    /// Whether the condition is met once `apply` has put the types of the
+    /// use in place of its own.
+    pub fn holds(
+        &self,
+        apply: impl Fn(&Ty) -> Ty,
+        satisfies: impl FnOnce(&Ty, DefId) -> bool,
+        equal: impl FnOnce(&Ty, &Ty) -> bool,
+    ) -> bool {
+        match self {
+            Self::Equal { lhs, rhs } => equal(&apply(lhs), &apply(rhs)),
+            Self::Bound { ty, trait_def } => satisfies(&apply(ty), *trait_def),
+        }
+    }
+}
+
 /// Stored field declaration in HIR.
 #[derive(Debug, Clone)]
 pub struct HirField {

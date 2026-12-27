@@ -1152,6 +1152,61 @@ func bad(_ flag: Bool) -> Int {
     );
 }
 
+/// A compound assignment reads its target and then stores to it. The
+/// receiver and the index are evaluated once, so they are checked once.
+#[test]
+fn an_operand_of_a_compound_assignment_is_checked_once() {
+    for (source, marked) in [
+        (
+            "func bad() { var a = [1, 2]\n let i: Int\n a[i] += 1 }",
+            "i",
+        ),
+        (
+            "struct P { var n: Int }\nfunc bad() { var a = [P(n: 1)]\n let j: Int\n a[j].n += 1 }",
+            "j",
+        ),
+    ] {
+        assert_eq!(
+            only_error(source),
+            ("E0327".into(), marked.into()),
+            "{source}"
+        );
+    }
+    // A read of the field of `self` that a compound assignment changes.
+    let (code, marked) = only_error(
+        "struct Tally { var n: Int }\nimpl Tally { init() { self.n += 1\n self.n = 0 } }",
+    );
+    assert_eq!((code.as_str(), marked.as_str()), ("E0323", "self.n += 1"));
+    assert_reject(
+        "struct Tally { var n: Int }\nimpl Tally { init() { self.n += 1\n self.n = 0 } }",
+        "stored field `self.n` read before initialization",
+    );
+}
+
+/// The parameters of a closure have a value wherever the closure is written.
+#[test]
+fn closure_parameters_are_initialized_in_loops_and_nested_closures() {
+    let sema = assert_ok(
+        r#"
+func apply(_ x: Int, _ body: (Int) -> Int) -> Int { body(x) }
+func run(_ n: Int) -> Int {
+    var total = 0
+    var i = 0
+    while i < n {
+        total = total + apply(i) { x in
+            let later: Int
+            later = apply(x) { y in y + x }
+            return later + x
+        }
+        i = i + 1
+    }
+    return total
+}
+"#,
+    );
+    assert_fully_inferred(&sema);
+}
+
 /// The one error of `source`: its code and the source text it marks.
 fn only_error(source: &str) -> (String, String) {
     let out = check_source("builtin.finch", source);

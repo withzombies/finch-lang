@@ -26,7 +26,7 @@ impl<'a> From<&'a ParamSig> for LabelSlot<'a> {
     fn from(p: &'a ParamSig) -> Self {
         Self {
             label: p.ext_label.as_deref(),
-            optional: p.default_expr.is_some() || p.default_const.is_some(),
+            optional: p.has_default(),
             variadic: p.is_variadic,
         }
     }

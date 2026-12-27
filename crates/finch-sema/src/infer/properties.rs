@@ -7,7 +7,7 @@ use crate::hints::{self, WithHint};
 use crate::hir::{HirExpr, HirExprKind, bind_generics};
 use crate::presentation::native_doc;
 use crate::traits::{TraitMethod, check_existential_object_safety, satisfies_trait};
-use crate::{CallableKey, DefId, Diagnostic, ModuleId, Span, Ty, WellKnown};
+use crate::{CallableKey, DefId, Diagnostic, ModuleId, Span, Ty, Vis, WellKnown};
 use finch_diagnostics::codes;
 
 /// A property that the compiler supplies for a type without a declaration.
@@ -263,7 +263,9 @@ fn native(ty: &Ty, name: &str) -> Option<Property> {
     })
 }
 
-fn declared(ctx: &SemaContext, ty: &Ty, name: &str) -> Option<Property> {
+/// A stored field or computed property that the declaration of `ty` names,
+/// or a labeled tuple element. Nothing is reported.
+pub(super) fn declared(ctx: &SemaContext, ty: &Ty, name: &str) -> Option<Property> {
     if let Ty::Tuple(fields) = ty {
         let (index, element) = fields
             .iter()
@@ -317,8 +319,19 @@ enum Access {
 
 impl Property {
     pub(crate) fn is_visible_in(&self, ctx: &SemaContext, module: ModuleId) -> bool {
-        self.private_to
-            .is_none_or(|owner| ctx.def_module(owner) == Some(module))
+        self.private_to.is_none_or(|owner| {
+            let home = ctx.def_module(owner);
+            home.is_some_and(|home| ctx.can_see(Vis::Private, home, module))
+        })
+    }
+
+    /// The index of a stored field and whether it is `weak`. A computed
+    /// property has no storage to assign.
+    pub(super) fn stored_field(&self) -> Option<(usize, bool)> {
+        match self.access {
+            Access::Stored { index, weak, .. } => Some((index, weak)),
+            Access::Builtin(_) | Access::Tuple(_) | Access::Getter(_) => None,
+        }
     }
 
     pub(super) fn read(self, rec: HirExpr, field: &ast::Ident, span: Span) -> HirExpr {
@@ -500,8 +513,21 @@ impl FnChecker<'_> {
         ty: &Ty,
         field: &ast::Ident,
     ) -> Option<Property> {
+        let property = declared(self.ctx, ty, &field.name)?;
+        self.check_property_access(&property, rec, ty, field);
+        Some(property)
+    }
+
+    /// A read and a write meet the same two rules: a private member stays in
+    /// its module, and a stored field of an actor stays behind `self`.
+    pub(super) fn check_property_access(
+        &mut self,
+        property: &Property,
+        rec: &HirExpr,
+        ty: &Ty,
+        field: &ast::Ident,
+    ) {
         let name = field.name.as_str();
-        let property = declared(self.ctx, ty, name)?;
         let stored = matches!(property.access, Access::Stored { .. });
         if !property.is_visible_in(self.ctx, self.module_id)
             && let Some(owner) = property.private_to
@@ -519,7 +545,6 @@ impl FnChecker<'_> {
         if stored && self.ctx.is_actor(ty) {
             self.check_actor_field(rec, name, field.span);
         }
-        Some(property)
     }
 
     /// The property `field` that a trait of the receiver declares. It is a

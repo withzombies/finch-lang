@@ -13,12 +13,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::hir::{HirGenericParam, HirWherePredicate, TypedPackage};
+use crate::hir::TypedPackage;
 use crate::ids::CallableKey;
 use crate::meta::{
     MetaFuncEntry, MetaParamEntry, MetaTraitEntry, MetaTraitRef, MetaTypeEntry, MetaTypeKind,
     ModuleSummary,
 };
+use crate::presentation::{format_generics, format_where};
 use crate::ty::Ty;
 
 /// The name of each public declaration, and its text.
@@ -57,38 +58,6 @@ impl Printer<'_> {
 
     fn ty(&self, ty: &Ty) -> String {
         self.pkg.display_ty(ty)
-    }
-
-    fn generics(&self, generics: &[HirGenericParam]) -> String {
-        if generics.is_empty() {
-            return String::new();
-        }
-        let one = |param: &HirGenericParam| {
-            let bounds: Vec<String> = param.bounds.iter().map(|b| self.pkg.def_name(*b)).collect();
-            if bounds.is_empty() {
-                param.name.clone()
-            } else {
-                format!("{}: {}", param.name, bounds.join(" & "))
-            }
-        };
-        let all: Vec<String> = generics.iter().map(one).collect();
-        format!("<{}>", all.join(", "))
-    }
-
-    fn wheres(&self, predicates: &[HirWherePredicate]) -> String {
-        if predicates.is_empty() {
-            return String::new();
-        }
-        let one = |predicate: &HirWherePredicate| match predicate {
-            HirWherePredicate::Equal { lhs, rhs } => {
-                format!("{} == {}", self.ty(lhs), self.ty(rhs))
-            }
-            HirWherePredicate::Bound { ty, trait_def } => {
-                format!("{}: {}", self.ty(ty), self.pkg.def_name(*trait_def))
-            }
-        };
-        let all: Vec<String> = predicates.iter().map(one).collect();
-        format!(" where {}", all.join(", "))
     }
 
     fn param(&self, param: &MetaParamEntry) -> String {
@@ -132,10 +101,10 @@ impl Printer<'_> {
         for entry in &module.conformances {
             let mut text = format!(
                 "impl{} {} for {}{}",
-                self.generics(&entry.generics),
+                format_generics(self.pkg, &entry.generics),
                 self.trait_name(&entry.trait_def),
                 self.ty(&entry.target_ty),
-                self.wheres(&entry.where_predicates)
+                format_where(self.pkg, &entry.where_predicates)
             );
             let name = format!("{at}: {text}");
             for (assoc, ty) in &entry.assoc_bindings {
@@ -147,7 +116,7 @@ impl Printer<'_> {
 
     fn a_type(&mut self, at: &str, entry: &MetaTypeEntry) {
         let name = format!("{at}.{}", entry.name);
-        let generics = self.generics(&entry.generics);
+        let generics = format_generics(self.pkg, &entry.generics);
         let head = match entry.kind {
             MetaTypeKind::Struct => "struct",
             MetaTypeKind::Class => "class",
@@ -155,7 +124,7 @@ impl Printer<'_> {
             MetaTypeKind::Enum => "enum",
             MetaTypeKind::TypeAlias => "typealias",
         };
-        let conditions = self.wheres(&entry.where_predicates);
+        let conditions = format_where(self.pkg, &entry.where_predicates);
         let mut text = format!("{head} {}{generics}{conditions}", entry.name);
         if let Some(target) = &entry.alias_target {
             text.push_str(&format!(" = {}", self.ty(target)));
@@ -258,7 +227,7 @@ impl Printer<'_> {
                 } else {
                     "func"
                 };
-                body.push(format!("{word} {}", called(&method.callable_key)));
+                body.push(format!("{word} {}", method.callable_key));
             }
         }
         if !body.is_empty() {
@@ -307,13 +276,13 @@ impl Printer<'_> {
         let mut text = format!(
             "{word} {}{}({})",
             entry.name,
-            self.generics(&entry.generics),
+            format_generics(self.pkg, &entry.generics),
             params.join(", ")
         );
         if entry.ret_ty != Ty::Void {
             text.push_str(&format!(" -> {}", self.ty(&entry.ret_ty)));
         }
-        text.push_str(&self.wheres(&entry.where_predicates));
+        text.push_str(&format_where(self.pkg, &entry.where_predicates));
         self.add(name.clone(), text);
         for (position, param) in optional {
             let label = match &param.ext_label {
@@ -326,17 +295,4 @@ impl Printer<'_> {
             );
         }
     }
-}
-
-/// `longer(by:times:)`
-fn called(key: &CallableKey) -> String {
-    if key.is_property {
-        return key.base_name.clone();
-    }
-    let labels: String = key
-        .labels
-        .iter()
-        .map(|label| format!("{}:", label.as_deref().unwrap_or("_")))
-        .collect();
-    format!("{}({labels})", key.base_name)
 }

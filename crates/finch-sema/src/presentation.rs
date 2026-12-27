@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::collect::{DefKind, FuncSig, ParamSig, SemaContext};
+use crate::hir::{HirGenericParam, HirWherePredicate};
 use crate::infer::properties::{BuiltinProperty, RANGE_BOUNDS, range_bound};
+use crate::ty::TypeNames;
 use crate::{DefId, FuncKind, Ty};
 
 const NATIVE_DOCS_TSV: &str = include_str!("../../../stdlib/native-docs.tsv");
@@ -95,6 +97,47 @@ pub fn native_doc_key_for_def(ctx: &SemaContext, def_id: DefId) -> Option<String
     }
 }
 
+/// `<T: A & B, U>`, or nothing for a declaration without type parameters.
+pub fn format_generics(names: &impl TypeNames, generics: &[HirGenericParam]) -> String {
+    if generics.is_empty() {
+        return String::new();
+    }
+    let one = |param: &HirGenericParam| {
+        if param.bounds.is_empty() {
+            return param.name.clone();
+        }
+        let bounds: Vec<String> = param.bounds.iter().map(|b| names.name_of(*b)).collect();
+        format!("{}: {}", param.name, bounds.join(" & "))
+    };
+    let all: Vec<String> = generics.iter().map(one).collect();
+    format!("<{}>", all.join(", "))
+}
+
+/// `T: Trait` or `A == B`.
+pub fn format_where_predicate(names: &impl TypeNames, predicate: &HirWherePredicate) -> String {
+    match predicate {
+        HirWherePredicate::Equal { lhs, rhs } => {
+            format!("{} == {}", lhs.display_with(names), rhs.display_with(names))
+        }
+        HirWherePredicate::Bound { ty, trait_def } => {
+            format!("{}: {}", ty.display_with(names), names.name_of(*trait_def))
+        }
+    }
+}
+
+/// ` where T: Trait, A == B` with its leading space, or nothing.
+/// [`format_func_sig`] leaves the clause out, so a caller adds it.
+pub fn format_where(names: &impl TypeNames, predicates: &[HirWherePredicate]) -> String {
+    if predicates.is_empty() {
+        return String::new();
+    }
+    let all: Vec<String> = predicates
+        .iter()
+        .map(|p| format_where_predicate(names, p))
+        .collect();
+    format!(" where {}", all.join(", "))
+}
+
 /// Formats a single [`ParamSig`] in Finch surface syntax (with external label,
 /// internal name, type, and default marker).
 pub fn format_param_sig(ctx: &SemaContext, p: &ParamSig) -> String {
@@ -105,11 +148,7 @@ pub fn format_param_sig(ctx: &SemaContext, p: &ParamSig) -> String {
     };
     let ty_str = ctx.display_ty(&p.ty);
     let variadic_suffix = if p.is_variadic { "..." } else { "" };
-    let default_suffix = if p.default_expr.is_some() || p.default_const.is_some() {
-        " = ..."
-    } else {
-        ""
-    };
+    let default_suffix = if p.has_default() { " = ..." } else { "" };
     format!("{label_part}: {ty_str}{variadic_suffix}{default_suffix}")
 }
 
@@ -141,21 +180,7 @@ pub fn format_func_sig(ctx: &SemaContext, sig: &FuncSig) -> String {
         }
     }
 
-    if !sig.generics.is_empty() {
-        out.push('<');
-        for (i, gp) in sig.generics.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            out.push_str(&gp.name);
-            if !gp.bounds.is_empty() {
-                out.push_str(": ");
-                let bounds: Vec<String> = gp.bounds.iter().map(|b| ctx.def_name(*b)).collect();
-                out.push_str(&bounds.join(" & "));
-            }
-        }
-        out.push('>');
-    }
+    out.push_str(&format_generics(ctx, &sig.generics));
 
     out.push('(');
     for (i, p) in sig.params.iter().enumerate() {

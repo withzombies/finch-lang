@@ -556,7 +556,7 @@ impl FnChecker<'_> {
             let field = fields[i];
             LabelSlot {
                 label: Some(field.name.as_str()),
-                optional: field.default_expr.is_some() || field.default_const.is_some(),
+                optional: field.has_default(),
                 variadic: false,
             }
         };

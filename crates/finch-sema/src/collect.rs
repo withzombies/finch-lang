@@ -114,6 +114,11 @@ pub struct ParamSig {
 }
 
 impl ParamSig {
+    /// Whether a call may leave this argument out.
+    pub fn has_default(&self) -> bool {
+        self.default_expr.is_some() || self.default_const.is_some()
+    }
+
     /// A required parameter that keeps the caller's ownership.
     fn new(ext_label: Option<String>, int_name: String, ty: Ty, span: Span) -> Self {
         Self {
@@ -249,6 +254,14 @@ pub struct FieldInfo {
     pub default_expr: Option<Expr>,
     pub default_const: Option<ConstValue>,
     pub span: Span,
+}
+
+impl FieldInfo {
+    /// Whether the declaration gives a value, written or already folded.
+    /// An imported field has only the folded one.
+    pub fn has_default(&self) -> bool {
+        self.default_expr.is_some() || self.default_const.is_some()
+    }
 }
 
 /// Collected computed property metadata.
@@ -423,6 +436,11 @@ pub struct TraitInfo {
 }
 
 impl TraitInfo {
+    /// The associated type that this trait declares under `name`.
+    pub fn assoc_type(&self, name: &str) -> Option<&AssocTypeInfo> {
+        self.assoc_types.iter().find(|a| a.name == name)
+    }
+
     /// A trait without type parameters, supertraits or members.
     pub(crate) fn new(
         def_id: DefId,

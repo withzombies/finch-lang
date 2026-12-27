@@ -3,6 +3,7 @@
 
 use finch_diagnostics::{BytePos, FileId};
 use finch_sema::collect::FieldInfo;
+use finch_sema::presentation::format_generics;
 use finch_sema::{CallTarget, DefId, HirExprKind, HirFunction, HirLocal, ModuleId};
 
 use crate::analysis::cursor_tokens::colon_follows;
@@ -368,11 +369,7 @@ fn render_field_hover(
     let field = snap.ctx.stored_fields(owner_def).get(field_index)?;
     let owner_name = snap.ctx.defs.get(&owner_def)?.name.as_str();
 
-    let default = if field.default_expr.is_some() || field.default_const.is_some() {
-        " = ..."
-    } else {
-        ""
-    };
+    let default = if field.has_default() { " = ..." } else { "" };
     let sig = format!("{}{default}", field_signature(snap, field));
     let doc = snap.doc_for_span(field.span);
     Some(format_markdown_hover(
@@ -395,25 +392,4 @@ fn render_enum_case_hover(snap: &AnalysisSnapshot, enum_def: DefId, tag: u32) ->
         .doc_for_span(case.span)
         .or_else(|| native_doc_for_enum_case(&en.name, &case.name));
     Some(format_markdown_hover(&sig, doc, None))
-}
-
-fn format_generics(
-    ctx: &finch_sema::collect::SemaContext,
-    generics: &[finch_sema::hir::HirGenericParam],
-) -> String {
-    if generics.is_empty() {
-        return String::new();
-    }
-    let parts: Vec<String> = generics
-        .iter()
-        .map(|g| {
-            if g.bounds.is_empty() {
-                g.name.clone()
-            } else {
-                let bs: Vec<String> = g.bounds.iter().map(|b| ctx.def_name(*b)).collect();
-                format!("{}: {}", g.name, bs.join(" & "))
-            }
-        })
-        .collect();
-    format!("<{}>", parts.join(", "))
 }

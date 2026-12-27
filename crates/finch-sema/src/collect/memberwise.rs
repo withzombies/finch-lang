@@ -23,7 +23,7 @@ pub(super) fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
             .fields
             .iter()
             .filter(|f| !f.vis.is_pub())
-            .all(|f| f.default_expr.is_some() || f.default_const.is_some());
+            .all(|f| f.has_default());
         let syn_vis = if s.vis.is_pub() && all_private_have_defaults {
             Vis::Pub
         } else {

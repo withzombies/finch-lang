@@ -251,3 +251,19 @@ fn a_default_of_a_field_can_rely_on_the_bounds_of_the_type() {
         ),
     );
 }
+
+/// A parameter's bounds live in its group of equal types. The group keeps
+/// them, with their supertraits, when a `where` equality adds a member.
+#[test]
+fn a_bound_and_its_supertraits_survive_an_equality_on_the_parameter() {
+    accepted(
+        "trait Base { func base() -> Int }
+trait Derived: Base { func more() -> Int }
+func total<T: Derived, S: Source>(_ item: T, _ source: S) -> Int where S.Item == T {
+    item.base() + item.more() + source.get().base() + source.get().more()
+}
+func other<T: Derived, S: Source>(_ item: T, _ source: S) -> Int where T == S.Item {
+    item.base() + source.get().more()
+}",
+    );
+}

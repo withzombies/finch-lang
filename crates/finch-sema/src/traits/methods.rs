@@ -241,16 +241,7 @@ fn promises(
         ..m.clone()
     }));
     let mut predicates = conf.where_predicates.clone();
-    predicates.extend(req.where_predicates.iter().map(|p| match p {
-        HirWherePredicate::Equal { lhs, rhs } => HirWherePredicate::Equal {
-            lhs: own(lhs),
-            rhs: own(rhs),
-        },
-        HirWherePredicate::Bound { ty, trait_def } => HirWherePredicate::Bound {
-            ty: own(ty),
-            trait_def: *trait_def,
-        },
-    }));
+    predicates.extend(req.where_predicates.iter().map(|p| p.map_types(own)));
     (generics, predicates)
 }
 
@@ -347,20 +338,14 @@ impl MethodCheck<'_> {
             })
         });
         for condition in bounds.chain(self.method.where_predicates.iter().cloned()) {
-            let holds = |env: &WhereEnv| match &condition {
-                HirWherePredicate::Bound { ty, trait_def } => {
-                    satisfies_trait(ctx, ty, *trait_def, env)
-                }
-                HirWherePredicate::Equal { lhs, rhs } => env.are_equal(ctx, lhs, rhs),
+            let holds = |env: &WhereEnv| {
+                condition.holds(
+                    Ty::clone,
+                    |ty, trait_def| satisfies_trait(ctx, ty, trait_def, env),
+                    |lhs, rhs| env.are_equal(ctx, lhs, rhs),
+                )
             };
-            let shown = || match &condition {
-                HirWherePredicate::Bound { ty, trait_def } => {
-                    format!("{}: {}", ctx.display_ty(ty), ctx.def_name(*trait_def))
-                }
-                HirWherePredicate::Equal { lhs, rhs } => {
-                    format!("{} == {}", ctx.display_ty(lhs), ctx.display_ty(rhs))
-                }
-            };
+            let shown = || crate::presentation::format_where_predicate(ctx, &condition);
             let key = &self.method.callable_key;
             if !holds(self.env) {
                 bag.emit(
