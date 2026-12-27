@@ -4759,6 +4759,14 @@
     "expect": "the walk names the first caller outside the library"
   },
   {
+    "id": "trap-caller-enters-the-parent",
+    "path": "crates/finch-rt/src/sched/callers.rs",
+    "before": "if self.parent != 0 && above.addr() == self.parent {",
+    "after": "if self.parent != 0 && above.is_null() {",
+    "harness": "kani_proofs::scope_and_sync::proof_trap_caller_outside_the_library",
+    "expect": "the walk names the first caller outside the library"
+  },
+  {
     "id": "secret-bytes-mark-shared",
     "path": "crates/finch-rt/src/batteries/mem_rt.rs",
     "before": "if (*array).is_uniquely_owned() {",

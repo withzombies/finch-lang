@@ -300,6 +300,8 @@ Noncopyable values such as a `Mutex` are left out. Two texts over 256 bytes are 
 
 No annotation, and no hidden argument. [The runtime already walks up the frames](../../crates/finch-rt/src/sched/traps.rs) to name the first caller outside of the library, from tables that the compiler writes. Test programs get such rows for every function of the program, and the runner prints them all. Ordinary programs do not change. This needs the proofs of that code again, because it reads more frames.
 
+The frames of a child task end where it started. So a task of a test also notes its own calls when it starts a child, and the report goes on there. The notes stand in the list of values that a child inherits ([`origins.rs`](../../crates/finch-rt/src/scope/origins.rs)). Nobody reads the stack of another task, which would name the line where the parent waits and not the one where the child started. An ordinary program only looks at one flag.
+
 ### Running
 
 - **A process for each case, as many at a time as there are cores.** `--jobs 1` runs one after the other. `--serial`, many cases in one process, goes. A case can then never see what another one left in a module, in the environment or in the working directory.
@@ -466,7 +468,7 @@ Ordered by how much it removes from real tests. Each step can land alone.
 | 2 | *Done.* `#expect` goes on and shows its parts. Better differences | The guessing at 5,700 checks |
 | 3 | *Done.* `testing.skip`, `--deny-skips`, failures repeated at the end | 23 tests that lie |
 | 4 | *Done.* A process for each case by default, its own `TMPDIR`, the limit, `--repeat` | Hanging runs and shared state. First mark the cases that need to be `alone` |
-| 5 | *Done.* The way to the test | Repeated context in about 190 helpers |
+| 5 | *Done.* The way to the test, also from a child task | Repeated context in about 190 helpers |
 | 6 | *Done.* `tests/support/` | Eleven copies of `port`, six of `onPostgres` |
 | 7 | *Done.* `sync.Gate`, `testing.eventually`, `testing.afterwards`, `http.withServer` | 47 loops without an end, three versions of `eventually` |
 | 8 | *Done.* `testing.Answers`, and the four doubles of the library on top of it | Three ways to queue an answer. About 40 counters |

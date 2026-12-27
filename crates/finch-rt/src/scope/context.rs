@@ -4,11 +4,16 @@
 //! is sufficient at task launch. Neither a later shadowing binding nor an
 //! early exit in the parent can change a child's snapshot. The last task to
 //! release a snapshot owns destruction of its stored ARC claim.
+//!
+//! In a test the list also holds a [`Note`] for each task on the way.
 
+use std::num::NonZeroI64;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::origins::Note;
 use crate::collections::array::ElemOps;
+use crate::sched::worker::read_current_task;
 use crate::sched::{Task, current_task};
 use crate::stream::elem_box::{ElemBox, read_ops};
 
@@ -16,12 +21,28 @@ use crate::stream::elem_box::{ElemBox, read_ops};
 pub(crate) struct Snapshot(Option<Arc<Node>>);
 
 struct Node {
-    key: i64,
-    // ElemBox owns a single promoted claim. Serialize copying through its
-    // generated retain hooks and never expose a mutable reference to Finch.
-    slot: Mutex<ElemBox>,
+    held: Held,
     previous: Snapshot,
 }
+
+enum Held {
+    Value {
+        /// No key is zero, so the other variant needs no word of its own.
+        key: NonZeroI64,
+        // ElemBox owns a single promoted claim. Serialize copying through its
+        // generated retain hooks and never expose a mutable reference to Finch.
+        slot: Mutex<ElemBox>,
+    },
+    Note(Note),
+}
+
+const _: () = {
+    let value = size_of::<(i64, Mutex<ElemBox>)>();
+    assert!(
+        size_of::<Held>() == value,
+        "a note must cost others nothing"
+    );
+};
 
 impl Drop for Snapshot {
     fn drop(&mut self) {
@@ -39,12 +60,11 @@ impl Drop for Snapshot {
 
 impl Snapshot {
     pub(crate) fn capture() -> Self {
-        current_task().map_or_else(Self::default, |task| {
-            task.bindings
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        })
+        let copy = |task: &Task| {
+            let list = task.bindings.lock().unwrap_or_else(|e| e.into_inner());
+            list.clone()
+        };
+        read_current_task(copy).unwrap_or_default()
     }
 
     /// The same binding list. Equal values in separate lists do not count.
@@ -56,28 +76,51 @@ impl Snapshot {
         }
     }
 
-    fn lookup(&self, key: i64) -> Option<&Node> {
-        let mut next = self.0.as_deref();
-        while let Some(node) = next {
-            if node.key == key {
-                return Some(node);
-            }
-            next = node.previous.0.as_deref();
-        }
-        None
+    fn nodes(&self) -> impl Iterator<Item = &Node> {
+        std::iter::successors(self.0.as_deref(), |node| node.previous.0.as_deref())
     }
 
-    fn pushed(&self, key: i64, slot: ElemBox) -> Self {
+    fn lookup(&self, wanted: i64) -> Option<&Mutex<ElemBox>> {
+        self.nodes().find_map(|node| match &node.held {
+            Held::Value { key, slot } if key.get() == wanted => Some(slot),
+            _ => None,
+        })
+    }
+
+    fn with(&self, held: Held) -> Self {
         Self(Some(Arc::new(Node {
-            key,
-            slot: Mutex::new(slot),
+            held,
             previous: self.clone(),
         })))
     }
 
-    fn popped(&self, key: i64) -> Option<Self> {
+    fn pushed(&self, key: NonZeroI64, slot: ElemBox) -> Self {
+        let slot = Mutex::new(slot);
+        self.with(Held::Value { key, slot })
+    }
+
+    fn popped(&self, wanted: i64) -> Option<Self> {
         let top = self.0.as_ref()?;
-        (top.key == key).then(|| top.previous.clone())
+        let is_wanted = matches!(&top.held, Held::Value { key, .. } if key.get() == wanted);
+        is_wanted.then(|| top.previous.clone())
+    }
+
+    /// Every note, from this task up to the test.
+    pub(crate) fn notes(&self) -> impl Iterator<Item = &Note> {
+        self.nodes().filter_map(|node| match &node.held {
+            Held::Note(note) => Some(note),
+            Held::Value { .. } => None,
+        })
+    }
+
+    pub(super) fn noted(&self, note: Note) -> Self {
+        self.with(Held::Note(note))
+    }
+
+    /// The list without the note on top, if there is one.
+    pub(super) fn before_note(&self) -> Option<&Self> {
+        let top = self.0.as_ref()?;
+        matches!(top.held, Held::Note(_)).then_some(&top.previous)
     }
 }
 
@@ -182,8 +225,11 @@ pub unsafe extern "C" fn rt_task_bind(key: i64, value: *const u8, ops: *const El
     // SAFETY: The private compiler bridge supplies a borrowed T and T's descriptor.
     // KANI: proof_task_scoped_slots
     let slot = unsafe { capture_slot(value, ops) };
+    let Some(name) = NonZeroI64::new(key) else {
+        return key;
+    };
     let mut stack = task.bindings.lock().unwrap_or_else(|e| e.into_inner());
-    *stack = stack.pushed(key, slot);
+    *stack = stack.pushed(name, slot);
     key
 }
 
@@ -203,7 +249,7 @@ pub unsafe extern "C" fn rt_task_read(
     let stack = Snapshot::capture();
     let slot = stack
         .lookup(key)
-        .map(|node| node.slot.lock().unwrap_or_else(|e| e.into_inner()));
+        .map(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()));
     // SAFETY: The key fixes the type; the snapshot pins its storage, and the
     // compiler supplies non-overlapping default and result slots.
     // KANI: proof_task_scoped_slots
@@ -237,14 +283,14 @@ mod tests {
         for value in 0..depth {
             // SAFETY: The descriptor matches this live POD input.
             let slot = unsafe { capture_slot((&raw const value).cast(), &I64_OPS) };
-            snapshot = snapshot.pushed(value, slot);
+            snapshot = snapshot.pushed(NonZeroI64::new(value + 1).unwrap(), slot);
         }
         let child = snapshot.clone();
         drop(snapshot);
         std::thread::Builder::new()
             .stack_size(64 * 1024)
             .spawn(move || {
-                assert!(child.lookup(0).is_some());
+                assert!(child.lookup(1).is_some());
                 drop(child);
             })
             .unwrap()
@@ -259,7 +305,7 @@ mod tests {
         for value in 0..depth {
             // SAFETY: The descriptor matches this live POD input.
             let slot = unsafe { capture_slot((&raw const value).cast(), &I64_OPS) };
-            snapshot = snapshot.pushed(value, slot);
+            snapshot = snapshot.pushed(NonZeroI64::new(value + 1).unwrap(), slot);
         }
         let mut node = snapshot.0.as_ref().unwrap();
         while let Some(previous) = node.previous.0.as_ref() {
@@ -308,14 +354,14 @@ mod tests {
 
     #[test]
     fn nested_snapshots_restore_and_keep_independent_claims() {
-        let (a, b) = (rt_task_key(), rt_task_key());
+        let [a, b] = [rt_task_key(), rt_task_key()].map(|key| NonZeroI64::new(key).unwrap());
         let fallback = 37_i64;
         let slot = |x: i64| {
             // SAFETY: The POD descriptor matches x.
             unsafe { capture_slot((&raw const x).cast(), &I64_OPS) }
         };
-        let get = |s: &Snapshot, key| {
-            let binding = s.lookup(key).map(|n| n.slot.lock().unwrap());
+        let get = |s: &Snapshot, key: NonZeroI64| {
+            let binding = s.lookup(key.get()).map(|slot| slot.lock().unwrap());
             let mut out = 0_i64;
             // SAFETY: All test bindings, defaults, and outputs use i64.
             unsafe {
@@ -333,10 +379,10 @@ mod tests {
         let nested = outer.pushed(b, slot(8)).pushed(a, slot(9));
         assert_eq!(get(&nested, a), 9);
         assert_eq!(get(&nested, b), 8);
-        assert!(nested.popped(b).is_none());
-        let restored = nested.popped(a).unwrap().popped(b).unwrap();
+        assert!(nested.popped(b.get()).is_none());
+        let restored = nested.popped(a.get()).unwrap().popped(b.get()).unwrap();
         assert_eq!(get(&restored, a), 7);
-        assert_eq!(get(&restored.popped(a).unwrap(), a), 37);
+        assert_eq!(get(&restored.popped(a.get()).unwrap(), a), 37);
         drop((restored, nested, outer));
         assert_eq!(get(&child, a), 7);
         assert_eq!(get(&child, b), 37);

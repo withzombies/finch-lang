@@ -165,12 +165,14 @@ impl TrapTable {
         if self.rows.is_empty() {
             return Ok(());
         }
-        let functions: Vec<_> = self
-            .rows
-            .iter()
-            .map(|&(id, _)| product.function_symbol(id))
+        let rows = self.rows.iter();
+        let mut rows: Vec<_> = rows
+            .map(|&(id, record)| (product.function_symbol(id), record))
             .collect();
         let object = &mut product.object;
+        // The runtime searches the table by address. All functions are in one
+        // section, and the linker keeps that in one piece.
+        rows.sort_by_key(|&(function, _)| object.symbol(function).value);
         let read_only = object.section_id(StandardSection::ReadOnlyData);
         let start = object.append_section_data(read_only, &self.data, 4);
         let records = object.add_symbol(Symbol {
@@ -190,13 +192,13 @@ impl TrapTable {
             ("", traps::ELF_SECTION)
         };
         let table = object.add_section(segment.into(), name.into(), SectionKind::Data);
-        object.append_section_data(table, &vec![0; self.rows.len() * 16], 8);
+        object.append_section_data(table, &vec![0; rows.len() * 16], 8);
         if is_macho {
             *object.section_flags_mut(table) = SectionFlags::MachO {
                 flags: macho::S_REGULAR | macho::S_ATTR_LIVE_SUPPORT,
             };
         }
-        for (index, (function, (_, record))) in functions.into_iter().zip(self.rows).enumerate() {
+        for (index, (function, record)) in rows.into_iter().enumerate() {
             let row = index as u64 * 16;
             for (offset, symbol, addend) in [(row, function, 0), (row + 8, records, record as i64)]
             {

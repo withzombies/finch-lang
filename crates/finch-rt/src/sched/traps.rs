@@ -87,6 +87,8 @@ pub(crate) struct Found<'a> {
     pub(crate) path: &'a [u8],
     /// Empty outside of a test program and in code that no function wrote.
     pub(crate) name: &'a [u8],
+    /// The address that led here.
+    pub(crate) pc: usize,
 }
 
 /// Find the trap instruction at `pc`, or the checked call that returns there.
@@ -94,15 +96,16 @@ pub(crate) struct Found<'a> {
 ///
 /// # Safety
 /// Every row must point to a live record in the format that
-/// `finch_abi::traps` defines, and stay unchanged for the returned texts.
+/// `finch_abi::traps` defines, and stay unchanged for the returned texts. A table
+/// that is not in the order of its functions gives a wrong answer, but no
+/// unsound one.
 // KANI: proof_trap_site_lookup
 pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<Found<'_>> {
     // The last function that starts before `pc`. A test program has a row for
-    // every function, and a walk looks up many frames.
-    let starts_before = |row: &&Row| row.function.addr() <= pc;
-    let nearest = rows.iter().filter(starts_before);
-    let row = nearest.max_by_key(|row| row.function.addr())?;
-    let offset = pc - row.function.addr();
+    // every function, and each start of a task looks up a few frames.
+    let after = rows.partition_point(|row| row.function.addr() <= pc);
+    let row = rows.get(after.checked_sub(1)?)?;
+    let offset = pc.checked_sub(row.function.addr())?;
     // SAFETY: The caller guarantees the header, all counted sites and the
     // bytes of both texts behind them. Site has the layout of four u32 words.
     // KANI: proof_trap_site_lookup
@@ -125,11 +128,12 @@ pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<Found<'
         site: *site,
         path,
         name,
+        pc,
     })
 }
 
 #[cfg(not(any(miri, kani)))]
-pub(crate) use os::{AltStack, caller, install};
+pub(crate) use os::{AltStack, caller, install, rows};
 
 #[cfg(not(any(miri, kani)))]
 mod os {
@@ -201,10 +205,11 @@ mod os {
     /// code has no unwind records, but only its first return address is
     /// needed, and the frames above that belong to this Rust library.
     pub(crate) fn caller() -> Option<Caller<'static>> {
-        const DEPTH: usize = 24;
+        const DEPTH: usize = 64;
         /// The number of x29 or rbp in the platform's unwind tables.
         const FRAME_POINTER: i32 = if cfg!(target_arch = "aarch64") { 29 } else { 6 };
         struct Walk {
+            rows: &'static [Row],
             left: usize,
             found: Option<Caller<'static>>,
         }
@@ -230,15 +235,15 @@ mod os {
                     let register = _Unwind_GetGR(context, FRAME_POINTER);
                     std::ptr::with_exposed_provenance::<Frame>(register)
                 };
-                let frames = |first| Frames::new(rows(), first, segments::waiting());
-                let found = find(rows(), _Unwind_GetIP(context), true)
+                let frames = |first| Frames::new(walk.rows, first, segments::waiting());
+                let found = find(walk.rows, _Unwind_GetIP(context), true)
                     .map(|found| Caller::new(found, frames(record(context))));
                 // The macOS unwinder stops before a frame without records.
                 // Its ABI keeps the caller's x29 and return address at x29.
                 #[cfg(target_os = "macos")]
                 let found = found.or_else(|| {
                     let &Frame { above, back } = record(context).as_ref()?;
-                    Some(Caller::new(find(rows(), back, true)?, frames(above)))
+                    Some(Caller::new(find(walk.rows, back, true)?, frames(above)))
                 });
                 walk.found = found;
                 walk.left -= 1;
@@ -250,6 +255,7 @@ mod os {
             }
         }
         let mut walk = Walk {
+            rows: rows(),
             left: DEPTH,
             found: None,
         };
@@ -260,7 +266,7 @@ mod os {
     }
 
     #[cfg(target_os = "macos")]
-    fn rows() -> &'static [Row] {
+    pub(crate) fn rows() -> &'static [Row] {
         // SAFETY: Both declarations match the macOS SDK headers.
         // KANI: proof_trap_site_lookup
         unsafe extern "C" {
@@ -322,7 +328,7 @@ mod os {
     }
 
     #[cfg(target_os = "linux")]
-    fn rows() -> &'static [Row] {
+    pub(crate) fn rows() -> &'static [Row] {
         let first = weak_address!("__start_finch_traps");
         let size = weak_address!("__stop_finch_traps")
             .addr()

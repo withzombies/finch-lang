@@ -82,8 +82,6 @@ pub struct Task {
     pub(crate) deadline: Mutex<Option<crate::scope::deadline::Deadline>>,
     /// Parents above this task, including those that share its stack.
     pub(crate) nesting: AtomicU32,
-    /// The test case that it belongs to, inherited at launch. Zero for none.
-    pub(crate) test_case: AtomicU64,
     /// Items that it copied because a buffer had a second owner, for
     /// [`crate::collections::copies`]. Only the task itself uses it.
     pub(crate) copied_items: AtomicI64,
@@ -190,7 +188,6 @@ impl Task {
             nesting: AtomicU32::new(crate::scope::nesting::below_current()),
             copied_items: AtomicI64::new(0),
             deadline: Mutex::new(crate::scope::deadline::snapshot()),
-            test_case: AtomicU64::new(crate::test_case::of_current_task()),
             near,
             runs: AtomicU64::new(0),
             pinned_worker: AtomicUsize::new(UNPINNED_WORKER),

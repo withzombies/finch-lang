@@ -107,6 +107,7 @@ test inATask
     n was 0
     expected > 0
     called at way_tests.finch:33 in inATask
+    started at way_tests.finch:33 in inATask
 
 test acrossSeveralStacks
   way_tests.finch:14: #expect(n > 0)

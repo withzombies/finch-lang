@@ -251,6 +251,7 @@ pub unsafe extern "C" fn rt_tasks_with_cancellation_run(
     body_thunk: RtBodyThunk,
     ctx: *mut u8,
 ) -> u8 {
+    let _inside = super::origins::inside_call();
     let stop = cancellation_of(handle).unwrap_or_default();
     let outcome = with_cancellation::<(), (), _>(&stop, None, |boundary| {
         // SAFETY: Caller guarantees `body_thunk` is valid for `ctx`.

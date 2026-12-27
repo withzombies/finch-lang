@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::sched::worker::read_current_task;
 use crate::sched::{Task, current_task};
 use crate::sync::bridge::ScopeId;
 
@@ -17,8 +18,8 @@ pub(crate) struct Deadline {
 }
 
 pub(crate) fn snapshot() -> Option<Deadline> {
-    let task = current_task()?;
-    *task.deadline.lock().unwrap_or_else(|e| e.into_inner())
+    let copy = |task: &Task| *task.deadline.lock().unwrap_or_else(|e| e.into_inner());
+    read_current_task(copy).flatten()
 }
 
 /// Replace the deadline around a task for the length of a key callback.

@@ -16,9 +16,10 @@ use finch_abi::CallStatus;
 
 use super::context::Snapshot;
 use super::deadline::{self, Deadline};
+use super::origins::{Note, Origin};
 use super::owned_par::{Discard, Pack, RtOwnedParTask, finish_outcome};
 use super::scope::{ChildContext, ChildOutcome, Payload, RtChildEntryFn, RtScope, Scope};
-use crate::sync::actor::{rt_actor_inline_enter, rt_actor_inline_exit, waits};
+use crate::sync::actor::{inline_enter, rt_actor_inline_exit, waits};
 use crate::sync::bridge::scheduler_hooks;
 
 /// Who runs a child. Queue means that nobody has taken it yet.
@@ -45,21 +46,44 @@ pub(super) struct Place {
     bindings: Snapshot,
     deadline: Option<Deadline>,
     interruptible: bool,
+    /// In a test, `bindings` has one more entry that tells where the child began.
+    is_noted: bool,
+}
+
+/// A child that its parent has taken, and where it began.
+pub(super) struct Claimed {
+    pub(super) child: u64,
+    pub(super) work: Compiled,
+    pub(super) origin: Option<Arc<Origin>>,
 }
 
 impl Place {
     /// None inside a pool, whose slots belong to scheduled children.
-    pub(super) fn here() -> Option<Self> {
-        super::pool::inherit_snapshot().is_none().then(|| Self {
-            bindings: Snapshot::capture(),
-            deadline: deadline::snapshot(),
-            interruptible: waits::can_be_interrupted(),
+    pub(super) fn here(origin: Option<&Arc<Origin>>) -> Option<Self> {
+        super::pool::inherit_snapshot().is_none().then(|| {
+            let mut bindings = Snapshot::capture();
+            if let Some(origin) = origin.cloned() {
+                bindings = bindings.noted(Note::start(origin));
+            }
+            Self {
+                bindings,
+                deadline: deadline::snapshot(),
+                interruptible: waits::can_be_interrupted(),
+                is_noted: origin.is_some(),
+            }
         })
     }
 
+    pub(super) fn origin(&self) -> Option<Arc<Origin>> {
+        let note = self.is_noted.then(|| self.bindings.notes().next());
+        note.flatten().map(|note| Arc::clone(&note.origin))
+    }
+
     pub(super) fn is_current(&self) -> bool {
-        Self::here().is_some_and(|here| {
-            self.bindings.is(&here.bindings)
+        let earlier = self.is_noted.then(|| self.bindings.before_note()).flatten();
+        let parent = earlier.unwrap_or(&self.bindings);
+        Self::here(None).is_some_and(|here| {
+            parent.is(&here.bindings)
                 && self.deadline == here.deadline
                 && self.interruptible == here.interruptible
         })
@@ -250,8 +274,13 @@ impl Compiled {
 /// One child taken by its parent and not yet finished.
 pub type RtClaim = Frame<RtScope>;
 
-fn open(scope: &Arc<Scope>, claimed: Option<(u64, Compiled)>) -> *mut RtClaim {
-    let Some((child, work)) = claimed else {
+fn open(scope: &Arc<Scope>, claimed: Option<Claimed>) -> *mut RtClaim {
+    let Some(Claimed {
+        child,
+        work,
+        origin,
+    }) = claimed
+    else {
         return std::ptr::null_mut();
     };
     let propagates_err = matches!(
@@ -263,7 +292,7 @@ fn open(scope: &Arc<Scope>, claimed: Option<(u64, Compiled)>) -> *mut RtClaim {
     );
     // A child on this stack is still a distinct logical task. It cannot
     // inherit permission to enter its parent's actor directly.
-    rt_actor_inline_enter();
+    inline_enter(origin);
     open_frame(
         work,
         child_scope(Arc::clone(scope), child, propagates_err),

@@ -7,7 +7,6 @@
 //! `testing.afterwards` run, each in a boundary of its own.
 
 use std::io::Write as _;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use finch_abi::test_case::{RecordKind, Verdict, limit_text};
@@ -17,8 +16,8 @@ use crate::batteries::input::{Input, buffer_export};
 use crate::collections::string::{string_as_str, string_from_str};
 use crate::core_io::{decode_diag_str, format_trap_message};
 use crate::sched::callers::Way;
-use crate::sched::current_task;
 use crate::scope::claim::{ClosureEntry, Compiled};
+use crate::scope::origins;
 use crate::scope::scope::Scope;
 use crate::sync::bridge::{Clock as _, Interruption, RuntimeClock, TimerHandle};
 use crate::test_log;
@@ -93,17 +92,6 @@ fn cases() -> MutexGuard<'static, Cases> {
     CASES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The case that the current task belongs to. Its children inherit it.
-pub(crate) fn of_current_task() -> u64 {
-    current_task().map_or(0, |task| task.test_case.load(Ordering::Relaxed))
-}
-
-fn enter(case: u64) {
-    if let Some(task) = current_task() {
-        task.test_case.store(case, Ordering::Relaxed);
-    }
-}
-
 /// Whether a failed check has ended the current case.
 pub(crate) fn is_ending() -> bool {
     let cases = cases();
@@ -154,7 +142,7 @@ pub extern "C" fn rt_test_case_begin(limit_ms: i64) {
         afterwards: Vec::new(),
     });
     drop(cases);
-    enter(number);
+    origins::begin_case(number);
     let timer = limit(number, u64::try_from(limit_ms).unwrap_or(0));
     if let Some(case) = self::cases().current.as_mut() {
         case.timer = timer;
@@ -183,7 +171,7 @@ pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
     {
         outer = run_action(&boundary, action);
     }
-    enter(0);
+    origins::end_case();
     let mut case = cases().current.take();
     // The limit covers the actions too.
     if let Some(timer) = case.as_mut().and_then(|case| case.timer.take()) {
@@ -247,7 +235,7 @@ fn end_case(why: impl FnOnce(&mut Case)) -> Result<(), Elsewhere> {
         let case = cases.current.as_mut().ok_or(Elsewhere::Program)?;
         // Under the lock, so that two failures do not mix.
         why(case);
-        if case.number != of_current_task() {
+        if case.number != origins::case_of_current_task() {
             return Err(Elsewhere::ForeignTask);
         }
         case.end()
@@ -275,7 +263,7 @@ pub unsafe extern "C" fn rt_test_afterwards_closure(entry: ClosureEntry, capture
 fn keep_action(action: Compiled) -> Result<(), Elsewhere> {
     let mut cases = cases();
     let case = cases.current.as_mut().ok_or(Elsewhere::Program)?;
-    if case.number != of_current_task() {
+    if case.number != origins::case_of_current_task() {
         return Err(Elsewhere::ForeignTask);
     }
     case.afterwards.push(action);
@@ -415,7 +403,7 @@ mod tests {
     use super::*;
     use crate::arc::header::{rt_alloc_obj, rt_rc_dec};
     use finch_abi::{TypeDesc, TypeFlags};
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static RAN: Mutex<Vec<&str>> = Mutex::new(Vec::new());
     static RELEASED: AtomicUsize = AtomicUsize::new(0);

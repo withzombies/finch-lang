@@ -8,7 +8,7 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::sched::current_task;
+use crate::sched::worker::read_current_task;
 
 /// Far beyond ordinary programs, and usually below 2 GiB of waiting parents.
 pub(crate) const DEEP: u32 = 100_000;
@@ -28,32 +28,32 @@ pub(crate) fn step(parent: u32, warned: bool) -> (u32, bool) {
 
 /// The level of a task started here. A task without a parent is at zero.
 pub(crate) fn below_current() -> u32 {
-    current_task().map_or(0, |task| step(task.nesting.load(Ordering::Relaxed), true).0)
+    read_current_task(|task| step(task.nesting.load(Ordering::Relaxed), true).0).unwrap_or(0)
 }
 
 /// Only the task itself changes its level, so the order does not matter.
 pub(crate) fn enter_inline() {
-    if let Some(task) = current_task() {
-        task.nesting.store(below_current(), Ordering::Relaxed);
-    }
+    read_current_task(|task| {
+        let (level, _) = step(task.nesting.load(Ordering::Relaxed), true);
+        task.nesting.store(level, Ordering::Relaxed);
+    });
 }
 
 pub(crate) fn exit_inline() {
-    if let Some(task) = current_task() {
+    read_current_task(|task| {
         let level = task.nesting.load(Ordering::Relaxed);
         task.nesting
             .store(level.saturating_sub(1), Ordering::Relaxed);
-    }
+    });
 }
 
 /// Call before queueing a child, while its parent is the current task.
 pub(super) fn check() {
-    let Some(task) = current_task() else {
+    let Some(level) = read_current_task(|task| task.nesting.load(Ordering::Relaxed)) else {
         return;
     };
     let warned = WARNED.load(Ordering::Relaxed);
-    if step(task.nesting.load(Ordering::Relaxed), warned).1 && !WARNED.swap(true, Ordering::Relaxed)
-    {
+    if step(level, warned).1 && !WARNED.swap(true, Ordering::Relaxed) {
         warn();
     }
 }

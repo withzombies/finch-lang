@@ -8,7 +8,8 @@
 mod tree;
 
 use super::admission::{Launch as Launching, admit};
-use super::claim::{Compiled, Place, Runner, take_child};
+use super::claim::{Claimed, Compiled, Place, Runner, take_child};
+use super::origins;
 use std::any::Any;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, Weak};
@@ -724,7 +725,8 @@ impl Scope {
     where
         F: FnOnce(&ChildContext, Option<Compiled>) -> ChildOutcome + Send + 'static,
     {
-        let place = compiled.as_ref().and_then(|_| Place::here());
+        let origin = origins::here();
+        let place = compiled.as_ref().and_then(|_| Place::here(origin.as_ref()));
         let at = Launching {
             cancelled: false,
             masked: scheduler_hooks().is_cancel_masked(),
@@ -807,6 +809,13 @@ impl Scope {
             drop(ambient_guard);
             scope_for_child.finish_child(child_id, outcome, source);
         });
+        let start: Start = match origin {
+            Some(origin) => Box::new(move |tid| {
+                origins::enter(origin);
+                start(tid);
+            }),
+            None => start,
+        };
         if hold {
             self.lock().held = Some((child_id, start));
         } else {
@@ -847,7 +856,7 @@ impl Scope {
     /// Run the held child here if this task still may, or queue it. A child
     /// cancelled in the meantime also goes through the queue, which finishes
     /// it without entering its body.
-    pub(super) fn claim_held(&self) -> Option<(u64, Compiled)> {
+    pub(super) fn claim_held(&self) -> Option<Claimed> {
         let (child_id, start) = self.lock().held.take()?;
         let claimed = self.claim(Some(child_id));
         if claimed.is_none() {
@@ -1101,7 +1110,7 @@ impl Scope {
     /// Take a child that no worker has started, for a parent that would only
     /// wait. Without an ID, take the oldest one. The caller has closed
     /// admission as a drain does. A masked or interrupted parent leaves its children alone.
-    pub(super) fn claim(&self, child: Option<u64>) -> Option<(u64, Compiled)> {
+    pub(super) fn claim(&self, child: Option<u64>) -> Option<Claimed> {
         let hooks = scheduler_hooks();
         if let Some(id) = child {
             // The usual read finds a child that has already started.
@@ -1140,7 +1149,12 @@ impl Scope {
         };
         // The owner cannot wait for an error that only it can raise.
         drop(launch.source);
-        launch.compiled.map(|work| (id, work))
+        let origin = launch.place.and_then(|place| place.origin());
+        launch.compiled.map(|work| Claimed {
+            child: id,
+            work,
+            origin,
+        })
     }
 
     pub(super) fn has_children(&self) -> bool {

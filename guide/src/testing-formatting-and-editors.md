@@ -505,8 +505,46 @@ test findsTheWren
 
 This needs no annotation, and it works for `#require` and `testing.fail` too. A
 closure has the name of the function that it stands in. The way leaves out the
-standard library and ends where a task began. Equal lines appear once, and a
-long way shows its two ends.
+standard library. Equal lines appear once, and a long way shows its two ends.
+
+The way of a check in a child task goes on where the task started, and further up
+from there. Here the request of a client has no answer:
+
+```finch,ignore
+import http
+
+@Test
+func asksForTheWren() {
+    let mock = http.MockHttpTransport.create()
+    mock.always(.get, "/wren", .respond(http.Response.statusOnly(200)))
+    let client = http.clientWithBaseUrl("https://birds.example", transport: mock)
+    withScope { scope in
+        scope.spawn { sendsOnce(client, "/wren") }
+        scope.spawn { sendsOnce(client, "/robin") }
+    }
+}
+
+func sendsOnce<T: http.HttpTransport>(_ client: http.Client<T>, _ path: String) {
+    _ = client.send(http.Request.get(path))
+}
+```
+
+```text
+test asksForTheWren
+  birds_tests.finch:15: MockHttpTransport has no answer for GET https://birds.example/robin
+    called at birds_tests.finch:10 in asksForTheWren
+    started at birds_tests.finch:10 in asksForTheWren
+    called at birds_tests.finch:8 in asksForTheWren
+```
+
+This is the same for `scope.spawn`, `par let`, `parMap` and `tasks.parRace`, on any
+worker, and also when the parent has gone on. Only a test notes where its tasks
+start. An ordinary program does no work for it.
+
+Two parts of a way can be missing. If the standard library calls a closure from
+its native part, as a `map` of a stream does, the way has no line for the loop
+that reads the stream. A chain of more than 1,024 calls ends with
+`and more calls`.
 
 ### Running tests with different arguments
 

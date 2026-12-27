@@ -1383,7 +1383,7 @@ pub(super) fn proof_signal_subscription() {
 /// The walk to the program's line reads one frame record for each library frame
 /// and none above the first caller outside, or above a frame without a row. On
 /// a new stack it goes on where the function waits for its body, and nowhere
-/// else.
+/// else. It never enters the frame of a parent on the same stack.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(5))]
 pub(super) fn proof_trap_caller_outside_the_library() {
@@ -1452,12 +1452,18 @@ pub(super) fn proof_trap_caller_outside_the_library() {
         site,
         path: b"m.fi",
         name: b"",
+        pc: start + 4,
     };
+    // How many records of library frames lie below the parent, if there is one.
+    let below: usize = kani::any();
+    kani::assume(below <= 2);
+    let parent = [(&raw const *middle).addr(), (&raw const *top).addr(), 0][below];
     // SAFETY: The table, the linked records and the used list entry are live.
     // KANI: proof_trap_caller_outside_the_library
-    let frames = unsafe { Frames::new(&rows, first, list) };
+    let frames = unsafe { Frames::new(&rows, first, list) }.below(parent);
     let found = Caller::new(found, frames).outside().found.site;
-    let line = match (known, inner) {
+    let ends_at_parent = below < 2 && below <= inner;
+    let line = match (known && !ends_at_parent, inner.min(below)) {
         (true, _) => 9,
         (false, 0) => 5,
         (false, _) => 7,
@@ -1467,7 +1473,15 @@ pub(super) fn proof_trap_caller_outside_the_library() {
         "the walk names the first caller outside the library"
     );
     #[cfg(kani)]
-    kani::cover!(known && inner == 2, "found above two library frames");
+    kani::cover!(
+        known && inner == 2 && below == 2,
+        "found above two library frames"
+    );
+    #[cfg(kani)]
+    kani::cover!(
+        known && ends_at_parent,
+        "the program is above the parent's frame"
+    );
     #[cfg(kani)]
     kani::cover!(!known, "stopped at a frame without a row");
     #[cfg(kani)]

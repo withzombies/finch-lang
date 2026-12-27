@@ -7,10 +7,12 @@
 //! owner. No user code, parking or waking runs under a metadata lock.
 
 use std::collections::{VecDeque, hash_map::Entry};
+use std::sync::Arc;
 
 use finch_abi::ObjHeader;
 
 use crate::arc::actors::roots;
+use crate::scope::origins::{self, Origin};
 
 use super::bridge::{SchedulerHooks, TaskId, WaiterHandle, scheduler_hooks};
 use super::service::DEFAULT_MAILBOX_CAPACITY;
@@ -342,9 +344,15 @@ pub extern "C" fn rt_actor_exit(actor: *mut ObjHeader) {
 /// Suspend the parent's current actor permission for a same-stack child.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_actor_inline_enter() {
+    inline_enter(None);
+}
+
+/// The same for a child that began somewhere else.
+pub(crate) fn inline_enter(origin: Option<Arc<Origin>>) {
     let task = scheduler_hooks().current_task_id();
     frames(task).push(task, None);
     crate::scope::nesting::enter_inline();
+    origins::enter_inline(origin);
 }
 
 /// Restore the parent's turn only after the inline child finishes cleanup.
@@ -353,6 +361,7 @@ pub extern "C" fn rt_actor_inline_exit() {
     let task = scheduler_hooks().current_task_id();
     frames(task).pop(task, None);
     crate::scope::nesting::exit_inline();
+    origins::leave_inline();
 }
 
 #[cfg(test)]
@@ -362,7 +371,6 @@ mod tests {
     use crate::arc::{rt_alloc_obj, rt_rc_dec};
     use crate::sync::{Interruption, run_in_fresh_task};
     use finch_abi::{OBJ_HEADER_SIZE, TypeDesc, TypeFlags};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static FLIGHT: TypeDesc = TypeDesc {

@@ -12,7 +12,8 @@
 //! test program every function lists its calls, so that a failure can tell how
 //! the test got there.
 //!
-//! Each function with traps adds one [`Row`]. It points at `u32` words in
+//! Each function with traps adds one [`Row`]. The rows stand in the order of
+//! their functions, so a search can halve them. A row points at `u32` words in
 //! native byte order: the number of sites, the lengths of the path and of the
 //! name in bytes, four words for each [`Site`], then the UTF-8 path of the Finch
 //! source file and the name of the function. Only a test program has names, and

@@ -195,6 +195,7 @@ pub unsafe extern "C" fn rt_scope_with_timeout(
     out_payload: *mut usize,
     out_expired: *mut u8,
 ) -> u8 {
+    let _inside = super::origins::inside_call();
     let parent_arc = if parent_scope.is_null() {
         None
     } else {
