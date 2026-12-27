@@ -1,4 +1,5 @@
 // Embedded verbatim in the generated crate.
+use super::__finch_buffer_abi::FinchOwnedBuf;
 use super::__finch_free_guard::{FreeBufDecision, classify_free_buf_args};
 
 // Only the prefix has to be initialized. The remainder is spare capacity.
@@ -12,15 +13,6 @@ fn returned_storage(ptr: *mut u8, len: usize, cap: usize) -> bool {
                 && kani::mem::can_write(core::ptr::slice_from_raw_parts_mut(ptr, cap))
                 && (len == 0
                     || kani::mem::can_dereference(core::ptr::slice_from_raw_parts(ptr, len)))))
-}
-
-/// C-ABI transfer record for an owned Rust String or Vec<u8> buffer.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct FinchOwnedBuf {
-    pub ptr: *mut u8,
-    pub len: usize,
-    pub cap: usize,
 }
 
 pub(super) fn transfer(bytes: Vec<u8>) -> FinchOwnedBuf {

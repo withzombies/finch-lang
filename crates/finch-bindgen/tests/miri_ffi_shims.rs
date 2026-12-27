@@ -100,6 +100,8 @@ impl Widget {
 // ============================================================================
 // Shared pointer operations, with instrumented entry points below.
 // ============================================================================
+use finch_abi::shim_buf as __finch_buffer_abi;
+use finch_abi::shim_buf::FinchOwnedBuf;
 use finch_bindgen::shim_gen as __finch_free_guard;
 use finch_bindgen::shim_gen as __finch_slice_guard;
 #[path = "../src/shim_gen/handles.rs"]
@@ -110,7 +112,7 @@ mod output;
 mod owned_buf;
 #[path = "../src/shim_gen/spans.rs"]
 mod spans;
-use owned_buf::{FinchOwnedBuf, transfer as __finch_into_owned_buf};
+use owned_buf::transfer as __finch_into_owned_buf;
 use spans::{bytes as __finch_bytes_from_parts, text as __finch_str_from_parts};
 
 /// # Safety

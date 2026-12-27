@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::AtomicPtr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use finch_abi::prelude_cases::ServiceErrorCase;
 use finch_abi::{CallStatus, ObjHeader};
 
 use crate::arc::header::rt_rc_dec_acyclic;
@@ -846,13 +847,15 @@ impl<State: 'static> Service<State> {
 // C ABI exports matching `finch_abi::symbols`
 // ---------------------------------------------------------------------------
 
-/// Maps a [`ServiceError`] variant to its C ABI `*out_err_kind` tag (`1..=3`).
+/// Maps a [`ServiceError`] to its C ABI `*out_err_kind`: one more than the
+/// tag of the case, because zero is [`finch_abi::status::SERVICE_FACTORY_ERROR`].
 pub(crate) const fn service_error_kind_code(err: ServiceError) -> u8 {
-    match err {
-        ServiceError::Unavailable => 1,
-        ServiceError::Closed => 2,
-        ServiceError::OutcomeUnknown => 3,
-    }
+    let case = match err {
+        ServiceError::Unavailable => ServiceErrorCase::Unavailable,
+        ServiceError::Closed => ServiceErrorCase::Closed,
+        ServiceError::OutcomeUnknown => ServiceErrorCase::OutcomeUnknown,
+    };
+    case.tag() as u8 + 1
 }
 
 /// Writes `val` to `out` when `out` is non-null.

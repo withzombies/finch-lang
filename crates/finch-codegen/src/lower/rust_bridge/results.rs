@@ -1,13 +1,16 @@
 //! Plan trailing C out-pointers in declaration order. After the call, read
 //! only the arm that Rust initialized, translating it into Finch storage.
 
+use std::mem::offset_of;
+
 use cranelift_codegen::ir::{InstBuilder, Type, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{Linkage, Module};
+use finch_abi::shim_buf::FinchOwnedBuf;
 use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, symbols};
 use finch_mir::MirType;
 
-use super::{OWNED_BUF_FIELDS, OWNED_BUF_SIZE, WORD, call, invalid, leaf_type, tagged_layout};
+use super::{WORD, call, invalid, leaf_type, tagged_layout};
 use crate::error::CodegenError;
 use crate::lower::emit::{alloc_temp_slot, load, load_ptr, store, zeroed_slot};
 use crate::lower::func::{FuncLowering, LoweredValue};
@@ -79,7 +82,10 @@ impl Output {
         let repr = leaf_type(fl, ty)?;
         let out = if matches!(ty, MirType::String | MirType::Array(_)) {
             // Including for a direct return.
-            Some(slot(OWNED_BUF_SIZE, WORD))
+            Some(slot(
+                size_of::<FinchOwnedBuf>(),
+                align_of::<FinchOwnedBuf>(),
+            ))
         } else if nested {
             let layout = fl.type_layout(ty);
             Some(slot(layout.size, layout.align))
@@ -196,7 +202,12 @@ fn copy_buffer(
     record: Value,
     free: &str,
 ) -> Result<Value, CodegenError> {
-    let [ptr, len, cap] = OWNED_BUF_FIELDS.map(|offset| load_ptr(fb, record, offset));
+    let [ptr, len, cap] = [
+        offset_of!(FinchOwnedBuf, ptr),
+        offset_of!(FinchOwnedBuf, len),
+        offset_of!(FinchOwnedBuf, cap),
+    ]
+    .map(|offset| load_ptr(fb, record, offset));
     let value = if *ty == MirType::String {
         let (_, out) = alloc_temp_slot(fb, WORD, WORD);
         let valid = fl.runtime_value(fb, symbols::RT_STRING_FROM_UTF8, &[ptr, len, out])?;

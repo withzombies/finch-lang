@@ -481,8 +481,14 @@ fn emit_owned_buf_helpers(out: &mut String, free_sym: &str) {
         "__finch_free_guard",
         include_str!("shim_gen/free_guard.rs"),
     );
+    // The compiler reads the fields of this record by their offsets.
+    emit_kernel(
+        out,
+        "__finch_buffer_abi",
+        include_str!("../../finch-abi/src/shim_buf.rs"),
+    );
     emit_kernel(out, "__finch_buffer", include_str!("shim_gen/owned_buf.rs"));
-    let _ = writeln!(out, "pub use __finch_buffer::FinchOwnedBuf;");
+    let _ = writeln!(out, "pub use __finch_buffer_abi::FinchOwnedBuf;");
     let _ = writeln!(
         out,
         "use __finch_buffer::transfer as __finch_into_owned_buf;"

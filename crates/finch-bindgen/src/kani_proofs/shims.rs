@@ -4,6 +4,7 @@
 use crate::shim_gen as __finch_free_guard;
 use crate::shim_gen as __finch_slice_guard;
 use core::{cell::Cell, ptr};
+use finch_abi::shim_buf as __finch_buffer_abi;
 
 #[path = "../shim_gen/handles.rs"]
 mod handles;

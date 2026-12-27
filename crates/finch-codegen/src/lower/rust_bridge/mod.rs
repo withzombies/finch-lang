@@ -24,11 +24,6 @@ use crate::layout::{EnumLayout, PTR_SIZE, StorageRepr};
 /// or a length.
 const WORD: usize = PTR_SIZE;
 
-/// `FinchOwnedBuf { ptr, len, cap }`, the record in which a wrapper hands
-/// over a Rust string or byte buffer (`finch-bindgen/src/shim_gen/owned_buf.rs`).
-const OWNED_BUF_FIELDS: [usize; 3] = [0, WORD, 2 * WORD];
-const OWNED_BUF_SIZE: usize = 3 * WORD;
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower(
     fl: &mut FuncLowering<'_, '_, '_>,

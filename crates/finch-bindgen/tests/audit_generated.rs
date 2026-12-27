@@ -51,6 +51,7 @@ fn audit_generated_shims() {
             include_str!("../src/shim_gen/handles.rs"),
             include_str!("../src/shim_gen/output.rs"),
             include_str!("../src/shim_gen/owned_buf.rs"),
+            include_str!("../../finch-abi/src/shim_buf.rs"),
             include_str!("../src/shim_gen/spans.rs"),
             include_str!("../src/shim_gen/slice_guard.rs"),
             include_str!("../src/shim_gen/free_guard.rs"),

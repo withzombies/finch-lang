@@ -3,6 +3,7 @@
 
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
+use finch_abi::prelude_cases::StartupErrorCase;
 use finch_abi::status::SERVICE_FACTORY_ERROR;
 use finch_abi::symbols;
 use finch_diagnostics::Span;
@@ -170,10 +171,10 @@ pub(super) fn lower(
             .brif(init_failed, init_case, &[], service_case, &[]);
         fb.switch_to_block(init_case);
         // The runtime already transferred the initialization payload.
-        store_tag(fb, error_ptr, 1);
+        store_tag(fb, error_ptr, StartupErrorCase::Initialization.tag());
         fb.ins().jump(write, &[]);
         fb.switch_to_block(service_case);
-        store_tag(fb, error_ptr, 0);
+        store_tag(fb, error_ptr, StartupErrorCase::Service.tag());
         fb.ins().iadd_imm_s(error_ptr, offset as i64)
     } else {
         error_ptr
