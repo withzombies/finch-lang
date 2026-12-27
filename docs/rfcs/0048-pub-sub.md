@@ -1,6 +1,6 @@
 # RFC 0048: Listening to PostgreSQL and Redis
 
-**Status:** Proposed, not implemented. *Today* describes the compiler at `e1714612` (December 2026). Examples marked `ignore` show the proposed syntax and do not compile.
+**Status:** Accepted by Ryan on 26 December 2026, with every recommendation, and implemented. See [Listening for messages](../../guide/src/stdlib/listening.md). *Today* describes the compiler at `e1714612` (December 2026). Examples marked `ignore` show the proposal. The guide has them as programs that CI compiles.
 
 ## Summary
 
@@ -419,13 +419,21 @@ loop {
 
 | Step | Work | Go on when |
 | --- | --- | --- |
-| 1 | `postgres.notify` and `KvStore.publish`. `LISTEN` on a connection or pool returns an error that names `withMessages` | Useful alone, to tell programs in other languages. The error text comes with step 4 |
-| 2 | Module `pubsub`: types, trait, queue, `InMemoryChannels` | The test above passes |
-| 3 | The shared reader, and Redis on it | Churn finds no silent gap |
-| 4 | PostgreSQL, the check for poolers and `listening(with:)` | The same tests pass |
-| 5 | A guide chapter with both programs, run by CI | |
+| 1 | *Done.* `postgres.notify` and `KvStore.publish`. `LISTEN` on a connection or pool returns an error that names `withMessages` | Useful alone, to tell programs in other languages. The error text comes with step 4 |
+| 2 | *Done.* Module `pubsub`: types, trait, queue, `InMemoryChannels` | The test above passes |
+| 3 | *Done.* The shared reader, and Redis on it | Churn finds no silent gap |
+| 4 | *Done.* PostgreSQL, the check for poolers and `listening(with:)` | The same tests pass |
+| 5 | *Done.* A guide chapter with both programs, run by CI | |
 
 Each step can land alone. No change to the compiler or the runtime is needed.
+
+### What was built differently
+
+- **Two errors have another text.** The block that keeps a connection can also be `withConnection`, so the text says so: `the block around this call has a connection of the pool, as in a transaction, and would keep it. Call withMessages outside of that block`.
+- **A cancelled subscriber is swept by the reader too**, at the next message or sign of life, and not only when the next one comes or goes.
+- **`LISTEN` as a statement** is found by the name that the server gives each finished statement (`CommandComplete`), and not in the SQL text. The driver sends `UNLISTEN *` in the same turn. PostgreSQL names no statement that runs inside a function or a `DO` block, so a `LISTEN` there stays unnoticed.
+- **The race of the prototype is gone.** Who arrives while the last one leaves gets `.refresh(.started)` only.
+- `.refresh` events in a row become one. If the first event of a slow loop is still unread, it stays `.started`.
 
 ## Unresolved questions
 
