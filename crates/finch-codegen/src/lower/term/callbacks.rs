@@ -17,7 +17,7 @@ use crate::isa::default_call_conv;
 use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE};
 use crate::lower::ModuleCodegen;
 use crate::lower::emit::{
-    ClifOutput, build_local, call, constant, load_closure, load_ptr, signature, store,
+    ClifOutput, build_local, call, constant, load_closure, load_ptr, signature, store, zeroed_slot,
 };
 use crate::lower::func::{FuncLowering, LoweredValue};
 
@@ -300,8 +300,8 @@ pub(super) fn accept(cg: &mut ModuleCodegen<'_>) -> Result<ClifFuncId, CodegenEr
         &mut ClifOutput::Skip,
         |module, fb, args| {
             let listener = load_ptr(fb, args[0], OBJ_HEADER_SIZE);
-            let socket = FuncLowering::zeroed_slot(fb, PTR_SIZE);
-            let message = FuncLowering::zeroed_slot(fb, PTR_SIZE);
+            let socket = zeroed_slot(fb, PTR_SIZE);
+            let message = zeroed_slot(fb, PTR_SIZE);
             let inst = call(module, fb, accept, &[listener, socket, message]);
             let status = fb.inst_results(inst)[0];
             // Other values are kinds of error.

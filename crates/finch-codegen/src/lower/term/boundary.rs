@@ -20,8 +20,10 @@ use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr, stack_outco
 use crate::abi::outcome_layout;
 use crate::error::CodegenError;
 use crate::layout::{FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, ResultLayout};
-use crate::lower::emit::{RELEASE, load, load_closure, store, store_const};
-use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
+use crate::lower::emit::{
+    RELEASE, alloc_temp_slot, emit_memcpy, load, load_closure, store, store_const,
+};
+use crate::lower::func::{FuncLowering, LoweredValue};
 
 /// Resolve a case of a prelude enum: its tag from the table, and its offsets
 /// from the concrete layout. The enum has to be the one that declares the
@@ -88,7 +90,7 @@ fn invoke(
         // The runtime consumes a claim even if the timer skips the body.
         fl.call_runtime(fb, symbols::RT_RC_INC, &[env])?;
         let function = callbacks::owned_entry(fl, fb, function, env)?;
-        let (_, code) = FuncLowering::alloc_temp_slot(fb, 1, 1);
+        let (_, code) = alloc_temp_slot(fb, 1, 1);
         let args = [arg, function, env, outcome, code];
         fl.call_runtime(fb, symbols::RT_TIMEOUT_CALL_THREE_EXIT, &args)?;
         return Ok(load(fb, types::I8, code, 0));
@@ -96,7 +98,7 @@ fn invoke(
 
     // The cancellation thunk borrows the environment and retains it only
     // when the runtime actually calls the body.
-    let (_, ctx) = FuncLowering::alloc_temp_slot(fb, 3 * PTR_SIZE, PTR_ALIGN);
+    let (_, ctx) = alloc_temp_slot(fb, 3 * PTR_SIZE, PTR_ALIGN);
     for (i, value) in [function, env, outcome].into_iter().enumerate() {
         store(fb, value, ctx, i * PTR_SIZE);
     }
@@ -200,7 +202,7 @@ pub(super) fn lower(
     let code = invoke(fl, fb, timeout, arg, *addr, outcome)?;
     let payload = payload_addr(fb, outcome);
     let status = load(fb, types::I8, outcome, OUTCOME_STATUS_OFFSET);
-    let (_, result) = FuncLowering::alloc_temp_slot(fb, call.layout.size, call.layout.align);
+    let (_, result) = alloc_temp_slot(fb, call.layout.size, call.layout.align);
     let wrapped = fb.ins().iadd_imm_s(result, wrapper.offset as i64);
 
     let completed = fb.create_block();

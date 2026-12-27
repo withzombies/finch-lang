@@ -23,8 +23,8 @@ use finch_abi::collections::array_data_offset;
 use finch_abi::{BufferHeader, ObjHeader, symbols};
 use finch_mir::MirType;
 
-use super::emit::{field_addr, load, store};
-use super::func::{FuncLowering, LoweredValue, emit_memcpy};
+use super::emit::{emit_memcpy, field_addr, load, store};
+use super::func::{FuncLowering, LoweredValue};
 use super::rvalue::store_value_at;
 use super::term::TRAP_UNREACHABLE;
 use crate::error::CodegenError;

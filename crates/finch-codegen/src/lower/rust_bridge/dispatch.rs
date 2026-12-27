@@ -14,7 +14,9 @@ use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::PTR_CLIF_TYPE;
 use crate::lower::ModuleCodegen;
-use crate::lower::emit::{ClifOutput, build_local, call, load, load_ptr, signature, store};
+use crate::lower::emit::{
+    ClifOutput, alloc_temp_slot, build_local, call, load, load_ptr, signature, store,
+};
 use crate::lower::func::FuncLowering;
 use crate::lower::term::TRAP_INVALID_CALL_STATUS;
 
@@ -34,7 +36,7 @@ pub(super) fn invoke(
             "Rust call record too large for `{name}`"
         )));
     }
-    let (_, record) = FuncLowering::alloc_temp_slot(fb, bytes, WORD);
+    let (_, record) = alloc_temp_slot(fb, bytes, WORD);
     for (i, &value) in args.iter().enumerate() {
         store(fb, value, record, offset(i));
     }

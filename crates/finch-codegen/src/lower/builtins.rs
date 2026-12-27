@@ -7,7 +7,7 @@ use finch_abi::status::BUILTIN_SUSPEND_CANCELLED;
 use finch_diagnostics::Span;
 use finch_mir::{MirType, Place};
 
-use super::emit::{load, store};
+use super::emit::{alloc_temp_slot, load, store, zeroed_slot};
 use super::func::{FuncLowering, LoweredValue};
 use crate::error::CodegenError;
 use crate::layout::PTR_SIZE;
@@ -143,7 +143,7 @@ pub(super) fn lower(
                 let discriminant = load(fb, types::I32, *addr, tag.offset);
                 let present = fb.ins().icmp_imm_s(IntCC::Equal, discriminant, 1);
                 // Do not read the uninitialized payload of a nil optional.
-                let empty = FuncLowering::zeroed_slot(fb, PTR_SIZE);
+                let empty = zeroed_slot(fb, PTR_SIZE);
                 let src = fb.ins().iadd_imm_s(*addr, payload.offset as i64);
                 let selected = fb.ins().select(present, src, empty);
                 argv.push(present);
@@ -171,13 +171,13 @@ pub(super) fn lower(
     }
 
     let layout = fl.type_layout(dest_ty);
-    let addr = FuncLowering::zeroed_slot(fb, layout.size);
+    let addr = zeroed_slot(fb, layout.size);
 
     let status = matches!(decl.result, Type::Optional(_) | Type::Fallible(_));
     let mut tags = Vec::new();
     for slot in outputs.iter().skip(usize::from(status)) {
         if slot.tag {
-            let (_, tmp) = FuncLowering::alloc_temp_slot(fb, 1, 1);
+            let (_, tmp) = alloc_temp_slot(fb, 1, 1);
             argv.push(tmp);
             tags.push((tmp, slot.offset));
         } else {

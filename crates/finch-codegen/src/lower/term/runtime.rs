@@ -22,8 +22,8 @@ use super::{Call, boundary, callbacks, dispatch_status, service, tasks, unless_c
 use crate::error::CodegenError;
 use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE, TypeLayout, align_up};
 use crate::lower::ModuleSlot;
-use crate::lower::emit::{load, load_ptr, store, store_const};
-use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
+use crate::lower::emit::{emit_memcpy, load, load_ptr, store, store_const};
+use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::rvalue::store_value_at;
 
 /// A type that a call names through its arguments or its result.

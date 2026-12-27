@@ -9,7 +9,7 @@ use finch_mir::MirType;
 
 use super::{OWNED_BUF_FIELDS, OWNED_BUF_SIZE, WORD, call, invalid, leaf_type, tagged_layout};
 use crate::error::CodegenError;
-use crate::lower::emit::{load, load_ptr, store};
+use crate::lower::emit::{alloc_temp_slot, load, load_ptr, store, zeroed_slot};
 use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::rvalue::store_value_at;
 use crate::lower::term::TRAP_INVALID_CALL_STATUS;
@@ -50,7 +50,7 @@ impl Output {
             return Ok(Self::Unit);
         }
         let mut slot = |size, align| {
-            let (_, ptr) = FuncLowering::alloc_temp_slot(fb, size, align);
+            let (_, ptr) = alloc_temp_slot(fb, size, align);
             argv.push(ptr);
             ptr
         };
@@ -145,7 +145,7 @@ impl Output {
                     None => direct.ok_or_else(|| invalid(&ty))?,
                 };
                 let layout = fl.type_layout(&ty);
-                let addr = FuncLowering::zeroed_slot(fb, layout.size);
+                let addr = zeroed_slot(fb, layout.size);
                 let tag32 = fb.ins().uextend(types::I32, tag);
                 store(fb, tag32, addr, tag_offset);
                 let blocks = [fb.create_block(), fb.create_block()];
@@ -198,7 +198,7 @@ fn copy_buffer(
 ) -> Result<Value, CodegenError> {
     let [ptr, len, cap] = OWNED_BUF_FIELDS.map(|offset| load_ptr(fb, record, offset));
     let value = if *ty == MirType::String {
-        let (_, out) = FuncLowering::alloc_temp_slot(fb, WORD, WORD);
+        let (_, out) = alloc_temp_slot(fb, WORD, WORD);
         let valid = fl.runtime_value(fb, symbols::RT_STRING_FROM_UTF8, &[ptr, len, out])?;
         fb.ins().trapz(valid, TRAP_INVALID_CALL_STATUS);
         load_ptr(fb, out, 0)

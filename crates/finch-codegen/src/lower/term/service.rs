@@ -12,7 +12,7 @@ use super::boundary::store_tag;
 use super::{Call, Exits, callbacks, dispatch_status};
 use crate::error::CodegenError;
 use crate::layout::FieldLayout;
-use crate::lower::emit::{load, store};
+use crate::lower::emit::{alloc_temp_slot, load, store};
 use crate::lower::func::FuncLowering;
 
 /// The payloads of the two cases of a service error.
@@ -107,8 +107,8 @@ pub(super) fn lower(
     let callback = callbacks::transfer(fl, fb, callback.0, &callback.1, span)?;
     let (thunk, env) = (callback.function, callback.environment);
     let return_ops = fl.elem_ops(fb, returned)?;
-    let (_, result) = FuncLowering::alloc_temp_slot(fb, call.layout.size, call.layout.align);
-    let (_, kind) = FuncLowering::alloc_temp_slot(fb, 1, 1);
+    let (_, result) = alloc_temp_slot(fb, call.layout.size, call.layout.align);
+    let (_, kind) = alloc_temp_slot(fb, 1, 1);
     let error_ptr = fb.ins().iadd_imm_s(result, error.offset as i64);
 
     let (status, startup) = if let Some(scope) = scope {

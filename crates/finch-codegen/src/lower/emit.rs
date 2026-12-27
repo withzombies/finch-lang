@@ -7,7 +7,8 @@ use std::mem::offset_of;
 
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::{
-    AbiParam, ExternalName, InstBuilder, MemFlagsData, Signature, Type, Value, types,
+    AbiParam, ExtFuncData, ExternalName, InstBuilder, LibCall, MemFlagsData, Signature, StackSlot,
+    StackSlotData, StackSlotKind, Type, Value, types,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -19,7 +20,7 @@ use super::report::Report;
 use super::stack::Body;
 use crate::abi::known_runtime_signature;
 use crate::error::CodegenError;
-use crate::layout::{CLOSURE_ENV_OFFSET, PTR_CLIF_TYPE};
+use crate::layout::{CLOSURE_ENV_OFFSET, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, TypeLayout, align_up};
 
 /// A module dump records the text of every function under its name: the
 /// descriptor hooks, Finch functions and entry points.
@@ -320,6 +321,100 @@ pub(crate) fn field_addr(fb: &mut FunctionBuilder<'_>, base: Value, offset: usiz
         base
     } else {
         fb.ins().iadd_imm_s(base, offset as i64)
+    }
+}
+
+/// A stack slot of this size, aligned to a power of two.
+pub(crate) fn stack_slot(fb: &mut FunctionBuilder<'_>, size: usize, align: usize) -> StackSlot {
+    fb.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        size as u32,
+        align.trailing_zeros() as u8,
+    ))
+}
+
+/// Allocates an aligned temporary stack slot for `size` bytes / `align` alignment.
+pub(crate) fn alloc_temp_slot(
+    fb: &mut FunctionBuilder<'_>,
+    size: usize,
+    align: usize,
+) -> (StackSlot, Value) {
+    let slot = stack_slot(fb, size.max(1), align.max(1));
+    let addr = fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0);
+    (slot, addr)
+}
+
+/// Reserves a stack slot for a value that the runtime may also write as
+/// whole words.
+pub(crate) fn word_slot(fb: &mut FunctionBuilder<'_>, layout: &TypeLayout) -> Value {
+    alloc_temp_slot(fb, layout.size.max(PTR_SIZE), layout.align.max(PTR_ALIGN)).1
+}
+
+/// Reserves a zeroed stack slot, so that padding and the unused part of
+/// an enum are the same in every run.
+pub(crate) fn zeroed_slot(fb: &mut FunctionBuilder<'_>, size: usize) -> Value {
+    let size = align_up(size.max(PTR_SIZE), PTR_SIZE);
+    let (_, addr) = alloc_temp_slot(fb, size, PTR_ALIGN);
+    zero_words(fb, addr, size);
+    addr
+}
+
+pub(crate) fn zero_words(fb: &mut FunctionBuilder<'_>, addr: Value, size: usize) {
+    let zero = fb.ins().iconst(types::I64, 0);
+    for offset in (0..size).step_by(PTR_SIZE) {
+        store(fb, zero, addr, offset);
+    }
+}
+
+/// Maximum byte count copied inline via unrolled load/store pairs before delegating to `memmove`.
+const INLINE_MEMCPY_LIMIT: usize = 128;
+
+/// Copies `size` bytes from `src` to `dst` using aligned 8/4/2/1-byte loads and stores
+/// up to [`INLINE_MEMCPY_LIMIT`], and a `LibCall::Memmove` call for larger payloads.
+pub(crate) fn emit_memcpy(
+    fb: &mut FunctionBuilder<'_>,
+    dst: Value,
+    src: Value,
+    size: usize,
+    align: usize,
+) {
+    if size == 0 {
+        return;
+    }
+    if size > INLINE_MEMCPY_LIMIT {
+        let mut sig = Signature::new(fb.func.signature.call_conv);
+        sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+        sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+        sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+        sig.returns.push(AbiParam::new(PTR_CLIF_TYPE));
+        let sig = fb.import_signature(sig);
+        let memmove = fb.import_function(ExtFuncData {
+            name: ExternalName::LibCall(LibCall::Memmove),
+            signature: sig,
+            colocated: false,
+            patchable: false,
+        });
+        let len = fb.ins().iconst(PTR_CLIF_TYPE, size as i64);
+        fb.ins().call(memmove, &[dst, src, len]);
+        return;
+    }
+    let flags = MemFlagsData::trusted();
+    let mut offset = 0usize;
+    let step_max = align.clamp(1, 8);
+    while offset < size {
+        let rem = size - offset;
+        let (ty, step) = if rem >= 8 && step_max >= 8 {
+            (types::I64, 8)
+        } else if rem >= 4 && step_max >= 4 {
+            (types::I32, 4)
+        } else if rem >= 2 && step_max >= 2 {
+            (types::I16, 2)
+        } else {
+            (types::I8, 1)
+        };
+        let v = fb.ins().load(ty, flags, src, offset as i32);
+        fb.ins().store(flags, v, dst, offset as i32);
+        offset += step;
     }
 }
 

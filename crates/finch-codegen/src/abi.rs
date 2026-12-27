@@ -18,9 +18,8 @@ use crate::isa::default_call_conv;
 use crate::layout::{LayoutCache, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout, align_up};
 use crate::lower::code_module::CodeModule;
 use crate::lower::emit::{
-    ClifOutput, build, build_local, call, load, signature, store, store_const,
+    ClifOutput, alloc_temp_slot, build, build_local, call, load, signature, store, store_const,
 };
-use crate::lower::func::FuncLowering;
 
 /// How a compiled [`MirFunction`] communicates return values, errors, and cancellation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,7 +294,7 @@ pub(crate) fn emit_entry(
             FuncAbiMode::Direct => {
                 let buffer = entry_abi
                     .has_sret
-                    .then(|| FuncLowering::alloc_temp_slot(fb, entry_abi.ret_size.max(8), 8).1);
+                    .then(|| alloc_temp_slot(fb, entry_abi.ret_size.max(8), 8).1);
                 let args: Vec<_> = buffer.into_iter().collect();
                 let inst = call(module, fb, entry_func_id, &args);
                 // If entry returns Void (standard `func main()`), exit 0.
@@ -311,7 +310,7 @@ pub(crate) fn emit_entry(
             }
             FuncAbiMode::ThreeExit => {
                 let size = entry_abi.outcome_total_size.max(OUTCOME_HEADER_SIZE);
-                let (_, outcome) = FuncLowering::alloc_temp_slot(fb, size, OUTCOME_ALIGN);
+                let (_, outcome) = alloc_temp_slot(fb, size, OUTCOME_ALIGN);
                 init_outcome(fb, outcome, entry_abi.outcome_payload_size);
                 let inst = call(module, fb, entry_func_id, &[outcome]);
                 let status = fb.inst_results(inst)[0];

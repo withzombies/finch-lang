@@ -16,10 +16,10 @@ use crate::abi::{FuncAbi, FuncAbiMode, OUTCOME_ALIGN, init_outcome};
 use crate::error::CodegenError;
 use crate::layout::{CLOSURE_ENV_OFFSET, FieldLayout, LayoutCache, PTR_CLIF_TYPE, StorageRepr};
 use crate::lower::emit::{
-    RELEASE, build_local, build_passage, call, field_addr, import_runtime, load, load_ptr,
-    signature, store, store_const,
+    RELEASE, alloc_temp_slot, build_local, build_passage, call, emit_memcpy, field_addr,
+    import_runtime, load, load_ptr, signature, store, store_const, word_slot,
 };
-use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
+use crate::lower::func::LoweredValue;
 
 /// What a generated function does with every reference in a value.
 #[derive(Clone, Copy, PartialEq)]
@@ -127,7 +127,7 @@ impl Emitter<'_, '_, '_> {
                     FuncAbiMode::Direct => call(module, fb, function, &[object]),
                     FuncAbiMode::ThreeExit => {
                         let size = abi.outcome_total_size.max(OUTCOME_HEADER_SIZE);
-                        let (_, outcome) = FuncLowering::alloc_temp_slot(fb, size, OUTCOME_ALIGN);
+                        let (_, outcome) = alloc_temp_slot(fb, size, OUTCOME_ALIGN);
                         init_outcome(fb, outcome, abi.outcome_payload_size);
                         call(module, fb, function, &[outcome, object])
                     }
@@ -203,7 +203,7 @@ impl Emitter<'_, '_, '_> {
                     }
                     let layout = layouts.type_layout(mir, ty);
                     if let StorageRepr::Memory { size, align } = layout.repr {
-                        let copy = FuncLowering::word_slot(fb, &layout);
+                        let copy = word_slot(fb, &layout);
                         emit_memcpy(fb, copy, addr, size, align);
                         args.push(copy);
                     } else {

@@ -15,8 +15,10 @@ use finch_mir::{
 use crate::error::CodegenError;
 use crate::layout::{ClassLayout, FieldLayout, PTR_CLIF_TYPE, PTR_SIZE};
 use crate::lower::elements::element_addr;
-use crate::lower::emit::{field_addr, int_clif_ty, load, store, store_closure, store_const};
-use crate::lower::func::{FuncLowering, LoweredValue, ResolvedPlace, emit_memcpy};
+use crate::lower::emit::{
+    alloc_temp_slot, emit_memcpy, field_addr, int_clif_ty, load, store, store_closure, store_const,
+};
+use crate::lower::func::{FuncLowering, LoweredValue, ResolvedPlace};
 use crate::lower::stmt::store_weak;
 
 /// A helper takes the same closure ABI for borrowed and escaping callers.
@@ -36,7 +38,7 @@ fn allocate_object(
         return fl.runtime_value(fb, symbols::RT_ALLOC_OBJ, &[descriptor]);
     }
 
-    let (_, address) = FuncLowering::alloc_temp_slot(fb, layout.alloc_size, layout.alloc_align);
+    let (_, address) = alloc_temp_slot(fb, layout.alloc_size, layout.alloc_align);
     // Same local, black, unbuffered header as ObjHeader::new_local.
     let count = std::mem::offset_of!(ObjHeader, count);
     store_const(fb, types::I64, 2, address, count);

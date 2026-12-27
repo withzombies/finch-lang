@@ -5,8 +5,7 @@ use std::collections::HashMap;
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AbiParam, Block as ClifBlock, ExtFuncData, ExternalName, Inst, InstBuilder, LibCall,
-    MemFlagsData, Signature, StackSlot, StackSlotData, StackSlotKind, Value, types,
+    Block as ClifBlock, Inst, InstBuilder, MemFlagsData, StackSlot, Value, types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataId, FuncId as ClifFuncId, Module};
@@ -21,7 +20,8 @@ use crate::layout::{
     FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout, align_up,
 };
 use crate::lower::emit::{
-    ClifOutput, data_addr, field_addr, int_clif_ty, load, load_ptr, store, store_const,
+    ClifOutput, alloc_temp_slot, data_addr, emit_memcpy, field_addr, int_clif_ty, load, load_ptr,
+    stack_slot, store, store_const, zero_words,
 };
 use crate::lower::report::{Report, Written};
 use crate::lower::stack::Body;
@@ -151,7 +151,7 @@ impl SlotPool {
             grow_stack_slot(fb, slot, size, align);
             fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0)
         } else {
-            let (slot, addr) = FuncLowering::alloc_temp_slot(fb, size, align);
+            let (slot, addr) = alloc_temp_slot(fb, size, align);
             self.slots.push(slot);
             addr
         }
@@ -517,32 +517,6 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
     /// Computes layout for `ty`.
     pub fn type_layout(&mut self, ty: &MirType) -> TypeLayout {
         self.cg.layouts.type_layout(self.cg.mir, ty)
-    }
-
-    /// Allocates an aligned temporary stack slot for `size` bytes / `align` alignment.
-    pub fn alloc_temp_slot(
-        fb: &mut FunctionBuilder<'_>,
-        size: usize,
-        align: usize,
-    ) -> (StackSlot, Value) {
-        let slot = stack_slot(fb, size.max(1), align.max(1));
-        let addr = fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0);
-        (slot, addr)
-    }
-
-    /// Reserves a stack slot for a value that the runtime may also write as
-    /// whole words.
-    pub fn word_slot(fb: &mut FunctionBuilder<'_>, layout: &TypeLayout) -> Value {
-        Self::alloc_temp_slot(fb, layout.size.max(PTR_SIZE), layout.align.max(PTR_ALIGN)).1
-    }
-
-    /// Reserves a zeroed stack slot, so that padding and the unused part of
-    /// an enum are the same in every run.
-    pub fn zeroed_slot(fb: &mut FunctionBuilder<'_>, size: usize) -> Value {
-        let size = align_up(size.max(PTR_SIZE), PTR_SIZE);
-        let (_, addr) = Self::alloc_temp_slot(fb, size, PTR_ALIGN);
-        zero_words(fb, addr, size);
-        addr
     }
 
     /// Resets per-call marshaled argument scratch cursor at the beginning of a `Call` terminator.
@@ -1038,13 +1012,6 @@ pub fn zero_const(fb: &mut FunctionBuilder<'_>, clif_ty: types::Type) -> Value {
     }
 }
 
-fn zero_words(fb: &mut FunctionBuilder<'_>, addr: Value, size: usize) {
-    let zero = fb.ins().iconst(types::I64, 0);
-    for offset in (0..size).step_by(PTR_SIZE) {
-        store(fb, zero, addr, offset);
-    }
-}
-
 /// Clears these bytes. The range starts at a whole word.
 fn zero_bytes(fb: &mut FunctionBuilder<'_>, addr: Value, bytes: std::ops::Range<usize>) {
     let words = bytes.end & !(PTR_SIZE - 1);
@@ -1077,15 +1044,6 @@ fn zeroed_word(fb: &mut FunctionBuilder<'_>, cached: &mut Option<StackSlot>) -> 
     addr
 }
 
-/// A stack slot of this size, aligned to a power of two.
-fn stack_slot(fb: &mut FunctionBuilder<'_>, size: usize, align: usize) -> StackSlot {
-    fb.create_sized_stack_slot(StackSlotData::new(
-        StackSlotKind::ExplicitSlot,
-        size as u32,
-        align.trailing_zeros() as u8,
-    ))
-}
-
 fn reuse_or_alloc_slot(
     cached: &mut Option<StackSlot>,
     fb: &mut FunctionBuilder<'_>,
@@ -1098,61 +1056,9 @@ fn reuse_or_alloc_slot(
             fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0)
         }
         None => {
-            let (slot, addr) = FuncLowering::alloc_temp_slot(fb, size, align);
+            let (slot, addr) = alloc_temp_slot(fb, size, align);
             *cached = Some(slot);
             addr
         }
-    }
-}
-
-/// Maximum byte count copied inline via unrolled load/store pairs before delegating to `memmove`.
-const INLINE_MEMCPY_LIMIT: usize = 128;
-
-/// Copies `size` bytes from `src` to `dst` using aligned 8/4/2/1-byte loads and stores
-/// up to [`INLINE_MEMCPY_LIMIT`], and a `LibCall::Memmove` call for larger payloads.
-pub fn emit_memcpy(
-    fb: &mut FunctionBuilder<'_>,
-    dst: Value,
-    src: Value,
-    size: usize,
-    align: usize,
-) {
-    if size == 0 {
-        return;
-    }
-    if size > INLINE_MEMCPY_LIMIT {
-        let mut sig = Signature::new(fb.func.signature.call_conv);
-        sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-        sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-        sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-        sig.returns.push(AbiParam::new(PTR_CLIF_TYPE));
-        let sig = fb.import_signature(sig);
-        let memmove = fb.import_function(ExtFuncData {
-            name: ExternalName::LibCall(LibCall::Memmove),
-            signature: sig,
-            colocated: false,
-            patchable: false,
-        });
-        let len = fb.ins().iconst(PTR_CLIF_TYPE, size as i64);
-        fb.ins().call(memmove, &[dst, src, len]);
-        return;
-    }
-    let flags = MemFlagsData::trusted();
-    let mut offset = 0usize;
-    let step_max = align.clamp(1, 8);
-    while offset < size {
-        let rem = size - offset;
-        let (ty, step) = if rem >= 8 && step_max >= 8 {
-            (types::I64, 8)
-        } else if rem >= 4 && step_max >= 4 {
-            (types::I32, 4)
-        } else if rem >= 2 && step_max >= 2 {
-            (types::I16, 2)
-        } else {
-            (types::I8, 1)
-        };
-        let v = fb.ins().load(ty, flags, src, offset as i32);
-        fb.ins().store(flags, v, dst, offset as i32);
-        offset += step;
     }
 }

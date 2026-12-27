@@ -24,8 +24,8 @@ use crate::descriptors::{WITNESS_METHOD_COUNT_OFFSET, WITNESS_METHODS_OFFSET};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{PTR_SIZE, TypeLayout};
-use crate::lower::emit::{load_closure, load_ptr, signature, store, store_const};
-use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
+use crate::lower::emit::{emit_memcpy, load_closure, load_ptr, signature, store, store_const};
+use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::rvalue::store_value_at;
 
 mod boundary;
