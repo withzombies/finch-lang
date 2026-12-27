@@ -87,6 +87,9 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("notifications") { pgNotifications(s) }
     report.check("comments and quotes") { pgQuotes(s) }
     report.check("NUL in a statement") { pgNulStatement(s) }
+    report.check("stored writes: a broken answer") { pgBrokenAnswers(s) }
+    report.check("stored writes: a row that cannot be read") { pgUnreadRows(s) }
+    report.check("stored writes: a broken answer to a pool") { pgBrokenPool(s) }
     checkPostgresValues(report, s)
     checkPostgresSession(report, s)
     if s.prepared.isEmpty {
@@ -96,6 +99,7 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     }
     report.check("types match psql") { pgMatchesClient(s) }
     report.check("text that is not UTF-8") { pgRawBytes(s) }
+    report.check("stored writes: text that is not UTF-8") { pgRawBytesWritten(s) }
     report.check("logins") { pgLogins(s) }
     report.check("password outside ASCII") {
         // The server applies SASLprep: NFKC, and a no-break space becomes a space.

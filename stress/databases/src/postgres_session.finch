@@ -64,7 +64,8 @@ func pgCopyRefused(_ s: Settings) -> Result<Void, String> {
 func pgBinaryCursor(_ db: postgres.PostgresConn) -> Result<Void, String> {
     let declare = "DECLARE c BINARY CURSOR FOR SELECT '2000-02-03'::date AS day; FETCH ALL FROM c; "
     for tail in ["", "CREATE TEMP TABLE finch_wait (a int); COPY finch_wait FROM STDIN; "] {
-        let got = fails(db.simpleQuery(declare + tail), "decode", "a binary date")?
+        // The COPY fails, and that takes the whole text back.
+        let got = fails(db.simpleQuery(declare + tail), if tail.isEmpty { "stored" } else { "decode" }, "a binary date")?
         that(got.contains("'day'") && got.contains("BINARY"), got)?
         same(db.transactionStatus(), "I", "the transaction of the text")?
     }
@@ -87,8 +88,8 @@ func pgOtherEncoding(_ s: Settings) -> Result<Void, String> {
     let session = one(pool, "SELECT pg_backend_pid()")?
     _ = run(pool, "SET NAMES 'UTF8'")?
     same(one(pool, "SELECT pg_backend_pid()")?, session, "the session after SET NAMES 'UTF8'")?
-    let got = fails(pool.execute("SET client_encoding = 'LATIN1'"), "protocolError", "LATIN1")?
-    that(got.contains("LATIN1") && got.contains("UTF8"), got)?
+    let got = fails(pool.execute("SET client_encoding = 'LATIN1'"), "connection", "LATIN1")?
+    that(got.contains("LATIN1") && got.contains("UTF8") && got.hasSuffix("may or may not be stored"), got)?
     // The next session has UTF-8 again.
     same(one(pool, "SELECT octet_length($1::text) AS n", [.text("é")])?, .int(2), "bytes of é")?
     same(one(pool, "SELECT 'é'::text")?, .text("é"), "é")?

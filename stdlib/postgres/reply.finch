@@ -1,0 +1,155 @@
+// Read the reply to a statement, and say what an error leaves behind.
+// ```finch
+// import postgres
+// import sql
+//
+// // An error that is neither of these means that nothing is stored.
+// func isInDoubt(_ db: postgres.PostgresPool) -> Bool {
+//     match db.execute("UPDATE birds SET seen = seen + 1") {
+//         case .err(.stored(_)) | .err(.connection(_)) => true
+//         case _ => false
+//     }
+// }
+// ```
+
+impl PostgresWire {
+    // The error of a request that the server has received whole. It commits a transaction only if
+    // the text says so. An idle server that hangs up has not read the request.
+    func lost(_ error: sql.SqlError) -> sql.SqlError {
+        guard let text = self.change else { return error }
+        if case let .connection(why) = error, why.contains("SQLSTATE 57P05") { return error }
+        return if self.inTransaction() && !pgMayCommit(text) {
+            error
+        } else {
+            sql.mayBeStored(after: error)
+        }
+    }
+
+    // The error for rows that cannot be read. ReadyForQuery has come, so the end of the statement
+    // is known.
+    func unread(_ error: sql.SqlError) -> sql.SqlError {
+        if self.change.isNone || self.inTransaction() {
+            error
+        } else {
+            .stored(f"{error}")
+        }
+    }
+
+    // ReadyForQuery ends every reply, so only that returns `.ok`.
+    func readQueryCycle(extended: Bool = false) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+        var metaCols: [PgColMeta] = []
+        var names: [String] = []
+        var cols: [sql.SqlColumn] = []
+        var rows: [sql.SqlRow] = []
+        var rowsAffected = 0
+        var firstError: sql.SqlError? = nil
+        // Whether that is a row which the driver cannot read, and the server has undone nothing.
+        var isUnread = false
+
+        var finished = false
+        var answered = false
+        var done = false
+        var batch: [(UInt8, [UInt8])] = []
+        var next = 0
+        while !done {
+            if next == batch.count {
+                let more = readBackendMessages(self.stream)
+                // A server that ends the session says why before it hangs up.
+                if more.isErr && !isUnread, let reason = firstError { return .err(reason) }
+                batch = more?
+                next = 0
+            }
+            let (tag, payload) = batch[next]
+            next += 1
+            if tag == 71 || tag == 72 {
+                // 'G' CopyInResponse, 'H' CopyOutResponse. Also after an error the server waits.
+                let refusal = self.refuseCopy(tag, extended: extended)?
+                if firstError.isNone { firstError = .some(refusal) }
+                continue
+            }
+            // After an error, read the rest of the reply before returning.
+            if firstError.isSome && tag != 90 && tag != 83 {
+                if tag == 69 || (tag == 67 && payload == "ROLLBACK\0".utf8.toArray()) { isUnread = false }
+                continue
+            }
+            // A text can hold several statements. Each has its own result, and
+            // the one that ends last counts. It can be one without rows.
+            if finished && (tag == 84 || tag == 67 || tag == 73) {
+                metaCols = []
+                names = []
+                cols = []
+                rows = []
+                rowsAffected = 0
+                finished = false
+            }
+            if tag == 67 || tag == 73 { answered = true }
+            if tag == 49 || tag == 50 || tag == 110 || tag == 73 || tag == 78 || tag == 65 {
+                // '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' Notice.
+                // 'A' is a notification for a session that listens. It can arrive at any time.
+            } else if tag == 83 {
+                // 'S' ParameterStatus, a setting that this session has changed
+                self.rememberSetting(payload)?
+            } else if tag == 84 {
+                // 'T' RowDescription. All rows can share this array of labels.
+                match parseRowDescription(payload) {
+                    case let .ok(metadata) => {
+                        metaCols = metadata
+                        names = []
+                        cols = []
+                        for column in metadata {
+                            names = names.appending(column.name)
+                            cols = cols.appending(sql.SqlColumn(name: column.name, index: cols.count))
+                        }
+                    }
+                    case let .err(error) => {
+                        firstError = .some(error)
+                        isUnread = true
+                    }
+                }
+            } else if tag == 68 {
+                // 'D' DataRow
+                match parseDataRow(payload, cols: metaCols) {
+                    case let .ok(values) => {
+                        rows = rows.appending(sql.SqlRow(columns: names, values: values))
+                    }
+                    case let .err(error) => {
+                        firstError = .some(error)
+                        isUnread = true
+                    }
+                }
+            } else if tag == 67 {
+                // 'C' CommandComplete
+                let tagStr = match readNullTermString(payload, at: 0) {
+                    case let .ok(p) => p.0
+                    case .err(_) => String.fromUtf8Lossy(payload)
+                }
+                rowsAffected = parseCommandCompleteRows(tagStr)
+                finished = true
+            } else if tag == 69 {
+                // 'E' ErrorResponse (keep draining until ReadyForQuery 'Z'!)
+                firstError = .some(parseErrorResponse(payload))
+            } else if tag == 90 {
+                // 'Z' ReadyForQuery
+                // One that comes too early belongs to another reply, and all later ones would move.
+                if !answered && firstError.isNone { return .err(.protocolError("ReadyForQuery before the end of a statement")) }
+                self.rememberStatus(payload)
+                done = true
+            } else {
+                return .err(pgUnexpected(tag))
+            }
+        }
+
+        if let err = firstError {
+            return .ok(.refused(if isUnread { self.unread(err) } else { err }))
+        }
+        return .ok(.answer(sql.QueryResult(columns: cols, rows: rows, rowsAffected: rowsAffected, lastInsertId: nil)))
+    }
+}
+
+// Whether a text can store something although it starts in a transaction. Several statements can
+// be in it, and those after a ROLLBACK are on their own. A word anywhere is enough for doubt.
+func pgMayCommit(_ sqlText: String) -> Bool {
+    let text = sqlText.lowercased().trimmed()
+    if text.contains("commit") || text.contains("prepare transaction") || text.hasPrefix("end") { return true }
+    return text.contains(";") && (text.contains("end") || text.contains("rollback") || text.contains("abort"))
+}

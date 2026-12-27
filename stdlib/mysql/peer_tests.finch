@@ -72,7 +72,7 @@ func myStrayPacketIsNotTheNextAnswer() {
     #expect(first.map { result in result.rows[0].values } == .ok([.int(7)]))
     // It arrives after the client has read the whole result.
     _ = server.writeAll(myPacket(5, myBuildOkPacket(affected: 0, lastId: 0)))
-    #expect(db.textQuery("SELECT 2") == .err(.protocolError("mysql packet has the number 5 and not 1")))
+    #expect(db.query("SELECT 2", params: []) == .err(.protocolError("mysql packet has the number 5 and not 1")))
     #expect(db.isClosed())
 }
 
@@ -132,7 +132,8 @@ func myAnnouncedSecondResultIsAnError() {
             }
             return (read, db.isClosed())
         }
-        #expect(result.0 == .err(error) && result.1)
+        // The first result has ended, so its work can be stored. `withRows` only reads.
+        #expect(result.0 == .err(if stream { error } else { sql.mayBeStored(after: error) }) && result.1)
     }
 }
 

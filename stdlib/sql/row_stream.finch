@@ -283,6 +283,20 @@ pub func mayBeStored(_ text: String) -> SqlError {
     return .connection(if text.hasSuffix(unknown) { text } else { text + unknown })
 }
 
+/// The error of a request that the server received whole, if `error` is why its answer is lost.
+/// For an error that leaves the connection usable this is `error`, because the server answered.
+///
+/// A driver calls this for `SqlExecutor.execute` and its relatives, but not if the request could
+/// not be sent, and not in a transaction, which ends with its connection.
+pub func mayBeStored(after error: SqlError) -> SqlError {
+    match error {
+        case let .connection(text) => mayBeStored(text)
+        case let .protocolError(text) => mayBeStored(f"protocol error: {text}")
+        case .closed => mayBeStored("the connection was closed")
+        case _ => error
+    }
+}
+
 // Private helpers
 
 // Gives the blocks of one reply to any number of tasks.

@@ -1,0 +1,180 @@
+// What an error of a write outside a transaction says: it is stored, it may be stored, or it is
+// not. The rows in the table are the proof.
+
+import connections
+
+// Breaks the connection after each byte of the answer. `connect` returns a connection or a pool
+// with this fault, and `watcher` has none.
+func brokenAnswers<DB: sql.SqlExecutor & Send>(
+    _ watcher: DB, table: String, returning: Bool, _ connect: (connections.Interruption) -> Result<DB, sql.SqlError>
+) -> Result<Void, String> {
+    _ = run(watcher, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(watcher, f"CREATE TABLE {table} (id INT)")?
+    let count = { (id: Int) -> Result<sql.SqlValue, String> in one(watcher, f"SELECT count(*) FROM {table} WHERE id = {id}") }
+    let calls: [(String, (DB, Int) -> Result<Void, sql.SqlError>)] = [
+        ("execute", { db, id in db.execute(f"INSERT INTO {table} VALUES ({id})").map { _ in () } }),
+        ("execute with a value", { db, id in db.execute(f"INSERT INTO {table} VALUES ($1)", params: [.int(id)]).map { _ in () } }),
+        ("executeEach", { db, id in db.executeEach(f"INSERT INTO {table} VALUES ($1)", batch: [[.int(id)]]).map { _ in () } }),
+        ("executeReturning", { db, id in
+            db.executeReturning(f"INSERT INTO {table} VALUES ($1){if returning { " RETURNING id" } else { "" }}", params: [.int(id)]).map { _ in () }
+        }),
+    ]
+    var id = 0
+    var lost = 0
+    for (name, call) in calls {
+        for isInTransaction in [false, true] {
+            var open = 0
+            for cut in 0..<1000 {
+                id += 1
+                let fault = connections.Interruption.create()
+                let db = done(connect(fault), "connect")?
+                let result = if isInTransaction {
+                    sql.withTransaction(db) { tx in
+                        call(tx, -1)?
+                        fault.set(.hangUp(after: cut))
+                        let result = call(tx, id)
+                        fault.set(.none)
+                        return result
+                    }
+                } else {
+                    if let error = call(db, -1).err() { return .err(f"{name}: {error}") }
+                    fault.set(.hangUp(after: cut))
+                    call(db, id)
+                }
+                fault.set(.none)
+                if result.isOk {
+                    same(count(id)?, .int(1), f"{name}, whole answer")?
+                    that(isInTransaction || open > 5, f"{name}: only {open} answers were in doubt")?
+                    break
+                }
+                let text = fails(result, "connection", f"{name} at byte {cut}")?
+                let isOpen = text.hasSuffix("the work may or may not be stored")
+                // MySQL prepares a statement before it runs. A break in that answer stores nothing.
+                if isOpen {
+                    that(!isInTransaction, f"{name} at byte {cut} of a transaction: {text}")?
+                    open += 1
+                } else {
+                    same(count(id)?, .int(0), f"{name} at byte {cut}: {text}")?
+                }
+                lost += 1
+                that(cut < 999, f"{name} never succeeds")?
+            }
+        }
+    }
+    that(lost > 60, f"only {lost} answers were lost")?
+    // Nothing ran twice.
+    same(one(watcher, f"SELECT count(*) FROM (SELECT id FROM {table} WHERE id > 0 GROUP BY id HAVING count(*) > 1) AS twice")?, .int(0), "rows stored twice")?
+    print(f"{lost} lost answers")
+    _ = run(watcher, f"DROP TABLE {table}")?
+    return .ok(())
+}
+
+func pgBrokenAnswers(_ s: Settings) -> Result<Void, String> {
+    brokenAnswers(done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?, table: "finch_lost", returning: true) { fault in
+        let config = pgConfig(s)
+        return postgres.PostgresConn.connect(config.withDialer(fault.around(config.dialer)))
+    }
+}
+
+func pgBrokenPool(_ s: Settings) -> Result<Void, String> {
+    brokenAnswers(postgres.PostgresPool.create(pgConfig(s), maxConnections: 1), table: "finch_lost_pool", returning: true) { fault in
+        let config = pgConfig(s)
+        return .ok(postgres.PostgresPool.create(config.withDialer(fault.around(config.dialer)), maxConnections: 1))
+    }
+}
+
+func myReturns(_ version: String) -> Bool { version.contains("MariaDB") }
+
+func myBrokenAnswers(_ s: Settings) -> Result<Void, String> {
+    let watcher = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    return brokenAnswers(watcher, table: "finch_lost", returning: myReturns(watcher.serverVersion)) { fault in
+        let config = myConfig(s)
+        return mysql.MySqlConn.connect(config.withDialer(fault.around(config.dialer)))
+    }
+}
+
+func myBrokenPool(_ s: Settings) -> Result<Void, String> {
+    let version = (done(mysql.MySqlConn.connect(myConfig(s)), "connect")?).serverVersion
+    return brokenAnswers(mysql.MySqlPool.create(myConfig(s), maxConnections: 1), table: "finch_lost_pool", returning: myReturns(version)) { fault in
+        let config = myConfig(s)
+        return .ok(mysql.MySqlPool.create(config.withDialer(fault.around(config.dialer)), maxConnections: 1))
+    }
+}
+
+// `write` stores one row and returns one that the driver cannot read.
+func unreadRows<DB: sql.SqlExecutor & Send>(_ db: DB, table: String, write: String, returns: Bool) -> Result<Void, String> {
+    let rows = { () -> Result<sql.SqlValue, String> in one(db, f"SELECT count(*) FROM {table}") }
+    _ = fails(db.execute(write), "stored", "execute")?
+    same(rows()?, .int(1), "after execute")?
+    if returns {
+        _ = fails(db.executeReturning(write, params: none), "stored", "executeReturning")?
+        same(rows()?, .int(2), "after executeReturning")?
+        _ = run(db, f"DELETE FROM {table}")?
+        _ = fails(db.execute(write), "stored", "execute")?
+    }
+    let undone = sql.withTransaction(db) { tx in tx.execute(write) }
+    _ = fails(undone, "decode", "in a transaction")?
+    same(rows()?, .int(1), "after the transaction")?
+    return alive(db, "a row that cannot be read")
+}
+
+func pgUnreadRows(_ s: Settings) -> Result<Void, String> {
+    let db = done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?
+    _ = run(db, "DROP TABLE IF EXISTS finch_unread")?
+    _ = run(db, "CREATE TABLE finch_unread (n int)")?
+    let fetch = "DECLARE c BINARY CURSOR FOR SELECT '2000-02-03'::date AS day; FETCH ALL FROM c"
+    let write = f"INSERT INTO finch_unread VALUES (1); {fetch}"
+    unreadRows(db, table: "finch_unread", write: write, returns: false)?
+    // The text takes its work back, or an error at its end does.
+    for text in [f"BEGIN; {write}; ROLLBACK", f"{write}; SELECT 1 / 0"] {
+        _ = fails(db.execute(text), "decode", text)?
+        same(one(db, "SELECT count(*) FROM finch_unread")?, .int(1), text)?
+    }
+    _ = run(db, "DROP TABLE finch_unread")?
+    return .ok(())
+}
+
+/// The server itself refuses to send text that is not UTF-8, and then it stores nothing.
+func pgRawBytesWritten(_ s: Settings) -> Result<Void, String> {
+    let db = done(postgres.PostgresConn.connect(pgConfig(s, database: .some("raw_bytes"))), "connect")?
+    _ = run(db, "DROP TABLE IF EXISTS finch_unread")?
+    _ = run(db, "CREATE TABLE finch_unread (t text)")?
+    let write = "INSERT INTO finch_unread VALUES (convert_from('\\xff41'::bytea, 'SQL_ASCII'))"
+    that((fails(db.executeReturning(write + " RETURNING t", params: none), "server", "RETURNING")?).contains("22021"), "no code 22021")?
+    same(one(db, "SELECT count(*) FROM finch_unread")?, .int(0), "rows")?
+    _ = run(db, "DROP TABLE finch_unread")?
+    return .ok(())
+}
+
+func myUnreadRows(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    if !myReturns(db.serverVersion) { return .ok(()) }
+    _ = run(db, "DROP TABLE IF EXISTS finch_unread")?
+    _ = run(db, "CREATE TABLE finch_unread (t VARCHAR(9) CHARACTER SET utf8mb4)")?
+    _ = run(db, "SET character_set_results = latin1")?
+    unreadRows(db, table: "finch_unread", write: "INSERT INTO finch_unread VALUES (_utf8mb4 X'C3A9') RETURNING t", returns: true)?
+    _ = fails(db.query("SELECT t FROM finch_unread", params: none), "decode", "a query")?
+    _ = run(db, "DROP TABLE finch_unread")?
+    return .ok(())
+}
+
+/// The server refuses such a call before the procedure runs, because the driver does not offer to
+/// read several results.
+func myProcedureThatWritesAndReturns(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(db, "DROP PROCEDURE IF EXISTS finch_adds")?
+    _ = run(db, "DROP TABLE IF EXISTS finch_added")?
+    _ = run(db, "CREATE TABLE finch_added (n INT)")?
+    for body in ["SELECT 7 AS n", "EXECUTE IMMEDIATE 'SELECT 7 AS n'", "BEGIN PREPARE p FROM 'SELECT 7 AS n'; EXECUTE p; DEALLOCATE PREPARE p; END"] {
+        if body.hasPrefix("EXECUTE") && !myReturns(db.serverVersion) { continue }
+        _ = run(db, f"CREATE PROCEDURE finch_adds() BEGIN INSERT INTO finch_added VALUES (1); {body}; END")?
+        for result in [db.executePrepared("CALL finch_adds()", params: none), db.textQuery("CALL finch_adds()")] {
+            _ = fails(result, "server", body)?
+            alive(db, body)?
+        }
+        same(one(db, "SELECT count(*) FROM finch_added")?, .int(0), f"rows after {body}")?
+        _ = run(db, "DROP PROCEDURE finch_adds")?
+    }
+    _ = run(db, "DROP TABLE finch_added")?
+    return .ok(())
+}

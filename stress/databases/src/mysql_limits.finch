@@ -135,7 +135,10 @@ func myCharacterSets(_ s: Settings) -> Result<Void, String> {
     _ = run(db, "SET character_set_results = latin1")?
     for prepared in [false, true] {
         let got = if prepared { db.executePrepared("SELECT 'é' AS v", params: none) } else { db.textQuery("SELECT 'é' AS v") }
-        that((fails(got, "decode", "latin1")?).contains("'v'"), "the error names the column")?
+        that((fails(got, "stored", "latin1")?).contains("'v'"), "the error names the column")?
+        let values: [sql.SqlValue] = if prepared { [.int(1)] } else { none }
+        let read = db.query(if prepared { "SELECT 'é' AS v FROM DUAL WHERE 1 = $1" } else { "SELECT 'é' AS v" }, params: values)
+        that((fails(read, "decode", "latin1")?).contains("'v'"), "the error of query names the column")?
         alive(db, "text in latin1")?
     }
     _ = run(db, "SET character_set_results = utf8mb4")?

@@ -1,0 +1,149 @@
+// What an error says about a write: it is stored, it may be stored, or it is not.
+
+// A row that the driver cannot read. From PostgreSQL itself that is one of a BINARY cursor. Text
+// that is not UTF-8 is shorter to write, and takes the same way.
+func pgRawRow(_ s: connections.WireStream) {
+    pgSendRowDesc(s, cols: [("name", PG_OID_TEXT)])
+    _ = s.writeAll(writeFramed(68, [0, 1, 0, 0, 0, 2, 255, 65]))
+}
+
+struct PgAsk {
+    let name: String
+    let isSimple: Bool
+    let run: ((PostgresConn) -> Result<Void, sql.SqlError>) & Send
+}
+
+// Every call that may write and returns rows.
+func pgChanges(_ text: String) -> [PgAsk] {
+    [
+        PgAsk(name: "execute", isSimple: true, run: { db in db.execute(text).map { _ in () } }),
+        PgAsk(name: "execute with a value", isSimple: false, run: { db in db.execute(text + " $1", params: [.int(1)]).map { _ in () } }),
+        PgAsk(name: "executeReturning", isSimple: false, run: { db in db.executeReturning(text, params: []).map { _ in () } }),
+    ]
+}
+
+func pgEach(_ text: String) -> PgAsk {
+    PgAsk(name: "executeEach", isSimple: false, run: { db in db.executeEach(text, batch: [[]]).map { _ in () } })
+}
+
+// Asks on a connection that is in a transaction.
+func pgInside(_ ask: PgAsk) -> (Result<Void, sql.SqlError>, Bool) {
+    pgHangsUpAfter([], simple: ask.isSimple) { db in
+        _ = db.wire.state.txStatus.add(84 - db.wire.state.txStatus.read())
+        return ask.run(db)
+    }
+}
+
+func pgSaysMaybe(_ result: Result<Void, sql.SqlError>) -> Bool {
+    if case let .err(.connection(text)) = result {
+        text.hasSuffix("; the work may or may not be stored")
+    } else {
+        false
+    }
+}
+
+func pgSaysNothing(_ result: Result<Void, sql.SqlError>) -> Bool {
+    if case let .err(.connection(text)) = result {
+        !text.contains("stored")
+    } else {
+        false
+    }
+}
+
+@Test
+func pgAWriteWithARowThatCannotBeReadIsStored() {
+    let why = "column 'name' holds text that is not UTF-8"
+    let ends: [(UInt8, Bool, (connections.WireStream) -> Void)] = [
+        (pgIdle, true, { _ in }),
+        // The end of the transaction decides. This one is undone after the statement, and that
+        // finds no server.
+        (84, false, { _ in }),
+        // The commit fails, or the text takes everything back.
+        (pgIdle, false, { s in pgSendError(s, code: "23503", msg: "missing parent") }),
+        (pgIdle, false, { s in pgSendCmdComplete(s, "ROLLBACK") }),
+    ]
+    for (status, isStored, then) in ends {
+        let reply = pgRecorded { s in
+            pgRawRow(s)
+            pgSendCmdComplete(s, "INSERT 0 1")
+            then(s)
+            pgSendReady(s, status: status)
+        }
+        let want = Result<Void, sql.SqlError>.err(if isStored {
+            .stored("decode error: " + why)
+        } else {
+            .decode(why)
+        })
+        for ask in pgChanges("INSERT") {
+            let (got, isClosed) = pgHangsUpAfter(reply, simple: ask.isSimple) { db in ask.run(db) }
+            #expect(pgNamed(f"{ask.name}: {got!r}", got == want && (!isClosed || status == 84)))
+        }
+        let (read, _) = pgHangsUpAfter(reply) { db in db.query("SELECT", params: []).map { _ in () } }
+        #expect(read == .err(.decode(why)))
+    }
+    #expect(f"{sql.SqlError.stored("why")}" == "the work is stored, but its rows could not be read: why")
+}
+
+/// The error of the row must not hide that the end is unknown.
+@Test
+func pgALostEndAfterARowThatCannotBeReadIsUnknown() {
+    let reply = pgRecorded { s in
+        pgRawRow(s)
+        pgSendCmdComplete(s, "INSERT 0 1")
+    }
+    for ask in pgChanges("INSERT") {
+        let (got, isClosed) = pgHangsUpAfter(reply, simple: ask.isSimple) { db in ask.run(db) }
+        #expect(pgNamed(f"{ask.name}: {got!r}", pgSaysMaybe(got) && isClosed))
+    }
+}
+
+@Test
+func pgALostAnswerLeavesOpenWhetherTheWriteIsStored() {
+    let reply = pgRecorded { s in
+        for tag in [UInt8(49), 50, 110] { _ = s.writeAll(writeFramed(tag, [])) }
+        pgSendCmdComplete(s, "INSERT 0 1")
+        pgSendReady(s, status: pgIdle)
+    }
+    let asks = pgChanges("INSERT").appending(pgEach("INSERT"))
+    for cut in 0..<reply.count {
+        let part = reply.slice(0..<cut)
+        for ask in asks {
+            let (got, isClosed) = pgHangsUpAfter(part, simple: ask.isSimple) { db in ask.run(db) }
+            #expect(pgNamed(f"{ask.name} at {cut}: {got!r}", pgSaysMaybe(got) && isClosed))
+        }
+        let (read, _) = pgHangsUpAfter(part) { db in db.query("SELECT", params: []).map { _ in () } }
+        #expect(pgSaysNothing(read))
+    }
+    for ask in asks {
+        let (got, _) = pgHangsUpAfter(reply, simple: ask.isSimple) { db in ask.run(db) }
+        #expect(got == .ok(()))
+    }
+}
+
+/// The transaction ends with its connection, unless the lost request was its commit.
+@Test
+func pgALostAnswerInATransactionStoresNothing() {
+    for ask in pgChanges("INSERT").appending(pgEach("INSERT")) { #expect(pgNamed(ask.name, pgSaysNothing(pgInside(ask).0))) }
+    for text in ["COMMIT", "INSERT; commit", " END", "INSERT; END", "ROLLBACK; INSERT", "PREPARE TRANSACTION 'a'"] { #expect(pgNamed(text, pgSaysMaybe(pgInside(pgChanges(text)[0]).0))) }
+    let commit = PgAsk(name: "commit", isSimple: true, run: { db in db.commitTransaction() })
+    #expect(pgSaysMaybe(pgInside(commit).0))
+}
+
+/// The server refused it, or never read it.
+@Test
+func pgAnErrorBeforeTheWriteRunsClaimsNothing() {
+    let refusal = pgRecorded { s in pgSendError(s, code: "23505", msg: "duplicate key") }
+    let idle = writeFramed(69, "SFATAL\0VFATAL\0C57P05\0Midle\0\0".utf8.toArray())
+    for ask in pgChanges("INSERT").appending(pgEach("INSERT")) {
+        let (refused, _) = pgHangsUpAfter(refusal, simple: ask.isSimple) { db in ask.run(db) }
+        #expect(match refused { case .err(.constraint(_)) => true; case _ => false })
+        let (late, _) = pgHangsUpAfter(idle, simple: ask.isSimple) { db in ask.run(db) }
+        #expect(late == .err(.connection("idle (SQLSTATE 57P05)")))
+        let (client, server) = connections.WireStream.memoryPair()
+        let db = sharedPgConn(client)
+        server.close()
+        let unsent = ask.run(db)
+        #expect(pgNamed(f"{ask.name}: {unsent!r}", pgSaysNothing(unsent)))
+        #expect(ask.run(db) == .err(.closed))
+    }
+}

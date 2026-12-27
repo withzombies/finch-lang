@@ -174,7 +174,7 @@ impl MySqlWire {
         // Only the task that has this turn changes the two numbers.
         _ = statement.used.add(self.state.runs.add(1) - statement.used.read())
         self.send(buildStmtExecutePayload(statement.id, bound.values))?
-        return self.readResultHead()
+        return self.readResultHead().mapError { error in self.lost(error) }
     }
 
     // The caller has the turn, so nobody else changes this.
@@ -247,3 +247,6 @@ func myFirstWord(_ sqlText: String) -> String {
 let myLostStatement: [Int] = [1243, 1615]
 
 let MYSQL_TOO_MANY_STATEMENTS: Int = 1461
+
+// ER_CLIENT_INTERACTION_TIMEOUT.
+let MYSQL_WAS_IDLE: Int = 4031

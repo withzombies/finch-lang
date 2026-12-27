@@ -1,0 +1,123 @@
+// Read the reply to a statement, and say what an error leaves behind.
+// ```finch
+// import mysql
+// import sql
+//
+// // An error that is neither of these means that nothing is stored.
+// func isInDoubt(_ db: mysql.MySqlPool) -> Bool {
+//     match db.execute("UPDATE birds SET seen = seen + 1") {
+//         case .err(.stored(_)) | .err(.connection(_)) => true
+//         case _ => false
+//     }
+// }
+// ```
+
+// The start of the reply to a statement.
+enum MySqlHead {
+    // It returns no rows.
+    case outcome(sql.ExecOutcome)
+    case columns([MySqlColDef])
+}
+
+enum MySqlRowFormat {
+    case text
+    case binary
+}
+
+impl MySqlWire {
+    // The error of a request that the server has received whole. What is not committed ends with
+    // the connection. A server that hangs up for inactivity has not read the request.
+    func lost(_ error: sql.SqlError) -> sql.SqlError {
+        guard let text = self.change else { return error }
+        if self.state.lastError.read() == MYSQL_WAS_IDLE { return error }
+        return if self.commitsAtOnce() || text.lowercased().contains("commit") {
+            sql.mayBeStored(after: error)
+        } else {
+            error
+        }
+    }
+
+    // After an error the server may have ended the transaction without saying so.
+    func commitsAtOnce() -> Bool { self.autocommits() && (!self.inTransaction() || self.state.isStale.read() > 0) }
+
+    // Both protocols start with an OK packet or a column count. They differ
+    // only in how the values inside each row are encoded.
+    func readResultHead() -> Result<connections.Reply<MySqlHead, sql.SqlError>, sql.SqlError> {
+        let body = match self.readReply()? {
+            case let .ok(body) => body
+            case let .err(refused) => { return .ok(.refused(refused)) }
+        }
+        if body[0] == 0 {
+            let outcome = parseOkPacket(body)?
+            self.remember(statusFlags(body, okLayout: true)?)?
+            return .ok(.answer(.outcome(outcome)))
+        }
+        if body[0] == 0xfb { return .err(.protocolError("mysql server asked for a local file, which this driver never sends")) }
+        let count = readLenEncInt(bytes.ByteReader.fromBytes(body))?
+        // The driver keeps the definitions of all columns, so a server may not name any number.
+        if count == 0 || count > MYSQL_COLUMN_LIMIT { return .err(.protocolError(f"mysql result has {count} columns")) }
+        var definitions: [MySqlColDef] = []
+        for _ in 0..<count { definitions = definitions.appending(parseColumnDef41(self.readResultPacket()?)?) }
+        if !self.deprecateEof {
+            _ = self.readResultPacket()?
+        }
+        return .ok(.answer(.columns(definitions)))
+    }
+
+    func readQueryResult(
+        _ head: connections.Reply<MySqlHead, sql.SqlError>, _ format: MySqlRowFormat
+    ) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+        let definitions = match head {
+            case let .answer(.columns(definitions)) => definitions
+            case let .answer(.outcome(outcome)) => {
+                return .ok(.answer(sql.QueryResult(
+                    columns: [], rows: [], rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId
+                )))
+            }
+            case let .refused(error) => { return .ok(.refused(error)) }
+        }
+        let names = definitions.map { column in column.name }
+        var columns: [sql.SqlColumn] = []
+        for name in names { columns = columns.appending(sql.SqlColumn(name: name, index: columns.count)) }
+
+        var rows: [sql.SqlRow] = []
+        var rowError: sql.SqlError? = nil
+        var batch: [[UInt8]] = []
+        var next = 0
+        while true {
+            if next == batch.count {
+                let (arrived, number) = readRowPackets(self.stream, okLayout: self.deprecateEof, expecting: self.state.expected())?
+                batch = arrived
+                self.state.expect(number)
+                next = 0
+            }
+            let body = batch[next]
+            next += 1
+            let packet = match self.check(body)? {
+                case let .ok(body) => body
+                // The server can also give up between two rows.
+                case let .err(refused) => { return .ok(.refused(refused)) }
+            }
+            if isEofPacket(packet, okLayout: self.deprecateEof) {
+                self.remember(statusFlags(packet, okLayout: self.deprecateEof)?)?
+                break
+            }
+            // A malformed row still has a valid packet boundary. Consume the
+            // rest of this result before the caller sends another command.
+            if rowError.isSome { continue }
+            let decoded = match format {
+                case .text => decodeTextRow(packet, cols: definitions)
+                case .binary => decodeBinaryRow(packet, cols: definitions)
+            }
+            match decoded {
+                case let .ok(values) => {
+                    rows = rows.appending(sql.SqlRow(columns: names, values: values))
+                }
+                case let .err(error) => { rowError = .some(error) }
+            }
+        }
+        // The packet after the last row says that the statement succeeded.
+        if let error = rowError { return .ok(.refused(if self.change.isSome && self.commitsAtOnce() { .stored(f"{error}") } else { error })) }
+        return .ok(.answer(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil)))
+    }
+}

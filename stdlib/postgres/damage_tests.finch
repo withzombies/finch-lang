@@ -106,7 +106,9 @@ func pgFatalErrorAfterTheResultNamesItsReason() {
     let (query, queryClosed) = pgHangsUpAfter(reply) { db in db.query("SELECT n", params: []).map { _ in () } }
     let (each, eachClosed) = pgHangsUpAfter(reply) { db in db.executeEach("SELECT n", batch: [[]]).map { _ in () } }
     let (rows, rowsClosed) = pgHangsUpAfter(reply) { db in db.withRows("SELECT n", params: [], pgNumbers).map { _ in () } }
-    for result in [query, each, rows] {
+    // Only the commit after the result makes a write lasting, and nothing says that it happened.
+    #expect(each == .err(sql.mayBeStored("going down (SQLSTATE 57P01)")))
+    for result in [query, rows] {
         guard case let .err(.connection(text)) = result else {
             #expect(pgNamed(f"{result!r}", false))
             continue
@@ -156,7 +158,7 @@ func pgLateMessagesNeverAnswerTheNextStatement() {
     }
     let early = pgRecorded { s in pgSendReady(s, status: pgIdle) }
     let (each, isClosed) = pgHangsUpAfter(early) { db in db.executeEach("INSERT", batch: [[]]) }
-    #expect(match each { case .err(.protocolError(_)) => true; case _ => false })
+    #expect(each == .err(sql.mayBeStored("protocol error: ReadyForQuery before the end of a statement")))
     #expect(isClosed)
 }
 

@@ -101,6 +101,10 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("implicit commit") { myImplicitCommit(kit) }
     report.check("several statements in one text") { mySeveral(s) }
     report.check("procedures") { myProcedures(s) }
+    report.check("stored writes: a broken answer") { myBrokenAnswers(s) }
+    report.check("stored writes: a broken answer to a pool") { myBrokenPool(s) }
+    report.check("stored writes: a row that cannot be read") { myUnreadRows(s) }
+    report.check("stored writes: a procedure with results") { myProcedureThatWritesAndReturns(s) }
     report.check("limit: rows of whole packets") { myRowsAtThePacketLimit(s) }
     report.check("limit: commands of whole packets") { mySendsAtThePacketLimit(s) }
     report.check("limit: max_allowed_packet") { myPacketTooLarge(s, kit) }

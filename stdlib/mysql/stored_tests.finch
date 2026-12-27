@@ -1,0 +1,138 @@
+// What an error says about a write: it is stored, it may be stored, or it is not.
+
+struct MyAsk {
+    let name: String
+    let isPrepared: Bool
+    let run: ((MySqlConn) -> Result<Void, sql.SqlError>) & Send
+}
+
+// Every call that may write.
+func myChanges(_ text: String) -> [MyAsk] {
+    [
+        MyAsk(name: "execute", isPrepared: false, run: { db in db.execute(text).map { _ in () } }),
+        MyAsk(name: "executeReturning", isPrepared: false, run: { db in db.executeReturning(text, params: []).map { _ in () } }),
+        MyAsk(name: "executePrepared", isPrepared: true, run: { db in db.executePrepared(text, params: []).map { _ in () } }),
+        MyAsk(name: "executeEach", isPrepared: true, run: { db in db.executeEach(text, batch: [[]]).map { _ in () } }),
+    ]
+}
+
+func myReading() -> MyAsk { MyAsk(name: "query", isPrepared: false, run: { db in db.query("SELECT", params: []).map { _ in () } }) }
+
+// Asks a server that answers the statement with these bytes and hangs up. It has prepared the
+// statement before, if there is something to prepare.
+func myHangsUpAfter(_ reply: [UInt8], status: Int = myIdle, _ ask: MyAsk) -> (Result<Void, sql.SqlError>, Bool) {
+    let (client, server) = connections.WireStream.memoryPair()
+    par let commands = { () -> Int in
+        let count = myPeer(server, if ask.isPrepared { [myPrepared(), reply] } else { [reply] }).count
+        server.close()
+        return count
+    }()
+    let db = sharedMyConn(client)
+    db.wire.state.keep(status)
+    let result = (ask.run(db), db.isClosed())
+    db.close()
+    #expect(commands == if ask.isPrepared { 2 } else { 1 })
+    return result
+}
+
+func mySaysMaybe(_ result: Result<Void, sql.SqlError>) -> Bool {
+    if case let .err(.connection(text)) = result {
+        text.hasSuffix("; the work may or may not be stored")
+    } else {
+        false
+    }
+}
+
+func mySaysNothing(_ result: Result<Void, sql.SqlError>) -> Bool {
+    if case let .err(.connection(text)) = result {
+        !text.contains("stored")
+    } else {
+        false
+    }
+}
+
+func myIsRight(_ name: String, _ isRight: Bool) -> Bool {
+    if !isRight { print(f"wrong: {name}") }
+    return isRight
+}
+
+/// MariaDB answers `INSERT ... RETURNING` with rows. 17 is no type that the driver knows.
+@Test
+func myAWriteWithARowThatCannotBeReadIsStored() {
+    let why = "column 'n' has MySQL type 17, which this driver does not support"
+    let stored = Result<Void, sql.SqlError>.err(.stored(f"decode error: {why}"))
+    let reply = { (status: Int, isPrepared: Bool) -> [UInt8] in
+        let row = if isPrepared { [UInt8(0), 0, 1, 55] } else { [UInt8(1), 55] }
+        return myJoined([myPacket(1, [1]), myPacket(2, myBuildColDef("n", colType: 17)), myPacket(3, row), myEnd(status)])
+    }
+    for ask in myChanges("INSERT") {
+        let whole = reply(myIdle, ask.isPrepared)
+        #expect(myIsRight(ask.name, myHangsUpAfter(whole, ask).0 == stored))
+        // The end of the transaction decides. Status 0 is a session without autocommit.
+        for status in [myOpen, 0] {
+            #expect(myIsRight(ask.name, myHangsUpAfter(reply(status, ask.isPrepared), status: status, ask).0 == .err(.decode(why))))
+        }
+        // The connection breaks after the row.
+        #expect(myIsRight(ask.name, mySaysMaybe(myHangsUpAfter(whole.prefix(whole.count - 1), ask).0)))
+    }
+    #expect(myHangsUpAfter(reply(myIdle, false), myReading()).0 == .err(.decode(why)))
+}
+
+@Test
+func myALostAnswerLeavesOpenWhetherTheWriteIsStored() {
+    let row = myPacket(3, [0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
+    for (reply, isPrepared) in [(myOk(myIdle), false), (myOk(myIdle), true), (myJoined([myHead(), row, myEnd(myIdle)]), true)] {
+        let asks = myChanges("INSERT").filter { ask in ask.isPrepared == isPrepared }
+        for cut in 0..<reply.count {
+            let part = reply.prefix(cut)
+            for ask in asks {
+                let (got, isClosed) = myHangsUpAfter(part, ask)
+                #expect(myIsRight(f"{ask.name} at {cut}: {got!r}", mySaysMaybe(got) && isClosed))
+                // Such a transaction ends with its connection.
+                for status in [myOpen, 0] { #expect(mySaysNothing(myHangsUpAfter(part, status: status, ask).0)) }
+            }
+            if !isPrepared { #expect(mySaysNothing(myHangsUpAfter(part, myReading()).0)) }
+        }
+        for ask in asks { #expect(myHangsUpAfter(reply, ask).0 == .ok(())) }
+    }
+    let commits = [myChanges("commit")[0], myChanges("/* a */ COMMIT")[0], MyAsk(name: "commit", isPrepared: false, run: { db in db.commitTransaction() })]
+    for ask in commits { #expect(mySaysMaybe(myHangsUpAfter([], status: myOpen, ask).0)) }
+}
+
+/// A server may not send a second result, because the driver never offers to read one. The first
+/// one has ended, so its work can be stored.
+@Test
+func myASecondResultLeavesOpenWhetherTheWriteIsStored() {
+    let (got, isClosed) = myHangsUpAfter(myOk(myIdle + 8), myChanges("CALL two()")[0])
+    let want = "protocol error: mysql server announced a second result, which this driver did not ask for; the work may or may not be stored"
+    #expect(got == .err(.connection(want)) && isClosed)
+}
+
+/// The server refused it, or never read it.
+@Test
+func myAnErrorBeforeTheWriteRunsClaimsNothing() {
+    let refusal = myPacket(1, myBuildErrPacket(code: 1062, state: "23000", msg: "Duplicate entry"))
+    let idle = myPacket(0, myBuildErrPacket(code: 4031, state: "HY000", msg: "idle"))
+    for ask in myChanges("INSERT") {
+        #expect(match myHangsUpAfter(refusal, ask).0 { case .err(.constraint(_)) => true; case _ => false })
+        #expect(myHangsUpAfter(idle, ask).0 == .err(.connection("idle (4031, SQLSTATE HY000)")))
+        let (client, server) = connections.WireStream.memoryPair()
+        let db = sharedMyConn(client)
+        db.wire.state.keep(myIdle)
+        server.close()
+        let unsent = ask.run(db)
+        #expect(myIsRight(f"{ask.name}: {unsent!r}", mySaysNothing(unsent)))
+        #expect(ask.run(db) == .err(.closed))
+    }
+    // The connection breaks while the server prepares the statement.
+    let (client, server) = connections.WireStream.memoryPair()
+    par let commands = { () -> Int in
+        let count = myPeer(server, [[0]]).count
+        server.close()
+        return count
+    }()
+    let db = sharedMyConn(client)
+    db.wire.state.keep(myIdle)
+    #expect(mySaysNothing(db.execute("INSERT ?", params: [.int(1)]).map { _ in () }))
+    #expect(commands == 1)
+}

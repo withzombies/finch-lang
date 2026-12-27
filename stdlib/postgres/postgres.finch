@@ -92,6 +92,8 @@ pub class PostgresConn {
 struct PostgresWire {
     let stream: connections.WireStream
     let state: PostgresState
+    // The statement of this turn if it may write, and nil for a call that only reads.
+    let change: String? = nil
 }
 
 // Shared by a connection and those that its blocks receive.
@@ -134,7 +136,7 @@ impl PostgresConn {
 
     // Makes every transaction of this session one that only reads, unless a statement says otherwise.
     func onlyReading() -> Result<PostgresConn, sql.SqlError> {
-        let set = self.simpleQuery("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+        let set = self.simple("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", mayWrite: false)
         if set.isErr { self.close() }
         return set.map { _ in self }
     }
@@ -182,36 +184,46 @@ impl PostgresConn {
 
     /// Runs a text using the Simple Query protocol (`'Q'`). If it holds several
     /// statements, the result is that of the last one, also when it has no rows.
-    /// A semicolon or a comment at the end is not a statement.
+    /// A semicolon or a comment at the end is not a statement. An error says whether the text
+    /// is stored, as for `executeReturning`.
     pub func simpleQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> {
+        self.simple(sqlText, mayWrite: true)
+    }
+
+    func simple(_ sqlText: String, mayWrite: Bool) -> Result<sql.QueryResult, sql.SqlError> {
         if sqlText.utf8.count > PG_MAX_MESSAGE {
             return .err(.syntax(f"a PostgreSQL statement is limited to 1 GiB, not {sqlText.utf8.count} bytes"))
         }
         refuseNul(sqlText, "statement")?
-        return self.statement(sqlText) { wire in wire.exchangeText(sqlText) }
+        return self.statement(sqlText, mayWrite: mayWrite) { wire in wire.exchangeText(sqlText) }
     }
 
     /// Runs a parameterized statement via pipelined `Parse` / `Bind` / `Describe` / `Execute` / `Sync`.
+    /// An error says whether it is stored, as for `executeReturning`.
     pub func runExtended(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.extended(sqlText, params: params, mayWrite: true)
+    }
+
+    func extended(_ sqlText: String, params: [sql.SqlValue], mayWrite: Bool) -> Result<sql.QueryResult, sql.SqlError> {
         // The text is read in the same turn, because another task can change
         // the settings of the session before that.
-        self.statement(sqlText) { wire in
+        self.statement(sqlText, mayWrite: mayWrite) { wire in
             let messages = match self.extendedMessages(sqlText, params) {
                 case let .ok(messages) => messages
                 case let .err(refused) => { return .ok(.refused(refused)) }
             }
             wire.stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
-            return wire.readQueryCycle(extended: true)
+            return wire.readQueryCycle(extended: true).mapError { error in wire.lost(error) }
         }
     }
 
     // Does the work of one statement in one turn, but only with the transaction that it needs.
     func statement<T>(
-        _ sqlText: String, _ work: (PostgresWire) -> Result<connections.Reply<T, sql.SqlError>, sql.SqlError>
+        _ sqlText: String, mayWrite: Bool, _ work: (PostgresWire) -> Result<connections.Reply<T, sql.SqlError>, sql.SqlError>
     ) -> Result<T, sql.SqlError> {
         self.link.withTurn { stream in
             if let refusal = self.starts(sqlText) { return .ok(.refused(refusal)) }
-            let reply = work(self.wire.copy(stream: stream))?
+            let reply = work(self.wire.copy(stream: stream, change: if mayWrite { .some(sqlText) } else { nil }))?
             self.wire.ends(match reply { case .answer(_) => nil case let .refused(error) => .some(error) })
             return .ok(reply)
         }
@@ -255,17 +267,18 @@ impl PostgresConn {
     }
 
     // For a statement that needs a transaction in which nothing has failed.
-    func keeping(_ sqlText: String) -> Result<Void, sql.SqlError> {
+    func keeping(_ sqlText: String, mayWrite: Bool = false) -> Result<Void, sql.SqlError> {
         let watch = self.wire.state.watch
-        return self.control(sqlText) { status in if status == 84 { nil } else { .some(watch.refusal()) } }
+        return self.control(sqlText, mayWrite: mayWrite) { status in if status == 84 { nil } else { .some(watch.refusal()) } }
     }
 
     // Check the state and send the statement in one turn, so that no other
     // task can change the state in between.
-    func control(_ sqlText: String, refuse: (Int) -> sql.SqlError?) -> Result<Void, sql.SqlError> {
+    func control(_ sqlText: String, mayWrite: Bool = false, refuse: (Int) -> sql.SqlError?) -> Result<Void, sql.SqlError> {
         self.link.withTurn { stream in
             if let refusal = refuse(self.wire.state.txStatus.read()) { return .ok(.refused(refusal)) }
-            return .ok(match self.wire.copy(stream: stream).exchangeText(sqlText)? {
+            let wire = self.wire.copy(stream: stream, change: if mayWrite { .some(sqlText) } else { nil })
+            return .ok(match wire.exchangeText(sqlText)? {
                 case .answer(_) => .answer(())
                 case let .refused(error) => .refused(error)
             })
@@ -291,7 +304,7 @@ impl PostgresWire {
         let w = bytes.ByteWriter.empty()
         writeCString(w, sqlText)
         self.stream.writeAll(writeFramed(81, w.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
-        return self.readQueryCycle()
+        return self.readQueryCycle().mapError { error in self.lost(error) }
     }
 
     func rememberSetting(_ payload: [UInt8]) -> Result<Void, sql.SqlError> {
@@ -322,105 +335,6 @@ impl PostgresWire {
         }
         return .ok(.syntax(pgNoCopy))
     }
-
-    // ReadyForQuery ends every reply, so only that returns `.ok`.
-    func readQueryCycle(extended: Bool = false) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
-        var metaCols: [PgColMeta] = []
-        var names: [String] = []
-        var cols: [sql.SqlColumn] = []
-        var rows: [sql.SqlRow] = []
-        var rowsAffected = 0
-        var firstError: sql.SqlError? = nil
-
-        var finished = false
-        var answered = false
-        var done = false
-        var batch: [(UInt8, [UInt8])] = []
-        var next = 0
-        while !done {
-            if next == batch.count {
-                let more = readBackendMessages(self.stream)
-                // A server that ends the session says why before it hangs up.
-                if more.isErr, let reason = firstError { return .err(reason) }
-                batch = more?
-                next = 0
-            }
-            let (tag, payload) = batch[next]
-            next += 1
-            if tag == 71 || tag == 72 {
-                // 'G' CopyInResponse, 'H' CopyOutResponse. Also after an error the server waits.
-                let refusal = self.refuseCopy(tag, extended: extended)?
-                if firstError.isNone { firstError = .some(refusal) }
-                continue
-            }
-            // After an error, read the rest of the reply before returning.
-            if firstError.isSome && tag != 90 && tag != 83 { continue }
-            // A text can hold several statements. Each has its own result, and
-            // the one that ends last counts. It can be one without rows.
-            if finished && (tag == 84 || tag == 67 || tag == 73) {
-                metaCols = []
-                names = []
-                cols = []
-                rows = []
-                rowsAffected = 0
-                finished = false
-            }
-            if tag == 67 || tag == 73 { answered = true }
-            if tag == 49 || tag == 50 || tag == 110 || tag == 73 || tag == 78 || tag == 65 {
-                // '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' Notice.
-                // 'A' is a notification for a session that listens. It can arrive at any time.
-            } else if tag == 83 {
-                // 'S' ParameterStatus, a setting that this session has changed
-                self.rememberSetting(payload)?
-            } else if tag == 84 {
-                // 'T' RowDescription. All rows can share this array of labels.
-                match parseRowDescription(payload) {
-                    case let .ok(metadata) => {
-                        metaCols = metadata
-                        names = []
-                        cols = []
-                        for column in metadata {
-                            names = names.appending(column.name)
-                            cols = cols.appending(sql.SqlColumn(name: column.name, index: cols.count))
-                        }
-                    }
-                    case let .err(error) => { firstError = .some(error) }
-                }
-            } else if tag == 68 {
-                // 'D' DataRow
-                match parseDataRow(payload, cols: metaCols) {
-                    case let .ok(values) => {
-                        rows = rows.appending(sql.SqlRow(columns: names, values: values))
-                    }
-                    case let .err(error) => { firstError = .some(error) }
-                }
-            } else if tag == 67 {
-                // 'C' CommandComplete
-                let tagStr = match readNullTermString(payload, at: 0) {
-                    case let .ok(p) => p.0
-                    case .err(_) => String.fromUtf8Lossy(payload)
-                }
-                rowsAffected = parseCommandCompleteRows(tagStr)
-                finished = true
-            } else if tag == 69 {
-                // 'E' ErrorResponse (keep draining until ReadyForQuery 'Z'!)
-                firstError = .some(parseErrorResponse(payload))
-            } else if tag == 90 {
-                // 'Z' ReadyForQuery
-                // One that comes too early belongs to another reply, and all later ones would move.
-                if !answered && firstError.isNone { return .err(.protocolError("ReadyForQuery before the end of a statement")) }
-                self.rememberStatus(payload)
-                done = true
-            } else {
-                return .err(pgUnexpected(tag))
-            }
-        }
-
-        if let err = firstError {
-            return .ok(.refused(err))
-        }
-        return .ok(.answer(sql.QueryResult(columns: cols, rows: rows, rowsAffected: rowsAffected, lastInsertId: nil)))
-    }
 }
 
 // The server refuses a write here only in a transaction or a session that reads. See
@@ -431,7 +345,7 @@ impl sql.SqlReader for PostgresConn {
     }
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.runExtended(sqlText, params: params)
+        self.extended(sqlText, params: params, mayWrite: false)
     }
 
     func withRows<T, E>(
@@ -481,5 +395,7 @@ impl sql.SqlExecutor for PostgresConn {
 
     // After a failed statement the server would answer COMMIT with ROLLBACK
     // and no error, although it stored nothing. Without a transaction it only warns.
-    func commitTransaction() -> Result<Void, sql.SqlError> { self.keeping(sql.commitStatement(at: self.depth)) }
+    func commitTransaction() -> Result<Void, sql.SqlError> {
+        self.keeping(sql.commitStatement(at: self.depth), mayWrite: self.depth == 0)
+    }
 }

@@ -19,7 +19,7 @@ impl MySqlConn {
         while at < batch.count {
             let end = if batch.count - at > myGroupLists { at + myGroupLists } else { batch.count }
             let group = batch.slice(at..<end)
-            total += self.statement(sqlText) { wire in
+            total += self.statement(sqlText, mayWrite: true) { wire in
                 wire.runGroup(sqlText, group) { self.starts(sqlText, on: wire) }
             }?
             at = end
@@ -44,7 +44,7 @@ impl MySqlWire {
             match self.bind(sqlText, list) {
                 case let .ok(bound) => {
                     last = .some(bound)
-                    match self.readQueryResult(self.begin(bound)?, .binary)? {
+                    match self.readQueryResult(self.begin(bound)?, .binary).mapError({ error in self.lost(error) })? {
                         case let .answer(result) => { total += result.rowsAffected }
                         case let .refused(error) => { refusal = .some(error) }
                     }
@@ -53,7 +53,8 @@ impl MySqlWire {
             }
             if refusal.isSome { break }
         }
-        if let bound = last { self.release(bound)? }
+        // Every answer is here, so a connection that breaks now only ends itself.
+        if let bound = last, self.release(bound).isErr { self.stream.close() }
         return .ok(if let error = refusal { .refused(error) } else { .answer(total) })
     }
 }

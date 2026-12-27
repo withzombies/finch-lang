@@ -31,7 +31,7 @@ import strings
 // The server closes the connection after a longer message, and builds none itself.
 let PG_MAX_MESSAGE: Int = 1_073_741_000
 
-let pgNoCopy: String = "COPY FROM STDIN and COPY TO STDOUT are not supported. Use executeEach or withRows"
+let pgNoCopy: String = "COPY FROM STDIN and COPY TO STDOUT are not supported, but the server runs the query inside the second. Use executeEach or withRows"
 
 func writeCString(_ w: bytes.ByteWriter, _ text: String) {
     w.writeBytes(text.utf8.toArray())

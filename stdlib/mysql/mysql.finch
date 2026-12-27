@@ -39,6 +39,8 @@ struct MySqlWire {
     let state: MySqlState
     // The other connections of the pool, during a loan.
     let neighbours: MyNeighbours? = nil
+    // The statement of this turn if it may write, and nil for a call that only reads.
+    let change: String? = nil
 }
 
 // Shared by a connection and those that its blocks receive.
@@ -133,17 +135,25 @@ impl MySqlConn {
         self.link.close(sending: [1, 0, 0, 0, COM_QUIT])
     }
 
-    /// Runs a statement via the MySQL text protocol (`COM_QUERY 0x03`).
-    pub func textQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> {
-        self.statement(sqlText) { wire in wire.exchangeText(sqlText) }
+    /// Runs a statement via the MySQL text protocol (`COM_QUERY 0x03`). An error says whether it
+    /// is stored, as for `executeReturning`.
+    pub func textQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> { self.text(sqlText, mayWrite: true) }
+
+    func text(_ sqlText: String, mayWrite: Bool) -> Result<sql.QueryResult, sql.SqlError> {
+        self.statement(sqlText, mayWrite: mayWrite) { wire in wire.exchangeText(sqlText) }
     }
 
     /// Runs a statement in the binary protocol, rewriting portable `$1, $2` placeholders to MySQL
-    /// `?`. The server prepares it the first time, and the connection keeps its last 32.
+    /// `?`. The server prepares it the first time, and the connection keeps its last 32. An error
+    /// says whether it is stored, as for `executeReturning`.
     pub func executePrepared(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.preparing(sqlText, params: params, mayWrite: true)
+    }
+
+    func preparing(_ sqlText: String, params: [sql.SqlValue], mayWrite: Bool) -> Result<sql.QueryResult, sql.SqlError> {
         // One turn covers all three steps, and the text is read by the rules
         // that the session has in this turn.
-        self.statement(sqlText) { wire in
+        self.statement(sqlText, mayWrite: mayWrite) { wire in
             return match wire.bind(sqlText, params) {
                 case let .ok(bound) => wire.prepareAndRun(bound)
                 case let .err(refused) => .ok(.refused(refused))
@@ -152,13 +162,13 @@ impl MySqlConn {
     }
 
     // Without values the text protocol saves the round trip that prepares the statement.
-    func run(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        if params.isEmpty { self.textQuery(sqlText) } else { self.executePrepared(sqlText, params: params) }
+    func run(_ sqlText: String, params: [sql.SqlValue], mayWrite: Bool) -> Result<sql.QueryResult, sql.SqlError> {
+        if params.isEmpty { self.text(sqlText, mayWrite: mayWrite) } else { self.preparing(sqlText, params: params, mayWrite: mayWrite) }
     }
 
     // Makes every transaction of this session one that only reads, unless a statement says otherwise.
     func onlyReading() -> Result<MySqlConn, sql.SqlError> {
-        let set = self.textQuery("SET SESSION TRANSACTION READ ONLY")
+        let set = self.text("SET SESSION TRANSACTION READ ONLY", mayWrite: false)
         if set.isErr { self.close() }
         return set.map { _ in self }
     }
@@ -183,10 +193,10 @@ impl MySqlConn {
 
     // Does the work of one statement in one turn, but only with the transaction that it needs.
     func statement<T>(
-        _ sqlText: String, _ work: (MySqlWire) -> Result<connections.Reply<T, sql.SqlError>, sql.SqlError>
+        _ sqlText: String, mayWrite: Bool, _ work: (MySqlWire) -> Result<connections.Reply<T, sql.SqlError>, sql.SqlError>
     ) -> Result<T, sql.SqlError> {
         self.link.withTurn { stream in
-            let wire = self.wire.copy(stream: stream)
+            let wire = self.wire.copy(stream: stream, change: if mayWrite { .some(sqlText) } else { nil })
             if let refusal = self.starts(sqlText, on: wire)? { return .ok(.refused(refusal)) }
             wire.forgetAfterChange(sqlText)?
             let reply = work(wire)?
@@ -213,8 +223,9 @@ impl MySqlWire {
 
     func prepareAndRun(_ bound: MyBound) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         let head = self.begin(bound)?
-        let result = self.readQueryResult(head, .binary)?
-        self.release(bound)?
+        let result = self.readQueryResult(head, .binary).mapError { error in self.lost(error) }?
+        // The answer is here, so a connection that breaks now only ends itself.
+        if self.release(bound).isErr { self.stream.close() }
         return .ok(result)
     }
 
@@ -262,86 +273,6 @@ impl MySqlWire {
         return self.send(closeW.toBytes())
     }
 
-    // Both protocols start with an OK packet or a column count. They differ
-    // only in how the values inside each row are encoded.
-    func readResultHead() -> Result<connections.Reply<MySqlHead, sql.SqlError>, sql.SqlError> {
-        let body = match self.readReply()? {
-            case let .ok(body) => body
-            case let .err(refused) => { return .ok(.refused(refused)) }
-        }
-        if body[0] == 0 {
-            let outcome = parseOkPacket(body)?
-            self.remember(statusFlags(body, okLayout: true)?)?
-            return .ok(.answer(.outcome(outcome)))
-        }
-        if body[0] == 0xfb { return .err(.protocolError("mysql server asked for a local file, which this driver never sends")) }
-        let count = readLenEncInt(bytes.ByteReader.fromBytes(body))?
-        // The driver keeps the definitions of all columns, so a server may not name any number.
-        if count == 0 || count > MYSQL_COLUMN_LIMIT { return .err(.protocolError(f"mysql result has {count} columns")) }
-        var definitions: [MySqlColDef] = []
-        for _ in 0..<count { definitions = definitions.appending(parseColumnDef41(self.readResultPacket()?)?) }
-        if !self.deprecateEof {
-            _ = self.readResultPacket()?
-        }
-        return .ok(.answer(.columns(definitions)))
-    }
-
-    func readQueryResult(
-        _ head: connections.Reply<MySqlHead, sql.SqlError>, _ format: MySqlRowFormat
-    ) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
-        let definitions = match head {
-            case let .answer(.columns(definitions)) => definitions
-            case let .answer(.outcome(outcome)) => {
-                return .ok(.answer(sql.QueryResult(
-                    columns: [], rows: [], rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId
-                )))
-            }
-            case let .refused(error) => { return .ok(.refused(error)) }
-        }
-        let names = definitions.map { column in column.name }
-        var columns: [sql.SqlColumn] = []
-        for name in names { columns = columns.appending(sql.SqlColumn(name: name, index: columns.count)) }
-
-        var rows: [sql.SqlRow] = []
-        var rowError: sql.SqlError? = nil
-        var batch: [[UInt8]] = []
-        var next = 0
-        while true {
-            if next == batch.count {
-                let (arrived, number) = readRowPackets(self.stream, okLayout: self.deprecateEof, expecting: self.state.expected())?
-                batch = arrived
-                self.state.expect(number)
-                next = 0
-            }
-            let body = batch[next]
-            next += 1
-            let packet = match self.check(body)? {
-                case let .ok(body) => body
-                // The server can also give up between two rows.
-                case let .err(refused) => { return .ok(.refused(refused)) }
-            }
-            if isEofPacket(packet, okLayout: self.deprecateEof) {
-                self.remember(statusFlags(packet, okLayout: self.deprecateEof)?)?
-                break
-            }
-            // A malformed row still has a valid packet boundary. Consume the
-            // rest of this result before the caller sends another command.
-            if rowError.isSome { continue }
-            let decoded = match format {
-                case .text => decodeTextRow(packet, cols: definitions)
-                case .binary => decodeBinaryRow(packet, cols: definitions)
-            }
-            match decoded {
-                case let .ok(values) => {
-                    rows = rows.appending(sql.SqlRow(columns: names, values: values))
-                }
-                case let .err(error) => { rowError = .some(error) }
-            }
-        }
-        if let error = rowError { return .ok(.refused(error)) }
-        return .ok(.answer(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil)))
-    }
-
     // Rolls back a transaction that nothing would end. With autocommit off, every statement
     // leaves one open, and the program ends it.
     func undo() -> Result<String?, sql.SqlError> {
@@ -353,7 +284,7 @@ impl MySqlWire {
 
     func exchangeText(_ sqlText: String) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         self.send([COM_QUERY].appending(contentsOf: sqlText.utf8.toArray()))?
-        return self.readQueryResult(self.readResultHead()?, .text)
+        return self.readResultHead().andThen { head in self.readQueryResult(head, .text) }.mapError { error in self.lost(error) }
     }
 
     // Fails if another result follows. The driver never asks for one, and the next statement
@@ -434,18 +365,6 @@ impl MySqlWire {
     }
 }
 
-// The start of the reply to a statement.
-enum MySqlHead {
-    // It returns no rows.
-    case outcome(sql.ExecOutcome)
-    case columns([MySqlColDef])
-}
-
-enum MySqlRowFormat {
-    case text
-    case binary
-}
-
 // The server refuses a write here only in a transaction or a session that reads. See
 // `sql.SqlReader`.
 impl sql.SqlReader for MySqlConn {
@@ -454,7 +373,7 @@ impl sql.SqlReader for MySqlConn {
     }
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.run(sqlText, params: params)
+        self.run(sqlText, params: params, mayWrite: false)
     }
 
     func withRows<T, E>(
@@ -482,11 +401,11 @@ impl sql.SqlExecutor for MySqlConn {
     }
 
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.run(sqlText, params: params).map { result in result.outcome() }
+        self.run(sqlText, params: params, mayWrite: true).map { result in result.outcome() }
     }
 
     func executeReturning(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.run(sqlText, params: params)
+        self.run(sqlText, params: params, mayWrite: true)
     }
 
     func transactionDepth() -> Int { self.depth }
@@ -495,7 +414,7 @@ impl sql.SqlExecutor for MySqlConn {
     // send in one turn, so that no other task can begin one in between.
     func beginTransaction() -> Result<Void, sql.SqlError> {
         let text = sql.beginStatement(at: self.depth, for: .mysql)
-        if self.depth > 0 { return self.textQuery(text).map { _ in () } }
+        if self.depth > 0 { return self.text(text, mayWrite: false).map { _ in () } }
         return self.link.withTurn { stream in
             let wire = self.wire.copy(stream: stream)
             if wire.confirmTransaction()? {
@@ -510,9 +429,10 @@ impl sql.SqlExecutor for MySqlConn {
     // The server accepts COMMIT without a transaction, also after it has rolled one back.
     func commitTransaction() -> Result<Void, sql.SqlError> {
         self.link.withTurn { stream in
-            let wire = self.wire.copy(stream: stream)
+            let text = sql.commitStatement(at: self.depth)
+            let wire = self.wire.copy(stream: stream, change: if self.depth == 0 { .some(text) } else { nil })
             if wire.confirmTransaction()? {
-                if case let .refused(error) = wire.exchangeText(sql.commitStatement(at: self.depth))? { return .ok(.refused(error)) }
+                if case let .refused(error) = wire.exchangeText(text)? { return .ok(.refused(error)) }
             } else if !wire.state.watch.lastSucceeded() {
                 return .ok(.refused(wire.state.watch.refusal()))
             }

@@ -73,5 +73,5 @@ impl connections.Driver for PostgresServer {
 }
 
 impl connections.PingingDriver for PostgresServer {
-    func ping(_ connection: PostgresConn) -> Result<Void, sql.SqlError> { connection.simpleQuery("").map { _ in () } }
+    func ping(_ connection: PostgresConn) -> Result<Void, sql.SqlError> { connection.simple("", mayWrite: false).map { _ in () } }
 }

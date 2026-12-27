@@ -56,6 +56,10 @@ pub trait SqlReader: Send {
 /// A database that can also be changed, with transactions: a connection, a pool or a mock.
 pub trait SqlExecutor: SqlReader {
     /// Runs a statement that does not return rows.
+    ///
+    /// Outside a transaction an error of this function, `executeReturning` and `executeEach` says
+    /// whether the work is stored. After `.stored` it is, after `mayBeStored` nobody knows, and
+    /// after any other error it is not.
     func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError>
     /// Runs a statement that has no parameters and does not return rows.
     func execute(_ sqlText: String) -> Result<ExecOutcome, SqlError> { self.execute(sqlText, params: []) }
@@ -238,10 +242,10 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
 func failed(_ what: String, _ error: SqlError) -> SqlError {
     let named = { (text: String) -> String in f"{what} failed: {text}" }
     // The answer is lost, and with it whether the database has stored the work.
-    let lost = { (text: String) -> SqlError in if what == "COMMIT" { mayBeStored(named(text)) } else { .connection(named(text)) } }
+    let lost = { (error: SqlError) -> SqlError in if what == "COMMIT" { mayBeStored(after: error) } else { error } }
     return match error {
-        case let .connection(text) => lost(text)
-        case let .protocolError(text) => lost(f"protocol error: {text}")
+        case let .connection(text) => lost(.connection(named(text)))
+        case let .protocolError(text) => lost(.connection(named(f"protocol error: {text}")))
         case let .transaction(text) => .transaction(named(text))
         case let .tryAgain(text) => .tryAgain(named(text))
         case let .lockTimeout(text) => .lockTimeout(named(text))
@@ -298,6 +302,10 @@ pub enum SqlError: Equatable, Debug {
     case protocolError(String)
     /// A row could not be decoded into the target `Decode` type.
     case decode(String)
+    /// The statement succeeded outside a transaction, so what it changed is stored. But its rows
+    /// could not be read, and the text says why. Do not repeat it. A call that only reads, such as
+    /// `query`, returns `.decode` or `.protocolError` instead.
+    case stored(String)
     /// Every connection of the pool stayed in use for the whole wait, and the text says
     /// what each of them is used for. Or the block around the call still reads rows from
     /// this connection. Nothing was sent.
@@ -343,6 +351,7 @@ impl Display for SqlError {
             case let .server(msg) => f"server error: {msg}"
             case let .protocolError(msg) => f"protocol error: {msg}"
             case let .decode(msg) => f"decode error: {msg}"
+            case let .stored(msg) => f"the work is stored, but its rows could not be read: {msg}"
             case let .busy(msg) => f"connection is busy: {msg}"
             case .closed => "connection closed"
         }

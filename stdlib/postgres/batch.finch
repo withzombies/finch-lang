@@ -23,7 +23,7 @@ impl PostgresConn {
         while at < batch.count {
             let end = if batch.count - at > pgGroupLists { at + pgGroupLists } else { batch.count }
             let group = batch.slice(at..<end)
-            total += self.statement(sqlText) { wire in
+            total += self.statement(sqlText, mayWrite: true) { wire in
                 match self.nativeStatement(sqlText) {
                     case let .ok(native) => wire.runGroup(native, group, together: self.depth > 0)
                     case let .err(refused) => .ok(.refused(refused))
@@ -67,7 +67,7 @@ impl PostgresWire {
             if size > 0 {
                 out.writeBytes(writeFramed(83, []))
                 self.stream.writeAll(out.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }?
-                match self.readCounts()? {
+                match self.readCounts().mapError({ error in self.lost(error) })? {
                     case let .answer((count, hasRows)) => {
                         total += count
                         if at == 0 { returnsRows = hasRows }
