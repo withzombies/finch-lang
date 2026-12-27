@@ -413,6 +413,59 @@ fn skip(why: Input<'_>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arc::header::{rt_alloc_obj, rt_rc_dec};
+    use finch_abi::{TypeDesc, TypeFlags};
+    use std::sync::atomic::AtomicUsize;
+
+    static RAN: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+    static RELEASED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn count_release(_: *mut u8) {
+        RELEASED.fetch_add(1, Ordering::Relaxed);
+    }
+    static CAPTURES: TypeDesc = TypeDesc {
+        type_id: 47,
+        size: 32,
+        align: 16,
+        payload_offset: 16,
+        flags: TypeFlags::HAS_DROP,
+        drop_hook: Some(count_release),
+        destroy_fields: None,
+        visit_strong: None,
+        promote_children: None,
+    };
+
+    fn finish_action(name: &'static str, captures: *mut u8) -> u8 {
+        RAN.lock().unwrap().push(name);
+        // SAFETY: The entry owns the captures from its start.
+        unsafe { rt_rc_dec(captures.cast()) };
+        CallStatus::Ok.as_u8()
+    }
+    unsafe extern "C" fn first(_: *mut u8, captures: *mut u8) -> u8 {
+        finish_action("first", captures)
+    }
+    unsafe extern "C" fn second(_: *mut u8, captures: *mut u8) -> u8 {
+        assert_eq!(note("in the cleanup"), Ok(()));
+        finish_action("second", captures)
+    }
+
+    fn action(entry: ClosureEntry) -> Compiled {
+        // SAFETY: The entry matches its captures, and the action gets their
+        // only strong reference.
+        unsafe { Compiled::closure(entry, rt_alloc_obj(&raw const CAPTURES).cast()) }
+    }
+
+    fn cleanup_runs_backwards_and_owns_its_captures() {
+        rt_test_case_begin(5);
+        cases().current.as_mut().unwrap().afterwards = vec![action(first), action(second)];
+        assert_eq!(RELEASED.load(Ordering::Relaxed), 0);
+        assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
+        assert_eq!(*RAN.lock().unwrap(), ["second", "first"]);
+        assert_eq!(RELEASED.load(Ordering::Relaxed), 2);
+        // An action that never starts releases its captures itself.
+        drop(action(first));
+        assert_eq!(RAN.lock().unwrap().len(), 2);
+        assert_eq!(RELEASED.load(Ordering::Relaxed), 3);
+    }
 
     /// The only test that touches the running case of this process.
     #[test]
@@ -456,6 +509,7 @@ mod tests {
             Err(Elsewhere::ForeignTask)
         );
         assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
+        cleanup_runs_backwards_and_owns_its_captures();
         assert_eq!(note("after the last case"), Err(Elsewhere::Program));
 
         rt_test_case_begin(0);
