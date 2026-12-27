@@ -19,7 +19,7 @@ impl FnChecker<'_> {
             } else if !value.ty.is_error() {
                 self.bag.emit(
                     Diagnostic::error("`move` requires a whole local binding or parameter")
-                        .with_code("E0414")
+                        .with_code(codes::E0414)
                         .with_primary_label(
                             arg.value.span,
                             "this value cannot be moved independently",
@@ -213,7 +213,7 @@ impl FnChecker<'_> {
                 if crate::module_loader::stdlib_module_id(&mod_ident.name).is_some() {
                     self.bag.emit(
                         Diagnostic::error(format!("module `{}` is not imported", mod_ident.name))
-                            .with_code("E0214")
+                            .with_code(codes::E0214)
                             .with_primary_label(
                                 span,
                                 format!("`{}` must be imported before use", mod_ident.name),
@@ -357,7 +357,7 @@ impl FnChecker<'_> {
             BuiltinType::Never if !applied => {
                 self.bag.emit(
                     Diagnostic::error("`Never` has no cases and cannot be constructed")
-                        .with_code("E0363")
+                        .with_code(codes::E0363)
                         .with_primary_label(span, "`Never()` is invalid"),
                 );
                 HirExpr::error(span)
@@ -437,7 +437,7 @@ impl FnChecker<'_> {
     pub(super) fn report_private_type(&mut self, shown: &str, span: Span) {
         self.bag.emit(
             Diagnostic::error(format!("type `{shown}` is private"))
-                .with_code("E0216")
+                .with_code(codes::E0216)
                 .with_primary_label(span, "private type"),
         );
     }
@@ -888,7 +888,7 @@ impl FnChecker<'_> {
                         "cannot infer generic type parameter `{}` for `{}`",
                         param.name, sig.callable_key
                     ))
-                    .with_code("E0367")
+                    .with_code(codes::E0367)
                     .with_primary_label(span, "supply the type arguments before the dot"),
                 );
             }
@@ -921,7 +921,7 @@ impl FnChecker<'_> {
                             "cannot infer generic type parameter `{}` in call to `{}`",
                             gp.name, sig.callable_key
                         ))
-                        .with_code("E0367")
+                        .with_code(codes::E0367)
                         .with_primary_label(
                             span,
                             format!(
@@ -977,7 +977,7 @@ impl FnChecker<'_> {
                         self.ctx.display_ty(written.0),
                         self.ctx.display_ty(written.1),
                     ))
-                    .with_code("E0369")
+                    .with_code(codes::E0369)
                     .with_primary_label(span, format!("expected `{left}` == `{right}`"))
                 }
                 Unmet::Bound {
@@ -992,7 +992,7 @@ impl FnChecker<'_> {
                         self.ctx.display_ty(found),
                         self.ctx.def_name(*trait_def),
                     ))
-                    .with_code("E0369");
+                    .with_code(codes::E0369);
                     self.ctx
                         .explain_missing(error, span, found, *trait_def, env)
                 }
@@ -1022,7 +1022,7 @@ impl FnChecker<'_> {
                             params.len(),
                             args.len()
                         ))
-                        .with_code("E0236")
+                        .with_code(codes::E0236)
                         .with_primary_label(span, "wrong number of arguments"),
                     );
                 }
@@ -1033,7 +1033,7 @@ impl FnChecker<'_> {
                             Diagnostic::error(format!(
                                 "unexpected argument label `{lbl}:` when calling a function value"
                             ))
-                            .with_code("E0236")
+                            .with_code(codes::E0236)
                             .with_primary_label(
                                 a.span,
                                 "function values take unlabeled positional arguments",
@@ -1065,7 +1065,7 @@ impl FnChecker<'_> {
                         "cannot call value of non-function type `{}`",
                         self.ctx.display_ty(&other)
                     ))
-                    .with_code("E0359")
+                    .with_code(codes::E0359)
                     .with_primary_label(span, "not callable"),
                 );
                 HirExpr::error(span)
@@ -1175,7 +1175,7 @@ impl FnChecker<'_> {
                     self.ctx.display_ty(&na),
                     self.ctx.display_ty(&ne)
                 ))
-                .with_code("E0370")
+                .with_code(codes::E0370)
                 .with_primary_label(span, "erased existential requires `Send`");
                 self.bag
                     .emit(self.ctx.explain_missing_send(error, &na, &self.where_env));
@@ -1193,7 +1193,7 @@ impl FnChecker<'_> {
                     self.ctx.display_ty(&ne),
                     self.ctx.display_ty(&na)
                 ))
-                .with_code("E0371")
+                .with_code(codes::E0371)
                 .with_primary_label(span, format!("wrap with `.ok(...)` to return `{}`", self.ctx.display_ty(&ne))),
             );
             return;
@@ -1252,8 +1252,8 @@ impl FnChecker<'_> {
             self.ctx.display_ty(expected),
             self.ctx.display_ty(actual)
         );
-        let error =
-            Diagnostic::error(format!("type mismatch in {context}: {detail}")).with_code("E0371");
+        let error = Diagnostic::error(format!("type mismatch in {context}: {detail}"))
+            .with_code(codes::E0371);
         (error, detail)
     }
 }

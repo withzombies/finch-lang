@@ -43,7 +43,7 @@ impl FnChecker<'_> {
                         "cannot infer the type of closure parameter `{}`",
                         cp.name.name
                     ))
-                    .with_code("E0367")
+                    .with_code(codes::E0367)
                     .with_primary_label(
                         cp.span,
                         "add a parameter type or give the closure a function type",
@@ -246,7 +246,7 @@ impl FnChecker<'_> {
                 "cannot resolve selector `{}`",
                 CallableKey::new(&name.name, label_opts)
             ))
-            .with_code("E0357")
+            .with_code(codes::E0357)
             .with_primary_label(span, "no matching function or method"),
         );
         HirExpr::error(span)

@@ -42,7 +42,7 @@ enum ValueShareProof {
 
 fn child_scope_error(span: Span) -> Diagnostic {
     Diagnostic::error("child task cannot capture parent `Scope`")
-        .with_code("E0420")
+        .with_code(codes::E0420)
         .with_primary_label(span, "this scope belongs to the parent task")
         .with_help("open a nested `withScope` inside the child to start more tasks")
 }
@@ -448,7 +448,7 @@ impl<'a> ClosureEnforcer<'a> {
         {
             self.bag.emit(
                 Diagnostic::error("cannot prove the reduction result is shareable on the next iteration")
-                    .with_code("E0421")
+                    .with_code(codes::E0421)
                     .with_primary_label(combine.span, "this reducer may send its accumulator to another task")
                     .with_help("return the unchanged accumulator or a callback with a known shareable environment"),
             );
@@ -469,7 +469,7 @@ impl<'a> ClosureEnforcer<'a> {
                         Diagnostic::error(format!(
                             "cannot pass non-shareable value across task boundary: {reason}"
                         ))
-                        .with_code("E0421")
+                        .with_code(codes::E0421)
                         .with_primary_label(arg.span, "requires a shareable closure environment")
                         .with_secondary_label(*span, "unsafe capture originates here"),
                     );
@@ -479,7 +479,7 @@ impl<'a> ClosureEnforcer<'a> {
                         Diagnostic::error(
                             "cannot share value with unknown closure environment across tasks",
                         )
-                        .with_code("E0421")
+                        .with_code(codes::E0421)
                         .with_primary_label(arg.span, "environment cannot be proven shareable"),
                     );
                 }
@@ -677,7 +677,7 @@ impl<'a> ClosureEnforcer<'a> {
             // A transfer to one task says nothing about calls from several.
             self.bag.emit(
                 Diagnostic::error("cannot make a transferred closure sendable")
-                    .with_code("E0421")
+                    .with_code(codes::E0421)
                     .with_primary_label(inner.span, "its captures may be usable on one task only")
                     .with_help("write the closure where the `& Send` type is expected"),
             );
@@ -724,7 +724,7 @@ impl<'a> ClosureEnforcer<'a> {
                                         "cannot share `{}` across tasks: {reason}",
                                         self.locals[loc.index()].name
                                     ))
-                                    .with_code("E0421")
+                                    .with_code(codes::E0421)
                                     .with_primary_label(span, "shared across task boundary here")
                                     .with_secondary_label(orig, "unsafe capture originates here"),
                                 );
@@ -755,7 +755,7 @@ impl<'a> ClosureEnforcer<'a> {
                                 self.locals[loc.index()].name,
                                 self.ctx.display_ty(&expr.ty)
                             ))
-                            .with_code("E0421")
+                            .with_code(codes::E0421)
                             .with_primary_label(span, "the parent still has access to this value")
                             .with_help(
                                 "use `move` on the whole local name to hand it to one child",
@@ -836,7 +836,7 @@ impl<'a> ClosureEnforcer<'a> {
                     if cap.ty.is_scope() && ctx_escapes {
                         self.bag.emit(
                             Diagnostic::error("`Scope` cannot be captured by an escaping closure")
-                                .with_code("E0420")
+                                .with_code(codes::E0420)
                                 .with_primary_label(cap.span, "cannot capture parent `Scope` here"),
                         );
                     }
@@ -849,7 +849,7 @@ impl<'a> ClosureEnforcer<'a> {
                                     "cannot write to captured `var {}` from a closure that runs on another task",
                                     cap.name
                                 ))
-                                .with_code("E0422")
+                                .with_code(codes::E0422)
                                 .with_primary_label(
                                     cap.span,
                                     format!("mutation of `{}` is forbidden across task boundaries", cap.name),
@@ -921,7 +921,7 @@ impl<'a> ClosureEnforcer<'a> {
                                     "cannot share `{}` across tasks: {detail}",
                                     cap.name
                                 ))
-                                .with_code("E0421")
+                                .with_code(codes::E0421)
                                 .with_primary_label(cap.span, label),
                             );
                         }

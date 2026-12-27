@@ -8,6 +8,7 @@ use crate::hir::{HirExpr, HirExprKind, bind_generics};
 use crate::presentation::native_doc;
 use crate::traits::{TraitMethod, check_existential_object_safety, satisfies_trait};
 use crate::{CallableKey, DefId, Diagnostic, ModuleId, Span, Ty, WellKnown};
+use finch_diagnostics::codes;
 
 /// A property that the compiler supplies for a type without a declaration.
 /// A read of one is a [`HirExprKind::FieldAccess`] that names it, so later
@@ -390,7 +391,7 @@ impl FnChecker<'_> {
         };
         self.bag.emit(
             Diagnostic::error(message)
-                .with_code("E0276")
+                .with_code(codes::E0276)
                 .with_primary_label(span, label),
         );
         true
@@ -418,7 +419,7 @@ impl FnChecker<'_> {
             ))
             .with_primary_label(span, "use `.` instead of `?.` on a non-optional value"),
         };
-        self.bag.emit(diagnostic.with_code("E0360"));
+        self.bag.emit(diagnostic.with_code(codes::E0360));
         None
     }
 
@@ -489,7 +490,7 @@ impl FnChecker<'_> {
             ))
             .with_primary_label(index_span, "not a tuple"),
         };
-        self.bag.emit(diagnostic.with_code("E0355"));
+        self.bag.emit(diagnostic.with_code(codes::E0355));
         HirExpr::error(span)
     }
 
@@ -511,7 +512,7 @@ impl FnChecker<'_> {
             let owner = self.ctx.def_name(owner);
             self.bag.emit(
                 Diagnostic::error(format!("{what} `{name}` of {kind} `{owner}` is private"))
-                    .with_code("E0339")
+                    .with_code(codes::E0339)
                     .with_primary_label(field.span, format!("private {what}")),
             );
         }
@@ -611,7 +612,7 @@ impl FnChecker<'_> {
                     "value of type `{}` has no member `{name}`",
                     self.ctx.display_ty(&rec_ty)
                 ))
-                .with_code("E0341")
+                .with_code(codes::E0341)
                 .with_primary_label(field.span, "unknown field or property")
                 .with_hint(hints::property(&rec_ty, name)),
             );

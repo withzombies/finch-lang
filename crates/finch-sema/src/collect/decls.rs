@@ -23,7 +23,7 @@ pub(super) fn register_type_stub(
                 "duplicate type or trait declaration `{}`",
                 ident.name
             ))
-            .with_code("E0210")
+            .with_code(codes::E0210)
             .with_primary_label(ident.span, "redeclared here")
             .with_secondary_label(prev_span, "first declared here"),
         );
@@ -57,7 +57,7 @@ pub(super) fn check_supertrait_cycles(ctx: &SemaContext, bag: &mut DiagnosticBag
         if let Some(info) = cycle.first().and_then(|id| ctx.traits.get(id)) {
             let mut diagnostic =
                 Diagnostic::error(format!("cycle in supertraits of `{}`", info.name))
-                    .with_code("E0376")
+                    .with_code(codes::E0376)
                     .with_primary_label(info.span, "this trait requires itself");
             for id in cycle.iter().skip(1) {
                 if let Some(other) = ctx.traits.get(id) {
@@ -106,7 +106,7 @@ pub(super) fn check_repeated_methods(ctx: &SemaContext, bag: &mut DiagnosticBag)
             let error = Diagnostic::error(format!(
                 "`{key}` of `{name}` is already a {kind} of its supertrait `{upper}`"
             ))
-            .with_code("E0281")
+            .with_code(codes::E0281)
             .with_primary_label(
                 method.span,
                 format!("a `{name}` has this {kind} from `{upper}`"),
@@ -155,7 +155,7 @@ pub(super) fn check_blanket_cycles(ctx: &SemaContext, bag: &mut DiagnosticBag) {
             ),
         };
         let mut error = Diagnostic::error(message)
-            .with_code("E0376")
+            .with_code(codes::E0376)
             .with_primary_label(*span, "so no type can use it")
             .with_help("implement one of the traits for the types that have it");
         for id in &cycle[1..] {
@@ -268,7 +268,7 @@ pub(super) fn collect_properties<'src>(
                     "duplicate field `{}` in {kind} `{name}`",
                     f.name.name
                 ))
-                .with_code("E0218")
+                .with_code(codes::E0218)
                 .with_primary_label(f.name.span, "duplicate field"),
             );
         }
@@ -307,7 +307,7 @@ pub(super) fn collect_properties<'src>(
                     "duplicate property `{}` in {kind} `{name}`",
                     cp.name.name
                 ))
-                .with_code("E0218")
+                .with_code(codes::E0218)
                 .with_primary_label(cp.name.span, "duplicate property"),
             );
         }
@@ -414,7 +414,7 @@ pub(super) fn collect_enum(
                     "duplicate case `{}` in enum `{}`",
                     c.name.name, e.name.name
                 ))
-                .with_code("E0221")
+                .with_code(codes::E0221)
                 .with_primary_label(c.name.span, "duplicate case"),
             );
         }
@@ -445,7 +445,7 @@ pub(super) fn collect_enum(
                 if !keys.insert(key.clone()) {
                     bag.emit(
                         Diagnostic::error(format!("duplicate enum payload key `{key}`"))
-                            .with_code("E0221")
+                            .with_code(codes::E0221)
                             .with_primary_label(
                                 label.as_ref().map_or(c.span, |l| l.span),
                                 "each payload needs a distinct key",
@@ -518,7 +518,7 @@ pub(super) fn collect_trait_head(
                     "duplicate associated type `{}` in trait `{}`",
                     at.name.name, t.name.name
                 ))
-                .with_code("E0222")
+                .with_code(codes::E0222)
                 .with_primary_label(at.name.span, "duplicate associated type"),
             );
             continue;
@@ -600,7 +600,7 @@ pub(super) fn collect_free_func<'src>(
     if f.name.name == "init" {
         bag.emit(
             Diagnostic::error("`init` declarations are only allowed inside `impl Type` blocks")
-                .with_code("E0223")
+                .with_code(codes::E0223)
                 .with_primary_label(f.span, "standalone `init` is not permitted"),
         );
         return;
@@ -691,7 +691,7 @@ pub(super) fn collect_test_cases(
     {
         bag.emit(
             Diagnostic::error("a test requires concrete arguments for every parameter")
-                .with_code("E0238")
+                .with_code(codes::E0238)
                 .with_primary_label(
                     f.name.span,
                     "use a nongeneric signature and supply `@Test(arguments: [...])`",
@@ -705,7 +705,7 @@ pub(super) fn collect_test_cases(
         _ => {
             bag.emit(
                 Diagnostic::error("a test returns nothing or `Result<Void, E>`")
-                    .with_code("E0238")
+                    .with_code(codes::E0238)
                     .with_primary_label(
                         f.ret_ty.as_ref().map_or(f.name.span, |ty| ty.span),
                         "nothing would read this value",
@@ -738,7 +738,7 @@ pub(super) fn collect_test_cases(
                     case.arguments.len(),
                     f.params.len(),
                 ))
-                .with_code("E0238")
+                .with_code(codes::E0238)
                 .with_primary_label(case.span, "supply one value per parameter")
                 .with_secondary_label(f.name.span, "test declared here"),
             );
@@ -862,7 +862,7 @@ pub(super) fn collect_module_let(
             let prev_span = ctx.defs[&prev].span;
             bag.emit(
                 Diagnostic::error(format!("duplicate module binding `{}`", ml.name.name))
-                    .with_code("E0224")
+                    .with_code(codes::E0224)
                     .with_primary_label(ml.name.span, "redeclared here")
                     .with_secondary_label(prev_span, "first declared here"),
             );
@@ -1052,7 +1052,7 @@ pub(super) fn collect_impl<'src>(
                     .map(|m| m.name.as_str())
                     .unwrap_or("<external>")
             ))
-            .with_code("E0225")
+            .with_code(codes::E0225)
             .with_primary_label(
                 imp.target_ty.span,
                 "cannot define inherent `impl` for a type from another module",
@@ -1069,7 +1069,7 @@ pub(super) fn collect_impl<'src>(
                 "inherent `impl {}` is not allowed, because the type is built in",
                 ctx.display_ty(&target_ty)
             ))
-            .with_code("E0225")
+            .with_code(codes::E0225)
             .with_primary_label(
                 imp.target_ty.span,
                 "only the standard library gives this type methods of its own",
@@ -1089,7 +1089,7 @@ pub(super) fn collect_impl<'src>(
                         Diagnostic::error(
                             "`init` is not allowed inside a trait conformance `impl`",
                         )
-                        .with_code("E0226")
+                        .with_code(codes::E0226)
                         .with_primary_label(
                             init.span,
                             "move `init` into an inherent `impl Type` block",
@@ -1161,7 +1161,7 @@ pub(super) fn collect_impl<'src>(
                             "`static let {}` needs a struct, class, actor or enum of this module",
                             binding.name.name
                         ))
-                        .with_code("E0225")
+                        .with_code(codes::E0225)
                         .with_primary_label(imp.target_ty.span, "this type has no constants")
                         .with_help("declare the constant with a module-level `let`"),
                     );
@@ -1297,14 +1297,14 @@ pub(super) fn collect_params(
         if !seen_names.insert(p.int_name.name.clone()) {
             bag.emit(
                 Diagnostic::error(format!("duplicate parameter name `{}`", p.int_name.name))
-                    .with_code("E0227")
+                    .with_code(codes::E0227)
                     .with_primary_label(p.int_name.span, "duplicate parameter"),
             );
         }
         if p.is_variadic && idx + 1 != params.len() {
             bag.emit(
                 Diagnostic::error("variadic parameter must be the final parameter")
-                    .with_code("E0228")
+                    .with_code(codes::E0228)
                     .with_primary_label(p.span, "variadic parameter only permitted at end of list"),
             );
         }
@@ -1342,7 +1342,7 @@ pub(super) fn validate_weak_fields(ctx: &SemaContext, bag: &mut DiagnosticBag) {
                             f.name,
                             ctx.display_ty(other)
                         ))
-                        .with_code("E0219")
+                        .with_code(codes::E0219)
                         .with_primary_label(
                             f.span,
                             "weak properties are only allowed for optional class references (e.g. `Node?`)",

@@ -111,7 +111,7 @@ impl FnChecker<'_> {
             Err(message) => {
                 self.bag.emit(
                     Diagnostic::error(message)
-                        .with_code("E0347")
+                        .with_code(codes::E0347)
                         .with_primary_label(span, format!("does not fit in `{kind}`")),
                 );
                 (kind, None)
@@ -181,7 +181,7 @@ impl FnChecker<'_> {
                                 "`nil` requires an optional type, expected `{}`",
                                 self.ctx.display_ty(other)
                             ))
-                            .with_code("E0348")
+                            .with_code(codes::E0348)
                             .with_primary_label(span, "expected non-optional value"),
                         );
                         Ty::Error
@@ -191,7 +191,7 @@ impl FnChecker<'_> {
                             Diagnostic::error(
                                 "cannot infer optional type for `nil` without context",
                             )
-                            .with_code("E0348")
+                            .with_code(codes::E0348)
                             .with_primary_label(span, "add a type annotation such as `Int?`"),
                         );
                         Ty::Error
@@ -262,7 +262,7 @@ impl FnChecker<'_> {
                 } else {
                     self.bag.emit(
                         Diagnostic::error("`self` is not available in this context")
-                            .with_code("E0349")
+                            .with_code(codes::E0349)
                             .with_primary_label(span, "no `self` receiver in scope"),
                     );
                     HirExpr::error(span)
@@ -323,7 +323,7 @@ impl FnChecker<'_> {
                             "cannot find value `{}` in this scope",
                             ident.name
                         ))
-                        .with_code("E0337")
+                        .with_code(codes::E0337)
                         .with_primary_label(ident.span, "not found in scope")
                         .with_hint(hints::value(&ident.name))
                     });
@@ -476,7 +476,7 @@ impl FnChecker<'_> {
                                     "cannot negate value of type `{}`",
                                     self.ctx.display_ty(&hop.ty)
                                 ))
-                                .with_code("E0354")
+                                .with_code(codes::E0354)
                                 .with_primary_label(span, "expected numeric type")
                                 .with_help(self.sign_help(crate::operators::NEGATION.0, &hop.ty)),
                             );
@@ -490,7 +490,7 @@ impl FnChecker<'_> {
                                     "bitwise not `~` requires an integer, found `{}`",
                                     self.ctx.display_ty(&hop.ty)
                                 ))
-                                .with_code("E0354")
+                                .with_code(codes::E0354)
                                 .with_primary_label(span, "expected integer type"),
                             );
                         }
@@ -717,7 +717,7 @@ impl FnChecker<'_> {
             ExprKind::Wildcard => {
                 self.bag.emit(
                     Diagnostic::error("`_` discards a value and cannot be read")
-                        .with_code("E0107")
+                        .with_code(codes::E0107)
                         .with_primary_label(span, "supply a value here"),
                 );
                 HirExpr::error(span)
@@ -779,7 +779,7 @@ impl FnChecker<'_> {
                         self.ctx.display_ty(&left.ty),
                         self.ctx.def_name(required.def_id())
                     ))
-                    .with_code("E0356")
+                    .with_code(codes::E0356)
                     .with_primary_label(
                         span,
                         if matches!(left.ty, Ty::Existential { .. }) {
@@ -898,12 +898,12 @@ impl FnChecker<'_> {
         {
             hl.ty.clone()
         } else if let Some(error) = array_operand_error(self.ctx, op, &hl.ty, &hr.ty, rhs.span) {
-            self.bag.emit(error.with_code("E0356"));
+            self.bag.emit(error.with_code(codes::E0356));
             Ty::Error
         } else if hl.ty == Ty::Float64 && hr.ty == Ty::Float64 {
             self.bag.emit(
                 Diagnostic::error("this operator requires integer operands")
-                    .with_code("E0356")
+                    .with_code(codes::E0356)
                     .with_primary_label(
                         span,
                         "`Float64` supports arithmetic with `+`, `-`, `*` and `/`",
@@ -915,7 +915,7 @@ impl FnChecker<'_> {
                 "this operator is not defined for `{}`",
                 self.ctx.display_ty(&hl.ty)
             ))
-            .with_code("E0356")
+            .with_code(codes::E0356)
             .with_primary_label(span, "unsupported operation on this type");
             if let Some((required, _)) = crate::operators::binary(op)
                 && (hl.ty.nominal_def().is_some() || matches!(hl.ty, Ty::Param { .. }))
@@ -930,7 +930,7 @@ impl FnChecker<'_> {
                 self.ctx.display_ty(&hl.ty),
                 self.ctx.display_ty(&hr.ty)
             ))
-            .with_code("E0356")
+            .with_code(codes::E0356)
             .with_primary_label(
                 span,
                 "operand types must match exactly (no implicit numeric conversions)",
@@ -1137,7 +1137,7 @@ impl FnChecker<'_> {
                             "binding `{}.{}` is private",
                             ident.name, field.name
                         ))
-                        .with_code("E0339")
+                        .with_code(codes::E0339)
                         .with_primary_label(field.span, "private module binding"),
                     );
                 }
@@ -1163,7 +1163,7 @@ impl FnChecker<'_> {
                             "function `{}.{}` is private to module `{}`",
                             ident.name, field.name, ident.name
                         ))
-                        .with_code("E0234")
+                        .with_code(codes::E0234)
                         .with_primary_label(field.span, "private function"),
                     );
                     return HirExpr::error(span);
@@ -1236,7 +1236,7 @@ impl FnChecker<'_> {
             Ty::String => {
                 self.bag.emit(
                     Diagnostic::error("cannot index `String` with an integer or range subscript")
-                        .with_code("E0342")
+                        .with_code(codes::E0342)
                         .with_primary_label(span, "integer indexing on `String` is forbidden")
                         .with_help("use `text.utf8.firstIndex(of:)` to locate a byte, `text.slice(utf8: range)` to extract text, or `text.first(where:)` to find a character"),
                 );
@@ -1265,7 +1265,7 @@ impl FnChecker<'_> {
                             Diagnostic::error(
                                 "cannot use `?` in a closure whose result type is not known",
                             )
-                            .with_code("E0361")
+                            .with_code(codes::E0361)
                             .with_primary_label(span, "this returns early from the closure")
                             .with_help(format!(
                                 "write the result type before `in`, as in `{{ {} -> {result} in ... }}`",
@@ -1281,7 +1281,7 @@ impl FnChecker<'_> {
                                 "cannot use `?` in a function returning `{}` (expected `Result<_, _>`)",
                                 self.ctx.display_ty(other)
                             ))
-                            .with_code("E0361")
+                            .with_code(codes::E0361)
                             .with_primary_label(span, "enclosing function does not return a `Result`"),
                         );
                     }
@@ -1293,7 +1293,7 @@ impl FnChecker<'_> {
                     Diagnostic::error(
                         "postfix `?` only propagates `Result<T, E>`, not optional `T?`",
                     )
-                    .with_code("E0362")
+                    .with_code(codes::E0362)
                     .with_primary_label(span, "cannot apply `?` to an optional")
                     .with_help("use `guard let`, `if let`, `??`, or `?.` for optionals"),
                 );
@@ -1306,7 +1306,7 @@ impl FnChecker<'_> {
                         "postfix `?` requires a `Result<T, E>`, found `{}`",
                         self.ctx.display_ty(other)
                     ))
-                    .with_code("E0362")
+                    .with_code(codes::E0362)
                     .with_primary_label(span, "expected `Result`")
                     .with_help("`?` returns an error early. To choose between two values, write `if ok { a } else { b }`"),
                 );

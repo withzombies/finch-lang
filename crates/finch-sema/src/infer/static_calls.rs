@@ -220,7 +220,7 @@ impl FnChecker<'_> {
                     self.ctx.display_ty(&owner.target_ty),
                     self.ctx.display_ty(actual)
                 ))
-                .with_code("E0368")
+                .with_code(codes::E0368)
                 .with_primary_label(span, "receiver does not match the impl type"),
             );
             return;
@@ -256,7 +256,7 @@ impl FnChecker<'_> {
         let Some(owner) = self.self_ty.clone() else {
             self.bag.emit(
                 Diagnostic::error("`Self` is only available in a method")
-                    .with_code("E0359")
+                    .with_code(codes::E0359)
                     .with_primary_label(call.span, "name the type here"),
             );
             return HirExpr::error(call.span);
@@ -275,7 +275,7 @@ impl FnChecker<'_> {
                 "`Self` has no static method `{}`",
                 call.member.name
             ))
-            .with_code("E0358")
+            .with_code(codes::E0358)
             .with_primary_label(call.member.span, "not found on the implementing type"),
         );
         HirExpr::error(call.span)
@@ -343,7 +343,7 @@ impl FnChecker<'_> {
                             self.ctx.def_name(tdef),
                             sig.callable_key
                         ))
-                        .with_code("E0234")
+                        .with_code(codes::E0234)
                         .with_primary_label(call.span, "private static method"),
                     );
                     return HirExpr::error(call.span);
@@ -374,7 +374,7 @@ impl FnChecker<'_> {
                     call.member.name,
                     self.ctx.def_name(tdef)
                 ))
-                .with_code("E0277")
+                .with_code(codes::E0277)
                 .with_primary_label(call.span, "call static trait methods through a concrete type or generic parameter `<T: Trait>`"),
             );
             return HirExpr::error(call.span);
@@ -413,7 +413,7 @@ impl FnChecker<'_> {
                 self.ctx.def_name(tdef),
                 call.member.name
             ))
-            .with_code("E0358")
+            .with_code(codes::E0358)
             .with_primary_label(call.member.span, "not found on type")
             .with_hint(help.as_deref()),
         );
@@ -490,7 +490,7 @@ impl FnChecker<'_> {
             self.ctx.display_ty(receiver),
             names.join(", ")
         ))
-        .with_code("E0278")
+        .with_code(codes::E0278)
         .with_primary_label(
             span,
             if key.is_property {
@@ -609,7 +609,7 @@ impl FnChecker<'_> {
                 "type parameter `{tp_name}` has no static trait method `{}`",
                 call.member.name
             ))
-            .with_code("E0358")
+            .with_code(codes::E0358)
             .with_primary_label(
                 call.member.span,
                 "missing trait bound providing this static method",

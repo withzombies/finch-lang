@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, Suggestion, TextEdit};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, Suggestion, TextEdit, codes};
 use finch_syntax::ast::{
     self, AssignOp, AssignTarget, BinaryOp, Block, CallArg, Expr, ExprKind, IfCondition,
     OptionalMember, PatLiteral, Pattern, SelectorLabel, Stmt, StmtKind, StringPart, TypeExpr,

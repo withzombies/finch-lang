@@ -24,7 +24,7 @@ impl FnChecker<'_> {
                     "constant `{}` is private",
                     self.ctx.binding_name(id)
                 ))
-                .with_code("E0339")
+                .with_code(codes::E0339)
                 .with_primary_label(field.span, "private constant")
                 .with_secondary_label(self.ctx.module_lets[&id].span, "declared private here"),
             );

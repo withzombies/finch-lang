@@ -135,7 +135,7 @@ impl FnChecker<'_> {
                     (None, ty) if ty.contains_infer() => {
                         self.bag.emit(
                             Diagnostic::error("missing return value in closure")
-                                .with_code("E0332")
+                                .with_code(codes::E0332)
                                 .with_primary_label(
                                     stmt.span,
                                     "a bare return requires a `Void` result",
@@ -148,7 +148,7 @@ impl FnChecker<'_> {
                                 "missing return value of type `{}`",
                                 self.ctx.display_ty(ty)
                             ))
-                            .with_code("E0332")
+                            .with_code(codes::E0332)
                             .with_primary_label(
                                 stmt.span,
                                 format!("expected `{}`", self.ctx.display_ty(ty)),
@@ -161,7 +161,7 @@ impl FnChecker<'_> {
                                 "unexpected return value of type `{}` in `Void` function",
                                 self.ctx.display_ty(&e.ty)
                             ))
-                            .with_code("E0332")
+                            .with_code(codes::E0332)
                             .with_primary_label(e.span, "function returns `Void`"),
                         );
                     }
@@ -243,7 +243,7 @@ impl FnChecker<'_> {
                 if !self.in_loop {
                     self.bag.emit(
                         Diagnostic::error("`break` is only allowed inside a loop")
-                            .with_code("E0333")
+                            .with_code(codes::E0333)
                             .with_primary_label(stmt.span, "outside of any loop"),
                     );
                 }
@@ -253,7 +253,7 @@ impl FnChecker<'_> {
                 if !self.in_loop {
                     self.bag.emit(
                         Diagnostic::error("`continue` is only allowed inside a loop")
-                            .with_code("E0333")
+                            .with_code(codes::E0333)
                             .with_primary_label(stmt.span, "outside of any loop"),
                     );
                 }
@@ -303,7 +303,7 @@ impl FnChecker<'_> {
                     "cannot assign to read-only computed property `{name}.{}`",
                     field.name
                 ))
-                .with_code("E0338")
+                .with_code(codes::E0338)
                 .with_primary_label(field.span, "computed properties have no setter"),
             );
             return wildcard;
@@ -317,7 +317,7 @@ impl FnChecker<'_> {
                     self.ctx.display_ty(&ty),
                     field.name
                 ))
-                .with_code("E0341")
+                .with_code(codes::E0341)
                 .with_primary_label(field.span, "unknown field"),
             );
             return wildcard;
@@ -333,7 +333,7 @@ impl FnChecker<'_> {
                     "field `{}` of {kind}`{name}` is private",
                     info.name
                 ))
-                .with_code("E0339")
+                .with_code(codes::E0339)
                 .with_primary_label(field.span, "private field"),
             );
         }
@@ -380,7 +380,7 @@ impl FnChecker<'_> {
         if let Some((message, span, label)) = refusal {
             self.bag.emit(
                 Diagnostic::error(message)
-                    .with_code("E0340")
+                    .with_code(codes::E0340)
                     .with_primary_label(span, label),
             );
         }
@@ -418,7 +418,7 @@ impl FnChecker<'_> {
                 Diagnostic::error(format!(
                     "`{keyword}` declaration requires either a type annotation or an initializer"
                 ))
-                .with_code("E0330")
+                .with_code(codes::E0330)
                 .with_primary_label(span, "type cannot be inferred"),
             );
             Ty::Error
@@ -533,7 +533,7 @@ impl FnChecker<'_> {
                 "type `{}` does not conform to `Iterable` and cannot be used in a `for` loop",
                 self.ctx.display_ty(&norm)
             ))
-            .with_code("E0334")
+            .with_code(codes::E0334)
             .with_primary_label(span, "expected an `Iterable` type"),
         );
         (None, Ty::Error, Ty::Error)
@@ -555,7 +555,7 @@ impl FnChecker<'_> {
                         "optional unwrapping requires an optional `T?`, found `{}`",
                         self.ctx.display_ty(&other)
                     ))
-                    .with_code("E0335")
+                    .with_code(codes::E0335)
                     .with_primary_label(span, "expected an optional type")
                     .with_hint(hint),
                 );
@@ -606,7 +606,7 @@ impl FnChecker<'_> {
         } else {
             return None;
         };
-        Some(error.with_code("E0331"))
+        Some(error.with_code(codes::E0331))
     }
 
     pub(super) fn check_assign_target(&mut self, target: &AssignTarget) -> (HirAssignTarget, Ty) {
@@ -646,14 +646,14 @@ impl FnChecker<'_> {
                             "cannot assign to immutable module binding `{}`",
                             ident.name
                         ))
-                        .with_code("E0336")
+                        .with_code(codes::E0336)
                         .with_primary_label(ident.span, "module bindings are immutable"),
                     );
                     return (HirAssignTarget::Wildcard, ty);
                 }
                 self.bag.emit(
                     Diagnostic::error(format!("cannot find `{}` in this scope", ident.name))
-                        .with_code("E0337")
+                        .with_code(codes::E0337)
                         .with_primary_label(ident.span, "undefined variable"),
                 );
                 (HirAssignTarget::Wildcard, Ty::Error)
@@ -665,7 +665,7 @@ impl FnChecker<'_> {
                             "cannot assign to read-only property `{kind}.{}`",
                             field.name
                         ))
-                        .with_code("E0338")
+                        .with_code(codes::E0338)
                         .with_primary_label(field.span, "integer limits are constants"),
                     );
                     return (HirAssignTarget::Wildcard, Ty::Error);
@@ -684,7 +684,7 @@ impl FnChecker<'_> {
                                 field.name,
                                 self.ctx.display_ty(&rec_ty)
                             ))
-                            .with_code("E0341")
+                            .with_code(codes::E0341)
                             .with_primary_label(field.span, "invalid field assignment"),
                         );
                         (HirAssignTarget::Wildcard, Ty::Error)
@@ -697,7 +697,7 @@ impl FnChecker<'_> {
                 if !self.check_mutable_value_path(&rec_hir) {
                     self.bag.emit(
                         Diagnostic::error("cannot assign through subscript on an immutable value")
-                            .with_code("E0340")
+                            .with_code(codes::E0340)
                             .with_primary_label(expr.span, "binding is immutable (`let`)"),
                     );
                 }
@@ -733,7 +733,7 @@ impl FnChecker<'_> {
                             Diagnostic::error(
                                 "strings cannot be indexed or mutated by integer subscript",
                             )
-                            .with_code("E0342")
+                            .with_code(codes::E0342)
                             .with_primary_label(
                                 expr.span,
                                 "integer indexing on `String` is not allowed",
@@ -748,7 +748,7 @@ impl FnChecker<'_> {
             _ => {
                 self.bag.emit(
                     Diagnostic::error("invalid assignment target")
-                        .with_code("E0336")
+                        .with_code(codes::E0336)
                         .with_primary_label(expr.span, "cannot assign to this expression"),
                 );
                 (HirAssignTarget::Wildcard, Ty::Error)

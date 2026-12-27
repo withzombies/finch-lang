@@ -21,7 +21,7 @@ impl FnChecker<'_> {
             "enum case `.{}` requires {count} payload argument(s)",
             case.name
         ))
-        .with_code("E0351")
+        .with_code(codes::E0351)
         .with_primary_label(span, "missing payload arguments");
         if (0..count).all(|i| case.default_at(i).is_some()) {
             error = error.with_help(format!(
@@ -72,7 +72,7 @@ impl FnChecker<'_> {
                     case.name,
                     args.len()
                 ))
-                .with_code("E0351")
+                .with_code(codes::E0351)
                 .with_primary_label(span, "wrong number of payload arguments"),
             );
         }
@@ -93,7 +93,7 @@ impl FnChecker<'_> {
                     "these arguments do not fit enum case `.{}`",
                     case.name
                 ))
-                .with_code("E0236")
+                .with_code(codes::E0236)
                 .with_primary_label(
                     span,
                     format!("expected `.{}({})`", case.name, shown.join(", ")),
@@ -119,7 +119,7 @@ impl FnChecker<'_> {
             };
             self.bag.emit(
                 Diagnostic::error(message)
-                    .with_code("E0236")
+                    .with_code(codes::E0236)
                     .with_primary_label(
                         arg.label.as_ref().map_or(arg.span, |l| l.span),
                         format!("incorrect label for argument {}", i + 1),
@@ -187,7 +187,7 @@ impl FnChecker<'_> {
             };
             self.bag.emit(
                 Diagnostic::error(message)
-                    .with_code("E0350")
+                    .with_code(codes::E0350)
                     .with_primary_label(span, label),
             );
             return Err(Reported);
@@ -374,7 +374,7 @@ impl FnChecker<'_> {
                             sig.callable_key,
                             self.ctx.def_name(tdef)
                         ))
-                        .with_code("E0364")
+                        .with_code(codes::E0364)
                         .with_primary_label(span, "initializer is private to its defining module")
                         .with_secondary_label(sig.span, "declared private here"),
                     );
@@ -425,7 +425,7 @@ impl FnChecker<'_> {
                         "`{}` has no accessible memberwise initializer",
                         s.name
                     ))
-                    .with_code("E0364")
+                    .with_code(codes::E0364)
                     .with_primary_label(span, "cannot construct directly"),
                 );
                 return HirExpr::error(span);
@@ -437,7 +437,7 @@ impl FnChecker<'_> {
                         "synthesized initializer of `{}` is module-private",
                         s.name
                     ))
-                    .with_code("E0364")
+                    .with_code(codes::E0364)
                     .with_primary_label(
                         span,
                         "cannot construct directly outside its defining module (private fields lack defaults)",
@@ -464,7 +464,7 @@ impl FnChecker<'_> {
                                 "argument label `{l}:` is private and omitted from `{}`'s public initializer",
                                 s.name
                             ))
-                            .with_code("E0365")
+                            .with_code(codes::E0365)
                             .with_primary_label(args[i].span, "private field label not accepted by importers"),
                         );
                         return HirExpr::error(span);
@@ -504,7 +504,7 @@ impl FnChecker<'_> {
                         "generated initializer for class `{}` is module-private",
                         c.name
                     ))
-                    .with_code("E0364")
+                    .with_code(codes::E0364)
                     .with_primary_label(span, "classes do not export generated initializers"),
                 );
                 return HirExpr::error(span);
@@ -542,7 +542,7 @@ impl FnChecker<'_> {
                 "`{}` cannot be constructed directly",
                 self.ctx.def_name(tdef)
             ))
-            .with_code("E0364")
+            .with_code(codes::E0364)
             .with_primary_label(span, "not constructible"),
         );
         HirExpr::error(span)
@@ -705,7 +705,7 @@ impl FnChecker<'_> {
             };
             self.bag.emit(
                 Diagnostic::error(format!("invalid conversion from `{actual}`"))
-                    .with_code("E0236")
+                    .with_code(codes::E0236)
                     .with_primary_label(arg.span, format!("expected {expected}")),
             );
         }
@@ -729,7 +729,7 @@ impl FnChecker<'_> {
     ) -> HirExpr {
         self.bag.emit(
             Diagnostic::error(message)
-                .with_code("E0236")
+                .with_code(codes::E0236)
                 .with_primary_label(span, help),
         );
         HirExpr::error(span)
@@ -810,7 +810,7 @@ impl FnChecker<'_> {
                             "`Mutex` payload type `{}` must conform to `Send`",
                             self.ctx.display_ty(&ty)
                         ))
-                        .with_code("E0370")
+                        .with_code(codes::E0370)
                         .with_primary_label(value.span, "not `Send`"),
                     );
                 }
@@ -880,7 +880,7 @@ impl FnChecker<'_> {
                 Diagnostic::error(
                     "`Set()` takes no arguments; use `Set.from([...])` to build from an array",
                 )
-                .with_code("E0236")
+                .with_code(codes::E0236)
                 .with_primary_label(span, "expected 0 arguments"),
             );
         }
@@ -894,7 +894,7 @@ impl FnChecker<'_> {
             .unwrap_or_else(|| {
                 self.bag.emit(
                     Diagnostic::error("cannot infer element type of empty `Set()`")
-                        .with_code("E0367")
+                        .with_code(codes::E0367)
                         .with_primary_label(
                             span,
                             "add a type annotation such as `Set<Int>` or write `Set<Int>()`",

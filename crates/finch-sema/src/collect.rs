@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 use finch_syntax::ast::{
     self, Block, ClassDecl, DeclKind, EnumDecl, Expr, FuncDecl, GenericParam, ImplDecl, ImplItem,
     InitDecl, ModuleLetDecl, Param, Path, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeKind,

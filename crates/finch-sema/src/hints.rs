@@ -3,6 +3,9 @@
 //! Each hint only follows an error that already stands, so an entry can never
 //! reject a program. `tests/familiar_names.rs` compiles every replacement.
 //! Keep an entry only while that spelling is the one to use.
+//!
+//! Below the tables are the errors that several checks report alike, such
+//! as [`value_expected`] and [`private_method`], each built in one place.
 
 use finch_diagnostics::{Diagnostic, Span, codes};
 use finch_syntax::ast::{CallArg, ExprKind};
@@ -105,7 +108,7 @@ pub(crate) fn traversal_member(
     };
     Some(
         Diagnostic::error(message)
-            .with_code("E0236")
+            .with_code(codes::E0236)
             .with_primary_label(span, label)
             .with_help(help),
     )
@@ -323,7 +326,7 @@ pub(crate) fn argument_mismatch(
                     ctx.display_ty(expected_elem),
                     ctx.display_ty(actual_ty)
                 ))
-                .with_code("E0371")
+                .with_code(codes::E0371)
                 .with_primary_label(arg.span, format!("missing `{label}:` label"))
                 .with_help(format!("use `{prefix}{}({label}: {value})`", sig.name)),
             );
@@ -345,7 +348,7 @@ pub(crate) fn argument_mismatch(
                 "expected `{}` code units, found `[UInt8]` bytes",
                 ctx.display_ty(expected_elem)
             ))
-            .with_code("E0371")
+            .with_code(codes::E0371)
             .with_primary_label(arg.span, "raw bytes need an explicit byte order")
             .with_help(format!(
                 "use `strings.decode(bytes, as: .{code}(.little))` or choose `.big`"

@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
 use crate::assoc::{WhereEnv, infer_assoc_bindings};
 use crate::collect::{FuncSig, ImplInfo, SemaContext};
@@ -53,7 +53,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                 Diagnostic::error(
                     "`Send` is derived by the compiler and cannot be implemented manually",
                 )
-                .with_code("E0260")
+                .with_code(codes::E0260)
                 .with_primary_label(imp.span, "manual `impl Send` is forbidden in safe Finch"),
             );
             continue;
@@ -82,7 +82,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                     "only a `struct` can implement `{trait_name}`, found `{}`",
                     ctx.display_ty(&imp.target_ty)
                 ))
-                .with_code("E0280")
+                .with_code(codes::E0280)
                 .with_primary_label(
                     imp.span,
                     "an operator takes two values and gives a new one. Give this type a named method instead",
@@ -102,7 +102,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                     "only a value type can implement `{trait_name}`, found the class `{}`",
                     ctx.display_ty(&imp.target_ty)
                 ))
-                .with_code("E0280")
+                .with_code(codes::E0280)
                 .with_primary_label(
                     imp.span,
                     "an assignment such as `x[k] = v` gives `x` a new value and leaves the old one as it was",
@@ -121,7 +121,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                     "only a `class` can implement the standard `Cursor` trait, found `{}`",
                     ctx.display_ty(&imp.target_ty)
                 ))
-                .with_code("E0261")
+                .with_code(codes::E0261)
                 .with_primary_label(
                     imp.span,
                     "change this type to a `class` to implement `Cursor`",
@@ -140,7 +140,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                                 "`Drop` for class `{}` may only be implemented in its defining module",
                                 ctx.def_name(def)
                             ))
-                            .with_code("E0262")
+                            .with_code(codes::E0262)
                             .with_primary_label(imp.span, "must be in the class's defining module"),
                         );
                         continue;
@@ -152,7 +152,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                             "only a `class` can implement `Drop`, found `{}`",
                             ctx.display_ty(&imp.target_ty)
                         ))
-                        .with_code("E0263")
+                        .with_code(codes::E0263)
                         .with_primary_label(
                             imp.span,
                             "`Drop` is only allowed on classes; hold a resource class inside a struct instead",
@@ -187,7 +187,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                     "cannot implement foreign trait `{trait_name}` for foreign type `{}`",
                     ctx.display_ty(&imp.target_ty)
                 ))
-                .with_code("E0264")
+                .with_code(codes::E0264)
                 .with_primary_label(
                     imp.span,
                     "neither the trait nor the underlying nominal type belongs to this package",
@@ -215,7 +215,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                         "conflicting implementations of trait `{trait_name}` for `{}`",
                         ctx.display_ty(&imp.target_ty)
                     ))
-                    .with_code("E0265")
+                    .with_code(codes::E0265)
                     .with_primary_label(imp.span, kind_note)
                     .with_secondary_label(prev_imp.span, "previous implementation here"),
                 );
@@ -232,7 +232,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                     "`{}` cannot implement both `Lookup` and `Indexed`",
                     ctx.display_ty(&imp.target_ty)
                 ))
-                .with_code("E0282")
+                .with_code(codes::E0282)
                 .with_primary_label(imp.span, "`x[...]` would have two meanings")
                 .with_secondary_label(other, "the brackets are taken here")
                 .with_help("keep one, and give the other a method with a name of its own"),
@@ -340,7 +340,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
                             ctx.display_ty(&target_ty),
                             ctx.def_name(req_trait)
                         ))
-                        .with_code("E0267");
+                        .with_code(codes::E0267);
                         bag.emit(ctx.explain_missing(error, span, bound_ty, req_trait, &where_env));
                     }
                 }
@@ -402,7 +402,7 @@ fn check_iteration_conflicts(ctx: &SemaContext, bag: &mut DiagnosticBag) {
             });
             if let Some((_, _, reason)) = conflict {
                 bag.emit(Diagnostic::error(format!("conflicting iteration method `{}`", sig.callable_key))
-                    .with_code("E0279")
+                    .with_code(codes::E0279)
                     .with_primary_label(sig.span, *reason)
                     .with_help("remove the redundant method or use a separate collection type to open a new position"));
             }
@@ -1082,22 +1082,22 @@ pub fn check_existential_object_safety(
         ObjectSafetyError::Static => Diagnostic::error(format!(
             "cannot call static trait method `{method}` through erased existential `any {trait_name}`"
         ))
-        .with_code("E0277")
+        .with_code(codes::E0277)
         .with_primary_label(call_span, "erased receiver has no concrete type; use a named generic parameter `<T: Trait>`"),
         ObjectSafetyError::Generic => Diagnostic::error(format!(
             "cannot call generic trait method `{method}` through erased existential `any {trait_name}`"
         ))
-        .with_code("E0277")
+        .with_code(codes::E0277)
         .with_primary_label(call_span, "generic methods require a concrete receiver or named generic parameter"),
         ObjectSafetyError::AssociatedType => Diagnostic::error(format!(
             "cannot call `{method}` through `any {trait_name}` because erasure hides its associated type"
         ))
-        .with_code("E0277")
+        .with_code(codes::E0277)
         .with_primary_label(call_span, "keep the receiver generic (e.g. `<C: Cursor>`) to access associated types"),
         ObjectSafetyError::SelfType => Diagnostic::error(format!(
             "cannot call `{method}` through `any {trait_name}` because its signature uses `Self`"
         ))
-        .with_code("E0277")
+        .with_code(codes::E0277)
         .with_primary_label(call_span, "keep this call generic with `<T: Trait>`"),
     };
     bag.emit(diagnostic);

@@ -12,6 +12,7 @@ use crate::{
     CallTarget, DefId, Diagnostic, DiagnosticBag, HirExpr, HirExprKind, HirFunction, HirModule,
     Span, Ty, TypeParamId, WellKnown,
 };
+use finch_diagnostics::codes;
 use std::collections::{HashMap, HashSet};
 
 impl SemaContext {
@@ -99,7 +100,7 @@ impl SemaContext {
                         self.def_name(req_trait),
                         gp.name,
                     ))
-                    .with_code("E0368");
+                    .with_code(codes::E0368);
                     bag.emit(self.explain_missing(error, span, ty, req_trait, env));
                 }
             }
@@ -298,7 +299,7 @@ impl<'a> Bounds<'a> {
                         "dictionary keys and set elements must conform to `Hashable`, but `{}` does not",
                         self.ctx.display_ty(key)
                     ))
-                    .with_code("E0372");
+                    .with_code(codes::E0372);
                     self.bag.emit(
                         self.ctx
                             .explain_missing(error, span, key, hashable, self.env)
@@ -358,7 +359,7 @@ impl<'a> Bounds<'a> {
                     Diagnostic::error(format!(
                         "`{part}` is `{left}`, but `{owner}` needs `{part} == {wanted}`"
                     ))
-                    .with_code("E0368")
+                    .with_code(codes::E0368)
                     .with_primary_label(span, format!("expected `{left}` == `{right}`"))
                 }
                 Some(Unmet::Bound {
@@ -375,7 +376,7 @@ impl<'a> Bounds<'a> {
                         ctx.def_name(trait_def),
                         ctx.display_ty(written),
                     ))
-                    .with_code("E0368");
+                    .with_code(codes::E0368);
                     ctx.explain_missing(error, span, &found, trait_def, env)
                 }
             };

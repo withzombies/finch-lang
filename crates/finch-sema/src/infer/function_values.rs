@@ -66,7 +66,7 @@ impl FnChecker<'_> {
                     "cannot use `{}` as a value without its argument labels",
                     name.name
                 ))
-                .with_code("E0357")
+                .with_code(codes::E0357)
                 .with_primary_label(name.span, "the labels are part of the name")
                 .with_help(format!("write `{}`", self.ctx.funcs[&form].callable_key)),
             );
@@ -80,7 +80,7 @@ impl FnChecker<'_> {
         };
         Some(
             Diagnostic::error(message)
-                .with_code("E0359")
+                .with_code(codes::E0359)
                 .with_primary_label(name.span, "call a function or select a member"),
         )
     }
@@ -136,7 +136,7 @@ impl FnChecker<'_> {
                 format!("write a closure, as in `{}`", closure_calling(&place, sig))
             };
             Diagnostic::error(format!("cannot use `{place}.{}` as a value", name.name))
-                .with_code("E0357")
+                .with_code(codes::E0357)
                 .with_primary_label(span, label)
                 .with_help(help)
         } else if let Qualifier::Module(id) = owner
@@ -150,7 +150,7 @@ impl FnChecker<'_> {
             };
             let message = format!("{owner} `{place}` has no visible member `{}`", name.name);
             Diagnostic::error(message)
-                .with_code("E0337")
+                .with_code(codes::E0337)
                 .with_primary_label(name.span, "not found")
         };
         self.bag.emit(diagnostic);

@@ -51,7 +51,7 @@ pub fn resolve_generic_params(
         if out.iter().any(|g| g.name == gp.name.name) {
             bag.emit(
                 Diagnostic::error(format!("duplicate generic parameter `{}`", gp.name.name))
-                    .with_code("E0211")
+                    .with_code(codes::E0211)
                     .with_primary_label(gp.name.span, "duplicate type parameter"),
             );
             continue;
@@ -90,7 +90,7 @@ pub fn resolve_trait_path(
     } else {
         bag.emit(
             Diagnostic::error(format!("`{}` is not a trait", ctx.def_name(def_id)))
-                .with_code("E0212")
+                .with_code(codes::E0212)
                 .with_primary_label(path.span, "expected a trait"),
         );
         None
@@ -206,7 +206,7 @@ fn lookup_bare_type(
                     "ambiguous type `{name}`: imported from multiple standard modules ({})",
                     quals.join(", ")
                 ))
-                .with_code("E0213")
+                .with_code(codes::E0213)
                 .with_primary_label(at, "ambiguous type name")
                 .with_help(format!("qualify the type as {}", quals.join(" or "))),
             );
@@ -246,7 +246,7 @@ fn lookup_qualified_type(
     if !ctx.can_see(ctx.defs[&id].vis, target, mid) {
         bag.emit(
             Diagnostic::error(format!("type `{name}` is private to module `{prefix}`"))
-                .with_code("E0216")
+                .with_code(codes::E0216)
                 .with_primary_label(at, "private type cannot be accessed here")
                 .with_secondary_label(ctx.defs[&id].span, "declared private here"),
         );
@@ -275,7 +275,7 @@ fn report_missing_type(
             return;
         }
         let mut diag = Diagnostic::error(format!("cannot find type `{name}` in this scope"))
-            .with_code("E0213")
+            .with_code(codes::E0213)
             .with_primary_label(span, "not found in scope");
         if let Some(hint) = hints::type_name(name) {
             diag = diag.with_help(hint);
@@ -294,14 +294,14 @@ fn report_missing_type(
         } else if crate::module_loader::stdlib_module_id(prefix).is_some() {
             bag.emit(
                 Diagnostic::error(format!("module `{prefix}` is not imported"))
-                    .with_code("E0214")
+                    .with_code(codes::E0214)
                     .with_primary_label(span, format!("use of unimported module `{prefix}`"))
                     .with_help(format!("add `import {prefix}` at the top of this file")),
             );
         } else {
             bag.emit(
                 Diagnostic::error(format!("cannot find module `{prefix}`"))
-                    .with_code("E0214")
+                    .with_code(codes::E0214)
                     .with_primary_label(span, "unknown module qualifier"),
             );
         }
@@ -312,7 +312,7 @@ fn report_missing_type(
     let error = ctx.test_file_item_error(target, &name.name, name.span);
     bag.emit(error.unwrap_or_else(|| {
         Diagnostic::error(format!("module `{prefix}` has no type `{}`", name.name))
-            .with_code("E0215")
+            .with_code(codes::E0215)
             .with_primary_label(name.span, "not found in module")
     }));
 }
@@ -405,7 +405,7 @@ pub(super) fn refuse_builtin_name(ident: &ast::Ident, bag: &mut DiagnosticBag) {
         Diagnostic::error(format!(
             "`{name}` is a built-in type, and nothing else can have its name"
         ))
-        .with_code("E0209")
+        .with_code(codes::E0209)
         .with_primary_label(ident.span, "choose another name")
         .with_help(format!(
             "`{name}` always means the built-in type, also in this module"
@@ -450,7 +450,7 @@ pub(super) fn type_arity_error(
     Diagnostic::error(format!(
         "wrong number of generic arguments for `{name}`: expected {expected}, found {found}"
     ))
-    .with_code("E0367")
+    .with_code(codes::E0367)
     .with_primary_label(span, format!("expected {expected} generic argument(s)"))
 }
 
@@ -719,7 +719,7 @@ pub(super) fn find_assoc_trait_for_base(
                 "ambiguous associated type `{assoc_name}` (provided by traits: {})",
                 names.join(", ")
             ))
-            .with_code("E0240")
+            .with_code(codes::E0240)
             .with_primary_label(span, "ambiguous associated type projection")
             .with_help(if assoc_name == "Item" {
                 format!(
@@ -737,7 +737,7 @@ pub(super) fn find_assoc_trait_for_base(
                 "type `{}` has no associated type `{assoc_name}`",
                 ctx.display_ty(base)
             ))
-            .with_code("E0241")
+            .with_code(codes::E0241)
             .with_primary_label(span, "no associated type found on bounds of base type"),
         );
         None
@@ -811,7 +811,7 @@ pub fn instantiate_nominal(
                     "trait `{}` cannot be used directly as a concrete type",
                     info.name
                 ))
-                .with_code("E0217")
+                .with_code(codes::E0217)
                 .with_primary_label(
                     span,
                     format!(
@@ -841,7 +841,7 @@ pub(crate) fn check_atomic_argument(
     {
         bag.emit(
             Diagnostic::error("`Atomic` only supports `Int`")
-                .with_code("E0371")
+                .with_code(codes::E0371)
                 .with_primary_label(span, "expected `Atomic<Int>`")
                 .with_help("use a Mutex for other shareable payload types"),
         );
@@ -872,7 +872,7 @@ pub(crate) fn resolve_where_clause(
                             "direct bound on `{}` must be written inline on the generic parameter, not in a `where` clause",
                             ctx.display_ty(&resolved_ty)
                         ))
-                        .with_code("E0242")
+                        .with_code(codes::E0242)
                         .with_primary_label(*span, "direct bounds belong inline, e.g. `<T: Scored>`"),
                     );
                 }
@@ -897,7 +897,7 @@ pub(crate) fn resolve_where_clause(
                         Diagnostic::error(
                             "`where` equality constraints must involve an associated type",
                         )
-                        .with_code("E0243")
+                        .with_code(codes::E0243)
                         .with_primary_label(
                             *span,
                             "reuse one generic parameter instead of `where T == U`",
@@ -930,7 +930,7 @@ pub(super) fn resolve_function_bounds(
                     "a function type cannot conform to `{}`",
                     ctx.def_name(def)
                 ))
-                .with_code("E0368")
+                .with_code(codes::E0368)
                 .with_primary_label(bound.span, "only `Send` can follow a function type")
                 .with_help("use `any` with a trait whose method does this work"),
             ),

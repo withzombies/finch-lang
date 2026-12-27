@@ -9,7 +9,7 @@ mod labels;
 use labels::first_label_fault;
 pub(crate) use labels::{LabelSlot, match_label_slots};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span, codes};
 
 use finch_syntax::ast::{CallArg, DeclKind, TypeKind, Visibility};
 
@@ -255,7 +255,7 @@ fn check_group_overlaps(
         };
         bag.emit(
             Diagnostic::error(msg)
-                .with_code("E0230")
+                .with_code(codes::E0230)
                 .with_primary_label(sig.span, "conflicting declaration here")
                 .with_secondary_label(prev_sig.span, "previous declaration here"),
         );
@@ -403,7 +403,7 @@ pub fn resolve_unqualified_call(
                 "ambiguous call to `{}`: local declaration conflicts with prelude `{}`",
                 local_sig.callable_key, prelude_sig.callable_key
             ))
-            .with_code("E0231")
+            .with_code(codes::E0231)
             .with_primary_label(
                 call_span,
                 "ambiguous call between local function and prelude",
@@ -436,7 +436,7 @@ pub fn resolve_unqualified_call(
                 "ambiguous call to `{}`",
                 CallableKey::new(base_name, arg_labels.to_vec())
             ))
-            .with_code("E0231")
+            .with_code(codes::E0231)
             .with_primary_label(call_span, "multiple declarations match these labels"),
         );
         return FreeCallResolution::Error;
@@ -494,7 +494,7 @@ pub fn resolve_unqualified_call(
                 CallableKey::new(base_name, arg_labels.to_vec()),
                 quals.join(", ")
             ))
-            .with_code("E0231")
+            .with_code(codes::E0231)
             .with_primary_label(call_span, "multiple imported stdlib declarations match")
             .with_help(format!("qualify the call as {}", quals.join(" or "))),
         );
@@ -514,7 +514,7 @@ pub fn resolve_unqualified_call(
     if base_name == "spawn" {
         bag.emit(
             Diagnostic::error("freestanding `spawn` is not allowed in Finch")
-                .with_code("E0232")
+                .with_code(codes::E0232)
                 .with_primary_label(call_span, "tasks must belong to an explicit scope")
                 .with_help("use `withScope { scope in scope.spawn { ... } }` or `par let`"),
         );
@@ -544,7 +544,7 @@ pub fn resolve_unqualified_call(
         {
             bag.emit(
                 Diagnostic::error("this compiler does not list the file in its standard library manifest")
-                    .with_code("E0205")
+                    .with_code(codes::E0205)
                     .with_primary_label(Span::from_offsets(*file, 0, 0), "unlisted standard library source")
                     .with_secondary_label(call_span, format!("private function `{base_name}` is unavailable"))
                     .with_note("An unlisted file prevents the directory from using private runtime declarations.")
@@ -556,7 +556,7 @@ pub fn resolve_unqualified_call(
     if let Some(mod_name) = stdlib_import_suggestion(ctx, base_name, false) {
         bag.emit(
             Diagnostic::error(format!("cannot find function `{base_name}` in this scope"))
-                .with_code("E0233")
+                .with_code(codes::E0233)
                 .with_primary_label(call_span, "not found in scope")
                 .with_help(format!(
                     "add `import {mod_name}` and call `{mod_name}.{base_name}`"
@@ -567,7 +567,7 @@ pub fn resolve_unqualified_call(
 
     bag.emit(
         Diagnostic::error(format!("cannot find function `{base_name}` in this scope"))
-            .with_code("E0233")
+            .with_code(codes::E0233)
             .with_primary_label(call_span, "undefined function")
             .with_hint(hints::function(base_name).or_else(|| hints::value(base_name))),
     );
@@ -607,7 +607,7 @@ pub fn resolve_qualified_call(
                     "function `{mod_name}.{}` is private to module `{mod_name}`",
                     sig.callable_key
                 ))
-                .with_code("E0234")
+                .with_code(codes::E0234)
                 .with_primary_label(call_span, "private function cannot be called here");
                 match ctx.runtime_builtins.get(&def_id) {
                     Some(BuiltinId::rt_bignum_parse_radix) => {
@@ -630,7 +630,7 @@ pub fn resolve_qualified_call(
         if matched.len() > 1 {
             bag.emit(
                 Diagnostic::error(format!("ambiguous call to `{mod_name}.{base_name}`"))
-                    .with_code("E0231")
+                    .with_code(codes::E0231)
                     .with_primary_label(
                         call_span,
                         "more than one declaration accepts these arguments",
@@ -655,7 +655,7 @@ pub fn resolve_qualified_call(
             Diagnostic::error(format!(
                 "function `{mod_name}.{base_name}` is not exported by Rust dependency `{mod_name}`"
             ))
-            .with_code("E0235")
+            .with_code(codes::E0235)
             .with_primary_label(call_span, "not in `[rust.<pkg>].exports`")
             .with_help(hint.suggestion.clone()),
         );
@@ -665,7 +665,7 @@ pub fn resolve_qualified_call(
     let error = ctx.test_file_item_error(target_mid, base_name, call_span);
     bag.emit(error.unwrap_or_else(|| {
         Diagnostic::error(format!("module `{mod_name}` has no function `{base_name}`"))
-            .with_code("E0233")
+            .with_code(codes::E0233)
             .with_primary_label(call_span, "not found in module")
     }));
     FreeCallResolution::Error
@@ -748,7 +748,7 @@ pub(crate) fn emit_label_form_mismatch(
                 let diag = Diagnostic::error(format!(
                     "missing required argument `{label}:` in call to `{base_name}`: {detail}"
                 ))
-                .with_code("E0236")
+                .with_code(codes::E0236)
                 .with_primary_label(call_span, format!("missing `{label}:`"))
                 .with_hint(hint);
                 bag.emit(declared(diag));
@@ -776,7 +776,7 @@ pub(crate) fn emit_label_form_mismatch(
     let diag = Diagnostic::error(format!(
         "incorrect argument labels in call to `{base_name}`: {detail}"
     ))
-    .with_code("E0236")
+    .with_code(codes::E0236)
     .with_primary_label(bad_span, detail)
     .with_hint(hint);
     bag.emit(declared(diag));

@@ -3,7 +3,7 @@
 //! editor. It never decides between two meanings: a value that is an optional
 //! already, and any other pair of types, gets an explanation and no edit.
 
-use finch_diagnostics::{Diagnostic, Span, Suggestion, TextEdit};
+use finch_diagnostics::{Diagnostic, Span, Suggestion, TextEdit, codes};
 use finch_syntax::ast::{BinaryOp, CallArg, Expr, ExprKind, Ident, OptionalMember};
 
 use super::{FnChecker, HirBlock, HirExpr, HirExprKind, Ty};
@@ -279,7 +279,7 @@ impl FnChecker<'_> {
         );
         self.bag.emit(
             Diagnostic::error(format!("type mismatch in comparison operand: {detail}"))
-                .with_code("E0371")
+                .with_code(codes::E0371)
                 .with_primary_label(span, detail)
                 .with_help(help),
         );

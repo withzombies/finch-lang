@@ -121,7 +121,7 @@ impl FnChecker<'_> {
                         "class `{}` does not have a synthesized `copy` method",
                         self.ctx.def_name(*def)
                     ))
-                    .with_code("E0366")
+                    .with_code(codes::E0366)
                     .with_primary_label(span, "only structs receive synthesized `copy`"),
                 );
                 return HirExpr::error(span);
@@ -212,7 +212,7 @@ impl FnChecker<'_> {
                                 method.name,
                                 self.ctx.display_ty(&rec_ty)
                             ))
-                            .with_code("E0371")
+                            .with_code(codes::E0371)
                             .with_primary_label(span, "expected `Stream<Result<T, E>>` receiver"),
                         );
                         return HirExpr::error(span);
@@ -318,7 +318,7 @@ impl FnChecker<'_> {
                         "method `{owner_name}.{}` is not exported by Rust dependency `{}`",
                         method.name, scope.name
                     ))
-                    .with_code("E0235")
+                    .with_code(codes::E0235)
                     .with_primary_label(span, "not in `[rust.<pkg>].exports`")
                     .with_help(hint.suggestion.clone()),
                 );
@@ -357,7 +357,7 @@ impl FnChecker<'_> {
                             method.name,
                             self.ctx.display_ty(&rec_ty)
                         ))
-                        .with_code("E0358")
+                        .with_code(codes::E0358)
                         .with_primary_label(method.span, "read it without parentheses"),
                     );
                 }
@@ -407,7 +407,7 @@ impl FnChecker<'_> {
                 self.ctx.display_ty(&rec_ty),
                 CallableKey::new(&method.name, arg_labels.to_vec())
             ))
-            .with_code("E0358")
+            .with_code(codes::E0358)
             .with_primary_label(method.span, "method not found")
             .with_hint(hints::method(&rec_ty, &method.name)),
         );
@@ -431,7 +431,7 @@ impl FnChecker<'_> {
                     "`{}` has no synthesized `copy` because it defines an explicit `init`",
                     s.name
                 ))
-                .with_code("E0366")
+                .with_code(codes::E0366)
                 .with_primary_label(
                     span,
                     "synthesized `copy` suppressed by explicit initializer",
@@ -446,7 +446,7 @@ impl FnChecker<'_> {
                     "synthesized `copy` on `{}` is module-private",
                     s.name
                 ))
-                .with_code("E0366")
+                .with_code(codes::E0366)
                 .with_primary_label(span, "cannot call `copy` outside defining module"),
             );
             return HirExpr::error(span);
@@ -462,7 +462,7 @@ impl FnChecker<'_> {
             let Some(lname) = lbl else {
                 self.bag.emit(
                     Diagnostic::error("`copy` requires labeled field arguments")
-                        .with_code("E0236")
+                        .with_code(codes::E0236)
                         .with_primary_label(args[i].span, "missing field label"),
                 );
                 return HirExpr::error(span);
@@ -470,7 +470,7 @@ impl FnChecker<'_> {
             let Some(finfo) = s.fields.iter().find(|f| f.name == *lname) else {
                 self.bag.emit(
                     Diagnostic::error(format!("struct `{}` has no stored field `{lname}`", s.name))
-                        .with_code("E0341")
+                        .with_code(codes::E0341)
                         .with_primary_label(args[i].span, "unknown field label in `copy`"),
                 );
                 return HirExpr::error(span);
@@ -481,7 +481,7 @@ impl FnChecker<'_> {
                         "field label `{lname}:` is private and omitted from `{}`'s public `copy`",
                         s.name
                     ))
-                    .with_code("E0365")
+                    .with_code(codes::E0365)
                     .with_primary_label(
                         args[i].span,
                         "private field cannot be supplied by importers",
@@ -493,7 +493,7 @@ impl FnChecker<'_> {
                 if finfo.index == prev {
                     self.bag.emit(
                         Diagnostic::error(format!("duplicate field label `{lname}:` in `copy`"))
-                            .with_code("E0236")
+                            .with_code(codes::E0236)
                             .with_primary_label(args[i].span, "repeated field label"),
                     );
                     return HirExpr::error(span);
@@ -503,7 +503,7 @@ impl FnChecker<'_> {
                         Diagnostic::error(format!(
                             "field label `{lname}:` in `copy` is out of declaration order"
                         ))
-                        .with_code("E0236")
+                        .with_code(codes::E0236)
                         .with_primary_label(
                             args[i].span,
                             "fields in `copy` must appear in declaration order",
@@ -556,7 +556,7 @@ impl FnChecker<'_> {
         {
             self.bag.emit(
                 Diagnostic::error(format!("`{}` requires a signed integer receiver", sig.name))
-                    .with_code("E0354")
+                    .with_code(codes::E0354)
                     .with_primary_label(receiver_span, "this integer is unsigned"),
             );
             return HirExpr::error(span);
@@ -574,7 +574,7 @@ impl FnChecker<'_> {
                     self.ctx.def_name(required.def_id()),
                     self.ctx.display_ty(elem)
                 ))
-                .with_code("E0371")
+                .with_code(codes::E0371)
                 .with_primary_label(receiver_span, lacks)
                 .with_help(help),
             );
@@ -606,7 +606,7 @@ impl FnChecker<'_> {
                     "`{}` requires elements conforming to `Equatable`, found `{}`",
                     sig.callable_key, self.ctx.display_ty(elem)
                 ))
-                .with_code("E0371")
+                .with_code(codes::E0371)
                 .with_primary_label(receiver_span, "these elements cannot be compared for equality")
                 .with_help("supply an Equatable conformance or use a predicate search such as `firstIndex(where:)`"),
             );
