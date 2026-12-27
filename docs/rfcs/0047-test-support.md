@@ -469,7 +469,7 @@ Ordered by how much it removes from real tests. Each step can land alone.
 | 6 | `tests/support/` | Eleven copies of `port`, six of `onPostgres` |
 | 7 | `sync.Gate`, `testing.eventually`, `testing.afterwards`, `http.withServer` | 47 loops without an end, three versions of `eventually` |
 | 8 | `testing.Answers`, and the four doubles of the library on top of it | Three ways to queue an answer. About 40 counters |
-| 9 | Ranges in `@Test(arguments:)`, then `testing.forAll` | Lists of seeds, five hand-written dice |
+| 9 | *Moved* to [RFC 0050](0050-generated-tests.md), which has a parameter `testing.Draw` in place of `forAll`. Ranges in `@Test(arguments:)`, then `testing.forAll` | Lists of seeds, five hand-written dice |
 
 Steps 1 to 4 are most of the gain. Step 9 has the fewest users, and `forAll` can wait.
 

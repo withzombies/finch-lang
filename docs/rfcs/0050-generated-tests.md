@@ -1,6 +1,6 @@
 # RFC 0050: Tests that find what nobody thought of
 
-**Status:** Proposed, not implemented. *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. Not implemented yet. It begins when steps 4 and 5 of RFC 0047 are on `main`. *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
 
 ## Summary
 
@@ -395,15 +395,15 @@ Step 1 is useful alone, and needs steps 4 and 5 of RFC 0047, a process for each 
 
 ## Unresolved questions
 
-- **205. Should a test with a `testing.Draw` parameter be a property test, instead of `testing.forAll { draw in ... }`?** Yes. With `forAll` a trap could not be made smaller, and `finch fuzz` would not know what to run.
-- **206. Should values of own types come from ordinary functions, without a trait and without deriving?** Yes. The other answer gives `draw.value<Order>()`, a trait in every header, and values that break the rules of the type. It can still come later.
-- **207. Should `finch test` keep one fixed seed and write no files, so that new values come only from `finch fuzz` or `--seed`?** Yes. The other answer finds more by chance, and lets a build fail that nobody changed.
-- **208. Should a saved failure be a text file of choices in `tests/failures/`, and count as skipped once the test no longer fits it?** Yes. If it failed instead, every change of a test would need files deleted. If it ran with other values, nobody would know.
-- **209. Should there be `finch fuzz` and `finch mutate`, and not flags of `finch test`?** Yes. Flags save two commands, and mix options that do not go together.
-- **210. Should `finch mutate` compile once and switch changes on in the running program, chosen where a person wrote an operator?** Yes. The other answer, changing the text, needs no change in the compiler, and would take about ten times as long for our three modules, by an estimate.
-- **211. Should `finch mutate` only report, without a score, and fail only with `--deny-missed`?** Yes. A required score makes people write tests for lines that need none.
-- **212. Should fuzzing come last, and only be built if steps 1 to 3 are used?** Yes. If untrusted input is your main worry, take step 4 before step 2. Leaving it out for good loses the least of the three.
-- **213. If we build it, should the engine be our own and not LibAFL or libFuzzer?** Yes. The other answer brings better ways to change bytes, and loses the choices, or most of what we would save.
+- **205. Should a test with a `testing.Draw` parameter be a property test, instead of `testing.forAll { draw in ... }`?** **Answered** on 27 December 2026: yes. With `forAll` a trap could not be made smaller, and `finch fuzz` would not know what to run.
+- **206. Should values of own types come from ordinary functions, without a trait and without deriving?** **Answered** on 27 December 2026: yes. The other answer gives `draw.value<Order>()`, a trait in every header, and values that break the rules of the type. It can still come later.
+- **207. Should `finch test` keep one fixed seed and write no files, so that new values come only from `finch fuzz` or `--seed`?** **Answered** on 27 December 2026: yes. The other answer finds more by chance, and lets a build fail that nobody changed.
+- **208. Should a saved failure be a text file of choices in `tests/failures/`, and count as skipped once the test no longer fits it?** **Answered** on 27 December 2026: yes. If it failed instead, every change of a test would need files deleted. If it ran with other values, nobody would know.
+- **209. Should there be `finch fuzz` and `finch mutate`, and not flags of `finch test`?** **Answered** on 27 December 2026: yes. Flags save two commands, and mix options that do not go together.
+- **210. Should `finch mutate` compile once and switch changes on in the running program, chosen where a person wrote an operator?** **Answered** on 27 December 2026: yes. The other answer, changing the text, needs no change in the compiler, and would take about ten times as long for our three modules, by an estimate.
+- **211. Should `finch mutate` only report, without a score, and fail only with `--deny-missed`?** **Answered** on 27 December 2026: yes. A required score makes people write tests for lines that need none.
+- **212. Should fuzzing come last, and only be built if steps 1 to 3 are used?** **Answered** on 27 December 2026: yes. If untrusted input is your main worry, take step 4 before step 2. Leaving it out for good loses the least of the three.
+- **213. If we build it, should the engine be our own and not LibAFL or libFuzzer?** **Answered** on 27 December 2026: yes. The other answer brings better ways to change bytes, and loses the choices, or most of what we would save.
 
 ## Future possibilities
 
