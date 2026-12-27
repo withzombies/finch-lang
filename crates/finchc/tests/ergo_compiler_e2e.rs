@@ -1948,7 +1948,8 @@ func main() {
         "radix_of_another_type",
         "import strings\nfunc main() { print(Int8.parse(\"ff\", radix: 16).isOk) }\n",
         "E0236",
-        ":2:21",
+        // The argument that `parse(_:)` has no parameter for.
+        ":2:38",
         "expected parse(_:)",
     );
     fails(
