@@ -87,6 +87,8 @@ pub(super) struct EntryCalls {
     pub(super) all: Vec<u32>,
     /// Where it resumes after its stack has grown.
     pub(super) growth: Option<u32>,
+    /// The code that calls the body on a new stack, and where that returns to.
+    pub(super) new_stack: Option<(FuncId, u32)>,
 }
 
 #[derive(Default)]
@@ -297,7 +299,7 @@ fn checked_entry(
     }
     let room = runtime_import(module, sig, symbols::RT_STACK_REMAINING)?;
     let grow = runtime_import(module, sig, symbols::RT_STACK_CALL)?;
-    let (adapter, adapter_size) = resume_adapter(module, body, sig)?;
+    let (adapter, adapter_size, resumes) = resume_adapter(module, body, sig)?;
     let mut ctx = module.make_context();
     ctx.func.signature = sig.clone();
     let mut builder = FunctionBuilderContext::new();
@@ -363,7 +365,13 @@ fn checked_entry(
         let size = fb.ins().iconst(PTR, (bytes + adapter_size) as i64);
         let grow_ref = module.declare_func_in_func(grow, fb.func);
         fb.set_srcloc(growth_site());
-        fb.ins().call(grow_ref, &[size, thunk, data]);
+        // Only a program that keeps its frames can be walked across stacks.
+        let frame = if module.isa().flags().preserve_frame_pointers() {
+            fb.ins().get_frame_pointer(PTR)
+        } else {
+            fb.ins().iconst(PTR, 0)
+        };
+        fb.ins().call(grow_ref, &[size, thunk, data, frame]);
         fb.set_srcloc(SourceLoc::default());
         if let Some(ret) = sig.returns.first() {
             let value = fb.ins().stack_load(PTR, ret.value_type, packet, 0);
@@ -389,6 +397,7 @@ fn checked_entry(
     let grows_at = |at: &u32| grows.iter().any(|r| r.start < *at && *at <= r.end);
     Ok(EntryCalls {
         growth: all.iter().copied().rfind(grows_at),
+        new_stack: resumes.map(|at| (adapter, at)),
         all,
     })
 }
@@ -397,7 +406,7 @@ fn resume_adapter(
     module: &mut ObjectModule,
     body: FuncId,
     sig: &Signature,
-) -> Result<(FuncId, usize), CodegenError> {
+) -> Result<(FuncId, usize, Option<u32>), CodegenError> {
     let mut ctx = module.make_context();
     ctx.func.signature = Signature::new(sig.call_conv);
     ctx.func.signature.params.push(AbiParam::new(PTR));
@@ -431,5 +440,8 @@ fn resume_adapter(
         fb.seal_all_blocks();
         fb.finalize(module.target_config());
     }
-    Ok((id, finish(module, id, &mut ctx)?))
+    let size = finish(module, id, &mut ctx)?;
+    let code = ctx.compiled_code();
+    let call = code.and_then(|code| code.buffer.call_sites().next());
+    Ok((id, size, call.map(|call| call.ret_addr)))
 }

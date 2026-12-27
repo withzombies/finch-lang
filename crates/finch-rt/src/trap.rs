@@ -38,7 +38,7 @@ pub(crate) fn format_size() -> ! {
 #[cold]
 #[inline(never)]
 pub(crate) fn at_caller(message: std::fmt::Arguments<'_>) -> ! {
-    in_program(message, crate::sched::traps::caller())
+    in_program(message, crate::sched::callers::caller())
 }
 
 /// Add the line to a message that is printed already, and stop.
@@ -98,7 +98,7 @@ pub(crate) fn semaphore_without_permits() -> ! {
 pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
     use crate::sync::MutexError;
     if matches!(error, MutexError::RecursiveAcquisition { .. })
-        && let Some(caller) = crate::sched::traps::caller()
+        && let Some(caller) = crate::sched::callers::caller()
         && caller.waits_for_key()
     {
         in_program(
@@ -124,12 +124,12 @@ pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
 /// still complete.
 fn in_program(
     message: impl std::fmt::Display,
-    caller: Option<crate::sched::traps::Caller<'static>>,
+    caller: Option<crate::sched::callers::Caller<'static>>,
 ) -> ! {
     use std::io::Write;
     let mut error = std::io::stderr().lock();
     let _ = write!(error, "finch runtime trap: {message}");
-    let line = caller.map(|caller| crate::sched::traps::outside(caller).line());
+    let line = caller.map(|caller| caller.outside().line());
     finish(error, format_args!("{message}"), line)
 }
 
@@ -140,7 +140,7 @@ fn in_program(
 pub(crate) fn nested_update() -> ! {
     in_program(
         "a tasks.Combinable was used inside its own update. Use the value that the update receives",
-        crate::sched::traps::caller(),
+        crate::sched::callers::caller(),
     )
 }
 
@@ -152,7 +152,7 @@ pub(crate) fn below_zero(number: i64) -> ! {
         format_args!(
             "a time.Duration cannot be negative, but received {number}. For at least zero write n.max(0), or a.subtractingClamped(b) for a - b"
         ),
-        crate::sched::traps::caller(),
+        crate::sched::callers::caller(),
     )
 }
 
@@ -167,7 +167,7 @@ pub(crate) fn held_cancel() -> ! {
         } else {
             "a cancellation reached code that has to finish, such as the == or hash of a key"
         },
-        crate::sched::traps::caller(),
+        crate::sched::callers::caller(),
     )
 }
 

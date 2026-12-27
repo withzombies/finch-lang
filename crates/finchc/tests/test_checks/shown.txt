@@ -62,15 +62,19 @@
   a_tests.finch:44: #expect(a == b)
     a was [1]
     expected [2]
+    called at a_tests.finch:55 in odd
   a_tests.finch:44: #expect(a == b)
     a was "a"
     expected "b"
+    called at a_tests.finch:56 in odd
   a_tests.finch:44: #expect(a == b)
     a was 1.5
     expected 2.5
+    called at a_tests.finch:57 in odd
   a_tests.finch:46: #expect(self.v == 3 && self.v > 1)
     self.v was 4
     expected 3
+    called at a_tests.finch:58 in odd
   a_tests.finch:60: #expect(b.m.withLock { n in (n, n) } == 2)
     b.m.withLock { n in (n, n) } was 1
     expected 2

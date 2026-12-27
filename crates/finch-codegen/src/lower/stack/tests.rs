@@ -52,7 +52,7 @@ fn define_calls(
 fn bounded_call_trees_use_the_deepest_path_and_count_the_callers_own_frame() {
     for target in targets() {
         for level in [OptLevel::None, OptLevel::Speed] {
-            let m = &mut build_object_module("bounded", target, level).unwrap();
+            let m = &mut build_object_module("bounded", target, level, false).unwrap();
             let costs = &mut FrameCosts::default();
             let small = declare(m, "small");
             let large = declare(m, "large");
@@ -82,7 +82,7 @@ fn bounded_call_trees_use_the_deepest_path_and_count_the_callers_own_frame() {
 fn recursive_unknown_indirect_and_oversized_calls_keep_a_checked_entry() {
     for target in targets() {
         for level in [OptLevel::None, OptLevel::Speed] {
-            let m = &mut build_object_module("checked", target, level).unwrap();
+            let m = &mut build_object_module("checked", target, level, false).unwrap();
             let costs = &mut FrameCosts::default();
             let this = declare(m, "recursive");
             let first = declare(m, "first");
@@ -122,7 +122,7 @@ fn recursive_unknown_indirect_and_oversized_calls_keep_a_checked_entry() {
 fn only_runtime_routines_without_callbacks_are_called_without_a_check() {
     for target in targets() {
         for level in [OptLevel::None, OptLevel::Speed] {
-            let m = &mut build_object_module("leaves", target, level).unwrap();
+            let m = &mut build_object_module("leaves", target, level, false).unwrap();
             let costs = &mut FrameCosts::default();
             let import = |m: &mut ObjectModule, name| {
                 m.declare_function(name, Linkage::Import, &m.make_signature())
@@ -162,7 +162,7 @@ fn only_runtime_routines_without_callbacks_are_called_without_a_check() {
 fn an_entry_that_can_stop_still_reports_the_call_that_grows() {
     for target in targets() {
         for level in [OptLevel::None, OptLevel::Speed] {
-            let m = &mut build_object_module("stops", target, level).unwrap();
+            let m = &mut build_object_module("stops", target, level, false).unwrap();
             let costs = &mut FrameCosts::default();
             let plain = declare(m, "plain");
             let this = declare(m, "recursive");

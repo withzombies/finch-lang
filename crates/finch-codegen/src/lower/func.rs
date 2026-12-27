@@ -393,9 +393,11 @@ pub(super) fn emit_function(
             };
             cg.mir.functions.get(callee.index()).is_some_and(is_named)
         });
+        let declared = &cg.mir.declared;
         let named = super::traps::NamedCalls {
             checked: &cg.checked_trap_funcs,
-            all: calls_named || is_named(mir_fn),
+            all: calls_named || is_named(mir_fn) || !declared.is_empty(),
+            name: declared.around(mir_fn.span).unwrap_or_default(),
         };
         cg.traps
             .record(sources, mir_fn, body, &ctx, &locations, &named);
@@ -403,12 +405,22 @@ pub(super) fn emit_function(
             && let Some(calls) = cg.frame_costs.entry_calls(clif_id)
         {
             // A walk from the library to the program also passes these entries.
+            let new_stack = calls.new_stack;
             let calls = if named.all {
                 &calls.all
             } else {
                 calls.growth.as_slice()
             };
             cg.traps.record_entry(sources, mir_fn, clif_id, calls);
+            if named.all
+                && let Some((function, call)) = new_stack
+            {
+                cg.traps.record_passage(&super::emit::CallSites {
+                    function,
+                    returns: vec![call],
+                    on_new_stack: true,
+                });
+            }
         }
     }
     Ok(())

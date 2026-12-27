@@ -1381,25 +1381,37 @@ pub(super) fn proof_signal_subscription() {
 }
 
 /// The walk to the program's line reads one frame record for each library frame
-/// and none above the first caller outside, or above a frame without a row.
+/// and none above the first caller outside, or above a frame without a row. On
+/// a new stack it goes on where the function waits for its body, and nowhere
+/// else.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(12))]
+#[cfg_attr(kani, kani::unwind(5))]
 pub(super) fn proof_trap_caller_outside_the_library() {
-    use crate::sched::traps::{Caller, Frame};
-    use finch_abi::traps::{CALL, LIBRARY_CALL, Row, Site};
+    use crate::sched::callers::{Caller, Frame, Frames};
+    use crate::sched::segments::Waiting;
+    use crate::sched::traps::Found;
+    use finch_abi::traps::{CALL, LIBRARY_CALL, NEW_STACK, Row, Site};
     let code = [0_u8; 16];
     let start = code.as_ptr().addr();
     let path = u32::from_ne_bytes(*b"m.fi");
-    let words = [2, 4, 4, 7, 1, LIBRARY_CALL, 8, 9, 1, CALL, path];
-    let rows = [Row {
-        function: code.as_ptr(),
-        sites: words.as_ptr(),
-    }];
+    let words = [2, 4, 0, 4, 7, 1, LIBRARY_CALL, 8, 9, 1, CALL, path];
+    let adapter = [1, 0, 0, 1, 0, 0, NEW_STACK];
+    let rows = [
+        Row {
+            function: code.as_ptr(),
+            sites: words.as_ptr(),
+        },
+        Row {
+            function: &raw const code[9],
+            sites: adapter.as_ptr(),
+        },
+    ];
     // The program calls the library, which calls itself `inner` times. The last
     // record has no readable neighbour, so one step too many is out of bounds.
     let inner: usize = kani::any();
     kani::assume(inner <= 2);
     let known: bool = kani::any();
+    let grown: bool = kani::any();
     let last = start + if known { 8 } else { 12 };
     let back = |depth: usize| if depth < inner { start + 4 } else { last };
     let end = std::ptr::without_provenance(usize::MAX - 7);
@@ -1415,29 +1427,51 @@ pub(super) fn proof_trap_caller_outside_the_library() {
         above: &raw const *middle,
         back: back(0),
     });
+    // The innermost function may run on a stack of its own. The frame above it
+    // belongs to the runtime.
+    let body = Box::new(Frame {
+        above: end,
+        back: start + 10,
+    });
+    let waiting = Box::new(Waiting {
+        frame: &raw const *bottom,
+        earlier: std::ptr::without_provenance(usize::MAX - 7),
+    });
+    let (first, list) = if grown {
+        (&raw const *body, &raw const *waiting)
+    } else {
+        (&raw const *bottom, waiting.earlier)
+    };
     let site = Site {
         offset: 4,
         line: 5,
         column: 1,
         reason: LIBRARY_CALL,
     };
-    let caller = Caller::new(site, b"m.fi", &raw const *bottom);
-    // SAFETY: The table and the three linked records are live.
+    let found = Found {
+        site,
+        path: b"m.fi",
+        name: b"",
+    };
+    // SAFETY: The table, the linked records and the used list entry are live.
     // KANI: proof_trap_caller_outside_the_library
-    let found = unsafe { caller.outside(&rows) };
+    let frames = unsafe { Frames::new(&rows, first, list) };
+    let found = Caller::new(found, frames).outside().found.site;
     let line = match (known, inner) {
         (true, _) => 9,
         (false, 0) => 5,
         (false, _) => 7,
     };
     assert!(
-        found.site.line == line,
+        found.line == line,
         "the walk names the first caller outside the library"
     );
     #[cfg(kani)]
     kani::cover!(known && inner == 2, "found above two library frames");
     #[cfg(kani)]
     kani::cover!(!known, "stopped at a frame without a row");
+    #[cfg(kani)]
+    kani::cover!(known && grown, "found below a new stack");
 }
 
 /// A trap lookup reads only the counted record and returns the one site
@@ -1452,7 +1486,7 @@ pub(super) fn proof_trap_site_lookup() {
     let b: u32 = kani::any();
     kani::assume(a < b && b < 16);
     let path = u32::from_ne_bytes(*b"m.fi");
-    // Two sites and a path that ends exactly at the end of the record.
+    // Two sites, and a name that ends exactly at the end of the record.
     let call: bool = kani::any();
     let library: bool = kani::any();
     let reason = match (call, library) {
@@ -1460,7 +1494,8 @@ pub(super) fn proof_trap_site_lookup() {
         (true, false) => CALL,
         (false, _) => 1,
     };
-    let words = [2, 4, a, 11, 1, reason, b, 12, 2, reason, path];
+    let name = u32::from_ne_bytes(*b"main");
+    let words = [2, 4, 4, a, 11, 1, reason, b, 12, 2, reason, path, name];
     let rows = [Row {
         function: code.as_ptr(),
         sites: words.as_ptr(),
@@ -1468,14 +1503,15 @@ pub(super) fn proof_trap_site_lookup() {
     let pc: usize = kani::any();
     let start = code.as_ptr().addr();
     let wanted: bool = kani::any();
-    // SAFETY: The array holds two complete sites and four path bytes.
+    // SAFETY: The array holds two complete sites and both texts.
     // KANI: proof_trap_site_lookup
     match unsafe { find(&rows, pc, wanted) } {
-        Some((site, path)) => {
+        Some(found) => {
+            let site = found.site;
             assert_eq!(pc, start + site.offset as usize);
             assert_eq!(wanted, call);
             assert_eq!(site.line, if site.offset == a { 11 } else { 12 });
-            assert_eq!(path, b"m.fi");
+            assert_eq!((found.path, found.name), (&b"m.fi"[..], &b"main"[..]));
             #[cfg(kani)]
             kani::cover!(site.offset == b, "second site found");
         }

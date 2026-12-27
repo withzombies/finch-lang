@@ -8,11 +8,15 @@
 //! runtime functions detect a mistake themselves, such as an array index out
 //! of bounds, and look up their caller to name its line. A function that calls
 //! one of [`NAMES_PROGRAM`] lists them too, because a closure that waits for
-//! itself should name the line of the program and not one in the library.
+//! itself should name the line of the program and not one in the library. In a
+//! test program every function lists its calls, so that a failure can tell how
+//! the test got there.
 //!
 //! Each function with traps adds one [`Row`]. It points at `u32` words in
-//! native byte order: the number of sites, the path length in bytes, four
-//! words for each [`Site`], then the UTF-8 path of the Finch source file.
+//! native byte order: the number of sites, the lengths of the path and of the
+//! name in bytes, four words for each [`Site`], then the UTF-8 path of the Finch
+//! source file and the name of the function. Only a test program has names, and
+//! only for the body of a function, not for the code that checks its stack.
 
 /// Section name in the `__DATA` segment on macOS.
 pub const MACHO_SECTION: &str = "__finch_traps";
@@ -41,7 +45,7 @@ pub struct Site {
     pub reason: u32,
 }
 
-pub const HEADER_WORDS: usize = 2;
+pub const HEADER_WORDS: usize = 3;
 pub const SITE_WORDS: usize = 4;
 
 pub const OVERFLOW: u32 = 1;
@@ -58,6 +62,15 @@ pub const CALL_STATUS: u32 = 10;
 pub const CALL: u32 = 11;
 /// A return address inside the standard library.
 pub const LIBRARY_CALL: u32 = 12;
+/// The return address in the code that starts a function on a new stack. Its
+/// own caller is the runtime, which knows where the function was called.
+pub const NEW_STACK: u32 = 13;
+
+/// Whether a site is a return address.
+#[must_use]
+pub const fn is_call(reason: u32) -> bool {
+    matches!(reason, CALL | LIBRARY_CALL | NEW_STACK)
+}
 
 /// Where the standard library lives in the names of its source files.
 pub const LIBRARY_DIR: &str = "stdlib/";

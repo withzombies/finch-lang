@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::status::{DEFAULT_TASK_STACK_BYTES, STACK_ENTRY_RESERVE};
 
+use super::callers::Frame;
 use super::context::{NativeThunkFn, call_on_native_stack};
 use super::stack::GuardedStack;
 
@@ -132,14 +133,27 @@ impl Floor {
 
 static HOST: Floor = Floor::new();
 
-/// What a suspended task takes along: its segment and its floor.
+/// What a suspended task takes along: its segment, its floor and the calls that
+/// wait on its earlier segments.
 pub(crate) struct Suspended {
     pub(crate) bounds: Bounds,
     floor: *const Floor,
+    waiting: *const Waiting,
+}
+
+/// A function that waits for its body on another segment, the latest one first.
+/// The body cannot see the frames below it, so a walk to the caller of the
+/// function goes on here. [`rt_stack_call`] keeps it while the body runs.
+#[derive(Debug)]
+pub(crate) struct Waiting {
+    /// The frame record of the function.
+    pub(crate) frame: *const Frame,
+    pub(crate) earlier: *const Waiting,
 }
 
 thread_local! {
     static ACTIVE: Cell<Bounds> = const { Cell::new(Bounds { lo: 0, hi: 0, used: 0 }) };
+    static WAITING: Cell<*const Waiting> = const { Cell::new(ptr::null()) };
     static FLOOR: Cell<*const Floor> = const { Cell::new(&raw const HOST) };
     static SPARES: RefCell<SparePool<GuardedStack>> = const { RefCell::new(SparePool::new()) };
     #[cfg(test)]
@@ -195,6 +209,7 @@ pub(crate) fn install(bounds: Bounds) -> Bounds {
 /// have marked the floor.
 pub(crate) fn start(floor: &Floor, bounds: Bounds) {
     FLOOR.set(ptr::from_ref(floor));
+    WAITING.set(ptr::null());
     install(bounds);
 }
 
@@ -203,12 +218,20 @@ pub(crate) fn suspend() -> Suspended {
     Suspended {
         bounds: ACTIVE.replace(Bounds::default()),
         floor: FLOOR.replace(&raw const HOST),
+        waiting: WAITING.replace(ptr::null()),
     }
 }
 
 pub(crate) fn resume(task: Suspended) {
     ACTIVE.set(task.bounds);
     FLOOR.set(task.floor);
+    WAITING.set(task.waiting);
+}
+
+/// The calls of this task that wait on earlier segments.
+#[cfg_attr(any(miri, kani), allow(dead_code))]
+pub(crate) fn waiting() -> *const Waiting {
+    WAITING.get()
 }
 
 /// Is every frame allowed here, as on a thread without a task?
@@ -336,11 +359,22 @@ fn has_room(needed: usize) -> bool {
 /// call needs a new one. After a mark it can run where it is.
 ///
 /// # Safety
-/// The contract of [`grow`] applies.
+/// The contract of [`grow`] applies. `frame` is the frame record of the calling
+/// function, or null for a caller that is no Finch code.
 // KANI: proof_guarded_segment_handoff
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_stack_call(needed: usize, thunk: NativeThunkFn, packet: *mut c_void) {
+pub unsafe extern "C" fn rt_stack_call(
+    needed: usize,
+    thunk: NativeThunkFn,
+    packet: *mut c_void,
+    frame: *const c_void,
+) {
     must_stop();
+    let waiting = Waiting {
+        frame: frame.cast(),
+        earlier: WAITING.get(),
+    };
+    WAITING.set(&raw const waiting);
     if has_room(needed) {
         // SAFETY: The caller keeps the contract, which does not depend on
         // the segment, and the adapter and its body fit below this frame.
@@ -351,6 +385,7 @@ pub unsafe extern "C" fn rt_stack_call(needed: usize, thunk: NativeThunkFn, pack
         // KANI: proof_guarded_segment_handoff
         unsafe { grow(needed, thunk, packet) };
     }
+    WAITING.set(waiting.earlier);
 }
 
 /// Enter a fresh guarded segment and deliver the reply in the original

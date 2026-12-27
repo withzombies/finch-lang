@@ -15,6 +15,7 @@ use finch_abi::{BufferHeader, CallStatus, ObjHeader};
 use crate::batteries::input::{Input, buffer_export};
 use crate::collections::string::{string_as_str, string_from_str};
 use crate::core_io::{decode_diag_str, format_trap_message};
+use crate::sched::callers::Way;
 use crate::sched::current_task;
 use crate::scope::scope::Scope;
 use crate::sync::bridge::{Clock as _, RuntimeClock, TimerHandle};
@@ -256,7 +257,8 @@ pub unsafe extern "C" fn rt_test_note(
     // SAFETY: The compiler passes a live string and a static path.
     // KANI: proof_core_io_decode_diag_str_null_and_bounds, proof_string_utf8_validation_and_slice_bounds
     let (text, file) = unsafe { (string_as_str(text), decode_diag_str(file, file_len)) };
-    or_stop(note(&format!("{file}:{line}: {text}")), || {
+    let way = Way::here(true).above;
+    or_stop(note(&format!("{file}:{line}: {text}{way}")), || {
         format_trap_message("assertion", text, file, line)
     });
 }
@@ -296,19 +298,19 @@ pub unsafe extern "C" fn rt_test_require(
     // SAFETY: The compiler passes a live string and a static path.
     // KANI: proof_core_io_decode_diag_str_null_and_bounds, proof_string_utf8_validation_and_slice_bounds
     let (text, file) = unsafe { (string_as_str(text), decode_diag_str(file, file_len)) };
+    let way = Way::here(true).above;
     or_stop(
-        end_case(|case| case.note(&format!("{file}:{line}: {text}"))),
+        end_case(|case| case.note(&format!("{file}:{line}: {text}{way}"))),
         || format_trap_message("assertion", text, file, line),
     );
     CallStatus::Cancel.as_u8()
 }
 
-/// The line of the program that led to a call of the module `testing`.
+/// A call of the module `testing`, with its place and the way to it.
 fn placed(text: &str) -> String {
-    let caller = crate::sched::traps::caller();
-    let place = caller.map(|caller| crate::sched::traps::outside(caller).place());
+    let Way { place, above } = Way::here(false);
     match place.filter(|place| !place.is_empty()) {
-        Some(place) => format!("{place}: {text}"),
+        Some(place) => format!("{place}: {text}{above}"),
         None => text.to_owned(),
     }
 }

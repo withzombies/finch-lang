@@ -9,7 +9,7 @@ use finch_diagnostics::Span;
 use finch_mir::MirFunction;
 
 use super::ModuleCodegen;
-use super::emit::{ClifOutput, build, call, constant, data_addr};
+use super::emit::{ClifOutput, build_passage, call, constant, data_addr};
 use crate::{error::CodegenError, layout::PTR_CLIF_TYPE};
 
 pub(super) fn with_site(mut signature: Signature) -> Signature {
@@ -71,12 +71,14 @@ impl ModuleCodegen<'_> {
         let id = self.func_ids[&method.id];
         let output = &mut ClifOutput::Skip;
         let module = &mut self.object_module;
-        build(
+        let passed = &mut self.descriptors.passed;
+        build_passage(
             module,
             id,
             &method.symbol,
             sig,
             output,
+            passed,
             |module, fb, args| {
                 let mut args = args.to_vec();
                 args.extend(static_text(module, fb, site)?);

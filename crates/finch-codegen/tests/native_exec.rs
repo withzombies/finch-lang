@@ -308,7 +308,8 @@ void *rt_array_push(void *raw, const uint8_t *elem, const ElemOps *ops) {
 // Force every non-leaf through the compiler's cold adapter. Real
 // segment switching is tested by the runtime and Finch stress suite.
 uintptr_t rt_stack_remaining(void) { return 0; }
-void rt_stack_call(uintptr_t needed, int32_t (*thunk)(void *), void *packet) {
+void rt_stack_call(uintptr_t needed, int32_t (*thunk)(void *), void *packet, void *frame) {
+    (void)frame;
     if (needed == 0 || thunk(packet) != 0) abort();
 }
 

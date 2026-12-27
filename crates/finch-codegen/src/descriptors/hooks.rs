@@ -4,7 +4,7 @@
 
 use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::{FunctionBuilder, Switch};
-use cranelift_module::FuncId as ClifFuncId;
+use cranelift_module::{FuncId as ClifFuncId, Linkage, Module};
 use finch_abi::{
     CallStatus, MUTEX_VALUE_OFFSET, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET,
     OUTCOME_HEADER_SIZE, OUTCOME_STATUS_OFFSET, symbols,
@@ -16,7 +16,7 @@ use crate::abi::{FuncAbi, FuncAbiMode};
 use crate::error::CodegenError;
 use crate::layout::{FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr};
 use crate::lower::emit::{
-    build_local, call, field_addr, load, load_ptr, signature, store, store_const,
+    build_local, build_passage, call, field_addr, load, load_ptr, signature, store, store_const,
 };
 use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
 
@@ -170,11 +170,14 @@ impl Emitter<'_, '_> {
         let result = self.layouts.type_layout(mir, &method.return_ty);
         let sig = signature(self.conv, &params, &[types::I8]);
         let layouts = &mut *self.layouts;
-        build_local(
+        let id = self.module.declare_function(symbol, Linkage::Local, &sig)?;
+        build_passage(
             self.module,
+            id,
             symbol,
             sig,
             self.output,
+            &mut self.passed,
             |module, fb, params| {
                 let (outcome, object) = (params[0], params[1]);
                 let payload = fb.ins().iadd_imm_s(outcome, OUTCOME_HEADER_SIZE as i64);

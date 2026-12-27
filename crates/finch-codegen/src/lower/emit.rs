@@ -45,6 +45,63 @@ pub(crate) fn build(
     output: &mut ClifOutput<'_>,
     body: impl FnOnce(&mut ObjectModule, &mut FunctionBuilder<'_>, &[Value]) -> Result<(), CodegenError>,
 ) -> Result<FuncId, CodegenError> {
+    let mut ctx = body_of(module, sig, body)?;
+    define_checked(module, id, symbol, &mut ctx, output)
+}
+
+/// [`build`] a function of the compiler that Finch code calls and that calls
+/// Finch code. `passed` gets its calls.
+pub(crate) fn build_passage(
+    module: &mut ObjectModule,
+    id: FuncId,
+    symbol: impl Display,
+    sig: Signature,
+    output: &mut ClifOutput<'_>,
+    passed: &mut Vec<CallSites>,
+    body: impl FnOnce(&mut ObjectModule, &mut FunctionBuilder<'_>, &[Value]) -> Result<(), CodegenError>,
+) -> Result<FuncId, CodegenError> {
+    let mut ctx = body_of(module, sig, body)?;
+    let mut costs = super::stack::FrameCosts::default();
+    let inner = define_body(module, id, symbol, &mut ctx, output, &mut costs)?;
+    let calls = ctx.compiled_code().map(|code| code.buffer.call_sites());
+    let returns = calls.into_iter().flatten().map(|call| call.ret_addr);
+    let entry = costs.entry_calls(id);
+    passed.push(CallSites {
+        function: inner,
+        returns: returns.collect(),
+        on_new_stack: false,
+    });
+    passed.extend(entry.map(|entry| CallSites {
+        function: id,
+        returns: entry.all.clone(),
+        on_new_stack: false,
+    }));
+    passed.extend(
+        entry
+            .and_then(|entry| entry.new_stack)
+            .map(|(function, at)| CallSites {
+                function,
+                returns: vec![at],
+                on_new_stack: true,
+            }),
+    );
+    Ok(id)
+}
+
+/// The return addresses in a function that nobody wrote.
+#[derive(Debug)]
+pub(crate) struct CallSites {
+    pub(crate) function: FuncId,
+    pub(crate) returns: Vec<u32>,
+    /// It starts a function on a new stack.
+    pub(crate) on_new_stack: bool,
+}
+
+fn body_of(
+    module: &mut ObjectModule,
+    sig: Signature,
+    body: impl FnOnce(&mut ObjectModule, &mut FunctionBuilder<'_>, &[Value]) -> Result<(), CodegenError>,
+) -> Result<Context, CodegenError> {
     let mut ctx = module.make_context();
     ctx.func.signature = sig;
     let mut builder = FunctionBuilderContext::new();
@@ -56,7 +113,7 @@ pub(crate) fn build(
     body(module, &mut fb, &params)?;
     fb.seal_all_blocks();
     fb.finalize(module.target_config());
-    define_checked(module, id, symbol, &mut ctx, output)
+    Ok(ctx)
 }
 
 /// [`build`] a function that only this object file calls.
@@ -260,8 +317,9 @@ mod tests {
 
     #[test]
     fn verification_failure_keeps_the_body_when_dumps_are_off() {
-        let mut module = build_object_module("verify", host_target().unwrap(), OptLevel::None)
-            .expect("host object module");
+        let mut module =
+            build_object_module("verify", host_target().unwrap(), OptLevel::None, false)
+                .expect("host object module");
         let mut ctx = module.make_context();
         let mut builder_ctx = FunctionBuilderContext::new();
         let mut fb = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);

@@ -191,7 +191,12 @@ impl<'a> ModuleCodegen<'a> {
         } else {
             mir.name.as_str()
         };
-        let object_module = build_object_module(module_name, options.target, options.opt_level)?;
+        let object_module = build_object_module(
+            module_name,
+            options.target,
+            options.opt_level,
+            !mir.declared.is_empty(),
+        )?;
         let layouts = LayoutCache::build(mir);
 
         let mut cg = Self {
@@ -286,6 +291,11 @@ impl<'a> ModuleCodegen<'a> {
             )?;
         }
         cg.clif_dumps = dumps;
+        if !mir.declared.is_empty() {
+            for calls in &cg.descriptors.passed {
+                cg.traps.record_passage(calls);
+            }
+        }
 
         // Phase 6: Finish object and return raw Mach-O / ELF bytes.
         let mut product = cg.object_module.finish();

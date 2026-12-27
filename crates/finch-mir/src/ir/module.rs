@@ -63,6 +63,38 @@ pub struct MirModule {
     /// Each assignment to storage in an object that copies, because something
     /// can look at the storage during the call that makes the new value.
     pub kept_values: Vec<crate::passes::KeptValue>,
+    /// Where each function stands in the source, in a test program only.
+    pub declared: DeclaredFunctions,
+}
+
+/// The names of the functions in the source, for the way to a failed check. One
+/// that nobody wrote has an empty name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredFunctions(Vec<(Span, String)>);
+
+impl DeclaredFunctions {
+    pub fn new(mut functions: Vec<(Span, String)>) -> Self {
+        functions.sort_by_key(|(span, _)| (span.file, span.start));
+        Self(functions)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The innermost function around `span`. A closure has the name of the
+    /// function that it stands in.
+    pub fn around(&self, span: Span) -> Option<&str> {
+        let end = self
+            .0
+            .partition_point(|(f, _)| (f.file, f.start) <= (span.file, span.start));
+        self.0[..end]
+            .iter()
+            .rev()
+            .take_while(|(f, _)| f.file == span.file)
+            .find(|(f, _)| span.end <= f.end)
+            .map(|(_, name)| name.as_str())
+    }
 }
 
 impl MirModule {

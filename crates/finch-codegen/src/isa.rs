@@ -76,10 +76,12 @@ pub fn default_call_conv(target: SupportedTarget) -> CallConv {
 }
 
 /// Builds a Cranelift [`TargetIsa`] configured for `target` with PIC enabled
-/// for Mach-O / ELF linking compatibility.
+/// for Mach-O / ELF linking compatibility. `keeps_frames` tells that generated
+/// code asks for its frame pointer, also after optimization.
 pub fn build_isa(
     target: SupportedTarget,
     opt_level: OptLevel,
+    keeps_frames: bool,
 ) -> Result<Arc<dyn TargetIsa>, CodegenError> {
     let mut flag_builder = settings::builder();
     flag_builder
@@ -90,7 +92,7 @@ pub fn build_isa(
     flag_builder
         .set("is_pic", "true")
         .map_err(|e| CodegenError::IsaConfig(e.to_string()))?;
-    if opt_level == OptLevel::None {
+    if keeps_frames || opt_level == OptLevel::None {
         flag_builder
             .set("preserve_frame_pointers", "true")
             .map_err(|e| CodegenError::IsaConfig(e.to_string()))?;
@@ -128,8 +130,9 @@ pub fn build_object_module(
     module_name: &str,
     target: SupportedTarget,
     opt_level: OptLevel,
+    keeps_frames: bool,
 ) -> Result<ObjectModule, CodegenError> {
-    let isa = build_isa(target, opt_level)?;
+    let isa = build_isa(target, opt_level, keeps_frames)?;
     let builder = ObjectBuilder::new(isa, module_name, default_libcall_names())
         .map_err(|e| CodegenError::Module(e.to_string()))?;
     Ok(ObjectModule::new(builder))

@@ -97,7 +97,7 @@ fn builds_cranelift_isa_and_emits_objects_for_all_three_targets() {
     };
 
     for &target in targets {
-        let isa = build_isa(target, OptLevel::Speed).expect("ISA should construct");
+        let isa = build_isa(target, OptLevel::Speed, false).expect("ISA should construct");
         assert_eq!(
             isa.triple().architecture.to_string(),
             match target {

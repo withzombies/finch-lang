@@ -4744,9 +4744,17 @@
   },
   {
     "id": "trap-caller-stops-in-library",
-    "path": "crates/finch-rt/src/sched/traps.rs",
-    "before": "frame: (site.reason == LIBRARY_CALL).then_some(frame)",
-    "after": "frame: (site.reason == CALL).then_some(frame)",
+    "path": "crates/finch-rt/src/sched/callers.rs",
+    "before": "while self.found.site.reason == LIBRARY_CALL {",
+    "after": "while self.found.site.reason == CALL {",
+    "harness": "kani_proofs::scope_and_sync::proof_trap_caller_outside_the_library",
+    "expect": "the walk names the first caller outside the library"
+  },
+  {
+    "id": "trap-caller-ends-at-a-new-stack",
+    "path": "crates/finch-rt/src/sched/callers.rs",
+    "before": "self.frame = waiting.map_or(std::ptr::null(), |waiting| waiting.frame);",
+    "after": "self.frame = std::ptr::null();",
     "harness": "kani_proofs::scope_and_sync::proof_trap_caller_outside_the_library",
     "expect": "the walk names the first caller outside the library"
   },

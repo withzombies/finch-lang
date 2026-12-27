@@ -9,7 +9,7 @@
 //! The handler may interrupt any code. It reads immutable tables, formats
 //! into a fixed buffer and calls `write` once. It never allocates or locks.
 
-use finch_abi::traps::{CALL, HEADER_WORDS, LIBRARY_CALL, Row, SITE_WORDS, Site, message};
+use finch_abi::traps::{HEADER_WORDS, Row, SITE_WORDS, Site, is_call, message};
 
 const LIMIT: usize = 1024;
 
@@ -20,7 +20,7 @@ pub(crate) struct Line {
 }
 
 impl Line {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             bytes: [0; LIMIT],
             len: 0,
@@ -65,7 +65,7 @@ pub(crate) fn describe(site: Site, path: &[u8]) -> Line {
 }
 
 impl Line {
-    fn place(&mut self, site: Site, path: &[u8]) {
+    pub(super) fn place(&mut self, site: Site, path: &[u8]) {
         let line = self;
         line.push(if site.line == 0 { b" in " } else { b" at " });
         // Leave room for the longest message, both numbers and punctuation.
@@ -80,131 +80,62 @@ impl Line {
     }
 }
 
+/// A site and the texts of its row.
+#[derive(Clone, Copy)]
+pub(crate) struct Found<'a> {
+    pub(crate) site: Site,
+    pub(crate) path: &'a [u8],
+    /// Empty outside of a test program and in code that no function wrote.
+    pub(crate) name: &'a [u8],
+}
+
 /// Find the trap instruction at `pc`, or the checked call that returns there.
 /// A call can end where a trap instruction begins, so the caller says which.
 ///
 /// # Safety
 /// Every row must point to a live record in the format that
-/// `finch_abi::traps` defines, and stay unchanged for the returned path.
+/// `finch_abi::traps` defines, and stay unchanged for the returned texts.
 // KANI: proof_trap_site_lookup
-pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<(Site, &[u8])> {
-    for row in rows {
-        let Some(offset) = pc.checked_sub(row.function.addr()) else {
-            continue;
-        };
-        // SAFETY: The caller guarantees the header, all counted sites and the
-        // path bytes behind them. Site has the layout of four u32 words.
-        // KANI: proof_trap_site_lookup
-        let (sites, path) = unsafe {
-            let count = row.sites.read() as usize;
-            let bytes = row.sites.add(1).read() as usize;
-            let first = row.sites.add(HEADER_WORDS);
-            let path = first.add(count * SITE_WORDS).cast::<u8>();
-            (
-                std::slice::from_raw_parts(first.cast::<Site>(), count),
-                std::slice::from_raw_parts(path, bytes),
-            )
-        };
-        if let Some(site) = sites.iter().find(|site| {
-            site.offset as usize == offset && matches!(site.reason, CALL | LIBRARY_CALL) == call
-        }) {
-            return Some((*site, path));
-        }
-    }
-    None
+pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<Found<'_>> {
+    // The last function that starts before `pc`. A test program has a row for
+    // every function, and a walk looks up many frames.
+    let starts_before = |row: &&Row| row.function.addr() <= pc;
+    let nearest = rows.iter().filter(starts_before);
+    let row = nearest.max_by_key(|row| row.function.addr())?;
+    let offset = pc - row.function.addr();
+    // SAFETY: The caller guarantees the header, all counted sites and the
+    // bytes of both texts behind them. Site has the layout of four u32 words.
+    // KANI: proof_trap_site_lookup
+    let (sites, path, name) = unsafe {
+        let count = row.sites.read() as usize;
+        let path_bytes = row.sites.add(1).read() as usize;
+        let name_bytes = row.sites.add(2).read() as usize;
+        let first = row.sites.add(HEADER_WORDS);
+        let path = first.add(count * SITE_WORDS).cast::<u8>();
+        (
+            std::slice::from_raw_parts(first.cast::<Site>(), count),
+            std::slice::from_raw_parts(path, path_bytes),
+            std::slice::from_raw_parts(path.add(path_bytes), name_bytes),
+        )
+    };
+    let site = sites
+        .iter()
+        .find(|site| site.offset as usize == offset && is_call(site.reason) == call)?;
+    Some(Found {
+        site: *site,
+        path,
+        name,
+    })
 }
 
 #[cfg(not(any(miri, kani)))]
-pub(crate) use os::{AltStack, caller, install, outside};
-
-/// The two words that generated code saves when it enters a function.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Frame {
-    /// The record of the calling function.
-    pub(crate) above: *const Frame,
-    /// The return address in the calling function.
-    pub(crate) back: usize,
-}
-
-/// The Finch call that led to the current runtime function.
-pub(crate) struct Caller<'a> {
-    pub(crate) site: Site,
-    path: &'a [u8],
-    /// The frame record of the calling function if that belongs to the library.
-    frame: Option<*const Frame>,
-}
-
-impl<'a> Caller<'a> {
-    pub(crate) fn new(site: Site, path: &'a [u8], frame: *const Frame) -> Self {
-        Self {
-            site,
-            path,
-            frame: (site.reason == LIBRARY_CALL).then_some(frame),
-        }
-    }
-
-    pub(crate) fn line(&self) -> Line {
-        let mut line = Line::new();
-        line.place(self.site, self.path);
-        line
-    }
-
-    /// `file:line`, as in the failures of a test.
-    pub(crate) fn place(&self) -> String {
-        let path = String::from_utf8_lossy(self.path);
-        format!("{path}:{}", self.site.line)
-    }
-
-    /// Return whether it waits for a key. A second lock is then a closure that
-    /// waits for itself.
-    pub(crate) fn waits_for_key(&self) -> bool {
-        finch_abi::traps::KEY_FILES
-            .iter()
-            .any(|file| self.path == file.as_bytes())
-    }
-
-    /// Go up to the first caller outside the library. Every function in between
-    /// has rows, so all frames that this reads belong to generated code, which
-    /// keeps frame pointers. Stop at the last known caller otherwise.
-    ///
-    /// # Safety
-    /// `rows` describes the running program. The frame record of this caller and
-    /// those of the generated functions above it are live.
-    // KANI: proof_trap_caller_outside_the_library
-    #[cfg_attr(any(miri, kani), allow(dead_code))]
-    pub(crate) unsafe fn outside(mut self, rows: &'a [Row]) -> Self {
-        const DEPTH: usize = 32;
-        for _ in 0..DEPTH {
-            let Some(frame) = self.frame else { break };
-            // SAFETY: A row named the function of this frame, so it is generated
-            // code. Its record holds the caller's record and the return address.
-            // The caller of this function keeps both live.
-            // KANI: proof_trap_caller_outside_the_library
-            let next = unsafe {
-                let Frame { above, back } = frame.read();
-                find(rows, back, true).map(|(site, path)| Self::new(site, path, above))
-            };
-            let Some(next) = next else { break };
-            self = next;
-        }
-        self
-    }
-}
-
-/// The model checkers have no native frames to read.
-#[cfg(any(miri, kani))]
-pub(crate) fn caller() -> Option<Caller<'static>> {
-    None
-}
-#[cfg(any(miri, kani))]
-pub(crate) fn outside(caller: Caller<'static>) -> Caller<'static> {
-    caller
-}
+pub(crate) use os::{AltStack, caller, install};
 
 #[cfg(not(any(miri, kani)))]
 mod os {
-    use super::{Caller, Frame, Row, describe, find};
+    use super::{Row, describe, find};
+    use crate::sched::callers::{Caller, Frame, Frames};
+    use crate::sched::segments;
     use nix::sys::signal::{self, SaFlags, SigAction, SigHandler, SigSet, Signal};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -251,8 +182,8 @@ mod os {
             info.as_ref()
                 .and_then(|i| find(rows(), i.si_addr().addr(), false))
         };
-        if let Some((site, path)) = found {
-            let line = describe(site, path);
+        if let Some(found) = found {
+            let line = describe(found.site, found.path);
             let text = line.text();
             // SAFETY: The buffer is live and `write` is async-signal-safe.
             // A failed write leaves only the signal, as before.
@@ -299,15 +230,15 @@ mod os {
                     let register = _Unwind_GetGR(context, FRAME_POINTER);
                     std::ptr::with_exposed_provenance::<Frame>(register)
                 };
+                let frames = |first| Frames::new(rows(), first, segments::waiting());
                 let found = find(rows(), _Unwind_GetIP(context), true)
-                    .map(|(site, path)| Caller::new(site, path, record(context)));
+                    .map(|found| Caller::new(found, frames(record(context))));
                 // The macOS unwinder stops before a frame without records.
                 // Its ABI keeps the caller's x29 and return address at x29.
                 #[cfg(target_os = "macos")]
                 let found = found.or_else(|| {
                     let &Frame { above, back } = record(context).as_ref()?;
-                    let (site, path) = find(rows(), back, true)?;
-                    Some(Caller::new(site, path, above))
+                    Some(Caller::new(find(rows(), back, true)?, frames(above)))
                 });
                 walk.found = found;
                 walk.left -= 1;
@@ -326,16 +257,6 @@ mod os {
         // KANI: proof_trap_site_lookup
         unsafe { _Unwind_Backtrace(step, (&raw mut walk).cast()) };
         walk.found
-    }
-
-    /// Name the first caller outside the standard library. The frames must still
-    /// be those that [`caller`] saw.
-    pub(crate) fn outside(caller: Caller<'static>) -> Caller<'static> {
-        // SAFETY: The program is stopping in a runtime call of this task, so the
-        // generated functions that led here cannot return. The compiler's table
-        // is immutable.
-        // KANI: proof_trap_caller_outside_the_library
-        unsafe { caller.outside(rows()) }
     }
 
     #[cfg(target_os = "macos")]
@@ -475,7 +396,7 @@ mod tests {
     use finch_abi::traps::{NIL, OVERFLOW};
 
     fn record(sites: &[[u32; 4]], path: &[u8; 8]) -> Vec<u32> {
-        let mut words = vec![sites.len() as u32, 7];
+        let mut words = vec![sites.len() as u32, 7, 0];
         words.extend(sites.iter().flatten());
         for part in path.chunks_exact(4) {
             words.push(u32::from_ne_bytes(part.try_into().expect("four bytes")));
@@ -501,8 +422,8 @@ mod tests {
         let base = code.as_ptr().addr();
         let at = |offset: usize| {
             // SAFETY: Both records and the rows outlive the lookup.
-            unsafe { find(&rows, base + offset, false) }.map(|(site, path)| {
-                String::from_utf8_lossy(describe(site, path).text()).into_owned()
+            unsafe { find(&rows, base + offset, false) }.map(|found| {
+                String::from_utf8_lossy(describe(found.site, found.path).text()).into_owned()
             })
         };
         assert_eq!(

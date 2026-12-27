@@ -27,7 +27,7 @@ use crate::abi::{FuncAbi, FuncAbiMode, known_runtime_signature};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{ClassLayout, FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE};
-use crate::lower::emit::{ClifOutput, constant, signature};
+use crate::lower::emit::{CallSites, ClifOutput, constant, signature};
 
 // Compile-time assertions locking our byte-serialization offsets to `finch_abi`.
 const _: () = {
@@ -76,6 +76,8 @@ pub struct DescriptorTable {
     pub dict_ops: HashMap<(MirType, MirType), DataId>,
     /// Static `SetOps` data symbol keyed by element `key_ty`.
     pub set_ops: HashMap<MirType, DataId>,
+    /// The calls in functions between a Finch caller and a Finch method.
+    pub(crate) passed: Vec<CallSites>,
 }
 
 /// The types that a closure captures, and whether a task captures the closure.
@@ -90,6 +92,7 @@ struct Emitter<'a, 'o> {
     func_abis: &'a HashMap<FuncId, FuncAbi>,
     conv: CallConv,
     captured: TaskCaptures,
+    passed: Vec<CallSites>,
     output: &'a mut ClifOutput<'o>,
 }
 
@@ -123,6 +126,7 @@ impl DescriptorTable {
             func_abis,
             conv: default_call_conv(target),
             captured: TaskCaptures::of(mir_module),
+            passed: Vec::new(),
             output,
         };
         for class in &mir_module.classes {
@@ -170,6 +174,7 @@ impl DescriptorTable {
             table.set_ops.insert(key, id);
         }
         table.captured = emitter.captured;
+        table.passed = emitter.passed;
         Ok(table)
     }
 

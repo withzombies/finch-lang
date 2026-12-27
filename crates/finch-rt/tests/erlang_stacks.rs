@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 use std::hint::black_box;
+use std::ptr::null;
 use std::time::{Duration, Instant};
 
 use finch_abi::{CallStatus, tbb::with_cancellation_status};
@@ -55,7 +56,7 @@ fn on_segment(stamp: u8, run: fn() -> bool) {
     let room = rt_stack_remaining();
     // SAFETY: The root lends its exclusive packet for one synchronous
     // invocation. Both operations and the local bytes fit the segment.
-    unsafe { rt_stack_call(64 * 1024, linked, (&raw mut packet).cast()) };
+    unsafe { rt_stack_call(64 * 1024, linked, (&raw mut packet).cast(), null()) };
     assert!(packet.intact);
     assert_eq!(rt_stack_remaining(), room);
 }

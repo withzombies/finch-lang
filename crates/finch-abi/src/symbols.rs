@@ -129,7 +129,8 @@ runtime_symbols! {
     RT_STACK_REMAINING() -> Ptr = "rt_stack_remaining";
     /// Must a function that can call itself report a cancellation?
     RT_STACK_STOPS() -> I8 = "rt_stack_stops";
-    RT_STACK_CALL(Ptr, Ptr, Ptr) = "rt_stack_call", parks;
+    /// The last argument is the frame record of the function that waits.
+    RT_STACK_CALL(Ptr, Ptr, Ptr, Ptr) = "rt_stack_call", parks;
     /// Where a loop finds out whether it has to call [`RT_POLL_CHECK`].
     RT_POLL_WORD() -> Ptr = "rt_poll_word";
     RT_POLL_CHECK(Ptr) -> I8 = "rt_poll_check", parks;

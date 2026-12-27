@@ -9,6 +9,7 @@ use finch_rt::sched::{
     sleep_current_task, yield_current_task,
 };
 use std::ffi::c_void;
+use std::ptr::null;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -95,7 +96,7 @@ unsafe extern "C" fn ordinary(raw: *mut c_void) -> i32 {
     let room = rt_stack_remaining();
     // SAFETY: large returns synchronously into the same live packet. Its
     // 192 KiB array plus adapter and runtime frames fit the 512 KiB request.
-    unsafe { rt_stack_call(LARGE, large, raw) };
+    unsafe { rt_stack_call(LARGE, large, raw, null()) };
     // SAFETY: large returned the exclusive borrow to this adapter.
     let packet = unsafe { &mut *raw.cast::<Packet>() };
     packet.check(
@@ -127,7 +128,7 @@ fn oversized_segments_survive_native_calls_and_parking() -> std::io::Result<()> 
             for round in 1..=ROUNDS {
                 // SAFETY: ordinary is a small synchronous adapter. The
                 // root lends its packet exclusively until ordinary returns.
-                unsafe { rt_stack_call(32 * 1024, ordinary, (&raw mut packet).cast()) };
+                unsafe { rt_stack_call(32 * 1024, ordinary, (&raw mut packet).cast(), null()) };
                 assert_eq!(packet.failure, None, "task {i}, round {round}");
                 assert_eq!(packet.calls, round);
                 assert_eq!(rt_stack_remaining(), room);

@@ -67,7 +67,7 @@ fn warn() {
         error,
         "finch runtime warning: tasks are nested {DEEP} deep, probably endless recursion, in a task started"
     );
-    if let Some(caller) = crate::sched::traps::caller() {
+    if let Some(caller) = crate::sched::callers::caller() {
         let _ = error.write_all(caller.line().text());
     }
     let _ = error.write_all(b"\n");

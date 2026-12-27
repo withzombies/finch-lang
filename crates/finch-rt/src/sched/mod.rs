@@ -22,6 +22,7 @@ pub(crate) mod open_files;
 pub use context_arm64 as context;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub use context_x64 as context;
+pub(crate) mod callers;
 #[cfg(any(target_os = "linux", test, kani, feature = "kani-check"))]
 pub(crate) mod file_completion;
 pub mod park;

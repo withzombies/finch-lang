@@ -3,10 +3,12 @@
 use finch_abi::symbols;
 use finch_abi::test_case::Verdict;
 use finch_diagnostics::Span;
-use finch_sema::hir::HirTestCase;
+use finch_sema::hir::{FuncKind, HirTestCase};
+use finch_sema::ty::Ty;
 
 use super::LowerCtx;
 use crate::builder::MirBuilder;
+use crate::ir::module::DeclaredFunctions;
 use crate::ir::{BinaryOp, BlockId, FuncId, LocalId, MirCallee, MirType, Operand, Rvalue};
 
 /// The blocks that a case can continue in.
@@ -21,12 +23,33 @@ struct Exits {
 }
 
 impl LowerCtx<'_> {
+    fn declared_functions(&self) -> DeclaredFunctions {
+        let written = self
+            .functions
+            .values()
+            .filter(|f| f.body.is_some() && f.kind != FuncKind::SynthesizedTraitMethod);
+        let named = written.map(|f| {
+            let owner = f.owner_ty.as_ref().and_then(Ty::nominal_def);
+            // The compiler writes a function that calls a test with a row or one
+            // that returns a `Result`. Only there the body is the whole.
+            let is_generated = f.body.as_ref().is_some_and(|body| body.span == f.span);
+            let name = match owner {
+                _ if is_generated => String::new(),
+                Some(owner) => format!("{}.{}", self.package.def_name(owner), f.name),
+                None => f.name.clone(),
+            };
+            (f.span, name)
+        });
+        DeclaredFunctions::new(named.collect())
+    }
+
     /// Generate `finch_main` for all `@Test` functions of the package.
     ///
     /// Its runner selects one case, by its number from one on. A program that
     /// somebody starts directly runs all of them and says so itself.
     pub(super) fn lower_test_harness(&mut self) {
         let span = Span::DUMMY;
+        self.module.declared = self.declared_functions();
         let tests = self.package.test_cases();
         let count = tests.len();
         let harness = self.reserve_func("finch_main", Vec::new(), MirType::i64(), span);

@@ -21,6 +21,7 @@ use object::{
 };
 
 use super::debug::Locations;
+use super::emit::CallSites;
 use super::term;
 use crate::CodegenError;
 
@@ -28,8 +29,11 @@ use crate::CodegenError;
 pub(super) struct NamedCalls<'a> {
     /// Runtime functions that name their caller's line.
     pub checked: &'a [FuncId],
-    /// The function belongs to one of [`traps::NAMES_PROGRAM`], or calls one.
+    /// The function belongs to one of [`traps::NAMES_PROGRAM`], or calls one,
+    /// or it is part of a test program.
     pub all: bool,
+    /// What the source calls the function, in a test program.
+    pub name: &'a str,
 }
 
 #[derive(Default)]
@@ -110,7 +114,7 @@ impl TrapTable {
         if sites.is_empty() {
             return;
         }
-        self.push(id, source.name(), &sites);
+        self.push(id, source.name(), named.name, &sites);
     }
 
     /// Name the function for calls in its entry, which checks the stack.
@@ -130,19 +134,30 @@ impl TrapTable {
                 .iter()
                 .map(|&offset| [offset, at.line as u32, at.col as u32, reason])
                 .collect();
-            self.push(entry, source.name(), &sites);
+            self.push(entry, source.name(), "", &sites);
         }
     }
 
-    fn push(&mut self, id: FuncId, path: &str, sites: &[[u32; 4]]) {
+    /// Let a walk up the frames pass code that nobody wrote.
+    pub(super) fn record_passage(&mut self, calls: &CallSites) {
+        let reason = if calls.on_new_stack {
+            traps::NEW_STACK
+        } else {
+            traps::LIBRARY_CALL
+        };
+        let sites = calls.returns.iter().map(|&at| [at, 0, 0, reason]);
+        self.push(calls.function, "", "", &sites.collect::<Vec<_>>());
+    }
+
+    fn push(&mut self, id: FuncId, path: &str, name: &str, sites: &[[u32; 4]]) {
         self.rows.push((id, self.data.len()));
-        let path = path.as_bytes();
-        let header = [sites.len() as u32, path.len() as u32];
+        let header = [sites.len(), path.len(), name.len()].map(|n| n as u32);
         for word in header.into_iter().chain(sites.iter().flatten().copied()) {
             // Every supported target is little endian.
             self.data.extend(word.to_le_bytes());
         }
-        self.data.extend(path);
+        self.data.extend(path.as_bytes());
+        self.data.extend(name.as_bytes());
         self.data.resize(self.data.len().next_multiple_of(4), 0);
     }
 
