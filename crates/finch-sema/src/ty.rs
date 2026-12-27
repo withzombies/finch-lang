@@ -519,9 +519,15 @@ impl Ty {
         matches!(self, Self::Int(_))
     }
 
+    /// Whether this is the type that the compiler knows as `wk`, with any
+    /// type arguments.
+    pub fn is_well_known(&self, wk: WellKnown) -> bool {
+        self.nominal_def() == Some(wk.def_id())
+    }
+
     /// A validated Unicode code point, as opposed to a visible character.
     pub fn is_unicode_scalar(&self) -> bool {
-        matches!(self, Self::Opaque { def, .. } if *def == WellKnown::UnicodeScalar.def_id())
+        self.is_well_known(WellKnown::UnicodeScalar)
     }
 
     /// Comparing these values calls no function. They include the validated

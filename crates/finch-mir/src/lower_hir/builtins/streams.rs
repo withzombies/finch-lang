@@ -95,7 +95,7 @@ impl FnLowerer<'_, '_> {
             self.emit_internal_error("expected an array of sources", span);
             return None;
         };
-        if !matches!(&*source, Ty::Opaque { def, .. } if *def == WellKnown::Stream.def_id()) {
+        if !source.is_well_known(WellKnown::Stream) {
             let (array, item) = self.save_array(streams, &source, span);
             let stream = first_argument(&self.resolve_ty(ret_ty));
             let stream = MirType::stream(self.ctx.lower_ty(&stream));

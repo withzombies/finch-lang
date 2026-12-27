@@ -144,7 +144,7 @@ impl FnLowerer<'_, '_> {
         let saved = self.b.save(value, recv_ty, span);
         let (units, buffer, item) = match &ty {
             Ty::Array(element) => (Units::Array, saved, (**element).clone()),
-            Ty::Opaque { def, .. } if *def == WellKnown::Utf8View.def_id() => {
+            _ if ty.is_well_known(WellKnown::Utf8View) => {
                 let text = self.b.save(Operand::field(saved, 0), MirType::String, span);
                 (Units::Bytes, text, Ty::u8())
             }

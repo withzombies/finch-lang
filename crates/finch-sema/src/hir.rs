@@ -948,6 +948,15 @@ pub struct HirBlock {
     pub span: Span,
 }
 
+impl HirBlock {
+    /// Whether the block starts a child with `par let`. It waits for its
+    /// children after its value is known.
+    pub fn has_par_let(&self) -> bool {
+        let is_child = |stmt: &HirStmt| matches!(stmt.kind, HirStmtKind::ParLet { .. });
+        self.stmts.iter().any(is_child)
+    }
+}
+
 /// Typed statement in HIR.
 #[derive(Debug, Clone)]
 pub struct HirStmt {

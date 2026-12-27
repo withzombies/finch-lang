@@ -59,16 +59,16 @@ impl FnLowerer<'_, '_> {
         value: Operand,
         arg: &HirExpr,
     ) -> Operand {
-        let duration = Some(WellKnown::Duration.def_id());
         let declared = self.ctx.package.builtin_signatures.get(&wk.def_id());
         let declared = declared.and_then(|signature| signature.params.get(index));
-        if declared.is_none_or(|(_, ty)| ty.nominal_def() != duration) {
+        if declared.is_none_or(|(_, ty)| !ty.is_well_known(WellKnown::Duration)) {
             return value;
         }
         let ty = self.lower_ty(&arg.ty);
         let duration = self.b.save(value, ty, arg.span);
         Operand::Copy(Place::local(duration).field(0))
     }
+
     /// Call a runtime function and return its result.
     pub(super) fn call_runtime(
         &mut self,

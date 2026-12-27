@@ -1323,12 +1323,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// bindings that precede the first statement. Drain children before it.
     pub(super) fn lower_block_contents(&mut self, block: &HirBlock) -> Option<Operand> {
         let block_use = std::mem::take(&mut self.block_use);
-        let has_par_let = block
-            .stmts
-            .iter()
-            .any(|s| matches!(s.kind, finch_sema::HirStmtKind::ParLet { .. }));
-
-        let par_scope_local = has_par_let.then(|| self.enter_par_scope(block.span));
+        let par_scope_local = block
+            .has_par_let()
+            .then(|| self.enter_par_scope(block.span));
         self.lower_statements(block, par_scope_local);
 
         let tail_op = if self.is_live() {

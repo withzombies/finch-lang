@@ -6,7 +6,7 @@
 //! which storage it replaces and can reuse it, as in a direct assignment.
 
 use finch_diagnostics::Span;
-use finch_sema::hir::{HirCondition, HirMatchArm, HirStmtKind};
+use finch_sema::hir::{HirCondition, HirMatchArm};
 use finch_sema::{HirBlock, HirExpr, HirExprKind};
 
 use super::assignment::{Store, Target};
@@ -269,7 +269,7 @@ impl FnLowerer<'_, '_> {
         depth: usize,
     ) -> Option<Operand> {
         let value = match branch {
-            Branch::Block(block) if !has_children(block) => {
+            Branch::Block(block) if !block.has_par_let() => {
                 let inner = self.binding_depth();
                 self.lower_statements(block, None);
                 let value = match &block.tail_expr {
@@ -320,7 +320,7 @@ impl FnLowerer<'_, '_> {
     fn a_branch_updates(&mut self, value: &HirExpr) -> bool {
         let in_block = |this: &mut Self, block: &HirBlock| {
             let tail = block.tail_expr.as_ref();
-            !has_children(block) && tail.is_some_and(|tail| this.a_branch_updates(tail))
+            !block.has_par_let() && tail.is_some_and(|tail| this.a_branch_updates(tail))
         };
         match &value.kind {
             HirExprKind::If {
@@ -349,10 +349,4 @@ impl Branch<'_> {
             Self::Arm(arm) => arm.span,
         }
     }
-}
-
-/// The children of a block end after its value is known.
-fn has_children(block: &HirBlock) -> bool {
-    let is_child = |kind: &HirStmtKind| matches!(kind, HirStmtKind::ParLet { .. });
-    block.stmts.iter().any(|stmt| is_child(&stmt.kind))
 }

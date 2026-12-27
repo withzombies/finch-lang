@@ -30,14 +30,6 @@ pub(super) fn cursor_source(ty: &Ty) -> Option<&Ty> {
     }
 }
 
-fn is_stream(ty: &Ty) -> bool {
-    matches!(ty, Ty::Opaque { def, .. } if *def == WellKnown::Stream.def_id())
-}
-
-fn is_view(ty: &Ty, view: WellKnown) -> bool {
-    matches!(ty, Ty::Opaque { def, .. } if *def == view.def_id())
-}
-
 /// How a built-in cursor finds its next value. A set and the views of a
 /// string other than its bytes are walked as arrays.
 #[derive(Clone, Copy)]
@@ -53,10 +45,10 @@ pub(super) enum CursorKind {
 impl CursorKind {
     pub(super) fn of(source: &Ty) -> Self {
         match source {
-            _ if is_stream(source) => Self::Stream,
+            _ if source.is_well_known(WellKnown::Stream) => Self::Stream,
             Ty::Dict(..) => Self::Dictionary,
             Ty::String => Self::Clusters,
-            _ if is_view(source, WellKnown::Utf8View) => Self::Bytes,
+            _ if source.is_well_known(WellKnown::Utf8View) => Self::Bytes,
             _ => match walked_range(source) {
                 Some((inclusive, kind)) => Self::Range { inclusive, kind },
                 None => Self::Array,
@@ -80,7 +72,7 @@ pub(super) fn walked_range(ty: &Ty) -> Option<(bool, IntKind)> {
     let Some(Ty::Int(kind)) = ty.walked_range_element() else {
         return None;
     };
-    let inclusive = ty.nominal_def() == Some(WellKnown::ClosedRange.def_id());
+    let inclusive = ty.is_well_known(WellKnown::ClosedRange);
     Some((inclusive, *kind))
 }
 
@@ -148,16 +140,6 @@ impl FnLowerer<'_, '_> {
         self.b.save(value, mty, span)
     }
 
-    fn cursor_call(
-        &mut self,
-        symbol: &str,
-        args: Vec<Operand>,
-        ty: MirType,
-        span: Span,
-    ) -> LocalId {
-        self.b.runtime_value(symbol, args, ty, span)
-    }
-
     /// Open a fresh position, or take another claim on an existing one.
     pub(super) fn open_position(
         &mut self,
@@ -172,7 +154,7 @@ impl FnLowerer<'_, '_> {
         let cursor_ty = self.resolve_ty(&iter_projection(ty.clone()));
         let mty = self.ctx.lower_ty(&cursor_ty);
         let cur = self.b.new_temp(mty.clone(), Some("cursor".into()), span);
-        if is_stream(ty) {
+        if ty.is_well_known(WellKnown::Stream) {
             let Some(scope) = scope else {
                 self.emit_internal_error("opening a stream requires a traversal scope", span);
                 return cur;
@@ -255,7 +237,7 @@ impl FnLowerer<'_, '_> {
         let (items, values) = self.ctx.snapshot(&mut self.b, src.into(), ty, span);
         let snapshot = match ty {
             Ty::Dict(..) | Ty::Set(_) => items.local,
-            _ if is_view(ty, WellKnown::Utf16View) => {
+            _ if ty.is_well_known(WellKnown::Utf16View) => {
                 let ty = MirType::array(MirType::u16());
                 let units = self.unicode_call(
                     finch_abi::builtins::BuiltinId::rt_text_utf16_units,
@@ -268,19 +250,22 @@ impl FnLowerer<'_, '_> {
             }
             // A UTF-8 view already owns the immutable string that contains its
             // bytes. Preserve that snapshot even when the original is reassigned.
-            _ if is_view(ty, WellKnown::Utf8View) => {
+            _ if ty.is_well_known(WellKnown::Utf8View) => {
                 self.read_projected_place(Place::local(src).field(0), MirType::String, None, span)
             }
-            _ if is_view(ty, WellKnown::ScalarView) || is_view(ty, WellKnown::Utf32View) => self
-                .cursor_call(
+            _ if ty.is_well_known(WellKnown::ScalarView)
+                || ty.is_well_known(WellKnown::Utf32View) =>
+            {
+                self.b.runtime_value(
                     symbols::RT_STRING_SCALARS_TO_ARRAY,
                     vec![Operand::field(src, 0)],
                     MirType::array(MirType::u32()),
                     span,
-                ),
+                )
+            }
             _ => src,
         };
-        let len = self.cursor_call(
+        let len = self.b.runtime_value(
             kind.length_symbol(),
             vec![Operand::copy_local(snapshot)],
             MirType::i64(),
@@ -301,7 +286,7 @@ impl FnLowerer<'_, '_> {
     /// own cursor in the scope of the traversal. A source that is a cursor
     /// already keeps its position.
     pub(super) fn stream_positions(&mut self, source: Operand, ty: &Ty, span: Span) -> Operand {
-        if is_stream(ty) {
+        if ty.is_well_known(WellKnown::Stream) {
             return source;
         }
         let cursor = self.resolve_ty(&iter_projection(ty.clone()));
@@ -362,7 +347,7 @@ impl FnLowerer<'_, '_> {
             );
             return out;
         };
-        if is_stream(source) {
+        if source.is_well_known(WellKnown::Stream) {
             let next = MirCallee::runtime(symbols::RT_STREAM_CURSOR_NEXT);
             let cursor = vec![Operand::copy_local(cur)];
             self.call_into(next, cursor, Some(out), Self::cancel_edge, span);
@@ -447,7 +432,7 @@ impl FnLowerer<'_, '_> {
             }
             CursorKind::Clusters => {
                 read(self, symbols::RT_STRING_CLUSTER_AT);
-                let len = self.cursor_call(
+                let len = self.b.runtime_value(
                     symbols::RT_STRING_BYTE_LEN,
                     vec![Operand::copy_local(value)],
                     MirType::i64(),
@@ -481,7 +466,7 @@ impl FnLowerer<'_, '_> {
         if self.ctx.is_cursor(ty) {
             return self.cursor_temp(ty, source, span);
         }
-        let scope = self.cursor_call(
+        let scope = self.b.runtime_value(
             symbols::RT_SCOPE_BEGIN,
             vec![Operand::NULL],
             MirType::RawPtr,
@@ -490,7 +475,7 @@ impl FnLowerer<'_, '_> {
         self.cleanup_stack
             .push(CleanupFrame::ChildScope { scope_local: scope });
         let cur = self.open_position(source, ty, Some(Operand::copy_local(scope)), span);
-        if is_stream(ty) {
+        if ty.is_well_known(WellKnown::Stream) {
             self.cleanup_stack.pop();
             self.cleanup_stack.push(CleanupFrame::StreamCursor {
                 cursor_local: cur,
@@ -529,7 +514,8 @@ impl FnLowerer<'_, '_> {
         let advance = self.b.new_block();
         self.b.goto(header, span);
         self.b.switch_to_block(header);
-        let built_in = cursor_source(&cursor_ty).filter(|source| !is_stream(source));
+        let built_in =
+            cursor_source(&cursor_ty).filter(|source| !source.is_well_known(WellKnown::Stream));
         let (value, done, optional) = match built_in {
             Some(source) => {
                 let (value, done) = self.read_position(cur, source, &item, span);

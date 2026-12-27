@@ -5,11 +5,10 @@ use finch_diagnostics::Span;
 use finch_sema::{HirExpr, IntKind, NumericConversion, Ty};
 
 use super::fn_lower::FnLowerer;
-use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, int_kind_to_mir};
+use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, int_const, int_kind_to_mir};
 use crate::builder::MirBuilder;
 use crate::ir::{
-    AggregateKind, BinaryOp, BlockId, EnumId, MirConst, MirType, Operand, Rvalue, TrapReason,
-    UnaryOp,
+    AggregateKind, BinaryOp, BlockId, EnumId, MirType, Operand, Rvalue, TrapReason, UnaryOp,
 };
 
 impl FnLowerer<'_, '_> {
@@ -159,16 +158,7 @@ pub(super) fn checked_integer_bits(
         if !needed {
             continue;
         }
-        let passed = b.test(
-            op,
-            Operand::copy_local(src),
-            Operand::Const(MirConst::Int {
-                value: bound,
-                bits: from.bits(),
-                signed: from.is_signed(),
-            }),
-            span,
-        );
+        let passed = b.test(op, Operand::copy_local(src), int_const(from, bound), span);
         let next = b.new_block();
         b.branch(Operand::move_local(passed), next, bad, span);
         b.switch_to_block(next);

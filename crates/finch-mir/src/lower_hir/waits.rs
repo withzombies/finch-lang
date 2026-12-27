@@ -177,11 +177,7 @@ pub(super) fn last_spawns(body: &HirExpr, found: &mut HashSet<Span>) {
 fn last_in_block(block: &HirBlock, scope: SemaLocalId, found: &mut HashSet<Span>) {
     // Leaving a block with a `par let` waits for that child first. It might
     // depend on the spawned one, which nobody would have started.
-    if block
-        .stmts
-        .iter()
-        .any(|stmt| matches!(stmt.kind, HirStmtKind::ParLet { .. }))
-    {
+    if block.has_par_let() {
         return;
     }
     match (
