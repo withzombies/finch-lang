@@ -2,7 +2,7 @@
 //! Finch entry function.
 
 use cranelift_codegen::ir::{InstBuilder, types};
-use cranelift_module::{FuncId as ClifFuncId, Linkage, Module};
+use cranelift_module::{DataId, FuncId as ClifFuncId, Linkage, Module};
 use finch_abi::{OUTCOME_HEADER_SIZE, SupportedTarget};
 use finch_mir::MirType;
 
@@ -12,7 +12,7 @@ use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::PTR_CLIF_TYPE;
 use crate::lower::emit::{
-    ClifOutput, alloc_temp_slot, build, build_local, call, init_outcome, load, signature,
+    ClifOutput, alloc_temp_slot, build, build_local, call, data_addr, init_outcome, load, signature,
 };
 
 /// How `main` starts the runtime.
@@ -22,6 +22,16 @@ pub(crate) struct RuntimeStart {
     pub main: ClifFuncId,
     /// See [`crate::CodegenOptions::hash_seed`].
     pub hash_seed: Option<u64>,
+}
+
+/// The packed files that the code uses, for the runtime.
+#[derive(Clone, Copy)]
+pub(crate) struct PackedList {
+    /// `rt_packed_files`.
+    pub start: ClifFuncId,
+    /// The address of each table, in the order of the indexes in the code.
+    pub list: DataId,
+    pub count: usize,
 }
 
 /// Emits the C process entry point `main(argc: i32, argv: *const *const u8) -> i32`
@@ -34,6 +44,7 @@ pub(crate) fn emit_entry(
     entry_func_id: ClifFuncId,
     entry_abi: &FuncAbi,
     entry_ret_ty: &MirType,
+    packed: Option<PackedList>,
     runtime: Option<RuntimeStart>,
     output: &mut ClifOutput<'_>,
 ) -> Result<(), CodegenError> {
@@ -91,6 +102,11 @@ pub(crate) fn emit_entry(
         sig,
         output,
         |module, fb, args| {
+            if let Some(packed) = packed {
+                let list = data_addr(module, fb, packed.list);
+                let count = fb.ins().iconst(types::I64, packed.count as i64);
+                call(module, fb, packed.start, &[list, count]);
+            }
             let inst = match runtime {
                 Some(start) => {
                     let entry = module.declare_func_in_func(trampoline, fb.func);

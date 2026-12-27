@@ -60,11 +60,12 @@ pub(super) fn proof_fs_root_components() {
 }
 
 /// A table reaches exactly as far as its head says, and other bytes are no table.
-/// The search and the lists read it through checked slices.
+/// The search and the lists read it through checked slices. The list of the tables is
+/// trusted, because the compiler writes it. The index comes from Finch and can be anything.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(34))]
 pub(super) fn proof_packed_table_bounds() {
-    use crate::batteries_sys::fs_rt::packed::Table;
+    use crate::batteries_sys::fs_rt::packed::{Table, listed};
     use finch_abi::packed::{HEAD, MAGIC};
     let mut bytes = kani::any::<[u8; HEAD + 8]>();
     // The packer never names more bytes than it wrote.
@@ -77,20 +78,30 @@ pub(super) fn proof_packed_table_bounds() {
         kani::assume(bytes[..8] != MAGIC);
     }
     let owned = Box::into_raw(Box::new(bytes));
+    let list = [owned.cast::<u8>().cast_const(), core::ptr::null()];
     // SAFETY: Nothing changes the bytes before they are freed below, and they hold a
-    // whole table, as far as its head says.
+    // whole table, as far as its head says. The list has two addresses.
     // KANI: proof_packed_table_bounds
-    let (table, none) = unsafe { (Table::at(owned.cast()), Table::at(core::ptr::null())) };
+    let tables = unsafe { listed(list.as_ptr(), list.len()) };
+    let index = kani::any::<i64>();
+    let picked = Table::pick(&tables, index);
+    let (table, none) = (Table::pick(&tables, 0), Table::pick(&tables, 1));
     let expected = if known { &bytes[..length] } else { &[] };
     assert!(
         table.contents() == expected,
         "a table is as long as its head says"
     );
     assert!(none.contents().is_empty(), "null is no table");
+    assert!(
+        index == 0 || picked.contents().is_empty(),
+        "an index outside the list is no table"
+    );
     #[cfg(kani)]
     kani::cover!(known && length == bytes.len(), "a whole table");
     #[cfg(kani)]
     kani::cover!(!known, "other bytes");
+    #[cfg(kani)]
+    kani::cover!(!(0..2).contains(&index), "an index outside the list");
     // SAFETY: The box above is freed once, and its slices are not used again.
     // KANI: proof_packed_table_bounds
     drop(unsafe { Box::from_raw(owned) });

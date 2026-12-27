@@ -5041,6 +5041,14 @@
     "expect": "the storage goes last"
   },
   {
+    "id": "packed-index-is-not-checked",
+    "path": "crates/finch-rt/src/batteries_sys/fs_rt/packed.rs",
+    "before": "index.and_then(|index| tables.get(index))",
+    "after": "index.map_or(tables.first(), |index| tables.get(index))",
+    "harness": "kani_proofs::batteries_sys::proof_packed_table_bounds",
+    "expect": "an index outside the list is no table"
+  },
+  {
     "id": "packed-table-longer-than-its-head",
     "path": "crates/finch-rt/src/batteries_sys/fs_rt/packed.rs",
     "before": "core::slice::from_raw_parts(address, length)",

@@ -197,8 +197,10 @@ pub enum MirConst {
     NullPtr,
     /// Address of a direct MIR function.
     FnPtr(FuncId),
-    /// Address of packed files, by the name that the linker knows. See `finch_abi::packed`.
-    PackedFiles(String),
+    /// Where packed files stand in the program's list of them, by the name that the
+    /// linker knows. Codegen writes the list and picks the number, and the runtime
+    /// checks it. See `finch_abi::packed`.
+    PackedIndex(String),
     /// Empty CoW buffer sentinel (null handle for empty `String`/`Array`/`Dict`/`Set`).
     EmptyBuffer(MirType),
 }
@@ -240,7 +242,7 @@ impl MirConst {
             Self::String(_) => MirType::String,
             Self::NullPtr => MirType::RawPtr,
             Self::FnPtr(_) => MirType::RawPtr,
-            Self::PackedFiles(_) => MirType::Int {
+            Self::PackedIndex(_) => MirType::Int {
                 bits: 64,
                 signed: true,
             },

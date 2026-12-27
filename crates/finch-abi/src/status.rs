@@ -19,7 +19,7 @@ use crate::prelude_cases::{
 #[macro_export]
 macro_rules! runtime_abi {
     (version) => {
-        4
+        5
     };
     (entry) => {
         concat!("rt_runtime_main_abi_", $crate::runtime_abi!(version))

@@ -366,7 +366,7 @@ pub fn format_const(module: &MirModule, c: &MirConst) -> String {
         MirConst::Made(by, _) => format!("const made by {by}"),
         MirConst::IsMade(by) => format!("const is made by {by}"),
         MirConst::IsQuiet(question) => format!("const is_quiet {question}"),
-        MirConst::PackedFiles(symbol) => format!("const files {symbol}"),
+        MirConst::PackedIndex(symbol) => format!("const files {symbol}"),
         MirConst::FnPtr(fid) => {
             let name = name_or_id(module.function(*fid).map(|f| &f.symbol), fid);
             format!("const fn({name})")

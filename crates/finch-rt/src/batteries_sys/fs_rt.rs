@@ -53,6 +53,8 @@ mod roots;
 mod tree;
 mod writers;
 
+pub use packed::rt_packed_files;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -996,27 +998,28 @@ fn root_open_input(id: i64, name: Input<'_>, token: Input<'_>) -> Handle {
 }
 
 buffer_export! {
-    /// Up to `limit` bytes of a packed file, from `from`.
-    fn rt_fs_packed_bytes(table: packed, name: input, from: i64, limit: i64) -> Handle => packed_bytes;
+    /// Up to `limit` bytes of a packed file, from `from`. `table` is an index into the
+    /// list of [`rt_packed_files`].
+    fn rt_fs_packed_bytes(table: i64, name: input, from: i64, limit: i64) -> Handle => packed_bytes;
 }
-fn packed_bytes(table: packed::Table, name: Input<'_>, from: i64, limit: i64) -> Handle {
-    run_handle(|| packed::bytes(table, path(name)?, from, limit))
+fn packed_bytes(table: i64, name: Input<'_>, from: i64, limit: i64) -> Handle {
+    run_handle(|| packed::bytes(packed::table(table), path(name)?, from, limit))
 }
 
 buffer_export! {
     /// The entries of a packed folder. An empty name is the whole table.
-    fn rt_fs_packed_list(table: packed, name: input) -> Handle => packed_list;
+    fn rt_fs_packed_list(table: i64, name: input) -> Handle => packed_list;
 }
-fn packed_list(table: packed::Table, name: Input<'_>) -> Handle {
-    run(|| packed::list(table, temp_dir(name)?))
+fn packed_list(table: i64, name: Input<'_>) -> Handle {
+    run(|| packed::list(packed::table(table), temp_dir(name)?))
 }
 
 buffer_export! {
     /// What a packed table has under a name. An empty name is the whole table.
-    fn rt_fs_packed_metadata(table: packed, name: input) -> Handle => packed_metadata;
+    fn rt_fs_packed_metadata(table: i64, name: input) -> Handle => packed_metadata;
 }
-fn packed_metadata(table: packed::Table, name: Input<'_>) -> Handle {
-    run(|| packed::metadata(table, temp_dir(name)?).map(Vec::from))
+fn packed_metadata(table: i64, name: Input<'_>) -> Handle {
+    run(|| packed::metadata(packed::table(table), temp_dir(name)?).map(Vec::from))
 }
 
 /// The file behind an input of `rt_fs_root_open_input`, for `fs.SharedFile`.

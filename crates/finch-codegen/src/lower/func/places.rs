@@ -4,7 +4,6 @@
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, StackSlot, Value, types};
 use cranelift_frontend::{FunctionBuilder, Variable};
-use cranelift_module::Module;
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_mir::{MirType, Operand, Place, Projection};
@@ -463,14 +462,9 @@ impl FuncLowering<'_, '_, '_> {
                 let made = self.made_constant(fb, *maker)?;
                 LoweredValue::Scalar(fb.ins().icmp_imm_s(IntCC::NotEqual, made, 0))
             }
-            finch_mir::MirConst::PackedFiles(symbol) => {
-                let id = self.cg.object_module.declare_data(
-                    symbol,
-                    cranelift_module::Linkage::Import,
-                    false,
-                    false,
-                )?;
-                LoweredValue::Scalar(self.data_addr(fb, id))
+            finch_mir::MirConst::PackedIndex(symbol) => {
+                let index = self.cg.packed_index(symbol);
+                LoweredValue::Scalar(fb.ins().iconst(types::I64, index as i64))
             }
             finch_mir::MirConst::String(s) => {
                 if s.is_empty() {

@@ -134,8 +134,8 @@ pub enum Lowering {
     Runtime,
     /// Optional acceleration of the public Finch body on supported targets.
     Popcount,
-    /// The address of the packed files that the literal argument names. The
-    /// linker fills it in, and no call happens.
+    /// The index of the packed files that the literal argument names, in the
+    /// list that the program gives the runtime. No call happens.
     PackedFiles,
 }
 

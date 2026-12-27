@@ -221,6 +221,7 @@
     "http-socket-listed-twice"
   ],
   "kani_proofs::batteries_sys::proof_packed_table_bounds": [
+    "packed-index-is-not-checked",
     "packed-table-longer-than-its-head",
     "packed-table-without-its-mark"
   ],

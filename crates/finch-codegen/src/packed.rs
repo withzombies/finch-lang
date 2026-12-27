@@ -1,7 +1,7 @@
 //! Files that a program carries with it, as one read-only section of an object file.
 //!
-//! Code names the section's symbol, so the linker keeps the files of a program that
-//! uses them and drops the others. The system loads each page when it is first read.
+//! The program's list of its packed files names the section's symbol, so the linker
+//! keeps the files that the code uses and drops the others. The system loads each page when it is first read.
 //! [`finch_abi::packed`] describes the bytes behind the symbol.
 
 use std::collections::BTreeSet;

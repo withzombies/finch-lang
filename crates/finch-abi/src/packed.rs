@@ -9,6 +9,9 @@
 //!
 //! The entries are sorted by the bytes of their names, for a binary search. There are
 //! no addresses inside, so nothing has to be changed when the program is loaded.
+//!
+//! The program has one list with the address of each table that it uses. `main` hands
+//! it to the runtime. Finch only has an index into it, which the runtime checks.
 
 /// The first eight bytes, so a reader never takes something else for a table.
 pub const MAGIC: [u8; 8] = *b"finchpk1";

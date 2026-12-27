@@ -8,20 +8,12 @@
 
 use std::collections::HashSet;
 
-use finch_abi::builtins::{ALL, BuiltinId, Lowering, Scalar};
+use finch_abi::builtins::{ALL, BuiltinId, Lowering};
 use finch_rt::sched::{rt_keep_begin, rt_keep_end};
 use finch_rt::{batteries::*, batteries_sys::*};
 
 #[macro_use]
 mod abi_shape;
-
-/// Finch passes the address of packed files as an `Int`. The runtime takes it
-/// as a pointer in the first parameter.
-const PACKED_FILES: [BuiltinId; 3] = [
-    BuiltinId::rt_fs_packed_bytes,
-    BuiltinId::rt_fs_packed_list,
-    BuiltinId::rt_fs_packed_metadata,
-];
 
 #[test]
 fn every_native_builtin_links_with_its_declared_c_signature() {
@@ -47,12 +39,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
         let entry = id.declaration();
         assert_eq!(entry.symbol, name);
         assert_eq!(entry.lowering, Lowering::Runtime);
-        let (mut params, results) = shape.signature();
-        if PACKED_FILES.contains(&id) {
-            assert_eq!(params.first(), Some(&Scalar::Pointer), "{id:?}");
-            params[0] = Scalar::I64;
-        }
-        assert_eq!(entry.signature(), (params, results), "{id:?}");
+        assert_eq!(entry.signature(), shape.signature(), "{id:?}");
     };
     macro_rules! verify {
         ($arity:tt; $($name:ident),+ $(,)?) => {

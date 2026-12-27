@@ -2,6 +2,11 @@
 //! table, and `finch-codegen` writes it. It never changes, so any number of tasks
 //! read it at once without a lock. The system loads a page when it is first read,
 //! which can wait for the disk.
+//!
+//! Finch names a table by its index in the list that `main` hands over. The addresses
+//! stay in this file.
+
+use std::sync::OnceLock;
 
 use finch_abi::packed::{ENTRY, HEAD, MAGIC, WORD};
 
@@ -16,6 +21,44 @@ type Failure = (u8, String);
 const FILE: u8 = 1;
 const DIRECTORY: u8 = 2;
 
+/// The tables of the program, in the order of the compiler's list. `main` sets them
+/// before a task starts, and nothing changes them after that.
+static TABLES: OnceLock<Box<[Table]>> = OnceLock::new();
+
+/// Takes over the list of the tables in this program. Only the first list counts.
+///
+/// # Safety
+/// `list` is readable for `count` addresses, and [`Table::at`] accepts each of them.
+// SAFETY: The shared ABI registry reserves this symbol. Only the `main` that the
+// compiler writes calls it, with the list that it wrote.
+// KANI: proof_packed_table_bounds
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_packed_files(list: *const *const u8, count: usize) {
+    // SAFETY: The caller promises the same.
+    // KANI: proof_packed_table_bounds
+    let tables = unsafe { listed(list, count) };
+    let _ = TABLES.set(tables);
+}
+
+/// # Safety
+/// As for [`rt_packed_files`].
+// SAFETY: The only production caller passes on its own contract.
+// KANI: proof_packed_table_bounds
+pub(crate) unsafe fn listed(list: *const *const u8, count: usize) -> Box<[Table]> {
+    let table = |index| {
+        // SAFETY: The index is below `count`, and each address starts a table or is null.
+        // KANI: proof_packed_table_bounds
+        unsafe { Table::at(list.add(index).read()) }
+    };
+    (0..count).map(table).collect()
+}
+
+/// The table that Finch means. An index that is not in the list gives the empty table,
+/// which every operation answers with an error.
+pub(super) fn table(index: i64) -> Table {
+    Table::pick(TABLES.get().map_or(&[], |tables| tables), index)
+}
+
 /// The bytes of a whole table. Everything else reads them with checks.
 #[derive(Clone, Copy)]
 pub(crate) struct Table(&'static [u8]);
@@ -24,7 +67,7 @@ impl Table {
     /// # Safety
     /// `address` is null or the start of a table that `packed_object` wrote. It is
     /// readable for the length in its head and nobody changes it while the program runs.
-    // SAFETY: Only the module that the compiler writes for `[files]` has the address.
+    // SAFETY: The addresses come from the list that the compiler wrote, never from Finch.
     // KANI: proof_packed_table_bounds
     pub(crate) unsafe fn at(address: *const u8) -> Self {
         if address.is_null() {
@@ -42,6 +85,12 @@ impl Table {
             }
             _ => Self(&[]),
         }
+    }
+
+    pub(crate) fn pick(tables: &[Self], index: i64) -> Self {
+        let index = usize::try_from(index).ok();
+        let table = index.and_then(|index| tables.get(index));
+        table.copied().unwrap_or(Self(&[]))
     }
 
     #[cfg(any(kani, feature = "kani-check"))]
@@ -311,6 +360,56 @@ mod tests {
         let wire = metadata(birds(), "robin").expect("a file");
         assert_eq!(wire, encode_fs_metadata_present(FILE, 5, 0o444, 0, 0));
         assert_eq!(metadata(birds(), "b"), Ok(encode_fs_metadata_absent()));
+    }
+
+    /// Finch passes any `Int` here that it has. This is the only test that sets the list.
+    #[test]
+    fn a_forged_index_is_an_error_and_never_a_read() {
+        use crate::arc::header::rt_rc_dec;
+        use crate::batteries_sys::fs_rt::{
+            rt_fs_packed_bytes, rt_fs_packed_list, rt_fs_packed_metadata, rt_packed_files,
+        };
+        use crate::batteries_sys::wire_sys::{WIRE_ERR, WIRE_OK, read_bytes_handle};
+        use crate::collections::string::string_from_str;
+
+        let name = string_from_str("robin").cast::<finch_abi::ObjHeader>();
+        let read = |index: i64| {
+            // SAFETY: The name and each answer are live objects that this test owns.
+            unsafe {
+                let answers = [
+                    rt_fs_packed_bytes(index, name, 0, i64::MAX),
+                    rt_fs_packed_list(index, core::ptr::null()),
+                    rt_fs_packed_metadata(index, name),
+                ];
+                answers.map(|answer| {
+                    let bytes = read_bytes_handle(answer);
+                    rt_rc_dec(answer);
+                    bytes
+                })
+            }
+        };
+        let refused = |index: i64| {
+            for answer in read(index) {
+                assert_eq!(answer.first(), Some(&WIRE_ERR), "{index}");
+            }
+        };
+        refused(0);
+        let (first, second) = (birds(), table(&[("robin", b"another")]));
+        let list = [first.0.as_ptr(), second.0.as_ptr()];
+        // SAFETY: Both addresses start whole tables that are never freed.
+        // KANI: proof_packed_table_bounds
+        unsafe { rt_packed_files(list.as_ptr(), list.len()) };
+        for (index, content) in [(0, &b"tweet"[..]), (1, b"another")] {
+            let answers = read(index);
+            assert!(answers.iter().all(|a| a.first() == Some(&WIRE_OK)));
+            assert!(answers[0].ends_with(content));
+        }
+        let address = first.0.as_ptr().addr().cast_signed() as i64;
+        for forged in [2, -1, i64::MAX, i64::MIN, 1 << 32, address] {
+            refused(forged);
+        }
+        // SAFETY: The test owns the name and does not use it again.
+        unsafe { rt_rc_dec(name) };
     }
 
     #[test]

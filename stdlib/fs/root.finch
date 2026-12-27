@@ -215,12 +215,12 @@ impl Drop for NativeDirectory {
 enum RootStorage {
     case native(NativeDirectory)
     case memory(MemFs, Int)
-    // Where the files that the program carries begin. They never change.
+    // Which of the folders that the program carries. The runtime checks the number.
     case packed(Int)
 }
 
 // Only the module that the compiler writes for an entry of `[files]` calls this,
-// with an address from `rt_fs_packed_table`.
+// with a number from `rt_fs_packed_table`.
 func packedRoot(_ table: Int) -> Root { Root(storage: .packed(table)) }
 
 func packedIsReadOnly() -> FsError { .unsupported("the files in a program cannot change") }

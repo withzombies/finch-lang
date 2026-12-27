@@ -242,7 +242,7 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 4. *Done.* `finch add` and `finch update`, then `finch.local.toml`.
 
 **Part B**
-1. *Done* on macOS arm64, Linux arm64 and Linux x64 (Rosetta). [`packed.rs`](../../crates/finch-codegen/src/packed.rs) writes the section for each platform from any host. Code names the section by a symbol, so the linker keeps it without a mark, and drops it if nothing uses it. A program with a file of 100 MB takes no memory for it until it reads it. Not tried: linking for another platform, which needs a linker for it.
+1. *Done* on macOS arm64, Linux arm64 and Linux x64 (Rosetta). [`packed.rs`](../../crates/finch-codegen/src/packed.rs) writes the section for each platform from any host. The program has a constant list with the symbol of each section that its code uses, so the linker keeps them without a mark, and drops the others. `main` gives the runtime the list, and Finch has only an index into it. A program with a file of 100 MB takes no memory for it until it reads it. Not tried: linking for another platform, which needs a linker for it.
 2. *Done.* `[files]`, the module, the third storage and the list of new files. One [test](../../crates/finch-pkg/tests/packed_files.rs) reads the same folder on disk, in memory and packed, and compares every answer.
 3. *Done.* Keep the object file and only link, after a changed Rust part and after a changed file.
 

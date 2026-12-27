@@ -42,7 +42,7 @@ use finch_mir::{
     TerminatorKind,
 };
 
-use self::entry::{RuntimeStart, emit_entry};
+use self::entry::{PackedList, RuntimeStart, emit_entry};
 use crate::abi::{EntryMode, FuncAbi, compute_func_abi};
 use crate::descriptors::{DescriptorTable, Emitter};
 use crate::error::CodegenError;
@@ -180,6 +180,10 @@ pub struct ModuleCodegen<'a> {
     /// in `clif_dumps`, from where the dump of the module collects them.
     capture_clif: bool,
     pub string_literals: HashMap<String, DataId>,
+    /// The linker's names of the packed files that the code uses. The code has
+    /// the index of each, and `main` gives the runtime their addresses. A program
+    /// is always compiled as a whole, with its libraries, so it has one list.
+    packed_files: Vec<String>,
     par_thunk_entries: HashMap<FuncId, term::ParThunkEntry>,
     /// What frees the box of an error that a scope received, by its type.
     error_cleanups: HashMap<MirType, ClifFuncId>,
@@ -287,6 +291,7 @@ impl<'a> ModuleCodegen<'a> {
             descriptors: DescriptorTable::default(),
             capture_clif: options.capture_clif,
             string_literals: HashMap::new(),
+            packed_files: Vec::new(),
             par_thunk_entries: HashMap::new(),
             error_cleanups: HashMap::new(),
             callback_desc: None,
@@ -404,12 +409,14 @@ impl<'a> ModuleCodegen<'a> {
             } else {
                 None
             };
+            let packed = self.packed_list()?;
             emit_entry(
                 &mut self.object_module,
                 self.target,
                 entry_clif_id,
                 &entry_abi,
                 &entry_ret_ty,
+                packed,
                 runtime,
                 output,
             )?;
@@ -461,6 +468,44 @@ impl<'a> ModuleCodegen<'a> {
             self.func_abis.insert(mir_fn.id, abi);
         }
         Ok(())
+    }
+
+    /// The place of packed files in the program's list, by their linker name.
+    fn packed_index(&mut self, symbol: &str) -> usize {
+        let known = self.packed_files.iter().position(|known| known == symbol);
+        known.unwrap_or_else(|| {
+            self.packed_files.push(symbol.to_owned());
+            self.packed_files.len() - 1
+        })
+    }
+
+    /// Define the list of the packed files, after all code that asks for an index.
+    fn packed_list(&mut self) -> Result<Option<PackedList>, CodegenError> {
+        if self.packed_files.is_empty() {
+            return Ok(None);
+        }
+        let count = self.packed_files.len();
+        let mut tables = Vec::with_capacity(count);
+        for (index, symbol) in self.packed_files.iter().enumerate() {
+            let table = self
+                .object_module
+                .declare_data(symbol, Linkage::Import, false, false)?;
+            tables.push((index * PTR_SIZE, table));
+        }
+        let bytes = vec![0; count * PTR_SIZE];
+        let list = emit::constant(
+            &mut self.object_module,
+            None,
+            PTR_ALIGN,
+            bytes,
+            &[],
+            &tables,
+        )?;
+        Ok(Some(PackedList {
+            start: self.ensure_known_runtime_import(symbols::RT_PACKED_FILES)?,
+            list,
+            count,
+        }))
     }
 
     /// A word for the whole process that starts empty.

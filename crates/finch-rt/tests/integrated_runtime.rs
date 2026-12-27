@@ -226,6 +226,7 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
     );
     check!(2;
         finch_rt::test_case::rt_test_case_begin,
+        finch_rt::batteries_sys::rt_packed_files,
         finch_rt::scope::cancellation::rt_signal_register,
         finch_rt::test_case::rt_test_afterwards_closure,
         finch_rt::arc::constant::rt_constant_keep,

@@ -152,6 +152,9 @@ runtime_symbols! {
     /// Finch executables import this versioned entry point so the linker
     /// rejects stale objects after a change to the runtime ABI.
     RT_RUNTIME_MAIN(I32, Ptr, Ptr, I8, I64) -> I32 = crate::runtime_abi!(entry);
+    /// Only the `main` of a program with packed files calls it, with the
+    /// addresses of their tables and how many there are.
+    RT_PACKED_FILES(Ptr, I64) = "rt_packed_files";
     RT_STACK_REMAINING() -> I64 = "rt_stack_remaining";
     /// Must a function that can call itself report a cancellation?
     RT_STACK_STOPS() -> I8 = "rt_stack_stops";

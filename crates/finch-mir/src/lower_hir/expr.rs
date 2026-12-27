@@ -1149,7 +1149,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                             kind: HirExprKind::StringLit(symbol),
                             ..
                         },
-                    ] => Operand::Const(MirConst::PackedFiles(symbol.clone())),
+                    ] => Operand::Const(MirConst::PackedIndex(symbol.clone())),
                     _ => self.internal_error_operand(
                         "packed files need a name that is known now",
                         ret_ty,
