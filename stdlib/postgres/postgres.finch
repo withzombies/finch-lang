@@ -95,7 +95,7 @@ func readPostgresUrl(_ text: String) -> Result<PostgresConfig, String> {
         text, schemes: ["postgres", "postgresql"], port: 5432, parameters: ["sslmode", "channel_binding"])?
     let tls = url.tls("sslmode", off: "disable", mayBePlain: ["allow", "prefer"], checked: ["verify-full", "verify-ca", "require"])?
     if let binding = url.parameter("channel_binding"), binding != "disable" {
-        return .err("only channel_binding=disable is supported. Remove it, and write sslmode=verify-full to check the server by its certificate")
+        return .err("channel_binding is not supported. Remove it from the URL and write sslmode=verify-full")
     }
     let user = url.user ?? ""
     if user.isEmpty { return .err("it names no user") }

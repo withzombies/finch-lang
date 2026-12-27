@@ -45,7 +45,7 @@ func pgUrlThatCannotBeKeptIsRefused() {
         ("postgres://ada:secret@host/birds?sslmode=prefer", "sslmode=prefer is not supported"),
         ("postgres://ada:secret@host/birds?sslmode=allow", "Write sslmode=verify-full for TLS, or sslmode=disable"),
         ("postgres://ada:secret@host/birds?sslmode=no-verify", "Known are disable, verify-full, verify-ca, require"),
-        ("postgres://ada:secret@host/birds?sslmode=require&channel_binding=require", "only channel_binding=disable is supported"),
+        ("postgres://ada:secret@host/birds?sslmode=require&channel_binding=require", "channel_binding is not supported. Remove it from the URL and write sslmode=verify-full"),
         ("postgres://ada:secret@host/birds?sslmode=require&sslmode=disable", "sslmode appears twice"),
         ("postgres://ada:secret@host/birds?sslmode=verify-full&sslrootcert=a.crt", "\"sslrootcert\". Known are sslmode, channel_binding"),
         ("postgres://ada@host/birds?ssl=true&password=secret", "\"ssl\", \"password\""),
