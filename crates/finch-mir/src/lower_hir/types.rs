@@ -776,6 +776,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let display_name = self.package.display_ty(&self_ty);
         let drop_method = self.drop_method(&self_ty);
         let span = self.classes.get(&def).map_or(Span::DUMMY, |c| c.span);
+        let is_actor = self.classes.get(&def).is_some_and(|c| c.is_actor);
 
         // Phase 1: insert placeholder to break recursive class cycles.
         let cid = self.module.add_class(
@@ -784,8 +785,9 @@ impl<'pkg> LowerCtx<'pkg> {
             drop_method.is_some(),
             facts.can_cycle,
             facts.reaches_cycle,
-            facts.is_send || self.classes.get(&def).is_some_and(|c| c.is_actor),
-            if self.classes.get(&def).is_some_and(|c| c.is_actor) {
+            // An actor protects its fields. Another class is as shareable as its arguments.
+            is_actor || self.arguments_are_send(&facts, args),
+            if is_actor {
                 ClassKind::Actor
             } else {
                 ClassKind::User
@@ -895,7 +897,10 @@ impl<'pkg> LowerCtx<'pkg> {
                 Some(facts) => self.arguments_are_send(facts, args),
                 None => !matches!(ty, Ty::Class { .. }),
             },
-            _ => false,
+            // None of these reaches lowering. The answer keeps a value in its task.
+            Ty::Error | Ty::Param { .. } | Ty::AssocProj { .. } | Ty::SelfTy | Ty::Infer(_) => {
+                false
+            }
         }
     }
 

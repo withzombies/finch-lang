@@ -649,6 +649,37 @@ func main() {
     );
 }
 
+/// The runtime skips the private bookkeeping of an object that is marked
+/// `Send`, so the mark has to follow the arguments that the class stores.
+#[test]
+fn a_generic_class_is_send_only_with_send_arguments() {
+    let (module, dump) = lower_ok(
+        r#"
+class Counter { var n: Int }
+class Hold<T> { let value: T }
+class Tag<T> { let number: Int }
+actor Desk<T: Send> { var last: T? = nil }
+func main() {
+    let number = Hold(value: 1)
+    let nested = Hold(value: Hold(value: Counter(n: 1)))
+    let tag = Tag<Counter>(number: 1)
+    let desk = Desk<Int>()
+}
+"#,
+    );
+    for (name, is_send) in [
+        ("Hold<Int>", true),
+        ("Hold<Counter>", false),
+        ("Hold<Hold<Counter>>", false),
+        ("Tag<Counter>", true),
+        ("Desk<Int>", true),
+        ("Counter", false),
+    ] {
+        let class = module.classes.iter().find(|class| class.name == name);
+        assert_eq!(class.map(|c| c.is_send), Some(is_send), "{name}\n{dump}");
+    }
+}
+
 #[test]
 fn cycle_membership_depends_on_concrete_storage() {
     let (module, dump) = lower_ok(
