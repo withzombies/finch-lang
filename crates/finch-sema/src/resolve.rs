@@ -264,7 +264,9 @@ fn check_group_overlaps(
 ///
 /// Returns `Some(param_indices)` mapping each argument index to its corresponding
 /// parameter index in `sig.params`, or `None` if the label sequence does not match.
-pub fn match_call_labels(sig: &FuncSig, arg_labels: &[Option<String>]) -> Option<Vec<usize>> {
+/// The checker asks [`match_call_arguments`]. The proofs enter the same matcher here.
+#[cfg(any(kani, feature = "kani-check"))]
+pub(crate) fn match_call_labels(sig: &FuncSig, arg_labels: &[Option<String>]) -> Option<Vec<usize>> {
     let mut indices = vec![0; arg_labels.len()];
     match_label_slots(
         sig.params.len(),
