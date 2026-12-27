@@ -310,6 +310,8 @@ func forms<T: Send>(_ make: (Int) -> T) {
         slot = slot.map { list in list.appending(make(1)) }
         slot = slot.andThen { list in .some(list.appending(make(1))) }
         slot = slot.map { list in list.appending(make(1)) }.map { list in list.appending(make(2)) }
+        let add = { (list: [T]?) -> [T] in (list ?? []).appending(make(1)) }
+        slots[0] = .some(add(slots[0]))
         slots[0] = slots[0].andThen { list in .some(list.appending(make(1))) }
         print(f"{x.items.count} {row[0].items.count} {(slots[0] ?? []).count} {(slot ?? []).count}")
     }
@@ -323,7 +325,7 @@ func main() {
     check_both(
         "in place",
         source,
-        "210 204 202 204\n210 204 202 204\n210 204 202 204\n",
+        "210 204 203 204\n210 204 203 204\n210 204 203 204\n",
     );
 }
 

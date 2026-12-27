@@ -195,6 +195,16 @@ impl FnLowerer<'_, '_> {
         if let HirExprKind::Propagate(inner) | HirExprKind::ForceUnwrap(inner) = &value.kind {
             return self.last_reader(inner, root, ty);
         }
+        // `.some(call)` makes the new value after the call and reads nothing.
+        if let HirExprKind::Call {
+            target: CallTarget::EnumVariant { .. },
+            args,
+            ..
+        } = &value.kind
+            && let [inner] = args.as_slice()
+        {
+            return self.last_reader(inner, root, ty);
+        }
         let (args, takes) = self.operands(value)?;
         let mut readers = args.iter().filter(|arg| mentions(arg, root) > 0);
         let first = readers.next()?;
