@@ -166,8 +166,8 @@ pub struct ModuleCodegen<'a> {
     // Cranelift owns the signature and checks redeclarations. Keep only
     // the ID needed to reference an import while emitting function bodies.
     extern_funcs: HashMap<String, ClifFuncId>,
-    /// Subset of `extern_funcs` whose names appear in `finch_abi::traps::CALLS`,
-    /// maintained incrementally so `emit_function` avoids rebuilding it per body.
+    /// Subset of `extern_funcs` whose rows say that they name their caller
+    /// (`finch_abi::traps::names_caller`), maintained incrementally so `emit_function` avoids rebuilding it per body.
     checked_trap_funcs: Vec<ClifFuncId>,
     /// `FuncId`s registered as class `Drop.drop(self)` hooks for O(1) lookup.
     drop_fns: HashSet<FuncId>,
@@ -650,7 +650,7 @@ impl<'a> ModuleCodegen<'a> {
             .object_module
             .declare_function(name, Linkage::Import, sig)?;
         let old = self.extern_funcs.insert(name.to_owned(), id);
-        if finch_abi::traps::CALLS.contains(&name) {
+        if finch_abi::traps::names_caller(name) {
             if let Some(old_id) = old {
                 self.checked_trap_funcs
                     .retain(|&existing| existing != old_id);

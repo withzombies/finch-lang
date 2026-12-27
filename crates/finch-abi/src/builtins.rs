@@ -155,6 +155,9 @@ pub struct Builtin {
     pub params: &'static [Parameter],
     pub result: Type,
     pub effects: Effects,
+    /// Does the function look up its caller to name the line in a message?
+    /// See [`crate::traps::names_caller`].
+    pub names_caller: bool,
     pub targets: &'static [SupportedTarget],
 }
 
@@ -185,7 +188,7 @@ impl Builtin {
 }
 
 macro_rules! registry {
-    ($($name:ident [$($module:literal),+] ($($arg:ident $(as $label:ident)?),*) -> $result:expr, $effects:ident $(, $lowering:ident)?;)+) => {
+    ($($name:ident [$($module:literal),+] ($($arg:ident $(as $label:ident)?),*) -> $result:expr, $effects:ident $(+ $flag:ident)? $(, $lowering:ident)?;)+) => {
         #[allow(non_camel_case_types)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(usize)]
@@ -201,6 +204,7 @@ macro_rules! registry {
             }),*],
             result: $result,
             effects: Effects::$effects,
+            names_caller: registry!(@flag $($flag)?),
             lowering: registry!(@lowering $($lowering)?),
             targets: &SupportedTarget::ALL,
         },)+];
@@ -227,6 +231,8 @@ macro_rules! registry {
     (@lowering) => { Lowering::Runtime };
     (@label $name:ident) => { Some(stringify!($name)) };
     (@label) => { None };
+    (@flag names_caller) => { true };
+    (@flag) => { false };
 }
 
 use Type::*;
@@ -401,20 +407,20 @@ registry! {
     rt_copied_items ["testing"] () -> Int, Pure;
     rt_task_pop ["tasks"] (Int) -> Bool, Cleanup;
     rt_task_finish_set ["tasks"] (Bool) -> Int, Cleanup;
-    rt_task_nested_update ["tasks"] () -> Int, Cleanup;
+    rt_task_nested_update ["tasks"] () -> Int, Cleanup + names_caller;
     rt_test_comparison ["testing"] (Text, Text, Text, Text, Bool) -> Text, Allocate;
-    rt_test_fail ["testing"] (Text) -> Int, Suspend;
-    rt_test_skip ["testing"] (Text) -> Int, Suspend;
+    rt_test_fail ["testing"] (Text) -> Int, Suspend + names_caller;
+    rt_test_skip ["testing"] (Text) -> Int, Suspend + names_caller;
     rt_draw_int ["testing"] (Int, Int, Bool) -> Int, Allocate;
     rt_draw_float ["testing"] (Float64, Float64, Bool) -> Float64, Allocate;
     rt_draw_text ["testing"] (Int) -> Text, Allocate;
     rt_draw_bytes ["testing"] (Int) -> Bytes, Allocate;
     rt_draw_more ["testing"] (Int, Int) -> Bool, Allocate;
     rt_draw_shown ["testing"] () -> Int, Pure;
-    rt_draw_show ["testing"] (Int, Text) -> Int, Allocate;
+    rt_draw_show ["testing"] (Int, Text) -> Int, Allocate + names_caller;
     rt_signal_unregister ["process"] (Int) -> Bool, Cleanup;
     rt_monotonic_micros ["connections", "http", "log", "sqlite", "time", "trace"] () -> Int, Cleanup;
-    rt_time_below_zero ["time"] (Int) -> Int, Cleanup;
+    rt_time_below_zero ["time"] (Int) -> Int, Cleanup + names_caller;
     rt_datetime_now_utc ["datetime"] () -> Bytes, Allocate;
     rt_sqlite_open ["sqlite"] (Text, Int) -> Bytes, Blocking;
     rt_sqlite_close ["sqlite"] (Int) -> Bytes, Release;

@@ -4,9 +4,10 @@
 //! compiler records what each one means in an object-file section, and the
 //! runtime reads that section only while the process is already dying.
 //!
-//! A function that uses one of [`CALLS`] also lists its return addresses. Those
-//! runtime functions detect a mistake themselves, such as an array index out
-//! of bounds, and look up their caller to name its line. A function that calls
+//! A function that uses a runtime function that [`names_caller`] also lists
+//! its return addresses. Those runtime functions detect a mistake themselves,
+//! such as an array index out of bounds, and look up their caller to name its
+//! line. Their rows in the two registries say so. A function that calls
 //! one of [`NAMES_PROGRAM`] lists them too, because a closure that waits for
 //! itself should name the line of the program and not one in the library. In a
 //! test program every function lists its calls, so that a failure can tell how
@@ -93,29 +94,16 @@ pub const NAMES_PROGRAM: [&str; 5] = [
 /// working on.
 pub const KEY_FILES: [&str; 2] = ["stdlib/sync/cache.finch", "stdlib/sync/concurrent.finch"];
 
-/// Runtime functions that name their caller's line in a message. The last
-/// three can warn about endlessly nested tasks. The others stop the program or
-/// the test.
-pub const CALLS: [&str; 18] = [
-    crate::symbols::RT_ARRAY_GET,
-    crate::symbols::RT_ARRAY_SET,
-    crate::symbols::RT_SEMAPHORE_NEW,
-    crate::symbols::RT_MUTEX_LOCK,
-    crate::symbols::RT_MUTEX_LOCK_MULTI,
-    crate::symbols::RT_ATOMIC_ADD,
-    crate::symbols::RT_ATOMIC_FETCH_ADD,
-    crate::symbols::RT_HELD_CANCEL,
-    "rt_string_byte_at",
-    "rt_task_nested_update",
-    "rt_time_below_zero",
-    "rt_test_fail",
-    "rt_test_skip",
-    "rt_draw_show",
-    "rt_test_afterwards_closure",
-    "rt_scope_spawn_closure_void",
-    "rt_scope_claim_next",
-    "rt_par_spawn_owned",
-];
+/// Does this runtime function name its caller's line in a message? Its row
+/// says so, in [`crate::symbols`] or in [`crate::builtins`]. Three of them can
+/// warn about endlessly nested tasks. The others stop the program or the test.
+#[must_use]
+pub fn names_caller(name: &str) -> bool {
+    match crate::lookup_runtime_symbol(name) {
+        Some(symbol) => symbol.names_caller,
+        None => crate::builtins::lookup_symbol(name).is_some_and(|builtin| builtin.names_caller),
+    }
+}
 
 /// The text after `finch runtime trap: `.
 #[must_use]
@@ -133,5 +121,51 @@ pub const fn message(reason: u32) -> &'static str {
         CALL_STATUS => "invalid call status",
         EMPTY_FIELD => "a call was cancelled while its field had no value",
         _ => "illegal instruction",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_caller;
+    use crate::builtins::ALL;
+    use crate::symbols::{ALL_RUNTIME_SYMBOLS, INLINE_RUNTIME_SYMBOLS};
+
+    /// The rows of the two registries name exactly the seventeen functions of
+    /// the list that they replace.
+    #[test]
+    fn seventeen_runtime_functions_name_their_caller() {
+        let mut expected = [
+            "rt_array_get",
+            "rt_array_set",
+            "rt_semaphore_new",
+            "rt_mutex_lock",
+            "rt_mutex_lock_multi",
+            "rt_atomic_add",
+            "rt_atomic_fetch_add",
+            "rt_held_cancel",
+            "rt_string_byte_at",
+            "rt_task_nested_update",
+            "rt_time_below_zero",
+            "rt_test_fail",
+            "rt_test_skip",
+            "rt_draw_show",
+            "rt_test_afterwards_closure",
+            "rt_scope_spawn_closure_void",
+            "rt_scope_claim_next",
+            "rt_par_spawn_owned",
+        ];
+        let symbols = ALL_RUNTIME_SYMBOLS
+            .iter()
+            .chain(INLINE_RUNTIME_SYMBOLS)
+            .map(|symbol| symbol.name);
+        let mut found: Vec<&str> = symbols
+            .chain(ALL.iter().map(|builtin| builtin.symbol))
+            .filter(|name| names_caller(name))
+            .collect();
+        expected.sort_unstable();
+        found.sort_unstable();
+        assert_eq!(found, expected);
+        assert!(!names_caller("rt_mutex_unlock"));
+        assert!(!names_caller("rt_no_such_function"));
     }
 }

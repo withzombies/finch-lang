@@ -28,6 +28,10 @@ pub struct RuntimeSymbol {
     /// code, and its last parameter is where the message of the error goes.
     /// Before that comes where the value of `.ok` goes, if it has one.
     pub fails: Option<Failure>,
+    /// Does the function find a mistake itself and look up its caller to name
+    /// the line? A function that calls it lists its return addresses in the
+    /// table of [`crate::traps`].
+    pub names_caller: bool,
 }
 
 impl RuntimeSymbol {
@@ -42,7 +46,13 @@ impl RuntimeSymbol {
             refuses: false,
             takes: None,
             fails: None,
+            names_caller: false,
         }
+    }
+
+    const fn names_caller(mut self) -> Self {
+        self.names_caller = true;
+        self
     }
 
     const fn parks(mut self) -> Self {
@@ -117,7 +127,7 @@ runtime_symbols! {
     /// Fail the case and cancel it. Always answers that the task is cancelled.
     RT_TEST_REQUIRE(Ptr, Ptr, I64, I32) -> I8 = "rt_test_require";
     /// Keep a closure for the end of the case.
-    RT_TEST_AFTERWARDS_CLOSURE(Ptr, Ptr) = "rt_test_afterwards_closure";
+    RT_TEST_AFTERWARDS_CLOSURE(Ptr, Ptr) = "rt_test_afterwards_closure", names_caller;
 
     // Memory / ARC / Weak / Cycle Collection / Outcomes
     RT_ALLOC_OBJ(Ptr) -> Ptr = "rt_alloc_obj";
@@ -167,7 +177,7 @@ runtime_symbols! {
     /// Begin (1) or end (0) the `==` or `hash` of a key.
     RT_KEY_CALLBACK_SET(I8) = "rt_key_callback_set";
     /// Stop because a cancellation reached code that holds it back.
-    RT_HELD_CANCEL() = "rt_held_cancel";
+    RT_HELD_CANCEL() = "rt_held_cancel", names_caller;
     RT_CANCEL_IS_REQUESTED(Ptr) -> I8 = "rt_cancel_is_requested";
 
     // FFI Bridge
@@ -185,7 +195,7 @@ runtime_symbols! {
     RT_STRING_FROM_UTF8_ARRAY(Ptr, Ptr) -> I8 = "rt_string_from_utf8_array";
     RT_STRING_FROM_UTF8_LOSSY_ARRAY(Ptr) -> Ptr = "rt_string_from_utf8_lossy_array";
     RT_STRING_BYTE_LEN(Ptr) -> I64 = "rt_string_byte_len";
-    RT_STRING_BYTE_AT(Ptr, I64) -> I8 = "rt_string_byte_at";
+    RT_STRING_BYTE_AT(Ptr, I64) -> I8 = "rt_string_byte_at", names_caller;
     RT_STRING_BYTES_PTR(Ptr) -> Ptr = "rt_string_bytes_ptr";
     RT_STRING_CONCAT(Ptr, Ptr) -> Ptr = "rt_string_concat", takes(0);
     RT_STRING_EQ(Ptr, Ptr) -> I8 = "rt_string_eq";
@@ -221,8 +231,8 @@ runtime_symbols! {
     RT_ARRAY_NEW(I64, Ptr) -> Ptr = "rt_array_new";
     RT_ARRAY_LEN(Ptr) -> I64 = "rt_array_len";
     RT_ARRAY_SAME_BYTES(Ptr, Ptr) -> I8 = "rt_array_same_bytes";
-    RT_ARRAY_GET(Ptr, I64, Ptr) = "rt_array_get";
-    RT_ARRAY_SET(Ptr, I64, Ptr) -> Ptr = "rt_array_set", takes(0);
+    RT_ARRAY_GET(Ptr, I64, Ptr) = "rt_array_get", names_caller;
+    RT_ARRAY_SET(Ptr, I64, Ptr) -> Ptr = "rt_array_set", takes(0), names_caller;
     RT_ARRAY_PUSH(Ptr, Ptr, Ptr) -> Ptr = "rt_array_push", takes(0);
     RT_ARRAY_APPEND_ALL(Ptr, Ptr) -> Ptr = "rt_array_append_all", takes(0);
     RT_ARRAY_INSERT(Ptr, Ptr, Ptr, I64) -> Ptr = "rt_array_insert", takes(0);
@@ -266,8 +276,8 @@ runtime_symbols! {
     RT_CONSTANT_KEEP(Ptr, Ptr) = "rt_constant_keep", takes(1);
     RT_ATOMIC_READ(Ptr) -> I64 = "rt_atomic_read";
     RT_ATOMIC_STORE(Ptr, I64) = "rt_atomic_store";
-    RT_ATOMIC_ADD(Ptr, I64) -> I64 = "rt_atomic_add";
-    RT_ATOMIC_FETCH_ADD(Ptr, I64) -> I64 = "rt_atomic_fetch_add";
+    RT_ATOMIC_ADD(Ptr, I64) -> I64 = "rt_atomic_add", names_caller;
+    RT_ATOMIC_FETCH_ADD(Ptr, I64) -> I64 = "rt_atomic_fetch_add", names_caller;
     RT_ACTOR_ENTER(Ptr, Ptr, I64) -> I8 = "rt_actor_enter", parks;
     RT_ACTOR_EXIT(Ptr) = "rt_actor_exit";
     RT_ACTOR_INLINE_ENTER() = "rt_actor_inline_enter";
@@ -275,11 +285,11 @@ runtime_symbols! {
     RT_MUTEX_INIT(Ptr) = "rt_mutex_init";
     RT_MUTEX_DESTROY(Ptr) = "rt_mutex_destroy";
     RT_MUTEX_ADDRESS(Ptr) -> Ptr = "rt_mutex_address";
-    RT_MUTEX_LOCK(Ptr, Ptr, I64) -> I8 = "rt_mutex_lock", parks;
+    RT_MUTEX_LOCK(Ptr, Ptr, I64) -> I8 = "rt_mutex_lock", parks, names_caller;
     RT_MUTEX_UNLOCK(Ptr) = "rt_mutex_unlock";
-    RT_MUTEX_LOCK_MULTI(Ptr, I64, Ptr, I64) -> I8 = "rt_mutex_lock_multi", parks;
+    RT_MUTEX_LOCK_MULTI(Ptr, I64, Ptr, I64) -> I8 = "rt_mutex_lock_multi", parks, names_caller;
     RT_MUTEX_UNLOCK_MULTI(Ptr, I64) = "rt_mutex_unlock_multi";
-    RT_SEMAPHORE_NEW(I64) -> Ptr = "rt_semaphore_new";
+    RT_SEMAPHORE_NEW(I64) -> Ptr = "rt_semaphore_new", names_caller;
     RT_SEMAPHORE_ACQUIRE(Ptr) -> I8 = "rt_semaphore_acquire", parks;
     RT_SEMAPHORE_ACQUIRE_WITHIN(Ptr, I64) -> I8 = "rt_semaphore_acquire_within", parks;
     RT_SEMAPHORE_TRY_ACQUIRE(Ptr) -> I8 = "rt_semaphore_try_acquire";
@@ -292,10 +302,10 @@ runtime_symbols! {
     RT_CHANNEL_RECV = "rt_channel_recv", parks;
     RT_ALLOC_RAW(I64) -> Ptr = "rt_alloc_raw";
     RT_FREE_RAW(Ptr, I64) = "rt_free_raw";
-    RT_SCOPE_SPAWN_CLOSURE_VOID(Ptr, Ptr, Ptr) -> I8 = "rt_scope_spawn_closure_void";
-    RT_PAR_SPAWN_OWNED(Ptr, Ptr, Ptr, Ptr, Ptr, I8) -> Ptr = "rt_par_spawn_owned";
+    RT_SCOPE_SPAWN_CLOSURE_VOID(Ptr, Ptr, Ptr) -> I8 = "rt_scope_spawn_closure_void", names_caller;
+    RT_PAR_SPAWN_OWNED(Ptr, Ptr, Ptr, Ptr, Ptr, I8) -> Ptr = "rt_par_spawn_owned", names_caller;
     RT_PAR_INLINE_OWNED(Ptr, I8, I64, Ptr) -> Ptr = "rt_par_inline_owned";
-    RT_SCOPE_CLAIM_NEXT(Ptr) -> Ptr = "rt_scope_claim_next";
+    RT_SCOPE_CLAIM_NEXT(Ptr) -> Ptr = "rt_scope_claim_next", names_caller;
     RT_PAR_CLAIM(Ptr) -> Ptr = "rt_par_claim";
     RT_CLAIM_FINISH(Ptr, I8) = "rt_claim_finish";
     RT_SCOPE_SIGNAL_OWNED_ERR(Ptr, I64, Ptr) = "rt_scope_signal_owned_err";
