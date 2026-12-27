@@ -8,7 +8,7 @@ use std::{fs, thread};
 
 use finch_diagnostics::ColorMode;
 use finch_sema::hir::is_selected;
-use finch_sema::{ImportGraph, PackageInput};
+use finch_sema::{ImportGraph, PackageInput, SemaOutput};
 use finchc::DriverError;
 use finchc::backend::Product as BackendProduct;
 use finchc::driver::render_warnings;
@@ -65,8 +65,32 @@ pub(super) struct BuiltSuite {
 pub(super) struct About {
     pub(super) tests: Vec<TestCase>,
     pub(super) hash_seed: Option<u64>,
-    /// As they were printed. Each run shows them, also one that compiles nothing.
-    warnings: String,
+    /// Each run shows them, also one that compiles nothing.
+    warnings: Warnings,
+}
+
+/// The warnings of a suite as text. The next run may print to a pipe instead of
+/// a terminal, so both forms are kept.
+#[derive(Serialize, Deserialize)]
+struct Warnings {
+    plain: String,
+    ansi: String,
+}
+
+impl Warnings {
+    fn new(checked: &SemaOutput) -> Self {
+        Self {
+            plain: render_warnings(checked, ColorMode::Plain),
+            ansi: render_warnings(checked, ColorMode::Ansi),
+        }
+    }
+
+    fn text(&self, color: ColorMode) -> &str {
+        match color {
+            ColorMode::Plain => &self.plain,
+            ColorMode::Ansi => &self.ansi,
+        }
+    }
 }
 
 /// What all suites of one command share.
@@ -266,7 +290,7 @@ impl<'a> Suites<'a> {
             })?,
         };
         if !has_warned {
-            say(&built.about.warnings);
+            say(built.about.warnings.text(self.config.color));
         }
         let program = if built.has_program && !built.about.tests.is_empty() {
             Some(self.hold(&program)?)
@@ -284,8 +308,8 @@ impl<'a> Suites<'a> {
     fn compile(&self, plan: &SuitePlan, say: &dyn Fn(&str)) -> Result<Compiled<About>, BuildError> {
         let target = self.ws.target;
         let mut sema = run_sema_checked(&plan.input, target, plan.graph)?;
-        let warnings = render_warnings(&sema, ColorMode::Plain);
-        say(&warnings);
+        let warnings = Warnings::new(&sema);
+        say(warnings.text(self.config.color));
         if plan.is_integration {
             test_support::refuse_tests(&sema)?;
         }

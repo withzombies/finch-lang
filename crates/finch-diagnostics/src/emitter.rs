@@ -18,6 +18,19 @@ pub enum ColorMode {
     Ansi,
 }
 
+impl ColorMode {
+    /// Colour for a terminal, plain text for a pipe or a file and when
+    /// `NO_COLOR` is set.
+    pub fn for_stderr() -> Self {
+        use std::io::IsTerminal as _;
+        if std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+            Self::Ansi
+        } else {
+            Self::Plain
+        }
+    }
+}
+
 /// Configurable diagnostic emitter backed by a [`SourceMap`].
 #[derive(Debug, Clone, Copy)]
 pub struct DiagnosticEmitter<'a> {
@@ -48,6 +61,11 @@ impl<'a> DiagnosticEmitter<'a> {
             self.write_diagnostic(&mut out, diag);
         }
         out
+    }
+
+    /// Prints `bag` to stderr. Each diagnostic ends its own last line.
+    pub fn eprint_bag(&self, bag: &DiagnosticBag) {
+        eprint!("{}", self.render_bag(bag));
     }
 
     fn write_diagnostic(&self, out: &mut String, diag: &Diagnostic) {

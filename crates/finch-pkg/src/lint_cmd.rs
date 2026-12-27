@@ -90,9 +90,7 @@ impl LintCmdError {
         match self {
             Self::Workspace(err) => format!("error: {err}\n"),
             Self::Build(err) => err.render(color),
-            Self::UnknownRule(rule) => {
-                format!("error: unknown lint rule `{rule}` passed to `--allow`\n")
-            }
+            Self::UnknownRule(rule) => finchc::driver::unknown_lint_rule(rule),
             Self::PathNotFound { path } => {
                 format!("error: path `{}` does not exist\n", path.display())
             }

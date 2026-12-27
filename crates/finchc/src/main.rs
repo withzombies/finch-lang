@@ -1,22 +1,14 @@
-use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use finch_diagnostics::DiagnosticEmitter;
 use finchc::cli::{Command, parse_args, render_help};
-use finchc::driver::{
-    DriverError, build, check, dump_ast, dump_clif, dump_hir, dump_mir, lint, run_interactive,
-    test_interactive,
-};
+use finchc::driver::{DriverError, build, check, dump, lint, run_interactive, test_interactive};
 use finchc::scaffold::{create_new_package, init_existing_package};
 use finchc::{ColorMode, version_string};
 
 fn main() -> ExitCode {
-    let color = if std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
-        ColorMode::Ansi
-    } else {
-        ColorMode::Plain
-    };
+    let color = ColorMode::for_stderr();
 
     let cmd = match parse_args(std::env::args().skip(1)) {
         Ok(cmd) => cmd,
@@ -61,14 +53,7 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
         Command::Lint(args) => {
             let outcome = lint(&args)?;
             eprint!("{}", outcome.edits);
-            if !outcome.diagnostics.is_empty() {
-                let rendered = DiagnosticEmitter::new(&outcome.source_map, color)
-                    .render_bag(&outcome.diagnostics);
-                eprint!("{rendered}");
-                if !rendered.ends_with('\n') {
-                    eprintln!();
-                }
-            }
+            DiagnosticEmitter::new(&outcome.source_map, color).eprint_bag(&outcome.diagnostics);
             eprintln!(
                 "{}",
                 finch_lint::format_summary("finchc lint", outcome.warning_count)
@@ -80,7 +65,7 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
             }
         }
         Command::Build(args) => {
-            let outcome = build(&args, false)?;
+            let outcome = build(&args, false, color)?;
             eprintln!(
                 "built `{}` ({})",
                 outcome.linked.output_path.display(),
@@ -90,11 +75,11 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
         }
         Command::Interpret(args) => Ok(finchc::interpret::execute(&args, color)? as u8),
         Command::Run(args) => {
-            let code = run_interactive(&args)?;
+            let code = run_interactive(&args, color)?;
             Ok(u8::try_from(code).unwrap_or(1))
         }
         Command::Test(args) => {
-            let code = test_interactive(&args)?;
+            let code = test_interactive(&args, color)?;
             Ok(u8::try_from(code).unwrap_or(1))
         }
         Command::Doctest(args) => Ok(args.execute(color)?),
@@ -117,24 +102,8 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
             );
             Ok(0)
         }
-        Command::DumpAst(args) => {
-            let out = dump_ast(&args)?;
-            print!("{out}");
-            Ok(0)
-        }
-        Command::DumpHir(args) => {
-            let out = dump_hir(&args)?;
-            print!("{out}");
-            Ok(0)
-        }
-        Command::DumpMir(args) => {
-            let out = dump_mir(&args)?;
-            print!("{out}");
-            Ok(0)
-        }
-        Command::DumpClif(args) => {
-            let out = dump_clif(&args)?;
-            print!("{out}");
+        Command::Dump { stage, args } => {
+            print!("{}", dump(stage, &args)?);
             Ok(0)
         }
     }

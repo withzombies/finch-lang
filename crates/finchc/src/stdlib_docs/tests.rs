@@ -1,9 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
-use crate::doctest::{
-    DoctestMode, DoctestOptions, check_mdbook_preprocessor_json, extract_fences, run_doctests,
-};
+use crate::doctest::{DoctestMode, DoctestOptions, check_mdbook, extract_fences, run_doctests};
 use finch_diagnostics::ColorMode;
 use finch_sema::module_loader::STDLIB_MODULES;
 use std::fs;
@@ -266,8 +264,12 @@ fn mdbook_checks_expanded_examples_and_preserves_diagnostic_order() {
         "sub_items": [{"Chapter": {"path": "nested.md",
             "content": "```finch\nunknownTwo()\n```", "sub_items": []}}]
     }}]}]);
-    let (report, json) =
-        check_mdbook_preprocessor_json(&input.to_string(), None, false, ColorMode::Plain).unwrap();
+    let (report, json) = check_mdbook(
+        &input.to_string(),
+        &DoctestOptions::default(),
+        ColorMode::Plain,
+    )
+    .unwrap();
     let book: serde_json::Value = serde_json::from_str(&json).unwrap();
     let markdown = book["items"][0]["Chapter"]["content"].as_str().unwrap();
     assert!(markdown.contains("id=\"api-collections-chunked\""));

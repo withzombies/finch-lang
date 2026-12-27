@@ -1,6 +1,7 @@
 //! Read-only project discovery for editors. Reuse the package resolver and
 //! build layout. Never ask Cargo to build a shim or execute project code.
 use crate::{BuildConfig, PackageInfo, Workspace};
+use finch_diagnostics::ColorMode;
 use finchc::args::{ArgError, Args, Parsed};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -24,7 +25,10 @@ pub(super) fn parse(args: &[String]) -> Parsed<MetadataArgs> {
             }
             _ if let Some(format) = args.value(&["--format"])? => {
                 if format != "json" {
-                    return Err(ArgError::UnknownFormat(format));
+                    return Err(ArgError::InvalidValue {
+                        flag: "--format",
+                        expected: "`json`",
+                    });
                 }
             }
             _ => return Err(args.unexpected()),
@@ -113,6 +117,7 @@ pub fn write(ws: &Workspace, release: bool, mut output: impl Write) -> io::Resul
         release,
         verbose: false,
         runtime_lib: None,
+        color: ColorMode::Plain,
     };
     let metadata = Metadata {
         version: 1,

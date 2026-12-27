@@ -14,56 +14,70 @@ use std::path::PathBuf;
 /// Top-level parsed `finchc` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// `finchc build [<path>] [-o <out>] [--release] [--keep-obj] [--runtime-lib <path>] [--target <name>]`
+    /// Compile and link an executable.
     Build(BuildArgs),
-    /// `finchc run [<path>] [--release] [--runtime-lib <path>] [--target <name>] [-- <app-args...>]`
+    /// Build an executable and run it.
     Run(RunArgs),
     /// Execute the checked MIR in the interpreter.
     Interpret(crate::interpret::InterpretArgs),
-    /// `finchc check [<path>] [--target <name>]`
+    /// Check without emitting or linking.
     Check(CheckArgs),
-    /// `finchc lint [--deny-warnings | -D warnings] [--allow <code_or_name>] [<path>]`
+    /// Check and run the lint rules.
     Lint(LintArgs),
-    /// `finchc test [<path>] [--release] [--runtime-lib <path>] [--target <name>]`
+    /// Build and run the `@Test` functions.
     Test(TestArgs),
-    /// `finchc doctest [<path>] [--run] [--extended] [--deny-warnings] [--release] [--runtime-lib <path>] [--target <name>] [--filter <substr>]`
+    /// Check the Finch examples in Markdown.
     Doctest(DoctestArgs),
-    /// `finchc new <dir> [--name <pkg>]`
+    /// Create a package in a new directory.
     New(NewArgs),
-    /// `finchc init [<dir>] [--name <pkg>]`
+    /// Create a package in an existing directory.
     Init(InitArgs),
-    /// `finchc dump-ast <path> [--target <name>]`
-    DumpAst(DumpArgs),
-    /// `finchc dump-hir <path> [--target <name>]`
-    DumpHir(DumpArgs),
-    /// `finchc dump-mir <path> [--release] [--target <name>]`
-    DumpMir(DumpMirArgs),
-    /// `finchc dump-clif <path> [--release] [--target <name>]`
-    DumpClif(DumpMirArgs),
-    /// `finchc --version [--verbose]` / `-V`
+    /// Print one stage of the compiler for inspection.
+    Dump { stage: DumpStage, args: DumpArgs },
+    /// Print the version, and with `verbose` the runtime sources.
     Version { verbose: bool },
-    /// `finchc --help` / `-h` (optionally for a specific subcommand)
+    /// Print the help of `finchc` or of one subcommand.
     Help(Option<String>),
+}
+
+/// What `build`, `run` and `test` all need to compile a program.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CompileOptions {
+    pub path: Option<PathBuf>,
+    pub target: Option<String>,
+    pub release: bool,
+    pub runtime_lib: Option<PathBuf>,
+}
+
+impl CompileOptions {
+    /// Take the current argument if it is `--release`, `--runtime-lib` or
+    /// `--target`. The path stays with the command, which may refuse it.
+    pub fn accept(&mut self, args: &mut Args) -> Result<bool, ArgError> {
+        if args.current() == "--release" {
+            self.release = true;
+        } else if let Some(v) = args.value(&["--runtime-lib"])? {
+            self.runtime_lib = Some(v.into());
+        } else if let Some(v) = args.value(&["--target"])? {
+            self.target = Some(v);
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
 }
 
 /// Arguments for `finchc build`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BuildArgs {
-    pub path: Option<PathBuf>,
+    pub compile: CompileOptions,
     pub output: Option<PathBuf>,
-    pub release: bool,
     pub keep_obj: bool,
-    pub runtime_lib: Option<PathBuf>,
-    pub target: Option<String>,
 }
 
 /// Arguments for `finchc run`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
-    pub path: Option<PathBuf>,
-    pub release: bool,
-    pub runtime_lib: Option<PathBuf>,
-    pub target: Option<String>,
+    pub compile: CompileOptions,
     pub app_args: Vec<String>,
 }
 
@@ -93,10 +107,7 @@ pub struct TestArgs {
     pub run: RunOptions,
     /// Parts of the names of the tests to run, or none for all of them.
     pub filters: Vec<String>,
-    pub path: Option<PathBuf>,
-    pub release: bool,
-    pub runtime_lib: Option<PathBuf>,
-    pub target: Option<String>,
+    pub compile: CompileOptions,
 }
 
 /// Arguments for `finchc new`.
@@ -113,16 +124,25 @@ pub struct InitArgs {
     pub name: Option<String>,
 }
 
-/// Arguments for `finchc dump-ast` and `finchc dump-hir`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DumpArgs {
-    pub path: PathBuf,
-    pub target: Option<String>,
+/// The stage that a `finchc dump-*` command prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DumpStage {
+    Ast,
+    Hir,
+    Mir,
+    Clif,
 }
 
-/// Arguments for `finchc dump-mir` and `finchc dump-clif`.
+impl DumpStage {
+    /// The AST and the HIR are the same in both profiles.
+    const fn takes_release(self) -> bool {
+        matches!(self, Self::Mir | Self::Clif)
+    }
+}
+
+/// Arguments for the `finchc dump-*` commands. `release` is for MIR and CLIF.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DumpMirArgs {
+pub struct DumpArgs {
     pub path: PathBuf,
     pub release: bool,
     pub target: Option<String>,
@@ -186,28 +206,34 @@ where
         "--help" | "-h" | "help" => Ok(Command::Help(rest.first().cloned())),
         "build" => finish(first, parse_build(rest), Command::Build),
         "run" => finish(first, parse_run(rest), Command::Run),
-        "interpret" => Ok(crate::interpret::parse(rest)
-            .map_err(CliError::new)?
-            .map_or_else(
-                || Command::Help(Some("interpret".into())),
-                Command::Interpret,
-            )),
+        "interpret" => finish(first, crate::interpret::parse(rest), Command::Interpret),
         "check" => finish(first, parse_check(rest), Command::Check),
         "lint" => finish(first, parse_lint(rest), Command::Lint),
         "test" => finish(first, parse_test(rest), Command::Test),
         "doctest" => finish(first, DoctestArgs::parse(rest), Command::Doctest),
         "new" => finish(first, parse_new(rest), Command::New),
         "init" => finish(first, parse_init(rest), Command::Init),
-        "dump-ast" => finish(first, parse_dump(rest), Command::DumpAst),
-        "dump-hir" => finish(first, parse_dump(rest), Command::DumpHir),
-        "dump-mir" => finish(first, parse_dump_mir(rest), Command::DumpMir),
-        "dump-clif" => finish(first, parse_dump_mir(rest), Command::DumpClif),
+        "dump-ast" => finish_dump(first, DumpStage::Ast, rest),
+        "dump-hir" => finish_dump(first, DumpStage::Hir, rest),
+        "dump-mir" => finish_dump(first, DumpStage::Mir, rest),
+        "dump-clif" => finish_dump(first, DumpStage::Clif, rest),
         other => Err(CliError::new(format!("unknown subcommand `{other}`"))
             .with_hint("run `finchc --help` to see available subcommands")),
     }
 }
 
-fn finish<T>(cmd: &str, parsed: Parsed<T>, wrap: fn(T) -> Command) -> Result<Command, CliError> {
+fn finish_dump(cmd: &str, stage: DumpStage, rest: &[String]) -> Result<Command, CliError> {
+    finish(cmd, parse_dump(stage, rest), |args| Command::Dump {
+        stage,
+        args,
+    })
+}
+
+fn finish<T>(
+    cmd: &str,
+    parsed: Parsed<T>,
+    wrap: impl FnOnce(T) -> Command,
+) -> Result<Command, CliError> {
     match parsed {
         Ok(Some(args)) => Ok(wrap(args)),
         Ok(None) => Ok(Command::Help(Some(cmd.to_owned()))),
@@ -249,10 +275,13 @@ fn explain(cmd: &str, err: ArgError) -> CliError {
             ));
             match cmd {
                 "run" => err.with_hint("pass application arguments after `--`"),
+                "interpret" => err.with_hint("pass program arguments after `--`"),
                 _ => err,
             }
         }
-        ArgError::UnknownFormat(format) => CliError::new(format!("unknown format `{format}`")),
+        ArgError::InvalidValue { flag, expected } => {
+            CliError::new(format!("option `{flag}` expects {expected}"))
+        }
         ArgError::Conflict(detail) => CliError::new(detail),
     }
 }
@@ -263,12 +292,10 @@ fn parse_build(args: &[String]) -> Parsed<BuildArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
-            "--release" => out.release = true,
             "--keep-obj" => out.keep_obj = true,
+            _ if out.compile.accept(&mut args)? => {}
             _ if let Some(v) = args.value(&["-o", "--output"])? => out.output = Some(v.into()),
-            _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
-            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
-            _ => args.positional(&mut out.path)?,
+            _ => args.positional(&mut out.compile.path)?,
         }
     }
     Ok(Some(out))
@@ -281,10 +308,8 @@ fn parse_run(args: &[String]) -> Parsed<RunArgs> {
         match arg {
             "-h" | "--help" => return Ok(None),
             "--" => out.app_args = args.remaining(),
-            "--release" => out.release = true,
-            _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
-            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
-            _ => args.positional(&mut out.path)?,
+            _ if out.compile.accept(&mut args)? => {}
+            _ => args.positional(&mut out.compile.path)?,
         }
     }
     Ok(Some(out))
@@ -328,12 +353,10 @@ fn parse_test(args: &[String]) -> Parsed<TestArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
-            "--release" => out.release = true,
             _ if args.test_run(&mut out.run)? => {}
+            _ if out.compile.accept(&mut args)? => {}
             _ if let Some(v) = args.value(&["--filter"])? => out.filters.push(v),
-            _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
-            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
-            _ => args.positional(&mut out.path)?,
+            _ => args.positional(&mut out.compile.path)?,
         }
     }
     Ok(Some(out))
@@ -360,22 +383,7 @@ fn parse_new(args: &[String]) -> Parsed<NewArgs> {
     Ok(Some(NewArgs { dir, name }))
 }
 
-fn parse_dump(args: &[String]) -> Parsed<DumpArgs> {
-    let mut path = None;
-    let mut target = None;
-    let mut args = Args::new(args);
-    while let Some(arg) = args.advance() {
-        match arg {
-            "-h" | "--help" => return Ok(None),
-            _ if let Some(v) = args.value(&["--target"])? => target = Some(v),
-            _ => args.positional(&mut path)?,
-        }
-    }
-    let path = path.ok_or(ArgError::MissingArgument("path"))?;
-    Ok(Some(DumpArgs { path, target }))
-}
-
-fn parse_dump_mir(args: &[String]) -> Parsed<DumpMirArgs> {
+fn parse_dump(stage: DumpStage, args: &[String]) -> Parsed<DumpArgs> {
     let mut path = None;
     let mut release = false;
     let mut target = None;
@@ -383,13 +391,13 @@ fn parse_dump_mir(args: &[String]) -> Parsed<DumpMirArgs> {
     while let Some(arg) = args.advance() {
         match arg {
             "-h" | "--help" => return Ok(None),
-            "--release" => release = true,
+            "--release" if stage.takes_release() => release = true,
             _ if let Some(v) = args.value(&["--target"])? => target = Some(v),
             _ => args.positional(&mut path)?,
         }
     }
     let path = path.ok_or(ArgError::MissingArgument("path"))?;
-    Ok(Some(DumpMirArgs {
+    Ok(Some(DumpArgs {
         path,
         release,
         target,
@@ -567,12 +575,14 @@ mod tests {
         assert_eq!(
             cmd,
             Command::Build(BuildArgs {
-                path: Some(PathBuf::from("answer.finch")),
+                compile: CompileOptions {
+                    path: Some(PathBuf::from("answer.finch")),
+                    target: Some("aarch64-apple-darwin".to_string()),
+                    release: true,
+                    runtime_lib: Some(PathBuf::from("/opt/libfinch_rt.a")),
+                },
                 output: Some(PathBuf::from("/tmp/answer")),
-                release: true,
                 keep_obj: true,
-                runtime_lib: Some(PathBuf::from("/opt/libfinch_rt.a")),
-                target: Some("aarch64-apple-darwin".to_string()),
             })
         );
     }
@@ -593,10 +603,12 @@ mod tests {
         assert_eq!(
             cmd,
             Command::Run(RunArgs {
-                path: Some(PathBuf::from("app/")),
-                release: true,
-                runtime_lib: None,
-                target: None,
+                compile: CompileOptions {
+                    path: Some(PathBuf::from("app/")),
+                    target: None,
+                    release: true,
+                    runtime_lib: None,
+                },
                 app_args: vec![
                     "--finch-par-map-default=4".to_string(),
                     "--port".to_string(),
@@ -604,6 +616,17 @@ mod tests {
                 ],
             })
         );
+    }
+
+    fn dump(stage: DumpStage, release: bool) -> Command {
+        Command::Dump {
+            stage,
+            args: DumpArgs {
+                path: PathBuf::from("hello.finch"),
+                release,
+                target: None,
+            },
+        }
     }
 
     #[test]
@@ -624,15 +647,17 @@ mod tests {
             ])
             .unwrap(),
             Command::Test(TestArgs {
-                path: None,
                 filters: Vec::new(),
                 run: RunOptions {
                     deny_skips: true,
                     ..RunOptions::default()
                 },
-                release: true,
-                runtime_lib: Some(PathBuf::from("/tmp/rt.a")),
-                target: None,
+                compile: CompileOptions {
+                    path: None,
+                    target: None,
+                    release: true,
+                    runtime_lib: Some(PathBuf::from("/tmp/rt.a")),
+                },
             })
         );
         assert_eq!(
@@ -651,34 +676,28 @@ mod tests {
         );
         assert_eq!(
             parse_args(["dump-ast", "hello.finch"]).unwrap(),
-            Command::DumpAst(DumpArgs {
-                path: PathBuf::from("hello.finch"),
-                target: None,
-            })
+            dump(DumpStage::Ast, false)
         );
         assert_eq!(
             parse_args(["dump-hir", "hello.finch"]).unwrap(),
-            Command::DumpHir(DumpArgs {
-                path: PathBuf::from("hello.finch"),
-                target: None,
-            })
+            dump(DumpStage::Hir, false)
         );
         assert_eq!(
             parse_args(["dump-mir", "hello.finch", "--release"]).unwrap(),
-            Command::DumpMir(DumpMirArgs {
-                path: PathBuf::from("hello.finch"),
-                release: true,
-                target: None,
-            })
+            dump(DumpStage::Mir, true)
         );
         assert_eq!(
             parse_args(["dump-clif", "hello.finch"]).unwrap(),
-            Command::DumpClif(DumpMirArgs {
-                path: PathBuf::from("hello.finch"),
-                release: false,
-                target: None,
-            })
+            dump(DumpStage::Clif, false)
         );
+        // The AST and the HIR have no release form.
+        for stage in ["dump-ast", "dump-hir"] {
+            let err = parse_args([stage, "hello.finch", "--release"]).unwrap_err();
+            assert_eq!(
+                err.message,
+                format!("unknown option `--release` for `finchc {stage}`")
+            );
+        }
         assert_eq!(
             parse_args(["--version"]).unwrap(),
             Command::Version { verbose: false }
@@ -704,6 +723,18 @@ mod tests {
                 ..DoctestArgs::default()
             })
         );
+        // `finchc lint` and `finchc doctest` spell the option the same ways.
+        for spelling in [
+            &["--deny-warnings"][..],
+            &["-D", "warnings"],
+            &["-Dwarnings"],
+        ] {
+            let parsed = parse_args(["doctest"].iter().chain(spelling).copied()).unwrap();
+            assert!(
+                matches!(&parsed, Command::Doctest(args) if args.options.deny_warnings),
+                "{spelling:?}"
+            );
+        }
         assert_eq!(
             parse_args(["doctest", "--mdbook-preprocessor", "supports", "html"]).unwrap(),
             Command::Doctest(DoctestArgs {
@@ -723,5 +754,48 @@ mod tests {
         assert!(parse_args(["new"]).is_err());
         assert!(parse_args(["dump-ast"]).is_err());
         assert!(parse_args(["build", "a.finch", "b.finch"]).is_err());
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_names_the_option_and_what_it_expects() {
+        let message = |args: &[&str]| parse_args(args.iter().copied()).unwrap_err().to_string();
+        assert_eq!(
+            message(&["test", "--jobs", "many"]),
+            "option `--jobs` expects a positive integer"
+        );
+        assert_eq!(
+            message(&["interpret", "--steps=0"]),
+            "option `--steps` expects a positive integer"
+        );
+        assert_eq!(
+            message(&["interpret", "--test", "--filter="]),
+            "option `--filter` expects a test name or substring"
+        );
+        assert_eq!(
+            message(&["test", "--repeat=0"]),
+            "option `--repeat` expects a positive integer"
+        );
+    }
+
+    #[test]
+    fn interpret_reports_its_arguments_as_the_other_commands_do() {
+        let message = |args: &[&str]| parse_args(args.iter().copied()).unwrap_err().to_string();
+        assert_eq!(
+            message(&["interpret", "--fast"]),
+            "unknown option `--fast` for `finchc interpret`"
+        );
+        assert_eq!(
+            message(&["interpret", "a.finch", "b.finch"]),
+            "unexpected extra input path `b.finch` for `finchc interpret`\n\
+             pass program arguments after `--`"
+        );
+        assert_eq!(
+            message(&["interpret", "--filter", "x"]),
+            "--filter requires --test"
+        );
+        assert_eq!(
+            parse_args(["interpret", "--help"]).unwrap(),
+            Command::Help(Some("interpret".to_string()))
+        );
     }
 }

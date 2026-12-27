@@ -177,8 +177,6 @@ pub struct LspArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliError {
     UnknownCommand(String),
-    InvalidMetadataFormat(String),
-    Interpret(String),
     UnknownFlag {
         subcommand: &'static str,
         flag: String,
@@ -186,6 +184,11 @@ pub enum CliError {
     MissingValue {
         subcommand: &'static str,
         flag: String,
+    },
+    InvalidValue {
+        subcommand: &'static str,
+        flag: &'static str,
+        expected: &'static str,
     },
     MissingPositional {
         subcommand: &'static str,
@@ -204,11 +207,6 @@ pub enum CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Interpret(msg) => f.write_str(msg),
-            Self::InvalidMetadataFormat(format) => write!(
-                f,
-                "unsupported metadata format `{format}`. Use `--format json`"
-            ),
             Self::UnknownCommand(cmd) => {
                 write!(f, "unknown subcommand `{cmd}` (run `finch help` for usage)")
             }
@@ -221,6 +219,16 @@ impl fmt::Display for CliError {
                     "option `{flag}` for `finch {subcommand}` requires a value"
                 )
             }
+            Self::InvalidValue {
+                subcommand,
+                flag,
+                expected,
+            } => {
+                write!(
+                    f,
+                    "option `{flag}` for `finch {subcommand}` expects {expected}"
+                )
+            }
             Self::MissingPositional { subcommand, arg } => {
                 write!(
                     f,
@@ -231,7 +239,11 @@ impl fmt::Display for CliError {
                 write!(
                     f,
                     "unexpected positional argument `{value}` for `finch {subcommand}`"
-                )
+                )?;
+                if *subcommand == "interpret" {
+                    f.write_str(", pass program arguments after `--`")?;
+                }
+                Ok(())
             }
             Self::ConflictingFlags { subcommand, detail } => {
                 write!(f, "conflicting options for `finch {subcommand}`: {detail}")
@@ -265,12 +277,11 @@ where
         "check" => finish("check", parse_check(rest), Command::Check),
         "build" => finish("build", parse_build(rest), Command::Build),
         "run" => finish("run", parse_run(rest), Command::Run),
-        "interpret" => Ok(finchc::interpret::parse(rest)
-            .map_err(CliError::Interpret)?
-            .map_or_else(
-                || Command::Help(Some("interpret".into())),
-                Command::Interpret,
-            )),
+        "interpret" => finish(
+            "interpret",
+            finchc::interpret::parse(rest),
+            Command::Interpret,
+        ),
         "test" => finish("test", parse_test(rest), Command::Test),
         "doctest" => finish("doctest", DoctestArgs::parse(rest), Command::Doctest),
         "fmt" => finish("fmt", parse_fmt(rest), Command::Fmt),
@@ -357,7 +368,11 @@ fn finish<T>(
             ArgError::MissingValue(flag) => CliError::MissingValue { subcommand, flag },
             ArgError::MissingArgument(arg) => CliError::MissingPositional { subcommand, arg },
             ArgError::UnknownFlag(flag) => CliError::UnknownFlag { subcommand, flag },
-            ArgError::UnknownFormat(format) => CliError::InvalidMetadataFormat(format),
+            ArgError::InvalidValue { flag, expected } => CliError::InvalidValue {
+                subcommand,
+                flag,
+                expected,
+            },
             ArgError::ExtraPath(value) => CliError::UnexpectedPositional { subcommand, value },
             ArgError::Conflict(detail) => CliError::ConflictingFlags { subcommand, detail },
         }),
@@ -723,5 +738,44 @@ mod tests {
             })
         );
         assert!(parse_args(["doctest", "--mdbook-preprocessor", "supports"]).is_err());
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_names_the_option_and_what_it_expects() {
+        let message = |args: &[&str]| parse_args(args.iter().copied()).unwrap_err().to_string();
+        assert_eq!(
+            message(&["test", "--jobs", "many"]),
+            "option `--jobs` for `finch test` expects a positive integer"
+        );
+        assert_eq!(
+            message(&["interpret", "--steps", "none"]),
+            "option `--steps` for `finch interpret` expects a positive integer"
+        );
+        assert_eq!(
+            message(&["metadata", "--format", "yaml"]),
+            "option `--format` for `finch metadata` expects `json`"
+        );
+        assert_eq!(
+            message(&["test", "--repeat", "0"]),
+            "option `--repeat` for `finch test` expects a positive integer"
+        );
+    }
+
+    #[test]
+    fn interpret_reports_its_arguments_as_the_other_commands_do() {
+        let message = |args: &[&str]| parse_args(args.iter().copied()).unwrap_err().to_string();
+        assert_eq!(
+            message(&["interpret", "--fast"]),
+            "unknown option `--fast` for `finch interpret`"
+        );
+        assert_eq!(
+            message(&["interpret", "a.finch", "b.finch"]),
+            "unexpected positional argument `b.finch` for `finch interpret`, \
+             pass program arguments after `--`"
+        );
+        assert_eq!(
+            parse_args(["interpret", "-h"]).unwrap(),
+            Command::Help(Some("interpret".to_string()))
+        );
     }
 }

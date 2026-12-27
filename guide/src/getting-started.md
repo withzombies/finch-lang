@@ -229,6 +229,10 @@ finch run -- --verbose
 | `finch tree` | Displays the package's Finch and Rust dependency graph |
 | `finch clean` | Removes `target/` and cached build artifacts |
 
+Errors and warnings go to standard error. On a terminal they are coloured,
+in `finch check` and in a build alike. They are plain text when standard
+error is a pipe or a file, and when `NO_COLOR` is set.
+
 Try building a standalone release executable and running it directly:
 
 ```sh

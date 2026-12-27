@@ -287,6 +287,7 @@ mod tests {
             release: false,
             verbose: false,
             runtime_lib: None,
+            color: finch_diagnostics::ColorMode::Plain,
         };
         compute(
             pkg,

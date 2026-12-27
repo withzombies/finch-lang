@@ -6,7 +6,7 @@ use std::path::Path;
 use finch_abi::SupportedTarget;
 
 use super::fence::{is_closing_fence, parse_opening_fence};
-use super::{DoctestBlock, DoctestMode};
+use super::{DoctestBlock, DoctestLocation, DoctestMode};
 use crate::driver::DriverError;
 use crate::stdlib_docs::{Origins, Reference};
 
@@ -96,10 +96,12 @@ pub(crate) fn extract_fences(path: &Path, markdown: &str, origins: &Origins) -> 
                         .cloned()
                         .unwrap_or_else(|| (path.to_owned(), fence.start_line));
                     blocks.push(DoctestBlock {
-                        file,
-                        start_line,
-                        index: finch_index,
-                        mode,
+                        location: DoctestLocation {
+                            file,
+                            start_line,
+                            index: finch_index,
+                            mode,
+                        },
                         raw_source: fence.body,
                     });
                 }

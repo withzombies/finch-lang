@@ -65,6 +65,8 @@ pub struct BuildConfig {
     pub release: bool,
     pub verbose: bool,
     pub runtime_lib: Option<PathBuf>,
+    /// How warnings of a checked package are printed to stderr.
+    pub color: ColorMode,
 }
 
 impl BuildConfig {
@@ -225,7 +227,12 @@ pub fn check_workspace_packages(
                     &mut rust_cache,
                     ImportGraph::Production,
                 )?;
-                let sema = run_sema_reporting(&pkg_input, ws.target, ImportGraph::Production)?;
+                let sema = run_sema_reporting(
+                    &pkg_input,
+                    ws.target,
+                    ImportGraph::Production,
+                    config.color,
+                )?;
                 write_check_metadata(ws, dep_pkg, &sema, config)?;
                 report.checked_packages.push(dep_pkg.name.clone());
             }
@@ -247,7 +254,8 @@ pub fn check_workspace_packages(
                 &mut rust_cache,
                 ImportGraph::Production,
             )?;
-            let _ = run_sema_reporting(&pkg_input, ws.target, ImportGraph::Production)?;
+            let _ =
+                run_sema_reporting(&pkg_input, ws.target, ImportGraph::Production, config.color)?;
             if !report.checked_packages.contains(&pkg.name) {
                 report.checked_packages.push(pkg.name.clone());
             }
@@ -459,7 +467,12 @@ impl<'a> BuildSession<'a> {
             // 4. Compile shared Finch library crate -> `.meta` + `EntryMode::Library` `.o` -> `lib<pkg>.a`.
             self.status(format!("   Compiling {described}"));
 
-            let sema = run_sema_reporting(&pkg_input, self.ws.target, ImportGraph::Production)?;
+            let sema = run_sema_reporting(
+                &pkg_input,
+                self.ws.target,
+                ImportGraph::Production,
+                self.config.color,
+            )?;
 
             let meta_file =
                 build_package_meta_file(pkg, &sema.package, self.ws.target, &fingerprint);
@@ -544,7 +557,12 @@ impl<'a> BuildSession<'a> {
             Progress::Packing(lines) => lines.into_iter().for_each(say),
         };
         let built = self.programs.build(&plan, &progress, || {
-            let sema = run_sema_reporting(plan.input, self.ws.target, ImportGraph::Production)?;
+            let sema = run_sema_reporting(
+                plan.input,
+                self.ws.target,
+                ImportGraph::Production,
+                self.config.color,
+            )?;
             let program =
                 BackendProduct::Binary.lower(sema, self.ws.target, self.config.release)?;
             Ok(Compiled {
@@ -567,9 +585,10 @@ pub(crate) fn run_sema_reporting(
     pkg_input: &PackageInput,
     target: SupportedTarget,
     graph: ImportGraph,
+    color: ColorMode,
 ) -> Result<SemaOutput, BuildError> {
     let checked = run_sema_checked(pkg_input, target, graph)?;
-    finchc::driver::report_warnings(&checked, ColorMode::Plain);
+    finchc::driver::report_warnings(&checked, color);
     Ok(checked)
 }
 

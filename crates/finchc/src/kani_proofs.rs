@@ -318,11 +318,14 @@ pub fn smoke_finchc_cli_doctest_flags_parse_all_combinations() {
     let res = parse_args(args);
     match res {
         Ok(Command::Doctest(d)) => {
-            check(d.path == Some(PathBuf::from("guide/src")), "path matches");
-            check(d.run == run, "run matches");
-            check(d.release == release, "release matches");
             check(
-                d.filter
+                d.options.path == Some(PathBuf::from("guide/src")),
+                "path matches",
+            );
+            check(d.options.run == run, "run matches");
+            check(d.options.release == release, "release matches");
+            check(
+                d.options.filter
                     == if with_filter {
                         Some("basics".to_string())
                     } else {
@@ -359,7 +362,10 @@ pub fn smoke_finchc_cli_run_forwards_double_dash_args() {
     let res = parse_args(["run", "app.finch", "--", "--unknown-flag", "123"]);
     match res {
         Ok(Command::Run(r)) => {
-            check(r.path == Some(PathBuf::from("app.finch")), "path matches");
+            check(
+                r.compile.path == Some(PathBuf::from("app.finch")),
+                "path matches",
+            );
             check(
                 r.app_args == vec!["--unknown-flag".to_string(), "123".to_string()],
                 "forwarded app_args exact",

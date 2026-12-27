@@ -20,7 +20,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use finchc::cli::{BuildArgs, CheckArgs, DumpArgs, DumpMirArgs};
+use finchc::cli::{BuildArgs, CheckArgs, CompileOptions, DumpArgs};
 use finchc::driver::{DriverError, build, check, dump_ast, dump_clif, dump_hir, dump_mir};
 use finchc::runtime_locator::RuntimeLocateError;
 use tempfile::TempDir;
@@ -471,14 +471,17 @@ fn missing_explicit_runtime_lib_returns_clean_diagnostic_without_panicking() {
     // Library API verification
     let err = build(
         &BuildArgs {
-            path: Some(file.clone()),
+            compile: CompileOptions {
+                path: Some(file.clone()),
+                target: Some("aarch64-apple-darwin".to_string()),
+                release: false,
+                runtime_lib: Some(missing_rt.clone()),
+            },
             output: Some(out_bin.clone()),
-            release: false,
             keep_obj: false,
-            runtime_lib: Some(missing_rt.clone()),
-            target: Some("aarch64-apple-darwin".to_string()),
         },
         false,
+        finchc::ColorMode::Plain,
     )
     .expect_err("missing --runtime-lib must fail cleanly");
     assert!(
@@ -622,6 +625,7 @@ func main() {
     // `dump-ast` via library & CLI
     let ast_text = dump_ast(&DumpArgs {
         path: file.clone(),
+        release: false,
         target: None,
     })
     .expect("dump-ast should succeed");
@@ -635,6 +639,7 @@ func main() {
     // `dump-hir` via library & CLI
     let hir_text = dump_hir(&DumpArgs {
         path: file.clone(),
+        release: false,
         target: None,
     })
     .expect("dump-hir should succeed");
@@ -770,7 +775,7 @@ fn dump_mir_and_dump_clif_wire_through_sema_and_mir_lowering_cleanly() {
     fs::write(&file, "func main() {\n    print(42)\n}\n").unwrap();
 
     // A native-only x64 compiler has no Apple arm64 backend.
-    let args = DumpMirArgs {
+    let args = DumpArgs {
         path: file,
         release: false,
         target: None,
@@ -783,7 +788,7 @@ fn dump_mir_and_dump_clif_wire_through_sema_and_mir_lowering_cleanly() {
         all(target_os = "linux", target_arch = "x86_64")
     ))]
     {
-        let linux = DumpMirArgs {
+        let linux = DumpArgs {
             target: Some("x86_64-unknown-linux-gnu".to_string()),
             ..args
         };
@@ -998,5 +1003,43 @@ func rows(_ text: String) -> Outcome {
         let output = run_finchc(&args, Some(tmp.path()));
         assert_eq!(output.status.code(), Some(code));
         assert!(String::from_utf8_lossy(&output.stdout).contains(count));
+    }
+}
+
+/// A warning of a build takes the colour of stderr, as an error does. A pipe
+/// is no terminal, so the text has no escape codes, with or without `NO_COLOR`.
+#[test]
+fn a_piped_build_prints_its_warnings_as_plain_text() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("notes.finch"),
+        "import process\nfunc main() {\n    let name = \"May notes\"\n    let _ = process.run(f\"echo {name}\")\n}\n",
+    )
+    .unwrap();
+    // The warning comes before the search for the runtime, so nothing links.
+    let build = |no_color: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
+        command
+            .args(["build", "notes.finch", "--runtime-lib", "missing.a"])
+            .current_dir(tmp.path())
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR");
+        if no_color {
+            command.env("NO_COLOR", "1");
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    for no_color in [false, true] {
+        let text = build(no_color);
+        assert!(
+            text.starts_with(
+                "warning[W0001]: interpolation can change the command's arguments\n \
+                 --> notes.finch:4:33\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains('\u{1b}'), "{text:?}");
     }
 }

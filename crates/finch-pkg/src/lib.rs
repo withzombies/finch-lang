@@ -214,6 +214,7 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             let cfg = BuildConfig {
                 release: args.release,
                 verbose: args.verbose,
+                color,
                 runtime_lib: None,
             };
             let _ = check_workspace_packages(&ws, &selected, &cfg)?;
@@ -236,6 +237,7 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             let cfg = BuildConfig {
                 release: args.release,
                 verbose: args.verbose,
+                color,
                 runtime_lib: args.runtime_lib,
             };
             let filter = TargetFilter {
@@ -261,6 +263,7 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             let cfg = BuildConfig {
                 release: args.release,
                 verbose: args.verbose,
+                color,
                 runtime_lib: args.runtime_lib,
             };
             let built = build_single_binary(&ws, pkg, bin, &cfg)?;
@@ -286,6 +289,7 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             let cfg = BuildConfig {
                 release: args.release,
                 verbose: args.verbose,
+                color,
                 runtime_lib: args.runtime_lib,
             };
             let opts = TestRunOptions {
@@ -303,7 +307,7 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(finchc::interpret::execute(&args, color)?)
         }
         Command::Doctest(mut args) => {
-            args.path = args.path.map(|path| cwd.join(path));
+            args.options.path = args.options.path.map(|path| cwd.join(path));
             Ok(i32::from(args.execute(color)?))
         }
         Command::Fmt(args) => {

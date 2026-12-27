@@ -221,10 +221,7 @@ impl DoctestReport {
                 self.passed -= 1;
                 self.failed += 1;
                 self.failures.push(DoctestFailure {
-                    file: block.file.clone(),
-                    start_line: block.start_line,
-                    index: block.index,
-                    mode: block.mode,
+                    location: block.location.clone(),
                     reason,
                 });
             }

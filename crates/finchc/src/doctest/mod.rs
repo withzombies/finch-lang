@@ -27,8 +27,8 @@ mod runner;
 #[cfg(test)]
 pub(crate) use extract::extract_fences;
 pub use extract::{extract_markdown_doctests, parse_fence_info};
+pub use mdbook::check_mdbook;
 use mdbook::run_preprocessor;
-pub use mdbook::{check_mdbook_preprocessor_json, run_mdbook_preprocessor};
 use prepare::SourceChunk;
 pub use prepare::{prepare_doctest_source, unwrap_hidden_lines};
 pub use runner::{discover_markdown_files, run_doctests};
@@ -58,9 +58,9 @@ impl DoctestMode {
     }
 }
 
-/// A single extracted ` ```finch ` code block from a Markdown document.
+/// Where a ` ```finch ` block is, and how it is checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DoctestBlock {
+pub struct DoctestLocation {
     /// Path to the Markdown chapter or standard library source containing the fence.
     pub file: PathBuf,
     /// 1-based line number of the opening fence line in `file`.
@@ -69,11 +69,9 @@ pub struct DoctestBlock {
     pub index: usize,
     /// Parsed doctest mode (`Check`, `NoRun`, `CompileFail`, `Ignore`).
     pub mode: DoctestMode,
-    /// Raw contents inside the fence (before stripping `# ` hidden lines).
-    pub raw_source: String,
 }
 
-impl DoctestBlock {
+impl DoctestLocation {
     /// Formats a crisp Rust-style location label such as `guide/src/basics.md:45 (doctest #3)`.
     pub fn display_label(&self) -> String {
         format!(
@@ -82,6 +80,23 @@ impl DoctestBlock {
             self.start_line,
             self.index
         )
+    }
+}
+
+/// A single extracted ` ```finch ` code block from a Markdown document.
+/// It reads as its [`DoctestLocation`]: `block.file`, `block.display_label()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctestBlock {
+    pub location: DoctestLocation,
+    /// Raw contents inside the fence (before stripping `# ` hidden lines).
+    pub raw_source: String,
+}
+
+impl core::ops::Deref for DoctestBlock {
+    type Target = DoctestLocation;
+
+    fn deref(&self) -> &DoctestLocation {
+        &self.location
     }
 }
 
@@ -120,29 +135,19 @@ pub struct DoctestOptions {
 }
 
 /// Recorded failure for a single Markdown doctest block.
+/// It reads as its [`DoctestLocation`], as a [`DoctestBlock`] does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctestFailure {
-    /// Path to the Markdown chapter or standard library source containing the fence.
-    pub file: PathBuf,
-    /// 1-based line number of the opening fence.
-    pub start_line: usize,
-    /// 1-based block index within the rendered chapter.
-    pub index: usize,
-    /// Mode of the failing block.
-    pub mode: DoctestMode,
+    pub location: DoctestLocation,
     /// Human-readable reason / rendered compiler diagnostic.
     pub reason: String,
 }
 
-impl DoctestFailure {
-    /// Formats `<file>:<line> (doctest #<index>)`.
-    pub fn display_label(&self) -> String {
-        format!(
-            "{}:{} (doctest #{})",
-            self.file.display(),
-            self.start_line,
-            self.index
-        )
+impl core::ops::Deref for DoctestFailure {
+    type Target = DoctestLocation;
+
+    fn deref(&self) -> &DoctestLocation {
+        &self.location
     }
 }
 
@@ -700,9 +705,12 @@ func main() {
             }
         ]);
 
-        let (report, book_json) =
-            check_mdbook_preprocessor_json(&payload.to_string(), None, false, ColorMode::Plain)
-                .expect("mdbook check");
+        let (report, book_json) = check_mdbook(
+            &payload.to_string(),
+            &DoctestOptions::default(),
+            ColorMode::Plain,
+        )
+        .expect("mdbook check");
 
         assert!(report.all_passed(), "{}", report.render());
         assert_eq!(report.files_scanned, 3);
@@ -733,9 +741,12 @@ func main() {
             }
         ]);
 
-        let (report, _book_json) =
-            check_mdbook_preprocessor_json(&payload.to_string(), None, false, ColorMode::Plain)
-                .expect("mdbook check");
+        let (report, _book_json) = check_mdbook(
+            &payload.to_string(),
+            &DoctestOptions::default(),
+            ColorMode::Plain,
+        )
+        .expect("mdbook check");
 
         assert!(!report.all_passed());
         assert_eq!(report.files_scanned, 1);
@@ -745,8 +756,8 @@ func main() {
         assert!(report.failures[1].display_label().contains("broken.md:7"));
 
         // Invalid payloads return a clean DriverError instead of panicking.
-        assert!(check_mdbook_preprocessor_json("not json", None, false, ColorMode::Plain).is_err());
-        assert!(check_mdbook_preprocessor_json("{}", None, false, ColorMode::Plain).is_err());
-        assert!(check_mdbook_preprocessor_json("[{}]", None, false, ColorMode::Plain).is_err());
+        assert!(check_mdbook("not json", &DoctestOptions::default(), ColorMode::Plain).is_err());
+        assert!(check_mdbook("{}", &DoctestOptions::default(), ColorMode::Plain).is_err());
+        assert!(check_mdbook("[{}]", &DoctestOptions::default(), ColorMode::Plain).is_err());
     }
 }

@@ -33,7 +33,8 @@ use finch_syntax::parse_with_target;
 
 use crate::backend::{LoweredProgram, LoweringError, Product};
 use crate::cli::{
-    BuildArgs, CheckArgs, CliError, DumpArgs, DumpMirArgs, LintArgs, RunArgs, TestArgs,
+    BuildArgs, CheckArgs, CliError, CompileOptions, DumpArgs, DumpStage, LintArgs, RunArgs,
+    TestArgs,
 };
 use crate::live::ScopedDir;
 use crate::project::{LoadedProject, ProjectError, ProjectKind, load_project, load_project_for};
@@ -160,9 +161,7 @@ impl DriverError {
             Self::Runtime(err) => format!("error: {err}\n"),
             Self::Scaffold(err) => format!("error: {err}\n"),
             Self::LintFix(message) => format!("error: {message}\n"),
-            Self::UnknownLintRule(rule) => {
-                format!("error: unknown lint rule `{rule}` passed to `--allow`\n")
-            }
+            Self::UnknownLintRule(rule) => unknown_lint_rule(rule),
             Self::Io {
                 action,
                 path,
@@ -183,7 +182,11 @@ impl std::error::Error for DriverError {}
 /// Runs front-end parsing, `finch-bindgen` summary checking, and full `finch-sema`
 /// analysis without emitting objects or invoking the linker (`finchc check`).
 pub fn check(args: &CheckArgs) -> Result<CheckOutcome, DriverError> {
-    let project = load_project(args.path.as_deref(), args.target.as_deref())?;
+    check_path(args.path.as_deref(), args.target.as_deref())
+}
+
+fn check_path(path: Option<&Path>, target: Option<&str>) -> Result<CheckOutcome, DriverError> {
+    let project = load_project(path, target)?;
     // A direct file check includes the file's inline examples and tests.
     let graph = if project.kind == ProjectKind::SingleFile {
         ImportGraph::Tests
@@ -191,6 +194,11 @@ pub fn check(args: &CheckArgs) -> Result<CheckOutcome, DriverError> {
         ImportGraph::Production
     };
     check_loaded_project(&project, graph)
+}
+
+/// The error line of `finchc lint` and `finch lint` for a rule that does not exist.
+pub fn unknown_lint_rule(rule: &str) -> String {
+    format!("error: unknown lint rule `{rule}` passed to `--allow`\n")
 }
 
 /// Applies comma-separated `--allow <code_or_name>` rules onto `config`, returning
@@ -337,23 +345,35 @@ pub fn render_warnings(output: &SemaOutput, color: ColorMode) -> String {
     if output.diagnostics.warning_count() == 0 {
         return String::new();
     }
-    let emitter = DiagnosticEmitter::new(&output.source_map, color);
-    let mut text = emitter.render_bag(&output.diagnostics);
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text
+    DiagnosticEmitter::new(&output.source_map, color).render_bag(&output.diagnostics)
 }
 
 /// Runs the full compilation pipeline and links a standalone executable (`finchc build`).
-pub fn build(args: &BuildArgs, test_mode: bool) -> Result<BuildOutcome, DriverError> {
-    build_filtered(args, test_mode, &[])
+/// Warnings go to stderr in `color`.
+pub fn build(
+    args: &BuildArgs,
+    test_mode: bool,
+    color: ColorMode,
+) -> Result<BuildOutcome, DriverError> {
+    let output = Output {
+        path: args.output.as_deref(),
+        keep_obj: args.keep_obj,
+    };
+    build_filtered(&args.compile, output, test_mode, &[], color)
+}
+
+/// Where the executable goes, and whether its object file stays beside it.
+struct Output<'a> {
+    path: Option<&'a Path>,
+    keep_obj: bool,
 }
 
 fn build_filtered(
-    args: &BuildArgs,
+    args: &CompileOptions,
+    output: Output<'_>,
     test_mode: bool,
     filters: &[String],
+    color: ColorMode,
 ) -> Result<BuildOutcome, DriverError> {
     let graph = if test_mode {
         ImportGraph::Tests
@@ -362,7 +382,7 @@ fn build_filtered(
     };
     let project = load_project_for(args.path.as_deref(), args.target.as_deref(), graph)?;
     let mut checked = check_loaded_project(&project, graph)?;
-    report_warnings(&checked.sema, ColorMode::Plain);
+    report_warnings(&checked.sema, color);
     checked.sema.package.filter_tests(filters);
     let test_cases = TestCase::of_program(checked.sema.package.test_cases());
 
@@ -409,16 +429,15 @@ fn build_filtered(
     }
 
     // Determine output path & optional preserved `.o` path.
-    let output_path = args
-        .output
-        .clone()
-        .unwrap_or_else(|| project.default_output_path());
+    let output_path = output
+        .path
+        .map_or_else(|| project.default_output_path(), Path::to_path_buf);
     let mut link_opts =
         LinkOptions::new(project.target, &output_path).with_runtime_lib(&runtime_lib);
     for archive in &rust_archives {
         link_opts = link_opts.with_extra_lib(archive);
     }
-    if args.keep_obj {
+    if output.keep_obj {
         let obj_path = keep_object_path(&output_path);
         link_opts = link_opts.with_keep_object(obj_path);
     }
@@ -435,17 +454,16 @@ fn build_filtered(
 
 /// Builds a Finch file or package to a temporary executable and executes it,
 /// streaming stdout/stderr directly to the parent terminal (`finchc run`).
-pub fn run_interactive(args: &RunArgs) -> Result<i32, DriverError> {
+pub fn run_interactive(args: &RunArgs, color: ColorMode) -> Result<i32, DriverError> {
     let tmp = ScopedDir::create()?;
-    let build_args = BuildArgs {
-        path: args.path.clone(),
-        output: Some(tmp.path().join("finch_app")),
-        release: args.release,
+    let app = tmp.path().join("finch_app");
+    let output = Output {
+        path: Some(&app),
         keep_obj: false,
-        runtime_lib: args.runtime_lib.clone(),
-        target: args.target.clone(),
     };
-    let binary = build(&build_args, false)?.linked.output_path;
+    let binary = build_filtered(&args.compile, output, false, &[], color)?
+        .linked
+        .output_path;
     let status = Command::new(&binary)
         .args(&args.app_args)
         .status()
@@ -454,19 +472,16 @@ pub fn run_interactive(args: &RunArgs) -> Result<i32, DriverError> {
 }
 
 /// Builds and runs `@Test` suites (`finchc test`).
-pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
+pub fn test_interactive(args: &TestArgs, color: ColorMode) -> Result<i32, DriverError> {
     use crate::testing::{Tally, run_cases};
 
     let folder = ScopedDir::create()?;
-    let build_args = BuildArgs {
-        path: args.path.clone(),
-        output: Some(folder.path().join("tests")),
-        release: args.release,
+    let tests = folder.path().join("tests");
+    let output = Output {
+        path: Some(&tests),
         keep_obj: false,
-        runtime_lib: args.runtime_lib.clone(),
-        target: args.target.clone(),
     };
-    let outcome = build_filtered(&build_args, true, &args.filters)?;
+    let outcome = build_filtered(&args.compile, output, true, &args.filters, color)?;
     let program = &outcome.linked.output_path;
     let mut tally = Tally::default();
     run_cases(program, &folder, &outcome.test_cases, &args.run, |case| {
@@ -498,6 +513,16 @@ pub fn link(objects: &[&[u8]], options: &LinkOptions) -> Result<LinkedExecutable
     let parent = parent.filter(|parent| !parent.as_os_str().is_empty());
     let work = ScopedDir::create_in(parent.unwrap_or(Path::new(".")), ".finch-link-")?;
     Ok(link_objects(objects, options, work.path())?)
+}
+
+/// Returns what `finchc dump-ast`, `dump-hir`, `dump-mir` or `dump-clif` prints.
+pub fn dump(stage: DumpStage, args: &DumpArgs) -> Result<String, DriverError> {
+    match stage {
+        DumpStage::Ast => dump_ast(args),
+        DumpStage::Hir => dump_hir(args),
+        DumpStage::Mir => dump_mir(args),
+        DumpStage::Clif => dump_clif(args),
+    }
 }
 
 /// Parses all source files in `args.path` and returns a deterministic AST dump
@@ -533,19 +558,12 @@ pub fn dump_ast(args: &DumpArgs) -> Result<String, DriverError> {
 /// Runs semantic checking on `args.path` and returns a deterministic typed HIR
 /// dump (`finchc dump-hir <path>`).
 pub fn dump_hir(args: &DumpArgs) -> Result<String, DriverError> {
-    let check_args = CheckArgs {
-        path: Some(args.path.clone()),
-        target: args.target.clone(),
-    };
-    let checked = check(&check_args)?;
+    let checked = check_path(Some(&args.path), args.target.as_deref())?;
     Ok(format_typed_package_hir(&checked.sema.package))
 }
 
-fn lower_for_dump(args: &DumpMirArgs) -> Result<LoweredProgram, DriverError> {
-    let checked = check(&CheckArgs {
-        path: Some(args.path.clone()),
-        target: args.target.clone(),
-    })?;
+fn lower_for_dump(args: &DumpArgs) -> Result<LoweredProgram, DriverError> {
+    let checked = check_path(Some(&args.path), args.target.as_deref())?;
     // Dumps also accept a library fragment without a main declaration.
     let package = &checked.sema.package;
     let product = if package
@@ -561,12 +579,12 @@ fn lower_for_dump(args: &DumpMirArgs) -> Result<LoweredProgram, DriverError> {
 }
 
 /// Pretty-print the same verified MIR used by native builds.
-pub fn dump_mir(args: &DumpMirArgs) -> Result<String, DriverError> {
+pub fn dump_mir(args: &DumpArgs) -> Result<String, DriverError> {
     Ok(format_module(lower_for_dump(args)?.mir.as_module()))
 }
 
 /// Emit verified Cranelift IR for `finchc dump-clif`.
-pub fn dump_clif(args: &DumpMirArgs) -> Result<String, DriverError> {
+pub fn dump_clif(args: &DumpArgs) -> Result<String, DriverError> {
     let program = lower_for_dump(args)?;
     let compiled = compile_verified(&program.mir, &program.options.with_capture_clif(true))?;
     Ok(compiled.clif_ir.unwrap_or_default())

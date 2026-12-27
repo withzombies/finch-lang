@@ -43,21 +43,7 @@ Pass a .finch file or a package. Unsupported operations stop at the call site.
 }
 
 /// `None` asks the enclosing CLI to print its command help.
-pub fn parse(args: &[String]) -> Result<Option<InterpretArgs>, String> {
-    parse_options(args).map_err(|err| match err {
-        ArgError::MissingValue(flag) if flag == "--steps" => {
-            "--steps requires a positive integer".into()
-        }
-        ArgError::UnknownFlag(flag) => format!("unknown option `{flag}` for interpret"),
-        ArgError::ExtraPath(path) => {
-            format!("unexpected path `{path}` for interpret, pass program arguments after --")
-        }
-        ArgError::Conflict(detail) => detail.into(),
-        _ => "--filter requires a test name or substring".into(),
-    })
-}
-
-fn parse_options(args: &[String]) -> Parsed<InterpretArgs> {
+pub fn parse(args: &[String]) -> Parsed<InterpretArgs> {
     let mut out = InterpretArgs::default();
     let mut args = Args::new(args);
     while let Some(arg) = args.advance() {
@@ -71,14 +57,19 @@ fn parse_options(args: &[String]) -> Parsed<InterpretArgs> {
             "--" => out.argv = args.remaining(),
             _ if let Some(filter) = args.value(&["--filter"])? => {
                 if filter.is_empty() {
-                    return Err(ArgError::MissingValue("--filter".into()));
+                    return Err(ArgError::InvalidValue {
+                        flag: "--filter",
+                        expected: "a test name or substring",
+                    });
                 }
                 out.filter = Some(filter);
             }
             _ if let Some(count) = args.value(&["--steps"])? => {
                 let steps = count.parse().ok().filter(|n| *n > 0);
-                out.max_steps =
-                    Some(steps.ok_or_else(|| ArgError::MissingValue("--steps".into()))?);
+                out.max_steps = Some(steps.ok_or(ArgError::InvalidValue {
+                    flag: "--steps",
+                    expected: "a positive integer",
+                })?);
             }
             _ => args.positional(&mut out.path)?,
         }

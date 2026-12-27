@@ -21,24 +21,7 @@ use crate::stdlib_docs::Reference;
 /// Supports both mdBook v0.5 (`book["items"]`) and mdBook v0.4 (`book["sections"]`),
 /// traversing chapters and nested `sub_items` recursively while skipping non-chapter
 /// entries (`PartTitle`, `Separator`).
-pub fn check_mdbook_preprocessor_json(
-    input_json: &str,
-    target: Option<&str>,
-    release: bool,
-    color: ColorMode,
-) -> Result<(DoctestReport, String), DriverError> {
-    check_mdbook(
-        input_json,
-        &DoctestOptions {
-            target: target.map(str::to_owned),
-            release,
-            ..DoctestOptions::default()
-        },
-        color,
-    )
-}
-
-pub(super) fn check_mdbook(
+pub fn check_mdbook(
     input_json: &str,
     opts: &DoctestOptions,
     color: ColorMode,
@@ -158,21 +141,6 @@ fn collect_mdbook_items(
 ///   book with standard library markers expanded to `stdout`, and returns `Ok(0)`.
 /// - On failure: writes all rendered diagnostics to `stderr` (leaving `stdout`
 ///   empty) and returns `Ok(1)` so `mdbook build` / `mdbook serve` aborts.
-pub fn run_mdbook_preprocessor(
-    target: Option<&str>,
-    release: bool,
-    color: ColorMode,
-) -> Result<u8, DriverError> {
-    run_preprocessor(
-        &DoctestOptions {
-            target: target.map(str::to_owned),
-            release,
-            ..DoctestOptions::default()
-        },
-        color,
-    )
-}
-
 pub(super) fn run_preprocessor(opts: &DoctestOptions, color: ColorMode) -> Result<u8, DriverError> {
     let mut input = String::new();
     std::io::stdin()

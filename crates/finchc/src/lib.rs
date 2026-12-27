@@ -36,17 +36,16 @@ pub mod testing;
 mod kani_proofs;
 
 pub use cli::{
-    BuildArgs, CheckArgs, CliError, Command, DoctestArgs, DumpArgs, DumpMirArgs, InitArgs,
-    LintArgs, NewArgs, RunArgs, TestArgs, parse_args, render_help,
+    BuildArgs, CheckArgs, CliError, Command, CompileOptions, DoctestArgs, DumpArgs, DumpStage,
+    InitArgs, LintArgs, NewArgs, RunArgs, TestArgs, parse_args, render_help,
 };
 pub use doctest::{
-    DoctestBlock, DoctestFailure, DoctestMode, DoctestOptions, DoctestReport, PreparedDoctest,
-    check_mdbook_preprocessor_json, discover_markdown_files, extract_markdown_doctests,
-    parse_fence_info, prepare_doctest_source, run_doctests, run_mdbook_preprocessor,
-    unwrap_hidden_lines,
+    DoctestBlock, DoctestFailure, DoctestLocation, DoctestMode, DoctestOptions, DoctestReport,
+    PreparedDoctest, check_mdbook, discover_markdown_files, extract_markdown_doctests,
+    parse_fence_info, prepare_doctest_source, run_doctests, unwrap_hidden_lines,
 };
 pub use driver::{
-    BuildOutcome, CheckOutcome, DriverError, LintOutcome, build, check, dump_ast, dump_clif,
+    BuildOutcome, CheckOutcome, DriverError, LintOutcome, build, check, dump, dump_ast, dump_clif,
     dump_hir, dump_mir, format_typed_package_hir, lint, run_interactive, test_interactive,
 };
 pub use finch_abi::SupportedTarget;

@@ -544,9 +544,12 @@ pub fn smoke_cli_doctest_flags_parse_cleanly() {
     let res = parse_args(args);
     match res {
         Ok(Command::Doctest(d)) => {
-            check!(d.path == Some(PathBuf::from("guide/src")), "path matches");
-            check!(d.run == with_run, "run flag matches");
-            check!(d.release == with_release, "release flag matches");
+            check!(
+                d.options.path == Some(PathBuf::from("guide/src")),
+                "path matches"
+            );
+            check!(d.options.run == with_run, "run flag matches");
+            check!(d.options.release == with_release, "release flag matches");
         }
         _ => check!(false, "valid doctest args must parse"),
     }

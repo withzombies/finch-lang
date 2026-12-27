@@ -1110,7 +1110,8 @@ With `--run`, each example runs as a program of its own. When it ends, or when
 you stop the run with Ctrl-C, its processes and temporary files are gone.
 
 Warnings are advisory by default. Use `--deny-warnings` with `finch doctest`
-or `finchc doctest` to treat them as failures. Add `--extended` to check
+or `finchc doctest` to treat them as failures. `-D warnings` is the short
+form, as in `finch lint`. Add `--extended` to check
 the same optional rules as `finch lint --extended`. Either flag works
 with `--mdbook-preprocessor`. The workspace test for this guide enables
 both flags and runs the executable examples on each supported platform.

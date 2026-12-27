@@ -12,8 +12,12 @@ pub enum ArgError {
     MissingValue(String),
     MissingArgument(&'static str),
     UnknownFlag(String),
-    UnknownFormat(String),
     ExtraPath(String),
+    /// The option `flag` has a value, but not `expected`.
+    InvalidValue {
+        flag: &'static str,
+        expected: &'static str,
+    },
     Conflict(&'static str),
 }
 
@@ -31,6 +35,11 @@ impl<'a> Args<'a> {
             current: "",
             rest: args.iter(),
         }
+    }
+
+    /// The argument that `advance` returned last.
+    pub fn current(&self) -> &'a str {
+        self.current
     }
 
     /// Move to the next argument. The other methods refer to it.
@@ -64,14 +73,16 @@ impl<'a> Args<'a> {
         if self.current == "--deny-skips" {
             run.deny_skips = true;
         } else if let Some(count) = self.value(&["--jobs", "-j"])? {
-            run.jobs = Some(positive(&count, "--jobs expects a positive integer")?);
+            run.jobs = Some(positive(&count, "--jobs")?);
         } else if let Some(count) = self.value(&["--repeat"])? {
-            run.repeat = Some(positive(&count, "--repeat expects a positive integer")?);
+            run.repeat = Some(positive(&count, "--repeat")?);
         } else if let Some(count) = self.value(&["--tries"])? {
-            let tries = positive(&count, "--tries expects a positive integer")?;
-            run.tries = Some(tries as u64);
+            run.tries = Some(positive(&count, "--tries")? as u64);
         } else if let Some(seed) = self.value(&["--seed"])? {
-            let refused = |_| ArgError::Conflict("--seed expects an integer that is not negative");
+            let refused = |_| ArgError::InvalidValue {
+                flag: "--seed",
+                expected: "an integer that is not negative",
+            };
             run.seed = Some(seed.parse().map_err(refused)?);
         } else {
             return Ok(false);
@@ -115,7 +126,10 @@ impl<'a> Args<'a> {
     }
 }
 
-fn positive(value: &str, otherwise: &'static str) -> Result<usize, ArgError> {
+fn positive(value: &str, flag: &'static str) -> Result<usize, ArgError> {
     let count = value.parse().ok().filter(|count| *count > 0);
-    count.ok_or(ArgError::Conflict(otherwise))
+    count.ok_or(ArgError::InvalidValue {
+        flag,
+        expected: "a positive integer",
+    })
 }

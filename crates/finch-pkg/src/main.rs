@@ -2,18 +2,13 @@
 //! formatter, and developer CLI.
 
 use std::env;
-use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use finch_diagnostics::ColorMode;
 use finch_pkg::{execute_command, parse_args};
 
 fn main() -> ExitCode {
-    let color = if std::io::stderr().is_terminal() && env::var_os("NO_COLOR").is_none() {
-        ColorMode::Ansi
-    } else {
-        ColorMode::Plain
-    };
+    let color = ColorMode::for_stderr();
 
     let cmd = match parse_args(env::args().skip(1)) {
         Ok(c) => c,
