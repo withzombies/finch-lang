@@ -14,12 +14,12 @@ use finch_abi::status::{
     CHECKED_CALL_CANCELLED, CHECKED_CALL_OK, CODEC_PARSE_DUPLICATE_KEY, Failure,
 };
 use finch_abi::symbols::*;
+use finch_mir::runtime_plan::{Arg, Of, Reply, Width, plan};
 use finch_mir::{
     EnumDef, EnumShape, FuncId, MirConst, MirModule, MirType, OPT_NONE_TAG, OPT_SOME_TAG, Operand,
     RES_ERR_TAG, RES_OK_TAG,
 };
 
-use super::plan::{Arg, Of, Reply, Width, plan};
 use super::status::{dispatch_status, unless_cancelled};
 use super::{Call, boundary, callbacks, service, tasks};
 use crate::error::CodegenError;
@@ -205,7 +205,7 @@ fn planned(
     }
     let known = |fl: &FuncLowering<'_, '_, '_>, of: Of| {
         of.ty(
-            |index| call.args.get(index).map(|(_, ty)| ty.clone()),
+            |index| call.args.get(index).map(|(_, ty)| ty),
             Some(&call.ty),
         )
         .ok_or_else(|| fl.invalid(format!("{name} has no element type"), span))
@@ -248,18 +248,18 @@ fn planned(
             }
             Arg::Elems(of) => {
                 let ty = known(fl, of)?;
-                fl.elem_ops(fb, &ty)?
+                fl.elem_ops(fb, ty)?
             }
             Arg::Members(of) => {
                 let ty = known(fl, of)?;
-                let table = fl.cg.set_ops(&ty)?;
+                let table = fl.cg.set_ops(ty)?;
                 fl.data_addr(fb, table)
             }
             Arg::Entries(of) => {
                 let MirType::Dict(key, value) = known(fl, of)? else {
                     return Err(fl.invalid(format!("{name} needs a dictionary"), span));
                 };
-                let table = fl.cg.dict_ops(&key, &value)?;
+                let table = fl.cg.dict_ops(key, value)?;
                 fl.data_addr(fb, table)
             }
             Arg::Cyclic(of) => {
@@ -281,7 +281,7 @@ fn planned(
             }
             Arg::SecondOffset => {
                 let [first, second] = [Of::Item(0), Of::Item(1)].map(|of| known(fl, of));
-                let (first, second) = (fl.type_layout(&first?), fl.type_layout(&second?));
+                let (first, second) = (fl.type_layout(first?), fl.type_layout(second?));
                 let offset = align_up(first.size, second.align.max(1));
                 fb.ins().iconst(types::I64, offset as i64)
             }
@@ -289,7 +289,7 @@ fn planned(
                 let MirType::Enum(id) = known(fl, Of::Returned(1))? else {
                     return Err(fl.invalid("step callback must return an optional", span));
                 };
-                let offset = fl.cg.layouts.enum_layout(fl.cg.mir, id).payload_offset;
+                let offset = fl.cg.layouts.enum_layout(fl.cg.mir, *id).payload_offset;
                 fb.ins().iconst(PTR_CLIF_TYPE, offset as i64)
             }
             Arg::Site => {
@@ -299,6 +299,10 @@ fn planned(
             Arg::FileLine => {
                 args.extend(fl.cg.file_line(fb, span)?);
                 continue;
+            }
+            Arg::Cell(_) => {
+                let message = format!("{name} needs the cell of a declaration");
+                return Err(fl.invalid(message, span));
             }
             Arg::Null => fb.ins().iconst(PTR_CLIF_TYPE, 0),
             Arg::Out => *out.insert(target.slot(fl, fb)),
@@ -384,7 +388,7 @@ impl Target {
         let field = match reply {
             Reply::Optional | Reply::Next => layouts.optional_layout(mir, &call.ty).map(|o| o.some),
             Reply::Checked(..) => layouts.result_layout(mir, &call.ty).map(|r| r.ok),
-            Reply::Value | Reply::Filled | Reply::Status => {
+            Reply::Value | Reply::Filled | Reply::Status | Reply::Boundary => {
                 return Self(Some(call.layout.clone()));
             }
         };

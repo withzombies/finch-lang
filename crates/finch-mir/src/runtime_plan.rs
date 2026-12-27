@@ -1,15 +1,18 @@
 //! The table of runtime calls whose C signature needs more than the MIR
 //! arguments. [`plan`] states each of them once: what the runtime receives
 //! in the place of each argument and what it reports about the result.
-//! `runtime` lowers a call from its plan.
+//! Codegen lowers a call from its plan, and the verifier compares the plan
+//! and the types of the call with the signature of the function.
 
+use finch_abi::builtins::Type;
 use finch_abi::status::Failure;
 use finch_abi::symbols::*;
-use finch_mir::MirType;
+
+use crate::ir::MirType;
 
 /// A type that a call names through its arguments or its result.
-#[derive(Clone, Copy)]
-pub(crate) enum Of {
+#[derive(Debug, Clone, Copy)]
+pub enum Of {
     Arg(usize),
     /// What an array, set or stream argument holds.
     Item(usize),
@@ -20,31 +23,54 @@ pub(crate) enum Of {
 }
 
 impl Of {
-    pub(super) fn ty(
+    pub fn ty<'a>(
         self,
-        arg: impl Fn(usize) -> Option<MirType>,
-        result: Option<&MirType>,
-    ) -> Option<MirType> {
-        let item = |ty| match ty {
-            MirType::Stream(item) | MirType::Array(item) | MirType::Set(item) => Some(*item),
+        arg: impl Fn(usize) -> Option<&'a MirType>,
+        result: Option<&'a MirType>,
+    ) -> Option<&'a MirType> {
+        let item = |ty: &'a MirType| match ty {
+            MirType::Stream(item) | MirType::Array(item) | MirType::Set(item) => Some(&**item),
             _ => None,
         };
         match self {
             Self::Arg(index) => arg(index),
             Self::Item(index) => arg(index).and_then(item),
             Self::Returned(index) => match arg(index)? {
-                MirType::Closure { ret, .. } => Some(*ret),
+                MirType::Closure { ret, .. } => Some(ret),
                 _ => None,
             },
-            Self::Result => result.cloned(),
-            Self::ResultItem => result.cloned().and_then(item),
+            Self::Result => result,
+            Self::ResultItem => result.and_then(item),
         }
     }
 }
 
+/// Is this the MIR type of an argument or result of a builtin? A value with
+/// parts is none of these.
+pub fn is_leaf(expected: Type, actual: &MirType) -> bool {
+    let items = |bits| {
+        let item = MirType::Int {
+            bits,
+            signed: false,
+        };
+        matches!(actual, MirType::Array(element) if **element == item)
+    };
+    match expected {
+        Type::Int => *actual == MirType::i64(),
+        Type::UInt => *actual == MirType::u64(),
+        Type::Bool => *actual == MirType::Bool,
+        Type::Float64 => *actual == MirType::Float64,
+        Type::Text => *actual == MirType::String,
+        Type::Bytes | Type::ExclusiveBytes => items(8),
+        Type::Utf16Units => items(16),
+        Type::Utf32Units | Type::Scalars => items(32),
+        Type::Tuple(_) | Type::Optional(_) | Type::Fallible(_) => false,
+    }
+}
+
 /// What the runtime receives in the place of one or two C arguments.
-#[derive(Clone, Copy)]
-pub(crate) enum Arg {
+#[derive(Debug, Clone, Copy)]
+pub enum Arg {
     /// Every MIR argument, unchanged.
     Words,
     /// One MIR argument, unchanged.
@@ -53,6 +79,8 @@ pub(crate) enum Arg {
     Address(usize),
     /// The elements of an array of handles.
     Data(usize),
+    /// The cell of the constant or module value that a literal names.
+    Cell(usize),
     /// The tables for an array element, a set and a dictionary.
     Elems(Of),
     Members(Of),
@@ -79,8 +107,8 @@ pub(crate) enum Arg {
 }
 
 /// What the runtime reports about the result.
-#[derive(Clone, Copy)]
-pub(crate) enum Reply {
+#[derive(Debug, Clone, Copy)]
+pub enum Reply {
     /// It returns the result.
     Value,
     /// It fills the result slot.
@@ -93,11 +121,14 @@ pub(crate) enum Reply {
     Next,
     /// It returns -1 for `.ok` or the case of an error.
     Checked(Failure, Width),
+    /// It returns which side ended the call. The outcome of the body is in
+    /// memory that the callback knows.
+    Boundary,
 }
 
 /// How much the runtime writes for `.ok` of a checked call.
-#[derive(Clone, Copy)]
-pub(crate) enum Width {
+#[derive(Debug, Clone, Copy)]
+pub enum Width {
     /// One word at most.
     One,
     /// Two words. Only datagrams have them, for their bytes and their senders.
@@ -105,7 +136,9 @@ pub(crate) enum Width {
 }
 
 /// How to make a call with this many MIR arguments, for one that needs it.
-pub(super) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
+/// Without a plan, the runtime receives [`Arg::Words`] and [`Reply::Value`]
+/// says what it returns.
+pub fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
     use Arg::*;
     use Of::{Item, ResultItem, Returned};
     use Reply::*;
@@ -116,6 +149,11 @@ pub(super) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         // Always answers that the task is cancelled, so the call leaves
         // by its cancellation edge.
         RT_TEST_REQUIRE => (&[Word(0), FileLine], Status),
+        // Codegen makes these calls by hand, around a check of its own.
+        RT_ACTOR_ENTER => (&[Word(0), Site], Status),
+        RT_SCOPE_DRAIN => (&[Word(0), Out], Status),
+        RT_TASKS_WITH_CANCELLATION_RUN => (&[Word(0), Callback(1)], Boundary),
+        RT_MODULE_ATOMIC | RT_MODULE_SERVICE | RT_CONSTANT_KEEP => (&[Cell(0), Word(1)], Value),
         RT_ARRAY_NEW => (&[Word(0), Elems(ResultItem)], Value),
         RT_SET_NEW => (&[Word(0), Members(ResultItem)], Value),
         RT_DICT_NEW => (&[Word(0), Entries(Of::Result)], Value),

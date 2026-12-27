@@ -674,13 +674,19 @@ fn clif_snapshot_void_dest_runtime_call_dispatches_cancel_status() {
     // `rt_mutex_lock` / `rt_semaphore_acquire`. Codegen must dispatch `CallStatus::Cancel`
     // to `cancel_bb` rather than falling through to `ok_bb` and unlocking an unowned lock.
     let mut m = MirModule::new("void_dest_cancel_clif");
+    let semaphore = m.add_opaque("Semaphore", true, true, false, false, false);
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
         "acquire_cancel",
-        vec![(Some("sem".into()), MirType::RawPtr, Span::DUMMY)],
+        vec![(
+            Some("sem".into()),
+            MirType::OpaqueHandle(semaphore),
+            Span::DUMMY,
+        )],
         MirType::Void,
         Span::DUMMY,
     );
+    b.func_mut().locals[1].is_borrowed = true;
     b.func_mut().is_cancellable = true;
     let acquired = b.new_temp(MirType::Void, Some("acquired".into()), Span::DUMMY);
     let bb_ok = b.new_block();

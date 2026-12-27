@@ -19,8 +19,19 @@ with the types that rustc sees.
 
 ## What the signature says
 
-Count, order and width of the arguments, an address or a number, and the
-result. A function for the standard library also names the Finch types. Its
+Count, order and kind of the arguments and the result. The
+[MIR verifier](../finch-mir/src/verify/calls.rs) compares each call with them,
+so write the type that is true.
+
+| Rust type | Kind |
+| --- | --- |
+| `bool` | A `Bool`. A `u8` is a byte, a status or a small code |
+| `*mut BufferHeader` | A string, an array, a dictionary or a set |
+| `*mut ObjHeader`, or a struct that starts with one | A counted object |
+| `*mut T`, where `T` is one of these or a number | Memory for a value of that kind |
+| Any other pointer or a function | An address without a count |
+
+A function for the standard library also names the Finch types. Its
 arguments have a kind, such as `text`, `raw_bytes` or `flag`, and its results
 are `NewText`, `NewBytes`, `Flag`, `Present` or `Failed`.
 [`input.rs`](../finch-rt/src/batteries/input.rs) explains them. A plain

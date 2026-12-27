@@ -11,6 +11,9 @@ and [`par let`](src/builder/par_let.rs) beside it. [Passes](src/passes/) can eli
 allocations, insert retain and release operations, and publish shared data
 before a child can access it. The [verifier](src/verify.rs) checks the
 result, including the facts that must hold on every incoming path.
+It also compares each [runtime call](src/verify/calls.rs) with the signature
+of the Rust function. The [plan](src/runtime_plan.rs) of a call says what
+codegen adds to its arguments.
 
 ```sh
 finchc dump-mir examples/scoped_copy.finch

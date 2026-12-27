@@ -107,7 +107,6 @@ impl FnLowerer<'_, '_> {
             Operand::copy_local(decided),
             Operand::move_local(key),
             Operand::move_local(value),
-            Operand::NULL,
         ];
         let updated = self
             .b
@@ -213,12 +212,8 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) -> LocalId {
         let taken = Operand::move_local;
-        // Codegen supplies the descriptor of the elements.
-        let descriptor = Operand::NULL;
         let (symbol, inputs) = match (kind, args) {
-            (UpdateKind::ArrayAppend, &[element]) => {
-                (symbols::RT_ARRAY_PUSH, vec![taken(element), descriptor])
-            }
+            (UpdateKind::ArrayAppend, &[element]) => (symbols::RT_ARRAY_PUSH, vec![taken(element)]),
             (UpdateKind::ArrayAppendAll, &[more]) => {
                 (symbols::RT_ARRAY_APPEND_ALL, vec![taken(more)])
             }
@@ -236,15 +231,12 @@ impl FnLowerer<'_, '_> {
                 let at = self.end_index(kind, old, span);
                 (symbols::RT_ARRAY_REMOVE, vec![taken(at)])
             }
-            (UpdateKind::DictInsert, &[value, key]) => (
-                symbols::RT_DICT_INSERT,
-                vec![taken(key), taken(value), descriptor],
-            ),
+            (UpdateKind::DictInsert, &[value, key]) => {
+                (symbols::RT_DICT_INSERT, vec![taken(key), taken(value)])
+            }
             (UpdateKind::DictRemove, &[key]) => (symbols::RT_DICT_REMOVE, vec![taken(key)]),
             (UpdateKind::DictMerge, &[more]) => (symbols::RT_DICT_MERGE, vec![taken(more)]),
-            (UpdateKind::SetInsert, &[element]) => {
-                (symbols::RT_SET_INSERT, vec![taken(element), descriptor])
-            }
+            (UpdateKind::SetInsert, &[element]) => (symbols::RT_SET_INSERT, vec![taken(element)]),
             (UpdateKind::SetRemove, &[element]) => (symbols::RT_SET_REMOVE, vec![taken(element)]),
             (UpdateKind::SetUnion, &[other]) => (symbols::RT_SET_UNION, vec![taken(other)]),
             (UpdateKind::SetSubtract, &[other]) => {

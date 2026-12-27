@@ -61,7 +61,7 @@ fn add_pair(_1: Int /* a */, _2: Int /* b */) -> Int {
 #[test]
 fn scoped_acquire_arms_before_poll_and_verifies() {
     let mut m = MirModule::new("scoped_test");
-    let gate_id = m.add_opaque("Semaphore", false, true, false, false, false);
+    let gate_id = m.add_opaque("Semaphore", true, true, false, false, false);
     let gate_ty = MirType::OpaqueHandle(gate_id);
 
     let mut b = MirBuilder::new_function(
@@ -71,6 +71,7 @@ fn scoped_acquire_arms_before_poll_and_verifies() {
         MirType::i64(),
         Span::DUMMY,
     );
+    b.func_mut().locals[1].is_borrowed = true;
 
     let res = b.lower_scoped(
         ScopedSpec {
@@ -192,7 +193,7 @@ fn par_let_propagating_and_plain_lower_distinct_child_thunks_and_verify() {
     let bb_after_begin = b.new_block();
     b.call(
         MirCallee::runtime(symbols::RT_SCOPE_BEGIN),
-        vec![],
+        vec![Operand::NULL],
         Some(Place::local(scope)),
         bb_after_begin,
         None,
@@ -211,7 +212,7 @@ fn par_let_propagating_and_plain_lower_distinct_child_thunks_and_verify() {
         ParLetSpec {
             binding_name: "a".into(),
             scope_local: scope,
-            callee: MirCallee::runtime("rt_test_fetch"),
+            callee: MirCallee::foreign("fetch"),
             args: vec![Operand::copy_local(LocalId::new(1))],
             arg_tys: vec![MirType::i64()],
             handoff_args: vec![],
@@ -234,7 +235,7 @@ fn par_let_propagating_and_plain_lower_distinct_child_thunks_and_verify() {
         ParLetSpec {
             binding_name: "raw".into(),
             scope_local: scope,
-            callee: MirCallee::runtime("rt_test_fetch"),
+            callee: MirCallee::foreign("fetch"),
             args: vec![Operand::copy_local(LocalId::new(1))],
             arg_tys: vec![MirType::i64()],
             handoff_args: vec![],
@@ -301,7 +302,7 @@ fn scoped_without_acquire_drains_child_scope_before_masked_on_exit() {
     let bb_enter_scoped = b.new_block();
     b.call(
         MirCallee::runtime(symbols::RT_SCOPE_BEGIN),
-        vec![],
+        vec![Operand::NULL],
         Some(Place::local(child_scope)),
         bb_enter_scoped,
         None,

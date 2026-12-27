@@ -9,6 +9,7 @@
 //! - Closure entries, arguments and call edges with incompatible calling conventions.
 //! - A type that is marked as `Send` and holds something that is not.
 //! - A call that writes its result into a slot with an incompatible type.
+//! - A runtime or builtin call that disagrees with the signature of the function.
 //! - Uninitialized or post-move reads (`Use`, `Copy`, `Move`, `RcInc`, `RcDec`).
 //! - Live owned ARC slots leaked at `Return`, `PropagateError`, `PropagateCancel`,
 //!   or discarded by `StorageDead`.
@@ -26,6 +27,7 @@
 //!   `FlushSuspects`, or live sender-side aliases at handoff (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`).
 
 mod borrows;
+mod calls;
 mod closures;
 mod ends;
 mod flow;

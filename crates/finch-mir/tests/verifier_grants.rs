@@ -4,8 +4,8 @@
 use finch_abi::symbols;
 use finch_diagnostics::{FileId, Span};
 use finch_mir::{
-    BlockId, ExitActionId, FuncId, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand,
-    Place, Rvalue, ScopeId, VerifyErrorKind, verify_function,
+    BlockId, ClassId, ExitActionId, FuncId, LocalId, MirBuilder, MirCallee, MirModule, MirType,
+    Operand, Place, Rvalue, ScopeId, Statement, StatementKind, VerifyErrorKind, verify_function,
 };
 
 const HERE: Span = Span::from_offsets(FileId::new(0), 10, 14);
@@ -18,8 +18,8 @@ fn builder() -> MirBuilder {
         FuncId::new(0),
         "grant",
         vec![
-            (None, MirType::RawPtr, HERE),
-            (None, MirType::RawPtr, HERE),
+            (None, MirType::Class(ClassId::new(0)), HERE),
+            (None, MirType::Class(ClassId::new(0)), HERE),
             (None, MirType::Bool, HERE),
         ],
         MirType::Void,
@@ -48,8 +48,25 @@ fn acquire(b: &mut MirBuilder, result: LocalId, ok: BlockId) {
     );
 }
 
+/// The objects of the parameters are released on the way out, as in lowered
+/// code.
 fn check(b: MirBuilder, expected: Option<(BlockId, Option<usize>, VerifyErrorKind)>) {
-    let result = verify_function(&MirModule::default(), &b.finish());
+    let mut func = b.finish();
+    for block in &mut func.blocks {
+        let exit = block.terminator.as_ref().map(|exit| &exit.kind);
+        if !exit.is_some_and(|exit| exit.successors().is_empty()) {
+            continue;
+        }
+        for object in [RECEIVER, OTHER] {
+            let place = Place::local(object);
+            let release = StatementKind::RcDec {
+                place,
+                cyclic: false,
+            };
+            block.statements.push(Statement::new(release, HERE));
+        }
+    }
+    let result = verify_function(&MirModule::default(), &func);
     if let Some(expected) = expected {
         let errors = result.expect_err("malformed grant handoff");
         assert_eq!(errors.len(), 1, "{errors:?}");

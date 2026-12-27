@@ -373,7 +373,7 @@ fn only_a_recorded_optional_crosses_to_a_builtin_or_to_rust() {
         let reason = if rust {
             "unsupported Rust wrapper layout"
         } else {
-            "private call does not match the declaration of rt_text_parse_float64"
+            "`rt_text_parse_float64` returns a Optional(Float64), not `Maybe`"
         };
         for shape in [EnumShape::Other, EnumShape::Result] {
             let refused = emit(shape, rust).unwrap_err();
@@ -496,16 +496,24 @@ fn fixed_signatures_reject_missing_and_extra_abi_arguments_at_the_call() {
             let count = args.len();
             let error = emit_imports([valid.clone(), (callee.clone(), args)])
                 .expect_err("every call must match the imported signature");
-            let CodegenError::InvalidMir {
-                function,
-                message,
-                span,
-            } = error
-            else {
-                panic!("unexpected error: {error}");
+            let message = match error {
+                CodegenError::InvalidMir {
+                    function,
+                    message,
+                    span,
+                } => {
+                    assert_eq!(function, "caller");
+                    assert_eq!(span.range(), 12..18);
+                    message
+                }
+                // The verifier has the row of a runtime function.
+                CodegenError::MirVerification(message) => {
+                    assert!(matches!(callee, MirCallee::Runtime(_)), "{message}");
+                    assert!(message.contains("caller (bb1)"), "{message}");
+                    message
+                }
+                error => panic!("unexpected error: {error}"),
             };
-            assert_eq!(function, "caller");
-            assert_eq!(span.range(), 12..18);
             assert!(message.contains(RT_TEST_CASE_INDEX), "{message}");
             assert!(message.contains(&format!("found {count}")), "{message}");
         }
@@ -576,9 +584,15 @@ fn cached_imports_do_not_grant_runtime_or_builtin_authority() {
 
     let key = BuiltinId::rt_task_key;
     let symbol = key.declaration().symbol;
-    for forged in [MirCallee::runtime(symbol), MirCallee::foreign(symbol)] {
+    for (forged, reason) in [
+        (
+            MirCallee::runtime(symbol),
+            "unknown runtime operation rt_task_key",
+        ),
+        (MirCallee::foreign(symbol), "requires a trusted declaration"),
+    ] {
         let error = emit_imports([(MirCallee::Builtin(key), vec![]), (forged, vec![])])
             .expect_err("a builtin declaration does not authorize calls by name");
-        assert!(error.to_string().contains("requires a trusted declaration"));
+        assert!(error.to_string().contains(reason), "{error}");
     }
 }

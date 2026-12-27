@@ -11,7 +11,7 @@ use crate::ir::{
 use crate::passes::handoff::Promotion;
 use crate::pretty::{format_place, format_type};
 
-use super::{Reporter, closures, compatible_value, promotion, valid_promotion};
+use super::{Reporter, calls, closures, compatible_value, promotion, valid_promotion};
 
 /// The function that a call names. An unresolved direct ID is possible when
 /// checking an isolated MIR function.
@@ -528,6 +528,10 @@ fn check_terminator(
     }
     let has_outcome_edge = err.is_some() || cancel.is_some();
     if let Err(message) = closures::call(module, func, callee, args, has_outcome_edge) {
+        report.invalid(message);
+    }
+    if let Err(message) = calls::check(module, func, callee, args, dest.as_ref(), has_outcome_edge)
+    {
         report.invalid(message);
     }
     if let MirCallee::DynamicWitness { slot, requirement } = callee

@@ -390,7 +390,7 @@ fn reject_unconsumed_double_arm_double_consume_exit_action_and_undrained_scope()
     let bb_after = b4.new_block();
     b4.call(
         MirCallee::runtime(symbols::RT_SCOPE_BEGIN),
-        vec![],
+        vec![Operand::NULL],
         Some(Place::local(sc)),
         bb_after,
         None,
@@ -463,7 +463,7 @@ fn reject_poll_between_committed_grant_and_arm_exit_action() {
     // `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit` (historical design archive `book/plan.md`): Reject MIR with a cancellation poll / edge that
     // abandons a committed grant before arming cleanup!
     let mut m = MirModule::new("neg_grant_poll");
-    let sem_oid = m.add_opaque("Semaphore", false, true, false, false, false);
+    let sem_oid = m.add_opaque("Semaphore", true, true, false, false, false);
 
     let mut b = MirBuilder::new_function(
         FuncId::new(0),

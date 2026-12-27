@@ -705,11 +705,7 @@ impl Scan<'_, '_, '_> {
         };
         let appended = self.call(
             MirCallee::runtime(symbols::RT_ARRAY_PUSH),
-            vec![
-                Operand::move_local(out),
-                Operand::move_local(item),
-                Operand::NULL,
-            ],
+            vec![Operand::move_local(out), Operand::move_local(item)],
             array_ty,
         );
         self.f.b.set(out, Operand::move_local(appended), span);

@@ -251,9 +251,7 @@ impl<'a> Runtime<'a> {
                 None => Err(invalid("missing collection type")),
             },
             (RT_ARRAY_LEN, [a]) => Ok(Value::int(heap.items(a)?.len() as i64)),
-            (RT_ARRAY_PUSH, [a, value] | [a, value, Null]) => {
-                heap.update(a.clone(), None, value.clone())
-            }
+            (RT_ARRAY_PUSH, [a, value]) => heap.update(a.clone(), None, value.clone()),
             (RT_ARRAY_APPEND_ALL, [a, more]) => {
                 let added = heap.items(more)?.to_vec();
                 let mut items = added.into_iter();

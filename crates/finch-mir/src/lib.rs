@@ -16,6 +16,7 @@ pub mod ir;
 pub mod lower_hir;
 pub mod passes;
 pub mod pretty;
+pub mod runtime_plan;
 pub mod verify;
 
 #[cfg(any(kani, feature = "kani-check"))]

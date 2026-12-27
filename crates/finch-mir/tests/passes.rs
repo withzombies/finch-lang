@@ -61,7 +61,7 @@ fn cursor_sroa_scalarizes_array_cursor_loop_preserving_poll_and_snapshot_arc() {
     let bb_init = b.new_block();
     b.call(
         MirCallee::runtime(symbols::RT_SCOPE_BEGIN),
-        vec![],
+        vec![Operand::NULL],
         Some(Place::local(loop_scope)),
         bb_init,
         None,

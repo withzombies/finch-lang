@@ -5,7 +5,7 @@
 use finch_abi::{builtins::BuiltinId, symbols};
 use finch_diagnostics::{FileId, Span};
 use finch_mir::{
-    BlockId, FuncId, HandoffArg, HandoffMeta, HandoffMode, LocalId, LocalKind, MirBuilder,
+    BlockId, ClassId, FuncId, HandoffArg, HandoffMeta, HandoffMode, LocalId, LocalKind, MirBuilder,
     MirCallee, MirModule, MirType, Operand, Place, Rvalue, ScopeId, VerifyErrorKind,
     verify_function,
 };
@@ -36,7 +36,8 @@ fn a_builtin_can_block_before_cleanup_even_without_a_cancel_edge() {
         (rt_fs_output_abandon, vec![handle], false),
     ] {
         for armed in [false, true] {
-            let mut b = builder(vec![MirType::RawPtr]);
+            let mut b = builder(vec![MirType::Class(ClassId::new(0))]);
+            b.func_mut().locals[INPUT.index()].is_borrowed = true;
             let cleanup = b.func_mut().add_exit_action(ScopeId::ROOT, None, HERE);
             let call = b.new_block();
             let done = b.new_block();

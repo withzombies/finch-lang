@@ -389,11 +389,7 @@ impl LowerCtx<'_> {
         }
         let pushed = b.runtime_value(
             symbols::RT_ARRAY_PUSH,
-            vec![
-                Operand::move_local(parts),
-                Operand::move_local(entry),
-                Operand::NULL,
-            ],
+            vec![Operand::move_local(parts), Operand::move_local(entry)],
             parts_ty,
             span,
         );

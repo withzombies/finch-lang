@@ -5,6 +5,7 @@ use cranelift_frontend::FunctionBuilder;
 use finch_abi::builtins::{Builtin, Type};
 use finch_abi::status::BUILTIN_SUSPEND_CANCELLED;
 use finch_diagnostics::Span;
+use finch_mir::runtime_plan::is_leaf;
 use finch_mir::{MirType, Place};
 
 use super::emit::{alloc_temp_slot, load, store, zeroed_slot};
@@ -29,47 +30,6 @@ fn slots(
     result: &mut Vec<Slot>,
 ) -> Option<()> {
     match (expected, actual) {
-        (Type::Bytes | Type::ExclusiveBytes, MirType::Array(element))
-            if matches!(
-                **element,
-                MirType::Int {
-                    bits: 8,
-                    signed: false
-                }
-            ) => {}
-        (Type::Utf16Units, MirType::Array(element))
-            if matches!(
-                **element,
-                MirType::Int {
-                    bits: 16,
-                    signed: false
-                }
-            ) => {}
-        (Type::Utf32Units | Type::Scalars, MirType::Array(element))
-            if matches!(
-                **element,
-                MirType::Int {
-                    bits: 32,
-                    signed: false
-                }
-            ) => {}
-        (Type::Bool, MirType::Bool)
-        | (Type::Float64, MirType::Float64)
-        | (
-            Type::Int,
-            MirType::Int {
-                bits: 64,
-                signed: true,
-            },
-        )
-        | (
-            Type::UInt,
-            MirType::Int {
-                bits: 64,
-                signed: false,
-            },
-        )
-        | (Type::Text, MirType::String) => {}
         (Type::Tuple(parts), MirType::Tuple(fields)) if parts.len() == fields.len() => {
             let layout = fl.cg.layouts.tuple_layout(fl.cg.mir, fields);
             for (part, field) in parts.iter().zip(layout.fields) {
@@ -101,6 +61,7 @@ fn slots(
             let ok = layout.ok;
             return slots(fl, *inner, &ok.ty, offset + ok.offset, result);
         }
+        _ if is_leaf(expected, actual) => {}
         _ => return None,
     }
     result.push(Slot { offset, tag: false });

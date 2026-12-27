@@ -174,7 +174,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     };
                     let next = self.b.runtime_value(
                         symbols::RT_DICT_INSERT,
-                        vec![Operand::copy_local(tmp), kop, vop, Operand::NULL],
+                        vec![Operand::copy_local(tmp), kop, vop],
                         mty.clone(),
                         span,
                     );

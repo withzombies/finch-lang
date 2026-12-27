@@ -268,8 +268,7 @@ pub enum Operand {
 }
 
 impl Operand {
-    /// The null pointer. As a task argument it selects the running task, and
-    /// codegen replaces it with the descriptor that a collection call needs.
+    /// The null pointer. As a task argument it selects the running task.
     pub const NULL: Self = Self::Const(MirConst::NullPtr);
 
     /// The value in the result slot of a call, which a call for `Void` lacks.

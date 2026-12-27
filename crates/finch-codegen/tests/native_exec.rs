@@ -872,11 +872,7 @@ fn native_tables_are_made_for_the_calls_that_pass_them() {
             let next = b.new_block();
             b.call(
                 MirCallee::runtime(symbols::RT_ARRAY_PUSH),
-                vec![
-                    Operand::move_local(items),
-                    Operand::move_local(element),
-                    Operand::NULL,
-                ],
+                vec![Operand::move_local(items), Operand::move_local(element)],
                 Some(Place::local(longer)),
                 next,
                 None,

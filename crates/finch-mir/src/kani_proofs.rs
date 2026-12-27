@@ -503,7 +503,7 @@ pub fn smoke_three_exit_call_distinct_targets_verify() {
     let bb_cancel = b.new_block();
 
     b.call(
-        MirCallee::runtime("rt_demo_call"),
+        MirCallee::foreign("demo_call"),
         vec![],
         Some(Place::local(LocalId::RETURN_PLACE)),
         bb_ok,
@@ -532,7 +532,7 @@ pub fn smoke_three_exit_call_distinct_targets_verify() {
 /// 10. Tests that `MirBuilder::lower_scoped` with `acquire` always arms cleanup before `PollCheck` and verifies.
 pub fn smoke_scoped_acquire_arms_before_poll_verifies() {
     let mut m = MirModule::new("scoped_ok");
-    let sem_oid = m.add_opaque("Semaphore", false, true, false, false, false);
+    let sem_oid = m.add_opaque("Semaphore", true, true, false, false, false);
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
         "with_sem",
@@ -544,6 +544,7 @@ pub fn smoke_scoped_acquire_arms_before_poll_verifies() {
         MirType::Void,
         Span::DUMMY,
     );
+    b.func_mut().locals[1].is_borrowed = true;
 
     let res = b.lower_scoped(
         ScopedSpec {
@@ -592,7 +593,7 @@ mod grants;
 /// 11. Tests that placing `PollCheck` between a `commits_grant: true` call and `ArmExitAction` is ALWAYS rejected.
 pub fn smoke_scoped_poll_before_arming_grant_rejected() {
     let mut m = MirModule::new("bad_grant");
-    let sem_oid = m.add_opaque("Semaphore", false, true, false, false, false);
+    let sem_oid = m.add_opaque("Semaphore", true, true, false, false, false);
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
         "bad_sem",
@@ -604,6 +605,7 @@ pub fn smoke_scoped_poll_before_arming_grant_rejected() {
         MirType::Void,
         Span::DUMMY,
     );
+    b.func_mut().locals[1].is_borrowed = true;
     let act = b
         .func_mut()
         .add_exit_action(ScopeId::ROOT, None, Span::DUMMY);
@@ -719,7 +721,7 @@ pub fn smoke_undrained_child_scope_at_return_rejected() {
     let bb_after = b.new_block();
     b.call(
         MirCallee::runtime(symbols::RT_SCOPE_BEGIN),
-        vec![],
+        vec![Operand::NULL],
         Some(Place::local(sc)),
         bb_after,
         None,
@@ -1687,7 +1689,7 @@ pub fn smoke_sroa_escaping_array_cursor_preserved() {
     );
     let bb_after = b.new_block();
     b.call(
-        MirCallee::runtime("rt_observe_cursor"),
+        MirCallee::foreign("observe_cursor"),
         vec![Operand::copy_local(cur)],
         None,
         bb_after,
