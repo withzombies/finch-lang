@@ -44,70 +44,33 @@ pub(super) fn check_mdbook(
     color: ColorMode,
 ) -> Result<(DoctestReport, String), DriverError> {
     let resolved_target = validate_target(opts.target.as_deref())?;
-    let mut root: JsonValue = serde_json::from_str(input_json).map_err(|err| DriverError::Io {
-        action: "parse mdBook preprocessor JSON from",
-        path: PathBuf::from("<stdin>"),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidData, err),
-    })?;
+    let mut root: JsonValue = serde_json::from_str(input_json)
+        .map_err(|err| invalid("parse mdBook preprocessor JSON from", "<stdin>", err))?;
 
-    let Some(pair) = root.as_array() else {
-        return Err(DriverError::Io {
-            action: "validate mdBook preprocessor JSON from",
-            path: PathBuf::from("<stdin>"),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "expected a 2-element JSON array `[context, book]`",
-            ),
-        });
+    let pair = "expected a 2-element JSON array `[context, book]`";
+    let validate = "validate mdBook preprocessor JSON from";
+    let JsonValue::Array(elements) = &mut root else {
+        return Err(invalid(validate, "<stdin>", pair));
     };
-    let (Some(_context), Some(book)) = (pair.first(), pair.get(1)) else {
-        return Err(DriverError::Io {
-            action: "validate mdBook preprocessor JSON from",
-            path: PathBuf::from("<stdin>"),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "expected a 2-element JSON array `[context, book]`",
-            ),
-        });
+    let book = match elements.as_mut_slice() {
+        [_context, book] => book,
+        [_] | [] => return Err(invalid(validate, "<stdin>", pair)),
+        longer => {
+            let message = format!("{pair}, got {} elements", longer.len());
+            return Err(invalid(validate, "<stdin>", message));
+        }
     };
-    if pair.len() != 2 {
-        return Err(DriverError::Io {
-            action: "validate mdBook preprocessor JSON from",
-            path: PathBuf::from("<stdin>"),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "expected a 2-element JSON array `[context, book]`, got {} elements",
-                    pair.len()
-                ),
-            ),
-        });
-    }
-
     let key = if book.get("items").is_some() {
         "items"
     } else {
         "sections"
     };
-    let Some(book) = root.as_array_mut().and_then(|arr| arr.get_mut(1)) else {
-        return Err(DriverError::Io {
-            action: "validate mdBook preprocessor JSON from",
-            path: PathBuf::from("<stdin>"),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "expected a 2-element JSON array `[context, book]`",
-            ),
-        });
-    };
     let Some(items) = book.get_mut(key).and_then(JsonValue::as_array_mut) else {
-        return Err(DriverError::Io {
-            action: "validate mdBook book JSON from",
-            path: PathBuf::from("<stdin>"),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "expected `book.items` (mdBook 0.5+) or `book.sections` (mdBook 0.4) array",
-            ),
-        });
+        return Err(invalid(
+            "validate mdBook book JSON from",
+            "<stdin>",
+            "expected `book.items` (mdBook 0.5+) or `book.sections` (mdBook 0.4) array",
+        ));
     };
 
     let mut report = DoctestReport::default();
@@ -121,13 +84,23 @@ pub(super) fn check_mdbook(
     )?;
     report.check(blocks, resolved_target, opts, None, color)?;
 
-    let book_json = serde_json::to_string(book).map_err(|err| DriverError::Io {
-        action: "serialize mdBook book JSON to",
-        path: PathBuf::from("<stdout>"),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidData, err),
-    })?;
+    let book_json = serde_json::to_string(book)
+        .map_err(|err| invalid("serialize mdBook book JSON to", "<stdout>", err))?;
 
     Ok((report, book_json))
+}
+
+/// A payload that is not what mdBook sends, or a book that cannot be sent back.
+fn invalid(
+    action: &'static str,
+    stream: &str,
+    message: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> DriverError {
+    DriverError::Io {
+        action,
+        path: PathBuf::from(stream),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, message),
+    }
 }
 
 fn collect_mdbook_items(
