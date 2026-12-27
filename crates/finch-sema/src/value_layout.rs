@@ -55,15 +55,7 @@ fn inline_dependencies(ctx: &SemaContext) -> Edges {
             }
             Ty::Struct { def, args } | Ty::Enum { def, args } => {
                 edges.entry(owner).or_default().push((*def, span));
-                let Some(params) = ctx
-                    .structs
-                    .get(def)
-                    .map(|s| &s.generics)
-                    .or_else(|| ctx.enums.get(def).map(|e| &e.generics))
-                else {
-                    continue;
-                };
-                for (param, arg) in params.iter().zip(args) {
+                for (param, arg) in ctx.nominal_generics(*def).iter().zip(args) {
                     let key = (*def, param.id);
                     let slot = (owner, span, arg);
                     if stored.contains(&key) {

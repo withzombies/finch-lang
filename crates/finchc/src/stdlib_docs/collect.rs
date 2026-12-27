@@ -169,34 +169,24 @@ impl Catalog<'_> {
                 ));
             }
         }
-        let parts = ctx
-            .structs
-            .get(&def.id)
-            .map(|t| (&t.fields, &t.computed_props))
-            .or_else(|| {
-                ctx.classes
-                    .get(&def.id)
-                    .map(|t| (&t.fields, &t.computed_props))
-            });
-        if let Some((fields, computed)) = parts {
-            for f in fields.iter().filter(|f| f.vis.is_pub()) {
-                item.members.push(source_item(
-                    self.map,
-                    Kind::Field,
-                    &f.name,
-                    declaration(self.map, f.span),
-                    f.span,
-                ));
-            }
-            for p in computed.iter().filter(|p| p.vis.is_pub()) {
-                item.members.push(source_item(
-                    self.map,
-                    Kind::Property,
-                    &p.name,
-                    declaration(self.map, p.span),
-                    p.span,
-                ));
-            }
+        for f in ctx.stored_fields(def.id).iter().filter(|f| f.vis.is_pub()) {
+            item.members.push(source_item(
+                self.map,
+                Kind::Field,
+                &f.name,
+                declaration(self.map, f.span),
+                f.span,
+            ));
+        }
+        let computed = ctx.computed_properties(def.id);
+        for p in computed.iter().filter(|p| p.vis.is_pub()) {
+            item.members.push(source_item(
+                self.map,
+                Kind::Property,
+                &p.name,
+                declaration(self.map, p.span),
+                p.span,
+            ));
         }
         if let Some(en) = ctx.enums.get(&def.id) {
             for case in &en.cases {

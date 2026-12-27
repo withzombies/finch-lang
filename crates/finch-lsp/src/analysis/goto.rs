@@ -292,10 +292,7 @@ pub(super) fn declaration_span(snap: &AnalysisSnapshot, target: &SymbolTarget) -
             field_index,
             ..
         } => {
-            let fields = match snap.ctx.structs.get(owner_def) {
-                Some(info) => &info.fields,
-                None => &snap.ctx.classes.get(owner_def)?.fields,
-            };
+            let fields = snap.ctx.stored_fields(*owner_def);
             fields.get(*field_index)?.span
         }
         SymbolTarget::EnumCase { enum_def, tag, .. } => {

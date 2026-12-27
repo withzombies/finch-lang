@@ -48,12 +48,7 @@ fn declaration(snap: &AnalysisSnapshot, target: &SymbolTarget) -> Option<Declara
             field_index,
             field_name,
         } => {
-            let fields = snap
-                .ctx
-                .structs
-                .get(owner_def)
-                .map(|s| &s.fields)
-                .or_else(|| snap.ctx.classes.get(owner_def).map(|c| &c.fields))?;
+            let fields = snap.ctx.stored_fields(*owner_def);
             if !fields.get(*field_index)?.vis.is_pub() {
                 return None;
             }

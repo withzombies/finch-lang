@@ -192,9 +192,7 @@ fn numbers(ctx: &SemaContext) -> BTreeSet<String> {
     }
     for def in public_types(ctx, &[DefKind::Struct, DefKind::Class, DefKind::Enum]) {
         let name = qualified(ctx, def.id);
-        let fields = (ctx.structs.get(&def.id).map(|s| &s.fields))
-            .or_else(|| ctx.classes.get(&def.id).map(|c| &c.fields));
-        for field in fields.into_iter().flatten() {
+        for field in ctx.stored_fields(def.id) {
             if field.vis.is_pub() && says_time(&field.name) && holds_number(&field.ty) {
                 found.insert(format!("{name}.{}", field.name));
             }

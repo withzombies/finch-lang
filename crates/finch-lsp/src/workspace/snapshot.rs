@@ -123,17 +123,9 @@ impl AnalysisSnapshot {
     /// O(1) lookup of a computed property and its owner type name by property [`DefId`].
     pub fn computed_prop_by_def(&self, prop_def: DefId) -> Option<(&str, &ComputedPropInfo)> {
         let &owner_def = self.computed_prop_owners.get(&prop_def)?;
-        if let Some(st) = self.ctx.structs.get(&owner_def)
-            && let Some(prop) = st.computed_props.iter().find(|p| p.def_id == prop_def)
-        {
-            return Some((st.name.as_str(), prop));
-        }
-        if let Some(cl) = self.ctx.classes.get(&owner_def)
-            && let Some(prop) = cl.computed_props.iter().find(|p| p.def_id == prop_def)
-        {
-            return Some((cl.name.as_str(), prop));
-        }
-        None
+        let properties = self.ctx.computed_properties(owner_def);
+        let prop = properties.iter().find(|p| p.def_id == prop_def)?;
+        Some((self.ctx.defs.get(&owner_def)?.name.as_str(), prop))
     }
 
     /// O(1) lookup of an external FFI function [`DefId`] by `(module_id, c_symbol)`.

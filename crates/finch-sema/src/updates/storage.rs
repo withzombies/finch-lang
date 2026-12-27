@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::UpdateKind;
-use crate::hir::{HirClass, HirEnum, HirStruct};
+use crate::hir::{HirClass, HirEnum, HirField, HirGenericParam, HirStruct};
 use crate::{DefId, Ty, WellKnown};
 
 /// The declarations behind nominal types. Lowering and lint index them
@@ -14,6 +14,28 @@ pub trait Declarations {
     fn structure(&self, def: DefId) -> Option<&HirStruct>;
     fn enumeration(&self, def: DefId) -> Option<&HirEnum>;
     fn class(&self, def: DefId) -> Option<&HirClass>;
+    /// The stored fields of a struct or class. Other types have none.
+    fn fields(&self, def: DefId) -> &[HirField] {
+        let fields = self.structure(def).map(|found| &found.fields);
+        fields
+            .or_else(|| self.class(def).map(|found| &found.fields))
+            .map_or(&[], Vec::as_slice)
+    }
+    /// The type parameters of a struct, class or enum.
+    fn generics(&self, def: DefId) -> &[HirGenericParam] {
+        let generics = self.structure(def).map(|found| &found.generics);
+        generics
+            .or_else(|| self.class(def).map(|found| &found.generics))
+            .or_else(|| self.enumeration(def).map(|found| &found.generics))
+            .map_or(&[], Vec::as_slice)
+    }
+    /// The declared name of a struct, class or enum.
+    fn name(&self, def: DefId) -> Option<&str> {
+        let name = self.structure(def).map(|found| &found.name);
+        name.or_else(|| self.class(def).map(|found| &found.name))
+            .or_else(|| self.enumeration(def).map(|found| &found.name))
+            .map(String::as_str)
+    }
     /// Whether the compiler wrote the conformance of `ty` to a trait.
     fn is_generated(&self, ty: &Ty, conformance: WellKnown) -> bool;
     /// Replace the associated types that remain after a substitution.

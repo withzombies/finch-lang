@@ -61,15 +61,7 @@ impl Flow {
             let Some((def, args)) = nominal(part) else {
                 return;
             };
-            let params = ctx
-                .structs
-                .get(&def)
-                .map(|s| &s.generics)
-                .or_else(|| ctx.classes.get(&def).map(|c| &c.generics))
-                .or_else(|| ctx.enums.get(&def).map(|e| &e.generics));
-            if let Some(params) = params {
-                self.arguments(owner, def, params, args, span);
-            }
+            self.arguments(owner, def, ctx.nominal_generics(def), args, span);
         });
     }
 

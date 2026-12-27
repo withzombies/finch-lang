@@ -367,13 +367,8 @@ fn render_field_hover(
     owner_def: DefId,
     field_index: usize,
 ) -> Option<String> {
-    let (owner_name, field) = if let Some(st) = snap.ctx.structs.get(&owner_def) {
-        (st.name.as_str(), st.fields.get(field_index)?)
-    } else if let Some(cl) = snap.ctx.classes.get(&owner_def) {
-        (cl.name.as_str(), cl.fields.get(field_index)?)
-    } else {
-        return None;
-    };
+    let field = snap.ctx.stored_fields(owner_def).get(field_index)?;
+    let owner_name = snap.ctx.defs.get(&owner_def)?.name.as_str();
 
     let default = if field.default_expr.is_some() || field.default_const.is_some() {
         " = ..."

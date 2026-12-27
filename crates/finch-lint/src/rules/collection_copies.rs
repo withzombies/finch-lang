@@ -137,22 +137,14 @@ impl<'a> Program<'a> {
         }
     }
 
-    fn name(&self, ty: &Ty) -> Option<&'a str> {
-        let def = ty.nominal_def()?;
-        let structs = self.structs.get(&def).map(|found| &found.name);
-        let enums = || self.enums.get(&def).map(|found| &found.name);
-        let classes = || self.classes.get(&def).map(|found| &found.name);
-        structs.or_else(enums).or_else(classes).map(String::as_str)
-    }
-
     /// Why an update of `collection` cannot empty the place that holds it. A
     /// generic function has no answer for its own type parameters.
-    fn keeps_old(&self, kind: UpdateKind, collection: &Ty) -> Option<Copies<'a>> {
+    fn keeps_old(&self, kind: UpdateKind, collection: &Ty) -> Option<Copies<'_>> {
         if collection.mentions_param() {
             return None;
         }
         match keeps_old(kind, collection, self)? {
-            KeepsOld::Key(ty) => self.name(&ty).map(Copies::Key),
+            KeepsOld::Key(ty) => self.name(ty.nominal_def()?).map(Copies::Key),
             KeepsOld::Values => Some(Copies::Values),
         }
     }
@@ -166,7 +158,7 @@ impl<'a> Program<'a> {
         holder: Holder,
         value: &HirExpr,
         depth: usize,
-    ) -> Option<Copies<'a>> {
+    ) -> Option<Copies<'_>> {
         if let Some(update) = update(value) {
             if holder == Holder::Nobody || place(update.receiver).as_ref() != Some(target) {
                 return None;

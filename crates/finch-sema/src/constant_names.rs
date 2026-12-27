@@ -114,15 +114,11 @@ fn other_name(ctx: &SemaContext, owner: DefId, constant: &ModuleLetInfo) -> Stri
         return plain;
     };
     let function = |id: &DefId| ctx.funcs.get(id).is_some_and(|f| f.name == name);
-    let fields = ctx
-        .structs
-        .get(&owner)
-        .map(|s| &s.fields)
-        .or_else(|| ctx.classes.get(&owner).map(|c| &c.fields));
+    let fields = ctx.stored_fields(owner);
     let inherent = ctx.inherent_methods.get(&owner);
     let taken = ctx.static_let(owner, &name).is_some()
         || case_span(ctx, owner, &name).is_some()
-        || fields.is_some_and(|f| f.iter().any(|f| f.name == name))
+        || fields.iter().any(|f| f.name == name)
         || inherent.is_some_and(|ids| ids.iter().any(function))
         || ctx.traits.values().any(|t| t.methods.iter().any(function));
     if taken {
