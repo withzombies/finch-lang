@@ -3,7 +3,7 @@
 An RFC proposes a change and explains the choices. Each has a number, in the
 order in which they were written, and its file `NNNN-short-name.md` never moves.
 This page holds the state. **Open** RFCs wait for a decision or are being built.
-**Closed** RFCs are decided. The next free number is **0050**.
+**Closed** RFCs are decided. The next free number is **0051**.
 
 The first 18 arrived together on 19 December 2026, so 0001 to 0018 follow the
 alphabet. The numbers of [the questions](questions.md) are a separate series. The
@@ -27,6 +27,7 @@ right where an old RFC differs.
 | [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Stage 1 implemented | On `main` since 26 December 2026. `+` and `+=` work for two arrays of one type. Building a chain at once is open. `appending(contentsOf:)` stays. |
 | [0045 Smaller traits that compose](0045-smaller-traits.md) | Built | Accepted by Ryan on 26 December 2026. A few traits are split, five merged and six removed. All is done. |
 | [0047 Shorter tests that say what went wrong](0047-test-support.md) | Being built | Accepted by Ryan on 26 December 2026. `#require`, the longer messages and `testing.skip` are done. A failed check should show its values and still clean up. Doubles get answers from the library and are not generated. |
+| [0050 Tests that find what nobody thought of](0050-generated-tests.md) | Proposed | Property tests, `finch mutate` and `finch fuzz`. Answers to its questions 205 to 213. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
