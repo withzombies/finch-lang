@@ -2,51 +2,43 @@
 
 import testing
 
-func stepped<T>(_ deque: Deque<T>, _ items: [T], _ dice: Dice, _ make: (Int) -> T) -> (Deque<T>, [T]) {
-    let value = make(dice.roll(50))
-    let at = dice.roll(items.count.max(1))
-    let cut = dice.roll(4)
-    let end = (items.count - dice.roll(4)).max(cut)
-    return match dice.roll(14) {
-        case 0 | 1 | 2 => (deque.appending(value), items.appending(value))
-        case 3 | 4 => (deque.prepending(value), items.inserting(value, at: 0))
-        case 5 | 6 => (deque.removingFirst(), items.removingFirst())
-        case 7 => (deque.removingLast(), items.removingLast())
-        case 8 => (deque.inserting(value, at: at), items.inserting(value, at: at))
-        case 9 => (deque + deque.prefix(3), items + items.prefix(3))
-        case 11 => (deque.dropFirst(cut), items.dropFirst(cut))
-        case 12 if end <= items.count => (deque.slice(cut..<end), items.slice(cut..<end))
-        case _ if items.isEmpty => (deque.appending(contentsOf: [value]), [value])
-        case 10 => (deque.removing(at: at), items.removing(at: at))
-        case _ => (deque.replacing(at: at, with: value), items.replacing(at: at, with: value))
+func stepped<T>(_ draw: testing.Draw, _ deque: Deque<T>, _ items: [T], _ value: T) -> (Deque<T>, [T]) {
+    let at = draw.int(in: 0...items.count)
+    let isPlace = at < items.count
+    return match draw.int(in: 0...9) {
+        case 0 => (deque.appending(value), items.appending(value))
+        case 1 => (deque.prepending(value), items.inserting(value, at: 0))
+        case 2 => (deque.removingFirst(), items.removingFirst())
+        case 3 => (deque.removingLast(), items.removingLast())
+        case 4 => (deque.inserting(value, at: at), items.inserting(value, at: at))
+        case 5 => (deque + deque.prefix(3), items + items.prefix(3))
+        case 6 => (deque.dropFirst(at), items.dropFirst(at))
+        case 7 => (deque.slice(at..<items.count), items.slice(at..<items.count))
+        case 8 if isPlace => (deque.removing(at: at), items.removing(at: at))
+        case 9 if isPlace => (deque.replacing(at: at, with: value), items.replacing(at: at, with: value))
+        case _ => (deque.appending(contentsOf: [value]), items.appending(value))
     }
 }
 
-func checkDeque<T: Equatable & Debug>(_ seed: Int, _ make: (Int) -> T) {
-    let dice = Dice(state: seed)
-    var deque = Deque<T>()
-    var items: [T] = []
-    var earlier: [(Deque<T>, [T])] = []
-    for round in 0..<400 {
-        if round % 9 == 0 { earlier = earlier.appending((deque, items)) }
-        (deque, items) = stepped(deque, items, dice, make)
+func checkDeque<T: Equatable & Debug>(_ draw: testing.Draw, _ make: (Int) -> T) {
+    var states: [(Deque<T>, [T])] = [(Deque<T>(), [])]
+    for _ in draw.steps(upTo: 60) {
+        let (before, model) = states[states.count - 1]
+        let (deque, items) = stepped(draw, before, model, make(draw.int(in: 0...50)))
         #require(deque.toArray() == items)
         #require(deque.count == items.count && deque.first == items.first && deque.last == items.last)
-        let at = dice.roll(items.count + 3) - 1
-        #require(deque.get(at) == items.get(at))
+        for at in [-1, 0, items.count - 1, items.count] { #require(deque.get(at) == items.get(at)) }
         #require(deque == Deque<T>.from(items: items) && f"{deque!r}" == f"{items!r}")
+        states = states.appending((deque, items))
     }
     // A change of one never reaches another.
-    for (deque, items) in earlier { #require(deque.toArray() == items) }
+    for (deque, items) in states { #require(deque.toArray() == items) }
 }
 
-@Test(arguments: [1, 2, 3])
-func aDequeAgreesWithAnArray(_ seed: Int) {
-    checkDeque(seed, numberOf)
-    checkDeque(seed, textOf)
-    checkDeque(seed, birdOf)
-    checkDeque(seed, optionalOf)
-}
+@Test(tries: 200) func aDequeOfNumbersIsLikeAnArray(_ draw: testing.Draw) { checkDeque(draw, numberOf) }
+@Test(tries: 200) func aDequeOfTextsIsLikeAnArray(_ draw: testing.Draw) { checkDeque(draw, textOf) }
+@Test(tries: 200) func aDequeOfObjectsIsLikeAnArray(_ draw: testing.Draw) { checkDeque(draw, birdOf) }
+@Test(tries: 200) func aDequeOfOptionalsIsLikeAnArray(_ draw: testing.Draw) { checkDeque(draw, optionalOf) }
 
 @Test
 func theOtherMethodsAgreeWithThoseOfAnArray() {

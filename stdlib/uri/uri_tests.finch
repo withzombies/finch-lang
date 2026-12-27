@@ -1,5 +1,7 @@
 // Examples of absolute and relative references, escaping and path resolution.
 
+import testing
+
 @Test
 func uriIpv6ZoneKeepsInterfaceCase() {
     let upper = #require(parse("https://[FE80::A%25En0]/one"))
@@ -222,18 +224,20 @@ func relativeLinksRoundTripWithDirectoriesAndEmptySegments() {
     #expect(relativePath(from: "docs/index.html", to: "docs/images/") == "images/")
 }
 
+func somePath(_ draw: testing.Draw) -> String {
+    "/" + draw.text(upTo: 9, of: ["a", "/", ".", "..", "c:d"])
+}
+
 @Test
-func relativeLinksLeadToTheTargetFromPathsWithDots() {
-    let pieces = ["", "a", "b", ".", "..", "c:d"]
-    let short = pieces.flatMap { one in pieces.map { two in f"/{one}/{two}" } }
-    let paths = short.appending(contentsOf: short.map { path in path + "/.." }).appending(contentsOf: ["/a/b/../c", "/a/./b/.", "//../a"])
-    for source in paths {
-        let base = #require(parse("https://example.com" + source))
-        for target in paths {
-            let link = relativePath(from: source, to: target)
-            #expect(base.resolve(link).map { u in u.path } == .ok(normalizePath(target)))
-        }
-    }
-    // The directory of a page is where its path stops, before any dots count.
+func relativeLinksLeadToTheTarget(_ draw: testing.Draw) {
+    let from = somePath(draw)
+    let to = somePath(draw)
+    let page = #require(parse("https://example.com" + from))
+    let link = relativePath(from: from, to: to)
+    #expect(#require(page.resolve(link)).path == normalizePath(to))
+}
+
+@Test
+func theDirectoryOfAPageIsWhereItsPathStops() {
     #expect(relativePath(from: "/a/b/..", to: "/a/c") == "../c")
 }

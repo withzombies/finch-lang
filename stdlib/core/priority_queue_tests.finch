@@ -11,15 +11,13 @@ impl Comparable for Reminder {
     func compare(to other: Reminder) -> Ordering { self.at.compare(to: other.at) }
 }
 
-func checkPriorityQueue<T: Comparable & Debug>(_ seed: Int, _ make: (Int) -> T) {
-    let dice = Dice(state: seed)
+func checkPriorityQueue<T: Comparable & Debug>(_ draw: testing.Draw, _ make: (Int) -> T) {
     var queue = PriorityQueue<T>()
     var items: [T] = []
-    var earlier: [(PriorityQueue<T>, [T])] = []
-    for round in 0..<500 {
-        if round % 9 == 0 { earlier = earlier.appending((queue, items)) }
-        if dice.roll(100) < (if round % 200 < 120 { 65 } else { 30 }) {
-            let item = make(dice.roll(90))
+    for _ in draw.steps(upTo: 90) {
+        let (before, model) = (queue, items)
+        if draw.int(in: 0...2) > 0 {
+            let item = make(draw.int(in: 0...90))
             queue = queue.adding(item)
             items = items.appending(item).sorted()
         } else {
@@ -27,26 +25,20 @@ func checkPriorityQueue<T: Comparable & Debug>(_ seed: Int, _ make: (Int) -> T) 
             items = items.removingFirst()
         }
         #require(queue.first == items.first && queue.count == items.count)
-        #require(queue.toSortedArray() == items)
+        #require(queue.toSortedArray() == items && before.toSortedArray() == model)
         #require(queue == PriorityQueue<T>.from(items: items.reversed()))
     }
-    for (queue, items) in earlier {
-        var rest = queue
-        for item in items {
-            #require(rest.first == .some(item))
-            rest = rest.removingFirst()
-        }
-        #require(rest.isEmpty && rest.removingFirst().isEmpty && queue.toSortedArray() == items)
+    for item in items {
+        #require(queue.first == .some(item))
+        queue = queue.removingFirst()
     }
+    #require(queue.isEmpty && queue.removingFirst().isEmpty)
 }
 
-@Test(arguments: [1, 2, 3])
-func aPriorityQueueAgreesWithASortedArray(_ seed: Int) {
-    checkPriorityQueue(seed, numberOf)
-    checkPriorityQueue(seed, textOf)
-    checkPriorityQueue(seed, birdOf)
-    checkPriorityQueue(seed, optionalOf)
-}
+@Test(tries: 200) func numbersComeInOrder(_ draw: testing.Draw) { checkPriorityQueue(draw, numberOf) }
+@Test(tries: 200) func textsComeInOrder(_ draw: testing.Draw) { checkPriorityQueue(draw, textOf) }
+@Test(tries: 200) func objectsComeInOrder(_ draw: testing.Draw) { checkPriorityQueue(draw, birdOf) }
+@Test(tries: 200) func optionalsComeInOrder(_ draw: testing.Draw) { checkPriorityQueue(draw, optionalOf) }
 
 func reminders(_ texts: [String]) -> PriorityQueue<Reminder> {
     PriorityQueue<Reminder>.from(items: texts.map { text in Reminder(at: text.count, text: text) })

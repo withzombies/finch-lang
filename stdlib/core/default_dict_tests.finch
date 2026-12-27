@@ -4,25 +4,23 @@
 import json
 import testing
 
-func checkDefaultDict<T: Equatable & Debug>(_ seed: Int, _ fallback: T, _ make: (Int) -> T) {
-    let dice = Dice(state: seed)
+func checkDefaultDict<T: Equatable & Debug>(_ draw: testing.Draw, _ fallback: T, _ make: (Int) -> T) {
     var counts = DefaultDict<String, T>(fallback: fallback)
     var plain: [String: T] = [:]
-    var earlier: [(DefaultDict<String, T>, [String: T])] = []
-    for round in 0..<400 {
-        if round % 9 == 0 { earlier = earlier.appending((counts, plain)) }
-        let key = textOf(dice.roll(30))
-        let value = make(dice.roll(50))
-        match dice.roll(6) {
-            case 0 | 1 => {
+    for _ in draw.steps(upTo: 60) {
+        let (before, model) = (counts, plain)
+        let key = textOf(draw.int(in: 0...30))
+        let value = make(draw.int(in: 0...50))
+        match draw.int(in: 0...3) {
+            case 0 => {
                 counts = counts.inserting(value, forKey: key)
                 plain[key] = value
             }
-            case 2 => {
+            case 1 => {
                 counts = counts.removing(key)
                 plain = plain.removing(key)
             }
-            case 3 => {
+            case 2 => {
                 counts = counts.merging(["bird 1": value, key: value])
                 plain = plain.merging(["bird 1": value, key: value])
             }
@@ -36,25 +34,21 @@ func checkDefaultDict<T: Equatable & Debug>(_ seed: Int, _ fallback: T, _ make: 
                 plain[key] = value
             }
         }
-        let other = textOf(dice.roll(30))
-        #require(counts.entries() == plain && counts.count == plain.count)
-        #require(counts.value(for: other) == plain[other] ?? fallback)
-        #require(counts.get(other) == plain[other] && counts.get(other, default: value) == plain[other] ?? value)
-        #require(counts.containsKey(other) == plain.containsKey(other))
-        // Reading has stored nothing.
-        #require(counts.count == plain.count)
+        for other in [key, "bird 1", "bird 2"] {
+            #require(counts.value(for: other) == plain[other] ?? fallback)
+            #require(counts.get(other) == plain[other])
+            #require(counts.get(other, default: value) == plain[other] ?? value)
+            #require(counts.containsKey(other) == plain.containsKey(other))
+        }
+        // Reading has stored nothing, and the dictionary before the change is the same.
+        #require(counts.entries() == plain && counts.count == plain.count && before.entries() == model)
     }
-    for (counts, plain) in earlier { #require(counts.entries() == plain) }
 }
 
-@Test(arguments: [1, 2, 3])
-func aDefaultDictAgreesWithAPlainOne(_ seed: Int) {
-    checkDefaultDict(seed, 0, numberOf)
-    checkDefaultDict(seed, "", textOf)
-    checkDefaultDict(seed, Bird(id: -1), birdOf)
-    let nothing: Int? = nil
-    checkDefaultDict(seed, nothing, optionalOf)
-}
+@Test(tries: 200) func aDefaultDictOfNumbers(_ draw: testing.Draw) { checkDefaultDict(draw, 0, numberOf) }
+@Test(tries: 200) func aDefaultDictOfTexts(_ draw: testing.Draw) { checkDefaultDict(draw, "", textOf) }
+@Test(tries: 200) func aDefaultDictOfObjects(_ draw: testing.Draw) { checkDefaultDict(draw, Bird(id: -1), birdOf) }
+@Test(tries: 200) func aDefaultDictOfOptionals(_ draw: testing.Draw) { checkDefaultDict(draw, optionalOf(0), optionalOf) }
 
 @Test
 func whatADictionaryHasTheOneWithADefaultHasToo() {
