@@ -430,3 +430,76 @@ fn a_copy_inside_expect_in_place_names_its_line_and_the_items() {
         }
     }
 }
+
+/// A failed check gets its file and line from code generation, which adds
+/// them to the text that MIR passes. The interpreter reads the text alone.
+#[test]
+fn a_failed_check_names_its_file_and_line() {
+    let finchc = env!("CARGO_BIN_EXE_finchc");
+    for (statement, native, interpreted, debug_only) in [
+        (
+            "assert(zero == 1)",
+            "assertion failed at {}:4\n",
+            "assertion failed",
+            true,
+        ),
+        (
+            "precondition(zero == 1)",
+            "precondition failed at {}:4\n",
+            "precondition failed",
+            false,
+        ),
+        (
+            "#expect(zero == 1)",
+            "assertion failed at {}:4: #expect(zero == 1)\n  zero was 0\n  expected 1\n",
+            "assertion failed: #expect(zero == 1)",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "import process\nfunc main() {{\n    let zero = process.args().count - process.args().count\n    {statement}\n    print(\"finished\")\n}}\n"
+        );
+        for release in [false, true] {
+            let (dir, bin) = common::build_finch_profile("check", &source, release);
+            let out = common::run_bounded(
+                Command::new(&bin).current_dir(dir.path()),
+                Duration::from_secs(10),
+            );
+            let error = String::from_utf8_lossy(&out.stderr);
+            if release && debug_only {
+                assert!(
+                    out.status.success() && error.is_empty(),
+                    "{statement}: {out:?}"
+                );
+                continue;
+            }
+            let file = dir.path().join("check.finch");
+            let native = native.replace("{}", &file.display().to_string());
+            assert_eq!(
+                error,
+                format!("finch runtime trap: {native}"),
+                "{statement} release={release}"
+            );
+            assert!(
+                !out.status.success() && out.stdout.is_empty(),
+                "{statement}"
+            );
+        }
+        let path = tempfile::tempdir().expect("temporary program directory");
+        let path = path.path().join("check.finch");
+        std::fs::write(&path, &source).expect("write test program");
+        let out = common::run_bounded(
+            Command::new(finchc)
+                .current_dir(common::workspace_root())
+                .env("NO_COLOR", "1")
+                .arg("interpret")
+                .arg(&path),
+            Duration::from_secs(120),
+        );
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && error.contains(interpreted) && error.contains("check.finch:4"),
+            "{statement} interpreted: {error}"
+        );
+    }
+}

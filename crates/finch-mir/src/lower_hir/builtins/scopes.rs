@@ -2,10 +2,9 @@
 
 use finch_abi::symbols::*;
 use finch_diagnostics::Span;
-use finch_sema::{HirExpr, HirExprKind, IntKind, Ty, WellKnown};
+use finch_sema::{HirExpr, HirExprKind, Ty, WellKnown};
 
 use super::super::fn_lower::{CleanupFrame, FnLowerer};
-use super::super::types::int_const;
 use crate::builder::{AcquireSpec, ScopedSpec};
 use crate::ir::{HandoffMeta, HandoffMode, MirCallee, MirType, Operand, Place, Rvalue, TrapReason};
 
@@ -61,23 +60,7 @@ impl FnLowerer<'_, '_> {
         self.b.switch_to_block(fail);
         if let Some(message) = values.next() {
             let message = self.b.save(message, MirType::String, span);
-            let [start, length] = [
-                (RT_STRING_BYTES_PTR, MirType::RawPtr),
-                (RT_STRING_BYTE_LEN, MirType::i64()),
-            ]
-            .map(|(symbol, ty)| {
-                let message = vec![Operand::copy_local(message)];
-                Operand::move_local(self.b.runtime_value(symbol, message, ty, span))
-            });
-            let position = int_const(IntKind::UInt32, i128::from(span.start.raw()));
-            let operands = vec![
-                start,
-                length,
-                Operand::NULL,
-                Operand::const_i64(0),
-                position,
-            ];
-            self.emit_runtime_call(symbol, operands, None, span);
+            self.emit_assert_fail_value(symbol, message, span);
         } else {
             // The runtime already names the failed check and its line.
             self.emit_assert_fail_call(symbol, String::new(), span);

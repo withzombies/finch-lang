@@ -9,11 +9,11 @@ use finch_abi::builtins::BuiltinId;
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::hir::{CheckKind, CheckSource};
-use finch_sema::{HirExpr, IntKind, Ty, WellKnown};
+use finch_sema::{HirExpr, Ty, WellKnown};
 
 use super::fn_lower::FnLowerer;
 use super::inspect::Inspected;
-use super::types::{OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG, int_const};
+use super::types::{OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 use crate::ir::{BinaryOp, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TrapReason};
 
 impl FnLowerer<'_, '_> {
@@ -203,19 +203,14 @@ impl FnLowerer<'_, '_> {
         self.ctx.append_str_local(&mut self.b, text, value, span);
     }
 
-    /// The text of a failure, and where code generation writes its line.
-    fn failure_arguments(text: LocalId, span: Span) -> Vec<Operand> {
-        vec![
-            Operand::move_local(text),
-            Operand::NULL,
-            Operand::const_i64(0),
-            int_const(IntKind::UInt32, i128::from(span.start.raw())),
-        ]
+    /// The text of a failure. Code generation adds the file and the line.
+    fn failure_arguments(text: LocalId) -> Vec<Operand> {
+        vec![Operand::move_local(text)]
     }
 
     /// Note the failure and go on. A program that is not a test stops here.
     fn note_failure(&mut self, text: LocalId, span: Span) {
-        let args = Self::failure_arguments(text, span);
+        let args = Self::failure_arguments(text);
         self.b
             .call_next(MirCallee::runtime(symbols::RT_TEST_NOTE), args, None, span);
     }
@@ -228,7 +223,7 @@ impl FnLowerer<'_, '_> {
         let never = self.b.new_block();
         self.b.call(
             MirCallee::runtime(symbols::RT_TEST_REQUIRE),
-            Self::failure_arguments(text, span),
+            Self::failure_arguments(text),
             None,
             never,
             None,

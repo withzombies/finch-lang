@@ -3,7 +3,6 @@
 
 use cranelift_codegen::ir::{InstBuilder, types};
 use cranelift_frontend::FunctionBuilder;
-use finch_abi::symbols;
 
 use super::{Call, dispatch_status, push_marshaled_args};
 use crate::error::CodegenError;
@@ -49,23 +48,6 @@ pub(super) fn lower(
     if args.len() != params {
         let message = format!("`{name}` takes {params} arguments, found {}", args.len());
         return Err(fl.invalid(message, span));
-    }
-
-    // MIR keeps the source span. Materialize a stable file path and
-    // the original line here, where the source map is available.
-    if runtime
-        && matches!(
-            name,
-            symbols::RT_ASSERT_FAIL
-                | symbols::RT_PRECONDITION_FAIL
-                | symbols::RT_TEST_NOTE
-                | symbols::RT_TEST_REQUIRE
-        )
-        && let Some((file, loc)) = fl.cg.source_map.and_then(|map| map.lookup_span_start(span))
-        && let [.., file_ptr, file_len, line] = args.as_mut_slice()
-    {
-        [*file_ptr, *file_len] = fl.cg.static_diagnostic_bytes(fb, file.name().to_owned())?;
-        *line = fb.ins().iconst(types::I32, loc.line as i64);
     }
 
     let inst = fb.ins().call(function, &args);

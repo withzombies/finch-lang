@@ -4,7 +4,7 @@
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::FuncId as ClifFuncId;
-use finch_diagnostics::Span;
+use finch_diagnostics::{LineCol, SourceFile, Span};
 use finch_mir::MirFunction;
 
 use super::ModuleCodegen;
@@ -27,15 +27,27 @@ impl ModuleCodegen<'_> {
         method: &str,
         span: Span,
     ) -> Result<[Value; 2], CodegenError> {
-        let site = self.actor_site_text(method, span);
+        let site = self.site_text(Some(method), span);
         self.static_diagnostic_bytes(fb, site)
     }
 
-    fn actor_site_text(&self, method: &str, span: Span) -> String {
-        if let Some((file, loc)) = self.source_map.and_then(|map| map.lookup_span_start(span)) {
-            format!("{method} at {}:{loc}", file.name())
-        } else {
-            format!("{method} (file {} byte {})", span.file.0, span.start.0)
+    /// The file and the position in it where a span starts, if the compiler
+    /// has the source.
+    fn span_start(&self, span: Span) -> Option<(&SourceFile, LineCol)> {
+        self.source_map.and_then(|map| map.lookup_span_start(span))
+    }
+
+    /// Where a span starts, after the name of the method if there is one.
+    fn site_text(&self, method: Option<&str>, span: Span) -> String {
+        let found = self.span_start(span);
+        let place = match found {
+            Some((file, loc)) => format!("{}:{loc}", file.name()),
+            None => format!("file {} byte {}", span.file.0, span.start.0),
+        };
+        match (method, found) {
+            (None, _) => place,
+            (Some(method), Some(_)) => format!("{method} at {place}"),
+            (Some(method), None) => format!("{method} ({place})"),
         }
     }
 
@@ -46,11 +58,27 @@ impl ModuleCodegen<'_> {
         fb: &mut FunctionBuilder<'_>,
         span: Span,
     ) -> Result<[Value; 2], CodegenError> {
-        let site = match self.source_map.and_then(|map| map.lookup_span_start(span)) {
-            Some((file, loc)) => format!("{}:{loc}", file.name()),
-            None => format!("file {} byte {}", span.file.0, span.start.0),
-        };
+        let site = self.site_text(None, span);
         self.static_diagnostic_bytes(fb, site)
+    }
+
+    /// The name of the file of a failed check, as an address and a length,
+    /// and its line. All three are zero if the compiler has no source for it.
+    pub(super) fn file_line(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        span: Span,
+    ) -> Result<[Value; 3], CodegenError> {
+        let found = self.span_start(span);
+        let found = found.map(|(file, loc)| (file.name().to_owned(), loc.line));
+        let ([name, len], line) = match found {
+            Some((name, line)) => (self.static_diagnostic_bytes(fb, name)?, line as i64),
+            None => {
+                let none = [(PTR_CLIF_TYPE, 0), (types::I64, 0)];
+                (none.map(|(ty, zero)| fb.ins().iconst(ty, zero)), 0)
+            }
+        };
+        Ok([name, len, fb.ins().iconst(types::I32, line)])
     }
 
     pub(super) fn static_diagnostic_bytes(
@@ -66,7 +94,7 @@ impl ModuleCodegen<'_> {
         method: &MirFunction,
         body: ClifFuncId,
     ) -> Result<(), CodegenError> {
-        let site = self.actor_site_text(&method.symbol, method.span);
+        let site = self.site_text(Some(&method.symbol), method.span);
         let sig = self.func_abis[&method.id].signature.clone();
         let id = self.func_ids[&method.id];
         let output = &mut ClifOutput::Skip;

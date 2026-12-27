@@ -181,14 +181,14 @@ impl<'a> Runtime<'a> {
             (RT_TEST_CASE_BEGIN, [Int(_), Int(tries)]) if tries.value == 0 => Ok(Void),
             (RT_TEST_CASE_BEGIN, _) => Err(unsupported("a test that takes a `testing.Draw`")),
             (RT_TEST_CASE_END, [Bool(true)]) => Ok(Value::int(Verdict::Passed as i64)),
-            (RT_TEST_NOTE | RT_TEST_REQUIRE, [text, ..]) => {
+            (RT_TEST_NOTE | RT_TEST_REQUIRE, [text]) => {
                 Err(trap(format!("assertion failed: {}", heap.string(text)?)))
             }
             (RT_PRINT_BOOL, [Bool(v)]) => self.line(&v.to_string(), false),
             (RT_PRINT_I64 | RT_PRINT_U64, [Int(v)]) => self.line(&v.value.to_string(), false),
             (RT_PRINT_F64, [Float(f)]) => self.line(&f.to_string(), false),
             (RT_PRINT_STR, [s]) => self.line(heap.string(s)?, false),
-            (RT_ASSERT_FAIL | RT_PRECONDITION_FAIL, [Bytes(id), n, ..]) => {
+            (RT_ASSERT_FAIL | RT_PRECONDITION_FAIL, [Bytes(id), n]) => {
                 let message = if let Some(id) = id {
                     heap.text_at(*id)?
                         .get(..n.index()?)

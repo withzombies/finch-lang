@@ -88,6 +88,8 @@ pub(crate) enum Arg {
     Null,
     /// The line of the call, as an address and a length, for a report.
     Site,
+    /// The file of the call, as an address and a length, and its line.
+    FileLine,
     /// Where the runtime writes the result, whether there is one, and the
     /// message of an error.
     Out,
@@ -154,6 +156,12 @@ fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
     use Of::{Item, ResultItem, Returned};
     use Reply::*;
     let spelled: (&'static [Arg], Reply) = match name {
+        // A failed check: its text, then where the check is.
+        RT_ASSERT_FAIL | RT_PRECONDITION_FAIL => (&[Words, FileLine], Value),
+        RT_TEST_NOTE => (&[Word(0), FileLine], Value),
+        // Always answers that the task is cancelled, so the call leaves
+        // by its cancellation edge.
+        RT_TEST_REQUIRE => (&[Word(0), FileLine], Status),
         RT_ARRAY_NEW => (&[Word(0), Elems(ResultItem)], Value),
         RT_SET_NEW => (&[Word(0), Members(ResultItem)], Value),
         RT_DICT_NEW => (&[Word(0), Entries(Of::Result)], Value),
@@ -547,6 +555,10 @@ fn planned(
             }
             Arg::Site => {
                 args.extend(fl.cg.call_site(fb, span)?);
+                continue;
+            }
+            Arg::FileLine => {
+                args.extend(fl.cg.file_line(fb, span)?);
                 continue;
             }
             Arg::Null => fb.ins().iconst(PTR_CLIF_TYPE, 0),

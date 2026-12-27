@@ -1687,24 +1687,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             MirType::i64(),
             span,
         );
-        let file_ptr = Operand::NULL;
-        let file_len = Operand::const_i64(0);
-        let line = Operand::Const(MirConst::Int {
-            value: i128::from(span.start.raw()),
-            bits: 32,
-            signed: false,
-        });
-        self.b.call_next(
-            MirCallee::runtime(symbol),
-            vec![
-                Operand::move_local(msg_ptr),
-                Operand::move_local(msg_len),
-                file_ptr,
-                file_len,
-                line,
-            ],
-            None,
-            span,
-        );
+        // Code generation adds the file and the line of `span`.
+        let message = vec![Operand::move_local(msg_ptr), Operand::move_local(msg_len)];
+        self.b
+            .call_next(MirCallee::runtime(symbol), message, None, span);
     }
 }
