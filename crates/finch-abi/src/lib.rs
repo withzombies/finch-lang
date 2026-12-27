@@ -25,6 +25,7 @@ pub mod formatting;
 pub mod future;
 pub mod hash_seed;
 pub mod header;
+pub mod int_range;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;
 pub mod packed;

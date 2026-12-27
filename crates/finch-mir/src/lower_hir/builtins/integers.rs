@@ -125,10 +125,9 @@ impl FnLowerer<'_, '_> {
                     }
                     IntCheckedDivMethod => {
                         let mut failed = self.with_literal(BinaryOp::Eq, rhs, kind, 0, span);
-                        if kind.is_signed() {
-                            let lowest = kind.min_i128();
+                        if let Some((lowest, minus)) = kind.range().overflowing_division() {
                             let lowest = self.with_literal(BinaryOp::Eq, lhs, kind, lowest, span);
-                            let minus = self.with_literal(BinaryOp::Eq, rhs, kind, -1, span);
+                            let minus = self.with_literal(BinaryOp::Eq, rhs, kind, minus, span);
                             let overflow = self.combine(BinaryOp::BitAnd, lowest, minus, span);
                             failed = self.combine(BinaryOp::BitOr, failed, overflow, span);
                         }

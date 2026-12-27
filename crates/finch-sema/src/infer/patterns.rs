@@ -7,6 +7,7 @@ use crate::traits::match_conformance_head;
 use crate::{Diagnostic, Ty};
 use finch_diagnostics::Span;
 use finch_syntax::ast::{Path, Pattern, PatternKind};
+use finch_syntax::lexer::float_literal_value;
 
 impl FnChecker<'_> {
     /// A case can have several payloads or one payload that is itself a
@@ -129,7 +130,7 @@ impl FnChecker<'_> {
                         (HirPatLiteral::Int(value), Ty::Int(kind))
                     }
                     PatLiteral::Float { raw, negated } => {
-                        let mut v: f64 = raw.replace('_', "").parse().unwrap_or(0.0);
+                        let mut v = float_literal_value(raw).unwrap_or(0.0);
                         if *negated {
                             v = -v;
                         }

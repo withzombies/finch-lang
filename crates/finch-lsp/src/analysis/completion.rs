@@ -821,17 +821,7 @@ fn complete_identifiers(
     }
 
     // 3. Built-in primitive & container types.
-    for prim in [
-        "Int",
-        "UInt",
-        "Int8",
-        "Int16",
-        "Int32",
-        "Int64",
-        "UInt8",
-        "UInt16",
-        "UInt32",
-        "UInt64",
+    let other = [
         "Float64",
         "Bool",
         "String",
@@ -839,7 +829,8 @@ fn complete_identifiers(
         "Array",
         "Dictionary",
         "Set",
-    ] {
+    ];
+    for prim in IntKind::ALL.iter().map(|int| int.as_str()).chain(other) {
         if matches(prim) && seen.insert(format!("type:{prim}")) {
             items.push(CompletionItem {
                 detail: Some("built-in type".to_string()),

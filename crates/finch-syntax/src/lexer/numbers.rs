@@ -74,15 +74,14 @@ pub fn lex_number(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> TokenKind
     let span = cursor.span_from(start);
 
     if is_float {
-        let cleaned = strip_underscores(&raw);
-        match cleaned.parse::<f64>() {
-            Ok(n) if n.is_finite() => {}
-            Ok(_) => bag.emit(
+        match float_literal_value(&raw) {
+            Some(n) if n.is_finite() => {}
+            Some(_) => bag.emit(
                 Diagnostic::error("floating-point literal overflows `Float64`")
                     .with_code(codes::E0002)
                     .with_primary_label(span, "this number rounds to infinity"),
             ),
-            Err(_) => bag.emit(
+            None => bag.emit(
                 Diagnostic::error("invalid floating-point literal")
                     .with_code(codes::E0002)
                     .with_primary_label(span, "malformed float literal"),
@@ -97,6 +96,12 @@ pub fn lex_number(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> TokenKind
             base: IntBase::Decimal,
         }
     }
+}
+
+/// The number that the text of a float literal stands for, with its
+/// separators ignored. `None` if the text is not a number.
+pub fn float_literal_value(raw: &str) -> Option<f64> {
+    strip_underscores(raw).parse().ok()
 }
 
 fn strip_underscores(raw: &str) -> Cow<'_, str> {

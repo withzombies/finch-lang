@@ -143,18 +143,7 @@ pub(super) fn primitives(
         properties(ctx, &mut item, ty);
         module.add(item);
     }
-    for int in [
-        IntKind::Int,
-        IntKind::UInt,
-        IntKind::Int8,
-        IntKind::Int16,
-        IntKind::Int32,
-        IntKind::Int64,
-        IntKind::UInt8,
-        IntKind::UInt16,
-        IntKind::UInt32,
-        IntKind::UInt64,
-    ] {
+    for int in IntKind::ALL {
         let name = int.as_str();
         let sign = if int.is_signed() {
             "signed"

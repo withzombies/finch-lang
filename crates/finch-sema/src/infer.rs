@@ -58,7 +58,9 @@ mod subscripts;
 mod updating;
 mod wrapping;
 
-use constants::integer_literal;
+pub(crate) use constants::constant_integer;
+#[cfg(any(kani, feature = "kani-check"))]
+pub(crate) use constants::saturation;
 use results::CallContext;
 pub(crate) use results::enum_type;
 

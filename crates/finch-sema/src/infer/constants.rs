@@ -11,7 +11,7 @@ use super::check_default;
 use crate::collect::SemaContext;
 use crate::hir::{CallTarget, FuncKind, HirExpr, HirExprKind, HirModuleLet};
 use crate::ids::{DefId, ModuleId, WellKnown};
-use crate::ty::{IntKind, Ty};
+use crate::ty::Ty;
 use crate::visit::mutable::visit_expr;
 
 mod bindings;
@@ -19,7 +19,9 @@ pub(super) mod classes;
 mod equality;
 mod evaluate;
 mod order;
+pub(crate) mod saturation;
 
+pub(crate) use evaluate::integer as constant_integer;
 use evaluate::{Fault, evaluate};
 use order::Node;
 
@@ -220,15 +222,4 @@ fn report(place: &str, fault: Fault, help: &str, object_help: &str, bag: &mut Di
             .with_primary_label(span, reason)
             .with_help(if is_object { object_help } else { help }),
     );
-}
-
-pub(super) fn integer_literal(
-    kind: IntKind,
-    magnitude: u128,
-    negative: bool,
-) -> Result<i128, String> {
-    kind.literal_value(magnitude, negative).ok_or_else(|| {
-        let sign = if negative { "-" } else { "" };
-        format!("integer literal `{sign}{magnitude}` overflows `{kind}`")
-    })
 }

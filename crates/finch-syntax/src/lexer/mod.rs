@@ -6,6 +6,7 @@ pub mod cursor;
 mod fields;
 pub mod newlines;
 pub mod numbers;
+pub use numbers::float_literal_value;
 mod parenthesized;
 pub mod strings;
 pub mod token;

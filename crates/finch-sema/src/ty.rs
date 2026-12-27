@@ -4,6 +4,8 @@
 use core::fmt;
 use std::collections::HashMap;
 
+use finch_abi::int_range::IntRange;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{DefId, TypeParamId, WellKnown};
@@ -255,47 +257,52 @@ impl IntKind {
         }
     }
 
+    /// Every integer type, `Int` and `UInt` first.
+    pub const ALL: [Self; 10] = [
+        Self::Int,
+        Self::UInt,
+        Self::Int8,
+        Self::Int16,
+        Self::Int32,
+        Self::Int64,
+        Self::UInt8,
+        Self::UInt16,
+        Self::UInt32,
+        Self::UInt64,
+    ];
+
+    /// The width, the sign and the limits that follow from them.
+    pub const fn range(self) -> IntRange {
+        match self {
+            Self::Int8 => IntRange::I8,
+            Self::Int16 => IntRange::I16,
+            Self::Int32 => IntRange::I32,
+            Self::Int | Self::Int64 => IntRange::I64,
+            Self::UInt8 => IntRange::U8,
+            Self::UInt16 => IntRange::U16,
+            Self::UInt32 => IntRange::U32,
+            Self::UInt | Self::UInt64 => IntRange::U64,
+        }
+    }
+
     /// Bit width (8, 16, 32, or 64).
     pub const fn bits(self) -> u8 {
-        match self {
-            Self::Int8 | Self::UInt8 => 8,
-            Self::Int16 | Self::UInt16 => 16,
-            Self::Int32 | Self::UInt32 => 32,
-            Self::Int | Self::UInt | Self::Int64 | Self::UInt64 => 64,
-        }
+        self.range().bits()
     }
 
     /// Whether this integer type is signed.
     pub const fn is_signed(self) -> bool {
-        matches!(
-            self,
-            Self::Int | Self::Int8 | Self::Int16 | Self::Int32 | Self::Int64
-        )
+        self.range().is_signed()
     }
 
     /// Minimum representable value as `i128`.
     pub const fn min_i128(self) -> i128 {
-        match self {
-            Self::Int | Self::Int64 => i64::MIN as i128,
-            Self::Int8 => i8::MIN as i128,
-            Self::Int16 => i16::MIN as i128,
-            Self::Int32 => i32::MIN as i128,
-            Self::UInt | Self::UInt8 | Self::UInt16 | Self::UInt32 | Self::UInt64 => 0,
-        }
+        self.range().min()
     }
 
     /// Maximum representable value as `i128`.
     pub const fn max_i128(self) -> i128 {
-        match self {
-            Self::Int | Self::Int64 => i64::MAX as i128,
-            Self::Int8 => i8::MAX as i128,
-            Self::Int16 => i16::MAX as i128,
-            Self::Int32 => i32::MAX as i128,
-            Self::UInt | Self::UInt64 => u64::MAX as i128,
-            Self::UInt8 => u8::MAX as i128,
-            Self::UInt16 => u16::MAX as i128,
-            Self::UInt32 => u32::MAX as i128,
-        }
+        self.range().max()
     }
 
     /// Read-only type properties available to both constant folding and editors.
@@ -305,7 +312,7 @@ impl IntKind {
 
     /// Returns `true` if `value` fits in this integer type.
     pub const fn fits_i128(self, value: i128) -> bool {
-        value >= self.min_i128() && value <= self.max_i128()
+        self.range().fits(value)
     }
 
     /// The lexer stores an unsigned magnitude. Apply the sign before checking
@@ -323,16 +330,7 @@ impl IntKind {
 
     /// Truncates/wraps an `i128` result to this integer type's low bits.
     pub const fn wrap_i128(self, value: i128) -> i128 {
-        match self {
-            Self::Int8 => (value as i8) as i128,
-            Self::Int16 => (value as i16) as i128,
-            Self::Int32 => (value as i32) as i128,
-            Self::Int | Self::Int64 => (value as i64) as i128,
-            Self::UInt8 => (value as u8) as i128,
-            Self::UInt16 => (value as u16) as i128,
-            Self::UInt32 => (value as u32) as i128,
-            Self::UInt | Self::UInt64 => (value as u64) as i128,
-        }
+        self.range().wrap(value)
     }
 }
 

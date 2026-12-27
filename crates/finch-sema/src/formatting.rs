@@ -1,40 +1,13 @@
 //! F-string specifications are checked once, against the unconverted value.
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
-use finch_syntax::ast::{BinaryOp, UnaryOp};
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
-use crate::hir::{ConstValue, HirExpr, HirExprKind, HirFormatField};
+use crate::hir::HirFormatField;
+use crate::infer::constant_integer;
 use crate::traits::satisfies_trait;
 use crate::{Ty, WellKnown};
-
-fn constant_int(ctx: &SemaContext, expr: &HirExpr) -> Option<i128> {
-    match &expr.kind {
-        HirExprKind::IntLit { value, .. } => Some(*value),
-        HirExprKind::ModuleLet(id) => match ctx.module_lets.get(id)?.const_val.as_ref()? {
-            ConstValue::Int { value, .. } => Some(*value),
-            _ => None,
-        },
-        HirExprKind::Unary {
-            op: UnaryOp::Neg,
-            operand,
-        } => constant_int(ctx, operand)?.checked_neg(),
-        HirExprKind::Binary { op, lhs, rhs } => {
-            let left = constant_int(ctx, lhs)?;
-            let right = constant_int(ctx, rhs)?;
-            match op {
-                BinaryOp::Add => left.checked_add(right),
-                BinaryOp::Sub => left.checked_sub(right),
-                BinaryOp::Mul => left.checked_mul(right),
-                BinaryOp::Div => left.checked_div(right),
-                BinaryOp::Rem => left.checked_rem(right),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
 
 fn report(bag: &mut DiagnosticBag, span: Span, message: impl Into<String>, suggestion: &str) {
     bag.emit(
@@ -68,7 +41,7 @@ pub(crate) fn check_field(
                 ),
                 "supply a nonnegative Int expression",
             );
-        } else if let Some(n) = constant_int(ctx, expr)
+        } else if let Some(n) = constant_integer(ctx, expr)
             && !(0..=i128::from(i64::MAX)).contains(&n)
         {
             report(

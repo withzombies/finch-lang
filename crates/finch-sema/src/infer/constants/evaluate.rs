@@ -5,7 +5,7 @@
 use finch_diagnostics::Span;
 
 use super::super::making::is_made_empty;
-use super::{equality, is_missing};
+use super::{equality, is_missing, saturation};
 use crate::collect::SemaContext;
 use crate::hir::{
     BinaryOp, CallTarget, ConstParts, ConstValue, FuncKind, HirExpr, HirExprKind, HirGenericParam,
@@ -46,6 +46,15 @@ fn refuse<T>(span: Span, reason: impl Into<String>) -> Evaluated<T> {
 pub(super) fn evaluate(ctx: &SemaContext, expr: &HirExpr) -> Evaluated {
     let mut evaluator = Evaluator { ctx, parts: 0 };
     evaluator.value(expr, 1)
+}
+
+/// The value of `expr` if it is an integer constant. Reports nothing: an
+/// expression that is not a constant, or that would trap, has no value here.
+pub(crate) fn integer(ctx: &SemaContext, expr: &HirExpr) -> Option<i128> {
+    match evaluate(ctx, expr) {
+        Ok(ConstValue::Int { value, .. }) => Some(value),
+        _ => None,
+    }
 }
 
 struct Evaluator<'a> {
@@ -283,7 +292,7 @@ impl Evaluator<'_> {
             CallTarget::ClassInit { class_def, .. } => self.object(*class_def, span),
             CallTarget::Direct { def_id, .. } => {
                 if let (Some(receiver), Some(op)) = (receiver, WellKnown::from_def_id(*def_id))
-                    && is_saturating(op)
+                    && saturation::folds(op)
                 {
                     return self.saturating(op, receiver, args, level, span);
                 }
@@ -522,9 +531,10 @@ impl Evaluator<'_> {
             },
             None => 0,
         };
-        match crate::saturation::fold(op, kind, value, argument) {
-            Ok(value) => Ok(ConstValue::Int { kind, value }),
-            Err(reason) => refuse(span, reason),
+        match saturation::fold(op, kind, value, argument) {
+            Some(Ok(value)) => Ok(ConstValue::Int { kind, value }),
+            Some(Err(reason)) => refuse(span, reason),
+            None => refuse(span, "expression is not a compile-time constant"),
         }
     }
 }
@@ -542,20 +552,6 @@ fn duration_of(kind: IntKind, value: i128) -> ConstValue {
         struct_def: WellKnown::Duration.def_id(),
         parts: parts(&[], vec![(Ty::Int(kind), ConstValue::Int { kind, value })]),
     }
-}
-
-fn is_saturating(op: WellKnown) -> bool {
-    use WellKnown as W;
-    matches!(
-        op,
-        W::IntSatAddMethod
-            | W::IntSatSubMethod
-            | W::IntSatMulMethod
-            | W::IntSatDivMethod
-            | W::IntSatPowMethod
-            | W::IntSatNegMethod
-            | W::IntSatAbsMethod
-    )
 }
 
 /// The checked operators trap where these return a reason.

@@ -88,21 +88,8 @@ fn any_i64() -> i64 {
     })
 }
 
-const ALL_INT_KINDS: [IntKind; 10] = [
-    IntKind::Int,
-    IntKind::UInt,
-    IntKind::Int8,
-    IntKind::Int16,
-    IntKind::Int32,
-    IntKind::Int64,
-    IntKind::UInt8,
-    IntKind::UInt16,
-    IntKind::UInt32,
-    IntKind::UInt64,
-];
-
 fn pick_int_kind(idx: u8) -> IntKind {
-    ALL_INT_KINDS[(idx as usize) % ALL_INT_KINDS.len()]
+    IntKind::ALL[(idx as usize) % IntKind::ALL.len()]
 }
 
 fn build_symbolic_ty(tag: u8, sub: u8) -> Ty {
@@ -948,8 +935,9 @@ pub fn proof_add_residues() {
 pub fn proof_signed_saturation() {
     let (a, b) = (i16::from(any_u8() as i8), i16::from(any_u8() as i8));
     let check = |op, expected: i16| {
-        let result = crate::saturation::fold(op, IntKind::Int8, i128::from(a), i128::from(b));
-        kani_assert(result == Ok(i128::from(expected.clamp(-128, 127))));
+        let result =
+            crate::infer::saturation::fold(op, IntKind::Int8, i128::from(a), i128::from(b));
+        kani_assert(result == Some(Ok(i128::from(expected.clamp(-128, 127)))));
     };
     check(WellKnown::IntSatAddMethod, a + b);
     check(WellKnown::IntSatSubMethod, a - b);

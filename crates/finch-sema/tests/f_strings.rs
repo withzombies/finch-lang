@@ -106,6 +106,39 @@ fn invalid_format_flags_point_within_the_field() {
     }
 }
 
+/// A width or precision is a constant by the rules of every other constant:
+/// a module `let` and a wrapping operator have their values here too.
+#[test]
+fn a_constant_width_follows_the_rules_of_constants() {
+    let check = |field: &str| {
+        let src = format!(
+            "let indent = 2 - 5\nlet wide = 4 &* 2\nfunc demo(n: Int, cost: Float64) {{ print(f\"{field}\") }}"
+        );
+        check_source("width.finch", src)
+    };
+    for field in ["{n:{wide}}", "{n:{2 &* 3}}", "{cost:.{wide - 6}f}"] {
+        let out = check(field);
+        assert!(out.is_ok(), "{field}: {:?}", out.diagnostics);
+    }
+    for (field, needle) in [
+        ("{n:{indent}}", "indent"),
+        ("{n:{0 &- 1}}", "0 &- 1"),
+        ("{cost:.{indent + 1}f}", "indent + 1"),
+    ] {
+        let out = check(field);
+        let errors = out.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{field}: {errors:?}");
+        assert_eq!(errors[0].code.map(|c| c.as_str()), Some("E0398"), "{field}");
+        assert!(errors[0].message.contains("nonnegative"), "{field}");
+        let at = errors[0].primary_span();
+        assert_eq!(
+            at.and_then(|span| out.source_map.snippet(span)),
+            Some(needle),
+            "{field}"
+        );
+    }
+}
+
 #[test]
 fn display_and_debug_are_distinct_requirements() {
     for (source, required) in [

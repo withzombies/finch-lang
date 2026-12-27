@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::language_forms::Form;
+use finch_syntax::lexer::float_literal_value;
 
 impl FnChecker<'_> {
     pub(super) fn check_value(&mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
@@ -106,13 +107,16 @@ impl FnChecker<'_> {
             Some(Ty::Int(kind)) => *kind,
             _ => IntKind::Int,
         };
-        match integer_literal(kind, magnitude, negative) {
-            Ok(value) => (kind, Some(value)),
-            Err(message) => {
+        match kind.literal_value(magnitude, negative) {
+            Some(value) => (kind, Some(value)),
+            None => {
+                let sign = if negative { "-" } else { "" };
                 self.bag.emit(
-                    Diagnostic::error(message)
-                        .with_code(codes::E0347)
-                        .with_primary_label(span, format!("does not fit in `{kind}`")),
+                    Diagnostic::error(format!(
+                        "integer literal `{sign}{magnitude}` overflows `{kind}`"
+                    ))
+                    .with_code(codes::E0347)
+                    .with_primary_label(span, format!("does not fit in `{kind}`")),
                 );
                 (kind, None)
             }
@@ -157,7 +161,8 @@ impl FnChecker<'_> {
                 self.integer_expression(*value, false, expected, span)
             }
             ExprKind::FloatLit { raw } => {
-                let val = raw.replace('_', "").parse::<f64>().unwrap_or(0.0);
+                // The lexer reported a literal that has no value.
+                let val = float_literal_value(raw).unwrap_or(0.0);
                 HirExpr {
                     kind: HirExprKind::FloatLit(val),
                     ty: Ty::Float64,
