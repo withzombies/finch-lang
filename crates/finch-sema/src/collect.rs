@@ -1097,6 +1097,20 @@ impl SemaContext {
         self.structs.values().chain(self.classes.values())
     }
 
+    /// The keyword that declares a type, which is also the noun for messages.
+    /// A type of the runtime has no declaration and is a plain `type`.
+    pub fn type_keyword(&self, id: DefId) -> &'static str {
+        if let Some(record) = self.record(id) {
+            return record.kind.keyword();
+        }
+        match self.defs.get(&id).map(|def| def.kind) {
+            Some(DefKind::Enum) => "enum",
+            Some(DefKind::Trait) => "trait",
+            Some(DefKind::TypeAlias) => "typealias",
+            _ => "type",
+        }
+    }
+
     /// Adds a struct, class or actor to the table of its kind.
     pub(crate) fn add_record(&mut self, record: RecordInfo) {
         let table = match record.kind {

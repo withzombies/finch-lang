@@ -914,17 +914,13 @@ fn format_enum_case_detail(
 
 /// The icon and the word for a type, from the kind that sema recorded for it.
 fn type_kind(ctx: &SemaContext, def_id: DefId) -> (CompletionItemKind, &'static str) {
-    match ctx.defs.get(&def_id).map(|def| def.kind) {
-        Some(DefKind::Struct) => (CompletionItemKind::Struct, "struct"),
-        Some(DefKind::Class) if ctx.classes.get(&def_id).is_some_and(|cl| cl.is_actor()) => {
-            (CompletionItemKind::Class, "actor")
-        }
-        Some(DefKind::Class) => (CompletionItemKind::Class, "class"),
-        Some(DefKind::Enum) => (CompletionItemKind::Enum, "enum"),
-        Some(DefKind::Trait) => (CompletionItemKind::Interface, "trait"),
-        Some(DefKind::TypeAlias) => (CompletionItemKind::Struct, "typealias"),
-        _ => (CompletionItemKind::Struct, "type"),
-    }
+    let icon = match ctx.defs.get(&def_id).map(|def| def.kind) {
+        Some(DefKind::Class) => CompletionItemKind::Class,
+        Some(DefKind::Enum) => CompletionItemKind::Enum,
+        Some(DefKind::Trait) => CompletionItemKind::Interface,
+        _ => CompletionItemKind::Struct,
+    };
+    (icon, ctx.type_keyword(def_id))
 }
 
 fn sort_completion_items(items: &mut [CompletionItem]) {

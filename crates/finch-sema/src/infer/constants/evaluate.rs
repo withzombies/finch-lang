@@ -437,13 +437,13 @@ impl Evaluator<'_> {
     }
 
     fn object(&self, class: DefId, span: Span) -> Evaluated {
-        let is_actor = self.ctx.classes.get(&class).is_some_and(|c| c.is_actor());
+        let kind = self.ctx.type_keyword(class);
+        let article = if kind == "actor" { "an" } else { "a" };
         Err(Fault::Refused {
             span,
             reason: format!(
-                "`{}` is {}, and a constant cannot hold an object",
-                self.ctx.def_name(class),
-                if is_actor { "an actor" } else { "a class" }
+                "`{}` is {article} {kind}, and a constant cannot hold an object",
+                self.ctx.def_name(class)
             ),
             is_object: true,
         })
