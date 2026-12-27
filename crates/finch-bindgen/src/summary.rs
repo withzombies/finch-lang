@@ -663,10 +663,17 @@ send_types = ["Regex"]
             BindingPackageSummary::build(&resolved, &mapped, SupportedTarget::LinuxArm64).unwrap();
         assert_ne!(summary.fingerprint, linux.fingerprint);
         // The numbers are stored in generated code and compared across
-        // builds. These were recorded before the hash moved to
-        // `finch_abi::fnv`, and a change of the hash or its framing fails here.
-        assert_eq!(summary.fingerprint, 12_685_233_638_331_248_992);
-        assert_eq!(linux.fingerprint, 13_343_367_581_703_495_463);
+        // builds. These were recorded with version 4 of the ABI, before the
+        // hash moved to `finch_abi::fnv`. A change of the hash or its framing
+        // fails here, and a new version of the ABI does not.
+        let recorded = |summary: &BindingPackageSummary| {
+            let mut summary = summary.clone();
+            summary.abi_version = 4;
+            summary.recompute_fingerprint()
+        };
+        assert_eq!(recorded(&summary), 12_685_233_638_331_248_992);
+        assert_eq!(recorded(&linux), 13_343_367_581_703_495_463);
+        assert_ne!(recorded(&summary), summary.fingerprint);
         assert_eq!(summary.types[0].type_id, 2_141_855_039_560_860_957);
     }
 
