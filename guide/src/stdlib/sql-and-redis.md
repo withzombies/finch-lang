@@ -552,8 +552,10 @@ too many are both a `.syntax` error, because a statement that has lost its
 
 A column can hold text that is not UTF-8, for example in a PostgreSQL
 database with the encoding `SQL_ASCII`. Every driver then returns
-`.err(.decode("column 'name' holds text that is not UTF-8"))` and changes
-nothing. Cast the column to bytes in the query to read it as a blob.
+`.err(.decode("column 'name' holds text that is not UTF-8"))` and
+replaces no character. Cast the column to bytes in the query to read it as a blob.
+Outside a transaction, PostgreSQL and MariaDB can still store a write whose `RETURNING`
+gives such an error. Use `sql.withTransaction` if that matters.
 
 A PostgreSQL type without its own `SqlValue` case, such as `numeric`, a date, an
 array or a range, arrives as `.text`, written as the server writes it. The driver
