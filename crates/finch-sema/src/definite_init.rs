@@ -483,7 +483,7 @@ impl<'a> InitChecker<'a> {
     }
 
     fn mark_pattern_init(&self, pat: &HirPattern, init_state: InitState, state: &mut FlowState) {
-        pat.for_each_binding(&mut |local| {
+        pat.for_each_binding(&mut |local, _| {
             state.locals.insert(local, init_state);
         });
     }

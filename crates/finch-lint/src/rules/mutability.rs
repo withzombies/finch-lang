@@ -41,7 +41,7 @@ impl MutabilityCollector {
                 init: Some(_),
             } => {
                 let mut locals = Vec::new();
-                pattern.for_each_binding(&mut |id| {
+                pattern.for_each_binding(&mut |id, _| {
                     locals.extend(self.local_names.get(&id).map(|name| (id, name.clone())));
                 });
                 if !locals.is_empty() {

@@ -70,7 +70,7 @@ impl Visitor<'_> for Names {
     }
 
     fn pattern(&mut self, pattern: &HirPattern) {
-        pattern.for_each_binding(&mut |id| {
+        pattern.for_each_binding(&mut |id, _| {
             self.declared.insert(id);
         });
     }

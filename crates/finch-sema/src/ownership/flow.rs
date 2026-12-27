@@ -5,7 +5,7 @@ use super::*;
 impl<'a> Checker<'a> {
     pub(super) fn bind_pattern(&self, pattern: &HirPattern, roots: &Roots, state: &mut State) {
         let mut bound = Vec::new();
-        pattern.for_each_binding(&mut |id| bound.push(id));
+        pattern.for_each_binding(&mut |id, _| bound.push(id));
         for id in bound {
             let value = if self
                 .local(id)

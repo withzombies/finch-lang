@@ -13,7 +13,8 @@ use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{
     CallTarget, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction,
-    HirParam, HirPattern, HirStmt, HirStmtKind, MaxInvocations, ParamSummary, ShareRequirement,
+    HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind, MaxInvocations, ParamSummary,
+    ShareRequirement,
 };
 use crate::ids::{ClosureId, DefId, WellKnown};
 use crate::traits::is_ty_send;
@@ -368,7 +369,14 @@ impl<'a> Summary<'a> {
         if origins.is_empty() {
             return;
         }
-        pattern.for_each_binding(&mut |id| self.origins.bind(id, origins, projection));
+        let is_whole = projection.is_none() && matches!(pattern.kind, HirPatternKind::Binding(_));
+        pattern.for_each_binding(&mut |id, ty| {
+            // As with a field, a Send part leaves the value that it was in behind.
+            // The whole value under a second name is still that value.
+            if is_whole || !is_ty_send(self.ctx, ty, self.where_env) {
+                self.origins.bind(id, origins, projection);
+            }
+        });
     }
 
     fn assign(

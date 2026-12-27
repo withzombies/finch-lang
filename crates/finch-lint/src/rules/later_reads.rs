@@ -124,7 +124,7 @@ impl Later {
     /// The variables of a pattern begin here. In a loop each round has new
     /// ones, so a read in the next round is not one of these.
     fn bound(mut self, pattern: &HirPattern) -> Self {
-        pattern.for_each_binding(&mut |local| self.stored(&Source::local(local)));
+        pattern.for_each_binding(&mut |local, _| self.stored(&Source::local(local)));
         self
     }
 

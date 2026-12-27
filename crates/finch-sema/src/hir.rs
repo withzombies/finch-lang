@@ -959,10 +959,10 @@ pub struct HirPattern {
 }
 
 impl HirPattern {
-    /// Call `bind` for each variable of the pattern, in source order.
-    pub fn for_each_binding(&self, bind: &mut impl FnMut(LocalId)) {
+    /// Call `bind` for each variable of the pattern and its type, in source order.
+    pub fn for_each_binding(&self, bind: &mut impl FnMut(LocalId, &Ty)) {
         match &self.kind {
-            HirPatternKind::Binding(id) => bind(*id),
+            HirPatternKind::Binding(id) => bind(*id, &self.ty),
             HirPatternKind::Tuple(parts)
             | HirPatternKind::Or(parts)
             | HirPatternKind::EnumCase { args: parts, .. } => {

@@ -300,3 +300,40 @@ fn a_helper_can_call_back_with_a_private_value() {
         1
     );
 }
+
+/// Only a part that needs a proof says anything about the value it came from.
+#[test]
+fn a_part_that_can_be_sent_leaves_its_source_behind() {
+    const PARTS: &str = "
+class Rounds { var left: Int = 2 }
+impl Rounds { func again() -> Rounds { Rounds() } }
+impl Cursor for Rounds { func next() -> Int? { if self.left == 0 { return nil }\n self.left -= 1\n return .some(self.left) } }
+func other(_ job: (() -> Int) & Send) -> Int { par let a = job()\n return a }
+func loops(_ r: Rounds) -> Int { var all = 0\n for i in r.again() { all += other { i * 2 } }\n return all }
+func splits(_ pair: (Int, Box)) -> Int { let (i, _) = pair\n return other { i * 2 } }
+";
+    for call in ["loops(Rounds())", "splits((3, box))"] {
+        assert_eq!(errors(PARTS, call), Vec::<String>::new(), "{call}");
+    }
+    const JOBS: &[(&str, &str)] = &[
+        (
+            "func go(_ all: [() -> Int]) -> Int { for job in all { par let a = job()\n return a }\n return 0 }",
+            "go([job])",
+        ),
+        (
+            "func go(_ pair: (() -> Int, Int)) -> Int { let (job, _) = pair\n par let a = job()\n return a }",
+            "go((job, 1))",
+        ),
+        (
+            "func go(_ pair: (Box, Int)) -> Int { let (box, _) = pair\n par let a = spin(box)\n return a + box.n }",
+            "go((box, 1))",
+        ),
+    ];
+    for (declaration, call) in JOBS {
+        let found = errors(declaration, call);
+        assert!(
+            found.iter().any(|e| e.contains("cannot share")),
+            "{declaration}: {found:?}"
+        );
+    }
+}
