@@ -603,7 +603,7 @@ impl FnLowerer<'_, '_> {
             break_block: done,
             cleanup_depth: self.cleanup_stack.len(),
         });
-        self.bind_irrefutable_pattern(pattern, Place::local(value));
+        self.bind_total_pattern(pattern, Place::local(value));
         self.b.storage_dead(value, span);
         self.lower_unused_block(body);
         self.leave_bindings(binding_depth, span);

@@ -5,7 +5,7 @@
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::hir::{HirCondition, HirPatLiteral};
-use finch_sema::{HirExpr, HirExprKind, HirPattern, HirPatternKind, Ty};
+use finch_sema::{HirExpr, HirExprKind, HirPattern, HirPatternKind, LocalId as SemaLocalId, Ty};
 
 use crate::ir::{BinaryOp, BlockId, MirConst, MirType, Operand, Place};
 
@@ -13,36 +13,31 @@ use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
-    /// Irrefutably binds `pattern` to `place` (used by `let`, `var`, and `for` loop bindings).
-    pub fn bind_irrefutable_pattern(&mut self, pattern: &HirPattern, place: Place) {
-        let span = pattern.span;
+    /// Binds the pattern of a `let`, `var` or `for` to `place`. Sema has
+    /// proved that it matches every value (`E0312` otherwise), so the failing
+    /// side of each test leads to one block that traps.
+    pub fn bind_total_pattern(&mut self, pattern: &HirPattern, place: Place) {
         match &pattern.kind {
+            // Nothing is tested, so no block is needed for a failure.
             HirPatternKind::Wildcard | HirPatternKind::Error => {}
-            HirPatternKind::Binding(local_id) => {
-                let mty = self.lower_ty(&pattern.ty);
-                let tmp = self.read_projected_place(place, mty, None, span);
-                self.init_local(*local_id, Operand::move_local(tmp), span);
-            }
-            HirPatternKind::Tuple(sub_pats) => {
-                for (i, sub) in sub_pats.iter().enumerate() {
-                    self.bind_irrefutable_pattern(sub, place.clone().field(i));
-                }
-            }
-            HirPatternKind::EnumCase { tag, args, .. } => {
-                for (i, sub) in args.iter().enumerate() {
-                    self.bind_irrefutable_pattern(sub, place.clone().variant_payload(*tag, i));
-                }
-            }
-            HirPatternKind::Literal(_) | HirPatternKind::Or(_) => {
-                // Fallback: test refutable pattern and trap on mismatch.
-                let bb_ok = self.b.new_block();
-                let bb_fail = self.b.new_block();
-                self.test_and_bind_pattern(pattern, place, bb_ok, bb_fail);
-                self.b.switch_to_block(bb_fail);
-                self.b.trap(crate::ir::TrapReason::Unreachable, span);
-                self.b.switch_to_block(bb_ok);
+            HirPatternKind::Binding(local) => self.bind_name(*local, pattern, place),
+            _ => {
+                let bound = self.b.new_block();
+                let unmatched = self.b.new_block();
+                self.test_and_bind_pattern(pattern, place, bound, unmatched);
+                self.b.switch_to_block(unmatched);
+                self.b
+                    .trap(crate::ir::TrapReason::Unreachable, pattern.span);
+                self.b.switch_to_block(bound);
             }
         }
+    }
+
+    /// Gives the name of a binding pattern the value at `place`.
+    fn bind_name(&mut self, local: SemaLocalId, pattern: &HirPattern, place: Place) {
+        let mty = self.lower_ty(&pattern.ty);
+        let tmp = self.read_projected_place(place, mty, None, pattern.span);
+        self.init_local(local, Operand::move_local(tmp), pattern.span);
     }
 
     /// Tests whether `place` matches `pattern`; if so, binds all pattern variables and
@@ -60,9 +55,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b.goto(on_match, span);
             }
             HirPatternKind::Binding(local_id) => {
-                let mty = self.lower_ty(&pattern.ty);
-                let tmp = self.read_projected_place(place, mty, None, span);
-                self.init_local(*local_id, Operand::move_local(tmp), span);
+                self.bind_name(*local_id, pattern, place);
                 self.b.goto(on_match, span);
             }
             HirPatternKind::Literal(lit) => {

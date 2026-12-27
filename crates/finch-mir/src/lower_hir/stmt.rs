@@ -50,7 +50,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     } else {
                         let mty = self.lower_ty(&pattern.ty);
                         let tmp = self.b.save_as("pat_init", val, mty, span);
-                        self.bind_irrefutable_pattern(pattern, Place::local(tmp));
+                        self.bind_total_pattern(pattern, Place::local(tmp));
                         self.b.storage_dead(tmp, span);
                     }
                 } else if let HirPatternKind::Binding(local_id) = pattern.kind {

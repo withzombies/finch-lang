@@ -752,6 +752,64 @@ func main() {
     );
 }
 
+/// Sema proves that the pattern of a `let` or `for` matches every value.
+/// MIR tests the case all the same and traps on the other side, so that a
+/// payload is never read from a value of another case.
+#[test]
+fn a_let_or_for_pattern_tests_its_case_before_reading_the_payload() {
+    let src = r#"
+enum Wrapper { case value(Int, String) }
+
+func first(_ w: Wrapper) -> Int {
+    let .value(n, _) = w
+    return n
+}
+
+func sum(_ items: [(Int, Wrapper)]) -> Int {
+    var total = 0
+    for (i, .value(n, _)) in items { total += i * n }
+    return total
+}
+
+func names(_ pairs: [(Int, Int)]) -> Int {
+    var total = 0
+    for pair in pairs {
+        let (a, _) = pair
+        total += a
+    }
+    return total
+}
+
+func main() {
+    print(first(.value(4, "four")) + sum([(2, .value(3, "three"))]) + names([(1, 2)]))
+}
+"#;
+    let (_, dump) = lower_ok(src);
+    let body = |name: &str| {
+        let start = dump.find(&format!("fn {name}$")).unwrap_or(dump.len());
+        let rest = &dump[start..];
+        &rest[..rest.find("\n  }\n").unwrap_or(rest.len())]
+    };
+    for name in ["first", "sum"] {
+        let function = body(name);
+        assert!(function.contains("Discriminant("), "{name}:\n{function}");
+        assert_eq!(
+            function.matches("trap(unreachable)").count(),
+            1,
+            "{name}:\n{function}"
+        );
+    }
+    // A name has no test. A tuple of names has one block for a failure
+    // that nothing reaches.
+    let function = body("names");
+    assert!(!function.contains("Discriminant("), "{function}");
+    assert_eq!(
+        function.matches("trap(unreachable)").count(),
+        1,
+        "{function}"
+    );
+}
+
 #[test]
 fn t15_nested_pattern_matching_with_guards_and_or_patterns() {
     let src = r#"
