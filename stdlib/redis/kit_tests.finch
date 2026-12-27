@@ -36,7 +36,7 @@ func redisKitNumber(_ connection: RedisConn, _ args: [String]) -> Result<Int, Re
 }
 
 func redisKitServe(_ stream: connections.WireStream, pause: () -> Void) {
-    while case let .ok(request) = readValue(from: stream), let args = requestArgs(request) {
+    while case let .ok(request) = readValue(from: stream), let args = requestArgs(request).map(textsOf) {
         if args[0] == "SLOW" { pause() }
         let reply: RespValue = match args[0] {
             case "HELLO" => helloMap(3)

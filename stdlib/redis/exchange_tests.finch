@@ -8,7 +8,7 @@ func answerInTurn(_ server: connections.WireStream, _ answers: [String]) -> [[St
     var asked: [[String]] = []
     for answer in answers {
         guard case let .ok(request) = readValue(from: server) else { break }
-        asked = asked.appending(requestArgs(request) ?? [])
+        asked = asked.appending(requestArgs(request).map(textsOf) ?? [])
         if answer.isEmpty { break }
         _ = server.writeText(answer)
     }

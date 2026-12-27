@@ -103,6 +103,17 @@ impl LeftBehind {
     }
 }
 
+// What the driver reads of a command: its name, the word after it and whether there is one. It
+// does not decode the values, which can be large.
+func nameOf(_ arguments: [RedisArgument]) -> [String] { textsOf(arguments.prefix(2)) }
+
+// Bytes that are not UTF-8 become U+FFFD, which no name of a command has.
+func textsOf(_ arguments: [RedisArgument]) -> [String] {
+    arguments.map { argument in
+        match argument { case let .text(text) => text case let .bytes(raw) => String.fromUtf8Lossy(raw) }
+    }
+}
+
 // A connection answers one request at a time.
 func effectWithOneReply(_ args: [String]) -> Result<ConnectionEffect, RedisError> {
     guard let name = args.first else { return .err(.unsupported("empty command")) }

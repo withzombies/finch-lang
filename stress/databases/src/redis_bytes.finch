@@ -1,0 +1,131 @@
+// Redis and Valkey: values that are not UTF-8, in every place where a server can send them.
+
+import connections
+import redis
+
+let rdOdd: [UInt8] = [255, 0, 13, 10, 65]
+
+func rdMismatch<T: Debug>(_ got: Result<T, redis.RedisError>, _ what: String) -> Result<Void, String> {
+    if case .err(.typeMismatch(_)) = got { return .ok(()) }
+    return .err(f"{what}: got {short(got.debugDescription())}, want a type mismatch")
+}
+
+func checkRedisBytes(_ report: Report, _ s: Settings) {
+    for version in [2, 3] {
+        let label = f"RESP{version}"
+        report.check(label + " values that are not UTF-8") { rdBytes(done(rdConnect(s, version), "connect")?, label) }
+        report.check(label + " values that are not UTF-8 on a pool") {
+            let pool = rdPool(s, version, 1)
+            rdBytes(pool, label + "p")?
+            same(pool.openedCount(), 1, "opened connections")?
+            pool.close()
+            return .ok(())
+        }
+        report.check(label + " bytes in pipelines and transactions") { rdByteGroups(done(rdConnect(s, version), "connect")?, label) }
+        report.check(label + " bytes for tasks that share a connection") { rdByteTasks(done(rdConnect(s, version), "connect")?, label) }
+        report.check(label + " DUMP and RESTORE") { rdDump(done(rdConnect(s, version), "connect")?, label) }
+        report.check(label + " raw vectors") { rdVectors(done(rdConnect(s, version), "connect")?, label) }
+    }
+}
+
+func rdBytes<S: redis.KvStore>(_ db: S, _ label: String) -> Result<Void, String> {
+    let key = f"finch:{label}:bytes"
+    let every = upTo(256).map { n in UInt8(n) }
+    for raw in [rdOdd, every, []] {
+        same(db.set(key, bytes: raw), .ok(()), "SET")?
+        same(db.getBytes(key), .ok(.some(raw)), "GET as bytes")?
+        same(done(db.command(["STRLEN", key]), "STRLEN")?, .integer(raw.count), "STRLEN")?
+        if raw.isEmpty { same(db.get(key), .ok(.some("")), "GET as text")? } else { rdMismatch(db.get(key), "GET as text")? }
+    }
+    same(db.set(key, value: "été"), .ok(()), "SET text")?
+    same(db.getBytes(key), .ok(.some("été".utf8.toArray())), "text as bytes")?
+    same(db.setEx(key, bytes: rdOdd, expiringAfter: time.Duration.minutes(1)), .ok(()), "PSETEX")?
+    that((done(db.command(["PTTL", key]), "PTTL")?).asInt() ?? -5 > 0, "PTTL")?
+    same(db.getBytes(key), .ok(.some(rdOdd)), "GET after PSETEX")?
+    let large = [UInt8(200)].appending(contentsOf: "z".repeating(17_000_000).utf8.toArray())
+    same(db.set(key, bytes: large), .ok(()), "SET 17 MB")?
+    that(db.getBytes(key) == .ok(.some(large)), "17 MB changed")?
+    _ = done(db.del([key]), "DEL")?
+    same(db.getBytes(key), .ok(nil), "GET without a value")?
+    // In lists, sets and maps, also as a name.
+    let ask = { (words: [redis.RedisArgument]) -> Result<redis.RespValue, String> in done(db.command(arguments: words), f"{words[0]!r}") }
+    let odd: redis.RedisArgument = .bytes(rdOdd)
+    same(ask([.text("RPUSH"), odd, .text("a"), odd])?, .integer(2), "RPUSH")?
+    same(ask([.text("LRANGE"), odd, .text("0"), .text("-1")])?, .array([.bulkString("a"), .bytes(rdOdd)]), "LRANGE")?
+    same(ask([.text("DEL"), odd])?, .integer(1), "DEL")?
+    same(ask([.text("HSET"), .text(key), odd, odd])?, .integer(1), "HSET")?
+    let fields = done(db.command(["HGETALL", key]), "HGETALL")?
+    let isRight = fields == .map([redis.RespEntry(key: .bytes(rdOdd), value: .bytes(rdOdd))]) || fields == .array([.bytes(rdOdd), .bytes(rdOdd)])
+    that(isRight, f"HGETALL: {fields!r}")?
+    rdMismatch(db.hgetall(key), "HGETALL as text")?
+    same(ask([.text("DEL"), .text(key)])?, .integer(1), "DEL")?
+    same(ask([.text("SADD"), .text(key), odd])?, .integer(1), "SADD")?
+    same((done(db.command(["SMEMBERS", key]), "SMEMBERS")?).asArray(), .some([.bytes(rdOdd)]), "SMEMBERS")?
+    rdMismatch(db.smembers(key), "SMEMBERS as text")?
+    _ = done(db.del([key]), "DEL")?
+    // A status and an error of a script.
+    same(db.command(["EVAL", "return redis.status_reply(string.char(255) .. 'A')", "0"]), .ok(.bytes([255, 65])), "a status")?
+    match db.command(["EVAL", "return redis.error_reply('ODD ' .. string.char(255))", "0"]) {
+        case let .err(.server(text)) if text.hasPrefix("ODD \u{FFFD}") => {}
+        case let other => { return .err(f"an error with odd bytes: {other!r}") }
+    }
+    return same(db.ping(), .ok("PONG"), "PING at the end")
+}
+
+func rdByteGroups(_ db: redis.RedisConn, _ label: String) -> Result<Void, String> {
+    let key = f"finch:{label}:group"
+    let odd: redis.RedisArgument = .bytes(rdOdd)
+    let words: [[redis.RedisArgument]] = [
+        [.text("MULTI")], [.text("SET"), .text(key), odd], [.text("GET"), .text(key)], [.text("INCR"), .text(key)], [.text("EXEC")],
+        [.text("GET"), .text(key)], [.text("DEL"), .text(key)],
+    ]
+    let replies = done(db.pipeline(arguments: words), "pipeline")?
+    same(replies.count, 7, "replies")?
+    guard case let .array(results) = replies[4], results.count == 3, case .serverError(_) = results[2] else { return .err(f"EXEC: {replies[4]!r}") }
+    same(results.prefix(2), [.simpleString("OK"), .bytes(rdOdd)], "results")?
+    same(replies.dropFirst(5), [.bytes(rdOdd), .integer(1)], "after the transaction")?
+    return same(db.ping(), .ok("PONG"), "PING")
+}
+
+func rdByteTasks(_ db: redis.RedisConn, _ label: String) -> Result<Void, String> {
+    let wrong = upTo(400).parMap(limit: 40) { n -> String? in
+        let key = f"finch:{label}:task:{n}"
+        let raw: [UInt8] = [UInt8(n % 256), if n % 2 == 0 { 255 } else { 65 }]
+        let stored = db.set(key, bytes: raw)
+        let text = db.get(key)
+        let back = db.getBytes(key)
+        _ = db.del([key])
+        let isText = String.fromUtf8(raw).isSome
+        if stored.isOk && text.isOk == isText && back == .ok(.some(raw)) { return nil }
+        return .some(f"{n}: {stored!r} {text!r} {back!r}")
+    }.compactMap { each in each }
+    same(wrong, [], "tasks with a wrong answer")?
+    return same(db.ping(), .ok("PONG"), "PING")
+}
+
+func rdDump(_ db: redis.RedisConn, _ label: String) -> Result<Void, String> {
+    let key = f"finch:{label}:dump"
+    _ = done(db.del([key, key + "2"]), "DEL")?
+    same(db.rpush(key, values: ["one", "2", "é"]), .ok(3), "RPUSH")?
+    guard let dump = (done(db.command(["DUMP", key]), "DUMP")?).asBytes() else { return .err("DUMP has no bytes") }
+    same(db.command(arguments: [.text("RESTORE"), .text(key + "2"), .text("0"), .bytes(dump)]), .ok(.simpleString("OK")), "RESTORE")?
+    same(db.lrange(key + "2", start: 0, stop: -1), .ok(["one", "2", "é"]), "the copy")?
+    // The server looks at every byte.
+    let broken = db.command(arguments: [.text("RESTORE"), .text(key + "3"), .text("0"), .bytes(dump.removingLast())])
+    guard case .err(.server(_)) = broken else { return .err(f"a broken dump: {broken!r}") }
+    return same(db.del([key, key + "2"]), .ok(2), "DEL")
+}
+
+// Four numbers of 32 bits as the server keeps them. Only Redis has vector sets.
+func rdVectors(_ db: redis.RedisConn, _ label: String) -> Result<Void, String> {
+    let key = f"finch:{label}:vectors"
+    _ = done(db.del([key]), "DEL")?
+    // 1, -2, 0.5 and 4.
+    let raw: [UInt8] = [0, 0, 128, 63, 0, 0, 0, 192, 0, 0, 0, 63, 0, 0, 128, 64]
+    let added = db.command(arguments: [.text("VADD"), .text(key), .text("FP32"), .bytes(raw), .text("wren"), .text("NOQUANT")])
+    if case let .err(.server(text)) = added, text.contains("unknown command") { return same(db.ping(), .ok("PONG"), "PING") }
+    that(added.isOk, f"VADD: {added!r}")?
+    let parts = (done(db.command(["VEMB", key, "wren", "RAW"]), "VEMB")?).asArray() ?? []
+    that(parts.count >= 3 && parts[1].asBytes().map { bytes in bytes.count } == .some(16), f"VEMB: {parts!r}")?
+    return same(db.del([key]), .ok(1), "DEL")
+}

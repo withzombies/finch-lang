@@ -10,12 +10,19 @@
 // precondition(cache.get("forecast") == .ok(nil))
 // ```
 
-/// String-based key/value operations shared by `InMemoryKvStore`, `RedisConn` and
-/// `RedisPool`. Implementors supply `command`; every other method has a default
+/// Key/value operations shared by `InMemoryKvStore`, `RedisConn` and `RedisPool`.
+/// Implementors supply both forms of `command`; every other method has a default
 /// body that encodes the Redis command and decodes its reply.
+///
+/// Values are text here. If one is not UTF-8, the call returns `.typeMismatch` and the
+/// connection stays usable. Use `getBytes`, `set(_:bytes:)` and `setEx` with `bytes:` for values
+/// of any bytes, and `command` with `RespValue.asBytes` for every other command.
 pub trait KvStore: Send {
     /// Runs one command; error replies become `.err(.server(..))` / `.err(.auth(..))`.
     func command(_ args: [String]) -> Result<RespValue, RedisError>
+
+    /// Runs one command whose arguments are not all text, such as `RESTORE`.
+    func command(arguments: [RedisArgument]) -> Result<RespValue, RedisError>
 
     /// `PING` → `"PONG"`.
     func ping() -> Result<String, RedisError> {
@@ -29,9 +36,23 @@ pub trait KvStore: Send {
         return replyOptionalText(reply, "GET")
     }
 
+    /// `GET key` for a value of any bytes, also one that is text.
+    func getBytes(_ key: String) -> Result<[UInt8]?, RedisError> {
+        let reply = self.command(["GET", key])?
+        if reply.isNull() { return .ok(nil) }
+        guard let raw = reply.asBytes() else { return .err(unexpected("GET", "a string", reply)) }
+        return .ok(.some(raw))
+    }
+
     /// `SET key value`.
     func set(_ key: String, value: String) -> Result<Void, RedisError> {
         let reply = self.command(["SET", key, value])?
+        return expectOkReply(reply, "SET")
+    }
+
+    /// `SET key value` for a value of any bytes.
+    func set(_ key: String, bytes: [UInt8]) -> Result<Void, RedisError> {
+        let reply = self.command(arguments: [.text("SET"), .text(key), .bytes(bytes)])?
         return expectOkReply(reply, "SET")
     }
 
@@ -39,6 +60,12 @@ pub trait KvStore: Send {
     /// `PSETEX key milliseconds value`. The server refuses zero.
     func setEx(_ key: String, value: String, expiringAfter lifetime: time.Duration) -> Result<Void, RedisError> {
         let reply = self.command(["PSETEX", key, f"{lifetime.asMilliseconds()}", value])?
+        return expectOkReply(reply, "PSETEX")
+    }
+
+    /// Like the other `setEx`, for a value of any bytes.
+    func setEx(_ key: String, bytes: [UInt8], expiringAfter lifetime: time.Duration) -> Result<Void, RedisError> {
+        let reply = self.command(arguments: [.text("PSETEX"), .text(key), .text(f"{lifetime.asMilliseconds()}"), .bytes(bytes)])?
         return expectOkReply(reply, "PSETEX")
     }
 
@@ -156,15 +183,25 @@ impl KvStore for InMemoryKvStore {
     func command(_ args: [String]) -> Result<RespValue, RedisError> {
         checkReply(self.engine.execute(args, database: 0, protocolVersion: 3))
     }
+
+    func command(arguments: [RedisArgument]) -> Result<RespValue, RedisError> {
+        checkReply(self.engine.execute(arguments: arguments, database: 0, protocolVersion: 3))
+    }
 }
 
 // Private helpers
 
+func unexpected(_ what: String, _ wanted: String, _ value: RespValue) -> RedisError {
+    .typeMismatch(what + " expected " + wanted + " reply, got " + value.description())
+}
+
 func replyText(_ value: RespValue, _ what: String) -> Result<String, RedisError> {
-    return match value.asText() {
-        case let .some(s) => .ok(s)
-        case nil => .err(.typeMismatch(what + " expected a string reply, got " + value.description()))
+    if let text = value.asText() { return .ok(text) }
+    // The value can be large, and nobody can read it in an error.
+    if case let .bytes(raw) = value {
+        return .err(.typeMismatch(f"{what} returned a string of {raw.count} bytes that is not UTF-8; use getBytes, or asBytes on the reply of command"))
     }
+    return .err(unexpected(what, "a string", value))
 }
 
 func replyOptionalText(_ value: RespValue, _ what: String) -> Result<String?, RedisError> {
@@ -179,13 +216,13 @@ func replyOptionalText(_ value: RespValue, _ what: String) -> Result<String?, Re
 func replyInt(_ value: RespValue, _ what: String) -> Result<Int, RedisError> {
     return match value {
         case let .integer(n) => .ok(n)
-        case _ => .err(.typeMismatch(what + " expected an integer reply, got " + value.description()))
+        case _ => .err(unexpected(what, "an integer", value))
     }
 }
 
 func replyTextList(_ value: RespValue, _ what: String) -> Result<[String], RedisError> {
     guard let items = value.asArray() else {
-        return .err(.typeMismatch(what + " expected an array reply, got " + value.description()))
+        return .err(unexpected(what, "an array", value))
     }
     var out: [String] = []
     for item in items {
@@ -217,7 +254,7 @@ func replyStringMap(_ value: RespValue, _ what: String) -> Result<[String: Strin
             }
         }
         case _ => {
-            return .err(.typeMismatch(what + " expected a map reply, got " + value.description()))
+            return .err(unexpected(what, "a map", value))
         }
     }
     return .ok(out)

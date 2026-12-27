@@ -15,6 +15,7 @@ enum RespStep: Equatable {
     case serverError(String)
     case integer(Int)
     case bulkString(String)
+    case bytes([UInt8])
     case nullValue
     case boolean(Bool)
     case double(Float64)
@@ -130,6 +131,7 @@ impl RespWalk {
             case let .serverError(s) => .serverError(s)
             case let .integer(n) => .integer(n)
             case let .bulkString(s) => .bulkString(s)
+            case let .bytes(raw) => .bytes(raw)
             case .nullValue => .nullValue
             case let .boolean(b) => .boolean(b)
             case let .double(d) => .double(d)

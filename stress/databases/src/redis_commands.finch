@@ -12,6 +12,7 @@ func rdShow(_ value: redis.RespValue) -> String {
         case let .serverError(text) => "-" + (text.split(separator: " ").first ?? "")
         case let .integer(n) => f"{n}"
         case let .bulkString(text) => f"'{text}'"
+        case .bytes(_) => value.description()
         case .nullValue => "nil"
         case let .boolean(yes) => if yes { "#t" } else { "#f" }
         case let .double(n) => f",{n}"

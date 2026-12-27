@@ -73,10 +73,7 @@ impl PartialValue {
             pos = next
 
             if kind == 43 || kind == 45 {
-                guard let text = decodeUtf8(buf, lineStart, lineEnd) else {
-                    return .invalid("line is not valid UTF-8")
-                }
-                completed = if kind == 43 { .simpleString(text) } else { .serverError(text) }
+                completed = stringValue(kind, buf.slice(lineStart..<lineEnd))
             } else if kind == 58 {
                 guard let n = strings.parseInt(utf8: buf, in: lineStart..<lineEnd) else {
                     return .invalid("malformed integer reply")
@@ -246,16 +243,22 @@ func readBulk(_ buf: [UInt8], kind: Int, length: Int, start: Int) -> RespParse {
         guard let format = asciiText(buf, start, start + 3) else {
             return .invalid("verbatim format is not ASCII")
         }
-        guard let body = decodeUtf8(buf, start + 4, end) else {
-            return .invalid("verbatim string is not valid UTF-8")
-        }
-        return .complete(.verbatim(format, body), end + 2)
+        let body = buf.slice((start + 4)..<end)
+        guard let text = String.fromUtf8(body) else { return .complete(.bytes(body), end + 2) }
+        return .complete(.verbatim(format, text), end + 2)
     }
-    guard let text = decodeUtf8(buf, start, end) else {
-        return .invalid("bulk string is not valid UTF-8")
+    return .complete(stringValue(kind, buf.slice(start..<end)), end + 2)
+}
+
+// The length or the line end has said where a string stops, so its bytes cannot break the frame.
+// People read an error, and it has no other use for its bytes.
+func stringValue(_ kind: Int, _ raw: [UInt8]) -> RespValue {
+    let isError = kind == 45 || kind == 33
+    guard let text = String.fromUtf8(raw) else {
+        return if isError { .serverError(String.fromUtf8Lossy(raw)) } else { .bytes(raw) }
     }
-    if kind == 33 { return .complete(.serverError(text), end + 2) }
-    return .complete(.bulkString(text), end + 2)
+    if isError { return .serverError(text) }
+    return if kind == 43 { .simpleString(text) } else { .bulkString(text) }
 }
 
 func findLineEnd(_ buf: [UInt8], _ start: Int) -> LineScan {

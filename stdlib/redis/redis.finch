@@ -62,11 +62,21 @@ impl RedisConn {
     /// Sends every command in one write and reads one reply per command, in order.
     /// Error replies stay inline as `.serverError` so one failure does not hide others.
     pub func pipeline(_ commands: [[String]]) -> Result<[RespValue], RedisError> {
+        self.exchange(commands) { i in encodeCommand(commands[i]) }
+    }
+
+    /// Like the other `pipeline`, for commands with arguments that are not all text.
+    pub func pipeline(arguments commands: [[RedisArgument]]) -> Result<[RespValue], RedisError> {
+        self.exchange(commands.map(nameOf)) { i in encodeCommand(arguments: commands[i]) }
+    }
+
+    // `commands` have at least the first two words of each, and `encoded` makes the message of each.
+    func exchange(_ commands: [[String]], _ encoded: (Int) -> [UInt8]) -> Result<[RespValue], RedisError> {
         var effects: [ConnectionEffect] = []
         var message: [UInt8] = []
-        for command in commands {
+        for (i, command) in commands.enumerated() {
             effects = effects.appending(effectWithOneReply(command)?)
-            message = message.appending(contentsOf: encodeCommand(command))
+            message = message.appending(contentsOf: encoded(i))
         }
         if !self.isHeld { checkShared(effects)? }
         return self.link.request(message) { stream in
@@ -77,9 +87,15 @@ impl RedisConn {
         }
     }
 
+    // Sends one command. `args` are at least its first two words, if it has them.
+    func send(_ args: [String], _ encoded: () -> [UInt8]) -> Result<RespValue, RedisError> {
+        if effectWithOneReply(args)? == .nothing { return self.ask(encoded()) }
+        return checkReply((self.exchange([args]) { _ in encoded() }?)[0])
+    }
+
     // A command that leaves nothing behind.
-    func ask(_ args: [String]) -> Result<RespValue, RedisError> {
-        self.link.request(encodeCommand(args)) { stream in
+    func ask(_ message: [UInt8]) -> Result<RespValue, RedisError> {
+        self.link.request(message) { stream in
             let reply = readReply(stream)?
             closeUnlessDone(stream)
             return .ok(match checkReply(reply) {
@@ -196,7 +212,8 @@ pub enum RedisError: Equatable, Debug {
     case protocolError(String)
     /// The server answered with an error reply (`-ERR ...`).
     case server(String)
-    /// The reply was well-formed RESP but not the type the operation expects.
+    /// The reply was well-formed RESP but not the type the operation expects, such as text.
+    /// The connection stays usable.
     case typeMismatch(String)
     /// The connection or pool is closed.
     case closed
@@ -224,9 +241,10 @@ impl connections.ConnectionError for RedisError {
 }
 
 impl KvStore for RedisConn {
-    func command(_ args: [String]) -> Result<RespValue, RedisError> {
-        if effectWithOneReply(args)? == .nothing { return self.ask(args) }
-        return checkReply((self.pipeline([args])?)[0])
+    func command(_ args: [String]) -> Result<RespValue, RedisError> { self.send(args) { encodeCommand(args) } }
+
+    func command(arguments: [RedisArgument]) -> Result<RespValue, RedisError> {
+        self.send(nameOf(arguments)) { encodeCommand(arguments: arguments) }
     }
 }
 

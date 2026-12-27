@@ -9,10 +9,12 @@
 // precondition(other.isNull())
 // ```
 
+import encoding
+
 /// Mutex-backed Redis command engine with a logical clock for expirations. `Send`;
 /// shared by `InMemoryKvStore` and `serveRedisSession`.
 pub class KvEngine {
-    let data: Mutex<[String: KvEntry]>
+    let data: Mutex<[RedisArgument: KvEntry]>
     // Logical milliseconds.
     let clock: Atomic<Int>
 }
@@ -20,7 +22,7 @@ pub class KvEngine {
 impl KvEngine {
     /// Creates an empty engine at logical time 0.
     pub static func create() -> KvEngine {
-        let empty: [String: KvEntry] = [:]
+        let empty: [RedisArgument: KvEntry] = [:]
         return KvEngine(data: Mutex(empty), clock: Atomic(0))
     }
 
@@ -32,12 +34,17 @@ impl KvEngine {
     /// Executes one command for `database` and returns the reply shaped for
     /// `protocolVersion` (RESP3 maps and sets, RESP2 flat arrays).
     pub func execute(_ args: [String], database: Int, protocolVersion: Int) -> RespValue {
+        self.execute(arguments: args.map { text in .text(text) }, database: database, protocolVersion: protocolVersion)
+    }
+
+    /// Like the other `execute`, for arguments that are not all text.
+    pub func execute(arguments args: [RedisArgument], database: Int, protocolVersion: Int) -> RespValue {
         if args.isEmpty {
             return .serverError("ERR empty command")
         }
         let now = self.clock.read()
         let reply: RespValue = self.data.withLock { data in
-            let (change, reply) = applyKv(data, args, f"{database}\u{1F}", now, protocolVersion)
+            let (change, reply) = applyKv(data, args.map(plain), f"{database}\u{1F}", now, protocolVersion)
             // Each branch edits the dictionary itself, so that a write does not
             // copy every other entry.
             return match change {
@@ -54,17 +61,17 @@ impl KvEngine {
 // Private helpers
 
 enum KvEntry {
-    case text(String, Int)
-    case hash([String: String])
-    case list([String])
-    case members(Set<String>)
+    case text(RedisArgument, Int)
+    case hash([RedisArgument: RedisArgument])
+    case list([RedisArgument])
+    case members(Set<RedisArgument>)
 }
 
 /// What a command does to the entries.
 enum KvChange {
     case unchanged
-    case stored(String, KvEntry)
-    case removed([String])
+    case stored(RedisArgument, KvEntry)
+    case removed([RedisArgument])
 }
 
 // About 100,000 years. Sums of the clock and a lifetime then stay in range.
@@ -88,7 +95,7 @@ func wrongArgs(_ name: String) -> RespValue {
     .serverError("ERR wrong number of arguments for '" + name + "' command")
 }
 
-func liveEntry(_ data: [String: KvEntry], _ key: String, _ now: Int) -> KvEntry? {
+func liveEntry(_ data: [RedisArgument: KvEntry], _ key: RedisArgument, _ now: Int) -> KvEntry? {
     if let entry = data[key] {
         let expired = match entry {
             case let .text(_, expiresAt) => expiresAt != 0 && expiresAt <= now
@@ -102,12 +109,36 @@ func liveEntry(_ data: [String: KvEntry], _ key: String, _ now: Int) -> KvEntry?
     return nil
 }
 
-func bulkList(_ items: [String]) -> [RespValue] {
-    var out: [RespValue] = []
-    for item in items {
-        out = out.appending(.bulkString(item))
+func bulkList(_ items: [RedisArgument]) -> [RespValue] { items.map(bulk) }
+
+func bulk(_ item: RedisArgument) -> RespValue {
+    match item { case let .text(text) => .bulkString(text) case let .bytes(raw) => .bytes(raw) }
+}
+
+// The same bytes are the same key, field or member, in whichever form they came.
+func plain(_ argument: RedisArgument) -> RedisArgument {
+    if case let .bytes(raw) = argument, let text = String.fromUtf8(raw) { return .text(text) }
+    return argument
+}
+
+// Each database has keys of its own.
+func keyed(_ prefix: String, _ key: RedisArgument) -> RedisArgument {
+    match key {
+        case let .text(text) => .text(prefix + text)
+        case let .bytes(raw) => .bytes(prefix.utf8.toArray().appending(contentsOf: raw))
     }
-    return out
+}
+
+// Text first, and then the rest by its bytes.
+func inOrder(_ items: [RedisArgument]) -> [RedisArgument] {
+    let place = { (item: RedisArgument) -> (Int, String) in
+        match item { case let .text(text) => (0, text) case let .bytes(raw) => (1, encoding.encodeHex(raw)) }
+    }
+    return items.sorted(by: { a, b in
+        let (kind, text) = place(a)
+        let (otherKind, otherText) = place(b)
+        return if kind == otherKind { text < otherText } else { kind < otherKind }
+    })
 }
 
 func checkedAdd(_ a: Int, _ b: Int) -> Int? {
@@ -121,20 +152,22 @@ func checkedAdd(_ a: Int, _ b: Int) -> Int? {
 }
 
 func applyKv(
-    _ data: [String: KvEntry],
-    _ args: [String],
+    _ data: [RedisArgument: KvEntry],
+    _ args: [RedisArgument],
     _ prefix: String,
     _ now: Int,
     _ version: Int
 ) -> (KvChange, RespValue) {
-    let name = args[0].lowercased()
+    // Names, options and numbers are text. Use `args` for everything that is stored.
+    let words = textsOf(args)
+    let name = words[0].lowercased()
     let argc = args.count
     if name == "ping" {
         if argc == 1 {
             return (.unchanged, .simpleString("PONG"))
         }
         if argc == 2 {
-            return (.unchanged, .bulkString(args[1]))
+            return (.unchanged, bulk(args[1]))
         }
         return (.unchanged, wrongArgs(name))
     }
@@ -142,16 +175,16 @@ func applyKv(
         if argc != 2 {
             return (.unchanged, wrongArgs(name))
         }
-        return (.unchanged, .bulkString(args[1]))
+        return (.unchanged, bulk(args[1]))
     }
     if name == "get" {
         if argc != 2 {
             return (.unchanged, wrongArgs(name))
         }
-        return match liveEntry(data, prefix + args[1], now) {
+        return match liveEntry(data, keyed(prefix, args[1]), now) {
             case nil => (.unchanged, .nullValue)
             case let .some(entry) => match entry {
-                case let .text(v, _) => (.unchanged, .bulkString(v))
+                case let .text(v, _) => (.unchanged, bulk(v))
                 case _ => (.unchanged, .serverError(wrongTypeMessage()))
             }
         }
@@ -160,17 +193,17 @@ func applyKv(
         if argc < 3 {
             return (.unchanged, wrongArgs(name))
         }
-        let key = prefix + args[1]
+        let key = keyed(prefix, args[1])
         var expiresAt = 0
         var onlyIfMissing = false
         var i = 3
         while i < argc {
-            let opt = args[i].lowercased()
+            let opt = words[i].lowercased()
             if opt == "nx" {
                 onlyIfMissing = true
                 i += 1
             } else if opt == "ex" && i + 1 < argc {
-                guard let secs = wholeNumber(args[i + 1]) else {
+                guard let secs = wholeNumber(words[i + 1]) else {
                     return (.unchanged, .serverError(notIntegerMessage()))
                 }
                 if secs <= 0 || secs > longestLifetimeSeconds {
@@ -194,20 +227,20 @@ func applyKv(
         if argc != 4 {
             return (.unchanged, wrongArgs(name))
         }
-        guard let count = wholeNumber(args[2]) else {
+        guard let count = wholeNumber(words[2]) else {
             return (.unchanged, .serverError(notIntegerMessage()))
         }
         let unit = if name == "setex" { 1000 } else { 1 }
         if count <= 0 || count > longestLifetimeSeconds * 1000 / unit {
             return (.unchanged, .serverError(f"ERR invalid expire time in '{name}' command"))
         }
-        return (.stored(prefix + args[1], .text(args[3], now + count * unit)), .simpleString("OK"))
+        return (.stored(keyed(prefix, args[1]), .text(args[3], now + count * unit)), .simpleString("OK"))
     }
     if name == "setnx" {
         if argc != 3 {
             return (.unchanged, wrongArgs(name))
         }
-        let key = prefix + args[1]
+        let key = keyed(prefix, args[1])
         if let existing = liveEntry(data, key, now) {
             let _ = existing
             return (.unchanged, .integer(0))
@@ -218,11 +251,11 @@ func applyKv(
         if argc < 2 {
             return (.unchanged, wrongArgs(name))
         }
-        var gone: [String] = []
+        var gone: [RedisArgument] = []
         var count = 0
         var i = 1
         while i < argc {
-            let key = prefix + args[i]
+            let key = keyed(prefix, args[i])
             if liveEntry(data, key, now).isSome && !gone.contains(key) {
                 count += 1
                 if name == "del" {
@@ -241,7 +274,7 @@ func applyKv(
         }
         var delta = 1
         if wantsDelta {
-            guard let d = wholeNumber(args[2]) else {
+            guard let d = wholeNumber(words[2]) else {
                 return (.unchanged, .serverError(notIntegerMessage()))
             }
             delta = d
@@ -252,7 +285,7 @@ func applyKv(
             }
             delta = -delta
         }
-        let key = prefix + args[1]
+        let key = keyed(prefix, args[1])
         var current = 0
         var expiresAt = 0
         match liveEntry(data, key, now) {
@@ -260,7 +293,7 @@ func applyKv(
             case let .some(entry) => {
                 match entry {
                     case let .text(v, exp) => {
-                        guard let n = wholeNumber(v) else {
+                        guard let n = wholeNumber(textsOf([v])[0]) else {
                             return (.unchanged, .serverError(notIntegerMessage()))
                         }
                         current = n
@@ -275,14 +308,14 @@ func applyKv(
         guard let updated = checkedAdd(current, delta) else {
             return (.unchanged, .serverError("ERR increment or decrement would overflow"))
         }
-        return (.stored(key, .text(f"{updated}", expiresAt)), .integer(updated))
+        return (.stored(key, .text(.text(f"{updated}"), expiresAt)), .integer(updated))
     }
     if name == "hset" {
         if argc < 4 || (argc - 2) % 2 != 0 {
             return (.unchanged, wrongArgs(name))
         }
-        let key = prefix + args[1]
-        var fields: [String: String] = [:]
+        let key = keyed(prefix, args[1])
+        var fields: [RedisArgument: RedisArgument] = [:]
         match liveEntry(data, key, now) {
             case nil => {}
             case let .some(entry) => {
@@ -312,8 +345,8 @@ func applyKv(
         if argc != expected {
             return (.unchanged, wrongArgs(name))
         }
-        var fields: [String: String] = [:]
-        match liveEntry(data, prefix + args[1], now) {
+        var fields: [RedisArgument: RedisArgument] = [:]
+        match liveEntry(data, keyed(prefix, args[1]), now) {
             case nil => {}
             case let .some(entry) => {
                 match entry {
@@ -328,21 +361,21 @@ func applyKv(
         }
         if name == "hget" {
             return match fields[args[2]] {
-                case let .some(v) => (.unchanged, .bulkString(v))
+                case let .some(v) => (.unchanged, bulk(v))
                 case nil => (.unchanged, .nullValue)
             }
         }
-        let names = fields.keys().sorted()
+        let names = inOrder(fields.keys())
         if version >= 3 {
             var entries: [RespEntry] = []
             for f in names {
-                entries = entries.appending(RespEntry(key: .bulkString(f), value: .bulkString(fields.get(f, default: ""))))
+                entries = entries.appending(RespEntry(key: bulk(f), value: bulk(fields.get(f, default: .text("")))))
             }
             return (.unchanged, .map(entries))
         }
         var flat: [RespValue] = []
         for f in names {
-            flat = flat.appending(.bulkString(f)).appending(.bulkString(fields.get(f, default: "")))
+            flat = flat.appending(bulk(f)).appending(bulk(fields.get(f, default: .text(""))))
         }
         return (.unchanged, .array(flat))
     }
@@ -355,14 +388,14 @@ func applyKv(
         var rawStart = 0
         var rawStop = 0
         if name == "lrange" {
-            guard let from = wholeNumber(args[2]), let to = wholeNumber(args[3]) else {
+            guard let from = wholeNumber(words[2]), let to = wholeNumber(words[3]) else {
                 return (.unchanged, .serverError(notIntegerMessage()))
             }
             rawStart = from
             rawStop = to
         }
-        let key = prefix + args[1]
-        var items: [String] = []
+        let key = keyed(prefix, args[1])
+        var items: [RedisArgument] = []
         match liveEntry(data, key, now) {
             case nil => {}
             case let .some(entry) => {
@@ -394,7 +427,7 @@ func applyKv(
             }
             let popped = if name == "lpop" { items[0] } else { items[items.count - 1] }
             let rest = if name == "lpop" { items.removingFirst() } else { items.removingLast() }
-            return (if rest.isEmpty { .removed([key]) } else { .stored(key, .list(rest)) }, .bulkString(popped))
+            return (if rest.isEmpty { .removed([key]) } else { .stored(key, .list(rest)) }, bulk(popped))
         }
         let len = items.count
         var start = if rawStart < 0 { len + rawStart } else { rawStart }
@@ -415,8 +448,8 @@ func applyKv(
         if (name == "sadd" && argc < 3) || (name == "smembers" && argc != 2) {
             return (.unchanged, wrongArgs(name))
         }
-        let key = prefix + args[1]
-        var members: Set<String> = Set()
+        let key = keyed(prefix, args[1])
+        var members: Set<RedisArgument> = Set()
         match liveEntry(data, key, now) {
             case nil => {}
             case let .some(entry) => {
@@ -442,11 +475,11 @@ func applyKv(
             }
             return (.stored(key, .members(members)), .integer(added))
         }
-        let sorted = bulkList(members.toArray().sorted())
+        let sorted = bulkList(inOrder(members.toArray()))
         if version >= 3 {
             return (.unchanged, .set(sorted))
         }
         return (.unchanged, .array(sorted))
     }
-    return (.unchanged, .serverError("ERR unknown command '" + args[0] + "'"))
+    return (.unchanged, .serverError("ERR unknown command '" + words[0] + "'"))
 }

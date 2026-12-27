@@ -1,0 +1,172 @@
+// Values that are not UTF-8. They keep the connection, and `bytes` reads and writes them.
+
+let oddBytes: [UInt8] = [255, 0, 13, 10, 65, 34, 92]
+
+func joined(_ parts: [[UInt8]]) -> [UInt8] { parts.flatMap { part in part } }
+
+func bulkOf(_ raw: [UInt8]) -> [UInt8] { joined([f"${raw.count}\r\n".utf8.toArray(), raw, [13, 10]]) }
+
+func isMismatch<T>(_ result: Result<T, RedisError>) -> Bool {
+    match result { case .err(.typeMismatch(_)) => true case _ => false }
+}
+
+func parsed(_ frame: [UInt8]) -> RespValue? {
+    guard case let .complete(value, used) = parseResp(frame, from: 0), used == frame.count else { return nil }
+    return .some(value)
+}
+
+@Test
+func everyKindOfStringCanHoldAnyBytes() {
+    #expect(parsed(bulkOf(oddBytes)) == .some(.bytes(oddBytes)))
+    #expect(parsed([43, 255, 13, 10]) == .some(.bytes([255])))
+    #expect(parsed(joined([wireOf("=6\r\ntxt:"), [255, 254], [13, 10]])) == .some(.bytes([255, 254])))
+    // An error is for people.
+    #expect(parsed([45, 69, 82, 82, 32, 255, 13, 10]) == .some(.serverError("ERR \u{FFFD}")))
+    #expect(parsed(joined([wireOf("!5\r\nERR "), [255], [13, 10]])) == .some(.serverError("ERR \u{FFFD}")))
+    // Text stays text, and its bytes are there too.
+    #expect(parsed(bulkOf(wireOf("été"))) == .some(.bulkString("été")))
+    #expect(RespValue.bulkString("été").asBytes() == .some(wireOf("été")) && RespValue.verbatim("txt", "a").asBytes() == .some([97]))
+    #expect(RespValue.bytes(oddBytes).asBytes() == .some(oddBytes) && RespValue.bytes(oddBytes).asText().isNone)
+    #expect(RespValue.integer(1).asBytes().isNone && RespValue.nullValue.asBytes().isNone)
+    // The format of a verbatim string and the length still count.
+    #expect(isInvalid(parseResp(joined([wireOf("=5\r\n"), [255, 116, 116, 58, 65], [13, 10]]), from: 0)))
+    #expect(isInvalid(parseResp(joined([wireOf("$1\r\n"), [255, 255], [13, 10]]), from: 0)))
+}
+
+@Test
+func bytesInsideOtherValuesSurviveTheWayThereAndBack() {
+    let value: RespValue = .array([
+        .bulkString("before"), .bytes(oddBytes), .map([RespEntry(key: .bytes([254]), value: .set([.bytes([255]), .integer(1)]))]), .bulkString("after"),
+    ])
+    let wire = #require(encodeResp(value))
+    #expect(parsed(wire) == .some(value))
+    for cut in 0..<wire.count { #expect(parseResp(wire.prefix(cut), from: 0) == .incomplete) }
+    #expect(value != .array([]) && RespValue.bytes([255]) != .bytes([254]) && RespValue.bytes([65]) != .bulkString("A"))
+    #expect(RespValue.bytes(oddBytes).description() == "\"\\xff\\x00\\x0d\\x0aA\\x22\\x5c\"")
+    #expect(RespValue.bytes([255, 1]).debugDescription() == "RespValue.bytes([255, 1])")
+}
+
+@Test
+func aCommandWithBytesHasTheSameFormAsOneWithText() {
+    #expect(encodeCommand(arguments: [.text("SET"), .text("clé"), .bytes(wireOf("v"))]) == encodeCommand(["SET", "clé", "v"]))
+    #expect(encodeCommand(arguments: [.text("SET"), .bytes([255])]) == joined([wireOf("*2\r\n$3\r\nSET\r\n"), bulkOf([255])]))
+    #expect(encodeCommand(arguments: []) == encodeCommand([]))
+}
+
+// One connection, scripted replies. The next reply must still belong to the next command.
+@Test(arguments: [2, 3])
+func aValueThatIsNotTextKeepsTheConnection(_ version: Int) {
+    let (client, server) = connections.WireStream.memoryPair()
+    // The login is not a part of this.
+    let db = RedisConn.over(client, options: RedisOptions(protocolVersion: version))
+    let answer = { (raw: [UInt8]) -> Void in _ = server.writeAll(raw) }
+    answer(bulkOf(oddBytes))
+    #expect(isMismatch(db.get("k")))
+    answer(bulkOf(oddBytes))
+    #expect(db.getBytes("k") == .ok(.some(oddBytes)))
+    answer(bulkOf(wireOf("text")))
+    #expect(db.getBytes("k") == .ok(.some(wireOf("text"))))
+    answer(wireOf("$-1\r\n"))
+    #expect(db.getBytes("k") == .ok(nil))
+    answer(wireOf(":5\r\n"))
+    #expect(isMismatch(db.getBytes("k")))
+    for ask in [{ db.lrange("k", start: 0, stop: -1).map { _ in () } }, { db.smembers("k").map { _ in () } }, { db.hgetall("k").map { _ in () } }] {
+        answer(joined([wireOf("*2\r\n$1\r\na\r\n"), bulkOf([255])]))
+        #expect(isMismatch(ask()))
+    }
+    for (kind, want) in [("+", RedisError.typeMismatch("SET expected +OK, got \"\\xff\"")), ("-E", .server("E\u{FFFD}"))] {
+        answer(joined([wireOf(kind), [255, 13, 10]]))
+        #expect(db.set("k", value: "v") == .err(want))
+    }
+    // The other replies of a pipeline, and of a transaction inside it, are as usual.
+    answer(joined([bulkOf([65]), bulkOf([255]), wireOf("+OK\r\n*2\r\n"), bulkOf([254]), wireOf(":7\r\n:8\r\n")]))
+    let replies = db.pipeline([["GET", "a"], ["GET", "b"], ["SET", "c", "1"], ["EXEC"], ["INCR", "n"]])
+    #expect(replies == .ok([.bulkString("A"), .bytes([255]), .simpleString("OK"), .array([.bytes([254]), .integer(7)]), .integer(8)]))
+    answer(wireOf("+PONG\r\n"))
+    #expect(db.ping() == .ok("PONG"))
+    db.close()
+}
+
+@Test
+func anErrorAboutAValueDoesNotRepeatIt() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = #require(RedisConn.open(client, options: RedisOptions.resp2()))
+    #expect(server.writeAll(bulkOf(joined([[255], wireOf("A".repeating(100_000))]))).isOk)
+    guard case let .err(error) = db.get("k") else { #expect(false); return }
+    #expect(error.description().utf8.count < 200 && error.description().contains("100001 bytes"))
+}
+
+// Many tasks on one connection and on a pool. Some values are text and some are not.
+@Test
+func tasksShareAConnectionWithValuesOfAnyBytes() {
+    let network = connections.MemoryNetwork.create()
+    let listener = network.listen("db")
+    let engine = KvEngine.create()
+    withScope { scope in
+        scope.spawn {
+            withScope { clients in while case let .ok(raw) = listener.accept() { clients.spawn { serveRedisSession(raw, engine: engine, password: nil) } } }
+        }
+        let server = RedisServer(address: "db", options: RedisOptions.resp3(), dialer: connections.WireDialer.memory(network))
+        let db = #require(server.open())
+        let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: server.dialer, maxConnections: 3)
+        let odd = (0..<60).stream().toArray().parMap(limit: 12) { n in
+            let raw: [UInt8] = if n % 2 == 0 { [255, UInt8(n)] } else { [65, UInt8(n)] }
+            let key = f"k{n}"
+            let isStored = if n % 3 == 0 {
+                pool.set(key, bytes: raw)
+            } else {
+                db.set(key, bytes: raw)
+            }
+            let isRight = isStored.isOk && db.getBytes(key) == .ok(.some(raw)) && pool.getBytes(key) == .ok(.some(raw))
+            return isRight && isMismatch(db.get(key)) == (n % 2 == 0) && isMismatch(pool.get(key)) == (n % 2 == 0)
+        }
+        #expect(odd.filter { isRight in isRight }.count == 60)
+        #expect(pool.evictedCount() == 0 && db.ping() == .ok("PONG"))
+        pool.close()
+        db.close()
+        listener.close()
+    }
+}
+
+@Test
+func theStoreInMemoryTakesAnyBytes() {
+    let store = InMemoryKvStore.create()
+    let run = { (words: [RedisArgument]) -> RespValue in store.command(arguments: words).unwrapOr(.nullValue) }
+    #expect(store.set("k", bytes: oddBytes).isOk && store.getBytes("k") == .ok(.some(oddBytes)) && isMismatch(store.get("k")))
+    #expect(store.setEx("k", bytes: [254], expiringAfter: time.Duration.seconds(1)).isOk && store.getBytes("k") == .ok(.some([254])))
+    store.advanceClock(by: time.Duration.seconds(1))
+    #expect(store.getBytes("k") == .ok(nil))
+    // Text is the same in both forms, also as a key.
+    #expect(run([.text("SET"), .bytes([107]), .bytes([118])]) == .simpleString("OK") && store.get("k") == .ok(.some("v")))
+    let list: [RedisArgument] = [.text("RPUSH"), .bytes([255, 1]), .bytes([200]), .text("a"), .bytes([98])]
+    #expect(run(list) == .integer(3))
+    #expect(run([.text("LRANGE"), .bytes([255, 1]), .text("0"), .text("-1")]) == .array([.bytes([200]), .bulkString("a"), .bulkString("b")]))
+    #expect(run([.text("EXISTS"), .bytes([255, 1]), .bytes([255, 2])]) == .integer(1))
+    #expect(run([.text("SADD"), .text("s"), .bytes([255]), .bytes([254]), .bytes([255]), .text("z")]) == .integer(3))
+    #expect(store.command(["SMEMBERS", "s"]) == .ok(.set([.bulkString("z"), .bytes([254]), .bytes([255])])))
+    #expect(run([.text("HSET"), .text("h"), .bytes([255]), .bytes([1, 128])]) == .integer(1))
+    #expect(store.command(["HGETALL", "h"]) == .ok(.map([RespEntry(key: .bytes([255]), value: .bytes([1, 128]))])))
+    // A number has to be text.
+    #expect(store.set("n", bytes: [255]).isOk && store.incrBy("n", by: 1).isErr)
+}
+
+@Test
+func bytesFollowTheRulesOfThePool() {
+    let network = connections.MemoryNetwork.create()
+    let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: connections.WireDialer.memory(network), maxConnections: 1)
+    #expect(isUnsupported(pool.command(arguments: [.bytes(wireOf("multi"))])) && isUnsupported(pool.command(arguments: [])))
+    #expect(pool.openedCount() == 0)
+}
+
+@Test
+func aPasswordOfOtherBytesIsNotThePassword() {
+    let (client, server) = connections.WireStream.memoryPair()
+    withScope { scope in
+        scope.spawn { serveRedisSession(server, engine: KvEngine.create(), password: .some("\u{FFFD}")) }
+        for (word, isRight) in [(RedisArgument.bytes([255]), false), (.text("\u{FFFD}"), true)] {
+            #expect(client.writeAll(encodeCommand(arguments: [.text("AUTH"), word])).isOk)
+            #expect((readValue(from: client) == .ok(.simpleString("OK"))) == isRight)
+        }
+        client.close()
+    }
+}

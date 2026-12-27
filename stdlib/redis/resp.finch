@@ -12,12 +12,15 @@
 pub enum RespValue {
     /// `+text`
     case simpleString(String)
-    /// `-ERR text` or RESP3 blob error `!len`.
+    /// `-ERR text` or RESP3 blob error `!len`. Bytes that are not UTF-8 become U+FFFD.
     case serverError(String)
     /// `:n`
     case integer(Int)
-    /// `$len` binary-safe string (UTF-8 text in Finch).
+    /// `$len` string that is UTF-8 text.
     case bulkString(String)
+    /// A string of any of these kinds that is not UTF-8, such as compressed data. `asBytes`
+    /// reads this and text alike. To the peer it is a `$len` string.
+    case bytes([UInt8])
     /// RESP3 `_`, RESP2 `$-1` and `*-1`.
     case nullValue
     /// `*n`
@@ -47,7 +50,7 @@ pub struct RespEntry: Equatable, Debug {
 }
 
 impl RespValue {
-    /// Text of a simple, bulk or verbatim string.
+    /// Text of a simple, bulk or verbatim string. Nil if it is not UTF-8.
     pub func asText() -> String? {
         return match self {
             case let .simpleString(s) => .some(s)
@@ -55,6 +58,12 @@ impl RespValue {
             case let .verbatim(_, s) => .some(s)
             case _ => nil
         }
+    }
+
+    /// Bytes of a simple, bulk or verbatim string, whether it is text or not.
+    pub func asBytes() -> [UInt8]? {
+        if case let .bytes(raw) = self { return .some(raw) }
+        return self.asText().map { text in text.utf8.toArray() }
     }
 
     /// Value of an integer reply.
@@ -84,6 +93,14 @@ impl RespValue {
     }
 }
 
+/// One argument of a command that is not all text.
+pub enum RedisArgument: Equatable, Hashable, Debug {
+    /// Goes to the server as UTF-8.
+    case text(String)
+    /// Goes to the server unchanged.
+    case bytes([UInt8])
+}
+
 /// Encodes one command as a RESP array of bulk strings.
 pub func encodeCommand(_ args: [String]) -> [UInt8] {
     var parts: [String] = [f"*{args.count}\r\n"]
@@ -93,6 +110,16 @@ pub func encodeCommand(_ args: [String]) -> [UInt8] {
         parts = parts.appending(respCrlf())
     }
     return parts.join("").utf8.toArray()
+}
+
+/// Like the other `encodeCommand`, for arguments that are not all text.
+pub func encodeCommand(arguments: [RedisArgument]) -> [UInt8] {
+    var message = f"*{arguments.count}\r\n".utf8.toArray()
+    for argument in arguments {
+        let raw = match argument { case let .text(text) => text.utf8.toArray() case let .bytes(raw) => raw }
+        message = appendingBulk(message, raw)
+    }
+    return message
 }
 
 /// Encodes `value` with RESP3 framing. Rejects values RESP cannot represent
@@ -107,12 +134,20 @@ pub func encodeResp(_ value: RespValue) -> Result<[UInt8], RedisError> {
 /// become integers, doubles and big numbers become bulk strings, null becomes `$-1`).
 pub func encodeResp(_ value: RespValue, protocolVersion: Int) -> Result<[UInt8], RedisError> {
     let cursor = walkResp(value)
+    var message: [UInt8] = []
+    // Text waits here, so that all of it is copied at once.
     var parts: [String] = []
     while let step = cursor.next() {
+        if case let .bytes(raw) = step {
+            message = appendingBulk(message.appending(contentsOf: parts.join("").utf8.toArray()), raw)
+            parts = []
+            continue
+        }
         let text = respText(step, protocolVersion)?
         if !text.isEmpty { parts = parts.appending(text) }
     }
-    return .ok(parts.join("").utf8.toArray())
+    let rest = parts.join("").utf8.toArray()
+    return .ok(if message.isEmpty { rest } else { message.appending(contentsOf: rest) })
 }
 
 impl Equatable for RespValue {
@@ -154,6 +189,7 @@ func displayStep(_ step: RespStep) -> String {
         case let .serverError(s) => "(error) " + s
         case let .integer(n) => f"(integer) {n}"
         case let .bulkString(s) => "\"" + s + "\""
+        case let .bytes(raw) => "\"" + escapeBytes(raw) + "\""
         case .nullValue => "(nil)"
         case let .boolean(b) => if b { "(true)" } else { "(false)" }
         case let .double(d) => "(double) " + formatDouble(d)
@@ -178,6 +214,7 @@ func debugStep(_ step: RespStep) -> String {
         case let .serverError(s) => "RespValue.serverError(" + s.debugDescription() + ")"
         case let .integer(n) => f"RespValue.integer({n})"
         case let .bulkString(s) => "RespValue.bulkString(" + s.debugDescription() + ")"
+        case let .bytes(raw) => "RespValue.bytes(" + raw.debugDescription() + ")"
         case .nullValue => "RespValue.nullValue"
         case let .boolean(b) => f"RespValue.boolean({b})"
         case let .double(d) => "RespValue.double(" + d.debugDescription() + ")"
@@ -194,6 +231,21 @@ func debugStep(_ step: RespStep) -> String {
         case .endList => "])"
         case .endMap => "])"
     }
+}
+
+// Like redis-cli, so that no byte is lost.
+func escapeBytes(_ raw: [UInt8]) -> String {
+    raw.map { byte in
+        if byte < 32 || byte > 126 || byte == 34 || byte == 92 { return f"\\x{byte:02x}" }
+        return String.fromUtf8Lossy([byte])
+    }.join("")
+}
+
+func appendingBulk(_ message: [UInt8], _ raw: [UInt8]) -> [UInt8] {
+    message.appending(contentsOf: f"${raw.count}\r\n".utf8.toArray())
+        .appending(contentsOf: raw)
+        .appending(13)
+        .appending(10)
 }
 
 func respCrlf() -> String {

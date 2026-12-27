@@ -375,6 +375,7 @@ standard_modules! {
         "redis/kit_tests",
         "redis/wire_tests",
         "redis/exchange_tests",
+        "redis/bytes_tests",
     ],
     "postgres" => STD_POSTGRES [
         "postgres/postgres",

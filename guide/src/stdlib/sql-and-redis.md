@@ -1091,6 +1091,46 @@ func bumpCounter<K: redis.KvStore>(_ store: K, key: String) -> Result<Int, redis
 }
 ```
 
+### Values that are not text
+
+A Redis value can hold any bytes, such as compressed data. `get` and the other methods read
+text. If a value is not UTF-8, they return `.err(.typeMismatch(...))`, and the connection goes
+on as usual. `getBytes` reads every value as bytes, and `set` and `setEx` take `bytes:`:
+
+```finch
+import redis
+
+func main() -> Result<Void, redis.RedisError> {
+    let store = redis.InMemoryKvStore.create()
+    let packed: [UInt8] = [255, 0, 65]
+    store.set("photo", bytes: packed)?
+    precondition(store.getBytes("photo")? == .some(packed))
+    guard case .err(.typeMismatch(_)) = store.get("photo") else { return .err(.closed) }
+    // Text has bytes too.
+    store.set("name", value: "wren")?
+    precondition(store.getBytes("name")? == .some("wren".utf8.toArray()))
+    return .ok(())
+}
+```
+
+For other commands, give `command` or `pipeline` its `arguments:`. Each is `.text` or `.bytes`.
+In a reply, a string that is not UTF-8 is `RespValue.bytes`, wherever it stands: in an array, as the
+key of a map, or among the replies of a pipeline. `asBytes()` reads it, and also the bytes of
+text. `asText()` returns nil for it:
+
+```finch
+import redis
+
+/// Copies a key of any type.
+func copy<K: redis.KvStore>(_ store: K, from old: String, to new: String) -> Result<Void, redis.RedisError> {
+    guard let dump = (store.command(["DUMP", old])?).asBytes() else { return .err(.typeMismatch(f"there is no {old}")) }
+    _ = store.command(arguments: [.text("RESTORE"), .text(new), .text("0"), .bytes(dump)])?
+    return .ok(())
+}
+```
+
+An error of the server is always text. Bytes in it that are not UTF-8 become `\u{FFFD}`.
+
 For one owned connection, `conn.use { ... }` closes the connection on
 return, error or cancellation. With a `RedisPool`, call `pool.get`,
 `pool.set` or `pool.pipeline` directly. When several calls need the same

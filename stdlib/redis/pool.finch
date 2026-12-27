@@ -88,6 +88,17 @@ impl RedisPool {
         self.pool.withConnection(for: f"a pipeline of {commands.count} commands") { conn in conn.pipeline(commands) }
     }
 
+    /// Like the other `pipeline`, for commands with arguments that are not all text.
+    pub func pipeline(arguments commands: [[RedisArgument]]) -> Result<[RespValue], RedisError> {
+        self.pool.withConnection(for: f"a pipeline of {commands.count} commands") { conn in conn.pipeline(arguments: commands) }
+    }
+
+    // The name of the command is enough for a `.busy` error. Its arguments can be large.
+    func send(_ args: [String], _ encoded: () -> [UInt8]) -> Result<RespValue, RedisError> {
+        checkPooled(args)?
+        return self.pool.withConnection(for: args[0]) { conn in conn.ask(encoded()) }
+    }
+
     /// Connections that nobody uses now.
     pub func idleCount() -> Int { self.pool.idleCount() }
 
@@ -106,10 +117,10 @@ impl RedisPool {
 }
 
 impl KvStore for RedisPool {
-    // The name of the command is enough for a `.busy` error. Its arguments can be large.
-    func command(_ args: [String]) -> Result<RespValue, RedisError> {
-        checkPooled(args)?
-        return self.pool.withConnection(for: args[0]) { conn in conn.ask(args) }
+    func command(_ args: [String]) -> Result<RespValue, RedisError> { self.send(args) { encodeCommand(args) } }
+
+    func command(arguments: [RedisArgument]) -> Result<RespValue, RedisError> {
+        self.send(nameOf(arguments)) { encodeCommand(arguments: arguments) }
     }
 }
 

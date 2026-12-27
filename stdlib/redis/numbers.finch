@@ -1,5 +1,5 @@
 // RESP uses decimal text for numeric values. These conversions also handle special
-// floating-point spellings and validate UTF-8 replies.
+// floating-point spellings.
 // ```finch
 // import redis
 // let rate = 1.0000000000000002
@@ -44,16 +44,6 @@ pub func parseDecimal(_ text: String) -> Int? {
 func parseDoubleBytes(_ buf: [UInt8], _ start: Int, _ end: Int) -> Float64? {
     guard let text = asciiText(buf, start, end) else { return nil }
     return parseDouble(text)
-}
-
-func decodeUtf8(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String? {
-    if start < 0 || end < start || end > bytes.count {
-        return nil
-    }
-    if start == 0 && end == bytes.count {
-        return String.fromUtf8(bytes)
-    }
-    return String.fromUtf8(bytes.slice(start..<end))
 }
 
 func asciiText(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String? {

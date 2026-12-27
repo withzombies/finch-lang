@@ -58,13 +58,8 @@ func checkRedis(_ report: Report, _ s: Settings) {
             return same(pool.openedCount(), 1, "opened connections")
         }
         report.check(label + " state left on a pool") { rdPoolState(s, version) }
-        report.gap(label + " values that are not UTF-8", because: "RespValue.bulkString holds a String, and there is no API for bytes") {
-            let db = done(rdConnect(s, version), "connect")?
-            // The script returns the bytes FF 41.
-            _ = done(db.command(["EVAL", "return string.char(255) .. 'A'", "0"]), "bytes")?
-            return .ok(())
-        }
     }
+    checkRedisBytes(report, s)
     checkRedisCommands(report, s)
     checkRedisSessions(report, s)
     report.check("databases") { rdDatabases(s) }
