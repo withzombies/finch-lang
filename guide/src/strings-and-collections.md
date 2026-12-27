@@ -261,7 +261,8 @@ assert(deck.cards == [] && deck.dealt == 3)
 
 This is a promise. No collection in `x` is copied if
 
-- `x` is a local variable, or an element or entry in one,
+- `x` is a local variable, or an element or entry in one, or a field of an
+  object with a [quiet method](#when-a-field-keeps-its-value),
 - nothing else holds the collection,
 - no function on the way needs its old value after changing it, and
 - `x` holds at most 16 collections directly.
@@ -300,18 +301,106 @@ and at loops. A second owner exists only at run time, so check for it with
 A class instance that the method removes from the value ends in the method,
 not after the assignment. Its `drop` method runs there.
 
-A field of a class or an actor keeps its value until the method returns,
-because others can read it. It is updated in place only if the whole body of
-the function is one expression that returns the updated value and has no `if`,
-`match` or closure, like `adding` above. The function can be free, static or a
-method, and can call another such function. Finch follows up to four calls
-inside each other. A variable that a closure changes counts as such a field.
+#### When a field keeps its value
+
+A field of a class or an actor changes in place in the same way, and so does a
+variable that a closure changes:
+
+```finch
+struct Poll { let votes: [Int] = [] }
+impl Poll {
+    func adding(_ vote: Int) -> Poll {
+        let votes = self.votes.appending(vote)
+        return self.copy(votes: votes)
+    }
+    func mapping(_ change: (Int) -> Int) -> Poll {
+        let votes = self.votes.map(change)
+        return self.copy(votes: votes)
+    }
+}
+actor Booth {
+    var poll: Poll = Poll()
+    var rooms: [String: Poll] = [:]
+    var bonus: Int = 0
+}
+impl Booth {
+    func vote(_ n: Int) {
+        self.poll = self.poll.adding(n)
+        self.rooms["hall"] = (self.rooms["hall"] ?? Poll()).adding(n)
+        self.poll = self.poll.mapping { vote in vote + self.bonus }
+    }
+    func total() -> Int { self.poll.votes.sum() }
+}
+let booth = Booth()
+booth.vote(3)
+booth.vote(4)
+assert(booth.total() == 7)
+```
+
+Others can reach a field, and nobody may find it empty. So the field gives its
+value to the method only if everything that runs until the new value is stored
+is **quiet**:
+
+- It does not wait, and starts no task. A call of an actor waits. `print` does
+  not.
+- It calls no method of an `any` value and no foreign function.
+- It calls only closures that the compiler can see: written at the call, or in
+  a `let` of the same function. A closure that the function got as a
+  parameter can do anything.
+- It runs no `onExit` action, and no `?` comes between the call and the store,
+  as in `self.poll = self.poll.checked(n)?`.
+- It does not look at the same field, in any object of the class. This includes
+  closures, and the `drop` methods of the values that can end.
+
+What an argument does before the call does not matter, so
+`self.poll = self.poll.adding(self.ask())` is fine. A trait method on a type
+parameter counts as the method that runs for the actual type.
+
+If something is not quiet, the result is the same, but the change copies the
+collection. One line far away can be the reason, so `finch lint` names it:
+
+```finch
+actor Counter { var lines: Int = 0 }
+impl Counter { func add() { self.lines += 1 } }
+struct Log { let lines: [String] = [] }
+impl Log {
+    func adding(_ line: String, _ counter: Counter) -> Log {
+        note(counter)
+        let lines = self.lines.appending(line)
+        return self.copy(lines: lines)
+    }
+}
+func note(_ counter: Counter) { counter.add() }
+actor Journal { var log: Log = Log(); let counter: Counter = Counter() }
+impl Journal {
+    // finch-lint: allow(L0034)
+    func add(_ line: String) { self.log = self.log.adding(line, self.counter) }
+}
+Journal().add("open")
+```
+
+```text
+warning[L0034]: this copies the whole collection, because `log` keeps the old value while `adding` runs [field-copied-by-call]
+  --> journal.finch:14:32
+   |
+11 | func note(_ counter: Counter) { counter.add() }
+   |                                 ------------- `add` can wait or start a task
+...
+14 |     func add(_ line: String) { self.log = self.log.adding(line, self.counter) }
+   |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the time grows with the size of the collection
+   |
+   = note: help: do this before or after the change, outside of `adding`
+```
+
+Call `note` in `add` instead, before or after the change.
+
+A cancelled task finishes a quiet call before it stops, so an actor never keeps
+an empty field. A long loop in such a method delays the cancellation until the
+method returns.
 
 An entry of a [collection of your own](traits-and-generics.md#brackets-and-literals)
 changes in place too: `rooms["hall"] = (rooms["hall"] ?? []) + [2]` hands the
-list to `updating`. The collection has to be in a local variable or a part of
-one. In a field of a class or actor it is copied, like any other value that a
-method with a longer body changes.
+list to `updating`. In a field the rule above holds for `updating`.
 
 #### Values under a lock
 
@@ -333,14 +422,16 @@ closure. The reply can read the old value, as in
 needs a copy.
 
 The update can be a call of your own method too, as in
-`{ deck in (deck.dealing(), true) }`, if the method surely comes back. It must
-not wait or call a closure or a trait object. A cancelled task finishes this
-call before it stops. These also cost a copy:
+`{ deck in (deck.dealing(), true) }`, if the method is
+[quiet](#when-a-field-keeps-its-value). A cancelled task finishes this call
+before it stops. These also cost a copy:
 
 - The closure stores the new collection in a local variable before it returns.
 - The reply reads the old value after a call of your own method.
-- The closure returns a chain of your own methods, as in `deck.dealing().dealing()`.
-- The call passes a stored function or closure instead of a closure written there.
+- The call passes a closure from a variable outside of the lock. Write the
+  closure at the call, or pass a function.
+- Your own method changes only a part of the value, as in
+  `{ shop in (shop.copy(order: shop.order.adding(1)), true) }`.
 - The closure starts a `par let` child in the block that returns the tuple.
 
 #### What still copies
@@ -359,8 +450,9 @@ update. That happens in these cases:
   the whole value. So `if let` and `let next = self.adding(item)` copy at the
   next change. Use `??` with a built-in update, or return the update directly.
 - An `if` or `match` expression chooses the new value, and the value contains
-  such an instance. Use an `if` or `match` statement with an assignment in each
-  branch that changes the value.
+  such an instance. The same holds if your own method makes the value for a
+  field, element or entry. Use an `if` or `match` statement with an assignment
+  in each branch that changes the value.
 - Something uses the result of `Mutex.update`, which is the previous value.
   `m.update { v in v.appending(1) }` as a statement updates in place, unless the
   value contains such an instance. Use `withLock`, which updates these in place
@@ -378,13 +470,15 @@ update. That happens in these cases:
 - `merging` into a field, element, entry or `Mutex` copies a dictionary whose
   values are, or contain, class instances, whatever its keys are. Assign the
   entries with a subscript instead.
-- A field of a class or actor gets its new value from a trait method or its
-  operator, an actor method, a function with a longer body or a chain such as
-  `shop.order.adding(1).adding(2)`. Read the old value into a variable, store
-  an empty one in its place, change the variable and store it.
+- A field of a class or an actor gets its new value from a call that is not
+  [quiet](#when-a-field-keeps-its-value).
+- `copy` gets a part of a field from your own method, as in
+  `self.room = self.room.copy(poll: self.room.poll.adding(1))`. Declare the
+  field of the struct with `var` and assign it, `self.room.poll = self.room.poll.adding(1)`.
 
-`finch lint` reports the last three cases in a loop as `L0029` when the old
-value is in a field. It does not report array elements or dictionary entries.
+`finch lint` reports the cases with keys and `merging` in a loop as `L0029` when
+the old value is in a field, and a call that is not quiet as `L0034`. It does not
+report array elements or dictionary entries as `L0029`.
 
 A change through a variable is the most common way to get a copy by accident:
 
@@ -402,12 +496,9 @@ impl Rooms {
         self.members[room] = (self.members[room] ?? []).appending(id)
     }
     func addAll(_ room: String, _ ids: [Int]) {
-        var known = self.members[room] ?? []
-        self.members[room] = [] // Now only `known` holds the array.
         for id in ids {
-            if id > 0 { known = known.appending(id) }
+            if id > 0 { self.add(room, id) }
         }
-        self.members[room] = known
     }
     func count(_ room: String) -> Int { (self.members[room] ?? []).count }
 }
@@ -418,10 +509,10 @@ rooms.addAll("a", [3, 0, 4])
 assert(rooms.count("a") == 4)
 ```
 
-`addSlowly` copies the array on every call, and `L0030` reports it. Prefer one
-assignment, as in `add`. Use the form of `addAll` if there are several changes.
-Do not wait, return early or use `?` while the place is empty, because the
-collection would be lost or another reader would find it empty.
+`addSlowly` copies the array on every call, and `L0030` reports it. Use one
+assignment for each change, as in `add`. Several of them, as in `addAll`, copy
+nothing either. Do not store an empty array in the field while you change the
+old one. A wait or a `?` in between would lose the array.
 
 ### Joining and growing arrays
 

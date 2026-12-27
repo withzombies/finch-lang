@@ -100,7 +100,7 @@ the program can read these files, so keep secrets out of the folder. The build l
 | `async`, `await`, `Task {}` | Call the function. Use `par let` or `withScope` to overlap |
 | `ok ? a : b` | `if ok { a } else { b }`, which is an expression |
 | `switch` | `match value { case .a => 1 case _ => 0 }` |
-| `mutating func` | Return a replacement with `self.copy(field: value)` and assign it, `x = x.method()`. This changes the collections in a local `x` in place. Do not read `self.items` again after changing it, or it is copied (L0033) |
+| `mutating func` | Return a replacement with `self.copy(field: value)` and assign it, `x = x.method()`. This changes the collections in `x` in place, also if `x` is a field of a class or an actor. Do not read `self.items` again after changing it, or it is copied (L0033). For a field, the method must not wait, call an actor or an unknown closure or look at the field, or it copies too (L0034) |
 | `extension Type: P` | `impl P for Type {}`, methods in `impl Type {}` |
 | `protocol`, `some P` | `trait`, generics such as `<T: P>`, or `any P` |
 | `var count: Int { get }` in a protocol | `var count: Int`. A field, a computed or a native property satisfies it |

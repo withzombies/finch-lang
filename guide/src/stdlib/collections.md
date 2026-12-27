@@ -365,14 +365,11 @@ so write `OrderedDict()` and `Deque()` [there](../traits-and-generics.md#bracket
 and not `[:]` or `[]`. And two collections with an order are equal only in the
 same order.
 
-A change such as `line = line.appending(x)` updates the storage in place if
-`line` is a local variable, an array element or a dictionary entry. If it is a
-field of a class or an actor, **each change copies the whole collection**. This
-holds for the types below and not for the native ones. Take the value out of
-the field first, as [What still copies](../strings-and-collections.md#what-still-copies)
-shows, or keep it in a `Mutex` and change it in `withLock`. Under a lock the
-methods with a closure, such as `updating`, copy too. Use `inserting` or
-`replacing` there, as in `seen.inserting(seen.value(for: bird) + 1, forKey: bird)`.
+A change such as `line = line.appending(x)` updates the storage in place. This
+holds for a variable, an array element, a dictionary entry, a field of a class
+or an actor, and in a `Mutex`. In a field and under a lock, a closure for
+`updating` has to be [quiet](../strings-and-collections.md#when-a-field-keeps-its-value):
+it does not wait and does not look at the same field.
 
 ### Deque
 

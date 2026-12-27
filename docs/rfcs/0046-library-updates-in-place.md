@@ -172,6 +172,8 @@ In `P = call(...)`, once every argument is evaluated, `P` gives up each collecti
 - waits, starts a task or leaves with an error of the runtime,
 - can release a value whose end a program can see.
 
+**As built, two of these are more exact.** A closure counts as known code if the compiler sees its body at that call, so `self.counts.updating(key) { n in n + 1 }` is quiet. And a value with a `drop` method can end if that method does not look at the field. `print` is quiet, since it writes its line without giving up the turn. The same rule holds under a lock. It covers everything from the call to the store, also the later calls of a chain.
+
 The compiler knows all bodies, so it decides this for the finished program. While a quiet function runs, cancellation waits for it, as it does for a change under a lock. Otherwise a task that ends in the middle would leave an actor with an empty field. A loop in such a method cannot be interrupted before the method returns.
 
 `shop.page = shop.page.failing(x)?` is never handed over: after an error the field must have its old value.
@@ -231,7 +233,7 @@ This is a promise of the language and not an optimization that may come and go. 
 2. **The same at a call:** the field is not handed over because the method reads it, waits or calls a closure. The message names that line.
 3. **`testing.expectInPlace { ... }`** counts the items that the task copied because a buffer had a second owner. Growing an array does not count. This catches what no analysis can: a second owner that exists only at run time.
 
-The lint warns only in loops, and in methods that return their own type, as every update of a container does. One copy of a small list is no fault. It looks at a part of a value and at `self`. A loop such as `for item in more { all += [prefix.appending(item)] }` makes several new values from one variable and needs its copies. We ran it on the standard library, the examples and an application of 466 files, and every report about a whole variable was of this kind. The second point comes with step 5.
+The lint warns only in loops, and in methods that return their own type, as every update of a container does. One copy of a small list is no fault. It looks at a part of a value and at `self`. A loop such as `for item in more { all += [prefix.appending(item)] }` makes several new values from one variable and needs its copies. We ran it on the standard library, the examples and an application of 466 files, and every report about a whole variable was of this kind. The second point is `L0034`. It warns outside of loops too, since the state of an actor lives longer than any loop, and points to the call in the helper.
 
 ### For the whole machine
 
@@ -373,7 +375,7 @@ Each step can land alone. The smallest useful one comes first.
 2. *Done.* **The statement for an emptied field, its check in the verifier, and step A.** This repairs every form on a local variable, for items without `drop`, and `collections.Queue`.
 3. *Done.* **Step B for local variables,** with their elements and entries. It adds items with `drop`, and makes `updating` in plain Finch possible. Needs question 154. Step 3 also covers a value under a lock.
 4. *Done.* **The lint and `testing.expectInPlace`.** After this the promise goes into the guide, and the list of exceptions under *Strings and collections* gets shorter.
-5. **Step B for fields of objects,** with quiet functions. Needs questions 155 and 158. The guide has a workaround until then: read the value, store an empty one, change it, store it.
+5. *Done.* **Step B for fields of objects,** with quiet functions. The same rule serves a value under a lock and a variable that a closure changes. The lint for it is `L0034`.
 6. *Done* for the language, the containers follow. **Step C,** together with `Keyed` and `Indexed` of RFC 0044. Then `Deque`, `PriorityQueue`, `DefaultDict` and the ordered types can be plain Finch. Each has to pass the growth test. If one does not, it gets a native operation as RFC 0044 planned.
 
 RFC 0044 can begin with its containers after step 3.

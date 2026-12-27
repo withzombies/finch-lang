@@ -321,7 +321,7 @@ impl<K: Hashable, V> KeyedLiteral for MyPersonalOrderedDefaultingDict<K, V> {
 | --- | --- |
 | `[]` or `[:]` as the default of a struct field or a parameter, or as a constant of a module | `E0301`, `E0405`. Write `Deque()` |
 | `Bag<String>.from(...)` with `typealias Bag<T: Hashable> = Set<T>` | `E0358`. The native type has no static methods under another name. The variant has them |
-| A change to a field of an object, or to a variable that a closure changes | Right, but it copies until step 5 of RFC 0046 |
+| A change to a field of an object, or to a variable that a closure changes | In place since step 5 of RFC 0046, if the change is [quiet](../../guide/src/strings-and-collections.md#when-a-field-keeps-its-value) |
 
 Before that, on 26 December 2026, such a type could do this:
 
@@ -400,7 +400,7 @@ A trait is split only if a real type has one half without the other. `Equatable`
 
 **`d[key, default: 0] += 1` on every dictionary,** as in Swift. Turned down by Ryan on 26 December 2026 in favor of a type. The default would stand at each place, and two places could differ.
 
-**An order for every dictionary,** as in Python. Each one would carry it, see the table above. Ryan decided for separate types. The TOML module keeps such a table itself. It stays, since the table is a field of a class, where a library type still copies on every change (step 5 of RFC 0046), and it reads entries by index.
+**An order for every dictionary,** as in Python. Each one would carry it, see the table above. Ryan decided for separate types. The TOML module keeps such a table itself. It stays, since the table is a field of a class, where a library type copied on every change when this was decided, and it reads entries by index.
 
 **A new order for each loop,** as in Go. The strongest sign, but a failure is hard to repeat, and a loop needs a random number.
 
@@ -432,7 +432,7 @@ A trait is split only if a real type has one half without the other. `Equatable`
 
 - **Results** against a simple model, with random operations: an array for the deque, a sorted array for the queue, a plain dictionary for the default. In debug and release, with numbers, texts, class instances and optionals.
 - **Copies:** after `b = a`, a change to `a` leaves `b` alone, for each operation.
-- **Growth:** every operation in a loop on a local variable, a field and an entry, at two sizes, for numbers **and class instances**. Twice the work may cost at most 2.5 times the instructions. **A type that fails this does not land,** and it does not get native code either. Fields of objects are measured and do not block until step 5 of RFC 0046.
+- **Growth:** every operation in a loop on a local variable, a field and an entry, at two sizes, for numbers **and class instances**. Twice the work may cost at most 2.5 times the instructions. **A type that fails this does not land,** and it does not get native code either.
 - **`Container`:** one test runs the same checks on every type that implements it, against the array of its items.
 - **Order:** the program above gives different orders in debug, in release and after an edit, and the same order twice in one debug build. The same source gives the same debug binary twice. The tests of the standard library, the examples and `finch-wisps` pass with 20 different seeds. This will find tests that rely on the order today.
 - **Unsafe code:** there is none, since the native ring, the heap operation and the dense table were dropped on 26 December 2026. A type that copies becomes a small program with its numbers in the report, and the compiler is repaired.
