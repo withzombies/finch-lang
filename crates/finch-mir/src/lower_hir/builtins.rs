@@ -461,7 +461,7 @@ impl FnLowerer<'_, '_> {
             }
             WellKnown::Signed if method_def == WellKnown::SignedNegatedMethod.def_id() => {
                 let [operand] = call_args else { return None };
-                if !matches!(concrete_self, Ty::Int(_) | Ty::Float64) {
+                if !finch_sema::operators::builtin(wk_trait, concrete_self) {
                     return None;
                 }
                 let negation = Rvalue::UnaryOp {

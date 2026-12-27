@@ -173,18 +173,30 @@ pub(crate) fn join_arrays(array: HirExpr, more: &HirExpr, span: Span) -> HirExpr
                 UpdateKind::ArrayAppend => WellKnown::ArrayAppendingMethod,
                 _ => WellKnown::ArrayAppendingContentsOfMethod,
             };
-            HirExpr {
-                ty: array.ty.clone(),
-                kind: HirExprKind::Call {
-                    callee: None,
-                    receiver: Some(Box::new(array)),
-                    target: CallTarget::direct(method.def_id(), vec![]),
-                    args: vec![value.clone()],
-                    names: CallNames::default(),
-                },
-                span,
-            }
+            let target = CallTarget::direct(method.def_id(), vec![]);
+            operator_call(target, array, vec![value.clone()], span)
         })
+}
+
+/// The method call that an operator stands for. Its result has the type of
+/// the receiver, and the source writes no name for it.
+pub(crate) fn operator_call(
+    target: CallTarget,
+    receiver: HirExpr,
+    args: Vec<HirExpr>,
+    span: Span,
+) -> HirExpr {
+    HirExpr {
+        ty: receiver.ty.clone(),
+        kind: HirExprKind::Call {
+            callee: None,
+            receiver: Some(Box::new(receiver)),
+            target,
+            args,
+            names: CallNames::default(),
+        },
+        span,
+    }
 }
 
 /// How a rebuilt value holds its parts.

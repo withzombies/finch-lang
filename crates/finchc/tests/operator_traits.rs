@@ -344,6 +344,126 @@ fn the_method_behind_an_operator_cannot_wait() {
     );
 }
 
+/// An operator is a call of its method, so every check that reads calls sees
+/// what the method does.
+#[test]
+fn a_check_follows_an_operator_into_its_method() {
+    const WALK: &str = "struct Walk { let steps: Int }\n\
+         impl Signed for Walk {\n\
+             func adding(_ other: Walk) -> Walk { var i = 0; while i < other.steps { i += 1 }; return Walk(steps: i) }\n\
+             func subtracting(_ other: Walk) -> Walk { Walk(steps: self.steps - other.steps) }\n\
+             func negated() -> Walk { self + self }\n\
+         }\n";
+    let in_exit = |action: &str| {
+        format!(
+            "{WALK}func main() {{ var w = Walk(steps: 1); scoped {{ print(w.steps) }} onExit: {{ {action} }} }}"
+        )
+    };
+    for (action, chain) in [
+        ("let more = w + w", "onExit -> adding"),
+        ("let less = -w", "onExit -> negated -> adding"),
+        ("w += Walk(steps: 2)", "onExit -> adding"),
+    ] {
+        let part = format!("{{ {action} }}");
+        let found = refused(&in_exit(action), "E0432", &part);
+        assert!(found.contains("no proven iteration bound"), "{found}");
+        assert!(found.contains(chain), "{found}");
+    }
+    // The bounded method, and the operators of the language.
+    let shown = output(&in_exit(
+        "let less = w - w; var f = -1.5; f *= f; var s = \"a\" + \"b\"; s += s",
+    ));
+    assert_eq!(shown, "1\n");
+    let generic = refused(
+        "func f<T: Signed>(_ a: T) { scoped { print(1) } onExit: { let b = -(a + a) } }\n\
+         func main() { f(1) }",
+        "E0432",
+        "{ let b",
+    );
+    for name in ["Addable.adding", "Signed.negated"] {
+        let note = format!("call to open trait method `{name}`");
+        assert!(generic.contains(&note), "{generic}");
+    }
+
+    // A constant runs no code of the program.
+    for (value, method) in [
+        ("Meters(value: 1) + Meters(value: 2)", "adding"),
+        ("-Meters(value: 1)", "negated"),
+    ] {
+        let source = format!("let fixed = {value}\nfunc main() {{ print(fixed.value) }}");
+        let found = refused(&source, "E0405", value);
+        assert!(
+            found.contains(&format!("`{method}` is a function")),
+            "{found}"
+        );
+    }
+}
+
+/// The result of an operator holds what its method returns, no more.
+#[test]
+fn an_operator_shares_only_what_its_method_keeps() {
+    const HELD: &str = "class Cell { var n: Int }\n\
+         struct Held { let cell: Cell; let n: Int }\n\
+         impl Addable for Held { func adding(_ other: Held) -> Held { Held(cell: self.cell, n: self.n + other.n) } }\n\
+         func use(_ held: Held) -> Int { held.cell.n + held.n }\n";
+    let after = |name: &str| {
+        format!(
+            "{HELD}func main() {{\n\
+                 let a = Held(cell: Cell(n: 1), n: 1)\n\
+                 let b = Held(cell: Cell(n: 2), n: 2)\n\
+                 let sum = a + b\n\
+                 par let used = use(move sum)\n\
+                 print({name}.cell.n)\n\
+                 print(used)\n\
+             }}"
+        )
+    };
+    let source = format!("{TYPES}\n{}", after("b"));
+    let checked = finch_sema::check_source("operators.finch", &source);
+    let errors = checked.diagnostics.diagnostics();
+    assert!(errors.is_empty(), "{source}\n{errors:#?}");
+    let moved = refused(&after("a"), "E0410", "a");
+    assert!(moved.contains("cannot use `a`"), "{moved}");
+}
+
+/// Where the type of generic code turns out to be one of the language, the
+/// call becomes its instruction or join, also while a place is replaced.
+#[test]
+fn a_replaced_value_goes_through_the_operators_of_generic_code() {
+    let shown = output(
+        r#"
+struct Shelf<T> { let first: T }
+impl<T: Addable> Addable for Shelf<T> {
+    func adding(_ other: Shelf<T>) -> Shelf<T> { Shelf(first: self.first + other.first) }
+}
+func grow<T: Addable>(_ a: T, _ b: T) -> T {
+    var x = a
+    for _ in 0..<3 { x = x + b }
+    var kept = ["k": x]
+    kept["k"] = (kept["k"] ?? a) + b
+    return kept["k"] ?? a
+}
+func flip<T: Signed>(_ a: T) -> T { var x = a; x = -x; x = -x + a; return x }
+func twice<S: Iterable>(_ items: S) -> [S.Item] where S.Item: Addable {
+    var out: [S.Item] = []
+    for item in items { out = out.appending(item + item) }
+    return out
+}
+func main() {
+    print(f"{grow("a", "bc")} {grow([1], [2])!r} {grow(1, 2)} {grow(1.5, 1.0)} {grow(Digits(digits: [0]), Digits(digits: [1]))!r}")
+    print(f"{grow(Shelf(first: "x"), Shelf(first: "y")).first} {grow(Shelf(first: 1), Shelf(first: 2)).first}")
+    print(f"{flip(3)} {flip(1.5)} {flip(Meters(value: 4))!r} {twice(["a"])!r} {twice([Meters(value: 2)])!r}")
+}
+"#,
+    );
+    assert_eq!(
+        shown,
+        "abcbcbcbc [1, 2, 2, 2, 2] 9 5.5 Digits(digits: [0, 1, 1, 1, 1])\n\
+         xyyyy 9\n\
+         6 3 Meters(value: 8) [\"aa\"] [Meters(value: 4)]\n"
+    );
+}
+
 /// Types with one sign, and functions that ask for no more than they use.
 #[test]
 fn each_sign_has_a_trait_of_its_own() {

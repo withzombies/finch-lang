@@ -1683,6 +1683,36 @@ pub struct Size {
     }
 }
 
+/// An operator writes no name, so the whole of it stands for the method.
+#[test]
+fn an_operator_is_a_reference_to_its_method() {
+    let src = r#"struct Meters {
+    let n: Int
+}
+
+impl Addable for Meters {
+    func adding(_ other: Meters) -> Meters { Meters(n: self.n + other.n) }
+}
+
+func main() {
+    let one = Meters(n: 1)
+    let two = one.adding(one)
+    let three = one + two
+    print(three.n)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let method = find_pos(src, "adding(_ other");
+    let expected = [
+        "adding(_ other: Meters) -> Meters { Meters(n: self.n + other.n) }",
+        "adding(one)",
+        "one + two",
+    ];
+    assert_eq!(reference_texts(&mut h, &uri, src, method), expected);
+    let sign = h.definition(&uri, find_pos(src, "+ two")).unwrap();
+    assert_eq!(sign.range.start, method);
+}
+
 #[test]
 fn optional_reads_find_the_original_field_and_getter() {
     let src = r#"struct Parcel {

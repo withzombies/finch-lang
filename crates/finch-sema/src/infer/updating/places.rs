@@ -4,8 +4,8 @@ use finch_diagnostics::Span;
 
 use crate::collect::SemaContext;
 use crate::hir::{
-    AssignOp, BinaryOp, CallTarget, HirAssignTarget, HirExpr, HirExprKind, HirPattern,
-    HirPatternKind, HirStmt, HirStmtKind, HirStringPart,
+    AssignOp, CallTarget, HirAssignTarget, HirExpr, HirExprKind, HirPattern, HirPatternKind,
+    HirStmt, HirStmtKind, HirStringPart,
 };
 use crate::ids::{LocalId, WellKnown};
 use crate::ty::Ty;
@@ -103,22 +103,6 @@ pub(super) fn read(target: &HirAssignTarget, ty: &Ty, span: Span) -> HirExpr {
     HirExpr {
         kind,
         ty: ty.clone(),
-        span,
-    }
-}
-
-/// `old op more`, as the checker writes it for a binary expression.
-pub(super) fn combine(op: BinaryOp, old: HirExpr, more: HirExpr, span: Span) -> HirExpr {
-    if op == BinaryOp::Add && matches!(old.ty, Ty::Array(_)) {
-        return crate::updates::join_arrays(old, &more, span);
-    }
-    HirExpr {
-        ty: old.ty.clone(),
-        kind: HirExprKind::Binary {
-            op,
-            lhs: Box::new(old),
-            rhs: Box::new(more),
-        },
         span,
     }
 }

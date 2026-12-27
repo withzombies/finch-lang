@@ -474,10 +474,15 @@ impl FnChecker<'_> {
                         Ty::Bool
                     }
                     UnaryOp::Neg => {
+                        if let Some(target) = self.sign_target(crate::operators::NEGATION, &hop.ty)
+                        {
+                            return crate::updates::operator_call(target, hop, vec![], span);
+                        }
+                        // An unsigned integer has no `Signed`, and `-` of one
+                        // other than zero stops the program.
                         let signed = crate::operators::NEGATION.0.def_id();
                         if !hop.ty.is_error()
                             && !hop.ty.is_int()
-                            && hop.ty != Ty::Float64
                             && !satisfies_trait(self.ctx, &hop.ty, signed, &self.where_env)
                         {
                             self.bag.emit(
@@ -954,18 +959,55 @@ impl FnChecker<'_> {
             Ty::Error
         };
 
-        if matches!(ty, Ty::Array(_)) {
-            return crate::updates::join_arrays(hl, &hr, span);
+        self.operation(op, hl, hr, ty, span)
+    }
+
+    /// `lhs op rhs` for an arithmetic operator with a result of type `ty`.
+    /// Where a method does the work, this is a call of it, so that every later
+    /// check treats both spellings the same: `appending` for an array, and
+    /// otherwise the method of the standard trait. `Binary` remains for the
+    /// numbers and texts of the language and for a reported error.
+    pub(super) fn operation(
+        &self,
+        op: BinaryOp,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        ty: Ty,
+        span: Span,
+    ) -> HirExpr {
+        if op == BinaryOp::Add && matches!(ty, Ty::Array(_)) {
+            return crate::updates::join_arrays(lhs, &rhs, span);
+        }
+        let sign = crate::operators::binary(op);
+        if let Some(target) = sign.and_then(|sign| self.sign_target(sign, &ty)) {
+            return crate::updates::operator_call(target, lhs, vec![rhs], span);
         }
         HirExpr {
+            ty,
             kind: HirExprKind::Binary {
                 op,
-                lhs: Box::new(hl),
-                rhs: Box::new(hr),
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
             },
-            ty,
             span,
         }
+    }
+
+    /// The method that a sign calls on `ty`, unless the compiler emits the
+    /// operation itself.
+    fn sign_target(
+        &self,
+        (required, method): (WellKnown, WellKnown),
+        ty: &Ty,
+    ) -> Option<CallTarget> {
+        let ty = self.where_env.normalize(self.ctx, ty);
+        if crate::operators::builtin(required, &ty) {
+            return None;
+        }
+        let key = &self.ctx.funcs.get(&method.def_id())?.callable_key;
+        let is_trait = |of| of == required.def_id();
+        let (_, target) = self.trait_method_target(&ty, key, false, is_trait)?;
+        Some(target)
     }
 
     /// How `ty` gets the operator that `required` stands for.

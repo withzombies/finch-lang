@@ -249,6 +249,7 @@ fn endless_recursion_needs_every_path_to_call_again() {
     // One warning for each loop, including loops that start tasks.
     for endless in [
         "func f(_ n: Int) -> Int { f(n + 1) + 1 }",
+        "struct N { let n: Int }  impl Addable for N { func adding(_ other: N) -> N { self + other } }",
         "func f(_ n: Int) -> Int { if n > 3 { return f(n) } else { return f(n + 1) } }",
         "func f(_ n: Int) -> Int { par let rest = f(n + 1)  return rest + 1 }",
         "func f(_ n: Int) -> Int { par let a = f(n + 1)  par let b = f(n)  return a + b }",

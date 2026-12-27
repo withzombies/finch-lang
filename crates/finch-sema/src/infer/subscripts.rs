@@ -65,24 +65,10 @@ impl FnChecker<'_> {
 
     /// The method that `form` calls on a value of the normalized type `ty`.
     pub(super) fn form_method(&self, form: Form, ty: &Ty) -> Option<FormMethod> {
-        // The methods mention `Self` or an associated type.
-        if matches!(ty, Ty::Existential { .. } | Ty::Infer(_) | Ty::Error) {
-            return None;
-        }
-        let key = form.method();
-        let accept = |sig: &FuncSig| (sig.callable_key == key).then(Vec::new);
-        let found = lookup_trait_method_on_ty(
-            self.ctx,
-            ty,
-            &key.base_name,
-            accept,
-            &self.where_env,
-            form.is_static(),
-        );
-        let found = found
-            .into_iter()
-            .find(|found| self.ctx.form_trait(found.trait_def) == Some(form.of()))?;
-        let sig = self.ctx.funcs.get(&found.method)?;
+        let is_form = |of| self.ctx.form_trait(of) == Some(form.of());
+        let (method, target) =
+            self.trait_method_target(ty, &form.method(), form.is_static(), is_form)?;
+        let sig = self.ctx.funcs.get(&method)?;
         let mut subst = HashMap::new();
         if let Some(owner) = &sig.owner_ty {
             self.unify_into_subst(owner, ty, &mut subst);
@@ -91,7 +77,33 @@ impl FnChecker<'_> {
             let part = part.substitute(&subst, Some(ty));
             self.where_env.normalize(self.ctx, &part)
         };
-        let static_receiver = form.is_static().then(|| Box::new(ty.clone()));
+        Some(FormMethod {
+            target,
+            params: sig.params.iter().map(|p| resolve(&p.ty)).collect(),
+            ret: resolve(&sig.ret_ty),
+        })
+    }
+
+    /// The method `key` that a trait gives to the normalized type `ty`, and
+    /// the target of a call that the source writes in another form. The
+    /// methods behind such forms mention `Self` or an associated type, so a
+    /// trait value has none.
+    pub(super) fn trait_method_target(
+        &self,
+        ty: &Ty,
+        key: &CallableKey,
+        is_static: bool,
+        is_trait: impl Fn(DefId) -> bool,
+    ) -> Option<(DefId, CallTarget)> {
+        if matches!(ty, Ty::Existential { .. } | Ty::Infer(_) | Ty::Error) {
+            return None;
+        }
+        let accept = |sig: &FuncSig| (sig.callable_key == *key).then(Vec::new);
+        let env = &self.where_env;
+        let found = lookup_trait_method_on_ty(self.ctx, ty, &key.base_name, accept, env, is_static)
+            .into_iter()
+            .find(|found| is_trait(found.trait_def))?;
+        let static_receiver = is_static.then(|| Box::new(ty.clone()));
         let target = match found.conformance {
             Some(conformance) => CallTarget::TraitConformance {
                 conformance,
@@ -107,11 +119,7 @@ impl FnChecker<'_> {
                 type_args: vec![],
             },
         };
-        Some(FormMethod {
-            target,
-            params: sig.params.iter().map(|p| resolve(&p.ty)).collect(),
-            ret: resolve(&sig.ret_ty),
-        })
+        Some((found.method, target))
     }
 
     /// Whether the brackets of `ty` read by key, and the method that does it.

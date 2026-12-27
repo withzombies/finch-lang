@@ -1,7 +1,6 @@
 //! What an assignment changes and what a call gets, for [`super::handed`].
 
-use finch_sema::hir::{CallTarget, HirAssignTarget, UnaryOp};
-use finch_sema::operators;
+use finch_sema::hir::{CallTarget, HirAssignTarget};
 use finch_sema::visit::visit_expr;
 use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId, Ty, WellKnown};
 
@@ -136,28 +135,12 @@ impl FnLowerer<'_, '_> {
         }
     }
 
-    /// What a call or an operator evaluates before it runs, in order, and
-    /// whether it calls a function of the program that can take over a value.
+    /// What a call evaluates before it runs, in order, and whether it calls a
+    /// function of the program that can take over a value.
     pub(in super::super) fn operands<'e>(
         &self,
         expr: &'e HirExpr,
     ) -> Option<(Vec<&'e HirExpr>, bool)> {
-        // An operator on a type of a program is a call of a trait method.
-        let calls =
-            |required, side: &HirExpr| !operators::builtin(required, &self.resolve_ty(&side.ty));
-        match &expr.kind {
-            HirExprKind::Binary { op, lhs, rhs } => {
-                let (required, _) = operators::binary(*op)?;
-                return calls(required, lhs).then(|| (vec![&**lhs, &**rhs], true));
-            }
-            HirExprKind::Unary {
-                op: UnaryOp::Neg,
-                operand,
-            } => {
-                return calls(operators::NEGATION.0, operand).then(|| (vec![&**operand], true));
-            }
-            _ => {}
-        }
         let HirExprKind::Call {
             callee,
             receiver,

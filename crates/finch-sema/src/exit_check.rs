@@ -435,21 +435,12 @@ impl<'a> Effects<'a> {
         }
     }
 
-    /// Binary operators and collection operations acquire their implicit
-    /// callees during MIR lowering. Follow the same concrete witnesses here.
-    /// An operator on a struct runs the method of its standard trait.
-    fn operator(&mut self, op: BinaryOp, ty: &Ty) {
-        if let Some((_, method)) = crate::operators::binary(op) {
-            self.operator_method(method, ty);
-        }
-    }
-
+    /// `a += b` and `sum()` acquire their implicit callees during MIR
+    /// lowering. Follow the same concrete witnesses here. Every type of the
+    /// language with a sign has `+`. Its operations are the compiler's own and
+    /// bounded, and the checker has reported a sign that it lacks.
     fn operator_method(&mut self, method: WellKnown, ty: &Ty) {
-        // Growing an array is `appending`, which is always bounded.
-        if !matches!(
-            ty,
-            Ty::Int(_) | Ty::Float64 | Ty::String | Ty::Array(_) | Ty::Error
-        ) {
+        if !crate::operators::builtin(WellKnown::Addable, ty) && !ty.is_error() {
             self.resolve_witness(ty, method);
         }
     }
@@ -626,8 +617,8 @@ impl visit::Visitor<'_> for Effects<'_> {
                 "`for` loop has no proven constant iteration bound",
             ),
             HirStmtKind::Assign { target, op, value } => {
-                if let Some(binary) = op.binary() {
-                    self.operator(binary, &value.ty);
+                if let Some((_, method)) = op.binary().and_then(crate::operators::binary) {
+                    self.operator_method(method, &value.ty);
                 }
                 self.write_target(target, &value.ty);
             }
@@ -696,12 +687,8 @@ impl visit::Visitor<'_> for Effects<'_> {
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                     self.witness(&lhs.ty, WellKnown::ComparableCompareMethod);
                 }
-                _ => self.operator(*op, &lhs.ty),
+                _ => {}
             },
-            HirExprKind::Unary {
-                op: crate::hir::UnaryOp::Neg,
-                operand,
-            } => self.operator_method(crate::operators::NEGATION.1, &operand.ty),
             _ => {}
         }
         true

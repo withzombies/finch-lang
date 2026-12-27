@@ -16,7 +16,7 @@ use finch_sema::{
     CallTarget, DefId, ExitEffectSummary, HirBlock, HirExpr, HirExprKind, HirFunction, LocalId, Ty,
     WellKnown,
 };
-use finch_syntax::ast::{BinaryOp, UnaryOp};
+use finch_syntax::ast::BinaryOp;
 
 use super::collection_copies::Program;
 
@@ -167,6 +167,7 @@ impl<'p, 'a> Search<'p, 'a> {
             receiver,
             target,
             args,
+            ..
         } = &expr.kind
         else {
             let function = behind_operator(self.program, expr)?;
@@ -302,17 +303,14 @@ impl<'p, 'a> Search<'p, 'a> {
     }
 }
 
-/// The method that an operator of the program's own types stands for.
+/// The method that a comparison of the program's own types stands for. The
+/// checker has written every other operator of such a type as a call.
 pub(super) fn behind_operator<'a>(
     program: &Program<'a>,
     expr: &HirExpr,
 ) -> Option<&'a HirFunction> {
     match &expr.kind {
         HirExprKind::Binary { op, lhs, .. } => behind_binary(program, *op, &lhs.ty),
-        HirExprKind::Unary {
-            op: UnaryOp::Neg,
-            operand,
-        } => program.witness(WellKnown::Signed, "negated", &operand.ty),
         _ => None,
     }
 }
@@ -469,7 +467,7 @@ impl<'a> Visitor<'a> for Walk<'_, '_, 'a> {
                     });
                 }
             }
-            HirExprKind::Call { .. } | HirExprKind::Binary { .. } | HirExprKind::Unary { .. } => {
+            HirExprKind::Call { .. } | HirExprKind::Binary { .. } => {
                 self.look(|this| {
                     let closures = Rc::clone(&this.closures);
                     this.search.call(expr, &closures)

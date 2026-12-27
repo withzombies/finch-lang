@@ -33,7 +33,7 @@ mod places;
 mod split;
 
 use places::{
-    assign, binding, combine, is_plain, local, read, replace_in_target, replace_reads, same_place,
+    assign, binding, is_plain, local, read, replace_in_target, replace_reads, same_place,
     statement, store,
 };
 use split::Split;
@@ -214,7 +214,9 @@ impl Expander<'_, '_> {
         } else {
             let place = read(&target, &value.ty, span);
             let value = match op.binary() {
-                Some(op) => combine(op, place.clone(), value, span),
+                Some(op) => self
+                    .0
+                    .operation(op, place.clone(), value, place.ty.clone(), span),
                 None => value,
             };
             if let Some(step) = self.library_step(&place) {

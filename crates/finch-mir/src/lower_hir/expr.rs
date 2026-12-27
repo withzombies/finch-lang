@@ -190,12 +190,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 if !self.is_live() {
                     return Operand::const_void();
                 }
-                let operand_ty = self.resolve_ty(&operand.ty);
-                if *op == AstUnOp::Neg && !matches!(operand_ty, Ty::Int(_) | Ty::Float64) {
-                    let (required, method) = finch_sema::operators::NEGATION;
-                    let args = vec![val];
-                    return self.operator_call(required, method, &operand_ty, args, &expr.ty, span);
-                }
                 let mir_op = match *op {
                     AstUnOp::Neg => UnaryOp::Neg,
                     AstUnOp::Not => UnaryOp::Not,
@@ -567,7 +561,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         )
     }
 
-    /// Call the method of a standard trait that an operator stands for.
+    /// Call the method of a standard trait that an operator stands for. The
+    /// checker writes `a + b` as this call. Only `a += b`, `sum()` and `zero()`
+    /// have no call in HIR, so they look the method up here.
     pub(super) fn operator_call(
         &mut self,
         required: WellKnown,
@@ -670,7 +666,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
         // A struct's `+` is its `Addable.adding`, as its `<` is its `compare`.
         if let Some((required, method)) = finch_sema::operators::binary(op)
-            && !matches!(lhs_ty, Ty::Int(_) | Ty::Float64)
+            && !finch_sema::operators::builtin(required, &lhs_ty)
         {
             return self.operator_call(required, method, &lhs_ty, vec![lval, rval], res_ty, span);
         }
