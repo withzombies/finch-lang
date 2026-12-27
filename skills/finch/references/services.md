@@ -70,11 +70,10 @@ func countsVisits() {
 - For `https://` and `wss://`, pass `tls: .some(tls.TlsServerConfig.fromPem(certPem: cert, keyPem: key))`
   to `http.Server.bind`, or put a proxy in front.
 - Read the URL of a hosted database with `postgres.PostgresConfig.parse(url)?`,
-  `mysql.MySqlConfig.parse(url)?` or `redis.RedisServer.parse(url)?`. Every `sslmode` that
+  `mysql.MySqlConfig.parse(url)?` or `redis.RedisConfig.parse(url)?`. Every `sslmode` that
   requires TLS checks the certificate. A private authority needs `withTls`.
 - Postgres and MySQL connect in plaintext by default. Across a network add
-  `.withTls(connections.WireTlsPolicy.verified(serverName: host))`. For Redis use
-  `connections.WireDialer.tcp().withTls(serverName: host)`.
+  `.withTls(connections.WireTlsPolicy.verified(serverName: host))`. `RedisConfig` has the same.
 
 ## Accept WebSockets
 

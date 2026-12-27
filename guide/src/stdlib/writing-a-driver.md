@@ -368,11 +368,11 @@ Take a `WireDialer` in your settings and call `dial`. The program then decides h
 connection is made. `WireDialer.tcp()` is a direct one, `memory` is for tests, and
 `socks5` and `httpConnect` go through a proxy.
 
-If the server expects TLS from the first byte, the program adds it with
-`withTls(serverName:)`, after the proxies, and the driver does nothing. If the server
-switches to TLS after a request, as PostgreSQL and MySQL do, take a `WireTlsPolicy` too.
-Send the request on the plain stream, and give the link the stream that `policy.apply`
-returns.
+Take a `WireTlsPolicy` too, and keep it apart from the dialer, so that another dialer never takes
+the TLS away. If the server expects TLS from the first byte, as Redis does, call `policy.apply`
+as soon as the stream is open, unless the mode is `.disable`. If it switches to TLS after a
+request, as PostgreSQL and MySQL do, send the request on the plain stream first. Give the
+link the stream that `policy.apply` returns.
 
 ## Let the kit try your driver
 

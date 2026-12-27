@@ -445,7 +445,7 @@ func openDatabase() -> Result<postgres.PostgresPool, sql.SqlError> {
 | --- | --- | --- |
 | `postgres.PostgresConfig.parse` | `postgres://ada:pw@db.example.com:5432/birds`, also `postgresql://` | `sslmode`, `channel_binding` |
 | `mysql.MySqlConfig.parse` | `mysql://ada:pw@db.example.com:3306/birds`, also for MariaDB | `ssl-mode` |
-| `redis.RedisServer.parse` | `redis://ada:pw@cache.example.com:6379/2`, or `rediss://` for TLS | `db`, `protocol` |
+| `redis.RedisConfig.parse` | `redis://ada:pw@cache.example.com:6379/2`, or `rediss://` for TLS | `db`, `protocol` |
 
 You can leave out the port and the path. PostgreSQL then uses the database with the name of the
 user, MySQL selects none and Redis uses number 0. The two SQL drivers need a user name.
@@ -481,19 +481,15 @@ func settings(url: String, serviceCa: String) -> Result<postgres.PostgresConfig,
 }
 ```
 
-`rediss://` also makes the full check. A Redis pool takes the three parts of the server:
+`rediss://` also makes the full check:
 
 ```finch
 import redis
 
 func openCache(url: String) -> Result<redis.RedisPool, redis.RedisError> {
-    let server = redis.RedisServer.parse(url)?
-    return .ok(redis.RedisPool.create(server.address, options: server.options, dialer: server.dialer, maxConnections: 8))
+    return .ok(redis.RedisPool.create(redis.RedisConfig.parse(url)?, maxConnections: 8))
 }
 ```
-
-Pass `server.dialer` on. It holds the TLS that `rediss://` asks for, and another dialer would not have
-it.
 
 `channel_binding=require`, which some PostgreSQL services add, is an error, because the driver has no channel
 binding. Remove it from the URL and write `sslmode=verify-full`.
@@ -541,22 +537,24 @@ signed the certificate. For a server that asks for a client certificate, add
 continues in plaintext when the server declines, and anyone on the network
 between you can cause that.
 
-Redis has no upgrade step, so its dialer starts TLS as soon as it connects.
-Point it at the server's TLS port, as a `rediss://` address does.
+Redis has no upgrade step, so `RedisConfig.withTls` starts TLS as soon as the
+stream is open. Use the server's TLS port, as a `rediss://` URL does. A Redis
+server cannot decline TLS, so `prefer` requires it here.
 
 ```finch
 import connections
 import redis
 
 func cache(password: String) -> redis.RedisPool {
-    let dialer = connections.WireDialer.tcp().withTls(serverName: "cache.example.com")
-    return redis.RedisPool.create("cache.example.com:6380",
-        options: redis.RedisOptions().withPassword(password), dialer: dialer, maxConnections: 8)
+    let config = redis.RedisConfig.connect(host: "cache.example.com", port: 6380)
+        .withPassword(password)
+        .withTls(connections.WireTlsPolicy.verified(serverName: "cache.example.com"))
+    return redis.RedisPool.create(config, maxConnections: 8)
 }
 ```
 
 With a proxy, TLS runs through it to the database, so the proxy cannot read
-the data. For Redis, add the proxies to the dialer first and call `withTls` last.
+the data. The order of `withDialer` and `withTls` does not matter.
 
 ### Reading binary columns
 
@@ -1379,7 +1377,7 @@ next command on another one, so `pool.command` returns
 | --- | --- |
 | `MULTI`, `EXEC`, `DISCARD` | One `pool.pipeline` with the whole transaction, or `withConnection` |
 | `WATCH`, `UNWATCH` | `withConnection` for the watch and its transaction |
-| `SELECT`, `AUTH`, `HELLO` | `RedisOptions`, or `withConnection` |
+| `SELECT`, `AUTH`, `HELLO` | `RedisConfig`, or `withConnection` |
 | `RESET`, `QUIT`, `READONLY`, `READWRITE`, `ASKING`, `SCRIPT DEBUG`, `HIMPORT` except `HIMPORT SET`, and `CLIENT` with `SETNAME`, `SETINFO`, `TRACKING`, `CACHING`, `NO-EVICT`, `NO-TOUCH`, `CAPA` or `IMPORT-SOURCE` | `withConnection` |
 
 After `withConnection` the pool keeps the connection only if it is as it
@@ -1389,8 +1387,9 @@ are dropped, and the call returns `.err(.transaction(...))`.
 
 `SUBSCRIBE` and its variants, `MONITOR`, `SYNC`, `PSYNC`, `REPLCONF` and
 `CLIENT REPLY` do not answer with one reply. `RedisConn` and `RedisPool` refuse
-them too. Open a stream with a `connections.WireDialer`, call `redis.redisHandshake` and
-read each message with `redis.readValue(from:)`.
+them too. Dial with `config.dialer.dial(config.endpoint())` and pass the stream to
+`redis.redisHandshake(_:config:)`, which starts TLS and logs in. Read each message with
+`redis.readValue(from:)` from the stream that it returns.
 
 ```finch
 import redis
