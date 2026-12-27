@@ -191,12 +191,15 @@ Details that commonly cost a compile:
   names every value.
 - Writing an `init` for a struct removes its generated initializer and
   `copy`. Prefer a `static func` that builds the value.
+- A pattern in `let`, `var` or `for` must match every value (E0312). `let .ok(v) = r` is an
+  error: use `guard case let`, `if case let`, `match` or `?`. Tuples are fine.
 - Join patterns with `|`, as in `case .a | .b => 1`. A comma is an error.
 - A `match` arm holds an expression. Put a statement in braces:
   `case .err(_) => { return 0 }`.
 - Labels are part of a name. `func f(_ x: Int, at y: Int)` is called
   `f(1, at: 2)`. There is no overloading by type.
-- The first trailing closure has no label. Later ones keep theirs. In an
+- The first trailing closure has no label, also for a function field of a struct's
+  generated initializer (`copy` keeps the label). Later ones keep theirs. In an
   `if`, `guard`, `while`, `for` or `match` header, bind a call with a
   trailing closure first. Otherwise you may see a false error about a
   missing method or wrong labels.
