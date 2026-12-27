@@ -281,6 +281,23 @@ pub struct TestCase {
     pub span: Span,
 }
 
+/// What `@Test(...)` tells the runner about each case of a test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestOptions {
+    /// It measures real time, so nothing else may run beside it.
+    pub alone: bool,
+    pub limit_ms: u64,
+}
+
+impl Default for TestOptions {
+    fn default() -> Self {
+        Self {
+            alone: false,
+            limit_ms: 60_000,
+        }
+    }
+}
+
 /// Function or method declaration (free function, inherent method, or trait requirement/default).
 /// A property of a trait is the method that reads it, without parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,6 +307,7 @@ pub struct FuncDecl {
     pub is_test: bool,
     pub test_attr_span: Option<Span>,
     pub test_cases: Vec<TestCase>,
+    pub test_options: TestOptions,
     pub vis: Visibility,
     pub is_static: bool,
     /// `var count: Int` in a trait or in one of its implementations.

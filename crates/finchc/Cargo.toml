@@ -27,12 +27,14 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 tempfile.workspace = true
+nix = { workspace = true, features = ["signal"] }
+rustix = { workspace = true, features = ["process"] }
 
 [build-dependencies]
 finch-stamp.workspace = true
 
 [dev-dependencies]
-nix = { workspace = true, features = ["term", "fs", "signal"] }
+nix = { workspace = true, features = ["term", "fs"] }
 
 [lints]
 workspace = true

@@ -104,7 +104,7 @@ pub fn execute(args: &InterpretArgs, color: ColorMode) -> Result<i32, DriverErro
     };
     report_warnings(&sema, color);
     if let Some(pattern) = &args.filter {
-        sema.package.filter_tests(pattern);
+        sema.package.filter_tests(std::slice::from_ref(pattern));
     }
     if args.test && sema.package.test_cases().is_empty() {
         if let Some(pattern) = &args.filter {

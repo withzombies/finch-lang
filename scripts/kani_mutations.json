@@ -5125,5 +5125,13 @@
     "after": "",
     "harness": "kani_proofs::mega_arc_weak::proof_cycle_real_suspect_list_swap_remove_bijection",
     "expect": "mega_arc_weak invariant violated"
+  },
+  {
+    "id": "test-run-forgets-the-first-signal",
+    "path": "crates/finchc/src/testing/live.rs",
+    "before": "received.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed)",
+    "after": "received.swap(signal, Ordering::Relaxed)",
+    "harness": "kani_proofs::proof_a_signal_is_noted_once",
+    "expect": "the first signal decides how the runner ends"
   }
 ]

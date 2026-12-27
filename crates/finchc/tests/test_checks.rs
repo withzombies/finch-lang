@@ -18,18 +18,19 @@ struct Run {
     code: Option<i32>,
 }
 
-/// Run the tests of `source` with a temporary folder of their own, which has
-/// to be empty again afterwards.
+/// Run the tests of `source`. The runner removes the temporary folder of each
+/// case, so they make theirs in another one. It has to be empty afterwards.
 fn run(source: &str, options: &[&str]) -> Run {
     let dir = TempDir::new().unwrap();
     let left = dir.path().join("tmp");
     fs::create_dir(&left).unwrap();
+    let created = format!("TempDir.create(inDir: {left:?})");
+    let source = source.replace("TempDir.create()", &created);
     fs::write(dir.path().join("a_tests.finch"), source).unwrap();
     let run = run_in(dir.path(), &left, options);
     let names: Vec<_> = fs::read_dir(&left)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name.to_string_lossy().starts_with("finch-dir-"))
         .collect();
     assert!(names.is_empty(), "{names:?}\n{}\n{}", run.out, run.err);
     run
@@ -55,7 +56,7 @@ fn run_in(dir: &Path, temporary: &Path, options: &[&str]) -> Run {
     }
 }
 
-const MODES: [&[&str]; 3] = [&[], &["--release"], &["--jobs", "4"]];
+const MODES: [&[&str]; 3] = [&[], &["--release"], &["--jobs", "1"]];
 
 /// Each case holds a temporary folder and other tasks that sleep for minutes.
 /// It has to end at once, with a failure and without the folder.
@@ -69,13 +70,9 @@ fn a_failed_require_ends_the_test_from_everywhere_with_its_cleanup() {
         assert_eq!(run.code, Some(1), "{}\n{}", run.out, run.err);
         let summary = format!("tests passed:\n1\ntests failed:\n{}\n", cases - 1);
         assert!(run.out.ends_with(&summary), "{}\n{}", run.out, run.err);
-        assert!(!run.out.contains("not reached"), "{}", run.out);
-        assert_eq!(
-            run.err.matches("FAILED (exit status: 1)").count(),
-            cases - 2,
-            "{}",
-            run.err
-        );
+        assert!(!run.err.contains("not reached"), "{}", run.err);
+        // A process that stopped says so after its failures.
+        assert_eq!(run.out.matches("\n  signal: ").count(), 1, "{}", run.out);
         // A key cannot stop halfway, so this one ends the program.
         let key = "a test cannot end inside code that has to finish";
         assert_eq!(run.err.matches(key).count(), 1, "{}", run.err);
@@ -208,8 +205,6 @@ fn a_failed_expect_goes_on_and_shows_the_parts_that_ran() {
         let (checks, seed) = run.err.split_once("note: FINCH_HASH_SEED=").unwrap();
         assert_eq!(checks, include_str!("test_checks/shown.txt"));
         assert_eq!(seed.lines().count(), 1, "{seed}");
-        // `say` prints when it runs. The third side of the `&&` does not.
-        assert!(run.out.contains("1\n2\n4\n5\n"), "{}", run.out);
         assert!(run.out.ends_with("tests passed:\n0\ntests failed:\n3\n"));
     }
 }
@@ -218,11 +213,16 @@ fn a_failed_expect_goes_on_and_shows_the_parts_that_ran() {
 /// part, with the points at which each `Drop` runs.
 #[test]
 fn a_check_that_holds_runs_the_same_things_in_the_same_order() {
+    let source = include_str!("test_checks/order.finch");
+    // Only a failed test shows what it printed.
+    let body = source.trim_end().strip_suffix('}').unwrap();
+    let source = format!("{body}    #require(false)\n}}\n");
     for mode in MODES {
-        let run = run(include_str!("test_checks/order.finch"), mode);
-        assert_eq!(run.code, Some(0), "{}", run.err);
-        assert_eq!(run.out, include_str!("test_checks/order.txt"));
-        assert_eq!(run.err, "");
+        let run = run(&source, mode);
+        assert_eq!(run.code, Some(1), "{}", run.err);
+        let (printed, _) = run.err.split_once("  a_tests.finch:").unwrap();
+        assert_eq!(printed, include_str!("test_checks/order.txt"));
+        assert_eq!(run.err.matches("a_tests.finch:").count(), 1);
     }
 }
 
@@ -238,7 +238,7 @@ fn a_test_ends_after_twenty_failed_checks() {
         let run = run(source, mode);
         assert_eq!(run.code, Some(1));
         assert!(run.out.ends_with("tests passed:\n1\ntests failed:\n4\n"));
-        assert!(!run.out.contains("not reached") && run.out.contains("reached\n"));
+        assert!(!run.err.contains("not reached") && run.err.contains("reached\n"));
         assert_eq!(run.err.matches("a_tests.finch:1:").count(), 20);
         assert_eq!(run.err.matches("a_tests.finch:2:").count(), 20);
         assert_eq!(run.err.matches("a_tests.finch:3:").count(), 19);
@@ -264,7 +264,7 @@ let shared = Service<Counter>()
     for mode in MODES {
         let run = run(&source.replace("CHECK", "1"), mode);
         assert_eq!(run.code, Some(1));
-        assert!(run.out.contains("went on"), "{}\n{}", run.out, run.err);
+        assert!(run.err.contains("went on"), "{}\n{}", run.out, run.err);
         assert!(run.err.contains("    counter.n was 0\n    expected 1\n"));
         assert!(run.out.ends_with("tests passed:\n1\ntests failed:\n1\n"));
     }
@@ -307,7 +307,6 @@ fn a_skipped_test_says_why_and_ends_with_its_cleanup() {
         ] {
             assert_eq!(skipped.out.matches(line).count(), 1, "{}", skipped.out);
         }
-        assert!(!skipped.out.contains("not reached"));
         let summary = "\ntests passed:\n3\ntests skipped:\n3\n";
         assert!(skipped.out.ends_with(summary), "{}", skipped.out);
 
@@ -348,7 +347,7 @@ fn the_failures_stand_together_at_the_end() {
 @Test func generated() { let empty: Int? = nil; #expect(empty.isSome); print(f"{empty!}") }
 @Test func runtime() { let none: [Int] = []; print(f"{none[none.count]}") }
 @Test func condition() { precondition(1 == 2) }
-@Test func killed() { print(process.shell("kill -9 $PPID").isOk) }
+@Test func killed() { _ = process.shell("kill -9 $PPID; sleep 60") }
 @Test func last() { print("noise") }
 "#;
     for mode in MODES {

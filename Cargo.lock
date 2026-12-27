@@ -838,6 +838,7 @@ dependencies = [
  "finch-syntax",
  "nix",
  "object",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

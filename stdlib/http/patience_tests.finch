@@ -250,7 +250,8 @@ func droppingEndsAfterItsWholeTime() {
     #expect(passed)
 }
 
-@Test
+// The clients have to finish within the time that the server waits for them.
+@Test(alone: true)
 func refusedClientsHoldPlacesOfTheirOwn() {
     let passed = withPatientServer(Limits(dropping: 2)) { site in
         for _ in 0..<3 {

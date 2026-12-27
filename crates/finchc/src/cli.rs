@@ -7,6 +7,7 @@
 
 use crate::args::{ArgError, Args, Parsed};
 pub use crate::doctest::command::DoctestArgs;
+use crate::testing::RunOptions;
 use core::fmt;
 use std::path::PathBuf;
 
@@ -92,10 +93,9 @@ pub struct LintArgs {
 /// Arguments for `finchc test`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TestArgs {
-    pub workers: Option<usize>,
-    /// Fail if a test skips itself.
-    pub deny_skips: bool,
-    pub filter: Option<String>,
+    pub run: RunOptions,
+    /// Parts of the names of the tests to run, or none for all of them.
+    pub filters: Vec<String>,
     pub path: Option<PathBuf>,
     pub release: bool,
     pub runtime_lib: Option<PathBuf>,
@@ -337,9 +337,8 @@ fn parse_test(args: &[String]) -> Parsed<TestArgs> {
             "-h" | "--help" => return Ok(None),
             "--release" => out.release = true,
             "--no-cache" => out.no_cache = true,
-            "--deny-skips" => out.deny_skips = true,
-            _ if args.worker_count(&mut out.workers)? => {}
-            _ if let Some(v) = args.value(&["--filter"])? => out.filter = Some(v),
+            _ if args.test_run(&mut out.run)? => {}
+            _ if let Some(v) = args.value(&["--filter"])? => out.filters.push(v),
             _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
             _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
             _ => args.positional(&mut out.path)?,
@@ -492,11 +491,13 @@ Options:
 Usage: finchc test [<path>] [options]
 
 Build and run `@Test` suites in a `.finch` file or `finch.toml` package.
+Each test case runs in a process of its own, with a limit of 60 seconds unless
+it names another one.
 
 Options:
-  --filter <substring>      Select by function or indexed case name
-  --jobs <count>, -j        Run cases in at most this many independent processes
-  --serial                  Run the suite in one shared process (default)
+  --filter <substring>      Select by function or indexed case name. Give it again to add more
+  --jobs <count>, -j        Run at most this many cases at a time (default: one for each core)
+  --repeat <count>          Run each case this often. It fails if one run does
   --deny-skips              Fail if a test skips itself
   --release                 Build test binary in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
@@ -637,9 +638,11 @@ mod tests {
             .unwrap(),
             Command::Test(TestArgs {
                 path: None,
-                filter: None,
-                workers: None,
-                deny_skips: true,
+                filters: Vec::new(),
+                run: RunOptions {
+                    deny_skips: true,
+                    ..RunOptions::default()
+                },
                 release: true,
                 runtime_lib: Some(PathBuf::from("/tmp/rt.a")),
                 target: None,

@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use finch_abi::test_case::{RecordKind, Verdict};
+use finch_abi::test_case::{RecordKind, Verdict, limit_text};
 use finch_abi::{BufferHeader, CallStatus, ObjHeader};
 
 use crate::batteries::input::{Input, buffer_export};
@@ -17,6 +17,7 @@ use crate::collections::string::{string_as_str, string_from_str};
 use crate::core_io::{decode_diag_str, format_trap_message};
 use crate::sched::current_task;
 use crate::scope::scope::Scope;
+use crate::sync::bridge::{Clock as _, RuntimeClock, TimerHandle};
 use crate::test_log;
 
 struct Case {
@@ -27,6 +28,7 @@ struct Case {
     skipped: bool,
     /// It has been cancelled.
     ending: bool,
+    timer: Option<TimerHandle>,
 }
 
 /// A failed check in a loop must not fill the disk.
@@ -96,9 +98,33 @@ pub(crate) fn is_ending() -> bool {
     current.is_some_and(|case| case.ending)
 }
 
+/// End the case `number` if it still runs. A case that has ended already is
+/// stuck in its cleanup, and only the runner can stop that.
+fn expire(number: u64, limit_ms: u64) {
+    let boundary = {
+        let mut cases = cases();
+        let Some(case) = cases.current.as_mut().filter(|case| case.number == number) else {
+            return;
+        };
+        case.note(&format!(
+            "the test took longer than its limit of {}",
+            limit_text(limit_ms)
+        ));
+        case.end()
+    };
+    cancel(&boundary);
+}
+
+/// Call `expire` later. Zero means no limit.
+fn limit(number: u64, limit_ms: u64) -> Option<TimerHandle> {
+    let wait = limit_ms.checked_mul(1_000_000).filter(|wait| *wait > 0)?;
+    let at = RuntimeClock.now_ns().saturating_add(wait);
+    Some(RuntimeClock.schedule_timer(at, Box::new(move || expire(number, limit_ms))))
+}
+
 /// Start a case. The harness has recorded that it did.
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_test_case_begin(_index: i64) {
+pub extern "C" fn rt_test_case_begin(limit_ms: i64) {
     let boundary = Scope::begin(None);
     let mut cases = cases();
     cases.begun += 1;
@@ -109,9 +135,14 @@ pub extern "C" fn rt_test_case_begin(_index: i64) {
         failures: 0,
         skipped: false,
         ending: false,
+        timer: None,
     });
     drop(cases);
     enter(number);
+    let timer = limit(number, u64::try_from(limit_ms).unwrap_or(0));
+    if let Some(case) = self::cases().current.as_mut() {
+        case.timer = timer;
+    }
 }
 
 /// Wait for everything that the case started and judge it. `completed` tells
@@ -126,7 +157,12 @@ pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
     let outer = boundary.and_then(|boundary| boundary.finish_boundary());
     enter(0);
     let case = cases().current.take();
-    let (failures, skipped) = case.map_or((0, false), |case| (case.failures, case.skipped));
+    let (failures, skipped, timer) = case.map_or((0, false, None), |case| {
+        (case.failures, case.skipped, case.timer)
+    });
+    if let Some(timer) = timer {
+        RuntimeClock.cancel_timer(timer);
+    }
     let verdict = if outer.is_some() {
         Verdict::Interrupted
     } else if failures > 0 {
@@ -332,19 +368,20 @@ mod tests {
         // A test that returned all the same has still failed.
         assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
 
-        rt_test_case_begin(1);
+        // Zero means no limit here, since no scheduler could end the case.
+        rt_test_case_begin(0);
         assert!(!is_ending());
         assert_eq!(rt_test_case_end(1), Verdict::Passed as i64);
-        rt_test_case_begin(2);
+        rt_test_case_begin(0);
         assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
         // A failure wins over a skip, and the first reason stays.
-        rt_test_case_begin(3);
+        rt_test_case_begin(0);
         assert_eq!(
             end_case(|case| case.skip("no server")),
             Err(Elsewhere::ForeignTask)
         );
         assert_eq!(rt_test_case_end(0), Verdict::Skipped as i64);
-        rt_test_case_begin(4);
+        rt_test_case_begin(0);
         assert_eq!(note("before"), Ok(()));
         assert_eq!(
             end_case(|case| case.skip("no server")),
@@ -352,5 +389,13 @@ mod tests {
         );
         assert_eq!(rt_test_case_end(0), Verdict::Failed as i64);
         assert_eq!(note("after the last case"), Err(Elsewhere::Program));
+
+        rt_test_case_begin(0);
+        let begun = cases().begun;
+        expire(begun - 1, 10);
+        assert!(!is_ending(), "the limit of an earlier case");
+        expire(begun, 10);
+        assert!(is_ending());
+        assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);
     }
 }

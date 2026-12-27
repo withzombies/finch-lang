@@ -599,6 +599,26 @@ pub fn smoke_finchc_cli_render_help_all_topics_non_empty() {
     check(text.contains("Usage:"), "help output must contain Usage:");
 }
 
+/// The signal handler of a test run does nothing but keep the first signal for
+/// the watching thread.
+#[cfg_attr(kani, kani::proof)]
+fn proof_a_signal_is_noted_once() {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    let [first, second] = [any_u8(), any_u8()].map(i32::from);
+    let received = AtomicI32::new(0);
+    crate::testing::live::keep_first(&received, first);
+    crate::testing::live::keep_first(&received, second);
+    let expected = if first == 0 { second } else { first };
+    check(
+        received.load(Ordering::Relaxed) == expected,
+        "the first signal decides how the runner ends",
+    );
+    #[cfg(kani)]
+    kani::cover!(first > 0 && first != second, "another signal comes later");
+    #[cfg(kani)]
+    kani::cover!(first == 0 && second > 0, "the only signal");
+}
+
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
@@ -615,7 +635,7 @@ mod tests {
 
     #[test]
     fn kani_smoke_check() {
-        let proofs: [(&str, fn()); 26] = [
+        let proofs: [(&str, fn()); 27] = [
             (
                 "smoke_cache_fingerprint_is_deterministic",
                 smoke_cache_fingerprint_is_deterministic,
@@ -696,6 +716,7 @@ mod tests {
                 "smoke_doctest_prepare_hoisting_and_unwrapped_invariants",
                 smoke_doctest_prepare_hoisting_and_unwrapped_invariants,
             ),
+            ("proof_a_signal_is_noted_once", proof_a_signal_is_noted_once),
             (
                 "proof_finchc_cli_empty_args_returns_help",
                 proof_finchc_cli_empty_args_returns_help,

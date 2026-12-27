@@ -26,9 +26,13 @@
     birds.isEmpty was false
     wren.isWild was true
     wren was Bird(name: "Robin", weight: 14, isWild: true)
+1
+2
   a_tests.finch:25: #expect(say("1", true) && say("2", false) && say("3", true))
     say("1", true) was true
     say("2", false) was false
+4
+5
   a_tests.finch:26: #expect(say("4", false) || say("5", false))
     say("4", false) was false
     say("5", false) was false
@@ -54,7 +58,6 @@
     birds.first { b in b == "x" } was nil
     expected some("Owl")
     birds was ["Robin", "Owl"]
-test values ... FAILED (exit status: 1)
   a_tests.finch:54: #expect(!finish(move c))
   a_tests.finch:44: #expect(a == b)
     a was [1]
@@ -105,7 +108,6 @@ test values ... FAILED (exit status: 1)
     text was "{\"a\":1}"
   a_tests.finch:52: test odd returned an error
     error was "invalid JSON: unexpected character 'x' at offset 0"
-test odd ... FAILED (exit status: 1)
   a_tests.finch:89: #expect(text.contains(greeting))
     text was "hello"
     greeting was "good day"
@@ -140,4 +142,3 @@ test odd ... FAILED (exit status: 1)
     words.join(long("-")).split(separator: long("-")).count was 2
     expected 3
     words was ["a", "b"]
-test builtInCalls ... FAILED (exit status: 1)

@@ -68,7 +68,7 @@ codes! {
     E0114, "An f-string field has an invalid conversion, fill, width or precision.";
     E0120, "`init` or `static let` is outside an inherent `impl Type` block.";
     E0121, "`static` or `pub` is on a declaration that cannot take it.";
-    E0122, "An attribute is unknown, misplaced or has wrong test arguments.";
+    E0122, "An attribute is unknown, misplaced or has wrong test options.";
     E0123, "A computed property or a trait property is declared wrongly.";
     E0124, "An associated type in a trait is not declared with `associatedtype`.";
     E0125, "An `impl` block binds an associated type explicitly.";

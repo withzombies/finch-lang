@@ -7,11 +7,12 @@ use std::fs;
 
 use finch_codegen::{CompiledObject, link_objects, packed_symbols};
 use finch_diagnostics::{DiagnosticBag, FileId};
+use finch_sema::hir::HirTestCase;
 use finch_sema::{ImportGraph, target_env_for};
 use finch_syntax::{ast::DeclKind, parse_with_target};
 use finchc::DriverError;
 use finchc::backend::Product;
-use finchc::testing::{Outcome, Tally};
+use finchc::testing::{RunOptions, Tally, TestFolder, run_cases};
 
 use crate::linker::{
     BuildConfig, BuildError, NativeLibraries, ResolvedRustBinding, assemble_binary_package_input,
@@ -24,12 +25,11 @@ use crate::workspace::{BinTarget, IntegrationTestTarget, PackageInfo, Workspace,
 /// Options controlling `finch test` execution.
 #[derive(Debug, Clone, Default)]
 pub struct TestRunOptions {
-    pub workers: Option<usize>,
-    /// A skipped test fails the run.
-    pub deny_skips: bool,
+    pub run: RunOptions,
     pub lib_only: bool,
     pub specific_integration_test: Option<String>,
-    pub name_filter: Option<String>,
+    /// Parts of the names of the tests to run, or none for all of them.
+    pub name_filters: Vec<String>,
 }
 
 /// One test executable.
@@ -43,7 +43,7 @@ enum Suite<'a> {
 struct CompiledSuite {
     label: String,
     executable: String,
-    tests: Vec<String>,
+    tests: Vec<HirTestCase>,
     object: Option<CompiledObject>,
     rust_bindings: Vec<ResolvedRustBinding>,
     packed: Vec<PackedFolder>,
@@ -79,8 +79,10 @@ pub fn run_workspace_tests(
         }));
     }
 
+    let folder = TestFolder::create()?;
     let mut session = TestSession {
         options,
+        folder,
         ws,
         config,
         rust_cache: BTreeMap::new(),
@@ -97,7 +99,7 @@ pub fn run_workspace_tests(
         }
     }
     print!("{}", total.repeated());
-    Ok(total.is_ok(options.deny_skips))
+    Ok(total.is_ok(options.run.deny_skips))
 }
 
 fn select_suites<'a>(
@@ -139,6 +141,8 @@ fn may_declare_tests(ws: &Workspace, bin: &BinTarget) -> Result<bool, BuildError
 
 struct TestSession<'a> {
     options: &'a TestRunOptions,
+    /// For the files of every case.
+    folder: TestFolder,
     ws: &'a Workspace,
     config: &'a BuildConfig,
     rust_cache: BTreeMap<String, ResolvedRustBinding>,
@@ -185,10 +189,8 @@ impl TestSession<'_> {
         };
 
         let mut sema = run_sema_reporting(&input, ws.target, graph)?;
-        if let Some(filter) = &self.options.name_filter {
-            sema.package.filter_tests(filter);
-        }
-        let tests = sema.package.test_names();
+        sema.package.filter_tests(&self.options.name_filters);
+        let tests = sema.package.test_cases();
         let object = if tests.is_empty() {
             None
         } else {
@@ -244,33 +246,15 @@ impl TestSession<'_> {
             if tests.len() == 1 { "" } else { "s" }
         );
         let mut tally = Tally::default();
-        finchc::testing::run_cases(
+        run_cases(
             &linked.output_path,
-            tests.len(),
-            self.options.workers,
-            finchc::testing::TestOutput::Capture,
-            |batch| {
-                let output = batch.output;
-                for (name, outcome) in tests.iter().skip(batch.first).zip(batch.outcomes) {
-                    match &outcome {
-                        Outcome::Passed => println!("test {name} ... ok"),
-                        Outcome::Skipped(why) => println!("test {name} ... skipped: {why}"),
-                        Outcome::Failed(_) => {
-                            println!("test {name} ... FAILED");
-                            eprintln!(
-                                "{}{}test {name} exited with {}",
-                                String::from_utf8_lossy(&output.stdout),
-                                String::from_utf8_lossy(&output.stderr),
-                                output.status
-                            );
-                        }
-                    }
-                    tally.add(name, Some(&suite.label), outcome);
-                }
-            },
+            &self.folder,
+            tests,
+            &self.options.run,
+            |case| tally.report(Some(&suite.label), case),
         )
         .map_err(DriverError::io("execute test binary", &linked.output_path))?;
-        let denied = self.options.deny_skips && tally.skipped > 0;
+        let denied = self.options.run.deny_skips && tally.skipped > 0;
         if tally.failed() > 0
             && let Some(note) = finchc::hash_seed::how_to_repeat(object.hash_seed)
         {

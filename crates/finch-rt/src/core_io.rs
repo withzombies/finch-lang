@@ -261,8 +261,8 @@ pub(crate) fn bool_text(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
-/// Called once by a test harness, before any tests start. Worker subprocesses
-/// select one case and the default runner keeps a single shared process.
+/// Called once by a test harness, before any tests start. The runner selects
+/// one case for each process.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_test_case_index(count: i64) -> i64 {
     let selection = std::env::var(finch_abi::symbols::TEST_CASE_INDEX_ENV)

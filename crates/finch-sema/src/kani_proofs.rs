@@ -153,6 +153,7 @@ fn dummy_sig(base_name: &str, params: Vec<ParamSig>) -> FuncSig {
         callable_key: CallableKey::new(base_name, labels),
         vis: Vis::Pub,
         is_test: false,
+        test_options: Default::default(),
         is_static: false,
         owner_def: None,
         owner_ty: None,

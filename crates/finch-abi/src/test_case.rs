@@ -28,6 +28,17 @@ pub enum RecordKind {
     Stopped = 4,
 }
 
+/// The limit of a test for a message, such as `5 minutes`.
+pub fn limit_text(limit_ms: u64) -> String {
+    let units = [(3_600_000, "hour"), (60_000, "minute"), (1000, "second")];
+    let unit = units
+        .into_iter()
+        .find(|(unit, _)| limit_ms.is_multiple_of(*unit));
+    let (unit, name) = unit.unwrap_or((1, "millisecond"));
+    let count = limit_ms / unit;
+    format!("{count} {name}{}", if count == 1 { "" } else { "s" })
+}
+
 /// The kind and the length of the text that follows.
 pub const RECORD_HEADER: usize = 5;
 
@@ -49,6 +60,18 @@ pub fn split_record(log: &[u8]) -> Option<(RecordKind, &[u8], &[u8])> {
     let len = usize::try_from(u32::from_le_bytes([a, b, c, d])).ok()?;
     let (text, rest) = rest.split_at_checked(len)?;
     Some((kind, text, rest))
+}
+
+#[test]
+fn a_limit_is_shown_in_its_largest_whole_unit() {
+    for (limit, text) in [
+        (3_600_000, "1 hour"),
+        (300_000, "5 minutes"),
+        (90_000, "90 seconds"),
+        (1500, "1500 milliseconds"),
+    ] {
+        assert_eq!(limit_text(limit), text);
+    }
 }
 
 #[test]

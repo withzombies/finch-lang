@@ -439,10 +439,11 @@ runtime_symbols! {
     RT_UNPACK_PAR_ERR = "rt_unpack_par_err";
 }
 
-/// Private append-only progress log for serial test subprocesses. Each
-/// entry holds a zero-based case index encoded as a little-endian i64.
+/// Private file in which a test program records what became of its case. The
+/// format is in [`crate::test_case`].
 pub const TEST_CASE_PROGRESS_ENV: &str = "FINCH_INTERNAL_TEST_CASE_PROGRESS";
-/// Private child-process selector. Zero executes the whole suite in one process.
+/// The number of the case that a test program runs, from one on. Without it the
+/// program runs all of them.
 pub const TEST_CASE_INDEX_ENV: &str = "FINCH_INTERNAL_TEST_CASE_INDEX";
 
 /// The declaration of a runtime function or inline pseudo-operation.

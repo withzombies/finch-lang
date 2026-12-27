@@ -160,15 +160,15 @@ func passes() { #expect(true) }
         command.envs(seed.map(|seed| (SEED, seed)));
         let out = run_bounded(&mut command, PROGRAM_LIMIT);
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        (text(&out.stdout), text(&out.stderr))
+        text(&out.stderr)
     };
     let order = |text: &str| {
         let line = text.lines().find(|line| line.starts_with("order "));
         line.expect("the test printed its order").to_owned()
     };
     for profile in [&[][..], &["--release"]] {
-        let (printed, errors) = test(source, None, profile);
-        let note = errors
+        let printed = test(source, None, profile);
+        let note = printed
             .lines()
             .find_map(|line| line.strip_prefix("note: FINCH_HASH_SEED="));
         let (seed, note) = note.and_then(|note| note.split_once(' ')).expect("a note");
@@ -181,15 +181,15 @@ func passes() { #expect(true) }
             "#expect(numbers",
             "let more = 1\n    print(more)\n    #expect(numbers",
         );
-        assert_ne!(order(&printed), order(&test(&edited, None, profile).0));
-        let (again, errors) = test(&edited, Some(seed), profile);
+        assert_ne!(order(&printed), order(&test(&edited, None, profile)));
+        let again = test(&edited, Some(seed), profile);
         assert_eq!(order(&printed), order(&again));
         assert!(
-            errors.contains(&format!("FINCH_HASH_SEED={seed} ")),
-            "{errors}"
+            again.contains(&format!("FINCH_HASH_SEED={seed} ")),
+            "{again}"
         );
     }
-    let (_, errors) = test(source, None, &["--filter", "passes"]);
+    let errors = test(source, None, &["--filter", "passes"]);
     assert!(
         !errors.contains(SEED),
         "only a failure needs the note: {errors}"

@@ -28,6 +28,7 @@ use finch_codegen::{
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
 use finch_lint::{LintConfig, analyze_modules, fixes::FixPlan};
 use finch_mir::format_module;
+use finch_sema::hir::HirTestCase;
 use finch_sema::{
     ImportGraph, PackageInput, SemaConfig, SemaOutput, TypedPackage, analyze_loaded_package,
     check_package_for, module_loader, target_env_for,
@@ -73,7 +74,7 @@ pub struct BuildOutcome {
     /// The hash seed in the executable, unless it draws one at each start.
     pub hash_seed: Option<u64>,
     /// Selected test names in harness order, empty for normal builds.
-    pub test_cases: Vec<String>,
+    pub test_cases: Vec<HirTestCase>,
     pub target: SupportedTarget,
     pub linked: LinkedExecutable,
     pub runtime_lib: PathBuf,
@@ -373,13 +374,13 @@ pub fn report_warnings(output: &SemaOutput, color: ColorMode) {
 
 /// Runs the full compilation pipeline and links a standalone executable (`finchc build`).
 pub fn build(args: &BuildArgs, test_mode: bool) -> Result<BuildOutcome, DriverError> {
-    build_filtered(args, test_mode, None)
+    build_filtered(args, test_mode, &[])
 }
 
 fn build_filtered(
     args: &BuildArgs,
     test_mode: bool,
-    filter: Option<&str>,
+    filters: &[String],
 ) -> Result<BuildOutcome, DriverError> {
     let graph = if test_mode {
         ImportGraph::Tests
@@ -389,10 +390,8 @@ fn build_filtered(
     let project = load_project_for(args.path.as_deref(), args.target.as_deref(), graph)?;
     let mut checked = check_loaded_project(&project, !args.no_cache, graph)?;
     report_warnings(&checked.sema, ColorMode::Plain);
-    if let Some(pattern) = filter {
-        checked.sema.package.filter_tests(pattern);
-    }
-    let test_cases = checked.sema.package.test_names();
+    checked.sema.package.filter_tests(filters);
+    let test_cases = checked.sema.package.test_cases();
 
     // If the user explicitly passed `--runtime-lib <path>`, validate it immediately
     // after semantic checking so missing explicit runtime libraries surface a clean
@@ -507,51 +506,25 @@ fn run_with<T>(
 
 /// Builds and runs `@Test` suites (`finchc test`).
 pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
-    use crate::testing::Outcome;
+    use crate::testing::{Tally, TestFolder, run_cases};
 
-    let tmp = ScopedDir::create_in(
-        &std::env::temp_dir(),
-        "finchc-test",
-        "create temporary run directory",
-    )?;
-    let bin_path = tmp.path().join("finch_tests");
+    let folder = TestFolder::create()?;
     let build_args = BuildArgs {
         path: args.path.clone(),
-        output: Some(bin_path),
+        output: Some(folder.path().join("tests")),
         release: args.release,
         keep_obj: false,
         runtime_lib: args.runtime_lib.clone(),
         target: args.target.clone(),
         no_cache: args.no_cache,
     };
-    let outcome = build_filtered(&build_args, true, args.filter.as_deref())?;
-    let mut tally = crate::testing::Tally::default();
-    crate::testing::run_cases(
-        &outcome.linked.output_path,
-        outcome.test_cases.len(),
-        args.workers,
-        crate::testing::TestOutput::Interactive,
-        |batch| {
-            let output = batch.output;
-            print!("{}", String::from_utf8_lossy(&output.stdout));
-            eprint!("{}", String::from_utf8_lossy(&output.stderr));
-            let names = outcome.test_cases.iter().skip(batch.first);
-            for (name, outcome) in names.zip(batch.outcomes) {
-                match &outcome {
-                    Outcome::Passed => {}
-                    Outcome::Skipped(why) => println!("test {name} ... skipped: {why}"),
-                    Outcome::Failed(_) => {
-                        eprintln!("test {name} ... FAILED ({})", output.status);
-                    }
-                }
-                tally.add(name, None, outcome);
-            }
-        },
-    )
-    .map_err(DriverError::io(
-        "execute test binary",
-        &outcome.linked.output_path,
-    ))?;
+    let outcome = build_filtered(&build_args, true, &args.filters)?;
+    let program = &outcome.linked.output_path;
+    let mut tally = Tally::default();
+    run_cases(program, &folder, &outcome.test_cases, &args.run, |case| {
+        tally.report(None, case)
+    })
+    .map_err(DriverError::io("execute test binary", program))?;
     let repeated = tally.repeated();
     if !repeated.is_empty() {
         println!("\n{repeated}");
@@ -567,7 +540,7 @@ pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
     {
         eprintln!("{note}");
     }
-    Ok(i32::from(!tally.is_ok(args.deny_skips)))
+    Ok(i32::from(!tally.is_ok(args.run.deny_skips)))
 }
 
 /// A new directory that is deleted with its contents when dropped.

@@ -288,11 +288,10 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 runtime_lib: args.runtime_lib,
             };
             let opts = TestRunOptions {
-                workers: args.workers,
-                deny_skips: args.deny_skips,
+                run: args.run,
                 lib_only: args.lib,
                 specific_integration_test: args.test,
-                name_filter: args.filter,
+                name_filters: args.filters,
             };
             let ws = ws.with_dev_dependencies(&selected)?;
             let passed = run_workspace_tests(&ws, &selected, &opts, &cfg)?;

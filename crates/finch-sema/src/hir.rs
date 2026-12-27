@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{BytePos, Span};
+use finch_syntax::ast::TestOptions;
 pub use finch_syntax::ast::{AssignOp, BinaryOp, CheckKind, UnaryOp};
 use serde::{Deserialize, Serialize};
 
@@ -340,6 +341,15 @@ impl ExitEffectSummary {
     }
 }
 
+/// One case that the harness of a test program can run.
+#[derive(Debug, Clone)]
+pub struct HirTestCase {
+    pub def_id: DefId,
+    pub name: String,
+    pub span: Span,
+    pub options: TestOptions,
+}
+
 /// Complete semantic checking output for a package.
 #[derive(Debug, Clone)]
 pub struct TypedPackage {
@@ -394,7 +404,7 @@ impl TypedPackage {
     }
 
     /// Test harness order, shared with the package and single-file runners.
-    pub fn test_cases(&self) -> Vec<(DefId, String, Span)> {
+    pub fn test_cases(&self) -> Vec<HirTestCase> {
         let mut tests: Vec<_> = self
             .modules
             .values()
@@ -402,25 +412,30 @@ impl TypedPackage {
             .filter(|f| f.is_test && f.generics.is_empty() && f.params.is_empty())
             // A generated case calls a test that returns a `Result`.
             .filter(|f| f.ret_ty == Ty::Void)
-            .map(|f| (f.def_id, f.name.clone(), f.span))
+            .map(|f| HirTestCase {
+                def_id: f.def_id,
+                name: f.name.clone(),
+                span: f.span,
+                options: f.test_options,
+            })
             .collect();
-        tests.sort_by_key(|(id, _, _)| *id);
+        tests.sort_by_key(|test| test.def_id);
         tests
     }
 
-    pub fn test_names(&self) -> Vec<String> {
-        let cases = self.test_cases().into_iter();
-        cases.map(|(_, name, _)| name).collect()
-    }
-
-    /// Selection happens after checking rows and before emitting the harness.
-    pub fn filter_tests(&mut self, pattern: &str) {
+    /// Keep the tests whose name contains one of `patterns`, or all of them if
+    /// there are none. This happens after checking rows and before emitting
+    /// the harness.
+    pub fn filter_tests(&mut self, patterns: &[String]) {
+        if patterns.is_empty() {
+            return;
+        }
         for f in self
             .modules
             .values_mut()
             .flat_map(|module| &mut module.functions)
         {
-            if f.is_test && !f.name.contains(pattern) {
+            if f.is_test && !patterns.iter().any(|part| f.name.contains(part)) {
                 f.is_test = false;
             }
         }
@@ -822,6 +837,7 @@ pub struct HirFunction {
     pub callable_key: CallableKey,
     pub vis: Vis,
     pub is_test: bool,
+    pub test_options: TestOptions,
     pub is_static: bool,
     pub owner_ty: Option<Ty>,
     pub trait_def: Option<DefId>,

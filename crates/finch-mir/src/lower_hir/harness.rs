@@ -3,8 +3,9 @@
 use finch_abi::symbols;
 use finch_abi::test_case::Verdict;
 use finch_diagnostics::Span;
+use finch_sema::hir::HirTestCase;
 
-use super::{LowerCtx, serial_test_selector};
+use super::LowerCtx;
 use crate::builder::MirBuilder;
 use crate::ir::{BinaryOp, BlockId, FuncId, LocalId, MirCallee, MirType, Operand, Rvalue};
 
@@ -22,9 +23,8 @@ struct Exits {
 impl LowerCtx<'_> {
     /// Generate `finch_main` for all `@Test` functions of the package.
     ///
-    /// A direct invocation prints its own banners and summary. A worker runs
-    /// one case. The serial runner consumes private progress records and can
-    /// resume a fresh process at the first untouched case.
+    /// Its runner selects one case, by its number from one on. A program that
+    /// somebody starts directly runs all of them and says so itself.
     pub(super) fn lower_test_harness(&mut self) {
         let span = Span::DUMMY;
         let tests = self.package.test_cases();
@@ -39,19 +39,15 @@ impl LowerCtx<'_> {
         b.set(passed, Operand::const_i64(0), span);
         let selected = b.runtime_value(
             symbols::RT_TEST_CASE_INDEX,
-            vec![Operand::const_i64((count * 2) as i64)],
+            vec![Operand::const_i64(count as i64)],
             MirType::i64(),
             span,
         );
         let [done, failed, finished] = [b.new_block(), b.new_block(), b.new_block()];
         let worked = b.new_block();
         let starts: Vec<_> = tests.iter().map(|_| b.new_block()).collect();
-        let selectors = starts.iter().enumerate().flat_map(|(i, &start)| {
-            [
-                (i as i128 + 1, start),
-                (serial_test_selector(count, i) as i128, start),
-            ]
-        });
+        let selectors = starts.iter().enumerate();
+        let selectors = selectors.map(|(i, &start)| (i as i128 + 1, start));
         b.switch_int(
             Operand::copy_local(selected),
             selectors.collect(),
@@ -59,16 +55,17 @@ impl LowerCtx<'_> {
             span,
         );
 
-        for (index, (def_id, name, span)) in tests.into_iter().enumerate() {
+        for (index, case) in tests.into_iter().enumerate() {
             b.switch_to_block(starts[index]);
-            let test = self.request_function(def_id, None, Vec::new());
+            let span = case.span;
+            let test = self.request_function(case.def_id, None, Vec::new());
             let [counted, ended] = [b.new_block(), b.new_block()];
             let exits = Exits {
                 passed: counted,
                 skipped: ended,
                 failed,
             };
-            run_case(&mut b, index, &name, test, exits, done, span);
+            run_case(&mut b, index, &case, test, selected, exits, done);
 
             b.switch_to_block(counted);
             let sum = Rvalue::binary(
@@ -99,15 +96,6 @@ impl LowerCtx<'_> {
         let written = record_progress(&mut b, Operand::const_i64(count as i64), span);
         b.branch(Operand::move_local(written), summary, done, span);
         b.switch_to_block(summary);
-        let serial = Rvalue::binary(
-            BinaryOp::Gt,
-            Operand::copy_local(selected),
-            Operand::const_i64(count as i64),
-        );
-        let serial = b.compute(MirType::Bool, serial, span);
-        let direct = b.new_block();
-        b.branch(Operand::move_local(serial), done, direct, span);
-        b.switch_to_block(direct);
         print_line(&mut b, "tests passed:".into(), span);
         b.call_next(
             MirCallee::runtime(symbols::RT_PRINT_I64),
@@ -130,22 +118,33 @@ impl LowerCtx<'_> {
 fn run_case(
     b: &mut MirBuilder,
     index: usize,
-    name: &str,
+    case: &HirTestCase,
     test: FuncId,
+    selected: LocalId,
     exits: Exits,
     lost: BlockId,
-    span: Span,
 ) {
+    let span = case.span;
     // No case can run after losing the progress log. The parent sees a
     // successful exit without a final record and stops the suite.
     let begin = b.new_block();
     let written = record_progress(b, Operand::const_i64(index as i64), span);
     b.branch(Operand::move_local(written), begin, lost, span);
     b.switch_to_block(begin);
-    print_line(b, format!("test {name} ..."), span);
+    let [announced, ready] = [b.new_block(), b.new_block()];
+    b.switch_int(
+        Operand::copy_local(selected),
+        vec![(0, announced)],
+        ready,
+        span,
+    );
+    b.switch_to_block(announced);
+    print_line(b, format!("test {} ...", case.name), span);
+    b.goto(ready, span);
+    b.switch_to_block(ready);
     b.call_next(
         MirCallee::runtime(symbols::RT_TEST_CASE_BEGIN),
-        vec![Operand::const_i64(index as i64)],
+        vec![Operand::const_i64(case.options.limit_ms as i64)],
         None,
         span,
     );

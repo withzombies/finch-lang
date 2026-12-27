@@ -63,13 +63,6 @@ use crate::passes::{Borrow, PipelineOptions, run_module_passes};
 
 use monomorphize::{MonoKey, PendingMono};
 
-/// The generated test binary accepts zero for unmanaged execution, 1..=N
-/// for individual cases, and N+1..=2N for serial runs starting at a case.
-/// Reuse the bounded runtime selector so a suite only needs linking once.
-pub fn serial_test_selector(count: usize, first: usize) -> usize {
-    count + first + 1
-}
-
 /// Configuration flags controlling HIR-to-MIR lowering and optimization passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LowerOptions {

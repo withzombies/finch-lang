@@ -40,7 +40,7 @@ fn batch(module: &str, kind: ProofKind) -> &'static str {
 fn has_proof_tags(package: &str) -> bool {
     matches!(
         package,
-        "finch-rt" | "finch-abi" | "finch-runtime" | "finch-bindgen"
+        "finch-rt" | "finch-abi" | "finch-runtime" | "finch-bindgen" | "finchc"
     )
 }
 

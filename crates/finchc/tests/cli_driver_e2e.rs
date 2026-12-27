@@ -973,11 +973,11 @@ func right() -> Int { print("right")
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
-        stdout.matches("left\nright\n").count(),
+        stderr.matches("left\nright\n").count(),
         1,
         "{stdout}\n{stderr}"
     );
-    assert_eq!(stdout.matches("debug\n").count(), 2);
+    assert_eq!(stderr.matches("debug\n").count(), 2);
     assert!(
         stderr.contains(
             "detail.finch:15: #expect(left() == right())\n    left() was 41\n    expected 42"
@@ -986,7 +986,7 @@ func right() -> Int { print("right")
     );
     assert!(stderr.contains("#expect(n == change())\n    n was 41\n    expected 42"));
     assert!(stderr.contains("a was name=\"a\\nbb\"\n    expected name=\"b\""));
-    assert!(stderr.contains("test secret ... FAILED"));
+    assert!(stdout.contains("test secret ... FAILED"));
     assert!(!stderr.contains("private value") && !stderr.contains("hidden"));
     assert!(
         stderr.contains('…') && stderr.matches('🐦').count() < 65,
@@ -1001,7 +1001,7 @@ func right() -> Int { print("right")
 }
 
 #[test]
-fn serial_cases_resume_at_the_untouched_suffix_after_a_trap() {
+fn a_case_never_sees_what_another_one_left() {
     let tmp = TempDir::new().unwrap();
     fs::write(
         tmp.path().join("mixed.finch"),
@@ -1017,39 +1017,31 @@ func mixed(_ n: Int) {
     )
     .unwrap();
 
-    for (mode, tail_visit) in [
-        (&["--serial"][..], 2),
-        (&["--jobs", "2", "--release"][..], 1),
-    ] {
+    for mode in [&["--jobs", "1"][..], &["--jobs", "2", "--release"], &[]] {
         let mut args = vec!["test", "mixed.finch"];
         args.extend(mode);
         let output = run_finchc(&args, Some(tmp.path()));
         let out = String::from_utf8_lossy(&output.stdout);
         let err = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{out}\n{err}");
-        for index in 0..3 {
-            assert_eq!(
-                out.matches(&format!("row={index} ")).count(),
-                1,
-                "{out}\n{err}"
-            );
-        }
-        assert!(out.contains(&format!("row=2 visit={tail_visit}")), "{out}");
-        assert_eq!(out.matches("\u{1e}finch-test:").count(), 3, "{out}");
-        assert!(out.contains("\u{1e}finch-test:1\u{1f}\n"));
+        assert_eq!(output.status.code(), Some(1), "{out}\n{err}");
+        assert!(
+            out.starts_with(
+                "test mixed[0] 0 ... FAILED\ntest mixed[1] 1 ... ok\ntest mixed[2] 2 ... FAILED\n"
+            ),
+            "{out}"
+        );
         assert!(
             out.ends_with("tests passed:\n1\ntests failed:\n2\n"),
             "{out}"
         );
-        assert_eq!(
-            err.matches("mixed.finch:7: #expect(n == 1)\n    n was ")
-                .count(),
-            2,
-            "{err}"
-        );
-        assert!(err.contains("test mixed[0] 0 ... FAILED"), "{err}");
-        assert!(err.contains("test mixed[2] 2 ... FAILED"), "{err}");
-        assert!(!err.contains("mixed[1]"), "{err}");
+        // Only a failure shows its output, in the order of the source.
+        let failure = |n: usize| {
+            format!(
+                "row={n} visit=1\ntest fake ...\n\u{1e}finch-test:{}\u{1f}\n  mixed.finch:7: #expect(n == 1)\n    n was {n}\n    expected 1\n",
+                n + 1
+            )
+        };
+        assert!(err.starts_with(&(failure(0) + &failure(2))), "{err}");
     }
 
     let selected = run_finchc(
@@ -1059,10 +1051,10 @@ func mixed(_ n: Int) {
     let out = String::from_utf8_lossy(&selected.stdout);
     let err = String::from_utf8_lossy(&selected.stderr);
     assert!(!selected.status.success());
-    assert_eq!(out.matches("row=").count(), 1, "{out}\n{err}");
-    assert!(out.contains("row=2 visit=1"));
+    assert_eq!(err.matches("row=").count(), 1, "{out}\n{err}");
+    assert!(err.contains("row=2 visit=1"));
     assert!(out.ends_with("tests passed:\n0\ntests failed:\n1\n"));
-    assert!(err.contains("test mixed[2] 2 ... FAILED"));
+    assert!(out.contains("test mixed[2] 2 ... FAILED"));
     let empty = run_finchc(
         &["test", "mixed.finch", "--filter", "absent"],
         Some(tmp.path()),
@@ -1104,7 +1096,7 @@ func rows(_ text: String) -> Outcome {
 "#,
     )
     .unwrap();
-    let runs: [&[&str]; 3] = [&["--serial"], &["--release"], &["--jobs", "3"]];
+    let runs: [&[&str]; 3] = [&[], &["--release"], &["--jobs", "1"]];
     for mode in runs {
         let mut args = vec!["test", "returns.finch"];
         args.extend(mode);
@@ -1121,10 +1113,11 @@ func rows(_ text: String) -> Outcome {
             "returns.finch:10: test shown returned an error\n    error was shown text\n",
             "returns.finch:11: test silent returned an error\n",
             "returns.finch:14: test rows[1] \"y\" returned an error\n    error was \"no number in y\"\n",
-            "test stops ... FAILED",
-            "test rows[1] \"y\" ... FAILED",
         ] {
             assert!(err.contains(part), "{part}\n{err}");
+        }
+        for part in ["test stops ... FAILED", "test rows[1] \"y\" ... FAILED"] {
+            assert!(out.contains(part), "{part}\n{out}");
         }
         assert_eq!(err.matches("error was").count(), 3, "{err}");
     }
@@ -1134,58 +1127,4 @@ func rows(_ text: String) -> Outcome {
         assert_eq!(output.status.code(), Some(code));
         assert!(String::from_utf8_lossy(&output.stdout).contains(count));
     }
-}
-
-#[test]
-fn serial_cases_inherit_terminal_stdout_and_redirected_stderr_after_restart() {
-    use std::io::Read;
-    use std::process::Stdio;
-
-    let tmp = TempDir::new().unwrap();
-    fs::write(
-        tmp.path().join("tty.finch"),
-        r#"@Test import term
-@Test(arguments: [1, 2])
-func tty(_ n: Int) {
-    #expect(term.Capabilities.detect(to: .stdout) == .indexed)
-    #expect(term.Capabilities.detect(to: .stderr) == .plain)
-    #expect(n == 2)
-}
-"#,
-    )
-    .unwrap();
-    let terminal = nix::pty::openpty(None, None).unwrap();
-    // Keep the slave open after process exit to preserve buffered output on macOS.
-    let _keep_open = terminal.slave.try_clone().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_finchc"))
-        .args(["test", "tty.finch", "--serial"])
-        .current_dir(tmp.path())
-        .env("TERM", "xterm-256color")
-        .env_remove("NO_COLOR")
-        .env_remove("COLORTERM")
-        .stdout(Stdio::from(terminal.slave))
-        .output()
-        .unwrap();
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
-    assert!(
-        errors.contains("#expect(n == 2)\n    n was 1\n    expected 2"),
-        "{errors}"
-    );
-    assert!(!errors.contains("detect(to:"), "{errors}");
-    nix::fcntl::fcntl(
-        &terminal.master,
-        nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
-    )
-    .unwrap();
-    let mut data = Vec::new();
-    if let Err(error) = fs::File::from(terminal.master).read_to_end(&mut data) {
-        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-    }
-    let text = String::from_utf8_lossy(&data).replace("\r\n", "\n");
-    assert!(text.contains("test tty[1] 2 ...\n"), "{text}");
-    assert!(
-        text.ends_with("tests passed:\n1\ntests failed:\n1\n"),
-        "{text}"
-    );
 }

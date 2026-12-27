@@ -4,6 +4,8 @@
 
 use core::slice;
 
+use crate::testing::RunOptions;
+
 /// Each driver renders these using its own command name and diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgError {
@@ -57,17 +59,17 @@ impl<'a> Args<'a> {
         Ok(None)
     }
 
-    /// `--serial`, `--jobs <count>` or `-j <count>`.
-    pub fn worker_count(&mut self, workers: &mut Option<usize>) -> Result<bool, ArgError> {
-        let count = match self.current {
-            "--serial" => "1".to_owned(),
-            "-j" => self.following()?,
-            _ => match self.value(&["--jobs"])? {
-                Some(count) => count,
-                None => return Ok(false),
-            },
-        };
-        crate::testing::set_worker_count(workers, &count).map_err(ArgError::Conflict)?;
+    /// The options of a test run, which `finch test` and `finchc test` share.
+    pub fn test_run(&mut self, run: &mut RunOptions) -> Result<bool, ArgError> {
+        if self.current == "--deny-skips" {
+            run.deny_skips = true;
+        } else if let Some(count) = self.value(&["--jobs", "-j"])? {
+            run.jobs = Some(positive(&count, "--jobs expects a positive integer")?);
+        } else if let Some(count) = self.value(&["--repeat"])? {
+            run.repeat = Some(positive(&count, "--repeat expects a positive integer")?);
+        } else {
+            return Ok(false);
+        }
         Ok(true)
     }
 
@@ -105,4 +107,9 @@ impl<'a> Args<'a> {
             ArgError::ExtraPath(arg)
         }
     }
+}
+
+fn positive(value: &str, otherwise: &'static str) -> Result<usize, ArgError> {
+    let count = value.parse().ok().filter(|count| *count > 0);
+    count.ok_or(ArgError::Conflict(otherwise))
 }

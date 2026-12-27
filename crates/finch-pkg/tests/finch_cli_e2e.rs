@@ -1090,12 +1090,12 @@ func hasText(_ label: String) { #expect(label.count > 0) }
 @Test func regular() { #expect(true) }
 "#;
     fs::write(&file, src).unwrap();
-    let serial = run_finch(root, &["test", "--serial"]);
-    let parallel = run_finch(root, &["test", "--jobs", "2"]);
-    assert_ok(&serial, "serial");
-    assert_ok(&parallel, "parallel");
-    assert_eq!(parallel.stdout, serial.stdout);
-    let stdout = String::from_utf8_lossy(&parallel.stdout);
+    let one = run_finch(root, &["test", "--jobs", "1"]);
+    let many = run_finch(root, &["test", "--repeat", "2"]);
+    assert_ok(&one, "one job");
+    assert_ok(&many, "one job for each core");
+    assert_eq!(many.stdout, one.stdout);
+    let stdout = String::from_utf8_lossy(&many.stdout);
     assert!(stdout.contains("7 passed; 0 failed"), "{stdout}");
     assert!(stdout.contains("test successStatus[2] (299, true) ... ok"));
     let filtered = run_finch(root, &["test", "successStatus[2]"]);
@@ -1103,7 +1103,13 @@ func hasText(_ label: String) { #expect(label.count > 0) }
     let stdout = String::from_utf8_lossy(&filtered.stdout);
     assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
     assert!(!stdout.contains("successStatus[1]"));
-    assert!(!run_finch(root, &["test", "--jobs", "0"]).status.success());
+    let several = run_finch(root, &["test", "successStatus[2]", "hasText", "absent"]);
+    let stdout = String::from_utf8_lossy(&several.stdout);
+    assert!(stdout.contains("3 passed; 0 failed"), "{stdout}");
+    for refused in [["--jobs", "0"], ["--repeat", "x"], ["--serial", "a"]] {
+        let refused = run_finch(root, &["test", refused[0], refused[1]]);
+        assert!(!refused.status.success());
+    }
 
     fs::write(&file, src.replace("(200, true)", "(200, false)")).unwrap();
     let out = run_finch(root, &["test", "--release", "-j", "2"]);
@@ -1130,7 +1136,7 @@ func hasText(_ label: String) { #expect(label.count > 0) }
 }
 
 #[test]
-fn serial_cases_report_the_same_failures_as_isolated_cases() {
+fn any_number_of_jobs_reports_the_same_failures() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     fs::create_dir(root.join("src")).unwrap();
@@ -1149,10 +1155,10 @@ func mixed(_ n: Int) {
 "#,
     )
     .unwrap();
-    let serial = run_finch(root, &["test"]);
-    let parallel = run_finch(root, &["test", "--jobs", "2"]);
-    assert_eq!(serial.stdout, parallel.stdout);
-    for output in [&serial, &parallel] {
+    let one = run_finch(root, &["test", "--jobs", "1"]);
+    let many = run_finch(root, &["test"]);
+    assert_eq!((&one.stdout, &one.stderr), (&many.stdout, &many.stderr));
+    for output in [&one, &many] {
         let out = String::from_utf8_lossy(&output.stdout);
         let err = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{out}\n{err}");
@@ -1168,7 +1174,7 @@ func mixed(_ n: Int) {
         assert!(err.contains("n was 0") && err.contains("n was 2"), "{err}");
         assert!(err.contains("\u{1e}finch-test:1\u{1f}\n"), "{err}");
     }
-    let filtered = run_finch(root, &["test", "--serial", "mixed[2]"]);
+    let filtered = run_finch(root, &["test", "mixed[2]"]);
     assert!(!filtered.status.success());
     let out = String::from_utf8_lossy(&filtered.stdout);
     assert!(out.contains("test mixed[2] 2 ... FAILED"), "{out}");

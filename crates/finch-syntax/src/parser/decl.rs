@@ -4,9 +4,9 @@
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::ast::{
-    AssocTypeDecl, ClassDecl, ComputedPropDecl, Decl, DeclKind, EnumCaseDecl, EnumDecl, Expr,
-    ExprKind, FieldDecl, FuncDecl, Ident, ImplDecl, ImplItem, ImportDecl, InitDecl, ModuleLetDecl,
-    Param, ParamLabel, Path, StructDecl, TestCase, TraitDecl, TypeAliasDecl, Visibility,
+    AssocTypeDecl, ClassDecl, ComputedPropDecl, Decl, DeclKind, EnumCaseDecl, EnumDecl, ExprKind,
+    FieldDecl, FuncDecl, Ident, ImplDecl, ImplItem, ImportDecl, InitDecl, ModuleLetDecl, Param,
+    ParamLabel, Path, StructDecl, TestCase, TestOptions, TraitDecl, TypeAliasDecl, Visibility,
 };
 use crate::lexer::token::{Keyword, TokenKind};
 
@@ -40,15 +40,14 @@ impl<'src> Parser<'src> {
 
         // Parse optional `@Test` attribute
         let mut test_attr_span = self.parse_optional_test_attr(bag);
-        let rows = if let Some(attr) = test_attr_span
+        let mut written = None;
+        if let Some(attr) = test_attr_span
             && self.eat(&TokenKind::LParen).is_some()
         {
-            let (rows, end) = self.parse_test_arguments(bag);
+            let (options, end) = self.parse_test_options(bag);
             test_attr_span = Some(attr.merge_or_self(end));
-            rows
-        } else {
-            Vec::new()
-        };
+            written = Some(options);
+        }
 
         let vis = self.eat_visibility();
 
@@ -101,11 +100,11 @@ impl<'src> Parser<'src> {
 
         match self.cur_kind() {
             TokenKind::Kw(Keyword::Import) => {
-                if !rows.is_empty() {
+                if written.is_some() {
                     bag.emit(
-                        Diagnostic::error("only a test function accepts arguments")
+                        Diagnostic::error("only a test function has options")
                             .with_code("E0122")
-                            .with_primary_label(start, "use `@Test import` without arguments"),
+                            .with_primary_label(start, "use `@Test import` without parentheses"),
                     );
                 }
                 if vis.is_pub() {
@@ -134,7 +133,10 @@ impl<'src> Parser<'src> {
                     start,
                     bag,
                 );
-                func.test_cases = rows
+                let written = written.unwrap_or_default();
+                func.test_options = written.options;
+                func.test_cases = written
+                    .rows
                     .into_iter()
                     .enumerate()
                     .map(|(index, row)| {
@@ -272,34 +274,6 @@ impl<'src> Parser<'src> {
         }
     }
 
-    fn parse_test_arguments(&mut self, bag: &mut DiagnosticBag) -> (Vec<Expr>, Span) {
-        self.grouping_depth += 1;
-        if let Some(label) = self.expect_ident(bag)
-            && label.name != "arguments"
-        {
-            bag.emit(
-                Diagnostic::error("unknown test argument label")
-                    .with_code("E0122")
-                    .with_primary_label(label.span, "expected `arguments:`"),
-            );
-        }
-        self.expect(&TokenKind::Colon, bag);
-        let rows = self.parse_expr(bag);
-        let end = self.expect(&TokenKind::RParen, bag).unwrap_or(rows.span);
-        self.grouping_depth = self.grouping_depth.saturating_sub(1);
-        if let ExprKind::ArrayLit(values) = rows.kind
-            && !values.is_empty()
-        {
-            return (values, end);
-        }
-        bag.emit(
-            Diagnostic::error("test arguments require a nonempty array literal")
-                .with_code("E0122")
-                .with_primary_label(rows.span, "provide one element per test case"),
-        );
-        (Vec::new(), end)
-    }
-
     fn parse_optional_test_attr(&mut self, bag: &mut DiagnosticBag) -> Option<Span> {
         let at_span = self.eat(&TokenKind::At)?;
         match self.cur_kind() {
@@ -416,6 +390,7 @@ impl<'src> Parser<'src> {
             is_test: test_attr_span.is_some(),
             test_attr_span,
             test_cases: Vec::new(),
+            test_options: TestOptions::default(),
             vis,
             is_static,
             is_property: false,
@@ -504,6 +479,7 @@ impl<'src> Parser<'src> {
             is_test: false,
             test_attr_span: None,
             test_cases: Vec::new(),
+            test_options: TestOptions::default(),
             vis,
             is_static: false,
             is_property: true,

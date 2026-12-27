@@ -1,4 +1,3 @@
-test order ...
 a 1
 b 11
 c 11
@@ -11,5 +10,3 @@ h
 i
 late
 z 1111
-tests passed:
-1

@@ -7,6 +7,7 @@ mod fields;
 mod local_decl;
 mod pat;
 mod stmt;
+mod test_options;
 mod trailing_closure;
 mod ty;
 
