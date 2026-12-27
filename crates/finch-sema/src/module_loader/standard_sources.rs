@@ -284,6 +284,7 @@ standard_modules! {
         "sqlite/violation_tests",
         "sqlite/row_stream",
         "sqlite/sqlite_tests",
+        "sqlite/cancel_tests",
         "sqlite/row_stream_tests",
         "sqlite/transaction_tests",
         "sqlite/ended_transaction_tests",

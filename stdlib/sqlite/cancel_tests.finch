@@ -1,0 +1,280 @@
+// A cancelled transaction is rolled back, and its connection stays. Without that a database in
+// memory would be lost.
+
+// Something has happened. Others wait for it without a guess about how long it takes.
+class Event { let isSet: Atomic<Int> = Atomic(0) }
+
+impl Event {
+    func set() { _ = self.isSet.add(1) }
+    func comes() { while self.isSet.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) } }
+}
+
+// The connection of a block, for a task that began before it.
+class Shared {
+    let connection: Mutex<SqliteDb?> = Mutex(nil)
+    let isThere: Event = Event()
+}
+
+func numbers<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Int], sql.SqlError> {
+    sql.queryAll(db, "SELECT n FROM t ORDER BY n") { row in row.int("n") }
+}
+
+// Runs `work` and cancels it once it has called `ready`.
+func cancelled(_ work: (() -> Void) -> Void) {
+    let isReady = Event()
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn {
+            let ended: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
+                work { isReady.set() }
+                return .ok(())
+            }
+            #expect(ended == .err(.cancelled))
+        }
+        isReady.comes()
+        stop.cancel()
+    }
+}
+
+func forever() { while true { tasks.sleep(time.Duration.hours(1)) } }
+
+let unending = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)"
+
+@Test
+func aCancelledTransactionKeepsTheDatabaseInMemory() {
+    let pool = #require(openPool(":memory:", maxConnections: 1))
+    #expect(pool.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1)").isOk)
+    for round in 0..<30 {
+        cancelled { ready in
+            _ = sql.withTransaction(pool) { tx in
+                _ = tx.execute("INSERT INTO t VALUES (2)")?
+                // At the start of a statement, in the middle of it, and in smaller blocks.
+                match round % 5 {
+                    case 0 => { ready(); forever() }
+                    case 1 => { ready(); _ = tx.execute(unending + " INSERT INTO t SELECT i FROM n")? }
+                    case 2 => { ready(); _ = tx.query(unending + " SELECT max(i) FROM n", params: [])? }
+                    case 3 => {
+                        return sql.withTransaction(tx) { inner in
+                            _ = inner.execute("INSERT INTO t VALUES (3)")?
+                            ready()
+                            forever()
+                            return .ok(())
+                        }
+                    }
+                    case _ => {
+                        return tx.withRows(unending + " SELECT i FROM n", params: []) { rows in
+                            for row in rows { _ = row?; ready() }
+                            return .ok(())
+                        }
+                    }
+                }
+                return .ok(())
+            }
+        }
+        // It comes back rolled back, before anybody else uses it.
+        #expect(pool.idleCount() == 1)
+        #expect(numbers(pool) == .ok([1]))
+        #expect(sql.withTransaction(pool) { tx in tx.execute("UPDATE t SET n = 1").map { done in done.rowsAffected } } == .ok(1))
+    }
+    #expect(pool.openedCount() == 1 && pool.evictedCount() == 0)
+    pool.close()
+}
+
+// The first look at the connection after the cancellation is not a statement, which would undo
+// what is left.
+@Test
+func aCancelledTransactionIsRolledBackAtOnce() {
+    let done = tempfile.withTempDir { folder in
+        for path in [":memory:", folder.path() + "/t.db"] {
+            let db = #require(open(path))
+            #expect(db.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1)").isOk)
+            for isInner in [true, false] {
+                cancelled { ready in
+                    let change = { (tx: SqliteDb) -> Result<Void, sql.SqlError> in
+                        _ = tx.execute("INSERT INTO t VALUES (2)")?
+                        ready()
+                        forever()
+                        return .ok(())
+                    }
+                    _ = sql.withTransaction(db) { tx in if isInner { sql.withTransaction(tx, body: change) } else { change(tx) } }
+                }
+                #expect(!db.handle.inTransaction() && !db.isClosed())
+                // Nobody can commit a part of it.
+                #expect(db.execBatch("COMMIT").isErr)
+                #expect(numbers(db) == .ok([1]))
+            }
+            db.close()
+        }
+        // Another connection of the file finds no lock.
+        let first = #require(openPool(folder.path() + "/t.db", maxConnections: 1))
+        cancelled { ready in
+            _ = sql.withTransaction(first) { tx in
+                _ = tx.execute("INSERT INTO t VALUES (2)")?
+                ready()
+                forever()
+                return .ok(())
+            }
+        }
+        let second = #require(open(folder.path() + "/t.db"))
+        #expect(second.execBatch("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE; INSERT INTO t VALUES (3); COMMIT").isOk)
+        #expect(numbers(first) == .ok([1, 3]) && first.openedCount() == 1 && first.evictedCount() == 0)
+        first.close()
+        second.close()
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+// Only the smaller block is cancelled. The whole transaction is rolled back, so the block around
+// it must not store what it does next.
+@Test
+func aCancelledSmallerBlockEndsTheWholeTransaction() {
+    let pool = #require(openPool(":memory:", maxConnections: 1))
+    #expect(pool.execBatch("CREATE TABLE t (n INT)").isOk)
+    let isLate = Atomic(0)
+    let outer = sql.withTransaction(pool) { tx in
+        _ = tx.execute("INSERT INTO t VALUES (1)")?
+        cancelled { ready in
+            _ = sql.withTransaction(tx) { inner in
+                _ = inner.execute("INSERT INTO t VALUES (2)")?
+                ready()
+                forever()
+                return .ok(())
+            }
+        }
+        let next = tx.execute("INSERT INTO t VALUES (3)")
+        guard case let .err(.transaction(why)) = next else { return .err(.decode(f"{next!r}")) }
+        #expect(why.contains("nothing was sent"))
+        _ = isLate.add(1)
+        return .ok(())
+    }
+    #expect(outer.isErr && isLate.read() == 1)
+    #expect(numbers(pool) == .ok([]) && pool.openedCount() == 1)
+    // A block without a transaction goes on.
+    let db = #require(inMemory())
+    #expect(db.execBatch("CREATE TABLE t (n INT)").isOk)
+    let rest = db.pinned { own in
+        cancelled { ready in
+            _ = sql.withTransaction(own) { tx in
+                _ = tx.execute("INSERT INTO t VALUES (1)")?
+                ready()
+                forever()
+                return .ok(())
+            }
+        }
+        return own.execute("INSERT INTO t VALUES (2)").map { done in done.rowsAffected }
+    }
+    #expect(rest == .ok(1) && numbers(db) == .ok([2]))
+}
+
+// A task that outlives its block still runs a statement when the block is cancelled. The rollback
+// must wait for that, and nothing that the task sends later may be stored on its own.
+@Test
+func aLateTaskCannotStoreAPartOfACancelledTransaction() {
+    for round in 0..<40 {
+        let db = #require(inMemory())
+        #expect(db.execBatch("CREATE TABLE t (n INT)").isOk)
+        let hasBegun = Event()
+        let refused = Atomic(0)
+        let shared = Shared()
+        withScope { scope in
+            scope.spawn {
+                shared.isThere.comes()
+                guard let tx = shared.connection.read() else { return }
+                // Its statements begin before, during and after the cancellation.
+                for n in 1..<100_000 {
+                    let done = tx.execute(f"INSERT INTO t VALUES ({n})")
+                    if done.isErr {
+                        _ = refused.add(1)
+                        break
+                    }
+                    if n == 1 + round { hasBegun.set() }
+                    // The canceller can be a task of the same thread.
+                    tasks.yieldNow()
+                }
+            }
+            cancelled { ready in
+                _ = sql.withTransaction(db) { tx in
+                    _ = tx.execute("INSERT INTO t VALUES (0)")?
+                    shared.connection.withLock { _ in (.some(tx), ()) }
+                    shared.isThere.set()
+                    hasBegun.comes()
+                    ready()
+                    forever()
+                    return .ok(())
+                }
+            }
+        }
+        #expect(refused.read() == 1)
+        #expect(!db.handle.inTransaction() && numbers(db) == .ok([]))
+        db.close()
+    }
+}
+
+// Without a rollback the connection cannot go on, because the next COMMIT would store too much.
+@Test
+func aRollbackThatFailsClosesTheConnection() {
+    let handle = SqliteHandle(dbId: #require(openRawSqlite(":memory:", flags: SQLITE_OPEN_RW_CREATE)))
+    let db = SqliteDb.with(handle, rollBack: { _ in })
+    #expect(db.execBatch("CREATE TABLE t (n INT)").isOk)
+    guard case let .err(.connection(why)) = db.execBatch("BEGIN; INSERT INTO t VALUES (1)") else { #expect(false); return }
+    #expect(why.contains("could not be rolled back"))
+    #expect(db.isClosed() && !liveDatabase(handle.dbId) && db.execBatch("COMMIT") == .err(.closed))
+}
+
+@Test
+func aPoolReplacesAConnectionThatCouldNotRollBack() {
+    let pool = #require(openPool(":memory:", maxConnections: 1))
+    #expect(pool.execBatch("CREATE TABLE t (n INT)").isOk)
+    // The same end, without a rollback that fails.
+    #expect(pool.pool.withConnection { conn in conn.handle.close(); return .ok(()) }.isOk)
+    #expect(pool.evictedCount() == 1 && pool.idleCount() == 0)
+    guard case .err(.syntax(_)) = numbers(pool) else { #expect(false); return }
+    #expect(pool.openedCount() == 2)
+}
+
+@Test
+func aPoolKeepsAConnectionThatHoldsItsDatabase() {
+    let done = tempfile.withTempDir { folder in
+        for (path, isAlone) in [(":memory:", true), (folder.path() + "/t.db", false)] {
+            let pool = #require(openPool(path, maxConnections: 1)).replacingAfter(time.Duration.milliseconds(1))
+            #expect(pool.execBatch("CREATE TABLE t (n INT)").isOk)
+            for n in 0..<3 {
+                tasks.sleep(time.Duration.milliseconds(2))
+                #expect(pool.execute(f"INSERT INTO t VALUES ({n})").isOk)
+            }
+            #expect(numbers(pool) == .ok([0, 1, 2]))
+            #expect((pool.openedCount() == 1) == isAlone)
+            pool.close()
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+// Cancellations at every moment of many short transactions, with more tasks than connections.
+@Test
+func cancelledTransactionsStoreAllOrNothingInMemory() {
+    let pool = #require(openPool(":memory:", maxConnections: 1))
+    #expect(pool.execBatch("CREATE TABLE t (n INT); CREATE TABLE u (n INT)").isOk)
+    let finished = Atomic(0)
+    withScope { scope in
+        for n in 0..<600 {
+            scope.spawn {
+                let answer = tasks.withTimeout(time.Duration.milliseconds(1 + n % 30)) {
+                    sql.withTransaction(pool) { tx in
+                        _ = tx.execute("INSERT INTO t VALUES (?)", params: [.int(n)])?
+                        return tx.execute("INSERT INTO u VALUES (?)", params: [.int(n)])
+                    }
+                }
+                if answer.isOk { _ = finished.add(1) }
+            }
+        }
+    }
+    let count = { (text: String) -> Int in sql.queryOne(pool, text) { row in row.int("n") }.unwrapOr(-1) }
+    #expect(count("SELECT count(*) AS n FROM (SELECT n FROM t EXCEPT SELECT n FROM u)") == 0)
+    #expect(count("SELECT count(*) AS n FROM t") == count("SELECT count(*) AS n FROM u"))
+    #expect(count("SELECT count(*) AS n FROM t") >= finished.read())
+    #expect(pool.openedCount() == 1 && pool.evictedCount() == 0)
+    pool.close()
+}

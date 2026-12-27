@@ -627,6 +627,19 @@ mod os_impl {
             let guard = self.conn.lock().map_err(|_| lock_poisoned())?;
             Ok(ConnGuard { guard, _busy })
         }
+
+        /// The connection, unless a statement runs on it. This never waits.
+        fn try_lock(&self) -> Option<ConnGuard<'_>> {
+            let mut busy = self.busy.lock().ok()?;
+            if *busy {
+                return None;
+            }
+            *busy = true;
+            drop(busy);
+            let _busy = BusyGuard(self);
+            let guard = self.conn.lock().ok()?;
+            Some(ConnGuard { guard, _busy })
+        }
     }
 
     fn lock_poisoned() -> (u8, String) {
@@ -861,6 +874,22 @@ mod os_impl {
         // SAFETY: The registry entry keeps the handle open and its mutex is held.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
         Some(unsafe { sqlite3_get_autocommit(conn.conn.db()) } == 0)
+    }
+
+    /// Ends the open statement of a cancelled task and rolls back its transaction.
+    /// If a statement runs, this does nothing. Without a transaction SQLite
+    /// refuses `ROLLBACK`, which changes nothing either.
+    ///
+    /// The work is bounded. `ROLLBACK` waits for no lock, because the transaction
+    /// has all that it needs. It undoes the changes, as closing would.
+    pub(super) fn roll_back(db_id: i64) {
+        if let Some(shared) = CONNECTIONS.get(db_id)
+            && let Some(mut guard) = shared.try_lock()
+        {
+            let SqliteConn { conn, busy_ms } = &mut *guard;
+            conn.clear();
+            let _ = place::cleaning_up(|| query_batch(conn.db(), busy_ms, "ROLLBACK"));
+        }
     }
 
     fn extra_statement() -> (u8, String) {
@@ -1612,6 +1641,54 @@ mod os_impl {
         }
 
         #[test]
+        fn a_rollback_for_a_cancelled_task_needs_no_time_and_never_waits()
+        -> Result<(), (u8, String)> {
+            let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
+            let run = |sql: &str| query_db(db, sql, None, true);
+            run("CREATE TABLE birds (n INT)")?;
+            let shared = CONNECTIONS.get(db).ok_or_else(|| unknown(db))?;
+            let over = Some(std::time::Instant::now());
+            extern "C" fn never_runs(_: *mut c_void) -> ! {
+                std::process::abort()
+            }
+            let id = crate::sched::task::TaskId(9002);
+            let task = crate::sched::Task::new_with_id(id, Box::new(|| {}), never_runs)
+                .map_err(|e| (0, format!("{e:?}")))?;
+            // The deadline of the task has passed, so it cannot run a statement itself.
+            for rows in 0..2 {
+                run("BEGIN; INSERT INTO birds VALUES (1)")?;
+                if rows == 1 {
+                    // A statement of the task is still open.
+                    rows_open(
+                        db,
+                        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
+                        &[],
+                    )?;
+                }
+                assert_eq!(in_transaction(db), Some(true));
+                place::with_test_caller(task.clone(), over, || {
+                    assert!(query_db(db, "ROLLBACK", None, true).is_err());
+                    // Somebody else has the connection.
+                    let guard = shared.try_lock();
+                    assert!(guard.is_some() && shared.try_lock().is_none());
+                    roll_back(db);
+                    drop(guard);
+                    assert_eq!(in_transaction(db), Some(true));
+                    roll_back(db);
+                    assert_eq!(in_transaction(db), Some(false));
+                    // Nothing is open now.
+                    roll_back(db);
+                    assert!(place::is_stopped());
+                });
+            }
+            let count = query_db(db, "SELECT count(*) FROM birds", None, true)?;
+            assert_eq!(count, query_db(db, "SELECT 0 AS \"count(*)\"", None, true)?);
+            close_db(db)?;
+            roll_back(db);
+            Ok(())
+        }
+
+        #[test]
         fn only_a_write_that_is_certain_to_be_short_stays_on_the_worker() -> Result<(), (u8, String)>
         {
             let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
@@ -1902,6 +1979,8 @@ mod os_impl {
         }
     }
 
+    pub(super) fn roll_back(_db_id: i64) {}
+
     pub(super) fn in_transaction(_db_id: i64) -> Option<bool> {
         None
     }
@@ -1997,6 +2076,19 @@ fn dispose_db(db_id: i64) -> i64 {
     super::dispose::defer(move || {
         let _ = os_impl::close_db(db_id);
     });
+    0
+}
+
+buffer_export! {
+    /// Rolls back the transaction of a cancelled task after leaving the cleanup
+    /// mask. It does nothing if none is open, or if a statement of another task
+    /// still runs. That task then calls this again. The caller makes sure that no
+    /// other task has begun a transaction of its own.
+    fn rt_sqlite_rollback(db_id: i64) -> i64 => roll_back;
+}
+
+fn roll_back(db_id: i64) -> i64 {
+    super::dispose::defer(move || os_impl::roll_back(db_id));
     0
 }
 

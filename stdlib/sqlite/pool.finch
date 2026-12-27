@@ -26,6 +26,7 @@ let lockWait = time.Duration.seconds(5)
 /// `sql.withTransaction` counts as a writer. It takes the write lock at its start.
 pub struct SqlitePool {
     /// File opened by each connection. With `":memory:"`, each connection has its own database.
+    /// The pool keeps such a connection as long as it can, so use `maxConnections: 1`.
     pub let path: String
     let pool: connections.Pool<SqliteFile>
     // SQLite lets one connection write at a time. The writers of a pool queue here, in
@@ -78,9 +79,11 @@ impl SqlitePool {
         self.copy(pool: self.pool.openingAtMost(limit))
     }
 
-    /// The same pool, but its calls replace a connection that was opened longer ago.
+    /// The same pool, but its calls replace a connection that was opened longer ago. This changes
+    /// nothing for a database in memory, which would be lost with its connection.
     pub func replacingAfter(_ age: time.Duration) -> SqlitePool {
-        self.copy(pool: self.pool.replacingAfter(age))
+        if self.pool.driver().isInMemory() { return self }
+        return self.copy(pool: self.pool.replacingAfter(age))
     }
 
     /// Runs `ddl` on a checked-out connection.
@@ -163,6 +166,9 @@ impl connections.Driver for SqliteFile {
     func close(_ connection: SqliteDb) { connection.close() }
 
     func readiness(_ connection: SqliteDb) -> connections.Readiness {
+        // The next user takes a turn, which first waits for a late task and undoes what is left.
+        // That is worth it only if the database would be lost.
+        if self.isInMemory() { return if connection.isClosed() { .unusable } else { .ready } }
         if connection.handle.inTransaction() { return .leftOpen("a transaction") }
         return if connection.isClosed() || !connection.turns.isIdle() { .unusable } else { .ready }
     }
@@ -176,6 +182,9 @@ impl connections.Driver for SqliteFile {
 
 impl SqliteFile {
     func probe() -> Result<Void, sql.SqlError> { self.open().map { db in db.close() } }
+
+    // Then each connection has a database of its own, which ends with it.
+    func isInMemory() -> Bool { self.openFlags == SQLITE_OPEN_MEMORY_MODE }
 
     /// SQLite ignores the busy timeout if several connections change a new
     /// file to WAL together. Only that refusal is worth another try.

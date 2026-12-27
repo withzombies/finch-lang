@@ -363,8 +363,7 @@ because four such blocks on a pool of four could otherwise all wait for a fifth 
 
 **Do not wait for a lock inside the block.** Two readers that each hold a connection and
 wait for the same lock can stop each other. An in-memory SQLite pool has a database for each
-connection, so a second pool sees nothing there. A cancelled transaction discards its
-connection, and with it such a database. Use a file for data that has to stay.
+connection, so a second pool sees nothing there.
 
 #### Statements that write
 
@@ -603,6 +602,7 @@ If a task is cancelled while its statement runs, the rest of the answer
 could reach the next caller. `PostgresConn` and `MySqlConn` close for
 that reason, and later calls return `.err(.closed)`. A pool opens a new
 connection instead. Use a pool to run statements at the same time.
+SQLite has no reply that could stay behind, so a `SqliteDb` stays open.
 
 Use a pool like a connection: call `pool.execute`, and pass the pool to
 `sql.queryOne` or `sql.withTransaction`. Each operation borrows a connection and releases
@@ -914,9 +914,47 @@ or `ROLLBACK` as text.
 
 `sql.withTransaction` commits a successful block and attempts a rollback
 if the block returns an error. Cancelling a running transaction, or a block
-inside it, discards the connection. A surviving alias cannot commit the
-unfinished work. If the server already received `COMMIT`, a lost reply
+inside it, ends the whole transaction. PostgreSQL and MySQL close the connection for
+that. SQLite rolls back, and the connection [stays](#a-cancelled-transaction-in-sqlite).
+A surviving alias cannot commit the unfinished work. If the server already received `COMMIT`, a lost reply
 can leave the outcome unknown. Check the stored result before retrying.
+
+### A cancelled transaction in SQLite
+
+A database in memory ends with its connection. So a cancelled transaction is rolled back, and
+the connection stays, alone or in a pool:
+
+```finch
+import sql
+import sqlite
+import tasks
+import time
+
+func main() -> Result<Void, sql.SqlError> {
+    let pool = sqlite.openPool(":memory:", maxConnections: 1)?
+    _ = pool.execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('Pip')")?
+    let ended = tasks.withTimeout(time.Duration.milliseconds(20)) {
+        sql.withTransaction(pool) { tx in
+            _ = tx.execute("DELETE FROM birds")?
+            tasks.sleep(time.Duration.seconds(10))
+            return .ok(())
+        }
+    }
+    precondition(ended == .err(.expired))
+    let count = sql.queryOne(pool, "SELECT count(*) AS n FROM birds") { row in row.int("n") }?
+    precondition(count == 1)
+    return .ok(())
+}
+```
+
+The rollback happens at once and waits for no lock and no other task. If a task that the block
+left behind still runs a statement, the rollback follows that statement. Its next statement is
+refused.
+
+A pool also keeps such a connection when `replacingAfter` would replace it. Only a rollback that
+fails, for example without memory, closes the connection. The call that finds this returns
+`.err(.connection(...))`, and a database in memory is then lost. Use a file for data that has to
+stay.
 
 ### Many tasks write to one SQLite file
 

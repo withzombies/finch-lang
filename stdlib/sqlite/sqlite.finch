@@ -39,6 +39,19 @@ pub class SqliteDb {
     let turns: connections.Turns<sql.SqlError>
     // How deep in a transaction the block is that this belongs to.
     let depth: Int = 0
+    // The block that this was made for. Nil for the connection itself.
+    let part: SqliteBlockPart? = nil
+}
+
+// A block that has the connection to itself, or a smaller one in it. This says that it is over
+// before the turns do, so that a cancelled task can still roll back in its own turn.
+class SqliteBlockPart {
+    let around: SqliteBlockPart?
+    let ended: Atomic<Int> = Atomic(0)
+}
+
+impl SqliteBlockPart {
+    func isOver() -> Bool { self.ended.read() > 0 || (self.around?.isOver() ?? false) }
 }
 
 // Shared by a connection and those that its blocks receive. The last one closes it.
@@ -48,6 +61,10 @@ class SqliteHandle {
     let watch: sql.TransactionWatch = sql.TransactionWatch.create()
     // SQLite's prepared statements are at the same places. See KEPT in sqlite_rows.rs.
     let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
+    // Whether a cancelled block has left its transaction to be rolled back.
+    let abandoned: Atomic<Int> = Atomic(0)
+    // The statements of blocks that run now. More than one is only possible after a cancellation.
+    let running: Atomic<Int> = Atomic(0)
 }
 
 impl Drop for SqliteHandle {
@@ -61,18 +78,49 @@ impl SqliteHandle {
     func inTransaction() -> Bool { rt_sqlite_in_transaction(self.dbId) == 1 }
 
     // Rolls back a transaction that nothing would end. The caller has the turn.
-    func undo() -> String? {
+    //
+    // If that fails, nobody may use the connection again, because its next COMMIT would store
+    // the work of others too. So this closes it, and SQLite rolls back. Then a database without
+    // a file is lost.
+    func undo(_ rollBack: (Int) -> Void) -> Result<String?, sql.SqlError> {
         self.watch.isOver()
-        if !self.inTransaction() { return nil }
-        _ = rt_sqlite_query(self.dbId, "ROLLBACK", [], true)
-        return .some("a transaction")
+        let wasOpen = self.inTransaction()
+        if wasOpen { rollBack(self.dbId) }
+        if wasOpen && self.inTransaction() {
+            self.close()
+            return .err(.connection("a transaction could not be rolled back, so the connection was closed"))
+        }
+        _ = self.abandoned.add(-self.abandoned.read())
+        return .ok(if wasOpen { .some("a transaction") } else { nil })
+    }
+
+    func close() { if self.closedFlag.fetchAdd(1) == 0 { closeRawSqlite(self.dbId) } }
+
+    // Cleanup of a cancelled block. It must not wait, so it cannot take a turn. If a statement
+    // of a late task still runs, its end does the rest. Each of the two first says what it did
+    // and then looks at the other, so one of them always sees both.
+    func abandon() {
+        _ = self.abandoned.add(1)
+        if self.running.read() == 0 { _ = rt_sqlite_rollback(self.dbId) }
+    }
+
+    func ends() {
+        if self.running.add(-1) == 0 && self.abandoned.read() > 0 { _ = rt_sqlite_rollback(self.dbId) }
     }
 }
 
+// A large transaction takes a while to undo, so other tasks go on meanwhile. The second way
+// also works if the time of this task is up.
+func rollBackNow(_ dbId: Int) {
+    _ = rt_sqlite_query(dbId, "ROLLBACK", [], true)
+    if rt_sqlite_in_transaction(dbId) == 1 { _ = rt_sqlite_rollback(dbId) }
+}
+
 impl SqliteDb {
-    static func over(_ id: Int) -> SqliteDb {
-        let handle = SqliteHandle(dbId: id)
-        return SqliteDb(handle: handle, turns: connections.Turns<sql.SqlError>.create { .ok(handle.undo()) })
+    static func over(_ id: Int) -> SqliteDb { SqliteDb.with(SqliteHandle(dbId: id), rollBack: rollBackNow) }
+
+    static func with(_ handle: SqliteHandle, rollBack: ((Int) -> Void) & Send) -> SqliteDb {
+        SqliteDb(handle: handle, turns: connections.Turns<sql.SqlError>.create { handle.undo(rollBack) })
     }
 
     // Every connection of Finch follows the same rules, alone or in a pool. Neither setting
@@ -115,32 +163,32 @@ impl SqliteDb {
     /// even on an error or cancellation. A transaction still needs
     /// `sql.withTransaction` when several statements must commit together.
     pub func use<T>(_ body: (SqliteDb) -> T) -> T {
-        self.withLifetime(closeOnReturn: true, body)
-    }
-
-    // A cancelled transaction cannot execute another statement to roll
-    // back. Discard that connection so an alias cannot commit partial work.
-    func withLifetime<T>(closeOnReturn: Bool, _ body: (SqliteDb) -> T) -> T {
-        var returned = false
-        return scoped {
-            let value = body(self)
-            returned = true
-            return value
-        } onExit: {
-            if (closeOnReturn || !returned) && !self.turns.hasEnded() && self.handle.closedFlag.fetchAdd(1) == 0 {
-                let _ = rt_sqlite_dispose(self.handle.dbId)
-            }
+        scoped { body(self) } onExit: {
+            if !self.turns.hasEnded() && self.handle.closedFlag.fetchAdd(1) == 0 { _ = rt_sqlite_dispose(self.handle.dbId) }
         }
     }
 
-    // Gives a block its own connection, which stops working when the block ends.
+    // Gives a block its own connection, which stops working when the block ends. If the block is
+    // cancelled, its transaction is rolled back, also the one around a smaller block. The
+    // connection stays, and with it a database in memory.
     func block<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         self.turns.hold { held in
             let isOpen = held.run { .ok(self.handle.inTransaction()) }?
             if isOpen && self.depth == 0 { self.handle.watch.begins() }
             let depth = if isOpen || self.depth > 0 { self.depth + 1 } else { 0 }
-            let inner = SqliteDb(handle: self.handle, turns: held, depth: depth)
-            return inner.withLifetime(closeOnReturn: false, body)
+            let part = SqliteBlockPart(around: self.part)
+            var returned = false
+            return scoped {
+                let result = body(SqliteDb(handle: self.handle, turns: held, depth: depth, part: .some(part)))
+                returned = true
+                return result
+            } onExit: {
+                // While the block still has the connection, so nobody else has begun anything.
+                if !returned {
+                    _ = part.ended.add(1)
+                    self.handle.abandon()
+                }
+            }
         }
     }
 
@@ -152,16 +200,34 @@ impl SqliteDb {
         self.turns.run(refusing: refusing) {
             // Another task can close the connection while this one waits.
             if self.isClosed() { return .err(.closed) }
-            if self.depth == 0 { return work() }
-            if !self.handle.inTransaction() { return .err(self.handle.watch.refusal()) }
-            self.handle.watch.starts(sqlText)
-            return work()
+            guard let part = self.part else { return work() }
+            let handle = self.handle
+            return scoped(acquire: { handle.running.add(1) }) { _ in
+                if part.isOver() || handle.abandoned.read() > 0 { self.afterCancellation(part)? }
+                if self.depth > 0 {
+                    if !handle.inTransaction() { return .err(handle.watch.refusal()) }
+                    handle.watch.starts(sqlText)
+                }
+                return work()
+            } onExit: { _ in
+                handle.ends()
+            }
         }
+    }
+
+    // Whether a block may still begin a statement after it or a smaller one was cancelled. A
+    // cancelled block rolls back without a turn, so a late task must not begin one then. It would
+    // be stored alone. The caller has the turn and has counted itself in `running`.
+    func afterCancellation(_ part: SqliteBlockPart) -> Result<Void, sql.SqlError> {
+        if part.isOver() { return .err(.transaction("the block that this connection was made for was cancelled")) }
+        // A smaller block was cancelled, and with it the transaction.
+        if self.depth > 0 { return .err(self.handle.watch.refusal()) }
+        return self.handle.undo(rollBackNow).map { _ in () }
     }
 
     // The same connection with turns for a loan.
     func copyFor(_ turns: connections.Turns<sql.SqlError>) -> SqliteDb {
-        SqliteDb(handle: self.handle, turns: turns, depth: self.depth)
+        SqliteDb(handle: self.handle, turns: turns, depth: self.depth, part: self.part)
     }
 
     // Notes how the statement ended. Only its own error can end the transaction.
@@ -173,10 +239,7 @@ impl SqliteDb {
     /// Closes this SQLite3 connection idempotently. One that was made for a block does
     /// nothing after that block, because others use the connection now.
     pub func close() {
-        if self.turns.hasEnded() { return }
-        if self.handle.closedFlag.fetchAdd(1) == 0 {
-            closeRawSqlite(self.handle.dbId)
-        }
+        if !self.turns.hasEnded() { self.handle.close() }
     }
 
     /// Executes a semicolon-separated batch of parameterless DDL/DML statements. The other calls
@@ -243,8 +306,13 @@ impl SqliteDb {
         let bound = self.bind(sqlText, [])?
         return self.turns.run {
             if self.isClosed() { return .err(.closed) }
-            if !self.handle.inTransaction() { return .err(self.handle.watch.refusal()) }
-            return decodeQueryResultWire(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, bound.0, bound.1, true) }?).map { _ in () }
+            return scoped(acquire: { self.handle.running.add(1) }) { _ in
+                if let part = self.part, part.isOver() || self.handle.abandoned.read() > 0 { self.afterCancellation(part)? }
+                if !self.handle.inTransaction() { return .err(self.handle.watch.refusal()) }
+                return decodeQueryResultWire(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, bound.0, bound.1, true) }?).map { _ in () }
+            } onExit: { _ in
+                self.handle.ends()
+            }
         }
     }
 }

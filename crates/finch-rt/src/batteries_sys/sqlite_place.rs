@@ -44,6 +44,8 @@ thread_local! {
     static CALLER: RefCell<Option<Caller>> = const { RefCell::new(None) };
     /// When the statement on this worker has to move to another thread.
     static MOVES_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Whether this thread ends the work of a cancelled task.
+    static CLEANING_UP: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Clears both, also if the work panics.
@@ -56,8 +58,25 @@ impl Drop for Reset {
     }
 }
 
+/// Runs `work` as if its task had no deadline and were not cancelled. Otherwise
+/// a `ROLLBACK` for a cancelled task would be refused.
+pub(super) fn cleaning_up<R>(work: impl FnOnce() -> R) -> R {
+    /// Also if the work panics.
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            CLEANING_UP.set(self.0);
+        }
+    }
+    let _before = Before(CLEANING_UP.replace(true));
+    work()
+}
+
 /// The deadline of the task that waits for this statement.
 pub(super) fn limit() -> Option<Instant> {
+    if CLEANING_UP.get() {
+        return None;
+    }
     CALLER
         .with_borrow(|caller| caller.as_ref().map(|c| c.limit))
         .unwrap_or_else(deadline::current)
@@ -69,6 +88,9 @@ pub(super) fn is_expired() -> bool {
 
 /// Whether that task is cancelled or out of time.
 pub(super) fn is_stopped() -> bool {
+    if CLEANING_UP.get() {
+        return false;
+    }
     is_expired()
         || CALLER
             .with_borrow(|caller| caller.as_ref().map(|c| c.task.park.is_cancel_active()))

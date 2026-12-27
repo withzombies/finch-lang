@@ -63,8 +63,10 @@ func cancelledTransactionsAndInnerOnesCannotCommitThroughAnAlias() {
             return sql.withTransaction(db, body: change)
         }
         #expect(timed == .err(.expired) && started)
-        #expect(alias.isClosed() && !liveDatabase(alias.handle.dbId))
-        #expect(alias.execBatch("COMMIT").err() == .some(.closed))
+        // The alias can go on, and finds nothing to commit and no table.
+        #expect(!alias.isClosed() && !alias.handle.inTransaction())
+        #expect(alias.execBatch("COMMIT").isErr)
+        #expect(alias.query("SELECT 1 FROM birds", params: []).isErr)
     }
 }
 
