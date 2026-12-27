@@ -9,7 +9,7 @@ use finch_sema::{Ty, WellKnown};
 use super::LowerCtx;
 use super::hashing::hasher_state;
 use crate::builder::MirBuilder;
-use crate::ir::{BlockId, LocalId, MirCallee, MirType, Operand, Place, TerminatorKind};
+use crate::ir::{BlockId, LocalId, MirCallee, MirType, Operand, Place};
 
 pub(super) struct CaseArm<'pkg> {
     pub block: BlockId,
@@ -85,27 +85,16 @@ impl<'pkg> LowerCtx<'pkg> {
             return Vec::new();
         };
         let subst = self.build_owner_subst(ty);
-        let mut arms = Vec::with_capacity(record.cases.len());
-        let mut branches = Vec::with_capacity(record.cases.len());
-        for case in &record.cases {
-            let block = b.new_block();
-            branches.push((i128::from(case.tag), block));
-            let payload = case
-                .payload
-                .iter()
+        let tags = record.cases.iter().map(|case| case.tag);
+        let blocks = b.switch_cases(Operand::move_local(tag), tags, span);
+        let arm = |(block, case): (BlockId, &'pkg HirEnumCase)| CaseArm {
+            block,
+            case,
+            payload: (case.payload.iter())
                 .map(|field| self.resolve_ty(field, &subst, Some(ty)))
-                .collect();
-            arms.push(CaseArm {
-                block,
-                case,
-                payload,
-            });
-        }
-        let invalid = b.new_block();
-        b.switch_int(Operand::move_local(tag), branches, invalid, span);
-        b.switch_to_block(invalid);
-        b.terminate(TerminatorKind::Unreachable, span);
-        arms
+                .collect(),
+        };
+        blocks.into_iter().zip(&record.cases).map(arm).collect()
     }
 
     pub(super) fn emit_synth_hashable(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
@@ -168,9 +157,9 @@ impl<'pkg> LowerCtx<'pkg> {
 
     pub(super) fn emit_synth_debug(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
         let value = Place::local(LocalId::new(1));
-        let acc = b.new_local(MirType::String, true, Some("dbg".into()), span);
-        match ty {
+        let text = match ty {
             Ty::Struct { def, .. } => {
+                let acc = b.new_local(MirType::String, true, Some("dbg".into()), span);
                 let name = self.package.def_name(*def);
                 b.set(acc, Operand::const_str(format!("{name}(")), span);
                 for (index, (field, field_ty)) in
@@ -183,33 +172,17 @@ impl<'pkg> LowerCtx<'pkg> {
                     self.append_str_local(b, acc, text, span);
                 }
                 self.append_str_const(b, acc, ")".into(), span);
+                acc
             }
             Ty::Enum { def, .. } => {
-                let name = self.package.def_name(*def);
-                let tag = b.tag(value.clone(), span);
-                let done = b.new_block();
-                for arm in self.case_arms(b, ty, tag, span) {
-                    b.switch_to_block(arm.block);
-                    let open = if arm.payload.is_empty() { "" } else { "(" };
-                    let prefix = format!("{name}.{}{open}", arm.case.name);
-                    b.set(acc, Operand::const_str(prefix), span);
-                    for (index, field) in arm.payload.iter().enumerate() {
-                        if index > 0 {
-                            self.append_str_const(b, acc, ", ".into(), span);
-                        }
-                        let op = Operand::Copy(value.clone().variant_payload(arm.case.tag, index));
-                        let text = self.emit_debug_with_cancel(b, op, field, None, span);
-                        self.append_str_local(b, acc, text, span);
-                    }
-                    if !arm.payload.is_empty() {
-                        self.append_str_const(b, acc, ")".into(), span);
-                    }
-                    b.goto(done, span);
-                }
-                b.switch_to_block(done);
+                let prefix = format!("{}.", self.package.def_name(*def));
+                self.debug_cases(b, value, ty, &prefix, None, span)
             }
-            _ => self.emit_internal_error("unsupported type for Debug synthesis", span),
-        }
-        b.return_value(Operand::move_local(acc), span);
+            _ => {
+                self.emit_internal_error("unsupported type for Debug synthesis", span);
+                b.new_local(MirType::String, true, Some("dbg".into()), span)
+            }
+        };
+        b.return_value(Operand::move_local(text), span);
     }
 }

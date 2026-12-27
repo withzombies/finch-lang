@@ -7,7 +7,7 @@ use finch_diagnostics::Span;
 use finch_sema::hir::{HirCondition, HirPatLiteral};
 use finch_sema::{HirExpr, HirExprKind, HirPattern, HirPatternKind, Ty};
 
-use crate::ir::{BinaryOp, BlockId, MirConst, MirType, Operand, Place, Rvalue};
+use crate::ir::{BinaryOp, BlockId, MirConst, MirType, Operand, Place};
 
 use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
@@ -69,59 +69,26 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.test_literal_pattern(lit, &pattern.ty, place, on_match, on_fail, span);
             }
             HirPatternKind::Tuple(sub_pats) => {
-                for (i, sub) in sub_pats.iter().enumerate() {
-                    let next_bb = if i + 1 == sub_pats.len() {
-                        on_match
-                    } else {
-                        self.b.new_block()
-                    };
-                    self.test_and_bind_pattern(sub, place.clone().field(i), next_bb, on_fail);
-                    if i + 1 < sub_pats.len() {
-                        self.b.switch_to_block(next_bb);
-                    }
-                }
+                let parts = sub_pats.iter().enumerate();
+                let parts = parts.map(|(i, sub)| (sub, place.clone().field(i)));
+                self.test_parts(parts, on_match, on_fail);
                 if sub_pats.is_empty() {
                     self.b.goto(on_match, span);
                 }
             }
             HirPatternKind::EnumCase { tag, args, .. } => {
-                let discr = self
-                    .b
-                    .new_temp(MirType::i64(), Some("pat_tag".into()), span);
-                self.b
-                    .assign(discr, Rvalue::Discriminant(place.clone()), span);
-                if args.is_empty() {
-                    self.b.switch_int(
-                        Operand::move_local(discr),
-                        vec![(i128::from(*tag), on_match)],
-                        on_fail,
-                        span,
-                    );
+                let payload = if args.is_empty() {
+                    on_match
                 } else {
-                    let bb_payload = self.b.new_block();
-                    self.b.switch_int(
-                        Operand::move_local(discr),
-                        vec![(i128::from(*tag), bb_payload)],
-                        on_fail,
-                        span,
-                    );
-                    self.b.switch_to_block(bb_payload);
-                    for (i, sub) in args.iter().enumerate() {
-                        let next_bb = if i + 1 == args.len() {
-                            on_match
-                        } else {
-                            self.b.new_block()
-                        };
-                        self.test_and_bind_pattern(
-                            sub,
-                            place.clone().variant_payload(*tag, i),
-                            next_bb,
-                            on_fail,
-                        );
-                        if i + 1 < args.len() {
-                            self.b.switch_to_block(next_bb);
-                        }
-                    }
+                    self.b.new_block()
+                };
+                self.b
+                    .switch_on_tag(place.clone(), *tag, payload, on_fail, span);
+                if !args.is_empty() {
+                    self.b.switch_to_block(payload);
+                    let parts = args.iter().enumerate();
+                    let parts = parts.map(|(i, sub)| (sub, place.clone().variant_payload(*tag, i)));
+                    self.test_parts(parts, on_match, on_fail);
                 }
             }
             HirPatternKind::Or(alts) => {
@@ -140,6 +107,25 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         self.b.switch_to_block(next_try);
                     }
                 }
+            }
+        }
+    }
+
+    /// Test the parts in order. Each one that matches leads to the next, and
+    /// the last to `on_match`.
+    fn test_parts<'p>(
+        &mut self,
+        parts: impl Iterator<Item = (&'p HirPattern, Place)>,
+        on_match: BlockId,
+        on_fail: BlockId,
+    ) {
+        let mut parts = parts.peekable();
+        while let Some((part, place)) = parts.next() {
+            let last = parts.peek().is_none();
+            let next = if last { on_match } else { self.b.new_block() };
+            self.test_and_bind_pattern(part, place, next, on_fail);
+            if !last {
+                self.b.switch_to_block(next);
             }
         }
     }
@@ -191,13 +177,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             HirPatLiteral::Nil => {
                 let _ = pat_ty;
-                let discr = self.b.tag(place, span);
-                self.b.switch_int(
-                    Operand::move_local(discr),
-                    vec![(i128::from(OPT_NONE_TAG), on_match)],
-                    on_fail,
-                    span,
-                );
+                self.b
+                    .switch_on_tag(place, OPT_NONE_TAG, on_match, on_fail, span);
             }
         }
     }
@@ -239,19 +220,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     let Some(optional) = self.inspect(value, "cond_opt") else {
                         return;
                     };
-                    let discr = self.b.tag(optional.place.clone(), value.span);
                     let bb_some = self.b.new_block();
                     let bb_none = if self.owns_claim(&optional) {
                         self.b.new_block()
                     } else {
                         on_fail
                     };
-                    self.b.switch_int(
-                        Operand::move_local(discr),
-                        vec![(i128::from(OPT_SOME_TAG), bb_some)],
-                        bb_none,
-                        value.span,
-                    );
+                    let place = optional.place.clone();
+                    self.b
+                        .switch_on_tag(place, OPT_SOME_TAG, bb_some, bb_none, value.span);
                     if bb_none != on_fail {
                         self.b.switch_to_block(bb_none);
                         self.end_inspection(&optional, value.span);

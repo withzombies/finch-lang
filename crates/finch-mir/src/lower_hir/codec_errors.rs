@@ -17,7 +17,7 @@ use super::types::{RES_ERR_TAG, RES_OK_TAG};
 use crate::builder::MirBuilder;
 use crate::ir::{
     AggregateKind, BlockId, EnumId, EnumVariantDef, LocalId, MirConst, MirType, Operand, Place,
-    Rvalue, StatementKind, TerminatorKind,
+    Rvalue, StatementKind,
 };
 
 /// The payload field after the declared one.
@@ -125,21 +125,10 @@ impl LowerCtx<'_> {
         span: Span,
     ) -> Vec<(BlockId, EnumVariantDef)> {
         let cases = self.module.enum_def(id).map(|e| e.variants.clone());
-        let cases: Vec<_> = cases
-            .unwrap_or_default()
-            .into_iter()
-            .map(|case| (b.new_block(), case))
-            .collect();
-        let targets = cases
-            .iter()
-            .map(|(block, case)| (i128::from(case.tag), *block))
-            .collect();
-        let tag = b.tag(error, span);
-        let invalid = b.new_block();
-        b.switch_int(Operand::move_local(tag), targets, invalid, span);
-        b.switch_to_block(invalid);
-        b.terminate(TerminatorKind::Unreachable, span);
-        cases
+        let cases = cases.unwrap_or_default();
+        let tag = Operand::move_local(b.tag(error, span));
+        let blocks = b.switch_cases(tag, cases.iter().map(|case| case.tag), span);
+        blocks.into_iter().zip(cases).collect()
     }
 }
 

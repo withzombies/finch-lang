@@ -5,7 +5,7 @@ use finch_abi::{CODEC_MAX_DEPTH, symbols};
 use finch_diagnostics::Span;
 use finch_sema::{HirExpr, HirExprKind, Ty, WellKnown};
 
-use crate::ir::{BlockId, EnumId, LocalId, MirType, Operand, Place, Rvalue, TerminatorKind};
+use crate::ir::{BlockId, EnumId, LocalId, MirType, Operand, Place, Rvalue};
 
 use super::fn_lower::{CleanupFrame, FnLowerer};
 use super::types::{RES_ERR_TAG, RES_OK_TAG};
@@ -339,15 +339,12 @@ impl FnLowerer<'_, '_> {
         let error = self
             .b
             .save(payload(result, RES_ERR_TAG), MirType::Enum(src_id), span);
-        let discr = self.b.tag(error, span);
+        let discr = Operand::move_local(self.b.tag(error, span));
         let mapped = self.b.new_temp(MirType::Enum(dst_id), None, span);
-        let invalid = self.b.new_block();
+        let tags = cases.iter().map(|(src_tag, ..)| *src_tag);
+        let blocks = self.b.switch_cases(discr, tags, span);
         let done = self.b.new_block();
-        let mut targets = Vec::with_capacity(cases.len());
-        let dispatch = self.b.current_block();
-        for (src_tag, tag, arity) in cases {
-            let branch = self.b.new_block();
-            targets.push((i128::from(src_tag), branch));
+        for (branch, (src_tag, tag, arity)) in blocks.into_iter().zip(cases) {
             self.b.switch_to_block(branch);
             let field = |i| Operand::Copy(Place::local(error).variant_payload(src_tag, i));
             let mut operands: Vec<_> = (0..arity).map(field).collect();
@@ -360,11 +357,6 @@ impl FnLowerer<'_, '_> {
             self.b.set_variant(mapped, dst_id, tag, operands, span);
             self.b.goto(done, span);
         }
-        self.b.switch_to_block(dispatch);
-        self.b
-            .switch_int(Operand::move_local(discr), targets, invalid, span);
-        self.b.switch_to_block(invalid);
-        self.b.terminate(TerminatorKind::Unreachable, span);
         self.b.switch_to_block(done);
         Operand::move_local(mapped)
     }

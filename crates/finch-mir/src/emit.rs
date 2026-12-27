@@ -7,7 +7,9 @@ use finch_abi::symbols;
 use finch_diagnostics::Span;
 
 use crate::builder::MirBuilder;
-use crate::ir::{BinaryOp, BlockId, EnumId, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
+use crate::ir::{
+    BinaryOp, BlockId, EnumId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TerminatorKind,
+};
 
 /// A loop that is open for its body. Jump to `done` to leave it early.
 pub(crate) struct CountLoop {
@@ -156,12 +158,44 @@ impl MirBuilder {
         tag: u32,
         span: Span,
     ) -> (BlockId, BlockId) {
-        let found = self.tag(value, span);
         let matching = self.new_block();
         let other = self.new_block();
+        self.switch_on_tag(value, tag, matching, other, span);
+        (matching, other)
+    }
+
+    /// [`Self::branch_on_tag`] to blocks that exist already.
+    pub(crate) fn switch_on_tag(
+        &mut self,
+        value: impl Into<Place>,
+        tag: u32,
+        matching: BlockId,
+        other: BlockId,
+        span: Span,
+    ) {
+        let found = self.tag(value, span);
         let targets = vec![(i128::from(tag), matching)];
         self.switch_int(Operand::move_local(found), targets, other, span);
-        (matching, other)
+    }
+
+    /// Leave the current block for one new block per tag, in the order of
+    /// `tags`. They are all the tags of the enum, so no other value arrives.
+    pub(crate) fn switch_cases(
+        &mut self,
+        tag: Operand,
+        tags: impl IntoIterator<Item = u32>,
+        span: Span,
+    ) -> Vec<BlockId> {
+        let targets: Vec<_> = tags
+            .into_iter()
+            .map(|tag| (i128::from(tag), self.new_block()))
+            .collect();
+        let blocks = targets.iter().map(|(_, block)| *block).collect();
+        let invalid = self.new_block();
+        self.switch_int(tag, targets, invalid, span);
+        self.switch_to_block(invalid);
+        self.terminate(TerminatorKind::Unreachable, span);
+        blocks
     }
 
     pub(crate) fn set_variant(

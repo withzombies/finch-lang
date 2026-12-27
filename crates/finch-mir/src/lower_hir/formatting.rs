@@ -6,7 +6,7 @@ use finch_abi::{builtins::BuiltinId, formatting::FormatFlags, symbols};
 use finch_diagnostics::Span;
 use finch_sema::{HirExpr, Ty, WellKnown, hir::HirFormatField};
 
-use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
+use super::types::OPT_NONE_TAG;
 use super::{LowerCtx, fn_lower::FnLowerer};
 use crate::builder::MirBuilder;
 use crate::ir::{
@@ -207,7 +207,10 @@ impl LowerCtx<'_> {
             Ty::Array(_) | Ty::Set(_) | Ty::Dict(..) => {
                 self.debug_collection(b, op, ty, cancel, span)
             }
-            Ty::Optional(_) | Ty::Result { .. } => self.debug_variant(b, op, ty, cancel, span),
+            Ty::Optional(_) | Ty::Result { .. } => {
+                let source = b.save(op, self.lower_ty(ty), span);
+                self.debug_cases(b, source.into(), ty, "", cancel, span)
+            }
             Ty::Void => b.save(Operand::const_str("()"), MirType::String, span),
             _ => {
                 let method = (WellKnown::Debug, WellKnown::DebugDescriptionMethod);
@@ -280,51 +283,44 @@ impl LowerCtx<'_> {
         out
     }
 
-    fn debug_variant(
+    /// The active case of an enum: its name after `prefix`, then its payload
+    /// in parentheses. An `Optional` without a value is `nil`.
+    pub(super) fn debug_cases(
         &mut self,
         b: &mut MirBuilder,
-        op: Operand,
+        value: Place,
         ty: &Ty,
+        prefix: &str,
         cancel: Option<BlockId>,
         span: Span,
     ) -> LocalId {
-        let (first, second) = match ty {
-            Ty::Optional(value) => (
-                (OPT_NONE_TAG, "nil", None),
-                (OPT_SOME_TAG, "some", Some(value.as_ref())),
-            ),
-            Ty::Result { ok, err } => (
-                (RES_OK_TAG, "ok", Some(ok.as_ref())),
-                (RES_ERR_TAG, "err", Some(err.as_ref())),
-            ),
-            _ => return self.emit_report_with_cancel(b, op, ty, cancel, span),
-        };
-        let source = b.save(op, self.lower_ty(ty), span);
-        let tag = b.tag(source, span);
-        let result = b.new_local(MirType::String, true, None, span);
-        let left = b.new_block();
-        let right = b.new_block();
+        let text = b.new_local(MirType::String, true, Some("dbg".into()), span);
+        let tag = b.tag(value.clone(), span);
         let done = b.new_block();
-        b.switch_int(
-            Operand::move_local(tag),
-            vec![(i128::from(first.0), left)],
-            right,
-            span,
-        );
-        for (block, (tag, name, inner)) in [(left, first), (right, second)] {
-            b.switch_to_block(block);
-            b.set(result, Operand::const_str(name), span);
-            if let Some(inner) = inner {
-                self.append_str_const(b, result, "(".into(), span);
-                let value = Operand::payload(source, tag);
-                let rendered = self.emit_debug_with_cancel(b, value, inner, cancel, span);
-                self.append_str_local(b, result, rendered, span);
-                self.append_str_const(b, result, ")".into(), span);
+        for arm in self.case_arms(b, ty, tag, span) {
+            b.switch_to_block(arm.block);
+            let name = match ty {
+                Ty::Optional(_) if arm.case.tag == OPT_NONE_TAG => "nil",
+                _ => &arm.case.name,
+            };
+            let open = if arm.payload.is_empty() { "" } else { "(" };
+            let start = Operand::const_str(format!("{prefix}{name}{open}"));
+            b.set(text, start, span);
+            for (index, field) in arm.payload.iter().enumerate() {
+                if index > 0 {
+                    self.append_str_const(b, text, ", ".into(), span);
+                }
+                let op = Operand::Copy(value.clone().variant_payload(arm.case.tag, index));
+                let shown = self.emit_debug_with_cancel(b, op, field, cancel, span);
+                self.append_str_local(b, text, shown, span);
+            }
+            if !arm.payload.is_empty() {
+                self.append_str_const(b, text, ")".into(), span);
             }
             b.goto(done, span);
         }
         b.switch_to_block(done);
-        result
+        text
     }
 
     fn debug_collection(
