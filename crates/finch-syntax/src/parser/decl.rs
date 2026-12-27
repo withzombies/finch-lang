@@ -11,6 +11,7 @@ use crate::ast::{
 use crate::lexer::token::{Keyword, TokenKind};
 
 use super::Parser;
+use super::test_options::Row;
 
 /// Words that mark a function in Swift and need no marker here.
 fn effect_hint(word: &str) -> Option<&'static str> {
@@ -140,17 +141,13 @@ impl<'src> Parser<'src> {
                     .into_iter()
                     .enumerate()
                     .map(|(index, row)| {
-                        let span = row.span;
-                        let source = self.source_slice(span).replace(['\n', '\r', '\t'], " ");
-                        let mut label: String = source.chars().take(100).collect();
-                        if label.len() < source.len() {
-                            label.push('…');
-                        }
-                        let arguments = match row.kind {
+                        let Row { label, value } = row;
+                        let span = value.span;
+                        let arguments = match value.kind {
                             ExprKind::Tuple(elements) if func.params.len() != 1 => {
                                 elements.into_iter().map(|e| e.value).collect()
                             }
-                            _ => vec![row],
+                            _ => vec![value],
                         };
                         TestCase {
                             name: format!("{}[{index}] {label}", func.name.name),

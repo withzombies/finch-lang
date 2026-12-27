@@ -1,23 +1,33 @@
-//! The options in `@Test(arguments: [...], limit: .minutes(5), sharing: "x")`.
+//! The options in `@Test(arguments: [...], limit: .minutes(5), sharing: "x")` and
+//! in `@Test(tries: 200)`.
 //! The runner needs them before the test starts, so they are literals.
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
-use crate::ast::{Expr, ExprKind, Ident, TestOptions};
-use crate::lexer::token::TokenKind;
+use crate::ast::{BinaryOp, Expr, ExprKind, Ident, NodeId, TestOptions, UnaryOp};
+use crate::lexer::token::{IntBase, TokenKind};
 
 use super::Parser;
 
 /// What stands in the parentheses.
 #[derive(Default)]
 pub(super) struct WrittenOptions {
-    /// One expression for each case.
-    pub rows: Vec<Expr>,
+    pub rows: Vec<Row>,
     pub options: TestOptions,
+}
+
+/// The arguments of one case.
+pub(super) struct Row {
+    /// What the name of the case shows.
+    pub label: String,
+    pub value: Expr,
 }
 
 /// A longer one has no use, and one of zero stops every test.
 const LONGEST_LIMIT_MS: u128 = 24 * 60 * 60 * 1000;
+/// Each case is compiled and gets a process.
+const MOST_ROWS_OF_A_RANGE: i128 = 1000;
+const MOST_TRIES: u128 = 1_000_000_000;
 
 impl Parser<'_> {
     /// Read the options up to and including the closing parenthesis.
@@ -37,7 +47,7 @@ impl Parser<'_> {
                         .with_secondary_label(first.span, "first given here"),
                 );
             } else {
-                written.read(&label, value, bag);
+                self.read_test_option(&mut written, &label, value, bag);
                 seen.push(label);
             }
             if self.eat(&TokenKind::Comma).is_none() || self.cur_kind() == &TokenKind::RParen {
@@ -62,34 +72,63 @@ impl Parser<'_> {
         self.grouping_depth = self.grouping_depth.saturating_sub(1);
         (written, end)
     }
-}
 
-impl WrittenOptions {
-    fn read(&mut self, label: &Ident, value: Expr, bag: &mut DiagnosticBag) {
+    fn read_test_option(
+        &self,
+        written: &mut WrittenOptions,
+        label: &Ident,
+        value: Expr,
+        bag: &mut DiagnosticBag,
+    ) {
         let span = value.span;
         let refused = match (label.name.as_str(), value.kind) {
             ("arguments", ExprKind::ArrayLit(rows)) if !rows.is_empty() => {
-                self.rows = rows;
+                written.rows = rows
+                    .into_iter()
+                    .map(|value| Row {
+                        label: self.row_label(value.span),
+                        value,
+                    })
+                    .collect();
                 return;
             }
-            ("arguments", _) => option_error("test arguments require a nonempty array literal")
-                .with_primary_label(span, "provide one element per test case"),
+            ("arguments", kind) => match rows_of_range(&kind, span) {
+                Some(rows) => {
+                    written.rows = rows;
+                    return;
+                }
+                None => option_error(
+                    "test arguments are a nonempty array literal or a range such as `1...24`",
+                )
+                .with_primary_label(
+                    span,
+                    format!(
+                        "provide one element per test case, or both ends of 1 to {MOST_ROWS_OF_A_RANGE} numbers"
+                    ),
+                ),
+            },
             ("alone", ExprKind::BoolLit(alone)) => {
-                self.options.alone = alone;
+                written.options.alone = alone;
                 return;
             }
             ("alone", _) => option_error("`alone` is `true` or `false`")
                 .with_primary_label(span, "the runner reads this before the test starts"),
             ("sharing", ExprKind::StringLit(name)) if !name.trim().is_empty() => {
-                self.options.sharing = Some(name);
+                written.options.sharing = Some(name);
                 return;
             }
             ("sharing", _) => option_error("`sharing` is a text that is not empty")
                 .with_primary_label(span, "the runner reads this before the test starts")
                 .with_help("name what the cases share, as in `sharing: \"postgres\"`"),
+            ("tries", ExprKind::IntLit { value, .. }) if (1..=MOST_TRIES).contains(&value) => {
+                written.options.tries = u64::try_from(value).ok();
+                return;
+            }
+            ("tries", _) => option_error("`tries` is a number of at least 1")
+                .with_primary_label(span, "the runner reads this before the test starts"),
             ("limit", value) => match limit(&value) {
                 Some(limit) => {
-                    self.options.limit_ms = limit;
+                    written.options.limit_ms = limit;
                     return;
                 }
                 None => option_error("a limit is between 1 millisecond and 24 hours")
@@ -98,10 +137,75 @@ impl WrittenOptions {
             },
             _ => option_error("unknown test option").with_primary_label(
                 label.span,
-                "expected `arguments:`, `limit:`, `sharing:` or `alone:`",
+                "expected `arguments:`, `limit:`, `sharing:`, `alone:` or `tries:`",
             ),
         };
         bag.emit(refused);
+    }
+
+    /// The source of a row on one line.
+    fn row_label(&self, span: Span) -> String {
+        let source = self.source_slice(span).replace(['\n', '\r', '\t'], " ");
+        let mut label: String = source.chars().take(100).collect();
+        if label.len() < source.len() {
+            label.push('…');
+        }
+        label
+    }
+}
+
+/// One case for each number of `1...24` or `0..<8`.
+fn rows_of_range(range: &ExprKind, span: Span) -> Option<Vec<Row>> {
+    let ExprKind::Binary { op, lhs, rhs } = range else {
+        return None;
+    };
+    let [first, mut end] = [int_literal(lhs)?, int_literal(rhs)?];
+    match op {
+        BinaryOp::RangeClosed => end += 1,
+        BinaryOp::RangeHalfOpen => {}
+        _ => return None,
+    }
+    if !(1..=MOST_ROWS_OF_A_RANGE).contains(&(end - first)) {
+        return None;
+    }
+    let row = |number: i128| Row {
+        label: number.to_string(),
+        value: int_expr(number, span),
+    };
+    Some((first..end).map(row).collect())
+}
+
+fn int_literal(expr: &Expr) -> Option<i128> {
+    match &expr.kind {
+        ExprKind::IntLit { value, .. } => i64::try_from(*value).ok().map(i128::from),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => int_literal(operand).map(|number| -number),
+        _ => None,
+    }
+}
+
+/// The number as somebody would write it at `span`.
+fn int_expr(number: i128, span: Span) -> Expr {
+    let value = number.unsigned_abs();
+    let expr = |kind| Expr {
+        id: NodeId::DUMMY,
+        span,
+        kind,
+    };
+    let literal = expr(ExprKind::IntLit {
+        raw: value.to_string(),
+        value,
+        base: IntBase::Decimal,
+    });
+    if number < 0 {
+        expr(ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand: Box::new(literal),
+        })
+    } else {
+        literal
     }
 }
 

@@ -399,7 +399,7 @@ fn options_that_the_runner_cannot_read_are_refused_at_their_place() {
         (
             "(slow: true)",
             7,
-            "expected `arguments:`, `limit:`, `sharing:` or `alone:`",
+            "expected `arguments:`, `limit:`, `sharing:`, `alone:` or `tries:`",
         ),
         (
             "(sharing: \"\")",
@@ -413,7 +413,15 @@ fn options_that_the_runner_cannot_read_are_refused_at_their_place() {
             7,
             "keep `alone: true` if the case measures real time, and otherwise keep `sharing:`",
         ),
-        ("(arguments: [])", 18, "require a nonempty array literal"),
+        ("(arguments: [])", 18, "a nonempty array literal or a range"),
+        ("(arguments: 1...1001)", 18, "of 1 to 1000 numbers"),
+        ("(arguments: 3..<3)", 18, "of 1 to 1000 numbers"),
+        (
+            "(arguments: 1...last)",
+            18,
+            "a nonempty array literal or a range",
+        ),
+        ("(tries: 0)", 14, "`tries` is a number of at least 1"),
     ] {
         let project = Project::new(&format!("@Test{options} func a() {{}}\n"));
         let (out, err, code) = project.run(&[]);
