@@ -265,7 +265,7 @@ pub fn emit_walk_arc_value<F>(
         | MirType::OpaqueHandle(_) => {
             if ty.needs_arc(mir_module) {
                 let handle = load_ptr(fb, base_addr, 0);
-                let cyclic = ty.reaches_cycle(mir_module) || ty.can_cycle(mir_module);
+                let cyclic = ty.reaches_cycle(mir_module);
                 on_handle(fb, handle, cyclic);
             }
         }

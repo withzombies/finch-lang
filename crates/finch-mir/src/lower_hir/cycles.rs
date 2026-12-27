@@ -112,3 +112,25 @@ pub(super) fn specialize(module: &mut MirModule) {
         *reaches_cycle = reaches;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use finch_diagnostics::Span;
+
+    use super::*;
+
+    /// `MirType::reaches_cycle` follows an opaque handle to its definition.
+    /// The layout of a struct that stores the handle does not. No handle
+    /// is in a cycle today: the prelude and the Rust bindings say so.
+    #[test]
+    fn a_struct_does_not_take_cycle_flags_from_an_opaque_handle() {
+        let mut module = MirModule::new("handles");
+        let handle =
+            MirType::OpaqueHandle(module.add_opaque("Ring", true, false, true, true, false));
+        let fields = vec![FieldDef::immutable("ring", handle.clone())];
+        let holder = module.add_struct("Holder", fields, false, false, true, Span::DUMMY);
+        specialize(&mut module);
+        assert!(handle.reaches_cycle(&module));
+        assert!(!MirType::Struct(holder).reaches_cycle(&module));
+    }
+}

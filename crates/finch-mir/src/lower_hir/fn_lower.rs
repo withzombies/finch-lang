@@ -836,13 +836,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
     /// End the temporary ownership taken to inspect a value. A weak read
     /// in particular must not pin the referent through the next statement.
+    /// Cycle flags are not final yet, so ARC elaboration picks the release.
     pub(super) fn release_snapshot(&mut self, local: LocalId, ty: &MirType, span: Span) {
         if ty.needs_arc(&self.ctx.module) {
-            self.b.rc_dec(
-                Place::local(local),
-                ty.reaches_cycle(&self.ctx.module),
-                span,
-            );
+            self.b.rc_dec(Place::local(local), false, span);
             self.b.storage_dead(local, span);
         }
     }

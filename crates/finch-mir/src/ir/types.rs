@@ -2,7 +2,7 @@
 //!
 //! Every nominal type (`Struct`, `Enum`, `Class`, `OpaqueHandle`) is referenced
 //! by an index ID stored in [`MirModule`](crate::ir::MirModule). Ownership and
-//! concurrency queries (`needs_arc`, `is_send`, `reaches_cycle`, `can_cycle`)
+//! concurrency queries (`needs_arc`, `is_send`, `reaches_cycle`)
 //! resolve nominal definitions through the module and handle recursive type
 //! graphs safely.
 
@@ -450,20 +450,9 @@ impl MirType {
         }
     }
 
-    /// Returns `true` if values of this type can directly participate in a
-    /// strong reference cycle (i.e. a cyclic `class`).
-    pub fn can_cycle(&self, module: &MirModule) -> bool {
-        match self {
-            Self::Class(id) => module.class_def(*id).is_some_and(|def| def.can_cycle),
-            Self::Struct(id) => module.struct_def(*id).is_some_and(|def| def.can_cycle),
-            Self::Enum(id) => module.enum_def(*id).is_some_and(|def| def.can_cycle),
-            Self::OpaqueHandle(id) => module.opaque_def(*id).is_some_and(|def| def.can_cycle),
-            _ => false,
-        }
-    }
-
     /// Returns `true` if values of this type can transitively reach a cyclic
     /// heap object (requiring cyclic `RcDec` / `FlushSuspects` before handoff).
+    /// A member of a cycle reaches one, whichever flag its layout carries.
     pub fn reaches_cycle(&self, module: &MirModule) -> bool {
         match self {
             Self::Void
@@ -477,8 +466,12 @@ impl MirType {
             Self::Array(elem) | Self::Set(elem) => elem.reaches_cycle(module),
             Self::Dict(k, v) => k.reaches_cycle(module) || v.reaches_cycle(module),
             Self::Tuple(elems) => elems.iter().any(|e| e.reaches_cycle(module)),
-            Self::Struct(id) => module.struct_def(*id).is_some_and(|def| def.reaches_cycle),
-            Self::Enum(id) => module.enum_def(*id).is_some_and(|def| def.reaches_cycle),
+            Self::Struct(id) => module
+                .struct_def(*id)
+                .is_some_and(|def| def.reaches_cycle || def.can_cycle),
+            Self::Enum(id) => module
+                .enum_def(*id)
+                .is_some_and(|def| def.reaches_cycle || def.can_cycle),
             Self::Class(id) => module
                 .class_def(*id)
                 .is_some_and(|def| def.reaches_cycle || def.can_cycle),

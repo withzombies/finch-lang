@@ -183,7 +183,7 @@ fn lower_publication_site(
                 if retired_aliases.insert(alias)
                     && let Some(decl) = func.local_decl(alias)
                 {
-                    let cyclic = decl.ty.reaches_cycle(module) || decl.ty.can_cycle(module);
+                    let cyclic = decl.ty.reaches_cycle(module);
                     retirements.push((alias, cyclic));
                 }
             }

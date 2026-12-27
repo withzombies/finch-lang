@@ -3399,3 +3399,41 @@ func main() {
         "debug_collection must fast-path empty collections to \"[]\":\n{show}"
     );
 }
+
+/// `Cell<Link>` is in a cycle only once its argument is known. Lowering
+/// releases the receiver before that, so the release is chosen later.
+#[test]
+fn a_snapshot_release_takes_its_cycle_flag_from_the_finished_layout() {
+    let (module, dump) = lower_ok(
+        r#"
+class Cell<T> {
+    var value: T? = nil
+    let number: Int = 1
+}
+class Link { let cell: Cell<Link> }
+class Plain { let number: Int = 2 }
+func make() -> Cell<Link> { Cell<Link>() }
+func read() -> Int { make().number }
+func plain() -> Int { Plain().number }
+func main() { _ = read() + plain() }
+"#,
+    );
+    let cell = module.classes.iter().find(|c| c.name == "Cell<Link>");
+    assert!(cell.is_some_and(|c| c.can_cycle), "{dump}");
+    let releases = |name: &str| {
+        let (_, body) = dump.split_once(&format!("fn {name}$")).expect("function");
+        let (body, _) = body.split_once("\n  fn ").unwrap_or((body, ""));
+        let lines = body.lines().filter(|line| line.contains("RcDec("));
+        lines.map(|line| line.trim().to_owned()).collect::<Vec<_>>()
+    };
+    let (cyclic, acyclic) = (releases("read"), releases("plain"));
+    assert!(!cyclic.is_empty() && !acyclic.is_empty(), "{dump}");
+    assert!(
+        cyclic.iter().all(|r| r.ends_with("cyclic=true);")),
+        "{dump}"
+    );
+    assert!(
+        acyclic.iter().all(|r| r.ends_with("cyclic=false);")),
+        "{dump}"
+    );
+}

@@ -109,7 +109,6 @@ fn mir_type_ownership_queries_cover_all_variants() {
     ] {
         assert!(!ty.needs_arc(&m), "{ty:?} should not need ARC");
         assert!(ty.is_send(&m), "{ty:?} should be Send");
-        assert!(!ty.can_cycle(&m));
         assert!(!ty.reaches_cycle(&m));
     }
 
@@ -181,13 +180,13 @@ fn mir_type_ownership_queries_cover_all_variants() {
 
     assert!(MirType::Class(token_id).needs_arc(&m));
     assert!(!MirType::Class(token_id).is_send(&m));
-    assert!(!MirType::Class(token_id).can_cycle(&m));
+    assert!(!m.class_def(token_id).unwrap().can_cycle);
     assert!(!MirType::Class(token_id).reaches_cycle(&m));
     assert!(m.class_def(token_id).unwrap().type_flags().has_drop());
     assert!(m.class_def(token_id).unwrap().type_flags().is_class());
 
     assert!(MirType::Class(node_id).needs_arc(&m));
-    assert!(MirType::Class(node_id).can_cycle(&m));
+    assert!(m.class_def(node_id).unwrap().can_cycle);
     assert!(MirType::Class(node_id).reaches_cycle(&m));
     assert!(MirType::Class(node_id).has_shareable_leaves(&m));
     assert!(m.class_def(node_id).unwrap().type_flags().can_cycle());

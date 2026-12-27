@@ -559,7 +559,7 @@ impl Checker<'_, '_, '_> {
             for &alias in &arg.aliases {
                 // The alias can be a cyclic owner of an acyclic buffer.
                 if let Some(decl) = func.local_decl(alias) {
-                    needs_flush |= decl.ty.reaches_cycle(module) || decl.ty.can_cycle(module);
+                    needs_flush |= decl.ty.reaches_cycle(module);
                 }
                 let slot = self.state.slots.get(alias.index());
                 if slot.is_some_and(|slot| slot.is_live()) {

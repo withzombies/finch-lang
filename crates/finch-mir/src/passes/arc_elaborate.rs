@@ -394,7 +394,8 @@ impl Elaborator<'_> {
                 self.clear(cleared, span);
             }
             StatementKind::RcDec { place, cyclic } => {
-                // Snapshot releases may precede final cycle specialization.
+                // Lowering runs before cycle flags are final and leaves the
+                // choice of release for a snapshot to this pass.
                 let ty = self.module.place_ty_ref(self.func, &place);
                 let cyclic = cyclic || ty.is_some_and(|ty| ty.reaches_cycle(self.module));
                 let local = place.whole();
