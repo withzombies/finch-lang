@@ -1,0 +1,182 @@
+// Listening through a pool. PostgreSQL and Redis have to pass the same checks.
+
+import collections
+import pubsub
+
+/// One server and the pool that listens to it. The closures use other connections.
+struct Heard<P: pubsub.MessageSource> {
+    let pool: P
+    let publish: ((String, String) -> Result<Void, String>) & Send
+    /// Ends every connection that listens, and returns how many that were.
+    let cut: (() -> Result<Int, String>) & Send
+    /// How many connections listen.
+    let connections: (() -> Result<Int, String>) & Send
+}
+
+func checkListening<P: pubsub.MessageSource>(_ report: Report, _ label: String, _ open: (() -> Result<Heard<P>, String>) & Send) {
+    for count in [1, 8, 500] { report.check(f"{label} {count} loops hear every message") { hearAll(open()?, count) } }
+    report.check(f"{label} a lost connection is said") { hearCuts(open()?) }
+    report.check(f"{label} a slow loop") { hearSlowly(open()?) }
+    report.check(f"{label} loops that are cancelled") { hearWhileOthersLeave(open()?) }
+    report.check(f"{label} leaving ends the connection") { hearNothingLater(open()?) }
+}
+
+/// Follows numbered messages up to `last`, and returns every reason to load the state again. A
+/// number that is missing without such a reason is an error.
+func follow(
+    _ events: pubsub.Messages<pubsub.PubSubError>, to last: Int, _ atRefresh: (pubsub.Refresh) -> Void
+) -> Result<[pubsub.Refresh], pubsub.PubSubError> {
+    var refreshes: [pubsub.Refresh] = []
+    var before: Int? = nil
+    for event in events {
+        match event? {
+            case let .refresh(why) => {
+                refreshes = refreshes.appending(why)
+                before = nil
+                atRefresh(why)
+            }
+            case let .message(text) => {
+                let n = Int.parse(text).unwrapOr(-1)
+                if let before = before, n != before + 1 { return .err(.unsupported(f"{n} came after {before}")) }
+                before = .some(n)
+                if n >= last { break }
+            }
+        }
+    }
+    return .ok(refreshes)
+}
+
+func reaches(_ count: Atomic<Int>, _ want: Int, _ what: String) -> Result<Void, String> { rdUntil(what) { .ok(count.read() >= want) } }
+
+func hearAll<P: pubsub.MessageSource>(_ at: Heard<P>, _ count: Int) -> Result<Void, String> {
+    let ready: Atomic<Int> = Atomic(0)
+    let failed: Mutex<[String]> = Mutex([])
+    withScope { scope -> Result<Void, String> in
+        for n in 0..<count {
+            scope.spawn {
+                let heard = at.pool.withMessages(from: f"finch \"{n % 5}\"") { events in follow(events, to: 99) { _ in _ = ready.add(1) } }
+                if heard != .ok([.started]) { failed.withLock { all in (all.appending(f"loop {n}: {heard!r}"), ()) } }
+            }
+        }
+        reaches(ready, count, "everybody listens")?
+        same(at.connections()?, 1, "connections")?
+        for n in 0..<100 { for channel in 0..<5 { at.publish(f"finch \"{channel}\"", f"{n}")? } }
+        return .ok(())
+    }?
+    return same(failed.read(), [], "loops with another end")
+}
+
+func hearCuts<P: pubsub.MessageSource>(_ at: Heard<P>) -> Result<Void, String> {
+    var problem: Result<Void, String> = .ok(())
+    var cuts = 0
+    let heard = at.pool.withMessages(from: "finch cuts") { events in
+        follow(events, to: 5) { why in
+            // The number is sent after the refresh, so nothing may be missing from here on.
+            let sent = at.publish("finch cuts", f"{cuts}")
+            if sent.isErr { problem = sent }
+            cuts += 1
+            if cuts <= 5 {
+                let ended = at.cut()
+                if ended != .ok(1) { problem = .err(f"ended {ended!r}") }
+            }
+        }
+    }
+    problem?
+    let want: [pubsub.Refresh] = [.started, .reconnected, .reconnected, .reconnected, .reconnected, .reconnected]
+    return same(heard, .ok(want), "reasons")
+}
+
+func hearSlowly<P: pubsub.MessageSource>(_ at: Heard<P>) -> Result<Void, String> {
+    let last = 3000
+    let ready: Atomic<Int> = Atomic(0)
+    let quickIsDone: Atomic<Int> = Atomic(0)
+    let quick: Mutex<Result<[pubsub.Refresh], pubsub.PubSubError>> = Mutex(.ok([]))
+    let slow: Mutex<Result<[pubsub.Refresh], pubsub.PubSubError>> = Mutex(.ok([]))
+    withScope { scope -> Result<Void, String> in
+        scope.spawn {
+            let heard = at.pool.withMessages(from: "finch slow") { events in
+                follow(events, to: last) { why in
+                    if why == .started {
+                        _ = ready.add(1)
+                        _ = reaches(quickIsDone, 1, "the quick loop is done")
+                    }
+                }
+            }
+            slow.withLock { _ in (heard, ()) }
+        }
+        scope.spawn {
+            let heard = at.pool.withMessages(from: "finch slow") { events in follow(events, to: last) { _ in _ = ready.add(1) } }
+            quick.withLock { _ in (heard, ()) }
+            _ = quickIsDone.add(1)
+        }
+        reaches(ready, 2, "both listen")?
+        for n in 0...last { at.publish("finch slow", f"{n}")? }
+        return .ok(())
+    }?
+    same(slow.read(), .ok([.started, .tooSlow]), "the slow loop")?
+    // The publisher waits for each answer, so a loop that only counts keeps up.
+    return same(quick.read(), .ok([.started]), "the quick loop")
+}
+
+func hearWhileOthersLeave<P: pubsub.MessageSource>(_ at: Heard<P>) -> Result<Void, String> {
+    let last = 1500
+    let ready: Atomic<Int> = Atomic(0)
+    let isDone = tasks.Cancellation()
+    let cancelled: Atomic<Int> = Atomic(0)
+    let heard = withScope { scope -> Result<[pubsub.Refresh], String> in
+        for part in 0..<8 {
+            scope.spawn {
+                var round = part
+                while !isDone.isCancelled() {
+                    round += 1
+                    let _: Result<Int, TimeoutError<pubsub.PubSubError>> = tasks.withTimeout(time.Duration.milliseconds(round * 7 % 12)) {
+                        at.pool.withMessages(from: f"finch {round % 3}") { events in
+                            for event in events { _ = event? }
+                            return .ok(1)
+                        }
+                    }
+                    _ = cancelled.add(1)
+                }
+            }
+        }
+        scope.spawn {
+            _ = reaches(ready, 1, "somebody listens")
+            for n in 0..<last { _ = at.publish("finch 0", f"{n}") }
+            // The last ones can fall into a gap.
+            while !isDone.isCancelled() { _ = at.publish("finch 0", f"{last}") }
+        }
+        let heard = at.pool.withMessages(from: "finch 0") { events in follow(events, to: last) { _ in _ = ready.add(1) } }
+        isDone.cancel()
+        return done(heard, "the loop that stays")
+    }?
+    print(f"   {cancelled.read()} loops ended, and the one that stays loaded {heard.count} times")
+    return rdUntil("nobody listens any more") { .ok(at.connections()? == 0) }
+}
+
+func hearNothingLater<P: pubsub.MessageSource>(_ at: Heard<P>) -> Result<Void, String> {
+    for moment in 0..<40 {
+        let _: Result<Int, TimeoutError<pubsub.PubSubError>> = tasks.withTimeout(time.Duration.milliseconds(moment % 12)) {
+            at.pool.withMessages(from: "finch short") { events in
+                for event in events { _ = event? }
+                return .ok(1)
+            }
+        }
+    }
+    rdUntil("nobody listens any more") { .ok(at.connections()? == 0) }?
+    let first = at.pool.withMessages(from: "finch short") { events in for event in events { return event }; return .err(.closed) }
+    same(first, .ok(.refresh(.started)), "the first event")?
+    return rdUntil("the connection ends with the block") { .ok(at.connections()? == 0) }
+}
+
+/// Listens while the server restarts, and then to one that does not come back in time.
+func hearRestart<P: pubsub.MessageSource>(_ s: Settings, _ pool: P, _ publish: (String) -> Result<Void, String>) -> Result<Void, String> {
+    var problem: Result<Void, String> = .ok(())
+    let heard = pool.withMessages(from: "finch restart") { events in
+        follow(events, to: 0) { why in
+            let next = if why == .started { s.restart() } else { publish("0") }
+            if next.isErr { problem = next }
+        }
+    }
+    problem?
+    return same(heard, .ok([.started, .reconnected]), "reasons")
+}

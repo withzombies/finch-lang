@@ -92,6 +92,7 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("stored writes: a broken answer to a pool") { pgBrokenPool(s) }
     checkPostgresValues(report, s)
     checkPostgresSession(report, s)
+    checkPostgresListening(report, s)
     if s.prepared.isEmpty {
         report.skip("logins and TLS", because: "needs the accounts of a prepared server")
         report.skip("server restart", because: "needs a container")
@@ -113,6 +114,11 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("URLs") { pgUrls(s) }
     report.check("server without TLS") { pgWithoutTls(s) }
     report.check("server restart") { restarted(s, kit) }
+    report.check("listening, the server restarts") {
+        hearRestart(s, postgres.PostgresPool.create(pgConfig(s), maxConnections: 1)) { text in
+            done((done(kit.connect(), "connect")?).execute(f"NOTIFY \"finch restart\", '{text}'"), "NOTIFY").map { _ in () }
+        }
+    }
 }
 
 func pgAdmin(_ s: Settings) -> Result<postgres.PostgresConn, String> {
@@ -392,7 +398,8 @@ func pgLastResult(_ s: Settings) -> Result<Void, String> {
 func pgNotifications(_ s: Settings) -> Result<Void, String> {
     let db = pgAdmin(s)?
     let other = pgAdmin(s)?
-    _ = run(db, "LISTEN finch_news")?
+    // The driver refuses a `LISTEN` that it sees. The server does not name one inside a block.
+    _ = run(db, "DO $$ BEGIN EXECUTE 'LISTEN finch_news'; END $$")?
     for n in 0..<5 {
         _ = run(other, f"NOTIFY finch_news, '{n}'")?
         tasks.sleep(time.Duration.milliseconds(20))

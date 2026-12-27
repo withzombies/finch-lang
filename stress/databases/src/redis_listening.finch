@@ -1,0 +1,72 @@
+// Listening through a `RedisPool`, and what only Redis does with messages.
+
+import pubsub
+import redis
+
+func checkRedisListening(_ report: Report, _ s: Settings) {
+    for version in [2, 3] { checkListening(report, f"RESP{version} listening,") { rdHeard(s, version) } }
+    report.check("listening to bytes and large messages") { rdOddMessages(s) }
+    if s.prepared.isEmpty { return }
+    report.check("listening without the right") {
+        let pool = redis.RedisPool.create(rdConfig(s, 3).withAuth(user: "reader", password: s.password), maxConnections: 1)
+        let refused = pool.withMessages(from: "finch") { _ in .ok(1) }
+        return that(match refused { case .err(.refused(_)) => true case _ => false }, f"{refused!r}")
+    }
+    report.check("listening until the right is taken away") { rdLosesTheRight(s) }
+}
+
+func rdHeard(_ s: Settings, _ version: Int) -> Result<Heard<redis.RedisPool>, String> {
+    let other = rdPool(s, version, 4)
+    let listeners = { () -> Result<Int, String> in
+        let list = (done(other.command(["CLIENT", "LIST", "TYPE", "pubsub"]), "CLIENT LIST")?).asText() ?? ""
+        return .ok(list.split(separator: "\n").filter { line in line.contains("id=") }.count)
+    }
+    rdUntil("nobody listens") { .ok(listeners()? == 0) }?
+    return .ok(Heard(
+        pool: rdPool(s, version, 1),
+        publish: { channel, text in done(other.publish(channel, text), "PUBLISH") },
+        cut: { .ok((done(other.command(["CLIENT", "KILL", "TYPE", "pubsub"]), "CLIENT KILL")?).asInt() ?? -1) },
+        connections: listeners))
+}
+
+func rdOddMessages(_ s: Settings) -> Result<Void, String> {
+    let pool = rdPool(s, 3, 1)
+    let large = "é\r\n".repeating(500_000)
+    let heard = pool.withMessages(from: "finch*") { events in
+        var heard: [pubsub.Event] = []
+        for event in events {
+            heard = heard.appending(event?)
+            match heard.count {
+                case 1 => {
+                    // Only this exact name counts.
+                    _ = pool.publish("finch-other", "no")
+                    _ = pool.command(arguments: [.text("PUBLISH"), .text("finch*"), .bytes([255, 0])])
+                }
+                case 2 => { _ = pool.publish("finch*", large) }
+                case 3 => { _ = pool.publish("finch*", "") }
+                case _ => { break }
+            }
+        }
+        return .ok(heard)
+    }
+    return that(heard == .ok([.refresh(.started), .refresh(.notText), .message(large), .message("")]), "other events")
+}
+
+func rdLosesTheRight(_ s: Settings) -> Result<Void, String> {
+    let admin = done(rdConnect(s, 3), "connect")?
+    let rule = { (words: [String]) -> Result<Void, String> in
+        done(admin.command(["ACL", "SETUSER", "finch-ear"].appending(contentsOf: words)), "ACL").map { _ in () }
+    }
+    rule(["on", ">" + s.password, "&finch", "+@all"])?
+    let pool = redis.RedisPool.create(rdConfig(s, 3).withAuth(user: "finch-ear", password: s.password), maxConnections: 1)
+    let heard = pool.withMessages(from: "finch") { events in
+        var heard: [String] = []
+        for event in events {
+            heard = heard.appending(match event { case let .ok(event) => f"{event!r}" case .err(.refused(_)) => "refused" case let .err(error) => f"{error}" })
+            if heard.count == 1 && rule(["resetchannels"]).isErr { break }
+        }
+        return .ok(heard)
+    }
+    _ = done(admin.command(["ACL", "DELUSER", "finch-ear"]), "ACL")?
+    return same(heard, .ok([pubsub.Event.refresh(.started).debugDescription(), "refused"]), "events")
+}

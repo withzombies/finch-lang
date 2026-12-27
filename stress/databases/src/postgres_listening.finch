@@ -1,0 +1,133 @@
+// What only PostgreSQL does with messages: transactions, `LISTEN` as a statement and poolers.
+
+import connections
+import postgres
+import pubsub
+
+func checkPostgresListening(_ report: Report, _ s: Settings) {
+    report.check("LISTEN on an ordinary connection") { pgListenStatement(s) }
+    report.check("messages and transactions") { pgMessagesInTransactions(s) }
+    report.check("the longest name and message") { pgLongMessages(s) }
+    if s.prepared.isEmpty {
+        report.skip("listening", because: "needs the accounts of a prepared server")
+        return
+    }
+    checkListening(report, "listening,") { pgHeard(s) }
+    report.check("listening over TLS") {
+        let policy = connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(trusting(s)?))
+        let config = pgConfig(s, user: .some("tls_user")).withTls(policy)
+        let pool = postgres.PostgresPool.create(config, maxConnections: 1)
+        let first = pool.withMessages(from: "finch") { events in for event in events { return event }; return .err(.closed) }
+        return same(first, .ok(.refresh(.started)), "the first event")
+    }
+    report.check("listening without the right password") {
+        let pool = postgres.PostgresPool.create(pgConfig(s, user: .some("plain_user"), password: .some("wrong")), maxConnections: 1)
+        let refused = pool.withMessages(from: "finch") { _ in .ok(1) }
+        return that(match refused { case .err(.refused(_)) => true case _ => false }, f"{refused!r}")
+    }
+}
+
+/// Only the connection that listens belongs to this account.
+func pgHeard(_ s: Settings) -> Result<Heard<postgres.PostgresPool>, String> {
+    let other = postgres.PostgresPool.create(pgConfig(s), maxConnections: 4)
+    let count = { (text: String) -> Result<Int, String> in
+        let rows = done(other.query(text, params: []), "count")?
+        return done(rows.rows[0].intAt(0), "count")
+    }
+    let own = "FROM pg_stat_activity WHERE usename = 'plain_user'"
+    rdUntil("the account is free") { .ok(count(f"SELECT count(*) {own}")? == 0) }?
+    return .ok(Heard(
+        pool: postgres.PostgresPool.create(pgConfig(s, user: .some("plain_user")), maxConnections: 1),
+        publish: { channel, text in done(postgres.notify(other, channel: channel, text), "notify") },
+        cut: { count(f"SELECT count(pg_terminate_backend(pid)) {own}") },
+        connections: { count(f"SELECT count(*) {own}") }))
+}
+
+func pgListenStatement(_ s: Settings) -> Result<Void, String> {
+    let db = done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?
+    let listens = { (what: String) -> Result<Void, String> in
+        let rows = done(db.query("SELECT count(*)::int4 AS n FROM pg_listening_channels()", params: []), what)?
+        return same(rows.rows[0].intAt(0), .ok(0), what)
+    }
+    let refused = { (result: Result<Void, sql.SqlError>, what: String) -> Result<Void, String> in
+        let text = fails(result, "syntax", what)?
+        that(text.contains("withMessages"), text)?
+        return listens(what)
+    }
+    refused(db.execute("LISTEN birds").map { _ in () }, "execute")?
+    refused(db.execute("/* a */ lIsTeN birds;").map { _ in () }, "a comment")?
+    refused(db.simpleQuery("LISTEN birds").map { _ in () }, "simpleQuery")?
+    refused(db.query("LISTEN birds", params: []).map { _ in () }, "query")?
+    refused(db.executeEach("LISTEN birds", batch: [[], []]).map { _ in () }, "executeEach")?
+    refused(db.withRows("LISTEN birds", params: []) { _ in .ok(()) }, "withRows")?
+    refused(sql.withTransaction(db) { tx in tx.execute("LISTEN birds").map { _ in () } }, "a transaction")?
+    // The refusal is an ordinary error, so a program can go on and commit.
+    let caught: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = tx.execute("LISTEN birds")
+        return (tx.query("SELECT 5::int4 AS n", params: [])?).rows[0].intAt(0)
+    }
+    same(caught, .ok(5), "after the refusal")?
+    listens("after the commit")?
+    _ = fails(db.simpleQuery("SELECT 1; LISTEN birds; SELECT 2"), "stored", "among others")?
+    listens("among others")?
+    _ = fails(db.simpleQuery("BEGIN; LISTEN birds; COMMIT; SELECT 1/0"), "server", "before an error")?
+    listens("before an error")?
+    // The last word of a statement does not matter, only what it is.
+    done(db.execute("SELECT 'LISTEN birds'"), "a text")?
+    let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 1)
+    _ = fails(pool.execute("LISTEN birds"), "syntax", "a pool")?
+    _ = fails(pool.withRows("LISTEN birds", params: []) { _ in .ok(()) }, "syntax", "rows of a pool")?
+    same(pool.query("SELECT count(*)::int4 AS n FROM pg_listening_channels()", params: []).map { rows in rows.rows.count }, .ok(1), "the pool")?
+    return same(pool.openedCount(), 1, "connections of the pool")
+}
+
+func pgMessagesInTransactions(_ s: Settings) -> Result<Void, String> {
+    let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 1)
+    let say = { (texts: [String], fails: Bool) -> Result<Void, sql.SqlError> in
+        sql.withTransaction(pool) { tx in
+            for text in texts { postgres.notify(tx, channel: "Finch", text)? }
+            return if fails { .err(.decode("rolled back")) } else { .ok(()) }
+        }
+    }
+    let heard = pool.withMessages(from: "Finch") { events in
+        var heard: [String] = []
+        for event in events {
+            match event? {
+                case .refresh(_) => {
+                    _ = say(["never"], true)
+                    _ = say(["a", "b", "a"], false)
+                    _ = pool.execute("NOTIFY \"Finch\", 'by hand'")
+                    _ = pool.execute("NOTIFY Finch, 'another name'")
+                    _ = say([""], false)
+                }
+                case let .message(text) => {
+                    heard = heard.appending(text)
+                    if text.isEmpty { break }
+                }
+            }
+        }
+        return .ok(heard)
+    }
+    same(heard, .ok(["a", "b", "by hand", ""]), "messages")?
+    let inside: Result<String, sql.SqlError> = sql.withTransaction(pool) { tx in
+        .ok(f"{tx.withMessages(from: "Finch") { _ in .ok(1) }!r}")
+    }
+    return that(inside.unwrapOr("").contains("Call withMessages outside"), f"{inside!r}")
+}
+
+func pgLongMessages(_ s: Settings) -> Result<Void, String> {
+    let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 1)
+    let name = "é".repeating(31) + "x"
+    let text = "x".repeating(7_999)
+    let heard = pool.withMessages(from: name) { events in
+        for event in events {
+            if event? == .refresh(.started) {
+                _ = postgres.notify(pool, channel: name, text)
+            } else {
+                return event
+            }
+        }
+        return .err(.closed)
+    }
+    return same(heard, .ok(.message(text)), "a message")
+}

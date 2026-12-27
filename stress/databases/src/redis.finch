@@ -67,6 +67,7 @@ func checkRedis(_ report: Report, _ s: Settings) {
     checkRedisBytes(report, s)
     checkRedisCommands(report, s)
     checkRedisSessions(report, s)
+    checkRedisListening(report, s)
     report.check("databases") { rdDatabases(s) }
     if s.prepared.isEmpty {
         report.skip("logins, TLS and connection limit", because: "needs the accounts of a prepared server")
@@ -79,6 +80,9 @@ func checkRedis(_ report: Report, _ s: Settings) {
     report.check("URLs") { rdUrls(s) }
     report.check("connection limit") { rdLimit(s) }
     report.check("server restart") { rdRestart(s) }
+    report.check("listening, the server restarts") {
+        hearRestart(s, rdPool(s, 3, 1)) { text in done((done(rdConnect(s, 3), "connect")?).publish("finch restart", text), "PUBLISH") }
+    }
 }
 
 /// Every method of `KvStore`.
