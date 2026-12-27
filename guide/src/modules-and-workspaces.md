@@ -618,7 +618,10 @@ finch test --workspace
 finch fmt --workspace
 ```
 
-Use `-p <package>` to focus `check`, `build`, `run`, `test`, `fmt`, or `tree` on one member, and pass `-v` (`--verbose`) to `finch build` to see which packages are rebuilt versus `Fresh`.
+Use `-p <package>` to focus `check`, `build`, `run`, `test`, `fmt`, or `tree` on one member, and pass `-v` (`--verbose`) to `finch build` or `finch test` to see which packages and [test programs](testing-formatting-and-editors.md#running-and-filtering-tests) are rebuilt versus `Fresh`.
+
+Several commands can work in one `target/` at the same time. A program that two of them need is
+built once, while the second one waits and then uses it.
 
 ### Discovering projects from an editor
 

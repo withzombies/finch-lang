@@ -890,6 +890,25 @@ the package before it starts the first one, so a type error in another
 test is reported even when its name does not match. `--lib` and
 `--test` limit both steps to the targets that they name.
 
+**Only what changed is compiled.** The library, each program and each file in
+`tests/` is a test program of its own. `finch test` says which of them it compiles:
+
+```text
+   Compiling metrics (tests/metrics_api.finch)
+```
+
+It keeps the finished program in `target/`. The next run starts it again if nothing that went
+into it changed: its sources, those of its dependencies, `tests/support/`, `finch.toml`, the
+runtime, the Rust libraries, the files of `[files]` and the profile. The tests themselves always
+run. Their warnings are shown again too. `-v` also names the programs that are `Fresh`.
+
+- An edit in `tests/metrics_api.finch` compiles that file, and an edit in `src/` all programs
+  of the package. A `*_tests.finch` file in `src/` belongs only to the program of its module.
+- A run with a name has programs of its own, so a look at one test does not cost the
+  others. Another name compiles them again.
+- Up to four programs are compiled at a time. `--jobs 1` compiles and runs one after the
+  other. What is printed is the same.
+
 For a standalone file that only needs the standard library, run the
 compiler directly. Save the first example in this chapter as `ports.finch`.
 
@@ -952,8 +971,9 @@ run beside them. Without a shared name, such as with a new table for each case, 
 stay faster.
 
 This holds for the cases of one program. Suites run one after the other, so the cases of
-two suites cannot meet either. Two `finch test` commands at the same time know nothing
-of each other, and `sharing:` cannot help there.
+two suites cannot meet either. Two `finch test` commands can run at the same time in one
+workspace, and each runs the programs that it built or found. Their cases know nothing of each
+other, and `sharing:` cannot help there.
 
 All options go together, in any order. Only `alone: true` with `sharing:` is an error,
 because it already keeps every other case away.
