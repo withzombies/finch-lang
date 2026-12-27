@@ -379,12 +379,16 @@ func load<DB: sql.SqlExecutor>(_ db: DB, from path: String) -> Result<Int, Impor
     }
 }
 
+func record(_ row: sql.SqlRow) -> Result<String, sql.SqlError> {
+    let fields = [row.text("name")?, f"{row.int("weight")?}"]
+    return encoding.formatCsv([fields]).mapError { e in .decode(f"{e}") }
+}
+
 func save<DB: sql.SqlReader>(_ db: DB, to path: String) -> Result<Void, io.IOError> {
     io.withWriter(path, mode: .atomicReplace) { output in
         db.withRows("SELECT name, weight FROM birds ORDER BY weight", params: [], mapError: { e in io.IOError.other(f"{e}") }) { rows in
             for row in rows {
-                let fields = (row?).values.map { value in match value { case let .text(text) => text case _ => f"{value}" } }
-                let line = encoding.formatCsv([fields]).mapError { e in io.IOError.other(f"{e}") }?
+                let line = record(row?).mapError { e in io.IOError.other(f"{e}") }?
                 output.writeAll((line + "\r\n").utf8.toArray())?
             }
             return .ok(())
