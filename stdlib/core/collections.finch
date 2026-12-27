@@ -1,5 +1,5 @@
-// Count, partition, group and search collections. See queues.finch for
-// a queue and traits.finch for algorithms over generic values.
+// Count, partition, group and search collections. container.finch has what every
+// collection can do, and traits.finch the algorithms over generic values.
 //
 // ```finch
 // import collections

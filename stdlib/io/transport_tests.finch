@@ -1,6 +1,7 @@
 // Check short reads and writes, memory transports and loopback sockets.
 
 import tasks
+import testing
 import time
 
 // Exercise the two directions independently with a short-reading source.
@@ -437,6 +438,15 @@ func readAheadNeverReturnsMoreThanAskedAndRequestsOnlyWhatFits() {
 }
 
 @Test
+func aMemoryQueueChangesInPlace() {
+    testing.expectInPlace {
+        let line = MemoryQueue<String>.create()
+        for n in 0..<150 { #expect(line.push(f"bird {n}")) }
+        for n in 0..<100 { #expect(line.next() == .some(f"bird {n}")) }
+    }
+}
+
+@Test
 func aClosedQueueReturnsWhatItAccepted() {
     let queue: MemoryQueue<Int> = MemoryQueue.create()
     #expect(queue.push(1) && queue.push(2))
@@ -525,7 +535,7 @@ func everyWaitingReaderGetsAnItemOrTheEnd() {
 @Test
 func tasksThatReadOneMemoryEndTakeTurns() {
     let (peer, end) = MemoryDuplexTransport.pair()
-    let lines = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<[Result<String, IOError>], IOError> in
+    let lines = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result < [Result<String, IOError>], IOError > in
         peer.writeAll(tpBytes("abc"))?
         par let first = end.readLine()
         tasks.sleep(time.Duration.milliseconds(20))

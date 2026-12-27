@@ -1,32 +1,26 @@
 @Test import mem
 
-// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_deque.py#L51
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/crypto/subtle/constant_time_test.go#L25
 @Test
-func boundedHistoryKeepsTheLastFourItems() {
-    let history: mem.RingBuffer<Int> = mem.makeRingBuffer(capacity: 4)
-    for item in 0..<33 {
-        let old = mem.ringPushOverwriting(history, item)
-        if item < 4 {
-            #expect(old.isNone)
-        } else {
-            #expect(old == .some(item - 4))
-        }
-    }
-    #expect(mem.ringToArray(history) == [29, 30, 31, 32])
+func secretsOfDifferentLengthsAreNotEqual() {
+    #expect(mem.constantTimeEq([], []))
+    #expect(mem.constantTimeEq([0x11], [0x11]))
+    #expect(!mem.constantTimeEq([0x12], [0x11]))
+    #expect(!mem.constantTimeEq([0x11], [0x11, 0x12]))
+    #expect(!mem.constantTimeEq([0x11, 0x12], [0x11]))
 }
 
-// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/alloctests/tests/vec_deque.rs#L359
+// The Rust slab traps here. Finch returns nil, also after the slot has a new value.
+// https://github.com/tokio-rs/slab/blob/174a2ddc8a84da9240fd53c8fd930750b59cc93c/tests/slab.rs#L105
 @Test
-func wrappedDequeDrainsInReverseAndCanBeReused() {
-    let ring: mem.RingBuffer<Int> = mem.makeRingBuffer(capacity: 4)
-    for n in 0..<4 { #expect(mem.ringPushBack(ring, n)) }
-    #expect(mem.ringPopFront(ring) == .some(0))
-    #expect(mem.ringPushBack(ring, 4))
-    for n in [4, 3, 2, 1] {
-        #expect(mem.ringPopBack(ring) == .some(n))
-    }
-    #expect(ring.isEmpty() && mem.ringPushFront(ring, 99))
-    #expect(mem.ringToArray(ring) == [99])
+func aRemovedKeyStaysInvalid() {
+    let slab: mem.Slab<Int> = mem.makeSlab()
+    let key = mem.slabInsert(slab, 123)
+    #expect(mem.slabRemove(slab, key) == .some(123))
+    #expect(mem.slabRemove(slab, key) == nil)
+    let next = mem.slabInsert(slab, 456)
+    #expect(mem.slabGet(slab, key) == nil && mem.slabRemove(slab, key) == nil)
+    #expect(mem.slabGet(slab, next) == .some(456) && slab.count() == 1)
 }
 
 // Finch chooses the smallest cached buffer that fits.

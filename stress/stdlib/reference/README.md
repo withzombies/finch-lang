@@ -3,7 +3,7 @@
 The 55 importable modules and the prelude each have three test groups
 inspired by three different projects. `sync` has three more for its cache,
 `testing` three more for updates in place, and `http` has seven more for forms
-with files and for ranges. The 181 groups draw on 79 upstream repositories. The tables follow the [API index](../../../guide/src/api/index.md).
+with files and for ranges. The 183 groups draw on 80 upstream repositories. The tables follow the [API index](../../../guide/src/api/index.md).
 Open a module to see its Finch assertions and the exact upstream test
 file, revision and line above each `@Test`. The projects in a row appear
 in test order.
@@ -64,7 +64,7 @@ also compare generated inputs against independent implementations.
 | [`strings`](strings.finch) | Go, CPython, Rust | Cuts at the ends, exact matching, incomplete UTF-8 |
 | [`fmt`](fmt.finch) | CPython, Rust, Go | Unicode fill, odd center padding, truncation |
 | [`regex`](regex.finch) | Rust regex, CPython, Go | UTF-8 offsets, absent captures, limited splits |
-| [`collections`](collections.finch) | CPython, Go, Swift Algorithms | Search boundaries, chunk snapshots, stable grouping, merging with a rule, order by key |
+| [`collections`](collections.finch) | CPython, Go, Swift Algorithms, Rust | Search boundaries, chunk snapshots, stable grouping, merging with a rule, order by key, bounded history, wrapped deques |
 | [`iter`](iter.finch) | CPython, Rust, Swift Algorithms | Combination order, zip consumption, lazy chaining |
 | [`ranges`](ranges.finch) | Swift Algorithms, range-v3, Rust | Whole windows, partial chunks, stepping a live iterator |
 
@@ -136,7 +136,7 @@ also compare generated inputs against independent implementations.
 | [`asn1`](asn1.finch) | Go, pyasn1, RustCrypto DER | DER booleans, length boundaries, integer signs |
 | [`bytes`](bytes.finch) | Go, CPython, Rust bytes | Varint boundaries, padding, short reads |
 | [`endian`](endian.finch) | Go, CPython, .NET | In-place writes, unaligned floats, single-bit byte swaps |
-| [`mem`](mem.finch) | CPython, Rust, .NET | Bounded history, wrapped deques, buffer reuse |
+| [`mem`](mem.finch) | Go, tokio-rs/slab, .NET | Constant-time comparison, removed keys, buffer reuse |
 | [`hash`](hash.finch) | CPython, Go, .NET | Chunked SHA-256, empty CRC updates, xxHash stripe boundaries |
 | [`crypto`](crypto.finch) | Go, cryptography, Node.js | Public key import, empty associated data, binary metadata |
 

@@ -72,3 +72,30 @@ func missingPartsOfTuplesAreEqual() {
     let pairs: [(Int?, Int)] = [(nil, 2), (.some(0), 0), (nil, 1)]
     #expect(pairs.sorted() == [(nil, 1), (nil, 2), (.some(0), 0)])
 }
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_deque.py#L51
+@Test
+func boundedHistoryKeepsTheLastFourItems() {
+    var history = collections.Deque<Int>()
+    for item in 0..<33 {
+        history = history.appending(item)
+        if history.count > 4 {
+            #expect(history.first == .some(item - 4))
+            history = history.removingFirst()
+        }
+    }
+    #expect(history.toArray() == [29, 30, 31, 32])
+}
+
+// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/alloctests/tests/vec_deque.rs#L359
+@Test
+func wrappedDequeDrainsInReverseAndCanBeReused() {
+    var ring = collections.Deque<Int>.from(items: [0, 1, 2, 3])
+    #expect(ring.first == .some(0))
+    ring = ring.removingFirst().appending(4)
+    for n in [4, 3, 2, 1] {
+        #expect(ring.last == .some(n))
+        ring = ring.removingLast()
+    }
+    #expect(ring.isEmpty && ring.prepending(99).toArray() == [99])
+}

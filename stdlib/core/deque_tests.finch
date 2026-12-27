@@ -1,0 +1,162 @@
+// The deque against an array that goes through the same changes.
+
+import testing
+
+func stepped<T>(_ deque: Deque<T>, _ items: [T], _ dice: Dice, _ make: (Int) -> T) -> (Deque<T>, [T]) {
+    let value = make(dice.roll(50))
+    let at = dice.roll(items.count.max(1))
+    return match dice.roll(12) {
+        case 0 | 1 | 2 => (deque.appending(value), items.appending(value))
+        case 3 | 4 => (deque.prepending(value), items.inserting(value, at: 0))
+        case 5 | 6 => (deque.removingFirst(), items.removingFirst())
+        case 7 => (deque.removingLast(), items.removingLast())
+        case 8 => (deque.inserting(value, at: at), items.inserting(value, at: at))
+        case 9 => (deque.appending(contentsOf: deque.prefix(3)), items + items.prefix(3))
+        case _ if items.isEmpty => (deque.appending(contentsOf: [value]), [value])
+        case 10 => (deque.removing(at: at), items.removing(at: at))
+        case _ => (deque.replacing(at: at, with: value), items.replacing(at: at, with: value))
+    }
+}
+
+func checkDeque<T: Equatable & Debug>(_ seed: Int, _ make: (Int) -> T) {
+    let dice = Dice(state: seed)
+    var deque = Deque<T>()
+    var items: [T] = []
+    var earlier: [(Deque<T>, [T])] = []
+    for round in 0..<400 {
+        if round % 9 == 0 { earlier = earlier.appending((deque, items)) }
+        (deque, items) = stepped(deque, items, dice, make)
+        #require(deque.toArray() == items)
+        #require(deque.count == items.count && deque.first == items.first && deque.last == items.last)
+        let at = dice.roll(items.count + 3) - 1
+        #require(deque.get(at) == items.get(at))
+        #require(deque == Deque<T>.from(items: items) && f"{deque!r}" == f"{items!r}")
+    }
+    // A change of one never reaches another.
+    for (deque, items) in earlier { #require(deque.toArray() == items) }
+}
+
+@Test(arguments: [1, 2, 3])
+func aDequeAgreesWithAnArray(_ seed: Int) {
+    checkDeque(seed, numberOf)
+    checkDeque(seed, textOf)
+    checkDeque(seed, birdOf)
+    checkDeque(seed, optionalOf)
+}
+
+@Test
+func theOtherMethodsAgreeWithThoseOfAnArray() {
+    for count in [0, 1, 6, 13] {
+        // Put the start of the ring in the middle.
+        var deque = Deque<Int>()
+        for n in 0..<5 { deque = deque.appending(n) }
+        for _ in 0..<5 { deque = deque.removingFirst() }
+        var items: [Int] = []
+        for n in 0..<count {
+            deque = deque.appending(n * 7 % 5)
+            items = items.appending(n * 7 % 5)
+        }
+        for n in [-1, 0, 1, 4, 20] {
+            #expect(deque.prefix(n).toArray() == items.prefix(n))
+            #expect(deque.suffix(n).toArray() == items.suffix(n))
+            #expect(deque.dropFirst(n).toArray() == items.dropFirst(n))
+            #expect(deque.dropLast(n).toArray() == items.dropLast(n))
+            #expect(deque.firstIndex(of: n) == items.firstIndex(of: n))
+            #expect(deque.lastIndex(of: n) == items.lastIndex(of: n))
+            #expect(deque.firstIndex(of: n, in: 1..<4) == items.firstIndex(of: n, in: 1..<4))
+            #expect(deque.lastIndex(of: n, in: 1..<4) == items.lastIndex(of: n, in: 1..<4))
+            let split = items.splitOnce(separator: n)
+            let last = items.splitLast(separator: n)
+            #expect(deque.splitOnce(separator: n).map { p in (p.0.toArray(), p.1.toArray()) } == split)
+            #expect(deque.splitLast(separator: n).map { p in (p.0.toArray(), p.1.toArray()) } == last)
+        }
+        let big = { (n: Int) in n > 2 }
+        #expect(deque.filter(big).toArray() == items.filter(big))
+        #expect(deque.last(where: big) == items.last(where: big))
+        #expect(deque.firstIndex(where: big) == items.firstIndex(where: big))
+        #expect(deque.lastIndex(where: big) == items.lastIndex(where: big))
+        #expect(deque.firstIndex(where: big, in: 0..<1) == items.firstIndex(where: big, in: 0..<1))
+        #expect(deque.lastIndex(where: big, in: 0..<1) == items.lastIndex(where: big, in: 0..<1))
+        #expect(deque.reversed().toArray() == items.reversed())
+        #expect(deque.sorted().toArray() == items.sorted())
+        #expect(deque.sorted(by: { a, b in a > b }).toArray() == items.sorted(by: { a, b in a > b }))
+        #expect(deque.sorted(byKey: { n in -n }).toArray() == items.sorted(byKey: { n in -n }))
+        #expect(deque.min() == items.min() && deque.max() == items.max() && deque.sum() == items.sum())
+        #expect(deque.flatMap { n in [n, n] } == items.flatMap { n in [n, n] })
+        #expect(deque.enumerated() == items.enumerated())
+        #expect(deque.stream().toArray() == items)
+        #expect(deque.buffer(capacity: 2).toArray() == items)
+        #expect(deque.latest().toArray().last == items.last)
+        #expect(deque.hasPrefix(items.prefix(2)) && deque.hasSuffix(deque.suffix(2)))
+        #expect(!deque.hasPrefix([9]) && !deque.hasSuffix([9]))
+        #expect(deque.parMap { n in n + 1 }.sorted() == items.map { n in n + 1 }.sorted())
+        #expect(deque.parMapOrdered(limit: 2) { n in n + 1 } == items.map { n in n + 1 })
+        let sum = deque.parReduce(
+            identity: { 0 }, fold: { sum, n in sum + n }, merge: { a, b in a + b })
+        #expect(sum == items.sum())
+        let seen = Atomic(0)
+        deque.parEach { n in _ = seen.add(n) }
+        #expect(seen.read() == items.sum())
+    }
+    let words = Deque<String>.from(items: ["a", "b"])
+    #expect(words.join("-") == "a-b")
+}
+
+@Test
+func dequesCompareLikeArrays() {
+    let short = Deque<Int>.from(items: [1, 2])
+    let turned = Deque<Int>().prepending(2).prepending(1)
+    #expect(short == turned && Set.from([short, turned]).count == 1)
+    #expect(short < short.appending(0) && short < Deque<Int>.from(items: [2]))
+    #expect([short.appending(5), short].sorted() == [turned, short.appending(5)])
+}
+
+@Test
+func anItemIsChangedWhereItIs() {
+    var deque = Deque<[Int]>.from(items: [[1], [2], [3]])
+        .removingFirst()
+        .appending([4])
+    var calls = 0
+    deque = deque.updating(at: 1) { list in
+        calls += 1
+        return list + [30]
+    }
+    #expect(calls == 1 && deque.toArray() == [[2], [3, 30], [4]])
+    var optional = Deque<Int?>.from(items: [nil, .some(1)])
+    optional = optional.updating(at: 0) { old in .some((old ?? 6) + 1) }.updating(at: 1) { _ in nil }
+    #expect(optional.toArray() == [.some(7), nil] && optional.count == 2)
+}
+
+@Test
+func changesOfADequeStayInPlace() {
+    testing.expectInPlace {
+        var words = Deque<String>.from(items: listOf(64, textOf))
+            .removingFirst()
+            .appending("end")
+        words = words.removingFirst().appending("a")
+        words = words.removingLast().prepending("b")
+        words = words.replacing(at: 5, with: "c")
+        words = words.inserting("d", at: 60).removing(at: 2)
+        #expect(words.count == 64)
+    }
+    testing.expectInPlace {
+        var lists = Deque<[Int]>.from(items: [listOf(50, numberOf), []])
+        lists = lists.updating(at: 0) { list in list + [1] }
+        #expect(lists.item(at: 0).count == 51)
+    }
+}
+
+@Test
+func eachTokenOfADequeEndsOnce() {
+    let ended = Ended()
+    var line = Deque<Token>()
+    for id in 0..<100 {
+        line = line.appending(Token(id: id, ended: ended)).prepending(Token(id: -id, ended: ended))
+        if id % 3 == 0 { line = line.removingFirst().removingLast() }
+    }
+    #expect(ended.count.read() == 68 && line.count == 132)
+    line = line.replacing(at: 7, with: Token(id: 7, ended: ended)).removing(at: 40)
+    #expect(ended.count.read() == 70)
+    while !line.isEmpty { line = line.removingFirst() }
+    #expect(ended.count.read() == 201)
+}

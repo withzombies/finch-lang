@@ -1,7 +1,7 @@
 // Wrap bytes in `SecretBytes` for redacted display. Its memory is overwritten when
 // the last reference goes away, or earlier if you call `wipe()`.
 // See secret.finch for a password or token held as text, pool.finch for reusable
-// buffers and ring.finch and slab.finch for storage with stable capacity or keys.
+// buffers and slab.finch for storage with stable keys.
 //
 // ```finch
 // import mem

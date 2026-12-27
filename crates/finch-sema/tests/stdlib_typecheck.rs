@@ -815,10 +815,9 @@ func main() {
     assert(hp2.map { pair in pair.port }.unwrapOr(0) == 9000)
 
     // Qualified + unqualified `collections`
-    let q0: collections.Queue<Int> = collections.emptyQueue()
-    let q1 = collections.queueEnqueue(q0, 10)
-    let q2: Queue<Int> = queueEnqueue(q1, 20)
-    assert(queuePeek(q2).unwrapOr(0) == 10)
+    let q0: collections.Deque<Int> = Deque()
+    let q1: Deque<Int> = q0.appending(10)
+    assert(q1.first == .some(10))
     let e1: collections.Either<Int, String> = collections.Either<Int, String>.left(7)
     assert(collections.eitherLeft(e1).unwrapOr(0) == 7)
 

@@ -79,12 +79,11 @@ func main() {{
     assert(parsed == 255 && formatted == "ff" && padded == "007" && rev == "hcnif")
     print(f"strings={{parsed}},{{formatted}},{{padded}},{{rev}}")
 
-    // 4. `collections`: Queue, Pair, Either, chunked, frequencies
-    let q0: collections.Queue<Int> = collections.emptyQueue()
-    let q1 = collections.queueEnqueue(q0, 10)
-    let q2 = queueEnqueue(q1, 20)
-    let (q3, first) = collections.queueDequeue(q2)
-    assert(first.unwrapOr(0) == 10 && queuePeek(q3).unwrapOr(0) == 20)
+    // 4. `collections`: Deque, Pair, Either, chunked, frequencies
+    let q0: collections.Deque<Int> = Deque()
+    let q1 = q0.appending(10).appending(20)
+    let first = q1.first
+    assert(first == .some(10) && q1.removingFirst().first == .some(20))
     let pair = collections.Pair(first: "k", second: 99)
     let swappedPair = collections.swapped(pair)
     assert(swappedPair.first == 99 && swappedPair.second == "k")

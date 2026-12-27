@@ -4,8 +4,8 @@
 // ```finch
 // import collections
 // func main() {
-//     let line = ["wren", "owl"]
-//     let position = collections.ListCursor(items: line)
+//     let line = collections.Deque<String>.from(items: ["wren", "owl"])
+//     let position = line.iter()
 //     precondition(position.next() == .some("wren"))
 //     precondition(position.next() == .some("owl"))
 //     precondition(position.next() == nil && line.count == 2)
@@ -32,5 +32,28 @@ impl<T> Cursor for ListCursor<T> {
         if self.at >= self.items.count { return nil }
         self.at += 1
         return .some(self.items[self.at - 1])
+    }
+}
+
+/// A position in a list with empty places. It goes on at the front after the last place,
+/// until it has seen `left` items. Task-local, because every step moves it.
+pub class SlotCursor<T> {
+    let slots: [T?]
+    var at: Int
+    var left: Int
+}
+
+impl<T> Cursor for SlotCursor<T> {
+    func next() -> T? {
+        while self.left > 0 {
+            let slot = self.slots[self.at]
+            self.at += 1
+            if self.at == self.slots.count { self.at = 0 }
+            if let item = slot {
+                self.left -= 1
+                return .some(item)
+            }
+        }
+        return nil
     }
 }

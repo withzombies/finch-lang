@@ -114,6 +114,7 @@ func checkContainers<T: Hashable & Comparable>(_ count: Int, _ make: (Int) -> T)
 
     checkContainer(items, items, missing)
     checkContainer(Halves(left: items.prefix(count / 3), right: items.dropFirst(count / 3)), items, missing)
+    checkContainer(Deque<T>.from(items: items), items, missing)
     checkUnordered(Set.from(items), items, missing)
     var plain: [T: T] = [:]
     for item in items { plain[item] = item }
@@ -144,6 +145,7 @@ func looksForThree<C: Container>(_ items: C) -> Int where C.Item == Int {
 
 @Test
 func aSearchStopsAtTheFirstMatch() {
+    #expect(looksForThree(Deque<Int>.from(items: [1, 3, 5, 7])) == 4)
     #expect(looksForThree(Halves(left: [1], right: [3, 5, 7])) == 4)
 }
 
@@ -155,5 +157,6 @@ func totalOfTwoTasks<C: Container & Send>(_ items: C) -> Int where C.Item == Int
 
 @Test
 func everyContainerCanGoToOtherTasks() {
-    #expect(totalOfTwoTasks(Halves(left: [1], right: [2, 3])) == 12)
+    let items = [1, 2, 3]
+    #expect(totalOfTwoTasks(Deque<Int>.from(items: items)) == 12)
 }

@@ -1,5 +1,7 @@
 // Token buckets, queues and concurrent collections.
 
+import testing
+
 @Test
 func syncOnceFlagSingleWinnerUnderContention() {
     let flag = OnceFlag.create()
@@ -112,6 +114,15 @@ func syncBoundedQueueFifoCapacityAndConcurrency() {
         sum += item
     }
     #expect(sum == 300)
+}
+
+@Test
+func aBoundedQueueChangesInPlace() {
+    testing.expectInPlace {
+        let line: BoundedQueue<String> = makeBoundedQueue(capacity: 200)
+        for n in 0..<150 { #expect(boundedQueueTryPush(line, f"bird {n}")) }
+        for n in 0..<100 { #expect(boundedQueueTryPop(line) == .some(f"bird {n}")) }
+    }
 }
 
 @Test

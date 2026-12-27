@@ -1,0 +1,208 @@
+// A list that is quick at both ends. Use it for a queue, or for the last few of many
+// items. deque_lists.finch has the other methods that a deque shares with arrays.
+//
+// ```finch
+// import collections
+// func main() {
+//     var recent = collections.Deque<String>()
+//     for line in ["a", "b", "c", "d"] {
+//         recent = recent.appending(line)
+//         if recent.count > 3 { recent = recent.removingFirst() }
+//     }
+//     precondition(recent.toArray() == ["b", "c", "d"])
+//     precondition(recent.first == .some("b") && recent.item(at: 2) == "d")
+// }
+// ```
+
+/// A list whose items can be added and removed at both ends in the same time, however
+/// long it is. An array has to move all its items when the first one goes.
+///
+/// It has what `[T]` has, and `prepending`. Like an array it grows as needed and keeps
+/// its room when items go. It has no limit of its own.
+pub struct Deque<T> {
+    // A ring: item `i` is in `slots` at `start + i`, or that less the number of slots if
+    // it is past the end. The other slots are `nil`.
+    let slots: [T?] = []
+    let start: Int = 0
+    let size: Int = 0
+
+    /// The number of items.
+    pub var count: Int { self.size }
+
+    /// The item at the front, or `nil` if there is none.
+    pub var first: T? { self.get(0) }
+
+    /// The item at the back, or `nil` if there is none.
+    pub var last: T? { self.get(self.size - 1) }
+}
+
+// Methods here keep their result in a variable before they return it. A body of one
+// expression becomes a part of the caller, and a chain of such calls copies the items.
+impl<T> Deque<T> {
+    /// A deque with these items, in this order.
+    pub static func from(items: [T]) -> Deque<T> { Deque<T>().appending(contentsOf: items) }
+
+    /// The item at `index`, counted from the front. Traps outside the deque.
+    pub func item(at index: Int) -> T {
+        guard let item = self.get(index) else { while true { precondition(false) } }
+        return item
+    }
+
+    /// The item at `index`, or `nil` outside the deque.
+    pub func get(_ index: Int) -> T? {
+        if index < 0 || index >= self.size { return nil }
+        return self.slots[wrapped(self.start + index, self.slots.count)]
+    }
+
+    /// Adds `item` at the back.
+    pub func appending(_ item: T) -> Deque<T> {
+        let all = self.withRoom(for: 1).placingLast(item)
+        return all
+    }
+
+    /// Adds the items of `other` at the back, in their order.
+    pub func appending<S: Container>(contentsOf other: S) -> Deque<T> where S.Item == T {
+        var all = self.withRoom(for: other.count)
+        for item in other { all = all.placingLast(item) }
+        return all
+    }
+
+    /// Adds `item` at the front.
+    pub func prepending(_ item: T) -> Deque<T> {
+        let all = self.withRoom(for: 1).placingFirst(item)
+        return all
+    }
+
+    /// Removes the item at the front. An empty deque stays empty.
+    pub func removingFirst() -> Deque<T> {
+        if self.size == 0 { return self }
+        let next = wrapped(self.start + 1, self.slots.count)
+        return self.copy(
+            slots: self.slots.replacing(at: self.start, with: nil), start: next, size: self.size - 1)
+    }
+
+    /// Removes the item at the back. An empty deque stays empty.
+    pub func removingLast() -> Deque<T> {
+        if self.size == 0 { return self }
+        let last = wrapped(self.start + self.size - 1, self.slots.count)
+        return self.copy(slots: self.slots.replacing(at: last, with: nil), size: self.size - 1)
+    }
+
+    /// Calls `change` once with the item at `index` and stores what it returns there.
+    /// Traps outside the deque.
+    pub func updating(at index: Int, _ change: (T) -> T) -> Deque<T> {
+        precondition(index >= 0 && index < self.size)
+        let at = wrapped(self.start + index, self.slots.count)
+        var slots = self.slots
+        slots[at] = mapped(slots[at], change)
+        return self.copy(slots: slots)
+    }
+
+    /// Stores `value` at `index`. Traps outside the deque.
+    pub func replacing(at index: Int, with value: T) -> Deque<T> {
+        precondition(index >= 0 && index < self.size)
+        let at = wrapped(self.start + index, self.slots.count)
+        return self.copy(slots: self.slots.replacing(at: at, with: .some(value)))
+    }
+
+    /// Adds `value` before the item at `index`, or at the back if `index` is `count`. The
+    /// items between it and the nearer end move by one place.
+    pub func inserting(_ value: T, at index: Int) -> Deque<T> {
+        let end = self.size
+        precondition(index >= 0 && index <= end)
+        if index < end / 2 { return self.prepending(value).moving(from: 0, to: index) }
+        return self.appending(value).moving(from: end, to: index)
+    }
+
+    /// Removes the item at `index`. The items between it and the nearer end move by one
+    /// place. Traps outside the deque.
+    pub func removing(at index: Int) -> Deque<T> {
+        precondition(index >= 0 && index < self.size)
+        if index < self.size / 2 { return self.moving(from: index, to: 0).removingFirst() }
+        return self.moving(from: index, to: self.size - 1).removingLast()
+    }
+}
+
+/// `a + b` has the items of `a` and then those of `b`, and `a += b` adds them to `a`.
+impl<T> Sequence for Deque<T> {
+    func iter() -> SlotCursor<T> { SlotCursor(slots: self.slots, at: self.start, left: self.size) }
+}
+
+impl<T> Container for Deque<T> {}
+
+/// Two are equal if they have the same items in the same order.
+impl<T: Equatable> Equatable for Deque<T> {
+    func equals(_ other: Deque<T>) -> Bool {
+        self.size == other.size && self.toArray() == other.toArray()
+    }
+}
+
+impl<T: Hashable> Hashable for Deque<T> {
+    func hash(into hasher: Hasher) { self.toArray().hash(into: hasher) }
+}
+
+/// The first item that differs decides, as for arrays.
+impl<T: Comparable> Comparable for Deque<T> {
+    func compare(to other: Deque<T>) -> Ordering { self.toArray().compare(to: other.toArray()) }
+}
+
+/// Shows the items like those of an array.
+impl<T: Debug> Debug for Deque<T> {
+    func debugDescription() -> String { f"{self.toArray()!r}" }
+}
+
+// Private helpers
+
+// The fewest slots of a deque with items.
+let FEWEST_PLACES = 8
+
+// The place in a ring of `count` slots for one that is less than a round too far.
+func wrapped(_ place: Int, _ count: Int) -> Int { if place < count { place } else { place - count } }
+
+// A function of its own takes the old value out of the array. With `.map(change)` in the
+// assignment a second owner would stay there, and a list in the deque would be copied.
+func mapped<T>(_ old: T?, _ change: (T) -> T) -> T? { old.map(change) }
+
+impl<T> Deque<T> {
+    // A deque with `more` empty slots. At least twice the slots, so that a loop that adds
+    // items moves each of them only a few times.
+    func withRoom(for more: Int) -> Deque<T> {
+        let needed = self.size + more
+        if needed <= self.slots.count { return self }
+        // No closure and no cursor, so that a deque under a lock can be handed over.
+        var slots: [T?] = []
+        for i in 0..<self.size {
+            slots = slots.appending(self.slots[wrapped(self.start + i, self.slots.count)])
+        }
+        for _ in self.size..<needed.max(2 * self.size)
+            .max(FEWEST_PLACES) { slots = slots.appending(nil) }
+        return Deque(slots: slots, start: 0, size: self.size)
+    }
+
+    func placingLast(_ item: T) -> Deque<T> {
+        let at = wrapped(self.start + self.size, self.slots.count)
+        let slots = self.slots.replacing(at: at, with: .some(item))
+        return self.copy(slots: slots, size: self.size + 1)
+    }
+
+    func placingFirst(_ item: T) -> Deque<T> {
+        let at = wrapped(self.start + self.slots.count - 1, self.slots.count)
+        return self.copy(
+            slots: self.slots.replacing(at: at, with: .some(item)), start: at, size: self.size + 1)
+    }
+
+    // Moves one item. Those between the two places move by one towards where it was.
+    func moving(from: Int, to: Int) -> Deque<T> {
+        let start = self.start
+        let step = if from < to { 1 } else { -1 }
+        var slots = self.slots
+        let item = slots[wrapped(start + from, slots.count)]
+        var index = from
+        while index != to {
+            slots[wrapped(start + index, slots.count)] = slots[wrapped(start + index + step, slots.count)]
+            index += step
+        }
+        slots[wrapped(start + to, slots.count)] = item
+        return self.copy(slots: slots)
+    }
+}

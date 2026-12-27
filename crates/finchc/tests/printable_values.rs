@@ -407,29 +407,27 @@ import fs
 import http
 import iter
 import math
-import mem
 import regex
 
 func main() {
-    let queue = collections.queueEnqueue(collections.queueFrom([1, 2]), 3)
-    print(f"{queue!r} {collections.queueFrom([1, 2, 3])!r}")
+    let line = collections.Deque<Int>().appending(1).prepending(2)
+    let names = collections.OrderedDict<String, Int>().inserting(1, forKey: "z")
+    print(f"{line!r} {names!r}")
     print(f"{collections.Pair(first: 1, second: "a")!r}")
     let either: collections.Either<Int, String> = .right("b")
     let side: iter.PairOrSide<Int, String> = .both(1, "c")
     print(f"{either!r} {side!r}")
-    let ring: mem.RingBuffer<Int> = mem.makeRingBuffer(capacity: 2)
-    precondition(mem.ringPushBack(ring, 4))
-    print(f"{ring!r} {math.Modulus.of(7)!r} {fs.WriteMode.append!r}")
+    print(f"{math.Modulus.of(7)!r} {fs.WriteMode.append!r}")
     print(f"{codec.CodecValue.record(["a": .integer(1)])!r}")
     print(f"{regex.RegexPart.exactly(2, [.digit])!r}")
     print(f"{http.MultipartForm.empty().field("bird", "heron")!r}")
 }
 "#,
         true,
-        r#"Queue([1, 2, 3]) Queue([1, 2, 3])
+        r#"[2, 1] ["z": 1]
 Pair(first: 1, second: "a")
 Either.right("b") PairOrSide.both(1, "c")
-RingBuffer([4]) some(Modulus(value: 7)) WriteMode.append
+some(Modulus(value: 7)) WriteMode.append
 CodecValue.record(["a": CodecValue.integer(1)])
 RegexPart.exactly(2, [RegexPart.digit])
 MultipartForm(parts: [FormPart.field("bird", "heron")])

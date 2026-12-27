@@ -1,0 +1,185 @@
+// The methods that a `Deque` shares with arrays and that go over many items. Each gives
+// what the array with the same items gives. A result with the same items is a deque
+// again, and one with new items an array.
+//
+// ```finch
+// import collections
+// func main() {
+//     let line = collections.Deque<Int>.from(items: [4, 1, 3])
+//     precondition(line.sorted().toArray() == [1, 3, 4])
+//     precondition(line.dropFirst().first == .some(1))
+//     precondition(line.firstIndex(of: 3) == .some(2))
+//     precondition(line.parMapOrdered { n in n * n } == [16, 1, 9])
+// }
+// ```
+
+impl<T> Deque<T> {
+    /// The items at the places in `range`. Traps if it goes beyond the deque.
+    pub func slice(_ range: Range<Int>) -> Deque<T> {
+        precondition(range.lowerBound >= 0 && range.lowerBound <= range.upperBound)
+        precondition(range.upperBound <= self.count)
+        var items = Deque<T>()
+        for index in range { items = items.appending(self.item(at: index)) }
+        return items
+    }
+
+    /// The first `count` items, or all if there are fewer.
+    pub func prefix(_ count: Int) -> Deque<T> { self.slice(0..<self.clamped(count)) }
+
+    /// The last `count` items, or all if there are fewer.
+    pub func suffix(_ count: Int) -> Deque<T> {
+        self.slice(self.count - self.clamped(count)..<self.count)
+    }
+
+    /// The items without the first `count`.
+    pub func dropFirst(_ count: Int = 1) -> Deque<T> {
+        self.slice(self.clamped(count)..<self.count)
+    }
+
+    /// The items without the last `count`.
+    pub func dropLast(_ count: Int = 1) -> Deque<T> {
+        self.slice(0..<self.count - self.clamped(count))
+    }
+
+    /// The items from the back to the front.
+    pub func reversed() -> Deque<T> { Deque<T>.from(items: self.toArray().reversed()) }
+
+    /// The items for which `keep` is true, in the same order.
+    pub func filter(_ keep: (T) -> Bool) -> Deque<T> {
+        Deque<T>.from(items: self.toArray().filter(keep))
+    }
+
+    /// The items of all the arrays that `transform` gives, in order.
+    pub func flatMap<U>(_ transform: (T) -> [U]) -> [U] { self.toArray().flatMap(transform) }
+
+    /// Each item with its index.
+    pub func enumerated() -> [(Int, T)] { self.toArray().enumerated() }
+
+    /// The last item for which `matches` is true, or `nil` if there is none.
+    pub func last(where matches: (T) -> Bool) -> T? { self.toArray().last(where: matches) }
+
+    /// The index of the first item for which `matches` is true.
+    pub func firstIndex(where matches: (T) -> Bool) -> Int? { self.toArray().firstIndex(where: matches) }
+
+    /// The same among the places in `range`.
+    pub func firstIndex(where matches: (T) -> Bool, in range: Range<Int>) -> Int? {
+        self.toArray().firstIndex(where: matches, in: range)
+    }
+
+    /// The index of the last item for which `matches` is true.
+    pub func lastIndex(where matches: (T) -> Bool) -> Int? { self.toArray().lastIndex(where: matches) }
+
+    /// The same among the places in `range`.
+    pub func lastIndex(where matches: (T) -> Bool, in range: Range<Int>) -> Int? {
+        self.toArray().lastIndex(where: matches, in: range)
+    }
+
+    /// Sorts by a rule that says whether its first argument comes before the second.
+    /// Equal items keep their order.
+    pub func sorted(by comesBefore: (T, T) -> Bool) -> Deque<T> {
+        Deque<T>.from(items: self.toArray().sorted(by: comesBefore))
+    }
+
+    /// Sorts by a key that is made once for each item. Equal items keep their order.
+    pub func sorted<Rank: Comparable>(byKey key: (T) -> Rank) -> Deque<T> {
+        Deque<T>.from(items: self.toArray().sorted(byKey: key))
+    }
+
+    /// Goes over the items in order, without a task of its own.
+    pub func stream() -> Stream<T> { self.toArray().stream() }
+
+    // A number of items that the deque has.
+    func clamped(_ count: Int) -> Int { count.max(0).min(self.count) }
+}
+
+impl<T: Equatable> Deque<T> {
+    /// The index of the first item that equals `item`.
+    pub func firstIndex(of item: T) -> Int? { self.toArray().firstIndex(of: item) }
+
+    /// The same among the places in `range`.
+    pub func firstIndex(of item: T, in range: Range<Int>) -> Int? {
+        self.toArray().firstIndex(of: item, in: range)
+    }
+
+    /// The index of the last item that equals `item`.
+    pub func lastIndex(of item: T) -> Int? { self.toArray().lastIndex(of: item) }
+
+    /// The same among the places in `range`.
+    pub func lastIndex(of item: T, in range: Range<Int>) -> Int? {
+        self.toArray().lastIndex(of: item, in: range)
+    }
+
+    /// Whether the first items are those of `other`.
+    pub func hasPrefix<S: Container>(_ other: S) -> Bool where S.Item == T {
+        self.toArray().hasPrefix(other.toArray())
+    }
+
+    /// Whether the last items are those of `other`.
+    pub func hasSuffix<S: Container>(_ other: S) -> Bool where S.Item == T {
+        self.toArray().hasSuffix(other.toArray())
+    }
+
+    /// The items before and after the first that equals `separator`.
+    pub func splitOnce(separator: T) -> (Deque<T>, Deque<T>)? { self.split(at: self.firstIndex(of: separator)) }
+
+    /// The items before and after the last that equals `separator`.
+    pub func splitLast(separator: T) -> (Deque<T>, Deque<T>)? { self.split(at: self.lastIndex(of: separator)) }
+
+    func split(at index: Int?) -> (Deque<T>, Deque<T>)? {
+        index.map { index in (self.prefix(index), self.dropFirst(index + 1)) }
+    }
+}
+
+impl<T: Comparable> Deque<T> {
+    /// The items from the smallest to the largest. Equal items keep their order.
+    pub func sorted() -> Deque<T> { Deque<T>.from(items: self.toArray().sorted()) }
+
+    /// The first of the smallest items, or `nil` if there is none.
+    pub func min() -> T? { self.toArray().min() }
+
+    /// The first of the largest items, or `nil` if there is none.
+    pub func max() -> T? { self.toArray().max() }
+}
+
+impl<T: Zero> Deque<T> {
+    /// The sum of the items, or zero without any.
+    pub func sum() -> T { self.toArray().sum() }
+}
+
+impl Deque<String> {
+    /// One text with `separator` between the items.
+    pub func join(_ separator: String) -> String { self.toArray().join(separator) }
+}
+
+impl<T: Send> Deque<T> {
+    /// Calls `transform` in several tasks, at most `limit` at once if that is above 0.
+    /// The results come in the order in which they are ready.
+    pub func parMap<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> [U] {
+        self.toArray().parMap(limit: limit, transform)
+    }
+
+    /// The same, with the results in the order of the items.
+    pub func parMapOrdered<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> [U] {
+        self.toArray().parMapOrdered(limit: limit, transform)
+    }
+
+    /// Calls `body` for each item in several tasks and waits for all of them.
+    pub func parEach(limit: Int = 0, _ body: (T) -> Void) { self.toArray().parEach(limit: limit, body) }
+
+    /// Combines parts of the items in several tasks with `fold`, each from its own
+    /// `identity()`, and then the parts with `merge`.
+    pub func parReduce<Total: Send>(
+        limit: Int = 0,
+        identity: () -> Total,
+        fold: (Total, T) -> Total,
+        merge: (Total, Total) -> Total
+    ) -> Total {
+        self.toArray().parReduce(limit: limit, identity: identity, fold: fold, merge: merge)
+    }
+
+    /// A stream from a task that stays at most `capacity` items ahead.
+    pub func buffer(capacity: Int) -> Stream<T> { self.toArray().buffer(capacity: capacity) }
+
+    /// A stream from a task that keeps only the newest item that was not read yet.
+    pub func latest() -> Stream<T> { self.toArray().latest() }
+}

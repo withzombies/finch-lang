@@ -17,6 +17,7 @@ Finch makes collection ordering explicit:
 | `Array<T>` (`[T]`) | Index order (`0..<count`) | Preserves exact insertion/index order. |
 | `Dictionary<K, V>` (`[K: V]`) | **Unordered** | The order [changes from build to build](../strings-and-collections.md#make-ordering-explicit). |
 | `Set<T>` | **Unordered** | The same. Sort with `.toArray().sorted()` when the order counts. |
+| `Deque<T>` | Front to back | |
 | `Array.parMap` | **Completion order** | Workers deliver results as they finish; pass `limit:` to bound concurrency. |
 | `Array.parMapOrdered` | Index order (`0..<count`) | Workers run concurrently while preserving exact input index order. |
 
@@ -319,25 +320,6 @@ precondition(collections.count(iter, where: { code in code == 200 }) == 1)
 precondition(iter.next() == nil)
 ```
 
-### Queues
-
-`Queue<T>` is an immutable value `struct`, `Send` when `T` is. It conforms to `Sequence` with `QueueCursor<T>`:
-
-- Methods: `isEmpty() -> Bool`, `count() -> Int`.
-- Functions: `emptyQueue<T>() -> Queue<T>`, `queueFrom<T>(_ items: [T]) -> Queue<T>`, `queuePeek<T>(_ queue: Queue<T>) -> T?`, `queueEnqueue<T>(_ queue: Queue<T>, _ item: T) -> Queue<T>`, `queueDequeue<T>(_ queue: Queue<T>) -> (Queue<T>, T?)`, `queueToArray<T>(_ queue: Queue<T>) -> [T]`.
-
-For last in, first out use an array with `appending`, `last` and
-`removingLast`. To count, use `frequencies`, or `counts[key] = (counts[key] ?? 0) + 1`
-in a loop. To keep several values per key, use `groupBy` or a dictionary of arrays.
-
-```finch
-var open: [String] = []
-open = open.appending("outer").appending("inner")
-assert(open.last == .some("inner"))
-open = open.removingLast()
-assert(open == ["outer"])
-```
-
 ## Which collection
 
 Start with `[T]`, `[K: V]` and `Set<T>`. The types below are for what those do
@@ -348,6 +330,7 @@ until one of the two changes.
 | :--- | :--- |
 | Items by position | `[T]` |
 | To add at the end and take from the end, as a stack | `[T]` with `appending`, `last` and `removingLast` |
+| To take from the front, as a queue, or to keep the last few items | [`Deque<T>`](#deque) |
 | Values by key | `[K: V]` |
 | A value for a key that is missing, as in a counter or a group | [`DefaultDict<K, V>`](#defaultdict) |
 
@@ -359,6 +342,43 @@ the field first, as [What still copies](../strings-and-collections.md#what-still
 shows, or keep it in a `Mutex` and change it in `withLock`. Under a lock the
 methods with a closure, such as `updating`, copy too. Use `inserting` or
 `replacing` there, as in `seen.inserting(seen.value(for: bird) + 1, forKey: bird)`.
+
+### Deque
+
+A list that is quick at both ends. An array moves all its items when the first
+one goes.
+
+```finch
+import collections
+
+func main() {
+    var recent = collections.Deque<String>()
+    for line in ["one", "two", "three", "four"] {
+        recent = recent.appending(line)
+        if recent.count > 3 { recent = recent.removingFirst() }
+    }
+    precondition(recent.toArray() == ["two", "three", "four"])
+    precondition(recent.first == .some("two") && recent.item(at: 2) == "four")
+}
+```
+
+It has the methods of arrays, and these are its own or differ:
+
+| Member | Description |
+| :--- | :--- |
+| `Deque<T>()`, `Deque<T>.from(items:)` | An empty deque, or one with the items of an array. |
+| `prepending(_:)` | Adds an item at the front. |
+| `removingFirst()`, `removingLast()` | An empty deque stays empty, as an array does. |
+| `item(at:)`, `get(_:)` | The item at an index. `item(at:)` traps if there is none, and `get` gives `nil`. |
+| `updating(at:_:)` | Replaces an item with what the closure makes of it. |
+| `inserting(_:at:)`, `removing(at:)` | Move the items on the shorter side. |
+| `appending(contentsOf:)` | Takes any [`Container`](#what-every-collection-can-do), so also another deque. There is no `+`. |
+
+Methods with the same items as a result, such as `filter`, `sorted` and
+`prefix`, give a deque. Those with new items, such as `map`, give an array.
+
+To pass items between tasks, use a [stream](streams.md) or a
+[`sync.BoundedQueue`](sync.md).
 
 ### DefaultDict
 
