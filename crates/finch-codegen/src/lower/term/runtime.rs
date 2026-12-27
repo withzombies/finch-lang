@@ -18,7 +18,8 @@ use finch_mir::{
     RES_ERR_TAG, RES_OK_TAG,
 };
 
-use super::{Call, boundary, callbacks, dispatch_status, service, tasks, unless_cancelled};
+use super::status::{dispatch_status, unless_cancelled};
+use super::{Call, boundary, callbacks, service, tasks};
 use crate::error::CodegenError;
 use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE, TypeLayout, align_up};
 use crate::lower::ModuleSlot;

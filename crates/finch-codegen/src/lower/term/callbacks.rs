@@ -9,7 +9,7 @@ use finch_abi::{CallStatus, OBJ_HEADER_SIZE, TypeDesc, TypeFlags, symbols};
 use finch_diagnostics::Span;
 use finch_mir::MirType;
 
-use super::status_word;
+use super::status::status_word;
 use crate::abi::{FuncAbiMode, compute_indirect_sig};
 use crate::descriptors::type_desc_bytes;
 use crate::error::CodegenError;

@@ -4,7 +4,9 @@
 use cranelift_codegen::ir::{InstBuilder, types};
 use cranelift_frontend::FunctionBuilder;
 
-use super::{Call, dispatch_status, push_marshaled_args};
+use super::Call;
+use super::finch_call::push_marshaled_args;
+use super::status::dispatch_status;
 use crate::error::CodegenError;
 use crate::layout::StorageRepr;
 use crate::lower::func::{FuncLowering, LoweredValue};

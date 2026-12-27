@@ -10,10 +10,8 @@ use finch_abi::{
 use finch_mir::{FuncId, MirConst, MirType, Operand};
 
 use super::runtime::spill;
-use super::{
-    Call, TRAP_INVALID_CALL_STATUS, branch_on, callbacks, dispatch_status, payload_addr,
-    status_word, stop_at_held_cancel,
-};
+use super::status::{branch_on, dispatch_status, status_word, stop_at_held_cancel};
+use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr};
 use crate::abi::{FuncAbiMode, outcome_layout};
 use crate::descriptors::emit_walk_arc_value;
 use crate::error::CodegenError;

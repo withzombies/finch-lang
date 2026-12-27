@@ -16,7 +16,8 @@ use finch_abi::{
 use finch_diagnostics::Span;
 use finch_mir::{EnumShape, MirType, RES_ERR_TAG, RES_OK_TAG};
 
-use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr, stack_outcome};
+use super::finch_call::stack_outcome;
+use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr};
 use crate::abi::outcome_layout;
 use crate::error::CodegenError;
 use crate::layout::{FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, ResultLayout};

@@ -9,7 +9,8 @@ use finch_diagnostics::Span;
 use finch_mir::{MirModule, MirType, RES_ERR_TAG, RES_OK_TAG};
 
 use super::boundary::store_tag;
-use super::{Call, Exits, callbacks, dispatch_status};
+use super::status::dispatch_status;
+use super::{Call, Exits, callbacks};
 use crate::error::CodegenError;
 use crate::layout::FieldLayout;
 use crate::lower::emit::{alloc_temp_slot, load, store};
