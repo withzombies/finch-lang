@@ -220,8 +220,8 @@ enum ArcQuery {
     Managed,
     /// Can a weak reference see the value end?
     ObservableRelease,
-    /// Can the last release run a `drop` method? A handle counts even
-    /// without one, because the runtime ends it.
+    /// Can the last release run a `drop` method? Every handle counts here,
+    /// even one without a hook. See the open question in `contains_claim`.
     RunsMethod,
 }
 
@@ -381,6 +381,11 @@ impl MirType {
                     || key.contains_claim(module, query, seen)
                     || value.contains_claim(module, query, seen)
             }
+            // Open question: for a handle without a hook, such as
+            // `Semaphore`, `ObservableRelease` says no and `RunsMethod` says
+            // yes. Each keeps the answer it had before the two walks became
+            // one. Which answer the language wants is undecided, and it
+            // changes which collection updates happen in place.
             Self::OpaqueHandle(id) => module.opaque_def(*id).is_none_or(|def| match query {
                 ArcQuery::Managed => def.needs_arc,
                 ArcQuery::ObservableRelease => def.has_drop,
