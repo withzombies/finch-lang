@@ -22,6 +22,9 @@ func methods() {
     print(text(bag.symmetricDifference(other)))
     print(f"{bag.isSubset(of: bag.union(other))} {bag.isSubset(of: other)} {bag.isSuperset(of: other)} {bag.isDisjoint(with: other)} {bag.isDisjoint(with: ["x"])}")
     print(text(bag.filter { item in item != "b" }))
+    let list = ["c", "dd", "c"]
+    print(f"{text(bag.union(list))} / {text(bag.intersection(list))} / {text(bag.subtracting(list))}")
+    print(f"{text(bag.symmetricDifference(list))} {bag.isSubset(of: list)} {bag.isSuperset(of: list)} {bag.isDisjoint(with: list)}")
     print(text(unique(["z", "y", "z"])))
     print(bag.map { item in item + "!" }.sorted().join(","))
     print(bag.compactMap { item in if item > "a" { .some(item) } else { nil } }.sorted().join(","))

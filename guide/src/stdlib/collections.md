@@ -483,7 +483,8 @@ func main() {
   it again to move it to the end.
 - Two are equal only if the order is the same too.
 - `union` and `merging` have the items of the first one and then the new ones of
-  the second.
+  the second. Like those of `Set`, the operations of an `OrderedSet` take every
+  [`Container`](#what-every-collection-can-do) of the same items, also an array.
 - `updating(key) { old in ... }` gets the old value or `nil`, and stores the
   result.
 - Every operation on one key takes the same time on average, however many

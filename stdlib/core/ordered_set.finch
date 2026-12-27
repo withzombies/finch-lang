@@ -29,8 +29,10 @@ pub struct OrderedSet<T: Hashable> {
 }
 
 impl<T: Hashable> OrderedSet<T> {
-    /// The same as `from(items:)`, with the name that `Set` has for it.
-    pub static func from(_ items: [T]) -> OrderedSet<T> { OrderedSet<T>.from(items: items) }
+    /// The items of `items` in their order, each once. `Set` has this name too.
+    pub static func from<S: Container>(_ items: S) -> OrderedSet<T> where S.Item == T {
+        OrderedSet<T>().union(items)
+    }
 
     /// Whether `item` is in the set. It does not look at the others.
     pub func contains(_ item: T) -> Bool { self.entries.containsKey(item) }
@@ -54,40 +56,49 @@ impl<T: Hashable> OrderedSet<T> {
     }
 
     /// The items of this set, and then those that only `other` has.
-    pub func union(_ other: OrderedSet<T>) -> OrderedSet<T> {
+    pub func union<S: Container>(_ other: S) -> OrderedSet<T> where S.Item == T {
         var all = self
         for item in other { all = all.inserting(item) }
         return all
     }
 
     /// The items that are in both, in the order of this set.
-    pub func intersection(_ other: OrderedSet<T>) -> OrderedSet<T> {
-        self.filter { item in other.contains(item) }
+    pub func intersection<S: Container>(_ other: S) -> OrderedSet<T> where S.Item == T {
+        let rest = self.subtracting(other)
+        return self.filter { item in !rest.contains(item) }
     }
 
     /// The items that are not in `other`.
-    pub func subtracting(_ other: OrderedSet<T>) -> OrderedSet<T> {
+    pub func subtracting<S: Container>(_ other: S) -> OrderedSet<T> where S.Item == T {
+        // `other` can be an array, so ask only this set for an item.
         var rest = self
-        for item in other { rest = rest.removing(item) }
+        for item in other {
+            if rest.isEmpty { break }
+            rest = rest.removing(item)
+        }
         return rest
     }
 
     /// The items that only this set has, and then those that only `other` has.
-    pub func symmetricDifference(_ other: OrderedSet<T>) -> OrderedSet<T> {
-        self.subtracting(other).union(other.subtracting(self))
+    pub func symmetricDifference<S: Container>(_ other: S) -> OrderedSet<T> where S.Item == T {
+        var all = self.subtracting(other)
+        for item in other { if !self.contains(item) { all = all.inserting(item) } }
+        return all
     }
 
     /// Whether `other` has every item of this set. The order does not count.
-    pub func isSubset(of other: OrderedSet<T>) -> Bool {
-        self.count <= other.count && self.allSatisfy { item in other.contains(item) }
+    pub func isSubset<S: Container>(of other: S) -> Bool where S.Item == T {
+        self.count <= other.count && self.subtracting(other).isEmpty
     }
 
     /// Whether this set has every item of `other`. The order does not count.
-    pub func isSuperset(of other: OrderedSet<T>) -> Bool { other.isSubset(of: self) }
+    pub func isSuperset<S: Container>(of other: S) -> Bool where S.Item == T {
+        other.allSatisfy { item in self.contains(item) }
+    }
 
     /// Whether no item is in both.
-    pub func isDisjoint(with other: OrderedSet<T>) -> Bool {
-        !self.contains(where: { item in other.contains(item) })
+    pub func isDisjoint<S: Container>(with other: S) -> Bool where S.Item == T {
+        !other.contains(where: { item in self.contains(item) })
     }
 
     /// Goes over the items in order, without a task of its own.

@@ -70,6 +70,20 @@ func checkOrderedDict<T: Hashable & Debug>(_ seed: Int, _ make: (Int) -> T) {
     for (dict, entries) in earlier { #require(dict.toArray() == entries) }
 }
 
+// Another container with the items of `then` gives the same as `then`. A set has no
+// order, so compare without one.
+func checkOperands<T: Hashable & Debug, S: Container>(_ set: OrderedSet<T>, _ then: OrderedSet<T>, _ other: S)
+    where S.Item == T {
+    #require(Set.from(set.union(other)) == Set.from(set.union(then)))
+    #require(set.intersection(other) == set.intersection(then))
+    #require(set.subtracting(other) == set.subtracting(then))
+    #require(Set.from(set.symmetricDifference(other)) == Set.from(set.symmetricDifference(then)))
+    #require(set.isSubset(of: other) == set.isSubset(of: then))
+    #require(set.isSuperset(of: other) == set.isSuperset(of: then))
+    #require(set.isDisjoint(with: other) == set.isDisjoint(with: then))
+    #require(Set.from(OrderedSet<T>.from(other)) == Set.from(then))
+}
+
 func checkOrderedSet<T: Hashable & Debug>(_ seed: Int, _ make: (Int) -> T) {
     let dice = Dice(state: seed)
     var set = OrderedSet<T>()
@@ -101,6 +115,9 @@ func checkOrderedSet<T: Hashable & Debug>(_ seed: Int, _ make: (Int) -> T) {
         #require(set.symmetricDifference(then).toArray() == rest + added)
         #require(set.isSubset(of: then) == rest.isEmpty && then.isSuperset(of: set) == rest.isEmpty)
         #require(set.isDisjoint(with: then) == both.isEmpty)
+        checkOperands(set, then, before + before)
+        checkOperands(set, then, Deque<T>.from(items: before))
+        checkOperands(set, then, Set.from(before))
     }
     for (set, items) in earlier { #require(set.toArray() == items) }
 }

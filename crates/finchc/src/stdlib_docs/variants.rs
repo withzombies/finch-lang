@@ -1,13 +1,17 @@
 //! `OrderedDict`, `OrderedSet` and `Deque` have what the native type has that they
-//! stand in for. Only the names and labels are compared here. That calls also mean
+//! stand in for. The names, the labels and which arguments take every `Container`
+//! are compared here. That calls also mean
 //! the same is tested by `tests/drop_in.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeSet;
 
 use finch_sema::{
-    CallableKey, DefId, Ty, assoc::WhereEnv, collect::SemaContext,
-    presentation::builtin_properties_for_ty, traits::satisfies_trait,
+    CallableKey, DefId, Ty,
+    assoc::WhereEnv,
+    collect::{FuncSig, SemaContext},
+    presentation::builtin_properties_for_ty,
+    traits::satisfies_trait,
 };
 
 use super::audit::{assert_reviewed, library, qualified};
@@ -57,6 +61,23 @@ fn spelled(key: &CallableKey) -> String {
     format!("{}({labels})", key.base_name)
 }
 
+/// The method, and `union(_:) takes every Container` if it does. A native method
+/// with an array, a dictionary or a set as its argument takes every `Container`.
+fn method(ctx: &SemaContext, sig: &FuncSig) -> Vec<String> {
+    let name = spelled(&sig.callable_key);
+    let takes_all = sig.params.iter().any(|parameter| match &parameter.ty {
+        Ty::Array(_) | Ty::Dict(..) | Ty::Set(_) => sig.owner_def.is_none(),
+        Ty::Param { id, .. } => sig.generics.iter().any(|generic| {
+            let names = ["collections.Container", "prelude.Iterable"];
+            let mut bounds = generic.bounds.iter();
+            generic.id == *id && bounds.any(|&b| names.contains(&qualified(ctx, b).as_str()))
+        }),
+        _ => false,
+    });
+    let wide = takes_all.then(|| format!("{name} takes every Container"));
+    [name].into_iter().chain(wide).collect()
+}
+
 /// The public traits of `ty`, and the members that they give it.
 fn traits(ctx: &SemaContext, ty: &Ty, members: &mut BTreeSet<String>) {
     for (&id, info) in &ctx.traits {
@@ -64,18 +85,14 @@ fn traits(ctx: &SemaContext, ty: &Ty, members: &mut BTreeSet<String>) {
             continue;
         }
         members.insert(format!("trait {}", qualified(ctx, id)));
-        members.extend(
-            info.methods
-                .iter()
-                .map(|m| spelled(&ctx.funcs[m].callable_key)),
-        );
+        members.extend(info.methods.iter().flat_map(|m| method(ctx, &ctx.funcs[m])));
     }
 }
 
 fn native_members(ctx: &SemaContext, pair: &Pair) -> BTreeSet<String> {
     let mut members: BTreeSet<_> = ctx.builtin_methods[pair.methods]
         .iter()
-        .map(|id| spelled(&ctx.funcs[id].callable_key))
+        .flat_map(|id| method(ctx, &ctx.funcs[id]))
         .collect();
     members.extend(
         builtin_properties_for_ty(ctx, &pair.native)
@@ -102,7 +119,7 @@ fn variant_members(ctx: &SemaContext, pair: &Pair) -> BTreeSet<String> {
         .funcs
         .values()
         .filter(|f| f.owner_def == Some(def) && f.vis.is_pub())
-        .map(|f| spelled(&f.callable_key))
+        .flat_map(|f| method(ctx, f))
         .collect();
     let info = &ctx.structs[&def];
     members.extend(
@@ -139,5 +156,7 @@ fn a_variant_has_every_member_of_the_native_type() {
             &format!("add these members of the native type to {}", pair.variant),
         );
         assert!(native.len() > 25, "{}: {native:?}", pair.variant);
+        let wide = native.iter().filter(|name| name.contains(" takes "));
+        assert!(wide.count() >= 2, "{}: {native:?}", pair.variant);
     }
 }
