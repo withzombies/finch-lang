@@ -87,6 +87,7 @@ pub enum CycleColor {
 
 impl CycleColor {
     /// Converts the low 2 tag bits into a `CycleColor`.
+    #[inline]
     pub const fn from_bits(bits: usize) -> Self {
         match bits & DESC_COLOR_MASK {
             0 => Self::Black,
@@ -97,6 +98,7 @@ impl CycleColor {
     }
 
     /// Returns the 2-bit integer encoding of this color.
+    #[inline]
     pub const fn as_bits(self) -> usize {
         self as usize
     }
@@ -105,6 +107,7 @@ impl CycleColor {
 /// Computes the smallest offset `>= header_size` aligned to `payload_align`.
 ///
 /// Panics if `payload_align` is not a non-zero power of two or on arithmetic overflow.
+#[inline]
 pub const fn aligned_payload_offset(header_size: usize, payload_align: usize) -> usize {
     assert!(
         payload_align != 0 && payload_align.is_power_of_two(),
@@ -119,6 +122,7 @@ pub const fn aligned_payload_offset(header_size: usize, payload_align: usize) ->
 /// bit in its low 3 bits while preserving strict pointer provenance.
 ///
 /// Panics if `desc` is not 8-byte aligned.
+#[inline]
 pub fn pack_tagged_desc(desc: *const TypeDesc, color: CycleColor, buffered: bool) -> *mut TypeDesc {
     assert_eq!(
         desc.addr() & DESC_TAG_MASK,
@@ -132,16 +136,19 @@ pub fn pack_tagged_desc(desc: *const TypeDesc, color: CycleColor, buffered: bool
 
 /// Extracts the unmasked `*const TypeDesc` from a tagged descriptor pointer
 /// while preserving pointer provenance.
+#[inline]
 pub fn unpack_desc_ptr(tagged: *mut TypeDesc) -> *const TypeDesc {
     tagged.map_addr(|addr| addr & !DESC_TAG_MASK).cast_const()
 }
 
 /// Extracts the `CycleColor` from a tagged descriptor pointer.
+#[inline]
 pub fn unpack_cycle_color(tagged: *mut TypeDesc) -> CycleColor {
     CycleColor::from_bits(tagged.addr())
 }
 
 /// Extracts the `buffered` bit from a tagged descriptor pointer.
+#[inline]
 pub fn unpack_buffered(tagged: *mut TypeDesc) -> bool {
     (tagged.addr() & DESC_BUFFERED_BIT) != 0
 }
@@ -165,6 +172,7 @@ pub struct ObjHeader {
 impl ObjHeader {
     /// Initializes a new task-local object header with strong count `1`,
     /// `CycleColor::Black`, and `buffered = false`.
+    #[inline]
     pub fn new_local(desc: *const TypeDesc) -> Self {
         Self {
             count: AtomicIsize::new(1),
@@ -174,6 +182,7 @@ impl ObjHeader {
 
     /// Initializes a new shared object header with atomic strong count `1`
     /// (encoded as `-1`), `CycleColor::Black`, and `buffered = false`.
+    #[inline]
     pub fn new_shared(desc: *const TypeDesc) -> Self {
         Self {
             count: AtomicIsize::new(-1),
@@ -182,11 +191,13 @@ impl ObjHeader {
     }
 
     /// Loads the raw signed count/mode word with the given memory ordering.
+    #[inline]
     pub fn raw_count_word(&self, order: Ordering) -> isize {
         self.count.load(order)
     }
 
     /// Returns the current counting mode (`Local`, `Shared`, or `Dead`).
+    #[inline]
     pub fn mode(&self, order: Ordering) -> RcMode {
         let word = self.count.load(order);
         if word > 0 {
@@ -199,16 +210,19 @@ impl ObjHeader {
     }
 
     /// Returns the current strong reference count magnitude (`0` when dead).
+    #[inline]
     pub fn strong_count(&self, order: Ordering) -> usize {
         self.count.load(order).unsigned_abs()
     }
 
     /// Returns `true` if the object is currently in `Local` mode.
+    #[inline]
     pub fn is_local(&self, order: Ordering) -> bool {
         self.count.load(order) > 0
     }
 
     /// Returns `true` if the object is currently in `Shared` (atomic) mode.
+    #[inline]
     pub fn is_shared(&self, order: Ordering) -> bool {
         self.count.load(order) < 0
     }
@@ -222,12 +236,14 @@ impl ObjHeader {
     /// Returns `true` if the strong reference count is exactly 1 (either
     /// `Local(1)` or `Shared(1)`), using `Acquire` ordering to synchronize with
     /// prior remote releases (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
+    #[inline]
     pub fn is_unique(&self) -> bool {
         let word = self.count.load(Ordering::Acquire);
         word == 1 || word == -1
     }
 
     /// Returns the untagged `*const TypeDesc` pointer, preserving provenance.
+    #[inline]
     pub fn desc_ptr(&self) -> *const TypeDesc {
         unpack_desc_ptr(self.tagged_desc.load(Ordering::Relaxed))
     }
@@ -243,6 +259,7 @@ impl ObjHeader {
     // Check alignment and allocation bounds here. The caller still owes
     // initialized, immutable metadata and the lifetime of every callback.
     #[cfg_attr(kani, kani::requires(self.desc_ptr().is_aligned() && kani::mem::is_inbounds(self.desc_ptr())))]
+    #[inline]
     pub unsafe fn desc<'a>(&self) -> &'a TypeDesc {
         let ptr = self.desc_ptr();
         // SAFETY: Caller guarantees `ptr` is non-null, aligned, and points to a
@@ -252,11 +269,13 @@ impl ObjHeader {
     }
 
     /// Reads the low 3 tag bits (`color | buffered`).
+    #[inline]
     pub fn tag_bits(&self) -> usize {
         self.tagged_desc.load(Ordering::Relaxed).addr() & DESC_TAG_MASK
     }
 
     /// Reads the 2-bit cycle collector color.
+    #[inline]
     pub fn cycle_color(&self) -> CycleColor {
         unpack_cycle_color(self.tagged_desc.load(Ordering::Relaxed))
     }
@@ -265,6 +284,7 @@ impl ObjHeader {
     /// preserving `TypeDesc` pointer provenance and the `buffered` flag.
     ///
     /// Cycle colors are mutated exclusively on task-local (`count > 0`) objects.
+    #[inline]
     pub fn set_cycle_color(&self, color: CycleColor) {
         let cur = self.tagged_desc.load(Ordering::Relaxed);
         let updated = cur.map_addr(|addr| (addr & !DESC_COLOR_MASK) | color.as_bits());
@@ -272,6 +292,7 @@ impl ObjHeader {
     }
 
     /// Reads the `buffered` suspect-list bit.
+    #[inline]
     pub fn is_buffered(&self) -> bool {
         unpack_buffered(self.tagged_desc.load(Ordering::Relaxed))
     }
@@ -280,6 +301,7 @@ impl ObjHeader {
     /// preserving `TypeDesc` pointer provenance and cycle color.
     ///
     /// Suspect buffering is mutated exclusively on task-local (`count > 0`) objects.
+    #[inline]
     pub fn set_buffered(&self, buffered: bool) {
         let cur = self.tagged_desc.load(Ordering::Relaxed);
         let updated = cur.map_addr(|addr| {
@@ -297,6 +319,7 @@ impl ObjHeader {
     /// pointer provenance.
     ///
     /// Mutated exclusively on task-local (`count > 0`) objects.
+    #[inline]
     pub fn set_color_and_buffered(&self, color: CycleColor, buffered: bool) {
         let cur = self.tagged_desc.load(Ordering::Relaxed);
         let tag = color.as_bits() | if buffered { DESC_BUFFERED_BIT } else { 0 };
@@ -327,6 +350,7 @@ pub struct BufferHeader {
 
 impl BufferHeader {
     /// Initializes a local buffer header with count `1` and zero foreign borrows.
+    #[inline]
     pub fn new_local(desc: *const TypeDesc, len: usize, cap: usize) -> Self {
         debug_assert!(len <= cap, "buffer len must not exceed cap");
         Self {
@@ -338,6 +362,7 @@ impl BufferHeader {
     }
 
     /// Initializes a shared buffer header with atomic count `1` and zero foreign borrows.
+    #[inline]
     pub fn new_shared(desc: *const TypeDesc, len: usize, cap: usize) -> Self {
         debug_assert!(len <= cap, "buffer len must not exceed cap");
         Self {
@@ -350,6 +375,7 @@ impl BufferHeader {
 
     /// Returns `true` when this buffer has strong count `1` and zero active
     /// foreign borrows, making it eligible for CoW in-place mutation or demotion.
+    #[inline]
     pub fn is_uniquely_owned(&self) -> bool {
         self.header.is_unique() && self.foreign_borrows.load(Ordering::Acquire) == 0
     }
@@ -370,6 +396,7 @@ impl BufferHeader {
     /// object that nobody counts needs no pin, since nobody edits or frees it.
     ///
     /// Panics on counter overflow without changing the count.
+    #[inline]
     pub fn acquire_foreign_borrow(&self) -> usize {
         if self.header.is_uncounted() {
             return 1;
@@ -382,6 +409,7 @@ impl BufferHeader {
     /// Releases a previously pinned FFI borrow, returning the remaining borrow count.
     ///
     /// Panics on underflow without changing the count.
+    #[inline]
     pub fn release_foreign_borrow(&self) -> usize {
         if self.header.is_uncounted() {
             return 0;
@@ -393,12 +421,14 @@ impl BufferHeader {
 
     /// Byte offset from the start of `BufferHeader` to the first element of
     /// alignment `elem_align`.
+    #[inline]
     pub const fn data_offset(elem_align: usize) -> usize {
         aligned_payload_offset(BUFFER_HEADER_SIZE, elem_align)
     }
 }
 
 /// Returns `true` if `ptr` represents an empty CoW buffer (the null-handle convention).
+#[inline]
 pub fn is_empty_buffer_handle(ptr: *const BufferHeader) -> bool {
     ptr.is_null()
 }
@@ -463,6 +493,7 @@ pub unsafe fn buffer_cap(ptr: *const BufferHeader) -> usize {
 /// to contain `BufferHeader` plus padding to `elem_align`.
 // SAFETY: The caller supplies provenance for the complete padded header.
 // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
+#[inline]
 pub unsafe fn buffer_data_ptr(ptr: *mut BufferHeader, elem_align: usize) -> *mut u8 {
     assert!(
         elem_align != 0 && elem_align.is_power_of_two(),

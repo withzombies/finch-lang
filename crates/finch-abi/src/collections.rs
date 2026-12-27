@@ -89,6 +89,7 @@ pub const ARRAY_PREFIX_SIZE: usize = BUFFER_HEADER_SIZE + size_of::<ArrayMeta>()
 /// Where the elements of an array start. The runtime allocates with this
 /// distance, and compiled code reads elements with it.
 #[must_use]
+#[inline]
 pub const fn array_data_offset(elem_align: usize) -> usize {
     aligned_payload_offset(ARRAY_PREFIX_SIZE, elem_align)
 }
