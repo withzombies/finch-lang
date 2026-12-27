@@ -1,6 +1,6 @@
 # RFC 0050: Tests that find what nobody thought of
 
-**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. *Changed on the same day:* the section on [mutation tests](#mutation-tests) has an interface for changes and a catalog of known ones, as Ryan asked. Questions 214 to 217 are answered too. Not implemented yet. It begins when steps 4 and 5 of RFC 0047 are on `main`. *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. *Changed on the same day:* the section on [mutation tests](#mutation-tests) has an interface for changes and a catalog of known ones, as Ryan asked. Questions 214 to 217 are answered too. Step 1 is implemented, and [the guide](../../guide/src/testing-formatting-and-editors.md#let-finch-choose-the-values) describes it. *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
 
 ## Summary
 
@@ -194,10 +194,10 @@ Each entry names a line and the test that is missing. If a change makes no diffe
 ### Mistakes
 
 ```text
-error[E0238]: a test that draws values takes nothing else
+error[E0237]: a test that draws values takes nothing else
   |
 4 | func sorts(_ draw: testing.Draw, _ size: Int) {
-  |                                  ^^^^^^^^^^^ use `draw.int(in:)`, or `@Test(arguments: [...])` without `draw`
+  |                                  ^^^^^^^^^^^ use `draw.int(in:)`, or `@Test(arguments: [...])` without a `testing.Draw`
 ```
 
 ```text
@@ -226,9 +226,10 @@ To make a failure smaller, the runner changes the list and runs the test again:
 
 1. Leave out an item of a `list` or a round of `steps`, the last first.
 2. Replace a choice by the simplest: zero, or the end of the range nearest to it. Otherwise halve the distance. A text or bytes get shorter, then simpler.
-3. Do 2 for two equal choices together.
+3. Do 1 and 2 for two equal choices together.
+4. Take from one number and give to the next one with the same limits, so that a sum stays.
 
-A change stays if the test still fails and the list is shorter, or as long and simpler from the front. It ends when nothing helps, or after 5,000 tries. A choice outside of its new limits becomes the simplest one.
+A change stays if the test still fails and the list is shorter, or as long and simpler from the front. It ends when nothing helps, after 5,000 tries, or when the limit of the test is over once more. A choice outside of its new limits becomes the simplest one.
 
 **A list always notes its end, even if it is full.** The first prototype did not, and then leaving out one item gave all later choices to the wrong calls. It left `aaa` where `a` was enough.
 
@@ -237,10 +238,11 @@ A change stays if the test still fails and the list is shorter, or as long and s
 ### Running
 
 - The runner starts processes, as for every test, and each runs a group of tries. Try *n* gets its numbers from the seed and *n* alone. If several fail, the lowest *n* counts, and of several smaller lists the first. So **one core and many give the same report.**
-- A process writes its choices to a file that it shares with the runner, before the test uses them. After a trap, the runner knows the case and starts a new process. A trap is made smaller like any failure, with one process for each try. On Linux, eight at a time, about 400 processes with a small test ran in a second.
+- A process notes the number of each try before it begins. After a failure or a trap, the runner starts a new process for this try alone. That one writes each choice to a file before the test uses it. To make the failure smaller, one process tries several lists and ends at the first that fails. On Linux, eight at a time, about 400 processes with a small test ran in a second.
 - Before a failure is reported, it runs once in a fresh process. If it passes there, the report says `fails only after other tries`, which means that the program keeps something between them.
-- The limit of 60 seconds holds for all 1,000 tries together. `@Test(tries: 200)` changes the number.
-- Memory: one list of choices for each process, at most 64 KiB of choices or 1 MiB of bytes. A test that draws more fails.
+- The limit of 60 seconds holds for all 1,000 tries together. A try that takes a sixth of it hangs, and is made smaller too. With more `--tries` the limit grows. `@Test(tries: 200)` changes the number.
+- `testing.skip` after a draw leaves out one try. If fewer are left than the test asked for after ten times as many, it fails with the numbers. Before the first draw, it skips the test.
+- Memory: one list of choices for each process, at most 65,536 choices with 1 MiB of text and bytes. A test that draws more fails.
 
 ### New values, and the same values
 
@@ -549,7 +551,7 @@ def test_links(a, b): ...
 
 | Step | Work | Go on when |
 | --- | --- | --- |
-| 1 | `testing.Draw`, a test with a `Draw`, fixed seed, failures made smaller, also after a trap. `@Test(tries:)`, `--seed`, `--tries`. Ranges in `@Test(arguments: 1...24)` | The bug above is found and small, and three of the tests with seeds are rewritten and shorter |
+| 1 | *Done.* `testing.Draw`, a test with a `Draw`, fixed seed, failures made smaller, also after a trap. `@Test(tries:)`, `--seed`, `--tries`. Ranges in `@Test(arguments: 1...24)` | The bug above is found and small, and three of the tests with seeds are rewritten and shorter |
 | 2 | The crate `finch-mutate` with its interface, and `finch mutate` for a package with the fourteen kinds for operators, conditions and written values (`condition`, `negate`, `border`, `exact`, `equal`, `logic`, `side`, `arithmetic`, `plain`, `bits`, `sign`, `range`, `flag`, `number`), limits and `allow` | Every form compiles for the whole library. Two people used the list, see above |
 | 3 | `finch mutate --changed`, and the other 41 kinds, the library's first, each with its share of useful entries for three packages | A kind of which more than half is useless leaves the default |
 | 4 | Saved failures in `tests/failures/`, and `finch fuzz` with coverage, constants, limits and `target/fuzz/` | It finds something in the library in a night |

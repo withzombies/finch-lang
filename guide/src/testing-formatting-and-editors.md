@@ -561,6 +561,9 @@ func successStatus(_ status: Int, _ expected: Bool) {
 }
 ```
 
+A range such as `@Test(arguments: 1...24)` gives one case for each number, up to
+1,000 of them.
+
 The runner lists four cases with zero-based indices. Run only the
 third case with `finch test 'successStatus[2]'`. In a standalone file,
 use `finchc test status.finch --filter 'successStatus[2]'`.
@@ -574,6 +577,128 @@ func checkStatus(_ status: Int, _ expected: Bool) {
     #expect((status < 300) == expected)
 }
 ```
+
+### Let Finch choose the values
+
+You think of a few cases. Finch can try a thousand others. Take a `testing.Draw` and
+ask it for values, then check something that holds for all of them:
+
+```finch
+@Test import json
+@Test import testing
+
+@Test
+func namesComeBackFromJson(_ draw: testing.Draw) {
+    let names = draw.list(upTo: 4) { draw.text(upTo: 9) }
+    let back: Result<[String], JsonError> = json.decode(#require(json.encode(names)))
+    #expect(back == .ok(names))
+}
+```
+
+This test runs 1,000 times, each time with other names. If one of them fails, Finch
+looks for the smallest values with which the test still fails, and shows only those.
+Take a link between two pages that is wrong for some paths:
+
+```text
+test linksLeadThere ... FAILED at try 45 of 1000, made smaller in 21 tries
+  links_tests.finch:9: #expect(... .path == uri.normalizePath(to))
+    ... .path was "//"
+    expected "/"
+  drawn:
+    links_tests.finch:6: "//.."
+    links_tests.finch:7: "/"
+```
+
+Copy these values into an ordinary test if the case has to stay for years.
+
+| Ask for | You get |
+| --- | --- |
+| `draw.int(in: 1...6)` | A number. The ends, zero and small numbers come more often |
+| `draw.bool()` | `true` or `false` |
+| `draw.float(in: 0.0...1.0)`, `draw.anyFloat()` | A `Float64`. The second one also gives NaN and infinities |
+| `draw.text(upTo: 9)` | Any text of up to nine Unicode scalars, with emoji and line breaks |
+| `draw.text(upTo: 9, of: ["a", "/", ".."])` | Up to nine of these pieces in a row |
+| `draw.bytes(upTo: 64)` | Bytes for a decoder |
+| `draw.pick(["wren", "robin"])` | One of these. The first one counts as the simplest |
+| `draw.list(upTo: 4) { ... }` | An array. The block makes each item |
+| `draw.steps(upTo: 60)` | The rounds of a loop |
+
+Write a function for your own types. It can keep any rule, since Finch makes the drawn
+numbers smaller and calls the function again. Here `last` never comes before `first`:
+
+```finch
+import testing
+
+struct Stay: Debug { let first: Int; let last: Int }
+
+func someStay(_ draw: testing.Draw) -> Stay {
+    let first = draw.int(in: 1...365)
+    return Stay(first: first, last: first + draw.int(in: 0...30))
+}
+```
+
+Such a function belongs in a [test file](#test-files), as other helpers of tests do.
+
+For something that changes in many steps, do the same to a simple model and compare:
+
+```finch
+@Test import collections
+@Test import testing
+
+@Test
+func aDequeIsLikeAnArray(_ draw: testing.Draw) {
+    var birds = collections.Deque<Int>()
+    var model: [Int] = []
+    for _ in draw.steps(upTo: 60) {
+        match draw.int(in: 0...1) {
+            case 0 => {
+                let bird = draw.int(in: 0...50)
+                birds = birds.prepending(bird)
+                model = model.inserting(bird, at: 0)
+            }
+            case _ => {
+                birds = birds.removingFirst()
+                model = model.removingFirst()
+            }
+        }
+        #require(birds.toArray() == model)
+    }
+}
+```
+
+If this fails, Finch leaves out each round that does not matter.
+
+- **The values are the same every time**, so a build never fails by chance. `finch test
+  --seed 7` gives others, and `--tries 100000` makes more tries. No file is written: the
+  same command shows the same failure.
+- A trap and a try that hangs are made smaller too. The time limit holds for all tries
+  together. A single try hangs if it takes more than a sixth of that. For a slow test,
+  such as one with a database, ask for fewer: `@Test(tries: 20)`.
+- `testing.skip` after a draw leaves out this try and makes another one. If more than nine of ten are
+  left out, the test fails, because it checks less than it seems to. Before the first draw
+  it skips the test.
+- Each try has its own `testing.afterwards`. Several tries share a process and its
+  `TMPDIR`, so remove what one leaves behind. If a try fails only after others, the report
+  says so.
+- Several groups of tries run at the same time, each in a process of its own. If they would
+  meet at something outside of the program, such as one table, add `sharing:`. Then the
+  tries come one after the other, and the [name is taken](#a-process-for-each-test) until
+  the smallest failure is found.
+- A `Draw` stays on the task of the test. Draw first, then start tasks with the values.
+
+**Reject** a test that takes something else too.
+
+```finch,compile_fail
+@Test import testing
+
+@Test
+func sorts(_ draw: testing.Draw, _ size: Int) {
+    #expect(draw.int(in: 0...size) <= size)
+}
+```
+
+The compiler answers with `E0237`, at `size`: draw that number as well, or give the test
+its rows with `@Test(arguments: [...])` and no `Draw`.
 
 ### Unit tests vs. integration tests
 

@@ -555,6 +555,14 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   with the tests of other modules in the package. In an ordinary file, use
   `@Test import` for modules only tests need. `finch test name` runs every test whose name contains `name`,
   and succeeds when none do.
+- `@Test(arguments: 1...24)` gives one case for each number.
+- To check something for many values, take `_ draw: testing.Draw` as the only parameter:
+  `let names = draw.list(upTo: 4) { draw.text(upTo: 9) }`. The test runs 1,000 times, and a
+  failure is made as small as possible. There are also `int(in:)`, `bool()`,
+  `float(in:)`, `anyFloat()`, `text(upTo:of:)`, `bytes(upTo:)`, `pick(items)` and
+  `for _ in draw.steps(upTo: 60)`. For own types write a function that takes the `Draw`.
+  `@Test(tries: 20)` is for a slow test. `finch test --seed 7 --tries 100000` tries other
+  values. `testing.skip` after a draw leaves out one try, so draw values that fit instead.
 - A test returns nothing or `Result<Void, E>`. With a `Result`, use `?` in the
   body and end with `return .ok(())`. A returned `.err` fails the test.
 - A failed `#expect` shows its parts and the test goes on. Write one check for
