@@ -275,9 +275,7 @@ impl<'a> Program<'a> {
                 continue;
             };
             found.extend(self.witness(WellKnown::Drop, "drop", ty));
-            let structs = self.structs.get(&def).map(|found| &found.fields);
-            let classes = self.classes.get(&def).map(|found| &found.fields);
-            let fields = structs.or(classes).into_iter().flatten();
+            let fields = self.fields(def).iter();
             pending.extend(fields.filter(|field| !field.is_weak).map(|field| &field.ty));
             let cases = self
                 .enums
