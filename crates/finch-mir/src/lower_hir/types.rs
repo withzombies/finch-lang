@@ -493,7 +493,9 @@ impl<'pkg> LowerCtx<'pkg> {
         oid
     }
 
-    /// Ensures a `ClassKind::ClosureEnv` layout matching `AllocClosure`'s capture types.
+    /// The environment class of a closure that captures values of these
+    /// types. Its entry takes the class as its first parameter, which is how
+    /// the back end finds it for `AllocClosure`.
     pub fn ensure_closure_env_class(&mut self, cap_tys: &[MirType]) -> ClassId {
         let captures: Vec<_> = cap_tys.iter().map(|ty| (ty.clone(), false)).collect();
         self.ensure_env_class(&captures)
@@ -501,6 +503,9 @@ impl<'pkg> LowerCtx<'pkg> {
 
     /// Each capture says whether the call takes it out of the environment.
     /// Such a field changes, so nothing may borrow from it.
+    /// The class is never `Send`: a new closure belongs to one task, and the
+    /// back end keeps such an environment in the frame where it can. Whether
+    /// the object may be shared later is answered from the fields.
     pub(super) fn ensure_env_class(&mut self, captures: &[(MirType, bool)]) -> ClassId {
         let key = captures.to_vec();
         if let Some(&cid) = self.closure_env_class.get(&key) {

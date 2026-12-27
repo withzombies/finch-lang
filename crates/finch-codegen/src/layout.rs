@@ -484,16 +484,6 @@ impl LayoutCache {
     pub fn boxed_value_layout(&mut self, module: &MirModule, ty: &MirType) -> ClassLayout {
         ClassLayout::holding(self.tuple_layout(module, std::slice::from_ref(ty)))
     }
-
-    /// The object that holds what a closure captures.
-    pub fn closure_env_layout(
-        &mut self,
-        module: &MirModule,
-        capture_tys: &[MirType],
-    ) -> ClassLayout {
-        let fields = capture_tys.iter().map(|ty| (ty, false));
-        ClassLayout::holding(self.record_at(module, CODE_WORD, fields))
-    }
 }
 
 #[cfg(test)]
@@ -575,6 +565,22 @@ mod tests {
             false,
             false,
             ClassKind::User,
+            Span::DUMMY,
+        );
+
+        let captures = vec![
+            FieldDef::immutable("cap0", MirType::Bool),
+            FieldDef::immutable("cap1", MirType::i64()),
+        ];
+        let environment = ClassKind::ClosureEnv;
+        let env = module.add_class(
+            "Env",
+            captures,
+            false,
+            false,
+            false,
+            false,
+            environment,
             Span::DUMMY,
         );
 
@@ -662,9 +668,12 @@ mod tests {
         assert!(boxed.payload_offset >= OBJ_HEADER_SIZE);
         assert_eq!(boxed.alloc_size % boxed.alloc_align, 0);
 
-        let env = cache.closure_env_layout(&module, &[MirType::Bool, MirType::i64()]);
+        // The code of a closure comes first, and what it captures after it.
+        let env = cache.class_layout(&module, env).clone();
         assert!(env.payload_offset >= OBJ_HEADER_SIZE);
         assert_eq!(env.alloc_size % env.alloc_align, 0);
+        let offsets: Vec<_> = env.fields.iter().map(|f| f.offset).collect();
+        assert_eq!(offsets, [CODE_WORD, CODE_WORD + PTR_SIZE]);
 
         // ThreeExit OutcomeHeader total buffer size is >= 16, 16-byte aligned, fits ret & err.
         let mut fb = MirBuilder::new_function(

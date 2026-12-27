@@ -2,8 +2,9 @@
 //!
 //! Handles all four [`CaptureMode`] strategies (`ByValueSnapshot`, `SharedMutableBox`,
 //! `LazyParLetJoin`, `ConsumingSend`), forces pending `par let` joins before closure
-//! escape/handoff, and synthesizes `{ fn_ptr, env_ptr }` closure objects whose
-//! environment layout matches `finch-codegen`'s `closure_env_layout`!
+//! escape/handoff, and synthesizes `{ fn_ptr, env_ptr }` closure objects. The
+//! environment is a `ClassKind::ClosureEnv` class and the first parameter of
+//! the entry. The back end allocates and reads it by that one class.
 
 use std::collections::BTreeSet;
 

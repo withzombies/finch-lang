@@ -121,11 +121,12 @@ pub fn lower_assign_rvalue(
             let environment = if captures.is_empty() {
                 fb.ins().iconst(PTR_CLIF_TYPE, 0)
             } else {
-                let (values, types) = eval_operands(fl, fb, captures, span)?;
-                let layout = fl.cg.layouts.closure_env_layout(fl.cg.mir, &types);
-                let Some(descriptor) = fl.cg.descriptors.closure_env(*func, types) else {
+                let (values, _) = eval_operands(fl, fb, captures, span)?;
+                let Some((class, descriptor)) = fl.cg.descriptors.closure_env(fl.cg.mir, *func)
+                else {
                     return Err(fl.invalid("missing closure environment TypeDesc", span));
                 };
+                let layout = fl.cg.layouts.class_layout(fl.cg.mir, class).clone();
                 let descriptor = fl.data_addr(fb, descriptor);
                 let object = allocate_object(fl, fb, dest, descriptor, &layout)?;
                 store(fb, function, object, OBJ_HEADER_SIZE);

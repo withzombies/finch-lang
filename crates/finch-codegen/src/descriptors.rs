@@ -3,10 +3,12 @@
 //! generated functions that they name.
 
 mod hooks;
+#[cfg(test)]
+mod tests;
 mod types;
 
 use core::mem::{align_of, offset_of, size_of};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use cranelift_codegen::ir::Type;
 use cranelift_codegen::ir::types::{I8, I64};
@@ -15,7 +17,7 @@ use cranelift_module::{DataId, FuncId as ClifFuncId, Linkage, Module};
 use finch_abi::collections::{DictOps, ElemOps, SetOps};
 use finch_abi::{CACHE_LINE_BYTES, SupportedTarget, TypeDesc, TypeFlags, WitnessTable};
 use finch_mir::{
-    ClassDef, ClassId, ClassKind, FuncId, MirModule, MirType, Rvalue, StatementKind, TaskCaptures,
+    ClassDef, ClassId, ClassKind, FuncId, MirFunction, MirModule, MirType, TaskCaptures,
     WitnessTableDef, WitnessTableId,
 };
 
@@ -66,8 +68,9 @@ pub struct DescriptorTable {
     /// Boxed concrete-value `TypeDesc` data symbol for each `WitnessTableId`
     /// (used by `Rvalue::BoxExistential`).
     pub witness_box_descs: HashMap<WitnessTableId, DataId>,
-    /// Closure environment `TypeDesc` data symbols by capture types.
-    closure_env_descs: HashMap<EnvShape, DataId>,
+    /// Closure environment `TypeDesc` data symbols, by the class of the
+    /// environment and whether a task captures the closure.
+    closure_env_descs: HashMap<(ClassId, bool), DataId>,
     /// What a new task captures itself.
     captured: TaskCaptures,
     /// Static `ElemOps` data symbol keyed by array element type.
@@ -77,9 +80,6 @@ pub struct DescriptorTable {
     /// Static `SetOps` data symbol keyed by element `key_ty`.
     pub set_ops: HashMap<MirType, DataId>,
 }
-
-/// The types that a closure captures, and whether a task captures the closure.
-type EnvShape = (Vec<MirType>, bool);
 
 /// Everything that the descriptors of a module are made from.
 struct Emitter<'a, 'm, 'o> {
@@ -173,11 +173,43 @@ impl DescriptorTable {
         Ok(table)
     }
 
-    /// The description of what the closure literal `func` captures.
-    pub(crate) fn closure_env(&self, func: FuncId, types: Vec<MirType>) -> Option<DataId> {
+    /// The class and the description of what the closure literal `func`
+    /// captures. The class lays the object out, as it does for the body.
+    pub(crate) fn closure_env(&self, mir: &MirModule, func: FuncId) -> Option<(ClassId, DataId)> {
+        let class = environment_class(mir, mir.function(func)?)?.id;
         let captured = self.captured.closures.contains(&func);
-        self.closure_env_descs.get(&(types, captured)).copied()
+        let descriptor = self.closure_env_descs.get(&(class, captured))?;
+        Some((class, *descriptor))
     }
+}
+
+/// The class of the environment that `function` takes as a closure entry.
+/// The verifier holds every `AllocClosure` with captures to this class.
+fn environment_class<'m>(mir: &'m MirModule, function: &MirFunction) -> Option<&'m ClassDef> {
+    let MirType::Class(id) = &mir.closure_entry(function.id)?.env_decl.ty else {
+        return None;
+    };
+    let class = mir.class_def(*id)?;
+    (class.kind == ClassKind::ClosureEnv).then_some(class)
+}
+
+/// What the runtime has to know about an environment. It is no class to the
+/// runtime, which keeps a class that is not shareable private to its task
+/// and links the children of every other object when it is published. The
+/// MIR class is never `Send`, so the fields answer for it here.
+fn environment_flags(mir: &MirModule, class: &ClassDef) -> TypeFlags {
+    let mut flags = TypeFlags::empty();
+    if class.fields.iter().all(|field| field.ty.is_send(mir)) {
+        flags |= TypeFlags::SHAREABLE;
+    }
+    // The environment may itself hold the last external alias.
+    if class.can_cycle {
+        flags |= TypeFlags::CAN_CYCLE;
+    }
+    if class.reaches_cycle {
+        flags |= TypeFlags::REACHES_CYCLE;
+    }
+    flags
 }
 
 /// Keep other counters out of the cache lines of this object. Allocation and
@@ -220,53 +252,30 @@ impl Emitter<'_, '_, '_> {
         self.type_desc(&symbol, &layout, class.type_flags(), drop_hook)
     }
 
-    /// The environments of closures, by the types that they capture.
+    /// The environments of closures, by their classes. A closure that a task
+    /// captures gets a description of its own, with its own cache lines.
     fn closures(&mut self, table: &mut DescriptorTable) -> Result<(), CodegenError> {
-        // AllocClosure descriptors are keyed by capture shape, unlike
-        // the synthetic environment classes in the storage graph.
-        let shape = |class: &ClassDef| -> Vec<MirType> {
-            class.fields.iter().map(|field| field.ty.clone()).collect()
-        };
-        let cyclic: HashSet<_> = self
-            .mir
-            .classes
-            .iter()
-            .filter(|class| class.kind == ClassKind::ClosureEnv && class.can_cycle)
-            .map(shape)
-            .collect();
-        let mut shapes = Unique::<EnvShape>::default();
+        let mut environments = Unique::<(ClassId, bool)>::default();
         for function in &self.mir.functions {
-            for statement in function.blocks.iter().flat_map(|block| &block.statements) {
-                if let StatementKind::Assign { value, .. } = &statement.kind
-                    && let Rvalue::AllocClosure { func, captures } = value
-                    && !captures.is_empty()
-                {
-                    let ty = |operand| self.mir.operand_ty(function, operand);
-                    let types = captures.iter().map(ty);
-                    let types = types.map(|ty| ty.unwrap_or(MirType::RawPtr)).collect();
-                    shapes.add(&(types, self.captured.closures.contains(func)));
-                }
+            if function.is_closure_entry()
+                && let Some(class) = environment_class(self.mir, function)
+            {
+                environments.add(&(class.id, self.captured.closures.contains(&function.id)));
             }
         }
-        for (index, (types, captured)) in shapes.order.into_iter().enumerate() {
-            let mut layout = self.layouts.closure_env_layout(self.mir, &types);
+        for (id, captured) in environments.order {
+            let Some(class) = self.mir.class_def(id) else {
+                continue;
+            };
+            let mut layout = self.layouts.class_layout(self.mir, id).clone();
+            let mut symbol = format!("__finch_closure_env_{}", id.raw());
             if captured {
                 layout = own_lines(layout);
+                symbol.push_str("_captured");
             }
-            let mut flags = TypeFlags::empty();
-            if types.iter().all(|ty| ty.is_send(self.mir)) {
-                flags |= TypeFlags::SHAREABLE;
-            }
-            // The environment may itself hold the last external alias.
-            if cyclic.contains(&types) {
-                flags |= TypeFlags::CAN_CYCLE;
-            }
-            if types.iter().any(|ty| ty.reaches_cycle(self.mir)) {
-                flags |= TypeFlags::REACHES_CYCLE;
-            }
-            let symbol = format!("__finch_closure_env_{index}");
+            let flags = environment_flags(self.mir, class);
             let id = self.type_desc(&symbol, &layout, flags, None)?;
-            table.closure_env_descs.insert((types, captured), id);
+            table.closure_env_descs.insert((class.id, captured), id);
         }
         Ok(())
     }
