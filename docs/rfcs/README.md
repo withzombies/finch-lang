@@ -3,7 +3,7 @@
 An RFC proposes a change and explains the choices. Each has a number, in the
 order in which they were written, and its file `NNNN-short-name.md` never moves.
 This page holds the state. **Open** RFCs wait for a decision or are being built.
-**Closed** RFCs are decided. The next free number is **0048**.
+**Closed** RFCs are decided. The next free number is **0049**.
 
 The first 18 arrived together on 19 December 2026, so 0001 to 0018 follow the
 alphabet. The numbers of [the questions](questions.md) are a separate series. The
@@ -25,9 +25,7 @@ right where an old RFC differs.
 | [0040 Exact decimals of a fixed size, and money that knows its currency](0040-decimal-and-money.md) | Implemented, except format codes, the money of a reader and database columns | `Decimal` (with `import decimal`) and the module `money` are on `main` since 25 December 2026. Literals were left out on the same day. The format codes `{x:.2f}` and `{x:,}` are not started. The money of a reader waits for the paused RFC above. Not checked on Linux x64. |
 | [0041 Arithmetic operators for number types of the library](0041-operators-for-library-types.md) | Implemented, except the mixed forms | On `main` since 25 December 2026. Four standard traits give `+`, `-`, `*`, `/` and `%` to structs, as `Comparable` gives `<`. Mixed forms such as `wait * 3` wait for another look. Not checked on Linux x64. |
 | [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Stage 1 implemented | On `main` since 26 December 2026. `+` and `+=` work for two arrays of one type. Building a chain at once is open. `appending(contentsOf:)` stays. |
-| [0044 Collections with a purpose, beside small native ones](0044-collections.md) | Being built | Accepted by Ryan on 26 December 2026. The small additions to the native types and their changing order are done. It follows the array operators above. The variants are library types over public traits. Updates in place for library types come first. |
 | [0045 Smaller traits that compose](0045-smaller-traits.md) | Built | Accepted by Ryan on 26 December 2026. A few traits are split, five merged and six removed. All is done. |
-| [0046 A method of a library type changes its value in place](0046-library-updates-in-place.md) | Being built | Accepted by Ryan on 26 December 2026. Local variables and values under a lock are done. Fields of objects follow. The deque, the ordered types and the priority queue of RFC 0044 need its first three steps. A prototype works, see `wip/updates-in-place`. |
 | [0047 Shorter tests that say what went wrong](0047-test-support.md) | Being built | Accepted by Ryan on 26 December 2026. `#require`, the longer messages and `testing.skip` are done. A failed check should show its values and still clean up. Doubles get answers from the library and are not generated. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
@@ -59,6 +57,7 @@ All of these are implemented, except the ones under *Turned down*.
 - [0032 Name the parts of an optional tuple in a condition](0032-tuple-conditions.md)
 - [0033 Change a stored collection through a variable without a copy](0033-updates-through-a-variable.md), as a guide change and a lint
 - [0034 Everything in a `*_tests.finch` file is test code](0034-test-files.md)
+- [0046 A method of a library type changes its value in place](0046-library-updates-in-place.md)
 
 ### Packages and programs
 
@@ -83,6 +82,8 @@ All of these are implemented, except the ones under *Turned down*.
 - [0030 HTTP bodies in pieces](0030-http-bodies.md)
 - [0037 Transactions inside transactions, and the causes of SQL errors](0037-sql-transactions-and-errors.md)
 - [0038 Let a library ask a type for its fields](0038-field-lists.md)
+- [0044 Collections with a purpose, beside small native ones](0044-collections.md)
+- [0048 Listening to PostgreSQL and Redis](0048-pub-sub.md)
 
 ### Turned down
 

@@ -1,6 +1,6 @@
 # RFC 0048: Listening to PostgreSQL and Redis
 
-**Status:** Accepted by Ryan on 26 December 2026, with every recommendation, and implemented. See [Listening for messages](../../guide/src/stdlib/listening.md). *Today* describes the compiler at `e1714612` (December 2026). Examples marked `ignore` show the proposal. The guide has them as programs that CI compiles.
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation, and implemented. See [Listening for messages](../../guide/src/stdlib/listening.md). *Today* describes the compiler at `e1714612` (December 2026). Examples marked `ignore` show the proposal. The guide has them as programs that CI compiles.
 
 ## Summary
 

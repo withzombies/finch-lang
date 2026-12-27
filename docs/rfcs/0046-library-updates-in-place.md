@@ -1,6 +1,6 @@
 # RFC 0046: A method of a library type changes its value in place
 
-**Status:** Accepted by Ryan on 26 December 2026. Steps 1 to 4 of the [plan](#plan) are built, steps 5 and 6 are not. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
+**Status:** Accepted by Ryan on 26 December 2026. Built. *Today* describes the compiler at `2bedb3fa` (26 December 2026). Examples marked `ignore` show proposed syntax and do not compile. [RFC 0044 on collections](0044-collections.md) asked for this in answer 142.
 
 ## Summary
 
@@ -376,7 +376,7 @@ Each step can land alone. The smallest useful one comes first.
 3. *Done.* **Step B for local variables,** with their elements and entries. It adds items with `drop`, and makes `updating` in plain Finch possible. Needs question 154. Step 3 also covers a value under a lock.
 4. *Done.* **The lint and `testing.expectInPlace`.** After this the promise goes into the guide, and the list of exceptions under *Strings and collections* gets shorter.
 5. *Done.* **Step B for fields of objects,** with quiet functions. The same rule serves a value under a lock and a variable that a closure changes. The lint for it is `L0034`.
-6. *Done* for the language, the containers follow. **Step C,** together with `Keyed` and `Indexed` of RFC 0044. Then `Deque`, `PriorityQueue`, `DefaultDict` and the ordered types can be plain Finch. Each has to pass the growth test. If one does not, it gets a native operation as RFC 0044 planned.
+6. *Done.* **Step C,** together with `Keyed` and `Indexed` of RFC 0044. Then `Deque`, `PriorityQueue`, `DefaultDict` and the ordered types can be plain Finch. Each has to pass the growth test. If one does not, it gets a native operation as RFC 0044 planned.
 
 RFC 0044 can begin with its containers after step 3.
 
