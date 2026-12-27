@@ -217,3 +217,81 @@ func main() {
         "inside 1\ninside 2\ninside 3\nat exit 6\n",
     );
 }
+
+/// `Hold<Job>` belongs to one task, since a `Job` can change. When it moves a
+/// second time, what the job has got in between has to be shared too: the
+/// sender goes on reading the same names.
+#[test]
+fn a_generic_holder_of_a_private_object_shares_what_each_move_adds() {
+    both_profiles(
+        "generic_holder",
+        r#"
+class Hold<T> { let value: T }
+class Job {
+    var names: [String]
+    var seen: Int
+}
+func copies(_ names: [String], _ rounds: Int) -> Int {
+    var total = 0
+    var kept: [[String]] = []
+    for round in 0..<rounds {
+        kept = if round % 8 == 0 { [names] } else { kept.appending(names) }
+        total += kept.count
+    }
+    return total
+}
+func work(_ hold: Hold<Job>) -> Hold<Job> {
+    hold.value.seen = copies(hold.value.names, 2000)
+    return hold
+}
+func round(_ index: Int) {
+    let hold = Hold(value: Job(names: [], seen: 0))
+    par let first = work(move hold)
+    let back = first
+    let names = [f"name {index}", f"another name {index}"]
+    back.value.names = names
+    par let second = work(move back)
+    let here = copies(names, 2000)
+    let last = second
+    precondition(last.value.seen == here)
+    precondition(names[0] == f"name {index}" && last.value.names == names)
+}
+func main() {
+    for index in 0..<200 { round(index) }
+    print("done")
+}
+"#,
+        "done\n",
+    );
+}
+
+/// The cycle stays private to the task that receives it, which can then find
+/// and free it.
+#[test]
+fn a_moved_cycle_through_a_generic_holder_is_freed() {
+    both_profiles(
+        "generic_cycle",
+        r#"
+class Hold<T> { let value: T }
+class Node {
+    let item: Item
+    var next: Hold<Node>? = nil
+}
+func ring() -> Node {
+    let node = Node(item: Item(value: 1))
+    node.next = .some(Hold(value: node))
+    return node
+}
+func work(_ node: Node) -> Int { node.next?.value?.item?.value ?? 0 }
+func main() {
+    for _ in 0..<100 {
+        let node = ring()
+        par let value = work(move node)
+        precondition(value == 1)
+    }
+    print(f"freed {drops.read()}")
+}
+"#,
+        "freed 100\n",
+    );
+}
