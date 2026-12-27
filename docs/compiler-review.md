@@ -46,7 +46,8 @@ deadlock diagnostics.
 prices two different types named `Item` with identical layouts. Previously
 they could produce the same linker symbol. Specializations use declaration
 and type identities internally, and [symbol assignment](../crates/finch-mir/src/lower_hir/monomorphize.rs)
-disambiguates collisions. Builtins have a [shared declaration list](../crates/finch-abi/src/builtins.rs).
+disambiguates collisions. Builtins have a [shared declaration list](../crates/finch-abi/src/builtins.rs),
+generated from the runtime's functions.
 A missing body, invalid witness or unknown builtin produces a compiler
 diagnostic instead of silently returning a zero value.
 

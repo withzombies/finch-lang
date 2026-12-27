@@ -12,6 +12,11 @@ arguments, ownership or return value look wrong at the boundary.
 | Runtime entry points and compiler-visible operations | [Symbols](src/symbols.rs) and [builtins](src/builtins.rs) |
 | Call outcomes and polling an imported Rust future | [Status](src/status.rs) and [future ABI](src/future.rs) |
 
+The rows of the runtime's functions in `src/symbols/exported.rs` and
+`src/builtins/exported.rs` are [generated](../finch-exports/README.md) from
+`finch-rt`. Only an operation that the compiler expands or replaces is
+written by hand, because the runtime has no function for it.
+
 Keep the producer and consumer of every layout in agreement. When changing
 a field, check its size, alignment and offset at each end and rebuild
 `libfinch_rt.a` alongside the compiler. Keep raw Rust layout and unwinding

@@ -29,15 +29,16 @@ kinds! {
     F64: f64;
 }
 
-impl<T: ?Sized> CScalar for *const T {
+// A pointer to a slice or a trait object is two words, so `T` has a size.
+impl<T> CScalar for *const T {
     const KIND: Scalar = Scalar::Pointer;
 }
 
-impl<T: ?Sized> CScalar for *mut T {
+impl<T> CScalar for *mut T {
     const KIND: Scalar = Scalar::Pointer;
 }
 
-impl<T: ?Sized> CScalar for &T {
+impl<T> CScalar for &T {
     const KIND: Scalar = Scalar::Pointer;
 }
 
@@ -145,41 +146,39 @@ arities! {
 /// The shape of a function with this many parameters.
 macro_rules! shape {
     (0; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn() -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn() -> _>($function)
     };
     (1; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_) -> _>($function)
     };
     (2; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_, _) -> _>($function)
     };
     (3; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _, _) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_, _, _) -> _>($function)
     };
     (4; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _, _, _) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_, _, _, _) -> _>($function)
     };
     (5; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _, _, _, _) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_, _, _, _, _) -> _>($function)
     };
     (6; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _, _, _, _, _) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_, _, _, _, _, _) -> _>($function)
     };
     (7; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _) -> _>($function)
     };
     (8; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _, _) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _, _) -> _>($function)
     };
     (9; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _, _, _) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _, _, _) -> _>($function)
     };
     (10; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _) -> _>($function)
+        $crate::shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _) -> _>($function)
     };
     (11; $function:expr) => {
-        $crate::abi_shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _) -> _>(
-            $function,
-        )
+        $crate::shape::of::<unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _) -> _>($function)
     };
 }

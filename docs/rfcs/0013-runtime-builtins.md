@@ -198,8 +198,9 @@ owns each input until the call returns.
 The [common C adapter](../../crates/finch-rt/src/batteries/input.rs)
 borrows [inputs](../../crates/finch-rt/src/ffi/buffer.rs) for one call.
 It initializes all typed output slots before validating other slots.
-The [link test](../../crates/finch-rt/tests/runtime_builtins.rs) checks
-the C prototypes against Rust and the compiler and links each symbol.
+The compiler's rows are [generated](../../crates/finch-exports/README.md) from
+these functions. The [link test](../../crates/finch-rt/tests/exported_functions/main.rs)
+compares each row with the type of its Rust function and links the symbol.
 
 ### Direct operations in the other batteries
 
@@ -393,7 +394,7 @@ arbitrary function as safe inside `onExit`.
 
 ## Compiler and runtime checks
 
-Each [entry](../../crates/finch-abi/src/builtins.rs) supplies a module,
+Each [entry](../../crates/finch-abi/src/builtins/exported.rs) supplies a module,
 typed parameters and labels, a result, ownership, effects, target
 availability and a native symbol or compiler lowering. Only the five
 ordinary prelude functions are implicit. Calls to external code retain
