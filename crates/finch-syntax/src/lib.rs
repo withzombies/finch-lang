@@ -10,7 +10,7 @@ pub mod parser;
 pub use cond_compile::{TargetEnv, preprocess};
 pub use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 pub use lexer::lex;
-pub use parser::Parser;
+pub use parser::{DeclHead, Parser, starts_declaration};
 
 /// Lexes, preprocesses `#if` directives for `env`, and parses a single `.finch` source file.
 pub fn parse_with_target(

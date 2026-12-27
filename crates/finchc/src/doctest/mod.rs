@@ -472,6 +472,29 @@ print(missing)
         }
     }
 
+    /// `var` and `static` are statements in a snippet, and so is a value
+    /// that happens to be called `actor`.
+    #[test]
+    fn keeps_var_static_and_a_value_named_actor_in_the_wrapper() {
+        let prepared = prepare_doctest_source(
+            "func one() -> Int { 1 }\nvar actor = one()\nactor = 2\nstatic let limit = 3",
+        );
+        assert!(prepared.wrapped && prepared.has_main);
+        let at = |text: &str| prepared.source.find(text).expect(text);
+        assert!(
+            at("func one()") < at("func main() {"),
+            "{}",
+            prepared.source
+        );
+        for statement in [
+            "    var actor = one()",
+            "    actor = 2",
+            "    static let limit = 3",
+        ] {
+            assert!(at("func main() {") < at(statement), "{}", prepared.source);
+        }
+    }
+
     #[test]
     fn auto_wraps_statements_and_hoists_imports_and_decls() {
         let pure_mod = "func add(_ a: Int, _ b: Int) -> Int {\n    a + b\n}\n";

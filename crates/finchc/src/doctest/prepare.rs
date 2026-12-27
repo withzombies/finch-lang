@@ -7,6 +7,7 @@ use finch_diagnostics::{DiagnosticBag, FileId};
 use finch_syntax::lexer::lex;
 use finch_syntax::lexer::newlines::insert_virtual_semicolons;
 use finch_syntax::lexer::token::{Keyword, Token, TokenKind};
+use finch_syntax::{DeclHead, starts_declaration};
 
 use super::PreparedDoctest;
 use super::lint;
@@ -104,8 +105,12 @@ pub(super) fn prepare(raw: &str, projection: &mut lint::Projection) -> PreparedD
     }
 
     let tokens = insert_virtual_semicolons(raw_tokens);
-    let (chunks, has_main, has_test, has_func, has_pub_or_type) =
-        classify_top_level_chunks(&unwrapped, &tokens);
+    let TopLevel {
+        chunks,
+        has_main,
+        has_test,
+        has_func,
+    } = classify_top_level_chunks(&unwrapped, &tokens);
 
     if chunks.is_empty() {
         return PreparedDoctest {
@@ -132,9 +137,6 @@ pub(super) fn prepare(raw: &str, projection: &mut lint::Projection) -> PreparedD
             has_test,
         };
     }
-
-    // If there are only `pub`/type decls and no statements, we already returned above.
-    let _ = has_pub_or_type;
 
     let mut imports = Vec::new();
     let mut decls = Vec::new();
@@ -174,15 +176,17 @@ pub(super) fn prepare(raw: &str, projection: &mut lint::Projection) -> PreparedD
     }
 }
 
-fn classify_top_level_chunks(
-    source: &str,
-    tokens: &[Token],
-) -> (Vec<SourceChunk>, bool, bool, bool, bool) {
-    let mut chunks = Vec::new();
-    let mut has_main = false;
-    let mut has_test = false;
-    let mut has_func = false;
-    let mut has_pub_or_type = false;
+/// The items of a snippet in source order, and what its declarations contain.
+#[derive(Default)]
+struct TopLevel {
+    chunks: Vec<SourceChunk>,
+    has_main: bool,
+    has_test: bool,
+    has_func: bool,
+}
+
+fn classify_top_level_chunks(source: &str, tokens: &[Token]) -> TopLevel {
+    let mut top = TopLevel::default();
 
     let len = tokens.len();
     let mut i = 0;
@@ -222,18 +226,13 @@ fn classify_top_level_chunks(
                 is_func,
                 is_main,
                 is_test,
-                is_pub_or_type,
             } => {
-                has_func |= is_func;
-                has_main |= is_main;
-                has_test |= is_test;
-                has_pub_or_type |= is_pub_or_type;
+                top.has_func |= is_func;
+                top.has_main |= is_main;
+                top.has_test |= is_test;
                 (ChunkKind::Decl, consume_block_decl(tokens, i))
             }
-            ItemHead::LineDecl { is_pub_or_type } => {
-                has_pub_or_type |= is_pub_or_type;
-                (ChunkKind::Decl, consume_until_stmt_end(tokens, i))
-            }
+            ItemHead::LineDecl => (ChunkKind::Decl, consume_until_stmt_end(tokens, i)),
             ItemHead::LetBinding { is_discard } => (
                 ChunkKind::LetBinding { is_discard },
                 consume_until_stmt_end(tokens, i),
@@ -241,7 +240,7 @@ fn classify_top_level_chunks(
             ItemHead::Statement => (ChunkKind::Statement, consume_until_stmt_end(tokens, i)),
         };
         if let Some(text) = slice_source(source, start_byte, token_end(tokens, end_idx)) {
-            chunks.push(SourceChunk {
+            top.chunks.push(SourceChunk {
                 kind,
                 start: start_byte,
                 text,
@@ -250,7 +249,7 @@ fn classify_top_level_chunks(
         i = end_idx + 1;
     }
 
-    (chunks, has_main, has_test, has_func, has_pub_or_type)
+    top
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -261,11 +260,8 @@ enum ItemHead {
         is_func: bool,
         is_main: bool,
         is_test: bool,
-        is_pub_or_type: bool,
     },
-    LineDecl {
-        is_pub_or_type: bool,
-    },
+    LineDecl,
     LetBinding {
         is_discard: bool,
     },
@@ -315,68 +311,37 @@ fn classify_item_head(tokens: &[Token], mut idx: usize) -> ItemHead {
         idx += 1;
     }
 
-    match tokens.get(idx).map(|t| &t.kind) {
-        Some(TokenKind::Kw(Keyword::Import)) if !is_pub => ItemHead::Import(idx),
-        Some(TokenKind::Ident(name))
-            if name == "actor"
-                && matches!(
-                    tokens.get(idx + 1).map(|t| &t.kind),
-                    Some(TokenKind::Ident(_))
-                ) =>
-        {
-            ItemHead::BlockDecl {
-                is_func: false,
-                is_main: false,
-                is_test: false,
-                is_pub_or_type: true,
-            }
+    let kind = tokens.get(idx).map(|t| &t.kind);
+    let next = tokens.get(idx + 1).map(|t| &t.kind);
+    let block = |is_func, is_main, is_test| ItemHead::BlockDecl {
+        is_func,
+        is_main,
+        is_test,
+    };
+    match kind.and_then(|kind| starts_declaration(kind, next)) {
+        Some(DeclHead::Import) if !is_pub => ItemHead::Import(idx),
+        Some(DeclHead::Func) => {
+            let is_main = matches!(next, Some(TokenKind::Ident(name)) if name == "main");
+            block(true, is_main, is_test)
         }
-        Some(TokenKind::Kw(Keyword::Func)) => {
-            let is_main = matches!(
-                tokens.get(idx + 1).map(|t| &t.kind),
-                Some(TokenKind::Ident(name)) if name == "main"
-            );
-            ItemHead::BlockDecl {
-                is_func: true,
-                is_main,
-                is_test,
-                is_pub_or_type: is_pub,
-            }
-        }
+        Some(DeclHead::Actor) => block(false, false, false),
         Some(
-            TokenKind::Kw(Keyword::Struct)
-            | TokenKind::Kw(Keyword::Class)
-            | TokenKind::Kw(Keyword::Enum)
-            | TokenKind::Kw(Keyword::Trait)
-            | TokenKind::Kw(Keyword::Impl),
-        ) => ItemHead::BlockDecl {
-            is_func: false,
-            is_main: false,
-            is_test,
-            is_pub_or_type: true,
+            DeclHead::Struct | DeclHead::Class | DeclHead::Enum | DeclHead::Trait | DeclHead::Impl,
+        ) => block(false, false, is_test),
+        Some(DeclHead::Typealias) => ItemHead::LineDecl,
+        Some(DeclHead::Let) if is_pub => ItemHead::LineDecl,
+        Some(DeclHead::Let) => ItemHead::LetBinding {
+            is_discard: matches!(next, Some(TokenKind::Kw(Keyword::Underscore))),
         },
-        Some(TokenKind::Kw(Keyword::Typealias)) => ItemHead::LineDecl {
-            is_pub_or_type: true,
-        },
-        Some(TokenKind::Kw(Keyword::Let)) if is_pub => ItemHead::LineDecl {
-            is_pub_or_type: true,
-        },
-        Some(TokenKind::Kw(Keyword::Let)) => {
-            let is_discard = matches!(
-                tokens.get(idx + 1).map(|t| &t.kind),
-                Some(TokenKind::Kw(Keyword::Underscore))
-            );
-            ItemHead::LetBinding { is_discard }
-        }
-        Some(TokenKind::Hash)
-            if matches!(
-                tokens.get(idx + 1).map(|t| &t.kind),
-                Some(TokenKind::Kw(Keyword::If))
-            ) =>
+        // A snippet keeps these in the wrapper, where the compiler reports
+        // the ones that belong at module level only.
+        Some(DeclHead::Var | DeclHead::Static | DeclHead::Import) => ItemHead::Statement,
+        None if matches!(kind, Some(TokenKind::Hash))
+            && matches!(next, Some(TokenKind::Kw(Keyword::If))) =>
         {
             ItemHead::CondDirective
         }
-        _ => ItemHead::Statement,
+        None => ItemHead::Statement,
     }
 }
 

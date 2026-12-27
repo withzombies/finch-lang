@@ -40,6 +40,54 @@ fn check_parameter_count(bag: &mut DiagnosticBag, mut parameters: impl Iterator<
     }
 }
 
+/// The word that introduces a declaration, after any `@Test` and `pub`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclHead {
+    Import,
+    Func,
+    Static,
+    Struct,
+    Class,
+    /// The contextual identifier `actor`.
+    Actor,
+    Enum,
+    Trait,
+    Impl,
+    Typealias,
+    Let,
+    Var,
+}
+
+impl DeclHead {
+    /// The head that `kind` spells at a place where only a declaration can
+    /// start. There `actor` always introduces a type.
+    fn at(kind: &TokenKind) -> Option<Self> {
+        Some(match kind {
+            TokenKind::Kw(Keyword::Import) => Self::Import,
+            TokenKind::Kw(Keyword::Func) => Self::Func,
+            TokenKind::Kw(Keyword::Static) => Self::Static,
+            TokenKind::Kw(Keyword::Struct) => Self::Struct,
+            TokenKind::Kw(Keyword::Class) => Self::Class,
+            TokenKind::Ident(name) if name == "actor" => Self::Actor,
+            TokenKind::Kw(Keyword::Enum) => Self::Enum,
+            TokenKind::Kw(Keyword::Trait) => Self::Trait,
+            TokenKind::Kw(Keyword::Impl) => Self::Impl,
+            TokenKind::Kw(Keyword::Typealias) => Self::Typealias,
+            TokenKind::Kw(Keyword::Let) => Self::Let,
+            TokenKind::Kw(Keyword::Var) => Self::Var,
+            _ => return None,
+        })
+    }
+}
+
+/// The declaration that `kind` starts when the token after it is `next`.
+/// Use this where a statement could start too: `actor` is then an ordinary
+/// identifier unless a name follows it.
+pub fn starts_declaration(kind: &TokenKind, next: Option<&TokenKind>) -> Option<DeclHead> {
+    let head = DeclHead::at(kind)?;
+    (head != DeclHead::Actor || matches!(next, Some(TokenKind::Ident(_)))).then_some(head)
+}
+
 /// Stateful recursive-descent & Pratt parser over a preprocessed token stream.
 pub struct Parser<'src> {
     file_id: FileId,
@@ -684,7 +732,7 @@ impl<'src> Parser<'src> {
 
     /// `actor` is an ordinary identifier except at the start of a declaration.
     fn at_actor_decl(&self) -> bool {
-        matches!(self.cur_kind(), TokenKind::Ident(name) if name == "actor")
+        DeclHead::at(self.cur_kind()) == Some(DeclHead::Actor)
     }
 
     /// Synchronizes to the next likely declaration start after a parse error.
@@ -692,23 +740,11 @@ impl<'src> Parser<'src> {
         while !self.at_eof() {
             if matches!(
                 self.cur_kind(),
-                TokenKind::Kw(
-                    Keyword::Import
-                        | Keyword::Pub
-                        | Keyword::Func
-                        | Keyword::Static
-                        | Keyword::Struct
-                        | Keyword::Class
-                        | Keyword::Enum
-                        | Keyword::Trait
-                        | Keyword::Impl
-                        | Keyword::Typealias
-                        | Keyword::Let
-                        | Keyword::Var
-                ) | TokenKind::At
+                TokenKind::Kw(Keyword::Pub)
+                    | TokenKind::At
                     | TokenKind::DocComment(_)
                     | TokenKind::RBrace
-            ) || self.at_actor_decl()
+            ) || DeclHead::at(self.cur_kind()).is_some()
             {
                 break;
             }
@@ -740,8 +776,44 @@ impl<'src> Parser<'src> {
 mod tests {
     use finch_diagnostics::{DiagnosticBag, FileId};
 
-    use super::Parser;
+    use super::{DeclHead, Parser, starts_declaration};
     use crate::lexer::lex;
+
+    /// Every user of the predicate sees the same heads. `actor` is a head
+    /// only before a name, so `actor.send()` and `actor = 1` stay statements.
+    #[test]
+    fn starts_declaration_reads_the_keyword_and_the_contextual_actor() {
+        let heads = |source: &str| {
+            let mut bag = DiagnosticBag::new();
+            let tokens = lex(FileId::new(0), source, &mut bag);
+            assert!(!bag.has_errors(), "{source}");
+            let next = tokens.get(1).map(|t| &t.kind);
+            tokens
+                .first()
+                .and_then(|t| starts_declaration(&t.kind, next))
+        };
+        for (source, head) in [
+            ("import json", Some(DeclHead::Import)),
+            ("func main() {}", Some(DeclHead::Func)),
+            ("static let limit = 1", Some(DeclHead::Static)),
+            ("struct Point {}", Some(DeclHead::Struct)),
+            ("class Box {}", Some(DeclHead::Class)),
+            ("actor Counter {}", Some(DeclHead::Actor)),
+            ("enum Side {}", Some(DeclHead::Enum)),
+            ("trait Shape {}", Some(DeclHead::Trait)),
+            ("impl Point {}", Some(DeclHead::Impl)),
+            ("typealias Id = Int", Some(DeclHead::Typealias)),
+            ("let x = 1", Some(DeclHead::Let)),
+            ("var x = 1", Some(DeclHead::Var)),
+            ("actor.send()", None),
+            ("actor = 1", None),
+            ("actor", None),
+            ("print(1)", None),
+            ("pub func f() {}", None),
+        ] {
+            assert_eq!(heads(source), head, "{source}");
+        }
+    }
 
     /// A consumed token keeps its own spacing flags, from an owned stream
     /// (the payload is moved out) and from a borrowed one (the token is cloned).
