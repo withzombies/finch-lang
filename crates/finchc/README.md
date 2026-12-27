@@ -38,7 +38,7 @@ finchc lint --extended stdlib/regex
 finchc doctest guide/src --run --extended --deny-warnings
 ```
 
-The [doctest driver](src/doctest.rs) maps errors back to the original
+The [doctest driver](src/doctest/mod.rs) maps errors back to the original
 Markdown or commented source example. [Standard library documentation](src/stdlib_docs/)
 is built from Finch declarations, examples, and native exports. Use
 `mdbook build` from the repository root to see the rendered reference.

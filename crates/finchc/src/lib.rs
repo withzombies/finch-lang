@@ -1,9 +1,10 @@
-//! Finch native compiler CLI and package driver (`finchc`).
+//! The Finch compiler driver (`finchc`) for one file or one package.
 //!
-//! Combines `swiftc`-style single-file compilation (`finchc build answer.finch -o answer`)
-//! with `cargo`-style `finch.toml` package management (`finchc build`, `finchc run`,
-//! `finchc check`, `finchc test`, `finchc new`, `finchc init`, and `dump-*`
-//! compiler inspection subcommands).
+//! It checks, lints, builds, runs and tests Finch source, runs the examples
+//! in documentation (`doctest`), interprets MIR and prints each stage of the
+//! pipeline (`dump-ast`, `dump-hir`, `dump-mir`, `dump-clif`). `finchc new`
+//! and `finchc init` write a starting package. Workspaces and dependencies
+//! go through `finch`, which calls this crate for each package.
 
 /// Let `?` turn each of these errors into the named variant of `$target`.
 #[macro_export]
