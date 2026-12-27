@@ -378,47 +378,35 @@ fn the_failures_stand_together_at_the_end() {
     );
 }
 
-/// The lines that `name` printed and its failures.
-fn case_of<'a>(run: &'a Run, name: &str) -> Vec<&'a str> {
-    let start = format!("test {name} ...");
-    let lines = run.out.lines().skip_while(|line| *line != start).skip(1);
-    lines.take_while(|line| !line.starts_with("test")).collect()
-}
-
 /// After a pass, a failure, an error, a skip and a cancellation, last one first.
 /// A failure in the cleanup is reported behind the first one.
 #[test]
 fn afterwards_runs_its_actions_whatever_ended_the_test() {
-    let source = include_str!("test_checks/afterwards.finch");
+    let shared = "did shared";
+    let cases = [
+        &["body of passes", "did p2", "did p1", shared, shared, shared][..],
+        &["did r2", "child ended true", "did r1"],
+        &["did e1"],
+        &["did s1"],
+        &["did c1", "cut true"],
+        &["cleanup child ended true", "did f3", "went on", "did f1"],
+        &["body of onlyTheCleanupFails"],
+    ];
     for mode in MODES {
-        let run = run(source, mode);
+        let dir = TempDir::new().unwrap();
+        let source = include_str!("test_checks/afterwards.finch");
+        fs::write(dir.path().join("a_tests.finch"), source).unwrap();
+        let run = run_in(dir.path(), dir.path(), mode);
         assert_eq!(run.code, Some(1), "{}\n{}", run.out, run.err);
-        for (name, lines) in [
-            (
-                "passes",
-                &[
-                    "body of passes",
-                    "did p2",
-                    "did p1",
-                    "did shared",
-                    "did shared",
-                    "did shared",
-                ][..],
-            ),
-            ("requires", &["did r2", "child ended true", "did r1"]),
-            ("returnsAnError", &["did e1"]),
-            ("cancelledInside", &["did c1", "cut true"]),
-            (
-                "cleanupFailsToo",
-                &["cleanup child ended true", "did f3", "went on", "did f1"],
-            ),
-            ("onlyTheCleanupFails", &["body of onlyTheCleanupFails"]),
-        ] {
-            assert_eq!(case_of(&run, name), lines, "{name}\n{}", run.out);
+        // The cases run side by side, each in a process of its own.
+        let log = fs::read_to_string(dir.path().join("log")).unwrap();
+        for case in cases {
+            let lines: Vec<_> = log.lines().filter(|line| case.contains(line)).collect();
+            assert_eq!(lines, case, "{log}");
         }
-        assert!(run.out.contains("did s1"), "{}", run.out);
+        assert_eq!(log.lines().count(), cases.concat().len(), "{log}");
         assert!(run.out.contains("skipped: no server"), "{}", run.out);
-        let mut rest = run.err.as_str();
+        let (_, mut rest) = run.out.split_once("\nfailures:\n").unwrap();
         for text in [
             "#require(\"first\" == \"failure\")",
             "#require(\"third\" == \"one\")",
@@ -430,9 +418,63 @@ fn afterwards_runs_its_actions_whatever_ended_the_test() {
         ] {
             let at = rest
                 .find(text)
-                .unwrap_or_else(|| panic!("{text}\n{}", run.err));
+                .unwrap_or_else(|| panic!("{text}\n{}", run.out));
             rest = &rest[at..];
         }
+    }
+}
+
+/// The limit of a test ends an action that hangs, and the others still run. A
+/// check in a helper names the action that called it.
+#[test]
+fn the_limit_and_the_way_to_a_failure_include_the_cleanup() {
+    let source = r#"import tasks
+import testing
+import time
+
+func isGone(_ name: String) { #expect(name == "nothing") }
+func sleep() { tasks.sleep(time.Duration.minutes(10)) }
+
+@Test(limit: .milliseconds(300))
+func hangsInItsCleanup() {
+    testing.afterwards { isGone("first") }
+    testing.afterwards { scoped { sleep() } onExit: { #expect("cleanup" == "") }; print("not reached") }
+}
+@Test(limit: .milliseconds(300))
+func hangsItself() {
+    testing.afterwards { isGone("nest") }
+    sleep()
+}
+"#;
+    let expected = r#"
+test hangsInItsCleanup
+  the test took longer than its limit of 300 milliseconds
+  a_tests.finch:11: #expect("cleanup" == "")
+    "cleanup" was "cleanup"
+    expected ""
+    called at a_tests.finch:11 in hangsInItsCleanup
+  a_tests.finch:5: #expect(name == "nothing")
+    name was "first"
+    expected "nothing"
+    called at a_tests.finch:10 in hangsInItsCleanup
+
+test hangsItself
+  the test took longer than its limit of 300 milliseconds
+  a_tests.finch:5: #expect(name == "nothing")
+    name was "nest"
+    expected "nothing"
+    called at a_tests.finch:15 in hangsItself
+
+tests passed:
+0
+tests failed:
+2
+"#;
+    for mode in MODES {
+        let run = run(source, mode);
+        let (_, report) = run.out.split_once("\nfailures:\n").unwrap();
+        assert_eq!(report, expected, "{}", run.err);
+        assert!(!run.err.contains("not reached"), "{}", run.err);
     }
 }
 
@@ -510,15 +552,15 @@ import watch
         assert_eq!(run.code, Some(1), "{}\n{}", run.out, run.err);
         assert!(run.out.ends_with("tests failed:\n7\n"), "{}", run.out);
         assert!(!run.out.contains("never"), "{}", run.out);
-        assert_eq!(case_of(&run, "answers"), ["1", "2", "3"]);
+        assert!(run.err.starts_with("1\n2\n3\n"), "{}", run.err);
         for text in [
-            ": call 4, and only 3 answers were given\n",
+            "a_tests.finch:10: call 4, and only 3 answers were given\n",
             ": MockHttpTransport has no answer for GET https://shop.example/birds\n",
-            ": MockSqlDb has no reply for this statement: SELECT 2\n",
-            ": MockSqlDb has no reply for this statement: SELECT 3\n",
-            ": call 1, and no answers were given\n",
-            ": the reply has 1 stages, and the pipeline 2 commands\n",
-            ": call 2, and only 1 answer was given\n",
+            "a_tests.finch:22: MockSqlDb has no reply for this statement: SELECT 2\n",
+            "a_tests.finch:27: MockSqlDb has no reply for this statement: SELECT 3\n",
+            "a_tests.finch:30: call 1, and no answers were given\n",
+            "a_tests.finch:34: the reply has 1 stages, and the pipeline 2 commands\n",
+            "a_tests.finch:39: call 2, and only 1 answer was given\n",
         ] {
             assert!(run.err.contains(text), "{text}\n{}", run.err);
         }

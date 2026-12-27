@@ -241,6 +241,9 @@ A failed check in an action fails the test and is shown after the failures of th
 test itself. `#require` ends only this action, and the others still run. A trap, such
 as an index out of range, stops the process, and no action runs then.
 
+The [limit of the test](#a-process-for-each-test) covers its actions too. One that hangs
+is cancelled at the limit, and the others still run.
+
 The action runs on another task. **Reject** a capture that tasks cannot share with
 `E0421`, as for `scope.spawn`. Outside of a test the call stops the program.
 
@@ -288,10 +291,13 @@ There are three kinds:
 | `testing.Answers.inTurn([.err("busy"), .ok(1)])` | One after the other |
 
 `asked()` gives the questions in order, and `left()` how many answers of `inTurn` nobody
-used. One call too many **ends the test**, also if the code under test handles every error:
+used. One call too many **ends the test**, also if the code under test handles every error.
+A second order at the end of this test would show:
 
 ```text
-  mail_tests.finch:16: call 3, and only 2 answers were given
+  mail_tests.finch:19: call 3, and only 2 answers were given
+    called at mail_tests.finch:11 in confirm
+    called at mail_tests.finch:27 in asksAgainWhenTheServerIsBusy
 ```
 
 Several tasks can call the same `Answers`. A method with several parameters asks with a

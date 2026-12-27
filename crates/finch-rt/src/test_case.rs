@@ -455,7 +455,7 @@ mod tests {
     }
 
     fn cleanup_runs_backwards_and_owns_its_captures() {
-        rt_test_case_begin(5);
+        rt_test_case_begin(0);
         cases().current.as_mut().unwrap().afterwards = vec![action(first), action(second)];
         assert_eq!(RELEASED.load(Ordering::Relaxed), 0);
         assert_eq!(rt_test_case_end(1), Verdict::Failed as i64);

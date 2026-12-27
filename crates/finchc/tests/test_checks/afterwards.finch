@@ -1,12 +1,16 @@
+import fs
 import sync
 import tasks
 import testing
 import time
 
+// A test that passes does not show what it prints.
+func log(_ text: String) { #require(fs.append("log", text + "\n")) }
+
 // Opened by the cleanup of a child, which has to come before every action.
 func said(_ name: String) -> sync.Gate {
     let gate = sync.Gate()
-    testing.afterwards { print(f"{name} {gate.wait(within: time.Duration.zero())}") }
+    testing.afterwards { log(f"{name} {gate.wait(within: time.Duration.zero())}") }
     return gate
 }
 
@@ -20,18 +24,18 @@ func failBesideAChild(_ ended: sync.Gate, _ fail: () -> Void) {
 }
 
 func pause() { tasks.sleep(time.Duration.milliseconds(5)) }
-func say(_ text: String) { testing.afterwards { pause(); print("did " + text) } }
+func say(_ text: String) { testing.afterwards { pause(); log("did " + text) } }
 
 @Test
 func passes() {
     withScope { scope in
         for _ in 0..<3 {
-            scope.spawn { testing.afterwards { print("did shared") } }
+            scope.spawn { testing.afterwards { log("did shared") } }
         }
     }
     say("p1")
     say("p2")
-    print("body of passes")
+    log("body of passes")
 }
 
 @Test
@@ -71,11 +75,11 @@ func cancelledInside() {
 @Test
 func cleanupFailsToo() {
     say("f1")
-    testing.afterwards { #expect("second" == "failure"); print("went on") }
+    testing.afterwards { #expect("second" == "failure"); log("went on") }
     testing.afterwards {
-        testing.afterwards { print("did f3") }
+        testing.afterwards { log("did f3") }
         failBesideAChild(said("cleanup child ended")) { #require("third" == "one") }
-        print("never here")
+        log("never here")
     }
     #require("first" == "failure")
 }
@@ -83,7 +87,7 @@ func cleanupFailsToo() {
 @Test
 func onlyTheCleanupFails() {
     testing.afterwards { testing.fail("the folder is gone") }
-    print("body of onlyTheCleanupFails")
+    log("body of onlyTheCleanupFails")
 }
 
 @Test
