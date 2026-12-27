@@ -225,7 +225,9 @@
     "packed-table-without-its-mark"
   ],
   "kani_proofs::batteries_sys::proof_sqlite_wait_budget": [
-    "sqlite-waits-on-the-thread"
+    "sqlite-waits-on-the-thread",
+    "sqlite-stops-a-stored-write",
+    "sqlite-lost-commit-is-certain"
   ],
   "kani_proofs::claims::proof_arc_claim_handoffs": [
     "claim-adopt-retains",

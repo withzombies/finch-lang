@@ -375,7 +375,9 @@ pub(super) fn proof_streaming_codec_window() {
 /// Model the request budget transitions shared by SQLite and HTTP.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_sqlite_wait_budget() {
-    use crate::batteries_sys::sqlite_rt::sqlite_busy_cap;
+    use crate::batteries_sys::sqlite_rt::{
+        sqlite_busy_cap, sqlite_must_stop, sqlite_outcome_is_unknown,
+    };
     use crate::scope::deadline::limit_millis;
     let local: i32 = kani::any();
     let remaining: i64 = kani::any();
@@ -407,6 +409,26 @@ pub(super) fn proof_sqlite_wait_budget() {
         Some(own),
         "SQLite does not wait if the task does"
     );
+    // A statement can stop at any time until it stores its changes.
+    let is_wanted: bool = kani::any();
+    let commits: bool = kani::any();
+    let rc: i32 = kani::any();
+    let stops = sqlite_must_stop(is_wanted, commits);
+    assert!(!(stops && commits), "a write that is stored is not stopped");
+    assert_eq!(
+        stops,
+        is_wanted && !commits,
+        "a statement that stores nothing yet can stop"
+    );
+    let is_unknown = sqlite_outcome_is_unknown(rc, commits);
+    assert!(
+        commits || !is_unknown,
+        "before the commit nothing is stored"
+    );
+    assert!(
+        is_unknown || !commits || (rc as u8 != 9 && rc as u8 != 10),
+        "nobody knows how a commit ends that the disk failed"
+    );
 }
 
 /// Proves SQLite open flags mapping (`SQLITE_OPEN_FULLMUTEX`), return code clamping,
@@ -435,22 +457,22 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     let rc: i32 = kani::any();
     let primary = rc as u8;
     let encoded = sqlite_rc_to_u8(rc);
-    assert!(encoded > 0 && encoded < 0xf9);
+    assert!(encoded > 0 && encoded < 0xf8);
     let sort = (rc >> 8) as u8;
     if primary == 5 && sort == 2 {
         assert!(encoded == 199, "a conflict is no ordinary lock");
-    } else if primary == 19 && sort > 0 && sort < 49 {
+    } else if primary == 19 && sort > 0 && sort < 48 {
         assert!(
             encoded == 200 + sort,
             "a violated constraint keeps its sort"
         );
-    } else if primary > 0 && primary < 0xf9 {
+    } else if primary > 0 && primary < 0xf8 {
         assert_eq!(encoded, primary);
     }
     #[cfg(kani)]
     {
         kani::cover!(rc > 0xff && encoded == 5, "extended SQLITE_BUSY");
-        kani::cover!(primary >= 0xf9, "SQLite code in the reserved range");
+        kani::cover!(primary >= 0xf8, "SQLite code in the reserved range");
         kani::cover!(encoded == 208, "SQLITE_CONSTRAINT_UNIQUE");
         kani::cover!(encoded == 199, "SQLITE_BUSY_SNAPSHOT");
     }

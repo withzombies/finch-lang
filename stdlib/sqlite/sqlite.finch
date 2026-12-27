@@ -244,6 +244,9 @@ impl SqliteDb {
 
     /// Executes a semicolon-separated batch of parameterless DDL/DML statements. The other calls
     /// take one statement, and return `.syntax` before any change if there are more.
+    ///
+    /// Without a transaction each statement is stored on its own. An error then concerns the
+    /// statement that failed, and those before it stay.
     pub func execBatch(_ ddl: String) -> Result<sql.ExecOutcome, sql.SqlError> {
         // No count prefix selects batch mode. A zero count selects one statement.
         let res = self.send(ddl, params: [], mayWrite: true)?

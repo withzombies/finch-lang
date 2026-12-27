@@ -497,6 +497,9 @@ pub typealias PostgresReadPool = sql.SqlPool<sql.ReadOnlyServer<PostgresServer>>
 refuse every change of this session, and return its error if it says no. Return
 `sql.onlyReads()` when the server then refuses a write.
 
+If an answer is lost and nobody knows whether a write is stored, return `sql.mayBeStored(text)`.
+`sql.withTransaction` does so for a `COMMIT` that ends with `.connection`.
+
 [stdlib/postgres/pool.finch](https://github.com/withzombies/finch-lang/blob/main/stdlib/postgres/pool.finch)
 is the rest of that file. Use `sql.SqlError` as the error type.
 

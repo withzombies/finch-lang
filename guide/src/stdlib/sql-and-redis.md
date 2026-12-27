@@ -919,6 +919,12 @@ that. SQLite rolls back, and the connection [stays](#a-cancelled-transaction-in-
 A surviving alias cannot commit the unfinished work. If the server already received `COMMIT`, a lost reply
 can leave the outcome unknown. Check the stored result before retrying.
 
+An unknown outcome is always `.connection`, and the text ends with "the work may or may not be
+stored". `attempts:` never repeats that. SQLite has it only if the disk fails while the write is
+stored. A write that SQLite reports as `interrupted` is certainly not stored.
+A timeout of your own says less. `tasks.withTimeout` can return `.expired` just after the
+database has stored the write.
+
 ### A cancelled transaction in SQLite
 
 A database in memory ends with its connection. So a cancelled transaction is rolled back, and

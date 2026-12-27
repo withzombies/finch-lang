@@ -276,6 +276,13 @@ pub func onlyReads() -> SqlError {
     .transaction("query and withRows only read. Use execute or executeReturning for a statement that writes")
 }
 
+/// The error of a write or a commit whose answer is lost, so that nobody knows whether the
+/// database has stored it. Look at the database before you repeat the work.
+pub func mayBeStored(_ text: String) -> SqlError {
+    let unknown = "; the work may or may not be stored"
+    return .connection(if text.hasSuffix(unknown) { text } else { text + unknown })
+}
+
 // Private helpers
 
 // Gives the blocks of one reply to any number of tasks.

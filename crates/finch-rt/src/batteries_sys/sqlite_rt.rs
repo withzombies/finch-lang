@@ -26,6 +26,8 @@ use crate::batteries_sys::wire_sys::{
 // Keep bridge failures separate from SQLite primary result codes. In
 // particular the filesystem's 5 and 6 mean SQLITE_BUSY and SQLITE_LOCKED
 // here. Mirror these private wire tags in stdlib/sqlite/wire.finch.
+/// The write failed while it was being stored, so nobody knows whether it is.
+pub const SQL_BRIDGE_UNKNOWN: u8 = 0xf8;
 /// The statement has to begin again on another thread. Finch never sees this.
 pub(super) const SQL_BRIDGE_MOVE: u8 = 0xf9;
 /// The statement writes, and the caller allows only reading.
@@ -77,10 +79,10 @@ pub(crate) const fn sqlite_rc_to_u8(rc: i32) -> u8 {
     }
     let primary = (rc & 0xFF) as u8;
     let sort = (rc >> 8) & 0xFF;
-    if primary == VIOLATION && sort > 0 && sort < (SQL_BRIDGE_MOVE - SQL_CONSTRAINT) as i32 {
+    if primary == VIOLATION && sort > 0 && sort < (SQL_BRIDGE_UNKNOWN - SQL_CONSTRAINT) as i32 {
         return SQL_CONSTRAINT + sort as u8;
     }
-    if primary == 0 || primary >= SQL_BRIDGE_MOVE {
+    if primary == 0 || primary >= SQL_BRIDGE_UNKNOWN {
         1
     } else {
         primary
@@ -167,6 +169,23 @@ pub(crate) fn sqlite_busy_cap(local: i32, left_ms: Option<i64>, task_waits: bool
     } else {
         0
     })
+}
+
+/// Whether SQLite may stop the statement. `commits` says that it has begun to
+/// store the changes. It asks once more after that, and would then report an
+/// interrupt for a write that is stored. What is left to do is short.
+pub(crate) fn sqlite_must_stop(is_wanted: bool, commits: bool) -> bool {
+    is_wanted && !commits
+}
+
+/// Whether nobody knows if a failed write is stored. If the disk fails during the
+/// commit, SQLite undoes the changes, but the file can already have all of them
+/// and a crash would then bring them back. Before the commit nothing is stored.
+/// Every other error of a commit, such as a lock, leaves nothing.
+pub(crate) fn sqlite_outcome_is_unknown(rc: i32, commits: bool) -> bool {
+    const IOERR: i32 = 10;
+    const INTERRUPT: i32 = 9;
+    commits && matches!(rc & 0xFF, IOERR | INTERRUPT)
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
@@ -271,6 +290,11 @@ mod os_impl {
         fn sqlite3_update_hook(
             db: *mut Sqlite3Db,
             hook: extern "C" fn(*mut c_void, c_int, *const c_char, *const c_char, i64),
+            context: *mut c_void,
+        ) -> *mut c_void;
+        fn sqlite3_commit_hook(
+            db: *mut Sqlite3Db,
+            hook: extern "C" fn(*mut c_void) -> c_int,
             context: *mut c_void,
         ) -> *mut c_void;
     }
@@ -397,8 +421,26 @@ mod os_impl {
 
     // SQLite invokes this synchronously on the calling thread. It observes
     // the time and the task's cancellation request, and never calls SQLite.
+    // A statement that waits for its first row or its write lock can end here
+    // too, because only the commit sets `COMMITS`.
     extern "C" fn check_progress(_: *mut c_void) -> c_int {
-        c_int::from(place::must_move() || place::is_stopped())
+        let is_wanted = place::must_move() || place::is_stopped();
+        #[cfg(test)]
+        let is_wanted = is_wanted || tests::STOPS.get();
+        c_int::from(sqlite_must_stop(is_wanted, COMMITS.get()))
+    }
+
+    thread_local! {
+        /// Whether the statement on this thread has begun to store its changes.
+        static COMMITS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// SQLite calls this on the thread of the statement before it commits a
+    /// transaction with changes, in whichever of its databases they are. In an
+    /// open transaction that is not before `COMMIT`. Zero lets it go on.
+    extern "C" fn note_commit(_: *mut c_void) -> c_int {
+        COMMITS.set(true);
+        0
     }
 
     /// A statement can wait in preparation or execution. Scope every
@@ -427,6 +469,7 @@ mod os_impl {
             if place::is_expired() {
                 return Err(expired());
             }
+            COMMITS.set(false);
             // Preserve explicitly requested changes to the connection's busy policy.
             let original = if names_busy_timeout(sql) {
                 busy_ms.set(None);
@@ -550,6 +593,9 @@ mod os_impl {
             // SAFETY: the connection's mutex is held and its handle is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
             let error = unsafe { last_error(self.db, rc) };
+            if sqlite_outcome_is_unknown(rc, COMMITS.get()) {
+                return (SQL_BRIDGE_UNKNOWN, error.1);
+            }
             if self.task_waits && error.0 == SQLITE_BUSY {
                 return (SQL_BRIDGE_LOCKED, self.original.to_string());
             }
@@ -768,10 +814,15 @@ mod os_impl {
             return Err(error);
         }
 
-        // SAFETY: The database is open. The hook needs no context, and works
+        // SAFETY: The database is open. The hooks need no context, and work
         // on any thread.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
-        unsafe { sqlite3_update_hook(raw, note_change, core::ptr::null_mut()) };
+        unsafe {
+            sqlite3_update_hook(raw, note_change, core::ptr::null_mut());
+            // SQLite forbids a commit hook and a progress handler to use the
+            // connection. These two only read and set flags of this thread.
+            sqlite3_commit_hook(raw, note_commit, core::ptr::null_mut());
+        }
         CONNECTIONS
             .open(Arc::new(SharedConn::new(SqliteConn {
                 // SAFETY: The database is open, and only this value closes it.
@@ -1128,11 +1179,16 @@ mod os_impl {
             let changes_before = unsafe { sqlite3_total_changes(db) };
             // SAFETY: `stmt` is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            budget.protect(text, unsafe { sqlite3_stmt_readonly(stmt) } == 0);
+            let writes = unsafe { sqlite3_stmt_readonly(stmt) } == 0;
+            budget.protect(text, writes);
             let mut cols: Option<Vec<String>> = None;
             let mut rows: Vec<Vec<SqlValue>> = Vec::new();
             loop {
-                budget.refresh()?;
+                // A write that has begun must not end between two rows, because
+                // SQLite then stores it. Only `check_progress` undoes it.
+                if !writes || cols.is_none() {
+                    budget.refresh()?;
+                }
                 // SAFETY: `stmt` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                 let step_rc = unsafe { sqlite3_step(stmt) };
@@ -1622,6 +1678,8 @@ mod os_impl {
             /// How many statements this thread has prepared.
             pub(super) static PREPARED: Cell<usize> = const { Cell::new(0) };
             pub(super) static STEPS: Cell<Option<c_int>> = const { Cell::new(None) };
+            /// Whether to stop a statement as soon as SQLite asks.
+            pub(super) static STOPS: Cell<bool> = const { Cell::new(false) };
         }
 
         /// Whether the statement ends on the worker, where a read may take a while.
@@ -1638,6 +1696,209 @@ mod os_impl {
                 Err(error) => Err(error),
                 Ok(_) => Ok(true),
             }
+        }
+
+        /// The first number of a result with one column of small numbers.
+        fn number(db: i64, sql: &str) -> Result<i64, (u8, String)> {
+            let shared = CONNECTIONS.get(db).ok_or_else(|| unknown(db))?;
+            let guard = lock(&shared)?;
+            // SAFETY: The guard keeps the connection open and locked.
+            // KANI: proof_sqlite_wait_budget
+            unsafe { own_number(guard.conn.db(), sql.as_bytes()) }
+                .ok_or_else(|| (0, format!("no number for {sql}")))
+        }
+
+        const SETUP: &str = "ATTACH ':memory:' AS other; CREATE TABLE other.t (n INT);
+            CREATE TABLE t (n INT); INSERT INTO t VALUES (1), (2), (3), (4);
+            CREATE TABLE w (n INT); CREATE INDEX by_n ON t (n);
+            CREATE TRIGGER tr AFTER INSERT ON w BEGIN INSERT INTO t VALUES (new.n); END";
+
+        #[test]
+        fn a_stopped_write_is_never_stored() -> Result<(), (u8, String)> {
+            let cases = [
+                (
+                    "INSERT INTO t VALUES (99)",
+                    "SELECT count(*) FROM t WHERE n = 99",
+                ),
+                (
+                    "INSERT INTO t VALUES (99), (98) RETURNING n",
+                    "SELECT count(*) FROM t WHERE n = 99",
+                ),
+                ("UPDATE t SET n = 99", "SELECT count(*) FROM t WHERE n = 99"),
+                ("DELETE FROM t", "SELECT count(*) = 0 FROM t"),
+                (
+                    "INSERT INTO w VALUES (99)",
+                    "SELECT count(*) FROM t WHERE n = 99",
+                ),
+                (
+                    "INSERT INTO other.t VALUES (99)",
+                    "SELECT count(*) FROM other.t WHERE n = 99",
+                ),
+                (
+                    "CREATE TABLE u AS SELECT n FROM t",
+                    "SELECT count(*) FROM sqlite_master WHERE name = 'u'",
+                ),
+                (
+                    "CREATE TEMP TABLE u (n INT)",
+                    "SELECT count(*) FROM sqlite_temp_master WHERE name = 'u'",
+                ),
+                (
+                    "CREATE INDEX i ON t (n)",
+                    "SELECT count(*) FROM sqlite_master WHERE name = 'i'",
+                ),
+                (
+                    "ALTER TABLE t ADD COLUMN c INT",
+                    "SELECT count(*) FROM pragma_table_info('t') WHERE name = 'c'",
+                ),
+                (
+                    "ANALYZE",
+                    "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat1'",
+                ),
+                ("PRAGMA user_version = 7", "PRAGMA user_version"),
+            ];
+            let one = SqlBindings {
+                place: Some(0),
+                lists: vec![vec![]],
+            };
+            for (write, check) in cases {
+                let mut seen = [0, 0];
+                // As one statement, in a batch, and in an open transaction.
+                for (steps, way) in (1..250).flat_map(|steps| [(steps, 0), (steps, 1), (steps, 2)])
+                {
+                    let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
+                    query_db(db, SETUP, None, true)?;
+                    if way == 2 {
+                        query_db(db, "BEGIN", None, true)?;
+                    }
+                    STEPS.set(Some(steps));
+                    STOPS.set(true);
+                    let answer = query_db(db, write, (way != 1).then_some(&one), true);
+                    STOPS.set(false);
+                    STEPS.set(None);
+                    if way == 2 {
+                        // An error can come after the change. But only `COMMIT` stores it.
+                        assert!(answer.is_ok() || matches!(answer, Err((9, _))), "{write}");
+                        if in_transaction(db) == Some(true) {
+                            query_db(db, "ROLLBACK", None, true)?;
+                        }
+                        assert_eq!(number(db, check)?, 0, "{write} after {steps} steps");
+                    }
+                    let is_stored = number(db, check)? > 0;
+                    let at = format!("{write} in way {way} after {steps} steps: {answer:?}");
+                    match &answer {
+                        _ if way == 2 => {}
+                        Ok(_) => assert!(is_stored, "{at}"),
+                        Err((code, _)) => assert!(*code == 9 && !is_stored, "{at}"),
+                    }
+                    if way < 2 {
+                        seen[usize::from(answer.is_ok())] += 1;
+                    }
+                    close_db(db)?;
+                }
+                assert!(seen[0] > 0 && seen[1] > 0, "{write}: {seen:?}");
+            }
+            Ok(())
+        }
+
+        /// SQLite makes all changes before the first row, and stores them if the
+        /// statement ends early.
+        #[test]
+        fn a_deadline_between_two_returned_rows_undoes_the_write() -> Result<(), (u8, String)> {
+            let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
+            query_db(db, "CREATE TABLE t (n INT)", None, true)?;
+            let write =
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+                INSERT INTO t SELECT i FROM n RETURNING n";
+            extern "C" fn never_runs(_: *mut c_void) -> ! {
+                std::process::abort()
+            }
+            let id = crate::sched::task::TaskId(9004);
+            let task = crate::sched::Task::new_with_id(id, Box::new(|| {}), never_runs)
+                .map_err(|e| (0, format!("{e:?}")))?;
+            let start = std::time::Instant::now();
+            query_db(db, write, None, true)?;
+            let whole = start.elapsed();
+            // The deadline moves through the whole statement.
+            for part in 1..200 {
+                query_db(db, "DELETE FROM t", None, true)?;
+                let limit = std::time::Instant::now() + whole * part / 150;
+                let answer = place::with_test_caller(task.clone(), Some(limit), || {
+                    query_db(db, write, None, true)
+                });
+                let count = number(db, "SELECT count(*) FROM t")?;
+                let want = if answer.is_ok() { 4000 } else { 0 };
+                assert_eq!(count, want, "{:?}", answer.map(|_| ()));
+            }
+            close_db(db)
+        }
+
+        /// These can take long too, and the first question already stops them.
+        #[test]
+        fn maintenance_stops_at_once() -> Result<(), (u8, String)> {
+            let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
+            query_db(db, SETUP, None, true)?;
+            for sql in [
+                "VACUUM",
+                "REINDEX",
+                "ANALYZE",
+                "CREATE INDEX i ON t (n)",
+                "PRAGMA integrity_check",
+            ] {
+                STEPS.set(Some(1));
+                STOPS.set(true);
+                let answer = query_db(db, sql, None, true);
+                STOPS.set(false);
+                STEPS.set(None);
+                assert_eq!(answer.map_err(|error| error.0), Err(9), "{sql}");
+                query_db(db, sql, None, true)?;
+            }
+            close_db(db)
+        }
+
+        /// No row ever comes, and nothing is written.
+        #[test]
+        fn a_write_without_an_end_stops_at_the_deadline() -> Result<(), (u8, String)> {
+            const ENDLESS: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)";
+            let never = format!("({ENDLESS} SELECT max(i) FROM n)");
+            let writes = [
+                format!("{ENDLESS} INSERT INTO t SELECT i FROM n WHERE i < 0"),
+                format!("INSERT INTO t SELECT {never}"),
+                format!("INSERT INTO t VALUES (99) RETURNING {never}"),
+                format!("UPDATE t SET n = {never}"),
+                format!("DELETE FROM t WHERE n = {never}"),
+                "INSERT INTO w VALUES (99)".to_owned(),
+                format!("INSERT INTO other.t SELECT {never}"),
+                format!("CREATE TABLE u AS {ENDLESS} SELECT i FROM n WHERE i < 0"),
+                format!("CREATE TEMP TABLE u AS {ENDLESS} SELECT i FROM n WHERE i < 0"),
+            ];
+            extern "C" fn never_runs(_: *mut c_void) -> ! {
+                std::process::abort()
+            }
+            let id = crate::sched::task::TaskId(9003);
+            let task = crate::sched::Task::new_with_id(id, Box::new(|| {}), never_runs)
+                .map_err(|e| (0, format!("{e:?}")))?;
+            for write in &writes {
+                let db = open_db(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY)?;
+                query_db(db, SETUP, None, true)?;
+                let slow = format!(
+                    "CREATE TRIGGER slow AFTER INSERT ON w BEGIN UPDATE t SET n = (SELECT max(i) FROM ({ENDLESS} SELECT i FROM n)); END"
+                );
+                query_db(db, &slow, None, true)?;
+                for in_transaction in [false, true] {
+                    if in_transaction {
+                        query_db(db, "BEGIN", None, true)?;
+                    }
+                    let limit = std::time::Instant::now() + std::time::Duration::from_millis(20);
+                    let answer = place::with_test_caller(task.clone(), Some(limit), || {
+                        query_db(db, write, None, true)
+                    });
+                    assert_eq!(answer.map_err(|error| error.0), Err(9), "{write}");
+                    let sum = "SELECT sum(n) + 100 * (SELECT count(*) FROM other.t) FROM t";
+                    assert_eq!(number(db, sum)?, 10, "{write}");
+                }
+                close_db(db)?;
+            }
+            Ok(())
         }
 
         #[test]

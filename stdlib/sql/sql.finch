@@ -238,10 +238,10 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
 func failed(_ what: String, _ error: SqlError) -> SqlError {
     let named = { (text: String) -> String in f"{what} failed: {text}" }
     // The answer is lost, and with it whether the database has stored the work.
-    let unknown = if what == "COMMIT" { "; the work may or may not be stored" } else { "" }
+    let lost = { (text: String) -> SqlError in if what == "COMMIT" { mayBeStored(named(text)) } else { .connection(named(text)) } }
     return match error {
-        case let .connection(text) => .connection(named(text) + unknown)
-        case let .protocolError(text) => .connection(named(f"protocol error: {text}") + unknown)
+        case let .connection(text) => lost(text)
+        case let .protocolError(text) => lost(f"protocol error: {text}")
         case let .transaction(text) => .transaction(named(text))
         case let .tryAgain(text) => .tryAgain(named(text))
         case let .lockTimeout(text) => .lockTimeout(named(text))

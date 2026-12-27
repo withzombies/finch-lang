@@ -4679,6 +4679,22 @@
     "expect": "SQLite does not wait if the task does"
   },
   {
+    "id": "sqlite-stops-a-stored-write",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
+    "before": "is_wanted && !commits",
+    "after": "is_wanted",
+    "harness": "kani_proofs::batteries_sys::proof_sqlite_wait_budget",
+    "expect": "a write that is stored is not stopped"
+  },
+  {
+    "id": "sqlite-lost-commit-is-certain",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
+    "before": "commits && matches!(rc & 0xFF, IOERR | INTERRUPT)",
+    "after": "commits && rc & 0xFF == INTERRUPT",
+    "harness": "kani_proofs::batteries_sys::proof_sqlite_wait_budget",
+    "expect": "nobody knows how a commit ends that the disk failed"
+  },
+  {
     "id": "sqlite-conflict-as-a-lock",
     "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
     "before": "return SQL_CONFLICT;",
