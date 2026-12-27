@@ -2,17 +2,18 @@
 //! `T.method(...)`, enum cases and the constructors of built-in types.
 
 use super::*;
+use crate::ty::BuiltinType;
 
 impl FnChecker<'_> {
     pub(super) fn try_builtin_type_static_call(
         &mut self,
-        type_name: &str,
+        builtin: BuiltinType,
         recv_targs: &[Ty],
         call: MemberCall<'_>,
     ) -> Option<HirExpr> {
         // 1. Registered static methods on primitive/container types (`Set.from`, `Float64.fromBits`,
         //    `String.fromUtf8`, `String.fromUtf8Lossy`, `String.fromScalars`).
-        if let Some(owner) = BuiltinOwner::named(type_name)
+        if let Some(owner) = builtin.method_owner()
             && let Some(methods) = self.ctx.builtin_methods.get(&owner).cloned()
         {
             let static_cands: Vec<DefId> = methods
@@ -44,7 +45,7 @@ impl FnChecker<'_> {
                 }
             }
             if !static_cands.is_empty() {
-                if let Some(owner) = self.builtin_type(type_name, recv_targs, call.expected)
+                if let Some(owner) = self.builtin_type(builtin, recv_targs, call.expected)
                     && let Some(expr) = self.try_static_trait_call(&owner, call)
                 {
                     return Some(expr);
@@ -63,34 +64,19 @@ impl FnChecker<'_> {
         }
 
         // 2. Built-in static trait methods (`zero`, `decode`, `visitFields`)
-        let target_ty = self.builtin_type(type_name, recv_targs, call.expected)?;
+        let target_ty = self.builtin_type(builtin, recv_targs, call.expected)?;
         self.check_builtin_static_trait_call(target_ty, call)
     }
 
     /// The built-in type with this name. The place that uses the result can
     /// give the type arguments that the source leaves out.
-    fn builtin_type(&self, name: &str, targs: &[Ty], expected: Option<&Ty>) -> Option<Ty> {
-        let hint = self.concrete_hint(expected);
-        let first = targs.first().cloned();
-        Some(match name {
-            "Bool" => Ty::Bool,
-            "Float64" => Ty::Float64,
-            "String" => Ty::String,
-            "Array" => Ty::array(first.or_else(|| match hint {
-                Some(Ty::Array(inner)) => Some((**inner).clone()),
-                _ => None,
-            })?),
-            "Set" => Ty::set(first.or_else(|| match hint {
-                Some(Ty::Set(inner)) => Some((**inner).clone()),
-                _ => None,
-            })?),
-            "Dictionary" | "Map" => match (targs, hint) {
-                ([key, value, ..], _) => Ty::dict(key.clone(), value.clone()),
-                (_, Some(Ty::Dict(key, value))) => Ty::dict((**key).clone(), (**value).clone()),
-                _ => return None,
-            },
-            other => Ty::Int(IntKind::from_name(other)?),
-        })
+    fn builtin_type(
+        &self,
+        builtin: BuiltinType,
+        targs: &[Ty],
+        expected: Option<&Ty>,
+    ) -> Option<Ty> {
+        builtin.with_hint(targs, self.concrete_hint(expected))
     }
 
     /// Static methods that a module of the standard library gives to a
@@ -137,11 +123,11 @@ impl FnChecker<'_> {
     /// `Int.zero()` for a trait that the program implements for `Int`.
     pub(super) fn try_builtin_type_trait_call(
         &mut self,
-        type_name: &str,
+        builtin: BuiltinType,
         targs: &[Ty],
         call: MemberCall<'_>,
     ) -> Option<HirExpr> {
-        let owner = self.builtin_type(type_name, targs, call.expected)?;
+        let owner = self.builtin_type(builtin, targs, call.expected)?;
         let own = self.own_static_forms(&owner, &call.member.name);
         if let Some(expr) = self.try_own_static_call(&own, call) {
             return Some(expr);

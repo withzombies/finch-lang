@@ -1,6 +1,7 @@
 //! Function call, argument unification, overload resolution, and assignability checking.
 
 use super::*;
+use crate::ty::BuiltinType;
 
 impl FnChecker<'_> {
     pub(super) fn check_call_arg(&mut self, arg: &CallArg, expected: Option<&Ty>) -> HirExpr {
@@ -159,14 +160,13 @@ impl FnChecker<'_> {
             if let ExprKind::Ident(ty_ident) = &base.kind
                 && self.lookup_local(&ty_ident.name).is_none()
             {
-                let is_container = matches!(
-                    ty_ident.name.as_str(),
-                    "Set" | "Array" | "Dictionary" | "Map"
-                );
-                if base_args.is_none() || is_container {
+                // The name of a built-in type wins over a declaration.
+                // Only a container takes type arguments before the dot.
+                let builtin = BuiltinType::from_name(&ty_ident.name)
+                    .filter(|builtin| base_args.is_none() || builtin.is_container());
+                if let Some(builtin) = builtin {
                     let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
-                    if let Some(res) =
-                        self.try_builtin_type_static_call(&ty_ident.name, &recv_targs, call)
+                    if let Some(res) = self.try_builtin_type_static_call(builtin, &recv_targs, call)
                     {
                         return res;
                     }
@@ -176,10 +176,10 @@ impl FnChecker<'_> {
                     let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
                     return self.check_static_or_enum_call(tdef, &recv_targs, call);
                 }
-                if base_args.is_none() || is_container {
+                if let Some(builtin) = builtin {
                     let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
                     if let Some(found) =
-                        self.try_builtin_type_trait_call(&ty_ident.name, &recv_targs, call)
+                        self.try_builtin_type_trait_call(builtin, &recv_targs, call)
                     {
                         return found;
                     }
@@ -269,22 +269,15 @@ impl FnChecker<'_> {
                     span,
                 );
             }
-            if let Some(ty) = IntKind::from_name(&ident.name)
-                .map(Ty::Int)
-                .or_else(|| (ident.name == "Float64").then_some(Ty::Float64))
-            {
-                return self.check_numeric_conversion(ty, args, span);
-            }
-            if ident.name == "Set" {
-                return self.check_set_ctor(&explicit_type_args, args, expected, span);
-            }
-            if ident.name == "Never" {
-                self.bag.emit(
-                    Diagnostic::error("`Never` has no cases and cannot be constructed")
-                        .with_code("E0363")
-                        .with_primary_label(span, "`Never()` is invalid"),
-                );
-                return HirExpr::error(span);
+            if let Some(built) = self.builtin_construction(
+                &ident.name,
+                false,
+                &explicit_type_args,
+                args,
+                expected,
+                span,
+            ) {
+                return built;
             }
             if let Some(tdef) = self.lookup_type_def_unqualified(ident) {
                 return self.check_type_construction(
@@ -339,25 +332,10 @@ impl FnChecker<'_> {
                 );
             }
             if let ExprKind::Ident(ident) = &target.kind {
-                if ident.name == "Set" {
-                    return self.check_set_ctor(&targs, args, expected, span);
-                }
-                if matches!(ident.name.as_str(), "Dictionary" | "Map") && args.is_empty() {
-                    let k = targs.first().cloned().unwrap_or(Ty::Error);
-                    let v = targs.get(1).cloned().unwrap_or(Ty::Error);
-                    return HirExpr {
-                        kind: HirExprKind::DictLit(vec![]),
-                        ty: Ty::dict(k, v),
-                        span,
-                    };
-                }
-                if ident.name == "Array" && args.is_empty() {
-                    let elem = targs.first().cloned().unwrap_or(Ty::Error);
-                    return HirExpr {
-                        kind: HirExprKind::ArrayLit(vec![]),
-                        ty: Ty::array(elem),
-                        span,
-                    };
+                if let Some(built) =
+                    self.builtin_construction(&ident.name, true, &targs, args, expected, span)
+                {
+                    return built;
                 }
                 if let Some(tdef) = self.lookup_type_def_unqualified(ident) {
                     return self.check_type_construction(
@@ -375,6 +353,53 @@ impl FnChecker<'_> {
         // Case F: General indirect call `(getClosure())(args)`
         let fn_expr = self.check_expr(callee, None);
         self.check_indirect_call(fn_expr, explicit_type_args.len(), args, &arg_labels, span)
+    }
+
+    /// A call of the name of a built-in type: `Int(x)`, `Set(items)`,
+    /// `Array<Int>()`. `applied` is set for a callee that is itself
+    /// `Name<...>`, which is no conversion. No result means the name is
+    /// tried as a declared type.
+    fn builtin_construction(
+        &mut self,
+        name: &str,
+        applied: bool,
+        targs: &[Ty],
+        args: &[CallArg],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let builtin = BuiltinType::from_name(name)?;
+        Some(match builtin {
+            BuiltinType::Set => self.check_set_ctor(targs, args, expected, span),
+            BuiltinType::Int(_) | BuiltinType::Float64 if !applied => {
+                self.check_numeric_conversion(builtin.instantiate([], None), args, span)
+            }
+            BuiltinType::Never if !applied => {
+                self.bag.emit(
+                    Diagnostic::error("`Never` has no cases and cannot be constructed")
+                        .with_code("E0363")
+                        .with_primary_label(span, "`Never()` is invalid"),
+                );
+                HirExpr::error(span)
+            }
+            // With its type arguments written an empty collection is a
+            // literal. A bare `Array()` has nothing to take them from.
+            BuiltinType::Array | BuiltinType::Dictionary
+                if args.is_empty() && !targs.is_empty() =>
+            {
+                let expected = builtin.params().len();
+                if !crate::collect::check_type_arity(name, expected, targs.len(), span, self.bag) {
+                    return Some(HirExpr::error(span));
+                }
+                let kind = match builtin {
+                    BuiltinType::Array => HirExprKind::ArrayLit(vec![]),
+                    _ => HirExprKind::DictLit(vec![]),
+                };
+                let ty = builtin.instantiate(targs.iter().cloned(), None);
+                HirExpr { kind, ty, span }
+            }
+            _ => return None,
+        })
     }
 
     /// The type that `module.Type` names, or an error after reporting that it

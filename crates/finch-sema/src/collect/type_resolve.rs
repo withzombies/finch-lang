@@ -1,7 +1,7 @@
 //! Type expression, path, generic parameter, and `where`-clause resolution.
 
 use super::*;
-use crate::ty::TypeNames;
+use crate::ty::{BuiltinType, TypeNames};
 
 /// Generic parameters that a declaration can name, with their inline bounds.
 #[derive(Debug, Default, Clone)]
@@ -352,22 +352,12 @@ pub(crate) fn resolve_type_expr(
 
 pub(super) const NO_PARAMS: &[&str] = &[];
 
-pub(super) fn builtin_type_params(name: &str) -> Option<&'static [&'static str]> {
-    match name {
-        "Void" | "Never" | "Bool" | "Float64" | "String" | "Self" => Some(&[]),
-        "Array" | "Set" | "Optional" => Some(&["T"]),
-        "Dictionary" | "Map" => Some(&["K", "V"]),
-        "Result" => Some(&["T", "E"]),
-        other => IntKind::from_name(other).map(|_| &[][..]),
-    }
-}
-
 /// The name of a type, a free function, a generic parameter or an imported
 /// module. Lookup finds the built-in types first, so nothing could use a
 /// declaration with such a name, or it would hide `Int.max`.
 pub(super) fn refuse_builtin_name(ident: &ast::Ident, bag: &mut DiagnosticBag) {
     let name = &ident.name;
-    if builtin_type_params(name).is_none() {
+    if BuiltinType::from_name(name).is_none() {
         return;
     }
     bag.emit(
@@ -406,11 +396,7 @@ impl SemaContext {
         let supplied = (self.enums.get(&def).map(|t| &t.generics))
             .or_else(|| self.opaques.get(&def).map(|t| &t.generics))
             .or_else(|| self.type_aliases.get(&def).map(|t| &t.generics))?;
-        Some(match supplied.as_slice() {
-            // The compiler numbers the parameters of its own types.
-            [only] if only.name == "T0" => vec!["T".to_string()],
-            params => params.iter().map(|p| p.name.clone()).collect(),
-        })
+        Some(supplied.iter().map(|p| p.name.clone()).collect())
     }
 }
 
@@ -450,30 +436,13 @@ pub(super) fn resolve_type_path(
     // A type annotation, unlike a constructor call, cannot infer missing
     // arguments. Check arity before substitution, even inside an alias.
     if segments.len() == 1
-        && let Some(params) = builtin_type_params(first_name)
+        && let Some(builtin) = BuiltinType::from_name(first_name)
     {
-        if !check_written_arity(first, params, bag) {
+        if !check_written_arity(first, builtin.params(), bag) {
             return Ty::Error;
         }
-        let mut args = first
-            .args
-            .iter()
-            .map(|arg| resolve_type_expr(ctx, scope, arg, bag));
-        let mut arg = || args.next().unwrap_or(Ty::Error);
-        return match first_name {
-            "Void" => Ty::Void,
-            "Never" => Ty::Never,
-            "Bool" => Ty::Bool,
-            "Float64" => Ty::Float64,
-            "String" => Ty::String,
-            "Self" => self_ty.cloned().unwrap_or(Ty::SelfTy),
-            "Array" => Ty::array(arg()),
-            "Dictionary" | "Map" => Ty::dict(arg(), arg()),
-            "Set" => Ty::set(arg()),
-            "Optional" => Ty::optional(arg()),
-            "Result" => Ty::result(arg(), arg()),
-            other => IntKind::from_name(other).map_or(Ty::Error, Ty::Int),
-        };
+        let args = (first.args.iter()).map(|arg| resolve_type_expr(ctx, scope, arg, bag));
+        return builtin.instantiate(args, self_ty);
     }
 
     // 2. Check if first segment is `Self` or a generic type parameter -> possibly projected (`C.Item`, `A.Iter.Item`).

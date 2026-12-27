@@ -7,8 +7,9 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{Decl, DeclKind, TypeAliasDecl, TypeExpr, TypeKind};
 
-use super::{DefId, ModuleId, PackageId, SemaContext, builtin_type_params, collect_type_alias};
+use super::{DefId, ModuleId, PackageId, SemaContext, collect_type_alias};
 use crate::graph::Dependencies;
+use crate::ty::BuiltinType;
 
 struct References<'a> {
     names: &'a HashMap<String, DefId>,
@@ -21,7 +22,7 @@ impl<'ast> Visitor<'ast> for References<'_> {
         if let TypeKind::Path { segments } = &ty.kind
             && let Some(first) = segments.first()
             && let Some(&id) = self.names.get(&first.name.name)
-            && builtin_type_params(&first.name.name).is_none()
+            && BuiltinType::from_name(&first.name.name).is_none()
             && !self
                 .alias
                 .generics

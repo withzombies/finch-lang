@@ -53,14 +53,7 @@ impl BuiltinOwner {
     /// The owner of the static built-in methods of a type named in source.
     /// `Optional` and `Result` are declared enums and are not found by name.
     pub fn named(name: &str) -> Option<Self> {
-        match name {
-            "Array" => Some(Self::Array),
-            "Dictionary" | "Map" => Some(Self::Dict),
-            "Set" => Some(Self::Set),
-            "String" => Some(Self::String),
-            "Float64" => Some(Self::Float64),
-            _ => IntKind::from_name(name).map(|_| Self::Int),
-        }
+        BuiltinType::from_name(name)?.method_owner()
     }
 
     /// The first part of a method's key in `stdlib/native-docs.tsv`.
@@ -83,6 +76,130 @@ impl BuiltinOwner {
             Self::Float64 => "Float64",
             Self::Optional => "Optional",
             Self::Result => "Result",
+        }
+    }
+}
+
+/// A type that the compiler knows by its name in source. The name wins over
+/// a declaration with the same name, in an annotation and before a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltinType {
+    Void,
+    Never,
+    Bool,
+    Float64,
+    String,
+    SelfType,
+    Int(IntKind),
+    Array,
+    Set,
+    /// Written `Dictionary` or `Map`.
+    Dictionary,
+    Optional,
+    Result,
+}
+
+impl BuiltinType {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "Void" => Self::Void,
+            "Never" => Self::Never,
+            "Bool" => Self::Bool,
+            "Float64" => Self::Float64,
+            "String" => Self::String,
+            "Self" => Self::SelfType,
+            "Array" => Self::Array,
+            "Set" => Self::Set,
+            "Dictionary" | "Map" => Self::Dictionary,
+            "Optional" => Self::Optional,
+            "Result" => Self::Result,
+            other => Self::Int(IntKind::from_name(other)?),
+        })
+    }
+
+    /// The names of the type parameters, which give the arity.
+    pub const fn params(self) -> &'static [&'static str] {
+        match self {
+            Self::Array | Self::Set | Self::Optional => &["T"],
+            Self::Dictionary => &["K", "V"],
+            Self::Result => &["T", "E"],
+            _ => &[],
+        }
+    }
+
+    /// Whether the type holds elements, so that `Set<Int>.from(...)` may
+    /// write type arguments before the dot.
+    pub const fn is_container(self) -> bool {
+        matches!(self, Self::Array | Self::Set | Self::Dictionary)
+    }
+
+    /// The type of an annotation. `args` holds one type for each of
+    /// [`params`](Self::params); a missing one becomes an error type.
+    pub fn instantiate(self, args: impl IntoIterator<Item = Ty>, self_ty: Option<&Ty>) -> Ty {
+        let mut args = args.into_iter();
+        let mut arg = || args.next().unwrap_or(Ty::Error);
+        match self {
+            Self::Void => Ty::Void,
+            Self::Never => Ty::Never,
+            Self::Bool => Ty::Bool,
+            Self::Float64 => Ty::Float64,
+            Self::String => Ty::String,
+            Self::SelfType => self_ty.cloned().unwrap_or(Ty::SelfTy),
+            Self::Int(kind) => Ty::Int(kind),
+            Self::Array => Ty::array(arg()),
+            Self::Set => Ty::set(arg()),
+            Self::Dictionary => Ty::dict(arg(), arg()),
+            Self::Optional => Ty::optional(arg()),
+            Self::Result => Ty::result(arg(), arg()),
+        }
+    }
+
+    /// The type before the dot of a static call. `hint`, the type that the
+    /// place of the call expects, gives the arguments that the source leaves
+    /// out. `Optional`, `Result`, `Void`, `Never` and `Self` have no result:
+    /// `Optional.some(x)` names an enum case.
+    pub fn with_hint(self, targs: &[Ty], hint: Option<&Ty>) -> Option<Ty> {
+        let first = || targs.first().cloned();
+        Some(match self {
+            Self::Bool => Ty::Bool,
+            Self::Float64 => Ty::Float64,
+            Self::String => Ty::String,
+            Self::Int(kind) => Ty::Int(kind),
+            Self::Array => Ty::array(first().or_else(|| match hint {
+                Some(Ty::Array(inner)) => Some((**inner).clone()),
+                _ => None,
+            })?),
+            Self::Set => Ty::set(first().or_else(|| match hint {
+                Some(Ty::Set(inner)) => Some((**inner).clone()),
+                _ => None,
+            })?),
+            Self::Dictionary => match (targs, hint) {
+                ([key, value, ..], _) => Ty::dict(key.clone(), value.clone()),
+                (_, Some(Ty::Dict(key, value))) => Ty::dict((**key).clone(), (**value).clone()),
+                _ => return None,
+            },
+            Self::Void | Self::Never | Self::SelfType | Self::Optional | Self::Result => {
+                return None;
+            }
+        })
+    }
+
+    /// The owner of the static built-in methods. `Optional` and `Result`
+    /// are declared enums, whose cases and methods their declarations give.
+    pub const fn method_owner(self) -> Option<BuiltinOwner> {
+        match self {
+            Self::Array => Some(BuiltinOwner::Array),
+            Self::Dictionary => Some(BuiltinOwner::Dict),
+            Self::Set => Some(BuiltinOwner::Set),
+            Self::String => Some(BuiltinOwner::String),
+            Self::Float64 => Some(BuiltinOwner::Float64),
+            Self::Int(_) => Some(BuiltinOwner::Int),
+            Self::Void
+            | Self::Never
+            | Self::Bool
+            | Self::SelfType
+            | Self::Optional
+            | Self::Result => None,
         }
     }
 }

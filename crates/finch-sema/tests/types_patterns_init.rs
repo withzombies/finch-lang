@@ -1134,3 +1134,56 @@ func bad(_ flag: Bool) -> Int {
         "missing return",
     );
 }
+
+/// The one error of `source`: its code and the source text it marks.
+fn only_error(source: &str) -> (String, String) {
+    let out = check_source("builtin.finch", source);
+    let diagnostics = out.diagnostics.diagnostics();
+    assert_eq!(out.diagnostics.error_count(), 1, "{diagnostics:?}");
+    let error = diagnostics
+        .iter()
+        .find(|d| d.is_error())
+        .expect("one error");
+    let code = error.code.map(|c| c.to_string()).unwrap_or_default();
+    let marked = error.primary_span().and_then(|s| source.get(s.range()));
+    (code, marked.unwrap_or_default().to_string())
+}
+
+#[test]
+fn a_call_of_a_built_in_type_name_is_decided_by_the_name() {
+    // `Never` has no value, and the name wins over the prelude's enum.
+    assert_eq!(
+        only_error("func main() { let n = Never() }"),
+        ("E0363".to_string(), "Never()".to_string())
+    );
+
+    // An empty collection needs its type arguments in the call.
+    let sema = assert_ok(
+        "func main() { let a = Array<Int>(); let d = Dictionary<String, Int>(); \
+         let m = Map<String, Int>(); let s = Set<Int>(); let t: Set<Int> = Set() }",
+    );
+    let main = &sema.package.modules[&sema.package.root_module].functions[0];
+    let types: Vec<String> = main.locals.iter().map(|l| l.ty.to_string()).collect();
+    assert_eq!(
+        types,
+        [
+            "[Int]",
+            "[String: Int]",
+            "[String: Int]",
+            "Set<Int>",
+            "Set<Int>"
+        ]
+    );
+    for (call, code) in [
+        ("Array()", "E0233"),
+        ("Dictionary()", "E0233"),
+        ("Dictionary<Int>()", "E0367"),
+        ("Array<Int, Int>()", "E0367"),
+    ] {
+        let source = format!("func main() {{ let x = {call} }}");
+        assert_eq!(only_error(&source), (code.to_string(), call.to_string()));
+    }
+
+    // A conversion takes the bare name of a number type.
+    assert_ok("func main() { let a = Int(3.5); let b = Float64(2); let c = UInt8(7) }");
+}
