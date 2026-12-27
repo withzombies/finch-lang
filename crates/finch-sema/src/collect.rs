@@ -551,6 +551,8 @@ pub struct ModuleScope {
     pub packed_files: bool,
     /// For diagnostics only. Never seed declarations from an incomplete manifest.
     pub(crate) unlisted_source: Option<(finch_diagnostics::FileId, HashSet<&'static str>)>,
+    /// One E0205 stands for every private function that the file disables.
+    pub(crate) reported_unlisted_source: bool,
     pub files: Vec<finch_diagnostics::FileId>,
     pub package_id: PackageId,
     pub name: String,

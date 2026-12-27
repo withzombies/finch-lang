@@ -32,6 +32,7 @@ impl Parameter {
         self.span
     }
 
+    /// [`ClosureEnforcer::report_unshareable`] gives it its code.
     pub(super) fn error(&self, crossing: Span) -> Diagnostic {
         let Self {
             name,
@@ -42,7 +43,6 @@ impl Parameter {
         Diagnostic::error(format!(
             "trait method `{method}` cannot share parameter `{name}` with another task"
         ))
-        .with_code("E0421")
         .with_primary_label(crossing, format!("`{name}` may reach another task here"))
         .with_secondary_label(
             *span,

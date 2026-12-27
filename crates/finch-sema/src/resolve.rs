@@ -527,18 +527,12 @@ pub fn resolve_unqualified_call(
     }
     // Point at the one file that disabled the directory's private builtins.
     // Ordinary spelling mistakes and other modules' symbols still get E0233.
-    if let Some((file, owners)) = ctx
-        .modules
-        .get(&mid)
-        .and_then(|m| m.unlisted_source.as_ref())
+    if let Some(module) = ctx.modules.get_mut(&mid)
+        && let Some((file, owners)) = &module.unlisted_source
         && let Some(decl) = finch_abi::builtins::lookup_symbol(base_name)
         && decl.modules.iter().any(|m| owners.contains(m))
     {
-        if !bag
-            .diagnostics()
-            .iter()
-            .any(|d| d.code.is_some_and(|c| c.0 == "E0205"))
-        {
+        if !std::mem::replace(&mut module.reported_unlisted_source, true) {
             bag.emit(
                 Diagnostic::error("this compiler does not list the file in its standard library manifest")
                     .with_code(codes::E0205)

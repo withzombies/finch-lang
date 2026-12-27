@@ -247,6 +247,8 @@ struct ClosureEnforcer<'a> {
     params: &'a [HirParam],
     /// Those called with an argument that failed its sharing check.
     confined: HashSet<LocalId>,
+    /// How often [`Self::report_unshareable`] ran.
+    unshareable_reports: usize,
     bag: &'a mut DiagnosticBag,
 }
 
@@ -334,6 +336,7 @@ fn check_fn_closures(
         par_let_locals,
         params: &func.params,
         confined: HashSet::new(),
+        unshareable_reports: 0,
         bag,
     };
 
@@ -345,7 +348,7 @@ fn check_fn_closures(
     if let Some((_, param)) = unchecked.first()
         && enforcer.bag.error_count() == errors
     {
-        enforcer.bag.emit(param.error(param.span()));
+        enforcer.report_unshareable(param.error(param.span()));
     }
     let confined = enforcer.confined;
     func.body = Some(body);
@@ -353,6 +356,13 @@ fn check_fn_closures(
 }
 
 impl<'a> ClosureEnforcer<'a> {
+    /// A value that is not shareable crosses a task boundary. The count lets
+    /// a call see whether one of its arguments did.
+    fn report_unshareable(&mut self, error: Diagnostic) {
+        self.unshareable_reports += 1;
+        self.bag.emit(error.with_code(codes::E0421));
+    }
+
     /// When a result has no more precise value-level proof, its type may
     /// still guarantee sharing. A function or a container with an unchecked
     /// callback fails this test, even when only one branch can produce it.
@@ -375,7 +385,7 @@ impl<'a> ClosureEnforcer<'a> {
         in_loop: bool,
     ) -> ValueShareProof {
         let contract = self.calls.resolve(self.ctx, target, callee, args);
-        let errors = self.bag.len();
+        let reports = self.unshareable_reports;
         let mut needs_proof = false;
         let mut aggregate = ValueShareProof::ProvenShareable;
         for (index, arg) in args.iter_mut().enumerate() {
@@ -408,7 +418,7 @@ impl<'a> ClosureEnforcer<'a> {
             && !ctx_crosses_task
             && !self.calls.is_confined(*id)
             && self.params.iter().any(|p| p.local_id == *id)
-            && self.bag.has_code_since(errors, "E0421")
+            && self.unshareable_reports > reports
         {
             self.confined.insert(*id);
         }
@@ -440,9 +450,8 @@ impl<'a> ClosureEnforcer<'a> {
             && self.calls.dispatches(self.ctx, combine, 0)
             && !self.calls.safe_accumulator_result(combine, self.factories)
         {
-            self.bag.emit(
+            self.report_unshareable(
                 Diagnostic::error("cannot prove the reduction result is shareable on the next iteration")
-                    .with_code(codes::E0421)
                     .with_primary_label(combine.span, "this reducer may send its accumulator to another task")
                     .with_help("return the unchanged accumulator or a callback with a known shareable environment"),
             );
@@ -459,21 +468,19 @@ impl<'a> ClosureEnforcer<'a> {
         ) {
             match proof {
                 ValueShareProof::UnsafeToShare { reason, span } => {
-                    self.bag.emit(
+                    self.report_unshareable(
                         Diagnostic::error(format!(
                             "cannot pass non-shareable value across task boundary: {reason}"
                         ))
-                        .with_code(codes::E0421)
                         .with_primary_label(arg.span, "requires a shareable closure environment")
                         .with_secondary_label(*span, "unsafe capture originates here"),
                     );
                 }
                 ValueShareProof::Unknown if !is_ty_send(self.ctx, &arg.ty, &self.where_env) => {
-                    self.bag.emit(
+                    self.report_unshareable(
                         Diagnostic::error(
                             "cannot share value with unknown closure environment across tasks",
                         )
-                        .with_code(codes::E0421)
                         .with_primary_label(arg.span, "environment cannot be proven shareable"),
                     );
                 }
@@ -674,9 +681,8 @@ impl<'a> ClosureEnforcer<'a> {
         }
         if let HirExprKind::Move { .. } = inner.kind {
             // A transfer to one task says nothing about calls from several.
-            self.bag.emit(
+            self.report_unshareable(
                 Diagnostic::error("cannot make a transferred closure sendable")
-                    .with_code(codes::E0421)
                     .with_primary_label(inner.span, "its captures may be usable on one task only")
                     .with_help("write the closure where the `& Send` type is expected"),
             );
@@ -715,15 +721,14 @@ impl<'a> ClosureEnforcer<'a> {
                         match proof {
                             ValueShareProof::ProvenShareable => {}
                             ValueShareProof::HiddenByTrait(param) => {
-                                self.bag.emit(param.error(span));
+                                self.report_unshareable(param.error(span));
                             }
                             ValueShareProof::UnsafeToShare { reason, span: orig } => {
-                                self.bag.emit(
+                                self.report_unshareable(
                                     Diagnostic::error(format!(
                                         "cannot share `{}` across tasks: {reason}",
                                         self.locals[loc.index()].name
                                     ))
-                                    .with_code(codes::E0421)
                                     .with_primary_label(span, "shared across task boundary here")
                                     .with_secondary_label(orig, "unsafe capture originates here"),
                                 );
@@ -735,9 +740,8 @@ impl<'a> ClosureEnforcer<'a> {
                                     let error = Diagnostic::error(format!(
                                         "cannot share `{name}` across tasks: {reason}"
                                     ))
-                                    .with_code(codes::E0421)
                                     .with_primary_label(span, "shared across a task boundary here");
-                                    self.bag.emit(self.ctx.explain_missing_send(
+                                    self.report_unshareable(self.ctx.explain_missing_send(
                                         error,
                                         &expr.ty,
                                         &self.where_env,
@@ -748,13 +752,12 @@ impl<'a> ClosureEnforcer<'a> {
                     } else if !is_ty_send(self.ctx, &expr.ty, &self.where_env)
                         && !expr.ty.is_scope()
                     {
-                        self.bag.emit(
+                        self.report_unshareable(
                             Diagnostic::error(format!(
                                 "cannot share task-local `{}` (`{}`) across tasks",
                                 self.locals[loc.index()].name,
                                 self.ctx.display_ty(&expr.ty)
                             ))
-                            .with_code(codes::E0421)
                             .with_primary_label(span, "the parent still has access to this value")
                             .with_help(
                                 "use `move` on the whole local name to hand it to one child",
@@ -887,8 +890,9 @@ impl<'a> ClosureEnforcer<'a> {
                     if let Some(p) = captured
                         && !matches!(p, ValueShareProof::ProvenShareable)
                     {
+                        share_proof = share_proof.join(p);
                         if ctx_crosses_task && let ValueShareProof::HiddenByTrait(param) = p {
-                            self.bag.emit(param.error(cap.span));
+                            self.report_unshareable(param.error(cap.span));
                         } else if ctx_crosses_task {
                             let (detail, label) = match (&cap.ty, p) {
                                 (Ty::Class { .. }, _)
@@ -911,16 +915,14 @@ impl<'a> ClosureEnforcer<'a> {
                                     "pre-existing non-shareable closure cannot cross tasks",
                                 ),
                             };
-                            self.bag.emit(
+                            self.report_unshareable(
                                 Diagnostic::error(format!(
                                     "cannot share `{}` across tasks: {detail}",
                                     cap.name
                                 ))
-                                .with_code(codes::E0421)
                                 .with_primary_label(cap.span, label),
                             );
                         }
-                        share_proof = share_proof.join(p);
                     } else if !is_ty_send(self.ctx, &cap.ty, &self.where_env) {
                         if cap.is_consumed && ctx_max_inv == MaxInvocations::ZeroOrOne && !in_loop {
                             cap.mode = CaptureMode::ConsumingSend;
