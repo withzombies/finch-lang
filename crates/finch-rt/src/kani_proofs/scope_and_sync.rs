@@ -1204,6 +1204,7 @@ pub(super) fn run_smoke_proofs() {
     proof_signal_subscription();
     proof_trap_site_lookup();
     proof_trap_caller_outside_the_library();
+    proof_trap_addresses_of_a_start();
     proof_scope_child_entry_and_publication();
     proof_child_has_one_runner();
     proof_claimed_call_frame();
@@ -1486,6 +1487,107 @@ pub(super) fn proof_trap_caller_outside_the_library() {
     kani::cover!(!known, "stopped at a frame without a row");
     #[cfg(kani)]
     kani::cover!(known && grown, "found below a new stack");
+}
+
+/// The start of a task keeps the addresses of the calls that lead to it. The
+/// walk passes the frames of the runtime, then those of generated code, and it
+/// reads no record beyond them. It goes on at a new stack as a report does.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+pub(super) fn proof_trap_addresses_of_a_start() {
+    use crate::sched::callers::{Caller, Frame};
+    use crate::sched::segments::Waiting;
+    use finch_abi::traps::{CALL, NEW_STACK, Row};
+    // Generated code, and then the runtime.
+    let code = [0_u8; 16];
+    let start = code.as_ptr().addr();
+    let path = u32::from_ne_bytes(*b"m.fi");
+    let words = [2, 4, 0, 4, 7, 1, CALL, 8, 9, 1, CALL, path];
+    let adapter = [1, 0, 0, 1, 0, 0, NEW_STACK];
+    let rows = [
+        Row {
+            function: code.as_ptr(),
+            sites: words.as_ptr(),
+        },
+        Row {
+            function: &raw const code[9],
+            sites: adapter.as_ptr(),
+        },
+    ];
+    let runtime = start + 12;
+    let end = std::ptr::without_provenance(usize::MAX - 7);
+    // Another part of the runtime called the outer function.
+    let outer = Box::new(Frame {
+        above: end,
+        back: runtime,
+    });
+    let inner = Box::new(Frame {
+        above: &raw const *outer,
+        back: start + 8,
+    });
+    // The first function may run on a stack of its own.
+    let adapter = Box::new(Frame {
+        above: end,
+        back: runtime,
+    });
+    let body = Box::new(Frame {
+        above: &raw const *adapter,
+        back: start + 10,
+    });
+    let waiting = Box::new(Waiting {
+        frame: &raw const *inner,
+        earlier: end.cast(),
+    });
+    let grown: bool = kani::any();
+    let (first, list) = if grown {
+        (&raw const *body, &raw const *waiting)
+    } else {
+        (&raw const *inner, waiting.earlier)
+    };
+    // The runtime calls itself up to twice before it looks.
+    let near = Box::new(Frame {
+        above: first,
+        back: start + 4,
+    });
+    let far = Box::new(Frame {
+        above: &raw const *near,
+        back: runtime,
+    });
+    let is_far: bool = kani::any();
+    let from = if is_far {
+        &raw const *far
+    } else {
+        &raw const *near
+    };
+    let is_child: bool = kani::any();
+    let parent = if is_child {
+        (&raw const *outer).addr()
+    } else {
+        0
+    };
+    // SAFETY: The table, the linked records and the used list entry are live.
+    // KANI: proof_trap_addresses_of_a_start
+    let caller = unsafe { Caller::above(&rows, from, list) };
+    let caller = caller.expect("a function of the program is there");
+    assert_eq!(caller.found.pc, start + 4);
+    let (mut seen, mut count) = ([0; 3], 0);
+    let is_cut = caller.above.below(parent).addresses(|call| {
+        seen[count] = call;
+        count += 1;
+    });
+    let wanted = match (grown, is_child) {
+        (false, false) => [start + 8, 0, 0],
+        (false, true) => [0; 3],
+        (true, false) => [start + 10, start + 8, 0],
+        (true, true) => [start + 10, 0, 0],
+    };
+    let is_same = seen[0] == wanted[0] && seen[1] == wanted[1] && seen[2] == wanted[2];
+    assert!(is_same, "a start keeps the calls of its own task");
+    assert!(!is_cut);
+    #[cfg(kani)]
+    kani::cover!(grown && !is_child && is_far, "went on at the earlier stack");
+    #[cfg(kani)]
+    kani::cover!(!grown && is_child, "stopped below the parent");
 }
 
 /// A trap lookup reads only the counted record and returns the one site

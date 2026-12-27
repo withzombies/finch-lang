@@ -10,7 +10,7 @@
 use finch_abi::traps::{CALL, LIBRARY_CALL, NEW_STACK, Row};
 
 use super::segments::Waiting;
-use super::traps::{Found, Line, find};
+use super::traps::{Found, Line, code, find};
 use crate::scope::origins;
 
 /// The two words that generated code saves when it enters a function.
@@ -64,6 +64,10 @@ impl<'a> Frames<'a> {
         self
     }
 
+    fn is_parent(&self, frame: *const Frame) -> bool {
+        self.parent != 0 && frame.addr() == self.parent
+    }
+
     /// One frame up, across at most one change of the stack.
     fn step(&mut self) -> Option<Found<'a>> {
         // SAFETY: `new` got a live record of generated code or null. Each later
@@ -71,7 +75,7 @@ impl<'a> Frames<'a> {
         // too. Its caller waits for it and keeps its own record.
         // KANI: proof_trap_caller_outside_the_library
         let &Frame { above, back } = unsafe { self.frame.as_ref() }?;
-        if self.parent != 0 && above.addr() == self.parent {
+        if self.is_parent(above) {
             self.frame = std::ptr::null();
             return None;
         }
@@ -89,6 +93,48 @@ impl<'a> Frames<'a> {
             self.waiting = waiting.map_or(std::ptr::null(), |waiting| waiting.earlier);
         }
         Some(found)
+    }
+
+    /// Pass on the return addresses of these calls, and tell whether there are
+    /// more. It looks up only one call for each stack. A test does this at each
+    /// start of a task, and most of them never go into a report.
+    pub(crate) fn addresses(mut self, mut keep: impl FnMut(usize)) -> bool {
+        // SAFETY: `new` got the rows of the running program.
+        // KANI: proof_trap_addresses_of_a_start
+        let code = unsafe { code(self.rows) };
+        let mut last = 0;
+        while self.left > 0 {
+            // SAFETY: `new` got a live record of generated code or null. Each
+            // later one belongs to a function that returns into `code`, so it is
+            // generated too, or it waits for a body on another stack.
+            // KANI: proof_trap_addresses_of_a_start
+            let Some(&Frame { above, back }) = (unsafe { self.frame.as_ref() }) else {
+                return false;
+            };
+            if self.is_parent(above) {
+                return false;
+            }
+            if code.contains(&back) {
+                self.left -= 1;
+                keep(back);
+                (self.frame, last) = (above, back);
+                continue;
+            }
+            // The runtime called the last one, perhaps on a new stack.
+            // SAFETY: As for `code`.
+            // KANI: proof_trap_addresses_of_a_start
+            let found = unsafe { find(self.rows, last, true) };
+            if found.is_none_or(|found| found.site.reason != NEW_STACK) {
+                return false;
+            }
+            // SAFETY: As in `step`.
+            // KANI: proof_trap_addresses_of_a_start
+            let Some(waiting) = (unsafe { self.waiting.as_ref() }) else {
+                return false;
+            };
+            (self.frame, self.waiting, last) = (waiting.frame, waiting.earlier, 0);
+        }
+        true
     }
 }
 
@@ -111,12 +157,49 @@ impl<'a> Iterator for Frames<'a> {
 /// The Finch call that led to the current runtime function.
 pub(crate) struct Caller<'a> {
     pub(crate) found: Found<'a>,
-    above: Frames<'a>,
+    pub(crate) above: Frames<'a>,
 }
 
 impl<'a> Caller<'a> {
     pub(crate) fn new(found: Found<'a>, above: Frames<'a>) -> Self {
         Self { found, above }
+    }
+
+    /// The first call of generated code on the way up from `frame`. Only frames
+    /// of this runtime may be below it.
+    ///
+    /// # Safety
+    /// `frame` is the live record of a function that keeps frame pointers. So do
+    /// its callers, up to a null one. The rest is as for [`Frames::new`].
+    // KANI: proof_trap_addresses_of_a_start
+    #[cfg_attr(any(miri, not(target_arch = "aarch64")), allow(dead_code))]
+    pub(crate) unsafe fn above(
+        rows: &'a [Row],
+        mut frame: *const Frame,
+        waiting: *const Waiting,
+    ) -> Option<Self> {
+        /// As far as the unwinder looks.
+        const RUNTIME_DEPTH: usize = 64;
+        // SAFETY: The caller supplies the rows.
+        // KANI: proof_trap_addresses_of_a_start
+        let code = unsafe { code(rows) };
+        for _ in 0..RUNTIME_DEPTH {
+            // SAFETY: The caller guarantees the chain of records.
+            // KANI: proof_trap_addresses_of_a_start
+            let &Frame { above, back } = unsafe { frame.as_ref() }?;
+            if code.contains(&back) {
+                // SAFETY: The caller supplies the rows.
+                // KANI: proof_trap_addresses_of_a_start
+                if let Some(found) = unsafe { find(rows, back, true) } {
+                    // SAFETY: `above` is the record of the function just found.
+                    // KANI: proof_trap_addresses_of_a_start
+                    let above = unsafe { Frames::new(rows, above, waiting) };
+                    return Some(Self { found, above });
+                }
+            }
+            frame = above;
+        }
+        None
     }
 
     pub(crate) fn line(&self) -> Line {
@@ -150,13 +233,15 @@ pub(crate) fn caller() -> Option<Caller<'static>> {
     None
 }
 #[cfg(any(miri, kani))]
+use caller as near_caller;
+#[cfg(any(miri, kani))]
 fn rows() -> &'static [Row] {
     &[]
 }
 #[cfg(not(any(miri, kani)))]
 pub(crate) use super::traps::caller;
 #[cfg(not(any(miri, kani)))]
-use super::traps::rows;
+use super::traps::{near_caller, rows};
 
 /// The calls that led to some place, from the inside out. It keeps only their
 /// return addresses, since a test makes many of these and shows few.
@@ -170,12 +255,12 @@ pub(crate) struct Walked {
 impl Walked {
     /// The calls of the current task, and the address of the innermost frame.
     pub(crate) fn here() -> Option<(Self, usize)> {
-        let Caller { found, above } = caller()?;
+        let Caller { found, above } = near_caller()?;
         let frame = above.frame.addr();
-        let mut above = above.below(origins::frame_of_parent());
-        let calls = std::iter::once(found).chain(above.by_ref());
-        let calls = calls.map(|call| call.pc).collect();
-        let is_cut = above.left == 0;
+        let above = above.below(origins::frame_of_parent());
+        let mut calls = vec![found.pc];
+        let is_cut = above.addresses(|call| calls.push(call));
+        let calls = calls.into_boxed_slice();
         Some((Self { calls, is_cut }, frame))
     }
 
@@ -184,7 +269,8 @@ impl Walked {
         // SAFETY: These are the rows of the running program.
         // KANI: proof_trap_site_lookup
         let find = move |&call: &usize| unsafe { find(rows, call, true) };
-        self.calls.iter().filter_map(find)
+        // A walk ends at a call that has no row.
+        self.calls.iter().map_while(find)
     }
 }
 

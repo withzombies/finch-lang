@@ -9,6 +9,8 @@
 //! The handler may interrupt any code. It reads immutable tables, formats
 //! into a fixed buffer and calls `write` once. It never allocates or locks.
 
+use std::ops::Range;
+
 use finch_abi::traps::{HEADER_WORDS, Row, SITE_WORDS, Site, is_call, message};
 
 const LIMIT: usize = 1024;
@@ -106,21 +108,9 @@ pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<Found<'
     let after = rows.partition_point(|row| row.function.addr() <= pc);
     let row = rows.get(after.checked_sub(1)?)?;
     let offset = pc.checked_sub(row.function.addr())?;
-    // SAFETY: The caller guarantees the header, all counted sites and the
-    // bytes of both texts behind them. Site has the layout of four u32 words.
+    // SAFETY: This passes on the caller's contract.
     // KANI: proof_trap_site_lookup
-    let (sites, path, name) = unsafe {
-        let count = row.sites.read() as usize;
-        let path_bytes = row.sites.add(1).read() as usize;
-        let name_bytes = row.sites.add(2).read() as usize;
-        let first = row.sites.add(HEADER_WORDS);
-        let path = first.add(count * SITE_WORDS).cast::<u8>();
-        (
-            std::slice::from_raw_parts(first.cast::<Site>(), count),
-            std::slice::from_raw_parts(path, path_bytes),
-            std::slice::from_raw_parts(path.add(path_bytes), name_bytes),
-        )
-    };
+    let (sites, path, name) = unsafe { record(row) };
     let site = sites
         .iter()
         .find(|site| site.offset as usize == offset && is_call(site.reason) == call)?;
@@ -132,8 +122,48 @@ pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<Found<'
     })
 }
 
+/// The addresses from the first function to the last site. Only generated code
+/// is there, since the linker keeps the one section with it in one piece.
+///
+/// # Safety
+/// As for [`find`].
+// KANI: proof_trap_addresses_of_a_start
+pub(crate) unsafe fn code(rows: &[Row]) -> Range<usize> {
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return 0..0;
+    };
+    // SAFETY: This passes on the caller's contract.
+    // KANI: proof_trap_addresses_of_a_start
+    let (sites, _, _) = unsafe { record(last) };
+    let end = sites.iter().map(|site| site.offset as usize).max();
+    first.function.addr()..last.function.addr() + end.map_or(0, |end| end + 1)
+}
+
+/// The sites, the path and the name of a row.
+///
+/// # Safety
+/// As for [`find`].
+// KANI: proof_trap_site_lookup
+unsafe fn record(row: &Row) -> (&[Site], &[u8], &[u8]) {
+    // SAFETY: The caller guarantees the header, all counted sites and the
+    // bytes of both texts behind them. Site has the layout of four u32 words.
+    // KANI: proof_trap_site_lookup
+    unsafe {
+        let count = row.sites.read() as usize;
+        let path_bytes = row.sites.add(1).read() as usize;
+        let name_bytes = row.sites.add(2).read() as usize;
+        let first = row.sites.add(HEADER_WORDS);
+        let path = first.add(count * SITE_WORDS).cast::<u8>();
+        (
+            std::slice::from_raw_parts(first.cast::<Site>(), count),
+            std::slice::from_raw_parts(path, path_bytes),
+            std::slice::from_raw_parts(path.add(path_bytes), name_bytes),
+        )
+    }
+}
+
 #[cfg(not(any(miri, kani)))]
-pub(crate) use os::{AltStack, caller, install, rows};
+pub(crate) use os::{AltStack, caller, install, near_caller, rows};
 
 #[cfg(not(any(miri, kani)))]
 mod os {
@@ -263,6 +293,29 @@ mod os {
         // KANI: proof_trap_site_lookup
         unsafe { _Unwind_Backtrace(step, (&raw mut walk).cast()) };
         walk.found
+    }
+
+    /// [`caller`] for the start of a task in a test, where the unwinder would take
+    /// most of the time. On arm64 Rust keeps the frame pointer of every function
+    /// that calls another one, and a task begins with zero in x29.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn near_caller() -> Option<Caller<'static>> {
+        let frame: *const Frame;
+        // SAFETY: This copies x29 and changes nothing.
+        // KANI: proof_trap_addresses_of_a_start
+        unsafe {
+            std::arch::asm!("mov {}, x29", out(reg) frame, options(nomem, nostack, preserves_flags));
+        }
+        // SAFETY: These are the rows of the running program. On a task, x29 leads
+        // to the live records of this runtime, then to those of generated code.
+        // KANI: proof_trap_addresses_of_a_start
+        unsafe { Caller::above(rows(), frame, segments::waiting()) }
+    }
+
+    /// Rust keeps no frame pointers on x64.
+    #[cfg(not(target_arch = "aarch64"))]
+    pub(crate) fn near_caller() -> Option<Caller<'static>> {
+        caller()
     }
 
     #[cfg(target_os = "macos")]
