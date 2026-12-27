@@ -28,9 +28,7 @@ pub class RedisConn {
 impl RedisConn {
     /// Dials the server of `config`, starts TLS if it asks for that, and logs in.
     pub static func connect(_ config: RedisConfig) -> Result<RedisConn, RedisError> {
-        let endpoint = config.endpoint()
-        let stream = config.dialer.dial(endpoint).mapError { e in RedisError.connection(f"connect {endpoint}: {e}") }?
-        return RedisConn.open(stream, config: config)
+        config.openStream().map { ready in RedisConn.over(ready) }
     }
 
     /// Does the same over a stream that is open already, and closes it on failure. TLS and the login

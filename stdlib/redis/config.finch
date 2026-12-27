@@ -80,6 +80,13 @@ impl RedisConfig {
     /// Redis has no step to decline it, so `prefer` requires TLS here, the same as `require`.
     pub func withTls(_ tls: connections.WireTlsPolicy) -> RedisConfig { self.copy(tls: tls) }
 
+    // Dials, starts TLS and logs in.
+    func openStream() -> Result<connections.WireStream, RedisError> {
+        let endpoint = self.endpoint()
+        let stream = self.dialer.dial(endpoint).mapError { e in RedisError.connection(f"connect {endpoint}: {e}") }?
+        return redisHandshake(stream, config: self)
+    }
+
     /// Pass the host without brackets. IPv6 needs brackets only in the
     /// combined endpoint. A custom dialer can also accept opaque names.
     pub func endpoint() -> String {

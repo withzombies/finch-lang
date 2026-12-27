@@ -120,6 +120,9 @@ func effectWithOneReply(_ args: [String]) -> Result<ConnectionEffect, RedisError
     guard let name = args.first else { return .err(.unsupported("empty command")) }
     let effect = effectOf(args)
     if effect != .otherReplies { return .ok(effect) }
+    if name.uppercased() == "SUBSCRIBE" {
+        return .err(.unsupported("SUBSCRIBE needs a connection of its own; listen with withMessages on a RedisPool"))
+    }
     return .err(.unsupported(
         f"{name} does not answer with one reply; open a WireStream, call redisHandshake and read each message with readValue"
     ))

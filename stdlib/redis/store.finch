@@ -24,6 +24,13 @@ pub trait KvStore: Send {
     /// Runs one command whose arguments are not all text, such as `RESTORE`.
     func command(arguments: [RedisArgument]) -> Result<RespValue, RedisError>
 
+    /// `PUBLISH channel message`, for everyone who listens to the channel now. See
+    /// `pubsub.MessageSource`. A `RedisPool` has one connection for all its listeners, so the
+    /// number that Redis answers says little, and this leaves it out.
+    func publish(_ channel: String, _ message: String) -> Result<Void, RedisError> {
+        self.command(["PUBLISH", channel, message]).map { _ in () }
+    }
+
     /// `PING` → `"PONG"`.
     func ping() -> Result<String, RedisError> {
         let reply = self.command(["PING"])?
@@ -187,6 +194,13 @@ impl KvStore for InMemoryKvStore {
     func command(arguments: [RedisArgument]) -> Result<RespValue, RedisError> {
         checkReply(self.engine.execute(arguments: arguments, database: 0, protocolVersion: 3))
     }
+}
+
+/// Hears what this store or another one over the same engine publishes.
+impl pubsub.MessageSource for InMemoryKvStore {
+    func withMessages<T, E>(
+        from channel: String, mapError: ((pubsub.PubSubError) -> E) & Send, _ body: (pubsub.Messages<E>) -> Result<T, E>
+    ) -> Result<T, E> { self.engine.channels.withMessages(from: channel, mapError: mapError, body) }
 }
 
 // Private helpers

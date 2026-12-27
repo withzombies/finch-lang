@@ -10,6 +10,7 @@
 // ```
 
 import encoding
+import pubsub
 
 /// Mutex-backed Redis command engine with a logical clock for expirations. `Send`;
 /// shared by `InMemoryKvStore` and `serveRedisSession`.
@@ -17,13 +18,14 @@ pub class KvEngine {
     let data: Mutex<[RedisArgument: KvEntry]>
     // Logical milliseconds.
     let clock: Atomic<Int>
+    let channels: pubsub.InMemoryChannels
 }
 
 impl KvEngine {
     /// Creates an empty engine at logical time 0.
     pub static func create() -> KvEngine {
         let empty: [RedisArgument: KvEntry] = [:]
-        return KvEngine(data: Mutex(empty), clock: Atomic(0))
+        return KvEngine(data: Mutex(empty), clock: Atomic(0), channels: pubsub.InMemoryChannels())
     }
 
     /// Advances the logical clock used by `SETEX`, `PSETEX` and `SET .. EX`.
@@ -42,6 +44,7 @@ impl KvEngine {
         if args.isEmpty {
             return .serverError("ERR empty command")
         }
+        if textsOf([args[0]])[0].lowercased() == "publish" { return self.publish(args) }
         let now = self.clock.read()
         let reply: RespValue = self.data.withLock { data in
             let (change, reply) = applyKv(data, args.map(plain), f"{database}\u{1F}", now, protocolVersion)
@@ -55,6 +58,17 @@ impl KvEngine {
             }
         }
         return reply
+    }
+
+    // Channels do not belong to a database.
+    func publish(_ args: [RedisArgument]) -> RespValue {
+        if args.count != 3 { return wrongArgs("publish") }
+        let channel = textsOf([args[1]])[0]
+        match args[2] {
+            case let .text(message) => self.channels.publish(channel, message)
+            case let .bytes(message) => self.channels.publish(channel, bytes: message)
+        }
+        return .integer(self.channels.subscriberCount(of: channel))
     }
 }
 

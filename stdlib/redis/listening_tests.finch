@@ -1,0 +1,125 @@
+// A scripted server for `SUBSCRIBE`, and the store in memory.
+
+func arrivals(_ text: String) -> [pubsub.Arrived] {
+    let sent = text.utf8.toArray()
+    var all: [[pubsub.Arrived]] = []
+    for cut in 0..<sent.count {
+        let parse = dbConfig().messageParser()
+        var at = 0
+        var seen: [pubsub.Arrived] = []
+        for part in [sent.prefix(cut), sent] {
+            while at < part.count {
+                let one = parse(part, at)
+                if one == .incomplete { break }
+                seen = seen.appending(one)
+                at = match one { case let .message(_, _, end) => end case let .answer(_, end) | let .other(end) => end case _ => part.count }
+            }
+        }
+        all = all.appending(seen)
+    }
+    #expect(all.filter { seen in seen != all[0] }.isEmpty)
+    return all[0]
+}
+
+@Test
+func redisMessagesAreFoundInEveryPiece() {
+    // RESP2 sends arrays, and RESP3 push messages.
+    for kind in ["*", ">"] {
+        #expect(arrivals(f"{kind}3\r\n$9\r\nsubscribe\r\n$1\r\na\r\n:1\r\n{kind}3\r\n$7\r\nmessage\r\n$1\r\na\r\n$4\r\nwren\r\n")
+                == [.answer(nil, 30), .message(channel: "a", text: .some("wren"), 64)])
+        #expect(arrivals(f"{kind}3\r\n$11\r\nunsubscribe\r\n$1\r\na\r\n:0\r\n{kind}2\r\n$10\r\ninvalidate\r\n*0\r\n")
+                == [.answer(nil, 33), .other(58)])
+    }
+    #expect(arrivals("+PONG\r\n*2\r\n$4\r\npong\r\n$0\r\n\r\n-NOPERM no\r\n")
+            == [.answer(nil, 7), .answer(nil, 27), .answer(.some(.refused("NOPERM no")), 39)])
+    let bytes = "*3\r\n$7\r\nmessage\r\n$1\r\na\r\n$1\r\n".utf8.toArray()
+        .appending(contentsOf: [255, 13, 10])
+    #expect(dbConfig().messageParser()(bytes, 0) == .message(channel: "a", text: nil, bytes.count))
+    #expect(match dbConfig().messageParser()("?\r\n".utf8.toArray(), 0) { case .invalid(_) => true case _ => false })
+}
+
+// Refused, and not merely without a connection.
+func cannotListen(_ result: Result<Int, pubsub.PubSubError>) -> Bool {
+    match result { case .err(.refused(_)) | .err(.unsupported(_)) => true case _ => false }
+}
+
+// Logs in like a server with the password `pw`, and then sends one message for each `SUBSCRIBE`.
+func talk(_ stream: connections.WireStream) {
+    while case let .ok(.array(words)) = readValue(from: stream) {
+        let texts = words.map { word in word.asText() ?? "" }
+        let reply = match texts[0] {
+            case "AUTH" => if texts.last == .some("pw") { "+OK\r\n" } else { "-WRONGPASS no\r\n" }
+            case "SUBSCRIBE" if texts[1] == "secret" => "-NOPERM no\r\n"
+            case "SUBSCRIBE" => ">3\r\n$9\r\nsubscribe\r\n$5\r\nbirds\r\n:1\r\n>3\r\n$7\r\nmessage\r\n$5\r\nbirds\r\n$4\r\nwren\r\n"
+            case "UNSUBSCRIBE" => ">3\r\n$11\r\nunsubscribe\r\n$5\r\nbirds\r\n:0\r\n"
+            case _ => "+PONG\r\n"
+        }
+        _ = stream.writeText(reply)
+    }
+    stream.close()
+}
+
+@Test
+func aRedisPoolListensNextToItsConnections() {
+    let network = connections.MemoryNetwork.create()
+    let config = dbOver(network).withPassword("pw")
+    network.listen("db:6379").use { listener in
+        withScope { scope in
+            scope.spawn { withScope { clients in while let stream = listener.accept().ok() { clients.spawn { talk(stream) } } } }
+            let pool = RedisPool.create(config, maxConnections: 1)
+            let seen = pool.withMessages(from: "birds") { events in
+                var seen: [pubsub.Event] = []
+                for event in events {
+                    seen = seen.appending(event?)
+                    if seen.count == 2 { break }
+                }
+                #expect(pool.withMessages(from: "secret") { _ in .ok(1) } == .err(.refused("NOPERM no")))
+                #expect(pool.ping() == .ok("PONG") && pool.openedCount() == 1)
+                return .ok(seen)
+            }
+            #expect(seen == .ok([.refresh(.started), .message("wren")]))
+            let inside: Result<Bool, RedisError> = pool.withConnection(for: "the test") { _ in
+                .ok(cannotListen(pool.withMessages(from: "birds") { _ in .ok(1) }))
+            }
+            #expect(inside == .ok(true))
+            // A login that fails is not tried again.
+            let other = RedisPool.create(config.withPassword("wrong"), maxConnections: 1)
+            #expect(cannotListen(other.withMessages(from: "birds") { _ in .ok(1) }))
+            other.close()
+            pool.close()
+            #expect(pool.withMessages(from: "birds") { _ in .ok(1) } == .err(.closed))
+            listener.close()
+        }
+    }
+}
+
+@Test
+func storesOverOneEngineHearEachOther() {
+    let engine = KvEngine.create()
+    let (ear, mouth) = (InMemoryKvStore.over(engine), InMemoryKvStore.over(engine))
+    #expect(mouth.command(["PUBLISH", "birds", "nobody"]) == .ok(.integer(0)))
+    let seen = ear.withMessages(from: "birds") { events in
+        var seen: [pubsub.Event] = []
+        for event in events {
+            seen = seen.appending(event?)
+            if seen.count == 1 {
+                #expect(mouth.publish("birds", "wren") == .ok(()))
+                #expect(mouth.command(["publish", "birds", "robin"]) == .ok(.integer(1)))
+                #expect(mouth.command(arguments: [.text("PUBLISH"), .text("birds"), .bytes([255])]) == .ok(.integer(1)))
+                #expect(mouth.command(["PUBLISH", "birds"]).isErr)
+            }
+            if seen.count == 4 { break }
+        }
+        return .ok(seen)
+    }
+    #expect(seen == .ok([.refresh(.started), .message("wren"), .message("robin"), .refresh(.notText)]))
+}
+
+@Test
+func subscribeAsACommandNamesTheRightCall() {
+    let (client, _) = connections.WireStream.memoryPair()
+    let db = #require(RedisConn.open(client, config: dbConfig()))
+    let refused = db.command(["subscribe", "birds"])
+    #expect(refused == .err(.unsupported("SUBSCRIBE needs a connection of its own; listen with withMessages on a RedisPool")))
+    db.close()
+}

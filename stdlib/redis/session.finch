@@ -35,7 +35,7 @@ pub func redisHandshake(_ stream: connections.WireStream, config: RedisConfig) -
 /// frames open. Close the stream after an error.
 ///
 /// `RedisConn` and `RedisPool` read replies themselves. Use this for a server that sends
-/// messages of its own, after `redisHandshake` and a command like `SUBSCRIBE`.
+/// messages of its own, after `redisHandshake` and a command like `PSUBSCRIBE`. For one channel use `withMessages`.
 pub func readValue(from stream: connections.WireStream) -> Result<RespValue, RedisError> {
     let partial = PartialValue(depthLimit: .some(RESP_STREAM_MAX_DEPTH))
     while true {

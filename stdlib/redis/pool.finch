@@ -13,41 +13,44 @@
 // precondition(pool.get("visits") == .err(.closed))
 // ```
 
+import pubsub
+
 /// Lends connections to commands. Tasks can share it, and copies are the same pool. It
 /// replaces a connection that the server closed or that a borrower changed.
 pub struct RedisPool {
     let pool: connections.Pool<RedisConfig>
+    let channels: pubsub.Channels
 }
 
 impl RedisPool {
     /// Creates an empty pool of at most `maxConnections` connections to the server of
     /// `config`. It opens them when they are needed.
     pub static func create(_ config: RedisConfig, maxConnections: Int) -> RedisPool {
-        RedisPool(pool: connections.Pool.of(config, limit: maxConnections))
+        RedisPool(pool: connections.Pool.of(config, limit: maxConnections), channels: pubsub.Channels.create())
     }
 
     /// The same pool with another limit for the wait until a connection is free. Without
     /// this, a call returns `.busy` after 30 seconds. The limit does not apply to opening a
     /// connection or to the command.
     pub func waitingAtMost(_ limit: time.Duration) -> RedisPool {
-        RedisPool(pool: self.pool.waitingAtMost(limit))
+        self.copy(pool: self.pool.waitingAtMost(limit))
     }
 
     /// The same pool with another limit for opening a connection, which includes the login.
     /// Without this, a call returns `.connection` after 30 seconds.
     pub func openingAtMost(_ limit: time.Duration) -> RedisPool {
-        RedisPool(pool: self.pool.openingAtMost(limit))
+        self.copy(pool: self.pool.openingAtMost(limit))
     }
 
     /// The same pool, but its calls replace a connection that was opened longer ago.
     pub func replacingAfter(_ age: time.Duration) -> RedisPool {
-        RedisPool(pool: self.pool.replacingAfter(age))
+        self.copy(pool: self.pool.replacingAfter(age))
     }
 
     /// The same pool, but its calls first send `PING` if nobody used the connection for this
     /// long. This finds a server that vanished without a word.
     pub func pingingAfterIdle(_ idle: time.Duration) -> RedisPool {
-        RedisPool(pool: self.pool.pingingAfterIdle(idle))
+        self.copy(pool: self.pool.pingingAfterIdle(idle))
     }
 
     /// Lends a connection to `body` alone, for `WATCH` and its transaction for example.
@@ -93,8 +96,21 @@ impl RedisPool {
     pub func peakInUse() -> Int { self.pool.peakInUse() }
 
     /// Closes the free connections and refuses new calls with `.closed`. A connection in use
-    /// closes when its command or block ends.
-    pub func close() { self.pool.close() }
+    /// closes when its command or block ends. A loop over messages ends with `.closed`.
+    pub func close() {
+        self.channels.close()
+        self.pool.close()
+    }
+}
+
+/// Listens over one connection, which is not one of `maxConnections`. It opens for the first
+/// subscriber and closes after the last. Inside `withConnection` this returns `.unsupported`.
+impl pubsub.MessageSource for RedisPool {
+    func withMessages<T, E>(
+        from channel: String, mapError: ((pubsub.PubSubError) -> E) & Send, _ body: (pubsub.Messages<E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        self.channels.withMessages(from: channel, of: self.pool.driver(), beside: self.pool, mapError: mapError, body)
+    }
 }
 
 impl KvStore for RedisPool {

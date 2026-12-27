@@ -1,0 +1,72 @@
+// Ask a Redis server for the messages of a channel, and understand what it sends.
+//
+// ```finch
+// import pubsub
+// import redis
+//
+// // Everyone who listens to the room gets the line, in every process.
+// func say<S: redis.KvStore>(_ store: S, _ line: String) -> Result<Void, redis.RedisError> {
+//     store.publish("chat:garden", line)
+// }
+//
+// let store = redis.InMemoryKvStore.create()
+// let heard = store.withMessages(from: "chat:garden") { events in
+//     for event in events {
+//         match event? {
+//             case .refresh(_) => { _ = say(store, "a wren!") }
+//             case let .message(line) => { return .ok(line) }
+//         }
+//     }
+//     return .ok("")
+// }
+// precondition(heard == .ok("a wren!"))
+// ```
+
+impl pubsub.ChannelServer for RedisConfig {
+    func openForMessages() -> Result<connections.WireStream, pubsub.PubSubError> {
+        self.openStream().mapError { error in
+            match error {
+                case .auth(_) => .refused(f"{error}")
+                case _ => .connection(f"{error}")
+            }
+        }
+    }
+
+    // Redis takes any name.
+    func problem(withChannel channel: String) -> pubsub.PubSubError? { nil }
+
+    func listenRequest(_ channel: String) -> [UInt8] { encodeCommand(["SUBSCRIBE", channel]) }
+
+    func stopRequest(_ channel: String) -> [UInt8] { encodeCommand(["UNSUBSCRIBE", channel]) }
+
+    func signRequest() -> [UInt8] { encodeCommand(["PING"]) }
+
+    func messageParser() -> ([UInt8], Int) -> pubsub.Arrived {
+        let partial = PartialValue(depthLimit: .some(RESP_STREAM_MAX_DEPTH))
+        return { bytes, start in
+            match partial.parse(bytes, from: start) {
+                case let .complete(value, end) => arrivedFrom(value, end)
+                case .incomplete => .incomplete
+                case let .invalid(problem) => .invalid(problem)
+            }
+        }
+    }
+}
+
+// Private helpers
+
+// RESP2 sends arrays and RESP3 push messages, with the same content. `PING` has another answer
+// before the first subscription than after it.
+func arrivedFrom(_ value: RespValue, _ end: Int) -> pubsub.Arrived {
+    let parts: [RespValue] = match value {
+        case let .serverError(text) => { return .answer(.some(.refused(strings.escapeControls(text))), end) }
+        case .simpleString(_) => { return .answer(nil, end) }
+        case let .array(parts) | let .push(parts) => parts
+        case _ => { return .other(end) }
+    }
+    return match parts.first?.asText() ?? "" {
+        case "message" if parts.count == 3 => .message(channel: parts[1].asText() ?? "", text: parts[2].asText(), end)
+        case "subscribe" | "unsubscribe" | "pong" => .answer(nil, end)
+        case _ => .other(end)
+    }
+}
