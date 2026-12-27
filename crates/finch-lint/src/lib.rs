@@ -4,7 +4,6 @@
 
 mod catalog;
 pub mod fixes;
-pub use fixes::LintFix;
 pub mod rules;
 pub mod suppression;
 
@@ -234,24 +233,6 @@ pub fn lint_checked_package(
     config: &LintConfig,
     only_file_names: Option<&BTreeSet<String>>,
 ) -> DiagnosticBag {
-    analyze_checked_package(package, source_map, config, only_file_names).diagnostics
-}
-
-/// Diagnostics and conservative, source-based edits from the same analysis.
-/// An advisory lint can have no edit when it would require a design decision.
-#[derive(Default)]
-pub struct LintAnalysis {
-    pub diagnostics: DiagnosticBag,
-    pub fixes: Vec<LintFix>,
-}
-
-/// Collect diagnostics and byte-range fixes from the same checked program.
-pub fn analyze_checked_package(
-    package: &TypedPackage,
-    source_map: &SourceMap,
-    config: &LintConfig,
-    only_file_names: Option<&BTreeSet<String>>,
-) -> LintAnalysis {
     let target_env = target_env_for(config.target);
 
     let mut parse_bag = DiagnosticBag::new();
@@ -270,6 +251,14 @@ pub fn analyze_checked_package(
         config,
         &asts,
     )
+    .diagnostics
+}
+
+/// The warnings, each with its edit as [`Diagnostic::safe_edits`]. An advisory
+/// lint can have no edit when it would require a design decision.
+#[derive(Default)]
+pub struct LintAnalysis {
+    pub diagnostics: DiagnosticBag,
 }
 
 /// Borrow the same type-checked modules from a CLI package or an editor snapshot.
@@ -291,6 +280,21 @@ pub fn analyze_modules<'a>(
     let suppressions = SuppressionMap::build(source_map, &asts);
     let mut ctx = LintContext::new(source_map, config, &suppressions, Some(&only_ids));
 
+    // A mutation, reference or import use can be hidden in an inactive
+    // target branch. A warning is still useful for the selected target,
+    // but edits in such a module need a human review.
+    for module in modules.values() {
+        if module.files.iter().any(|id| only_ids.contains(id))
+            && module
+                .files
+                .iter()
+                .filter_map(|id| source_map.get(*id))
+                .any(|file| file.source().contains("#if"))
+        {
+            ctx.unfixable_files.extend(&module.files);
+        }
+    }
+
     // Typed HIR passes (fused per-body walk + whole-program recursion check)
     rules::run_hir_body_passes(
         modules,
@@ -311,28 +315,9 @@ pub fn analyze_modules<'a>(
         rules::control_flow::check_file(ast_file, &mut ctx);
     }
 
-    // A mutation, reference or import use can be hidden in an inactive
-    // target branch. A warning is still useful for the selected target,
-    // but edits in such a module need a human review.
-    if !ctx.fixes.is_empty() {
-        let candidates: BTreeSet<_> = ctx.fixes.iter().map(|edit| edit.span.file).collect();
-        for module in modules.values() {
-            if module.files.iter().any(|id| candidates.contains(id))
-                && module
-                    .files
-                    .iter()
-                    .filter_map(|id| source_map.get(*id))
-                    .any(|file| file.source().contains("#if"))
-            {
-                ctx.fixes
-                    .retain(|edit| !module.files.contains(&edit.span.file));
-            }
-        }
-    }
     ctx.diagnostics.sort_deterministic();
     LintAnalysis {
         diagnostics: ctx.diagnostics,
-        fixes: ctx.fixes,
     }
 }
 

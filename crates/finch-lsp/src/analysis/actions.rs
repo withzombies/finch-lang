@@ -2,6 +2,7 @@
 //! version checks, applying edits, undo and saving the document.
 
 use finch_diagnostics::TextEdit;
+use finch_lint::LintCode;
 use serde_json::{Value, json};
 
 use crate::position::span_to_range;
@@ -60,63 +61,41 @@ pub fn quick_fixes(
 
     let mut actions = Vec::new();
     // The rules wait until the errors are gone. Offer the repairs of errors.
-    for error in snap
-        .diagnostics
-        .diagnostics()
-        .iter()
-        .filter(|d| d.is_error())
-    {
-        let (Some(edits), Some(primary)) = (error.safe_edits(), error.primary_span()) else {
+    let errors = snap.diagnostics.diagnostics().iter();
+    let errors = errors.filter(|d| d.is_error()).map(|d| (d, None));
+    let lints = snap.lints.diagnostics.diagnostics().iter();
+    let lints = lints.map(|d| (d, d.code.and_then(|code| LintCode::parse(code.as_str()))));
+    for (diagnostic, lint) in errors.chain(lints) {
+        // A standalone file may supply an import to an unchecked sibling.
+        if lint == Some(LintCode::L0015) && snap.standalone_target_uri.is_some() {
+            continue;
+        }
+        let (Some(edits), Some(primary)) = (diagnostic.safe_edits(), diagnostic.primary_span())
+        else {
             continue;
         };
         if primary.file != file.id() || edits.iter().any(|edit| edit.span.file != file.id()) {
             continue;
         }
+        // The squiggle and the edit can be different. For example, the
+        // diagnostic points at the binding and the edit replaces `var`.
         let range = span_to_range(file, primary);
         if !intersects(params.range, range) {
             continue;
         }
-        actions.push(action(
-            repair_title(file.source(), edits),
-            json!(diagnostic_for_span(&snap, error, primary, range, "finch")),
-            edits.iter().map(|e| change(e.span, &e.text)).collect(),
-        ));
-    }
-    if snap.diagnostics.has_errors() {
-        return actions;
-    }
-    for fix in snap
-        .lints
-        .fixes
-        .iter()
-        .filter(|fix| fix.primary.file == file.id())
-    {
-        // The squiggle and the edit can be different. For example, the
-        // diagnostic points at the binding and the edit replaces `var`.
-        let range = span_to_range(file, fix.primary);
-        if !intersects(params.range, range) {
-            continue;
-        }
-        let Some(diagnostic) = snap.lints.diagnostics.diagnostics().iter().find(|d| {
-            d.code.is_some_and(|code| code.as_str() == fix.code.code())
-                && d.primary_span() == Some(fix.primary)
-        }) else {
-            continue;
+        let (title, source) = match lint {
+            Some(code) => {
+                let summary = code.summary().trim_end_matches('.');
+                (format!("{summary} ({code})"), "finch-lint")
+            }
+            None => (repair_title(file.source(), edits), "finch"),
         };
         actions.push(action(
-            format!(
-                "{} ({})",
-                fix.code.summary().trim_end_matches('.'),
-                fix.code
-            ),
+            title,
             json!(diagnostic_for_span(
-                &snap,
-                diagnostic,
-                fix.primary,
-                range,
-                "finch-lint"
+                &snap, diagnostic, primary, range, source
             )),
-            vec![change(fix.span, &fix.replacement)],
+            edits.iter().map(|e| change(e.span, &e.text)).collect(),
         ));
     }
     actions

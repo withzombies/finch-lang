@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! The normal lint pass, CLI and editor consume the same source edits.
 
-use finch_lint::{LintConfig, fixes::FixPlan};
+use finch_lint::{ColorMode, LintConfig, fixes::FixPlan, lint_source};
 use finch_sema::PackageInput;
 use std::{collections::BTreeSet, fs};
 
@@ -15,6 +15,31 @@ fn fixed(src: &str, config: &LintConfig) -> (String, String, usize) {
         plan.preview(),
         plan.count(),
     )
+}
+
+#[test]
+fn a_warning_carries_its_edit_and_renders_only_its_note() {
+    let src = "func main() {\n    var x = 2\n    print(x)\n}\n";
+    let report = lint_source("edit.finch", src, &LintConfig::new());
+    let [warning] = report.diagnostics.diagnostics() else {
+        panic!("{:#?}", report.diagnostics);
+    };
+    let [edit] = warning.safe_edits().unwrap() else {
+        panic!("{warning:#?}");
+    };
+    assert_eq!(report.source_map.snippet(edit.span), Some("var"));
+    assert_eq!(edit.text, "let");
+    let text = report.render(ColorMode::Plain);
+    assert!(text.contains("= note: help: "), "{text}");
+    assert!(!text.contains("= help:"), "{text}");
+
+    // Another target can need the `var`, so the warning stays without an edit.
+    let other = format!("{src}#if os(Linux)\nfunc other() {{}}\n#endif\n");
+    let report = lint_source("edit.finch", other, &LintConfig::new());
+    let [warning] = report.diagnostics.diagnostics() else {
+        panic!("{:#?}", report.diagnostics);
+    };
+    assert_eq!(warning.safe_edits(), None);
 }
 
 #[test]

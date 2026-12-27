@@ -358,12 +358,6 @@ pub(super) fn run_full_analysis_with_extras_and_scope(
             &lint_config.clone().with_target(config.target),
             selected,
         );
-        if standalone_target_uri.is_some() {
-            // The file may supply an import to an unchecked sibling.
-            lints
-                .fixes
-                .retain(|fix| fix.code != finch_lint::LintCode::L0015);
-        }
     }
     bag.sort_deterministic();
 

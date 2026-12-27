@@ -158,8 +158,8 @@ impl<'a> DiagnosticEmitter<'a> {
             self.write_footer_line(out, gutter, Severity::Note, "note", note);
         }
 
-        // 4. Suggestions / Help
-        for suggestion in &diag.suggestions {
+        // 4. Suggestions / Help. One without a message is only for tools.
+        for suggestion in diag.suggestions.iter().filter(|s| !s.message.is_empty()) {
             self.write_footer_line(out, gutter, Severity::Help, "help", &suggestion.message);
             if let ([edit], false) = (suggestion.edits.as_slice(), suggestion.safe) {
                 let loc_suffix = self

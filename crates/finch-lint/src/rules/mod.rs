@@ -26,7 +26,7 @@ pub(crate) mod variable_copies;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span, Suggestion, TextEdit};
 use finch_sema::visit::{self, Visitor as HirVisitor};
 use finch_sema::{
     DefId, ExitEffectSummary, FuncKind, HirBlock, HirConformance, HirExpr, HirExprKind,
@@ -36,8 +36,9 @@ use finch_syntax::ast::visit::Visitor;
 use finch_syntax::ast::{self, Expr, ExprKind};
 
 use crate::CheckedModules;
+use crate::fixes::has_comment;
 use crate::suppression::SuppressionMap;
-use crate::{LintCode, LintConfig, LintFix};
+use crate::{LintCode, LintConfig};
 
 /// Shared context threaded through every lint pass.
 pub struct LintContext<'a> {
@@ -46,7 +47,8 @@ pub struct LintContext<'a> {
     pub suppressions: &'a SuppressionMap,
     pub only_files: Option<&'a BTreeSet<FileId>>,
     pub diagnostics: DiagnosticBag,
-    pub(crate) fixes: Vec<LintFix>,
+    /// Files whose warnings get no edit.
+    pub(crate) unfixable_files: BTreeSet<FileId>,
 }
 
 impl<'a> LintContext<'a> {
@@ -62,7 +64,7 @@ impl<'a> LintContext<'a> {
             suppressions,
             only_files,
             diagnostics: DiagnosticBag::new(),
-            fixes: Vec::new(),
+            unfixable_files: BTreeSet::new(),
         }
     }
 
@@ -152,7 +154,8 @@ impl<'a> LintContext<'a> {
         true
     }
 
-    /// Attach an edit only to a warning that survived file and suppression checks.
+    /// Attach an edit of `span` to the warning just emitted at `primary`. Call
+    /// this only if the warning survived the file and suppression checks.
     pub(crate) fn fix(
         &mut self,
         code: LintCode,
@@ -160,8 +163,15 @@ impl<'a> LintContext<'a> {
         span: Span,
         text: impl Into<String>,
     ) {
-        if let Some(fix) = LintFix::new(self.source_map, code, primary, span, text.into()) {
-            self.fixes.push(fix);
+        let text = text.into();
+        // Source trivia is not represented in HIR. Leave a suggestion when
+        // an edit would have to decide where a comment or directive belongs.
+        let applies = self.source_map.snippet(span).is_some_and(|original| {
+            let slashes = original.contains("//") || original.contains("/*");
+            !original.is_empty() && original != text && !(slashes && has_comment(span, original))
+        });
+        if applies {
+            self.attach(code, primary, TextEdit { span, text });
         }
     }
 
@@ -174,8 +184,37 @@ impl<'a> LintContext<'a> {
         kept: Span,
         text: impl Into<String>,
     ) {
-        if let Some(fix) = LintFix::around(self.source_map, code, span, kept, text.into()) {
-            self.fixes.push(fix);
+        let edges = [
+            Span::new(span.file, span.start, kept.start),
+            Span::new(span.file, kept.end, span.end),
+        ];
+        let applies = edges.into_iter().all(|edge| {
+            let original = self.source_map.snippet(edge);
+            original.is_some_and(|original| !has_comment(edge, original))
+        });
+        if applies {
+            let text = text.into();
+            self.attach(code, span, TextEdit { span, text });
+        }
+    }
+
+    fn attach(&mut self, code: LintCode, primary: Span, edit: TextEdit) {
+        if !code.fixable()
+            || primary.file != edit.span.file
+            || self.unfixable_files.contains(&primary.file)
+        {
+            return;
+        }
+        let last = self.diagnostics.len().saturating_sub(1);
+        for mut warning in self.diagnostics.split_off(last) {
+            if warning.code.is_some_and(|c| c.as_str() == code.code())
+                && warning.primary_span() == Some(primary)
+            {
+                // The note has the help text. An empty message prints nothing.
+                let fix = Suggestion::safe_fix("", vec![edit.clone()]);
+                warning = warning.with_suggestion(fix);
+            }
+            self.diagnostics.emit(warning);
         }
     }
 

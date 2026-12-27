@@ -7,79 +7,16 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, FileId, SourceMap, Span};
+use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, FileId, Span};
 use finch_sema::{PackageInput, SemaOutput, analyze_loaded_package, module_loader, target_env_for};
 use finch_syntax::{ast, parse_with_target};
 use tempfile::NamedTempFile;
 
 use crate::{LintCode, LintConfig, analyze_modules};
 
-/// A single non-empty range. Multi-statement rewrites are indivisible.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LintFix {
-    pub code: LintCode,
-    pub primary: Span,
-    pub span: Span,
-    pub replacement: String,
-}
-
-impl LintFix {
-    pub(crate) fn new(
-        map: &SourceMap,
-        code: LintCode,
-        primary: Span,
-        span: Span,
-        replacement: String,
-    ) -> Option<Self> {
-        let original = map.snippet(span)?;
-        if primary.file != span.file
-            || original.is_empty()
-            || original == replacement
-            || !code.fixable()
-        {
-            return None;
-        }
-        // Source trivia is not represented in HIR. Leave a suggestion when
-        // an edit would have to decide where a comment or directive belongs.
-        if (original.contains("//") || original.contains("/*")) && has_comment(span, original) {
-            return None;
-        }
-        Some(Self {
-            code,
-            primary,
-            span,
-            replacement,
-        })
-    }
-
-    /// An edit of `span` that keeps the source of `kept`, with its comments.
-    pub(crate) fn around(
-        map: &SourceMap,
-        code: LintCode,
-        span: Span,
-        kept: Span,
-        replacement: String,
-    ) -> Option<Self> {
-        for edge in [
-            Span::new(span.file, span.start, kept.start),
-            Span::new(span.file, kept.end, span.end),
-        ] {
-            if has_comment(edge, map.snippet(edge)?) {
-                return None;
-            }
-        }
-        code.fixable().then_some(Self {
-            code,
-            primary: span,
-            span,
-            replacement,
-        })
-    }
-}
-
 // Comments live in the gaps between tokens. Slashes inside a URL or a
 // format string are part of a token and do not prevent a rewrite.
-fn has_comment(span: Span, text: &str) -> bool {
+pub(crate) fn has_comment(span: Span, text: &str) -> bool {
     let mut bag = DiagnosticBag::new();
     let mut end = 0;
     for token in finch_syntax::lex(span.file, text, &mut bag) {
@@ -98,6 +35,7 @@ fn has_comment(span: Span, text: &str) -> bool {
 #[cfg(any(kani, test))]
 mod contracts;
 mod repairs;
+use repairs::Repair;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EditAction {
@@ -159,7 +97,7 @@ impl FixPlan {
             return Ok(plan);
         }
         for pass in 0..=MAX_PASSES {
-            let mut pending = BTreeMap::<String, (String, Vec<LintFix>)>::new();
+            let mut pending = BTreeMap::<String, (String, Vec<Repair>)>::new();
             for (target_idx, &(original, selected)) in targets.iter().enumerate() {
                 let mut input = original.clone();
                 plan.overlay(&mut input);
@@ -205,17 +143,22 @@ impl FixPlan {
                     config,
                     ast_refs,
                 );
-                for fix in analysis.fixes {
-                    let Some(file) = sema.source_map.get(fix.span.file) else {
+                for warning in analysis.diagnostics.diagnostics() {
+                    let Some(fix) = Repair::new(&sema.source_map, warning) else {
                         continue;
                     };
-                    if fix.code == LintCode::L0015 && !checked_siblings(file.name(), &input) {
+                    let Some(file) = sema.source_map.get(fix.cover.file) else {
+                        continue;
+                    };
+                    if fix.problem.code == LintCode::L0015.code()
+                        && !checked_siblings(file.name(), &input)
+                    {
                         // A standalone file might supply the only import used by
                         // a sibling. Only a module-wide check can prove it unused.
                         continue;
                     }
                     if selected.contains(file.name()) && file.name().ends_with(".finch") {
-                        let (source, edits) = pending
+                        let (source, fixes) = pending
                             .entry(file.name().to_owned())
                             .or_insert_with(|| (file.source().to_owned(), Vec::new()));
                         if source != file.source() {
@@ -224,15 +167,15 @@ impl FixPlan {
                                 file.name()
                             ));
                         }
-                        edits.push(fix);
+                        fixes.push(fix);
                     }
                 }
             }
             let before = plan.count;
-            for (name, (source, mut edits)) in pending {
-                edits.sort_by_key(|fix| fix.code);
-                let edits = edits.into_iter().map(|fix| (fix.span, fix.replacement));
-                plan.rewrite(name, source, edits.collect())?;
+            for (name, (source, mut fixes)) in pending {
+                fixes.sort_by_key(|fix| fix.problem.code);
+                let edits = fixes.iter().filter_map(|fix| fix.edit(&source)).collect();
+                plan.rewrite(name, source, edits)?;
             }
             if plan.count == before {
                 break;

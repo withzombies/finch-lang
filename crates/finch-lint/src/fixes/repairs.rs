@@ -12,13 +12,13 @@ use crate::LintConfig;
 
 type Target<'a> = (&'a PackageInput, &'a BTreeSet<String>);
 
-/// An error with its place, by file name. Two targets can share a file.
+/// A diagnostic with its place, by file name. Two targets can share a file.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct Problem {
+pub(super) struct Problem {
     file: String,
     start: usize,
     end: usize,
-    code: &'static str,
+    pub(super) code: &'static str,
     message: String,
 }
 
@@ -47,16 +47,17 @@ fn problems(outputs: &[SemaOutput]) -> BTreeSet<Problem> {
         .collect()
 }
 
+/// The safe edits of an error or a lint warning, applied together.
 #[derive(Clone, Debug)]
-struct Repair {
-    problem: Problem,
+pub(super) struct Repair {
+    pub(super) problem: Problem,
     /// From the first change to the last one.
-    cover: Span,
+    pub(super) cover: Span,
     edits: Vec<TextEdit>,
 }
 
 impl Repair {
-    fn new(map: &SourceMap, error: &Diagnostic) -> Option<Self> {
+    pub(super) fn new(map: &SourceMap, error: &Diagnostic) -> Option<Self> {
         let edits = error.safe_edits()?;
         let (first, last) = (edits.first()?.span, edits.last()?.span);
         let ordered = edits.is_sorted_by(|a, b| a.span.end <= b.span.start);
@@ -74,8 +75,8 @@ impl Repair {
         })
     }
 
-    /// The new text of `cover`.
-    fn text(&self, source: &str) -> Option<String> {
+    /// `cover` with its new text.
+    pub(super) fn edit(&self, source: &str) -> Option<(Span, String)> {
         let mut text = String::new();
         let mut at = self.cover.start.to_usize();
         for edit in &self.edits {
@@ -83,7 +84,7 @@ impl Repair {
             text.push_str(&edit.text);
             at = edit.span.end.to_usize();
         }
-        Some(text)
+        Some((self.cover, text))
     }
 }
 
@@ -255,7 +256,7 @@ impl FixPlan {
             let source = source_of(outputs, name).unwrap_or_default();
             let edits = repairs
                 .into_iter()
-                .filter_map(|repair| Some((repair.cover, repair.text(source)?)))
+                .filter_map(|repair| repair.edit(source))
                 .collect();
             plan.rewrite(name.to_string(), source.to_string(), edits)?;
         }

@@ -91,6 +91,32 @@ fn simple_edits_survive_suppression_and_error_recovery() {
 }
 
 #[test]
+fn a_standalone_file_keeps_an_import_that_a_sibling_may_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    let uri = path_to_file_uri(&tmp.path().join("demo.finch"));
+    let src = "import json\nfunc main() {\n    var x = 2\n    print(x)\n}\n";
+    // Two scripts in a directory are checked one by one.
+    fs::write(tmp.path().join("demo.finch"), src).unwrap();
+    fs::write(tmp.path().join("other.finch"), "func main() {}\n").unwrap();
+    let (_, frames) = drive_lsp(&[
+        init_msg(tmp.path()),
+        did_open_msg(&uri, src),
+        request(&uri, 2, find_position(src, "json"), "quickfix"),
+        request(&uri, 3, find_position(src, "x ="), "quickfix"),
+    ]);
+    let codes: Vec<_> = latest_diagnostics_by_uri(&frames)[&uri]
+        .iter()
+        .filter_map(|d| d.code.clone())
+        .collect();
+    assert_eq!(codes, ["L0015", "L0001"]);
+    assert_eq!(find_response(&frames, 2)["result"], json!([]));
+    let actions = find_response(&frames, 3)["result"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{actions:#?}");
+    let title = actions[0]["title"].as_str().unwrap();
+    assert!(title.ends_with("(L0001)"), "{title}");
+}
+
+#[test]
 fn extended_design_advice_has_no_editor_rewrite() {
     let tmp = tempfile::tempdir().unwrap();
     let uri = path_to_file_uri(&tmp.path().join("demo.finch"));
