@@ -362,49 +362,48 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
     ctx.show_tests();
 }
 
-/// Checks whether two `impl` target types can match a common concrete instantiation
-/// (conservative structural unification for disjoint conditional conformances, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`).
+/// A type that walks itself already has the standard method of each of these
+/// shapes, so its own method of the same name and labels is refused.
 fn check_iteration_conflicts(ctx: &SemaContext, bag: &mut DiagnosticBag) {
+    // The requirement, the traits that supply it and why a second one is refused.
+    const STANDARD: [(WellKnown, &[WellKnown], &str); 3] = [
+        (
+            WellKnown::SequenceIterMethod,
+            &[WellKnown::Cursor],
+            "a cursor's `iter()` returns the same cursor",
+        ),
+        (
+            WellKnown::IterableCursorMethod,
+            &[WellKnown::Cursor, WellKnown::Sequence],
+            "a sequence's `cursor(in:)` already forwards to `iter()`",
+        ),
+        (
+            WellKnown::IterableWithCursorMethod,
+            &[WellKnown::Cursor, WellKnown::Sequence, WellKnown::Iterable],
+            "the standard `withCursor` method owns and drains the traversal",
+        ),
+    ];
     for imp in ctx.impls.values() {
-        let implements = |wk: WellKnown| {
+        let implements = |wk: &WellKnown| {
             ctx.conformances_for_trait(wk.def_id()).iter().any(|&id| {
                 ctx.conformance(id)
                     .is_some_and(|c| conformances_overlap(&c.target_ty, &imp.target_ty))
             })
         };
-        let cursor = implements(WellKnown::Cursor);
-        let sequence = cursor || implements(WellKnown::Sequence);
         for def in &imp.methods {
-            let Some(sig) = ctx.funcs.get(def) else {
+            let Some(sig) = ctx.funcs.get(def).filter(|sig| !sig.is_static) else {
                 continue;
             };
-            if sig.is_static {
-                continue;
-            }
-            let conflict = match sig.name.as_str() {
-                "iter" if cursor && sig.params.is_empty() => {
-                    Some("a cursor's `iter()` returns the same cursor")
-                }
-                "cursor"
-                    if sequence
-                        && sig.params.len() == 1
-                        && sig.params[0].ext_label.as_deref() == Some("in") =>
-                {
-                    Some("a sequence's `cursor(in:)` already forwards to `iter()`")
-                }
-                "withCursor"
-                    if (sequence || implements(WellKnown::Iterable))
-                        && sig.params.len() == 1
-                        && sig.params[0].ext_label.is_none() =>
-                {
-                    Some("the standard `withCursor` method owns and drains the traversal")
-                }
-                _ => None,
-            };
-            if let Some(reason) = conflict {
+            let conflict = STANDARD.iter().find(|(requirement, suppliers, _)| {
+                ctx.funcs
+                    .get(&requirement.def_id())
+                    .is_some_and(|standard| standard.callable_key == sig.callable_key)
+                    && suppliers.iter().any(implements)
+            });
+            if let Some((_, _, reason)) = conflict {
                 bag.emit(Diagnostic::error(format!("conflicting iteration method `{}`", sig.callable_key))
                     .with_code("E0279")
-                    .with_primary_label(sig.span, reason)
+                    .with_primary_label(sig.span, *reason)
                     .with_help("remove the redundant method or use a separate collection type to open a new position"));
             }
         }
@@ -426,6 +425,8 @@ fn both_subscripts(ctx: &SemaContext, imp: &ImplInfo, trait_def: DefId) -> Optio
         .map(|found| found.span)
 }
 
+/// Checks whether two `impl` target types can match a common concrete instantiation
+/// (conservative structural unification for disjoint conditional conformances, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`).
 fn conformances_overlap(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Param { .. }, _) | (_, Ty::Param { .. }) => true,
@@ -683,6 +684,54 @@ pub fn find_conformance<'a>(
         .find_map(|conf| {
             applicable_substitution(ctx, conf, &norm, where_env).map(|subst| (conf, subst))
         })
+}
+
+/// The trait methods that the compiler itself supplies for a type of the
+/// language, such as `1.compare(2)` or `Int.zero()`. No conformance stands
+/// behind such a call, so MIR must lower each pair directly: the test
+/// `every_intrinsic_method_lowers` in `finch-mir` calls each one. A trait's
+/// other methods stay out until MIR lowers them too.
+pub fn intrinsic_methods() -> impl Iterator<Item = (WellKnown, WellKnown)> {
+    use crate::hir::BinaryOp::{Add, Div, Mul, Rem, Sub};
+    const NAMED: [(WellKnown, WellKnown); 13] = [
+        (WellKnown::Debug, WellKnown::DebugDescriptionMethod),
+        (WellKnown::Display, WellKnown::DisplayDescriptionMethod),
+        (WellKnown::Encode, WellKnown::EncodeMethod),
+        (WellKnown::Equatable, WellKnown::EquatableEqualsMethod),
+        (WellKnown::Hashable, WellKnown::HashableHashMethod),
+        (WellKnown::Comparable, WellKnown::ComparableCompareMethod),
+        (WellKnown::Iterable, WellKnown::IterableCursorMethod),
+        (WellKnown::Sequence, WellKnown::SequenceIterMethod),
+        (WellKnown::Iterable, WellKnown::IterableWithCursorMethod),
+        (WellKnown::Cursor, WellKnown::CursorNextMethod),
+        (WellKnown::Decode, WellKnown::DecodeMethod),
+        (WellKnown::Decode, WellKnown::DecodeVisitFieldsMethod),
+        (WellKnown::Zero, WellKnown::ZeroZeroMethod),
+    ];
+    let operators = [Add, Sub, Mul, Div, Rem]
+        .into_iter()
+        .filter_map(crate::operators::binary);
+    NAMED
+        .into_iter()
+        .chain(operators)
+        .chain([crate::operators::NEGATION])
+}
+
+/// The compiler-supplied method `name` of `ty`, called on a value or, for a
+/// static one, on the type. The declaration gives the name.
+pub(crate) fn intrinsic_method(
+    ctx: &SemaContext,
+    ty: &Ty,
+    name: &str,
+    is_static: bool,
+    where_env: &WhereEnv,
+) -> Option<(WellKnown, WellKnown)> {
+    intrinsic_methods().find(|(required, method)| {
+        ctx.funcs
+            .get(&method.def_id())
+            .is_some_and(|sig| sig.name == name && sig.is_static == is_static)
+            && satisfies_trait(ctx, ty, required.def_id(), where_env)
+    })
 }
 
 /// Checks whether `ty` satisfies trait `trait_def` in `where_env` (including derived `Send`,

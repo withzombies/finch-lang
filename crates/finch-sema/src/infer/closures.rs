@@ -1,5 +1,6 @@
 //! Closure literal and function/method reference type checking.
 
+use super::properties::DropUse;
 use super::*;
 
 impl FnChecker<'_> {
@@ -215,14 +216,7 @@ impl FnChecker<'_> {
             }
             let hrec = self.check_expr(rec_expr, None);
             let rec_ty = self.where_env.normalize(self.ctx, &hrec.ty);
-            if name.name == "drop"
-                && satisfies_trait(self.ctx, &rec_ty, WellKnown::Drop.def_id(), &self.where_env)
-            {
-                self.bag.emit(
-                    Diagnostic::error("cannot take `Drop.drop` as a bound method")
-                        .with_code("E0276")
-                        .with_primary_label(span, "only the runtime may call `Drop.drop()`"),
-                );
+            if self.refuse_drop_member(&rec_ty, &name.name, DropUse::Selector, span) {
                 return HirExpr::error(span);
             }
             if let Some(nom) = rec_ty.nominal_def()

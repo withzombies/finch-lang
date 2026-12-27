@@ -3971,3 +3971,86 @@ func main() {
     }
     assert_eq!(duration_arguments(&module, "keeps"), (1, 0), "{dump}");
 }
+
+/// Sema lets a program call these trait methods on a type of the language
+/// without a conformance, so lowering must have an arm for each. A pair
+/// without one ends in "no witness".
+#[test]
+fn every_intrinsic_method_lowers() {
+    use finch_sema::WellKnown::{self, *};
+
+    const CODECS: &str = r#"
+class Writer {}
+impl Encoder for Writer {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> { .ok(()) }
+    func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+}
+class Fields {}
+impl RecordDecoder for Fields {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> { .ok(.missing) }
+    func keys() -> [String] { [] }
+}
+class Reader {}
+impl Decoder for Reader {
+    func record(_ name: String) -> Result<Fields, DecodeError> { .ok(Fields()) }
+    func integer() -> Result<Int, DecodeError> { .ok(1) }
+    func string() -> Result<String, DecodeError> { .ok("") }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
+}
+class Count { var seen: Int }
+impl FieldVisitor for Count {
+    func field<T: Decode>(_ name: String, hasDefault: Bool) { self.seen = self.seen + 1 }
+}
+"#;
+    let calls: &[(WellKnown, &str)] = &[
+        (DebugDescriptionMethod, "print(1.debugDescription())"),
+        (DisplayDescriptionMethod, "print(1.description())"),
+        (EncodeMethod, "let _ = 1.encode(to: Writer())"),
+        (EquatableEqualsMethod, "print(1.equals(2))"),
+        (HashableHashMethod, "1.hash(into: Hasher())"),
+        (ComparableCompareMethod, "print(1.compare(to: 2) == .less)"),
+        (
+            IterableCursorMethod,
+            "withScope { scope in print([1].cursor(in: scope).next() == .some(1)) }",
+        ),
+        (SequenceIterMethod, "let it = [1].iter()\nlet _ = it"),
+        (
+            IterableWithCursorMethod,
+            "print([1].withCursor { it in it.next() } == .some(1))",
+        ),
+        (CursorNextMethod, "print([1].iter().next() == .some(1))"),
+        (
+            DecodeMethod,
+            "let read: Result<Int, DecodeError> = Int.decode(from: Reader())\nlet _ = read",
+        ),
+        (
+            DecodeVisitFieldsMethod,
+            "print(Int.visitFields(Count(seen: 0)))",
+        ),
+        (ZeroZeroMethod, "print(Int.zero())"),
+        (AddableAddingMethod, "print(1.adding(2))"),
+        (AdditiveSubtractingMethod, "print(3.subtracting(2))"),
+        (MultiplicativeMultipliedMethod, "print(2.multiplied(by: 3))"),
+        (DivisibleDividedMethod, "print(6.divided(by: 2))"),
+        (
+            RemainderRemainderMethod,
+            "print(7.remainder(dividingBy: 2))",
+        ),
+        (SignedNegatedMethod, "print(1.negated())"),
+    ];
+    let mut lowered = 0;
+    for (_, method) in finch_sema::traits::intrinsic_methods() {
+        let (_, call) = calls.iter().find(|(m, _)| *m == method).unwrap_or_else(|| {
+            panic!("{method:?} has no call here. Add one, and an arm in lower_hir/builtins.rs")
+        });
+        lower_ok(&format!("{CODECS}func main() {{\n{call}\n}}\n"));
+        lowered += 1;
+    }
+    assert_eq!(
+        lowered,
+        calls.len(),
+        "a call here is of no intrinsic method"
+    );
+}

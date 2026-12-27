@@ -503,6 +503,19 @@ func main() {
 "#,
         "cannot reference `Drop.drop` as a bound method",
     );
+
+    // A selector names it with labels. No lookup runs before the refusal.
+    assert_reject(
+        r#"
+class Sub { var active: Bool }
+impl Drop for Sub { func drop() { self.active = false } }
+func main() {
+    let s = Sub(active: true)
+    let f = s.drop(now:)
+}
+"#,
+        "cannot take `Drop.drop` as a bound method",
+    );
 }
 
 #[test]

@@ -258,11 +258,10 @@ pub(crate) fn method_module_visible(
 ) -> bool {
     method_mod != ModuleId::STD_RANGES
         || ctx.def_module(owner_def) == Some(ModuleId::STD_RANGES)
-        || caller_mod == ModuleId::STD_RANGES
-        || ctx.modules.get(&caller_mod).is_some_and(|home| {
-            home.imports.contains(&ModuleId::STD_RANGES)
-                || in_test && home.test_imports.contains(&ModuleId::STD_RANGES)
-        })
+        || ctx
+            .modules
+            .get(&caller_mod)
+            .is_some_and(|home| finch_sema::ranges::in_scope(ctx, caller_mod, home.names(in_test)))
 }
 
 /// Returns the [`StructInfo`] of `receiver_ty` if it has a visible synthesized `copy(...)` method.

@@ -122,29 +122,29 @@ impl FnChecker<'_> {
         target_ty: Ty,
         call: MemberCall<'_>,
     ) -> Option<HirExpr> {
-        let found = match call.member.name.as_str() {
-            "decode" => Some((WellKnown::Decode, WellKnown::DecodeMethod)),
-            "visitFields" => Some((WellKnown::Decode, WellKnown::DecodeVisitFieldsMethod)),
-            "zero" => Some((WellKnown::Zero, WellKnown::ZeroZeroMethod)),
-            _ => None,
-        };
-        if let Some((required, method)) = found
-            && satisfies_trait(self.ctx, &target_ty, required.def_id(), &self.where_env)
-        {
-            let sig = &self.ctx.funcs[&method.def_id()];
-            if let Some(mapping) = match_call_arguments(sig, call.labels, call.args) {
-                let hit = TraitMethod {
-                    conformance: None,
-                    trait_def: required.def_id(),
-                    method: method.def_id(),
-                    mapping,
-                };
-                let call = call.resolved(None, &hit.mapping);
-                return Some(self.check_trait_method_call(&target_ty, &hit, false, call));
-            }
-        }
+        let hit = self.intrinsic_method(&target_ty, call, true)?;
+        let call = call.resolved(None, &hit.mapping);
+        Some(self.check_trait_method_call(&target_ty, &hit, false, call))
+    }
 
-        None
+    /// A trait method that the compiler supplies for a type of the language
+    /// and that takes the arguments of `call`.
+    pub(super) fn intrinsic_method(
+        &self,
+        ty: &Ty,
+        call: MemberCall<'_>,
+        is_static: bool,
+    ) -> Option<TraitMethod> {
+        let name = &call.member.name;
+        let (required, method) =
+            crate::traits::intrinsic_method(self.ctx, ty, name, is_static, &self.where_env)?;
+        let sig = self.ctx.funcs.get(&method.def_id())?;
+        Some(TraitMethod {
+            conformance: None,
+            trait_def: required.def_id(),
+            method: method.def_id(),
+            mapping: match_call_arguments(sig, call.labels, call.args)?,
+        })
     }
 
     /// The type arguments to the left of the dot instantiate the nominal

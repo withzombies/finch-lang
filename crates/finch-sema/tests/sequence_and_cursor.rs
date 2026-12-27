@@ -458,3 +458,142 @@ impl Iterable for BadSource {{
         Some("cannot retain the cursor"),
     );
 }
+
+/// The one error of `source`, with its code and the text it points at.
+fn rejected_at(source: &str, code: &str, at: &str, message: &str) {
+    let out = check_source("traversal.finch", source);
+    let found: Vec<_> = out
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            (
+                d.code.map(|c| c.as_str().to_owned()),
+                d.primary_span().and_then(|s| source.get(s.range())),
+                d.message.contains(message),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(Some(code.to_owned()), Some(at), true)],
+        "{source}\n{:?}",
+        out.diagnostics.diagnostics()
+    );
+}
+
+/// A type's own method conflicts with a standard one only if it has the
+/// name and the labels of the prelude's declaration (E0279).
+#[test]
+fn only_the_shape_of_a_standard_iteration_method_conflicts() {
+    check(
+        &format!(
+            r#"{COUNTDOWN}
+impl Countdown {{
+    func iter(from start: Int) -> Countdown {{ self }}
+    static func iter() -> Int {{ 0 }}
+}}
+impl Numbers {{
+    func cursor() -> Countdown {{ Countdown(left: self.start) }}
+    func cursor(at start: Int) -> Countdown {{ Countdown(left: start) }}
+    func withCursor(body: Int) -> Int {{ body }}
+}}
+struct Plain {{ let start: Int }}
+impl Plain {{
+    func iter() -> Int {{ self.start }}
+    func withCursor(_ body: (Int) -> Int) -> Int {{ body(self.start) }}
+}}
+func main() {{
+    let numbers = Numbers(start: 2)
+    precondition(numbers.cursor().next() == .some(2))
+    precondition(numbers.withCursor(body: 3) == 3)
+    precondition(Plain(start: 4).withCursor {{ n in n + 1 }} == 5)
+}}
+"#
+        ),
+        None,
+    );
+    for (decl, at, reason) in [
+        (
+            "impl Countdown { func iter() -> Countdown { self } }",
+            "iter",
+            "a cursor's `iter()` returns the same cursor",
+        ),
+        (
+            "impl Numbers { func cursor(in scope: Scope) -> Countdown { Countdown(left: 1) } }",
+            "cursor",
+            "a sequence's `cursor(in:)` already forwards to `iter()`",
+        ),
+        (
+            "impl Numbers { func withCursor(_ body: (Countdown) -> Int) -> Int { 0 } }",
+            "withCursor",
+            "the standard `withCursor` method owns and drains the traversal",
+        ),
+    ] {
+        let source = format!("{COUNTDOWN}{decl}\n");
+        let out = check_source("traversal.finch", &source);
+        let errors = out.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{decl}\n{errors:?}");
+        let error = &errors[0];
+        assert_eq!(error.code.map(|c| c.as_str()), Some("E0279"), "{error:?}");
+        assert!(
+            error.message.starts_with("conflicting iteration method `"),
+            "{error:?}"
+        );
+        let said = |l: &finch_diagnostics::Label| l.message.as_deref() == Some(reason);
+        assert!(error.labels.iter().any(said), "{error:?}");
+        // The declaration, which starts after the fixture.
+        let place = error.primary_span().map(|s| s.range()).unwrap_or_default();
+        assert!(place.start >= COUNTDOWN.len(), "{error:?}");
+        assert!(source[place].contains(at), "{error:?}");
+    }
+}
+
+/// `cursor()`, `iter()`, `view()` and `reversed()` on a source that cannot
+/// walk that way get the advice for a traversal, also when the type has the
+/// name with other labels. `ranges` still supplies `reversed()` of a range.
+#[test]
+fn a_traversal_asked_for_in_the_wrong_way_gets_its_own_advice() {
+    check(
+        r#"
+import ranges
+func main() {
+    var seen: [Int] = []
+    for n in (1...3).reversed() { seen = seen.appending(n) }
+    precondition(seen == [3, 2, 1])
+    precondition([1, 2].view().toArray() == [1, 2])
+}
+"#,
+        None,
+    );
+    rejected_at(
+        "func main() {\n    let it = [1, 2].cursor()\n}\n",
+        "E0236",
+        "[1, 2].cursor()",
+        "missing required argument `in:` in call to `cursor(in:)` on `[Int]`",
+    );
+    rejected_at(
+        "func main() {\n    let back = (1...3).reversed()\n}\n",
+        "E0236",
+        "(1...3).reversed()",
+        "`ClosedRange<Int>` cannot start at the end",
+    );
+    let source = format!(
+        r#"{COUNTDOWN}
+struct Feed {{ let start: Int }}
+impl Iterable for Feed {{
+    func cursor(in scope: Scope) -> Countdown {{ Countdown(left: self.start) }}
+}}
+impl Feed {{ func iter(from start: Int) -> Countdown {{ Countdown(left: start) }} }}
+func main() {{
+    let it = Feed(start: 1).iter()
+}}
+"#
+    );
+    rejected_at(
+        &source,
+        "E0236",
+        "Feed(start: 1).iter()",
+        "`Feed` needs a traversal scope and has no `iter()` method",
+    );
+}

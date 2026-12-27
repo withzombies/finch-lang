@@ -349,7 +349,53 @@ pub(super) fn is_erased(hit: &TraitMethod, ty: &Ty) -> bool {
     hit.conformance.is_none() && matches!(ty, Ty::Existential { .. })
 }
 
+/// How a program names `Drop.drop`.
+#[derive(Clone, Copy)]
+pub(super) enum DropUse {
+    Call,
+    Property,
+    Selector,
+}
+
 impl FnChecker<'_> {
+    /// Only the runtime runs `Drop.drop`, on the final release. Refuses the
+    /// member `name` of a `Drop` type if it is `drop`, before any lookup, so
+    /// that no other method of that name is reached either.
+    pub(super) fn refuse_drop_member(
+        &mut self,
+        rec_ty: &Ty,
+        name: &str,
+        used: DropUse,
+        span: Span,
+    ) -> bool {
+        let drop = WellKnown::DropMethod.def_id();
+        if self.ctx.funcs.get(&drop).is_none_or(|sig| sig.name != name)
+            || !satisfies_trait(self.ctx, rec_ty, WellKnown::Drop.def_id(), &self.where_env)
+        {
+            return false;
+        }
+        let (message, label) = match used {
+            DropUse::Call => (
+                "`Drop.drop()` can only be invoked by the runtime on final release",
+                "direct calls to `drop()` are forbidden",
+            ),
+            DropUse::Property => (
+                "cannot reference `Drop.drop` as a bound method",
+                "only the runtime may invoke `Drop.drop()`",
+            ),
+            DropUse::Selector => (
+                "cannot take `Drop.drop` as a bound method",
+                "only the runtime may call `Drop.drop()`",
+            ),
+        };
+        self.bag.emit(
+            Diagnostic::error(message)
+                .with_code("E0276")
+                .with_primary_label(span, label),
+        );
+        true
+    }
+
     pub(super) fn optional_receiver(
         &mut self,
         expr: &HirExpr,
@@ -534,17 +580,7 @@ impl FnChecker<'_> {
             return property.read(rec, field, span);
         }
         if let Some(def) = rec_ty.nominal_def() {
-            if name == "drop"
-                && satisfies_trait(self.ctx, &rec_ty, WellKnown::Drop.def_id(), &self.where_env)
-            {
-                self.bag.emit(
-                    Diagnostic::error("cannot reference `Drop.drop` as a bound method")
-                        .with_code("E0276")
-                        .with_primary_label(
-                            field.span,
-                            "only the runtime may invoke `Drop.drop()`",
-                        ),
-                );
+            if self.refuse_drop_member(&rec_ty, name, DropUse::Property, field.span) {
                 return HirExpr::error(span);
             }
             // An ordinary member reference may form a bound method. Calls

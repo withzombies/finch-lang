@@ -11,6 +11,7 @@ use crate::assoc::WhereEnv;
 use crate::collect::{FuncSig, SemaContext};
 use crate::hir::Vis;
 use crate::ids::{ModuleId, WellKnown};
+use crate::traits::satisfies_trait;
 use crate::ty::Ty;
 
 pub(crate) trait WithHint {
@@ -61,6 +62,54 @@ pub(crate) fn function(name: &str) -> Option<&'static str> {
         "Error" => "return `.err(value)` with an enum that names each failure",
         _ => return None,
     })
+}
+
+/// A way to walk an `Iterable` that it does not offer: `reversed()`, a
+/// scope-free `iter()` or `view()`, or `cursor()` without its scope.
+pub(crate) fn traversal_member(
+    ctx: &SemaContext,
+    env: &WhereEnv,
+    receiver: &Ty,
+    name: &str,
+    labels: &[Option<String>],
+    span: Span,
+) -> Option<Diagnostic> {
+    let has = |wk: WellKnown| satisfies_trait(ctx, receiver, wk.def_id(), env);
+    if !labels.is_empty()
+        || !matches!(name, "reversed" | "iter" | "view" | "cursor")
+        || !has(WellKnown::Iterable)
+    {
+        return None;
+    }
+    let shown = ctx.display_ty(receiver);
+    let (message, label, help) = match name {
+        "reversed" => (
+            format!("`{shown}` cannot start at the end"),
+            "reversal needs an indexable source or a reversible view",
+            "collect the items explicitly with `source.view().toArray().reversed()` or `stream.toArray().reversed()`",
+        ),
+        "cursor" => (
+            format!("missing required argument `in:` in call to `cursor(in:)` on `{shown}`"),
+            "only `for` supplies a traversal `Scope` implicitly",
+            if has(WellKnown::Sequence) {
+                "use `source.iter()` to open a cursor without a scope"
+            } else {
+                "pass the scope explicitly: `source.cursor(in: scope)`"
+            },
+        ),
+        _ if has(WellKnown::Sequence) => return None,
+        _ => (
+            format!("`{shown}` needs a traversal scope and has no `{name}()` method"),
+            "an Iterable may start producer tasks",
+            "use a `for` loop, `source.withCursor { it in ... }` or require a `Sequence`",
+        ),
+    };
+    Some(
+        Diagnostic::error(message)
+            .with_code("E0236")
+            .with_primary_label(span, label)
+            .with_help(help),
+    )
 }
 
 /// A known function called with arguments it does not take.

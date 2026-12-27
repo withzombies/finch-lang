@@ -1,6 +1,6 @@
 //! Instance method, optional chaining, struct copy, and built-in method checking.
 
-use super::properties::BuiltinProperty;
+use super::properties::{BuiltinProperty, DropUse};
 use super::*;
 
 impl FnChecker<'_> {
@@ -101,17 +101,9 @@ impl FnChecker<'_> {
         }
 
         // 0. Forbid direct / generic / existential calls to `Drop.drop()` (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`, `guide/src/traits-and-generics.md`)!
-        if method.name == "drop"
-            && arg_labels.is_empty()
-            && satisfies_trait(self.ctx, &rec_ty, WellKnown::Drop.def_id(), &self.where_env)
+        if arg_labels.is_empty()
+            && self.refuse_drop_member(&rec_ty, &method.name, DropUse::Call, span)
         {
-            self.bag.emit(
-                Diagnostic::error(
-                    "`Drop.drop()` can only be invoked by the runtime on final release",
-                )
-                .with_code("E0276")
-                .with_primary_label(span, "direct calls to `drop()` are forbidden"),
-            );
             return HirExpr::error(span);
         }
 
@@ -167,31 +159,31 @@ impl FnChecker<'_> {
                 let call = call.resolved(Some(hrec), &mapping).within(expected);
                 return self.check_builtin_method_call(&rec_ty, mdef, call);
             }
-            if !(method.name == "cursor" && arg_labels.is_empty()) {
-                wrong_labels = matching_base;
-            }
+            wrong_labels = matching_base;
         }
 
         // 3. Inherent methods on nominal types (`Struct`, `Class`, `Enum`, `Opaque`)
         if let Some(nom) = rec_ty.nominal_def()
             && let Some(methods) = self.ctx.inherent_methods.get(&nom)
         {
-            let matching_base: Vec<DefId> =
-                methods
-                    .iter()
-                    .copied()
-                    .filter(|&m| {
-                        let sig = &self.ctx.funcs[&m];
-                        !sig.is_static
-                            && sig.name == method.name
-                            && (sig.module_id != ModuleId::STD_RANGES
-                                || self.ctx.def_module(nom) == Some(ModuleId::STD_RANGES)
-                                || self.module_id == ModuleId::STD_RANGES
-                                || self.ctx.modules.get(&self.module_id).is_some_and(|home| {
-                                    home.imports.contains(&ModuleId::STD_RANGES)
-                                }))
-                    })
-                    .collect();
+            // Inference has already hidden the names of tests from ordinary code.
+            let ranges_in_scope = self
+                .ctx
+                .modules
+                .get(&self.module_id)
+                .is_some_and(|home| crate::ranges::in_scope(self.ctx, self.module_id, home));
+            let matching_base: Vec<DefId> = methods
+                .iter()
+                .copied()
+                .filter(|&m| {
+                    let sig = &self.ctx.funcs[&m];
+                    !sig.is_static
+                        && sig.name == method.name
+                        && (sig.module_id != ModuleId::STD_RANGES
+                            || self.ctx.def_module(nom) == Some(ModuleId::STD_RANGES)
+                            || ranges_in_scope)
+                })
+                .collect();
             if let Some((mdef, mapping)) = self.first_form(&matching_base, arg_labels, args) {
                 let sig = &self.ctx.funcs[&mdef];
                 if sig.module_id != self.module_id && !sig.vis.is_pub() {
@@ -261,11 +253,21 @@ impl FnChecker<'_> {
             Err(()) => {
                 return HirExpr::error(span);
             }
-            Ok(None) if !wrong_labels.is_empty() => {
-                self.report_other_forms(&rec_ty, wrong_labels, false, call);
-                return HirExpr::error(span);
-            }
             Ok(None) => {}
+        }
+        // A walk asked for in the wrong way gets its own advice, also when
+        // the name exists with other labels. `ranges` may still supply it.
+        let traversal = hints::traversal_member(
+            self.ctx,
+            &self.where_env,
+            &rec_ty,
+            &method.name,
+            arg_labels,
+            span,
+        );
+        if traversal.is_none() && !wrong_labels.is_empty() {
+            self.report_other_forms(&rec_ty, wrong_labels, false, call);
+            return HirExpr::error(span);
         }
 
         if let Some(def_id) = crate::ranges::extension(
@@ -304,83 +306,8 @@ impl FnChecker<'_> {
             }
         }
 
-        if method.name == "reversed"
-            && arg_labels.is_empty()
-            && satisfies_trait(
-                self.ctx,
-                &rec_ty,
-                WellKnown::Iterable.def_id(),
-                &self.where_env,
-            )
-        {
-            self.bag.emit(Diagnostic::error(format!(
-                "`{}` cannot start at the end", self.ctx.display_ty(&rec_ty)))
-                .with_code("E0236")
-                .with_primary_label(span, "reversal needs an indexable source or a reversible view")
-                .with_help("collect the items explicitly with `source.view().toArray().reversed()` or `stream.toArray().reversed()`"));
-            return HirExpr::error(span);
-        }
-
-        if matches!(method.name.as_str(), "iter" | "view")
-            && arg_labels.is_empty()
-            && satisfies_trait(
-                self.ctx,
-                &rec_ty,
-                WellKnown::Iterable.def_id(),
-                &self.where_env,
-            )
-            && !satisfies_trait(
-                self.ctx,
-                &rec_ty,
-                WellKnown::Sequence.def_id(),
-                &self.where_env,
-            )
-        {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "`{}` needs a traversal scope and has no `{}()` method",
-                    self.ctx.display_ty(&rec_ty),
-                    method.name
-                ))
-                .with_code("E0236")
-                .with_primary_label(span, "an Iterable may start producer tasks")
-                .with_help(
-                    "use a `for` loop, `source.withCursor { it in ... }` or require a `Sequence`",
-                ),
-            );
-            return HirExpr::error(span);
-        }
-
-        // 5. Special helpful diagnostic for `source.cursor()` when `source: Iterable` declares `cursor(in:)` (`guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`)!
-        if method.name == "cursor"
-            && arg_labels.is_empty()
-            && satisfies_trait(
-                self.ctx,
-                &rec_ty,
-                WellKnown::Iterable.def_id(),
-                &self.where_env,
-            )
-        {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "missing required argument `in:` in call to `cursor(in:)` on `{}`",
-                    self.ctx.display_ty(&rec_ty)
-                ))
-                .with_code("E0236")
-                .with_primary_label(span, "only `for` supplies a traversal `Scope` implicitly")
-                .with_help(
-                    if satisfies_trait(
-                        self.ctx,
-                        &rec_ty,
-                        WellKnown::Sequence.def_id(),
-                        &self.where_env,
-                    ) {
-                        "use `source.iter()` to open a cursor without a scope"
-                    } else {
-                        "pass the scope explicitly: `source.cursor(in: scope)`"
-                    },
-                ),
-            );
+        if let Some(advice) = traversal {
+            self.bag.emit(advice);
             return HirExpr::error(span);
         }
 
@@ -407,39 +334,9 @@ impl FnChecker<'_> {
         }
 
         // 7. Built-in trait methods on primitive / container types (`Debug`, `Display`, `Encode`, `Equatable`, `Hashable`, `Comparable`, `Iterable`)
-        let builtin_trait_method: Option<(WellKnown, WellKnown)> = match method.name.as_str() {
-            "debugDescription" => Some((WellKnown::Debug, WellKnown::DebugDescriptionMethod)),
-            "description" => Some((WellKnown::Display, WellKnown::DisplayDescriptionMethod)),
-            "encode" => Some((WellKnown::Encode, WellKnown::EncodeMethod)),
-            "equals" => Some((WellKnown::Equatable, WellKnown::EquatableEqualsMethod)),
-            "hash" => Some((WellKnown::Hashable, WellKnown::HashableHashMethod)),
-            "compare" => Some((WellKnown::Comparable, WellKnown::ComparableCompareMethod)),
-            "adding" => crate::operators::binary(BinaryOp::Add),
-            "subtracting" => crate::operators::binary(BinaryOp::Sub),
-            "multiplied" => crate::operators::binary(BinaryOp::Mul),
-            "divided" => crate::operators::binary(BinaryOp::Div),
-            "remainder" => crate::operators::binary(BinaryOp::Rem),
-            "negated" => Some(crate::operators::NEGATION),
-            "cursor" => Some((WellKnown::Iterable, WellKnown::IterableCursorMethod)),
-            "iter" => Some((WellKnown::Sequence, WellKnown::SequenceIterMethod)),
-            "withCursor" => Some((WellKnown::Iterable, WellKnown::IterableWithCursorMethod)),
-            "next" => Some((WellKnown::Cursor, WellKnown::CursorNextMethod)),
-            _ => None,
-        };
-        if let Some((trait_wk, method_wk)) = builtin_trait_method
-            && satisfies_trait(self.ctx, &rec_ty, trait_wk.def_id(), &self.where_env)
-        {
-            let sig = &self.ctx.funcs[&method_wk.def_id()];
-            if let Some(mapping) = match_call_arguments(sig, arg_labels, args) {
-                let hit = TraitMethod {
-                    conformance: None,
-                    trait_def: trait_wk.def_id(),
-                    method: method_wk.def_id(),
-                    mapping,
-                };
-                let call = call.resolved(Some(hrec), &hit.mapping).within(expected);
-                return self.check_trait_method_call(&rec_ty, &hit, false, call);
-            }
+        if let Some(hit) = self.intrinsic_method(&rec_ty, call, false) {
+            let call = call.resolved(Some(hrec), &hit.mapping).within(expected);
+            return self.check_trait_method_call(&rec_ty, &hit, false, call);
         }
 
         // A function-valued member is still a property read. In particular

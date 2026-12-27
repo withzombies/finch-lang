@@ -56,6 +56,13 @@ pub(crate) fn report_walk(
     true
 }
 
+/// Whether `caller` may use the method spelling of `ranges`: it imports the
+/// module, or it is the module or source of it. `names` are the caller's, as
+/// its tests or its ordinary code see them.
+pub fn in_scope(ctx: &SemaContext, caller: ModuleId, names: &ModuleNames) -> bool {
+    ranges_owner(ctx, caller, names).is_some()
+}
+
 fn ranges_owner(ctx: &SemaContext, caller: ModuleId, names: &ModuleNames) -> Option<ModuleId> {
     let home = ctx.modules.get(&caller)?;
     if caller == ModuleId::STD_RANGES || home.is_toolchain_source_of(ModuleId::STD_RANGES) {
