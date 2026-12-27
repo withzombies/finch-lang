@@ -268,8 +268,9 @@ impl<'a> Checker<'a> {
     pub(super) fn returned(&mut self, roots: &Roots, state: &State, span: Span) {
         self.check_callback_escape(roots, span);
         let factory = !self.in_closure
-            && self.func.trait_def == Some(WellKnown::Iterable.def_id())
-            && self.func.name == "cursor";
+            && self
+                .ctx
+                .implements(self.func, WellKnown::IterableCursorMethod);
         if factory {
             self.check_scope_escape(roots, span);
             // A factory transfers the open cursor to its caller. It must not

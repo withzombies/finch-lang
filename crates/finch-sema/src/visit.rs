@@ -249,3 +249,56 @@ traversal!(['hir] expressions);
 pub mod mutable {
     traversal!([] expressions_mut, mut);
 }
+
+/// A statement that cannot reach the next statement also cannot contribute
+/// a value to a surrounding expression. Nested branches carry this fact in
+/// their type. A `guard` can succeed and a `par let` runs in a child.
+pub(crate) fn statement_diverges(stmt: &HirStmt) -> bool {
+    match &stmt.kind {
+        HirStmtKind::Return(_) | HirStmtKind::Break | HirStmtKind::Continue => true,
+        HirStmtKind::Let { init, .. } | HirStmtKind::Var { init, .. } => {
+            init.as_ref().is_some_and(|expr| expr.ty.is_never())
+        }
+        HirStmtKind::Assign { value, .. } | HirStmtKind::Expr(value) => value.ty.is_never(),
+        HirStmtKind::While { conditions, body } => {
+            is_endless_condition(conditions) && !block_contains_break(body)
+        }
+        HirStmtKind::ParLet { .. } | HirStmtKind::Guard { .. } | HirStmtKind::For { .. } => false,
+    }
+}
+
+/// `while true`: the loop ends only by leaving it from inside. Inference,
+/// the initialization check and lowering to MIR all read the shape here.
+pub fn is_endless_condition(conditions: &[HirCondition]) -> bool {
+    matches!(
+        conditions,
+        [HirCondition::Expr(HirExpr {
+            kind: HirExprKind::BoolLit(true),
+            ..
+        })]
+    )
+}
+
+fn block_contains_break(blk: &HirBlock) -> bool {
+    struct BreakFinder {
+        found: bool,
+    }
+
+    impl Visitor<'_> for BreakFinder {
+        fn statement(&mut self, stmt: &HirStmt) {
+            self.found |= matches!(stmt.kind, HirStmtKind::Break);
+        }
+
+        fn loop_body(&mut self, _body: &HirBlock) -> bool {
+            false
+        }
+
+        fn expression(&mut self, expr: &HirExpr) -> bool {
+            !self.found && !matches!(expr.kind, HirExprKind::Closure { .. })
+        }
+    }
+
+    let mut finder = BreakFinder { found: false };
+    visit_block(blk, &mut finder);
+    finder.found
+}

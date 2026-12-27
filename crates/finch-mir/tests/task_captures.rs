@@ -256,3 +256,48 @@ func main() {
 }";
     assert_eq!(marked(field), set(&["Shard"]));
 }
+
+/// Whether the one `par let` of `body` runs on the stack of its parent.
+fn child_runs_on_the_parents_stack(body: &str) -> bool {
+    let source = format!(
+        "func slow() -> Bool {{ true }}\nfunc number() -> Int {{ 1 }}\n\
+         func work(_ flag: Bool, _ maybe: Int?) -> Bool {{\n{body}\n}}\n\
+         func main() {{ print(work(true, nil)) }}\n"
+    );
+    let checked = check_source("test.finch", &source);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics.diagnostics());
+    let module = lower_typed_package(&checked.package, &LowerOptions::default())
+        .unwrap_or_else(|bag| panic!("{:?}", bag.diagnostics()))
+        .into_module();
+    let symbols = module.functions.iter().map(|function| &function.symbol);
+    assert!(symbols.clone().any(|s| s.contains("$par_")), "{body}");
+    module
+        .functions
+        .iter()
+        .any(|function| function.parent_waits)
+}
+
+#[test]
+fn a_child_first_read_after_a_lazy_operator_keeps_its_own_stack() {
+    // The parent reads the child next and has nothing else to do.
+    assert!(child_runs_on_the_parents_stack(
+        "par let c = slow()\nreturn c"
+    ));
+    assert!(child_runs_on_the_parents_stack(
+        "par let c = slow()\nreturn c && flag"
+    ));
+    assert!(child_runs_on_the_parents_stack(
+        "par let c = slow()\nreturn flag == c"
+    ));
+    // The right side of `&&`, `||` and `??` can be skipped. The parent then
+    // goes on while the child still runs, so the child needs its own stack.
+    assert!(!child_runs_on_the_parents_stack(
+        "par let c = slow()\nreturn flag && c"
+    ));
+    assert!(!child_runs_on_the_parents_stack(
+        "par let c = slow()\nreturn flag || c"
+    ));
+    assert!(!child_runs_on_the_parents_stack(
+        "par let c = number()\nlet n = maybe ?? c\nreturn n == 1"
+    ));
+}

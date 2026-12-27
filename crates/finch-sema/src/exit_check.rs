@@ -798,7 +798,7 @@ fn verify_exit_sites(
     let mut pending = VecDeque::new();
     for function in modules.values().flat_map(HirModule::callables) {
         ExitSites::check(ctx, function, None, &mut pending, bag);
-        if function.trait_def == Some(WellKnown::Drop.def_id()) && function.name == "drop" {
+        if ctx.implements(function, WellKnown::DropMethod) {
             verify_drop_hook(ctx, function, bag);
         }
         verify_operator(ctx, function, bag);
@@ -846,14 +846,6 @@ fn verify_exit_sites(
     }
 }
 
-fn exit_slot(def: DefId) -> Option<usize> {
-    match WellKnown::from_def_id(def) {
-        Some(WellKnown::Scoped) => Some(1),
-        Some(WellKnown::ScopedAcquire) => Some(2),
-        _ => None,
-    }
-}
-
 /// The first walk checks direct uses and aliases of the two prelude functions.
 /// A second walk is needed only for a helper receiving one as a parameter.
 /// It follows that parameter without rechecking unrelated cleanup sites.
@@ -895,7 +887,9 @@ impl ExitSites<'_> {
 
     fn alias(&self, value: &HirExpr) -> Option<usize> {
         match &value.kind {
-            HirExprKind::FuncRef { def_id, .. } if self.direct => exit_slot(*def_id),
+            HirExprKind::FuncRef { def_id, .. } if self.direct => {
+                WellKnown::from_def_id(*def_id).and_then(WellKnown::exit_slot)
+            }
             HirExprKind::Local(loc) | HirExprKind::Move { local: loc, .. } => {
                 self.aliases.get(loc).copied()
             }
@@ -928,7 +922,7 @@ impl ExitSites<'_> {
             return;
         };
         if self.direct {
-            if let Some(slot) = exit_slot(*def_id) {
+            if let Some(slot) = WellKnown::from_def_id(*def_id).and_then(WellKnown::exit_slot) {
                 if let Some(callback) = args.get(slot) {
                     self.check_callback(callback);
                 }

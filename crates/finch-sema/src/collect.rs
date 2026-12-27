@@ -996,6 +996,16 @@ impl SemaContext {
     }
 
     /// An actor is a nominal reference with a turn boundary at instance calls.
+    /// Whether `func` supplies `requirement` of a built-in trait: it belongs
+    /// to the same trait and has the requirement's name and labels.
+    pub fn implements(&self, func: &crate::hir::HirFunction, requirement: WellKnown) -> bool {
+        self.funcs.get(&requirement.def_id()).is_some_and(|wanted| {
+            func.trait_def.is_some()
+                && func.trait_def == wanted.trait_def
+                && func.callable_key == wanted.callable_key
+        })
+    }
+
     pub fn is_actor(&self, ty: &Ty) -> bool {
         matches!(ty, Ty::Class { def, .. } if self.classes.get(def).is_some_and(|c| c.is_actor)
             || self.type_facts.get(def).is_some_and(|f| f.is_actor))

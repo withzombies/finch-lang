@@ -121,6 +121,26 @@ fn hard_compile_error_short_circuits_linting() {
 }
 
 #[test]
+fn l0001_counts_a_write_through_a_forced_optional() {
+    // `box!.value = 2` counts for `box` as `plain.value = 2` does for
+    // `plain`: the rule looks through `!` as the compiler's own checks do.
+    let through_unwrap = r#"
+class Counter {
+    var value: Int
+}
+
+func demo() -> Int {
+    var plain = Counter(value: 1)
+    plain.value = 2
+    var box: Counter? = .some(Counter(value: 1))
+    box!.value = 2
+    return box!.value + plain.value
+}
+"#;
+    assert_eq!(warning_codes(through_unwrap), Vec::<String>::new());
+}
+
+#[test]
 fn l0001_never_mutated_var_positive_clean_and_suppressed() {
     let bad = r#"
 func demo() -> Int {

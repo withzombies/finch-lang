@@ -226,7 +226,8 @@ func main() { precondition(depth(20_000) == 20_000) }
 Finch runs the child on the parent's stack in three cases:
 
 - The child is the last `par let` before the parent reads an answer.
-  Earlier siblings still go to other workers.
+  Earlier siblings still go to other workers. A read on the right of `&&`,
+  `||` or `??` does not count, because the parent may skip it and go on.
 - The child's `scope.spawn` is the last thing that `withScope` does. It can
   be inside an `if` or `match`, but not in a loop.
 - The parent starts waiting and a child has not begun.

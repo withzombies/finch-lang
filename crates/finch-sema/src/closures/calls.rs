@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{
-    ValueShareProof, align_arg_param_indices, callback_def,
+    ValueShareProof, align_arg_param_indices,
     dispatchers::{Receives, Writes, held_locals, may_share, selected},
     summaries::Summary,
 };
@@ -76,7 +76,7 @@ pub(super) fn is_item_of(ctx: &SemaContext, source: &Ty, item: &Ty) -> bool {
 }
 
 /// Methods of these built-in types pass their elements to callbacks.
-pub(super) fn has_elements(ty: &Ty) -> bool {
+pub(crate) fn has_elements(ty: &Ty) -> bool {
     matches!(
         ty,
         Ty::Array(_) | Ty::Dict(..) | Ty::Set(_) | Ty::Optional(_) | Ty::Result { .. }
@@ -224,7 +224,7 @@ impl CallTargets {
         args: &[HirExpr],
         uses: impl Fn(&HirExpr, usize) -> bool,
     ) -> bool {
-        let Some(def) = callback_def(target) else {
+        let Some(def) = target.static_callee_def() else {
             return false;
         };
         let Some(sig) = ctx.funcs.get(&def) else {
@@ -327,7 +327,7 @@ impl CallTargets {
     ) -> Contract<'a> {
         let resolved = match target {
             CallTarget::Indirect => callee.and_then(|e| self.value(e)),
-            _ => callback_def(target).map(Target::Named),
+            _ => target.static_callee_def().map(Target::Named),
         };
         let def = match resolved {
             Some(Target::Named(def)) => Some(def),

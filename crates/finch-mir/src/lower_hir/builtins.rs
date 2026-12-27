@@ -260,10 +260,7 @@ impl FnLowerer<'_, '_> {
             Assert | Precondition => self.lower_assert(args, wk == Assert, span),
             WithScope => self.lower_with_scope(args.first()?, ret_ty, span),
             Scoped | ScopedAcquire => self.lower_scoped_call(args, ret_ty, span),
-            SyncWithLocks2 | SyncWithLocks3 | SyncWithLocks4 | SyncWithLocks5 | SyncWithLocks6
-            | SyncWithLocks7 | SyncWithLocks8 | SyncWithLocks9 | SyncWithLocks10 => {
-                self.lower_with_locks(args, ret_ty, span)
-            }
+            wk if wk.with_locks_arity().is_some() => self.lower_with_locks(args, ret_ty, span),
             TasksSleep | TasksYieldNow => {
                 let operands = self.eval_call(wk, vec![Operand::NULL], args)?;
                 let symbol = if wk == TasksSleep {

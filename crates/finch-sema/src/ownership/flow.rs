@@ -285,12 +285,7 @@ impl<'a> Checker<'a> {
     pub(super) fn conditions(&mut self, conditions: &[HirCondition], state: &mut State) -> State {
         let mut failure: Option<State> = None;
         for cond in conditions {
-            let expr = match cond {
-                HirCondition::Expr(e)
-                | HirCondition::Let { value: e, .. }
-                | HirCondition::Case { value: e, .. } => e,
-            };
-            let roots = self.expr(expr, state);
+            let roots = self.expr(cond.value(), state);
             failure = Some(match failure {
                 Some(previous) => previous.join(state.clone()),
                 None => state.clone(),

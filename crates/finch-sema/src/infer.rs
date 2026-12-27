@@ -16,7 +16,7 @@ use crate::collect::{
     ComputedPropInfo, ELEMENT_PARAM, FieldInfo, FuncSig, FunctionBodies, SemaContext, TypeParams,
     TypeScope, VALUE_PARAM, generic_args, resolve_type_expr,
 };
-use crate::definite_init::{check_function_definite_init, statement_diverges};
+use crate::definite_init::check_function_definite_init;
 use crate::exhaustiveness::{check_irrefutable_pattern, check_match_exhaustiveness};
 use crate::hints::{self, WithHint};
 use crate::hir::{
@@ -41,6 +41,7 @@ use crate::traits::{
 use crate::ty::{BuiltinOwner, IntKind, TupleFieldTy, Ty};
 use crate::type_bounds::Unmet;
 use crate::visit::mutable::{visit_block, visit_expr};
+use crate::visit::statement_diverges;
 
 mod checks;
 mod conditions;

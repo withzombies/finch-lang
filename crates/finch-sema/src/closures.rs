@@ -9,7 +9,7 @@ mod factories;
 mod summaries;
 mod trait_methods;
 
-pub(crate) use calls::CallTargets;
+pub(crate) use calls::{CallTargets, has_elements};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -137,20 +137,11 @@ pub fn analyze_closures_and_callbacks(
     }
 }
 
-/// The same resolved identity drives dependency tracking, inference,
-/// and the use-site checks for callback arguments.
-fn callback_def(target: &CallTarget) -> Option<DefId> {
-    match target {
-        CallTarget::Direct { def_id, .. }
-        | CallTarget::TraitConformance {
-            method_def: def_id, ..
-        }
-        | CallTarget::GenericTrait {
-            method_def: def_id, ..
-        } => Some(*def_id),
-        _ => None,
-    }
-}
+// `CallTarget::static_callee_def` is the one resolved identity that drives
+// dependency tracking, inference and the use-site checks for callback
+// arguments. A call through `any Trait` has none and is skipped today: no
+// callback summary is looked up for it. That is kept as it is until it is
+// decided whether the summary of the requirement should stand in.
 
 /// Inference has already put ordinary arguments into parameter order. Only
 /// intrinsic signatures that omit defaulted slots need an explicit mapping.
@@ -208,22 +199,6 @@ pub(crate) fn align_arg_param_indices(
     }
     let mut out = Vec::with_capacity(args.len());
     rec(&sig.params, &is_default, args, 0, 0, &mut out).then_some(out)
-}
-
-/// An update to a projected value changes the origin of its containing
-/// local. Inspect all intermediate containers, including nested subscripts.
-pub(super) fn assigned_local(mut expr: &HirExpr) -> Option<LocalId> {
-    loop {
-        match &expr.kind {
-            HirExprKind::Local(id) => return Some(*id),
-            HirExprKind::FieldAccess { receiver, .. }
-            | HirExprKind::Index { receiver, .. }
-            | HirExprKind::TupleIndex { receiver, .. }
-            | HirExprKind::ForceUnwrap(receiver)
-            | HirExprKind::Check { expr: receiver, .. } => expr = receiver,
-            _ => return None,
-        }
-    }
 }
 
 /// In `post(box.x)` the caller reads `box.x` before `post` can spawn.

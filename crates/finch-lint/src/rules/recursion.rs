@@ -243,11 +243,7 @@ impl<'a> Paths<'a> {
         yes: impl FnOnce(&mut Self) -> End,
         no: impl FnOnce(&mut Self) -> End,
     ) -> End {
-        let mut values = conditions.iter().map(|condition| match condition {
-            HirCondition::Expr(value)
-            | HirCondition::Let { value, .. }
-            | HirCondition::Case { value, .. } => value,
-        });
+        let mut values = conditions.iter().map(HirCondition::value);
         let first = self.maybe_expr(values.next());
         first.then(|| {
             let passed = self.all(values).then(|| yes(self));

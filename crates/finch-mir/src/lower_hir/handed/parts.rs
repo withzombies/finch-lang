@@ -21,7 +21,10 @@ pub(in super::super) enum Root<'e> {
 }
 
 impl<'e> Root<'e> {
-    /// The variable, or the field of the object closest to the value.
+    /// The variable, or the field of the object closest to the value. The
+    /// front end's `finch_sema::hir::assigned_local` also looks through `!`
+    /// and a checked receiver. Those are left out here: a hand-over is only
+    /// proven for a target that is stored inside the variable or the object.
     pub(super) fn of(target: &'e HirAssignTarget) -> Option<Self> {
         let mut at = match target {
             HirAssignTarget::Local(id) => return Some(Self::Local(*id)),

@@ -76,7 +76,7 @@ impl PerfTables {
     }
 
     pub(crate) fn is_concurrency_scope_call(&self, target: &CallTarget) -> bool {
-        let Some(def_id) = callee_def(target) else {
+        let Some(def_id) = target.callee_def() else {
             return false;
         };
         if let Some(wk) = WellKnown::from_def_id(def_id) {
@@ -127,7 +127,7 @@ impl PerfTables {
 
         if loop_depth > 0
             && concurrent_depth == 0
-            && let Some(def_id) = callee_def(target)
+            && let Some(def_id) = target.callee_def()
             && let Some((owner, op)) = self.sequential_work.get(&def_id)
         {
             ctx.emit_warning(
@@ -348,16 +348,6 @@ fn collect_http_middleware_defs(modules: &CheckedModules) -> Option<MiddlewareDe
         native_transport,
         native_ctors,
     })
-}
-
-fn callee_def(target: &CallTarget) -> Option<DefId> {
-    match target {
-        CallTarget::Direct { def_id, .. } => Some(*def_id),
-        CallTarget::TraitConformance { method_def, .. }
-        | CallTarget::GenericTrait { method_def, .. }
-        | CallTarget::ExistentialWitness { method_def, .. } => Some(*method_def),
-        _ => None,
-    }
 }
 
 fn is_closure_arg(mut expr: &HirExpr) -> bool {

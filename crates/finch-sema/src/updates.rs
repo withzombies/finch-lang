@@ -343,7 +343,10 @@ pub fn always_reads(expr: &HirExpr, local: LocalId) -> bool {
             .iter()
             .flat_map(HirStringPart::expressions)
             .any(|expr| reads(expr)),
-        // The right operand of `&&`, `||` and `??` is optional.
+        // Only the left operand counts, for every operator and on purpose:
+        // the right one of `&&`, `||` and `??` is optional, and the eager
+        // operators stay with the same answer so that no more updates in
+        // place are allowed than before.
         HirExprKind::Binary { lhs, .. } => reads(lhs),
         _ => false,
     }

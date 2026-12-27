@@ -10,8 +10,8 @@ use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::graph::Dependencies;
 use crate::hir::{
-    CallTarget, HirAssignTarget, HirBlock, HirClosureCapture, HirExpr, HirExprKind, HirFunction,
-    HirModule, HirPatternKind, HirStmt, HirStmtKind,
+    CallTarget, HirBlock, HirClosureCapture, HirExpr, HirExprKind, HirFunction, HirModule,
+    HirPatternKind, HirStmt, HirStmtKind,
 };
 use crate::ids::{DefId, LocalId, ModuleId};
 use crate::traits::is_ty_send;
@@ -234,27 +234,13 @@ impl Visitor<'_> for Writes<'_> {
     fn statement(&mut self, statement: &HirStmt) {
         self.origins.remember_alias(statement);
         if let HirStmtKind::Assign { target, value, .. } = &statement.kind {
-            self.record(target, value);
+            target.for_each_written_local(&mut |id| self.record(id, value));
         }
     }
 }
 
 impl Writes<'_> {
-    fn record(&mut self, target: &HirAssignTarget, value: &HirExpr) {
-        let local = match target {
-            HirAssignTarget::Local(local) => Some(*local),
-            HirAssignTarget::Field { receiver, .. } | HirAssignTarget::Index { receiver, .. } => {
-                super::assigned_local(receiver)
-            }
-            HirAssignTarget::Tuple(items) => {
-                for item in items {
-                    self.record(item, value);
-                }
-                return;
-            }
-            HirAssignTarget::Wildcard => None,
-        };
-        let Some(id) = local else { return };
+    fn record(&mut self, id: LocalId, value: &HirExpr) {
         // A Send type already covers all possible values, including writes.
         if is_ty_send(self.origins.ctx, &value.ty, self.origins.env) {
             return;

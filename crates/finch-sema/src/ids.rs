@@ -667,6 +667,48 @@ impl WellKnown {
         DefId(self as u32)
     }
 
+    /// How many mutexes this `sync.withLocks` takes. Other declarations
+    /// have no answer.
+    pub const fn with_locks_arity(self) -> Option<usize> {
+        match self {
+            Self::SyncWithLocks2 => Some(2),
+            Self::SyncWithLocks3 => Some(3),
+            Self::SyncWithLocks4 => Some(4),
+            Self::SyncWithLocks5 => Some(5),
+            Self::SyncWithLocks6 => Some(6),
+            Self::SyncWithLocks7 => Some(7),
+            Self::SyncWithLocks8 => Some(8),
+            Self::SyncWithLocks9 => Some(9),
+            Self::SyncWithLocks10 => Some(10),
+            _ => None,
+        }
+    }
+
+    /// The `sync.withLocks` that takes `arity` mutexes, for 2 to 10.
+    pub const fn with_locks(arity: usize) -> Option<Self> {
+        match arity {
+            2 => Some(Self::SyncWithLocks2),
+            3 => Some(Self::SyncWithLocks3),
+            4 => Some(Self::SyncWithLocks4),
+            5 => Some(Self::SyncWithLocks5),
+            6 => Some(Self::SyncWithLocks6),
+            7 => Some(Self::SyncWithLocks7),
+            8 => Some(Self::SyncWithLocks8),
+            9 => Some(Self::SyncWithLocks9),
+            10 => Some(Self::SyncWithLocks10),
+            _ => None,
+        }
+    }
+
+    /// The argument that holds the `onExit:` block of `scoped`.
+    pub const fn exit_slot(self) -> Option<usize> {
+        match self {
+            Self::Scoped => Some(1),
+            Self::ScopedAcquire => Some(2),
+            _ => None,
+        }
+    }
+
     /// Returns `true` if this well-known trait supports compiler synthesis on
     /// concrete structs and enums (`guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
     pub const fn is_synthesizable_trait(self) -> bool {
@@ -774,6 +816,26 @@ impl DefIdGen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_with_locks_id_answers_for_its_own_number_of_mutexes() {
+        let family: Vec<_> = WellKnown::ALL
+            .iter()
+            .filter_map(|wk| Some((*wk, wk.with_locks_arity()?)))
+            .collect();
+        assert_eq!(
+            family.iter().map(|(_, arity)| *arity).collect::<Vec<_>>(),
+            (2..=10).collect::<Vec<_>>()
+        );
+        for (wk, arity) in family {
+            assert_eq!(WellKnown::with_locks(arity), Some(wk));
+        }
+        assert_eq!(WellKnown::with_locks(1), None);
+        assert_eq!(WellKnown::with_locks(11), None);
+        assert_eq!(WellKnown::Scoped.exit_slot(), Some(1));
+        assert_eq!(WellKnown::ScopedAcquire.exit_slot(), Some(2));
+        assert_eq!(WellKnown::WithScope.exit_slot(), None);
+    }
 
     #[test]
     fn well_known_ids_round_trip_and_leave_reserved_slots_unused() {

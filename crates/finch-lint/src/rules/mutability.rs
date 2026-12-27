@@ -143,29 +143,8 @@ impl MutabilityCollector {
     }
 
     fn mark_assign_target(&mut self, target: &HirAssignTarget) {
-        match target {
-            HirAssignTarget::Local(id) => {
-                self.mutated.insert(*id);
-            }
-            HirAssignTarget::Field { receiver, .. } | HirAssignTarget::Index { receiver, .. } => {
-                self.mutated.extend(root_local(receiver));
-            }
-            HirAssignTarget::Tuple(elems) => {
-                for elem in elems {
-                    self.mark_assign_target(elem);
-                }
-            }
-            HirAssignTarget::Wildcard => {}
-        }
-    }
-}
-
-fn root_local(expr: &HirExpr) -> Option<LocalId> {
-    match &expr.kind {
-        HirExprKind::Local(id) => Some(*id),
-        HirExprKind::FieldAccess { receiver, .. }
-        | HirExprKind::TupleIndex { receiver, .. }
-        | HirExprKind::Index { receiver, .. } => root_local(receiver),
-        _ => None,
+        target.for_each_written_local(&mut |id| {
+            self.mutated.insert(id);
+        });
     }
 }

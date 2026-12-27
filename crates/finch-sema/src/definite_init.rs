@@ -16,7 +16,7 @@ use crate::hir::{
 use crate::ids::LocalId;
 use crate::self_builds::{Completions, SelfBuilds};
 use crate::ty::Ty;
-use crate::visit::{Visitor, visit_block};
+use crate::visit::statement_diverges;
 
 /// Per-path initialization state for a local variable or `self` field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,29 +200,6 @@ pub(crate) fn check_function_definite_init(
         }
     }
     first_stores
-}
-
-/// A statement that cannot reach the next statement also cannot contribute
-/// a value to a surrounding expression. Nested branches carry this fact in
-/// their type. A `guard` can succeed and a `par let` runs in a child.
-pub(crate) fn statement_diverges(stmt: &HirStmt) -> bool {
-    match &stmt.kind {
-        HirStmtKind::Return(_) | HirStmtKind::Break | HirStmtKind::Continue => true,
-        HirStmtKind::Let { init, .. } | HirStmtKind::Var { init, .. } => {
-            init.as_ref().is_some_and(|expr| expr.ty.is_never())
-        }
-        HirStmtKind::Assign { value, .. } | HirStmtKind::Expr(value) => value.ty.is_never(),
-        HirStmtKind::While { conditions, body } => {
-            matches!(
-                conditions.as_slice(),
-                [HirCondition::Expr(HirExpr {
-                    kind: HirExprKind::BoolLit(true),
-                    ..
-                })]
-            ) && !block_contains_break(body)
-        }
-        HirStmtKind::ParLet { .. } | HirStmtKind::Guard { .. } | HirStmtKind::For { .. } => false,
-    }
 }
 
 impl<'a> InitChecker<'a> {
@@ -933,28 +910,4 @@ impl<'a> InitChecker<'a> {
             );
         }
     }
-}
-
-fn block_contains_break(blk: &HirBlock) -> bool {
-    struct BreakFinder {
-        found: bool,
-    }
-
-    impl Visitor<'_> for BreakFinder {
-        fn statement(&mut self, stmt: &HirStmt) {
-            self.found |= matches!(stmt.kind, HirStmtKind::Break);
-        }
-
-        fn loop_body(&mut self, _body: &HirBlock) -> bool {
-            false
-        }
-
-        fn expression(&mut self, expr: &HirExpr) -> bool {
-            !self.found && !matches!(expr.kind, HirExprKind::Closure { .. })
-        }
-    }
-
-    let mut finder = BreakFinder { found: false };
-    visit_block(blk, &mut finder);
-    finder.found
 }

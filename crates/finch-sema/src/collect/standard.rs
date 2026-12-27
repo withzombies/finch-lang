@@ -89,18 +89,10 @@ impl SemaContext {
             ("I", "i"),
             ("J", "j"),
         ];
-        let ids = [
-            SyncWithLocks2,
-            SyncWithLocks3,
-            SyncWithLocks4,
-            SyncWithLocks5,
-            SyncWithLocks6,
-            SyncWithLocks7,
-            SyncWithLocks8,
-            SyncWithLocks9,
-            SyncWithLocks10,
-        ];
-        for (id, arity) in ids.into_iter().zip(2..) {
+        for arity in 2..=names.len() {
+            let Some(id) = WellKnown::with_locks(arity) else {
+                continue;
+            };
             let mut generics = Vec::new();
             let mut values = Vec::new();
             let mut params = Vec::new();

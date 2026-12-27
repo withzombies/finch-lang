@@ -1018,9 +1018,6 @@ fn hash_pattern(pat: &HirPattern, h: &mut Fnv1aHasher) {
         HirPatternKind::Tuple(parts) => {
             3u8.hash(h);
             parts.len().hash(h);
-            for p in parts {
-                hash_pattern(p, h);
-            }
         }
         HirPatternKind::EnumCase {
             enum_def,
@@ -1033,18 +1030,16 @@ fn hash_pattern(pat: &HirPattern, h: &mut Fnv1aHasher) {
             tag.hash(h);
             case_name.hash(h);
             args.len().hash(h);
-            for a in args {
-                hash_pattern(a, h);
-            }
         }
         HirPatternKind::Or(parts) => {
             5u8.hash(h);
             parts.len().hash(h);
-            for p in parts {
-                hash_pattern(p, h);
-            }
         }
         HirPatternKind::Error => 6u8.hash(h),
+    }
+    // Each kind with parts has hashed its tag and their number above.
+    for part in pat.children() {
+        hash_pattern(part, h);
     }
 }
 

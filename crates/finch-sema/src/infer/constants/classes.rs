@@ -94,12 +94,7 @@ impl Visitor<'_> for Defaults<'_> {
                 false
             }
             HirExprKind::If { conditions, .. } => {
-                let first = conditions.first().map(|condition| match condition {
-                    HirCondition::Expr(value)
-                    | HirCondition::Let { value, .. }
-                    | HirCondition::Case { value, .. } => value,
-                });
-                self.sometimes(expr, first);
+                self.sometimes(expr, conditions.first().map(HirCondition::value));
                 false
             }
             // A block can leave early.

@@ -20,8 +20,8 @@ pub use finch_sema::presentation::{
 };
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
-    CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirParam, HirPattern,
-    HirPatternKind, LocalId, ModuleId, Ty, TypeFacts, Vis, WellKnown,
+    CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirParam, HirPattern, LocalId,
+    ModuleId, Ty, TypeFacts, Vis, WellKnown,
 };
 use finch_syntax::ast;
 use finch_syntax::lexer::token::Keyword;
@@ -503,19 +503,11 @@ fn find_innermost_pattern(
     if !span_covers(pat.span, file_id, offset) {
         return None;
     }
-    match &pat.kind {
-        HirPatternKind::Tuple(sub)
-        | HirPatternKind::Or(sub)
-        | HirPatternKind::EnumCase { args: sub, .. } => {
-            for s in sub {
-                if let Some(inner) = find_innermost_pattern(s, file_id, offset) {
-                    return Some(inner);
-                }
-            }
-            Some(pat)
-        }
-        _ => Some(pat),
-    }
+    let inner = pat
+        .children()
+        .iter()
+        .find_map(|part| find_innermost_pattern(part, file_id, offset));
+    Some(inner.unwrap_or(pat))
 }
 
 /// Test-only names are available in test files and in a test's body, including when an
@@ -623,29 +615,10 @@ pub fn clamp_selection_range(outer: Range, selection: Range) -> Range {
     Range::new(start, end)
 }
 
-/// Extracts the canonical target [`DefId`] from a [`CallTarget`], when one exists.
-pub fn call_target_def(target: &CallTarget) -> Option<DefId> {
-    match target {
-        CallTarget::Direct { def_id, .. } => Some(*def_id),
-        CallTarget::TraitConformance { method_def, .. }
-        | CallTarget::GenericTrait { method_def, .. }
-        | CallTarget::ExistentialWitness { method_def, .. } => Some(*method_def),
-        CallTarget::StructInit { struct_def, .. } | CallTarget::StructCopy { struct_def, .. } => {
-            Some(*struct_def)
-        }
-        CallTarget::ClassInit { class_def, .. } => Some(*class_def),
-        CallTarget::EnumVariant { enum_def, .. } => Some(*enum_def),
-        CallTarget::NumericConversion(_)
-        | CallTarget::Indirect
-        | CallTarget::ExternalFfi { .. }
-        | CallTarget::Error => None,
-    }
-}
-
 /// Resolves the [`DefId`] for any [`CallTarget`], including [`CallTarget::ExternalFfi`]
 /// calls resolved via the snapshot's O(1) `ffi_funcs_by_symbol` index.
 pub fn resolve_call_target_def(snap: &AnalysisSnapshot, target: &CallTarget) -> Option<DefId> {
-    if let Some(def_id) = call_target_def(target) {
+    if let Some(def_id) = target.callee_def().or_else(|| target.nominal_def()) {
         return Some(def_id);
     }
     if let CallTarget::ExternalFfi {

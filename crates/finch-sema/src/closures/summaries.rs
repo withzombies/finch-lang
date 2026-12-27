@@ -5,16 +5,16 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    assigned_local, callback_def,
     calls::{CallTargets, is_item_of, needs_contract},
     is_send_projection, trait_methods,
 };
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{
-    CallTarget, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction,
-    HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind, MaxInvocations, ParamSummary,
+    HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction, HirParam,
+    HirPattern, HirPatternKind, HirStmt, HirStmtKind, MaxInvocations, ParamSummary,
     ShareRequirement,
+    assigned_local,
 };
 use crate::ids::{ClosureId, DefId, WellKnown};
 use crate::traits::is_ty_send;
@@ -71,7 +71,7 @@ impl Visitor<'_> for Readers<'_> {
 
     fn expression(&mut self, expr: &HirExpr) -> bool {
         let referenced = match &expr.kind {
-            HirExprKind::Call { target, .. } => callback_def(target),
+            HirExprKind::Call { target, .. } => target.static_callee_def(),
             // An indirect call can read this declaration's summary via a let alias.
             HirExprKind::FuncRef { def_id, .. } => Some(*def_id),
             _ => None,
@@ -608,13 +608,7 @@ impl<'a> Summary<'a> {
                     d == WellKnown::Scoped.def_id() || d == WellKnown::ScopedAcquire.def_id()
                 });
 
-                let constructs = matches!(
-                    target,
-                    CallTarget::StructInit { .. }
-                        | CallTarget::ClassInit { .. }
-                        | CallTarget::StructCopy { .. }
-                        | CallTarget::EnumVariant { .. }
-                );
+                let constructs = target.is_aggregate_constructor();
                 // The callee can hand an argument that it does not share
                 // itself to a callback in the same call.
                 let relays = args.iter().any(|a| match &a.ty {

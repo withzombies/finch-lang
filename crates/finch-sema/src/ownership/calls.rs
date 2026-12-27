@@ -2,22 +2,6 @@
 
 use super::*;
 
-pub(super) fn target_def(target: &CallTarget) -> Option<DefId> {
-    match target {
-        CallTarget::Direct { def_id, .. }
-        | CallTarget::TraitConformance {
-            method_def: def_id, ..
-        }
-        | CallTarget::GenericTrait {
-            method_def: def_id, ..
-        }
-        | CallTarget::ExistentialWitness {
-            method_def: def_id, ..
-        } => Some(*def_id),
-        _ => None,
-    }
-}
-
 impl<'a> Checker<'a> {
     /// Whether every block that `callee` can hold was checked where it was made
     /// to keep its reader. An unpacked enum case can hold one that was not.
@@ -60,7 +44,7 @@ impl<'a> Checker<'a> {
         // An immutable alias of a free function keeps its ownership
         // summary. A bound method also has a hidden receiver, and an
         // unknown callback may retain any argument.
-        let def = target_def(target).or_else(|| {
+        let def = target.callee_def().or_else(|| {
             if !matches!(target, CallTarget::Indirect) {
                 return None;
             }
@@ -98,11 +82,12 @@ impl<'a> Checker<'a> {
         }
         let saved_cleanup = state.cleanup.clone();
         let saved_arguments = state.arguments.clone();
-        let scoped = def.is_some_and(|id| {
-            id == WellKnown::Scoped.def_id() || id == WellKnown::ScopedAcquire.def_id()
-        });
-        if scoped && let Some(last) = args.last() {
-            match &last.kind {
+        let exit_block = def
+            .and_then(WellKnown::from_def_id)
+            .and_then(WellKnown::exit_slot)
+            .and_then(|slot| args.get(slot));
+        if let Some(exit_block) = exit_block {
+            match &exit_block.kind {
                 HirExprKind::Closure { captures, .. } => {
                     state.cleanup.extend(captures.iter().map(|c| c.local))
                 }
@@ -168,13 +153,8 @@ impl<'a> Checker<'a> {
                 expr.span.end.raw(),
             ));
         }
-        let aggregate = matches!(
-            target,
-            CallTarget::ClassInit { .. }
-                | CallTarget::StructInit { .. }
-                | CallTarget::StructCopy { .. }
-                | CallTarget::EnumVariant { .. }
-        ) || sig.is_some_and(|s| s.kind == FuncKind::Init);
+        let aggregate =
+            target.is_aggregate_constructor() || sig.is_some_and(|s| s.kind == FuncKind::Init);
         if receiver.is_some() && !aggregate {
             self.pass_callback(
                 &rec,
@@ -219,17 +199,7 @@ impl<'a> Checker<'a> {
             Some(WellKnown::MutexUpdateMethod | WellKnown::MutexWithLockMethod) => {
                 receiver.is_some_and(protected_reference)
             }
-            Some(
-                WellKnown::SyncWithLocks2
-                | WellKnown::SyncWithLocks3
-                | WellKnown::SyncWithLocks4
-                | WellKnown::SyncWithLocks5
-                | WellKnown::SyncWithLocks6
-                | WellKnown::SyncWithLocks7
-                | WellKnown::SyncWithLocks8
-                | WellKnown::SyncWithLocks9
-                | WellKnown::SyncWithLocks10,
-            ) => args.iter().any(protected_reference),
+            Some(wk) if wk.with_locks_arity().is_some() => args.iter().any(protected_reference),
             _ => false,
         };
         let mapping = sig.and_then(|s| {
@@ -241,14 +211,8 @@ impl<'a> Checker<'a> {
         let elements = with_cursor
             || (wk.is_some()
                 && receiver.is_some_and(|r| {
-                    matches!(
-                        &r.ty,
-                        Ty::Array(_)
-                            | Ty::Dict(..)
-                            | Ty::Set(_)
-                            | Ty::Result { .. }
-                            | Ty::Optional(_)
-                    ) || r.ty.nominal_def() == Some(WellKnown::Stream.def_id())
+                    crate::closures::has_elements(&r.ty)
+                        || r.ty.nominal_def() == Some(WellKnown::Stream.def_id())
                 }));
         let reduction = matches!(
             wk,

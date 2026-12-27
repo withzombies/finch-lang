@@ -977,12 +977,58 @@ pub enum HirAssignTarget {
     Tuple(Vec<HirAssignTarget>),
 }
 
+impl HirAssignTarget {
+    /// Call `write` for each variable that the assignment changes, wholly or
+    /// in part, in source order.
+    pub fn for_each_written_local(&self, write: &mut impl FnMut(LocalId)) {
+        match self {
+            Self::Local(id) => write(*id),
+            Self::Field { receiver, .. } | Self::Index { receiver, .. } => {
+                if let Some(id) = assigned_local(receiver) {
+                    write(id);
+                }
+            }
+            Self::Tuple(parts) => {
+                for part in parts {
+                    part.for_each_written_local(write);
+                }
+            }
+            Self::Wildcard => {}
+        }
+    }
+}
+
+/// An update to a projected value changes the origin of its containing
+/// local. Inspect all intermediate containers, including nested subscripts.
+pub fn assigned_local(mut expr: &HirExpr) -> Option<LocalId> {
+    loop {
+        match &expr.kind {
+            HirExprKind::Local(id) => return Some(*id),
+            HirExprKind::FieldAccess { receiver, .. }
+            | HirExprKind::Index { receiver, .. }
+            | HirExprKind::TupleIndex { receiver, .. }
+            | HirExprKind::ForceUnwrap(receiver)
+            | HirExprKind::Check { expr: receiver, .. } => expr = receiver,
+            _ => return None,
+        }
+    }
+}
+
 /// Typed condition inside `if`, `guard`, or `while`.
 #[derive(Debug, Clone)]
 pub enum HirCondition {
     Expr(HirExpr),
     Let { local: LocalId, value: HirExpr },
     Case { pattern: HirPattern, value: HirExpr },
+}
+
+impl HirCondition {
+    /// The expression that the condition evaluates, before any binding.
+    pub fn value(&self) -> &HirExpr {
+        match self {
+            Self::Expr(value) | Self::Let { value, .. } | Self::Case { value, .. } => value,
+        }
+    }
 }
 
 /// Typed pattern in HIR.
@@ -996,16 +1042,24 @@ pub struct HirPattern {
 impl HirPattern {
     /// Call `bind` for each variable of the pattern and its type, in source order.
     pub fn for_each_binding(&self, bind: &mut impl FnMut(LocalId, &Ty)) {
+        if let HirPatternKind::Binding(id) = &self.kind {
+            bind(*id, &self.ty);
+        }
+        for part in self.children() {
+            part.for_each_binding(bind);
+        }
+    }
+
+    /// The patterns directly inside this one, in source order.
+    pub fn children(&self) -> &[HirPattern] {
         match &self.kind {
-            HirPatternKind::Binding(id) => bind(*id, &self.ty),
             HirPatternKind::Tuple(parts)
             | HirPatternKind::Or(parts)
-            | HirPatternKind::EnumCase { args: parts, .. } => {
-                for part in parts {
-                    part.for_each_binding(bind);
-                }
-            }
-            HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Error => {}
+            | HirPatternKind::EnumCase { args: parts, .. } => parts,
+            HirPatternKind::Wildcard
+            | HirPatternKind::Binding(_)
+            | HirPatternKind::Literal(_)
+            | HirPatternKind::Error => &[],
         }
     }
 }
@@ -1157,6 +1211,76 @@ impl CallTarget {
             static_receiver: None,
             type_args,
         }
+    }
+
+    /// The function or method that the call reaches, including the
+    /// requirement behind a call through `any Trait`.
+    pub fn callee_def(&self) -> Option<DefId> {
+        match self {
+            Self::ExistentialWitness { method_def, .. } => Some(*method_def),
+            Self::Direct { .. }
+            | Self::TraitConformance { .. }
+            | Self::GenericTrait { .. }
+            | Self::StructInit { .. }
+            | Self::ClassInit { .. }
+            | Self::StructCopy { .. }
+            | Self::EnumVariant { .. }
+            | Self::NumericConversion(_)
+            | Self::Indirect
+            | Self::ExternalFfi { .. }
+            | Self::Error => self.static_callee_def(),
+        }
+    }
+
+    /// The function or method that the call names where it is written. A
+    /// call through `any Trait` has none: its body is chosen as it runs.
+    pub fn static_callee_def(&self) -> Option<DefId> {
+        match self {
+            Self::Direct { def_id, .. }
+            | Self::TraitConformance {
+                method_def: def_id, ..
+            }
+            | Self::GenericTrait {
+                method_def: def_id, ..
+            } => Some(*def_id),
+            Self::ExistentialWitness { .. }
+            | Self::StructInit { .. }
+            | Self::ClassInit { .. }
+            | Self::StructCopy { .. }
+            | Self::EnumVariant { .. }
+            | Self::NumericConversion(_)
+            | Self::Indirect
+            | Self::ExternalFfi { .. }
+            | Self::Error => None,
+        }
+    }
+
+    /// The struct, class or enum whose value the call puts together.
+    pub fn nominal_def(&self) -> Option<DefId> {
+        match self {
+            Self::StructInit {
+                struct_def: def, ..
+            }
+            | Self::StructCopy {
+                struct_def: def, ..
+            }
+            | Self::ClassInit { class_def: def, .. }
+            | Self::EnumVariant { enum_def: def, .. } => Some(*def),
+            Self::Direct { .. }
+            | Self::TraitConformance { .. }
+            | Self::GenericTrait { .. }
+            | Self::ExistentialWitness { .. }
+            | Self::NumericConversion(_)
+            | Self::Indirect
+            | Self::ExternalFfi { .. }
+            | Self::Error => None,
+        }
+    }
+
+    /// A memberwise constructor, `copy` or an enum case: the call runs no
+    /// declared body.
+    pub fn is_aggregate_constructor(&self) -> bool {
+        self.nominal_def().is_some()
     }
 }
 

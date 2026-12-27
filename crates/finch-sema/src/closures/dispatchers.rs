@@ -9,7 +9,6 @@
 use std::collections::HashSet;
 
 use super::{
-    callback_def,
     calls::{CallTargets, has_elements, is_item_of, needs_contract},
     trait_methods::{open_types, promise},
 };
@@ -60,7 +59,9 @@ pub(super) fn shows(ctx: &SemaContext, source: &Ty, part: &Ty) -> bool {
 }
 
 fn is_intrinsic(target: &CallTarget) -> bool {
-    callback_def(target).is_some_and(|def| WellKnown::from_def_id(def).is_some())
+    target
+        .static_callee_def()
+        .is_some_and(|def| WellKnown::from_def_id(def).is_some())
 }
 
 pub(super) fn feeds_elements(target: &CallTarget, receiver: Option<&HirExpr>) -> bool {

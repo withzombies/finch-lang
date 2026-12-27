@@ -5,7 +5,6 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::assoc::WhereEnv;
-use crate::closures::assigned_local;
 use crate::collect::SemaContext;
 use crate::hir::{
     CallTarget, HirAssignTarget, HirExpr, HirExprKind, HirFunction, HirPatternKind, HirStmt,
@@ -114,22 +113,9 @@ impl BoundedLocals<'_> {
     }
 
     fn invalidate(&mut self, target: &HirAssignTarget) {
-        match target {
-            HirAssignTarget::Local(id) => {
-                self.locals.remove(id);
-            }
-            HirAssignTarget::Field { receiver, .. } | HirAssignTarget::Index { receiver, .. } => {
-                if let Some(id) = assigned_local(receiver) {
-                    self.locals.remove(&id);
-                }
-            }
-            HirAssignTarget::Tuple(parts) => {
-                for part in parts {
-                    self.invalidate(part);
-                }
-            }
-            HirAssignTarget::Wildcard => {}
-        }
+        target.for_each_written_local(&mut |id| {
+            self.locals.remove(&id);
+        });
     }
 }
 

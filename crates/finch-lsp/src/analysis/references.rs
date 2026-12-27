@@ -155,13 +155,8 @@ impl Visitor<'_> for Uses<'_> {
             }
             _ => {}
         }
-        if let HirPatternKind::Tuple(parts)
-        | HirPatternKind::Or(parts)
-        | HirPatternKind::EnumCase { args: parts, .. } = &pattern.kind
-        {
-            for part in parts {
-                self.pattern(part);
-            }
+        for part in pattern.children() {
+            self.pattern(part);
         }
     }
 

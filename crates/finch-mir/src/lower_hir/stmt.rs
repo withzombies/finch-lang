@@ -116,9 +116,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 // The front end treats a literal true loop with no break as
                 // diverging. A synthetic false edge would give the verifier
                 // a path to return without initializing the return place.
-                if matches!(conditions.as_slice(), [finch_sema::hir::HirCondition::Expr(e)]
-                    if matches!(e.kind, HirExprKind::BoolLit(true)))
-                {
+                if finch_sema::visit::is_endless_condition(conditions) {
                     self.b.goto(bb_body, span);
                 } else {
                     self.lower_conditions(conditions, bb_body, bb_after, span);
